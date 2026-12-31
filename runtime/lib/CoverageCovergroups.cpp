@@ -927,7 +927,7 @@ static talos_rt_status applyCovergroupCreate(
     instance.configuration = type->configuration;
     instance.strobe = type->strobe;
     if (talos_rt_runs_postponed(context) && context->readFrame)
-      context->readFrame->made().groups.insert(handle);
+      context->readFrame->notePostponedGroup(handle);
     instance.instanceGoal = type->instanceGoal;
     instance.instanceWeight = type->instanceWeight;
     instance.itemGoals = type->itemGoals;
@@ -1061,7 +1061,7 @@ static talos_rt_status checkPostponedCovergroup(talos_rt_context *context,
   if (!talos_rt_runs_postponed(context))
     return TALOS_RT_OK;
   auto *frame = context->readFrame;
-  if (frame && frame->objects && frame->objects->groups.count(handle))
+  if (frame && frame->hasPostponedGroup(handle))
     return TALOS_RT_OK;
   return talos_rt_refuse_postponed(context, effect);
 }

@@ -186,79 +186,125 @@ void makeElementsInCopies(sim::SimFuncOp function,
   }
 }
 
-/// Whether `storage` may be written through directly, via a `ref` callee, or
-/// (for sequential containers) by in-place mutation of a loaded container
-/// handle (IEEE 1800-2023 4.4.2.9, 13.5.2). `makesElement` tells whether a
-/// reference can make an element of it, here or in a callee.
-bool mutatesOrEscapesStorage(Value storage, bool checkContainerMutation,
-                             analysis::ReferenceWriteAnalysis &refWrites,
-                             CallGraph &calls, bool &makesElement) {
-  SmallVector<Value> refs{storage};
-  SmallPtrSet<Value, 8> seenRefs{storage};
-  SmallVector<Value> loadedValues;
-  SmallPtrSet<Value, 8> seenValues;
+/// Worklist step for a single reference use (IEEE 1800-2023 4.4.2.9, 13.5.2).
+bool visitReferenceUse(OpOperand &use, bool checkContainerMutation,
+                       analysis::ReferenceWriteAnalysis &refWrites,
+                       CallGraph &calls, bool &makesElement,
+                       SmallVectorImpl<Value> &refs,
+                       SmallPtrSetImpl<Value> &seenRefs,
+                       SmallVectorImpl<Value> &loadedValues) {
   auto pushRef = [&](Value next) {
     if (seenRefs.insert(next).second)
       refs.push_back(next);
   };
+  Operation *user = use.getOwner();
+  // Making the element that a reference needs (7.8.7) is no write of the
+  // source. A write through that reference is.
+  if (sim::makesReferencedElement(user)) {
+    makesElement = true;
+    return false;
+  }
+  if (auto load = dyn_cast<sim::SimRefLoadOp>(user)) {
+    if (checkContainerMutation &&
+        sim::containsSequentialContainer(load.getResult().getType()))
+      loadedValues.push_back(load.getResult());
+    return false;
+  }
+  if (auto load = dyn_cast<sim::SimArgumentRefLoadOp>(user)) {
+    if (checkContainerMutation &&
+        sim::containsSequentialContainer(load.getResult().getType()))
+      loadedValues.push_back(load.getResult());
+    return false;
+  }
+  if (isa<sim::SimReferencePathIndexOp, sim::SimReferencePathAssocOp,
+          sim::SimReferencePathStringCharacterOp,
+          sim::SimReferencePathAggregateElementOp,
+          sim::SimReferencePathAggregateSliceOp>(user)) {
+    pushRef(user->getResult(0));
+    return false;
+  }
+  if (auto call = dyn_cast<sim::SimClassDirectCallOp>(user)) {
+    sim::SimFuncOp callee = calls.getDirectCallee(call);
+    unsigned formal = use.getOperandNumber() + 1;
+    if (!callee || callee.isExternal() || callee.getBody().empty() ||
+        formal >= callee.getNumArguments())
+      return true;
+    pushRef(callee.getArgument(formal));
+    return false;
+  }
+  if (auto call = dyn_cast<sim::SimClassVirtualCallOp>(user)) {
+    SmallVector<sim::SimFuncOp> targets = calls.getTargets(call);
+    unsigned formal = use.getOperandNumber() + 1;
+    if (targets.empty())
+      return true;
+    for (sim::SimFuncOp target : targets) {
+      if (target.isExternal() || target.getBody().empty() ||
+          formal >= target.getNumArguments())
+        return true;
+      pushRef(target.getArgument(formal));
+    }
+    return false;
+  }
+  return refWrites.visitUse(use, [&](Value next) {
+    if (!analysis::ReferenceWriteAnalysis::isBoundFormal(next))
+      pushRef(next);
+  });
+}
+
+/// Worklist step for a single use of a value loaded from sequential storage.
+bool visitLoadedContainerUse(OpOperand &use, SmallVectorImpl<Value> &refs,
+                             SmallPtrSetImpl<Value> &seenRefs,
+                             SmallVectorImpl<Value> &loadedValues) {
+  Value value = use.get();
+  Operation *user = use.getOwner();
+  if (isa<sim::SimContainerCloneOp, sim::SimManagedIsNullOp,
+          sim::SimManagedWatchOp, sim::SimReturnOp, sim::SimDisplayOp>(user) ||
+      sim::makesReferencedElement(user))
+    return false;
+  if (isa<sim::SimReferencePathIndexOp, sim::SimReferencePathAssocOp>(user)) {
+    if (seenRefs.insert(user->getResult(0)).second)
+      refs.push_back(user->getResult(0));
+    return false;
+  }
+  if (auto branch = dyn_cast<BranchOpInterface>(user)) {
+    for (unsigned successor = 0, end = branch->getNumSuccessors();
+         successor != end; ++successor) {
+      SuccessorOperands operands = branch.getSuccessorOperands(successor);
+      for (unsigned index = 0, count = operands.size(); index != count; ++index)
+        if (operands[index] == value)
+          loadedValues.push_back(
+              branch->getSuccessor(successor)->getArgument(index));
+    }
+    return false;
+  }
+  if (isPure(user)) {
+    for (Value result : user->getResults())
+      loadedValues.push_back(result);
+    return false;
+  }
+  if (auto effects = dyn_cast<MemoryEffectOpInterface>(user);
+      effects && !effects.hasEffect<MemoryEffects::Write>()) {
+    for (Value result : user->getResults())
+      loadedValues.push_back(result);
+    return false;
+  }
+  return true;
+}
+
+bool drainStorageWorklist(bool checkContainerMutation,
+                          analysis::ReferenceWriteAnalysis &refWrites,
+                          CallGraph &calls, bool &makesElement,
+                          SmallVectorImpl<Value> &refs,
+                          SmallPtrSetImpl<Value> &seenRefs,
+                          SmallVectorImpl<Value> &loadedValues,
+                          SmallPtrSetImpl<Value> &seenValues) {
   while (!refs.empty() || !loadedValues.empty()) {
     while (!refs.empty()) {
       Value ref = refs.pop_back_val();
-      for (OpOperand &use : ref.getUses()) {
-        Operation *user = use.getOwner();
-        // Making the element that a reference needs (7.8.7) is no write of the
-        // source. A write through that reference is.
-        if (sim::makesReferencedElement(user)) {
-          makesElement = true;
-          continue;
-        }
-        if (auto load = dyn_cast<sim::SimRefLoadOp>(user)) {
-          if (checkContainerMutation &&
-              sim::containsSequentialContainer(load.getResult().getType()))
-            loadedValues.push_back(load.getResult());
-          continue;
-        }
-        if (auto load = dyn_cast<sim::SimArgumentRefLoadOp>(user)) {
-          if (checkContainerMutation &&
-              sim::containsSequentialContainer(load.getResult().getType()))
-            loadedValues.push_back(load.getResult());
-          continue;
-        }
-        if (isa<sim::SimReferencePathIndexOp, sim::SimReferencePathAssocOp,
-                sim::SimReferencePathStringCharacterOp,
-                sim::SimReferencePathAggregateElementOp,
-                sim::SimReferencePathAggregateSliceOp>(user)) {
-          pushRef(user->getResult(0));
-          continue;
-        }
-        if (auto call = dyn_cast<sim::SimClassDirectCallOp>(user)) {
-          sim::SimFuncOp callee = calls.getDirectCallee(call);
-          unsigned formal = use.getOperandNumber() + 1;
-          if (!callee || callee.isExternal() || callee.getBody().empty() ||
-              formal >= callee.getNumArguments())
-            return true;
-          pushRef(callee.getArgument(formal));
-          continue;
-        }
-        if (auto call = dyn_cast<sim::SimClassVirtualCallOp>(user)) {
-          SmallVector<sim::SimFuncOp> targets = calls.getTargets(call);
-          unsigned formal = use.getOperandNumber() + 1;
-          if (targets.empty())
-            return true;
-          for (sim::SimFuncOp target : targets) {
-            if (target.isExternal() || target.getBody().empty() ||
-                formal >= target.getNumArguments())
-              return true;
-            pushRef(target.getArgument(formal));
-          }
-          continue;
-        }
-        if (refWrites.visitUse(use, [&](Value next) {
-              if (!analysis::ReferenceWriteAnalysis::isBoundFormal(next))
-                pushRef(next);
-            }))
+      for (OpOperand &use : ref.getUses())
+        if (visitReferenceUse(use, checkContainerMutation, refWrites, calls,
+                              makesElement, refs, seenRefs, loadedValues))
           return true;
-      }
     }
     while (!loadedValues.empty()) {
       Value value = loadedValues.pop_back_val();
@@ -266,46 +312,166 @@ bool mutatesOrEscapesStorage(Value storage, bool checkContainerMutation,
       if (sim::getPackedWidth(value.getType()) ||
           !seenValues.insert(value).second)
         continue;
-      for (OpOperand &use : value.getUses()) {
-        Operation *user = use.getOwner();
-        if (isa<sim::SimContainerCloneOp, sim::SimManagedIsNullOp,
-                sim::SimManagedWatchOp, sim::SimReturnOp, sim::SimDisplayOp>(
-                user) ||
-            sim::makesReferencedElement(user))
-          continue;
-        if (isa<sim::SimReferencePathIndexOp, sim::SimReferencePathAssocOp>(
-                user)) {
-          pushRef(user->getResult(0));
-          continue;
-        }
-        if (auto branch = dyn_cast<BranchOpInterface>(user)) {
-          for (unsigned successor = 0, end = branch->getNumSuccessors();
-               successor != end; ++successor) {
-            SuccessorOperands operands = branch.getSuccessorOperands(successor);
-            for (unsigned index = 0, count = operands.size(); index != count;
-                 ++index)
-              if (operands[index] == value)
-                loadedValues.push_back(
-                    branch->getSuccessor(successor)->getArgument(index));
-          }
-          continue;
-        }
-        if (isPure(user)) {
-          for (Value result : user->getResults())
-            loadedValues.push_back(result);
-          continue;
-        }
-        if (auto effects = dyn_cast<MemoryEffectOpInterface>(user);
-            effects && !effects.hasEffect<MemoryEffects::Write>()) {
-          for (Value result : user->getResults())
-            loadedValues.push_back(result);
-          continue;
-        }
-        return true;
-      }
+      for (OpOperand &use : value.getUses())
+        if (visitLoadedContainerUse(use, refs, seenRefs, loadedValues))
+          return true;
     }
   }
   return false;
+}
+
+/// Whether one use of a loaded sequential container may mutate or escape it.
+bool loadedUseMutatesOrEscapes(OpOperand &initialUse,
+                               bool checkContainerMutation,
+                               analysis::ReferenceWriteAnalysis &refWrites,
+                               CallGraph &calls, bool &makesElement) {
+  SmallVector<Value> refs;
+  SmallPtrSet<Value, 8> seenRefs;
+  SmallVector<Value> loadedValues;
+  SmallPtrSet<Value, 8> seenValues;
+  if (visitLoadedContainerUse(initialUse, refs, seenRefs, loadedValues))
+    return true;
+  return drainStorageWorklist(checkContainerMutation, refWrites, calls,
+                              makesElement, refs, seenRefs, loadedValues,
+                              seenValues);
+}
+
+/// Whether one use of `storage` may write through it directly, via a `ref`
+/// callee, or by in-place mutation of a loaded container handle (IEEE
+/// 1800-2023 4.4.2.9, 13.5.2). `makesElement` tells whether this use can make
+/// an element for a reference, here or in a callee.
+bool refUseMutatesOrEscapes(OpOperand &initialUse, bool checkContainerMutation,
+                            analysis::ReferenceWriteAnalysis &refWrites,
+                            CallGraph &calls, bool &makesElement) {
+  SmallVector<Value> refs;
+  SmallPtrSet<Value, 8> seenRefs{initialUse.get()};
+  SmallVector<Value> loadedValues;
+  SmallPtrSet<Value, 8> seenValues;
+  if (visitReferenceUse(initialUse, checkContainerMutation, refWrites, calls,
+                        makesElement, refs, seenRefs, loadedValues))
+    return true;
+  return drainStorageWorklist(checkContainerMutation, refWrites, calls,
+                              makesElement, refs, seenRefs, loadedValues,
+                              seenValues);
+}
+
+struct StorageUsePlan {
+  bool hasMutating = false;
+  bool hasNonMutating = false;
+  bool nonMutatingMakesElement = false;
+  SmallVector<OpOperand *> directReplace;
+  struct MixedLoad {
+    sim::SimRefLoadOp load;
+    SmallVector<OpOperand *> nonMutatingUses;
+  };
+  SmallVector<MixedLoad> mixedLoads;
+};
+
+/// Classifies each use of `storage` independently so a dead or separate write
+/// on another path does not disable a private copy for a read-only element
+/// reference (IEEE 1800-2023 4.4.2.9, 7.8.7).
+StorageUsePlan analyzeStorageUses(
+    Value storage, bool checkContainerMutation,
+    analysis::ReferenceWriteAnalysis &refWrites, CallGraph &calls,
+    llvm::function_ref<bool(Operation *)> canReplaceUser = nullptr) {
+  StorageUsePlan plan;
+  for (OpOperand &use : storage.getUses()) {
+    Operation *user = use.getOwner();
+    if (isSchedulerWatchUse(user))
+      continue;
+    if (canReplaceUser && !canReplaceUser(user))
+      continue;
+    if (auto load = dyn_cast<sim::SimRefLoadOp>(user);
+        load && checkContainerMutation &&
+        sim::containsSequentialContainer(load.getResult().getType())) {
+      bool loadMutates = false;
+      bool loadNonMutatingMakesElement = false;
+      SmallVector<OpOperand *> nonMutatingLoadUses;
+      for (OpOperand &loadUse : load.getResult().getUses()) {
+        bool useMakesElement = false;
+        if (loadedUseMutatesOrEscapes(loadUse, checkContainerMutation,
+                                      refWrites, calls, useMakesElement)) {
+          loadMutates = true;
+        } else {
+          nonMutatingLoadUses.push_back(&loadUse);
+          loadNonMutatingMakesElement |= useMakesElement;
+        }
+      }
+      if (!loadMutates) {
+        plan.hasNonMutating = true;
+        plan.nonMutatingMakesElement |= loadNonMutatingMakesElement;
+        plan.directReplace.push_back(&use);
+      } else {
+        plan.hasMutating = true;
+        if (loadNonMutatingMakesElement) {
+          plan.hasNonMutating = true;
+          plan.nonMutatingMakesElement = true;
+          plan.mixedLoads.push_back({load, std::move(nonMutatingLoadUses)});
+        }
+      }
+      continue;
+    }
+    bool useMakesElement = false;
+    if (refUseMutatesOrEscapes(use, checkContainerMutation, refWrites, calls,
+                               useMakesElement)) {
+      plan.hasMutating = true;
+    } else {
+      plan.hasNonMutating = true;
+      plan.nonMutatingMakesElement |= useMakesElement;
+      plan.directReplace.push_back(&use);
+    }
+  }
+  return plan;
+}
+
+/// Applies `plan` to redirect only non-mutating uses of `storage` to `priv`,
+/// leaving mutating uses on the original design storage so their checks stay.
+void applyStorageUsePlan(const StorageUsePlan &plan, Value priv) {
+  for (OpOperand *use : plan.directReplace)
+    use->set(priv);
+  for (const StorageUsePlan::MixedLoad &mixed : plan.mixedLoads) {
+    sim::SimRefLoadOp load = mixed.load;
+    OpBuilder builder(load);
+    builder.setInsertionPointAfter(load);
+    Value privValue = sim::SimRefLoadOp::create(
+        builder, load.getLoc(), load.getResult().getType(), priv);
+    for (OpOperand *loadUse : mixed.nonMutatingUses) {
+      if (auto isNull =
+              dyn_cast<sim::SimManagedIsNullOp>(loadUse->getOwner())) {
+        // Keep `is_null` on the original load for mutating branches; clone it
+        // on the private load for any branch that publishes a private element.
+        SmallVector<OpOperand *> privNullUses;
+        for (OpOperand &nullUse : isNull.getResult().getUses()) {
+          auto branch = dyn_cast<cf::CondBranchOp>(nullUse.getOwner());
+          if (!branch || branch.getCondition() != isNull.getResult())
+            continue;
+          bool makesInPriv =
+              llvm::any_of(*branch.getTrueDest(), [&](Operation &op) {
+                return sim::has<sim::metadata::MakesReferencedElement>(&op) &&
+                       op.getNumOperands() >= 2 && op.getOperand(1) == priv;
+              });
+          if (makesInPriv)
+            privNullUses.push_back(&nullUse);
+        }
+        if (privNullUses.empty())
+          continue;
+        if (privNullUses.size() ==
+            static_cast<size_t>(std::distance(isNull.getResult().use_begin(),
+                                              isNull.getResult().use_end()))) {
+          loadUse->set(privValue);
+        } else {
+          OpBuilder nullBuilder(isNull);
+          nullBuilder.setInsertionPointAfter(isNull);
+          Value privNull = sim::SimManagedIsNullOp::create(
+              nullBuilder, isNull.getLoc(), isNull.getType(), privValue);
+          for (OpOperand *nullUse : privNullUses)
+            nullUse->set(privNull);
+        }
+        continue;
+      }
+      loadUse->set(privValue);
+    }
+  }
 }
 
 struct VirtualDispatchEntry {
@@ -521,8 +687,8 @@ struct FunctionSummary {
   DenseSet<uint64_t> ownStaticArgs;
   DenseSet<uint64_t> writtenStaticArgs;
   DenseSet<uint64_t> nonOwnMutated;
-  // Variables with containers in which the function makes elements for
-  // references to them.
+  DenseSet<uint64_t> nonOwnReadable;
+  // Variables with containers in which a read-only reference makes elements.
   DenseSet<uint64_t> madeElements;
   DenseMap<uint64_t, sim::RefType> storageTypes;
   DenseSet<uint64_t> capturedDescriptors;
@@ -598,15 +764,16 @@ class TalosSimPrivateArgumentCopiesPass final
         auto [known, inserted] = summary.storageTypes.try_emplace(id, type);
         if (!inserted && known->second != type)
           summary.mismatchedDescriptors.insert(id);
-        bool makesElement = false;
-        if (mutatesOrEscapesStorage(
-                storage,
-                sim::containsSequentialContainer(type.getElementType()),
-                refWrites, calls, makesElement))
+        StorageUsePlan plan = analyzeStorageUses(
+            storage, sim::containsSequentialContainer(type.getElementType()),
+            refWrites, calls);
+        if (plan.hasMutating)
           (summary.ownStaticArgs.contains(id) ? summary.writtenStaticArgs
                                               : summary.nonOwnMutated)
               .insert(id);
-        if (makesElement)
+        if (plan.hasNonMutating && !summary.ownStaticArgs.contains(id))
+          summary.nonOwnReadable.insert(id);
+        if (plan.nonMutatingMakesElement)
           summary.madeElements.insert(id);
       };
       for (unsigned index = 0; index < function.getNumArguments(); ++index)
@@ -838,7 +1005,6 @@ class TalosSimPrivateArgumentCopiesPass final
         for (sim::SimFuncOp function : reached) {
           const FunctionSummary &summary = getSummary(function);
           blocked |=
-              summary.nonOwnMutated.contains(id) ||
               summary.mismatchedDescriptors.contains(id) ||
               (function != root && summary.capturedDescriptors.contains(id));
           if (auto type = summary.storageTypes.find(id);
@@ -958,7 +1124,7 @@ class TalosSimPrivateArgumentCopiesPass final
         for (uint64_t id : privDescriptors)
           if (summary.storageTypes.contains(id) &&
               (summary.ownStaticArgs.contains(id) ||
-               !summary.nonOwnMutated.contains(id)))
+               summary.nonOwnReadable.contains(id)))
             needed.insert(id);
       }
       for (uint64_t id : privDescriptors) {
@@ -1049,15 +1215,19 @@ class TalosSimPrivateArgumentCopiesPass final
           paramOf[id] = copy.getArgument(baseArg + offset);
 
         SmallVector<sim::SimContextStorageOp> storagesToReplace;
+        SmallVector<sim::SimContextStorageOp> partialStorages;
         SmallVector<Operation *> callsToRewrite;
         SmallVector<Operation *> virtualCallsToRewrite;
         copy.walk([&](Operation *op) {
           if (auto storage = dyn_cast<sim::SimContextStorageOp>(op)) {
             uint64_t id = storage.getId();
-            if (paramOf.contains(id) &&
-                (summary.ownStaticArgs.contains(id) ||
-                 !summary.nonOwnMutated.contains(id)))
-              storagesToReplace.push_back(storage);
+            if (paramOf.contains(id)) {
+              if (summary.ownStaticArgs.contains(id) ||
+                  !summary.nonOwnMutated.contains(id))
+                storagesToReplace.push_back(storage);
+              else if (summary.nonOwnReadable.contains(id))
+                partialStorages.push_back(storage);
+            }
           } else if (sim::SimFuncOp callee = calls.getDirectCallee(op)) {
             if (neededSorted.contains(callee))
               callsToRewrite.push_back(op);
@@ -1069,6 +1239,16 @@ class TalosSimPrivateArgumentCopiesPass final
           storage.getResult().replaceAllUsesWith(
               paramOf.lookup(storage.getId()));
           storage.erase();
+        }
+        for (sim::SimContextStorageOp storage : partialStorages) {
+          auto type = cast<sim::RefType>(storage.getResult().getType());
+          StorageUsePlan plan = analyzeStorageUses(
+              storage.getResult(),
+              sim::containsSequentialContainer(type.getElementType()),
+              refWrites, calls);
+          applyStorageUsePlan(plan, paramOf.lookup(storage.getId()));
+          if (storage->use_empty())
+            storage.erase();
         }
         DenseSet<Value> copies;
         for (auto &[id, parameter] : paramOf)
@@ -1101,7 +1281,8 @@ class TalosSimPrivateArgumentCopiesPass final
         } else if (auto storage = dyn_cast<sim::SimContextStorageOp>(op)) {
           uint64_t id = storage.getId();
           if (privTypes.contains(id) &&
-              !rootSummary.nonOwnMutated.contains(id)) {
+              (!rootSummary.nonOwnMutated.contains(id) ||
+               rootSummary.nonOwnReadable.contains(id))) {
             rootStorages.push_back(storage);
             if (!dominance.dominates(evalBlock, op->getBlock()))
               evalDominatesAll = false;
@@ -1161,28 +1342,48 @@ class TalosSimPrivateArgumentCopiesPass final
 
       // Redirect read-only uses of privatized descriptors inside `root` itself
       // (e.g. `$strobe("%0d %0d", f(1), f.b)`) to the evaluation's private
-      // copy, while leaving scheduler watch operands pointing at design
-      // storage.
+      // copy, while leaving scheduler watch operands and explicit writes
+      // pointing at design storage.
       for (sim::SimContextStorageOp storage : rootStorages) {
-        Value local = rootLocals.lookup(storage.getId());
-        storage.getResult().replaceUsesWithIf(local, [&](OpOperand &use) {
-          return !isSchedulerWatchUse(use.getOwner());
-        });
+        uint64_t id = storage.getId();
+        Value local = rootLocals.lookup(id);
+        if (!rootSummary.nonOwnMutated.contains(id)) {
+          storage.getResult().replaceUsesWithIf(local, [&](OpOperand &use) {
+            return !isSchedulerWatchUse(use.getOwner());
+          });
+        } else {
+          auto type = cast<sim::RefType>(storage.getResult().getType());
+          StorageUsePlan plan = analyzeStorageUses(
+              storage.getResult(),
+              sim::containsSequentialContainer(type.getElementType()),
+              refWrites, calls);
+          applyStorageUsePlan(plan, local);
+        }
         if (storage->use_empty())
           storage.erase();
       }
       for (unsigned index = 0; index < root.getNumArguments(); ++index) {
         auto id = sim::getCapturedDescriptor(root, index);
         if (!id || !rootLocals.contains(*id) ||
-            rootSummary.nonOwnMutated.contains(*id))
+            (rootSummary.nonOwnMutated.contains(*id) &&
+             !rootSummary.nonOwnReadable.contains(*id)))
           continue;
         Value local = rootLocals.lookup(*id);
         BlockArgument arg = root.getArgument(index);
-        arg.replaceUsesWithIf(local, [&](OpOperand &use) {
-          Operation *user = use.getOwner();
-          return !isSchedulerWatchUse(user) &&
-                 dominance.dominates(evalBlock, user->getBlock());
-        });
+        auto inEval = [&](Operation *user) {
+          return dominance.dominates(evalBlock, user->getBlock());
+        };
+        if (!rootSummary.nonOwnMutated.contains(*id)) {
+          arg.replaceUsesWithIf(local, [&](OpOperand &use) {
+            Operation *user = use.getOwner();
+            return !isSchedulerWatchUse(user) && inEval(user);
+          });
+        } else if (auto type = dyn_cast<sim::RefType>(arg.getType())) {
+          StorageUsePlan plan = analyzeStorageUses(
+              arg, sim::containsSequentialContainer(type.getElementType()),
+              refWrites, calls, inEval);
+          applyStorageUsePlan(plan, local);
+        }
       }
 
       DenseSet<Value> copies;

@@ -2818,6 +2818,93 @@ TEST(RuntimeInternals, RunningOverrideRetiresAfterItsLastBit) {
   talos_rt_v1_context_destroy(context);
 }
 
+TEST(RuntimeInternals, ManagedReadFrameReusesPostponedStorageAndSpills) {
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+
+  // Warm the context-owned stacks for steady-state postponed evaluations.
+  {
+    ManagedReadFrame warm(context);
+    for (uint64_t id = 1; id <= 8; ++id) {
+      warm.notePostponedHeap(id);
+      warm.notePostponedGroup(id);
+    }
+  }
+  ASSERT_TRUE(context->postponedHeapObjects.empty());
+  ASSERT_TRUE(context->postponedCovergroups.empty());
+
+  // Steady-state evaluations and nested frames incur no heap allocations.
+  bool innerSawOuter = false;
+  bool innerSawOwn = false;
+  bool outerStillSawOwn = false;
+  bool outerSawInner = false;
+  bool emptySawOuter = false;
+  allocationsBeforeFailure = 0;
+  for (int iter = 0; iter != 8; ++iter) {
+    ManagedReadFrame outer(context);
+    outer.notePostponedHeap(11);
+    outer.notePostponedGroup(21);
+    {
+      ManagedReadFrame empty(context);
+      emptySawOuter |=
+          empty.hasPostponedHeap(11) || empty.hasPostponedGroup(21);
+    }
+    {
+      ManagedReadFrame inner(context);
+      inner.notePostponedHeap(12);
+      inner.notePostponedGroup(22);
+      innerSawOuter |=
+          inner.hasPostponedHeap(11) || inner.hasPostponedGroup(21);
+      innerSawOwn = inner.hasPostponedHeap(12) && inner.hasPostponedGroup(22);
+    }
+    outerStillSawOwn =
+        outer.hasPostponedHeap(11) && outer.hasPostponedGroup(21);
+    outerSawInner |= outer.hasPostponedHeap(12) || outer.hasPostponedGroup(22);
+  }
+  allocationsBeforeFailure = -1;
+
+  EXPECT_FALSE(emptySawOuter);
+  EXPECT_FALSE(innerSawOuter);
+  EXPECT_TRUE(innerSawOwn);
+  EXPECT_TRUE(outerStillSawOwn);
+  EXPECT_FALSE(outerSawInner);
+  EXPECT_TRUE(context->postponedHeapObjects.empty());
+  EXPECT_TRUE(context->postponedCovergroups.empty());
+
+  // Frames exceeding the inline limit spill cleanly and isolate nested frames.
+  {
+    ManagedReadFrame outer(context);
+    outer.notePostponedHeap(1);
+    outer.notePostponedGroup(101);
+    {
+      ManagedReadFrame spilledInner(context);
+      for (uint64_t id = 1000; id < 1040; ++id) {
+        spilledInner.notePostponedHeap(id);
+        spilledInner.notePostponedGroup(id + 1000);
+      }
+      EXPECT_FALSE(spilledInner.hasPostponedHeap(1));
+      EXPECT_FALSE(spilledInner.hasPostponedGroup(101));
+      EXPECT_TRUE(spilledInner.hasPostponedHeap(1000));
+      EXPECT_TRUE(spilledInner.hasPostponedHeap(1039));
+      EXPECT_TRUE(spilledInner.hasPostponedGroup(2039));
+      {
+        ManagedReadFrame inlineLeaf(context);
+        inlineLeaf.notePostponedHeap(9999);
+        EXPECT_FALSE(inlineLeaf.hasPostponedHeap(1000));
+        EXPECT_TRUE(inlineLeaf.hasPostponedHeap(9999));
+      }
+      EXPECT_FALSE(spilledInner.hasPostponedHeap(9999));
+      EXPECT_TRUE(spilledInner.hasPostponedHeap(1039));
+    }
+    EXPECT_TRUE(outer.hasPostponedHeap(1));
+    EXPECT_TRUE(outer.hasPostponedGroup(101));
+    EXPECT_FALSE(outer.hasPostponedHeap(1000));
+  }
+  EXPECT_TRUE(context->postponedHeapObjects.empty());
+  EXPECT_TRUE(context->postponedCovergroups.empty());
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(RuntimeInternals, OverrideOwnerMapCoalescesSplitsAndMatchesRanges) {
   talos_rt_context::OverrideOwnerMap map;
   std::vector<uint64_t> retired;
@@ -22754,7 +22841,6 @@ TEST(Scheduler, DelayedStringNBAsRootValuesAndCompareByteContents) {
   EXPECT_EQ(talos_rt_v1_gc_lane_destroy(lane), TALOS_RT_OK);
   talos_rt_v1_context_destroy(context);
 }
-
 
 // IEEE 1800-2023 4.9.4, 10.4.2: a delayed NBA of an object handle keeps the
 // object reachable while it is queued and stores it into the destination

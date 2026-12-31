@@ -56,6 +56,11 @@ public:
   /// The operand of `call` that the callee gets as argument `index`.
   static mlir::Value getActual(mlir::Operation *call, unsigned index);
 
+  /// The functions that `call` can invoke, or none if any target is unknown
+  /// or external.
+  std::optional<llvm::ArrayRef<sim::SimFuncOp>>
+  getCompleteTargets(mlir::Operation *call) const;
+
   /// Whether every object that `handle` can name is made by this evaluation.
   bool isPrivateObject(mlir::Value handle);
 

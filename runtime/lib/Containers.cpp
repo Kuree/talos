@@ -13063,8 +13063,7 @@ bool talos_rt_refers_to_design(talos_rt_context *context,
       return false;
     if (isCovergroupReference(path.selector)) {
       auto *frame = context->readFrame;
-      return !frame || !frame->objects ||
-             !frame->objects->groups.count(path.coverage.handle);
+      return !frame || !frame->hasPostponedGroup(path.coverage.handle);
     }
     // A path need not name the variable that holds the array.
     if (!path.watchOwner && path.ownerManaged == 0 &&

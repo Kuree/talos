@@ -464,10 +464,97 @@ private:
     SimCheckPostponedOp::create(builder, loc, text, target);
   }
 
+  /// Whether every class object that `handle` can name was created in this
+  /// evaluation and has not come from design storage, a property, a container
+  /// or an unknown source (4.4.2.9).
+  bool isOwnObject(Value handle) {
+    SmallVector<Value> pending{handle};
+    SmallPtrSet<Value, 8> seen;
+    while (!pending.empty()) {
+      Value value = pending.pop_back_val();
+      if (!seen.insert(value).second)
+        continue;
+      if (auto arg = dyn_cast<BlockArgument>(value)) {
+        Block *block = arg.getOwner();
+        if (!block->isEntryBlock()) {
+          for (auto it = block->pred_begin(), end = block->pred_end();
+               it != end; ++it) {
+            auto branch = dyn_cast<BranchOpInterface>((*it)->getTerminator());
+            if (!branch)
+              return false;
+            pending.push_back(branch.getSuccessorOperands(
+                it.getSuccessorIndex())[arg.getArgNumber()]);
+          }
+          continue;
+        }
+        auto function = dyn_cast<SimFuncOp>(block->getParentOp());
+        if (!function || function == root ||
+            getCapturedDescriptor(function, arg.getArgNumber()))
+          return false;
+        auto calls = getCalls(function);
+        if (calls.empty())
+          return false;
+        for (Operation *call : calls) {
+          Value incoming =
+              EvaluationStorageAnalysis::getActual(call, arg.getArgNumber());
+          if (!incoming)
+            return false;
+          pending.push_back(incoming);
+        }
+        continue;
+      }
+      Operation *source = value.getDefiningOp();
+      if (!source)
+        return false;
+      if (isa<SimClassAllocOp, SimClassCopyOp, SimClassNullOp>(source))
+        continue;
+      if (auto cast = dyn_cast<SimClassCastOp>(source)) {
+        pending.push_back(cast.getObject());
+        continue;
+      }
+      if (auto select = dyn_cast<arith::SelectOp>(source)) {
+        pending.push_back(select.getTrueValue());
+        pending.push_back(select.getFalseValue());
+        continue;
+      }
+      if (auto load = dyn_cast<SimRefLoadOp>(source)) {
+        auto alloc = load.getReference().getDefiningOp<SimRefAllocOp>();
+        if (!alloc)
+          return false;
+        pending.push_back(alloc.getInitialValue());
+        for (OpOperand &use : alloc.getResult().getUses()) {
+          Operation *user = use.getOwner();
+          if (isa<SimRefLoadOp>(user))
+            continue;
+          if (auto store = dyn_cast<SimRefStoreOp>(user);
+              store && store.getReference() == alloc.getResult()) {
+            pending.push_back(store.getValue());
+            continue;
+          }
+          return false;
+        }
+        continue;
+      }
+      if (auto targets = evaluation.getCompleteTargets(source)) {
+        unsigned result = cast<OpResult>(value).getResultNumber();
+        for (SimFuncOp callee : *targets)
+          for (Block &block : callee.getBody())
+            if (auto ret = dyn_cast<SimReturnOp>(block.getTerminator()))
+              pending.push_back(ret->getOperand(result));
+        continue;
+      }
+      return false;
+    }
+    return true;
+  }
+
   void write(Operation *op, Value reference, Value array = {}) {
     Value storage = actual(reference);
     if (storage.getDefiningOp<SimRefAllocOp>() ||
         (isa<RefType>(storage.getType()) && isLocalAllocation(storage)))
+      return;
+    if (auto field = storage.getDefiningOp<SimClassFieldRefOp>();
+        field && isOwnObject(field.getObject()))
       return;
     std::string effect =
         describe(storage == getReferenceRoot(reference) ? reference : storage,

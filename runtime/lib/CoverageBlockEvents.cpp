@@ -162,6 +162,8 @@ evaluateSamplerUnlocked(talos_rt_context *context,
   if (context->nativeStateSpecializationFast)
     *context->nativeStateSpecializationFast = 0;
   {
+    // A block-event sample is an independent event-triggered evaluation, so it
+    // gets its own Postponed ownership frame (IEEE 1800-2023 4.4.2.9, 19.3).
     ManagedReadFrame sample(context);
     ContextCallbackUnlock unlock(context);
     TALOS_RT_TRY {

@@ -5274,6 +5274,11 @@ struct talos_rt_context {
   // Cold, pay-for-play state for procedural specify paths (IEEE 1800-2023
   // 30.4.3, 30.5.3). Null whenever a design has no procedural specify paths.
   std::unique_ptr<ProceduralSpecifyPathState> proceduralSpecifyPaths;
+  // Owned by the active Postponed ManagedReadFrames as LIFO slices so ordinary
+  // evaluations incur no heap allocation or destruction (IEEE 1800-2023
+  // 4.4.2.9).
+  std::vector<uint64_t> postponedHeapObjects;
+  std::vector<uint64_t> postponedCovergroups;
 };
 
 // A process collects reads only while it evaluates an expression (4.9.2,
@@ -5341,17 +5346,71 @@ struct ManagedReadFrame {
     size_t tokenEnd = 0;
   };
 
-  // The frame also delimits one Postponed evaluation (4.4.2.9). A nested
-  // sample has its own frame even when it runs in the same time slot.
-  // Covergroup handles and heap identities have separate number spaces.
-  struct Objects {
+  // The frame also delimits one Postponed evaluation (4.4.2.9). An
+  // event-triggered or block-event sample has its own frame even when it runs
+  // in the same time slot, while a procedural sample() call shares its
+  // caller's frame (19.8). Covergroup handles and heap identities have
+  // separate number spaces. Small counts share context-owned stacks; larger
+  // frames spill to hash sets.
+  static constexpr size_t kPostponedInlineLimit = 32;
+  struct PostponedOverflow {
     std::unordered_set<uint64_t> heap, groups;
   };
-  std::unique_ptr<Objects> objects;
-  Objects &made() {
-    if (!objects)
-      objects = std::make_unique<Objects>();
-    return *objects;
+  void notePostponedHeap(uint64_t id) {
+    if (!hasPostponed)
+      initPostponed();
+    if (postponedOverflow) [[unlikely]] {
+      postponedOverflow->heap.insert(id);
+      return;
+    }
+    auto &heap = context->postponedHeapObjects;
+    if (heap.size() - basePostponedHeap < kPostponedInlineLimit) [[likely]] {
+      heap.push_back(id);
+      return;
+    }
+    spillPostponed();
+    postponedOverflow->heap.insert(id);
+  }
+  bool hasPostponedHeap(uint64_t id) const noexcept {
+    if (!hasPostponed || !id)
+      return false;
+    if (postponedOverflow) [[unlikely]]
+      return postponedOverflow->heap.count(id) != 0;
+    const auto &heap = context->postponedHeapObjects;
+    const uint64_t *begin = heap.data() + basePostponedHeap;
+    for (const uint64_t *cursor = heap.data() + heap.size(); cursor != begin;)
+      if (*--cursor == id)
+        return true;
+    return false;
+  }
+  void notePostponedGroup(uint64_t handle) {
+    if (!hasPostponed)
+      initPostponed();
+    if (postponedOverflow) [[unlikely]] {
+      postponedOverflow->groups.insert(handle);
+      return;
+    }
+    auto &groups = context->postponedCovergroups;
+    if (groups.size() - basePostponedGroups < kPostponedInlineLimit)
+        [[likely]] {
+      groups.push_back(handle);
+      return;
+    }
+    spillPostponed();
+    postponedOverflow->groups.insert(handle);
+  }
+  bool hasPostponedGroup(uint64_t handle) const noexcept {
+    if (!hasPostponed || !handle)
+      return false;
+    if (postponedOverflow) [[unlikely]]
+      return postponedOverflow->groups.count(handle) != 0;
+    const auto &groups = context->postponedCovergroups;
+    const uint64_t *begin = groups.data() + basePostponedGroups;
+    for (const uint64_t *cursor = groups.data() + groups.size();
+         cursor != begin;)
+      if (*--cursor == handle)
+        return true;
+    return false;
   }
 
   explicit ManagedReadFrame(talos_rt_context *context,
@@ -5368,6 +5427,8 @@ struct ManagedReadFrame {
       context->pendingReadCollections.resize(baseCollection);
       context->pendingReadTokens.resize(baseToken);
     }
+    if (hasPostponed) [[unlikely]]
+      releasePostponed();
     context->readFrame = previous;
   }
 
@@ -5431,13 +5492,26 @@ private:
                       tokenEnd);
   }
 
+  void initPostponed() noexcept {
+    basePostponedHeap = context->postponedHeapObjects.size();
+    basePostponedGroups = context->postponedCovergroups.size();
+    postponedOverflow = nullptr;
+    hasPostponed = true;
+  }
+  __attribute__((cold)) void spillPostponed();
+  void releasePostponed() noexcept;
+
   talos_rt_context *context;
   ManagedReadFrame *previous;
   Reads *observer;
   size_t baseCollection;
   size_t baseToken;
   size_t depth = 0;
+  size_t basePostponedHeap = 0;
+  size_t basePostponedGroups = 0;
+  PostponedOverflow *postponedOverflow = nullptr;
   bool priming;
+  bool hasPostponed = false;
 };
 
 /// Whether the runtime holds the activation running now: a process
@@ -6150,13 +6224,11 @@ inline bool talos_rt_runs_postponed(const talos_rt_context *context) {
 __attribute__((cold)) talos_rt_status
 talos_rt_refuse_postponed(talos_rt_context *context, const char *effect);
 // `object` was just made.
-__attribute__((cold)) void
-talos_rt_note_postponed_object(talos_rt_context *context,
-                               const talos_rt_object_v1 *object);
+void talos_rt_note_postponed_object(talos_rt_context *context,
+                                    const talos_rt_object_v1 *object);
 // Whether the running evaluation made `object`.
-__attribute__((cold)) bool
-talos_rt_made_postponed(talos_rt_context *context,
-                        const talos_rt_object_v1 *object);
+bool talos_rt_made_postponed(talos_rt_context *context,
+                             const talos_rt_object_v1 *object);
 // Refuses `effect`, a change of `object`, if the running evaluation did not
 // make the object. A null handle has an error of its own.
 __attribute__((cold)) talos_rt_status talos_rt_check_postponed_object(

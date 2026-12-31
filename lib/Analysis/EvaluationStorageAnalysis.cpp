@@ -413,6 +413,15 @@ EvaluationStorageAnalysis::EvaluationStorageAnalysis(sim::SimFuncOp root,
   }
 }
 
+std::optional<llvm::ArrayRef<sim::SimFuncOp>>
+EvaluationStorageAnalysis::getCompleteTargets(Operation *call) const {
+  auto found = targets.find(call);
+  if (found == targets.end() || found->second.incomplete ||
+      found->second.functions.empty())
+    return std::nullopt;
+  return llvm::ArrayRef<sim::SimFuncOp>(found->second.functions);
+}
+
 bool EvaluationStorageAnalysis::isPrivateObject(Value handle) {
   assert(isa<sim::ClassHandleType>(handle.getType()));
   if (!accesses) {
