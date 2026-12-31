@@ -138,11 +138,7 @@ static bool omittedRead(Operation *op) {
   if (!type || (!isa<ir::VirtualInterfaceType>(type.getValue()) &&
                 !isClassReceiver(base)))
     return false;
-  if (auto name = dyn_cast<ir::SVNamedValueExpressionOp>(base))
-    if (name.getReferencedPath().ends_with(".this") ||
-        name.getReferencedPath().ends_with("::this"))
-      return false;
-  return !onlyTarget(op);
+  return !namesOwnObject(base) && !onlyTarget(op);
 }
 
 } // namespace

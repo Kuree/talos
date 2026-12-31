@@ -5154,6 +5154,42 @@ bool UnitLowering::recordStaticReadWindow(Operation *op) {
   return window && recordReadWindow(*window);
 }
 
+LogicalResult UnitLowering::recordNamedRead(Operation *select, Operation *name,
+                                            Value variable) {
+  // An index that is not constant ends the longest static prefix (11.5.3).
+  for (Operation *part = select;; part = getChildren(part).front()) {
+    if (recordContainerElement(part))
+      return success();
+    if (recordStaticReadWindow(part))
+      return success(succeeded(recordPrefixContainers(part)));
+    if (part == name)
+      break;
+  }
+  recordSensitivity(variable);
+  return recordContainerContentsRead(variable, "reads",
+                                     getSemanticLocation(select));
+}
+
+FailureOr<bool> UnitLowering::recordPrefixContainers(Operation *op,
+                                                     bool lowered) {
+  std::optional<StaticReadWindow> window;
+  while (!(window = getStaticReadWindow(op, /*nets=*/false)) && isSelect(op))
+    op = getChildren(op).front();
+  if (!window || !window->reference)
+    return false;
+  auto type = op->getAttrOfType<TypeAttr>("semantic_type");
+  if (lowered && type &&
+      isa<semantic::QueueType, semantic::DynArrayType,
+          semantic::AssocArrayType>(type.getValue()))
+    return true;
+  if (failed(recordContainerContentsRead(
+          window->reference, "reads", getSemanticLocation(op),
+          builder.getDenseI64ArrayAttr({static_cast<int64_t>(window->offset),
+                                        static_cast<int64_t>(window->width)}))))
+    return failure();
+  return true;
+}
+
 bool UnitLowering::recordReadWindow(const StaticReadWindow &window) {
   if (window.virtualMember) {
     FailureOr<SmallVector<Value>> targets = getVirtualInterfaceReadTargets(

@@ -991,18 +991,23 @@ LogicalResult UnitLowering::recordUnevaluatedReads(Operation *root) {
     if (auto call = dyn_cast<semantic::SVCallExpressionOp>(op)) {
       if (call.getIsSystemCall() && call.getCalleeName() == "triggered" &&
           !getChildren(call).empty())
-        recordNamedEvents(getChildren(call).front(), Value{});
+        recorded &=
+            succeeded(recordNamedEvents(getChildren(call).front(), Value{}));
       else if (!star && !call.getIsSystemCall() && !call.getHasThisClass())
         recorded &= succeeded(recordCalleeReads(op, getSemanticLocation(op)));
       return WalkResult::advance();
     }
-    if (!isa<semantic::SVNamedValueExpressionOp,
-             semantic::SVHierarchicalValueExpressionOp>(op))
+    // A static property is a variable, however the text gets to its class
+    // (8.9). A task of an object names the fields of that object (8.11).
+    bool member = isa<semantic::SVMemberAccessExpressionOp>(op);
+    bool ownField = star && sim::has<sim::metadata::ClassField>(op) &&
+                    (!member || namesOwnObject(getChildren(op).front()));
+    if (member ? !ownField && !sim::has<sim::metadata::StaticClassProperty>(op)
+               : !isa<semantic::SVNamedValueExpressionOp,
+                      semantic::SVHierarchicalValueExpressionOp>(op))
       return WalkResult::advance();
     auto path = op->getAttrOfType<StringAttr>("referenced_path");
     Value ref = path ? values.lookup(path.getValue()) : Value{};
-    // A task of an object names the fields of that object (8.11).
-    bool ownField = star && sim::has<sim::metadata::ClassField>(op);
     if (!ref && !ownField)
       return WalkResult::advance();
     Operation *base = op;
@@ -1038,9 +1043,7 @@ LogicalResult UnitLowering::recordUnevaluatedReads(Operation *root) {
         recorded = false;
       return WalkResult::advance();
     }
-    if (recordStaticReadWindow(base))
-      return WalkResult::advance();
-    recordSensitivity(ref);
+    recorded &= succeeded(recordNamedRead(base, op, ref));
     return WalkResult::advance();
   });
   return success(recorded);

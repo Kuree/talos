@@ -2832,12 +2832,146 @@ static bool holdsContainer(Type type) {
   return false;
 }
 
+/// Whether a value of `type` can hold events, also in a dynamic array.
+static bool canHoldEvents(Type type) {
+  if (Type element = sim::getContainerElement(type))
+    return canHoldEvents(element);
+  if (auto array = dyn_cast<sim::UnpackedArrayType>(type))
+    return canHoldEvents(array.getElementType());
+  if (!isa<sim::UnpackedStructType>(type))
+    return holdsEvent(type);
+  for (unsigned index = 0, count = sim::getAggregateNumElements(type);
+       index != count; ++index)
+    if (canHoldEvents(sim::getAggregateElementType(type, index)))
+      return true;
+  return false;
+}
+
+void UnitLowering::recordHeldEvents(Value value, Location location) {
+  if (!observedDependencies || sensitivityExcluded)
+    return;
+  if (isa<sim::EventType>(value.getType()))
+    recordSensitivity(sim::SimManagedWatchOp::create(
+        builder, location, sim::ManagedWatchType::get(function.getContext()),
+        value, sim::ManagedWatchKind::Event));
+  else if (canHoldEvents(value.getType()))
+    observedDependencies->insert(value);
+}
+
+LogicalResult UnitLowering::reportHeldEvents(Value value, Location location) {
+  Type type = value.getType();
+  if (isa<sim::EventType>(type)) {
+    Value watch = sim::SimManagedWatchOp::create(
+        builder, location, sim::ManagedWatchType::get(function.getContext()),
+        value, sim::ManagedWatchKind::Event);
+    sim::SimObserverManagedReadOp::create(
+        builder, location, function.getBody().front().getArgument(0), watch);
+    return success();
+  }
+  if (!sim::getContainerElement(type)) {
+    // The members of a union share their event (7.3).
+    if (isa<sim::UnpackedUnionType>(type))
+      return reportHeldEvents(
+          sim::SimUnionExtractOp::create(builder, location,
+                                         sim::getAggregateElementType(type, 0),
+                                         value, 0),
+          location);
+    if (isa<sim::UnpackedStructType, sim::UnpackedArrayType>(type))
+      for (unsigned index = 0, count = sim::getAggregateNumElements(type);
+           index != count; ++index) {
+        Type element = sim::getAggregateElementType(type, index);
+        if (canHoldEvents(element) &&
+            failed(
+                reportHeldEvents(sim::SimAggregateExtractOp::create(
+                                     builder, location, element, value, index),
+                                 location)))
+          return failure();
+      }
+    return success();
+  }
+  Type element = sim::getContainerElement(type);
+  Block *header = addBlock();
+  Block *body = addBlock();
+  Block *exit = addBlock();
+  if (auto array = dyn_cast<sim::AssocArrayType>(type)) {
+    Value start = createDefaultValue(builder, location, array.getKeyType());
+    if (!start)
+      return failure();
+    auto first = traverseAssoc(value, start, 1, /*endpoint=*/true, location);
+    if (failed(first))
+      return failure();
+    Value key = header->addArgument(array.getKeyType(), location);
+    Value found = header->addArgument(builder.getI1Type(), location);
+    cf::BranchOp::create(builder, location, header,
+                         ValueRange{first->first, first->second});
+    setCurrent(header);
+    cf::CondBranchOp::create(builder, location, found, body, ValueRange{}, exit,
+                             ValueRange{});
+    setCurrent(body);
+    Value held = sim::SimAssocReadOp::create(builder, location, element, value,
+                                             key, /*quiet=*/true);
+    if (failed(reportHeldEvents(held, location)))
+      return failure();
+    auto next = traverseAssoc(value, key, 1, /*endpoint=*/false, location);
+    if (failed(next))
+      return failure();
+    cf::BranchOp::create(builder, location, header,
+                         ValueRange{next->first, next->second});
+  } else {
+    Type i64 = builder.getI64Type();
+    Value index = header->addArgument(i64, location);
+    Value zero = arith::ConstantIntOp::create(builder, location, 0, 64);
+    Value size = sim::SimContainerSizeOp::create(builder, location, i64, value);
+    cf::BranchOp::create(builder, location, header, ValueRange{zero});
+    setCurrent(header);
+    Value more = arith::CmpIOp::create(builder, location,
+                                       arith::CmpIPredicate::ult, index, size);
+    cf::CondBranchOp::create(builder, location, more, body, ValueRange{}, exit,
+                             ValueRange{});
+    setCurrent(body);
+    Value held = sim::SimContainerReadOp::create(builder, location, element,
+                                                 value, index);
+    if (failed(reportHeldEvents(held, location)))
+      return failure();
+    Value one = arith::ConstantIntOp::create(builder, location, 1, 64);
+    Value next = arith::AddIOp::create(builder, location, index, one);
+    cf::BranchOp::create(builder, location, header, ValueRange{next});
+  }
+  setCurrent(exit);
+  return success();
+}
+
+LogicalResult UnitLowering::reportEventsAtWait(ArrayRef<Value> holders,
+                                               bool reporting) {
+  if (holders.empty())
+    return success();
+  Location location = holders.front().getLoc();
+  if (!reporting)
+    sim::SimObserverReadsBeginOp::create(
+        builder, location, function.getBody().front().getArgument(0));
+  llvm::SaveAndRestore<bool> selects(selectsElementsAgain, true);
+  for (Value holder : holders) {
+    FailureOr<Value> value = rematerializeManagedInput(holder);
+    if (failed(value))
+      return emitError(holder.getLoc()) << "cannot wait for these events here",
+             failure();
+    if (failed(reportHeldEvents(*value, holder.getLoc())))
+      return failure();
+  }
+  return success();
+}
+
 void UnitLowering::recordEventTriggers(Value storage, Location location,
                                        DenseI64ArrayAttr windows,
                                        uint64_t offset) {
   Type type = getReferenceElementType(storage);
-  if (!type || !holdsEvent(type))
+  if (!type || !canHoldEvents(type))
     return;
+  if (sim::getContainerElement(type)) {
+    recordHeldEvents(
+        sim::SimRefLoadOp::create(builder, location, type, storage), location);
+    return;
+  }
   if (isa<sim::EventType>(type)) {
     FailureOr<Value> event = loadReference(storage, location);
     if (succeeded(event))
@@ -2849,7 +2983,7 @@ void UnitLowering::recordEventTriggers(Value storage, Location location,
   for (unsigned index = 0, count = sim::getAggregateNumElements(type);
        index != count; ++index) {
     Type element = sim::getAggregateElementType(type, index);
-    if (!holdsEvent(element))
+    if (!canHoldEvents(element))
       continue;
     auto part = sim::getAggregateProvenanceSubelement(type, index);
     if (!part)
@@ -2872,34 +3006,23 @@ void UnitLowering::recordEventTriggers(Value storage, Location location,
   }
 }
 
-void UnitLowering::recordNamedEvents(Operation *operand, Value event) {
+LogicalResult UnitLowering::recordNamedEvents(Operation *operand, Value event) {
   if (!observedDependencies || sensitivityExcluded)
-    return;
+    return success();
   Location location = getSemanticLocation(operand);
-  auto watch = [&](Value named) {
-    recordSensitivity(sim::SimManagedWatchOp::create(
-        builder, location, sim::ManagedWatchType::get(function.getContext()),
-        named, sim::ManagedWatchKind::Event));
-  };
   Operation *base = operand;
-  auto namesOwnObject = [](Operation *op) {
-    auto named = dyn_cast<semantic::SVNamedValueExpressionOp>(op);
-    return named && (named.getReferencedPath().ends_with(".this") ||
-                     named.getReferencedPath().ends_with("::this"));
-  };
   bool ownField = false;
-  while (isa<semantic::SVMemberAccessExpressionOp,
-             semantic::SVElementSelectExpressionOp,
-             semantic::SVRangeSelectExpressionOp>(base)) {
+  // A static property is a variable, however the text gets to its class (8.9).
+  while (isSelect(base) &&
+         !sim::has<sim::metadata::StaticClassProperty>(base)) {
     Operation *input = getChildren(base).front();
     auto type = input->getAttrOfType<TypeAttr>("semantic_type");
-    if (isa<semantic::SVMemberAccessExpressionOp>(base) &&
-        !sim::has<sim::metadata::StaticClassProperty>(base) && type &&
+    if (isa<semantic::SVMemberAccessExpressionOp>(base) && type &&
         isa<semantic::ClassHandleType, semantic::VirtualInterfaceType>(
             type.getValue())) {
       // A task's own object is no variable of the text (8.11).
       if (!namesOwnObject(input))
-        return;
+        return success();
       ownField = true;
       break;
     }
@@ -2907,52 +3030,90 @@ void UnitLowering::recordNamedEvents(Operation *operand, Value event) {
   }
   auto path = base->getAttrOfType<StringAttr>("referenced_path");
   if (!path)
-    return;
+    return success();
   ownField |= sim::has<sim::metadata::ClassField>(base);
   Value storage;
   if (ownField) {
     // always_comb has no object. @* watches a field of the running task's.
     if (!observesImplicitEvent())
-      return;
+      return success();
     llvm::SaveAndRestore excluded(sensitivityExcluded, true);
     FailureOr<Value> field = lowerExpression(base, /*lvalue=*/true);
     if (failed(field))
-      return;
+      return failure();
     storage = *field;
   } else {
     storage = values.lookup(path.getValue());
     if (!storage)
-      return;
+      return success();
     if (isa<sim::EventType>(storage.getType())) {
-      watch(storage);
-      return;
+      recordHeldEvents(storage, location);
+      return success();
     }
     // A variable of the activation does not exist at the wait.
     if (implicitEventActivationLocals &&
         implicitEventActivationLocals->contains(storage))
-      return;
+      return success();
     if (!observesImplicitEvent() && !isProcessStorage(storage, function, false))
-      return;
+      return success();
   }
   Type type = getReferenceElementType(storage);
-  if (type && holdsEvent(type) &&
-      (isa<sim::RefType>(storage.getType()) || isa<sim::EventType>(type))) {
-    // Only constant selects belong to the longest static prefix (11.5.3).
-    DenseI64ArrayAttr windows;
-    if (!observesImplicitEvent())
-      for (Operation *part = operand; part != base && !windows;
-           part = getChildren(part).front())
-        if (auto window = getStaticReadWindow(part))
-          windows = builder.getDenseI64ArrayAttr(
-              {static_cast<int64_t>(window->offset),
-               static_cast<int64_t>(window->width)});
-    recordEventTriggers(storage, location, windows);
-    return;
+  if (!type || !canHoldEvents(type)) {
+    if (event)
+      recordHeldEvents(event, location);
+    return success();
   }
-  // An array of variable size, or an array in an object: watch the selected
-  // event, if the program selects one here.
-  if (event)
-    watch(event);
+  if (observesImplicitEvent()) {
+    if (isa<sim::RefType>(storage.getType()) || isa<sim::EventType>(type)) {
+      recordEventTriggers(storage, location);
+      return success();
+    }
+    FailureOr<Value> held = loadReference(storage, location);
+    if (failed(held))
+      return failure();
+    recordHeldEvents(*held, location);
+    return success();
+  }
+  // Only constant selects belong to the longest static prefix (11.5.3).
+  Operation *prefix = operand;
+  bool known = true;
+  for (Operation *part = operand; part != base;
+       part = getChildren(part).front())
+    for (Operation *index : llvm::drop_begin(getChildren(part))) {
+      known &= isConstantString(index) || getPrefixIndex(index);
+      if (!isConstantString(index))
+        prefix = getChildren(part).front();
+    }
+  // A function in an index has run for `event`, and must not run again.
+  if (event && known)
+    prefix = operand;
+  // An element of a dynamic array is found in its value, any other part by
+  // its place in the variable.
+  for (Operation *part = prefix; part != base;) {
+    part = getChildren(part).front();
+    auto array = part->getAttrOfType<TypeAttr>("semantic_type");
+    if (!array || !isa<semantic::QueueType, semantic::DynArrayType,
+                       semantic::AssocArrayType>(array.getValue()))
+      continue;
+    FailureOr<Value> held = event;
+    if (!event || prefix != operand) {
+      llvm::SaveAndRestore excluded(sensitivityExcluded, true);
+      held = lowerExpression(prefix);
+    }
+    if (failed(held))
+      return failure();
+    recordHeldEvents(*held, location);
+    return success();
+  }
+  DenseI64ArrayAttr windows;
+  for (Operation *part = operand; part != base && !windows;
+       part = getChildren(part).front())
+    if (auto window = getStaticReadWindow(part))
+      windows =
+          builder.getDenseI64ArrayAttr({static_cast<int64_t>(window->offset),
+                                        static_cast<int64_t>(window->width)});
+  recordEventTriggers(storage, location, windows);
+  return success();
 }
 
 LogicalResult UnitLowering::recordCalleeRead(Value capture, bool containers,
@@ -2966,21 +3127,30 @@ LogicalResult UnitLowering::recordCalleeRead(Value capture, bool containers,
   }
   if (!observesImplicitSensitivity())
     windows = {};
-  if (infersProceduralSensitivity() && isa<sim::RefType>(capture.getType()))
+  Type array = getReferenceElementType(capture);
+  bool readsElements = windows && array && sim::getContainerElement(array) &&
+                       infersProceduralSensitivity();
+  if (infersProceduralSensitivity() && isa<sim::RefType>(capture.getType()) &&
+      !readsElements)
     recordEventTriggers(capture, location, windows);
   if (windows && windows.empty())
     return success();
-  if (windows && infersProceduralSensitivity() &&
-      isa_and_nonnull<sim::QueueType, sim::DynamicArrayType,
-                      sim::AssocArrayType>(getReferenceElementType(capture))) {
+  if (readsElements) {
     // Offsets into an array with no fixed shape count elements (11.5.3).
-    uint64_t width = getWatchedElementWidth(getReferenceElementType(capture));
+    uint64_t width = getWatchedElementWidth(array);
     for (int64_t i = 0; i < windows.size(); i += 2) {
       uint64_t low = static_cast<uint64_t>(windows[i + 1]) >> 32;
       uint64_t part = windows[i + 1] & UINT32_MAX;
       containerElements.push_back(
           {capture, nullptr, windows[i], /*offset=*/0, low,
            part == wholeContainerElement ? width : std::min(part, width)});
+      if (!canHoldEvents(array))
+        continue;
+      Value held = sim::SimRefLoadOp::create(builder, location, array, capture);
+      FailureOr<Value> element = readElementAt(held, windows[i], location);
+      if (failed(element))
+        return failure();
+      recordHeldEvents(*element, location);
     }
     return success();
   }
@@ -3165,20 +3335,26 @@ Value UnitLowering::getHoldingReference(Value container) {
 FailureOr<Value> UnitLowering::watchWholeContainerRead(Operation *op,
                                                        FailureOr<Value> value,
                                                        bool lvalue) {
-  if (failed(value) || !observedDependencies || sensitivityExcluded ||
+  // A target outside of its variable has no value.
+  if (failed(value) || lvalue || !observedDependencies || sensitivityExcluded ||
       observesImplicitEvent())
     return value;
   // A select of the value reads only what it selects, and watches that.
-  auto isSelect = [](Operation *operation) {
-    return isa_and_nonnull<semantic::SVMemberAccessExpressionOp,
-                           semantic::SVRangeSelectExpressionOp,
-                           semantic::SVElementSelectExpressionOp>(operation);
-  };
   Operation *parent = op->getParentOp();
   if (isSelect(parent) && &parent->getRegion(0).front().front() == op)
     return value;
-  if (lvalue || !holdsContainer((*value).getType()))
+  // An index that is not constant ends the longest static prefix: a change in
+  // any of the arrays that it can select counts (11.5.3).
+  bool whole = holdsContainer((*value).getType());
+  if (!whole && !(infersProceduralSensitivity() && isSelect(op)))
     return value;
+  if (infersProceduralSensitivity()) {
+    FailureOr<bool> recorded = recordPrefixContainers(op, /*lowered=*/!whole);
+    if (failed(recorded))
+      return failure();
+    if (*recorded || !whole)
+      return value;
+  }
   auto captured = [&](Value reference) {
     return isProcessStorage(reference, function,
                             !observesImplicitSensitivity());
@@ -10001,10 +10177,13 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
   // Two reads of one dynamic array each watch it: wait on it once.
   Block *waitBlock = current;
   Operation *waitStart = current->empty() ? nullptr : &current->back();
-  bool waitsForReports = false;
+  bool waitsForReports = false, reports = false;
+  SmallVector<Value> eventHolders;
   SharedSelections selections(*this);
   for (Value dependency : implicitProcessDependencies) {
     auto managed = dependency.getDefiningOp<sim::SimManagedWatchOp>();
+    if (!managed && canHoldEvents(dependency.getType()))
+      eventHolders.push_back(dependency);
     if (!managed || writtenWhole(managed))
       continue;
     // Direct event-state watches also see expiry for continuous assignments.
@@ -10014,7 +10193,7 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
     FailureOr<Value> watch = rematerializeImplicitWatch(dependency);
     if (failed(watch)) {
       reportManagedWatchWhereMade(dependency, loopHeader, nullptr);
-      waitsForReports = true;
+      waitsForReports = reports = true;
       continue;
     }
     if (llvm::none_of(sensitivity, [&](Value watched) {
@@ -10023,6 +10202,7 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
         }))
       sensitivity.insert(*watch);
   }
+  waitsForReports |= !eventHolders.empty();
   // A net view selected inside a branch does not dominate the wait. Rebuild
   // its constant view chain from the capture at the wait point, and drop it
   // when the whole capture is already watched.
@@ -10135,7 +10315,6 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
   }
   // The runtime compares packed elements when their array changes. An
   // evaluator compares any other element.
-  bool observesElements = false;
   if (!waitsForReports && observers.empty() &&
       llvm::all_of(elements, [](const ContainerElement &element) {
         return element.width != 0;
@@ -10165,7 +10344,6 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
       if (failed(observe(element.reference, location, &element,
                          /*toBits=*/false)))
         return failure();
-      observesElements = true;
     }
   }
   warnOmission(sensitivity.empty() && convertedReads.empty() &&
@@ -10176,6 +10354,8 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
     for (Value read : convertedReads)
       if (failed(observe(read, function.getLoc(), nullptr, /*toBits=*/true)))
         return failure();
+    if (failed(reportEventsAtWait(eventHolders, reports)))
+      return failure();
     emitReportedReadsWait(sensitivity.getArrayRef(), loopHeader, observers,
                           initials);
     return success();

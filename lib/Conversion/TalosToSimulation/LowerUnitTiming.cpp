@@ -2560,6 +2560,20 @@ UnitLowering::emitCycleDelaySuspend(semantic::SVCycleDelayControlOp control,
   return success();
 }
 
+FailureOr<Value> UnitLowering::readElementAt(Value container, int64_t index,
+                                             Location location) {
+  Type element = sim::getContainerElement(container.getType());
+  Value offset = arith::ConstantIntOp::create(builder, location, index, 64);
+  auto array = dyn_cast<sim::AssocArrayType>(container.getType());
+  if (!array)
+    return readContainerElement(container, offset, element, location);
+  FailureOr<Value> key =
+      convert(offset, array.getKeyType(), true, location, array.getSignedKey());
+  if (failed(key))
+    return failure();
+  return loadAssocEntry(container, *key, element, location);
+}
+
 FailureOr<std::pair<Value, Value>>
 UnitLowering::observeArgument(Value reference, Location location,
                               const ContainerElement *select, bool toBits) {
@@ -2594,18 +2608,7 @@ UnitLowering::observeArgument(Value reference, Location location,
     if (!select || failed(value))
       return value;
     unit.recordContainerSizeRead(*value, location);
-    Type type = value->getType();
-    Type element = sim::getContainerElement(type);
-    Value offset =
-        arith::ConstantIntOp::create(unit.builder, location, select->key, 64);
-    auto array = dyn_cast<sim::AssocArrayType>(type);
-    if (!array)
-      return unit.readContainerElement(*value, offset, element, location);
-    FailureOr<Value> key = unit.convert(offset, array.getKeyType(), true,
-                                        location, array.getSignedKey());
-    if (failed(key))
-      return failure();
-    return unit.loadAssocEntry(*value, *key, element, location);
+    return unit.readElementAt(*value, select->key, location);
   };
   llvm::SetVector<Value> arrays;
   FailureOr<Value> latest = read(*this, reference, arrays);
@@ -2786,8 +2789,16 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
     waited.reserve(dependencies.size());
     Operation *waitStart = waitBlock->empty() ? nullptr : &waitBlock->back();
     SmallVector<Value> observers, initials;
-    SmallVector<Value> converted;
+    SmallVector<Value> converted, eventHolders;
     for (Value dependency : dependencies) {
+      // What recordHeldEvents adds is a value, and anything else is a watch, a
+      // variable or a net.
+      if (sim::getContainerElement(dependency.getType()) ||
+          isa<sim::UnpackedStructType, sim::UnpackedArrayType>(
+              dependency.getType())) {
+        eventHolders.push_back(dependency);
+        continue;
+      }
       // @* normally waits on the identifier. If every read of it selects
       // a two-state member, only the converted bits can change (7.3.1,
       // 9.4.2.2). Build the views here so they dominate the wait.
@@ -2836,7 +2847,10 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
           }))
         waited.push_back(*watch);
     }
-    if (!observers.empty() || llvm::any_of(waited, [](Value value) {
+    if (failed(reportEventsAtWait(eventHolders, /*reporting=*/false)))
+      return failure();
+    if (!observers.empty() || !eventHolders.empty() ||
+        llvm::any_of(waited, [](Value value) {
           auto watch = value.getDefiningOp<sim::SimManagedWatchOp>();
           return watch && watch.getKind() == sim::ManagedWatchKind::Event;
         })) {

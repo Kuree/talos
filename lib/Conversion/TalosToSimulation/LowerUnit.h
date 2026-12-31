@@ -1704,6 +1704,10 @@ private:
   /// The number of bits of an element of `array` that an element watch can
   /// compare, or 0.
   static uint64_t getWatchedElementWidth(::mlir::Type array);
+  /// Reads the element of `container` with an integral index or key.
+  ::mlir::FailureOr<::mlir::Value> readElementAt(::mlir::Value container,
+                                                 int64_t index,
+                                                 ::mlir::Location location);
   ::mlir::FailureOr<std::pair<::mlir::Value, ::mlir::Value>>
   observeArgument(::mlir::Value reference, ::mlir::Location location,
                   const ContainerElement *element = nullptr,
@@ -1751,12 +1755,36 @@ private:
   /// its longest static prefix for always_comb, and none behind a class handle
   /// or a virtual interface (9.2.2.2.1, 9.4.2.2, 25.9). `event` is what the
   /// operand selects now, if it is evaluated.
-  void recordNamedEvents(::mlir::Operation *operand, ::mlir::Value event);
+  ::mlir::LogicalResult recordNamedEvents(::mlir::Operation *operand,
+                                          ::mlir::Value event);
   /// Watches the triggers of the events in `storage`, or of those in the parts
   /// `windows` of it.
   void recordEventTriggers(::mlir::Value storage, ::mlir::Location location,
                            ::mlir::DenseI64ArrayAttr windows = {},
                            uint64_t offset = 0);
+  /// Watches the triggers of all events in `value`. How many it holds is known
+  /// only at the wait if it has a dynamic array: then `value` itself is the
+  /// dependency.
+  void recordHeldEvents(::mlir::Value value, ::mlir::Location location);
+  /// Reports each event in `value` to the wait that follows.
+  ::mlir::LogicalResult reportHeldEvents(::mlir::Value value,
+                                         ::mlir::Location location);
+  /// Selects each of `holders`, dependencies of recordHeldEvents, again and
+  /// reports its events. `reporting` says that the process has started to
+  /// report what it reads.
+  ::mlir::LogicalResult
+  reportEventsAtWait(::llvm::ArrayRef<::mlir::Value> holders, bool reporting);
+  /// Records the read of `variable`, which `name` names, through `select`
+  /// without evaluating anything: its longest static prefix for always_comb.
+  ::mlir::LogicalResult recordNamedRead(::mlir::Operation *select,
+                                        ::mlir::Operation *name,
+                                        ::mlir::Value variable);
+  /// Watches the dynamic arrays in the longest static prefix of `op`, which
+  /// change in place (9.2.2.2.1, 11.5.3). Returns false if `op` starts at no
+  /// variable that the process captures. A select that was lowered already
+  /// watches the array that it indexes itself: `lowered` leaves that out.
+  ::mlir::FailureOr<bool> recordPrefixContainers(::mlir::Operation *op,
+                                                 bool lowered = false);
   /// Record names without evaluating an untaken branch or a size query.
   ::mlir::LogicalResult recordUnevaluatedReads(::mlir::Operation *root);
   /// Whether sensitivity is being gathered for the implicit event expression

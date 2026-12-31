@@ -1118,6 +1118,18 @@ inline bool isClassReceiver(::mlir::Operation *op) {
   return (!call || call.getHasThisClass()) && children.front() == op;
 }
 
+/// Whether `op`, which can be null, selects a member, an element or a range.
+inline bool isSelect(::mlir::Operation *op) {
+  return ::mlir::isa_and_nonnull<semantic::SVMemberAccessExpressionOp,
+                                 semantic::SVElementSelectExpressionOp,
+                                 semantic::SVRangeSelectExpressionOp>(op);
+}
+/// Whether `op` is the object that the running method belongs to (8.11).
+inline bool namesOwnObject(::mlir::Operation *op) {
+  auto named = ::mlir::dyn_cast<semantic::SVNamedValueExpressionOp>(op);
+  return named && (named.getReferencedPath().ends_with(".this") ||
+                   named.getReferencedPath().ends_with("::this"));
+}
 /// Whether `op` is a virtual interface used only to reach a member.
 inline bool isVirtualReceiver(::mlir::Operation *op) {
   auto type = op->getAttrOfType<::mlir::TypeAttr>("semantic_type");
