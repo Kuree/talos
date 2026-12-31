@@ -323,58 +323,6 @@ FailureOr<Value> viewFourStateBits(OpBuilder &builder, Location location,
 
 } // namespace
 
-/// Whether `expression` selects from a concatenation or an assignment pattern.
-static bool selectsFromConcatenation(Operation *expression) {
-  bool selects = false;
-  while (isa<semantic::SVMemberAccessExpressionOp,
-             semantic::SVElementSelectExpressionOp,
-             semantic::SVRangeSelectExpressionOp>(expression)) {
-    if (!selectsPart(expression))
-      return false;
-    expression = getChildren(expression).front();
-    selects = true;
-  }
-  return selects &&
-         isa<semantic::SVConcatenationExpressionOp,
-             semantic::SVSimpleAssignmentPatternExpressionOp>(expression);
-}
-
-bool UnitLowering::hasNoDriver(Operation *target) {
-  if (!llvm::is_contained(
-          {sim::EntryKind::Continuous, sim::EntryKind::PortInitialize,
-           sim::EntryKind::PortInput, sim::EntryKind::PortOutput},
-          function.getEntryKind()))
-    return false;
-  while (isa<semantic::SVMemberAccessExpressionOp,
-             semantic::SVElementSelectExpressionOp,
-             semantic::SVRangeSelectExpressionOp>(target) &&
-         selectsPart(target))
-    target = getChildren(target).front();
-  auto path = target->getAttrOfType<StringAttr>("referenced_path");
-  auto node = target->getAttrOfType<IntegerAttr>("node_id");
-  if (!isa<semantic::SVNamedValueExpressionOp,
-           semantic::SVHierarchicalValueExpressionOp>(target) ||
-      !path || !node || nodeLvalues.contains(node.getValue().getZExtValue()))
-    return false;
-  // The net can have a binding for reads.
-  Value bound = lvalues.lookup(path.getValue());
-  if (bound && !isa<sim::NetType>(bound.getType()))
-    return false;
-  // Only a select leaves out an operand.
-  Operation *parent = target->getParentOp();
-  while (isa_and_present<semantic::SVMemberAccessExpressionOp,
-                         semantic::SVElementSelectExpressionOp,
-                         semantic::SVRangeSelectExpressionOp>(parent))
-    parent = parent->getParentOp();
-  while (isa_and_present<semantic::SVConcatenationExpressionOp,
-                         semantic::SVSimpleAssignmentPatternExpressionOp,
-                         semantic::SVAssignmentExpressionOp>(parent))
-    parent = parent->getParentOp();
-  return isa_and_present<semantic::SVMemberAccessExpressionOp,
-                         semantic::SVElementSelectExpressionOp,
-                         semantic::SVRangeSelectExpressionOp>(parent);
-}
-
 FailureOr<UnitLowering::CapturedLValue>
 UnitLowering::captureLValue(Operation *destination, Location location) {
   CapturedLValue captured;
@@ -382,30 +330,18 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
   FailureOr<Type> destinationType = getNormalizedSemanticType(destination);
   if (failed(destinationType))
     return failure();
-  // An operand without a driver gets no reference.
-  auto captureOperand = [&](Operation *operand) -> FailureOr<CapturedLValue> {
-    if (!hasNoDriver(operand))
-      return captureLValue(operand, location);
-    FailureOr<Type> type = getNormalizedSemanticType(operand);
-    if (failed(type))
-      return failure();
-    CapturedLValue undriven;
-    undriven.semanticNode = operand;
-    undriven.type = *type;
-    return undriven;
-  };
   if (auto storage = cov::get<cov::FieldStorageType>(destination))
     destinationType = storage.getValue();
   captured.type = *destinationType;
 
-  FailureOr<std::optional<int64_t>> receiverGroup =
-      cacheModportReceiver(destination);
-  if (failed(receiverGroup))
-    return failure();
-  llvm::scope_exit releaseReceiver([&] {
-    if (*receiverGroup)
-      modportReceivers.erase(**receiverGroup);
-  });
+  if (isModportAccess(destination)) {
+    ModportAccess binding;
+    if (failed(bindModport(destination, binding)))
+      return failure();
+    llvm::SaveAndRestore active(modport, &binding);
+    return captureLValue(getChildren(destination).back(), location);
+  }
+  Operation *aggregate = getSelectedAggregate(destination);
 
   if (auto field =
           dyn_cast<semantic::SVMemberAccessExpressionOp>(destination)) {
@@ -416,51 +352,69 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
       return std::move(**coverage);
   }
 
-  // IEEE 1800-2023 10.9: a left-hand assignment pattern is positional, and
-  // each member takes the corresponding element of the right-hand side. A
-  // packed pattern splits its value like a concatenation; an unpacked one
-  // assigns element by element.
-  if (isa<semantic::SVSimpleAssignmentPatternExpressionOp>(destination)) {
-    bool packed = sim::getPackedWidth(captured.type).has_value();
-    captured.kind = packed ? CapturedLValue::Kind::Concatenation
-                           : CapturedLValue::Kind::AggregateSlice;
-    for (Operation *element : getChildren(destination)) {
-      Operation *member = getCopyOutActual(element);
-      if (member == element) {
-        emitError(location)
-            << "left-hand assignment pattern member is not an lvalue";
-        return failure();
+  // Resolve the whole chain before asking for any references. A gate or
+  // module instance can name just one bit of a wider part-select (28.3.6,
+  // 23.3.3.5). There is no driver binding for the other operands.
+  bool selectsOperands = aggregate && aggregate != destination;
+  if (aggregate && sim::getPackedWidth(captured.type)) {
+    auto pieces = mapExpressionBits(destination);
+    if (!pieces.empty() && llvm::none_of(pieces, [&](const BitPiece &piece) {
+          return piece.variable || piece.operand == destination;
+        })) {
+      captured.kind = CapturedLValue::Kind::Concatenation;
+      for (const BitPiece &piece : pieces) {
+        if (!piece.width) {
+          // Even an unselected operand can need an index evaluation or
+          // a run-time check (11.3.5).
+          if (piece.operand &&
+              !isa<semantic::SVNamedValueExpressionOp,
+                   semantic::SVHierarchicalValueExpressionOp>(piece.operand) &&
+              !llvm::is_contained(
+                  {sim::EntryKind::Continuous, sim::EntryKind::PortInitialize,
+                   sim::EntryKind::PortInput, sim::EntryKind::PortOutput},
+                  function.getEntryKind()) &&
+              failed(captureLValue(piece.operand, location)))
+            return failure();
+          continue;
+        }
+        CapturedLValue part;
+        if (!piece.operand) {
+          part.kind = CapturedLValue::Kind::Missing;
+          part.type = piece.toBits ? Type(builder.getIntegerType(piece.width))
+                                   : bitType(captured.type, piece.width);
+        } else {
+          auto operand = captureLValue(piece.operand, location);
+          if (failed(operand))
+            return failure();
+          part = captureBits(std::move(*operand), piece.low, piece.width,
+                             location);
+        }
+        part.resultLow = piece.resultLow;
+        captured.children.push_back(std::move(part));
       }
-      FailureOr<CapturedLValue> target = captureOperand(member);
+      return captured;
+    }
+  }
+
+  // An unpacked pattern assigns whole elements in declaration order (10.9).
+  if (aggregate == destination) {
+    if (sim::getPackedWidth(captured.type))
+      return emitError(location) << "cannot assign to this packed expression",
+             failure();
+    captured.kind = CapturedLValue::Kind::AggregateSlice;
+    for (Operation *element : getChildren(destination)) {
+      Operation *operand = getCopyOutActual(element);
+      auto target = captureLValue(operand, location);
       if (failed(target))
         return failure();
       captured.children.push_back(std::move(*target));
     }
     if (captured.children.empty() ||
-        (!packed && captured.children.size() !=
-                        sim::getAggregateNumElements(captured.type))) {
-      emitError(location) << "left-hand assignment pattern does not match "
-                          << captured.type;
+        captured.children.size() != sim::getAggregateNumElements(captured.type))
       return failure();
-    }
     return captured;
   }
 
-  if (isa<semantic::SVConcatenationExpressionOp>(destination)) {
-    SmallVector<Operation *> children = getChildren(destination);
-    if (children.empty())
-      return failure();
-    captured.kind = CapturedLValue::Kind::Concatenation;
-    for (Operation *child : children) {
-      FailureOr<CapturedLValue> element = captureOperand(child);
-      if (failed(element))
-        return failure();
-      captured.children.push_back(std::move(*element));
-    }
-    return captured;
-  }
-
-  const bool selectsOperands = selectsFromConcatenation(destination);
   if (auto range = dyn_cast<semantic::SVRangeSelectExpressionOp>(destination)) {
     SmallVector<Operation *> selection = getChildren(destination);
     FailureOr<Type> baseType =
@@ -1300,6 +1254,8 @@ FailureOr<Value>
 UnitLowering::loadCapturedLValue(const CapturedLValue &destination,
                                  Location location) {
   switch (destination.kind) {
+  case CapturedLValue::Kind::Missing:
+    return createDefaultValue(builder, location, destination.type);
   case CapturedLValue::Kind::CovergroupOption:
     return loadCapturedCovergroupOption(destination, location);
   case CapturedLValue::Kind::StringValueCharacter: {
@@ -1578,55 +1534,7 @@ UnitLowering::loadCapturedLValue(const CapturedLValue &destination,
         return failure();
       inputs.push_back(*scalar);
     }
-    if (auto resultLogic = dyn_cast<sim::LogicType>(scalarResultType)) {
-      SmallVector<Value> logicInputs;
-      for (Value input : inputs) {
-        FailureOr<Value> logic = toLogic(input, location);
-        if (failed(logic))
-          return failure();
-        logicInputs.push_back(*logic);
-      }
-      Value result = sim::SimLogicConcatOp::create(builder, location,
-                                                   resultLogic, logicInputs);
-      return convert(result, destination.type, false, location,
-                     isSignedNode(destination.semanticNode));
-    }
-    auto resultInteger = dyn_cast<IntegerType>(scalarResultType);
-    if (!resultInteger)
-      return failure();
-    Value combined =
-        arith::ConstantOp::create(builder, location, resultInteger,
-                                  builder.getIntegerAttr(resultInteger, 0));
-    unsigned trailingWidth = resultInteger.getWidth();
-    for (Value input : inputs) {
-      // Operands with four states may form a value with two (10.9).
-      if (auto logic = dyn_cast<sim::LogicType>(input.getType())) {
-        FailureOr<Value> bits =
-            convert(input, builder.getIntegerType(logic.getWidth()),
-                    /*sourceSigned=*/false, location);
-        if (failed(bits))
-          return failure();
-        input = *bits;
-      }
-      auto inputInteger = dyn_cast<IntegerType>(input.getType());
-      if (!inputInteger || inputInteger.getWidth() > trailingWidth)
-        return failure();
-      trailingWidth -= inputInteger.getWidth();
-      FailureOr<Value> extended =
-          convert(input, resultInteger, false, location);
-      if (failed(extended))
-        return failure();
-      Value shifted = *extended;
-      if (trailingWidth) {
-        Value amount = arith::ConstantOp::create(
-            builder, location, resultInteger,
-            builder.getIntegerAttr(resultInteger, trailingWidth));
-        shifted = arith::ShLIOp::create(builder, location, shifted, amount);
-      }
-      combined = arith::OrIOp::create(builder, location, combined, shifted);
-    }
-    return convert(combined, destination.type, false, location,
-                   isSignedNode(destination.semanticNode));
+    return joinBits(inputs, destination.type, location);
   }
   }
   llvm_unreachable("unknown captured lvalue kind");
@@ -1637,6 +1545,8 @@ bool UnitLowering::haveSameCapturedStorage(const CapturedLValue &lhs,
   if (lhs.kind != rhs.kind)
     return false;
   switch (lhs.kind) {
+  case CapturedLValue::Kind::Missing:
+    return false;
   case CapturedLValue::Kind::Reference: {
     if (lhs.reference == rhs.reference)
       return true;
@@ -2782,105 +2692,73 @@ bool UnitLowering::isConcatenationSelection(const CapturedLValue &captured) {
          captured.children.front().kind == CapturedLValue::Kind::Concatenation;
 }
 
-FailureOr<SmallVector<UnitLowering::SelectedPart>>
-UnitLowering::splitConcatenationSelection(const CapturedLValue &selection,
-                                          Location location) {
-  const CapturedLValue &concatenation = selection.children.front();
-  std::optional<unsigned> width = sim::getPackedWidth(selection.type);
-  std::optional<unsigned> total = sim::getPackedWidth(concatenation.type);
-  if (!width || !total)
-    return failure();
-  // The type of `width` bits of an operand, which has two or four states.
-  auto bitsOf = [&](const CapturedLValue &operand, unsigned width) -> Type {
-    if (isa<sim::LogicType>(sim::getPackedScalarType(operand.type)))
-      return sim::LogicType::get(function.getContext(), width);
-    return builder.getIntegerType(width);
-  };
-  std::optional<int64_t> low = selection.index
-                                   ? getConstantIndex(selection.index)
-                                   : std::optional<int64_t>(selection.lowBit);
-  if (low)
-    *low -= selection.padding;
-
-  SmallVector<SelectedPart> parts;
-  int64_t base = *total;
-  for (const CapturedLValue &operand : concatenation.children) {
-    std::optional<unsigned> operandWidth = sim::getPackedWidth(operand.type);
-    if (!operandWidth || *operandWidth > base)
-      return emitError(location) << "assignment to a part of this "
-                                    "concatenation is not supported",
-             failure();
-    // The operand holds the bits [base, base + operandWidth).
-    base -= *operandWidth;
-    CapturedLValue part;
-    part.semanticNode = selection.semanticNode;
-    if (!low) {
-      // The other operands are outside of the value that the select names.
-      part.kind = CapturedLValue::Kind::PackedValueSlice;
-      part.type = bitsOf(operand, *width);
-      part.index = selection.index;
-      part.padding = selection.padding + base;
-      part.children.push_back(operand);
-      parts.push_back({std::move(part), 0, *width});
-      continue;
-    }
-
-    int64_t first = std::max(*low, base);
-    int64_t end = std::min(*low + int64_t(*width), base + *operandWidth);
-    if (first >= end)
-      continue;
-    if (operand.kind == CapturedLValue::Kind::Reference && !operand.reference)
-      return emitError(location) << "assignment to a part of this "
-                                    "concatenation is not supported",
-             failure();
-    unsigned partWidth = end - first;
-    unsigned sourceLow = first - *low;
-    if (partWidth == *operandWidth) {
-      parts.push_back({operand, sourceLow, partWidth});
-      continue;
-    }
-    part.type = bitsOf(operand, partWidth);
-    if (operand.kind == CapturedLValue::Kind::Reference &&
-        isa<sim::RefType>(operand.reference.getType())) {
-      part.reference = sim::SimRefExtractOp::create(
-          builder, location,
-          sim::RefType::get(function.getContext(), part.type),
-          operand.reference, builder.getI64IntegerAttr(first - base));
-    } else if (operand.kind == CapturedLValue::Kind::Reference &&
-               isa<sim::DriverType>(operand.reference.getType())) {
-      part.reference = sim::SimDriverExtractOp::create(
-          builder, location,
-          sim::DriverType::get(function.getContext(), part.type),
-          operand.reference, first - base);
-    } else {
-      part.kind = CapturedLValue::Kind::PackedValueSlice;
-      part.lowBit = first - base;
-      part.children.push_back(operand);
-    }
-    parts.push_back({std::move(part), sourceLow, partWidth});
-  }
-  return parts;
+Type UnitLowering::bitType(Type type, unsigned width) {
+  if (isFourStatePacked(type))
+    return sim::LogicType::get(function.getContext(), width);
+  return builder.getIntegerType(width);
 }
 
-FailureOr<UnitLowering::CapturedLValue>
+UnitLowering::CapturedLValue UnitLowering::captureBits(CapturedLValue operand,
+                                                       uint64_t low,
+                                                       unsigned width,
+                                                       Location location) {
+  if (!low && sim::getPackedWidth(operand.type) == width)
+    return operand;
+  CapturedLValue part;
+  part.semanticNode = operand.semanticNode;
+  part.type = bitType(operand.type, width);
+  if (operand.kind == CapturedLValue::Kind::Concatenation) {
+    part.lowBit = low;
+    return selectCapturedPart(std::move(part), std::move(operand), location);
+  }
+  if (operand.kind == CapturedLValue::Kind::Missing) {
+    part.kind = operand.kind;
+  } else if (operand.kind == CapturedLValue::Kind::Reference &&
+             operand.reference &&
+             isa<sim::RefType>(operand.reference.getType())) {
+    part.reference = sim::SimRefExtractOp::create(
+        builder, location, sim::RefType::get(function.getContext(), part.type),
+        operand.reference, builder.getI64IntegerAttr(low));
+  } else if (operand.kind == CapturedLValue::Kind::Reference &&
+             operand.reference &&
+             isa<sim::DriverType>(operand.reference.getType())) {
+    part.reference = sim::SimDriverExtractOp::create(
+        builder, location,
+        sim::DriverType::get(function.getContext(), part.type),
+        operand.reference, low);
+  } else {
+    part.kind = CapturedLValue::Kind::PackedValueSlice;
+    part.lowBit = low;
+    part.children.push_back(std::move(operand));
+  }
+  return part;
+}
+
+UnitLowering::CapturedLValue
 UnitLowering::selectCapturedPart(CapturedLValue selection, CapturedLValue base,
                                  Location location) {
-  selection.kind = CapturedLValue::Kind::PackedValueSlice;
+  using Kind = CapturedLValue::Kind;
   selection.children.clear();
-  // Name the operands that a constant select of a concatenation leaves.
-  if (isConcatenationSelection(base) && !base.index) {
-    auto parts = splitConcatenationSelection(base, location);
-    if (failed(parts))
-      return failure();
-    CapturedLValue selected;
-    selected.kind = CapturedLValue::Kind::Concatenation;
-    selected.semanticNode = base.semanticNode;
-    selected.type = sim::getPackedScalarType(base.type);
-    for (SelectedPart &part : *parts)
-      selected.children.push_back(std::move(part.target));
-    base = std::move(selected);
+  if (!selection.index && !selection.padding &&
+      base.kind == Kind::Concatenation) {
+    selection.kind = Kind::Concatenation;
+    for (CapturedLValue &operand : base.children) {
+      BitPiece piece =
+          selectBitsOf(operand.semanticNode, operand.resultLow,
+                       *sim::getPackedWidth(operand.type), selection.lowBit,
+                       *sim::getPackedWidth(selection.type));
+      if (!piece.width)
+        continue;
+      CapturedLValue part =
+          captureBits(std::move(operand), piece.low, piece.width, location);
+      part.resultLow = piece.resultLow;
+      selection.children.push_back(std::move(part));
+    }
+    selection.lowBit = 0;
+  } else {
+    selection.kind = Kind::PackedValueSlice;
+    selection.children.push_back(std::move(base));
   }
-  selection.children.push_back(std::move(base));
   return selection;
 }
 
@@ -2917,6 +2795,7 @@ UnitLowering::selectOperand(const CapturedLValue &destination,
   using Kind = CapturedLValue::Kind;
   if (&destination == level) {
     CapturedLValue operand = level->children.front().children[ordinal];
+    operand.resultLow = 0;
     // Keep the type of the element, which can differ from that of the operand.
     if (operand.type == level->type || !sim::getPackedWidth(level->type))
       return operand;
@@ -2988,8 +2867,7 @@ LogicalResult UnitLowering::writeIndexedOperand(
                      ? array.getLeft() - int64_t(ordinal)
                      : array.getLeft() + int64_t(ordinal);
     else
-      position =
-          int64_t(count - 1 - ordinal) * *sim::getPackedWidth(level.type);
+      position = pattern.children[ordinal].resultLow;
     if (!array && !llvm::isUIntN(integer.getWidth(), position))
       continue;
     Value expected = arith::ConstantOp::create(
@@ -3156,6 +3034,8 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
     }
   }
   switch (destination.kind) {
+  case CapturedLValue::Kind::Missing:
+    return success();
   case CapturedLValue::Kind::CovergroupOption:
     if (nonblocking) {
       auto converted = convert(value, destination.type, sourceSigned, location,
@@ -3995,14 +3875,22 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
       // is made (IEEE 1800-2023 10.4.2), and always_comb still waits for them
       // where a constant select leaves them out (9.2.2.2.1, 11.5.3). So write
       // only the parts of the operands.
-      auto parts = splitConcatenationSelection(destination, location);
-      if (failed(parts))
-        return failure();
-      for (SelectedPart &part : *parts) {
-        Value bits = extractScalarBits(*replacement, part.sourceLow, part.width,
-                                       location);
-        if (failed(writeCapturedLValue(part.target, bits,
-                                       /*sourceSigned=*/false, nonblocking,
+      for (const CapturedLValue &operand :
+           destination.children.front().children) {
+        if (operand.kind == CapturedLValue::Kind::Missing)
+          continue;
+        // The dynamic address counts from the low end of the entire
+        // expression. Padding by resultLow makes it relative to this piece.
+        CapturedLValue part;
+        part.kind = CapturedLValue::Kind::PackedValueSlice;
+        part.semanticNode = destination.semanticNode;
+        part.type =
+            bitType(operand.type, *sim::getPackedWidth(destination.type));
+        part.index = destination.index;
+        part.lowBit = destination.lowBit;
+        part.padding = destination.padding + operand.resultLow;
+        part.children.push_back(operand);
+        if (failed(writeCapturedLValue(part, *replacement, false, nonblocking,
                                        location, delay)))
           return failure();
       }
@@ -4986,46 +4874,15 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
     FailureOr<Value> scalar = toPackedScalar(*converted, location);
     if (failed(scalar))
       return failure();
-    std::optional<unsigned> totalWidth =
-        sim::getPackedWidth((*scalar).getType());
-    if (!totalWidth)
-      return failure();
-    uint64_t trailing = *totalWidth;
     for (auto [childIndex, child] : llvm::enumerate(destination.children)) {
+      if (child.kind == CapturedLValue::Kind::Missing)
+        continue;
       propagatePreviousContainers(destination.children, childIndex);
-      std::optional<unsigned> childWidth = sim::getPackedWidth(child.type);
-      if (!childWidth || *childWidth > trailing) {
-        emitError(location) << "concatenation lvalue width is inconsistent";
-        return failure();
-      }
-      trailing -= *childWidth;
-      Value part;
-      if (isa<sim::LogicType>((*scalar).getType())) {
-        auto selected = sim::LogicType::get(function.getContext(), *childWidth);
-        part =
-            sim::SimLogicExtractOp::create(builder, location, selected, *scalar,
-                                           builder.getI64IntegerAttr(trailing));
-      } else {
-        auto integer = dyn_cast<IntegerType>((*scalar).getType());
-        if (!integer)
-          return failure();
-        Value amount = arith::ConstantOp::create(
-            builder, location, integer,
-            builder.getIntegerAttr(integer, trailing));
-        Value shifted =
-            arith::ShRUIOp::create(builder, location, *scalar, amount);
-        auto selected = IntegerType::get(function.getContext(), *childWidth);
-        part = selected == integer ? shifted
-                                   : Value(arith::TruncIOp::create(
-                                         builder, location, selected, shifted));
-      }
+      Value part = extractScalarBits(
+          *scalar, child.resultLow, *sim::getPackedWidth(child.type), location);
       if (failed(writeCapturedLValue(child, part, false, nonblocking, location,
                                      delay)))
         return failure();
-    }
-    if (trailing != 0) {
-      emitError(location) << "concatenation lvalue does not consume its value";
-      return failure();
     }
     return success();
   }
@@ -5200,6 +5057,8 @@ FailureOr<Value> UnitLowering::lowerWriteTarget(Operation *destination) {
 }
 
 bool UnitLowering::hasReference(Operation *destination) {
+  if (isModportAccess(destination))
+    return hasReference(getChildren(destination).back());
   if (isa<semantic::SVConcatenationExpressionOp,
           semantic::SVSimpleAssignmentPatternExpressionOp>(destination))
     return false;
@@ -5356,46 +5215,18 @@ LogicalResult UnitLowering::emitCapturedClockingOutputDrive(
   FailureOr<Value> scalar = succeeded(converted)
                                 ? toPackedScalar(*converted, location)
                                 : FailureOr<Value>(failure());
-  std::optional<unsigned> totalWidth =
-      succeeded(scalar) ? sim::getPackedWidth((*scalar).getType())
-                        : std::nullopt;
-  if (failed(scalar) || !totalWidth)
+  if (failed(scalar))
     return failure();
-  uint64_t trailing = *totalWidth;
   for (CapturedLValue &child : target.children) {
-    std::optional<unsigned> childWidth = sim::getPackedWidth(child.type);
-    if (!childWidth || *childWidth > trailing)
-      return emitError(location)
-             << "clocking output concatenation width is inconsistent";
-    trailing -= *childWidth;
-    Value part;
-    if (auto logic = dyn_cast<sim::LogicType>((*scalar).getType())) {
-      part = sim::SimLogicExtractOp::create(
-          builder, location,
-          sim::LogicType::get(function.getContext(), *childWidth), *scalar,
-          builder.getI64IntegerAttr(trailing));
-    } else {
-      auto integer = dyn_cast<IntegerType>((*scalar).getType());
-      if (!integer)
-        return failure();
-      Value amount =
-          arith::ConstantOp::create(builder, location, integer,
-                                    builder.getIntegerAttr(integer, trailing));
-      Value shifted =
-          arith::ShRUIOp::create(builder, location, *scalar, amount);
-      Type selected = builder.getIntegerType(*childWidth);
-      part = selected == integer ? shifted
-                                 : Value(arith::TruncIOp::create(
-                                       builder, location, selected, shifted));
-    }
+    if (child.kind == CapturedLValue::Kind::Missing)
+      continue;
+    Value part = extractScalarBits(*scalar, child.resultLow,
+                                   *sim::getPackedWidth(child.type), location);
     if (failed(emitCapturedClockingOutputDrive(destination, child, clock, part,
                                                location, cycleDelay,
                                                edgeSkewClock, component)))
       return failure();
   }
-  if (trailing)
-    return emitError(location)
-           << "clocking output concatenation does not consume its value";
   return success();
 }
 
@@ -5622,12 +5453,10 @@ LogicalResult UnitLowering::lowerStaticClockingOutputAssignment(
     auto drive = [&](auto &self, CapturedLValue &part,
                      uint64_t offset) -> LogicalResult {
       if (selection && part.kind == CapturedLValue::Kind::Concatenation) {
-        uint64_t end = offset + *sim::getPackedWidth(part.type);
-        for (auto &child : part.children) {
-          end -= *sim::getPackedWidth(child.type);
-          if (failed(self(self, child, end)))
+        for (auto &child : part.children)
+          if (child.kind != CapturedLValue::Kind::Missing &&
+              failed(self(self, child, offset + child.resultLow)))
             return failure();
-        }
         return success();
       }
       if (selection && part.kind == CapturedLValue::Kind::Reference) {
@@ -6776,14 +6605,6 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
     semantic::SVAssignmentExpressionOp assignment, Operation *control,
     bool nonblocking) {
   Location location = getSemanticLocation(destination);
-  FailureOr<std::optional<int64_t>> receiverGroup =
-      cacheModportReceiver(destination);
-  if (failed(receiverGroup))
-    return failure();
-  llvm::scope_exit releaseReceiver([&] {
-    if (*receiverGroup)
-      modportReceivers.erase(**receiverGroup);
-  });
   ArrayRef<int64_t> withFlags = destination.getStreamWithFlags();
   SmallVector<Operation *> inventory = getChildren(destination);
   size_t withCount = llvm::count(withFlags, int64_t{1});
@@ -8806,17 +8627,7 @@ UnitLowering::lowerAssignment(semantic::SVAssignmentExpressionOp op) {
           if (failed(self(self, child)))
             return failure();
       } else if (isConcatenationSelection(target)) {
-        auto parts = splitConcatenationSelection(target, location);
-        if (failed(parts))
-          return failure();
-        for (const SelectedPart &part : *parts) {
-          // A variable index can select any bit of the operand.
-          bool variable =
-              part.target.index && !isConcatenationSelection(part.target);
-          if (failed(self(self, variable ? part.target.children.front()
-                                         : part.target)))
-            return failure();
-        }
+        return self(self, target.children.front());
       }
       return success();
     };

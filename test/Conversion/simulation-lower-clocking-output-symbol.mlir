@@ -19,9 +19,10 @@
 // CHECK: simulation.code_unit.decl {{.*}} in 1 fork hierarchy "unit_0.$clocking_output.22.2"
 // CHECK-NEXT: simulation.func private @unit_0.$clocking_output.22.2(
 // CHECK-LABEL: simulation.func private @unit_0(
-// CHECK-COUNT-2: simulation.ref.subelement
-// CHECK: simulation.spawn @unit_0.$clocking_output.22.1
-// CHECK: simulation.spawn @unit_0.$clocking_output.22.2
+// CHECK: %[[A:.*]] = simulation.ref.extract %arg2 from 0
+// CHECK: %[[B:.*]] = simulation.ref.extract %arg3 from 1
+// CHECK: simulation.spawn @unit_0.$clocking_output.22.1(%arg0, %[[A]],
+// CHECK: simulation.spawn @unit_0.$clocking_output.22.2(%arg0, %[[B]],
 
 #loc = loc("clocking.sv":1:1)
 #loc1 = loc("clocking.sv":2:1)

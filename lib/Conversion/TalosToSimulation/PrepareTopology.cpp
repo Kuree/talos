@@ -137,116 +137,29 @@ FailureOr<StaticStorageView> getStaticStorageView(Operation *expression) {
     return failure();
   if (children.size() < 2)
     return failure();
-  // Any constant expression may be an index, such as a literal, a parameter or
-  // a genvar (IEEE 1800-2023 11.2.1).
-  auto constantIndex = [](Operation *index) -> std::optional<int64_t> {
-    std::optional<StringRef> spelling = getConstantSpelling(index);
-    if (!spelling)
-      return std::nullopt;
-    FailureOr<ParsedConstant> parsed =
-        parseSVInteger(*spelling, 64, getSemanticLocation(index));
-    if (failed(parsed) || !parsed->unknown.isZero())
-      return std::nullopt;
-    return parsed->value.getSExtValue();
-  };
-  std::optional<int64_t> firstIndex = constantIndex(children[1]);
-  if (!firstIndex)
-    return failure();
-  int64_t first = *firstIndex;
-  auto semanticType =
-      children.front()->getAttrOfType<TypeAttr>("semantic_type");
-  if (!semanticType)
-    return failure();
-
-  if (auto unpacked = dyn_cast<semantic::RangedUnpackedArrayType>(
-          semanticType.getValue())) {
+  // A fixed view needs the entire select to be in range (11.5.1).
+  // A partial one is expanded and retains its missing pieces.
+  if (auto array = dyn_cast<sim::UnpackedArrayType>(base->viewType)) {
     if (!element || base->packedOffset != 0)
       return failure();
-    llvm::APInt left(65, static_cast<uint64_t>(unpacked.getLeft()), true);
-    llvm::APInt selected(65, static_cast<uint64_t>(first), true);
-    llvm::APInt ordinal = unpacked.getLeft() >= unpacked.getRight()
-                              ? left - selected
-                              : selected - left;
-    if (ordinal.isNegative() ||
-        ordinal.ugt(llvm::APInt(65, std::numeric_limits<unsigned>::max())))
+    auto first = getConstantElement(expression, array, *resultType);
+    if (!first)
       return failure();
-    auto subelement = sim::getAggregateProvenanceSubelement(
-        base->viewType, static_cast<unsigned>(ordinal.getZExtValue()));
-    if (!subelement || subelement->first > UINT64_MAX - base->offset)
+    auto part = sim::getAggregateProvenanceSubelement(array, *first);
+    if (!part || part->first > UINT64_MAX - base->offset)
       return failure();
-    base->offset += subelement->first;
-    base->indices.push_back(static_cast<unsigned>(ordinal.getZExtValue()));
-    base->viewType = *resultType;
-    base->semanticType = resultSemanticType.getValue();
-    base->typedefLayers =
-        expression->getAttrOfType<ArrayAttr>(vpiTypedefLayersAttrName);
+    base->offset += part->first;
+    base->indices.push_back(*first);
     base->aggregateType = *resultType;
-    return *base;
-  }
-
-  // The offsets of a packed select count bits: an element of a packed array has
-  // as many as its type, and an indexed part-select names its first index and
-  // the number of its elements (IEEE 1800-2023 7.4.6, 11.5.1).
-  int64_t right;
-  bool descending;
-  if (auto integral =
-          dyn_cast<semantic::IntegralType>(semanticType.getValue())) {
-    right = integral.getRight();
-    descending = integral.getLeft() >= integral.getRight();
-  } else if (auto packed = dyn_cast<semantic::RangedPackedArrayType>(
-                 semanticType.getValue())) {
-    right = packed.getRight();
-    descending = packed.getLeft() >= packed.getRight();
   } else {
-    return failure();
+    auto bounds = getStaticSelectWindow(
+        expression, SelectTypes{base->viewType, *resultType}, getConstantIndex);
+    if (!bounds || bounds->first > UINT64_MAX - base->offset ||
+        bounds->first > UINT64_MAX - base->packedOffset)
+      return failure();
+    base->offset += bounds->first;
+    base->packedOffset += bounds->first;
   }
-  int64_t second = first;
-  uint64_t count = 1;
-  if (!element) {
-    if (children.size() < 3)
-      return failure();
-    std::optional<int64_t> bound = constantIndex(children[2]);
-    if (!bound)
-      return failure();
-    second = *bound;
-    semantic::SVRangeSelectionKind kind =
-        cast<semantic::SVRangeSelectExpressionOp>(expression)
-            .getSelectionKind();
-    if (kind != semantic::SVRangeSelectionKind::Simple) {
-      bool up = kind == semantic::SVRangeSelectionKind::IndexedUp;
-      if (second <= 0 || (up ? llvm::AddOverflow(first, second - 1, second)
-                             : llvm::SubOverflow(first, second - 1, second)))
-        return failure();
-    }
-    count = llvm::AbsoluteDifference(first, second);
-    if (count == UINT64_MAX)
-      return failure();
-    ++count;
-  }
-  auto physical = [&](int64_t index) -> std::optional<uint64_t> {
-    llvm::APInt selected(65, static_cast<uint64_t>(index), true);
-    llvm::APInt boundary(65, static_cast<uint64_t>(right), true);
-    llvm::APInt offset = descending ? selected - boundary : boundary - selected;
-    if (offset.isNegative() || offset.getActiveBits() > 64)
-      return std::nullopt;
-    return offset.getZExtValue();
-  };
-  std::optional<uint64_t> low = physical(first), other = physical(second);
-  std::optional<unsigned> width = sim::getPackedWidth(*resultType);
-  std::optional<unsigned> baseWidth = sim::getPackedWidth(base->viewType);
-  if (!low || !other || !width || !baseWidth || *width % count != 0)
-    return failure();
-  // A select that is partly out of range has no storage for some of its bits.
-  low = std::min(*low, *other);
-  uint64_t stride = *width / count;
-  if (*width > *baseWidth || *low > (*baseWidth - *width) / stride)
-    return failure();
-  *low *= stride;
-  if (*low > UINT64_MAX - base->offset ||
-      *low > UINT64_MAX - base->packedOffset)
-    return failure();
-  base->offset += *low;
-  base->packedOffset += *low;
   base->viewType = *resultType;
   base->semanticType = resultSemanticType.getValue();
   base->typedefLayers =
@@ -369,20 +282,19 @@ getSelectedElements(Operation *select, Operation *pattern) {
   if (failed(type) || failed(selected))
     return std::nullopt;
   SmallVector<Operation *> elements = getChildren(pattern);
-  if (std::optional<unsigned> low = sim::getPackedWidth(*type)) {
-    auto window = getStaticSelectWindow(select);
-    if (!window)
-      return std::nullopt;
-    for (auto [ordinal, element] : llvm::enumerate(elements)) {
-      FailureOr<Type> operand =
-          queryNormalizedSemanticType(getPatternOperand(element));
-      std::optional<unsigned> width =
-          succeeded(operand) ? sim::getPackedWidth(*operand) : std::nullopt;
-      if (!width || *width > *low)
+  if (sim::getPackedWidth(*type)) {
+    // A whole operand with the same type can also serve directly as an
+    // output argument. Keep the select for any other packed destination.
+    for (const BitPiece &piece : mapExpressionBits(select)) {
+      if (!piece.width)
+        continue;
+      if (!piece.operand || piece.low ||
+          piece.width != sim::getPackedWidth(*selected))
         return std::nullopt;
-      *low -= *width;
-      if (window->first == *low && window->second == *width)
-        return std::pair(unsigned(ordinal), 1u);
+      for (auto [ordinal, element] : llvm::enumerate(elements))
+        if (getPatternOperand(element) == piece.operand)
+          return std::pair(unsigned(ordinal), 1u);
+      return std::nullopt;
     }
     return std::nullopt;
   }
@@ -415,7 +327,7 @@ getSelectedElements(Operation *select, Operation *pattern) {
 /// the operand of this member (IEEE 1800-2023 10.9, 25.5.4). `findSymbol` finds
 /// the symbol that an expression names.
 static void
-selectPatternOperands(Operation *pattern, SemanticOpFactory &factory,
+selectPatternOperands(Operation *&pattern,
                       llvm::function_ref<Operation *(Operation *)> findSymbol) {
   while (isa<semantic::SVSimpleAssignmentPatternExpressionOp>(pattern)) {
     Operation *select = pattern->getParentOp();
@@ -445,51 +357,25 @@ selectPatternOperands(Operation *pattern, SemanticOpFactory &factory,
         return;
       if (*operandType != *type ||
           operand->getAttr("is_signed") != select->getAttr("is_signed")) {
-        // A pattern of one operand keeps the type of the member for further
-        // selects and operators.
+        // An unpacked element may present a vector as a packed structure.
+        // Keep the selected type for further selects and arithmetic (10.9).
         if (!sim::getPackedWidth(*type) ||
             sim::getPackedWidth(*type) != sim::getPackedWidth(*operandType))
           return;
-        OpBuilder builder(select);
-        SmallVector<NamedAttribute> attributes;
-        for (StringRef name : {"is_signed", "semantic_type"})
-          if (Attribute value = select->getAttr(name))
-            attributes.push_back(builder.getNamedAttr(name, value));
-        for (StringRef name : sourceAttributes)
-          if (Attribute value = select->getAttr(name))
-            attributes.push_back(builder.getNamedAttr(name, value));
-        Operation *member = factory.create(
-            builder, select->getLoc(),
-            semantic::SVSimpleAssignmentPatternExpressionOp::getOperationName(),
-            attributes);
-        Block &block = member->getRegion(0).front();
-        elements[first]->moveBefore(&block, block.end());
-        if (auto group =
-                pattern->getAttrOfType<IntegerAttr>(modportReceiverGroupAttrName)) {
-          member->walk([&](Operation *nested) {
-            if (nested->getAttr(modportReceiverMemberAttrName) == group)
-              nested->removeAttr(modportReceiverMemberAttrName);
-          });
-        }
+        for (auto [ordinal, element] : llvm::enumerate(elements))
+          if (ordinal != first)
+            element->erase();
+        pattern->setAttr("semantic_type", select->getAttr("semantic_type"));
+        if (Attribute sign = select->getAttr("is_signed"))
+          pattern->setAttr("is_signed", sign);
+        else
+          pattern->removeAttr("is_signed");
+        pattern->moveBefore(select);
         select->erase();
         return;
       }
-      IntegerAttr group =
-          pattern->getAttrOfType<IntegerAttr>(modportReceiverGroupAttrName);
       operand->moveBefore(select);
       select->erase();
-      if (group) {
-        SmallVector<Operation *> remaining;
-        operand->walk([&](Operation *nested) {
-          if (nested->getAttr(modportReceiverMemberAttrName) == group)
-            remaining.push_back(nested);
-        });
-        if (remaining.size() > 1 &&
-            !operand->hasAttr(modportReceiverGroupAttrName))
-          operand->setAttr(modportReceiverGroupAttrName, group);
-        else if (remaining.size() == 1)
-          remaining.front()->removeAttr(modportReceiverMemberAttrName);
-      }
       pattern = operand;
       continue;
     }
@@ -497,19 +383,6 @@ selectPatternOperands(Operation *pattern, SemanticOpFactory &factory,
     for (auto [ordinal, element] : llvm::enumerate(elements))
       if (ordinal < first || ordinal >= first + count)
         element->erase();
-    if (auto group =
-            pattern->getAttrOfType<IntegerAttr>(modportReceiverGroupAttrName)) {
-      SmallVector<Operation *> remaining;
-      pattern->walk([&](Operation *nested) {
-        if (nested->getAttr(modportReceiverMemberAttrName) == group)
-          remaining.push_back(nested);
-      });
-      if (remaining.size() <= 1) {
-        pattern->removeAttr(modportReceiverGroupAttrName);
-        for (Operation *access : remaining)
-          access->removeAttr(modportReceiverMemberAttrName);
-      }
-    }
     pattern->setAttr("semantic_type", select->getAttr("semantic_type"));
     pattern->moveBefore(select);
     select->erase();
@@ -575,8 +448,6 @@ LogicalResult expandModportExpressions(ModuleOp module) {
   });
 
   SemanticOpFactory factory(module);
-  SmallVector<Operation *> patterns;
-  int64_t nextReceiverGroup = 1;
   for (Operation *use : uses) {
     semantic::SVModportPortSymbolOp port = referencedPort(use);
     Operation *interfaceBody = port->getParentOp()->getParentOp();
@@ -596,16 +467,18 @@ LogicalResult expandModportExpressions(ModuleOp module) {
     SmallVector<Operation *> receiverChildren =
         member ? getChildren(member) : SmallVector<Operation *>{};
     if (member && receiverChildren.size() != 1)
-      return use->emitError("virtual interface modport expression access has "
-                            "no single receiver");
+      return use->emitError(
+          "expected a virtual interface before the port name");
     SmallVector<Operation *> items;
     if (member)
       expanded->walk([&](Operation *nested) {
         if (isa<semantic::SVNamedValueExpressionOp,
                 semantic::SVHierarchicalValueExpressionOp>(nested))
           items.push_back(nested);
+        if (auto call = dyn_cast<semantic::SVCallExpressionOp>(nested);
+            call && !call.getIsSystemCall() && !call.getHasThisClass())
+          items.push_back(nested);
       });
-    SmallVector<Operation *> accesses;
     for (Operation *item : items) {
       Operation *symbol = referencedSymbol(item);
       // A parameter is the same in every instance that the handle can hold.
@@ -615,8 +488,31 @@ LogicalResult expandModportExpressions(ModuleOp module) {
         continue;
       auto name = symbol->getAttrOfType<StringAttr>("name");
       if (symbol->getParentOp() != interfaceBody || !name)
-        return use->emitError("virtual interface modport expression may only "
-                              "name items declared directly in the interface");
+        return use->emitError("modport expression must name items declared "
+                              "directly in the interface");
+      // The typed placeholder refers to the receiver of the enclosing
+      // access. Keep its expression, including any index, in one place.
+      auto addReceiver = [&](Operation *access, Type type) {
+        auto at = OpBuilder::atBlockBegin(&access->getRegion(0).front());
+        factory.create(
+            at, access->getLoc(),
+            semantic::SVEmptyArgumentExpressionOp::getOperationName(),
+            {builder.getNamedAttr("semantic_type", TypeAttr::get(type))});
+      };
+      auto receiver = cast<semantic::VirtualInterfaceType>(
+          receiverChildren.front()
+              ->getAttrOfType<TypeAttr>("semantic_type")
+              .getValue());
+      if (auto call = dyn_cast<semantic::SVCallExpressionOp>(item)) {
+        // This call is inside the interface's own expression, so the
+        // function is visible without an import in the modport (25.5.4).
+        auto local = semantic::VirtualInterfaceType::get(
+            builder.getContext(), receiver.getInterfaceName(),
+            builder.getStringAttr(""));
+        call.setHasThisClass(true);
+        addReceiver(call, local);
+        continue;
+      }
       OpBuilder itemBuilder(item);
       SmallVector<NamedAttribute> attributes{itemBuilder.getNamedAttr(
           "member_name",
@@ -637,40 +533,43 @@ LogicalResult expandModportExpressions(ModuleOp module) {
       Operation *access = factory.create(
           itemBuilder, item->getLoc(),
           semantic::SVMemberAccessExpressionOp::getOperationName(), attributes);
-      OpBuilder receiverBuilder =
-          OpBuilder::atBlockEnd(&access->getRegion(0).front());
-      factory.renumber(receiverBuilder.clone(*receiverChildren.front()));
-      accesses.push_back(access);
+      addReceiver(access, receiver);
+      if (item == expanded)
+        expanded = access;
       item->erase();
     }
-    // Evaluate the virtual-interface receiver once for the whole modport
-    // expression when multiple items select from it (IEEE 1800-2023 11.3.5,
-    // 25.5.4).
-    if (accesses.size() > 1) {
-      IntegerAttr group = builder.getI64IntegerAttr(nextReceiverGroup++);
-      expanded->setAttr(modportReceiverGroupAttrName, group);
-      for (Operation *access : accesses)
-        access->setAttr(modportReceiverMemberAttrName, group);
+    use->remove();
+    if (isa<semantic::SVSimpleAssignmentPatternExpressionOp>(expanded)) {
+      if (isWriteTarget(expanded)) {
+        selectPatternOperands(expanded, referencedSymbol);
+      } else {
+        // Read the values of the operands of an output pattern.
+        SmallVector<Operation *> elements;
+        expanded->walk(
+            [&](semantic::SVSimpleAssignmentPatternExpressionOp nested) {
+              llvm::append_range(elements, getChildren(nested));
+            });
+        for (Operation *element : elements)
+          if (Operation *operand = getPatternOperand(element);
+              operand != element) {
+            operand->moveBefore(element);
+            element->erase();
+          }
+      }
     }
-    use->erase();
-    if (isa<semantic::SVSimpleAssignmentPatternExpressionOp>(expanded))
-      patterns.push_back(expanded);
-  }
-  for (Operation *pattern : patterns) {
-    if (isWriteTarget(pattern)) {
-      selectPatternOperands(pattern, factory, referencedSymbol);
+    if (!member) {
+      use->destroy();
       continue;
     }
-    // The value of an output port is that of the operands.
-    SmallVector<Operation *> elements;
-    pattern->walk([&](semantic::SVSimpleAssignmentPatternExpressionOp nested) {
-      llvm::append_range(elements, getChildren(nested));
-    });
-    for (Operation *element : elements)
-      if (Operation *operand = getPatternOperand(element); operand != element) {
-        operand->moveBefore(element);
-        element->erase();
-      }
+    // The access itself precedes even a constant or a short-circuited
+    // expression (11.3.5, 25.9). Keep the type of a projected element.
+    OpBuilder(expanded).insert(use);
+    use->removeAttr("member_name");
+    use->setAttr("semantic_type", expanded->getAttr("semantic_type"));
+    if (Attribute sign = expanded->getAttr("is_signed"))
+      use->setAttr("is_signed", sign);
+    Block &body = use->getRegion(0).front();
+    expanded->moveBefore(&body, body.end());
   }
   return success();
 }

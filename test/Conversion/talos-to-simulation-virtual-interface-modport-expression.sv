@@ -48,7 +48,13 @@ endmodule
 // CHECK: simulation.ref.store %{{.*}} to %[[LOW]]
 
 // CHECK-LABEL: simulation.func private @unit_4(
-// CHECK: simulation.ref.store %c5_i32 to %arg1
+// CHECK: %[[H:.*]] = simulation.ref.load %arg1
+// CHECK: %[[NULL:.*]] = simulation.virtual_interface.equal %[[H]],
+// CHECK: cf.cond_br %[[NULL]], ^[[BAD:bb[0-9]+]], ^[[OK:bb[0-9]+]]
+// CHECK: ^[[OK]]:
+// CHECK: simulation.ref.store %c5_i32{{.*}} to %arg2
+// CHECK: ^[[BAD]]:
+// CHECK: simulation.fatal
 
 // CHECK-LABEL: simulation.func private @unit_5(
 // CHECK: %[[WATCHED:.*]] = simulation.context.storage %arg0{{\[}}[[B]]{{\]}}

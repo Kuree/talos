@@ -79,16 +79,15 @@ inline constexpr ::mlir::StringLiteral zeroExtendsAttrName = "zero_extends";
 /// the spelling is fixed there as well.
 inline constexpr ::mlir::StringLiteral declaredTimePrecisionAttrName =
     "declared_time_precision_fs";
-/// Identifies the root expression of an expanded virtual-interface modport
-/// expression whose receiver is evaluated once and shared by every generated
-/// member access carrying the same `modportReceiverMemberAttrName` ID
-/// (IEEE 1800-2023 11.3.5, 25.5.4).
-inline constexpr ::mlir::StringLiteral modportReceiverGroupAttrName =
-    "modport_receiver_group";
-/// Marks a virtual-interface member access created by expanding a modport
-/// expression so it reuses the receiver value cached for its group.
-inline constexpr ::mlir::StringLiteral modportReceiverMemberAttrName =
-    "modport_receiver_member";
+/// A virtual modport expression keeps its original member access. Its
+/// children are the receiver and the expression in that instance (25.5.4).
+/// Only accesses to actual interface items have a member name.
+inline bool isModportAccess(mlir::Operation *op) {
+  return mlir::isa<semantic::SVMemberAccessExpressionOp>(op) &&
+         op->hasAttr("virtual_interface_modport") &&
+         !op->hasAttr("member_name");
+}
+
 /// Source array-query order when typedef expansion differs from storage
 /// nesting (IEEE 1800-2017 20.7).
 inline constexpr ::mlir::StringLiteral arrayQueryDimensionsAttrName =
@@ -881,6 +880,9 @@ bool differsOnlyThroughCalls(::mlir::Operation *expression);
 /// Whether a select has an index evaluated at run time with an elaboration
 /// value for its static prefix, including a select within its base.
 bool hasRuntimePrefixIndex(::mlir::Operation *select);
+/// The value of an index for the longest static prefix (11.5.3), also if a
+/// call in it is evaluated at run time.
+std::optional<::llvm::APInt> getPrefixIndex(::mlir::Operation *index);
 /// The window for implicit sensitivity (11.5.3), including a select whose
 /// index has an elaboration value but must be evaluated at run time.
 std::optional<std::pair<uint64_t, uint64_t>>
@@ -913,21 +915,37 @@ using SensitivityReads = ::llvm::SmallVector<SensitivityRead, 1>;
 /// value that it selects from. A member of a class object or an interface is
 /// no part of the handle.
 bool selectsPart(::mlir::Operation *select);
-/// The bits [low, low + width) of an operand of a concatenation or replication
-/// that a constant select of it names; none for a width of 0.
-struct SelectedOperand {
-  ::mlir::Operation *operand = nullptr;
-  uint64_t low = 0;
-  uint64_t width = 0;
+/// Bits [low, low + width) in operand, starting at resultLow in the
+/// expression. A null operand denotes missing bits (11.5.1). Width zero
+/// retains an operand for evaluation alone (11.3.5).
+struct BitPiece {
+  ::mlir::Operation *operand;
+  uint64_t low, width, resultLow;
+  /// At a variable select the pieces describe its entire selectable base.
+  ::mlir::Operation *variable = nullptr;
+  bool toBits = false;
 };
-/// The operands of which `select` names no bit or only a part, if it is a
-/// constant select of a concatenation or replication, such as a modport
-/// expression (IEEE 1800-2023 9.2.2.2.1, 11.5.3, 25.5.4). All operands are
-/// evaluated, but implicit sensitivity needs only these bits. An operand that
-/// can depend on more than variables and nets with a packed value is named
-/// only if some of its bits are selected.
-::llvm::SmallVector<SelectedOperand>
-getSelectedOperands(::mlir::Operation *select);
+/// The intersection of a select with an operand that starts at `base`.
+/// A captured index can resolve to a pattern at run time. Its remaining
+/// constant selects use the same offsets as a statically known pattern.
+inline BitPiece selectBitsOf(mlir::Operation *operand, uint64_t base,
+                             uint64_t size, uint64_t low, uint64_t width) {
+  uint64_t first = std::max(low, base);
+  uint64_t end = std::min(low + width, base + size);
+  if (first >= end)
+    return {operand, 0, 0, 0};
+  return {operand, first - base, end - first, first - low};
+}
+
+/// Map a value or destination in source order (most significant first).
+/// For net connections continue through fixed unpacked storage as well.
+::llvm::SmallVector<BitPiece>
+mapExpressionBits(::mlir::Operation *expression,
+                  IndexEvaluator evaluate = getConstantIndex,
+                  bool storage = false);
+/// The concatenation, replication or pattern under a chain of selects.
+::mlir::Operation *getSelectedAggregate(::mlir::Operation *expression);
+
 /// The receiver of a built-in array method that changes it in place, or null
 /// (IEEE 1800-2023 7.5.3, 7.9.2, 7.10.2, 7.12.2).
 ::mlir::Operation *getMutatedReceiver(::mlir::Operation *operation);

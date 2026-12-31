@@ -10,8 +10,10 @@
 // IEEE 1800-2023 9.2.2.2.1, 11.3.5, 11.5.3, 25.5.4: an index with side effects
 // in a virtual-interface modport expression is evaluated once per evaluation
 // across reads, writes (=, <=, +=, ++), always_comb, @*, $monitor, and ports,
-// while always_comb and @* wait for the handles and the index, and not for the
-// signals of the interface (9.2.2.2.1, 25.9).
+// including a port with constant operands. always_comb and @* wait for the
+// handles and the index, and not for the signals of the interface (9.2.2.2.1,
+// 25.9).
+// CHECK-NOT: FAIL
 // CHECK: MON_CALL t=0
 // CHECK-NEXT: mon=12
 // CHECK-NEXT: MON_CALL t=2
@@ -38,6 +40,7 @@ interface I;
   modport rw(
     input .p({a, d}),
     input .pat(S'{a, d}),
+    input .fixed({4'ha, 4'hb}),
     input .sum(a + d),
     input .rep({2{a, d}}),
     input .cond(a[0] ? a : d),
@@ -109,7 +112,7 @@ module top;
   logic [7:0] port_out;
   port_mod u_port(.in_p(read_for_port(port_trig)), .out_p(port_out));
 
-  // Unguarded always_comb testing exact bit sensitivity + single index call.
+  // Check one call per change of the index or handle.
   int comb_idx = 0, comb_calls = 0;
   function automatic int f_comb();
     comb_calls++;
@@ -186,9 +189,11 @@ module top;
     v4 = vifs[pick()].cond;
     rv = vifs[pick()].rec;
     v8 = vifs[vifs[pick()].p[0]].p;
+    if (vifs[pick()].fixed !== 8'hab)
+      $display("FAIL_CONST");
     if (r1 !== 8'h12 || r2 !== 2'd1 || r3 !== 8'h12 || r4 !== 4'h1 ||
         v16 !== 16'h1212 || v4 !== 4'h9 || rv !== 222 || v8 !== 8'h89 ||
-        calls !== 8)
+        calls !== 9)
       $display("FAIL_READS %h %0d %h %h %h %h %0d %h c=%0d",
                r1, r2, r3, r4, v16, v4, rv, v8, calls);
 
@@ -282,7 +287,7 @@ module top;
     prev_comb = comb_calls;
     c0.d[1:0] = 2'b11;
     #1;
-    if (comb_calls - prev_comb !== 0)
+    if (comb_calls - prev_comb !== 0 || comb_y !== 2'd1)
       $display("FAIL_SEL_DLO comb=%0d y=%0d", comb_calls - prev_comb, comb_y);
 
     prev_comb = comb_calls;
@@ -298,10 +303,15 @@ module top;
       $display("FAIL_UNSEL_C1A comb=%0d", comb_calls - prev_comb);
 
     prev_comb = comb_calls;
+    prev_star = star_calls;
+    star_idx = 1;
     cvifs[1] = c0;
     #1;
     if (comb_calls - prev_comb !== 1 || comb_y !== 2'd3)
       $display("FAIL_VIF comb=%0d y=%0d", comb_calls - prev_comb, comb_y);
+
+    if (star_calls - prev_star !== 1 || star_y !== 8'hff)
+      $display("FAIL_STAR calls=%0d y=%h", star_calls - prev_star, star_y);
 
     $display("comb=%s", comb_log);
     $display("PASS");

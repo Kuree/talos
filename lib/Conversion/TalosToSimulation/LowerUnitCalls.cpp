@@ -2696,8 +2696,11 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
   }
   ArrayRef<Operation *> actuals = children;
   Value virtualScope;
+  bool portCall = virtualCallees && modport &&
+                  isa<semantic::SVEmptyArgumentExpressionOp>(children.front());
   if (virtualCallees) {
-    FailureOr<Value> receiver = lowerExpression(children.front());
+    FailureOr<Value> receiver = portCall ? FailureOr<Value>(modport->handle)
+                                         : lowerExpression(children.front());
     if (failed(receiver) ||
         !isa<sim::VirtualInterfaceType>((*receiver).getType()))
       return failure();
@@ -3378,16 +3381,22 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
     Block *merge = addBlock();
     for (Type type : callResultTypes)
       merge->addArgument(type, location);
+    // The port access has already checked the handle (25.9).
+    size_t remaining = virtualCallees.size();
     for (auto candidate :
          virtualCallees.getAsRange<sim::VirtualInterfaceCalleeAttr>()) {
-      Block *next = selectVirtualCandidate(candidate);
+      Block *next = portCall && --remaining == 0
+                        ? nullptr
+                        : selectVirtualCandidate(candidate);
       FailureOr<ResultRange> results = emitCall(candidate);
       if (failed(results))
         return failure();
       cf::BranchOp::create(builder, location, merge, *results);
-      setCurrent(next);
+      if (next)
+        setCurrent(next);
     }
-    if (failed(emitRuntimeFatal(
+    if (!portCall &&
+        failed(emitRuntimeFatal(
             location, "virtual interface call used a null or invalid handle.")))
       return failure();
     setCurrent(merge);

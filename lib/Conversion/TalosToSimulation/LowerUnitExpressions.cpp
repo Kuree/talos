@@ -1312,6 +1312,14 @@ FailureOr<Value> UnitLowering::lowerConcatenation(Operation *op) {
       return failure();
     inputs.push_back(*scalar);
   }
+  return joinBits(inputs, *resultType, location);
+}
+
+FailureOr<Value> UnitLowering::joinBits(ValueRange inputs, Type resultType,
+                                        Location location) {
+  Type scalarResultType = sim::getPackedScalarType(resultType);
+  if (inputs.size() == 1)
+    return convert(inputs.front(), resultType, false, location);
   if (auto resultLogic = dyn_cast<sim::LogicType>(scalarResultType)) {
     SmallVector<Value> logicInputs;
     for (Value input : inputs) {
@@ -1322,15 +1330,28 @@ FailureOr<Value> UnitLowering::lowerConcatenation(Operation *op) {
     }
     Value result = sim::SimLogicConcatOp::create(builder, location, resultLogic,
                                                  logicInputs);
-    return convert(result, *resultType, false, location);
+    return convert(result, resultType, false, location);
   }
-  auto resultInteger = cast<IntegerType>(scalarResultType);
+  auto resultInteger = dyn_cast<IntegerType>(scalarResultType);
+  if (!resultInteger)
+    return failure();
   Value combined =
       arith::ConstantOp::create(builder, location, resultInteger,
                                 builder.getIntegerAttr(resultInteger, 0));
   unsigned trailingWidth = resultInteger.getWidth();
   for (Value input : inputs) {
-    auto inputInteger = cast<IntegerType>(input.getType());
+    // Operands with four states may form a value with two (10.9).
+    if (auto logic = dyn_cast<sim::LogicType>(input.getType())) {
+      FailureOr<Value> bits =
+          convert(input, builder.getIntegerType(logic.getWidth()),
+                  /*sourceSigned=*/false, location);
+      if (failed(bits))
+        return failure();
+      input = *bits;
+    }
+    auto inputInteger = dyn_cast<IntegerType>(input.getType());
+    if (!inputInteger || inputInteger.getWidth() > trailingWidth)
+      return failure();
     trailingWidth -= inputInteger.getWidth();
     FailureOr<Value> extended = convert(input, resultInteger, false, location);
     if (failed(extended))
@@ -1344,7 +1365,7 @@ FailureOr<Value> UnitLowering::lowerConcatenation(Operation *op) {
     }
     combined = arith::OrIOp::create(builder, location, combined, shifted);
   }
-  return convert(combined, *resultType, false, location);
+  return convert(combined, resultType, false, location);
 }
 
 bool UnitLowering::streamContainsFourState(Type type) const {
@@ -3972,16 +3993,123 @@ Value UnitLowering::getVirtualInterfaceHandle(uint64_t descriptorID,
   return handle;
 }
 
+LogicalResult
+UnitLowering::dispatchInterface(Value handle, Block *valid,
+                                ArrayRef<std::pair<uint64_t, uint64_t>> targets,
+                                function_ref<ValueRange(unsigned)> arguments,
+                                Location location, bool clocked) {
+  Value scope = sim::SimVirtualInterfaceScopeOp::create(
+      builder, location, builder.getI64Type(), handle);
+  // Keep the short comparisons recognized by SpecializeWaits.
+  if (!clocked && targets.size() > 8) {
+    Block *invalid = addBlock();
+    SmallVector<APInt> cases;
+    SmallVector<Block *> destinations(targets.size(), valid);
+    SmallVector<ValueRange> operands;
+    for (auto [index, target] : llvm::enumerate(targets)) {
+      cases.emplace_back(64, target.first);
+      operands.push_back(arguments(index));
+    }
+    cf::SwitchOp::create(builder, location, scope, invalid, ValueRange{}, cases,
+                         destinations, operands);
+    setCurrent(invalid);
+  } else {
+    for (auto [index, target] : llvm::enumerate(targets)) {
+      Block *matched = addBlock();
+      Block *next = addBlock();
+      Value expected =
+          arith::ConstantIntOp::create(builder, location, target.first, 64);
+      Value equal = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::eq, scope, expected);
+      cf::CondBranchOp::create(builder, location, equal, matched, ValueRange{},
+                               next, ValueRange{});
+      setCurrent(matched);
+      cf::BranchOp::create(builder, location, valid, arguments(index));
+      setCurrent(next);
+    }
+  }
+  if (failed(emitRuntimeFatal(
+          location,
+          "virtual interface member access used a null or invalid handle.")))
+    return failure();
+  setCurrent(valid);
+  return success();
+}
+
+LogicalResult UnitLowering::bindModport(Operation *access,
+                                        ModportAccess &binding) {
+  auto member = cast<semantic::SVMemberAccessExpressionOp>(access);
+  auto handle = lowerVirtualInterfaceBase(member, /*resetReadWindow=*/true);
+  if (failed(handle))
+    return failure();
+  binding.handle = *handle;
+  Location location = getSemanticLocation(access);
+  Block *valid = addBlock();
+  // Select addresses together with the null check, before evaluating any
+  // operands. Loads and calls remain inside their branches (11.3.5, 25.9).
+  VirtualMemberTargets instances;
+  SmallVector<SmallVector<Value, 4>> addresses;
+  auto collect = [&](semantic::SVMemberAccessExpressionOp item) {
+    auto children = getChildren(item);
+    if (children.empty() ||
+        !isa<semantic::SVEmptyArgumentExpressionOp>(children.front()))
+      return WalkResult::advance();
+    auto lookup = lookupVirtualInterfaceReadTargets(item);
+    if (failed(lookup))
+      return WalkResult::interrupt();
+    auto [targets, type] = *lookup;
+    if (!targets || targets->empty())
+      return WalkResult::advance();
+    VirtualMemberTargets ordered = *targets;
+    llvm::sort(ordered);
+    if (instances.empty()) {
+      instances = ordered;
+      addresses.resize(instances.size());
+    }
+    if (ordered.size() != instances.size())
+      return WalkResult::interrupt();
+    for (auto [i, target] : llvm::enumerate(ordered)) {
+      if (instances[i].first != target.first)
+        return WalkResult::interrupt();
+      addresses[i].push_back(
+          getVirtualInterfaceHandle(target.second, type, location));
+    }
+    binding.items[item] = valid->addArgument(type, location);
+    return WalkResult::advance();
+  };
+  if (getChildren(access).back()->walk(collect).wasInterrupted())
+    return emitError(location)
+           << "modport items do not belong to the same interface";
+  if (!instances.empty())
+    return dispatchInterface(
+        *handle, valid, instances,
+        [&](unsigned i) { return ValueRange(addresses[i]); }, location);
+  // A constant expression has no addresses but still uses the handle.
+  Value null = sim::SimVirtualInterfaceNullOp::create(builder, location,
+                                                      handle->getType());
+  Value missing = sim::SimVirtualInterfaceEqualOp::create(
+      builder, location, builder.getI1Type(), *handle, null);
+  Block *invalid = addBlock();
+  cf::CondBranchOp::create(builder, location, missing, invalid, ValueRange{},
+                           valid, ValueRange{});
+  setCurrent(invalid);
+  if (failed(emitRuntimeFatal(
+          location,
+          "virtual interface member access used a null or invalid handle.")))
+    return failure();
+  setCurrent(valid);
+  return success();
+}
+
 FailureOr<Value> UnitLowering::lowerVirtualInterfaceBase(
     semantic::SVMemberAccessExpressionOp op, bool resetReadWindow) {
-  if (auto group =
-          op->getAttrOfType<IntegerAttr>(modportReceiverMemberAttrName))
-    if (Value cached = modportReceivers.lookup(group.getInt()))
-      return cached;
+  Operation *receiver = getChildren(op).front();
+  if (modport && isa<semantic::SVEmptyArgumentExpressionOp>(receiver))
+    return modport->handle;
   llvm::SaveAndRestore ownWindow(
       selectionRecordsReadWindow,
       resetReadWindow ? false : selectionRecordsReadWindow);
-  return lowerExpression(getChildren(op).front());
+  return lowerExpression(receiver);
 }
 
 FailureOr<Value> UnitLowering::lowerVirtualInterfaceReceiver(
@@ -4111,7 +4239,10 @@ static bool isSelectionBase(Operation *operation, Operation *selection) {
              semantic::SVMemberAccessExpressionOp>(node))
       return false;
     SmallVector<Operation *> children = getChildren(node);
-    node = children.empty() ? nullptr : children.front();
+    // An event observes the port expression in the selected instance.
+    node = children.empty()        ? nullptr
+           : isModportAccess(node) ? children.back()
+                                   : children.front();
   }
   return false;
 }
@@ -4515,50 +4646,19 @@ FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
     }
   }
 
-  Value scope = sim::SimVirtualInterfaceScopeOp::create(
-      builder, location, builder.getI64Type(), interface);
-  Block *merge = addBlock();
-  merge->addArgument(clockedRead ? elementType : selectedType, location);
-  // Keep the short comparisons recognized by SpecializeWaits. Beyond its
-  // eight choices, pass each address directly to the common successor.
-  if (!clockedRead && targets->size() > 8) {
-    Block *invalid = addBlock();
-    SmallVector<APInt> cases;
-    SmallVector<Block *> destinations(targets->size(), merge);
-    SmallVector<ValueRange> operands;
-    for (auto [index, target] : llvm::enumerate(*targets)) {
-      cases.emplace_back(64, target.first);
-      operands.push_back(ValueRange(staticTargets).slice(index, 1));
-    }
-    cf::SwitchOp::create(builder, location, scope, invalid, ValueRange{}, cases,
-                         destinations, operands);
-    setCurrent(invalid);
-  } else {
-    for (auto [index, target] : llvm::enumerate(*targets)) {
-      auto [scopeID, descriptorID] = target;
-      (void)descriptorID;
-      Block *matched = addBlock();
-      Block *next = addBlock();
-      Value expected =
-          arith::ConstantOp::create(builder, location, builder.getI64Type(),
-                                    builder.getI64IntegerAttr(scopeID));
-      Value equal = arith::CmpIOp::create(
-          builder, location, arith::CmpIPredicate::eq, scope, expected);
-      cf::CondBranchOp::create(builder, location, equal, matched, ValueRange{},
-                               next, ValueRange{});
-      setCurrent(matched);
-      Value selected =
-          clockedRead ? clockedSamples[index] : staticTargets[index];
-      cf::BranchOp::create(builder, location, merge, ValueRange{selected});
-      setCurrent(next);
-    }
+  Value selected = modport ? modport->items.lookup(op) : Value{};
+  if (!selected) {
+    Block *merge = addBlock();
+    selected =
+        merge->addArgument(clockedRead ? elementType : selectedType, location);
+    auto arguments = [&](unsigned index) {
+      return ValueRange(clockedRead ? clockedSamples : staticTargets)
+          .slice(index, 1);
+    };
+    if (failed(dispatchInterface(interface, merge, *targets, arguments,
+                                 location, clockedRead)))
+      return failure();
   }
-  if (failed(emitRuntimeFatal(
-          location,
-          "virtual interface member access used a null or invalid handle.")))
-    return failure();
-  setCurrent(merge);
-  Value selected = merge->getArgument(0);
   if (clockedRead)
     return selected;
   if (lvalue) {
@@ -4686,38 +4786,147 @@ bool UnitLowering::recordReadWindow(const StaticReadWindow &window) {
   return true;
 }
 
-FailureOr<Value> UnitLowering::lowerSensitiveOperand(Operation *op,
-                                                     SelectedOperand part) {
-  if (part.width == 0) {
+/// Read the pieces in expression order. Replication repeats a value, never
+/// the evaluation that produced it (11.4.12.1).
+FailureOr<Value> UnitLowering::readBitPieces(Operation *op) {
+  Operation *aggregate = getSelectedAggregate(op);
+  if (aggregate == op || sampleAssertionValues || sampleAssertionDefaults ||
+      clockedHistoryRead ||
+      (!aggregate && (!infersProceduralSensitivity() ||
+                      isa<semantic::SVMemberAccessExpressionOp>(op))))
+    return Value{};
+  auto pieces = mapExpressionBits(op);
+  if ((!aggregate && pieces.size() <= 1) || pieces.empty() ||
+      llvm::any_of(pieces, [&](const BitPiece &piece) {
+        return piece.variable || piece.operand == op;
+      }))
+    return Value{};
+  auto type = getNormalizedSemanticType(op);
+  if (failed(type))
+    return failure();
+  Location location = getSemanticLocation(op);
+  llvm::SmallDenseMap<Operation *, SensitivityReads, 4> windows;
+  for (const BitPiece &piece : pieces) {
+    if (!piece.operand)
+      continue;
+    auto &reads = windows[piece.operand];
+    SensitivityRead window{piece.low, piece.width, piece.toBits};
+    if (piece.width && !llvm::is_contained(reads, window))
+      reads.push_back(window);
+  }
+  llvm::SmallDenseMap<Operation *, Value, 4> evaluated;
+  SmallVector<Value> inputs;
+  auto integer = dyn_cast<IntegerType>(sim::getPackedScalarType(*type));
+  Value combined;
+  for (const BitPiece &piece : pieces) {
+    if (!piece.operand) {
+      if (integer)
+        continue;
+      Type missing = piece.toBits ? Type(builder.getIntegerType(piece.width))
+                                  : bitType(*type, piece.width);
+      inputs.push_back(createDefaultValue(builder, location, missing));
+      continue;
+    }
+    auto [it, inserted] = evaluated.try_emplace(piece.operand);
+    if (inserted) {
+      auto input =
+          readOperand(piece.operand, windows.find(piece.operand)->second);
+      if (failed(input))
+        return failure();
+      auto scalar = toPackedScalar(*input, location);
+      if (failed(scalar))
+        return failure();
+      it->second = *scalar;
+    }
+    if (!piece.width)
+      continue;
+    // Place two-state pieces directly in the result. A shift that
+    // discards the high bits already masks that end of the piece.
+    if (integer) {
+      auto source = it->second;
+      auto sourceWidth = *sim::getPackedWidth(source.getType());
+      if (isa<IntegerType>(source.getType()) &&
+          (piece.low + piece.width == sourceWidth ||
+           piece.resultLow + piece.width == integer.getWidth())) {
+        if (piece.low) {
+          auto amount = arith::ConstantIntOp::create(builder, location,
+                                                     piece.low, sourceWidth);
+          source = arith::ShRUIOp::create(builder, location, source, amount);
+        }
+      } else {
+        source = extractScalarBits(source, piece.low, piece.width, location);
+      }
+      auto part = convert(source, integer, false, location);
+      if (failed(part))
+        return failure();
+      Value bits = *part;
+      if (piece.resultLow) {
+        auto amount = arith::ConstantIntOp::create(
+            builder, location, piece.resultLow, integer.getWidth());
+        bits = arith::ShLIOp::create(builder, location, bits, amount);
+      }
+      combined =
+          combined
+              ? Value(arith::OrIOp::create(builder, location, combined, bits))
+              : bits;
+      continue;
+    }
+    Value part =
+        extractScalarBits(it->second, piece.low, piece.width, location);
+    if (piece.toBits) {
+      auto bits =
+          convert(part, builder.getIntegerType(piece.width), false, location);
+      if (failed(bits))
+        return failure();
+      part = *bits;
+    }
+    inputs.push_back(part);
+  }
+  if (integer)
+    return combined
+               ? convert(combined, *type, false, location)
+               : FailureOr<Value>(createDefaultValue(builder, location, *type));
+  return joinBits(inputs, *type, location);
+}
+
+FailureOr<Value> UnitLowering::readOperand(Operation *op,
+                                           ArrayRef<SensitivityRead> reads) {
+  if (reads.empty()) {
     llvm::SaveAndRestore excluded(sensitivityExcluded, true);
     return lowerExpression(op);
   }
-  std::optional<StaticReadWindow> window =
-      getStaticReadWindow(op, /*nets=*/true);
-  // @* waits for the whole variable (IEEE 1800-2023 9.4.2.2).
-  if (!window || sensitivityExcluded || observesImplicitEvent())
+  // @* waits for the identifier of each contributing operand (9.4.2.2).
+  if (sensitivityExcluded || observesImplicitEvent() ||
+      selectionRecordsReadWindow)
     return lowerExpression(op);
-  window->offset += part.low;
-  window->width = part.width;
-  if (!window->toBits && window->reference &&
-      isa<sim::NetType>(window->reference.getType())) {
-    // Nets have a view for each part that is read.
-    Type stored =
-        cast<sim::NetType>(window->reference.getType()).getElementType();
-    SmallVector<sim::StorageView> views;
-    if (!sim::planStorageViews(stored, window->offset, window->width, UINT_MAX,
-                               views))
+  auto base = getStaticReadWindow(op, /*nets=*/true);
+  if (!base || (reads.size() == 1 && reads.front().width == base->width &&
+                !reads.front().toBits))
+    return lowerExpression(op);
+  bool netViews = false;
+  for (const SensitivityRead &read : reads) {
+    StaticReadWindow window = *base;
+    window.offset += read.offset;
+    window.width = read.width;
+    window.toBits |= read.toBits;
+    if (!window.toBits && window.reference &&
+        isa<sim::NetType>(window.reference.getType())) {
+      netViews = true;
+      Type stored =
+          cast<sim::NetType>(window.reference.getType()).getElementType();
+      SmallVector<sim::StorageView> views;
+      if (!sim::planStorageViews(stored, window.offset, window.width, UINT_MAX,
+                                 views))
+        return lowerExpression(op);
+      for (const auto &view : views)
+        recordNetViewSensitivity(sim::createStorageView(builder,
+                                                        getSemanticLocation(op),
+                                                        window.reference, view),
+                                 window.reference);
+    } else if (!recordReadWindow(window))
       return lowerExpression(op);
-    for (const sim::StorageView &view : views)
-      recordNetViewSensitivity(sim::createStorageView(builder,
-                                                      getSemanticLocation(op),
-                                                      window->reference, view),
-                               window->reference);
-    llvm::SaveAndRestore excluded(sensitivityExcluded, true);
-    return lowerExpression(op);
   }
-  if (!recordReadWindow(*window))
-    return lowerExpression(op);
+  llvm::SaveAndRestore excluded(sensitivityExcluded, netViews);
   llvm::SaveAndRestore recordsWindow(selectionRecordsReadWindow, true);
   return lowerExpression(op);
 }
@@ -5123,6 +5332,11 @@ FailureOr<Value>
 UnitLowering::lowerMember(semantic::SVMemberAccessExpressionOp op,
                           bool lvalue) {
   bool recordsWindow = !lvalue && recordStaticReadWindow(op);
+  if (!lvalue && !recordsWindow) {
+    auto selected = readBitPieces(op);
+    if (failed(selected) || *selected)
+      return selected;
+  }
   llvm::SaveAndRestore recordsReadWindow(
       selectionRecordsReadWindow, selectionRecordsReadWindow || recordsWindow);
   Location location = getSemanticLocation(op);
@@ -6872,18 +7086,11 @@ FailureOr<Value> UnitLowering::lowerSequentialContainerIndex(
 
 FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
   bool recordsWindow = !lvalue && recordStaticReadWindow(op);
-  SmallVector<Operation *> plannedOperands;
-  if (!lvalue && !recordsWindow && !selectionRecordsReadWindow &&
-      !sensitivityExcluded && !sampleAssertionValues &&
-      !sampleAssertionDefaults && !clockedHistoryRead)
-    for (const SelectedOperand &part : getSelectedOperands(op)) {
-      operandSensitivity[part.operand] = part;
-      plannedOperands.push_back(part.operand);
-    }
-  llvm::scope_exit forgetOperands([&] {
-    for (Operation *operand : plannedOperands)
-      operandSensitivity.erase(operand);
-  });
+  if (!lvalue && !recordsWindow) {
+    auto selected = readBitPieces(op);
+    if (failed(selected) || *selected)
+      return selected;
+  }
   llvm::SaveAndRestore recordsReadWindow(
       selectionRecordsReadWindow, selectionRecordsReadWindow || recordsWindow);
   Location location = getSemanticLocation(op);

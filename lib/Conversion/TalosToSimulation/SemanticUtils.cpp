@@ -1,6 +1,7 @@
 //===- SemanticUtils.cpp - Shared semantic-to-simulation helpers --------===//
 
 #include "Detail.h"
+#include "PrepareTopology.h"
 #include "talos/Analysis/NativeStorageLayout.h"
 
 #include "talos/Runtime/StableHash.h"
@@ -905,19 +906,17 @@ bool hasRuntimePrefixIndex(Operation *select) {
   return false;
 }
 
+std::optional<APInt> getPrefixIndex(Operation *index) {
+  if (!hasPrefixIndex(index))
+    return getConstantIndex(index);
+  auto spelling = getElaboratedConstantSpelling(index);
+  auto value = parseConstantIndex(index, *spelling, getSemanticLocation(index));
+  return succeeded(value) ? *value : std::nullopt;
+}
+
 std::optional<std::pair<uint64_t, uint64_t>>
 getStaticPrefixWindow(Operation *select, bool *toBits) {
-  return getStaticSelectWindow(
-      select,
-      [](Operation *index) -> std::optional<APInt> {
-        if (!hasPrefixIndex(index))
-          return getConstantIndex(index);
-        auto spelling = getElaboratedConstantSpelling(index);
-        auto value =
-            parseConstantIndex(index, *spelling, getSemanticLocation(index));
-        return succeeded(value) ? *value : std::nullopt;
-      },
-      toBits);
+  return getStaticSelectWindow(select, getPrefixIndex, toBits);
 }
 
 std::optional<APInt> getConstantIndex(Operation *index) {
@@ -981,26 +980,40 @@ APInt getPackedSelectionLow(const APInt &index,
   return low;
 }
 
-/// The lowest bit that a packed select with constant bounds in range names.
-static std::optional<uint64_t>
-getConstantPackedSelectionLow(Operation *op, Type sourceType, Type resultType,
-                              IndexEvaluator evaluate) {
+/// First bit in storage order, including offsets outside the array.
+static std::optional<APInt> getSelectOffset(Operation *op, Type sourceType,
+                                            Type resultType,
+                                            IndexEvaluator evaluate) {
   SmallVector<Operation *> children = getChildren(op);
-  std::optional<unsigned> sourceWidth = sim::getPackedWidth(sourceType);
-  std::optional<unsigned> resultWidth = sim::getPackedWidth(resultType);
-  unsigned elementWidth = 1;
-  if (auto array = dyn_cast<sim::PackedArrayType>(sourceType))
-    elementWidth = sim::getPackedWidth(array.getElementType()).value_or(0);
-  if (!sourceWidth || !resultWidth || !elementWidth ||
-      *resultWidth > *sourceWidth)
+  auto resultWidth = sim::getElementStorageSpan(resultType);
+  if (!resultWidth || *resultWidth > UINT_MAX)
     return std::nullopt;
-  auto semanticType =
-      children.front()->getAttrOfType<TypeAttr>("semantic_type");
-  auto layout = semanticType
-                    ? getSemanticSelectionLayout(semanticType.getValue())
-                    : std::nullopt;
-  int64_t right = layout ? layout->right : 0;
-  bool descending = !layout || layout->left >= right;
+  unsigned elementWidth = 1;
+  int64_t right = 0;
+  bool descending = true;
+  if (auto array = dyn_cast<sim::UnpackedArrayType>(sourceType)) {
+    // Unpacked storage starts at the left bound. Negative offsets
+    // preserve the missing elements of a partial slice (7.4.5).
+    right = array.getLeft();
+    descending = array.getLeft() <= array.getRight();
+    auto span = sim::getProvenanceSpan(array);
+    auto count = sim::getAggregateNumElements(array);
+    if (!span || !count || *span / count > UINT_MAX)
+      return std::nullopt;
+    elementWidth = *span / count;
+  } else {
+    if (!sim::getPackedWidth(sourceType))
+      return std::nullopt;
+    if (auto array = dyn_cast<sim::PackedArrayType>(sourceType))
+      elementWidth = sim::getPackedWidth(array.getElementType()).value_or(0);
+    if (auto type = children.front()->getAttrOfType<TypeAttr>("semantic_type"))
+      if (auto layout = getSemanticSelectionLayout(type.getValue())) {
+        right = layout->right;
+        descending = layout->left >= right;
+      }
+  }
+  if (!elementWidth)
+    return std::nullopt;
   auto kind = semantic::SVRangeSelectionKind::Simple;
   auto range = dyn_cast<semantic::SVRangeSelectExpressionOp>(op);
   if (range)
@@ -1013,11 +1026,8 @@ getConstantPackedSelectionLow(Operation *op, Type sourceType, Type resultType,
   }
   if (!index)
     return std::nullopt;
-  APInt low = getPackedSelectionLow(*index, kind, right, descending,
-                                    elementWidth, *resultWidth);
-  if (low.isNegative() || low.ugt(*sourceWidth - *resultWidth))
-    return std::nullopt;
-  return low.getZExtValue();
+  return getPackedSelectionLow(*index, kind, right, descending, elementWidth,
+                               *resultWidth);
 }
 
 bool selectsPart(Operation *select) {
@@ -1035,134 +1045,185 @@ bool selectsPart(Operation *select) {
              sim::UnpackedStructType, sim::UnpackedUnionType>(*source);
 }
 
-/// Whether `expression` only reads variables, nets and constants with a packed
-/// value.
-static bool readsOnlyPackedValues(Operation *expression) {
-  return !expression
-              ->walk<WalkOrder::PreOrder>([](Operation *node) {
-                if (getConstantSpelling(node))
-                  return WalkResult::skip();
-                if (isa<semantic::SVMemberAccessExpressionOp,
-                        semantic::SVElementSelectExpressionOp,
-                        semantic::SVRangeSelectExpressionOp>(node)) {
-                  if (node->hasAttr("virtual_interface_modport"))
-                    return WalkResult::skip();
-                  FailureOr<Type> source =
-                      queryNormalizedSemanticType(getChildren(node).front());
-                  return succeeded(source) && hasFixedBitLayout(*source)
-                             ? WalkResult::advance()
-                             : WalkResult::interrupt();
-                }
-                return isa<semantic::SVNamedValueExpressionOp,
-                           semantic::SVHierarchicalValueExpressionOp,
-                           semantic::SVConcatenationExpressionOp,
-                           semantic::SVReplicationExpressionOp,
-                           semantic::SVConversionExpressionOp>(node)
-                           ? WalkResult::advance()
-                           : WalkResult::interrupt();
-              })
-              .wasInterrupted();
-}
-
-/// Whether `expression` reads an item through a virtual interface.
-static bool readsVirtualInterface(Operation *expression) {
-  return expression
-      ->walk([](semantic::SVMemberAccessExpressionOp access) {
-        return access->hasAttr("virtual_interface_modport")
-                   ? WalkResult::interrupt()
-                   : WalkResult::advance();
-      })
-      .wasInterrupted();
-}
-
-/// The width of an operand of a concatenation. A replication with the count
-/// zero has none (IEEE 1800-2023 11.4.12.1).
-static std::optional<uint64_t> getOperandWidth(Operation *operand) {
-  auto type = operand->getAttrOfType<TypeAttr>("semantic_type");
-  if (!type)
-    return std::nullopt;
-  if (isa<semantic::VoidType>(type.getValue()))
-    return 0;
-  FailureOr<Type> normalized = queryNormalizedSemanticType(operand);
-  if (failed(normalized))
-    return std::nullopt;
-  return sim::getPackedWidth(*normalized);
-}
-
-/// Adds the operands of `expression` for a select of its bits
-/// [low, low + width).
-static void collectSelectedOperands(Operation *expression, uint64_t low,
-                                    uint64_t width,
-                                    SmallVectorImpl<SelectedOperand> &parts) {
-  SmallVector<Operation *> children = getChildren(expression);
-  if (isa<semantic::SVConcatenationExpressionOp>(expression)) {
-    std::optional<uint64_t> base = getOperandWidth(expression);
-    SmallVector<uint64_t> widths;
-    uint64_t total = 0;
-    for (Operation *child : children) {
-      std::optional<uint64_t> childWidth = getOperandWidth(child);
-      if (!childWidth)
-        break;
-      total += widths.emplace_back(*childWidth);
+Operation *getSelectedAggregate(Operation *expression) {
+  while (isa<semantic::SVMemberAccessExpressionOp,
+             semantic::SVElementSelectExpressionOp,
+             semantic::SVRangeSelectExpressionOp,
+             semantic::SVConversionExpressionOp>(expression)) {
+    if (isModportAccess(expression)) {
+      expression = getChildren(expression).back();
+      continue;
     }
-    if (widths.size() == children.size() && base == total) {
-      for (auto [child, childWidth] : llvm::zip_equal(children, widths)) {
-        *base -= childWidth;
-        uint64_t first = std::max(low, *base);
-        uint64_t end = std::min(low + width, *base + childWidth);
-        if (first < end) {
-          collectSelectedOperands(child, first - *base, end - first, parts);
-          continue;
+    if (isa<semantic::SVMemberAccessExpressionOp>(expression) &&
+        !expression->hasAttr("field_ordinal"))
+      return nullptr;
+    auto children = getChildren(expression);
+    if (children.empty())
+      return nullptr;
+    expression = children.front();
+  }
+  return isa<semantic::SVConcatenationExpressionOp,
+             semantic::SVSimpleAssignmentPatternExpressionOp,
+             semantic::SVReplicationExpressionOp>(expression)
+             ? expression
+             : nullptr;
+}
+
+SmallVector<BitPiece> mapExpressionBits(Operation *expression,
+                                        IndexEvaluator evaluate, bool storage) {
+  SmallVector<BitPiece> pieces;
+  auto span = [&](Operation *op) -> std::optional<uint64_t> {
+    auto type = op->getAttrOfType<TypeAttr>("semantic_type");
+    if (!type)
+      return std::nullopt;
+    if (isa<semantic::VoidType>(type.getValue()))
+      return 0;
+    auto normalized = queryNormalizedSemanticType(op);
+    if (failed(normalized))
+      return std::nullopt;
+    if (storage)
+      return sim::getElementStorageSpan(*normalized);
+    return sim::getPackedWidth(*normalized);
+  };
+  // Intersect at every level. In particular a select outside the range of
+  // an intermediate value cannot reach adjacent bits of the original one.
+  auto visit = [&](auto &&self, Operation *op, uint64_t low, uint64_t width,
+                   uint64_t resultLow, Operation *variable) -> void {
+    auto leaf = [&] {
+      pieces.push_back({op, low, width, resultLow, variable});
+    };
+    // A path delay belongs to this particular operand of the connection
+    // (30.5.3). Keep that address with its delay when capturing the write.
+    if (!storage && op != expression &&
+        sim::has<sim::metadata::PropagationDelays>(op))
+      return leaf();
+    if (sim::has<sim::metadata::InterconnectLeafPath>(op) ||
+        isModportAccess(op))
+      return leaf();
+    if (isa<semantic::SVConcatenationExpressionOp,
+            semantic::SVSimpleAssignmentPatternExpressionOp,
+            semantic::SVReplicationExpressionOp>(op)) {
+      auto total = span(op);
+      auto children = getChildren(op);
+      if (!total || children.empty())
+        return leaf();
+      auto part = [&](Operation *child, uint64_t start, uint64_t size) {
+        BitPiece piece = selectBitsOf(child, start, size, low, width);
+        self(self, child, piece.low, piece.width, resultLow + piece.resultLow,
+             variable);
+      };
+      if (isa<semantic::SVReplicationExpressionOp>(op)) {
+        if (!width)
+          return self(self, children.back(), 0, 0, 0, variable);
+        auto copy = span(children.back());
+        if (!copy || !*copy || *total % *copy)
+          return leaf();
+        for (uint64_t n = (low + width - 1) / *copy + 1; n-- > low / *copy;)
+          part(children.back(), n * *copy, *copy);
+        return;
+      }
+      if (isa<semantic::SVSimpleAssignmentPatternExpressionOp>(op)) {
+        auto type = queryNormalizedSemanticType(op);
+        if (failed(type) || !sim::getPackedWidth(*type))
+          return leaf();
+      }
+      uint64_t start = *total;
+      size_t before = pieces.size();
+      for (Operation *child : children) {
+        child = getPatternOperand(child);
+        auto size = span(child);
+        if (!size || *size > start) {
+          pieces.truncate(before);
+          return leaf();
         }
-        if (!readsOnlyPackedValues(child))
-          continue;
-        // The operand of a replication with the count zero is evaluated alone.
-        if (childWidth == 0 && getChildren(child).size() == 2)
-          child = getChildren(child).back();
-        parts.push_back({child, 0, 0});
+        start -= *size;
+        part(child, start, *size);
+      }
+      if (start) {
+        pieces.truncate(before);
+        return leaf();
       }
       return;
     }
-  }
-  // A select within one copy of a replication names bits of its operand.
-  if (isa<semantic::SVReplicationExpressionOp>(expression) &&
-      children.size() == 2) {
-    std::optional<uint64_t> copy = getOperandWidth(children[1]);
-    if (copy && *copy && low / *copy == (low + width - 1) / *copy)
-      return collectSelectedOperands(children[1], low % *copy, width, parts);
-  }
-  parts.push_back({expression, low, width});
-}
-
-SmallVector<SelectedOperand> getSelectedOperands(Operation *select) {
-  SmallVector<SelectedOperand> parts;
-  if (!isa<semantic::SVElementSelectExpressionOp,
-           semantic::SVRangeSelectExpressionOp>(select))
-    return parts;
-  SmallVector<Operation *> children = getChildren(select);
-  if (children.empty() ||
-      !isa<semantic::SVConcatenationExpressionOp,
-           semantic::SVReplicationExpressionOp>(children.front()))
-    return parts;
-  auto window = getStaticPrefixWindow(select);
-  if (!window || window->second == 0)
-    return parts;
-  collectSelectedOperands(children.front(), window->first, window->second,
-                          parts);
-  // The value also depends on the handle of a virtual interface, so one of the
-  // selected operands has to read it.
-  auto readsHandle = [&](bool selected) {
-    return llvm::any_of(parts, [&](const SelectedOperand &part) {
-      return (part.width != 0) == selected &&
-             readsVirtualInterface(part.operand);
-    });
+    if (isa<semantic::SVConversionExpressionOp>(op)) {
+      auto children = getChildren(op);
+      if (children.size() == 1 && span(children.front()) == span(op)) {
+        auto from = queryNormalizedSemanticType(children.front());
+        auto to = queryNormalizedSemanticType(op);
+        size_t before = pieces.size();
+        self(self, children.front(), low, width, resultLow, variable);
+        if (succeeded(from) && succeeded(to) &&
+            sim::containsFourStateLeaf(*from) &&
+            !sim::containsFourStateLeaf(*to))
+          for (auto &piece :
+               MutableArrayRef<BitPiece>(pieces).drop_front(before))
+            piece.toBits = true;
+        return;
+      }
+      return leaf();
+    }
+    if (!isa<semantic::SVMemberAccessExpressionOp,
+             semantic::SVElementSelectExpressionOp,
+             semantic::SVRangeSelectExpressionOp>(op) ||
+        !selectsPart(op))
+      return leaf();
+    auto children = getChildren(op);
+    Operation *base = children.front();
+    auto source = span(base);
+    auto types = getSelectTypes(op);
+    if (!source || !types)
+      return leaf();
+    if (auto u = dyn_cast<sim::PackedUnionType>(types->source);
+        u && u.getIsTagged())
+      return leaf();
+    if (isa<semantic::SVMemberAccessExpressionOp>(op) ||
+        !sim::getPackedWidth(types->source)) {
+      bool toBits = false;
+      if (auto window = getStaticSelectWindow(op, *types, evaluate, &toBits)) {
+        size_t before = pieces.size();
+        self(self, base, window->first + low, width, resultLow, variable);
+        if (toBits)
+          for (auto &piece :
+               MutableArrayRef<BitPiece>(pieces).drop_front(before))
+            piece.toBits = true;
+        return;
+      }
+      if (isa<semantic::SVMemberAccessExpressionOp>(op) ||
+          !isa<sim::UnpackedArrayType>(types->source))
+        return leaf();
+    }
+    // A two-state operand has zeroes in its missing positions even
+    // inside a four-state concatenation (11.5.1).
+    auto missing = [&](uint64_t size, uint64_t offset) {
+      if (size)
+        pieces.push_back({nullptr, 0, size, resultLow + offset, variable,
+                          !sim::containsFourStateLeaf(types->result)});
+    };
+    // An index with a run-time call has no value here, so a read keeps its
+    // evaluation at the boundary of the value. For storage, continue into the
+    // selectable base to get its reach.
+    auto start = getSelectOffset(op, types->source, types->result, evaluate);
+    if (!start) {
+      if (!evaluate(children[1]) && !getConstantSpelling(children[1])) {
+        if (!storage)
+          return leaf();
+        return self(self, base, 0, width ? *source : 0, 0,
+                    variable ? variable : op);
+      }
+      missing(width, 0);
+      return self(self, base, 0, 0, 0, variable);
+    }
+    *start += low;
+    uint64_t below = start->isNegative() ? (-*start).getLimitedValue(width) : 0;
+    uint64_t begin = below ? 0 : start->getLimitedValue(*source);
+    uint64_t count = std::min(width - below, *source - begin);
+    missing(width - below - count, below + count);
+    self(self, base, begin, count, resultLow + below, variable);
+    missing(below, 0);
   };
-  if (readsHandle(false) && !readsHandle(true))
-    parts.clear();
-  llvm::erase_if(parts, [](const SelectedOperand &part) {
-    return part.width != 0 && part.width == getOperandWidth(part.operand);
-  });
-  return parts;
+  if (auto width = span(expression))
+    visit(visit, expression, 0, *width, 0, nullptr);
+  return pieces;
 }
 
 Operation *getMutatedReceiver(Operation *operation) {
@@ -1246,11 +1307,12 @@ getStaticSelectWindow(Operation *op, const SelectTypes &types,
       return std::nullopt;
     return std::pair{selected->first, *width};
   }
-  auto low =
-      getConstantPackedSelectionLow(op, sourceType, resultType, evaluate);
-  if (!low)
+  auto low = getSelectOffset(op, sourceType, resultType, evaluate);
+  auto sourceWidth = sim::getPackedWidth(sourceType);
+  if (!low || !sourceWidth || *width > *sourceWidth || low->isNegative() ||
+      low->ugt(*sourceWidth - *width))
     return std::nullopt;
-  return std::pair{*low, *width};
+  return std::pair{low->getZExtValue(), *width};
 }
 
 FailureOr<std::optional<TwoStatePattern>>

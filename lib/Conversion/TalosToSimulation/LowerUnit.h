@@ -135,6 +135,7 @@ private:
   struct CapturedLValue {
     enum class Kind {
       Reference,
+      Missing,
       CovergroupOption,
       PackedDynamicSlice,
       PackedValueSlice,
@@ -171,6 +172,8 @@ private:
     /// left-to-right result order.
     ::mlir::SmallVector<::mlir::Value> indices;
     uint64_t lowBit = 0;
+    /// First bit in the enclosing packed value.
+    uint64_t resultLow = 0;
     /// Offset of the in-bounds bits in a delayed packed assignment.
     unsigned sourceLow = 0;
     /// Out-of-range bits added on either side of a packed slice's base so that
@@ -215,14 +218,24 @@ private:
   /// Adds `window` to implicit sensitivity.
   bool recordReadWindow(const StaticReadWindow &window);
   bool recordStaticReadWindow(::mlir::Operation *op);
-  /// Lowers the whole value of `op`, but adds only `part` to sensitivity.
-  ::mlir::FailureOr<::mlir::Value> lowerSensitiveOperand(::mlir::Operation *op,
-                                                         SelectedOperand part);
-  /// If `op` is the root of an expanded virtual-interface modport expression,
-  /// evaluates its shared receiver once and stores it in `modportReceivers`,
-  /// returning the group ID to erase when leaving `op`.
-  ::mlir::FailureOr<std::optional<int64_t>>
-  cacheModportReceiver(::mlir::Operation *op);
+  ::mlir::FailureOr<::mlir::Value> readBitPieces(::mlir::Operation *op);
+  ::mlir::FailureOr<::mlir::Value>
+  readOperand(::mlir::Operation *op, ::llvm::ArrayRef<SensitivityRead> reads);
+  ::mlir::FailureOr<::mlir::Value> joinBits(::mlir::ValueRange inputs,
+                                            ::mlir::Type resultType,
+                                            ::mlir::Location location);
+  /// The handle and the addresses of the items of one port expression.
+  struct ModportAccess {
+    ::mlir::Value handle;
+    ::llvm::SmallDenseMap<::mlir::Operation *, ::mlir::Value, 4> items;
+  };
+  ::mlir::LogicalResult bindModport(::mlir::Operation *access,
+                                    ModportAccess &binding);
+  ::mlir::LogicalResult dispatchInterface(
+      ::mlir::Value handle, ::mlir::Block *valid,
+      ::llvm::ArrayRef<std::pair<uint64_t, uint64_t>> targets,
+      ::llvm::function_ref<::mlir::ValueRange(unsigned)> arguments,
+      ::mlir::Location location, bool clocked = false);
   /// Evaluates or reuses the virtual-interface receiver expression of `op`.
   ::mlir::FailureOr<::mlir::Value>
   lowerVirtualInterfaceBase(semantic::SVMemberAccessExpressionOp op,
@@ -801,17 +814,16 @@ private:
   ::mlir::Value arrayIndexDenotesStorage(::mlir::Value index,
                                          ::mlir::Type arrayType,
                                          ::mlir::Location location);
-  /// Whether a continuous assignment or port connection has no driver for
-  /// `target`, an operand of a concatenation: the target of the assignment is a
-  /// select that names no bit of this net.
-  bool hasNoDriver(::mlir::Operation *target);
+  ::mlir::Type bitType(::mlir::Type type, unsigned width);
+  CapturedLValue captureBits(CapturedLValue operand, uint64_t low,
+                             unsigned width, ::mlir::Location location);
   /// Whether `captured` is a select of a concatenation, such as `x.o[i]` where
   /// a modport declares `.o({a, b})` (IEEE 1800-2023 25.5.4).
   static bool isConcatenationSelection(const CapturedLValue &captured);
   /// The packed `selection` of `base`, by constant bits or an index.
-  ::mlir::FailureOr<CapturedLValue>
-  selectCapturedPart(CapturedLValue selection, CapturedLValue base,
-                     ::mlir::Location location);
+  CapturedLValue selectCapturedPart(CapturedLValue selection,
+                                    CapturedLValue base,
+                                    ::mlir::Location location);
   /// The level of `destination` whose variable index names one of the operands
   /// of an assignment pattern, or null.
   static const CapturedLValue *
@@ -826,17 +838,6 @@ private:
       const CapturedLValue &destination, const CapturedLValue &level,
       ::mlir::Value value, bool sourceSigned, bool nonblocking,
       ::mlir::Location location, ::mlir::Value delay, StoredValue stored);
-  /// The bits [sourceLow, sourceLow + width) of the value go to `target`.
-  struct SelectedPart {
-    CapturedLValue target;
-    unsigned sourceLow;
-    unsigned width;
-  };
-  /// Splits a select of a concatenation into a select of each operand that it
-  /// can reach. Bits outside of an operand are out of range there (11.5.1).
-  ::mlir::FailureOr<::llvm::SmallVector<SelectedPart>>
-  splitConcatenationSelection(const CapturedLValue &selection,
-                              ::mlir::Location location);
   /// Enqueue a nonblocking update of a fixed selection of class-backed storage
   /// as a masked merge at commit.
   ::mlir::LogicalResult
@@ -2417,13 +2418,8 @@ private:
   /// Set while lowering the root of a constant selection, which records its
   /// own read window instead of the whole reference.
   bool selectionRecordsReadWindow = false;
-  /// The operands of a concatenation that add only a part of what they read to
-  /// implicit sensitivity, while a constant select of it is lowered.
-  ::llvm::SmallDenseMap<::mlir::Operation *, SelectedOperand, 4>
-      operandSensitivity;
-  /// Cached virtual-interface receiver handles for active expanded modport
-  /// expressions, keyed by `modportReceiverGroupAttrName` (11.3.5, 25.5.4).
-  ::llvm::SmallDenseMap<int64_t, ::mlir::Value, 4> modportReceivers;
+  /// The checked receiver of the enclosing virtual port access (25.9).
+  ModportAccess *modport = nullptr;
   ::mlir::Operation *topLevelWildcardControl = nullptr;
   ::mlir::Operation *topLevelAlwaysControl = nullptr;
   ::mlir::Operation *activeSampledClock = nullptr;

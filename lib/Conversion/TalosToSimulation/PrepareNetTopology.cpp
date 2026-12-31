@@ -183,8 +183,6 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
     std::string path;
     std::optional<uint64_t> nodeId;
     Operation *primitiveTerminalSource = nullptr;
-    /// Bits that a select names and that do not exist.
-    bool missing = false;
     /// The bits that are driven, as offset and width; null when not known.
     std::optional<std::pair<uint64_t, uint64_t>> reachable =
         std::pair(offset, width);
@@ -237,10 +235,7 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
     }
     return !runs.empty();
   };
-  // The value of a constant index, or null when it is not constant. It holds
-  // no number when that cannot name an element: an x or z, or a huge one.
-  auto constantIndex =
-      [&](Operation *node) -> std::optional<std::optional<int64_t>> {
+  auto constantIndex = [&](Operation *node) -> std::optional<APInt> {
     // Elaboration folds generate-time index arithmetic such as `chain[i+1]`,
     // so a folded spelling names the driven bits as exactly as a literal.
     std::optional<StringRef> spelling = getElaboratedConstantSpelling(node);
@@ -255,11 +250,7 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
     if (!spelling)
       return std::nullopt;
     auto value = parseConstantIndex(node, *spelling, getSemanticLocation(node));
-    if (failed(value))
-      return std::nullopt;
-    if (!*value || !(**value).isSignedIntN(62))
-      return std::optional<int64_t>();
-    return std::optional<int64_t>((**value).getSExtValue());
+    return succeeded(value) ? *value : std::nullopt;
   };
   auto totalWidth = [](ArrayRef<NetRun> runs) {
     uint64_t width = 0;
@@ -294,235 +285,68 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
       result.truncate(before);
     return width == 0;
   };
-  std::function<bool(Operation *, SmallVectorImpl<NetRun> &)> flattenNetExpr;
-  // Whether the runs of `expression` start at its LSB. The leaves of an
-  // interconnect, which have no node, are in the order of their declaration,
-  // and the elements of an unpacked value start at the first.
-  auto startsAtLSB = [](Operation *expression, ArrayRef<NetRun> runs) {
-    if (runs.size() == 1)
-      return true;
-    FailureOr<Type> type = queryNormalizedSemanticType(expression);
-    return succeeded(type) && sim::getPackedWidth(*type).has_value() &&
-           llvm::all_of(runs, [](const NetRun &run) {
-             return run.nodeId.has_value() || run.missing;
-           });
-  };
-  // Appends the runs that `flatten` finds for the operands of a concatenation
-  // or of a packed assignment pattern, which is the concatenation of its
-  // elements (10.9). Null for another expression.
-  auto flattenOperands =
-      [&](Operation *expression, SmallVectorImpl<NetRun> &runs,
-          function_ref<bool(Operation *, SmallVectorImpl<NetRun> &)> flatten)
-      -> std::optional<bool> {
-    SmallVector<Operation *> children = getChildren(expression);
-    if (isa<semantic::SVConcatenationExpressionOp>(expression))
-      return llvm::all_of(llvm::reverse(children), [&](Operation *child) {
-        return flatten(child, runs);
-      });
-    if (!isa<semantic::SVSimpleAssignmentPatternExpressionOp>(expression))
-      return std::nullopt;
-    FailureOr<Type> type = queryNormalizedSemanticType(expression);
-    std::optional<unsigned> width =
-        succeeded(type) ? sim::getPackedWidth(*type) : std::nullopt;
-    // A single operand can also stand for the whole value.
-    bool whole = children.size() == 1;
-    if (!width ||
-        (!whole && children.size() != sim::getAggregateNumElements(*type)))
+  auto appendLeaf = [&](Operation *expression, SmallVectorImpl<NetRun> &runs) {
+    auto path = sim::get<sim::metadata::InterconnectLeafPath>(expression);
+    if (!path && isa<semantic::SVNamedValueExpressionOp,
+                     semantic::SVHierarchicalValueExpressionOp>(expression))
+      path = expression->getAttrOfType<StringAttr>("referenced_path");
+    if (!path)
       return false;
-    for (unsigned ordinal = children.size(); ordinal-- != 0;) {
-      uint64_t expected = *width;
-      if (!whole) {
-        auto element = sim::getAggregateProvenanceSubelement(*type, ordinal);
-        if (!element)
-          return false;
-        expected = element->second;
-      }
-      SmallVector<NetRun> operand;
-      if (!flatten(getPatternOperand(children[ordinal]), operand) ||
-          totalWidth(operand) != expected)
-        return false;
-      llvm::append_range(runs, operand);
-    }
-    return true;
+    auto descriptor = descriptors.find(path.getValue());
+    if (descriptor == descriptors.end())
+      return appendInterconnectLeaves(path.getValue(), runs);
+    if (descriptor->second.kind != DescriptorInfo::Kind::Net)
+      return false;
+    std::optional<uint64_t> nodeId;
+    if (auto id = expression->getAttrOfType<IntegerAttr>("node_id"))
+      nodeId = id.getValue().getZExtValue();
+    return appendNetRun(descriptor->second, path.getValue(), nodeId, runs);
   };
-  flattenNetExpr = [&](Operation *expression,
-                       SmallVectorImpl<NetRun> &runs) -> bool {
+  // A connection between nets must map every bit. A driver can also have
+  // variables and missing bits among its destinations (11.5.1, 25.5.4).
+  auto flattenNetExpr = [&](Operation *expression,
+                            SmallVectorImpl<NetRun> &runs,
+                            bool driver = false) -> bool {
     if (!expression)
       return false;
-    if (auto leafPath =
-            sim::get<sim::metadata::InterconnectLeafPath>(expression)) {
-      auto descriptor = descriptors.find(leafPath.getValue());
-      if (descriptor == descriptors.end() ||
-          descriptor->second.kind != DescriptorInfo::Kind::Net)
-        return false;
-      std::optional<uint64_t> nodeId;
-      if (auto id = expression->getAttrOfType<IntegerAttr>("node_id"))
-        nodeId = id.getValue().getZExtValue();
-      return appendNetRun(descriptor->second, leafPath.getValue(), nodeId,
-                          runs);
-    }
-    if (auto named = dyn_cast<semantic::SVNamedValueExpressionOp>(expression)) {
-      auto descriptor = descriptors.find(named.getReferencedPath());
-      if (descriptor == descriptors.end())
-        return appendInterconnectLeaves(named.getReferencedPath(), runs);
-      if (descriptor->second.kind != DescriptorInfo::Kind::Net)
-        return false;
-      std::optional<uint64_t> nodeId;
-      if (auto id = named->getAttrOfType<IntegerAttr>("node_id"))
-        nodeId = id.getValue().getZExtValue();
-      return appendNetRun(descriptor->second, named.getReferencedPath(), nodeId,
-                          runs);
-    }
-    if (auto hierarchical =
-            dyn_cast<semantic::SVHierarchicalValueExpressionOp>(expression)) {
-      auto descriptor = descriptors.find(hierarchical.getReferencedPath());
-      if (descriptor == descriptors.end())
-        return appendInterconnectLeaves(hierarchical.getReferencedPath(), runs);
-      if (descriptor->second.kind != DescriptorInfo::Kind::Net)
-        return false;
-      std::optional<uint64_t> nodeId;
-      if (auto id = hierarchical->getAttrOfType<IntegerAttr>("node_id"))
-        nodeId = id.getValue().getZExtValue();
-      return appendNetRun(descriptor->second, hierarchical.getReferencedPath(),
-                          nodeId, runs);
-    }
-    if (std::optional<bool> flattened =
-            flattenOperands(expression, runs, flattenNetExpr))
-      return *flattened;
-    if (auto member =
-            dyn_cast<semantic::SVMemberAccessExpressionOp>(expression)) {
-      SmallVector<Operation *> children = getChildren(expression);
-      if (children.empty())
-        return false;
-      SmallVector<NetRun> base;
-      if (!flattenNetExpr(children.front(), base) ||
-          !startsAtLSB(children.front(), base))
-        return false;
-      FailureOr<Type> sourceType =
-          queryNormalizedSemanticType(children.front());
-      auto ordinal = member->getAttrOfType<IntegerAttr>("field_ordinal");
-      if (failed(sourceType) || !ordinal || ordinal.getValue().isNegative() ||
-          ordinal.getValue().getActiveBits() > 32)
-        return false;
-      auto subelement = sim::getAggregateProvenanceSubelement(
-          *sourceType, static_cast<unsigned>(ordinal.getInt()));
-      FailureOr<Type> resultType = queryNormalizedSemanticType(expression);
-      std::optional<unsigned> resultWidth =
-          succeeded(resultType)
-              ? analysis::getSimulationStorageBitWidth(*resultType)
-              : std::nullopt;
-      return subelement && resultWidth &&
-             sliceRuns(base, subelement->first, *resultWidth, runs);
-    }
-    if (!isa<semantic::SVElementSelectExpressionOp,
-             semantic::SVRangeSelectExpressionOp>(expression))
-      return false;
-
-    SmallVector<Operation *> children = getChildren(expression);
+    if (isa<semantic::SVNamedValueExpressionOp,
+            semantic::SVHierarchicalValueExpressionOp>(expression) ||
+        sim::has<sim::metadata::InterconnectLeafPath>(expression))
+      return appendLeaf(expression, runs);
     // Collapsing a port connection would skip evaluation of its index
     // on every change of the source (4.9.1, 23.3.3).
-    if (children.size() < 2 || hasRuntimePrefixIndex(expression))
+    if (hasRuntimePrefixIndex(expression))
       return false;
-    SmallVector<NetRun> base;
-    if (!flattenNetExpr(children.front(), base) ||
-        !startsAtLSB(children.front(), base))
+    auto pieces =
+        mapExpressionBits(expression, constantIndex, /*storage=*/true);
+    if (pieces.empty())
       return false;
-    const uint64_t baseWidth = totalWidth(base);
-    auto literalValue = [&](Operation *node) -> std::optional<int64_t> {
-      return constantIndex(node).value_or(std::nullopt);
-    };
-    std::optional<int64_t> first = literalValue(children[1]);
-    if (!first)
-      return false;
-    FailureOr<Type> normalizedSource =
-        queryNormalizedSemanticType(children.front());
-    FailureOr<Type> resultType = queryNormalizedSemanticType(expression);
-    std::optional<unsigned> width =
-        succeeded(resultType)
-            ? analysis::getSimulationStorageBitWidth(*resultType)
-            : std::nullopt;
-    if (failed(normalizedSource) || !width)
-      return false;
-
-    if (isa<semantic::SVElementSelectExpressionOp>(expression) &&
-        isa<sim::PackedArrayType, sim::UnpackedArrayType>(*normalizedSource)) {
-      std::optional<unsigned> ordinal =
-          sim::getArrayElementOrdinal(*normalizedSource, *first);
-      if (!ordinal)
-        return false;
-      auto subelement =
-          sim::getAggregateProvenanceSubelement(*normalizedSource, *ordinal);
-      return subelement && sliceRuns(base, subelement->first, *width, runs);
-    }
-
-    auto sourceType =
-        children.front()->getAttrOfType<TypeAttr>("semantic_type");
-    if (!sourceType)
-      return false;
-    std::optional<int64_t> right;
-    bool descending = true;
-    if (auto integral =
-            dyn_cast<semantic::IntegralType>(sourceType.getValue())) {
-      right = integral.getRight();
-      descending = integral.getLeft() >= integral.getRight();
-    } else if (auto packed = dyn_cast<semantic::RangedPackedArrayType>(
-                   sourceType.getValue())) {
-      right = packed.getRight();
-      descending = packed.getLeft() >= packed.getRight();
-    } else if (isa<sim::PackedStructType, sim::PackedUnionType>(
-                   *normalizedSource)) {
-      // A packed record can be selected as a vector with range [N-1:0].
-      right = 0;
-    }
-    if (!right)
-      return false;
-    uint64_t elementSpan = 1;
-    if (auto packed = dyn_cast<sim::PackedArrayType>(*normalizedSource)) {
-      std::optional<uint64_t> span =
-          sim::getProvenanceSpan(packed.getElementType());
-      if (!span || *span == 0)
-        return false;
-      elementSpan = *span;
-    }
-    auto physical = [&](int64_t index) -> std::optional<uint64_t> {
-      llvm::APInt selected(65, static_cast<uint64_t>(index), true);
-      llvm::APInt boundary(65, static_cast<uint64_t>(*right), true);
-      llvm::APInt offset =
-          descending ? selected - boundary : boundary - selected;
-      if (offset.isNegative() || offset.getActiveBits() > 64)
-        return std::nullopt;
-      uint64_t scalarOffset = offset.getZExtValue();
-      if (scalarOffset != 0 && elementSpan > UINT64_MAX / scalarOffset)
-        return std::nullopt;
-      return scalarOffset * elementSpan;
-    };
-    std::optional<uint64_t> low = physical(*first);
-    if (!low)
-      return false;
-    auto range = dyn_cast<semantic::SVRangeSelectExpressionOp>(expression);
-    if (range &&
-        range.getSelectionKind() == semantic::SVRangeSelectionKind::Simple) {
-      std::optional<int64_t> second = literalValue(children[2]);
-      if (!second)
-        return false;
-      std::optional<uint64_t> other = physical(*second);
-      if (!other)
-        return false;
-      low = std::min(*low, *other);
-    } else if (range) {
-      bool baseNamesHighBit =
-          (descending && range.getSelectionKind() ==
-                             semantic::SVRangeSelectionKind::IndexedDown) ||
-          (!descending && range.getSelectionKind() ==
-                              semantic::SVRangeSelectionKind::IndexedUp);
-      if (baseNamesHighBit) {
-        if (*width < elementSpan || *low < *width - elementSpan)
+    for (const BitPiece &piece : llvm::reverse(pieces)) {
+      if (!piece.width)
+        continue;
+      if (!piece.operand || piece.variable) {
+        if (!driver)
           return false;
-        *low -= *width - elementSpan;
+        if (!piece.operand)
+          continue;
       }
+      SmallVector<NetRun> operand;
+      if (!appendLeaf(piece.operand, operand)) {
+        if (driver &&
+            isa<semantic::SVNamedValueExpressionOp,
+                semantic::SVHierarchicalValueExpressionOp>(piece.operand))
+          continue;
+        return false;
+      }
+      // Interconnect leaves are in declaration order, not packed bit order.
+      if (operand.size() > 1 && !operand.front().nodeId) {
+        if (piece.low || piece.width != totalWidth(operand))
+          return false;
+        llvm::append_range(runs, operand);
+      } else if (!sliceRuns(operand, piece.low, piece.width, runs))
+        return false;
     }
-    return *low <= baseWidth && *width <= baseWidth - *low &&
-           sliceRuns(base, *low, *width, runs);
+    return true;
   };
 
   std::function<bool(Operation *)> referencesUWireNet;
@@ -1399,147 +1223,6 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
     driver.delayedNet = net.delayedNet;
     return driver;
   };
-  // The bits of its operand that a select names. A constant index outside the
-  // declared range names none (IEEE 1800-2023 11.5.1, 7.4.5). They follow
-  // `before` missing bits of the select.
-  struct SelectedBits {
-    uint64_t before = 0, low = 0, width = 0;
-  };
-  // Null when not known. `total` is the width of the select.
-  auto getSelectedBits = [&](Operation *expression,
-                             uint64_t total) -> std::optional<SelectedBits> {
-    auto range = dyn_cast<semantic::SVRangeSelectExpressionOp>(expression);
-    SmallVector<Operation *> children = getChildren(expression);
-    if ((!range && !isa<semantic::SVElementSelectExpressionOp>(expression)) ||
-        children.size() < (range ? 3u : 2u))
-      return std::nullopt;
-    FailureOr<Type> source = queryNormalizedSemanticType(children.front());
-    if (failed(source))
-      return std::nullopt;
-    int64_t left, right;
-    bool array = true;
-    if (auto packed = dyn_cast<sim::PackedArrayType>(*source)) {
-      std::tie(left, right) = std::pair(packed.getLeft(), packed.getRight());
-    } else if (auto unpacked = dyn_cast<sim::UnpackedArrayType>(*source)) {
-      std::tie(left, right) =
-          std::pair(unpacked.getLeft(), unpacked.getRight());
-    } else if (std::optional<unsigned> width = sim::getPackedWidth(*source)) {
-      // A concatenation or a packed record is a vector [width-1:0].
-      array = false;
-      std::tie(left, right) = std::pair(int64_t(*width) - 1, int64_t(0));
-      if (auto type =
-              children.front()->getAttrOfType<TypeAttr>("semantic_type"))
-        if (auto vector = dyn_cast<semantic::IntegralType>(type.getValue()))
-          std::tie(left, right) =
-              std::pair(vector.getLeft(), vector.getRight());
-    } else {
-      return std::nullopt;
-    }
-    const SelectedBits nothing{total, 0, 0};
-    std::optional<std::optional<int64_t>> first = constantIndex(children[1]);
-    std::optional<std::optional<int64_t>> second =
-        range ? constantIndex(children[2]) : first;
-    if (!first || !second)
-      return std::nullopt;
-    if (!*first || !*second)
-      return nothing;
-    int64_t low = std::min(**first, **second);
-    int64_t high = std::max(**first, **second);
-    if (range &&
-        range.getSelectionKind() != semantic::SVRangeSelectionKind::Simple) {
-      bool up =
-          range.getSelectionKind() == semantic::SVRangeSelectionKind::IndexedUp;
-      low = up ? **first : **first - **second + 1;
-      high = up ? **first + **second - 1 : **first;
-    }
-    // The elements beyond each end of the range.
-    uint64_t below = 0, above = 0;
-    if (int64_t end = std::min(left, right); low < end) {
-      below = end - low;
-      low = end;
-    }
-    if (int64_t end = std::max(left, right); high > end) {
-      above = high - end;
-      high = end;
-    }
-    if (low > high)
-      return nothing;
-    // The LSB of a packed value is at its right bound, and an unpacked array
-    // starts at its left bound.
-    bool startsBelow = (left >= right) != isa<sim::UnpackedArrayType>(*source);
-    uint64_t missing = startsBelow ? below : above;
-    if (!array)
-      return SelectedBits{missing,
-                          uint64_t(left >= right ? low - right : right - high),
-                          uint64_t(high - low) + 1};
-    uint64_t begin = UINT64_MAX, end = 0;
-    for (int64_t index : {low, high}) {
-      std::optional<unsigned> ordinal =
-          sim::getArrayElementOrdinal(*source, index);
-      auto element =
-          ordinal ? sim::getAggregateProvenanceSubelement(*source, *ordinal)
-                  : std::nullopt;
-      if (!element)
-        return std::nullopt;
-      begin = std::min<uint64_t>(begin, element->first);
-      end = std::max<uint64_t>(end, element->first + element->second);
-    }
-    uint64_t span = 0;
-    if (missing) {
-      std::optional<uint64_t> whole = sim::getProvenanceSpan(*source);
-      if (!whole)
-        return std::nullopt;
-      span = *whole /
-             (uint64_t(std::max(left, right)) - std::min(left, right) + 1);
-    }
-    return SelectedBits{missing * span, begin, end - begin};
-  };
-  // The runs of the target of a driver, with those of missing bits. Returns
-  // false if they are not known.
-  std::function<bool(Operation *, SmallVectorImpl<NetRun> &)> flattenTarget;
-  flattenTarget = [&](Operation *expression, SmallVectorImpl<NetRun> &runs) {
-    size_t before = runs.size();
-    if (flattenNetExpr(expression, runs))
-      return true;
-    runs.truncate(before);
-    if (std::optional<bool> flattened =
-            flattenOperands(expression, runs, flattenTarget))
-      return *flattened;
-    SmallVector<Operation *> children = getChildren(expression);
-    FailureOr<Type> type = queryNormalizedSemanticType(expression);
-    std::optional<unsigned> total =
-        succeeded(type) ? analysis::getSimulationStorageBitWidth(*type)
-                        : std::nullopt;
-    SmallVector<NetRun> operand;
-    if (!total ||
-        !isa<semantic::SVMemberAccessExpressionOp,
-             semantic::SVElementSelectExpressionOp,
-             semantic::SVRangeSelectExpressionOp>(expression) ||
-        children.empty() || !selectsPart(expression) ||
-        !flattenTarget(children.front(), operand) ||
-        !startsAtLSB(children.front(), operand))
-      return false;
-    if (isa<semantic::SVMemberAccessExpressionOp>(expression)) {
-      auto window = getStaticSelectWindow(expression);
-      return window && sliceRuns(operand, window->first, window->second, runs);
-    }
-    auto bits = getSelectedBits(expression, *total);
-    if (!bits || bits->before + bits->width > *total)
-      return false;
-    auto appendMissing = [&](uint64_t width) {
-      if (!width)
-        return;
-      NetRun &run = runs.emplace_back();
-      run.offset = 0;
-      run.width = width;
-      run.missing = true;
-    };
-    appendMissing(bits->before);
-    if (!sliceRuns(operand, bits->low, bits->width, runs))
-      return false;
-    appendMissing(*total - bits->before - bits->width);
-    return true;
-  };
   // Every target has a driver. One that names no bit of its nets has drivers
   // that drive nothing.
   std::function<void(Operation *, SmallVectorImpl<NetRun> &)> appendEmptyRuns;
@@ -1592,12 +1275,10 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
       return;
     }
     size_t first = runs.size();
-    if (flattenTarget(expression, runs)) {
-      // A select that is partly out of range drives only the bits that exist.
-      runs.erase(std::remove_if(runs.begin() + first, runs.end(),
-                                [](const NetRun &run) { return run.missing; }),
-                 runs.end());
-      if (runs.size() == first)
+    if (flattenNetExpr(expression, runs, /*driver=*/true)) {
+      // A plain out-of-range net select still needs a binding for its
+      // reference. A selection of operands captures only existing pieces.
+      if (runs.size() == first && !getSelectedAggregate(expression))
         appendEmptyRuns(expression, runs);
       return;
     }
