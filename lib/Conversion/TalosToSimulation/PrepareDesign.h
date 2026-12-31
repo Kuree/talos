@@ -98,6 +98,35 @@ private:
     mlir::Operation *condition = nullptr;
     bool ifnone = false;
   };
+  struct PreparedProceduralTimingPath {
+    semantic::SVTimingPathSymbolOp declaration;
+    std::string outputPath;
+    DescriptorInfo destination;
+    uint64_t outputLow = 0;
+    uint64_t outputWidth = 0;
+    uint64_t outputRootWidth = 0;
+    struct Input {
+      std::string path;
+      DescriptorInfo descriptor;
+      uint64_t low = 0;
+      uint64_t width = 0;
+      uint64_t lsb = 0;
+    };
+    mlir::SmallVector<Input, 2> inputs;
+    bool full = false;
+    bool edgeSensitive = false;
+    int32_t edgeIdentifier = 0;
+    int32_t conditionKind = 0;
+    int32_t conditionGroup = 0;
+    std::optional<uint64_t> conditionNode;
+    mlir::FlatSymbolRefAttr conditionEvaluator;
+    mlir::SmallVector<int64_t, 12> delays;
+    mlir::SmallVector<int64_t, 12> pulseReject;
+    mlir::SmallVector<int64_t, 12> pulseError;
+    mlir::SmallVector<DescriptorInfo, 3> sdfDelayCells;
+    bool pulseOnDetect = false;
+    bool pulseShowCancelled = false;
+  };
   struct CompatibleConcreteClass {
     semantic::SVClassTypeOp classType;
     unsigned depth;
@@ -504,6 +533,11 @@ private:
   llvm::DenseSet<mlir::Operation *> &indirectRefTasks =
       preparedCaptures.indirectRefTasks;
   llvm::DenseMap<uint64_t, mlir::Operation *> timingConditions;
+  /// Procedural specify-path rules registered at startup in RootInitializer so
+  /// source transitions record qualifying edge times and writes to the
+  /// destination variable select the active path at write time.
+  mlir::SmallVector<PreparedProceduralTimingPath, 0>
+      preparedProceduralTimingPaths;
   // Each callee's sorted capture path lists, built once after the capture sets
   // are final: a callee has many call sites.
   llvm::DenseMap<mlir::Operation *, mlir::ArrayAttr> readCaptureCache,

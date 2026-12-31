@@ -1122,6 +1122,184 @@ public:
   }
 };
 
+class ProceduralPathRegisterConversion final
+    : public OpConversionPattern<sim::SimProceduralPathRegisterOp> {
+public:
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(sim::SimProceduralPathRegisterOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (adaptor.getExecutionContext().size() != 1 ||
+        adaptor.getDestination().size() != 1 ||
+        adaptor.getInputs().size() != op.getInputs().size())
+      return failure();
+    if (op.getCondition() && adaptor.getCondition().size() != 1)
+      return failure();
+
+    Location location = op.getLoc();
+    Type i32 = rewriter.getI32Type();
+    Type i64 = rewriter.getI64Type();
+    Type pointer = LLVM::LLVMPointerType::get(rewriter.getContext());
+    Value null = LLVM::ZeroOp::create(rewriter, location, pointer);
+
+    Operation *binding = nullptr;
+    uint64_t conditionObserverID = 0;
+    Value captureRecords = null;
+    uint32_t captureCount = 0;
+    if (op.getCondition()) {
+      binding = getConvertedObserverBinding(adaptor.getCondition().front());
+      auto observerID =
+          binding ? ::talos::schedule::get<
+                        ::talos::schedule::Field::NativeObserverId>(binding)
+                  : IntegerAttr{};
+      if (!binding || !observerID ||
+          !getConvertedObserverDependencies(binding).empty())
+        return failure();
+      conditionObserverID = observerID.getValue().getZExtValue();
+      Operation::operand_range captures = getConvertedObserverCaptures(binding);
+      FailureOr<Value> serialized =
+          serializeCovergroupSamplerCaptures(op, captures, rewriter);
+      if (failed(serialized))
+        return failure();
+      captureRecords = *serialized;
+      captureCount = static_cast<uint32_t>(captures.size());
+    }
+
+    size_t inputCount = op.getInputs().size();
+    Value inputHandles =
+        entryAlloca(rewriter, location, i64, inputCount, alignof(uint64_t));
+    Value inputLows =
+        entryAlloca(rewriter, location, i64, inputCount, alignof(uint64_t));
+    Value inputWidths =
+        entryAlloca(rewriter, location, i64, inputCount, alignof(uint64_t));
+    Value inputLsbs =
+        entryAlloca(rewriter, location, i64, inputCount, alignof(uint64_t));
+    for (size_t i = 0; i != inputCount; ++i) {
+      if (adaptor.getInputs()[i].size() != 1)
+        return failure();
+      LLVM::StoreOp::create(
+          rewriter, location, adaptor.getInputs()[i].front(),
+          byteGEP(rewriter, location, inputHandles, i * sizeof(uint64_t)),
+          alignof(uint64_t));
+      LLVM::StoreOp::create(
+          rewriter, location,
+          llvmConstant(rewriter, location, i64,
+                       static_cast<uint64_t>(op.getInputLows()[i])),
+          byteGEP(rewriter, location, inputLows, i * sizeof(uint64_t)),
+          alignof(uint64_t));
+      LLVM::StoreOp::create(
+          rewriter, location,
+          llvmConstant(rewriter, location, i64,
+                       static_cast<uint64_t>(op.getInputWidths()[i])),
+          byteGEP(rewriter, location, inputWidths, i * sizeof(uint64_t)),
+          alignof(uint64_t));
+      LLVM::StoreOp::create(
+          rewriter, location,
+          llvmConstant(rewriter, location, i64,
+                       static_cast<uint64_t>(op.getInputLsbs()[i])),
+          byteGEP(rewriter, location, inputLsbs, i * sizeof(uint64_t)),
+          alignof(uint64_t));
+    }
+
+    Value delaysArr =
+        entryAlloca(rewriter, location, i64, 12, alignof(uint64_t));
+    Value rejectArr =
+        entryAlloca(rewriter, location, i64, 12, alignof(uint64_t));
+    Value errorArr =
+        entryAlloca(rewriter, location, i64, 12, alignof(uint64_t));
+    bool pulseControlled =
+        op.getPulseOnDetect() || op.getPulseShowCancelled();
+    for (size_t i = 0; i != 12; ++i) {
+      uint64_t d = static_cast<uint64_t>(op.getDelays()[i]);
+      uint64_t r = static_cast<uint64_t>(op.getPulseReject()[i]);
+      uint64_t e = static_cast<uint64_t>(op.getPulseError()[i]);
+      if (r != d || e != d)
+        pulseControlled = true;
+      LLVM::StoreOp::create(
+          rewriter, location, llvmConstant(rewriter, location, i64, d),
+          byteGEP(rewriter, location, delaysArr, i * sizeof(uint64_t)),
+          alignof(uint64_t));
+      LLVM::StoreOp::create(
+          rewriter, location, llvmConstant(rewriter, location, i64, r),
+          byteGEP(rewriter, location, rejectArr, i * sizeof(uint64_t)),
+          alignof(uint64_t));
+      LLVM::StoreOp::create(
+          rewriter, location, llvmConstant(rewriter, location, i64, e),
+          byteGEP(rewriter, location, errorArr, i * sizeof(uint64_t)),
+          alignof(uint64_t));
+    }
+
+    uint32_t flags =
+        (op.getFull() ? TALOS_RT_PROCEDURAL_PATH_FULL : 0) |
+        (op.getEdgeSensitive() ? TALOS_RT_PROCEDURAL_PATH_EDGE_SENSITIVE : 0) |
+        ((static_cast<uint32_t>(op.getEdgeIdentifier()) & 3u)
+         << TALOS_RT_PROCEDURAL_PATH_EDGE_SHIFT) |
+        ((static_cast<uint32_t>(op.getConditionKind()) & 3u)
+         << TALOS_RT_PROCEDURAL_PATH_CONDITION_SHIFT) |
+        (op.getPulseOnDetect() ? TALOS_RT_PROCEDURAL_PATH_PULSE_ON_DETECT : 0) |
+        (op.getPulseShowCancelled()
+             ? TALOS_RT_PROCEDURAL_PATH_PULSE_SHOW_CANCELLED
+             : 0) |
+        (pulseControlled ? TALOS_RT_PROCEDURAL_PATH_PULSE_CONTROLLED : 0);
+
+    Value sdfCellsArr = null;
+    if (!op.getSdfDelayCells().empty()) {
+      if (adaptor.getSdfDelayCells().size() != 3)
+        return failure();
+      sdfCellsArr = entryAlloca(rewriter, location, i64, 3, alignof(uint64_t));
+      for (size_t i = 0; i != 3; ++i) {
+        if (adaptor.getSdfDelayCells()[i].size() != 1)
+          return failure();
+        LLVM::StoreOp::create(
+            rewriter, location, adaptor.getSdfDelayCells()[i].front(),
+            byteGEP(rewriter, location, sdfCellsArr, i * sizeof(uint64_t)),
+            alignof(uint64_t));
+      }
+    }
+
+    Value context = adaptor.getExecutionContext().front();
+    Value status =
+        LLVM::CallOp::create(
+            rewriter, location, TypeRange{i32},
+            getNativeRuntimeCallee(
+                rewriter.getContext(),
+                NativeRuntimeEntry::SchedulerProceduralPathRegister),
+            ValueRange{
+                context,
+                adaptor.getDestination().front(),
+                llvmConstant(rewriter, location, i64,
+                             static_cast<uint64_t>(op.getOutputRootWidth())),
+                llvmConstant(rewriter, location, i64,
+                             static_cast<uint64_t>(op.getSiteId())),
+                llvmConstant(rewriter, location, i64,
+                             static_cast<uint64_t>(op.getOutputLow())),
+                llvmConstant(rewriter, location, i64,
+                             static_cast<uint64_t>(op.getOutputWidth())),
+                llvmConstant(rewriter, location, i32, flags),
+                llvmConstant(rewriter, location, i32,
+                             static_cast<uint32_t>(op.getConditionGroup())),
+                llvmConstant(rewriter, location, i64, conditionObserverID),
+                captureRecords,
+                llvmConstant(rewriter, location, i32, captureCount),
+                llvmConstant(rewriter, location, i32, 1),
+                llvmConstant(rewriter, location, i32,
+                             static_cast<uint32_t>(inputCount)),
+                inputHandles, inputLows, inputWidths, inputLsbs, delaysArr,
+                rejectArr, errorArr, sdfCellsArr})
+            .getResult();
+    LLVM::CallOp::create(
+        rewriter, location, TypeRange{},
+        getNativeRuntimeCallee(rewriter.getContext(),
+                               NativeRuntimeEntry::SchedulerFail),
+        ValueRange{context, status});
+    rewriter.eraseOp(op);
+    if (binding && binding->use_empty())
+      rewriter.eraseOp(binding);
+    return success();
+  }
+};
+
 class CovergroupBlockEventFireConversion final
     : public OpConversionPattern<sim::SimCovergroupBlockEventFireOp> {
 public:
@@ -1635,6 +1813,7 @@ void populateManagedCoverageToLLVMConversionPatterns(
       ExactEventRegisterConversion<sim::SimEventSnapshotRegisterOp>,
       EventSnapshotMaskConversion, EventSnapshotFlushConversion,
       CovergroupBlockEventRegisterConversion,
+      ProceduralPathRegisterConversion,
       CovergroupBlockEventFireConversion, CovergroupSetNameConversion,
       CovergroupSetIntegerOptionConversion,
       CovergroupGetIntegerOptionConversion, CovergroupGetStringOptionConversion,

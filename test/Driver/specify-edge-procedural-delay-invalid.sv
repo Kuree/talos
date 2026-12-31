@@ -6,5 +6,6 @@ module delayed(input wire clock, data, output logic q);
     (posedge clock => (q +: data)) = 2;
   endspecify
 endmodule
-// CHECK: simulation.time.now
-// CHECK: simulation.ref.store_inertial_path
+// CHECK: simulation.timing_path.procedural.register
+// CHECK: simulation.timing_path.mark_activation
+// CHECK: simulation.ref.store_procedural_path

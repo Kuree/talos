@@ -2734,6 +2734,15 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
         sim::SimManagedStoreOp::create(builder, location, published,
                                        destination.reference);
     } else if (isa<sim::RefType>(referenceType)) {
+      if (std::optional<uint64_t> siteID =
+              getProceduralTimingPathStorageID(destination.reference)) {
+        sim::SimRefStoreProceduralPathOp::create(
+            builder, location, destination.reference, published,
+            nonblocking ? delay : Value{},
+            builder.getI64IntegerAttr(*siteID),
+            builder.getBoolAttr(nonblocking));
+        return success();
+      }
       TimingPathMaskedPlan *storagePlan = nullptr;
       Operation *root = destination.semanticNode;
       while (isa_and_nonnull<semantic::SVElementSelectExpressionOp,
@@ -3365,7 +3374,7 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
     // already carry the same begin/end bounds. This keeps generated IR
     // independent of the selection width while capturing both the index and
     // RHS at the point where the NBA is encountered.
-    if (nonblocking) {
+    if (nonblocking || getProceduralTimingPathStorageID(destination.reference)) {
       CapturedLValue selected;
       selected.semanticNode = destination.semanticNode;
       selected.type = destination.type;
@@ -3373,8 +3382,8 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
           builder, location,
           sim::RefType::get(function.getContext(), destination.type),
           destination.reference, destination.index);
-      return writeCapturedLValue(selected, *converted, false, true, location,
-                                 delay);
+      return writeCapturedLValue(selected, *converted, false, nonblocking,
+                                 location, delay);
     }
 
     return storePartSelect(destination, *converted, *scalar, location, delay);
@@ -3382,8 +3391,19 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
   case CapturedLValue::Kind::PackedValueSlice: {
     if (destination.children.size() != 1)
       return failure();
+    bool runtimeProceduralPath = false;
+    {
+      const CapturedLValue *root = &destination;
+      while ((root->kind == CapturedLValue::Kind::PackedValueSlice ||
+              root->kind == CapturedLValue::Kind::AggregateElement) &&
+             !root->children.empty())
+        root = &root->children.front();
+      if (root->kind == CapturedLValue::Kind::Reference && root->reference)
+        runtimeProceduralPath =
+            getProceduralTimingPathStorageID(root->reference).has_value();
+    }
     bool proceduralPath = false;
-    if (!destination.children.empty()) {
+    if (!runtimeProceduralPath && !destination.children.empty()) {
       Operation *root = destination.children.front().semanticNode;
       auto nodeID =
           root ? root->getAttrOfType<IntegerAttr>("node_id") : IntegerAttr{};
@@ -3469,6 +3489,12 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
     // selection cannot reach outside the value that `base` refers to.
     auto selectBits = [&](const CapturedLValue &selection,
                           Value base) -> FailureOr<Value> {
+      if (!selection.index && !selection.padding)
+        return sim::SimRefExtractOp::create(
+                   builder, location,
+                   sim::RefType::get(function.getContext(), selection.type),
+                   base, selection.lowBit)
+            .getResult();
       Value low = selection.index;
       if (!low)
         low = arith::ConstantOp::create(
@@ -3532,7 +3558,7 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
           .getResult();
     };
     FailureOr<Value> boundedBase =
-        nonblocking && !proceduralPath
+        ((nonblocking && !proceduralPath) || runtimeProceduralPath)
             ? exactReference(destination.children.front())
             : FailureOr<Value>(failure());
     if (succeeded(boundedBase)) {
@@ -3543,8 +3569,8 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
       selected.semanticNode = destination.semanticNode;
       selected.type = destination.type;
       selected.reference = *reference;
-      return writeCapturedLValue(selected, *converted, false, true, location,
-                                 delay);
+      return writeCapturedLValue(selected, *converted, false, nonblocking,
+                                 location, delay);
     }
     if (nonblocking && !proceduralPath) {
       emitError(location)

@@ -1796,6 +1796,26 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
             .insert(effect.getDescriptor());
     }
   }
+  for (sim::SimFuncOp function : functions) {
+    if (function.getEntryKind() != sim::EntryKind::RootInitializer)
+      continue;
+    function.walk([&](sim::SimProceduralPathRegisterOp reg) {
+      for (Value input : reg.getInputs()) {
+        while (Operation *def = input.getDefiningOp()) {
+          if (auto ex = dyn_cast<sim::SimNetExtractOp>(def))
+            input = ex.getInput();
+          else if (auto ex = dyn_cast<sim::SimRefExtractOp>(def))
+            input = ex.getInput();
+          else
+            break;
+        }
+        if (auto net = input.getDefiningOp<sim::SimContextNetOp>())
+          runtimeObservedNets.insert(net.getId());
+        else if (auto storage = input.getDefiningOp<sim::SimContextStorageOp>())
+          runtimeObservedStorage.insert(storage.getId());
+      }
+    });
+  }
   auto overlapsRuntimeObservedSource = [&](schedule::ComputeEffectAttr write) {
     if (write.getEffect() != schedule::ComputeEffectKind::Write ||
         write.getTarget() != schedule::ComputeTargetKind::Descriptor ||
@@ -2314,7 +2334,9 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
                sim::SimPowerNBAOp, sim::SimPowerNBAViewOp,
                sim::SimProcessEventPendingOp, sim::SimSchedulerCohortOp,
                sim::SimDPICallOp, sim::SimDynamicOverrideOp,
-               sim::SimRefStoreInertialPathOp, sim::SimContinuousUpdateOp,
+               sim::SimRefStoreInertialPathOp, sim::SimRefStoreProceduralPathOp,
+               sim::SimProceduralPathMarkActivationOp,
+               sim::SimContinuousUpdateOp,
                sim::SimDriverDriveInertialOp, sim::SimDriverDriveInertialPathOp,
                sim::SimDriverDriveInertialStrengthPairOp,
                sim::SimDriverDriveInertialPathStrengthPairOp,
@@ -2424,7 +2446,9 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
       // alone would not protect a dynamically forced net (two-tier P1e).
       rejectPlan("dynamic override ownership requires generic ordering",
                  operation);
-    } else if (isa<sim::SimRefStoreInertialPathOp>(operation)) {
+    } else if (isa<sim::SimRefStoreInertialPathOp,
+                   sim::SimRefStoreProceduralPathOp,
+                   sim::SimProceduralPathMarkActivationOp>(operation)) {
       hasRuntimePathPublication = true;
       // This operation may either publish storage immediately or insert a
       // keyed calendar transaction after per-bit path arbitration. The AOT

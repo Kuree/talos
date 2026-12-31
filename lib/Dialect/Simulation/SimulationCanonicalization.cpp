@@ -1029,6 +1029,15 @@ LogicalResult SimRefStoreInertialPathOp::verify() {
                        "error not less than reject");
   return success();
 }
+
+LogicalResult SimRefStoreProceduralPathOp::verify() {
+  std::optional<unsigned> width = getPackedWidth(getValue().getType());
+  if (!width || *width == 0)
+    return emitOpError("procedural path store requires a nonempty packed value");
+  if (!getNonblocking() && getDelay())
+    return emitOpError("blocking procedural path store cannot carry an NBA delay");
+  return success();
+}
 LogicalResult SimLogicShiftOp::verify() {
   if (!isa<IntegerType, LogicType>(getAmount().getType()))
     return emitOpError("shift amount must be an integer or four-state logic");

@@ -2631,6 +2631,11 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
         return failure();
       }
     }
+    if (markProceduralPathActivationOnFirstTiming) {
+      markProceduralPathActivationOnFirstTiming = false;
+      sim::SimProceduralPathMarkActivationOp::create(
+          builder, location, function.getBody().front().getArgument(0));
+    }
     LogicalResult result = lowerStatement(statement);
     activeSampledClock = savedClock;
     return result;

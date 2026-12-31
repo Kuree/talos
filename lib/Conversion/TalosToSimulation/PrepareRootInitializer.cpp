@@ -40,6 +40,91 @@ using namespace mlir;
 namespace talos::simlowering {
 
 void DesignPreparation::fillRootInitializer() {
+  // Register procedural specify paths before variable initializers and root
+  // process spawns so source transitions at time zero (including port inputs
+  // or aliased initialized inputs) are observed, while variable initializers
+  // still write their initial values directly.
+  if (!preparedProceduralTimingPaths.empty()) {
+    llvm::StringMap<PreparedUnit *> unitsBySymbol;
+    for (PreparedUnit &unit : units)
+      unitsBySymbol.try_emplace(unit.symbol, &unit);
+    for (const PreparedProceduralTimingPath &rule :
+         preparedProceduralTimingPaths) {
+      Location loc = getSemanticLocation(rule.declaration);
+      Value destination = sim::SimContextStorageOp::create(
+          rootBuilder, loc,
+          sim::RefType::get(context, rule.destination.type), simContext,
+          rootBuilder.getI64IntegerAttr(rule.destination.id));
+      Value condition;
+      if (rule.conditionKind == 1) {
+        PreparedUnit *condUnit =
+            rule.conditionEvaluator
+                ? unitsBySymbol.lookup(rule.conditionEvaluator.getValue())
+                : nullptr;
+        if (!condUnit) {
+          emitError(loc) << "specify path condition evaluator unit is missing";
+          return abort();
+        }
+        FailureOr<SmallVector<Value>> condOperands =
+            materializeRootOperands(*condUnit, rootBuilder, simContext);
+        if (failed(condOperands))
+          return abort();
+        SmallVector<Value> captures(condOperands->begin() + 1,
+                                    condOperands->end());
+        condition = sim::SimObserverBindOp::create(
+            rootBuilder, loc,
+            sim::ObserverType::get(context, rootBuilder.getI1Type()),
+            rule.conditionEvaluator, captures,
+            rootBuilder.getI32IntegerAttr(
+                static_cast<int32_t>(captures.size())));
+      }
+      SmallVector<Value, 2> inputs;
+      SmallVector<int64_t, 2> inputLows, inputWidths, inputLsbs;
+      for (const auto &input : rule.inputs) {
+        Value signal =
+            input.descriptor.kind == DescriptorInfo::Kind::Net
+                ? Value(sim::SimContextNetOp::create(
+                      rootBuilder, loc,
+                      sim::NetType::get(context, input.descriptor.type),
+                      simContext,
+                      rootBuilder.getI64IntegerAttr(input.descriptor.id)))
+                : Value(sim::SimContextStorageOp::create(
+                      rootBuilder, loc,
+                      sim::RefType::get(context, input.descriptor.type),
+                      simContext,
+                      rootBuilder.getI64IntegerAttr(input.descriptor.id)));
+        inputs.push_back(signal);
+        inputLows.push_back(static_cast<int64_t>(input.low));
+        inputWidths.push_back(static_cast<int64_t>(input.width));
+        inputLsbs.push_back(static_cast<int64_t>(input.lsb));
+      }
+      SmallVector<Value, 3> sdfDelayCells;
+      for (const DescriptorInfo &cell : rule.sdfDelayCells)
+        sdfDelayCells.push_back(sim::SimContextStorageOp::create(
+            rootBuilder, loc, sim::RefType::get(context, cell.type), simContext,
+            rootBuilder.getI64IntegerAttr(cell.id)));
+      sim::SimProceduralPathRegisterOp::create(
+          rootBuilder, loc, simContext, destination, condition, inputs,
+          sdfDelayCells, rootBuilder.getI64IntegerAttr(rule.destination.id),
+          rootBuilder.getI64IntegerAttr(rule.outputLow),
+          rootBuilder.getI64IntegerAttr(rule.outputWidth),
+          rootBuilder.getI64IntegerAttr(rule.outputRootWidth),
+          rootBuilder.getDenseI64ArrayAttr(inputLows),
+          rootBuilder.getDenseI64ArrayAttr(inputWidths),
+          rootBuilder.getDenseI64ArrayAttr(inputLsbs),
+          rootBuilder.getBoolAttr(rule.full),
+          rootBuilder.getBoolAttr(rule.edgeSensitive),
+          rootBuilder.getI32IntegerAttr(rule.edgeIdentifier),
+          rootBuilder.getI32IntegerAttr(rule.conditionKind),
+          rootBuilder.getI32IntegerAttr(rule.conditionGroup),
+          rootBuilder.getDenseI64ArrayAttr(rule.delays),
+          rootBuilder.getDenseI64ArrayAttr(rule.pulseReject),
+          rootBuilder.getDenseI64ArrayAttr(rule.pulseError),
+          rootBuilder.getBoolAttr(rule.pulseOnDetect),
+          rootBuilder.getBoolAttr(rule.pulseShowCancelled));
+    }
+  }
+
   // Design variable and static class-property initializers are zero-time
   // private functions. Run all of them before creating any process so initial
   // blocks observe fully initialized static state.

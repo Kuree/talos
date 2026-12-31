@@ -20189,6 +20189,161 @@ TEST(Scheduler, InertialPathsCancelReturnToPublishedFourStateValue) {
       }
 }
 
+TEST(Scheduler, ProceduralPathSameEpochPreservesPendingWhileLaterEpochOverrides) {
+  // IEEE 1800-2023 30.4.3, 30.5.3: two activations woken by the same source
+  // edge share its qualification so a redundant same-value write preserves the
+  // pending delayed transition, whereas a later same-time epoch override
+  // cancels the pending update and publishes immediately.
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.state_bit_count = 2;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 1),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 2, 1, 1),
+            TALOS_RT_OK);
+
+  uint64_t srcHandle = talos_rt_v1_native_state_static_handle(1);
+  uint64_t dstHandle = talos_rt_v1_native_state_static_handle(2);
+  uint64_t zero = 0, one = 1;
+  uint64_t delays[12];
+  for (uint64_t &d : delays)
+    d = 6;
+  uint32_t flags = TALOS_RT_PROCEDURAL_PATH_EDGE_SENSITIVE |
+                   (1u << TALOS_RT_PROCEDURAL_PATH_EDGE_SHIFT);
+  ASSERT_EQ(talos_rt_v1_scheduler_procedural_path_register(
+                context, dstHandle, 1, 2, 0, 1, flags, 0, 0, nullptr, 0, 0, 1,
+                &srcHandle, &zero, &one, &zero, delays, delays, delays,
+                nullptr),
+            TALOS_RT_OK);
+
+  context->stateValue[0] = 0;
+  context->stateUnknown[0] = 0;
+  uint8_t valuePlane = 0, unknownPlane = 0;
+  uint8_t oneBit = 1, zeroBit = 0;
+  context->schedulerTime = 5;
+  ASSERT_TRUE(talos_rt_notify_procedural_path_source_edges_unlocked(
+      context, srcHandle, 1,
+      TALOS_RT_SIGNAL_CHANGE | TALOS_RT_SIGNAL_POSEDGE));
+
+  // Two distinct processes wake in the same epoch on the source posedge.
+  context->activeLogicalProcessToken = 101;
+  talos_rt_v1_scheduler_procedural_path_mark_activation(context);
+  context->activeLogicalProcessToken = 102;
+  talos_rt_v1_scheduler_procedural_path_mark_activation(context);
+
+  context->activeLogicalProcessToken = 101;
+  ASSERT_EQ(talos_rt_v1_scheduler_procedural_path_store(
+                context, &valuePlane, &unknownPlane, 2, dstHandle, 1, 2, 0, 0,
+                &oneBit, &zeroBit),
+            TALOS_RT_OK);
+  ASSERT_EQ(context->scheduledInertialPathNBAs.size(), 1u);
+  EXPECT_EQ(context->scheduledInertialPathNBAs.begin()->first.time, 11u);
+  EXPECT_EQ((valuePlane >> 1) & 1u, 0u);
+
+  // Process 102 runs after a #0 or delay (epoch/time advanced), writing the
+  // same value 1; the pending transition at t=11 must be preserved.
+  context->proceduralSpecifyPaths->advanceActivationEpoch();
+  context->schedulerTime = 7;
+  context->activeLogicalProcessToken = 102;
+  ASSERT_EQ(talos_rt_v1_scheduler_procedural_path_store(
+                context, &valuePlane, &unknownPlane, 2, dstHandle, 1, 2, 0, 0,
+                &oneBit, &zeroBit),
+            TALOS_RT_OK);
+  ASSERT_EQ(context->scheduledInertialPathNBAs.size(), 1u);
+  EXPECT_EQ(context->scheduledInertialPathNBAs.begin()->first.time, 11u);
+  EXPECT_EQ((valuePlane >> 1) & 1u, 0u);
+
+  // An unrelated process woken at the same time step in a later epoch
+  // overrides the pending transition and publishes immediately.
+  context->schedulerTime = 5;
+  context->activeLogicalProcessToken = 103;
+  talos_rt_v1_scheduler_procedural_path_mark_activation(context);
+  ASSERT_EQ(talos_rt_v1_scheduler_procedural_path_store(
+                context, &valuePlane, &unknownPlane, 2, dstHandle, 1, 2, 0, 0,
+                &oneBit, &zeroBit),
+            TALOS_RT_OK);
+  EXPECT_TRUE(context->scheduledInertialPathNBAs.empty());
+  EXPECT_EQ((valuePlane >> 1) & 1u, 1u);
+  talos_rt_v1_context_destroy(context);
+}
+
+TEST(Scheduler, ProceduralPathFutureNBAPairAndRuntimeSDFRefresh) {
+  // IEEE 1800-2023 10.4.2, 30.7, 32.9: two future NBAs separated by at least
+  // the path delay both mature, a shorter pulse is rejected, and updating SDF
+  // delay cells refreshes the registered procedural path delays.
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.state_bit_count = 194; // bit 0: src, bit 1: dst, bits 2..193: 3x64 SDF cells
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 1),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 2, 1, 1),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 3, 2, 64),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 4, 66, 64),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 5, 130, 64),
+            TALOS_RT_OK);
+
+  uint64_t srcHandle = talos_rt_v1_native_state_static_handle(1);
+  uint64_t dstHandle = talos_rt_v1_native_state_static_handle(2);
+  uint64_t sdfCells[3] = {talos_rt_v1_native_state_static_handle(3),
+                          talos_rt_v1_native_state_static_handle(4),
+                          talos_rt_v1_native_state_static_handle(5)};
+  uint64_t zero = 0, one = 1;
+  uint64_t delays[12];
+  for (uint64_t &d : delays)
+    d = 2;
+  uint32_t flags = TALOS_RT_PROCEDURAL_PATH_EDGE_SENSITIVE |
+                   (1u << TALOS_RT_PROCEDURAL_PATH_EDGE_SHIFT);
+  ASSERT_EQ(talos_rt_v1_scheduler_procedural_path_register(
+                context, dstHandle, 1, 2, 0, 1, flags, 0, 0, nullptr, 0, 0, 1,
+                &srcHandle, &zero, &one, &zero, delays, delays, delays,
+                sdfCells),
+            TALOS_RT_OK);
+
+  std::vector<uint8_t> valuePlane(32, 0), unknownPlane(32, 0);
+  uint8_t oneBit = 1, zeroBit = 0;
+  context->schedulerTime = 5;
+  ASSERT_TRUE(talos_rt_notify_procedural_path_source_edges_unlocked(
+      context, srcHandle, 1,
+      TALOS_RT_SIGNAL_CHANGE | TALOS_RT_SIGNAL_POSEDGE));
+  context->activeLogicalProcessToken = 201;
+  talos_rt_v1_scheduler_procedural_path_mark_activation(context);
+
+  // Future NBA pair: #3 -> 1 (due 8) and #13 -> 0 (due 18), pulse width 10 >= 2.
+  ASSERT_EQ(talos_rt_v1_scheduler_procedural_path_store(
+                context, valuePlane.data(), unknownPlane.data(), 194, dstHandle,
+                1, 2, /*nonblocking=*/1, /*nbaDelay=*/3, &oneBit, &zeroBit),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_procedural_path_store(
+                context, valuePlane.data(), unknownPlane.data(), 194, dstHandle,
+                1, 2, /*nonblocking=*/1, /*nbaDelay=*/13, &zeroBit, &zeroBit),
+            TALOS_RT_OK);
+  ASSERT_EQ(context->scheduledInertialPathNBAs.size(), 2u);
+  auto it = context->scheduledInertialPathNBAs.begin();
+  EXPECT_EQ(it->first.time, 8u);
+  ++it;
+  EXPECT_EQ(it->first.time, 18u);
+
+  // Refresh delays from SDF cells (rise=3, fall=4, turnoff=3) and verify next edge.
+  ASSERT_EQ(talos_rt_write_delay_cell(context, 2, 3), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_write_delay_cell(context, 66, 4), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_write_delay_cell(context, 130, 3), TALOS_RT_OK);
+  talos_rt_refresh_procedural_path_sdf_delays(context);
+  const auto &rule = context->proceduralSpecifyPaths->dests[0].rules[0];
+  EXPECT_EQ(rule.delays[0], 3u);
+  EXPECT_EQ(rule.delays[1], 4u);
+  EXPECT_EQ(rule.delays[2], 3u);
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(Scheduler, InertialGateDriversUsePerBitTransitionDelays) {
   talos_rt_execution_descriptor_v1 execution{};
   execution.version = TALOS_RT_VERSION;

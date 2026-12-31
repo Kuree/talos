@@ -65,5 +65,6 @@ module specify_edge_procedural_controls;
 endmodule
 
 // CHECK: PASSED
-// SIM: simulation.time.now
-// SIM: simulation.ref.store_inertial_path
+// SIM: simulation.timing_path.procedural.register
+// SIM: simulation.timing_path.mark_activation
+// SIM: simulation.ref.store_procedural_path

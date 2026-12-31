@@ -111,6 +111,12 @@ constexpr uint32_t kIntrinsicInertialPathDriver =
     TALOS_RT_INTRINSIC_V1_INERTIAL_PATH_DRIVER;
 constexpr uint32_t kIntrinsicInertialPathStorage =
     TALOS_RT_INTRINSIC_V1_INERTIAL_PATH_STORAGE;
+constexpr uint32_t kIntrinsicProceduralPathRegister =
+    TALOS_RT_INTRINSIC_V1_PROCEDURAL_PATH_REGISTER;
+constexpr uint32_t kIntrinsicProceduralPathMarkActivation =
+    TALOS_RT_INTRINSIC_V1_PROCEDURAL_PATH_MARK_ACTIVATION;
+constexpr uint32_t kIntrinsicProceduralPathStore =
+    TALOS_RT_INTRINSIC_V1_PROCEDURAL_PATH_STORE;
 constexpr uint32_t kIntrinsicEventTrigger = TALOS_RT_INTRINSIC_V1_EVENT_TRIGGER;
 constexpr uint32_t kIntrinsicEventReplaceAfter =
     TALOS_RT_INTRINSIC_V1_EVENT_REPLACE_AFTER;

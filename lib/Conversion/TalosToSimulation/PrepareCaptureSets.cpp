@@ -792,6 +792,28 @@ void DesignPreparation::computeCaptureSets() {
     }
   }
 
+  for (const PreparedProceduralTimingPath &rule :
+       preparedProceduralTimingPaths) {
+    if (!rule.conditionNode)
+      continue;
+    auto condition = timingConditions.find(*rule.conditionNode);
+    if (condition == timingConditions.end()) {
+      emitError(getSemanticLocation(rule.declaration))
+          << "timing path condition evaluator no longer resolves";
+      invalid = true;
+      continue;
+    }
+    condition->second->setAttr("talos.timing_path_condition_truth",
+                               builder.getUnitAttr());
+    if (!observerLocalCaptures[condition->second].empty() ||
+        !observerValueCaptures[condition->second].empty()) {
+      emitError(getSemanticLocation(condition->second))
+          << "specify path condition cannot capture an automatic local";
+      invalid = true;
+      continue;
+    }
+  }
+
   // Computed procedural controls monitor the declared Clause 30 source in
   // their already-outlined event-primary observer. Add monitor state as
   // captures only; snapshot/pending/condition captures are deliberately not
@@ -854,6 +876,28 @@ void DesignPreparation::computeCaptureSets() {
       for (const auto &capture : unitCaptures[condition->second])
         if (existingCaptures.insert(capture.first).second)
           unitCaptures[unit.source].push_back(capture);
+    }
+  }
+
+  for (const PreparedProceduralTimingPath &rule :
+       preparedProceduralTimingPaths) {
+    if (!rule.conditionNode)
+      continue;
+    auto condition = timingConditions.find(*rule.conditionNode);
+    if (condition == timingConditions.end()) {
+      emitError(getSemanticLocation(rule.declaration))
+          << "timing path condition evaluator no longer resolves";
+      invalid = true;
+      continue;
+    }
+    condition->second->setAttr("talos.timing_path_condition_truth",
+                               builder.getUnitAttr());
+    if (!observerLocalCaptures[condition->second].empty() ||
+        !observerValueCaptures[condition->second].empty()) {
+      emitError(getSemanticLocation(condition->second))
+          << "specify path condition cannot capture an automatic local";
+      invalid = true;
+      continue;
     }
   }
   if (invalid)

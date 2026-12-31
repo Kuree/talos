@@ -3748,6 +3748,9 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
       // slow-dominant scheduler shape profitable.
       talos_rt_invalidate_design_ready_cohort(context);
       task.id = id;
+      if (context->proceduralSpecifyPaths && task.parent != 0)
+        talos_rt_inherit_procedural_path_activation_unlocked(
+            context, task.parent, task.id);
       task.phase = (callee.flags & TALOS_RT_DESIGN_FUNCTION_FINAL) != 0 ? 1 : 0;
       // Detached final tasks are the assertion coordinators.
       task.finalProcedure =
@@ -4059,6 +4062,178 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
         masks[0].data(), masks[1].data(), masks[2].data(), masks[3].data(),
         masks[4].data(),
         exactTransitions ? packedPulseTransitions.data() : nullptr);
+  }
+  case TALOS_RT_INTRINSIC_V1_PROCEDURAL_PATH_REGISTER: {
+    if (!context || !context->execution || site.inputCount < 50 ||
+        site.outputCount != 0)
+      return TALOS_RT_INVALID_BYTECODE;
+    auto decodeStaticHandleReg = [&](uint32_t inputIdx, uint64_t &outHandle) {
+      Layout reg = layoutAt(image, frame.function, inputRegister(inputIdx));
+      if (reg.kind != TALOS_RT_DBREG_HANDLE)
+        return false;
+      uint32_t kind = 0;
+      uint64_t objectBase = 0;
+      int64_t begin = 0, start = kInvalidHandleStart, end = 0;
+      const uint8_t *address = frame.data + reg.offset;
+      std::memcpy(&kind, address, 4);
+      std::memcpy(&objectBase, address + 8, 8);
+      std::memcpy(&start, address + 16, 8);
+      std::memcpy(&end, address + 24, 8);
+      uint32_t staticID = 0;
+      if ((kind != TALOS_RT_DESCRIPTOR_STORAGE &&
+           kind != TALOS_RT_DESCRIPTOR_NET) ||
+          !decodeStaticHandle(objectBase, staticID, begin) ||
+          start == kInvalidHandleStart || start < begin || start > end)
+        return false;
+      outHandle = encodeStaticHandle(staticID, start);
+      return outHandle != UINT64_MAX;
+    };
+    uint64_t destHandle = UINT64_MAX;
+    if (!decodeStaticHandleReg(0, destHandle))
+      return TALOS_RT_INVALID_HANDLE;
+    auto destWidth = scalar(1), siteID = scalar(2), outputLow = scalar(3),
+         outputWidth = scalar(4), flags = scalar(5), conditionGroup = scalar(6),
+         conditionObserverID = scalar(7), conditionCaptureCount = scalar(8),
+         inputCountValue = scalar(9);
+    if (!destWidth || !siteID || !outputLow || !outputWidth || !flags ||
+        !conditionGroup || !conditionObserverID || !conditionCaptureCount ||
+        !inputCountValue || *flags > UINT32_MAX ||
+        *conditionCaptureCount > UINT32_MAX || *inputCountValue == 0 ||
+        *inputCountValue > UINT32_MAX)
+      return TALOS_RT_INVALID_BYTECODE;
+    uint32_t inputCount = static_cast<uint32_t>(*inputCountValue);
+    uint32_t captureCount = static_cast<uint32_t>(*conditionCaptureCount);
+    uint64_t expectedInputs =
+        uint64_t{46} + uint64_t{inputCount} * 4 + captureCount;
+    bool hasSDFCells = site.inputCount == expectedInputs + 3;
+    if (site.inputCount != expectedInputs && !hasSDFCells)
+      return TALOS_RT_INVALID_BYTECODE;
+
+    std::array<uint64_t, 12> delays{}, pulseReject{}, pulseError{};
+    for (unsigned i = 0; i != 12; ++i) {
+      auto d = scalar(10 + i), r = scalar(22 + i), e = scalar(34 + i);
+      if (!d || !r || !e)
+        return TALOS_RT_INVALID_BYTECODE;
+      delays[i] = *d;
+      pulseReject[i] = *r;
+      pulseError[i] = *e;
+    }
+    std::vector<uint64_t> inputHandles(inputCount);
+    std::vector<uint64_t> inputLows(inputCount);
+    std::vector<uint64_t> inputWidths(inputCount);
+    std::vector<uint64_t> inputLsbs(inputCount);
+    uint32_t cursor = 46;
+    for (uint32_t i = 0; i != inputCount; ++i) {
+      if (!decodeStaticHandleReg(cursor++, inputHandles[i]))
+        return TALOS_RT_INVALID_HANDLE;
+      auto lo = scalar(cursor++), w = scalar(cursor++), lsb = scalar(cursor++);
+      if (!lo || !w || !lsb)
+        return TALOS_RT_INVALID_BYTECODE;
+      inputLows[i] = *lo;
+      inputWidths[i] = *w;
+      inputLsbs[i] = *lsb;
+    }
+    std::vector<talos_rt_computed_capture_v1> captures;
+    if (*conditionObserverID != 0) {
+      const talos_rt_observer_descriptor_v1 *condDesc =
+          talos::process::findObserverDescriptor(context->execution,
+                                                 *conditionObserverID);
+      if (!condDesc || condDesc->capture_count != captureCount ||
+          condDesc->result_width != 1 || condDesc->flags != 0)
+        return TALOS_RT_INVALID_BYTECODE;
+      captures.resize(captureCount);
+      for (uint32_t i = 0; i != captureCount; ++i)
+        if (!readObserverCapture(image, frame, inputRegister(cursor++),
+                                 condDesc->capture_abi[i], captures[i]))
+          return TALOS_RT_INVALID_BYTECODE;
+    } else if (captureCount != 0) {
+      return TALOS_RT_INVALID_BYTECODE;
+    }
+    std::array<uint64_t, 3> sdfCells{UINT64_MAX, UINT64_MAX, UINT64_MAX};
+    if (hasSDFCells)
+      for (unsigned slot = 0; slot != 3; ++slot)
+        if (!decodeStaticHandleReg(cursor++, sdfCells[slot]))
+          return TALOS_RT_INVALID_HANDLE;
+    return talos_rt_v1_scheduler_procedural_path_register(
+        context, destHandle, *destWidth, *siteID, *outputLow, *outputWidth,
+        static_cast<uint32_t>(*flags), static_cast<int32_t>(*conditionGroup),
+        *conditionObserverID, captures.empty() ? nullptr : captures.data(),
+        captureCount, /*nativeCondition=*/0, inputCount, inputHandles.data(),
+        inputLows.data(), inputWidths.data(), inputLsbs.data(), delays.data(),
+        pulseReject.data(), pulseError.data(),
+        hasSDFCells ? sdfCells.data() : nullptr);
+  }
+  case TALOS_RT_INTRINSIC_V1_PROCEDURAL_PATH_MARK_ACTIVATION: {
+    talos_rt_v1_scheduler_procedural_path_mark_activation(context);
+    return context ? context->schedulerStatus : TALOS_RT_INVALID_ARGUMENT;
+  }
+  case TALOS_RT_INTRINSIC_V1_PROCEDURAL_PATH_STORE: {
+    if (!context || !context->execution)
+      return TALOS_RT_INVALID_ARGUMENT;
+    auto siteID = scalar(2);
+    auto nonblocking = scalar(3);
+    auto nbaDelay = scalar(4);
+    if (!siteID || !nonblocking || !nbaDelay || *nonblocking > 1)
+      return TALOS_RT_INVALID_BYTECODE;
+    Layout valueLayout = layoutAt(image, frame.function, inputRegister(0));
+    Logic value = readLogic(frame.data, valueLayout);
+    Layout destination = layoutAt(image, frame.function, inputRegister(1));
+    uint32_t kind = 0;
+    uint64_t objectBase = 0;
+    int64_t begin = 0, start = kInvalidHandleStart, end = 0;
+    const uint8_t *address = frame.data + destination.offset;
+    std::memcpy(&kind, address, 4);
+    std::memcpy(&objectBase, address + 8, 8);
+    std::memcpy(&start, address + 16, 8);
+    std::memcpy(&end, address + 24, 8);
+    if (start == kInvalidHandleStart)
+      return TALOS_RT_OK;
+    bool automatic = (kind & kAutomaticHandleKind) != 0;
+    uint32_t descriptorKind = kind & ~kAutomaticHandleKind;
+    uint32_t objectID = 0;
+    bool boundedStatic =
+        !automatic && decodeStaticHandle(objectBase, objectID, begin);
+    if (automatic) {
+      if (!decodeAutomaticHandle(objectBase, objectID, begin))
+        return TALOS_RT_INVALID_HANDLE;
+    } else if (!boundedStatic) {
+      begin = static_cast<int64_t>(objectBase);
+    }
+    if (descriptorKind != TALOS_RT_DESCRIPTOR_STORAGE || begin > end)
+      return TALOS_RT_INVALID_HANDLE;
+    // Clip partial dynamic overhang to [begin, end) (IEEE 1800-2023 11.5.1).
+    __int128 selEnd =
+        static_cast<__int128>(start) + static_cast<__int128>(value.width);
+    if (selEnd <= begin || start >= end)
+      return TALOS_RT_OK;
+    uint64_t firstBit =
+        start < begin ? static_cast<uint64_t>(begin - start) : 0;
+    uint64_t lastBit =
+        selEnd > end ? static_cast<uint64_t>(end - start) : value.width;
+    uint64_t clippedWidth = lastBit - firstBit;
+    int64_t selectedStart = start + static_cast<int64_t>(firstBit);
+    uint64_t stable =
+        automatic       ? encodeAutomaticHandle(objectID, selectedStart)
+        : boundedStatic ? encodeStaticHandle(objectID, selectedStart)
+                        : static_cast<uint64_t>(selectedStart);
+    if (stable == UINT64_MAX)
+      return TALOS_RT_INVALID_HANDLE;
+    size_t bytes = static_cast<size_t>((clippedWidth + 7) / 8);
+    std::vector<uint8_t> packedValue(bytes, 0);
+    std::vector<uint8_t> packedUnknown(bytes, 0);
+    for (uint64_t bitIndex = 0; bitIndex != clippedWidth; ++bitIndex) {
+      if (bit(value.value, firstBit + bitIndex))
+        packedValue[static_cast<size_t>(bitIndex / 8)] |=
+            static_cast<uint8_t>(1u << (bitIndex % 8));
+      if (value.fourState && bit(value.unknown, firstBit + bitIndex))
+        packedUnknown[static_cast<size_t>(bitIndex / 8)] |=
+            static_cast<uint8_t>(1u << (bitIndex % 8));
+    }
+    return talos_rt_v1_scheduler_procedural_path_store(
+        context, queuedValuePlane(), queuedUnknownPlane(),
+        context->execution->state_bit_count, stable, clippedWidth, *siteID,
+        static_cast<uint32_t>(*nonblocking), *nbaDelay, packedValue.data(),
+        value.fourState ? packedUnknown.data() : nullptr);
   }
   case TALOS_RT_INTRINSIC_V1_INERTIAL_DRIVER_STRENGTH_PAIR: {
     if (!context || !context->execution)

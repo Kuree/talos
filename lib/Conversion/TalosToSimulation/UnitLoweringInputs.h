@@ -100,6 +100,11 @@ public:
     llvm::SmallVector<sim::SimClassFieldDeclOp> fields;
     llvm::DenseMap<mlir::StringAttr, Callable> callables;
     const Callable *getCallable(mlir::FlatSymbolRefAttr symbol) const;
+    /// Storage descriptor IDs targeted by a procedural specify path.
+    llvm::DenseSet<uint64_t> proceduralTimingPathStorages;
+    /// Variable and static-property initializer helpers invoked directly by
+    /// the root initializer (never delayed by procedural specify paths).
+    llvm::DenseSet<mlir::StringAttr> rootInitializerCallees;
 
     // Fixed before dispatch. Only the worker at this ordinal writes its
     // slot. The design pass consumes the slots in original function order.

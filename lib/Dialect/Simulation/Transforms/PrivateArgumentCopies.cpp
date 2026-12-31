@@ -112,7 +112,8 @@ public:
       // The event of a covergroup runs its evaluators later.
       if (!llvm::all_of(binding->getUsers(), [](Operation *user) {
             return isa<sim::SimCovergroupBlockEventRegisterOp,
-                       sim::SimCovergroupClockEventRegisterOp>(user);
+                       sim::SimCovergroupClockEventRegisterOp,
+                       sim::SimProceduralPathRegisterOp>(user);
           }))
         if (auto evaluator =
                 table.lookup<sim::SimFuncOp>(binding.getEvaluator()))

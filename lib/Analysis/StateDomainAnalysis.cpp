@@ -1602,6 +1602,10 @@ void inventoryWrites(const ValueFactProgram &program, unsigned index,
                    dyn_cast<sim::SimRefStoreInertialPathOp>(operation)) {
       destination = store.getReference();
       value = store.getValue();
+    } else if (auto store =
+                   dyn_cast<sim::SimRefStoreProceduralPathOp>(operation)) {
+      destination = store.getReference();
+      value = store.getValue();
     } else if (auto write = dyn_cast<sim::SimNetWriteOp>(operation)) {
       destination = write.getNet();
       value = write.getValue();

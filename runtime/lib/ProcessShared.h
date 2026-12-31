@@ -598,6 +598,8 @@ inline bool tryResumeAtInactiveBoundary(talos_rt_context *context,
   // from executing this frame still goes through normal publication.
   selected.queuedRegion = TALOS_RT_REGION_ACTIVE;
   selected.observedResumption = ObservedResumption::Ordinary;
+  if (context->proceduralSpecifyPaths)
+    context->proceduralSpecifyPaths->advanceActivationEpoch();
   return true;
 }
 // IEEE 1800-2023 4.5: Inactive events move to Active as one set, so a later #0

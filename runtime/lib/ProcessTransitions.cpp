@@ -2706,7 +2706,8 @@ publishStaticFanoutRange(talos_rt_context *context, uint64_t stableID,
        (!context->clockOccurrences && !context->exactEvents &&
         !context->vpiObservationDemand &&
         !talos_rt_has_conditional_signal_waiters(context) &&
-        !staticSignalObjectWatched(context, staticID)));
+        !staticSignalObjectWatched(context, staticID) &&
+        !staticSignalHasProceduralPathSource(context, staticID)));
   const bool ownEdge = isPreparedClockEdge(context, stableID,
                                            context->nativeGeneratedWakeHandle);
   if constexpr (!ProjectedClock && !ProjectedSignal) {
@@ -2822,6 +2823,11 @@ bool talos_rt_publish_signal_transition_batch_unlocked(
   if (context->saif)
     talos_rt_saif_record_transition_unlocked(context, stableID, bitWidth,
                                              changed, newValue, newUnknown);
+  if (staticHandleHasProceduralPathSource(context, stableID) &&
+      !talos_rt_notify_procedural_path_sources_unlocked(
+          context, stableID, bitWidth, changed, posedge, negedge, edgeBitOffset,
+          newValue, newUnknown))
+    return false;
   ClockOccurrenceFeatureState *feature = context->clockOccurrences.get();
   if (edgeBitOffset == 0) {
     uint64_t sequence = 0;
@@ -2866,6 +2872,10 @@ bool talos_rt_publish_signal_occurrence_unlocked(talos_rt_context *context,
                                                  uint64_t *outSequence) {
   if (!context || bitWidth == 0 || edges == 0)
     return context != nullptr;
+  if (staticHandleHasProceduralPathSource(context, stableID) &&
+      !talos_rt_notify_procedural_path_source_edges_unlocked(context, stableID,
+                                                             bitWidth, edges))
+    return false;
   uint64_t sequence = 0;
   ClockConditionPublicationView sample{stableID, bitWidth, 0, nullptr, nullptr};
   return publishSignalOccurrenceUnlocked<false>(
@@ -2953,7 +2963,8 @@ bool talos_rt_transition_unconsumed_unlocked(const talos_rt_context *context,
   int64_t offset = 0;
   return decodeNativeStatic(stableID, staticID, offset) &&
          staticOnlyPublicationEnvironment(context) &&
-         !staticSignalObjectWatched(context, staticID);
+         !staticSignalObjectWatched(context, staticID) &&
+         !staticSignalHasProceduralPathSource(context, staticID);
 }
 
 // The scalar's two planes have just changed at this record's FIFO position
@@ -3225,7 +3236,8 @@ size_t replayPackedFIFOPrefixUnlocked(talos_rt_context *context,
         break;
       bit = state.bitOffset + offset;
     }
-    if (staticSignalObjectWatched(context, id))
+    if (staticSignalObjectWatched(context, id) ||
+        staticSignalHasProceduralPathSource(context, id))
       break;
     uint64_t scalarMasks[3];
     uint64_t *masks = scalarMasks;
@@ -3451,7 +3463,8 @@ bool publishNativeSignalTransitionUnlocked(
       publishedStatic && !establishesOverride &&
       (!context->nativeSchedulePlan || context->stateValue.shared()) &&
       staticOnlyPublicationEnvironment(context) &&
-      !staticSignalObjectWatched(context, publishedStaticID);
+      !staticSignalObjectWatched(context, publishedStaticID) &&
+      !staticSignalHasProceduralPathSource(context, publishedStaticID);
   if (unconsumed && !context->overridesActive() &&
       context->stateValue.shared() && context->stateUnknown.shared() &&
       (cleanCalendarOwnsFanout<true>(context) ||
@@ -3912,7 +3925,8 @@ BatchDeferral deferStaticTransitionUnlocked(
       context->schedulerStatus != TALOS_RT_OK ||
       context->activeLogicalProcessToken != batch.logicalProcessToken ||
       activeNativeAOTContext != batch.aotContext ||
-      staticSignalObjectWatched(context, staticState))
+      staticSignalObjectWatched(context, staticState) ||
+      staticSignalHasProceduralPathSource(context, staticState))
     return BatchDeferral::Publish;
   if (batch.staticID == 0) {
     const NativeStaticState *state =
@@ -5041,6 +5055,7 @@ static void schedulerStaticTransition(talos_rt_context *context,
           !context->overridesActive() &&
           staticOnlyPublicationEnvironment(context) &&
           !staticSignalObjectWatched(context, staticState) &&
+          !staticSignalHasProceduralPathSource(context, staticState) &&
           cleanCalendarOwnsFanout<true>(context)) {
         // Only CHANGE rows can consume this publication. The store already
         // updated both shared planes. Use its scalar delta for the fanout walk.
@@ -5100,7 +5115,8 @@ static void schedulerStaticTransition(talos_rt_context *context,
                          (uint8_t{1} << TALOS_RT_WAIT_EDGE_BOTH);
   uint64_t posedge = 0;
   uint64_t negedge = 0;
-  bool everyEdge = context->exactEvents || context->clockOccurrences;
+  bool everyEdge = context->exactEvents || context->clockOccurrences ||
+                   staticSignalHasProceduralPathSource(context, staticState);
   if (everyEdge || (edgeKinds & (posedgeKinds | negedgeKinds)) != 0) {
     uint64_t oldZero = ~oldUnknown & ~oldValue & widthMask;
     uint64_t oldOne = ~oldUnknown & oldValue & widthMask;
@@ -5130,6 +5146,15 @@ static void schedulerStaticTransition(talos_rt_context *context,
           reinterpret_cast<const uint8_t *>(&changed),
           reinterpret_cast<const uint8_t *>(&posedge),
           reinterpret_cast<const uint8_t *>(&negedge),
+          reinterpret_cast<const uint8_t *>(&newValue),
+          reinterpret_cast<const uint8_t *>(&newUnknown)))
+    return;
+  if (staticSignalHasProceduralPathSource(context, staticState) &&
+      !talos_rt_notify_procedural_path_sources_unlocked(
+          context, handle, bitWidth,
+          reinterpret_cast<const uint8_t *>(&changed),
+          reinterpret_cast<const uint8_t *>(&posedge),
+          reinterpret_cast<const uint8_t *>(&negedge), 0,
           reinterpret_cast<const uint8_t *>(&newValue),
           reinterpret_cast<const uint8_t *>(&newUnknown)))
     return;

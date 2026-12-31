@@ -49,7 +49,7 @@ uint64_t getSimulationOperationCost(Operation &operation) {
   if (isa<sim::SimRefLoadOp, sim::SimRefStoreOp, sim::SimNetReadOp,
           sim::SimContinuousUpdateOp, sim::SimDriverDriveOp,
           sim::SimDriverDriveInertialOp, sim::SimDriverDriveInertialPathOp,
-          sim::SimRefStoreInertialPathOp,
+          sim::SimRefStoreInertialPathOp, sim::SimRefStoreProceduralPathOp,
           sim::SimDriverDriveInertialStrengthPairOp,
           sim::SimDriverDriveInertialPathStrengthPairOp,
           sim::SimMosDriveDelayedOp, sim::SimDriverDriveDelayedNetOp,

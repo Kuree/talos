@@ -693,5 +693,17 @@ def TalosSimInlinePass
   ];
 }
 
+def TalosSimPruneProceduralPathMarksPass
+    : Pass<"talos-sim-prune-procedural-path-marks", "talos::sim::SimDesignOp"> {
+  let summary = "Remove procedural path activation marks from non-writer processes";
+  let description = [{
+    Removes `simulation.timing_path.mark_activation` from processes that cannot
+    write any registered procedural specify-path output, directly or through
+    calls, spawns, and reference aliases (IEEE 1800-2023 30.4.3, 30.5.3).
+    Keeping marks only on potential writers preserves clocked kernel fusion and
+    avoids scheduler-state writes on unrelated processes.
+  }];
+  let dependentDialects = ["talos::sim::TalosSimulationDialect"];
+}
 
 #endif

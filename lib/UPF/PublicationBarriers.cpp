@@ -73,6 +73,9 @@ std::optional<Value> publicationTarget(Operation *operation) {
   if (auto store = dyn_cast<sim::SimRefStoreInertialPathOp>(operation))
     return store.getNonblocking() ? std::nullopt
                                   : std::optional<Value>(store.getReference());
+  if (auto store = dyn_cast<sim::SimRefStoreProceduralPathOp>(operation))
+    return store.getNonblocking() ? std::nullopt
+                                  : std::optional<Value>(store.getReference());
   if (auto override = dyn_cast<sim::SimOverrideOp>(operation))
     return override.getTarget();
   if (auto override = dyn_cast<sim::SimDynamicOverrideOp>(operation))
@@ -171,7 +174,8 @@ bool deferredOrInspected(Operation *operation) {
              sim::SimReferencePathNBAEnqueueOp, sim::SimPowerNBAOp,
              sim::SimPowerNBAViewOp, sim::SimEventSnapshotRegisterOp,
              sim::SimEventSnapshotFlushOp, sim::SimContinuousUpdateOp,
-             sim::SimRefStoreInertialPathOp>(operation);
+             sim::SimRefStoreInertialPathOp,
+             sim::SimRefStoreProceduralPathOp>(operation);
 }
 
 struct PrepareUPFSnapshotPublicationsPass

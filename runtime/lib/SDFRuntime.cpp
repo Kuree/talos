@@ -247,6 +247,7 @@ public:
           return status;
       }
     }
+    talos_rt_refresh_procedural_path_sdf_delays(context);
     return TALOS_RT_OK;
   }
 

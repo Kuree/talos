@@ -79,10 +79,10 @@ module specify_edge_procedural_derived_control;
   end
 endmodule
 
-// SIM: wakeKind = 2,
+// SIM: simulation.timing_path.procedural.register
 // SIM: simulation.suspend.observe
-// SIM-COUNT-1: simulation.ref.store_inertial_path
-// SIM: simulation.timing_path_monitor_rules
+// SIM: simulation.timing_path.mark_activation
+// SIM: simulation.ref.store_procedural_path
 // CHECK: qualified-pending x
 // CHECK-NEXT: qualified-done 1
 // CHECK-NEXT: later-wake-immediate 0

@@ -1043,6 +1043,9 @@ static void buildTalosToSimulationPipelineImpl(
         simlowering::createLowerUnitPass(std::move(cleanup)));
   }
   loweredDesignManager->addPass(createTalosSimMergeUnitOutlinesPass());
+  // Restrict procedural specify-path activation marks to processes that can
+  // actually write a path destination (directly, via calls/spawns, or aliases).
+  loweredDesignManager->addPass(createTalosSimPruneProceduralPathMarksPass());
   // A wait's subroutines report what they read (IEEE 1800-2023 9.4.2).
   loweredDesignManager->addPass(createTalosSimReportCalleeReadsPass());
   if (enableUPF) {

@@ -39,8 +39,9 @@ module specify_edge_procedural_covering_control;
   end
 endmodule
 
-// CHECK: wakeKind = 2,
-// CHECK-NOT: simulation.timing_path_monitor_rules
+// CHECK: simulation.timing_path.procedural.register
+// CHECK: simulation.timing_path.mark_activation
+// CHECK: simulation.ref.store_procedural_path
 // RUNTIME: posedge-pending 0
 // RUNTIME-NEXT: posedge-done 1
 // RUNTIME-NEXT: negedge-immediate 0

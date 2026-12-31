@@ -417,6 +417,7 @@ void DesignPreparation::prepareDriverDelays() {
   // of it reach different outputs.
   llvm::DenseMap<std::pair<Operation *, uint64_t>, llvm::StringMap<std::string>>
       driverSnapshots;
+  llvm::StringMap<int32_t> proceduralTimingGroups;
   for (auto &entry : simpleTimingPaths) {
     StringRef output = entry.getKey();
     SmallVectorImpl<SimpleTimingPath> &paths = entry.getValue();
@@ -489,50 +490,247 @@ void DesignPreparation::prepareDriverDelays() {
           return std::tie(left.nodeID, left.low, left.width) <
                  std::tie(right.nodeID, right.low, right.width);
         });
-    bool sawProceduralWriter = false;
-    bool sawContinuousStorageWriter = false;
-    // IEEE 1800-2023 30.4.1 allows a variable as the destination of any module
-    // path. With no continuous driver, its procedural writers are the drivers.
-    if (hasEdgeSensitive || spans.empty()) {
-      auto descriptor = descriptors.find(output);
-      bool directStorage =
-          descriptor != descriptors.end() &&
-          descriptor->second.kind == DescriptorInfo::Kind::Storage;
-      for (Operation *source : sourceUnits) {
-        bool procedural = isa<semantic::SVProceduralBlockSymbolOp>(source);
-        bool continuous = isa<semantic::SVContinuousAssignSymbolOp>(source);
-        if (!procedural && !continuous)
-          continue;
-        source->walk([&](Operation *nested) {
-          auto referenced =
-              nested->getAttrOfType<StringAttr>("referenced_path");
-          if (!isa<semantic::SVNamedValueExpressionOp,
-                   semantic::SVHierarchicalValueExpressionOp>(nested) ||
-              !referenced || referenced.getValue() != output ||
-              !isWrittenResolutionReference(nested))
-            return;
-          sawProceduralWriter |= procedural;
-          sawContinuousStorageWriter |= continuous && directStorage;
-          if (!procedural || !directStorage)
-            return;
-          auto nodeID = nested->getAttrOfType<IntegerAttr>("node_id");
-          if (!nodeID || nodeID.getInt() < 0)
-            return;
-          spans.push_back({source, nodeID.getValue().getZExtValue(), 0,
-                           path.output.rootWidth, true});
-        });
-      }
-      if (sawProceduralWriter &&
-          (sawContinuousStorageWriter || (!directStorage && !spans.empty()))) {
-        emitError(getSemanticLocation(path.declaration))
-            << "edge-sensitive specify path destination mixes continuous and "
-               "procedural writers";
-        invalid = true;
-      }
-    }
-    if (invalid)
-      continue;
+    // IEEE 1800-2023 30.4.1 allows a variable (design storage) as the
+    // destination of any module path. When there are no continuous net drivers
+    // on the output, register each rule at startup so source transitions record
+    // their qualifying edge times and any write to the variable chooses the
+    // active path delay at write time (30.4.3, 30.5.3).
     if (spans.empty()) {
+      auto descriptor = descriptors.find(output);
+      if (descriptor != descriptors.end() &&
+          descriptor->second.kind == DescriptorInfo::Kind::Storage) {
+        std::optional<unsigned> destWidth =
+            sim::getPackedWidth(descriptor->second.type);
+        if (!destWidth || *destWidth != path.output.rootWidth) {
+          emitError(getSemanticLocation(path.declaration))
+              << "procedural specify path destination must have fixed packed "
+                 "storage";
+          invalid = true;
+          continue;
+        }
+        bool hasDelayedContinuousAssign = false;
+        for (Operation *source : sourceUnits) {
+          if (!isa<semantic::SVContinuousAssignSymbolOp>(source))
+            continue;
+          if (!source->hasAttr("delay_fs") &&
+              !getRuntimePropagationDelay(source))
+            continue;
+          source->walk([&](Operation *nested) {
+            auto referenced =
+                nested->getAttrOfType<StringAttr>("referenced_path");
+            if (isa<semantic::SVNamedValueExpressionOp,
+                    semantic::SVHierarchicalValueExpressionOp>(nested) &&
+                referenced && referenced.getValue() == output &&
+                isWrittenResolutionReference(nested))
+              hasDelayedContinuousAssign = true;
+          });
+        }
+        if (hasDelayedContinuousAssign) {
+          emitError(getSemanticLocation(path.declaration))
+              << "combining a state-dependent, edge-sensitive or partial "
+                 "specify path with an explicitly delayed driver is not "
+                 "executable yet";
+          invalid = true;
+          continue;
+        }
+        for (const SimpleTimingPath &candidate : paths) {
+          PreparedProceduralTimingPath rule;
+          rule.declaration = candidate.declaration;
+          rule.outputPath = output.str();
+          rule.destination = descriptor->second;
+          rule.outputLow = candidate.output.low;
+          rule.outputWidth = candidate.output.width;
+          rule.outputRootWidth = candidate.output.rootWidth;
+          rule.full = candidate.full;
+          rule.edgeSensitive = candidate.edgeSensitive;
+          rule.edgeIdentifier = candidate.edgeIdentifier;
+          rule.pulseOnDetect = candidate.pulseOnDetect;
+          rule.pulseShowCancelled = candidate.pulseShowCancelled;
+
+          std::string groupKey;
+          groupKey += Twine(output.size()).str();
+          groupKey.push_back(':');
+          groupKey += output;
+          groupKey.push_back(';');
+          groupKey += candidate.full ? "F;" : "P;";
+          for (const TimingTerminal &input : candidate.inputs) {
+            auto inputDesc = descriptors.find(input.path);
+            std::optional<unsigned> inputWidth =
+                inputDesc == descriptors.end()
+                    ? std::nullopt
+                    : sim::getPackedWidth(inputDesc->second.type);
+            if (inputDesc == descriptors.end() ||
+                (inputDesc->second.kind != DescriptorInfo::Kind::Net &&
+                 inputDesc->second.kind != DescriptorInfo::Kind::Storage) ||
+                !inputWidth || *inputWidth != input.rootWidth) {
+              emitError(getSemanticLocation(candidate.declaration))
+                  << "specify path source has no packed descriptor";
+              invalid = true;
+              break;
+            }
+            rule.inputs.push_back({input.path, inputDesc->second, input.low,
+                                   input.width, input.lsb});
+            groupKey += Twine(input.path.size()).str();
+            groupKey.push_back(':');
+            groupKey += input.path;
+            groupKey +=
+                (":" + Twine(input.low) + ":" + Twine(input.width) + ";").str();
+          }
+          if (invalid)
+            break;
+          if (!candidate.edgeSensitive && !candidate.full &&
+              (rule.inputs.size() != 1 ||
+               rule.inputs.front().width != rule.outputWidth)) {
+            emitError(getSemanticLocation(candidate.declaration))
+                << "parallel timing path widths do not match";
+            invalid = true;
+            break;
+          }
+          groupKey += ("->" + Twine(candidate.output.low) + ":" +
+                       Twine(candidate.output.width))
+                          .str();
+          auto [group, inserted] = proceduralTimingGroups.try_emplace(
+              groupKey, static_cast<int32_t>(proceduralTimingGroups.size()));
+          (void)inserted;
+          rule.conditionGroup = group->second;
+          rule.conditionKind =
+              candidate.condition ? 1 : (candidate.ifnone ? 2 : 0);
+          if (candidate.condition) {
+            auto nodeID =
+                candidate.condition->getAttrOfType<IntegerAttr>("node_id");
+            if (!nodeID) {
+              emitError(getSemanticLocation(candidate.declaration))
+                  << "conditional specify path condition has no stable node ID";
+              invalid = true;
+              break;
+            }
+            rule.conditionNode = nodeID.getValue().getZExtValue();
+          }
+          auto expandToTicks = [&](ArrayRef<int64_t> fsValues,
+                                   SmallVectorImpl<int64_t> &outTicks) {
+            auto expanded =
+                timing::expandPathDelays(fsValues.data(), fsValues.size());
+            outTicks.reserve(12);
+            for (int64_t fs : expanded) {
+              if (fs < 0 || uint64_t(fs) % designPrecisionFs)
+                return false;
+              outTicks.push_back(static_cast<int64_t>(uint64_t(fs) /
+                                                      designPrecisionFs));
+            }
+            return true;
+          };
+          if (!expandToTicks(candidate.delays, rule.delays) ||
+              !expandToTicks(candidate.pulseRejectLimits, rule.pulseReject) ||
+              !expandToTicks(candidate.pulseErrorLimits, rule.pulseError)) {
+            emitError(getSemanticLocation(candidate.declaration))
+                << "timing path delay is incompatible with design precision";
+            invalid = true;
+            break;
+          }
+          // IEEE 1800-2023 32.4.1, 32.9: expose unconditional single-input
+          // whole-output procedural specify paths to runtime $sdf_annotate
+          // through writable delay cells so late annotations update them.
+          if (!runtimeSDFCalls.empty() && candidate.inputs.size() == 1 &&
+              !candidate.condition && !candidate.ifnone &&
+              candidate.output.isWhole() && candidate.delays.size() >= 1 &&
+              candidate.delays.size() <= 3) {
+            auto body = candidate.declaration->getParentOfType<
+                semantic::SVInstanceBodySymbolOp>();
+            StringRef instance = body ? getHierarchyName(body) : StringRef{};
+            auto cellType =
+                body ? sim::get<sim::metadata::VpiDefinitionName>(body)
+                     : StringAttr{};
+            auto precision =
+                body ? body->getAttrOfType<IntegerAttr>("time_precision_fs")
+                     : IntegerAttr{};
+            StringRef inputName =
+                sdfTerminalNames.lookup(candidate.inputs.front().path);
+            StringRef outputName = sdfTerminalNames.lookup(output);
+            SmallVector<std::pair<Operation *, StringRef>, 2> callers;
+            if (!instance.empty() && cellType && precision &&
+                !inputName.empty() && !outputName.empty()) {
+              for (auto call : runtimeSDFCalls) {
+                auto scope = call.getSdfRuntimeAttr().getAs<StringAttr>("scope");
+                if (!scope) {
+                  call.emitOpError("missing runtime SDF annotation root");
+                  invalid = true;
+                  break;
+                }
+                StringRef relative = instance;
+                if (relative.consume_front(scope.getValue()) &&
+                    (relative.empty() || relative.consume_front(".")))
+                  callers.emplace_back(call, relative);
+              }
+            }
+            if (invalid)
+              break;
+            if (!callers.empty()) {
+              const auto expanded = timing::expandGateDelays(
+                  candidate.delays.data(), candidate.delays.size());
+              SmallVector<int64_t, 3> cellIds;
+              OpBuilder::InsertionGuard guard(builder);
+              builder.setInsertionPointToEnd(&design.getBody().front());
+              uint64_t ruleOrdinal = preparedProceduralTimingPaths.size();
+              auto declaration = candidate.declaration;
+              uint64_t scope = getScopeId(declaration);
+              for (auto [slot, fs] : llvm::enumerate(expanded)) {
+                if (nextStorageId > INT64_MAX || fs < 0 ||
+                    uint64_t(fs) % designPrecisionFs) {
+                  declaration.emitOpError("invalid runtime SDF path delay");
+                  invalid = true;
+                  break;
+                }
+                std::string cellName =
+                    (output + ".$sdf_proc_delay_" + Twine(ruleOrdinal) + "_" +
+                     Twine(slot))
+                        .str();
+                if (descriptors.contains(cellName)) {
+                  declaration.emitOpError(
+                      "SDF delay cell has no unique storage");
+                  invalid = true;
+                  break;
+                }
+                uint64_t id = nextStorageId++;
+                Type type = builder.getI64Type();
+                DescriptorInfo cell{DescriptorInfo::Kind::Storage, id, scope,
+                                    type, sim::NetResolutionKind::Wire};
+                cell.rootType = type;
+                descriptors[cellName] = cell;
+                auto storage = sim::SimStorageDeclOp::create(
+                    builder, getSemanticLocation(declaration), id, scope, type,
+                    sim::Lifetime::Design, builder.getStringAttr(cellName),
+                    builder.getStringAttr("__talos_sdf_delay_cell"),
+                    schedule::ComputeObservabilityKindAttr{},
+                    sim::VPITypeSemanticsAttr{});
+                sim::set<sim::metadata::InitialValue>(
+                    storage,
+                    builder.getI64IntegerAttr(uint64_t(fs) / designPrecisionFs));
+                sim::mark<sim::metadata::SdfDelayCell>(storage);
+                sim::mark<sim::metadata::InternalState>(storage);
+                rule.sdfDelayCells.push_back(cell);
+                cellIds.push_back(static_cast<int64_t>(id));
+              }
+              if (invalid)
+                break;
+              auto ids = builder.getDenseI64ArrayAttr(cellIds);
+              for (auto [call, relative] : callers)
+                sdfCallTargets[call].push_back(builder.getDictionaryAttr({
+                    builder.getNamedAttr("instance",
+                                         builder.getStringAttr(relative)),
+                    builder.getNamedAttr("cell_type", cellType),
+                    builder.getNamedAttr("input",
+                                         builder.getStringAttr(inputName)),
+                    builder.getNamedAttr("output",
+                                         builder.getStringAttr(outputName)),
+                    builder.getNamedAttr("precision", precision),
+                    builder.getNamedAttr("cells", ids),
+                }));
+            }
+          }
+          preparedProceduralTimingPaths.push_back(std::move(rule));
+        }
+        continue;
+      }
       if (hasEdgeSensitive)
         emitError(getSemanticLocation(path.declaration))
             << "edge-sensitive specify path output has no executable "
@@ -544,22 +742,10 @@ void DesignPreparation::prepareDriverDelays() {
       continue;
     }
 
-    bool proceduralSpans = spans.front().procedural;
-    if (llvm::any_of(spans, [&](const TimingDriverSpan &span) {
-          return span.procedural != proceduralSpans;
-        })) {
-      emitError(getSemanticLocation(path.declaration))
-          << "edge-sensitive specify path destination mixes continuous and "
-             "procedural writers";
-      invalid = true;
-      continue;
-    }
     // Every bit named by every path must have one logical owner.  Advance by
     // span endpoints instead of visiting individual bits, so wide packed
     // destinations remain compile-time constant work per driver span.
     for (const SimpleTimingPath &candidate : paths) {
-      if (proceduralSpans)
-        continue;
       uint64_t next = candidate.output.low;
       uint64_t end = next + candidate.output.width;
       while (next != end) {
@@ -856,210 +1042,6 @@ void DesignPreparation::prepareDriverDelays() {
       continue;
     }
 
-    struct ProceduralWakeClassification {
-      int32_t kind = 0;
-      bool ambiguousSourceControl = false;
-      Operation *monitorPrimary = nullptr;
-    };
-    auto classifyProceduralWake = [&](const TimingDriverSpan &span,
-                                      const SimpleTimingPath &candidate) {
-      ProceduralWakeClassification result;
-      auto procedure = cast<semantic::SVProceduralBlockSymbolOp>(span.unit);
-      // An implicit-sensitive process is sampled only when every path source
-      // is an actual dependency of the process. Otherwise a later, unrelated
-      // wake could compare against a stale source snapshot. IEEE 1800-2023
-      // 9.4.2.2 gives always @* the sensitivity always_comb has (9.2.2.2.1):
-      // every variable it reads.
-      auto implicitWake = [&]() {
-        ProceduralWakeClassification wake;
-        llvm::StringSet<> dependencies;
-        span.unit->walk([&](Operation *nested) {
-          if (auto referenced =
-                  nested->getAttrOfType<StringAttr>("referenced_path");
-              referenced && !isWrittenResolutionReference(nested))
-            dependencies.insert(referenced.getValue());
-        });
-        bool observesEverySource =
-            llvm::all_of(candidate.inputs, [&](const TimingTerminal &input) {
-              return dependencies.contains(input.path);
-            });
-        wake.kind = observesEverySource ? 2 : 0;
-        return wake;
-      };
-      if (procedure.getProcedureKind() ==
-              semantic::SVProceduralBlockKind::AlwaysComb ||
-          procedure.getProcedureKind() ==
-              semantic::SVProceduralBlockKind::AlwaysLatch)
-        return implicitWake();
-
-      std::function<Operation *(Operation *)> leadingStatement =
-          [&](Operation *statement) -> Operation * {
-        if (!isa<semantic::SVBlockStatementOp, semantic::SVStatementListOp>(
-                statement))
-          return statement;
-        SmallVector<Operation *> children = getChildren(statement);
-        return children.empty() ? nullptr : leadingStatement(children.front());
-      };
-      SmallVector<Operation *> body = getChildren(span.unit);
-      Operation *leading =
-          body.empty() ? nullptr : leadingStatement(body.front());
-      SmallVector<Operation *> timedChildren =
-          leading ? getChildren(leading) : SmallVector<Operation *>{};
-      if (timedChildren.empty())
-        return result;
-      if (isa<semantic::SVImplicitEventControlOp>(timedChildren.front()))
-        return implicitWake();
-      // IEEE 1800-2017 9.4.2 and 30.4.3: a procedural control may wake
-      // more often than the declared module-path edge, but it must cover
-      // every transition that can activate that path. Keep this lattice
-      // explicit so broader controls use snapshot qualification without an
-      // observer, while narrower controls remain diagnosed.
-      auto eventCoversPathEdge = [&](int32_t eventEdge) {
-        if (candidate.edgeIdentifier == 0)
-          return eventEdge == 0;
-        if (candidate.edgeIdentifier == 1)
-          return eventEdge == 0 || eventEdge == 1 || eventEdge == 3;
-        if (candidate.edgeIdentifier == 2)
-          return eventEdge == 0 || eventEdge == 2 || eventEdge == 3;
-        return eventEdge == 0 || eventEdge == 3;
-      };
-      auto eventExactlyMatchesPathEdge = [&](int32_t eventEdge) {
-        return candidate.edgeIdentifier == eventEdge;
-      };
-      if (auto list =
-              dyn_cast<semantic::SVEventListControlOp>(timedChildren.front())) {
-        for (Operation *member : getChildren(list)) {
-          auto event = dyn_cast<semantic::SVSignalEventControlOp>(member);
-          SmallVector<Operation *> eventChildren =
-              event ? getChildren(event) : SmallVector<Operation *>{};
-          Operation *primary =
-              eventChildren.empty() ? nullptr : eventChildren.front();
-          auto directPath =
-              primary ? primary->getAttrOfType<StringAttr>("referenced_path")
-                      : StringAttr{};
-          bool directNamed =
-              isa_and_nonnull<semantic::SVNamedValueExpressionOp,
-                              semantic::SVHierarchicalValueExpressionOp>(
-                  primary);
-          int32_t eventEdge =
-              event ? static_cast<int32_t>(event.getEdgeKind()) : -1;
-          bool edgeMatches = eventCoversPathEdge(eventEdge);
-          if (event && candidate.inputs.size() == 1 &&
-              candidate.inputs.front().isWhole() && directNamed && directPath &&
-              directPath.getValue() == candidate.inputs.front().path &&
-              edgeMatches) {
-            // IEEE 1800-2023 30.4.3 qualifies a module path from the declared
-            // source transition. A snapshot taken when the process wakes is
-            // exact if every change of the source wakes it: wakes from other
-            // members then produce an empty difference mask. A posedge or
-            // negedge member misses the opposite edge, which leaves the
-            // snapshot stale, so its observer monitors the source.
-            result.kind = 2;
-            if (eventEdge == 1 || eventEdge == 2)
-              result.monitorPrimary = primary;
-            return result;
-          }
-          bool derivedSource = false;
-          if (primary && candidate.inputs.size() == 1)
-            primary->walk([&](Operation *nested) {
-              auto referenced =
-                  nested->getAttrOfType<StringAttr>("referenced_path");
-              derivedSource |= referenced && referenced.getValue() ==
-                                                 candidate.inputs.front().path;
-            });
-          if (derivedSource && !isAddressableExpression(primary)) {
-            // IEEE 1800-2017 9.4.2 reevaluates a computed primary for each
-            // constituent dependency. Monitor the Clause 30.4 source there
-            // even when the derived value itself does not wake the writer.
-            result.kind = 2;
-            result.monitorPrimary = primary;
-            return result;
-          }
-        }
-        return result;
-      }
-      auto event =
-          dyn_cast<semantic::SVSignalEventControlOp>(timedChildren.front());
-      SmallVector<Operation *> eventChildren =
-          event ? getChildren(event) : SmallVector<Operation *>{};
-      Operation *primary =
-          eventChildren.empty() ? nullptr : eventChildren.front();
-      auto directPath =
-          primary ? primary->getAttrOfType<StringAttr>("referenced_path")
-                  : StringAttr{};
-      bool directNamed =
-          isa_and_nonnull<semantic::SVNamedValueExpressionOp,
-                          semantic::SVHierarchicalValueExpressionOp>(primary);
-      int32_t eventEdge =
-          event ? static_cast<int32_t>(event.getEdgeKind()) : -1;
-      bool sameDirectSource =
-          event && candidate.inputs.size() == 1 &&
-          candidate.inputs.front().isWhole() && directNamed && directPath &&
-          directPath.getValue() == candidate.inputs.front().path;
-      bool exactWake =
-          sameDirectSource && eventExactlyMatchesPathEdge(eventEdge);
-      result.kind = exactWake                                            ? 1
-                    : sameDirectSource && eventCoversPathEdge(eventEdge) ? 2
-                                                                         : 0;
-      timedChildren.front()->walk([&](Operation *nested) {
-        auto referenced = nested->getAttrOfType<StringAttr>("referenced_path");
-        if (referenced && candidate.inputs.size() == 1 &&
-            referenced.getValue() == candidate.inputs.front().path)
-          result.ambiguousSourceControl = true;
-      });
-      result.ambiguousSourceControl &= !sameDirectSource;
-      if (result.ambiguousSourceControl) {
-        // IEEE 1800-2017 30.4 qualifies from the declared source transition,
-        // not from a later change of the derived control. Clause 9.4.2 gives
-        // an outlined computed primary an independent reevaluation on every
-        // constituent dependency, so it can retain exact source qualification.
-        if (primary && !isAddressableExpression(primary)) {
-          result.kind = 2;
-          result.monitorPrimary = primary;
-        } else {
-          result.kind = 0;
-        }
-      }
-      return result;
-    };
-
-    // At least one direct writer must observe each edge path exactly. Other
-    // writers of the same storage are retained as explicit cancellation-only
-    // sites so an unqualified procedural write can override a pending path.
-    for (const SimpleTimingPath &candidate : paths) {
-      bool hasProceduralSpan = false;
-      bool hasQualifyingWake = false;
-      for (const TimingDriverSpan &span : spans) {
-        uint64_t begin = std::max(span.low, candidate.output.low);
-        uint64_t end = std::min(span.low + span.width,
-                                candidate.output.low + candidate.output.width);
-        if (begin >= end || !span.procedural)
-          continue;
-        auto procedure = cast<semantic::SVProceduralBlockSymbolOp>(span.unit);
-        if (procedure.getProcedureKind() ==
-                semantic::SVProceduralBlockKind::Initial ||
-            procedure.getProcedureKind() ==
-                semantic::SVProceduralBlockKind::Final)
-          continue;
-        hasProceduralSpan = true;
-        ProceduralWakeClassification wake =
-            classifyProceduralWake(span, candidate);
-        hasQualifyingWake |= wake.kind == 1 || wake.kind == 2;
-      }
-      if (invalid)
-        break;
-      if (hasProceduralSpan && !hasQualifyingWake) {
-        emitError(getSemanticLocation(candidate.declaration))
-            << (candidate.edgeSensitive ? "edge-sensitive " : "simple ")
-            << "procedural specify path source is not "
-               "observed by a direct event control or implicit sensitivity";
-        invalid = true;
-        break;
-      }
-    }
-    if (invalid)
-      continue;
-
     for (const TimingDriverSpan &span : spans) {
       bool used = llvm::any_of(paths, [&](const SimpleTimingPath &candidate) {
         return delaysSpan(candidate, span);
@@ -1072,60 +1054,7 @@ void DesignPreparation::prepareDriverDelays() {
         invalid = true;
         break;
       }
-      if (span.procedural) {
-        bool invalidWakeShape = false;
-        std::function<Operation *(Operation *)> leadingStatement =
-            [&](Operation *statement) -> Operation * {
-          if (!isa<semantic::SVBlockStatementOp, semantic::SVStatementListOp>(
-                  statement))
-            return statement;
-          SmallVector<Operation *> children = getChildren(statement);
-          return children.empty() ? nullptr
-                                  : leadingStatement(children.front());
-        };
-        SmallVector<Operation *> procedureChildren = getChildren(span.unit);
-        Operation *leading = procedureChildren.empty()
-                                 ? nullptr
-                                 : leadingStatement(procedureChildren.front());
-        auto procedure = cast<semantic::SVProceduralBlockSymbolOp>(span.unit);
-        if (procedure.getProcedureKind() ==
-                semantic::SVProceduralBlockKind::Initial ||
-            procedure.getProcedureKind() ==
-                semantic::SVProceduralBlockKind::Final) {
-          emitError(getSemanticLocation(path.declaration))
-              << "edge-sensitive specify path requires a recurring direct "
-                 "procedural destination writer";
-          invalid = true;
-          break;
-        }
-        bool implicit = procedure.getProcedureKind() ==
-                            semantic::SVProceduralBlockKind::AlwaysComb ||
-                        procedure.getProcedureKind() ==
-                            semantic::SVProceduralBlockKind::AlwaysLatch;
-        if (!implicit &&
-            !isa_and_nonnull<semantic::SVTimedStatementOp>(leading))
-          invalidWakeShape = true;
-        span.unit->walk([&](semantic::SVTimedStatementOp timed) {
-          if (timed == leading)
-            return;
-          SmallVector<Operation *> children = getChildren(timed);
-          if (children.empty() ||
-              !isa<semantic::SVDelayControlOp>(children.front()))
-            invalidWakeShape = true;
-        });
-        if (invalidWakeShape) {
-          emitError(getSemanticLocation(path.declaration))
-              << "edge-sensitive procedural specify path requires one outer "
-                 "wake point; nested event controls are not executable yet";
-          invalid = true;
-          break;
-        }
-        // A delayed direct writer retains its qualification time in the
-        // coroutine frame. Lowering subtracts the elapsed procedural delay
-        // from the module-path delay (IEEE 1800-2017 30.4-30.5).
-      }
-      if (!span.procedural && hasEdgeSensitive &&
-          hasDelayedEdgeDependency(span.unit)) {
+      if (hasEdgeSensitive && hasDelayedEdgeDependency(span.unit)) {
         emitError(getSemanticLocation(path.declaration))
             << "edge-sensitive specify path has an internally delayed "
                "destination dependency; same-time path qualification cannot "
@@ -1133,7 +1062,7 @@ void DesignPreparation::prepareDriverDelays() {
         invalid = true;
         break;
       }
-      if (!span.procedural && !observesAllPathInputsDirectly(span)) {
+      if (!observesAllPathInputsDirectly(span)) {
         // A driver that sees the inputs through other nets of the module
         // takes the delay itself where every path to it has the same one.
         SmallVector<const SimpleTimingPath *> delaying;
@@ -1342,20 +1271,6 @@ void DesignPreparation::prepareDriverDelays() {
             : candidate.ifnone  ? sim::TimingPathConditionKind::IfNone
                                 : sim::TimingPathConditionKind::Unconditional,
             group->second, conditionNode, FlatSymbolRefAttr{}, ArrayAttr{});
-        Operation *monitorPrimary = nullptr;
-        sim::TimingPathProceduralAttr procedural;
-        if (span.procedural) {
-          auto descriptor = descriptors.find(output);
-          ProceduralWakeClassification wake =
-              classifyProceduralWake(span, candidate);
-          monitorPrimary = wake.monitorPrimary;
-          // Kind 3 is an explicit cancellation-only writer. It never performs
-          // snapshot-based edge qualification; the path-level validation above
-          // proves that another writer observes this source exactly.
-          procedural = sim::TimingPathProceduralAttr::get(
-              context, descriptor->second.id, wake.kind == 0 ? 3 : wake.kind,
-              wake.monitorPrimary != nullptr);
-        }
         // Delays and pulse limits stay in femtoseconds until the unit's
         // design precision is known.
         frozenTimingRules[span.unit].push_back(sim::TimingPathRuleAttr::get(
@@ -1364,24 +1279,7 @@ void DesignPreparation::prepareDriverDelays() {
             builder.getDenseI64ArrayAttr(candidate.pulseRejectLimits),
             builder.getDenseI64ArrayAttr(candidate.pulseErrorLimits),
             candidate.pulseOnDetect, candidate.pulseShowCancelled, selection,
-            edge, procedural, condition));
-        if (monitorPrimary) {
-          if (!edge) {
-            emitError(getSemanticLocation(candidate.declaration))
-                << "monitored procedural specify path has no edge "
-                   "qualification state";
-            invalid = true;
-            break;
-          }
-          SmallVector<Attribute> monitorRules;
-          if (auto existing = monitorPrimary->getAttrOfType<ArrayAttr>(
-                  timingPathMonitorRulesAttrName))
-            llvm::append_range(monitorRules, existing.getValue());
-          monitorRules.push_back(sim::TimingPathMonitorAttr::get(
-              context, inputs, snapshotPaths, selection, edge, condition));
-          monitorPrimary->setAttr(timingPathMonitorRulesAttrName,
-                                  builder.getArrayAttr(monitorRules));
-        }
+            edge, sim::TimingPathProceduralAttr{}, condition));
       }
       if (invalid)
         break;

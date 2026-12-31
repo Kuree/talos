@@ -73,6 +73,15 @@ UnitLoweringInputs::Design::Design(sim::SimDesignOp design)
       if (sim::has<sim::metadata::VirtualInterfaceMember>(&op))
         addInterfaceMember(op);
     } else if (auto function = dyn_cast<sim::SimFuncOp>(op)) {
+      if (function.getEntryKind() == sim::EntryKind::RootInitializer) {
+        function.walk([&](sim::SimProceduralPathRegisterOp reg) {
+          proceduralTimingPathStorages.insert(reg.getSiteId());
+        });
+        if (!proceduralTimingPathStorages.empty())
+          function.walk([&](sim::SimCallOp call) {
+            rootInitializerCallees.insert(call.getCalleeAttr().getAttr());
+          });
+      }
       callables.try_emplace(
           function.getSymNameAttr(),
           Callable{function.getFunctionType(),

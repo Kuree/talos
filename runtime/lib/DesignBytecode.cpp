@@ -6720,6 +6720,9 @@ talos_rt_status talos_rt_execute_design_export_task(
       id = context->nextDesignTaskID++;
       talos_rt_invalidate_design_ready_cohort(context);
       task.id = id;
+      if (context->proceduralSpecifyPaths && task.parent != 0)
+        talos_rt_inherit_procedural_path_activation_unlocked(
+            context, task.parent, task.id);
       task.phase =
           context->activeDesignTaskID != 0 ? context->activeDesignTaskPhase : 0;
       task.homeRegion = talos_rt_is_process_home_region(context->activeHomeRegion)

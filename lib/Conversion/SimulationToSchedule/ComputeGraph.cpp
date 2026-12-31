@@ -1564,6 +1564,10 @@ ProgramAnalysis analyzeProgram(sim::SimDesignOp design,
         addBinding(snapshotBindings, registration.getSampler());
       } else if (auto update = dyn_cast<sim::SimPowerNBAViewOp>(operation)) {
         addBinding(viewBindings, update.getGuard());
+      } else if (auto reg =
+                     dyn_cast<sim::SimProceduralPathRegisterOp>(operation)) {
+        if (Value cond = reg.getCondition())
+          addBinding(viewBindings, cond);
       }
     });
     for (auto *bindings : {&observeBindings, &clockBindings, &powerBindings,

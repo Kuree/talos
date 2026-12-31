@@ -23,6 +23,7 @@
 #include "talos/Runtime/StableHandle.h"
 #include "talos/Runtime/StableHash.h"
 #include "talos/Runtime/StrengthResolution.h"
+#include "talos/Runtime/TimingPathDelays.h"
 
 #include <algorithm>
 #include <array>
@@ -3111,6 +3112,1630 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_path_storage(
       siteID, component, group, groupCount, nonblocking, 0, riseDelay,
       fallDelay, turnoffDelay, UINT64_MAX, UINT64_MAX, value, unknown,
       writeMask, activeMask, riseMask, fallMask, turnoffMask, nullptr);
+}
+
+namespace {
+
+inline void setRuleRangeMasks(ProceduralSpecifyPathRule &rule,
+                              uint64_t destWidth, bool activeVal) {
+  if (rule.outputWidth == 1) {
+    setByteBit(rule.activeMask.data(), rule.outputLow, activeVal);
+    setByteBit(rule.usedMask.data(), rule.outputLow, false);
+    return;
+  }
+  if (rule.outputLow == 0 && rule.outputWidth == destWidth) {
+    if (rule.activeMask.size() == 1) {
+      rule.activeMask[0] = activeVal ? 0xFF : 0x00;
+      rule.usedMask[0] = 0x00;
+    } else {
+      std::memset(rule.activeMask.data(), activeVal ? 0xFF : 0x00,
+                  rule.activeMask.size());
+      std::memset(rule.usedMask.data(), 0x00, rule.usedMask.size());
+    }
+    return;
+  }
+  for (uint64_t b = rule.outputLow; b != rule.outputLow + rule.outputWidth;
+       ++b) {
+    setByteBit(rule.activeMask.data(), b, activeVal);
+    setByteBit(rule.usedMask.data(), b, false);
+  }
+}
+
+bool evaluateProceduralPathConditionUnlocked(
+    talos_rt_context *context, uint64_t observerID, bool nativeCondition,
+    const talos_rt_computed_capture_v1 *captures, uint32_t captureCount,
+    const ClockConditionPublicationView *sample, bool &truth) {
+  const talos_rt_observer_descriptor_v1 *descriptor =
+      findObserverDescriptor(context->execution, observerID);
+  if (!descriptor || descriptor->capture_count != captureCount ||
+      descriptor->result_width != 1 || descriptor->flags != 0) {
+    context->schedulerStatus = TALOS_RT_INVALID_DESIGN;
+    return false;
+  }
+  if (context->observerDepth >= 256) {
+    context->schedulerStatus = TALOS_RT_OUT_OF_RESOURCES;
+    return false;
+  }
+  uint64_t value = 0;
+  uint64_t unknown = 0;
+  talos_rt_status status = TALOS_RT_OK;
+  const ClockConditionPublicationView *previousPublication =
+      context->conditionPublication;
+  if (sample)
+    context->conditionPublication = sample;
+  bool previousCanonicalPlane = context->observerForcesCanonicalPlane;
+  context->observerForcesCanonicalPlane = true;
+  ++context->observerDepth;
+  if (context->nativeStateSpecializationFast)
+    *context->nativeStateSpecializationFast = 0;
+  {
+    ContextCallbackUnlock unlock(context);
+    TALOS_RT_TRY {
+      if (nativeCondition) {
+        if (!descriptor->native_evaluator) {
+          status = TALOS_RT_TIER_UNAVAILABLE;
+        } else {
+          NativeWriterScope writer(context, NativeWriter::Open);
+          status = descriptor->native_evaluator(
+              context, reinterpret_cast<const uint64_t *>(captures),
+              captureCount, &value, &unknown, 1);
+        }
+      } else if (descriptor->bytecode_function !=
+                 TALOS_RT_OBSERVER_NO_BYTECODE) {
+        status = talos_rt_execute_design_observer(
+            *context->execution, context, descriptor->bytecode_function,
+            captures, captureCount, &value, &unknown, 1);
+      } else {
+        status = TALOS_RT_TIER_UNAVAILABLE;
+      }
+    }
+    TALOS_RT_CATCH(const std::bad_alloc &) { status = TALOS_RT_OUT_OF_MEMORY; }
+    TALOS_RT_CATCH_ALL { status = TALOS_RT_INVALID_ARGUMENT; }
+  }
+  --context->observerDepth;
+  context->observerForcesCanonicalPlane = previousCanonicalPlane;
+  context->conditionPublication = previousPublication;
+  if (context->nativeStateSpecializationFast)
+    refreshNativeStaticSpecializationFastUnlocked(context);
+  if (status != TALOS_RT_OK) {
+    context->schedulerStatus = status;
+    return false;
+  }
+  truth = (value & 1) != 0;
+  return true;
+}
+
+static inline __attribute__((always_inline)) bool proceduralPathBitMatches(
+    uint64_t absBit, uint32_t edgeID, uint64_t srcOffset, uint64_t srcEnd,
+    const uint8_t *changed, const uint8_t *posedge, const uint8_t *negedge,
+    uint64_t edgeBitOffset, uint32_t uniformEdges) {
+  if (absBit < srcOffset || absBit >= srcEnd)
+    return false;
+  if (!changed) {
+    if (edgeID == 0)
+      return (uniformEdges & TALOS_RT_SIGNAL_CHANGE) != 0;
+    if (edgeID == 1)
+      return (uniformEdges & TALOS_RT_SIGNAL_POSEDGE) != 0;
+    if (edgeID == 2)
+      return (uniformEdges & TALOS_RT_SIGNAL_NEGEDGE) != 0;
+    return (uniformEdges &
+            (TALOS_RT_SIGNAL_POSEDGE | TALOS_RT_SIGNAL_NEGEDGE)) != 0;
+  }
+  uint64_t bitIdx = edgeBitOffset + (absBit - srcOffset);
+  if (edgeID == 0)
+    return byteBit(changed, bitIdx);
+  if (edgeID == 1)
+    return posedge && byteBit(posedge, bitIdx);
+  if (edgeID == 2)
+    return negedge && byteBit(negedge, bitIdx);
+  return (posedge && byteBit(posedge, bitIdx)) ||
+         (negedge && byteBit(negedge, bitIdx));
+}
+
+[[gnu::noinline]] bool notifyConditionalProceduralPathSourcesImpl(
+    talos_rt_context *context, ProceduralSpecifyPathState *state,
+    const std::vector<ProceduralSpecifyPathState::SourceRef> &refs,
+    uint64_t stableID,
+    uint64_t bitWidth, uint64_t srcOffset, uint64_t srcEnd,
+    const uint8_t *changed, const uint8_t *posedge, const uint8_t *negedge,
+    uint64_t edgeBitOffset, uint32_t uniformEdges, const uint8_t *newValue,
+    const uint8_t *newUnknown) {
+  auto bitMatches = [&](uint64_t absBit, uint32_t edgeID) -> bool {
+    return proceduralPathBitMatches(absBit, edgeID, srcOffset, srcEnd, changed,
+                                    posedge, negedge, edgeBitOffset,
+                                    uniformEdges);
+  };
+
+  // Zero-allocation batched fast path for whole-output conditional rules
+  // without `ifnone`: collect unique matching rules on the stack, deduplicate
+  // identical pure condition evaluations, and run all condition evaluators
+  // under a single callback-unlock bracket.
+  {
+    struct FastMatch {
+      size_t destIndex;
+      size_t ruleIndex;
+      int32_t evalIndex;
+    };
+    struct FastEval {
+      const talos_rt_observer_descriptor_v1 *descriptor;
+      uint64_t observerID;
+      uint32_t captureOffset;
+      uint32_t captureCount;
+      bool nativeCondition;
+      bool truth;
+    };
+    constexpr size_t kFastMatchCap = 32;
+    constexpr size_t kFastCapPool = 64;
+    FastMatch fastMatches[kFastMatchCap];
+    FastEval fastEvals[kFastMatchCap];
+    talos_rt_computed_capture_v1 capPool[kFastCapPool];
+    size_t fastCount = 0;
+    size_t evalCount = 0;
+    size_t capUsed = 0;
+    bool fastOk = true;
+    bool allNative = true;
+    bool designInvalid = false;
+
+    for (const auto &ref : refs) {
+      const ProceduralSpecifyPathDest &dest = state->dests[ref.destIndex];
+      const ProceduralSpecifyPathRule &rule = dest.rules[ref.ruleIndex];
+      const ProceduralSpecifyPathInput &input = rule.inputs[ref.inputIndex];
+      bool edgeSensitive =
+          (rule.flags & TALOS_RT_PROCEDURAL_PATH_EDGE_SENSITIVE) != 0;
+      bool full = (rule.flags & TALOS_RT_PROCEDURAL_PATH_FULL) != 0;
+      bool whole = edgeSensitive || full || rule.outputWidth == 1;
+      uint32_t edgeID = (rule.flags & TALOS_RT_PROCEDURAL_PATH_EDGE_MASK) >>
+                        TALOS_RT_PROCEDURAL_PATH_EDGE_SHIFT;
+      bool matchedAny = false;
+      if (edgeSensitive) {
+        matchedAny = bitMatches(input.lsb, edgeID);
+      } else {
+        uint64_t lo = std::max(input.low, srcOffset);
+        uint64_t hi = std::min(input.low + input.width, srcEnd);
+        for (uint64_t b = lo; b < hi; ++b) {
+          if (bitMatches(b, 0)) {
+            matchedAny = true;
+            break;
+          }
+        }
+      }
+      if (!matchedAny)
+        continue;
+      if (!whole) {
+        fastOk = false;
+        break;
+      }
+      bool duplicate = false;
+      for (size_t k = 0; k != fastCount; ++k) {
+        if (fastMatches[k].destIndex == ref.destIndex &&
+            fastMatches[k].ruleIndex == ref.ruleIndex) {
+          duplicate = true;
+          break;
+        }
+      }
+      if (duplicate)
+        continue;
+      uint32_t condKind =
+          (rule.flags & TALOS_RT_PROCEDURAL_PATH_CONDITION_MASK) >>
+          TALOS_RT_PROCEDURAL_PATH_CONDITION_SHIFT;
+      if (condKind == 2 || fastCount == kFastMatchCap) {
+        fastOk = false;
+        break;
+      }
+      int32_t evalIdx = -1;
+      if (condKind == 1) {
+        uint32_t capCount =
+            static_cast<uint32_t>(rule.conditionCaptures.size());
+        for (size_t e = 0; e != evalCount; ++e) {
+          if (fastEvals[e].observerID == rule.conditionObserverID &&
+              fastEvals[e].nativeCondition == rule.nativeCondition &&
+              fastEvals[e].captureCount == capCount &&
+              (capCount == 0 ||
+               std::memcmp(&capPool[fastEvals[e].captureOffset],
+                           rule.conditionCaptures.data(),
+                           capCount * sizeof(talos_rt_computed_capture_v1)) ==
+                   0)) {
+            evalIdx = static_cast<int32_t>(e);
+            break;
+          }
+        }
+        if (evalIdx < 0) {
+          if (capUsed + capCount > kFastCapPool) {
+            fastOk = false;
+            break;
+          }
+          const talos_rt_observer_descriptor_v1 *descriptor =
+              findObserverDescriptor(context->execution,
+                                     rule.conditionObserverID);
+          if (!descriptor || descriptor->capture_count != capCount ||
+              descriptor->result_width != 1 || descriptor->flags != 0) {
+            designInvalid = true;
+            break;
+          }
+          if (capCount != 0)
+            std::memcpy(&capPool[capUsed], rule.conditionCaptures.data(),
+                        capCount * sizeof(talos_rt_computed_capture_v1));
+          evalIdx = static_cast<int32_t>(evalCount);
+          fastEvals[evalCount++] = {descriptor, rule.conditionObserverID,
+                                    static_cast<uint32_t>(capUsed), capCount,
+                                    rule.nativeCondition, false};
+          capUsed += capCount;
+          allNative &= rule.nativeCondition;
+        }
+      }
+      fastMatches[fastCount++] = {ref.destIndex, ref.ruleIndex, evalIdx};
+    }
+
+    if (designInvalid) {
+      context->schedulerStatus = TALOS_RT_INVALID_DESIGN;
+      return false;
+    }
+    if (fastOk) {
+      if (fastCount == 0)
+        return true;
+      const uint64_t now = context->schedulerTime;
+      const uint64_t nowEpoch = state->activationEpoch;
+      if (evalCount != 0) {
+        if (context->observerDepth >= 256) {
+          context->schedulerStatus = TALOS_RT_OUT_OF_RESOURCES;
+          return false;
+        }
+        ClockConditionPublicationView sample{stableID, bitWidth, edgeBitOffset,
+                                             newValue, newUnknown};
+        const ClockConditionPublicationView *previousPublication =
+            context->conditionPublication;
+        if (newValue)
+          context->conditionPublication = &sample;
+        bool previousCanonicalPlane = context->observerForcesCanonicalPlane;
+        context->observerForcesCanonicalPlane = true;
+        ++context->observerDepth;
+        if (context->nativeStateSpecializationFast)
+          *context->nativeStateSpecializationFast = 0;
+        talos_rt_status status = TALOS_RT_OK;
+        {
+          ContextCallbackUnlock unlock(context);
+          TALOS_RT_TRY {
+            auto runOne = [&](FastEval &ev) -> talos_rt_status {
+              uint64_t value = 0;
+              uint64_t unknown = 0;
+              const talos_rt_computed_capture_v1 *caps =
+                  ev.captureCount ? &capPool[ev.captureOffset] : nullptr;
+              talos_rt_status s = TALOS_RT_OK;
+              if (ev.nativeCondition) {
+                if (!ev.descriptor->native_evaluator)
+                  return TALOS_RT_TIER_UNAVAILABLE;
+                s = ev.descriptor->native_evaluator(
+                    context, reinterpret_cast<const uint64_t *>(caps),
+                    ev.captureCount, &value, &unknown, 1);
+              } else if (ev.descriptor->bytecode_function !=
+                         TALOS_RT_OBSERVER_NO_BYTECODE) {
+                s = talos_rt_execute_design_observer(
+                    *context->execution, context,
+                    ev.descriptor->bytecode_function, caps, ev.captureCount,
+                    &value, &unknown, 1);
+              } else {
+                return TALOS_RT_TIER_UNAVAILABLE;
+              }
+              ev.truth = (value & 1) != 0;
+              return s;
+            };
+            if (allNative) {
+              NativeWriterScope writer(context, NativeWriter::Open);
+              for (size_t e = 0; e != evalCount; ++e) {
+                status = runOne(fastEvals[e]);
+                if (status != TALOS_RT_OK)
+                  break;
+              }
+            } else {
+              for (size_t e = 0; e != evalCount; ++e) {
+                if (fastEvals[e].nativeCondition) {
+                  NativeWriterScope writer(context, NativeWriter::Open);
+                  status = runOne(fastEvals[e]);
+                } else {
+                  status = runOne(fastEvals[e]);
+                }
+                if (status != TALOS_RT_OK)
+                  break;
+              }
+            }
+          }
+          TALOS_RT_CATCH(const std::bad_alloc &) {
+            status = TALOS_RT_OUT_OF_MEMORY;
+          }
+          TALOS_RT_CATCH_ALL { status = TALOS_RT_INVALID_ARGUMENT; }
+        }
+        --context->observerDepth;
+        context->observerForcesCanonicalPlane = previousCanonicalPlane;
+        context->conditionPublication = previousPublication;
+        if (context->nativeStateSpecializationFast)
+          refreshNativeStaticSpecializationFastUnlocked(context);
+        if (status != TALOS_RT_OK) {
+          context->schedulerStatus = status;
+          return false;
+        }
+      }
+      ProceduralSpecifyPathState *liveState =
+          context->proceduralSpecifyPaths.get();
+      if (!liveState)
+        return true;
+      for (size_t k = 0; k != fastCount; ++k) {
+        if (fastMatches[k].destIndex >= liveState->dests.size())
+          continue;
+        ProceduralSpecifyPathDest &dest =
+            liveState->dests[fastMatches[k].destIndex];
+        ProceduralSpecifyPathRule &rule = dest.rules[fastMatches[k].ruleIndex];
+        bool condTrue = fastMatches[k].evalIndex < 0 ||
+                        fastEvals[fastMatches[k].evalIndex].truth;
+        if (condTrue) {
+          rule.lastEdgeTime = now;
+          rule.lastEdgeEpoch = nowEpoch;
+          rule.usedEpoch = UINT64_MAX;
+          setRuleRangeMasks(rule, dest.width, true);
+        } else {
+          setRuleRangeMasks(rule, dest.width, false);
+        }
+      }
+      return true;
+    }
+  }
+
+  struct MatchedRule {
+    size_t ruleIndex = 0;
+    bool whole = false;
+    std::vector<uint64_t> relBits;
+  };
+  struct AffectedDest {
+    size_t destIndex = 0;
+    std::vector<MatchedRule> matched;
+  };
+  std::vector<AffectedDest> affected;
+  for (const auto &ref : refs) {
+    const ProceduralSpecifyPathDest &dest = state->dests[ref.destIndex];
+    const ProceduralSpecifyPathRule &rule = dest.rules[ref.ruleIndex];
+    const ProceduralSpecifyPathInput &input = rule.inputs[ref.inputIndex];
+    bool edgeSensitive =
+        (rule.flags & TALOS_RT_PROCEDURAL_PATH_EDGE_SENSITIVE) != 0;
+    bool full = (rule.flags & TALOS_RT_PROCEDURAL_PATH_FULL) != 0;
+    uint32_t edgeID = (rule.flags & TALOS_RT_PROCEDURAL_PATH_EDGE_MASK) >>
+                      TALOS_RT_PROCEDURAL_PATH_EDGE_SHIFT;
+    bool matchedAny = false;
+    bool whole = edgeSensitive || full || rule.outputWidth == 1;
+    std::vector<uint64_t> relBits;
+    if (edgeSensitive) {
+      matchedAny = bitMatches(input.lsb, edgeID);
+    } else {
+      uint64_t lo = std::max(input.low, srcOffset);
+      uint64_t hi = std::min(input.low + input.width, srcEnd);
+      for (uint64_t b = lo; b < hi; ++b) {
+        if (!bitMatches(b, 0))
+          continue;
+        matchedAny = true;
+        if (whole)
+          break;
+        relBits.push_back(b - input.low);
+      }
+    }
+    if (!matchedAny)
+      continue;
+    auto it = std::find_if(affected.begin(), affected.end(),
+                           [&](const AffectedDest &entry) {
+                             return entry.destIndex == ref.destIndex;
+                           });
+    if (it == affected.end()) {
+      affected.push_back({ref.destIndex, {}});
+      it = std::prev(affected.end());
+    }
+    auto rit = std::find_if(it->matched.begin(), it->matched.end(),
+                            [&](const MatchedRule &m) {
+                              return m.ruleIndex == ref.ruleIndex;
+                            });
+    if (rit == it->matched.end()) {
+      it->matched.push_back({ref.ruleIndex, whole, std::move(relBits)});
+    } else if (!rit->whole) {
+      if (whole) {
+        rit->whole = true;
+        rit->relBits.clear();
+      } else {
+        rit->relBits.insert(rit->relBits.end(), relBits.begin(), relBits.end());
+      }
+    }
+  }
+  if (affected.empty())
+    return true;
+
+  ClockConditionPublicationView sample{stableID, bitWidth, edgeBitOffset,
+                                       newValue, newUnknown};
+  const ClockConditionPublicationView *samplePtr =
+      newValue ? &sample : nullptr;
+  const uint64_t now = context->schedulerTime;
+  const uint64_t nowEpoch = state->activationEpoch;
+
+  for (const AffectedDest &entry : affected) {
+    // Re-fetch state after any condition evaluation that may release the lock.
+    ProceduralSpecifyPathState *liveState =
+        context->proceduralSpecifyPaths.get();
+    if (!liveState || entry.destIndex >= liveState->dests.size())
+      return true;
+    size_t ruleCount = liveState->dests[entry.destIndex].rules.size();
+    std::vector<uint8_t> needEval(ruleCount, 0);
+    std::vector<int32_t> ifNoneGroups;
+    for (const MatchedRule &m : entry.matched) {
+      const auto &rule = liveState->dests[entry.destIndex].rules[m.ruleIndex];
+      uint32_t condKind =
+          (rule.flags & TALOS_RT_PROCEDURAL_PATH_CONDITION_MASK) >>
+          TALOS_RT_PROCEDURAL_PATH_CONDITION_SHIFT;
+      if (condKind == 1)
+        needEval[m.ruleIndex] = 1;
+      else if (condKind == 2)
+        ifNoneGroups.push_back(rule.conditionGroup);
+    }
+    if (!ifNoneGroups.empty()) {
+      for (size_t ri = 0; ri != ruleCount; ++ri) {
+        const auto &rule = liveState->dests[entry.destIndex].rules[ri];
+        uint32_t condKind =
+            (rule.flags & TALOS_RT_PROCEDURAL_PATH_CONDITION_MASK) >>
+            TALOS_RT_PROCEDURAL_PATH_CONDITION_SHIFT;
+        if (condKind == 1 &&
+            std::find(ifNoneGroups.begin(), ifNoneGroups.end(),
+                      rule.conditionGroup) != ifNoneGroups.end())
+          needEval[ri] = 1;
+      }
+    }
+    std::vector<uint8_t> condResult(ruleCount, 1);
+    std::unordered_map<int32_t, bool> anyConditional;
+    for (size_t ri = 0; ri != ruleCount; ++ri) {
+      if (!needEval[ri])
+        continue;
+      const ProceduralSpecifyPathRule &rule =
+          liveState->dests[entry.destIndex].rules[ri];
+      uint64_t observerID = rule.conditionObserverID;
+      bool nativeCondition = rule.nativeCondition;
+      int32_t conditionGroup = rule.conditionGroup;
+      uint32_t capCount =
+          static_cast<uint32_t>(rule.conditionCaptures.size());
+      talos_rt_computed_capture_v1 stackCaps[8];
+      std::vector<talos_rt_computed_capture_v1> heapCaps;
+      const talos_rt_computed_capture_v1 *capPtr = nullptr;
+      if (capCount != 0) {
+        if (capCount <= 8) {
+          std::memcpy(stackCaps, rule.conditionCaptures.data(),
+                      capCount * sizeof(talos_rt_computed_capture_v1));
+          capPtr = stackCaps;
+        } else {
+          heapCaps = rule.conditionCaptures;
+          capPtr = heapCaps.data();
+        }
+      }
+      bool truth = false;
+      if (!evaluateProceduralPathConditionUnlocked(
+              context, observerID, nativeCondition, capPtr, capCount,
+              samplePtr, truth))
+        return false;
+      condResult[ri] = truth ? 1 : 0;
+      anyConditional[conditionGroup] |= truth;
+      liveState = context->proceduralSpecifyPaths.get();
+      if (!liveState || entry.destIndex >= liveState->dests.size())
+        return true;
+    }
+
+    ProceduralSpecifyPathDest &dest = liveState->dests[entry.destIndex];
+    for (const MatchedRule &m : entry.matched) {
+      ProceduralSpecifyPathRule &rule = dest.rules[m.ruleIndex];
+      uint32_t condKind =
+          (rule.flags & TALOS_RT_PROCEDURAL_PATH_CONDITION_MASK) >>
+          TALOS_RT_PROCEDURAL_PATH_CONDITION_SHIFT;
+      bool condTrue = true;
+      if (condKind == 1)
+        condTrue = condResult[m.ruleIndex] != 0;
+      else if (condKind == 2)
+        condTrue = !anyConditional[rule.conditionGroup];
+      if (m.whole) {
+        if (condTrue) {
+          rule.lastEdgeTime = now;
+          rule.lastEdgeEpoch = nowEpoch;
+          rule.usedEpoch = UINT64_MAX;
+          setRuleRangeMasks(rule, dest.width, true);
+        } else {
+          setRuleRangeMasks(rule, dest.width, false);
+        }
+      } else {
+        for (uint64_t rel : m.relBits) {
+          if (rel >= rule.outputWidth)
+            continue;
+          uint64_t b = rule.outputLow + rel;
+          if (condTrue) {
+            if (rel < rule.bitEdgeTime.size()) {
+              rule.bitEdgeTime[rel] = now;
+              rule.bitEdgeEpoch[rel] = nowEpoch;
+            }
+            rule.usedEpoch = UINT64_MAX;
+            setByteBit(rule.activeMask.data(), b, true);
+            setByteBit(rule.usedMask.data(), b, false);
+          } else {
+            setByteBit(rule.activeMask.data(), b, false);
+            setByteBit(rule.usedMask.data(), b, false);
+          }
+        }
+      }
+    }
+  }
+  return true;
+}
+
+bool notifyProceduralPathSourcesImpl(
+    talos_rt_context *context, uint64_t stableID, uint64_t bitWidth,
+    const uint8_t *changed, const uint8_t *posedge, const uint8_t *negedge,
+    uint64_t edgeBitOffset, uint32_t uniformEdges, const uint8_t *newValue,
+    const uint8_t *newUnknown) {
+  ProceduralSpecifyPathState *state = context->proceduralSpecifyPaths.get();
+  if (!state || bitWidth == 0)
+    return true;
+  uint32_t srcStaticID = 0;
+  int64_t srcOffsetSigned = 0;
+  if (!decodeNativeStatic(stableID, srcStaticID, srcOffsetSigned) ||
+      srcOffsetSigned < 0 || !state->isSource(srcStaticID))
+    return true;
+  if (srcStaticID >= state->sourceRefsByStaticID.size())
+    return true;
+  const auto &refs = state->sourceRefsByStaticID[srcStaticID];
+  if (refs.empty())
+    return true;
+
+  const uint64_t srcOffset = static_cast<uint64_t>(srcOffsetSigned);
+  const uint64_t srcEnd = srcOffset + bitWidth;
+  for (const auto &ref : refs)
+    if (state->dests[ref.destIndex].hasConditionalRules)
+      return notifyConditionalProceduralPathSourcesImpl(
+          context, state, refs, stableID, bitWidth, srcOffset, srcEnd, changed,
+          posedge, negedge, edgeBitOffset, uniformEdges, newValue, newUnknown);
+
+  const uint64_t now = context->schedulerTime;
+  const uint64_t nowEpoch = state->activationEpoch;
+  for (const auto &ref : refs) {
+    ProceduralSpecifyPathDest &dest = state->dests[ref.destIndex];
+    ProceduralSpecifyPathRule &rule = dest.rules[ref.ruleIndex];
+    const ProceduralSpecifyPathInput &input = rule.inputs[ref.inputIndex];
+    bool edgeSensitive =
+        (rule.flags & TALOS_RT_PROCEDURAL_PATH_EDGE_SENSITIVE) != 0;
+    uint32_t edgeID = (rule.flags & TALOS_RT_PROCEDURAL_PATH_EDGE_MASK) >>
+                      TALOS_RT_PROCEDURAL_PATH_EDGE_SHIFT;
+    if (edgeSensitive) {
+      if (!proceduralPathBitMatches(input.lsb, edgeID, srcOffset, srcEnd,
+                                    changed, posedge, negedge, edgeBitOffset,
+                                    uniformEdges))
+        continue;
+      rule.lastEdgeTime = now;
+      rule.lastEdgeEpoch = nowEpoch;
+      rule.usedEpoch = UINT64_MAX;
+      setRuleRangeMasks(rule, dest.width, true);
+    } else {
+      bool full = (rule.flags & TALOS_RT_PROCEDURAL_PATH_FULL) != 0;
+      bool whole = full || rule.outputWidth == 1;
+      uint64_t lo = std::max(input.low, srcOffset);
+      uint64_t hi = std::min(input.low + input.width, srcEnd);
+      if (whole) {
+        bool matchedAny = false;
+        for (uint64_t b = lo; b < hi; ++b)
+          if (proceduralPathBitMatches(b, 0, srcOffset, srcEnd, changed,
+                                       posedge, negedge, edgeBitOffset,
+                                       uniformEdges)) {
+            matchedAny = true;
+            break;
+          }
+        if (!matchedAny)
+          continue;
+        rule.lastEdgeTime = now;
+        rule.lastEdgeEpoch = nowEpoch;
+        rule.usedEpoch = UINT64_MAX;
+        setRuleRangeMasks(rule, dest.width, true);
+      } else {
+        for (uint64_t b = lo; b < hi; ++b) {
+          if (!proceduralPathBitMatches(b, 0, srcOffset, srcEnd, changed,
+                                        posedge, negedge, edgeBitOffset,
+                                        uniformEdges))
+            continue;
+          uint64_t rel = b - input.low;
+          if (rel >= rule.outputWidth)
+            continue;
+          if (rel < rule.bitEdgeTime.size()) {
+            rule.bitEdgeTime[rel] = now;
+            rule.bitEdgeEpoch[rel] = nowEpoch;
+          }
+          rule.usedEpoch = UINT64_MAX;
+          setByteBit(rule.activeMask.data(), rule.outputLow + rel, true);
+          setByteBit(rule.usedMask.data(), rule.outputLow + rel, false);
+        }
+      }
+    }
+  }
+  return true;
+}
+
+[[gnu::noinline]] talos_rt_status proceduralPathFallbackBlockingStoreUnlocked(
+    talos_rt_context *context, uint8_t *valuePlane, uint8_t *unknownPlane,
+    uint64_t planeBitCount, uint64_t bitOffset, uint64_t bitWidth,
+    const uint8_t *value, const uint8_t *unknown) {
+  size_t byteCount = static_cast<size_t>((bitWidth + 7) / 8);
+  std::vector<uint8_t> oldValue(byteCount, 0);
+  std::vector<uint8_t> oldUnknown;
+  std::vector<uint8_t> newUnknown;
+  const bool hasUnknown = unknownPlane != nullptr && !context->twoState();
+  if (hasUnknown) {
+    oldUnknown.assign(byteCount, 0);
+    if (!unknown)
+      newUnknown.assign(byteCount, 0);
+  }
+  const uint8_t *storeUnknown =
+      hasUnknown ? (unknown ? unknown : newUnknown.data()) : nullptr;
+  talos_rt_status status = talos_rt_v1_native_state_load_plane(
+      context, valuePlane, planeBitCount, bitOffset, bitWidth, 0, 0,
+      oldValue.data());
+  if (status != TALOS_RT_OK)
+    return status;
+  if (hasUnknown) {
+    status = talos_rt_v1_native_state_load_plane(
+        context, unknownPlane, planeBitCount, bitOffset, bitWidth, 1, 0,
+        oldUnknown.data());
+    if (status != TALOS_RT_OK)
+      return status;
+  }
+  uint8_t changedVal = 0;
+  uint8_t changedUnk = 0;
+  status = talos_rt_v1_native_state_store_plane(
+      context, valuePlane, planeBitCount, bitOffset, bitWidth, 0, value,
+      &changedVal);
+  if (status != TALOS_RT_OK)
+    return status;
+  if (hasUnknown) {
+    status = talos_rt_v1_native_state_store_plane(
+        context, unknownPlane, planeBitCount, bitOffset, bitWidth, 1,
+        storeUnknown, &changedUnk);
+    if (status != TALOS_RT_OK)
+      return status;
+  }
+  if (changedVal || changedUnk)
+    talos_rt_v1_scheduler_signal_transition(
+        context, bitOffset, bitWidth, oldValue.data(),
+        hasUnknown ? oldUnknown.data() : nullptr, value, storeUnknown);
+  return context->schedulerStatus;
+}
+
+} // namespace
+
+bool talos_rt_notify_procedural_path_sources_unlocked(
+    talos_rt_context *context, uint64_t stableID, uint64_t bitWidth,
+    const uint8_t *changed, const uint8_t *posedge, const uint8_t *negedge,
+    uint64_t edgeBitOffset, const uint8_t *newValue,
+    const uint8_t *newUnknown) {
+  return notifyProceduralPathSourcesImpl(context, stableID, bitWidth, changed,
+                                         posedge, negedge, edgeBitOffset, 0,
+                                         newValue, newUnknown);
+}
+
+bool talos_rt_notify_procedural_path_source_edges_unlocked(
+    talos_rt_context *context, uint64_t stableID, uint64_t bitWidth,
+    uint32_t edges) {
+  return notifyProceduralPathSourcesImpl(context, stableID, bitWidth, nullptr,
+                                         nullptr, nullptr, 0, edges, nullptr,
+                                         nullptr);
+}
+
+void talos_rt_inherit_procedural_path_activation_unlocked(
+    talos_rt_context *context, uint64_t parentToken, uint64_t childToken) {
+  if (!context || !context->proceduralSpecifyPaths || !parentToken ||
+      !childToken)
+    return;
+  context->proceduralSpecifyPaths->inheritActivation(parentToken, childToken);
+}
+
+void talos_rt_unregister_procedural_path_activation_unlocked(
+    talos_rt_context *context, uint64_t logicalToken) {
+  if (!context || !context->proceduralSpecifyPaths || !logicalToken)
+    return;
+  context->proceduralSpecifyPaths->eraseActivation(logicalToken);
+}
+
+void talos_rt_refresh_procedural_path_sdf_delays(talos_rt_context *context) {
+  if (!context || !context->execution || !context->proceduralSpecifyPaths)
+    return;
+  ContextMutexLock lock(context);
+  ProceduralSpecifyPathState *state = context->proceduralSpecifyPaths.get();
+  if (!state)
+    return;
+  const uint64_t stateBits = context->execution->state_bit_count;
+  for (ProceduralSpecifyPathDest &dest : state->dests) {
+    for (ProceduralSpecifyPathRule &rule : dest.rules) {
+      if (!rule.hasSDFDelayCells)
+        continue;
+      std::array<uint64_t, 3> ticks{};
+      bool ok = true;
+      for (unsigned slot = 0; slot != 3; ++slot) {
+        uint32_t staticID = 0;
+        int64_t offset = 0;
+        if (!decodeNativeStatic(rule.sdfDelayCellHandles[slot], staticID,
+                                offset) ||
+            offset < 0) {
+          ok = false;
+          break;
+        }
+        const NativeStaticState *cellState =
+            findNativeStaticState(context, staticID);
+        if (!cellState) {
+          ok = false;
+          break;
+        }
+        uint64_t stateBit =
+            cellState->bitOffset + static_cast<uint64_t>(offset);
+        if (stateBit > stateBits || stateBits - stateBit < 64) {
+          ok = false;
+          break;
+        }
+        ticks[slot] = loadPackedBits(context->stateValue, stateBit, 64);
+      }
+      if (!ok)
+        continue;
+      auto expanded = talos::timing::expandPathDelays(ticks.data(), 3);
+      const bool pulseControlled =
+          (rule.flags & TALOS_RT_PROCEDURAL_PATH_PULSE_CONTROLLED) != 0;
+      for (unsigned i = 0; i != 12; ++i) {
+        rule.delays[i] = expanded[i];
+        if (!pulseControlled) {
+          rule.pulseReject[i] = expanded[i];
+          rule.pulseError[i] = expanded[i];
+        }
+      }
+    }
+  }
+}
+
+extern "C" talos_rt_status talos_rt_v1_scheduler_procedural_path_register(
+    talos_rt_context *context, uint64_t destHandle, uint64_t destWidth,
+    uint64_t siteID, uint64_t outputLow, uint64_t outputWidth, uint32_t flags,
+    int32_t conditionGroup, uint64_t conditionObserverID,
+    const talos_rt_computed_capture_v1 *conditionCaptures,
+    uint32_t conditionCaptureCount, uint32_t nativeCondition,
+    uint32_t inputCount, const uint64_t *inputHandles,
+    const uint64_t *inputLows, const uint64_t *inputWidths,
+    const uint64_t *inputLsbs, const uint64_t *delays12,
+    const uint64_t *pulseReject12, const uint64_t *pulseError12,
+    const uint64_t *sdfDelayCellHandles) {
+  if (!context || destWidth == 0 || outputWidth == 0 ||
+      outputLow > destWidth || outputWidth > destWidth - outputLow ||
+      inputCount == 0 || !inputHandles || !inputLows || !inputWidths ||
+      !inputLsbs || !delays12 || !pulseReject12 || !pulseError12 ||
+      (conditionCaptureCount != 0 && !conditionCaptures))
+    return TALOS_RT_INVALID_ARGUMENT;
+  uint32_t destStaticID = 0;
+  int64_t destOffset = 0;
+  if (!decodeNativeStatic(destHandle, destStaticID, destOffset) ||
+      destOffset != 0)
+    return TALOS_RT_INVALID_HANDLE;
+  uint32_t condKind = (flags & TALOS_RT_PROCEDURAL_PATH_CONDITION_MASK) >>
+                      TALOS_RT_PROCEDURAL_PATH_CONDITION_SHIFT;
+  if (condKind > 2 || (condKind == 1 && conditionObserverID == 0))
+    return TALOS_RT_INVALID_ARGUMENT;
+
+  TALOS_RT_TRY {
+    ContextTransaction transaction(context);
+    ContextMutexLock lock(context);
+    if (!context->proceduralSpecifyPaths)
+      context->proceduralSpecifyPaths =
+          std::make_unique<ProceduralSpecifyPathState>();
+    ProceduralSpecifyPathState &state = *context->proceduralSpecifyPaths;
+    if (destStaticID >= state.destIndexByStaticID.size())
+      state.destIndexByStaticID.resize(static_cast<size_t>(destStaticID) + 1,
+                                       UINT32_MAX);
+    size_t destIndex = state.destIndexByStaticID[destStaticID];
+    if (destIndex == UINT32_MAX) {
+      destIndex = state.dests.size();
+      state.destIndexByStaticID[destStaticID] =
+          static_cast<uint32_t>(destIndex);
+      ProceduralSpecifyPathDest dest;
+      dest.staticID = destStaticID;
+      dest.rootHandle = destHandle;
+      dest.width = destWidth;
+      dest.siteID = siteID;
+      state.dests.push_back(std::move(dest));
+    } else if (state.dests[destIndex].width != destWidth ||
+               state.dests[destIndex].siteID != siteID) {
+      return TALOS_RT_INVALID_ARGUMENT;
+    }
+
+    ProceduralSpecifyPathDest &dest = state.dests[destIndex];
+    ProceduralSpecifyPathRule rule;
+    rule.outputLow = outputLow;
+    rule.outputWidth = outputWidth;
+    rule.flags = flags;
+    rule.conditionGroup = conditionGroup;
+    rule.conditionObserverID = conditionObserverID;
+    rule.nativeCondition = nativeCondition != 0;
+    if (conditionCaptureCount != 0)
+      rule.conditionCaptures.assign(conditionCaptures,
+                                    conditionCaptures + conditionCaptureCount);
+    for (unsigned i = 0; i != 12; ++i) {
+      rule.delays[i] = delays12[i];
+      rule.pulseReject[i] = pulseReject12[i];
+      rule.pulseError[i] = pulseError12[i];
+      if (pulseError12[i] < pulseReject12[i])
+        return TALOS_RT_INVALID_ARGUMENT;
+    }
+    if (sdfDelayCellHandles) {
+      for (unsigned slot = 0; slot != 3; ++slot) {
+        uint32_t cellStaticID = 0;
+        int64_t cellOffset = 0;
+        if (!decodeNativeStatic(sdfDelayCellHandles[slot], cellStaticID,
+                                cellOffset) ||
+            cellOffset < 0)
+          return TALOS_RT_INVALID_HANDLE;
+        rule.sdfDelayCellHandles[slot] = sdfDelayCellHandles[slot];
+      }
+      rule.hasSDFDelayCells = true;
+    }
+    if ((flags & TALOS_RT_PROCEDURAL_PATH_PULSE_CONTROLLED) != 0)
+      dest.anyPulseControlled = true;
+    if (condKind != 0)
+      dest.hasConditionalRules = true;
+    if (!dest.pending)
+      dest.pending =
+          &context->inertialPathPending[InertialDriverSite{siteID, 0, true}];
+    size_t maskBytes = static_cast<size_t>((destWidth + 7) / 8);
+    rule.activeMask.assign(maskBytes, 0);
+    rule.usedMask.assign(maskBytes, 0);
+    bool edgeSensitive = (flags & TALOS_RT_PROCEDURAL_PATH_EDGE_SENSITIVE) != 0;
+    bool full = (flags & TALOS_RT_PROCEDURAL_PATH_FULL) != 0;
+    if (!edgeSensitive && !full && outputWidth > 1) {
+      rule.bitEdgeTime.assign(static_cast<size_t>(outputWidth), 0);
+      rule.bitEdgeEpoch.assign(static_cast<size_t>(outputWidth), 0);
+    }
+
+    size_t ruleIndex = dest.rules.size();
+    rule.inputs.reserve(inputCount);
+    for (uint32_t i = 0; i != inputCount; ++i) {
+      uint32_t srcStaticID = 0;
+      int64_t srcOffset = 0;
+      if (!decodeNativeStatic(inputHandles[i], srcStaticID, srcOffset) ||
+          srcOffset < 0)
+        return TALOS_RT_INVALID_HANDLE;
+      ProceduralSpecifyPathInput input;
+      input.staticID = srcStaticID;
+      input.handle = inputHandles[i];
+      input.low = static_cast<uint64_t>(srcOffset) + inputLows[i];
+      input.width = inputWidths[i];
+      input.lsb = static_cast<uint64_t>(srcOffset) + inputLsbs[i];
+      rule.inputs.push_back(input);
+      if (srcStaticID >= state.sourceBitmap.size()) {
+        state.sourceBitmap.resize(static_cast<size_t>(srcStaticID) + 1, 0);
+        state.sourceRefsByStaticID.resize(static_cast<size_t>(srcStaticID) + 1);
+      }
+      if (!state.sourceBitmap[srcStaticID]) {
+        state.sourceBitmap[srcStaticID] = 1;
+        state.sourceStaticIDs.push_back(srcStaticID);
+      }
+      state.sourceRefsByStaticID[srcStaticID].push_back(
+          {destIndex, ruleIndex, i});
+      talos_rt_note_event_index_unlocked(context, TALOS_RT_STABLE_HANDLE_STATIC,
+                                         srcStaticID, false);
+    }
+    dest.rules.push_back(std::move(rule));
+    return TALOS_RT_OK;
+  }
+  TALOS_RT_CATCH(const std::bad_alloc &) {
+    talos_rt_v1_scheduler_fail(context, TALOS_RT_OUT_OF_MEMORY);
+    return TALOS_RT_OUT_OF_MEMORY;
+  }
+  TALOS_RT_CATCH_ALL {
+    talos_rt_v1_scheduler_fail(context, TALOS_RT_INVALID_ARGUMENT);
+    return TALOS_RT_INVALID_ARGUMENT;
+  }
+}
+
+extern "C" void talos_rt_v1_scheduler_procedural_path_mark_activation(
+    talos_rt_context *context) {
+  if (!context || !context->proceduralSpecifyPaths)
+    return;
+  ContextMutexLock lock(context);
+  ProceduralSpecifyPathState *state = context->proceduralSpecifyPaths.get();
+  if (!state)
+    return;
+  uint64_t token = context->activeLogicalProcessToken;
+  if (token == 0)
+    return;
+  if (state->cachedToken == token) {
+    state->cachedActivation = {context->schedulerTime,
+                               state->activationEpoch};
+    return;
+  }
+  TALOS_RT_TRY { state->setActivation(token, context->schedulerTime); }
+  TALOS_RT_CATCH(const std::bad_alloc &) {
+    talos_rt_v1_scheduler_fail(context, TALOS_RT_OUT_OF_MEMORY);
+  }
+  TALOS_RT_CATCH_ALL {
+    talos_rt_v1_scheduler_fail(context, TALOS_RT_INVALID_ARGUMENT);
+  }
+}
+
+extern "C" talos_rt_status talos_rt_v1_scheduler_procedural_path_store(
+    talos_rt_context *context, uint8_t *valuePlane, uint8_t *unknownPlane,
+    uint64_t planeBitCount, uint64_t bitOffset, uint64_t bitWidth,
+    uint64_t siteID, uint32_t nonblocking, uint64_t nbaDelay,
+    const uint8_t *value, const uint8_t *unknown) {
+  if (!context || !context->execution || !valuePlane || bitWidth == 0 ||
+      nonblocking > 1 || !value)
+    return TALOS_RT_INVALID_ARGUMENT;
+  // IEEE 1800-2023 11.5.1: an out-of-range or unknown dynamic selection is a
+  // no-op.
+  if (bitOffset == UINT64_MAX)
+    return TALOS_RT_OK;
+  TALOS_RT_TRY {
+    ContextTransaction transaction(context);
+    uint32_t staticID = 0;
+    int64_t signedOffset = 0;
+    if (!decodeNativeStatic(bitOffset, staticID, signedOffset)) {
+      if (nonblocking)
+        return talos_rt_v1_scheduler_nba(context, valuePlane, unknownPlane,
+                                         planeBitCount, bitOffset, bitWidth,
+                                         nbaDelay, value, unknown);
+      ContextMutexLock lock(context);
+      return proceduralPathFallbackBlockingStoreUnlocked(
+          context, valuePlane, unknownPlane, planeBitCount, bitOffset, bitWidth,
+          value, unknown);
+    }
+
+    bool fallbackNonblocking = false;
+    {
+      ContextMutexLock lock(context);
+      ProceduralSpecifyPathState *state = context->proceduralSpecifyPaths.get();
+      ProceduralSpecifyPathDest *dest =
+          state ? state->findDest(staticID) : nullptr;
+      if (!dest) {
+        // Non-destination static storage (e.g. a task formal `ref` bound to an
+        // ordinary variable): fall back to normal store or NBA semantics.
+        if (nonblocking) {
+          fallbackNonblocking = true;
+        } else {
+          return proceduralPathFallbackBlockingStoreUnlocked(
+              context, valuePlane, unknownPlane, planeBitCount, bitOffset,
+              bitWidth, value, unknown);
+        }
+      }
+      if (!fallbackNonblocking) {
+        if (!validInertialStatePlanesUnlocked(context, valuePlane, unknownPlane,
+                                              planeBitCount))
+          return TALOS_RT_INVALID_HANDLE;
+        const NativeStaticState *nativeState =
+            findNativeStaticState(context, staticID);
+        if (!nativeState)
+          return TALOS_RT_INVALID_HANDLE;
+
+        const uint64_t destWidth = dest->width;
+        const uint64_t destRootHandle = dest->rootHandle;
+        const uint64_t resolvedSiteID = dest->siteID;
+        const bool pulseControlled = dest->anyPulseControlled;
+
+        // Clip dynamic selections to the destination root bounds (11.5.1).
+        int64_t writeBegin = signedOffset;
+        __int128 writeEnd = static_cast<__int128>(signedOffset) +
+                            static_cast<__int128>(bitWidth);
+        if (writeEnd <= 0 || writeBegin >= static_cast<int64_t>(destWidth))
+          return TALOS_RT_OK;
+        uint64_t firstBit =
+            writeBegin < 0 ? static_cast<uint64_t>(-writeBegin) : 0;
+        uint64_t endBit = writeEnd > static_cast<__int128>(destWidth)
+                              ? static_cast<uint64_t>(
+                                    static_cast<__int128>(destWidth) -
+                                    writeBegin)
+                              : bitWidth;
+
+        uint64_t activationTime = context->schedulerTime;
+        uint64_t activationEpoch = state->activationEpoch;
+        uint64_t token = context->activeLogicalProcessToken;
+        if (token != 0 && (state->cachedToken != 0 ||
+                           !state->processActivations.empty())) {
+          if (const auto *act = state->findActivation(token)) {
+            activationTime = act->time;
+            activationEpoch = act->epoch;
+          }
+        }
+
+        InertialDriverSite site{resolvedSiteID, 0, true};
+        InertialPathPending &pending =
+            dest->pending ? *dest->pending : context->inertialPathPending[site];
+        size_t destBytes = static_cast<size_t>((destWidth - 1) / 8 + 1);
+        auto cancelScheduled = [&](uint64_t bit) {
+          size_t index = static_cast<size_t>(bit);
+          if (index >= pending.scheduledSequence.size() ||
+              pending.scheduledSequence[index] == 0)
+            return;
+          uint64_t sequence = pending.scheduledSequence[index];
+          if (context->saif) {
+            auto leading = context->scheduledInertialPathNBAs.find(
+                {pending.scheduledDueTime[index], sequence});
+            if (leading != context->scheduledInertialPathNBAs.end())
+              talos_rt_saif_reject_pulse_unlocked(context, leading->second,
+                                                  bitOffset, bitWidth, value,
+                                                  unknown);
+          }
+          context->scheduledInertialPathNBAs.erase(
+              {pending.scheduledDueTime[index], sequence});
+          if (index < pending.liveSequences.size() &&
+              !pending.liveSequences[index].empty()) {
+            auto &live = pending.liveSequences[index];
+            live.erase(std::remove(live.begin(), live.end(), sequence),
+                       live.end());
+            if (!live.empty()) {
+              uint64_t prevSeq = live.back();
+              for (const auto &[k, u] : context->scheduledInertialPathNBAs) {
+                if (k.sequence == prevSeq && u.inertialSite == site &&
+                    u.inertialPathBit == bit) {
+                  pending.scheduledDueTime[index] = k.time;
+                  pending.scheduledSequence[index] = k.sequence;
+                  setByteBit(pending.targetValue.data(), bit,
+                             u.inlineValue != 0);
+                  setByteBit(pending.targetUnknown.data(), bit,
+                             u.inlineUnknown != 0);
+                  return;
+                }
+              }
+              live.clear();
+            }
+          }
+          pending.scheduledDueTime[index] = 0;
+          pending.scheduledSequence[index] = 0;
+        };
+        auto cancelAllScheduled = [&](uint64_t bit) {
+          while (static_cast<size_t>(bit) < pending.scheduledSequence.size() &&
+                 pending.scheduledSequence[static_cast<size_t>(bit)] != 0)
+            cancelScheduled(bit);
+        };
+        if (pending.destination != destRootHandle ||
+            pending.width != destWidth ||
+            pending.pulseControlled != pulseControlled) {
+          for (uint64_t bit = 0; bit != pending.width; ++bit)
+            cancelAllScheduled(bit);
+          pending = InertialPathPending{};
+          pending.destination = destRootHandle;
+          pending.width = destWidth;
+          pending.pulseControlled = pulseControlled;
+          pending.generation.assign(static_cast<size_t>(destWidth), 1);
+          pending.targetValue.assign(destBytes, 0);
+          pending.targetUnknown.assign(destBytes, 0);
+          pending.valid.assign(static_cast<size_t>(destWidth), 0);
+          pending.delayed.assign(static_cast<size_t>(destWidth), 0);
+          pending.scheduledDueTime.assign(static_cast<size_t>(destWidth), 0);
+          pending.scheduledSequence.assign(static_cast<size_t>(destWidth), 0);
+          if (pulseControlled)
+            pending.liveSequences.resize(static_cast<size_t>(destWidth));
+        }
+
+        auto currentBit = [&](bool unknownBit, uint64_t bit) {
+          uint64_t absolute = nativeState->bitOffset + bit;
+          return absolute < planeBitCount &&
+                 byteBit(unknownBit ? unknownPlane : valuePlane, absolute);
+        };
+        auto commitImmediateStorage = [&](uint64_t bit, bool nextValue,
+                                          bool nextUnknown) {
+          uint64_t handle =
+              nativeHandleOffset(destRootHandle, static_cast<int64_t>(bit));
+          if (handle == UINT64_MAX)
+            return TALOS_RT_INVALID_HANDLE;
+          uint8_t oldValue = currentBit(false, bit) ? 1 : 0;
+          uint8_t oldUnknown = currentBit(true, bit) ? 1 : 0;
+          uint8_t storedValue = nextValue ? 1 : 0;
+          uint8_t storedUnknown = nextUnknown ? 1 : 0;
+          uint8_t changedFlag = 0;
+          talos_rt_status status = talos_rt_v1_native_state_store_plane(
+              context, valuePlane, planeBitCount, handle, 1, 0, &storedValue,
+              &changedFlag);
+          if (status != TALOS_RT_OK)
+            return status;
+          if (unknownPlane) {
+            status = talos_rt_v1_native_state_store_plane(
+                context, unknownPlane, planeBitCount, handle, 1, 1,
+                &storedUnknown, &changedFlag);
+            if (status != TALOS_RT_OK)
+              return status;
+          }
+          uint8_t finalValue = currentBit(false, bit) ? 1 : 0;
+          uint8_t finalUnknown = currentBit(true, bit) ? 1 : 0;
+          if (oldValue != finalValue || oldUnknown != finalUnknown)
+            talos_rt_v1_scheduler_signal_transition(
+                context, handle, 1, &oldValue, &oldUnknown, &finalValue,
+                &finalUnknown);
+          return context->schedulerStatus;
+        };
+
+        const uint32_t enqueueRegion =
+            nonblocking ? TALOS_RT_REGION_NBA : TALOS_RT_REGION_ACTIVE;
+        bool hasCachedOrder = false;
+        uint64_t cachedOrderDelta = 0;
+        UpdateOrder cachedOrder;
+        auto enqueueAt = [&](uint64_t bit, uint64_t dueTime, bool targetValue,
+                             bool targetUnknown, bool keepExisting) {
+          if (!nonblocking && dueTime == context->schedulerTime)
+            return commitImmediateStorage(bit, targetValue, targetUnknown) ==
+                   TALOS_RT_OK;
+          if (context->nextSchedulerSequence == 0 ||
+              context->nextSchedulerSequence == UINT64_MAX)
+            return false;
+          uint64_t delta = dueTime - context->schedulerTime;
+          if (!hasCachedOrder || cachedOrderDelta != delta) {
+            if (UpdateOrder::ask(context, enqueueRegion, delta,
+                                 UpdateOrder::Target::Variable,
+                                 cachedOrder) != TALOS_RT_OK)
+              return false;
+            cachedOrderDelta = delta;
+            hasCachedOrder = true;
+          }
+          ScheduledNBA update;
+          if (context->saif) {
+            update.saifCause = talos_rt_saif_capture_cause_unlocked(context);
+            update.saifInputTime = context->schedulerTime;
+          }
+          update.valuePlane = valuePlane;
+          update.unknownPlane = unknownPlane;
+          update.planeBitCount = planeBitCount;
+          update.bitOffset =
+              nativeHandleOffset(destRootHandle, static_cast<int64_t>(bit));
+          if (update.bitOffset == UINT64_MAX)
+            return false;
+          update.bitWidth = 1;
+          update.driver = false;
+          update.execRegion = enqueueRegion;
+          update.sequence = cachedOrder.next(context);
+          update.dueTime = dueTime;
+          update.inertialSite = site;
+          update.commitGuard = NBACommitGuard::InertialPath;
+          update.inertialPathBit = bit;
+          update.inertialPathGeneration =
+              pending.generation[static_cast<size_t>(bit)];
+          update.inlinePacked = true;
+          update.inlineValue = targetValue ? 1 : 0;
+          update.inlineUnknown = targetUnknown ? 1 : 0;
+          InertialKey key{update.dueTime, update.sequence};
+          if (context->saif)
+            talos_rt_saif_event_issued_unlocked(context, update);
+          if (!context->scheduledInertialPathNBAs
+                   .emplace(key, std::move(update))
+                   .second)
+            return false;
+          size_t index = static_cast<size_t>(bit);
+          uint64_t existingSeq = pending.scheduledSequence[index];
+          uint64_t existingDue = pending.scheduledDueTime[index];
+          if (keepExisting && existingSeq != 0) {
+            if (pending.liveSequences.size() < static_cast<size_t>(destWidth))
+              pending.liveSequences.resize(static_cast<size_t>(destWidth));
+            auto &live = pending.liveSequences[index];
+            if (live.empty())
+              live.push_back(existingSeq);
+            live.push_back(key.sequence);
+            if (key.time >= existingDue) {
+              pending.scheduledDueTime[index] = key.time;
+              pending.scheduledSequence[index] = key.sequence;
+            }
+          } else {
+            pending.scheduledDueTime[index] = key.time;
+            pending.scheduledSequence[index] = key.sequence;
+            if (pending.pulseControlled ||
+                (index < pending.liveSequences.size() &&
+                 !pending.liveSequences[index].empty())) {
+              if (pending.liveSequences.size() < static_cast<size_t>(destWidth))
+                pending.liveSequences.resize(static_cast<size_t>(destWidth));
+              pending.liveSequences[index].push_back(key.sequence);
+            }
+          }
+          return true;
+        };
+
+        // Precompute eligibility once across all bits when every rule covers
+        // the whole destination with bit-independent activation state.
+        constexpr size_t kUniformBestCap = 8;
+        const ProceduralSpecifyPathRule *uniformBestRules[kUniformBestCap];
+        size_t uniformBestCount = 0;
+        bool uniformWholeDest = true;
+        bool uniformHasEligible = false;
+        uint64_t uniformBestTime = 0;
+        bool uniformNeedsMarkUsed = false;
+        for (const ProceduralSpecifyPathRule &rule : dest->rules) {
+          if (!rule.bitEdgeTime.empty() || rule.outputLow != 0 ||
+              rule.outputWidth != destWidth) {
+            uniformWholeDest = false;
+            break;
+          }
+          if ((rule.activeMask[0] & 1) == 0)
+            continue;
+          if (rule.lastEdgeTime < activationTime)
+            continue;
+          if (rule.lastEdgeTime == activationTime &&
+              rule.lastEdgeEpoch < activationEpoch &&
+              activationEpoch > rule.usedEpoch) {
+            uniformWholeDest = false;
+            break;
+          }
+          if (!uniformHasEligible || rule.lastEdgeTime > uniformBestTime) {
+            uniformHasEligible = true;
+            uniformBestTime = rule.lastEdgeTime;
+            uniformBestCount = 0;
+            uniformBestRules[uniformBestCount++] = &rule;
+          } else if (rule.lastEdgeTime == uniformBestTime) {
+            if (uniformBestCount < kUniformBestCap) {
+              uniformBestRules[uniformBestCount++] = &rule;
+            } else {
+              uniformWholeDest = false;
+              break;
+            }
+          }
+          if (rule.usedEpoch == UINT64_MAX)
+            uniformNeedsMarkUsed = true;
+        }
+        uint64_t uniformUsedBitsMask = 0;
+
+        constexpr uint8_t noTransition = UINT8_MAX;
+        constexpr uint8_t transitionTable[4][4] = {{noTransition, 0, 6, 2},
+                                                   {1, noTransition, 8, 4},
+                                                   {9, 7, noTransition, 10},
+                                                   {5, 3, 11, noTransition}};
+
+        for (uint64_t i = firstBit; i != endBit; ++i) {
+          uint64_t b =
+              static_cast<uint64_t>(writeBegin + static_cast<int64_t>(i));
+          size_t index = static_cast<size_t>(b);
+          bool targetValue = byteBit(value, i);
+          bool targetUnknown = unknownPlane && unknown && byteBit(unknown, i);
+          bool curValue = currentBit(false, b);
+          bool curUnknown = currentBit(true, b);
+
+          // IEEE 1800-2023 30.5.3: active paths to bit `b` are those whose
+          // source transitioned most recently in time (at or after this
+          // activation's wake time) and whose condition was true at that
+          // transition. Within one time step, a later evaluation epoch may
+          // consume an unused same-time edge (e.g., a derived event waking on
+          // #0), while activations from the same epoch share it and
+          // later-epoch unrelated writers override once used.
+          auto ruleEligible = [&](const ProceduralSpecifyPathRule &rule,
+                                  uint64_t &edgeTime,
+                                  uint64_t &edgeEpoch) -> bool {
+            if (b < rule.outputLow || b >= rule.outputLow + rule.outputWidth)
+              return false;
+            if (!byteBit(rule.activeMask.data(), b))
+              return false;
+            edgeTime = rule.bitEdgeTime.empty()
+                           ? rule.lastEdgeTime
+                           : rule.bitEdgeTime[b - rule.outputLow];
+            edgeEpoch = rule.bitEdgeEpoch.empty()
+                            ? rule.lastEdgeEpoch
+                            : rule.bitEdgeEpoch[b - rule.outputLow];
+            if (edgeTime < activationTime)
+              return false;
+            if (edgeTime == activationTime && edgeEpoch < activationEpoch &&
+                byteBit(rule.usedMask.data(), b) &&
+                activationEpoch > rule.usedEpoch)
+              return false;
+            return true;
+          };
+
+          bool hasEligible = false;
+          uint64_t bestTime = 0;
+          if (uniformWholeDest) {
+            hasEligible = uniformHasEligible;
+            bestTime = uniformBestTime;
+          } else {
+            for (const ProceduralSpecifyPathRule &rule : dest->rules) {
+              uint64_t edgeTime = 0;
+              uint64_t edgeEpoch = 0;
+              if (!ruleEligible(rule, edgeTime, edgeEpoch))
+                continue;
+              if (!hasEligible || edgeTime > bestTime) {
+                hasEligible = true;
+                bestTime = edgeTime;
+              }
+            }
+          }
+
+          bool sameTarget =
+              pending.valid[index] &&
+              byteBit(pending.targetValue.data(), b) == targetValue &&
+              byteBit(pending.targetUnknown.data(), b) == targetUnknown;
+          bool pendingSame = sameTarget && hasEligible && pending.delayed[index];
+          if (pendingSame)
+            continue;
+
+          bool hasPending = pending.scheduledSequence[index] != 0;
+          bool prevVal =
+              hasPending ? byteBit(pending.targetValue.data(), b) : curValue;
+          bool prevUnk =
+              hasPending ? byteBit(pending.targetUnknown.data(), b) : curUnknown;
+          uint8_t fromSymbol = prevUnk ? (prevVal ? 3 : 2) : (prevVal ? 1 : 0);
+          uint8_t toSymbol =
+              targetUnknown ? (targetValue ? 3 : 2) : (targetValue ? 1 : 0);
+          bool differs = curValue != targetValue || curUnknown != targetUnknown;
+          bool changed = differs || hasPending;
+
+          if (!hasEligible) {
+            uint64_t delay = nonblocking ? nbaDelay : 0;
+            if (context->saifReferenceModel)
+              delay = 0;
+            uint64_t dueTime = delay > UINT64_MAX - context->schedulerTime
+                                   ? UINT64_MAX
+                                   : context->schedulerTime + delay;
+            if (nonblocking) {
+              // IEEE 1800-2023 10.4.2: nonblocking assignments use transport
+              // semantics. Cancel an existing path-delayed update only when
+              // this unqualified NBA arrives at or before it; preserve
+              // independent future NBAs.
+              if (hasPending && pending.delayed[index] &&
+                  dueTime <= pending.scheduledDueTime[index]) {
+                cancelAllScheduled(b);
+                hasPending = false;
+              }
+              bool keepExisting = hasPending;
+              if (differs || hasPending) {
+                uint64_t prevDue = pending.scheduledDueTime[index];
+                if (!enqueueAt(b, dueTime, targetValue, targetUnknown,
+                               keepExisting))
+                  return TALOS_RT_OUT_OF_RESOURCES;
+                if (!keepExisting || dueTime >= prevDue) {
+                  setByteBit(pending.targetValue.data(), b, targetValue);
+                  setByteBit(pending.targetUnknown.data(), b, targetUnknown);
+                  pending.valid[index] = 1;
+                  pending.delayed[index] = 0;
+                }
+              } else {
+                pending.valid[index] = 0;
+                pending.delayed[index] = 0;
+              }
+              continue;
+            }
+            bool cancelledDelayed = hasPending && pending.delayed[index];
+            if (cancelledDelayed)
+              cancelAllScheduled(b);
+            if ((differs || cancelledDelayed) &&
+                !enqueueAt(b, dueTime, targetValue, targetUnknown,
+                           /*keepExisting=*/false))
+              return TALOS_RT_OUT_OF_RESOURCES;
+            if (pending.scheduledSequence[index] == 0) {
+              pending.valid[index] = 0;
+              pending.delayed[index] = 0;
+            }
+            continue;
+          }
+
+          if (fromSymbol == toSymbol) {
+            if (!hasPending) {
+              pending.valid[index] = 0;
+              pending.delayed[index] = 0;
+            }
+            continue;
+          }
+
+          uint8_t transIdx = transitionTable[fromSymbol][toSymbol];
+          if (transIdx == noTransition)
+            return TALOS_RT_INVALID_ARGUMENT;
+
+          uint64_t minDelay = UINT64_MAX;
+          uint64_t minReject = UINT64_MAX;
+          uint64_t minError = UINT64_MAX;
+          uint8_t minPulseFlags = 0;
+          if (uniformWholeDest) {
+            if (uniformBestCount == 1) {
+              const ProceduralSpecifyPathRule &rule = *uniformBestRules[0];
+              minDelay = rule.delays[transIdx];
+              if (pending.pulseControlled) {
+                minReject = rule.pulseReject[transIdx];
+                minError = rule.pulseError[transIdx];
+                minPulseFlags =
+                    ((rule.flags & TALOS_RT_PROCEDURAL_PATH_PULSE_ON_DETECT) !=
+                             0
+                         ? TALOS_RT_INERTIAL_PATH_ON_DETECT
+                         : 0) |
+                    ((rule.flags &
+                      TALOS_RT_PROCEDURAL_PATH_PULSE_SHOW_CANCELLED) != 0
+                         ? TALOS_RT_INERTIAL_PATH_SHOW_CANCELLED
+                         : 0);
+              }
+            } else {
+              for (size_t ri = 0; ri != uniformBestCount; ++ri) {
+                const ProceduralSpecifyPathRule &rule = *uniformBestRules[ri];
+                uint64_t d = rule.delays[transIdx];
+                if (d < minDelay) {
+                  minDelay = d;
+                  if (pending.pulseControlled) {
+                    minReject = rule.pulseReject[transIdx];
+                    minError = rule.pulseError[transIdx];
+                    minPulseFlags =
+                        ((rule.flags &
+                          TALOS_RT_PROCEDURAL_PATH_PULSE_ON_DETECT) != 0
+                             ? TALOS_RT_INERTIAL_PATH_ON_DETECT
+                             : 0) |
+                        ((rule.flags &
+                          TALOS_RT_PROCEDURAL_PATH_PULSE_SHOW_CANCELLED) != 0
+                             ? TALOS_RT_INERTIAL_PATH_SHOW_CANCELLED
+                             : 0);
+                  }
+                }
+              }
+            }
+          } else {
+            for (const ProceduralSpecifyPathRule &rule : dest->rules) {
+              uint64_t edgeTime = 0;
+              uint64_t edgeEpoch = 0;
+              if (!ruleEligible(rule, edgeTime, edgeEpoch))
+                continue;
+              if (edgeTime != bestTime)
+                continue;
+              uint64_t d = rule.delays[transIdx];
+              if (d < minDelay) {
+                minDelay = d;
+                minReject = rule.pulseReject[transIdx];
+                minError = rule.pulseError[transIdx];
+                minPulseFlags =
+                    ((rule.flags & TALOS_RT_PROCEDURAL_PATH_PULSE_ON_DETECT) !=
+                             0
+                         ? TALOS_RT_INERTIAL_PATH_ON_DETECT
+                         : 0) |
+                    ((rule.flags &
+                      TALOS_RT_PROCEDURAL_PATH_PULSE_SHOW_CANCELLED) != 0
+                         ? TALOS_RT_INERTIAL_PATH_SHOW_CANCELLED
+                         : 0);
+              }
+            }
+          }
+          if (minDelay == UINT64_MAX)
+            return TALOS_RT_INVALID_ARGUMENT;
+
+          if (changed) {
+            if (uniformWholeDest && destWidth <= 64) {
+              if (uniformNeedsMarkUsed)
+                uniformUsedBitsMask |= (uint64_t{1} << b);
+            } else {
+              for (ProceduralSpecifyPathRule &rule : dest->rules) {
+                uint64_t edgeTime = 0;
+                uint64_t edgeEpoch = 0;
+                if (!ruleEligible(rule, edgeTime, edgeEpoch))
+                  continue;
+                if (!byteBit(rule.usedMask.data(), b)) {
+                  setByteBit(rule.usedMask.data(), b, true);
+                  if (rule.usedEpoch == UINT64_MAX)
+                    rule.usedEpoch = std::max(edgeEpoch, activationEpoch);
+                }
+              }
+            }
+          }
+
+          uint64_t elapsed = context->schedulerTime >= bestTime
+                                 ? context->schedulerTime - bestTime
+                                 : 0;
+          uint64_t delay = elapsed >= minDelay ? 0 : minDelay - elapsed;
+          if (nonblocking && nbaDelay > delay)
+            delay = nbaDelay;
+          if (context->saifReferenceModel) {
+            delay = 0;
+            minReject = 0;
+            minError = 0;
+          }
+          uint64_t dueTime = delay > UINT64_MAX - context->schedulerTime
+                                 ? UINT64_MAX
+                                 : context->schedulerTime + delay;
+
+          uint64_t leadingSequence = pending.scheduledSequence[index];
+          uint64_t leadingDue = pending.scheduledDueTime[index];
+          if (leadingSequence == 0) {
+            if (!enqueueAt(b, dueTime, targetValue, targetUnknown,
+                           /*keepExisting=*/false))
+              return TALOS_RT_OUT_OF_RESOURCES;
+            if (!nonblocking && delay == 0) {
+              pending.valid[index] = 0;
+              pending.delayed[index] = 0;
+            } else {
+              setByteBit(pending.targetValue.data(), b, targetValue);
+              setByteBit(pending.targetUnknown.data(), b, targetUnknown);
+              pending.valid[index] = 1;
+              pending.delayed[index] = 1;
+            }
+            continue;
+          }
+
+          // IEEE 1800-2023 30.7: classify the pulse between the leading
+          // scheduled update and this trailing update using the trailing edge's
+          // limits (defaulting to minDelay when no explicit PATHPULSE$ limits
+          // apply).
+          uint64_t rejectLimit = pending.pulseControlled ? minReject : minDelay;
+          uint64_t errorLimit = pending.pulseControlled ? minError : minDelay;
+          bool negative = dueTime < leadingDue;
+          uint64_t width =
+              negative ? leadingDue - dueTime : dueTime - leadingDue;
+          bool showCancelled =
+              pending.pulseControlled &&
+              (minPulseFlags & TALOS_RT_INERTIAL_PATH_SHOW_CANCELLED) != 0;
+          bool onDetect =
+              pending.pulseControlled &&
+              (minPulseFlags & TALOS_RT_INERTIAL_PATH_ON_DETECT) != 0;
+          bool passPulse = !negative && width >= errorLimit;
+          bool xPulse =
+              (!negative && width >= rejectLimit && width < errorLimit) ||
+              (negative && showCancelled);
+          if (passPulse) {
+            if (!enqueueAt(b, dueTime, targetValue, targetUnknown,
+                           /*keepExisting=*/true))
+              return TALOS_RT_OUT_OF_RESOURCES;
+            setByteBit(pending.targetValue.data(), b, targetValue);
+            setByteBit(pending.targetUnknown.data(), b, targetUnknown);
+            pending.valid[index] = 1;
+            pending.delayed[index] = 1;
+          } else if (xPulse) {
+            cancelScheduled(b);
+            uint64_t xDue = onDetect ? context->schedulerTime
+                                     : std::min(leadingDue, dueTime);
+            uint64_t finalDue =
+                negative ? std::max(leadingDue, dueTime) : dueTime;
+            if (!enqueueAt(b, xDue, false, true, /*keepExisting=*/true) ||
+                !enqueueAt(b, finalDue, targetValue, targetUnknown,
+                           /*keepExisting=*/true))
+              return TALOS_RT_OUT_OF_RESOURCES;
+            setByteBit(pending.targetValue.data(), b, targetValue);
+            setByteBit(pending.targetUnknown.data(), b, targetUnknown);
+            pending.valid[index] = 1;
+            pending.delayed[index] = 1;
+          } else {
+            cancelScheduled(b);
+            bool stillPending = pending.scheduledSequence[index] != 0;
+            bool baseVal = stillPending ? byteBit(pending.targetValue.data(), b)
+                                        : curValue;
+            bool baseUnk = stillPending
+                               ? byteBit(pending.targetUnknown.data(), b)
+                               : curUnknown;
+            bool needsTrailing =
+                baseVal != targetValue || baseUnk != targetUnknown;
+            if (needsTrailing) {
+              if (!enqueueAt(b, dueTime, targetValue, targetUnknown,
+                             /*keepExisting=*/stillPending))
+                return TALOS_RT_OUT_OF_RESOURCES;
+              if (!nonblocking && delay == 0 && !stillPending) {
+                pending.valid[index] = 0;
+                pending.delayed[index] = 0;
+              } else {
+                setByteBit(pending.targetValue.data(), b, targetValue);
+                setByteBit(pending.targetUnknown.data(), b, targetUnknown);
+                pending.valid[index] = 1;
+                pending.delayed[index] = 1;
+              }
+            } else if (!stillPending) {
+              pending.valid[index] = 0;
+              pending.delayed[index] = 0;
+            }
+          }
+        }
+
+        if (uniformUsedBitsMask != 0) {
+          for (ProceduralSpecifyPathRule &rule : dest->rules) {
+            if ((rule.activeMask[0] & 1) == 0 ||
+                rule.lastEdgeTime < activationTime)
+              continue;
+            for (size_t byteIdx = 0; byteIdx != rule.usedMask.size();
+                 ++byteIdx) {
+              uint8_t bits = static_cast<uint8_t>(
+                  (uniformUsedBitsMask >> (byteIdx * 8)) & 0xFFu);
+              if (bits)
+                rule.usedMask[byteIdx] |= bits;
+            }
+            if (rule.usedEpoch == UINT64_MAX)
+              rule.usedEpoch = std::max(rule.lastEdgeEpoch, activationEpoch);
+          }
+        }
+        return TALOS_RT_OK;
+      }
+    }
+    return talos_rt_v1_scheduler_nba(context, valuePlane, unknownPlane,
+                                     planeBitCount, bitOffset, bitWidth,
+                                     nbaDelay, value, unknown);
+  }
+  TALOS_RT_CATCH(const std::bad_alloc &) {
+    talos_rt_v1_scheduler_fail(context, TALOS_RT_OUT_OF_MEMORY);
+    return TALOS_RT_OUT_OF_MEMORY;
+  }
+  TALOS_RT_CATCH_ALL {
+    talos_rt_v1_scheduler_fail(context, TALOS_RT_INVALID_ARGUMENT);
+    return TALOS_RT_INVALID_ARGUMENT;
+  }
 }
 
 extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_driver_strength_pair(

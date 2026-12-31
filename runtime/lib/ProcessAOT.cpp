@@ -514,6 +514,9 @@ bool staticNBARootNeedsTransitions(const talos_rt_context *context,
          staticSignalObjectWatched(
              context,
              context->nativeScheduleNBARoots[rootIndex].static_state) ||
+         staticSignalHasProceduralPathSource(
+             context,
+             context->nativeScheduleNBARoots[rootIndex].static_state) ||
          talos_rt_coverage_tracks_static_state_unlocked(
              context,
              context->nativeScheduleNBARoots[rootIndex].static_state) ||
@@ -5690,6 +5693,10 @@ void talos_rt_note_event_indexes_unlocked(talos_rt_context *context) {
   if (context->exactEvents)
     for (const auto &[key, bucket] : context->exactEvents->subscriptionBuckets)
       talos_rt_note_event_index_unlocked(context, key.kind, key.id, false);
+  if (context->proceduralSpecifyPaths)
+    for (uint32_t staticID : context->proceduralSpecifyPaths->sourceStaticIDs)
+      talos_rt_note_event_index_unlocked(context, TALOS_RT_STABLE_HANDLE_STATIC,
+                                         staticID, false);
 }
 
 talos_rt_status

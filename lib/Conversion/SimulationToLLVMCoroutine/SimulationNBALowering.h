@@ -213,7 +213,8 @@ void populateNBAToLLVMConversionPatterns(
     const NativeStateLayout *stateLayout, bool staticSitesEnabled,
     bool guardedClaims, bool evalCeiling,
     const llvm::DenseSet<mlir::Operation *> &completePackedSliceNBAs,
-    const NativeNBAHoldConditions &holdConditions);
+    const NativeNBAHoldConditions &holdConditions,
+    const llvm::DenseSet<mlir::Operation *> &redundantProceduralPathMarks);
 mlir::FailureOr<NativeStaticNBAPlan> buildNativeStaticNBAPlan(
     mlir::ModuleOp module, const NativeStateLayout &stateLayout,
     mlir::ArrayRef<schedule::ComputeNBACommitAttr> orderedCommits,

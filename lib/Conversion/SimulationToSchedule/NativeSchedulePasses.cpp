@@ -1867,6 +1867,44 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
             decoded.kind == TALOS_RT_STABLE_HANDLE_STATIC)
           stateLayout->transitionHandles.insert(decoded.id);
       });
+      // Procedural specify-path source watchers run synchronously on source
+      // signal transitions (IEEE 1800-2023 30.4.3, 30.5.3). Rules are
+      // registered only in RootInitializer, so avoid walking the whole module.
+      for (auto design : module.getOps<sim::SimDesignOp>())
+        for (auto func : design.getBody().front().getOps<sim::SimFuncOp>()) {
+          if (func.getEntryKind() != sim::EntryKind::RootInitializer)
+            continue;
+          func.walk([&](sim::SimProceduralPathRegisterOp reg) {
+            for (Value input : reg.getInputs()) {
+              while (Operation *def = input.getDefiningOp()) {
+                if (auto ex = dyn_cast<sim::SimNetExtractOp>(def))
+                  input = ex.getInput();
+                else if (auto ex = dyn_cast<sim::SimRefExtractOp>(def))
+                  input = ex.getInput();
+                else
+                  break;
+              }
+              const uint64_t *handle = nullptr;
+              if (auto net = input.getDefiningOp<sim::SimContextNetOp>()) {
+                auto found = stateLayout->nets.find(net.getId());
+                if (found != stateLayout->nets.end())
+                  handle = &found->second;
+              } else if (auto storage =
+                             input.getDefiningOp<sim::SimContextStorageOp>()) {
+                auto found = stateLayout->storage.find(storage.getId());
+                if (found != stateLayout->storage.end())
+                  handle = &found->second;
+              }
+              if (!handle)
+                continue;
+              talos_rt_stable_handle_v1 decoded{};
+              if (talos_rt_stable_handle_decode(*handle, &decoded) &&
+                  decoded.kind == TALOS_RT_STABLE_HANDLE_STATIC)
+                stateLayout->transitionHandles.insert(decoded.id);
+            }
+          });
+          break;
+        }
     }
   }
   if (useAOT) {

@@ -743,6 +743,29 @@ bool validIntrinsic(const Image &image, const Function &function,
     return transitions && transitions->kind == TALOS_RT_DBREG_BITS &&
            transitions->width == value->width * 12;
   }
+  case TALOS_RT_INTRINSIC_V1_PROCEDURAL_PATH_REGISTER: {
+    if (signature.flags != 0 || site.inputCount < 50 || site.outputCount != 0 ||
+        !handle(input(0)))
+      return false;
+    for (uint32_t index = 1; index != 46; ++index)
+      if (!twoStateBits(input(index), 64))
+        return false;
+    for (uint32_t index = 46; index != site.inputCount; ++index)
+      if (!twoStateBits(input(index), 64) && !numeric(input(index)) &&
+          !handle(input(index)) && !managed(input(index)) &&
+          !argumentRef(input(index)))
+        return false;
+    return true;
+  }
+  case TALOS_RT_INTRINSIC_V1_PROCEDURAL_PATH_MARK_ACTIVATION:
+    return signature.flags == 0 && site.inputCount == 0 &&
+           site.outputCount == 0;
+  case TALOS_RT_INTRINSIC_V1_PROCEDURAL_PATH_STORE: {
+    auto value = input(0);
+    return signature.flags == 0 && site.inputCount == 5 &&
+           site.outputCount == 0 && numeric(value) && handle(input(1)) &&
+           bits(input(2), 64) && bits(input(3), 64) && bits(input(4), 64);
+  }
   case TALOS_RT_INTRINSIC_V1_EVENT_TRIGGER:
     return signature.flags <= 1 &&
            (site.inputCount == 1 || site.inputCount == 2) &&

@@ -736,6 +736,95 @@ private:
   uint64_t stateBitCount = 0;
 };
 
+class ProceduralPathMarkActivationConversion final
+    : public OpConversionPattern<sim::SimProceduralPathMarkActivationOp> {
+public:
+  ProceduralPathMarkActivationConversion(
+      const TypeConverter &converter, MLIRContext *context,
+      const DenseSet<Operation *> &redundantMarks)
+      : OpConversionPattern(converter, context),
+        redundantMarks(redundantMarks) {}
+
+  LogicalResult
+  matchAndRewrite(sim::SimProceduralPathMarkActivationOp op,
+                  OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (adaptor.getExecutionContext().size() != 1)
+      return failure();
+    if (!redundantMarks.contains(op))
+      LLVM::CallOp::create(
+          rewriter, op.getLoc(), TypeRange{},
+          getNativeRuntimeCallee(
+              rewriter.getContext(),
+              NativeRuntimeEntry::SchedulerProceduralPathMarkActivation),
+          ValueRange{adaptor.getExecutionContext().front()});
+    rewriter.eraseOp(op);
+    return success();
+  }
+
+private:
+  const DenseSet<Operation *> &redundantMarks;
+};
+
+class ProceduralPathStoreConversion final
+    : public OpConversionPattern<sim::SimRefStoreProceduralPathOp> {
+public:
+  ProceduralPathStoreConversion(const TypeConverter &converter,
+                                MLIRContext *context, uint64_t stateBitCount)
+      : OpConversionPattern(converter, context), stateBitCount(stateBitCount) {}
+
+  LogicalResult
+  matchAndRewrite(sim::SimRefStoreProceduralPathOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (adaptor.getReference().size() != 1 || adaptor.getValue().empty())
+      return failure();
+    if (op.getDelay() && adaptor.getDelay().size() != 1)
+      return failure();
+    std::optional<unsigned> width = nativeStateWidth(op.getValue().getType());
+    if (!width)
+      return failure();
+    Location location = op.getLoc();
+    Type i32 = rewriter.getI32Type();
+    Type i64 = rewriter.getI64Type();
+    Value runtimeContext = loadRuntimeContext(rewriter, location);
+    Value value = spillPlane(rewriter, location, adaptor.getValue().front());
+    Value unknown = spillUnknown(rewriter, location, adaptor.getValue());
+    Value unknownPlane = detail::createStatePlaneAddress(
+        rewriter, location, schedule::StatePlane::Unknown);
+    Value delayTicks = op.getDelay() ? adaptor.getDelay().front()
+                                     : llvmConstant(rewriter, location, i64, 0);
+    Value status =
+        LLVM::CallOp::create(
+            rewriter, location, TypeRange{i32},
+            getNativeRuntimeCallee(
+                rewriter.getContext(),
+                NativeRuntimeEntry::SchedulerProceduralPathStore),
+            ValueRange{
+                runtimeContext,
+                detail::createStatePlaneAddress(rewriter, location,
+                                                schedule::StatePlane::Value),
+                unknownPlane,
+                llvmConstant(rewriter, location, i64, stateBitCount),
+                adaptor.getReference().front(),
+                llvmConstant(rewriter, location, i64, *width),
+                llvmConstant(rewriter, location, i64, op.getSiteId()),
+                llvmConstant(rewriter, location, i32,
+                             op.getNonblocking() ? 1 : 0),
+                delayTicks, value, unknown})
+            .getResult();
+    LLVM::CallOp::create(
+        rewriter, location, TypeRange{},
+        getNativeRuntimeCallee(rewriter.getContext(),
+                               NativeRuntimeEntry::SchedulerFail),
+        ValueRange{runtimeContext, status});
+    rewriter.eraseOp(op);
+    return success();
+  }
+
+private:
+  uint64_t stateBitCount = 0;
+};
+
 class InertialStrengthPairConversion final
     : public OpConversionPattern<sim::SimDriverDriveInertialStrengthPairOp> {
 public:
@@ -2358,7 +2447,8 @@ void populateNBAToLLVMConversionPatterns(
     const NativeStateLayout *stateLayout, bool staticSitesEnabled,
     bool guardedClaims, bool evalCeiling,
     const DenseSet<Operation *> &completePackedSliceNBAs,
-    const NativeNBAHoldConditions &holdConditions) {
+    const NativeNBAHoldConditions &holdConditions,
+    const DenseSet<Operation *> &redundantProceduralPathMarks) {
   patterns.add<PowerCancelNBAConversion>(converter, patterns.getContext());
   patterns.add<PowerNBAConversion>(converter, patterns.getContext(),
                                    stateBitCount);
@@ -2371,6 +2461,10 @@ void populateNBAToLLVMConversionPatterns(
   patterns.add<InertialPathDriverConversion>(converter, patterns.getContext(),
                                              stateBitCount);
   patterns.add<InertialPathStorageConversion>(converter, patterns.getContext(),
+                                              stateBitCount);
+  patterns.add<ProceduralPathMarkActivationConversion>(
+      converter, patterns.getContext(), redundantProceduralPathMarks);
+  patterns.add<ProceduralPathStoreConversion>(converter, patterns.getContext(),
                                               stateBitCount);
   patterns.add<InertialStrengthPairConversion>(converter, patterns.getContext(),
                                                stateBitCount);

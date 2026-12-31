@@ -136,6 +136,21 @@ void DesignPreparation::freezeFinalCaptures() {
                              builder.getArrayAttr(frozen));
     }
   }
+  for (PreparedProceduralTimingPath &rule : preparedProceduralTimingPaths) {
+    if (!rule.conditionNode)
+      continue;
+    auto found = timingConditions.find(*rule.conditionNode);
+    auto evaluator = found == timingConditions.end()
+                         ? FlatSymbolRefAttr{}
+                         : sim::get<sim::metadata::Observer>(found->second);
+    if (!evaluator) {
+      emitError(getSemanticLocation(rule.declaration))
+          << "timing path condition has no frozen evaluator ABI";
+      invalid = true;
+      continue;
+    }
+    rule.conditionEvaluator = evaluator;
+  }
   if (invalid)
     return abort();
 }

@@ -1,4 +1,4 @@
-// RUN: not talos -emit-sim %s -o /dev/null 2>&1 | FileCheck %s
+// RUN: talos -emit-sim %s -o - | FileCheck %s
 module dynamic_select(input wire clock, data, input int index,
                       output logic [3:0] q);
   always @(posedge clock)
@@ -7,4 +7,7 @@ module dynamic_select(input wire clock, data, input int index,
     (posedge clock *> (q +: data)) = 2;
   endspecify
 endmodule
-// CHECK: error: procedural timing path requires an in-range fixed selection
+// CHECK: simulation.timing_path.procedural.register
+// CHECK: simulation.timing_path.mark_activation
+// CHECK: simulation.ref.array_element
+// CHECK: simulation.ref.store_procedural_path

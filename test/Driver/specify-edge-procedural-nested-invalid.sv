@@ -1,4 +1,4 @@
-// RUN: not talos -emit-sim %s -o /dev/null 2>&1 | FileCheck %s
+// RUN: talos -emit-sim %s -o - | FileCheck %s
 module nested(input wire clock, gate, data, output logic q);
   always @(posedge clock) begin
     @(posedge gate);
@@ -8,4 +8,6 @@ module nested(input wire clock, gate, data, output logic q);
     (posedge clock => (q +: data)) = 2;
   endspecify
 endmodule
-// CHECK: error: edge-sensitive procedural specify path requires one outer wake point
+// CHECK: simulation.timing_path.procedural.register
+// CHECK: simulation.timing_path.mark_activation
+// CHECK: simulation.ref.store_procedural_path

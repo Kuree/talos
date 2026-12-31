@@ -29,10 +29,11 @@ module specify_edge_always_comb_output;
   end
 endmodule
 
-// The qualification logic is in the implicit actor loop header, once per
-// activation, rather than duplicated at the assignment leaf.
-// SIM: wakeKind = 2,
-// SIM-COUNT-1: simulation.ref.store_inertial_path
+// Path qualification is registered once at startup and each activation marks
+// its start time in the loop header rather than duplicating path state.
+// SIM: simulation.timing_path.procedural.register
+// SIM: simulation.timing_path.mark_activation
+// SIM-COUNT-1: simulation.ref.store_procedural_path
 // CHECK: time-zero-pending 1 x
 // CHECK-NEXT: time-zero-done 3 1
 // CHECK-NEXT: fall-immediate 4 0

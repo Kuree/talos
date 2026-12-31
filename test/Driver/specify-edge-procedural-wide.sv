@@ -12,7 +12,8 @@ module specify_edge_procedural_wide(
   endspecify
 endmodule
 
-// One packed qualification state and one packed write operation: neither the
-// frontend plan nor runtime actor state grows per destination bit.
-// CHECK-COUNT-1: debug "__talos_timing_path_edge_pending"
-// CHECK-COUNT-1: simulation.ref.store_inertial_path
+// One registration and one packed write operation: neither the frontend IR
+// nor runtime actor state grows per destination bit.
+// CHECK-COUNT-1: simulation.timing_path.procedural.register
+// CHECK-COUNT-1: simulation.timing_path.mark_activation
+// CHECK-COUNT-1: simulation.ref.store_procedural_path

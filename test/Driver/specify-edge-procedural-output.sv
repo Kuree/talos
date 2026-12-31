@@ -78,10 +78,10 @@ module specify_edge_procedural_output;
   end
 endmodule
 
-// SIM-DAG: simulation.ref.store_inertial_path{{.*}}nonblocking = true
-// SIM-DAG: simulation.ref.store_inertial_path{{.*}}nonblocking = false
-// SIM-DAG: wakeKind = 1,
-// SIM-DAG: wakeKind = 3,
+// SIM: simulation.timing_path.procedural.register
+// SIM-DAG: simulation.timing_path.mark_activation
+// SIM-DAG: simulation.ref.store_procedural_path{{.*}}nonblocking = true
+// SIM-DAG: simulation.ref.store_procedural_path{{.*}}nonblocking = false
 // CHECK: pending 5 0 0000
 // CHECK-NEXT: override 7 1 0111
 // CHECK-NEXT: stable 12 1 0111

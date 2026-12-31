@@ -1,4 +1,4 @@
-// RUN: not talos -emit-sim %s -o /dev/null 2>&1 | FileCheck %s
+// RUN: talos -emit-sim %s -o - | FileCheck %s
 module comb_lhs_only(input wire source, data, output logic q);
   always_comb begin
     force source = data;
@@ -8,4 +8,6 @@ module comb_lhs_only(input wire source, data, output logic q);
     (posedge source => (q +: data)) = 2;
   endspecify
 endmodule
-// CHECK: error: edge-sensitive procedural specify path source is not observed by a direct event control or implicit sensitivity
+// CHECK: simulation.timing_path.procedural.register
+// CHECK: simulation.timing_path.mark_activation
+// CHECK: simulation.ref.store_procedural_path

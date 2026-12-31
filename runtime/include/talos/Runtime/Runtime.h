@@ -1478,6 +1478,9 @@ enum {
   TALOS_RT_INTRINSIC_V1_CLOCKING_BLOCK_EVENT_OCCURRED = UINT32_C(0x00010264),
   TALOS_RT_INTRINSIC_V1_MONITOR_SAMPLE = UINT32_C(0x00010265),
   TALOS_RT_INTRINSIC_V1_TIME_STEP_NOTIFY = UINT32_C(0x00010266),
+  TALOS_RT_INTRINSIC_V1_PROCEDURAL_PATH_REGISTER = UINT32_C(0x00010267),
+  TALOS_RT_INTRINSIC_V1_PROCEDURAL_PATH_MARK_ACTIVATION = UINT32_C(0x00010268),
+  TALOS_RT_INTRINSIC_V1_PROCEDURAL_PATH_STORE = UINT32_C(0x00010269),
   TALOS_RT_INTRINSIC_V1_IMPORT = UINT32_C(0x00010300),
   TALOS_RT_INTRINSIC_V1_DPI_IMPORT = UINT32_C(0x00010301),
   TALOS_RT_INTRINSIC_V1_CLASS_ALLOC = UINT32_C(0x00010400),
@@ -5271,6 +5274,42 @@ talos_rt_status talos_rt_v1_scheduler_inertial_path_storage_pulse(
     const uint8_t *write_mask, const uint8_t *active_mask,
     const uint8_t *rise_mask, const uint8_t *fall_mask,
     const uint8_t *turnoff_mask, const uint8_t *pulse_transition_masks);
+enum {
+  TALOS_RT_PROCEDURAL_PATH_FULL = UINT32_C(1) << 0,
+  TALOS_RT_PROCEDURAL_PATH_EDGE_SENSITIVE = UINT32_C(1) << 1,
+  TALOS_RT_PROCEDURAL_PATH_EDGE_SHIFT = 2,
+  TALOS_RT_PROCEDURAL_PATH_EDGE_MASK = UINT32_C(3) << 2,
+  TALOS_RT_PROCEDURAL_PATH_CONDITION_SHIFT = 4,
+  TALOS_RT_PROCEDURAL_PATH_CONDITION_MASK = UINT32_C(3) << 4,
+  TALOS_RT_PROCEDURAL_PATH_PULSE_ON_DETECT = UINT32_C(1) << 6,
+  TALOS_RT_PROCEDURAL_PATH_PULSE_SHOW_CANCELLED = UINT32_C(1) << 7,
+  TALOS_RT_PROCEDURAL_PATH_PULSE_CONTROLLED = UINT32_C(1) << 8,
+};
+// Register one procedural module-path rule on a destination variable so source
+// transitions record their qualifying edge times and destination writes select
+// the active path delay at write time (IEEE 1800-2023 30.4.3, 30.5.3).
+talos_rt_status talos_rt_v1_scheduler_procedural_path_register(
+    talos_rt_context *context, uint64_t dest_handle, uint64_t dest_width,
+    uint64_t site_id, uint64_t output_low, uint64_t output_width,
+    uint32_t flags, int32_t condition_group, uint64_t condition_observer_id,
+    const talos_rt_computed_capture_v1 *condition_captures,
+    uint32_t condition_capture_count, uint32_t native_condition,
+    uint32_t input_count, const uint64_t *input_handles,
+    const uint64_t *input_lows, const uint64_t *input_widths,
+    const uint64_t *input_lsbs, const uint64_t *delays_12,
+    const uint64_t *pulse_reject_12, const uint64_t *pulse_error_12,
+    const uint64_t *sdf_delay_cell_handles);
+// Record the current scheduler time as the activation time of the executing
+// procedural process's current loop iteration.
+void talos_rt_v1_scheduler_procedural_path_mark_activation(
+    talos_rt_context *context);
+// Write packed bits to a procedural specify-path destination variable, choosing
+// the active module path at write time and scheduling an inertial/pulse update.
+talos_rt_status talos_rt_v1_scheduler_procedural_path_store(
+    talos_rt_context *context, uint8_t *value_plane, uint8_t *unknown_plane,
+    uint64_t plane_bit_count, uint64_t bit_offset, uint64_t bit_width,
+    uint64_t site_id, uint32_t nonblocking, uint64_t nba_delay,
+    const uint8_t *value, const uint8_t *unknown);
 // Schedule the polarity-specific driver banks of one three-state primitive as
 // one inertial update. The transition planes carry the logical gate result
 // used for delay selection; both banks mature before the net is resolved.

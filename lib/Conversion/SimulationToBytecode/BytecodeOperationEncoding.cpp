@@ -590,6 +590,127 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
                                                 : op.getActiveMask())},
         {});
   }
+  if (auto op = dyn_cast<sim::SimProceduralPathRegisterOp>(operation)) {
+    uint64_t conditionObserverID = 0;
+    sim::SimObserverBindOp condBinding;
+    if (Value cond = op.getCondition()) {
+      condBinding = cond.getDefiningOp<sim::SimObserverBindOp>();
+      auto evaluator =
+          condBinding ? indices.find(condBinding.getEvaluator()) : indices.end();
+      if (!condBinding || evaluator == indices.end() ||
+          !condBinding.getDependencies().empty() ||
+          condBinding.getCaptures().size() > UINT32_MAX)
+        return op.emitOpError(
+            "procedural path condition observer has malformed bytecode metadata");
+      conditionObserverID = plans[evaluator->second].stableID;
+    }
+    bool pulseControlled =
+        op.getPulseOnDetect() || op.getPulseShowCancelled();
+    for (size_t i = 0; i != 12; ++i)
+      if (op.getPulseReject()[i] != op.getDelays()[i] ||
+          op.getPulseError()[i] != op.getDelays()[i])
+        pulseControlled = true;
+    uint32_t flags =
+        (op.getFull() ? TALOS_RT_PROCEDURAL_PATH_FULL : 0) |
+        (op.getEdgeSensitive() ? TALOS_RT_PROCEDURAL_PATH_EDGE_SENSITIVE : 0) |
+        ((static_cast<uint32_t>(op.getEdgeIdentifier()) & 3u)
+         << TALOS_RT_PROCEDURAL_PATH_EDGE_SHIFT) |
+        ((static_cast<uint32_t>(op.getConditionKind()) & 3u)
+         << TALOS_RT_PROCEDURAL_PATH_CONDITION_SHIFT) |
+        (op.getPulseOnDetect() ? TALOS_RT_PROCEDURAL_PATH_PULSE_ON_DETECT : 0) |
+        (op.getPulseShowCancelled()
+             ? TALOS_RT_PROCEDURAL_PATH_PULSE_SHOW_CANCELLED
+             : 0) |
+        (pulseControlled ? TALOS_RT_PROCEDURAL_PATH_PULSE_CONTROLLED : 0);
+    SmallVector<uint32_t> inputs;
+    inputs.push_back(reg(plan, op.getDestination()));
+    inputs.push_back(emitU64Constant(plan, op.getOutputRootWidth()));
+    inputs.push_back(emitU64Constant(plan, op.getSiteId()));
+    inputs.push_back(emitU64Constant(plan, op.getOutputLow()));
+    inputs.push_back(emitU64Constant(plan, op.getOutputWidth()));
+    inputs.push_back(emitU64Constant(plan, flags));
+    inputs.push_back(emitU64Constant(
+        plan, static_cast<uint64_t>(static_cast<int64_t>(op.getConditionGroup()))));
+    inputs.push_back(emitU64Constant(plan, conditionObserverID));
+    inputs.push_back(emitU64Constant(
+        plan, condBinding ? condBinding.getCaptures().size() : 0));
+    inputs.push_back(emitU64Constant(plan, op.getInputs().size()));
+    for (int64_t d : op.getDelays())
+      inputs.push_back(emitU64Constant(plan, static_cast<uint64_t>(d)));
+    for (int64_t r : op.getPulseReject())
+      inputs.push_back(emitU64Constant(plan, static_cast<uint64_t>(r)));
+    for (int64_t e : op.getPulseError())
+      inputs.push_back(emitU64Constant(plan, static_cast<uint64_t>(e)));
+    for (size_t i = 0; i != op.getInputs().size(); ++i) {
+      inputs.push_back(reg(plan, op.getInputs()[i]));
+      inputs.push_back(
+          emitU64Constant(plan, static_cast<uint64_t>(op.getInputLows()[i])));
+      inputs.push_back(
+          emitU64Constant(plan, static_cast<uint64_t>(op.getInputWidths()[i])));
+      inputs.push_back(
+          emitU64Constant(plan, static_cast<uint64_t>(op.getInputLsbs()[i])));
+    }
+    if (condBinding)
+      for (Value capture : condBinding.getCaptures())
+        inputs.push_back(reg(plan, capture));
+    for (Value cell : op.getSdfDelayCells())
+      inputs.push_back(reg(plan, cell));
+    return emitIntrinsicRegisters(plan, kIntrinsicProceduralPathRegister,
+                                  inputs, {});
+  }
+  if (auto mark = dyn_cast<sim::SimProceduralPathMarkActivationOp>(operation)) {
+    auto fn = mark->getParentOfType<sim::SimFuncOp>();
+    if (fn && !fn.getBody().empty()) {
+      sim::EntryKind kind = fn.getEntryKind();
+      bool isProcess =
+          kind == sim::EntryKind::Always || kind == sim::EntryKind::AlwaysFF ||
+          kind == sim::EntryKind::AlwaysComb ||
+          kind == sim::EntryKind::AlwaysLatch ||
+          kind == sim::EntryKind::Continuous || kind == sim::EntryKind::Initial;
+      if (isProcess) {
+        unsigned suspendCount = 0;
+        Block *singleSuspendDest = nullptr;
+        bool hasCallOrSpawn = false;
+        fn.walk([&](Operation *op) {
+          if (isa<sim::SimCallOp, sim::SimTaskCallOp, sim::SimSpawnOp,
+                  sim::SimClassDirectCallOp, sim::SimClassVirtualCallOp,
+                  sim::SimClassVirtualTaskCallOp, sim::SimDPICallOp>(op)) {
+            hasCallOrSpawn = true;
+            return WalkResult::interrupt();
+          }
+          if (op->getName().getStringRef().starts_with("simulation.suspend.")) {
+            ++suspendCount;
+            singleSuspendDest =
+                op->getNumSuccessors() == 1 ? op->getSuccessor(0) : nullptr;
+          }
+          return WalkResult::advance();
+        });
+        bool combinational = kind == sim::EntryKind::AlwaysComb ||
+                             kind == sim::EntryKind::AlwaysLatch ||
+                             kind == sim::EntryKind::Continuous;
+        if (!hasCallOrSpawn && suspendCount <= 1 &&
+            (suspendCount == 0 || combinational ||
+             mark->getBlock() == singleSuspendDest))
+          return success();
+      }
+    }
+    return emitIntrinsicRegisters(plan, kIntrinsicProceduralPathMarkActivation,
+                                  {}, {});
+  }
+  if (auto op = dyn_cast<sim::SimRefStoreProceduralPathOp>(operation)) {
+    uint32_t siteID = emitU64Constant(plan, op.getSiteId());
+    uint32_t nonblocking = emitU64Constant(plan, op.getNonblocking() ? 1 : 0);
+    uint32_t delay =
+        op.getDelay() ? reg(plan, op.getDelay()) : emitU64Constant(plan, 0);
+    if (siteID == kInvalidRegister || nonblocking == kInvalidRegister ||
+        delay == kInvalidRegister)
+      return op.emitOpError("cannot encode procedural path store identity");
+    return emitIntrinsicRegisters(
+        plan, kIntrinsicProceduralPathStore,
+        {reg(plan, op.getValue()), reg(plan, op.getReference()), siteID,
+         nonblocking, delay},
+        {});
+  }
   if (auto op =
           dyn_cast<sim::SimDriverDriveInertialStrengthPairOp>(operation)) {
     uint32_t codeUnit = emitU64Constant(plan, op.getCodeUnitId());

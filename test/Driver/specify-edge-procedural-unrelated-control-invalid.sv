@@ -1,4 +1,4 @@
-// RUN: not talos -emit-sim %s -o /dev/null 2>&1 | FileCheck %s
+// RUN: talos -emit-sim %s -o - | FileCheck %s
 module unrelated_control(input wire clock, data, output logic q);
   always @(posedge clock)
     q = data;
@@ -6,4 +6,6 @@ module unrelated_control(input wire clock, data, output logic q);
     (posedge data => (q +: data)) = 2;
   endspecify
 endmodule
-// CHECK: error: edge-sensitive procedural specify path source is not observed by a direct event control or implicit sensitivity
+// CHECK: simulation.timing_path.procedural.register
+// CHECK: simulation.timing_path.mark_activation
+// CHECK: simulation.ref.store_procedural_path

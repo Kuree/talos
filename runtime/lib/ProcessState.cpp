@@ -858,6 +858,25 @@ extern "C" talos_rt_status talos_rt_v1_argument_ref_store(
                                              planeSize);
     return talos_rt_v1_object_write(owner, payload, value, planeSize);
   }
+  if (valueKind == TALOS_RT_ARGUMENT_VALUE_BITS &&
+      context->proceduralSpecifyPaths) {
+    uint32_t staticID = 0;
+    int64_t offset = 0;
+    if (decodeNativeStatic(payload, staticID, offset)) {
+      ProceduralSpecifyPathDest *dest = nullptr;
+      {
+        ContextMutexLock lock(context);
+        if (context->proceduralSpecifyPaths)
+          dest = context->proceduralSpecifyPaths->findDest(staticID);
+      }
+      if (dest)
+        return talos_rt_v1_scheduler_procedural_path_store(
+            context, stateValue, stateUnknown, stateBitCount, payload, bitWidth,
+            dest->siteID, /*nonblocking=*/0, /*nbaDelay=*/0,
+            static_cast<const uint8_t *>(value),
+            fourState ? static_cast<const uint8_t *>(unknown) : nullptr);
+    }
+  }
   // Keep one reusable transition snapshot per host thread. This avoids a heap
   // allocation for each language `ref` write while preserving exact signal
   // change and edge notification for ordinary simulation storage.

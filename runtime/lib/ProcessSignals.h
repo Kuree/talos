@@ -18,6 +18,24 @@ bool signalSubscriptionBucketRange(uint64_t stableID, uint64_t bitWidth,
 // Whether a wait or callback of the runtime can be woken by this static state.
 bool staticSignalObjectWatched(const talos_rt_context *context, uint32_t state);
 
+static inline __attribute__((always_inline)) bool
+staticSignalHasProceduralPathSource(const talos_rt_context *context,
+                                    uint32_t state) {
+  return context->proceduralSpecifyPaths &&
+         context->proceduralSpecifyPaths->isSource(state);
+}
+
+static inline __attribute__((always_inline)) bool
+staticHandleHasProceduralPathSource(const talos_rt_context *context,
+                                    uint64_t stableID) {
+  if (!context->proceduralSpecifyPaths)
+    return false;
+  talos_rt_stable_handle_v1 decoded{};
+  return talos_rt_stable_handle_decode(stableID, &decoded) &&
+         decoded.kind == TALOS_RT_STABLE_HANDLE_STATIC &&
+         context->proceduralSpecifyPaths->isSource(decoded.id);
+}
+
 // An event is now in an index of its own under this object: a clocking event
 // that the runtime tracks (`tracked`), a wait that counts clock occurrences or
 // an exact event (IEEE 1800-2023 9.4.2.3, 14.13, 19.3). These indexes are apart

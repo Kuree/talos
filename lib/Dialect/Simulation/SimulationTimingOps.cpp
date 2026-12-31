@@ -547,6 +547,81 @@ LogicalResult SimCovergroupBlockEventFireOp::verify() {
   return success();
 }
 
+LogicalResult SimProceduralPathRegisterOp::verifySymbolUses(
+    SymbolTableCollection &symbols) {
+  Value condition = getCondition();
+  if (!condition)
+    return success();
+  auto binding = condition.getDefiningOp<SimObserverBindOp>();
+  if (!binding)
+    return success();
+  auto evaluator = symbols.lookupNearestSymbolFrom<SimFuncOp>(
+      binding, binding.getEvaluatorAttr());
+  if (!evaluator || evaluator.getEntryKind() != EntryKind::Observer ||
+      SymbolTable::getSymbolVisibility(evaluator) !=
+          SymbolTable::Visibility::Private)
+    return emitOpError(
+        "condition must name a private observer evaluator function");
+  return success();
+}
+
+LogicalResult SimProceduralPathRegisterOp::verify() {
+  std::optional<unsigned> destWidth =
+      getPackedWidth(getDestination().getType().getElementType());
+  if (!destWidth || *destWidth == 0 ||
+      static_cast<uint64_t>(getOutputRootWidth()) != *destWidth)
+    return emitOpError("destination must have packed width matching root width");
+  if (getOutputLow() < 0 || getOutputWidth() <= 0 ||
+      getOutputLow() >= getOutputRootWidth() ||
+      getOutputWidth() > getOutputRootWidth() - getOutputLow())
+    return emitOpError("output selection is out of bounds");
+  size_t inputCount = getInputs().size();
+  if (inputCount == 0 || getInputLows().size() != inputCount ||
+      getInputWidths().size() != inputCount ||
+      getInputLsbs().size() != inputCount)
+    return emitOpError("requires nonempty matching input selections");
+  for (size_t i = 0; i != inputCount; ++i) {
+    if (getInputLows()[i] < 0 || getInputWidths()[i] <= 0 ||
+        getInputLsbs()[i] < 0)
+      return emitOpError("input selection bounds are invalid");
+  }
+  if (getEdgeIdentifier() < 0 || getEdgeIdentifier() > 3)
+    return emitOpError("edge identifier is out of range");
+  if (getConditionKind() < 0 || getConditionKind() > 2)
+    return emitOpError("condition kind is out of range");
+  if (getConditionKind() == 1) {
+    Value condition = getCondition();
+    auto observer =
+        condition ? dyn_cast<ObserverType>(condition.getType()) : ObserverType{};
+    auto binding = condition ? condition.getDefiningOp<SimObserverBindOp>()
+                             : SimObserverBindOp{};
+    if (!observer || !observer.getResultType().isSignlessInteger(1) ||
+        !binding || !binding.getDependencies().empty())
+      return emitOpError(
+          "if condition requires a dependency-free i1 observer.bind token");
+  } else if (getCondition()) {
+    return emitOpError("only if conditions may bind a condition observer");
+  }
+  if (getDelays().size() != 12 || getPulseReject().size() != 12 ||
+      getPulseError().size() != 12)
+    return emitOpError("requires twelve expanded transition delays and limits");
+  for (size_t i = 0; i != 12; ++i) {
+    if (getDelays()[i] < 0 || getPulseReject()[i] < 0 ||
+        getPulseError()[i] < getPulseReject()[i])
+      return emitOpError("delays and pulse limits must be nonnegative and ordered");
+  }
+  if (!getSdfDelayCells().empty()) {
+    if (getSdfDelayCells().size() != 3)
+      return emitOpError("SDF delay cells must provide three i64 references");
+    for (Value cell : getSdfDelayCells()) {
+      auto ref = dyn_cast<RefType>(cell.getType());
+      if (!ref || !ref.getElementType().isSignlessInteger(64))
+        return emitOpError("SDF delay cell must be an i64 reference");
+    }
+  }
+  return success();
+}
+
 LogicalResult SimPowerCancelNBAOp::verify() {
   // The typed ABI cancels one packed state element; widths/handles remain
   // explicit i64 values on wasm32, independent of the target pointer width.

@@ -6241,6 +6241,82 @@ def SimRefStoreInertialPathOp : SimOp<"ref.store_inertial_path", [
   let hasVerifier = 1;
 }
 
+def SimProceduralPathRegisterOp : SimOp<"timing_path.procedural.register", [
+    AttrSizedOperandSegments,
+    DeclareOpInterfaceMethods<SymbolUserOpInterface>,
+    MemoryEffects<[MemWrite<SimSchedulerResource>]>
+  ]> {
+  let summary = "register one procedural specify-path rule on a destination variable";
+  let description = [{
+    Registers one module-path rule targeting a procedural destination variable.
+    Source transitions synchronously record their qualifying edge time (and
+    sampled condition truth) in the runtime; writes to the destination select
+    among active paths at write time (IEEE 1800-2023 30.4.3, 30.5.3).
+  }];
+  let arguments = (ins SimContextType:$execution_context,
+                       SimRefType:$destination,
+                       Optional<SimObserverType>:$condition,
+                       Variadic<AnyTypeOf<[SimNetType, SimRefType]>>:$inputs,
+                       Variadic<SimRefType>:$sdf_delay_cells,
+                       I64Attr:$site_id,
+                       I64Attr:$output_low,
+                       I64Attr:$output_width,
+                       I64Attr:$output_root_width,
+                       DenseI64ArrayAttr:$input_lows,
+                       DenseI64ArrayAttr:$input_widths,
+                       DenseI64ArrayAttr:$input_lsbs,
+                       BoolAttr:$full,
+                       BoolAttr:$edge_sensitive,
+                       I32Attr:$edge_identifier,
+                       I32Attr:$condition_kind,
+                       I32Attr:$condition_group,
+                       DenseI64ArrayAttr:$delays,
+                       DenseI64ArrayAttr:$pulse_reject,
+                       DenseI64ArrayAttr:$pulse_error,
+                       DefaultValuedAttr<BoolAttr, "false">:$pulse_on_detect,
+                       DefaultValuedAttr<BoolAttr, "false">:$pulse_show_cancelled);
+  let assemblyFormat = [{
+    $execution_context `,` $destination (`cond` $condition^ `:` qualified(type($condition)))?
+    `inputs` `(` $inputs `)`
+    (`sdf_cells` `(` $sdf_delay_cells^ `:` qualified(type($sdf_delay_cells)) `)`)?
+    `site` $site_id
+    prop-dict attr-dict `:` qualified(type($destination))
+    (`,` qualified(type($inputs))^)?
+  }];
+  let hasVerifier = 1;
+}
+
+def SimProceduralPathMarkActivationOp : SimOp<"timing_path.mark_activation", [
+    MemoryEffects<[MemWrite<SimSchedulerResource>]>
+  ]> {
+  let summary = "record the current scheduler time as this process iteration's activation time";
+  let arguments = (ins SimContextType:$execution_context);
+  let assemblyFormat = "$execution_context attr-dict";
+}
+
+def SimRefStoreProceduralPathOp : SimOp<"ref.store_procedural_path", [
+    MemoryEffects<[MemWrite<SimSchedulerResource>, MemWrite<SimStorageResource>]>,
+    SimRefElementMatches<"reference", "value">
+  ]> {
+  let summary = "write packed bits to a procedural specify-path destination variable";
+  let description = [{
+    Writes `value` to `reference` (a root or sliced reference to a procedural
+    specify-path destination variable), selecting the active module path at
+    write time (IEEE 1800-2023 30.4.3, 30.5.3).
+  }];
+  let arguments = (ins SimRefType:$reference,
+                       AnyType:$value,
+                       Optional<SimTimeType>:$delay,
+                       I64Attr:$site_id,
+                       BoolAttr:$nonblocking);
+  let assemblyFormat = [{
+    $value `to` $reference (`after` $delay^)?
+    `site` $site_id `nonblocking` `=` $nonblocking
+    prop-dict attr-dict `:` qualified(type($reference)) `,` type($value)
+  }];
+  let hasVerifier = 1;
+}
+
 def SimDriverDriveInertialStrengthPairOp : SimOp<
     "driver.drive_inertial_strength_pair", [
       MemoryEffects<[MemWrite<SimSchedulerResource>,

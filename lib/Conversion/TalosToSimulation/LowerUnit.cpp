@@ -1847,9 +1847,15 @@ LogicalResult UnitLowering::storeReference(Value reference, Value value,
   // including when the actual is an indexed view of a captured declaration.
   recordImplicitWrite(reference);
   value = cloneSequentialValue(value, location);
-  if (isa<sim::RefType>(reference.getType()))
-    sim::SimRefStoreOp::create(builder, location, value, reference);
-  else if (isa<sim::ManagedRefType>(reference.getType()))
+  if (isa<sim::RefType>(reference.getType())) {
+    if (std::optional<uint64_t> siteID =
+            getProceduralTimingPathStorageID(reference))
+      sim::SimRefStoreProceduralPathOp::create(
+          builder, location, reference, value, Value{},
+          builder.getI64IntegerAttr(*siteID), builder.getBoolAttr(false));
+    else
+      sim::SimRefStoreOp::create(builder, location, value, reference);
+  } else if (isa<sim::ManagedRefType>(reference.getType()))
     sim::SimManagedStoreOp::create(builder, location, value, reference);
   else if (isa<sim::ArgumentRefType>(reference.getType()))
     sim::SimArgumentRefStoreOp::create(builder, location, value, reference);
@@ -1894,6 +1900,70 @@ FailureOr<Value> UnitLowering::toArgumentReference(Value reference,
                                                  reference)
         .getResult();
   return failure();
+}
+
+std::optional<uint64_t>
+UnitLowering::getProceduralTimingPathStorageID(Value reference) const {
+  auto refType =
+      reference ? dyn_cast<sim::RefType>(reference.getType()) : sim::RefType{};
+  if (!refType)
+    return std::nullopt;
+  std::optional<unsigned> width = sim::getPackedWidth(refType.getElementType());
+  if (!width || *width == 0)
+    return std::nullopt;
+  if (snapshot.proceduralTimingPathStorages.empty())
+    return std::nullopt;
+  sim::SimFuncOp func = function;
+  if (sim::has<sim::metadata::StaticInitializer>(func) ||
+      snapshot.rootInitializerCallees.contains(func.getSymNameAttr()))
+    return std::nullopt;
+  Value root = reference;
+  while (true) {
+    if (auto extract = root.getDefiningOp<sim::SimRefExtractOp>()) {
+      root = extract.getInput();
+      continue;
+    }
+    if (auto extract = root.getDefiningOp<sim::SimRefDynExtractOp>()) {
+      root = extract.getInput();
+      continue;
+    }
+    if (auto subelement = root.getDefiningOp<sim::SimRefSubelementOp>()) {
+      root = subelement.getInput();
+      continue;
+    }
+    if (auto elem = root.getDefiningOp<sim::SimRefArrayElementOp>()) {
+      root = elem.getInput();
+      continue;
+    }
+    break;
+  }
+  uint64_t id = 0;
+  if (auto argument = dyn_cast<BlockArgument>(root)) {
+    if (argument.getOwner() != &func.getBody().front())
+      return std::nullopt;
+    auto descriptor = func.getArgAttrOfType<IntegerAttr>(
+        argument.getArgNumber(), sim::metadata::DescriptorId::getNameStr());
+    if (!descriptor) {
+      // IEEE 1800-2023 13.5.2, 30.5.3: a task formal `ref` or copy-out
+      // destination has no static descriptor ID, so it may alias a procedural
+      // specify-path destination at runtime.
+      auto captureKind = func.getArgAttrOfType<IntegerAttr>(
+          argument.getArgNumber(), sim::metadata::CaptureKind::getNameStr());
+      if (captureKind &&
+          captureKind.getValue().getZExtValue() ==
+              static_cast<uint64_t>(sim::CaptureKind::Formal))
+        return 0;
+      return std::nullopt;
+    }
+    id = descriptor.getValue().getZExtValue();
+  } else if (auto storage = root.getDefiningOp<sim::SimContextStorageOp>()) {
+    id = storage.getId();
+  } else {
+    return std::nullopt;
+  }
+  if (!snapshot.proceduralTimingPathStorages.contains(id))
+    return std::nullopt;
+  return id;
 }
 
 void UnitLowering::emitBranch(Block *destination) {
@@ -9674,8 +9744,9 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
                 ? dyn_cast<sim::RefType>(state.edgePending.getType())
                 : sim::RefType{};
         sim::RefType epochRef =
-            state.edgeEpoch ? dyn_cast<sim::RefType>(state.edgeEpoch.getType())
-                            : sim::RefType{};
+            state.edgeEpoch
+                ? dyn_cast<sim::RefType>(state.edgeEpoch.getType())
+                : sim::RefType{};
         if (!pendingRef ||
             pendingRef.getElementType() !=
                 builder.getIntegerType(state.outputRootWidth) ||
@@ -9837,6 +9908,33 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
                                          enabled, functionCoveragePoint);
     }
   }
+  // Mark activation timestamps on procedural processes that may write a
+  // procedural specify-path storage so write-time path selection distinguishes
+  // source edges observed by the current wake from earlier edges (IEEE
+  // 1800-2023 30.4.3, 30.5.3). Unrelated processes emit no instrumentation.
+  if (!snapshot.proceduralTimingPathStorages.empty() &&
+      !sim::has<sim::metadata::StaticInitializer>(function) &&
+      !snapshot.rootInitializerCallees.contains(function.getSymNameAttr()) &&
+      (entryKind == sim::EntryKind::Always ||
+       entryKind == sim::EntryKind::AlwaysFF ||
+       entryKind == sim::EntryKind::AlwaysComb ||
+       entryKind == sim::EntryKind::AlwaysLatch ||
+       entryKind == sim::EntryKind::Continuous ||
+       entryKind == sim::EntryKind::Initial)) {
+    // Emit activation marks for processes when procedural paths exist;
+    // TalosSimPruneProceduralPathMarksPass removes marks from processes that
+    // cannot write any path output, directly or through calls, spawns, or
+    // aliases (IEEE 1800-2023 30.4.3, 30.5.3).
+    if (entryKind == sim::EntryKind::AlwaysComb ||
+        entryKind == sim::EntryKind::AlwaysLatch ||
+        entryKind == sim::EntryKind::Continuous) {
+      sim::SimProceduralPathMarkActivationOp::create(
+          builder, function.getLoc(),
+          function.getBody().front().getArgument(0));
+    } else {
+      markProceduralPathActivationOnFirstTiming = true;
+    }
+  }
   auto buildTimingPathPlan =
       [&](MutableArrayRef<TimingPathRuleState> timingPathRules,
           std::optional<uint64_t> driverNodeID) -> LogicalResult {
@@ -9896,10 +9994,13 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
       }
       return placed;
     };
+    SmallVector<Value, 4> applicable;
+    SmallVector<Value, 4> applicableMasks;
+    Value schedulerNow;
     for (TimingPathRuleState &rule : timingPathRules) {
-      Value ruleChanged = arith::ConstantOp::create(builder, function.getLoc(),
-                                                    builder.getI1Type(),
-                                                    builder.getBoolAttr(false));
+      Value ruleChanged = arith::ConstantOp::create(
+          builder, function.getLoc(), builder.getI1Type(),
+          builder.getBoolAttr(false));
       Value ruleMask = maskedRules ? integerZero(destinationMaskType) : Value{};
       for (const TimingPathRuleState::Source &source : rule.sources) {
         auto cached = changedSnapshots.find(source.snapshotPath);
@@ -9917,9 +10018,10 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
           if (isa<sim::LogicType>(current.getType()) && maskedRules) {
             differenceMask = sim::SimLogicCaseDifferenceMaskOp::create(
                 builder, function.getLoc(), sourceMaskType, current, previous);
-            differs = arith::CmpIOp::create(
-                builder, function.getLoc(), arith::CmpIPredicate::ne,
-                differenceMask, integerZero(sourceMaskType));
+            Value zeroSource = integerZero(sourceMaskType);
+            differs = arith::CmpIOp::create(builder, function.getLoc(),
+                                            arith::CmpIPredicate::ne,
+                                            differenceMask, zeroSource);
           } else if (isa<sim::LogicType>(current.getType())) {
             differs = sim::SimLogicCompareOp::create(
                 builder, function.getLoc(), builder.getI1Type(),
@@ -9956,13 +10058,13 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
                 (source.snapshotPath + ":" + Twine(source.lsb)).str();
             auto edge = edgeTransitions.find(edgeKey);
             if (edge == edgeTransitions.end()) {
-              edge =
-                  edgeTransitions
-                      .try_emplace(edgeKey, classifyBitTransition(
-                                                builder, function.getLoc(),
-                                                transition.previous,
-                                                transition.current, source.lsb))
-                      .first;
+              edge = edgeTransitions
+                         .try_emplace(edgeKey,
+                                      classifyBitTransition(
+                                          builder, function.getLoc(),
+                                          transition.previous,
+                                          transition.current, source.lsb))
+                         .first;
             }
             selected = edge->second.posedge;
             if (rule.edgeIdentifier == 2)
@@ -9972,26 +10074,30 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
                                               edge->second.posedge,
                                               edge->second.negedge);
           } else {
-            selected =
-                selectBits(transition.differenceMask, source.low, source.width);
+            selected = selectBits(transition.differenceMask, source.low,
+                                  source.width);
           }
-          terminalChanged = arith::CmpIOp::create(
-              builder, function.getLoc(), arith::CmpIPredicate::ne, selected,
-              integerZero(cast<IntegerType>(selected.getType())));
+          Value zeroSelected =
+              integerZero(cast<IntegerType>(selected.getType()));
+          terminalChanged = arith::CmpIOp::create(builder, function.getLoc(),
+                                                  arith::CmpIPredicate::ne,
+                                                  selected, zeroSelected);
           if (rule.full || rule.edgeSensitive) {
             APInt bits = APInt::getBitsSet(rule.outputRootWidth, rule.outputLow,
                                            rule.outputLow + rule.outputWidth);
             Value destination = arith::ConstantOp::create(
                 builder, function.getLoc(), destinationMaskType,
                 builder.getIntegerAttr(destinationMaskType, bits));
-            selected = arith::SelectOp::create(
-                builder, function.getLoc(), terminalChanged, destination,
-                integerZero(destinationMaskType));
+            Value zeroDest = integerZero(destinationMaskType);
+            selected = arith::SelectOp::create(builder, function.getLoc(),
+                                               terminalChanged, destination,
+                                               zeroDest);
           } else {
             selected = placeBits(selected, rule.outputLow);
           }
-          ruleMask = arith::OrIOp::create(builder, function.getLoc(), ruleMask,
-                                          selected);
+          ruleMask =
+              arith::OrIOp::create(builder, function.getLoc(), ruleMask,
+                                   selected);
         }
         ruleChanged = arith::OrIOp::create(builder, function.getLoc(),
                                            ruleChanged, terminalChanged);
@@ -10026,12 +10132,9 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
       conditions.push_back(condition);
     }
 
-    SmallVector<Value, 4> applicable;
-    SmallVector<Value, 4> applicableMasks;
-    Value schedulerNow;
     if (maskedRules &&
         llvm::any_of(timingPathRules, [](const TimingPathRuleState &rule) {
-          return rule.edgeSensitive;
+          return rule.edgeSensitive || rule.proceduralStorage;
         }))
       schedulerNow = sim::SimTimeNowOp::create(
           builder, function.getLoc(), builder.getI64Type(),
@@ -10046,21 +10149,23 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
       }
       Value applicableMask;
       if (maskedRules) {
+        Value zeroDest = integerZero(destinationMaskType);
         applicableMask = arith::SelectOp::create(
             builder, function.getLoc(), condition, changedMasks[index],
-            integerZero(destinationMaskType));
+            zeroDest);
         if (rule.edgeSensitive) {
-          Value pending =
-              sim::SimRefLoadOp::create(builder, function.getLoc(),
-                                        destinationMaskType, rule.edgePending);
-          Value epoch = sim::SimRefLoadOp::create(
-              builder, function.getLoc(), builder.getI64Type(), rule.edgeEpoch);
+          Value pending = sim::SimRefLoadOp::create(builder, function.getLoc(),
+                                                    destinationMaskType,
+                                                    rule.edgePending);
+          Value epoch = sim::SimRefLoadOp::create(builder, function.getLoc(),
+                                                  builder.getI64Type(),
+                                                  rule.edgeEpoch);
           Value sameEpoch = arith::CmpIOp::create(builder, function.getLoc(),
                                                   arith::CmpIPredicate::eq,
                                                   epoch, schedulerNow);
+          Value zeroPending = integerZero(destinationMaskType);
           pending = arith::SelectOp::create(builder, function.getLoc(),
-                                            sameEpoch, pending,
-                                            integerZero(destinationMaskType));
+                                            sameEpoch, pending, zeroPending);
           applicableMask = arith::OrIOp::create(builder, function.getLoc(),
                                                 pending, applicableMask);
           sim::SimRefStoreOp::create(builder, function.getLoc(), applicableMask,
@@ -10071,9 +10176,10 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
         applicableMasks.push_back(applicableMask);
       }
       if (maskedRules) {
-        applicable.push_back(arith::CmpIOp::create(
-            builder, function.getLoc(), arith::CmpIPredicate::ne,
-            applicableMask, integerZero(destinationMaskType)));
+        Value zeroDest = integerZero(destinationMaskType);
+        applicable.push_back(arith::CmpIOp::create(builder, function.getLoc(),
+                                                   arith::CmpIPredicate::ne,
+                                                   applicableMask, zeroDest));
       } else {
         applicable.push_back(arith::AndIOp::create(builder, function.getLoc(),
                                                    changed[index], condition));
@@ -10109,7 +10215,7 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
       for (auto [rule, mask] : llvm::zip(timingPathRules, applicableMasks)) {
         plan.coverageMask = arith::OrIOp::create(builder, function.getLoc(),
                                                  plan.coverageMask, mask);
-        if (rule.edgeSensitive)
+        if (rule.edgeSensitive && rule.edgePending)
           plan.edgePending.push_back(rule.edgePending);
       }
       using PulsePolicy = std::tuple<int64_t, int64_t, int64_t, bool, bool>;

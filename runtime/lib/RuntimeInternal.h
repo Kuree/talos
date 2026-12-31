@@ -1285,6 +1285,124 @@ struct InertialPathPending {
   std::vector<std::vector<uint64_t>> liveSequences;
 };
 
+struct ProceduralSpecifyPathInput {
+  uint32_t staticID = 0;
+  uint64_t handle = UINT64_MAX;
+  uint64_t low = 0;
+  uint64_t width = 0;
+  uint64_t lsb = 0;
+};
+
+struct ProceduralSpecifyPathRule {
+  std::vector<ProceduralSpecifyPathInput> inputs;
+  uint64_t outputLow = 0;
+  uint64_t outputWidth = 0;
+  uint32_t flags = 0;
+  int32_t conditionGroup = 0;
+  uint64_t conditionObserverID = 0;
+  std::vector<talos_rt_computed_capture_v1> conditionCaptures;
+  bool nativeCondition = false;
+  std::array<uint64_t, 12> delays{};
+  std::array<uint64_t, 12> pulseReject{};
+  std::array<uint64_t, 12> pulseError{};
+  std::array<uint64_t, 3> sdfDelayCellHandles{UINT64_MAX, UINT64_MAX,
+                                              UINT64_MAX};
+  bool hasSDFDelayCells = false;
+  uint64_t lastEdgeTime = 0;
+  uint64_t lastEdgeEpoch = 0;
+  uint64_t usedEpoch = UINT64_MAX;
+  std::vector<uint64_t> bitEdgeTime;
+  std::vector<uint64_t> bitEdgeEpoch;
+  std::vector<uint8_t> activeMask;
+  std::vector<uint8_t> usedMask;
+};
+
+struct ProceduralSpecifyPathDest {
+  uint32_t staticID = 0;
+  uint64_t rootHandle = UINT64_MAX;
+  uint64_t width = 0;
+  uint64_t siteID = 0;
+  bool anyPulseControlled = false;
+  bool hasConditionalRules = false;
+  InertialPathPending *pending = nullptr;
+  std::vector<ProceduralSpecifyPathRule> rules;
+};
+
+struct ProceduralSpecifyPathState {
+  struct SourceRef {
+    size_t destIndex = 0;
+    size_t ruleIndex = 0;
+    size_t inputIndex = 0;
+  };
+  struct ProcessActivation {
+    uint64_t time = 0;
+    uint64_t epoch = 0;
+  };
+  std::vector<ProceduralSpecifyPathDest> dests;
+  std::vector<uint32_t> destIndexByStaticID;
+  std::vector<uint8_t> sourceBitmap;
+  std::vector<std::vector<SourceRef>> sourceRefsByStaticID;
+  std::vector<uint32_t> sourceStaticIDs;
+  std::unordered_map<uint64_t, ProcessActivation> processActivations;
+  uint64_t cachedToken = 0;
+  ProcessActivation cachedActivation{};
+  uint64_t activationEpoch = 0;
+
+  void advanceActivationEpoch() { ++activationEpoch; }
+  bool isSource(uint32_t staticID) const {
+    return staticID < sourceBitmap.size() && sourceBitmap[staticID] != 0;
+  }
+  ProceduralSpecifyPathDest *findDest(uint32_t staticID) {
+    if (staticID >= destIndexByStaticID.size())
+      return nullptr;
+    uint32_t index = destIndexByStaticID[staticID];
+    return index == UINT32_MAX ? nullptr : &dests[index];
+  }
+  void setActivation(uint64_t token, uint64_t time) {
+    ProcessActivation next{time, activationEpoch};
+    if (cachedToken == token) {
+      cachedActivation = next;
+      return;
+    }
+    if (cachedToken != 0)
+      processActivations[cachedToken] = cachedActivation;
+    cachedToken = token;
+    cachedActivation = next;
+  }
+  ProcessActivation getOrCreateActivation(uint64_t token) {
+    if (cachedToken == token)
+      return cachedActivation;
+    if (cachedToken != 0)
+      processActivations[cachedToken] = cachedActivation;
+    auto [it, inserted] = processActivations.try_emplace(
+        token, ProcessActivation{0, 0});
+    cachedToken = token;
+    cachedActivation = it->second;
+    return cachedActivation;
+  }
+  const ProcessActivation *findActivation(uint64_t token) const {
+    if (cachedToken == token)
+      return &cachedActivation;
+    auto it = processActivations.find(token);
+    return it == processActivations.end() ? nullptr : &it->second;
+  }
+  void inheritActivation(uint64_t parentToken, uint64_t childToken) {
+    const ProcessActivation *parent = findActivation(parentToken);
+    if (!parent)
+      return;
+    ProcessActivation copy = *parent;
+    if (cachedToken == childToken)
+      cachedActivation = copy;
+    else
+      processActivations[childToken] = copy;
+  }
+  void eraseActivation(uint64_t token) {
+    if (cachedToken == token)
+      cachedToken = 0;
+    processActivations.erase(token);
+  }
+};
+
 struct InertialStrengthPathPending {
   uint64_t lowDestination = UINT64_MAX;
   uint64_t highDestination = UINT64_MAX;
@@ -4703,6 +4821,9 @@ struct talos_rt_context {
     AssocReadPage *next;
   };
   std::atomic<AssocReadPage *> warnedAssocReads{nullptr};
+  // Cold, pay-for-play state for procedural specify paths (IEEE 1800-2023
+  // 30.4.3, 30.5.3). Null whenever a design has no procedural specify paths.
+  std::unique_ptr<ProceduralSpecifyPathState> proceduralSpecifyPaths;
 };
 
 /// Whether the runtime holds the activation running now: a process
@@ -6316,6 +6437,19 @@ bool talos_rt_publish_process_states_unlocked(talos_rt_context *context);
 bool talos_rt_initialize_event_order_wait_unlocked(
     talos_rt_context *context, const talos_rt_wait_record_v1 *wait,
     uint32_t &index, bool &ready, bool &failed);
+bool talos_rt_notify_procedural_path_sources_unlocked(
+    talos_rt_context *context, uint64_t stableID, uint64_t bitWidth,
+    const uint8_t *changed, const uint8_t *posedge, const uint8_t *negedge,
+    uint64_t edgeBitOffset = 0, const uint8_t *newValue = nullptr,
+    const uint8_t *newUnknown = nullptr);
+bool talos_rt_notify_procedural_path_source_edges_unlocked(
+    talos_rt_context *context, uint64_t stableID, uint64_t bitWidth,
+    uint32_t edges);
+void talos_rt_inherit_procedural_path_activation_unlocked(
+    talos_rt_context *context, uint64_t parentToken, uint64_t childToken);
+void talos_rt_unregister_procedural_path_activation_unlocked(
+    talos_rt_context *context, uint64_t logicalToken);
+void talos_rt_refresh_procedural_path_sdf_delays(talos_rt_context *context);
 bool talos_rt_notify_event_order_waiters_unlocked(talos_rt_context *context,
                                                   uint64_t stableID);
 bool talos_rt_notify_observer_signal_unlocked(talos_rt_context *context,
