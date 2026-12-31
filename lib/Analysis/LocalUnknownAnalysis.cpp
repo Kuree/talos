@@ -388,6 +388,12 @@ transferModeled(Operation *op, unsigned width,
           return fromAny({0, 1});
         }
       })
+      .Case<sim::SimArrayCompareOp>([&](auto compare) -> std::optional<APInt> {
+        if (compare.getKind() == sim::CompareKind::CaseEq ||
+            !isa<sim::LogicType>(compare.getType()))
+          return none;
+        return fromAny({0, 1});
+      })
       // An X/Z amount makes the result X (11.4.10). A constant amount moves
       // the bits and fills vacated ones with known zeros, or with the sign
       // for an arithmetic right shift; any other amount may move an X/Z bit

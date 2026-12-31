@@ -38,11 +38,10 @@ module {
         design hierarchy "top.ascending"
 
     // CHECK-LABEL: simulation.func @unit
-    // CHECK: %[[NORMALIZED:.*]] = simulation.aggregate.construct
-    // CHECK-SAME: -> !simulation.unpacked_array<7 : 4 x i1>
-    // CHECK: %[[LEFT_ELEMENT:.*]] = simulation.aggregate.extract %{{.*}}[0]
-    // CHECK: %[[RIGHT_ELEMENT:.*]] = simulation.aggregate.extract %[[NORMALIZED]][0]
-    // CHECK: arith.cmpi eq, %[[LEFT_ELEMENT]], %[[RIGHT_ELEMENT]]
+    // CHECK: %[[LEFT:.*]] = simulation.ref.load %arg1
+    // CHECK: %[[RIGHT:.*]] = simulation.ref.load %arg2
+    // CHECK: %[[CMP:.*]] = simulation.array.compare eq %[[LEFT]], %[[RIGHT]]
+    // CHECK-SAME: (!simulation.unpacked_array<7 : 4 x i1>, !simulation.unpacked_array<3 : 0 x i1>) -> i1
     // CHECK: %[[RESULT:.*]] = simulation.logic.to_bits
     // CHECK: simulation.ref.store %[[RESULT]] to %arg3
     simulation.func @unit(
@@ -96,14 +95,17 @@ module {
     }
 
     // All four unpacked aggregate equality operators preserve their distinct
-    // four-state semantics after ordinal range normalization.
+    // four-state semantics across differing declared bounds.
     // CHECK-LABEL: simulation.func @logic_equality
-    // CHECK: simulation.logic.compare eq
-    // CHECK: simulation.logic.compare eq
+    // CHECK: simulation.array.compare eq
+    // CHECK-SAME: -> !simulation.logic<1>
+    // CHECK: simulation.array.compare eq
+    // CHECK-SAME: -> !simulation.logic<1>
     // CHECK: simulation.logic.unary logical_not
-    // CHECK: simulation.logic.compare case_eq
-    // CHECK: arith.andi
-    // CHECK: simulation.logic.compare case_eq
+    // CHECK: simulation.array.compare case_eq
+    // CHECK-SAME: -> i1
+    // CHECK: simulation.array.compare case_eq
+    // CHECK-SAME: -> i1
     // CHECK: arith.xori
     simulation.func @logic_equality(
         %ctx: !simulation.context

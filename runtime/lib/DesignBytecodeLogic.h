@@ -119,6 +119,11 @@ constexpr uint64_t finalMask(uint64_t width) {
   return tail == 0 ? UINT64_MAX : (uint64_t{1} << tail) - 1;
 }
 
+/// Clears the bits that follow each element of `elementBits` bits up to the
+/// next one, `strideBits` after the element began.
+void clearElementPadding(LimbVector &plane, uint64_t elementBits,
+                         uint64_t strideBits);
+
 bool anyUnknown(const Logic &value);
 bool isZero(const Logic &value);
 Logic allX(uint32_t width, bool fourState = true);

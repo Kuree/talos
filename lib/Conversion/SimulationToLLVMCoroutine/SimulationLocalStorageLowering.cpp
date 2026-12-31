@@ -608,9 +608,21 @@ public:
     if (locals.isMemoryValue(op.getResult())) {
       assert(locals.isWholeAllocation(op.getReference()));
       bool native = locals.usesNativeMemoryLayout(op.getResult());
+      auto hasNativeStorageLayout = [](Type t, auto &self) -> bool {
+        if (auto array = dyn_cast<sim::UnpackedArrayType>(t))
+          return array.getLayout() != nullptr &&
+                 self(array.getElementType(), self);
+        if (auto record = dyn_cast<sim::UnpackedStructType>(t))
+          return record.getLayout() != nullptr &&
+                 llvm::all_of(record.getFields(), [&](Attribute attr) {
+                   return self(cast<sim::FieldAttr>(attr).getType(), self);
+                 });
+        return true;
+      };
       bool compatible =
           native == slot->nativeLayout || !slot->nativeLayout ||
-          !isa<sim::UnpackedArrayType, sim::UnpackedStructType>(type);
+          !isa<sim::UnpackedArrayType, sim::UnpackedStructType>(type) ||
+          hasNativeStorageLayout(type, hasNativeStorageLayout);
       if (compatible && locals.canBorrowMemory(op.getResult())) {
         SmallVector<Value> planes{slot->value};
         if (slot->unknown)

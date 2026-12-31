@@ -2792,9 +2792,20 @@ bool validateFunctionCode(const Image &image, uint32_t functionIndex,
                            instruction.flags == TALOS_RT_DB_CMP_CASE_NE ||
                            instruction.flags == TALOS_RT_DB_CMP_CASEZ_EQ ||
                            instruction.flags == TALOS_RT_DB_CMP_CASEXZ_EQ;
-      if (instruction.source2 || instruction.auxiliary ||
-          instruction.immediate || !reg(instruction.destination) ||
-          !reg(instruction.source0) || !reg(instruction.source1) ||
+      // Array elements may have unused bits after them: the auxiliary field is
+      // the width of an element and the immediate the distance between two.
+      bool ofElements = instruction.immediate != 0;
+      if (instruction.source2 ||
+          (ofElements ? instruction.auxiliary == 0 ||
+                            instruction.auxiliary >= instruction.immediate ||
+                            (instruction.flags != TALOS_RT_DB_CMP_EQ &&
+                             instruction.flags != TALOS_RT_DB_CMP_CASE_EQ)
+                      : instruction.auxiliary != 0) ||
+          !reg(instruction.destination) || !reg(instruction.source0) ||
+          !reg(instruction.source1) ||
+          (ofElements && layoutAt(image, function, instruction.source0).width %
+                                 instruction.immediate !=
+                             0) ||
           instruction.flags > TALOS_RT_DB_CMP_CASEXZ_EQ ||
           !compatible(layoutAt(image, function, instruction.source0),
                       layoutAt(image, function, instruction.source1)) ||

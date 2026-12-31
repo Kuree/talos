@@ -983,6 +983,17 @@ public:
             return everything();
           }
         })
+        .Case<sim::SimArrayCompareOp>([&](auto compare) -> LogicalResult {
+          if (compare.getKind() == sim::CompareKind::CaseEq ||
+              !isa<sim::LogicType>(compare.getType()))
+            return everything();
+          if (!ready())
+            return success();
+          std::optional<APInt> lhs = input(0), rhs = input(1);
+          if (!lhs || !rhs || lhs->getBitWidth() != rhs->getBitWidth())
+            return everything();
+          return put(allOrNothing(!(*lhs & *rhs).isZero()));
+        })
         .Case<sim::SimLogicShiftOp>([&](auto shift) -> LogicalResult {
           // An X/Z amount makes the result X (11.4.10). A constant amount
           // moves the bits and fills vacated ones with known zeros, or

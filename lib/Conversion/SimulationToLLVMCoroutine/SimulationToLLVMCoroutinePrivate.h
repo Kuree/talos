@@ -759,7 +759,8 @@ mlir::Value fromStoragePlane(mlir::ConversionPatternRewriter &rewriter,
                              mlir::Location location, mlir::Type elementType,
                              mlir::Value plane);
 void populateAggregateToLLVMConversionPatterns(
-    mlir::RewritePatternSet &patterns, mlir::TypeConverter &converter);
+    mlir::RewritePatternSet &patterns, mlir::TypeConverter &converter,
+    bool experimentalTwoState = false);
 void populateControlToLLVMConversionPatterns(mlir::RewritePatternSet &patterns,
                                              mlir::TypeConverter &converter);
 /// Function signature conversion appends to `zeroUnknownPlanes` the

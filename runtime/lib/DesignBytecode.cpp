@@ -1916,7 +1916,8 @@ FastOp decodeFastOp(const Image &image, const Function &function,
     }
     break;
   case TALOS_RT_DB_COMPARE:
-    if (!scalar(dst))
+    // A comparison of array elements skips the bits between them.
+    if (!scalar(dst) || i.immediate)
       break;
     if (managed(a) && managed(b)) {
       if (i.flags == TALOS_RT_DB_CMP_EQ)
@@ -3425,6 +3426,11 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
     }
     case TALOS_RT_DB_COMPARE: {
       Logic left = read(instruction.source0), right = read(instruction.source1);
+      if (instruction.immediate)
+        for (LimbVector *plane :
+             {&left.value, &left.unknown, &right.value, &right.unknown})
+          clearElementPadding(*plane, instruction.auxiliary,
+                              instruction.immediate);
       bool deterministic = instruction.flags == TALOS_RT_DB_CMP_CASE_EQ ||
                            instruction.flags == TALOS_RT_DB_CMP_CASE_NE ||
                            instruction.flags == TALOS_RT_DB_CMP_CASEZ_EQ ||

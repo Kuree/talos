@@ -5653,6 +5653,24 @@ def SimAggregateSplatOp : SimOp<"aggregate.splat", [Pure]> {
   let hasCanonicalizer = 1;
 }
 
+def SimArrayCompareOp : SimOp<"array.compare", [Pure]> {
+  let summary = "compare two fixed unpacked arrays of plain integral elements";
+  let description = [{
+    Compares corresponding elements in declaration order (IEEE 1800-2023
+    7.4.6, 11.4.5). Both operands must be fixed unpacked arrays (possibly
+    nested) with the same flattened leaf count, packed integral leaf width,
+    state domain, and flat element storage stride. `case_eq` returns `i1`;
+    `eq` returns `i1` (known-true conditional equality) or
+    `!simulation.logic<1>` (four-state logical equality).
+  }];
+  let arguments = (ins SimCompareKind:$kind, AnyType:$lhs, AnyType:$rhs);
+  let results = (outs AnyType:$result);
+  let assemblyFormat =
+      "$kind $lhs `,` $rhs attr-dict `:` functional-type(operands, results)";
+  let hasVerifier = 1;
+  let hasFolder = 1;
+}
+
 def SimAggregateExportBitstreamOp : SimOp<"aggregate.export_bitstream", [Pure]> {
   let summary = "pack one fixed unpacked aggregate into a packed bit stream";
   let arguments = (ins AnyType:$input, DenseI64ArrayAttr:$plan);

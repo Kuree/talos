@@ -12,6 +12,27 @@
 
 namespace talos::designbytecode {
 
+void clearElementPadding(LimbVector &plane, uint64_t elementBits,
+                         uint64_t strideBits) {
+  if (strideBits <= 64 && 64 % strideBits == 0) {
+    uint64_t mask = finalMask(elementBits);
+    for (uint64_t width = strideBits; width < 64; width *= 2)
+      mask |= mask << width;
+    for (uint64_t &limb : plane)
+      limb &= mask;
+    return;
+  }
+  uint64_t end = plane.size() * 64;
+  for (uint64_t start = 0; start < end; start += strideBits)
+    for (uint64_t bit = start + elementBits,
+                  next = std::min(start + strideBits, end);
+         bit < next;) {
+      uint64_t offset = bit % 64, count = std::min(64 - offset, next - bit);
+      plane[bit / 64] &= ~(finalMask(count) << offset);
+      bit += count;
+    }
+}
+
 bool anyUnknown(const Logic &value) {
   return std::any_of(value.unknown.begin(), value.unknown.end(),
                      [](uint64_t limb) { return limb != 0; });

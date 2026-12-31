@@ -171,6 +171,8 @@ private:
                                       sim::SimLogicReplicateOp op);
   mlir::LogicalResult encodeAggregateSplat(FunctionPlan &plan,
                                            sim::SimAggregateSplatOp op);
+  mlir::LogicalResult encodeArrayCompare(FunctionPlan &plan,
+                                         sim::SimArrayCompareOp op);
   uint32_t aggregateInputRegister(FunctionPlan &plan, mlir::Value value);
   mlir::LogicalResult
   encodeAggregateExtractTo(FunctionPlan &plan, mlir::Value result,

@@ -1,13 +1,18 @@
 //===- SimulationAggregateLowering.cpp - Aggregate rewrite patterns --===//
 
+#include "NativeStateAccess.h"
 #include "SimulationToLLVMCoroutinePrivate.h"
 #include "talos/Analysis/NativeStorageLayout.h"
+#include "talos/Dialect/Simulation/SimulationArrayCompare.h"
 #include "talos/Dialect/Simulation/SimulationSplat.h"
 
 #include "talos/Dialect/Schedule/ScheduleOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
+#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Transforms/DialectConversion.h"
 
@@ -16,6 +21,7 @@
 
 #include <cstdint>
 #include <limits>
+#include <numeric>
 #include <optional>
 
 using namespace mlir;
@@ -870,10 +876,581 @@ public:
   }
 };
 
+/// Lower plain-integral fixed unpacked array comparison (IEEE 1800-2023 7.4.6,
+/// 11.4.5). Small SSA arrays (<= 128 bits) compare directly in integer
+/// registers; wider or memory-backed arrays compare in <N x i64> vector lanes
+/// with llvm.vector.reduce.or (in 64-byte blocks with early exit for large
+/// arrays) so no integer wider than 128 bits is produced and compile time
+/// scales linearly.
+class ArrayCompareConversion final
+    : public OpConversionPattern<sim::SimArrayCompareOp> {
+public:
+  ArrayCompareConversion(const TypeConverter &converter, MLIRContext *context,
+                         bool experimentalTwoState)
+      : OpConversionPattern(converter, context),
+        experimentalTwoState(experimentalTwoState) {}
+
+  LogicalResult
+  matchAndRewrite(sim::SimArrayCompareOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto layout = sim::getArrayCompareLayout(op.getLhs().getType(),
+                                             op.getRhs().getType());
+    if (!layout || adaptor.getLhs().empty() || adaptor.getRhs().empty())
+      return failure();
+
+    Location loc = op.getLoc();
+    IntegerType i1 = rewriter.getI1Type();
+    IntegerType i64 = rewriter.getI64Type();
+    bool returnsLogic = isa<sim::LogicType>(op.getResult().getType());
+
+    auto isZeroUnknown = [](Value plane) -> bool {
+      if (!plane)
+        return true;
+      if (isa<LLVM::LLVMPointerType>(plane.getType()))
+        return isa_and_nonnull<LLVM::ZeroOp>(plane.getDefiningOp());
+      return matchPattern(plane, m_Zero());
+    };
+
+    Value lv = adaptor.getLhs().front();
+    Value rv = adaptor.getRhs().front();
+    Value lu = (!experimentalTwoState && adaptor.getLhs().size() == 2 &&
+                !isZeroUnknown(adaptor.getLhs()[1]))
+                   ? adaptor.getLhs()[1]
+                   : Value();
+    Value ru = (!experimentalTwoState && adaptor.getRhs().size() == 2 &&
+                !isZeroUnknown(adaptor.getRhs()[1]))
+                   ? adaptor.getRhs()[1]
+                   : Value();
+
+    auto replaceResult = [&](Value valueBit, Value unknownBit = Value()) {
+      if (!returnsLogic) {
+        rewriter.replaceOp(op, valueBit);
+        return;
+      }
+      if (!unknownBit)
+        unknownBit = arith::ConstantOp::create(rewriter, loc, i1,
+                                               rewriter.getBoolAttr(false));
+      SmallVector<Value> results{valueBit, unknownBit};
+      rewriter.replaceOpWithMultiple(op, {ValueRange(results)});
+    };
+
+    bool leftIsPtr = isa<LLVM::LLVMPointerType>(lv.getType());
+    bool rightIsPtr = isa<LLVM::LLVMPointerType>(rv.getType());
+    if (!leftIsPtr && !rightIsPtr && layout->totalBits <= 128) {
+      auto planeType = dyn_cast<IntegerType>(lv.getType());
+      if (!planeType || planeType != rv.getType() ||
+          planeType.getWidth() != layout->totalBits)
+        return failure();
+      unsigned width = planeType.getWidth();
+      APInt mask = APInt::getAllOnes(width);
+      if (layout->elementBits < layout->strideBits) {
+        mask = APInt::getZero(width);
+        APInt elemMask = APInt::getLowBitsSet(width, layout->elementBits);
+        for (uint64_t i = 0; i != layout->elementCount; ++i)
+          mask |= elemMask.shl(i * layout->strideBits);
+      }
+      bool hasMask = !mask.isAllOnes();
+      Value maskVal = hasMask ? arith::ConstantOp::create(
+                                    rewriter, loc, planeType,
+                                    rewriter.getIntegerAttr(planeType, mask))
+                                    .getResult()
+                              : Value();
+      Value zero = arith::ConstantOp::create(
+          rewriter, loc, planeType,
+          rewriter.getIntegerAttr(planeType, APInt::getZero(width)));
+      if (!lu && !ru) {
+        Value diff = arith::XOrIOp::create(rewriter, loc, lv, rv);
+        if (hasMask)
+          diff = arith::AndIOp::create(rewriter, loc, diff, maskVal);
+        Value equal = arith::CmpIOp::create(
+            rewriter, loc, arith::CmpIPredicate::eq, diff, zero);
+        replaceResult(equal);
+        return success();
+      }
+      if (op.getKind() == sim::CompareKind::CaseEq) {
+        Value dv = arith::XOrIOp::create(rewriter, loc, lv, rv);
+        Value du = (lu && ru)
+                       ? Value(arith::XOrIOp::create(rewriter, loc, lu, ru))
+                       : (lu ? lu : ru);
+        Value diff = arith::OrIOp::create(rewriter, loc, dv, du);
+        if (hasMask)
+          diff = arith::AndIOp::create(rewriter, loc, diff, maskVal);
+        Value equal = arith::CmpIOp::create(
+            rewriter, loc, arith::CmpIPredicate::eq, diff, zero);
+        replaceResult(equal);
+        return success();
+      }
+      if (!returnsLogic) {
+        Value dv = arith::XOrIOp::create(rewriter, loc, lv, rv);
+        Value u = (lu && ru)
+                      ? Value(arith::OrIOp::create(rewriter, loc, lu, ru))
+                      : (lu ? lu : ru);
+        Value bad = arith::OrIOp::create(rewriter, loc, dv, u);
+        if (hasMask)
+          bad = arith::AndIOp::create(rewriter, loc, bad, maskVal);
+        Value equal = arith::CmpIOp::create(
+            rewriter, loc, arith::CmpIPredicate::eq, bad, zero);
+        replaceResult(equal);
+        return success();
+      }
+      Value u = (lu && ru) ? Value(arith::OrIOp::create(rewriter, loc, lu, ru))
+                           : (lu ? lu : ru);
+      if (hasMask)
+        u = arith::AndIOp::create(rewriter, loc, u, maskVal);
+      Value dv = arith::XOrIOp::create(rewriter, loc, lv, rv);
+      Value allOrMask = hasMask ? maskVal
+                                : arith::ConstantOp::create(
+                                      rewriter, loc, planeType,
+                                      rewriter.getIntegerAttr(
+                                          planeType, APInt::getAllOnes(width)))
+                                      .getResult();
+      Value knownMask = arith::XOrIOp::create(rewriter, loc, u, allOrMask);
+      Value defDiff = arith::AndIOp::create(rewriter, loc, dv, knownMask);
+      Value anyDefDiff = arith::CmpIOp::create(
+          rewriter, loc, arith::CmpIPredicate::ne, defDiff, zero);
+      Value anyUnk = arith::CmpIOp::create(rewriter, loc,
+                                           arith::CmpIPredicate::ne, u, zero);
+      Value combined = arith::OrIOp::create(rewriter, loc, defDiff, u);
+      Value outVal = arith::CmpIOp::create(
+          rewriter, loc, arith::CmpIPredicate::eq, combined, zero);
+      Value trueI1 = arith::ConstantOp::create(rewriter, loc, i1,
+                                               rewriter.getBoolAttr(true));
+      Value noDefDiff =
+          arith::XOrIOp::create(rewriter, loc, anyDefDiff, trueI1);
+      Value outUnk = arith::AndIOp::create(rewriter, loc, noDefDiff, anyUnk);
+      replaceResult(outVal, outUnk);
+      return success();
+    }
+
+    SmallVector<Value, 4> temporaries;
+    auto ensurePointer = [&](Value plane) -> Value {
+      if (!plane || isa<LLVM::LLVMPointerType>(plane.getType()))
+        return plane;
+      Value buffer = beginTemporary(rewriter, loc, plane.getType(), 8);
+      LLVM::StoreOp::create(rewriter, loc, plane, buffer, 8);
+      temporaries.push_back(buffer);
+      return buffer;
+    };
+    Value lvPtr = ensurePointer(lv);
+    Value rvPtr = ensurePointer(rv);
+    Value luPtr = ensurePointer(lu);
+    Value ruPtr = ensurePointer(ru);
+
+    bool hasUnknown = static_cast<bool>(luPtr || ruPtr);
+    bool logicalFourState = returnsLogic && hasUnknown;
+    bool condFourState =
+        !returnsLogic && op.getKind() == sim::CompareKind::Eq && hasUnknown;
+    bool caseFourState = op.getKind() == sim::CompareKind::CaseEq && hasUnknown;
+    Value zeroI64 = llvmConstant(rewriter, loc, i64, 0);
+
+    auto makeAllOnes = [&](Type type) -> Value {
+      if (auto vec = dyn_cast<VectorType>(type)) {
+        SmallVector<uint64_t, 8> ones(vec.getNumElements(), ~uint64_t{0});
+        return LLVM::ConstantOp::create(
+                   rewriter, loc, vec,
+                   DenseIntElementsAttr::get(vec, ArrayRef<uint64_t>(ones)))
+            .getResult();
+      }
+      return llvmConstant(rewriter, loc, i64, ~uint64_t{0});
+    };
+
+    auto makeMaskValue = [&](Type laneType, ArrayRef<uint64_t> wordMasks,
+                             uint64_t startWordMod) -> Value {
+      if (auto vec = dyn_cast<VectorType>(laneType)) {
+        unsigned lanes = vec.getNumElements();
+        SmallVector<uint64_t, 8> values;
+        values.reserve(lanes);
+        bool allOnes = true;
+        for (unsigned k = 0; k != lanes; ++k) {
+          uint64_t m = wordMasks[(startWordMod + k) % wordMasks.size()];
+          values.push_back(m);
+          allOnes &= (m == ~uint64_t{0});
+        }
+        if (allOnes)
+          return Value();
+        return LLVM::ConstantOp::create(
+                   rewriter, loc, vec,
+                   DenseIntElementsAttr::get(vec, ArrayRef<uint64_t>(values)))
+            .getResult();
+      }
+      uint64_t m = wordMasks[startWordMod % wordMasks.size()];
+      return m == ~uint64_t{0} ? Value() : llvmConstant(rewriter, loc, i64, m);
+    };
+
+    auto evalLaneOps = [&](Value leftVal, Value leftUnk, Value rightVal,
+                           Value rightUnk,
+                           Value maskVal) -> std::pair<Value, Value> {
+      if (!leftUnk && !rightUnk) {
+        Value diff = LLVM::XOrOp::create(rewriter, loc, leftVal, rightVal);
+        if (maskVal)
+          diff = LLVM::AndOp::create(rewriter, loc, diff, maskVal);
+        return {diff, Value()};
+      }
+      if (caseFourState) {
+        Value dv = LLVM::XOrOp::create(rewriter, loc, leftVal, rightVal);
+        Value du =
+            (leftUnk && rightUnk)
+                ? Value(LLVM::XOrOp::create(rewriter, loc, leftUnk, rightUnk))
+                : (leftUnk ? leftUnk : rightUnk);
+        Value diff = LLVM::OrOp::create(rewriter, loc, dv, du);
+        if (maskVal)
+          diff = LLVM::AndOp::create(rewriter, loc, diff, maskVal);
+        return {diff, Value()};
+      }
+      if (condFourState) {
+        Value dv = LLVM::XOrOp::create(rewriter, loc, leftVal, rightVal);
+        Value u =
+            (leftUnk && rightUnk)
+                ? Value(LLVM::OrOp::create(rewriter, loc, leftUnk, rightUnk))
+                : (leftUnk ? leftUnk : rightUnk);
+        Value bad = LLVM::OrOp::create(rewriter, loc, dv, u);
+        if (maskVal)
+          bad = LLVM::AndOp::create(rewriter, loc, bad, maskVal);
+        return {bad, Value()};
+      }
+      Value u =
+          (leftUnk && rightUnk)
+              ? Value(LLVM::OrOp::create(rewriter, loc, leftUnk, rightUnk))
+              : (leftUnk ? leftUnk : rightUnk);
+      if (maskVal)
+        u = LLVM::AndOp::create(rewriter, loc, u, maskVal);
+      Value dv = LLVM::XOrOp::create(rewriter, loc, leftVal, rightVal);
+      Value allOrMask = maskVal ? maskVal : makeAllOnes(leftVal.getType());
+      Value knownMask = LLVM::XOrOp::create(rewriter, loc, u, allOrMask);
+      Value defDiff = LLVM::AndOp::create(rewriter, loc, dv, knownMask);
+      return {defDiff, u};
+    };
+
+    auto evalWordChunk =
+        [&](Value dynOff, uint64_t staticOff, uint64_t numWords,
+            ArrayRef<uint64_t> wordMasks) -> std::pair<Value, Value> {
+      Type laneType = numWords == 1
+                          ? Type(i64)
+                          : Type(VectorType::get({int64_t(numWords)}, i64));
+      Value leftVal =
+          createLoadAt(rewriter, loc, laneType, lvPtr, dynOff, staticOff, 1);
+      Value rightVal =
+          createLoadAt(rewriter, loc, laneType, rvPtr, dynOff, staticOff, 1);
+      Value leftUnk = luPtr ? createLoadAt(rewriter, loc, laneType, luPtr,
+                                           dynOff, staticOff, 1)
+                            : Value();
+      Value rightUnk = ruPtr ? createLoadAt(rewriter, loc, laneType, ruPtr,
+                                            dynOff, staticOff, 1)
+                             : Value();
+      Value maskVal = makeMaskValue(laneType, wordMasks, 0);
+      return evalLaneOps(leftVal, leftUnk, rightVal, rightUnk, maskVal);
+    };
+
+    auto reduceToI64 = [&](Value v) -> Value {
+      if (!v)
+        return Value();
+      if (isa<VectorType>(v.getType()))
+        return LLVM::vector_reduce_or::create(rewriter, loc, i64, v)
+            .getResult();
+      return v;
+    };
+
+    auto loadTailWord = [&](Value base, Value dynOff, uint64_t staticOff,
+                            unsigned tailBytes) -> Value {
+      if (tailBytes == 8)
+        return createLoadAt(rewriter, loc, i64, base, dynOff, staticOff, 1);
+      Value acc;
+      unsigned pos = 0;
+      auto addPiece = [&](unsigned pieceBytes) {
+        IntegerType pieceTy = rewriter.getIntegerType(pieceBytes * 8);
+        Value raw = createLoadAt(rewriter, loc, pieceTy, base, dynOff,
+                                 staticOff + pos, 1);
+        Value wide = arith::ExtUIOp::create(rewriter, loc, i64, raw);
+        if (pos != 0) {
+          Value shift = llvmConstant(rewriter, loc, i64, uint64_t{pos} * 8);
+          wide = arith::ShLIOp::create(rewriter, loc, wide, shift);
+        }
+        acc =
+            acc ? Value(arith::OrIOp::create(rewriter, loc, acc, wide)) : wide;
+        pos += pieceBytes;
+      };
+      if (tailBytes >= 4)
+        addPiece(4);
+      if (tailBytes - pos >= 2)
+        addPiece(2);
+      if (tailBytes - pos >= 1)
+        addPiece(1);
+      return acc;
+    };
+
+    auto evalTail = [&](Value dynOff, uint64_t staticOff, unsigned tailBits,
+                        uint64_t wordMask) -> std::pair<Value, Value> {
+      unsigned tailBytes = llvm::divideCeil(tailBits, 8u);
+      uint64_t tailMask = wordMask & llvm::maskTrailingOnes<uint64_t>(tailBits);
+      Value leftVal = loadTailWord(lvPtr, dynOff, staticOff, tailBytes);
+      Value rightVal = loadTailWord(rvPtr, dynOff, staticOff, tailBytes);
+      Value leftUnk =
+          luPtr ? loadTailWord(luPtr, dynOff, staticOff, tailBytes) : Value();
+      Value rightUnk =
+          ruPtr ? loadTailWord(ruPtr, dynOff, staticOff, tailBytes) : Value();
+      uint64_t loadedMask = llvm::maskTrailingOnes<uint64_t>(tailBytes * 8);
+      Value maskVal = tailMask == loadedMask
+                          ? Value()
+                          : llvmConstant(rewriter, loc, i64, tailMask);
+      return evalLaneOps(leftVal, leftUnk, rightVal, rightUnk, maskVal);
+    };
+
+    auto orInto = [&](Value acc, Value next) -> Value {
+      if (!next)
+        return acc;
+      return acc ? Value(LLVM::OrOp::create(rewriter, loc, acc, next)) : next;
+    };
+
+    auto emitRegionCompare =
+        [&](Value baseDynOff, uint64_t regionBits,
+            ArrayRef<uint64_t> wordMasks) -> std::pair<Value, Value> {
+      uint64_t fullWords = regionBits / 64;
+      unsigned tailBits = static_cast<unsigned>(regionBits % 64);
+      uint64_t periodWords = wordMasks.size();
+      uint64_t blockWords = (8 / periodWords) * periodWords;
+      uint64_t straightLineLimit = 2 * blockWords;
+
+      if (fullWords <= straightLineLimit) {
+        Value accDiff, accUnk;
+        if (fullWords == 2 * blockWords) {
+          auto [d0, u0] = evalWordChunk(baseDynOff, 0, blockWords, wordMasks);
+          auto [d1, u1] =
+              evalWordChunk(baseDynOff, blockWords * 8, blockWords, wordMasks);
+          Value combinedDiff = LLVM::OrOp::create(rewriter, loc, d0, d1);
+          accDiff = reduceToI64(combinedDiff);
+          if (logicalFourState) {
+            Value combinedUnk = LLVM::OrOp::create(rewriter, loc, u0, u1);
+            accUnk = reduceToI64(combinedUnk);
+          }
+        } else {
+          uint64_t posWords = 0;
+          while (posWords < fullWords) {
+            uint64_t chunk = std::min(blockWords, fullWords - posWords);
+            auto [d, u] =
+                evalWordChunk(baseDynOff, posWords * 8, chunk, wordMasks);
+            accDiff = orInto(accDiff, reduceToI64(d));
+            if (logicalFourState)
+              accUnk = orInto(accUnk, reduceToI64(u));
+            posWords += chunk;
+          }
+        }
+        if (tailBits != 0) {
+          auto [td, tu] = evalTail(baseDynOff, fullWords * 8, tailBits,
+                                   wordMasks[fullWords % periodWords]);
+          accDiff = orInto(accDiff, td);
+          if (logicalFourState)
+            accUnk = orInto(accUnk, tu);
+        }
+        Value ok = LLVM::ICmpOp::create(rewriter, loc, LLVM::ICmpPredicate::eq,
+                                        accDiff, zeroI64);
+        return {ok, accUnk};
+      }
+
+      uint64_t loopBlocks = fullWords / blockWords;
+      uint64_t blockBytes = blockWords * 8;
+      uint64_t loopEndBytes = loopBlocks * blockBytes;
+      uint64_t remWords = fullWords % blockWords;
+      bool hasTail = remWords != 0 || tailBits != 0;
+
+      Block *entry = rewriter.getInsertionBlock();
+      Block *after = rewriter.splitBlock(entry, rewriter.getInsertionPoint());
+      after->addArgument(i1, loc);
+      if (logicalFourState)
+        after->addArgument(i64, loc);
+
+      SmallVector<Type, 2> loopTypes{i64};
+      SmallVector<Location, 2> loopLocs{loc};
+      if (logicalFourState) {
+        loopTypes.push_back(i64);
+        loopLocs.push_back(loc);
+      }
+      Block *loop = rewriter.createBlock(after, loopTypes, loopLocs);
+      rewriter.setInsertionPointToEnd(entry);
+      SmallVector<Value, 2> entryArgs{zeroI64};
+      if (logicalFourState)
+        entryArgs.push_back(zeroI64);
+      cf::BranchOp::create(rewriter, loc, loop, entryArgs);
+
+      rewriter.setInsertionPointToStart(loop);
+      Value loopOff = loop->getArgument(0);
+      Value dynOff =
+          baseDynOff
+              ? Value(LLVM::AddOp::create(rewriter, loc, baseDynOff, loopOff))
+              : loopOff;
+      auto [vecDiff, vecUnk] = evalWordChunk(dynOff, 0, blockWords, wordMasks);
+      Value chunkDiff = reduceToI64(vecDiff);
+      Value newUnk;
+      if (logicalFourState) {
+        Value chunkUnk = reduceToI64(vecUnk);
+        newUnk =
+            LLVM::OrOp::create(rewriter, loc, loop->getArgument(1), chunkUnk);
+      }
+      Value chunkOk = LLVM::ICmpOp::create(
+          rewriter, loc, LLVM::ICmpPredicate::eq, chunkDiff, zeroI64);
+      Value blockBytesVal = llvmConstant(rewriter, loc, i64, blockBytes);
+      Value nextOff =
+          LLVM::AddOp::create(rewriter, loc, loopOff, blockBytesVal);
+      Value loopEndVal = llvmConstant(rewriter, loc, i64, loopEndBytes);
+      Value more = LLVM::ICmpOp::create(rewriter, loc, LLVM::ICmpPredicate::ult,
+                                        nextOff, loopEndVal);
+      Value keepGoing = LLVM::AndOp::create(rewriter, loc, chunkOk, more);
+
+      SmallVector<Value, 2> backArgs{nextOff};
+      if (logicalFourState)
+        backArgs.push_back(newUnk);
+
+      if (!hasTail) {
+        SmallVector<Value, 2> exitArgs{chunkOk};
+        if (logicalFourState)
+          exitArgs.push_back(newUnk);
+        cf::CondBranchOp::create(rewriter, loc, keepGoing, loop, backArgs,
+                                 after, exitArgs);
+      } else {
+        Block *loopExit = rewriter.createBlock(after);
+        Block *checkTail = rewriter.createBlock(after);
+        rewriter.setInsertionPointToEnd(loop);
+        cf::CondBranchOp::create(rewriter, loc, keepGoing, loop, backArgs,
+                                 loopExit, ValueRange{});
+
+        rewriter.setInsertionPointToStart(loopExit);
+        Value falseI1 = arith::ConstantOp::create(rewriter, loc, i1,
+                                                  rewriter.getBoolAttr(false));
+        SmallVector<Value, 2> earlyArgs{falseI1};
+        if (logicalFourState)
+          earlyArgs.push_back(newUnk);
+        cf::CondBranchOp::create(rewriter, loc, chunkOk, checkTail,
+                                 ValueRange{}, after, earlyArgs);
+
+        rewriter.setInsertionPointToStart(checkTail);
+        Value tailDiff;
+        Value tailUnk = newUnk;
+        if (remWords != 0) {
+          auto [rd, ru] =
+              evalWordChunk(baseDynOff, loopEndBytes, remWords, wordMasks);
+          tailDiff = orInto(tailDiff, reduceToI64(rd));
+          if (logicalFourState)
+            tailUnk = orInto(tailUnk, reduceToI64(ru));
+        }
+        if (tailBits != 0) {
+          auto [td, tu] = evalTail(baseDynOff, fullWords * 8, tailBits,
+                                   wordMasks[fullWords % periodWords]);
+          tailDiff = orInto(tailDiff, td);
+          if (logicalFourState)
+            tailUnk = orInto(tailUnk, tu);
+        }
+        Value tailOk = LLVM::ICmpOp::create(
+            rewriter, loc, LLVM::ICmpPredicate::eq, tailDiff, zeroI64);
+        SmallVector<Value, 2> tailArgs{tailOk};
+        if (logicalFourState)
+          tailArgs.push_back(tailUnk);
+        cf::BranchOp::create(rewriter, loc, after, tailArgs);
+      }
+
+      rewriter.setInsertionPointToStart(after);
+      return {after->getArgument(0),
+              logicalFourState ? after->getArgument(1) : Value()};
+    };
+
+    Value noDefDiff, finalUnk;
+    if (layout->elementBits == layout->strideBits) {
+      std::tie(noDefDiff, finalUnk) =
+          emitRegionCompare(Value(), layout->totalBits, {~uint64_t{0}});
+    } else {
+      uint64_t periodWords =
+          layout->strideBits / std::gcd<uint64_t>(layout->strideBits, 64);
+      if (periodWords <= 8) {
+        uint64_t periodBits = periodWords * 64;
+        SmallVector<uint64_t, 8> wordMasks(periodWords, 0);
+        for (uint64_t bit = 0; bit != periodBits; ++bit)
+          if (bit % layout->strideBits < layout->elementBits)
+            wordMasks[bit / 64] |= uint64_t{1} << (bit % 64);
+        std::tie(noDefDiff, finalUnk) =
+            emitRegionCompare(Value(), layout->totalBits, wordMasks);
+      } else {
+        // Large padded elements (> 512 bits with byte-aligned stride): loop
+        // over elements and compare each element's active bits with <N x i64>
+        // vectors so the code size remains O(1).
+        if (layout->strideBits % 8 != 0)
+          return failure();
+        uint64_t strideBytes = layout->strideBits / 8;
+        uint64_t endBytes = layout->elementCount * strideBytes;
+
+        Block *entry = rewriter.getInsertionBlock();
+        Block *after = rewriter.splitBlock(entry, rewriter.getInsertionPoint());
+        after->addArgument(i1, loc);
+        if (logicalFourState)
+          after->addArgument(i64, loc);
+
+        SmallVector<Type, 2> loopTypes{i64};
+        SmallVector<Location, 2> loopLocs{loc};
+        if (logicalFourState) {
+          loopTypes.push_back(i64);
+          loopLocs.push_back(loc);
+        }
+        Block *elemLoop = rewriter.createBlock(after, loopTypes, loopLocs);
+        rewriter.setInsertionPointToEnd(entry);
+        SmallVector<Value, 2> entryArgs{zeroI64};
+        if (logicalFourState)
+          entryArgs.push_back(zeroI64);
+        cf::BranchOp::create(rewriter, loc, elemLoop, entryArgs);
+
+        rewriter.setInsertionPointToStart(elemLoop);
+        Value elemOff = elemLoop->getArgument(0);
+        auto [elemOk, elemUnk] =
+            emitRegionCompare(elemOff, layout->elementBits, {~uint64_t{0}});
+        Value newUnk;
+        if (logicalFourState)
+          newUnk = LLVM::OrOp::create(rewriter, loc, elemLoop->getArgument(1),
+                                      elemUnk);
+        Value strideVal = llvmConstant(rewriter, loc, i64, strideBytes);
+        Value nextOff = LLVM::AddOp::create(rewriter, loc, elemOff, strideVal);
+        Value endVal = llvmConstant(rewriter, loc, i64, endBytes);
+        Value more = LLVM::ICmpOp::create(
+            rewriter, loc, LLVM::ICmpPredicate::ult, nextOff, endVal);
+        Value keepGoing = LLVM::AndOp::create(rewriter, loc, elemOk, more);
+
+        SmallVector<Value, 2> backArgs{nextOff};
+        SmallVector<Value, 2> exitArgs{elemOk};
+        if (logicalFourState) {
+          backArgs.push_back(newUnk);
+          exitArgs.push_back(newUnk);
+        }
+        cf::CondBranchOp::create(rewriter, loc, keepGoing, elemLoop, backArgs,
+                                 after, exitArgs);
+        rewriter.setInsertionPointToStart(after);
+        noDefDiff = after->getArgument(0);
+        if (logicalFourState)
+          finalUnk = after->getArgument(1);
+      }
+    }
+
+    for (Value tmp : temporaries)
+      endTemporary(rewriter, loc, tmp);
+
+    if (logicalFourState) {
+      Value anyUnk = LLVM::ICmpOp::create(
+          rewriter, loc, LLVM::ICmpPredicate::ne, finalUnk, zeroI64);
+      Value trueI1 = arith::ConstantOp::create(rewriter, loc, i1,
+                                               rewriter.getBoolAttr(true));
+      Value noUnk = LLVM::XOrOp::create(rewriter, loc, anyUnk, trueI1);
+      Value outVal = LLVM::AndOp::create(rewriter, loc, noDefDiff, noUnk);
+      Value outUnk = LLVM::AndOp::create(rewriter, loc, noDefDiff, anyUnk);
+      replaceResult(outVal, outUnk);
+    } else {
+      replaceResult(noDefDiff);
+    }
+    return success();
+  }
+
+private:
+  bool experimentalTwoState;
+};
+
 } // namespace
 
 void populateAggregateToLLVMConversionPatterns(RewritePatternSet &patterns,
-                                               TypeConverter &converter) {
+                                               TypeConverter &converter,
+                                               bool experimentalTwoState) {
   MLIRContext *context = patterns.getContext();
   patterns
       .add<PackedAggregateExtractConversion, PackedAggregateInsertConversion,
@@ -882,6 +1459,8 @@ void populateAggregateToLLVMConversionPatterns(RewritePatternSet &patterns,
            AggregateDynamicInsertConversion, AggregateDefaultConversion,
            UnionConstructConversion, UnionExtractConversion,
            UnionIsActiveConversion>(converter, context);
+  patterns.add<ArrayCompareConversion>(converter, context,
+                                       experimentalTwoState);
 }
 
 } // namespace talos::detail

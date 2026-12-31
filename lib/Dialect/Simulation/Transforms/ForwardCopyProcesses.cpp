@@ -1306,10 +1306,11 @@ private:
       if (auto literal = dyn_cast_or_null<sim::SimLogicConstantOp>(op)) {
         if ((literal.getValue() & literal.getUnknown()).isZero())
           result = Requirements{};
-      } else if (isa_and_nonnull<
-                     sim::SimLogicFromBitsOp, sim::SimLogicBinaryOp,
-                     sim::SimLogicPowerOp, sim::SimLogicLogicalOp,
-                     sim::SimLogicReductionOp, sim::SimLogicCompareOp>(op)) {
+      } else if (isa_and_nonnull<sim::SimLogicFromBitsOp, sim::SimLogicBinaryOp,
+                                 sim::SimLogicPowerOp, sim::SimLogicLogicalOp,
+                                 sim::SimLogicReductionOp,
+                                 sim::SimLogicCompareOp,
+                                 sim::SimArrayCompareOp>(op)) {
         // These operators produce known bits or canonical X, even when an
         // operand contains Z (11.4). They never propagate a Z symbol.
         result = Requirements{};

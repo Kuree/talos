@@ -3,6 +3,7 @@
 #include "BytecodeEncoder.h"
 #include "BytecodeSerialization.h"
 #include "talos/Analysis/NativeStorageLayout.h"
+#include "talos/Dialect/Simulation/SimulationArrayCompare.h"
 #include "talos/Dialect/Simulation/SimulationSplat.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -40,6 +41,10 @@ LogicalResult Encoder::normalizeAggregateRegister(FunctionPlan &plan,
   uint32_t destination = reg(plan, value);
   bool fourState = plan.layouts[destination].kind == Logic;
   if (logical.isAllOnes() && (!fourState || unknown.isAllOnes()))
+    return success();
+  // A comparison of arrays skips the bits between their elements itself.
+  if (!value.use_empty() &&
+      llvm::all_of(value.getUsers(), llvm::IsaPred<sim::SimArrayCompareOp>))
     return success();
   // The existing aggregate transport preserves X and Z independently and
   // converts two-state leaves without exposing padding to the interpreter.
@@ -231,6 +236,32 @@ LogicalResult Encoder::encodeAggregateSplat(FunctionPlan &plan,
     source = padded;
   }
   emit({Replicate, 0, destination, source, 0, 0, 0, count});
+  return success();
+}
+
+LogicalResult Encoder::encodeArrayCompare(FunctionPlan &plan,
+                                          sim::SimArrayCompareOp op) {
+  auto layout =
+      sim::getArrayCompareLayout(op.getLhs().getType(), op.getRhs().getType());
+  if (!layout)
+    return op.emitOpError("invalid array comparison layout");
+  uint32_t lhs = reg(plan, op.getLhs());
+  uint32_t rhs = reg(plan, op.getRhs());
+  uint32_t destination = reg(plan, op.getResult());
+  if (lhs == kInvalidRegister || rhs == kInvalidRegister ||
+      destination == kInvalidRegister)
+    return op.emitOpError("array comparison has no bytecode register");
+  uint16_t flag = op.getKind() == sim::CompareKind::CaseEq
+                      ? TALOS_RT_DB_CMP_CASE_EQ
+                      : TALOS_RT_DB_CMP_EQ;
+  // The bits between the elements are no value and are not compared.
+  uint32_t elementBits = 0;
+  uint64_t strideBits = 0;
+  if (layout->elementBits < layout->strideBits) {
+    elementBits = static_cast<uint32_t>(layout->elementBits);
+    strideBits = layout->strideBits;
+  }
+  emit({Compare, flag, destination, lhs, rhs, 0, elementBits, strideBits});
   return success();
 }
 

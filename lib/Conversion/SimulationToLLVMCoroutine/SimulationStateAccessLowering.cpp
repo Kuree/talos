@@ -698,6 +698,11 @@ public:
       };
       SmallVector<Value> buffers{read(schedule::StatePlane::Value)};
       if (containsLogic(resultType)) {
+        bool allCompareUsers =
+            !op.getResult().use_empty() &&
+            llvm::all_of(op.getResult().getUsers(), [](Operation *user) {
+              return isa<sim::SimArrayCompareOp>(user);
+            });
         bool valueOnlyUsers =
             llvm::all_of(op.getResult().getUsers(), [&](Operation *user) {
               return isa<sim::SimRefStoreOp>(user) &&
@@ -706,10 +711,19 @@ public:
             });
         bool adjacentStore =
             op->hasOneUse() && op->getNextNode() == *op->getUsers().begin();
-        if (twoState && valueOnlyUsers &&
-            (locals->canBorrowMemory(op.getResult()) || adjacentStore) &&
-            range && range->offset % 8 == 0 &&
-            (!range->guarded || assumeClean)) {
+        if (twoState && allCompareUsers &&
+            !locals->mayReadNoStorage(op.getResult()) &&
+            knownReadUnknown(op, adaptor.getReference().front(), *width)
+                .isZero()) {
+          // SimArrayCompareOp skips a null unknown plane, avoiding an
+          // alloca/memset or unknown-plane loads when the value is known.
+          buffers.push_back(LLVM::ZeroOp::create(
+              rewriter, op.getLoc(),
+              LLVM::LLVMPointerType::get(rewriter.getContext())));
+        } else if (twoState && valueOnlyUsers &&
+                   (locals->canBorrowMemory(op.getResult()) || adjacentStore) &&
+                   range && range->offset % 8 == 0 &&
+                   (!range->guarded || assumeClean)) {
           // These stores never consume the unknown buffer. Borrow its stable
           // address instead of generating a disposable alloca/memset. This is
           // the same snapshot/lifetime proof used for the value plane above,

@@ -415,6 +415,13 @@ transferStateDomain(Operation *op,
     return combineOperands(op, operandFact, StateDomainReason::LogicCompare);
   }
 
+  if (auto compare = dyn_cast<sim::SimArrayCompareOp>(op)) {
+    if (compare.getKind() == sim::CompareKind::CaseEq ||
+        !hasUnknownPlane(compare.getType()))
+      return twoState(StateDomainReason::CaseComparison);
+    return combineOperands(op, operandFact, StateDomainReason::LogicCompare);
+  }
+
   // An invalid selection yields X bits for a packed slice and the element
   // default for an array (IEEE 1800-2023 7.4.5, 11.5.1); a known selection
   // only moves bits. An invalid insertion performs no write, so the index

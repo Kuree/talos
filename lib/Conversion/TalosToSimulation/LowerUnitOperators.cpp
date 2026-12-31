@@ -1,6 +1,7 @@
 //===- LowerUnitOperators.cpp - Lower expression operators ------------===//
 
 #include "LowerUnit.h"
+#include "talos/Dialect/Simulation/SimulationArrayCompare.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
@@ -626,9 +627,12 @@ FailureOr<Value> UnitLowering::lowerBinary(semantic::SVBinaryExpressionOp op) {
         unsupported(op) << " (unpacked-aggregate operator)";
         return failure();
       }
-      // The comparison loop indexes each array in its own declared range.
-      if (leftArray.getElementType() != rightArray.getElementType() ||
-          comparesInline(leftArray)) {
+      // Vector array comparison and the fallback loop both compare in
+      // declaration order, so compatible plain-integral arrays or matching
+      // element types above the inline threshold need no conversion.
+      if (!sim::getArrayCompareLayout(leftArray, rightArray) &&
+          (leftArray.getElementType() != rightArray.getElementType() ||
+           comparesInline(leftArray))) {
         FailureOr<Value> converted =
             convert(right, leftArray, isSignedNode(children[1]), location,
                     isSignedNode(children[0]));
@@ -1784,11 +1788,18 @@ FailureOr<Value> UnitLowering::conditionalEqual(Value lhs, Value rhs, Type type,
     return falseValue();
 
   unsigned count = sim::getAggregateNumElements(type);
-  if (auto array = dyn_cast<sim::UnpackedArrayType>(type);
-      array && !comparesInline(array))
-    return compareFixedArrays(lhs, rhs, location,
-                              caseEquality ? ArrayEquality::Case
-                                           : ArrayEquality::Conditional);
+  if (isa<sim::UnpackedArrayType>(type)) {
+    if (sim::getArrayCompareLayout(lhs.getType(), rhs.getType()))
+      return sim::SimArrayCompareOp::create(
+                 builder, location, builder.getI1Type(),
+                 caseEquality ? sim::CompareKind::CaseEq : sim::CompareKind::Eq,
+                 lhs, rhs)
+          .getResult();
+    if (!comparesInline(cast<sim::UnpackedArrayType>(type)))
+      return compareFixedArrays(lhs, rhs, location,
+                                caseEquality ? ArrayEquality::Case
+                                             : ArrayEquality::Conditional);
+  }
 
   Value equal = arith::ConstantOp::create(
       builder, location, builder.getI1Type(), builder.getBoolAttr(true));
@@ -2003,9 +2014,22 @@ FailureOr<Value> UnitLowering::logicalEqual(Value lhs, Value rhs, Type type,
     setCurrent(resultBlock);
     return resultBlock->getArgument(0);
   }
-  if (auto array = dyn_cast<sim::UnpackedArrayType>(type);
-      array && !comparesInline(array))
-    return compareFixedArrays(lhs, rhs, location, ArrayEquality::Logical);
+  if (isa<sim::UnpackedArrayType>(type)) {
+    if (auto layout =
+            sim::getArrayCompareLayout(lhs.getType(), rhs.getType())) {
+      if (!layout->fourState) {
+        Value equal = sim::SimArrayCompareOp::create(
+            builder, location, builder.getI1Type(), sim::CompareKind::Eq, lhs,
+            rhs);
+        return fromBits(equal);
+      }
+      return sim::SimArrayCompareOp::create(builder, location, logicType,
+                                            sim::CompareKind::Eq, lhs, rhs)
+          .getResult();
+    }
+    if (!comparesInline(cast<sim::UnpackedArrayType>(type)))
+      return compareFixedArrays(lhs, rhs, location, ArrayEquality::Logical);
+  }
   if (isa<sim::UnpackedArrayType, sim::UnpackedStructType>(type)) {
     Value equal = known(true);
     unsigned count = sim::getAggregateNumElements(type);

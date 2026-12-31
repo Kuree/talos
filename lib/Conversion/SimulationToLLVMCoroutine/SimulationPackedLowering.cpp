@@ -1733,7 +1733,8 @@ LogicalResult lowerPackedSimulationOperations(
     populateSimulationToRuntimePatterns(c, patterns);
     populateFunctionTypeConversionPatterns(patterns, c, nativeTwoStateValues,
                                            &zeroUnknownPlanes);
-    populateAggregateToLLVMConversionPatterns(patterns, c);
+    populateAggregateToLLVMConversionPatterns(patterns, c,
+                                              experimentalTwoState);
     populateControlToLLVMConversionPatterns(patterns, c);
     populateEventToLLVMConversionPatterns(patterns, c);
     populateSuspensionTypeConversionPatterns(patterns, c, observerIds);
@@ -1917,12 +1918,12 @@ LogicalResult lowerPackedSimulationOperations(
         sim::SimClassDirectCallOp, sim::SimClassVirtualCallOp,
         sim::SimWeakCreateOp, sim::SimWeakGetOp, sim::SimWeakClearOp,
         sim::SimGCSafepointOp>();
-    target
-        .addIllegalOp<sim::SimAggregateDefaultOp, sim::SimAggregateConstructOp,
-                      sim::SimAggregateSplatOp, sim::SimAggregateExtractOp,
-                      sim::SimAggregateInsertOp, sim::SimArrayDynExtractOp,
-                      sim::SimArrayDynInsertOp, sim::SimUnionConstructOp,
-                      sim::SimUnionExtractOp, sim::SimUnionIsActiveOp>();
+    target.addIllegalOp<sim::SimAggregateDefaultOp,
+                        sim::SimAggregateConstructOp, sim::SimAggregateSplatOp,
+                        sim::SimArrayCompareOp, sim::SimAggregateExtractOp,
+                        sim::SimAggregateInsertOp, sim::SimArrayDynExtractOp,
+                        sim::SimArrayDynInsertOp, sim::SimUnionConstructOp,
+                        sim::SimUnionExtractOp, sim::SimUnionIsActiveOp>();
     target.addLegalDialect<runtime::TalosRuntimeDialect>();
     target.addLegalOp<sim::SimContextRuntimeOp, sim::SimStatusCheckOp>();
     target.addLegalDialect<schedule::ScheduleDialect>();

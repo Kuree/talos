@@ -11,6 +11,7 @@
 #include "SimulationVerifiers.h"
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Dialect/DPI/DPIDialect.h"
+#include "talos/Dialect/Simulation/SimulationArrayCompare.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/SimulationVPI.h"
@@ -1788,6 +1789,41 @@ LogicalResult SimAggregateSplatOp::verify() {
   if (isa<FloatType>(getInput().getType()))
     return emitOpError("floating-point array elements cannot be splatted");
   return success();
+}
+
+LogicalResult SimArrayCompareOp::verify() {
+  CompareKind kind = getKind();
+  if (kind != CompareKind::CaseEq && kind != CompareKind::Eq)
+    return emitOpError("only case_eq and eq array comparisons are supported");
+  auto layout = getArrayCompareLayout(getLhs().getType(), getRhs().getType());
+  if (!layout)
+    return emitOpError("operands must be fixed unpacked arrays of plain "
+                       "integral elements with matching flat storage layout");
+  Type resultType = getResult().getType();
+  if (kind == CompareKind::CaseEq) {
+    if (!resultType.isInteger(1))
+      return emitOpError("case_eq array comparison must return i1");
+    return success();
+  }
+  auto logic = dyn_cast<LogicType>(resultType);
+  if (!resultType.isInteger(1) && (!logic || logic.getWidth() != 1))
+    return emitOpError(
+        "eq array comparison must return i1 or !simulation.logic<1>");
+  return success();
+}
+
+OpFoldResult SimArrayCompareOp::fold(FoldAdaptor) {
+  if (getLhs() != getRhs())
+    return {};
+  Type resultType = getResult().getType();
+  if (!resultType.isInteger(1))
+    return {};
+  auto layout = getArrayCompareLayout(getLhs().getType(), getRhs().getType());
+  if (!layout)
+    return {};
+  if (getKind() == CompareKind::CaseEq || !layout->fourState)
+    return BoolAttr::get(getContext(), true);
+  return {};
 }
 
 LogicalResult SimAggregateExportBitstreamOp::verify() {

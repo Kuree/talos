@@ -1051,6 +1051,8 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
     return encodeReplicate(plan, op);
   if (auto op = dyn_cast<sim::SimAggregateSplatOp>(operation))
     return encodeAggregateSplat(plan, op);
+  if (auto op = dyn_cast<sim::SimArrayCompareOp>(operation))
+    return encodeArrayCompare(plan, op);
   if (auto op = dyn_cast<sim::SimAggregateDefaultOp>(operation)) {
     uint32_t destination = reg(plan, op.getResult());
     Layout layout = plan.layouts[destination];

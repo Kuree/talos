@@ -521,11 +521,32 @@ void LocalStorageLowering::planWideAggregates(
   auto acceptsWholeReference = [&](Value reference) {
     return !analysis.lookup(reference) || isWholeAllocation(reference);
   };
+  auto isComparedArrayCandidate = [&](Value value) {
+    if (!isa<sim::UnpackedArrayType>(value.getType()))
+      return false;
+    std::optional<unsigned> width = nativeStateWidth(value.getType());
+    if (!width || *width <= 128 || value.use_empty())
+      return false;
+    if (!llvm::all_of(value.getUsers(), [](Operation *user) {
+          return isa<sim::SimArrayCompareOp>(user);
+        }))
+      return false;
+    Operation *op = value.getDefiningOp();
+    return isa_and_present<
+        sim::SimRefLoadOp, sim::SimManagedLoadOp, sim::SimManagedElementLoadOp,
+        sim::SimAggregateDefaultOp, sim::SimAggregateSplatOp,
+        sim::SimAggregateConstructOp, sim::SimContainerExportFixedOp,
+        sim::SimContainerReadOp, sim::SimQueuePopOp, sim::SimAssocReadOp,
+        sim::SimAssocTryReadOp>(op);
+  };
   auto isInMemory = [&](Value value) {
     Operation *operation = value.getDefiningOp();
     if (auto load = dyn_cast_if_present<sim::SimRefLoadOp>(operation)) {
-      if (!acceptsWholeReference(load.getReference()))
-        return false;
+      if (auto source = analysis.lookup(load.getReference())) {
+        if (!isWholeAllocation(load.getReference()) ||
+            source.getInitialValue().getType() != load.getType())
+          return false;
+      }
     } else if (auto splat =
                    dyn_cast_if_present<sim::SimAggregateSplatOp>(operation)) {
       if (*sim::getArrayElementStorageStride(splat.getType()) % 8 != 0)
@@ -556,16 +577,15 @@ void LocalStorageLowering::planWideAggregates(
               sim::SimArrayDynInsertOp, sim::SimAggregateConstructOp,
               sim::SimUnionConstructOp>(user))
         return isMemoryPart(user);
-      return isa<sim::SimNBAEnqueueOp, sim::SimManagedNBAEnqueueOp,
-                 sim::SimReferencePathNBAEnqueueOp,
-                 sim::SimContainerImportFixedOp, sim::SimContainerWriteOp,
-                 sim::SimQueuePushBackOp, sim::SimQueueInsertOp,
-                 sim::SimMailboxTryPutOp, sim::SimAssocWriteOp,
-                 sim::SimRefAllocOp, sim::SimManagedStoreOp,
-                 sim::SimManagedElementStoreOp, sim::SimAggregateSplatOp,
-                 sim::SimAggregateCreateEventsOp,
-                 sim::SimAggregateCreateStringsOp, sim::SimClassRootBindOp>(
-          user);
+      return isa<
+          sim::SimNBAEnqueueOp, sim::SimManagedNBAEnqueueOp,
+          sim::SimReferencePathNBAEnqueueOp, sim::SimContainerImportFixedOp,
+          sim::SimContainerWriteOp, sim::SimQueuePushBackOp,
+          sim::SimQueueInsertOp, sim::SimMailboxTryPutOp, sim::SimAssocWriteOp,
+          sim::SimRefAllocOp, sim::SimManagedStoreOp,
+          sim::SimManagedElementStoreOp, sim::SimAggregateSplatOp,
+          sim::SimAggregateCreateEventsOp, sim::SimAggregateCreateStringsOp,
+          sim::SimClassRootBindOp, sim::SimArrayCompareOp>(user);
     });
   };
   // An operation has one form for its wide operands and results, so values
@@ -575,13 +595,15 @@ void LocalStorageLowering::planWideAggregates(
   SmallVector<Value> values;
   function.walk([&](Operation *operation) {
     for (Value value : operation->getResults()) {
-      if (!isWideAggregate(value.getType()) || isMemoryValue(value))
+      bool wide = isWideAggregate(value.getType());
+      if ((!wide && !isComparedArrayCandidate(value)) || isMemoryValue(value))
         continue;
       values.push_back(value);
       groups.insert(value.getAsOpaquePointer());
       if (!isInMemory(value))
         integers.insert(value.getAsOpaquePointer());
-      if (isa<sim::SimAggregateSplatOp, sim::SimAggregateCreateEventsOp,
+      if (wide &&
+          isa<sim::SimAggregateSplatOp, sim::SimAggregateCreateEventsOp,
               sim::SimAggregateCreateStringsOp, sim::SimAggregateExtractOp,
               sim::SimArrayDynExtractOp, sim::SimUnionExtractOp,
               sim::SimAggregateInsertOp, sim::SimArrayDynInsertOp,
