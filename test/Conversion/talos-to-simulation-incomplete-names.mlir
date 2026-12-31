@@ -1,10 +1,13 @@
 // RUN: talos-opt %s --talos-sim-prepare --test-talos-inferred-waits -o /dev/null | FileCheck %s
 // RUN: talos-opt %s --talos-sim-prepare | FileCheck %s --check-prefix=REPORT
 
-// A membership test has no dedicated read rule. Keep the entire named
-// input, with reports as well for the two overrides (4.9.2, 9.2.2.2.1).
-// CHECK-DAG: always_comb {top.a}
-// CHECK-DAG: always_latch {top.a}
+// A membership test has no dedicated read rule. always_comb and always_latch
+// still wait only for the element that they read (9.2.2.2.1): with the whole
+// array, two blocks that write different elements could wake each other for
+// ever. @* names the whole array (9.4.2.2). A procedural assign and a force
+// keep the entire named input, with reports as well (4.9.2).
+// CHECK-DAG: always_comb {top.a<0+332>}
+// CHECK-DAG: always_latch {top.a<0+332>}
 // CHECK-DAG: @* {top.a}
 // CHECK-DAG: assign {top.a}
 // CHECK-DAG: force {top.a}

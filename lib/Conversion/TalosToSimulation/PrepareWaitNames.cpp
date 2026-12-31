@@ -453,8 +453,12 @@ void WaitNames::record(SourceName value, Role role, bool fixed) {
         plan->complete = false;
     }
     // In @*, even an out-of-range constant selection still names its whole
-    // variable (IEEE 1800-2023 9.4.2.2).
-    if ((plan->star && value.part.nothing) || (widen && !value.members)) {
+    // variable (IEEE 1800-2023 9.4.2.2). An unknown expression can make a
+    // procedural assign or force depend on more than its operands show. For
+    // always_comb only the selections that are read count (9.2.2.2.1): with
+    // the rest of a struct two blocks could wake each other for ever.
+    if ((plan->star && value.part.nothing) ||
+        (procedural && widen && !value.members)) {
       auto whole = value;
       whole.part = {};
       plan->add(std::move(whole));
