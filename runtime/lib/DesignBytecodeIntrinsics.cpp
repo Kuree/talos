@@ -6515,6 +6515,13 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     return talos_rt_v1_pass_switch_control(context, signature.flags, value,
                                            unknown);
   }
+  case TALOS_RT_INTRINSIC_V1_MOS_ATTACH_DELAY_EVALUATOR: {
+    auto codeUnit = scalar(0);
+    if (!codeUnit)
+      return TALOS_RT_INVALID_BYTECODE;
+    return talos_rt_v1_mos_attach_delay_evaluator(context, signature.flags,
+                                                 *codeUnit);
+  }
   case TALOS_RT_INTRINSIC_V1_NET_ATTACH_DELAY_EVALUATOR: {
     Layout net = layoutAt(image, frame.function, inputRegister(0));
     auto codeUnit = scalar(1);

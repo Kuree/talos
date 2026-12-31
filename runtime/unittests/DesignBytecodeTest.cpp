@@ -9327,6 +9327,59 @@ TEST(DesignBytecode, DirectWireKeepsSwitchResolution) {
   }
 }
 
+// A delayed nmos with its gate held high samples the rise delay when the
+// source changes (28.7, 28.16). Repeating the resolution does not move
+// an already pending transition.
+TEST(DesignBytecode, MosSamplesDelayOnSourceTransition) {
+  Fixture fixture;
+  fixture.bytecode = makeConnectedDriverBytecode();
+  auto &bytes = fixture.bytecode;
+  size_t connection = get64(bytes, 184);
+  put64(bytes, connection + 16, 1);
+  // One controlled, delayed channel from the driven net to net zero.
+  bytes[connection + 26] = 8 | 32 | 64 | 2 | 4;
+  put32(bytes, connection + 28, 1);
+  put64(bytes, 32, imageChecksum(bytes));
+  fixture.execution.bytecode = bytes.data();
+  fixture.execution.bytecode_size = bytes.size();
+  fixture.execution.checksum = imageChecksum(bytes);
+  fixture.execution.state_bit_count = 195;
+  talos_rt_observer_descriptor_v1 observer{};
+  observer.code_unit_id = 7;
+  observer.result_width = 3 * 64;
+  observer.bytecode_function = TALOS_RT_OBSERVER_NO_BYTECODE;
+  observer.native_evaluator = [](talos_rt_context *context, const uint64_t *,
+                                 uint32_t, uint64_t *value, uint64_t *,
+                                 uint32_t) -> talos_rt_status {
+    value[0] = context->schedulerTime == 9 ? 3 : 1;
+    value[1] = 5;
+    value[2] = 7;
+    return TALOS_RT_OK;
+  };
+  fixture.execution.observers = &observer;
+  fixture.execution.observer_count = 1;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&fixture.execution, &context),
+            TALOS_RT_OK);
+  std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+      owner(context, talos_rt_v1_context_destroy);
+  ASSERT_EQ(talos_rt_v1_mos_attach_delay_evaluator(context, 0, 7), TALOS_RT_OK);
+  // Initially the source and the contribution are both Z.
+  constexpr uint64_t mask = uint64_t{1} << (130 % 64);
+  context->stateValue[2] |= mask;
+  context->stateUnknown[2] |= mask;
+  ASSERT_EQ(talos_rt_v1_mos_drive_delayed(context, 0, 1, 0, 1, 1, 1),
+            TALOS_RT_OK);
+  EXPECT_TRUE(context->scheduledPassSwitchEvents.empty());
+  context->stateUnknown[2] &= ~mask;
+  for (uint64_t time : {9, 10}) {
+    context->schedulerTime = time;
+    ASSERT_EQ(talos_rt_resolve_design_drivers(context, 130, 131), TALOS_RT_OK);
+    ASSERT_EQ(context->scheduledPassSwitchEvents.size(), 1u);
+    EXPECT_EQ(context->scheduledPassSwitchEvents.begin()->first.first, 12u);
+  }
+}
+
 TEST(DesignBytecode, DirectWireCallbackSeesEachCompletedValueOnce) {
   using namespace talos::designbytecode;
   Fixture fixture;

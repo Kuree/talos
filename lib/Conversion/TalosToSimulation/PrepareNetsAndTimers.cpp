@@ -1232,11 +1232,20 @@ void DesignPreparation::materializeNetsAndTimers() {
     }
   }
 
+  DenseMap<uint64_t, sim::SimNetDeclOp> mosOutputs;
   for (PreparedUnit &unit : units) {
     if (unit.observerResult != ObserverResult::NetDelay)
       continue;
+    Operation *owner = unit.source->getParentOp();
+    auto mos = sim::get<sim::metadata::MosTopologyIds>(owner);
     if (preparedCaptures.mayRunForeignCode.contains(unit.source) ||
         preparedCaptures.mayPublishSchedulerState.contains(unit.source)) {
+      if (mos) {
+        emitError(getSemanticLocation(unit.source))
+            << "the delay of a MOS switch can't call code that changes a "
+               "variable";
+        return abort();
+      }
       if (Operation *variable =
               preparedCaptures.observedVariables.lookup(unit.source)) {
         emitError(getSemanticLocation(unit.source))
@@ -1252,20 +1261,45 @@ void DesignPreparation::materializeNetsAndTimers() {
           << "a net delay evaluator must be read-only during net resolution";
       return abort();
     }
-    Operation *netSource = unit.source->getParentOp();
-    auto found = descriptors.find(getHierarchyName(netSource));
-    if (found == descriptors.end() ||
-        found->second.kind != DescriptorInfo::Kind::Net) {
-      emitError(getSemanticLocation(netSource))
-          << "runtime delay evaluator has no corresponding net";
-      return abort();
+    Location location = getSemanticLocation(owner);
+    uint64_t scope, netId;
+    Type netType;
+    std::string hierarchy;
+    if (mos) {
+      // Name the output in the schedule. Both a drive of the source and
+      // a change of the control reach it and can read this delay (28.16).
+      if (mosOutputs.empty()) {
+        DenseMap<uint64_t, sim::SimNetDeclOp> nets;
+        for (auto net : design.getOps<sim::SimNetDeclOp>())
+          nets[net.getId()] = net;
+        for (auto pass : design.getOps<sim::SimPassSwitchDeclOp>())
+          mosOutputs[pass.getId()] = nets.lookup(pass.getLhsNetId());
+      }
+      auto output =
+          mos.empty() ? sim::SimNetDeclOp{} : mosOutputs.lookup(mos[0]);
+      if (!output) {
+        emitError(location) << "a delayed MOS switch needs an output net";
+        return abort();
+      }
+      netId = output.getId();
+      netType = output.getType();
+      scope = output.getScopeId();
+      hierarchy = unit.hierarchy + ".$delay_evaluator";
+    } else {
+      auto found = descriptors.find(getHierarchyName(owner));
+      if (found == descriptors.end() ||
+          found->second.kind != DescriptorInfo::Kind::Net) {
+        emitError(location) << "runtime delay evaluator has no corresponding net";
+        return abort();
+      }
+      const auto &net = found->second;
+      netId = net.id;
+      netType = net.type;
+      scope = net.scopeId;
+      hierarchy = (Twine(getHierarchyName(owner)) + ".$delay_evaluator").str();
     }
-    const DescriptorInfo &net = found->second;
-    Location location = getSemanticLocation(netSource);
     StringAttr symbol =
         builder.getStringAttr((Twine(unit.symbol) + "_binding").str());
-    std::string hierarchy =
-        (Twine(getHierarchyName(netSource)) + ".$delay_evaluator").str();
     uint64_t id = stableCodeUnitID(hierarchy);
     if (llvm::any_of(
             design.getBody().front().getOps<sim::SimCodeUnitDeclOp>(),
@@ -1275,7 +1309,7 @@ void DesignPreparation::materializeNetsAndTimers() {
     }
     OpBuilder evaluatorBuilder(unit.function);
     sim::SimCodeUnitDeclOp::create(
-        evaluatorBuilder, location, id, net.scopeId, sim::EntryKind::Observer,
+        evaluatorBuilder, location, id, scope, sim::EntryKind::Observer,
         evaluatorBuilder.getStringAttr(hierarchy),
         evaluatorBuilder.getStringAttr("net delay evaluator"),
         evaluatorBuilder.getUnitAttr());
@@ -1315,11 +1349,13 @@ void DesignPreparation::materializeNetsAndTimers() {
                                *operands, ArrayAttr{}, ArrayAttr{});
     sim::SimReturnOp::create(evaluatorBuilder, location, call.getResults());
     Value target = sim::SimContextNetOp::create(
-        rootBuilder, location, sim::NetType::get(context, net.type), simContext,
-        rootBuilder.getI64IntegerAttr(net.id));
-    sim::SimNetAttachDelayEvaluatorOp::create(
+        rootBuilder, location, sim::NetType::get(context, netType), simContext,
+        rootBuilder.getI64IntegerAttr(netId));
+    auto attach = sim::SimNetAttachDelayEvaluatorOp::create(
         rootBuilder, location, simContext, target,
         FlatSymbolRefAttr::get(symbol), rootBuilder.getI64IntegerAttr(id));
+    if (mos)
+      sim::set<sim::metadata::MosTopologyIds>(attach, mos);
   }
 }
 

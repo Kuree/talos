@@ -7009,10 +7009,12 @@ UnitLowering::lowerPrimitive(StringRef name, ArrayRef<Operation *> operations,
     if (runtimePropagationControl || delayed) {
       std::array<Value, 3> effective;
       if (runtimePropagationControl) {
-        auto dynamic = lowerRuntimePropagationDelays();
-        if (failed(dynamic))
-          return failure();
-        effective = *dynamic;
+        // The switch samples its attached expression at each new output
+        // transition, from data or control (28.7, 28.9, 28.16).
+        Value zero = sim::SimTimeConstantOp::create(
+            builder, location, sim::TimeType::get(function.getContext()),
+            builder.getI64IntegerAttr(0));
+        effective.fill(zero);
       } else {
         if (delays.empty() || delays.size() > 3)
           return function.emitError(

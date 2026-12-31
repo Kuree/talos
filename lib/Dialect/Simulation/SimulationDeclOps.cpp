@@ -2832,6 +2832,11 @@ LogicalResult SimStorageDeclOp::verify() {
 
 LogicalResult
 SimNetAttachDelayEvaluatorOp::verifySymbolUses(SymbolTableCollection &symbols) {
+  if (auto ids = sim::get<metadata::MosTopologyIds>(*this))
+    if (ids.empty() || llvm::any_of(ids.asArrayRef(), [](int64_t id) {
+          return id < 0 || id >= UINT32_MAX;
+        }))
+      return emitOpError("requires valid MOS switch IDs");
   auto evaluator = symbols.lookupNearestSymbolFrom<SimFuncOp>(
       getOperation(), getEvaluatorAttr());
   if (!evaluator || evaluator.getEntryKind() != EntryKind::Observer ||

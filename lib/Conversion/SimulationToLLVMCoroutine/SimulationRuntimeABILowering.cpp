@@ -35,7 +35,7 @@ void declareNativeRuntimeABI(ModuleOp module) {
   bool guardedVisibility = false;
   bool hasSDFLog = false;
   bool hasUPFAssertionControl = false;
-  bool hasNetDelayEvaluator = false;
+  bool hasNetDelayEvaluator = false, hasMosDelayEvaluator = false;
   bool hasContinuousUpdate = false;
   bool hasSDFAnnotate = false;
   bool hasRealMath = false;
@@ -48,7 +48,12 @@ void declareNativeRuntimeABI(ModuleOp module) {
       hasUPFAssertionControl |=
           control.getAction() >= sim::AssertionControlAction::UPFResume;
     hasContinuousUpdate |= isa<sim::SimContinuousUpdateOp>(op);
-    hasNetDelayEvaluator |= isa<sim::SimNetAttachDelayEvaluatorOp>(op);
+    if (isa<sim::SimNetAttachDelayEvaluatorOp>(op)) {
+      if (sim::has<sim::metadata::MosTopologyIds>(op))
+        hasMosDelayEvaluator = true;
+      else
+        hasNetDelayEvaluator = true;
+    }
     hasSDFAnnotate |= isa<sim::SimSDFAnnotateOp>(op);
     hasRealMath |=
         isa<math::AsinhOp, math::AcoshOp, math::AtanhOp, sim::SimRealHypotOp>(
@@ -68,6 +73,8 @@ void declareNativeRuntimeABI(ModuleOp module) {
     declareNativeRuntime(module, Entry::UPFAssertionControl);
   if (hasContinuousUpdate)
     declareNativeRuntime(module, Entry::SchedulerContinuousUpdate);
+  if (hasMosDelayEvaluator)
+    declareNativeRuntime(module, Entry::MosAttachDelayEvaluator);
   if (hasNetDelayEvaluator)
     declareNativeRuntime(module, Entry::NetAttachDelayEvaluator);
   declareNativeRuntimes(module, {Entry::SchedulerEvent,

@@ -1693,16 +1693,25 @@ public:
     Value context = adaptor.getExecutionContext().front();
     Value codeUnit = llvmConstant(rewriter, loc, rewriter.getI64Type(),
                                   op.getCodeUnitId());
-    auto bind = getNativeRuntimeCallee(
-        rewriter.getContext(), NativeRuntimeEntry::NetAttachDelayEvaluator);
-    Value status = LLVM::CallOp::create(
-                       rewriter, loc, TypeRange{rewriter.getI32Type()}, bind,
-                       ValueRange{context, adaptor.getNet().front(), codeUnit})
-                       .getResult();
-    auto fail = getNativeRuntimeCallee(rewriter.getContext(),
-                                       NativeRuntimeEntry::SchedulerFail);
-    LLVM::CallOp::create(rewriter, loc, TypeRange{}, fail,
-                         ValueRange{context, status});
+    auto attach = [&](NativeRuntimeEntry entry, Value target) {
+      auto bind = getNativeRuntimeCallee(rewriter.getContext(), entry);
+      Value status = LLVM::CallOp::create(
+                         rewriter, loc, TypeRange{rewriter.getI32Type()}, bind,
+                         ValueRange{context, target, codeUnit})
+                         .getResult();
+      auto fail = getNativeRuntimeCallee(rewriter.getContext(),
+                                         NativeRuntimeEntry::SchedulerFail);
+      LLVM::CallOp::create(rewriter, loc, TypeRange{}, fail,
+                           ValueRange{context, status});
+    };
+    if (auto mos = sim::get<sim::metadata::MosTopologyIds>(op)) {
+      for (int64_t id : mos.asArrayRef()) {
+        Value group = llvmConstant(rewriter, loc, rewriter.getI32Type(), id);
+        attach(NativeRuntimeEntry::MosAttachDelayEvaluator, group);
+      }
+    } else
+      attach(NativeRuntimeEntry::NetAttachDelayEvaluator,
+             adaptor.getNet().front());
     rewriter.eraseOp(op);
     return success();
   }

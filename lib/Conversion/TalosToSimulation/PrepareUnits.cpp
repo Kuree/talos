@@ -1734,6 +1734,14 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
                                     getHierarchyName(net).str()});
   });
 
+  // A directed channel transfers source strength during net resolution.
+  // Its data can change independently of its control (28.7, 28.9, 28.16).
+  for (const PreparedUnit &unit : result.units)
+    if (sim::has<sim::metadata::MosTopologyIds>(unit.source))
+      if (auto *delay = getRuntimePropagationDelay(unit.source))
+        observerCandidates.push_back({delay, ObserverResult::NetDelay,
+                                      "mos_delay", unit.id, unit.hierarchy});
+
   llvm::DenseSet<Operation *> outlinedObservers;
   for (ObserverCandidate &candidate : observerCandidates) {
     if (!outlinedObservers.insert(candidate.expression).second)

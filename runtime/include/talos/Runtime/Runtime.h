@@ -1487,6 +1487,7 @@ enum {
   TALOS_RT_INTRINSIC_V1_PROCEDURAL_PATH_MARK_ACTIVATION = UINT32_C(0x00010268),
   TALOS_RT_INTRINSIC_V1_PROCEDURAL_PATH_STORE = UINT32_C(0x00010269),
   TALOS_RT_INTRINSIC_V1_MONITOR_ENABLED = UINT32_C(0x0001026A),
+  TALOS_RT_INTRINSIC_V1_MOS_ATTACH_DELAY_EVALUATOR = UINT32_C(0x0001026B),
   TALOS_RT_INTRINSIC_V1_IMPORT = UINT32_C(0x00010300),
   TALOS_RT_INTRINSIC_V1_DPI_IMPORT = UINT32_C(0x00010301),
   TALOS_RT_INTRINSIC_V1_CLASS_ALLOC = UINT32_C(0x00010400),
@@ -5396,6 +5397,8 @@ talos_rt_status talos_rt_v1_scheduler_resolve_drivers(talos_rt_context *context,
 // group holds them (IEEE 1800-2023 38.36.1).
 uint32_t talos_rt_v1_vpi_changes_hold(talos_rt_context *context);
 void talos_rt_v1_vpi_changes_release(talos_rt_context *context, uint32_t held);
+talos_rt_status talos_rt_v1_mos_attach_delay_evaluator(
+    talos_rt_context *context, uint32_t pass_switch_id, uint64_t code_unit_id);
 talos_rt_status talos_rt_v1_net_attach_delay_evaluator(
     talos_rt_context *context, uint64_t net_handle, uint64_t code_unit_id);
 // Resolve only nets reached by drivers whose bytecode descriptors carry

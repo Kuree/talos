@@ -1872,10 +1872,16 @@ static uint16_t normalizeStrengthRange(uint16_t strengths) {
   return range;
 }
 
+static talos_rt_status readNetDelay(talos_rt_context *context,
+                                    const talos_rt_observer_descriptor_v1 &eval,
+                                    std::array<uint64_t, 3> &ticks,
+                                    bool useNativeState);
+
 static bool scheduleDelayedMosEdge(talos_rt_context *context,
                                    const NetDelayedMosEdge &edge,
                                    uint16_t sourceStrengths,
-                                   const DelayedMosControl &control) {
+                                   const DelayedMosControl &control,
+                                   bool useNativeState) {
   if (control.state > 2)
     return true;
   uint16_t target = strengthBit(0);
@@ -1908,15 +1914,27 @@ static bool scheduleDelayedMosEdge(talos_rt_context *context,
   bool hasZ = (target & strengthBit(0)) != 0;
   bool hasNegative = (target & negativeMask) != 0;
   bool hasPositive = (target & positiveMask) != 0;
+  // A data transition need not change the control. Sample the delay
+  // only when scheduling a new contribution, including a strength change
+  // with no logic change (28.7, 28.9, 28.16).
+  auto delays = control.delays;
+  if (control.evaluator) {
+    auto status =
+        readNetDelay(context, *control.evaluator, delays, useNativeState);
+    if (status != TALOS_RT_OK) {
+      context->schedulerStatus = status;
+      return false;
+    }
+  }
   uint64_t delay = 0;
   if (hasPositive && !hasNegative && !hasZ)
-    delay = control.delays[0];
+    delay = delays[0];
   else if (hasNegative && !hasPositive && !hasZ)
-    delay = control.delays[1];
+    delay = delays[1];
   else if (hasZ && !hasNegative && !hasPositive)
-    delay = control.delays[2];
+    delay = delays[2];
   else
-    delay = std::min({control.delays[0], control.delays[1], control.delays[2]});
+    delay = std::min({delays[0], delays[1], delays[2]});
   if (context->nextSchedulerSequence == 0 ||
       context->nextSchedulerSequence == UINT64_MAX) {
     context->schedulerStatus = TALOS_RT_OUT_OF_RESOURCES;
@@ -2359,7 +2377,7 @@ static bool resolveNetRootsFromDrivers(
         auto control = context->delayedMosControls.find(edge->second.control);
         if (control != context->delayedMosControls.end() &&
             !scheduleDelayedMosEdge(context, edge->second, passedStrengths,
-                                    control->second))
+                                    control->second, useNativeState))
           return false;
       }
     }
@@ -3583,10 +3601,9 @@ talos_rt_v1_mos_drive_delayed(talos_rt_context *context, uint32_t passSwitchId,
     auto edges = cache->delayedMosByControl.find(encodedId);
     if (edges == cache->delayedMosByControl.end() || edges->second.empty())
       return TALOS_RT_INVALID_DESIGN;
-    DelayedMosControl control;
+    auto &control = context->delayedMosControls[encodedId];
     control.state = unknown ? 2 : static_cast<uint8_t>(value);
     control.delays = {riseDelay, fallDelay, turnoffDelay};
-    context->delayedMosControls[encodedId] = control;
     for (uint64_t edgeKey : edges->second) {
       auto edge = cache->delayedMosEdges.find(edgeKey);
       if (edge == cache->delayedMosEdges.end())
@@ -3597,7 +3614,7 @@ talos_rt_v1_mos_drive_delayed(talos_rt_context *context, uint32_t passSwitchId,
                                     /*useSchedulePlan=*/false,
                                     /*query=*/true, sourceStrengths) ||
           !scheduleDelayedMosEdge(context, edge->second, sourceStrengths,
-                                  control))
+                                  control, context->nativeStateValue != nullptr))
         return context->schedulerStatus == TALOS_RT_OK
                    ? TALOS_RT_INVALID_DESIGN
                    : context->schedulerStatus;
@@ -3733,6 +3750,36 @@ extern "C" talos_rt_status
 talos_rt_v1_scheduler_resolve_drivers(talos_rt_context *context, uint64_t begin,
                                       uint64_t end) {
   return talos_rt_resolve_design_drivers(context, begin, end);
+}
+
+extern "C" talos_rt_status talos_rt_v1_mos_attach_delay_evaluator(
+    talos_rt_context *context, uint32_t passSwitchId, uint64_t codeUnitID) {
+  if (!context || !context->execution || passSwitchId == UINT32_MAX)
+    return TALOS_RT_INVALID_ARGUMENT;
+  TALOS_RT_TRY {
+    ContextTransaction transaction(context);
+    talos_rt_design_bytecode_entry_v1 entry{context->execution, 0, 0};
+    Image image;
+    if (!loadValidatedImage(entry, context, image, /*inventoryOnly=*/true))
+      return TALOS_RT_INVALID_BYTECODE;
+    std::lock_guard<TalosContextMutex> lock(context->mutex);
+    auto *cache = getNetAliasCache(image, context);
+    if (!cache || !cache->delayedMosByControl.count(passSwitchId + 1))
+      return TALOS_RT_INVALID_DESIGN;
+    const auto *evaluator =
+        talos::process::findObserverDescriptor(context->execution, codeUnitID);
+    if (!evaluator || evaluator->capture_count ||
+        evaluator->result_width != 3 * 64 ||
+        (evaluator->flags & TALOS_RT_OBSERVER_FOUR_STATE))
+      return TALOS_RT_INVALID_DESIGN;
+    auto &control = context->delayedMosControls[passSwitchId + 1];
+    if (control.evaluator && control.evaluator != evaluator)
+      return TALOS_RT_INVALID_DESIGN;
+    control.evaluator = evaluator;
+    return TALOS_RT_OK;
+  }
+  TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
+  TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_DESIGN; }
 }
 
 extern "C" talos_rt_status talos_rt_v1_net_attach_delay_evaluator(

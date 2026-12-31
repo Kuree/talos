@@ -368,6 +368,14 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
   }
   if (auto op = dyn_cast<sim::SimNetAttachDelayEvaluatorOp>(operation)) {
     uint32_t code = emitU64Constant(plan, op.getCodeUnitId());
+    if (auto mos = sim::get<sim::metadata::MosTopologyIds>(op)) {
+      for (int64_t id : mos.asArrayRef())
+        if (failed(emitIntrinsicRegisters(
+                plan, TALOS_RT_INTRINSIC_V1_MOS_ATTACH_DELAY_EVALUATOR,
+                {code}, {}, static_cast<uint32_t>(id))))
+          return failure();
+      return success();
+    }
     return emitIntrinsicRegisters(
         plan, TALOS_RT_INTRINSIC_V1_NET_ATTACH_DELAY_EVALUATOR,
         {reg(plan, op.getNet()), code}, {});

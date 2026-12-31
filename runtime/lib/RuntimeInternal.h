@@ -1831,6 +1831,7 @@ struct DelayedMosPending {
 };
 
 struct DelayedMosControl {
+  const talos_rt_observer_descriptor_v1 *evaluator = nullptr;
   uint8_t state = 3;
   std::array<uint64_t, 3> delays{};
 };
