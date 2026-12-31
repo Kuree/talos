@@ -305,6 +305,185 @@ readsParameter(Operation *expression,
                           findSymbol(reference.getLeafReference()));
 }
 
+static constexpr StringRef sourceAttributes[] = {
+    "source_range", "original_source_range", "source_file", "source_end_line",
+    "source_end_column"};
+
+/// The operand of an element of an assignment pattern. As a target, a pattern
+/// holds an assignment to each operand (IEEE 1800-2023 10.9).
+static Operation *getPatternOperand(Operation *element) {
+  if (!isa<semantic::SVAssignmentExpressionOp>(element))
+    return element;
+  SmallVector<Operation *> children = getChildren(element);
+  if (children.size() != 2)
+    return element;
+  Operation *value = children[1];
+  while (isa<semantic::SVConversionExpressionOp>(value) &&
+         getChildren(value).size() == 1)
+    value = getChildren(value).front();
+  return isa<semantic::SVEmptyArgumentExpressionOp>(value) ? children.front()
+                                                           : element;
+}
+
+/// Whether an assignment, an operator such as ++ or a method such as
+/// push_back() writes `expression` or a part of it.
+static bool isWriteTarget(Operation *expression) {
+  for (Operation *op = expression, *parent = op->getParentOp(); parent;
+       op = parent, parent = parent->getParentOp()) {
+    if (getMutatedReceiver(parent) == op)
+      return true;
+    if (auto assignment =
+            dyn_cast<semantic::SVAssignmentExpressionOp>(parent)) {
+      if (isa_and_nonnull<semantic::SVSimpleAssignmentPatternExpressionOp>(
+              parent->getParentOp()) &&
+          getPatternOperand(parent) == op)
+        continue;
+      return getChildren(parent)[assignment.getHasTimingControl() ? 1 : 0] ==
+             op;
+    }
+    if (auto unary = dyn_cast<semantic::SVUnaryExpressionOp>(parent)) {
+      using Unary = semantic::SVUnaryOperator;
+      return llvm::is_contained({Unary::Preincrement, Unary::Predecrement,
+                                 Unary::Postincrement, Unary::Postdecrement},
+                                unary.getOperatorKind());
+    }
+    if (isa<semantic::SVMemberAccessExpressionOp,
+            semantic::SVElementSelectExpressionOp,
+            semantic::SVRangeSelectExpressionOp>(parent)) {
+      if (getChildren(parent).front() != op || !selectsPart(parent))
+        return false;
+      continue;
+    }
+    if (!isa<semantic::SVConcatenationExpressionOp,
+             semantic::SVSimpleAssignmentPatternExpressionOp,
+             semantic::SVStreamingConcatenationExpressionOp>(parent))
+      return false;
+  }
+  return false;
+}
+
+/// The elements [first, first + count) of `pattern` that the constant `select`
+/// of it names, or nothing if it names no whole elements.
+static std::optional<std::pair<unsigned, unsigned>>
+getSelectedElements(Operation *select, Operation *pattern) {
+  FailureOr<Type> type = queryNormalizedSemanticType(pattern);
+  FailureOr<Type> selected = queryNormalizedSemanticType(select);
+  if (failed(type) || failed(selected))
+    return std::nullopt;
+  SmallVector<Operation *> elements = getChildren(pattern);
+  if (std::optional<unsigned> low = sim::getPackedWidth(*type)) {
+    auto window = getStaticSelectWindow(select);
+    if (!window)
+      return std::nullopt;
+    for (auto [ordinal, element] : llvm::enumerate(elements)) {
+      FailureOr<Type> operand =
+          queryNormalizedSemanticType(getPatternOperand(element));
+      std::optional<unsigned> width =
+          succeeded(operand) ? sim::getPackedWidth(*operand) : std::nullopt;
+      if (!width || *width > *low)
+        return std::nullopt;
+      *low -= *width;
+      if (window->first == *low && window->second == *width)
+        return std::pair(unsigned(ordinal), 1u);
+    }
+    return std::nullopt;
+  }
+  if (isa<semantic::SVMemberAccessExpressionOp>(select)) {
+    auto ordinal = select->getAttrOfType<IntegerAttr>("field_ordinal");
+    if (!isa<sim::UnpackedStructType>(*type) || !ordinal ||
+        ordinal.getValue().uge(elements.size()))
+      return std::nullopt;
+    return std::pair(unsigned(ordinal.getValue().getZExtValue()), 1u);
+  }
+  auto array = dyn_cast<sim::UnpackedArrayType>(*type);
+  if (!array || !llvm::all_of(ArrayRef(getChildren(select)).drop_front(),
+                              [](Operation *bound) {
+                                return getConstantSpelling(bound).has_value();
+                              }))
+    return std::nullopt;
+  std::optional<unsigned> first = getConstantElement(select, array, *selected);
+  if (!first)
+    return std::nullopt;
+  unsigned count = 1;
+  if (isa<semantic::SVRangeSelectExpressionOp>(select))
+    count = sim::getAggregateNumElements(*selected);
+  if (count > elements.size() || *first > elements.size() - count)
+    return std::nullopt;
+  return std::pair(*first, count);
+}
+
+/// Replaces constant selects of `pattern`, the target of a write, by the
+/// operands that they name: a write to a member of the pattern is a write to
+/// the operand of this member (IEEE 1800-2023 10.9, 25.5.4). `findSymbol` finds
+/// the symbol that an expression names.
+static void
+selectPatternOperands(Operation *pattern, SemanticOpFactory &factory,
+                      llvm::function_ref<Operation *(Operation *)> findSymbol) {
+  while (isa<semantic::SVSimpleAssignmentPatternExpressionOp>(pattern)) {
+    Operation *select = pattern->getParentOp();
+    if (!isa_and_nonnull<semantic::SVMemberAccessExpressionOp,
+                         semantic::SVElementSelectExpressionOp,
+                         semantic::SVRangeSelectExpressionOp>(select))
+      return;
+    // A bound can name a parameter.
+    for (Operation *bound : ArrayRef(getChildren(select)).drop_front())
+      if (!getConstantSpelling(bound))
+        if (Operation *symbol = findSymbol(bound);
+            isa_and_nonnull<semantic::SVParameterSymbolOp,
+                            semantic::SVEnumValueSymbolOp,
+                            semantic::SVSpecparamSymbolOp>(symbol))
+          copyConstantSymbolValue(bound, symbol);
+    auto selected = getSelectedElements(select, pattern);
+    if (!selected)
+      return;
+    auto [first, count] = *selected;
+    SmallVector<Operation *> elements = getChildren(pattern);
+    FailureOr<Type> type = queryNormalizedSemanticType(select);
+    if (sim::getPackedWidth(*type) ||
+        !isa<semantic::SVRangeSelectExpressionOp>(select)) {
+      Operation *operand = getPatternOperand(elements[first]);
+      FailureOr<Type> operandType = queryNormalizedSemanticType(operand);
+      if (failed(operandType))
+        return;
+      if (*operandType != *type ||
+          operand->getAttr("is_signed") != select->getAttr("is_signed")) {
+        // A pattern of one operand keeps the type of the member for further
+        // selects and operators.
+        if (!sim::getPackedWidth(*type) ||
+            sim::getPackedWidth(*type) != sim::getPackedWidth(*operandType))
+          return;
+        OpBuilder builder(select);
+        SmallVector<NamedAttribute> attributes;
+        for (StringRef name : {"is_signed", "semantic_type"})
+          if (Attribute value = select->getAttr(name))
+            attributes.push_back(builder.getNamedAttr(name, value));
+        for (StringRef name : sourceAttributes)
+          if (Attribute value = select->getAttr(name))
+            attributes.push_back(builder.getNamedAttr(name, value));
+        Operation *member = factory.create(
+            builder, select->getLoc(),
+            semantic::SVSimpleAssignmentPatternExpressionOp::getOperationName(),
+            attributes);
+        Block &block = member->getRegion(0).front();
+        elements[first]->moveBefore(&block, block.end());
+        select->erase();
+        return;
+      }
+      operand->moveBefore(select);
+      select->erase();
+      pattern = operand;
+      continue;
+    }
+    // A slice of an array names a part of the pattern.
+    for (auto [ordinal, element] : llvm::enumerate(elements))
+      if (ordinal < first || ordinal >= first + count)
+        element->erase();
+    pattern->setAttr("semantic_type", select->getAttr("semantic_type"));
+    pattern->moveBefore(select);
+    select->erase();
+  }
+}
+
 LogicalResult expandModportExpressions(ModuleOp module) {
   // IEEE 1800-2023 25.5.4: a modport expression names an expression of the
   // interface's items, and a use through an interface port or a virtual
@@ -364,6 +543,7 @@ LogicalResult expandModportExpressions(ModuleOp module) {
   });
 
   SemanticOpFactory factory(module);
+  SmallVector<Operation *> patterns;
   for (Operation *use : uses) {
     semantic::SVModportPortSymbolOp port = referencedPort(use);
     Operation *interfaceBody = port->getParentOp()->getParentOp();
@@ -371,9 +551,6 @@ LogicalResult expandModportExpressions(ModuleOp module) {
     Operation *expanded = builder.clone(*getSingleRegionRoot(port.getBody()));
     factory.renumber(expanded);
     // Messages name the place of the use, not that of the modport.
-    static constexpr StringRef sourceAttributes[] = {
-        "source_range", "original_source_range", "source_file",
-        "source_end_line", "source_end_column"};
     expanded->walk([&](Operation *nested) {
       nested->setLoc(use->getLoc());
       for (StringRef attribute : sourceAttributes)
@@ -432,6 +609,24 @@ LogicalResult expandModportExpressions(ModuleOp module) {
       item->erase();
     }
     use->erase();
+    if (isa<semantic::SVSimpleAssignmentPatternExpressionOp>(expanded))
+      patterns.push_back(expanded);
+  }
+  for (Operation *pattern : patterns) {
+    if (isWriteTarget(pattern)) {
+      selectPatternOperands(pattern, factory, referencedSymbol);
+      continue;
+    }
+    // The value of an output port is that of the operands.
+    SmallVector<Operation *> elements;
+    pattern->walk([&](semantic::SVSimpleAssignmentPatternExpressionOp nested) {
+      llvm::append_range(elements, getChildren(nested));
+    });
+    for (Operation *element : elements)
+      if (Operation *operand = getPatternOperand(element); operand != element) {
+        operand->moveBefore(element);
+        element->erase();
+      }
   }
   return success();
 }

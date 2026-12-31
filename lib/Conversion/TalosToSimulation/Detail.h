@@ -843,6 +843,10 @@ std::optional<unsigned> getConstantElement(::mlir::Operation *op,
 /// from: one step of a longest static prefix (IEEE 1800-2023 11.5.3).
 std::optional<std::pair<uint64_t, uint64_t>>
 getStaticSelectWindow(::mlir::Operation *op);
+/// Whether the member, element or range select `select` names a part of the
+/// value that it selects from. A member of a class object or an interface is
+/// no part of the handle.
+bool selectsPart(::mlir::Operation *select);
 /// The bits [low, low + width) of an operand of a concatenation or replication
 /// that a constant select of it names; none for a width of 0.
 struct SelectedOperand {

@@ -946,6 +946,21 @@ getConstantPackedSelectionLow(Operation *op, Type sourceType, Type resultType) {
   return low.getZExtValue();
 }
 
+bool selectsPart(Operation *select) {
+  SmallVector<Operation *> children = getChildren(select);
+  if (children.empty())
+    return false;
+  if (!isa<semantic::SVMemberAccessExpressionOp>(select))
+    return true;
+  auto type = children.front()->getAttrOfType<TypeAttr>("semantic_type");
+  if (!type || isa<semantic::VoidType>(type.getValue()))
+    return false;
+  FailureOr<Type> source = queryNormalizedSemanticType(children.front());
+  return succeeded(source) &&
+         isa<sim::PackedStructType, sim::PackedUnionType,
+             sim::UnpackedStructType, sim::UnpackedUnionType>(*source);
+}
+
 /// Whether `expression` only reads variables, nets and constants with a packed
 /// value.
 static bool readsOnlyPackedValues(Operation *expression) {

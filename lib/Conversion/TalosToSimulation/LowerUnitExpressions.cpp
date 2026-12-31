@@ -5489,6 +5489,15 @@ FailureOr<Value> UnitLowering::lowerPatternElement(Operation *node,
 
 FailureOr<Value> UnitLowering::lowerAssignmentPattern(Operation *op) {
   Location location = getSemanticLocation(op);
+  // A target that no assignment writes, such as an argument of a task.
+  if (isa<semantic::SVSimpleAssignmentPatternExpressionOp>(op) &&
+      llvm::any_of(getChildren(op), [&](Operation *element) {
+        return getCopyOutActual(element) != element;
+      }))
+    return emitError(location)
+               << "this element of a modport expression can only be written by "
+                  "an assignment, because its index is not constant",
+           failure();
   FailureOr<Type> resultType = getNormalizedSemanticType(op);
   if (failed(resultType))
     return failure();

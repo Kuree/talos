@@ -780,6 +780,24 @@ private:
   /// Whether `captured` is a select of a concatenation, such as `x.o[i]` where
   /// a modport declares `.o({a, b})` (IEEE 1800-2023 25.5.4).
   static bool isConcatenationSelection(const CapturedLValue &captured);
+  /// The packed `selection` of `base`, by constant bits or an index.
+  ::mlir::FailureOr<CapturedLValue>
+  selectCapturedPart(CapturedLValue selection, CapturedLValue base,
+                     ::mlir::Location location);
+  /// The level of `destination` whose variable index names one of the operands
+  /// of an assignment pattern, or null.
+  static const CapturedLValue *
+  findOperandIndex(const CapturedLValue &destination);
+  /// `destination` for the case that the index of `level` names the operand
+  /// `ordinal`.
+  ::mlir::FailureOr<CapturedLValue>
+  selectOperand(const CapturedLValue &destination, const CapturedLValue *level,
+                unsigned ordinal, ::mlir::Location location);
+  /// Writes only the operand that the index of `level` names.
+  ::mlir::LogicalResult writeIndexedOperand(
+      const CapturedLValue &destination, const CapturedLValue &level,
+      ::mlir::Value value, bool sourceSigned, bool nonblocking,
+      ::mlir::Location location, ::mlir::Value delay, StoredValue stored);
   /// The bits [sourceLow, sourceLow + width) of the value go to `target`.
   struct SelectedPart {
     CapturedLValue target;
