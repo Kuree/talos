@@ -3967,9 +3967,21 @@ Value UnitLowering::getVirtualInterfaceHandle(uint64_t descriptorID,
   return handle;
 }
 
+FailureOr<Value> UnitLowering::lowerVirtualInterfaceBase(
+    semantic::SVMemberAccessExpressionOp op, bool resetReadWindow) {
+  if (auto group =
+          op->getAttrOfType<IntegerAttr>(modportReceiverMemberAttrName))
+    if (Value cached = modportReceivers.lookup(group.getInt()))
+      return cached;
+  llvm::SaveAndRestore ownWindow(
+      selectionRecordsReadWindow,
+      resetReadWindow ? false : selectionRecordsReadWindow);
+  return lowerExpression(getChildren(op).front());
+}
+
 FailureOr<Value> UnitLowering::lowerVirtualInterfaceReceiver(
     semantic::SVMemberAccessExpressionOp op) {
-  FailureOr<Value> receiver = lowerExpression(getChildren(op).front());
+  FailureOr<Value> receiver = lowerVirtualInterfaceBase(op);
   if (failed(receiver))
     return failure();
   return lowerVirtualInterfaceReceiverMembers(op, *receiver,
@@ -5162,10 +5174,8 @@ UnitLowering::lowerMember(semantic::SVMemberAccessExpressionOp op,
     // The part recorded above is one of the member. The handle is a read of
     // its own, of the part of an array or structure that holds it and of what
     // selects that (IEEE 1800-2023 9.2.2.2.1, 11.5.3).
-    FailureOr<Value> virtualInput = [&] {
-      llvm::SaveAndRestore ownWindow(selectionRecordsReadWindow, false);
-      return lowerExpression(children.front());
-    }();
+    FailureOr<Value> virtualInput =
+        lowerVirtualInterfaceBase(op, /*resetReadWindow=*/true);
     if (failed(virtualInput))
       return failure();
     FailureOr<Type> virtualResultType = getNormalizedSemanticType(op);

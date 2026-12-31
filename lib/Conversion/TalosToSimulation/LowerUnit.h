@@ -219,6 +219,15 @@ private:
   /// Lowers the whole value of `op`, but adds only `part` to sensitivity.
   ::mlir::FailureOr<::mlir::Value> lowerSensitiveOperand(::mlir::Operation *op,
                                                          SelectedOperand part);
+  /// If `op` is the root of an expanded virtual-interface modport expression,
+  /// evaluates its shared receiver once and stores it in `modportReceivers`,
+  /// returning the group ID to erase when leaving `op`.
+  ::mlir::FailureOr<std::optional<int64_t>>
+  cacheModportReceiver(::mlir::Operation *op);
+  /// Evaluates or reuses the virtual-interface receiver expression of `op`.
+  ::mlir::FailureOr<::mlir::Value>
+  lowerVirtualInterfaceBase(semantic::SVMemberAccessExpressionOp op,
+                            bool resetReadWindow = false);
   /// Reads the part of a built-in net that a chain of constant member and
   /// element selects names through one view for each select, and watches only
   /// that part. Null when `op` is not such a chain.
@@ -2474,6 +2483,9 @@ private:
   /// implicit sensitivity, while a constant select of it is lowered.
   ::llvm::SmallDenseMap<::mlir::Operation *, SelectedOperand, 4>
       operandSensitivity;
+  /// Cached virtual-interface receiver handles for active expanded modport
+  /// expressions, keyed by `modportReceiverGroupAttrName` (11.3.5, 25.5.4).
+  ::llvm::SmallDenseMap<int64_t, ::mlir::Value, 4> modportReceivers;
   ::mlir::Operation *topLevelWildcardControl = nullptr;
   ::mlir::Operation *topLevelAlwaysControl = nullptr;
   ::mlir::Operation *activeSampledClock = nullptr;

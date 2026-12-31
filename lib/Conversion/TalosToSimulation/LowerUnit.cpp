@@ -6199,6 +6199,13 @@ FailureOr<Value> UnitLowering::lowerContextDeterminedExpression(Operation *op) {
   FailureOr<Type> target = queryNormalizedSemanticType(op);
   if (failed(target) || !sim::getPackedScalarType(*target))
     return lowerExpression(op);
+  FailureOr<std::optional<int64_t>> receiverGroup = cacheModportReceiver(op);
+  if (failed(receiverGroup))
+    return failure();
+  llvm::scope_exit releaseReceiver([&] {
+    if (*receiverGroup)
+      modportReceivers.erase(**receiverGroup);
+  });
   if (auto streaming = dyn_cast<semantic::SVStreamingConcatenationExpressionOp>(
           children.front()))
     return lowerStreaming(streaming, *target);
@@ -6365,6 +6372,55 @@ void UnitLowering::advanceReleaseEpochs(Operation *node) {
   }
 }
 
+FailureOr<std::optional<int64_t>>
+UnitLowering::cacheModportReceiver(Operation *op) {
+  auto groupAttr =
+      op->getAttrOfType<IntegerAttr>(modportReceiverGroupAttrName);
+  if (!groupAttr)
+    return std::optional<int64_t>{};
+  int64_t group = groupAttr.getInt();
+  if (modportReceivers.contains(group))
+    return std::optional<int64_t>{};
+  Operation *receiver = nullptr;
+  bool hasSensitiveMember = false;
+  op->walk([&](semantic::SVMemberAccessExpressionOp access) {
+    auto memberGroup =
+        access->getAttrOfType<IntegerAttr>(modportReceiverMemberAttrName);
+    if (!memberGroup || memberGroup.getInt() != group)
+      return;
+    if (!receiver) {
+      SmallVector<Operation *> children = getChildren(access);
+      if (!children.empty())
+        receiver = children.front();
+    }
+    if (!hasSensitiveMember) {
+      bool excluded = false;
+      for (Operation *node = access; node && node != op;
+           node = node->getParentOp()) {
+        if (auto found = operandSensitivity.find(node);
+            found != operandSensitivity.end() && found->second.width == 0) {
+          excluded = true;
+          break;
+        }
+      }
+      if (!excluded)
+        hasSensitiveMember = true;
+    }
+  });
+  if (!receiver)
+    return std::optional<int64_t>{};
+  FailureOr<Value> handle = [&] {
+    llvm::SaveAndRestore ownWindow(selectionRecordsReadWindow, false);
+    llvm::SaveAndRestore excluded(
+        sensitivityExcluded, sensitivityExcluded || !hasSensitiveMember);
+    return lowerExpression(receiver);
+  }();
+  if (failed(handle))
+    return failure();
+  modportReceivers[group] = *handle;
+  return std::optional<int64_t>(group);
+}
+
 FailureOr<Value> UnitLowering::lowerExpression(Operation *op, bool lvalue) {
   if (!operandSensitivity.empty() && !lvalue)
     if (auto found = operandSensitivity.find(op);
@@ -6454,6 +6510,13 @@ FailureOr<Value> UnitLowering::lowerExpression(Operation *op, bool lvalue) {
                      getSemanticLocation(op));
     }
   }
+  FailureOr<std::optional<int64_t>> receiverGroup = cacheModportReceiver(op);
+  if (failed(receiverGroup))
+    return failure();
+  llvm::scope_exit releaseReceiver([&] {
+    if (*receiverGroup)
+      modportReceivers.erase(**receiverGroup);
+  });
   if (auto variable = sim::get<sim::metadata::RandomVariable>(op)) {
     const APInt &indexValue = variable.getValue();
     // Assertion sampling requests an addressable base even for an rvalue

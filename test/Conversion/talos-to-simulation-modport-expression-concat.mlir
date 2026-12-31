@@ -28,11 +28,9 @@
 // CHECK-DAG: %[[VB:.*]] = simulation.context.storage %arg0[1] : !simulation.ref<i1>
 // CHECK-DAG: %[[VA:.*]] = simulation.context.storage %arg0[0] : !simulation.ref<i1>
 // CHECK: simulation.virtual_interface.scope
-// CHECK: cf.cond_br %{{.*}}, ^[[SELA:bb[0-9]+]],
-// CHECK: ^[[SELA]]:
-// CHECK: simulation.virtual_interface.scope
-// CHECK: cf.cond_br %{{.*}}, ^[[SELB:bb[0-9]+]],
-// CHECK: ^[[SELB]]:
+// CHECK-NOT: simulation.virtual_interface.scope
+// CHECK: cf.cond_br %{{.*}}, ^[[SEL:bb[0-9]+]],
+// CHECK: ^[[SEL]]:
 // CHECK: simulation.ref.store %true{{.*}} to %[[VA]]
 // CHECK: simulation.ref.store %false{{.*}} to %[[VB]]
 // CHECK-NOT: talos.sv.

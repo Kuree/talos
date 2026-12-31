@@ -82,6 +82,16 @@ inline constexpr ::mlir::StringLiteral zeroExtendsAttrName = "zero_extends";
 /// the spelling is fixed there as well.
 inline constexpr ::mlir::StringLiteral declaredTimePrecisionAttrName =
     "declared_time_precision_fs";
+/// Identifies the root expression of an expanded virtual-interface modport
+/// expression whose receiver is evaluated once and shared by every generated
+/// member access carrying the same `modportReceiverMemberAttrName` ID
+/// (IEEE 1800-2023 11.3.5, 25.5.4).
+inline constexpr ::mlir::StringLiteral modportReceiverGroupAttrName =
+    "modport_receiver_group";
+/// Marks a virtual-interface member access created by expanding a modport
+/// expression so it reuses the receiver value cached for its group.
+inline constexpr ::mlir::StringLiteral modportReceiverMemberAttrName =
+    "modport_receiver_member";
 /// Source array-query order when typedef expansion differs from storage
 /// nesting (IEEE 1800-2017 20.7).
 inline constexpr ::mlir::StringLiteral arrayQueryDimensionsAttrName =

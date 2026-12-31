@@ -466,11 +466,32 @@ selectPatternOperands(Operation *pattern, SemanticOpFactory &factory,
             attributes);
         Block &block = member->getRegion(0).front();
         elements[first]->moveBefore(&block, block.end());
+        if (auto group =
+                pattern->getAttrOfType<IntegerAttr>(modportReceiverGroupAttrName)) {
+          member->walk([&](Operation *nested) {
+            if (nested->getAttr(modportReceiverMemberAttrName) == group)
+              nested->removeAttr(modportReceiverMemberAttrName);
+          });
+        }
         select->erase();
         return;
       }
+      IntegerAttr group =
+          pattern->getAttrOfType<IntegerAttr>(modportReceiverGroupAttrName);
       operand->moveBefore(select);
       select->erase();
+      if (group) {
+        SmallVector<Operation *> remaining;
+        operand->walk([&](Operation *nested) {
+          if (nested->getAttr(modportReceiverMemberAttrName) == group)
+            remaining.push_back(nested);
+        });
+        if (remaining.size() > 1 &&
+            !operand->hasAttr(modportReceiverGroupAttrName))
+          operand->setAttr(modportReceiverGroupAttrName, group);
+        else if (remaining.size() == 1)
+          remaining.front()->removeAttr(modportReceiverMemberAttrName);
+      }
       pattern = operand;
       continue;
     }
@@ -478,6 +499,19 @@ selectPatternOperands(Operation *pattern, SemanticOpFactory &factory,
     for (auto [ordinal, element] : llvm::enumerate(elements))
       if (ordinal < first || ordinal >= first + count)
         element->erase();
+    if (auto group =
+            pattern->getAttrOfType<IntegerAttr>(modportReceiverGroupAttrName)) {
+      SmallVector<Operation *> remaining;
+      pattern->walk([&](Operation *nested) {
+        if (nested->getAttr(modportReceiverMemberAttrName) == group)
+          remaining.push_back(nested);
+      });
+      if (remaining.size() <= 1) {
+        pattern->removeAttr(modportReceiverGroupAttrName);
+        for (Operation *access : remaining)
+          access->removeAttr(modportReceiverMemberAttrName);
+      }
+    }
     pattern->setAttr("semantic_type", select->getAttr("semantic_type"));
     pattern->moveBefore(select);
     select->erase();
@@ -544,6 +578,7 @@ LogicalResult expandModportExpressions(ModuleOp module) {
 
   SemanticOpFactory factory(module);
   SmallVector<Operation *> patterns;
+  int64_t nextReceiverGroup = 1;
   for (Operation *use : uses) {
     semantic::SVModportPortSymbolOp port = referencedPort(use);
     Operation *interfaceBody = port->getParentOp()->getParentOp();
@@ -572,6 +607,7 @@ LogicalResult expandModportExpressions(ModuleOp module) {
                 semantic::SVHierarchicalValueExpressionOp>(nested))
           items.push_back(nested);
       });
+    SmallVector<Operation *> accesses;
     for (Operation *item : items) {
       Operation *symbol = referencedSymbol(item);
       // A parameter is the same in every instance that the handle can hold.
@@ -606,7 +642,17 @@ LogicalResult expandModportExpressions(ModuleOp module) {
       OpBuilder receiverBuilder =
           OpBuilder::atBlockEnd(&access->getRegion(0).front());
       factory.renumber(receiverBuilder.clone(*receiverChildren.front()));
+      accesses.push_back(access);
       item->erase();
+    }
+    // Evaluate the virtual-interface receiver once for the whole modport
+    // expression when multiple items select from it (IEEE 1800-2023 11.3.5,
+    // 25.5.4).
+    if (accesses.size() > 1) {
+      IntegerAttr group = builder.getI64IntegerAttr(nextReceiverGroup++);
+      expanded->setAttr(modportReceiverGroupAttrName, group);
+      for (Operation *access : accesses)
+        access->setAttr(modportReceiverMemberAttrName, group);
     }
     use->erase();
     if (isa<semantic::SVSimpleAssignmentPatternExpressionOp>(expanded))

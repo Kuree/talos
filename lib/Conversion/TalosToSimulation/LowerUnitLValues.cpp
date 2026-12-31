@@ -353,6 +353,15 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
     destinationType = storage.getValue();
   captured.type = *destinationType;
 
+  FailureOr<std::optional<int64_t>> receiverGroup =
+      cacheModportReceiver(destination);
+  if (failed(receiverGroup))
+    return failure();
+  llvm::scope_exit releaseReceiver([&] {
+    if (*receiverGroup)
+      modportReceivers.erase(**receiverGroup);
+  });
+
   if (auto field =
           dyn_cast<semantic::SVMemberAccessExpressionOp>(destination)) {
     auto coverage = captureCovergroupOption(field, location);
@@ -5234,7 +5243,7 @@ LogicalResult UnitLowering::lowerClockingOutputAssignment(
                              "virtual_interface_clocking_source_expression"));
   if (children.size() != expectedChildren)
     return emitError(location) << "clocking output has no interface receiver";
-  FailureOr<Value> interface = lowerExpression(children.front());
+  FailureOr<Value> interface = lowerVirtualInterfaceBase(clockingVariable);
   FailureOr<Type> elementType = getNormalizedSemanticType(clockingVariable);
   if (failed(interface) || failed(elementType))
     return failure();
@@ -6593,6 +6602,14 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
     semantic::SVAssignmentExpressionOp assignment, Operation *control,
     bool nonblocking) {
   Location location = getSemanticLocation(destination);
+  FailureOr<std::optional<int64_t>> receiverGroup =
+      cacheModportReceiver(destination);
+  if (failed(receiverGroup))
+    return failure();
+  llvm::scope_exit releaseReceiver([&] {
+    if (*receiverGroup)
+      modportReceivers.erase(**receiverGroup);
+  });
   ArrayRef<int64_t> withFlags = destination.getStreamWithFlags();
   SmallVector<Operation *> inventory = getChildren(destination);
   size_t withCount = llvm::count(withFlags, int64_t{1});
