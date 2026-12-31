@@ -4612,14 +4612,11 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
               ->second.referenceCount;
       return TALOS_RT_OK;
     }
-    EventState &eventState = context->events[stableID];
-    if (++eventState.generation == 0)
-      eventState.generation = 1;
-    eventState.lastTriggeredTime = context->schedulerTime;
+    bool begins = context->events[stableID].trigger(context->schedulerTime);
     if (!talos_rt_notify_event_order_waiters_unlocked(context, stableID))
       return context->schedulerStatus == TALOS_RT_OK ? TALOS_RT_INVALID_DESIGN
                                                      : context->schedulerStatus;
-    if (!talos_rt_notify_observer_event_unlocked(context, stableID))
+    if (!talos_rt_notify_observer_event_unlocked(context, stableID, begins))
       return context->schedulerStatus == TALOS_RT_OK ? TALOS_RT_INVALID_DESIGN
                                                      : context->schedulerStatus;
     if (++context->schedulerEpoch == 0)

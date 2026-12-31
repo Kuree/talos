@@ -5567,13 +5567,10 @@ extern "C" void talos_rt_v1_scheduler_event_after(talos_rt_context *context,
               ->second.referenceCount;
       return;
     }
-    EventState &event = context->events[stableID];
-    if (++event.generation == 0)
-      event.generation = 1;
-    event.lastTriggeredTime = context->schedulerTime;
+    bool begins = context->events[stableID].trigger(context->schedulerTime);
     if (!talos_rt_notify_event_order_waiters_unlocked(context, stableID))
       return;
-    if (!talos_rt_notify_observer_event_unlocked(context, stableID))
+    if (!talos_rt_notify_observer_event_unlocked(context, stableID, begins))
       return;
     if (++context->schedulerEpoch == 0)
       context->schedulerEpoch = 1;

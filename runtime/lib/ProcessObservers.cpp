@@ -1369,13 +1369,16 @@ bool talos_rt_evaluate_computed_waiters_unlocked(talos_rt_context *context,
 }
 
 bool talos_rt_notify_observer_event_unlocked(talos_rt_context *context,
-                                             uint64_t stableID) {
+                                             uint64_t stableID,
+                                             bool beginsState) {
   if (!talos_rt_evaluate_computed_waiters_unlocked(
           context, TALOS_RT_OBSERVER_DEPENDENCY_EVENT, stableID, 1) ||
       !talos_rt_evaluate_covergroup_event_clock_events_unlocked(context,
                                                                 stableID))
     return false;
-  if (context->eventWatchTokens.empty())
+  // The watches below follow e.triggered. Another trigger in the same time
+  // step does not change it (IEEE 1800-2023 15.5.3).
+  if (!beginsState || context->eventWatchTokens.empty())
     return true;
   auto watched = context->eventWatchTokens.find(stableID);
   if (watched == context->eventWatchTokens.end())

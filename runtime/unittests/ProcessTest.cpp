@@ -2808,6 +2808,36 @@ TEST(RuntimeInternals, ComputedOverrideFollowsEventExpiry) {
   talos_rt_v1_context_destroy(context);
 }
 
+// The triggered state of an event lasts until the end of the time step (IEEE
+// 1800-2023 15.5.3), so only the first trigger changes it for its readers.
+TEST(RuntimeInternals, SecondTriggerInATimeStepWakesNoReaderOfTheState) {
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  context->eventWatchTokens[12] = 41;
+  context->eventWatchTokenEvents[41] = 12;
+  struct {
+    talos_rt_wait_record_v1 wait;
+    std::array<talos_rt_wait_entry_v1, 1> entries;
+  } record{{TALOS_RT_VERSION, TALOS_RT_SUSPEND_CHANGE, 0, 1, 0, 0},
+           {{{41, TALOS_RT_WAIT_EDGE_CHANGE, TALOS_RT_WAIT_WIDTH_MANAGED}}}};
+  auto triggerWakesReader = [&] {
+    std::vector<std::unique_ptr<SignalSubscription>> subscriptions;
+    std::unique_ptr<SignalWaitLatch> latch;
+    EXPECT_TRUE(talos_rt_register_signal_wait_unlocked(
+        context, &record.wait, subscriptions, latch, 7, false));
+    bool begins = context->events[12].trigger(context->schedulerTime);
+    EXPECT_TRUE(talos_rt_notify_observer_event_unlocked(context, 12, begins));
+    bool woken = latch->triggered;
+    talos_rt_unregister_signal_wait_unlocked(context, subscriptions);
+    return woken;
+  };
+  EXPECT_TRUE(triggerWakesReader());
+  EXPECT_FALSE(triggerWakesReader());
+  ++context->schedulerTime;
+  EXPECT_TRUE(triggerWakesReader());
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(RuntimeInternals, NestedWaitTakesOnlyItsOwnManagedReads) {
   talos_rt_context *context = nullptr;
   ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);

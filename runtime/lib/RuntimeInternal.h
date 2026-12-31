@@ -1215,6 +1215,17 @@ struct EventState {
   uint64_t generation = 0;
   uint64_t lastTriggeredTime = 0;
   bool expirationPending = false;
+
+  /// Records a trigger at `time`. Returns whether it begins the triggered
+  /// state, which then lasts for the rest of the time step (IEEE 1800-2023
+  /// 15.5.3).
+  bool trigger(uint64_t time) {
+    bool begins = generation == 0 || lastTriggeredTime != time;
+    if (++generation == 0)
+      generation = 1;
+    lastTriggeredTime = time;
+    return begins;
+  }
 };
 
 struct InertialDriverSite {
@@ -7234,7 +7245,8 @@ bool talos_rt_notify_managed_waiters_unlocked(talos_rt_context *context,
                                               uint64_t token,
                                               bool urgent = false);
 bool talos_rt_notify_observer_event_unlocked(talos_rt_context *context,
-                                             uint64_t stableID);
+                                             uint64_t stableID,
+                                             bool beginsState);
 /// Evaluates the computed waits that read functional coverage, where `status`
 /// tells that a change of it succeeded. Returns `status` or a new error.
 talos_rt_status talos_rt_publish_coverage(talos_rt_context *context,

@@ -5290,15 +5290,14 @@ talos_rt_status runPreponedHooks(talos_rt_context *context,
   if (!(context->preponedSlotHooks & kPreponedObserverSlotHook))
     return TALOS_RT_OK;
   TALOS_RT_TRY {
-    EventState &event = context->events[TALOS_RT_STABLE_HANDLE_PREPONED_EVENT];
-    if (++event.generation == 0)
-      event.generation = 1;
-    event.lastTriggeredTime = context->schedulerTime;
+    bool begins =
+        context->events[TALOS_RT_STABLE_HANDLE_PREPONED_EVENT].trigger(
+            context->schedulerTime);
     if (!talos_rt_notify_event_order_waiters_unlocked(
             context, TALOS_RT_STABLE_HANDLE_PREPONED_EVENT))
       return context->schedulerStatus;
     if (!talos_rt_notify_observer_event_unlocked(
-            context, TALOS_RT_STABLE_HANDLE_PREPONED_EVENT))
+            context, TALOS_RT_STABLE_HANDLE_PREPONED_EVENT, begins))
       return context->schedulerStatus;
     if (++context->schedulerEpoch == 0)
       context->schedulerEpoch = 1;
@@ -10115,14 +10114,12 @@ talos_rt_status runScheduler(talos_rt_context *context,
                   context->scheduledDesignEvents[eventIndex]
                       .retainedAutomaticID;
               queues.events.consume();
-              EventState &event = context->events[stableID];
-              if (++event.generation == 0)
-                event.generation = 1;
-              event.lastTriggeredTime = context->schedulerTime;
-              bool notified =
-                  talos_rt_notify_event_order_waiters_unlocked(context,
-                                                               stableID) &&
-                  talos_rt_notify_observer_event_unlocked(context, stableID);
+              bool begins =
+                  context->events[stableID].trigger(context->schedulerTime);
+              bool notified = talos_rt_notify_event_order_waiters_unlocked(
+                                  context, stableID) &&
+                              talos_rt_notify_observer_event_unlocked(
+                                  context, stableID, begins);
               if (retainedAutomaticID != 0) {
                 auto found =
                     context->nativeAutomaticStates.find(retainedAutomaticID);
@@ -10150,14 +10147,12 @@ talos_rt_status runScheduler(talos_rt_context *context,
                 return TALOS_RT_INVALID_DESIGN;
               pending->second.scheduled = false;
               replaceable->calendar.erase(replaceableEvent);
-              EventState &event = context->events[scheduled.stableID];
-              if (++event.generation == 0)
-                event.generation = 1;
-              event.lastTriggeredTime = context->schedulerTime;
+              bool begins = context->events[scheduled.stableID].trigger(
+                  context->schedulerTime);
               if (!talos_rt_notify_event_order_waiters_unlocked(
                       context, scheduled.stableID) ||
-                  !talos_rt_notify_observer_event_unlocked(context,
-                                                           scheduled.stableID))
+                  !talos_rt_notify_observer_event_unlocked(
+                      context, scheduled.stableID, begins))
                 return context->schedulerStatus;
               eventTriggered = true;
             } else {
