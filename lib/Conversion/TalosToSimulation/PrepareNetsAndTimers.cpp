@@ -771,6 +771,8 @@ void DesignPreparation::materializeNetsAndTimers() {
           helperBuilder.getNamedAttr(
               "code_unit_id", helperBuilder.getI64IntegerAttr(helperCodeUnit)),
           helperBuilder.getNamedAttr("internal", helperBuilder.getUnitAttr()),
+          ::talos::schedule::named<::talos::schedule::Field::DetachedRandom>(
+              helperBuilder.getUnitAttr()),
           sim::named<sim::metadata::SkewDeadlineHelper>(
               helperBuilder.getUnitAttr()),
           helperBuilder.getNamedAttr(
@@ -863,6 +865,8 @@ void DesignPreparation::materializeNetsAndTimers() {
       Type valueType = terminal.source.type;
       SmallVector<NamedAttribute> commonAttrs{
           helperBuilder.getNamedAttr("internal", helperBuilder.getUnitAttr()),
+          ::talos::schedule::named<::talos::schedule::Field::DetachedRandom>(
+              helperBuilder.getUnitAttr()),
           helperBuilder.getNamedAttr(
               "home_region",
               sim::EventRegionAttr::get(context, sim::EventRegion::Active)),

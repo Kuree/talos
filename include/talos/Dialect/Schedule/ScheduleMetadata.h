@@ -144,6 +144,7 @@ inline bool pinsOperationBoundary(Field field) {
   case Field::InheritHome:
   case Field::PrimeOnSpawn:
   case Field::DetachedControls:
+  case Field::DetachedRandom:
   case Field::PrioritySignalResume:
   case Field::ProgramOwnerId:
   case Field::ConcurrentCancel:

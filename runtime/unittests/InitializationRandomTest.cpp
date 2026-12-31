@@ -58,11 +58,11 @@ protected:
     EXPECT_EQ(talos_rt_v1_random_next(context, &value), TALOS_RT_OK);
     return value;
   }
-  size_t add() {
+  size_t add(uint32_t flags = 0) {
     talos_rt_process_instance_v1 *instance = nullptr;
     EXPECT_EQ(talos_rt_v1_process_instance_create(&descriptor, &instance),
               TALOS_RT_OK);
-    EXPECT_EQ(talos_rt_v1_scheduler_add_planned(context, instance, 0, 0,
+    EXPECT_EQ(talos_rt_v1_scheduler_add_planned(context, instance, flags, 0,
                                                 nullptr, nullptr, 0),
               TALOS_RT_OK);
     return context->scheduledProcesses.size() - 1;
@@ -328,6 +328,86 @@ TEST_F(InitializationRandomTest, MalformedBindingsDoNotChangeTheActiveStream) {
   uint64_t b = enter(1);
   EXPECT_NE(a, b);
   leave(b);
+}
+
+TEST_F(InitializationRandomTest,
+       DetachedProcessesDoNotAdvanceSpawnerOrScopeStreams) {
+  // Dynamic internal spawns must leave the parent thread's generator untouched
+  // while still seeding the internal child deterministically (18.14.1).
+  uint64_t a = enter(10);
+  size_t parent = add();
+  auto parentInitial = context->scheduledProcesses[parent].random;
+  context->activeLogicalProcessToken =
+      context->scheduledProcesses[parent].token |
+      TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG;
+  context->activeRandom = nullptr;
+
+  size_t detachedControls = add(TALOS_RT_SCHEDULE_DETACHED_CONTROLS);
+  same(context->scheduledProcesses[parent].random, parentInitial);
+  EXPECT_EQ(context->scheduledProcesses[detachedControls].parent, 0u);
+  EXPECT_TRUE(context->scheduledProcesses[detachedControls].detachedRandom);
+
+  size_t detachedRandom = add(TALOS_RT_SCHEDULE_DETACHED_RANDOM);
+  same(context->scheduledProcesses[parent].random, parentInitial);
+  EXPECT_EQ(context->scheduledProcesses[detachedRandom].parent,
+            context->activeLogicalProcessToken);
+  EXPECT_TRUE(context->scheduledProcesses[detachedRandom].detachedRandom);
+  same(context->scheduledProcesses[detachedControls].random,
+       context->scheduledProcesses[detachedRandom].random);
+
+  // An ordinary forked child must still advance the parent and receive a
+  // different stream from the detached internal children.
+  size_t realChild = add();
+  EXPECT_NE(context->scheduledProcesses[parent].random.state,
+            parentInitial.state);
+  EXPECT_NE(context->scheduledProcesses[realChild].random.increment,
+            context->scheduledProcesses[detachedRandom].random.increment);
+
+  context->activeLogicalProcessToken = 0;
+  context->activeRandom = &context->initializationRandomScopes->streams.at(10);
+  leave(a);
+
+  // Detached root helpers must not shift subsequent static process seeds,
+  // either on initial registration or on context reseeding.
+  uint64_t s1 = enter(30);
+  size_t detachedRoot = add(TALOS_RT_SCHEDULE_DETACHED_RANDOM);
+  size_t firstRoot = add();
+  auto firstInitial = context->scheduledProcesses[firstRoot].random;
+  leave(s1);
+
+  uint64_t s2 = enter(40);
+  size_t cleanRoot = add();
+  same(context->scheduledProcesses[cleanRoot].random, firstInitial);
+  leave(s2);
+
+  // Include a detached bytecode root before a normal bytecode root and verify
+  // context reseeding keeps both scopes aligned.
+  context->scheduledDesignTasks.emplace_back();
+  auto &detachedTask = context->scheduledDesignTasks.back();
+  detachedTask.id = 1;
+  detachedTask.initializationRandomScope = 30;
+  detachedTask.detachedRandom = true;
+  detachedTask.insertionSequence = context->nextProcessInsertionSequence++;
+
+  context->scheduledDesignTasks.emplace_back();
+  auto &normalTask1 = context->scheduledDesignTasks.back();
+  normalTask1.id = 2;
+  normalTask1.initializationRandomScope = 30;
+  normalTask1.insertionSequence = context->nextProcessInsertionSequence++;
+
+  context->scheduledDesignTasks.emplace_back();
+  auto &normalTask2 = context->scheduledDesignTasks.back();
+  normalTask2.id = 3;
+  normalTask2.initializationRandomScope = 40;
+  normalTask2.insertionSequence = context->nextProcessInsertionSequence++;
+
+  ASSERT_EQ(talos_rt_v1_context_seed(context, 4321), TALOS_RT_OK);
+  same(context->scheduledProcesses[firstRoot].random,
+       context->scheduledProcesses[cleanRoot].random);
+  same(context->scheduledDesignTasks[1].random,
+       context->scheduledDesignTasks[2].random);
+  EXPECT_NE(context->scheduledProcesses[detachedRoot].random.increment,
+            context->scheduledProcesses[firstRoot].random.increment);
 }
 
 } // namespace

@@ -792,6 +792,7 @@ struct Lowering {
     SmallVector<NamedAttribute> attrs{
         builder.getNamedAttr("code_unit_id", builder.getI64IntegerAttr(id)),
         builder.getNamedAttr("internal", builder.getUnitAttr()),
+        schedule::named<schedule::Field::DetachedRandom>(builder.getUnitAttr()),
         sim::named<sim::metadata::HierarchicalName>(
             builder.getStringAttr(name))};
     SmallVector<DictionaryAttr> args;

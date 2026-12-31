@@ -8687,6 +8687,8 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
       // Arm before the next statement can produce a pulse.
       schedule::set<schedule::Field::PrimeOnSpawn>(evaluator,
                                                    builder.getUnitAttr());
+      schedule::set<schedule::Field::DetachedRandom>(evaluator,
+                                                     builder.getUnitAttr());
       Block &entry = evaluator.getBody().front();
       Block *update = new Block();
       evaluator.getBody().push_back(update);

@@ -439,6 +439,8 @@ void TalosSimArmEventCombinationalPass::runOnOperation() {
     design.getBody().front().getOperations().insertAfter(
         Block::iterator(function), arming);
     schedule::set<schedule::Field::ArmingCopy>(arming, UnitAttr::get(context));
+    schedule::set<schedule::Field::DetachedRandom>(arming,
+                                                   UnitAttr::get(context));
 
     // A design-storage capture, like the block's other variables.
     DictionaryAttr armedAttrs = builder.getDictionaryAttr(

@@ -1261,6 +1261,8 @@ materializeSampledWakeups(sim::SimDesignOp design, sim::SimFuncOp root,
             "code_unit_id", declarationBuilder.getI64IntegerAttr(unitID)),
         declarationBuilder.getNamedAttr("internal",
                                         declarationBuilder.getUnitAttr()),
+        ::talos::schedule::named<::talos::schedule::Field::DetachedRandom>(
+            declarationBuilder.getUnitAttr()),
         declarationBuilder.getNamedAttr(
             "home_region",
             sim::EventRegionAttr::get(context, sim::EventRegion::Active)),

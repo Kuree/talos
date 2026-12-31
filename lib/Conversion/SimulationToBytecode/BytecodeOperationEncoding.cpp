@@ -332,6 +332,10 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
              callee.function)
              ? TALOS_RT_INTRINSIC_SPAWN_DETACHED_CONTROLS
              : 0) |
+        (::talos::schedule::has<::talos::schedule::Field::DetachedRandom>(
+             callee.function)
+             ? TALOS_RT_INTRINSIC_SPAWN_DETACHED_RANDOM
+             : 0) |
         (primeOnSpawn ? TALOS_RT_INTRINSIC_SPAWN_PRIME : 0) |
         (prioritySignalResume ? TALOS_RT_INTRINSIC_SPAWN_PRIORITY_SIGNAL : 0) |
         (programOwner ? TALOS_RT_INTRINSIC_SPAWN_PROGRAM : 0);

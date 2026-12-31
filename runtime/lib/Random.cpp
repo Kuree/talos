@@ -158,6 +158,21 @@ processRandomStateUnlocked(talos_rt_context *context, uint64_t logicalProcess) {
   return talos_rt_process_random_state_unlocked(context, logicalProcess);
 }
 
+namespace {
+
+void splitDetachedFrom(const talos_rt_random_state_v1 &parent,
+                       talos_rt_random_state_v1 &child) {
+  // Compiler-internal processes must not advance the spawner's generator
+  // (IEEE 1800-2023 18.14.1). Seed them deterministically from a copy of the
+  // spawner's state on a distinct stream sequence.
+  talos_rt_random_state_v1 copy = parent;
+  uint64_t seed = next64(copy);
+  uint64_t sequence = next64(copy) ^ UINT64_C(0x9e3779b97f4a7c15);
+  talos_rt_v1_random_state_seed(&child, seed, sequence);
+}
+
+} // namespace
+
 void talos_rt_random_split_unlocked(talos_rt_context *context,
                                     talos_rt_random_state_v1 &child) {
   talos_rt_random_state_v1 *parent =
@@ -165,6 +180,13 @@ void talos_rt_random_split_unlocked(talos_rt_context *context,
   uint64_t seed = next64(*parent);
   uint64_t sequence = next64(*parent);
   talos_rt_v1_random_state_seed(&child, seed, sequence);
+}
+
+void talos_rt_random_split_detached_unlocked(talos_rt_context *context,
+                                             talos_rt_random_state_v1 &child) {
+  talos_rt_random_state_v1 *parent =
+      talos_rt_random_active_state_unlocked(context);
+  splitDetachedFrom(*parent, child);
 }
 
 uint64_t
@@ -183,6 +205,15 @@ void talos_rt_random_split_initialization_unlocked(
   uint64_t seed = next64(parent);
   uint64_t sequence = next64(parent);
   talos_rt_v1_random_state_seed(&child, seed, sequence);
+}
+
+void talos_rt_random_split_initialization_detached_unlocked(
+    talos_rt_context *context, uint64_t scope,
+    talos_rt_random_state_v1 &child) {
+  const auto &parent =
+      scope ? context->initializationRandomScopes->streams.at(scope)
+            : context->random;
+  splitDetachedFrom(parent, child);
 }
 
 extern "C" talos_rt_status talos_rt_v1_random_initialization_enter(

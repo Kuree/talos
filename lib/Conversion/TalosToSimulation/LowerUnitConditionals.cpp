@@ -624,6 +624,8 @@ LogicalResult UnitLowering::lowerImmediateAssertion(
       sim::remove<sim::metadata::ForkCodeUnitId>(action);
     if (failed(callback))
       return failure();
+    ::talos::schedule::set<::talos::schedule::Field::DetachedRandom>(
+        callback->first, builder.getUnitAttr());
     sim::SimSpawnOp::create(builder, getSemanticLocation(action),
                             callback->first.getSymNameAttr(), callback->second,
                             ArrayAttr{}, ArrayAttr{});
@@ -651,6 +653,8 @@ LogicalResult UnitLowering::lowerImmediateAssertion(
       sim::remove<sim::metadata::ForkCodeUnitId>(op);
     if (failed(callback))
       return failure();
+    ::talos::schedule::set<::talos::schedule::Field::DetachedRandom>(
+        callback->first, builder.getUnitAttr());
     sim::SimSpawnOp::create(builder, location, callback->first.getSymNameAttr(),
                             callback->second, ArrayAttr{}, ArrayAttr{});
     return success();

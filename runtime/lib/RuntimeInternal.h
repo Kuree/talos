@@ -724,7 +724,7 @@ inline bool talos_rt_decode_schedule_flags(uint32_t flags, uint32_t &phase,
       TALOS_RT_SCHEDULE_FINAL | TALOS_RT_SCHEDULE_HOME_MASK |
       TALOS_RT_SCHEDULE_INITIAL | TALOS_RT_SCHEDULE_STARTUP |
       TALOS_RT_SCHEDULE_DETACHED_CONTROLS | TALOS_RT_SCHEDULE_PRIORITY_SIGNAL |
-      TALOS_RT_SCHEDULE_ROOT;
+      TALOS_RT_SCHEDULE_ROOT | TALOS_RT_SCHEDULE_DETACHED_RANDOM;
   if ((flags & ~known) != 0)
     return false;
   phase = (flags & TALOS_RT_SCHEDULE_FINAL) != 0 ? 1u : 0u;
@@ -1045,6 +1045,7 @@ struct ScheduledProcess {
   bool initialProcess = false;
   bool startupProcess = false;
   bool rootProcess = false;
+  bool detachedRandom = false;
   bool explicitlySuspended = false;
   bool computedObserverWaitRegistered = false;
   // The process is in talos_rt_context::monitorWaiters.
@@ -1910,6 +1911,7 @@ struct ScheduledDesignTask {
   bool waitOrderReady = false;
   bool waitOrderFailed = false;
   bool startupProcess = false;
+  bool detachedRandom = false;
   bool prioritySignal = false;
   bool explicitlySuspended = false;
   bool computedObserverWaitRegistered = false;
@@ -5650,9 +5652,13 @@ talos_rt_process_random_state_unlocked(talos_rt_context *context,
                                        uint64_t logicalProcess);
 void talos_rt_random_split_unlocked(talos_rt_context *context,
                                     talos_rt_random_state_v1 &child);
+void talos_rt_random_split_detached_unlocked(talos_rt_context *context,
+                                             talos_rt_random_state_v1 &child);
 uint64_t
 talos_rt_random_initialization_scope_unlocked(talos_rt_context *context);
 void talos_rt_random_split_initialization_unlocked(
+    talos_rt_context *context, uint64_t scope, talos_rt_random_state_v1 &child);
+void talos_rt_random_split_initialization_detached_unlocked(
     talos_rt_context *context, uint64_t scope, talos_rt_random_state_v1 &child);
 void talos_rt_random_seed_context_unlocked(talos_rt_context *context,
                                            uint64_t seed);

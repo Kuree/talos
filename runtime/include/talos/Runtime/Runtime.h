@@ -539,15 +539,19 @@ enum {
 // process's event region or make its initial activation urgent.
 #define TALOS_RT_SCHEDULE_PRIORITY_SIGNAL (UINT32_C(1) << 7)
 #define TALOS_RT_SCHEDULE_ROOT (UINT32_C(1) << 8)
+// Compiler-internal process: seed its RNG from a copy of the spawner's state
+// without advancing the spawner's generator (IEEE 1800-2023 18.14.1).
+#define TALOS_RT_SCHEDULE_DETACHED_RANDOM (UINT32_C(1) << 9)
 
-// The bytecode SPAWN intrinsic uses its four high flag bits for scheduler
+// The bytecode SPAWN intrinsic uses its high flag bits for scheduler
 // classifications and the remaining bits for the callee function index.
 #define TALOS_RT_INTRINSIC_SPAWN_STARTUP (UINT32_C(1) << 31)
 #define TALOS_RT_INTRINSIC_SPAWN_DETACHED_CONTROLS (UINT32_C(1) << 30)
 #define TALOS_RT_INTRINSIC_SPAWN_PRIORITY_SIGNAL (UINT32_C(1) << 29)
 #define TALOS_RT_INTRINSIC_SPAWN_PRIME (UINT32_C(1) << 28)
 #define TALOS_RT_INTRINSIC_SPAWN_PROGRAM (UINT32_C(1) << 27)
-#define TALOS_RT_INTRINSIC_SPAWN_FUNCTION_MASK UINT32_C(0x07ffffff)
+#define TALOS_RT_INTRINSIC_SPAWN_DETACHED_RANDOM (UINT32_C(1) << 26)
+#define TALOS_RT_INTRINSIC_SPAWN_FUNCTION_MASK UINT32_C(0x03ffffff)
 
 // Serialized design-bytecode function flags. Process functions encode their
 // canonical frame size shifted left by one. Bits 60-62 encode the executable

@@ -453,6 +453,10 @@ def NativeTimeZeroActivation : ScheduleField<"NativeTimeZeroActivation", "schedu
 def InheritHome : ScheduleField<"InheritHome", "schedule.inherit_home", "::mlir::UnitAttr">;
 def PrimeOnSpawn : ScheduleField<"PrimeOnSpawn", "schedule.prime_on_spawn", "::mlir::UnitAttr">;
 def DetachedControls : ScheduleField<"DetachedControls", "schedule.detached_controls", "::mlir::UnitAttr">;
+// Compiler-internal process that still inherits parent/control lifetime
+// (unlike DetachedControls), but must not advance the spawner's RNG
+// (IEEE 1800-2023 18.14.1).
+def DetachedRandom : ScheduleField<"DetachedRandom", "schedule.detached_random", "::mlir::UnitAttr">;
 def PrioritySignalResume : ScheduleField<"PrioritySignalResume", "schedule.priority_signal_resume", "::mlir::UnitAttr">;
 def ProgramOwnerId : ScheduleField<"ProgramOwnerId", "schedule.program_owner_id", "::mlir::IntegerAttr">;
 def ConcurrentCancel : ScheduleField<"ConcurrentCancel", "schedule.concurrent_cancel", "::mlir::UnitAttr">;

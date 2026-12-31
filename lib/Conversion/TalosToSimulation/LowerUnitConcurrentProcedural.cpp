@@ -312,6 +312,8 @@ LogicalResult ConcurrentAssertionLowering::lowerExpect() {
     return failure();
   dropCarriedVPILocals(monitor->first);
   sim::mark<sim::metadata::ExpectMonitorActor>(monitor->first);
+  ::talos::schedule::set<::talos::schedule::Field::DetachedRandom>(
+      monitor->first, builder.getUnitAttr());
   Value monitorProcess = sim::SimSpawnOp::create(
       builder, location, monitor->first.getSymNameAttr(), monitor->second,
       ArrayAttr{}, ArrayAttr{});

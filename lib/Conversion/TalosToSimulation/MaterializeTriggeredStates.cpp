@@ -16,6 +16,7 @@
 #include "LowerUnit.h"
 #include "talos/Analysis/SimulationEffectAnalysis.h"
 #include "talos/Conversion/TalosToSimulation.h"
+#include "talos/Dialect/Schedule/ScheduleFields.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlow.h"
@@ -444,6 +445,8 @@ private:
         functionsEnd.getNamedAttr("code_unit_id",
                                   functionsEnd.getI64IntegerAttr(unitID)),
         functionsEnd.getNamedAttr("internal", functionsEnd.getUnitAttr()),
+        schedule::named<schedule::Field::DetachedRandom>(
+            functionsEnd.getUnitAttr()),
         functionsEnd.getNamedAttr(
             "home_region",
             sim::EventRegionAttr::get(context, sim::EventRegion::Active)),

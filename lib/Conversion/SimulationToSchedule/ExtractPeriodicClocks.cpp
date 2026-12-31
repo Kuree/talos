@@ -648,8 +648,11 @@ void TalosSimExtractPeriodicClocksPass::extractClocks(sim::SimDesignOp design,
       ++nextCodeUnit;
     uint64_t codeUnit = nextCodeUnit++;
     std::string name = "__talos_periodic_tick_" + std::to_string(codeUnit);
-    SmallVector<NamedAttribute> attrs{builder.getNamedAttr(
-        "code_unit_id", builder.getI64IntegerAttr(codeUnit))};
+    SmallVector<NamedAttribute> attrs{
+        builder.getNamedAttr("code_unit_id",
+                             builder.getI64IntegerAttr(codeUnit)),
+        schedule::named<schedule::Field::DetachedRandom>(
+            builder.getUnitAttr())};
     DictionaryAttr contextAttrs = builder.getDictionaryAttr(
         {sim::named<sim::metadata::CaptureKind>(sim::CaptureKindAttr::get(
             builder.getContext(), sim::CaptureKind::Context))});
@@ -703,18 +706,11 @@ void TalosSimExtractPeriodicClocksPass::extractClocks(sim::SimDesignOp design,
     Value zero = arith::ConstantIntOp::create(builder, loc, 0, 1);
     sim::SimRefStoreOp::create(builder, loc, zero, ref);
     // Splitting the timing helper's RNG must not change the subsequent
-    // source processes' initialization seeds (18.14.1).
-    sim::SimRandomStateOp saved;
-    if (readable)
-      saved = sim::SimRandomStateOp::create(builder, loc,
-                                            spawn.getOperands().front());
+    // source processes' initialization seeds (18.14.1): tick carries
+    // schedule.detached_random so the runtime seeds it from a copy.
     sim::SimSpawnOp::create(builder, loc, tick.getSymNameAttr(),
                             ValueRange{spawn.getOperands().front(), ref},
                             ArrayAttr{}, ArrayAttr{});
-    if (saved)
-      sim::SimRandomSetStateOp::create(builder, loc,
-                                       spawn.getOperands().front(),
-                                       saved.getState(), saved.getIncrement());
     if (failed(function.insertArgument(entry.getNumArguments(), referenceType,
                                        refAttrs, loc))) {
       signalPassFailure();

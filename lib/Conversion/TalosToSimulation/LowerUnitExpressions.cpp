@@ -3195,6 +3195,8 @@ FailureOr<Value> UnitLowering::lowerClockingInputSample(
           outlineBuilder.getNamedAttr(
               "code_unit_id", outlineBuilder.getI64IntegerAttr(commitID)),
           outlineBuilder.getNamedAttr("internal", outlineBuilder.getUnitAttr()),
+          ::talos::schedule::named<::talos::schedule::Field::DetachedRandom>(
+              outlineBuilder.getUnitAttr()),
           outlineBuilder.getNamedAttr(
               "home_region",
               sim::EventRegionAttr::get(context, sim::EventRegion::Active)),
@@ -3269,6 +3271,8 @@ FailureOr<Value> UnitLowering::lowerClockingInputSample(
       }
       SmallVector<NamedAttribute> monitorAttrs{
           outlineBuilder.getNamedAttr("internal", outlineBuilder.getUnitAttr()),
+          ::talos::schedule::named<::talos::schedule::Field::DetachedRandom>(
+              outlineBuilder.getUnitAttr()),
           outlineBuilder.getNamedAttr(
               "home_region",
               sim::EventRegionAttr::get(context, sim::EventRegion::Active)),

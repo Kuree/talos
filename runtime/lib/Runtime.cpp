@@ -201,6 +201,7 @@ void seedContextUnlocked(talos_rt_context *context, uint64_t seed) {
   struct RootStream {
     uint64_t sequence;
     uint64_t initializationScope;
+    bool detachedRandom;
     talos_rt_random_state_v1 *state;
   };
   std::vector<RootStream> roots;
@@ -209,11 +210,12 @@ void seedContextUnlocked(talos_rt_context *context, uint64_t seed) {
   for (ScheduledProcess &process : context->scheduledProcesses)
     if (process.parent == 0 && !process.started)
       roots.push_back({process.insertionSequence,
-                       process.initializationRandomScope, &process.random});
+                       process.initializationRandomScope,
+                       process.detachedRandom, &process.random});
   for (ScheduledDesignTask &task : context->scheduledDesignTasks)
     if (task.parent == 0 && !task.started)
       roots.push_back({task.insertionSequence, task.initializationRandomScope,
-                       &task.random});
+                       task.detachedRandom, &task.random});
   std::sort(roots.begin(), roots.end(),
             [](const RootStream &left, const RootStream &right) {
               return left.sequence < right.sequence;
@@ -225,9 +227,14 @@ void seedContextUnlocked(talos_rt_context *context, uint64_t seed) {
     for (auto &[scope, state] : context->initializationRandomScopes->streams)
       talos_rt_v1_random_state_seed(&state, seed,
                                     TALOS_RT_RANDOM_DEFAULT_INCREMENT >> 1);
-  for (RootStream root : roots)
-    talos_rt_random_split_initialization_unlocked(
-        context, root.initializationScope, *root.state);
+  for (RootStream root : roots) {
+    if (root.detachedRandom)
+      talos_rt_random_split_initialization_detached_unlocked(
+          context, root.initializationScope, *root.state);
+    else
+      talos_rt_random_split_initialization_unlocked(
+          context, root.initializationScope, *root.state);
+  }
 }
 
 talos_rt_status mapCoverageStatus(talos::coverage::Status status) {

@@ -20056,6 +20056,118 @@ TEST(DesignBytecode, SpawnRetainsStableAutomaticHandlesAndReclaimsTaskState) {
   talos_rt_v1_context_destroy(context);
 }
 
+TEST(DesignBytecode, DetachedBytecodeSpawnsDoNotAdvanceParentRandomStream) {
+  auto runSpawnFlags = [](uint32_t spawnFlags,
+                          talos_rt_random_state_v1 &parentBefore,
+                          talos_rt_random_state_v1 &parentAfter,
+                          talos_rt_random_state_v1 &childInitial) {
+    std::vector<uint8_t> bytecode = makeAutomaticSpawnBytecode(0);
+    size_t intrinsicOffset = get64(bytecode, 136);
+    put32(bytecode, intrinsicOffset + 12, 1u | spawnFlags);
+    put64(bytecode, 32, imageChecksum(bytecode));
+
+    talos_rt_execution_descriptor_v1 execution{TALOS_RT_VERSION,
+                                               TALOS_RT_EXECUTION_HAS_BYTECODE,
+                                               0,
+                                               bytecode.data(),
+                                               bytecode.size(),
+                                               nullptr,
+                                               0,
+                                               65,
+                                               imageChecksum(bytecode),
+                                               nullptr,
+                                               0,
+                                               0,
+                                               0,
+                                               nullptr,
+                                               0,
+                                               nullptr,
+                                               0};
+    talos_rt_design_bytecode_entry_v1 entry{&execution, 0, 0};
+    std::array<uint32_t, 1> continuations{{0}};
+    talos_rt_frame_layout_v1 layout{
+        TALOS_RT_VERSION, 0, 8, 8, nullptr, 0, 1, continuations.data(), 0};
+    layout.checksum = frameChecksum(layout);
+    talos_rt_process_descriptor_v1 descriptor{
+        {TALOS_RT_DESCRIPTOR_PROCESS, 0, 72},
+        TALOS_RT_VERSION,
+        0,
+        TALOS_RT_TIER_MASK_BYTECODE,
+        0,
+        &layout,
+        nullptr,
+        nullptr,
+        nullptr,
+        nullptr,
+        &execution,
+        &entry};
+
+    talos_rt_context *context = nullptr;
+    ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+              TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_context_seed(context, 777), TALOS_RT_OK);
+    std::array<uint8_t, 9> initial{};
+    uint64_t automatic = UINT64_MAX;
+    ASSERT_EQ(talos_rt_v1_native_state_alloc(context, 65, initial.data(),
+                                             initial.data(), &automatic),
+              TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_native_state_retain(context, automatic), TALOS_RT_OK);
+
+    talos_rt_process_instance_v1 *instance = nullptr;
+    ASSERT_EQ(talos_rt_v1_process_instance_create(&descriptor, &instance),
+              TALOS_RT_OK);
+    void *frame = nullptr;
+    uint64_t frameSize = 0;
+    ASSERT_EQ(talos_rt_v1_process_instance_frame(instance, &frame, &frameSize),
+              TALOS_RT_OK);
+    std::memcpy(frame, &automatic, sizeof(automatic));
+    ASSERT_EQ(talos_rt_v1_scheduler_add(context, instance, 0), TALOS_RT_OK);
+    ASSERT_EQ(context->scheduledProcesses.size(), 1u);
+    uint64_t parentToken = context->scheduledProcesses[0].token;
+    parentBefore = context->scheduledProcesses[0].random;
+    context->exposedProcessHandles.insert(parentToken |
+                                          TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG);
+    context->exposedProcessHandles.insert(1);
+
+    // Neither process consumes random numbers, so their preserved terminated
+    // states hold the parent's post-spawn state and the child's initial state.
+    ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+    auto *savedParent =
+        context->terminatedNativeProcesses.randomState(parentToken);
+    ASSERT_NE(savedParent, nullptr);
+    parentAfter = *savedParent;
+    auto *savedChild = context->terminatedDesignTasks.randomState(1);
+    ASSERT_NE(savedChild, nullptr);
+    childInitial = *savedChild;
+
+    ASSERT_EQ(talos_rt_v1_native_state_release(context, automatic, 0),
+              TALOS_RT_OK);
+    talos_rt_v1_context_destroy(context);
+  };
+
+  talos_rt_random_state_v1 beforeNormal{}, afterNormal{}, childNormal{};
+  runSpawnFlags(0, beforeNormal, afterNormal, childNormal);
+  EXPECT_NE(afterNormal.state, beforeNormal.state);
+
+  talos_rt_random_state_v1 beforeDetachedControls{}, afterDetachedControls{},
+      childDetachedControls{};
+  runSpawnFlags(TALOS_RT_INTRINSIC_SPAWN_DETACHED_CONTROLS,
+                beforeDetachedControls, afterDetachedControls,
+                childDetachedControls);
+  EXPECT_EQ(afterDetachedControls.state, beforeDetachedControls.state);
+  EXPECT_EQ(afterDetachedControls.increment, beforeDetachedControls.increment);
+  EXPECT_NE(childDetachedControls.increment, childNormal.increment);
+
+  talos_rt_random_state_v1 beforeDetachedRandom{}, afterDetachedRandom{},
+      childDetachedRandom{};
+  runSpawnFlags(TALOS_RT_INTRINSIC_SPAWN_DETACHED_RANDOM, beforeDetachedRandom,
+                afterDetachedRandom, childDetachedRandom);
+  EXPECT_EQ(afterDetachedRandom.state, beforeDetachedRandom.state);
+  EXPECT_EQ(afterDetachedRandom.increment, beforeDetachedRandom.increment);
+  EXPECT_EQ(childDetachedRandom.state, childDetachedControls.state);
+  EXPECT_EQ(childDetachedRandom.increment, childDetachedControls.increment);
+}
+
 void checkEventSpawn(bool inheritHome) {
   std::vector<uint8_t> bytecode = makePreponedEventSpawnBytecode(inheritHome);
   talos_rt_execution_descriptor_v1 execution{TALOS_RT_VERSION,

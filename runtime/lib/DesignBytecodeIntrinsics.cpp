@@ -3739,9 +3739,15 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
       task.programOwner = *owner;
       programRoot = true;
     }
+    task.detachedRandom =
+        (signature.flags & (TALOS_RT_INTRINSIC_SPAWN_DETACHED_CONTROLS |
+                            TALOS_RT_INTRINSIC_SPAWN_DETACHED_RANDOM)) != 0;
     task.initializationRandomScope =
         talos_rt_random_initialization_scope_unlocked(context);
-    talos_rt_random_split_unlocked(context, task.random);
+    if (task.detachedRandom)
+      talos_rt_random_split_detached_unlocked(context, task.random);
+    else
+      talos_rt_random_split_unlocked(context, task.random);
     task.function = function;
     if (countsSlotRuns(context))
       if (talos_rt_status status = talos_rt_note_spawn_unlocked(
