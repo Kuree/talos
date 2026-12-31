@@ -6299,7 +6299,8 @@ TEST_F(ManagedHeapTest,
        ClassAssociativeKeysPreserveIdentityNullAndDerivedObjects) {
   const talos_rt_element_type_v1 wordElement{
       TALOS_RT_VERSION, TALOS_RT_ELEMENT_BITS, 91, 0,       0,
-      sizeof(uint64_t), alignof(uint64_t),     64, nullptr, nullptr};
+      sizeof(uint64_t), alignof(uint64_t),     64, nullptr, nullptr,
+      nullptr};
   talos_rt_object_v1 *objects[2] = {};
   ASSERT_EQ(talos_rt_v1_object_allocate(lane, &nodeDescriptor, &objects[0]),
             TALOS_RT_OK);
@@ -6702,7 +6703,8 @@ TEST_F(ManagedHeapTest, ShallowCopiesContainerPropertiesAsValues) {
   descriptor.layout = &layout;
   const talos_rt_element_type_v1 word{
       TALOS_RT_VERSION, TALOS_RT_ELEMENT_BITS, 93, 0,       0,
-      sizeof(uint64_t), alignof(uint64_t),     64, nullptr, nullptr};
+      sizeof(uint64_t), alignof(uint64_t),     64, nullptr, nullptr,
+      nullptr};
 
   talos_rt_object_v1 *object = nullptr, *child = nullptr, *array = nullptr,
                      *copy = nullptr;

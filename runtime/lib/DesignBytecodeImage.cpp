@@ -1670,8 +1670,12 @@ bool validIntrinsic(const Image &image, const Function &function,
            twoStateBits(input(1), 64) && twoStateBits(input(2), 64) &&
            twoStateBits(input(3), 64) && managedValue(output(0));
   case TALOS_RT_INTRINSIC_V1_ARGUMENT_REF_STORE:
+    // Three inputs for each entry that says where the store assigns reals.
+    for (uint32_t i = 5; site.inputCount % 3 == 2 && i < site.inputCount; ++i)
+      if (!twoStateBits(input(i), 64))
+        return false;
     return signature.flags == 0 &&
-           (site.inputCount == 5 ||
+           ((site.inputCount >= 5 && site.inputCount % 3 == 2) ||
             (site.inputCount == 6 && numeric(input(5)) && numeric(input(1)) &&
              input(5)->width == input(1)->width)) &&
            site.outputCount == 0 && argumentRef(input(0)) &&

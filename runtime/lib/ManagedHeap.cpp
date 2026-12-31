@@ -3937,7 +3937,7 @@ bool elementTypesEquivalent(const talos_rt_element_type_v1 *left,
   return left == right ||
          (left && right && left->version == right->version &&
           left->kind == right->kind && left->type_id == right->type_id &&
-          left->flags == right->flags && left->reserved == right->reserved &&
+          left->flags == right->flags &&
           left->value_size == right->value_size &&
           left->alignment == right->alignment &&
           left->bit_width == right->bit_width &&
@@ -3949,7 +3949,11 @@ bool elementTypesEquivalent(const talos_rt_element_type_v1 *left,
                 static_cast<size_t>(
                     left->value_size *
                     ((left->flags & TALOS_RT_ELEMENT_FOUR_STATE) ? 2 : 1))) ==
-                0)));
+                0)) &&
+          std::equal(left->real_spans, left->real_spans + left->real_span_count,
+                     right->real_spans,
+                     right->real_spans + right->real_span_count,
+                     talos_rt_same_real_span));
 }
 
 } // namespace
@@ -3960,8 +3964,7 @@ validateElementTypeDescriptor(const talos_rt_element_type_v1 *descriptor) {
   constexpr uint32_t validFlags =
       TALOS_RT_ELEMENT_FOUR_STATE | TALOS_RT_ELEMENT_SIGNED;
   if (!descriptor || descriptor->version != TALOS_RT_VERSION ||
-      descriptor->type_id == 0 || descriptor->reserved != 0 ||
-      descriptor->kind < TALOS_RT_ELEMENT_BITS ||
+      descriptor->type_id == 0 || descriptor->kind < TALOS_RT_ELEMENT_BITS ||
       descriptor->kind > TALOS_RT_ELEMENT_EVENT ||
       (descriptor->flags & ~validFlags) != 0 || descriptor->value_size == 0 ||
       descriptor->value_size > UINT64_MAX - 64 ||
@@ -3991,6 +3994,15 @@ validateElementTypeDescriptor(const talos_rt_element_type_v1 *descriptor) {
        descriptor->kind == TALOS_RT_ELEMENT_LOGIC) &&
       (descriptor->bit_width == 0 || descriptor->value_size > UINT64_MAX / 8 ||
        descriptor->bit_width > descriptor->value_size * 8))
+    return TALOS_RT_INVALID_DESIGN;
+  if (descriptor->real_span_count != 0
+          ? (descriptor->kind != TALOS_RT_ELEMENT_REAL &&
+             descriptor->kind != TALOS_RT_ELEMENT_AGGREGATE) ||
+                descriptor->value_size > UINT64_MAX / 8 ||
+                !validateRealSpans(descriptor->real_spans,
+                                   descriptor->real_span_count,
+                                   descriptor->value_size * 8)
+          : descriptor->kind == TALOS_RT_ELEMENT_REAL)
     return TALOS_RT_INVALID_DESIGN;
   if (descriptor->trace) {
     TraceLayoutValidation validation;
@@ -4932,6 +4944,7 @@ talos_rt_status talos_rt_apply_managed_nba(talos_rt_context *context,
     // IEEE 1800-2023 10.4.2: a partial update of the element merges into its
     // value at commit; an absent element contributes its default.
     std::vector<uint8_t> merged;
+    uint32_t flags = 0;
     if (!update.mask.empty() && lane) {
       TALOS_RT_TRY {
         merged.assign(update.value.size() + update.unknown.size(), 0);
@@ -4951,6 +4964,9 @@ talos_rt_status talos_rt_apply_managed_nba(talos_rt_context *context,
         value = merged.data();
         if (unknown)
           unknown = merged.data() + update.planeSize;
+        // The mask selects bits of a packed value, so the update assigns no
+        // real that the element holds.
+        flags = TALOS_RT_CONTAINER_WRITE_PART;
       }
       TALOS_RT_CATCH(const std::bad_alloc &) {
         status = TALOS_RT_OUT_OF_MEMORY;
@@ -4958,8 +4974,7 @@ talos_rt_status talos_rt_apply_managed_nba(talos_rt_context *context,
     }
     if (status == TALOS_RT_OK)
       status = lane ? talos::runtime_detail::storeReferencePath(
-                          lane, update.destination, value, unknown,
-                          update.realSpans, update.realSpanCount)
+                          lane, update.destination, value, unknown, flags)
                     : TALOS_RT_INVALID_LIFECYCLE;
   } else if (update.realSpanCount && update.mask.empty()) {
     // Publish the whole property once, just as for a blocking store. Its

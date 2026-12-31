@@ -24,6 +24,7 @@
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
+#include "llvm/ADT/TypeSwitch.h"
 #include "llvm/IR/DataLayout.h"
 #include <cstddef>
 #include <cstdint>
@@ -1180,12 +1181,67 @@ static LogicalResult collectElementDefaults(ModuleOp module) {
   return success();
 }
 
+/// A store of an element that holds a NaN is a change even if its bytes are
+/// the same (IEEE 1800-2023 6.12, 9.4.2, 11.4.5). Record where the elements of
+/// each aggregate type hold reals, so the executable tells the runtime before
+/// any process runs. The runtime knows that itself for a real element.
+static LogicalResult collectElementReals(ModuleOp module) {
+  std::map<uint64_t, native::ElementRealsAttr> reals;
+  MLIRContext *context = module.getContext();
+  WalkResult walked = module.walk([&](Operation *operation) {
+    Type element;
+    uint64_t typeID = 0;
+    llvm::TypeSwitch<Operation *>(operation)
+        .Case<sim::SimContainerCreateOp, sim::SimAssocCreateOp>(
+            [&](auto create) {
+              element = sim::getContainerElement(create.getResult().getType());
+              typeID = create.getTypeId();
+            })
+        .Case<sim::SimMailboxCreateOp>([&](auto create) {
+          element = create.getResult().getType().getElementType();
+          typeID = create.getTypeId();
+        })
+        .Case<sim::SimReferencePathAggregateElementOp,
+              sim::SimReferencePathAggregateSliceOp>([&](auto path) {
+          element = path.getResult().getType().getElementType();
+          typeID = path.getTypeId();
+        });
+    if (!element || isa<FloatType>(element) || reals.count(typeID) ||
+        !sim::containsRealType(element))
+      return WalkResult::advance();
+    SmallVector<sim::RealFieldSpan> spans;
+    if (!sim::collectRealFieldSpans(element, spans)) {
+      operation->emitOpError("cannot compute real-field layout");
+      return WalkResult::interrupt();
+    }
+    SmallVector<int64_t> table;
+    for (const sim::RealFieldSpan &span : spans)
+      table.append({static_cast<int64_t>(span.bitOffset),
+                    static_cast<int64_t>(span.bitStride), span.repeatCount,
+                    span.bitWidth, span.flags});
+    if (!table.empty())
+      reals[typeID] = native::ElementRealsAttr::get(
+          context, typeID, DenseI64ArrayAttr::get(context, table));
+    return WalkResult::advance();
+  });
+  if (walked.wasInterrupted())
+    return failure();
+  if (reals.empty())
+    return success();
+  SmallVector<Attribute> entries;
+  for (const auto &[typeID, declared] : reals)
+    entries.push_back(declared);
+  native::set<native::ElementReals>(module, ArrayAttr::get(context, entries));
+  return success();
+}
+
 LogicalResult prepareManagedLowering(ModuleOp module,
                                      const llvm::DataLayout &dataLayout) {
   llvm::StringMap<ManagedClassLayout> layouts;
   if (failed(prepareManagedClassInventory(module, dataLayout, layouts)))
     return failure();
-  if (failed(collectElementDefaults(module)))
+  if (failed(collectElementDefaults(module)) ||
+      failed(collectElementReals(module)))
     return failure();
   bool bytecodeOnly =
       runtime::bitEnumContainsAll(runtime::getExecutionFlags(module),

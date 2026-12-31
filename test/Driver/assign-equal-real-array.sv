@@ -4,10 +4,8 @@
 // RUN: %t.bytecode | FileCheck %s
 
 // IEEE 1800-2023 6.12, 9.4.2, 11.4.5: assigning the same NaN to a real or
-// shortreal container element, or directly to a real member of an element,
-// wakes real observers and @* / always_comb, while preserving the sign bit of
-// zero for bit observers and keeping equal finite values silent. Whole-struct
-// assignments compare by bytes. The whole queue changes representation twice
+// shortreal container element, or to a real member of an element, wakes real observers and @* / always_comb, while preserving the sign bit of
+// zero for bit observers and keeping equal finite values silent. The whole queue changes representation twice
 // for signed zero. The static prefix q[0] has real equality, so its four NaN
 // events and one finite event give 41.
 module top;
@@ -54,7 +52,7 @@ module top;
     #1 q = {1.0};
 
     // Struct with real leaf: equal finite stays silent, signed zero wakes bits,
-    // whole-struct NaN compares by bytes, direct real member write wakes.
+    // NaN wakes, written with the whole struct or by itself.
     #1 rq = '{'{1.0, 5}};
     #1 rtmp.v = nzero; rtmp.id = 5; rq = {rtmp};
     #1 rtmp.v = 0.0; rq = {rtmp};
@@ -71,4 +69,4 @@ module top;
   end
 endmodule
 
-// CHECK: q=5/4/43/41 da=3/2 aa=3/2 sq=3/2 rq=4/4/5
+// CHECK: q=5/4/43/41 da=3/2 aa=3/2 sq=3/2 rq=6/4/7

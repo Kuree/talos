@@ -2104,7 +2104,8 @@ LogicalResult UnitLowering::publishContainer(Value reference, Value container,
 
 LogicalResult UnitLowering::storeReference(Value reference, Value value,
                                            Location location,
-                                           StoredValue stored) {
+                                           StoredValue stored,
+                                           DenseI64ArrayAttr part) {
   // Function output/inout copy-back uses this path without a CapturedLValue.
   // It is still a write for implicit sensitivity (IEEE 1800-2023 9.2.2.2.1),
   // including when the actual is an indexed view of a captured declaration.
@@ -2122,13 +2123,15 @@ LogicalResult UnitLowering::storeReference(Value reference, Value value,
   } else if (isa<sim::ManagedRefType>(reference.getType()))
     sim::SimManagedStoreOp::create(builder, location, value, reference);
   else if (isa<sim::ArgumentRefType>(reference.getType()))
-    sim::SimArgumentRefStoreOp::create(builder, location, value, reference);
+    sim::SimArgumentRefStoreOp::create(builder, location, value, reference,
+                                       Value{}, part);
   else if (auto type = dyn_cast<sim::ReferencePathType>(reference.getType())) {
     Type argumentType =
         sim::ArgumentRefType::get(function.getContext(), type.getElementType());
     Value argument = sim::SimArgumentRefFromPathOp::create(
         builder, location, argumentType, reference);
-    sim::SimArgumentRefStoreOp::create(builder, location, value, argument);
+    sim::SimArgumentRefStoreOp::create(builder, location, value, argument,
+                                       Value{}, part);
   } else
     return failure();
   return success();

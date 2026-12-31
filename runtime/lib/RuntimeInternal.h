@@ -341,12 +341,21 @@ struct ElementDefault {
   }
 };
 
+inline bool talos_rt_same_real_span(const talos_rt_real_span_v1 &left,
+                                    const talos_rt_real_span_v1 &right) {
+  return left.bit_offset == right.bit_offset &&
+         left.bit_stride == right.bit_stride &&
+         left.repeat_count == right.repeat_count &&
+         left.bit_width == right.bit_width && left.flags == right.flags;
+}
+
 struct OwnedElementTypeDescriptor {
   talos_rt_element_type_v1 descriptor{};
   talos_rt_trace_layout_v1 trace{};
   std::vector<talos_rt_trace_entry_v1> entries;
   std::shared_ptr<const std::vector<uint64_t>> pattern;
   std::shared_ptr<const ElementDefault> elementDefault;
+  std::shared_ptr<const std::vector<talos_rt_real_span_v1>> reals;
 };
 
 // Append `text` as a string literal (IEEE 1800-2023 5.9), with quotes and
@@ -4665,6 +4674,10 @@ struct talos_rt_context {
   // Declared element defaults by stable element type ID.
   std::unordered_map<uint64_t, std::shared_ptr<const ElementDefault>>
       elementDefaults;
+  // Declared places of reals by stable element type ID.
+  std::unordered_map<uint64_t,
+                     std::shared_ptr<const std::vector<talos_rt_real_span_v1>>>
+      elementReals;
   // Associative-array element-key equality plans by stable key type ID.
   std::unordered_map<uint64_t, std::unique_ptr<const std::vector<uint64_t>>>
       assocKeyPlans;
@@ -6011,10 +6024,6 @@ talos_rt_status talos_rt_reference_path_shape(talos_rt_object_v1 *path,
 talos_rt_status
 talos_rt_reference_path_element(talos_rt_object_v1 *path,
                                 const talos_rt_element_type_v1 **outElement);
-talos_rt_status talos_rt_reference_path_store_owned(talos_rt_gc_lane_v1 *lane,
-                                                    talos_rt_object_v1 *path,
-                                                    const void *value,
-                                                    const void *unknown);
 // What a wait on the element or part a reference path names watches, since
 // a store to it wakes that watch (IEEE 1800-2023 9.4.2, 13.5.2): the queue,
 // dynamic or associative array holding the element (`container`); else the

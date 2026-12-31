@@ -84,16 +84,20 @@ TEST(GeneratedDesignDatabase, ExactVPIElementDescriptors) {
                                    native->alignment,
                                    entries.empty() ? nullptr : entries.data(),
                                    entries.size()};
+    const bool real = native->kind == talos::sim::ElementKind::Real;
+    const talos_rt_real_span_v1 span{
+        0, 0, 1, static_cast<uint16_t>(native->bitWidth), 0};
     talos_rt_element_type_v1 element{TALOS_RT_VERSION,
                                      static_cast<uint32_t>(native->kind),
                                      native->typeID,
                                      static_cast<uint32_t>(native->flags),
-                                     0,
+                                     real ? 1u : 0u,
                                      native->valueSize,
                                      native->alignment,
                                      native->bitWidth,
                                      entries.empty() ? nullptr : &trace,
-                                     nullptr};
+                                     nullptr,
+                                     real ? &span : nullptr};
     auto matches = [&](const talos_rt_element_type_v1 &candidate) {
       return talos_rt_vpi_element_matches(runtime, binding.layout,
                                           binding.semantic, &candidate);

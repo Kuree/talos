@@ -1,8 +1,9 @@
 // RUN: talos-opt %s --convert-talos-sim-processes-to-llvm-coroutines | FileCheck %s
 
-// A write of a part of an element says whether that part is a NaN via the
-// unified container element write entry point (IEEE 1800-2023 6.12, 9.4.2,
-// 11.4.5).
+// The executable tells the runtime where the elements of a struct type hold
+// reals before any process runs, so a NaN assigned again with a whole element
+// is a change. A write of a part of an element says whether that part is a NaN
+// (IEEE 1800-2023 6.12, 9.4.2, 11.4.5).
 
 !record = !simulation.unpacked_struct<[
   #simulation.field<name = "k", type = i32, ordinal = 0, packedOffset = 0>,
@@ -52,11 +53,13 @@ module attributes {
   }
 }
 
-// CHECK-NOT: native.element_reals
+// The real is at bit 64: one span of 64 bits.
+// CHECK: #native.element_reals<typeId = 7, spans = [64, 0, 1, 64, 0]>
 // CHECK-LABEL: llvm.func @create(
 // CHECK: %[[PART_FLAGS:.+]] = llvm.or {{.*}}, {{.*}} : i32
 // CHECK-NEXT: llvm.call @talos_rt_v1_container_write_element({{.*}}, %[[PART_FLAGS]])
 // CHECK: %[[WHOLE_FLAGS:.+]] = llvm.mlir.constant(8 : i32) : i32
 // CHECK-NEXT: llvm.call @talos_rt_v1_container_write_element({{.*}}, %[[WHOLE_FLAGS]])
 // CHECK-LABEL: llvm.func @main(
-// CHECK-NOT: talos_rt_v1_element_type_define_reals
+// CHECK: llvm.call @talos_rt_v1_element_type_define_reals(
+// CHECK: llvm.call @talos_rt_v1_scheduler_run

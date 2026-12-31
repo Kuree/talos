@@ -2927,10 +2927,10 @@ def SimContainerWriteOp : SimOp<"container.write", [
   let summary = "typed write to a dynamic array or queue";
   let description = [{
     Writes an element to a dynamic array or queue. A write of the value that
-    the element already has changes nothing, unless the element is a real
-    holding NaN (IEEE 1800-2023 6.12, 9.4.2, 11.4.5). When a real member of an
-    aggregate element is assigned directly, `renewed` says whether that
-    assigned real is a NaN and in bounds. When `owned` is set, an existing slot
+    the element already has changes nothing, unless a real in the element holds
+    NaN (IEEE 1800-2023 6.12, 9.4.2, 11.4.5). When only a part of an aggregate
+    element is assigned, `renewed` says whether that part is in bounds and a
+    real in it is a NaN; the other reals of the element do not count. When `owned` is set, an existing slot
     preserves unchanged sibling containers in place and takes direct ownership
     of any replaced containers (7.10.3, 13.5.2).
   }];
@@ -3921,14 +3921,23 @@ def SimArgumentRefStoreOp : SimOp<"argument_ref.store", [
     ]>
   ]> {
   let summary = "store through an exact-alias subroutine reference";
+  let description = [{
+    Stores `value` in the storage that `reference` names. A store of the value
+    already there changes nothing, except that a real holding NaN is changed
+    by each assignment of it (IEEE 1800-2023 6.12, 9.4.2, 11.4.5). Where only
+    a part of an aggregate is assigned and `value` holds the old values of the
+    others, `part` has the member and element ordinals that select it.
+  }];
   let arguments = (ins AnyType:$value, SimArgumentRefType:$reference,
-                       Optional<AnyType>:$mask);
+                       Optional<AnyType>:$mask,
+                       OptionalAttr<DenseI64ArrayAttr>:$part);
   let builders = [OpBuilder<(ins "::mlir::Value":$value, "::mlir::Value":$reference), [{
-    build($_builder, $_state, value, reference, ::mlir::Value{});
+    build($_builder, $_state, value, reference, ::mlir::Value{},
+          ::mlir::DenseI64ArrayAttr{});
   }]>];
   let assemblyFormat = [{
     $value `to` $reference (`mask` $mask^ `:` type($mask))?
-    attr-dict `:` type($value) `,` qualified(type($reference))
+    prop-dict attr-dict `:` type($value) `,` qualified(type($reference))
   }];
   let hasVerifier = 1;
 }

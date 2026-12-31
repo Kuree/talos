@@ -271,6 +271,11 @@ bool containsRealType(::mlir::Type type);
 bool collectRealFieldSpans(::mlir::Type type,
                            ::llvm::SmallVectorImpl<RealFieldSpan> &spans);
 
+/// As above, but only for the part of `type` that the member and element
+/// ordinals `part` select, in the coordinates of `type`.
+bool collectRealFieldSpans(::mlir::Type type, ::llvm::ArrayRef<int64_t> part,
+                           ::llvm::SmallVectorImpl<RealFieldSpan> &spans);
+
 /// True for a nullable one-word value owned by the precise managed heap.
 bool isManagedHandleType(::mlir::Type type);
 

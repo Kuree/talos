@@ -606,8 +606,11 @@ private:
   /// wait for it. This load is no read of the process.
   ::mlir::Value loadAssignedContainer(const CapturedLValue &destination,
                                       ::mlir::Location location);
-  /// Whether the assignment being lowered assigns a NaN directly to a real
-  /// member of the container element `destination`, or null otherwise.
+  /// Whether a real in `value` is a NaN, or null if none can be.
+  ::mlir::Value holdsNaN(::mlir::Value value, ::mlir::Location location);
+  /// If the assignment being lowered assigns only a part of the container
+  /// element `destination`, which holds reals, whether a real in that part is a
+  /// NaN. Null otherwise.
   ::mlir::Value assignsPartNaN(const CapturedLValue &destination,
                                ::mlir::Location location);
   ::mlir::LogicalResult writeCapturedLValue(CapturedLValue &destination,
@@ -826,6 +829,13 @@ private:
   /// Whether `captured` is a member or element of a class property, reached
   /// through struct members and array elements.
   bool isPropertyPart(const CapturedLValue &captured);
+  /// Whether `captured` is a member or element, reached through struct members
+  /// and array elements, of a value that one of the reference types `Root`
+  /// names.
+  template <typename... Root> bool isPartOf(const CapturedLValue &captured);
+  /// Reference path to `captured`, for which isPartOf holds.
+  ::mlir::FailureOr<::mlir::Value>
+  createPartPath(const CapturedLValue &captured, ::mlir::Location location);
   /// Place the written value `patch` of `level`, and the ones of `mask` that
   /// cover it, in a zero value of the storage that holds `level`.
   ::mlir::LogicalResult positionInParent(const CapturedLValue &level,
@@ -2095,9 +2105,12 @@ private:
   ::mlir::LogicalResult publishContainer(::mlir::Value reference,
                                          ::mlir::Value container,
                                          ::mlir::Location location);
-  ::mlir::LogicalResult storeReference(
-      ::mlir::Value reference, ::mlir::Value value, ::mlir::Location location,
-      StoredValue stored = StoredValue::Borrowed);
+  /// `part` is as in simulation.argument_ref.store.
+  ::mlir::LogicalResult
+  storeReference(::mlir::Value reference, ::mlir::Value value,
+                 ::mlir::Location location,
+                 StoredValue stored = StoredValue::Borrowed,
+                 ::mlir::DenseI64ArrayAttr part = {});
   ::mlir::FailureOr<::mlir::Value>
   toArgumentReference(::mlir::Value reference, ::mlir::Type elementType,
                       ::mlir::Location location);
@@ -2555,13 +2568,20 @@ private:
   bool memberWriteRecorded = false;
   /// Set while a write is lowered whose exact bits are recorded already.
   bool writtenBitsRecorded = false;
-  /// The target and scalar real value of the assignment being lowered, if it
-  /// assigns a real directly. `valid` gates it on in-bounds fixed-array steps.
+  /// The target of the assignment being lowered, and its value if that holds
+  /// reals. `valid` gates it on in-bounds fixed-array steps. `named` is the
+  /// enclosing part of the target that is stored through a reference of its
+  /// own, if any.
   struct AssignedPart {
     const CapturedLValue *target = nullptr;
-    ::mlir::Value realValue;
+    ::mlir::Value value;
     ::mlir::Value valid;
+    const CapturedLValue *named = nullptr;
   } assignedPart;
+  /// The ordinals that select the part of `destination` that the assignment
+  /// being lowered assigns. Null if it assigns `destination` whole, or if that
+  /// holds no reals.
+  ::mlir::DenseI64ArrayAttr getAssignedPart(const CapturedLValue &destination);
   /// Whether a write is loading the destination it updates.
   bool writingCapturedLValue = false;
   /// Whether the target of a plain assignment, which only writes it, is

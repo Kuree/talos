@@ -31,6 +31,15 @@ talos_rt_v1_object_write_real(talos_rt_object_v1 *object, uint64_t offset,
                               uint64_t size, const talos_rt_real_span_v1 *spans,
                               uint32_t count);
 
+/* talos_rt_v1_argument_ref_store of a value that holds the reals `spans`,
+   all of which the store assigns. */
+talos_rt_status talos_rt_v1_argument_ref_store_reals(
+    talos_rt_context *context, uint8_t *state_value, uint8_t *state_unknown,
+    uint64_t state_bit_count, talos_rt_object_v1 *owner, uint64_t payload,
+    uint32_t managed, uint64_t bit_width, uint64_t plane_size,
+    uint32_t four_state, const void *value, const void *unknown,
+    const talos_rt_real_span_v1 *spans, uint32_t count);
+
 talos_rt_status talos_rt_v1_string_scan_source_packed(
     talos_rt_gc_lane_v1 *lane, const void *value, const void *unknown,
     uint64_t bit_width, talos_rt_string_v1 *out_string);

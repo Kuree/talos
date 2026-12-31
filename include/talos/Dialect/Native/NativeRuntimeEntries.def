@@ -446,6 +446,10 @@ TALOS_NATIVE_RUNTIME(ArgumentRefStoreMasked, talos_rt_v1_argument_ref_store_mask
                      SIG(I32, Ptr, Ptr, Ptr, I64, Ptr, I64, I32, I64, I64, I32,
                          I32, Ptr, Ptr, Ptr),
                      None)
+TALOS_NATIVE_RUNTIME(ArgumentRefStoreReals, talos_rt_v1_argument_ref_store_reals,
+                     SIG(I32, Ptr, Ptr, Ptr, I64, Ptr, I64, I32, I64, I64, I32,
+                         Ptr, Ptr, Ptr, I32),
+                     None)
 TALOS_NATIVE_RUNTIME(AssertionControl, talos_rt_v1_assertion_control,
                      SIG(I32, Ptr, I32, I64), None)
 TALOS_NATIVE_RUNTIME(AssertionKillEpoch, talos_rt_v1_assertion_kill_epoch,
@@ -784,6 +788,9 @@ TALOS_NATIVE_RUNTIME(ElementTypeAttachPattern,
 TALOS_NATIVE_RUNTIME(ElementTypeDefineDefault,
                      talos_rt_v1_element_type_define_default,
                      SIG(I32, Ptr, I64, Ptr, I64, Ptr, I64), None)
+TALOS_NATIVE_RUNTIME(ElementTypeDefineReals,
+                     talos_rt_v1_element_type_define_reals,
+                     SIG(I32, Ptr, I64, Ptr, I32), None)
 TALOS_NATIVE_RUNTIME(ElementTypeDefineStringDefaults,
                      talos_rt_v1_element_type_define_string_defaults,
                      SIG(I32, Ptr, I64, Ptr, I64), None)

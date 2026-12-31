@@ -117,6 +117,16 @@ Encoder::encodeManagedReferenceOperation(FunctionPlan &plan,
     emit({Move, 0, reg(plan, op.getResult()), reg(plan, op.getInput())});
     return success();
   }
+  auto encodeRealSpans = [&](ArrayRef<sim::RealFieldSpan> spans,
+                             SmallVectorImpl<uint32_t> &inputs) {
+    for (const sim::RealFieldSpan &span : spans) {
+      uint64_t meta = (static_cast<uint64_t>(span.repeatCount) << 32) |
+                      (static_cast<uint64_t>(span.flags) << 16) | span.bitWidth;
+      inputs.push_back(emitU64Constant(plan, span.bitOffset));
+      inputs.push_back(emitU64Constant(plan, span.bitStride));
+      inputs.push_back(emitU64Constant(plan, meta));
+    }
+  };
   // Automatic storage is released after its last use, so a reference held
   // through an argument reference holds the storage for the frame.
   if (auto op = dyn_cast<sim::SimArgumentRefFrameRetainOp>(operation))
@@ -170,6 +180,13 @@ Encoder::encodeManagedReferenceOperation(FunctionPlan &plan,
         emitU64Constant(plan, *width), emitU64Constant(plan, flags)};
     if (op.getMask())
       inputs.push_back(reg(plan, op.getMask()));
+    Type valueType = op.getValue().getType();
+    SmallVector<sim::RealFieldSpan, 4> realSpans;
+    if (sim::containsRealType(valueType) &&
+        !sim::collectRealFieldSpans(
+            valueType, op.getPart().value_or(ArrayRef<int64_t>{}), realSpans))
+      return op.emitOpError("cannot compute real-field layout");
+    encodeRealSpans(realSpans, inputs);
     return emitIntrinsicRegisters(plan, kIntrinsicArgumentRefStore, inputs, {});
   }
   if (auto op = dyn_cast<sim::SimManagedWatchOp>(operation)) {
@@ -254,14 +271,7 @@ Encoder::encodeManagedReferenceOperation(FunctionPlan &plan,
     else if (nba && encodeSpans)
       inputs.push_back(emitU64Constant(plan, 0));
     if (encodeSpans) {
-      for (const sim::RealFieldSpan &span : realSpans) {
-        uint64_t meta = (static_cast<uint64_t>(span.repeatCount) << 32) |
-                        (static_cast<uint64_t>(span.flags) << 16) |
-                        span.bitWidth;
-        inputs.push_back(emitU64Constant(plan, span.bitOffset));
-        inputs.push_back(emitU64Constant(plan, span.bitStride));
-        inputs.push_back(emitU64Constant(plan, meta));
-      }
+      encodeRealSpans(realSpans, inputs);
       if (llvm::is_contained(inputs, kInvalidRegister))
         return op->emitOpError("cannot encode managed real fields");
     }

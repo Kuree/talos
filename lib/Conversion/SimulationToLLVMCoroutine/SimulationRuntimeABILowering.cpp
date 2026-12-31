@@ -152,6 +152,7 @@ void declareNativeRuntimeABI(ModuleOp module) {
                                  Entry::ArgumentRefLoad,
                                  Entry::ArgumentRefStore,
                                  Entry::ArgumentRefStoreMasked,
+                                 Entry::ArgumentRefStoreReals,
                                  Entry::GcCurrentLane,
                                  Entry::GcRootPush,
                                  Entry::GcRootPop,

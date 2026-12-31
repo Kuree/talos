@@ -4548,6 +4548,13 @@ LogicalResult SimArgumentRefStoreOp::verify() {
     return emitOpError("mask must have the same packed type as the value");
   if (getReference().getType().getElementType() != getValue().getType())
     return emitOpError("value type must match the referenced element");
+  Type type = getValue().getType();
+  for (int64_t ordinal : getPart().value_or(ArrayRef<int64_t>{})) {
+    if (!isa<UnpackedStructType, UnpackedUnionType, UnpackedArrayType>(type) ||
+        ordinal < 0 || ordinal >= getAggregateNumElements(type))
+      return emitOpError("part must select a member or element of the value");
+    type = getAggregateElementType(type, ordinal);
+  }
   return success();
 }
 

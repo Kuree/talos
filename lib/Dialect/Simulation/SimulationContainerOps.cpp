@@ -1423,6 +1423,27 @@ bool collectRealFieldSpans(Type type,
   return collectRealFieldSpansImpl(type, /*inUnion=*/false, spans);
 }
 
+bool collectRealFieldSpans(Type type, ArrayRef<int64_t> part,
+                           llvm::SmallVectorImpl<RealFieldSpan> &spans) {
+  uint64_t offset = 0;
+  bool inUnion = false;
+  for (int64_t ordinal : part) {
+    auto member = getAggregateProvenanceSubelement(type, ordinal);
+    if (!member)
+      return false;
+    inUnion |= isa<UnpackedUnionType>(type);
+    offset += member->first;
+    type = getAggregateElementType(type, ordinal);
+  }
+  size_t first = spans.size();
+  if (!collectRealFieldSpansImpl(type, inUnion, spans))
+    return false;
+  for (RealFieldSpan &span : llvm::drop_begin(spans, first))
+    if (span.bitWidth != 0)
+      span.bitOffset += offset;
+  return true;
+}
+
 std::optional<uint32_t>
 getManagedHandleTraceKind(const ManagedHandleSlot &slot) {
   constexpr uint32_t allKinds =

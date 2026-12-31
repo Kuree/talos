@@ -730,10 +730,27 @@ public:
       LLVM::StoreOp::create(rewriter, location, adaptor.getValue()[1],
                             unknownIn, storage->alignment);
     }
+    // A NaN counts as a change only where this store assigns it (IEEE
+    // 1800-2023 6.12, 9.4.2, 11.4.5).
+    SmallVector<sim::RealFieldSpan, 4> realSpans;
+    if (sim::containsRealType(valueType) &&
+        !sim::collectRealFieldSpans(
+            valueType, op.getPart().value_or(ArrayRef<int64_t>{}), realSpans))
+      return op.emitOpError("cannot compute real-field layout");
     SmallVector<Value> storeArguments(commonArguments);
+    auto entry = NativeRuntimeEntry::ArgumentRefStore;
+    if (!realSpans.empty()) {
+      entry = NativeRuntimeEntry::ArgumentRefStoreReals;
+      storeArguments.pop_back();
+    }
     storeArguments.push_back(valueIn);
     storeArguments.push_back(unknownIn);
-    auto entry = NativeRuntimeEntry::ArgumentRefStore;
+    if (!realSpans.empty()) {
+      storeArguments.push_back(emitRealSpanTableGlobal(
+          op->getParentOfType<ModuleOp>(), location, realSpans, rewriter));
+      storeArguments.push_back(
+          llvmConstant(rewriter, location, i32, realSpans.size()));
+    }
     if (op.getMask()) {
       Value mask = adaptor.getMask().front();
       Value address = entryAlloca(rewriter, location, mask.getType(), 1,

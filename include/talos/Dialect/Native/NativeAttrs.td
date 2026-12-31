@@ -50,6 +50,20 @@ def NativeElementDefaultAttr
   let genVerifyDecl = 1;
 }
 
+def NativeElementRealsAttr : NativeAttr<"ElementReals", "element_reals"> {
+  let summary = "where one container element type holds reals";
+  let description = [{
+    An element of the aggregate type `typeId` holds reals at `spans`, five
+    numbers for each `talos_rt_real_span_v1`: bit offset, bit stride, repeat
+    count, bit width and flags. The runtime needs them to tell that a NaN is
+    assigned again (IEEE 1800-2023 6.12, 9.4.2).
+  }];
+  let parameters = (ins "uint64_t":$typeId,
+      "::mlir::DenseI64ArrayAttr":$spans);
+  let assemblyFormat = "`<` struct(params) `>`";
+  let genVerifyDecl = 1;
+}
+
 def NativeDesignPartitionsAttr
     : NativeAttr<"DesignPartitions", "design_partitions"> {
   let summary = "the semantic partition manifest of one erased design";

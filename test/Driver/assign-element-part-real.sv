@@ -3,9 +3,9 @@
 // RUN: talos -O3 --execution-tier=bytecode %s -o %t.bytecode
 // RUN: %t.bytecode | FileCheck %s
 
-// IEEE 1800-2023 6.12, 9.4.2, 11.4.5: a NaN written directly to a real member
-// of a container element wakes readers even if the same NaN was there. Writing
-// a non-real sibling (including a nested queue) or an ignored out-of-range
+// IEEE 1800-2023 6.12, 9.4.2, 11.4.5: a NaN written to a real member of a
+// container element, by itself or with the element or a part of it, wakes
+// readers even if the same NaN was there. Writing a non-real sibling (including a nested queue) or an ignored out-of-range
 // element does not wake.
 module top;
   typedef real rq_t[$];
@@ -81,20 +81,20 @@ endmodule
 
 // CHECK: q new: q 1 1 a 0 0 d 0 0 t 0 n 0 m 0 o 0
 // CHECK-NEXT: q same: q 1 1 a 0 0 d 0 0 t 0 n 0 m 0 o 0
-// CHECK-NEXT: q whole: q 0 0 a 0 0 d 0 0 t 0 n 0 m 0 o 0
+// CHECK-NEXT: q whole: q 1 1 a 0 0 d 0 0 t 0 n 0 m 0 o 0
 // CHECK-NEXT: q other: q 0 0 a 0 0 d 0 0 t 0 n 0 m 0 o 0
 // CHECK-NEXT: q number: q 1 1 a 0 0 d 0 0 t 0 n 0 m 0 o 0
 // CHECK-NEXT: q same number: q 0 0 a 0 0 d 0 0 t 0 n 0 m 0 o 0
 // CHECK-NEXT: a new: q 0 0 a 1 1 d 0 0 t 0 n 0 m 0 o 0
 // CHECK-NEXT: a same: q 0 0 a 1 1 d 0 0 t 0 n 0 m 0 o 0
-// CHECK-NEXT: a whole: q 0 0 a 0 0 d 0 0 t 0 n 0 m 0 o 0
+// CHECK-NEXT: a whole: q 0 0 a 1 1 d 0 0 t 0 n 0 m 0 o 0
 // CHECK-NEXT: a other: q 0 0 a 0 0 d 0 0 t 0 n 0 m 0 o 0
 // CHECK-NEXT: d new: q 0 0 a 0 0 d 1 1 t 0 n 0 m 0 o 0
 // CHECK-NEXT: d same: q 0 0 a 0 0 d 1 1 t 0 n 0 m 0 o 0
 // CHECK-NEXT: d oob: q 0 0 a 0 0 d 0 0 t 0 n 0 m 0 o 0
-// CHECK-NEXT: d part: q 0 0 a 0 0 d 0 0 t 0 n 0 m 0 o 0
+// CHECK-NEXT: d part: q 0 0 a 0 0 d 1 1 t 0 n 0 m 0 o 0
 // CHECK-NEXT: d other: q 0 0 a 0 0 d 0 0 t 0 n 0 m 0 o 0
-// CHECK-NEXT: d whole: q 0 0 a 0 0 d 0 0 t 0 n 0 m 0 o 0
+// CHECK-NEXT: d whole: q 0 0 a 0 0 d 1 1 t 0 n 0 m 0 o 0
 // CHECK-NEXT: t new: q 0 0 a 0 0 d 0 0 t 1 n 0 m 0 o 0
 // CHECK-NEXT: t same: q 0 0 a 0 0 d 0 0 t 1 n 0 m 0 o 0
 // CHECK-NEXT: t integer: q 0 0 a 0 0 d 0 0 t 1 n 0 m 0 o 0

@@ -66,13 +66,14 @@ talos_rt_status ensureAssocOrdered(talos_rt_gc_lane_v1 *lane,
 talos_rt_status ensureAssocOrderedWithoutSafepoint(talos_rt_gc_lane_v1 *lane,
                                                    talos_rt_object_v1 *array);
 
-// A fixed aggregate path can end in a class field. Keep the NBA's
-// comparison layout until the path resolves to that storage (9.4.2, 10.4.2).
+// Stores through a reference path. `flags` are the talos_rt_container_write_*
+// flags of the store. If they say that only a part of the value is written,
+// `spans` and `count` say where that part holds reals.
 talos_rt_status storeReferencePath(talos_rt_gc_lane_v1 *lane,
                                    talos_rt_object_v1 *path, const void *value,
-                                   const void *unknown,
-                                   const talos_rt_real_span_v1 *spans,
-                                   uint32_t count);
+                                   const void *unknown, uint32_t flags,
+                                   const talos_rt_real_span_v1 *spans = nullptr,
+                                   uint32_t count = 0);
 talos_rt_status
 writeObjectSlice(talos_rt_object_v1 *object, uint64_t fieldOffset,
                  uint64_t fieldSize, uint64_t bitOffset, uint64_t bitWidth,

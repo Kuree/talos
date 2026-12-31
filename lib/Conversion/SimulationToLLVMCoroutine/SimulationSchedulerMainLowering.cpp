@@ -796,6 +796,38 @@ makeSchedulerMain(ModuleOp module, const NativeStateLayout &stateLayout,
         getNativeRuntimeCallee(context, NativeRuntimeEntry::SchedulerFail),
         ValueRange{runtimeContext, status});
   }
+  // The runtime has to know where elements hold reals before it creates the
+  // first container of their type.
+  if (ArrayAttr reals = native::get<native::ElementReals>(module))
+    for (auto entry : reals.getAsRange<native::ElementRealsAttr>()) {
+      SmallVector<sim::RealFieldSpan> spans;
+      for (ArrayRef<int64_t> rest = entry.getSpans().asArrayRef();
+           !rest.empty(); rest = rest.drop_front(5))
+        spans.push_back(
+            {static_cast<uint64_t>(rest[0]), static_cast<uint64_t>(rest[1]),
+             static_cast<uint32_t>(rest[2]), static_cast<uint16_t>(rest[3]),
+             static_cast<uint16_t>(rest[4])});
+      Value table = emitRealSpanTableGlobal(module, location, spans, builder);
+      Value status =
+          LLVM::CallOp::create(
+              builder, location, TypeRange{i32},
+              getNativeRuntimeCallee(
+                  context, NativeRuntimeEntry::ElementTypeDefineReals),
+              ValueRange{runtimeContext,
+                         LLVM::ConstantOp::create(
+                             builder, location, i64,
+                             builder.getI64IntegerAttr(
+                                 static_cast<int64_t>(entry.getTypeId()))),
+                         table,
+                         LLVM::ConstantOp::create(
+                             builder, location, i32,
+                             builder.getI32IntegerAttr(spans.size()))})
+              .getResult();
+      LLVM::CallOp::create(
+          builder, location, TypeRange{},
+          getNativeRuntimeCallee(context, NativeRuntimeEntry::SchedulerFail),
+          ValueRange{runtimeContext, status});
+    }
   // Element defaults must precede the first container of their type, which
   // the root initializer may already create.
   if (ArrayAttr defaults = native::get<native::ElementDefaults>(module))
@@ -1873,6 +1905,7 @@ makeSchedulerMain(ModuleOp module, const NativeStateLayout &stateLayout,
                          NativeRuntimeEntry::GcDesignCandidateRootRegister,
                          NativeRuntimeEntry::ClassRegister,
                          NativeRuntimeEntry::ElementTypeDefineDefault,
+                         NativeRuntimeEntry::ElementTypeDefineReals,
                          NativeRuntimeEntry::ElementTypeDefineStringDefaults,
                          NativeRuntimeEntry::ContextRegisterImportSignature,
                          NativeRuntimeEntry::SchedulerFail,

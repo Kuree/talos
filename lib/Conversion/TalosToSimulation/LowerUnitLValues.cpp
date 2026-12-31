@@ -2609,12 +2609,12 @@ FailureOr<Value> UnitLowering::createAggregateMemberPath(Value reference,
       builder.getDenseI32ArrayAttr(descriptor.traceKinds)));
 }
 
-bool UnitLowering::isPropertyPart(const CapturedLValue &captured) {
+template <typename... Root>
+bool UnitLowering::isPartOf(const CapturedLValue &captured) {
   for (const CapturedLValue *level = &captured;;
        level = &level->children.front()) {
     if (level->kind == CapturedLValue::Kind::Reference)
-      return level != &captured &&
-             isa<sim::ManagedRefType>(level->reference.getType());
+      return level != &captured && isa<Root...>(level->reference.getType());
     if (level->children.size() != 1)
       return false;
     Type parent = level->children.front().type;
@@ -2633,6 +2633,10 @@ bool UnitLowering::isPropertyPart(const CapturedLValue &captured) {
   }
 }
 
+bool UnitLowering::isPropertyPart(const CapturedLValue &captured) {
+  return isPartOf<sim::ManagedRefType>(captured);
+}
+
 FailureOr<Value>
 UnitLowering::nonblockingPropertyPartPath(const CapturedLValue &captured,
                                           Location location) {
@@ -2640,6 +2644,11 @@ UnitLowering::nonblockingPropertyPartPath(const CapturedLValue &captured,
   // behind.
   if (!isPropertyPart(captured))
     return failure();
+  return createPartPath(captured, location);
+}
+
+FailureOr<Value> UnitLowering::createPartPath(const CapturedLValue &captured,
+                                              Location location) {
   SmallVector<const CapturedLValue *> levels;
   for (const CapturedLValue *level = &captured;
        level->kind != CapturedLValue::Kind::Reference;
@@ -3170,15 +3179,122 @@ FailureOr<Value> UnitLowering::packedWritePath(const CapturedLValue &target,
   return reference;
 }
 
+/// Whether a value of `type` holds no string, class or array of its own.
+static bool holdsNoManagedHandle(Type type) {
+  SmallVector<sim::ManagedHandleSlot> slots;
+  return sim::getManagedHandleSlots(type, slots) && slots.empty();
+}
+
 Value UnitLowering::assignsPartNaN(const CapturedLValue &destination,
                                    Location location) {
-  if (!assignedPart.realValue || assignedPart.target == &destination ||
-      isa<FloatType>(destination.type))
+  if (!assignedPart.target || assignedPart.target == &destination ||
+      isa<FloatType>(destination.type) ||
+      !sim::containsRealType(destination.type))
     return {};
-  Value isNaN = arith::CmpFOp::create(
-      builder, location, arith::CmpFPredicate::UNE, assignedPart.realValue,
-      assignedPart.realValue);
+  Value isNaN =
+      assignedPart.value ? holdsNaN(assignedPart.value, location) : Value{};
+  if (!isNaN)
+    return arith::ConstantIntOp::create(builder, location, 0, 1);
   return conjoin(builder, location, assignedPart.valid, isNaN);
+}
+
+DenseI64ArrayAttr
+UnitLowering::getAssignedPart(const CapturedLValue &destination) {
+  if (!sim::containsRealType(destination.type))
+    return {};
+  SmallVector<int64_t> ordinals;
+  for (const CapturedLValue *level = assignedPart.target; level;
+       level = &level->children.front()) {
+    if (level == &destination || level == assignedPart.named) {
+      if (level == assignedPart.target)
+        return {};
+      std::reverse(ordinals.begin(), ordinals.end());
+      return builder.getDenseI64ArrayAttr(ordinals);
+    }
+    if (level->children.size() != 1)
+      return {};
+    // Below any other step, the whole parent counts as assigned.
+    if (level->kind == CapturedLValue::Kind::AggregateElement)
+      ordinals.push_back(level->ordinal);
+    else
+      ordinals.clear();
+  }
+  return {};
+}
+
+Value UnitLowering::holdsNaN(Value value, Location location) {
+  Type type = value.getType();
+  if (isa<FloatType>(type)) {
+    Attribute constant;
+    if (matchPattern(value, m_Constant(&constant)))
+      if (auto number = dyn_cast<FloatAttr>(constant);
+          number && !number.getValue().isNaN())
+        return {};
+    if (isa_and_nonnull<arith::SIToFPOp, arith::UIToFPOp>(
+            value.getDefiningOp()))
+      return {};
+    return arith::CmpFOp::create(builder, location, arith::CmpFPredicate::UNE,
+                                 value, value);
+  }
+  if (!sim::containsRealType(type))
+    return {};
+  constexpr unsigned maxUnrolledElements = 8;
+  unsigned count = sim::getAggregateNumElements(type);
+  if (auto array = dyn_cast<sim::UnpackedArrayType>(type);
+      array && count > maxUnrolledElements) {
+    Type i64 = builder.getI64Type(), i1 = builder.getI1Type();
+    Value first = arith::ConstantIntOp::create(
+        builder, location, std::min(array.getLeft(), array.getRight()), 64);
+    Value last = arith::ConstantIntOp::create(
+        builder, location, std::max(array.getLeft(), array.getRight()), 64);
+    Value one = arith::ConstantIntOp::create(builder, location, 1, 64);
+    Value none = arith::ConstantIntOp::create(builder, location, 0, 1);
+    Block *body = addBlock();
+    Value index = body->addArgument(i64, location);
+    Block *exit = addBlock();
+    Value result = exit->addArgument(i1, location);
+    cf::BranchOp::create(builder, location, body, ValueRange{first});
+    setCurrent(body);
+    Value element = sim::SimArrayDynExtractOp::create(
+        builder, location, array.getElementType(), value, index);
+    Value found = holdsNaN(element, location);
+    if (!found)
+      found = none;
+    Value next = arith::AddIOp::create(builder, location, index, one);
+    Value more = arith::CmpIOp::create(builder, location,
+                                       arith::CmpIPredicate::slt, index, last);
+    Value again = arith::AndIOp::create(
+        builder, location, more,
+        arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                              found, none));
+    cf::CondBranchOp::create(builder, location, again, body, ValueRange{next},
+                             exit, ValueRange{found});
+    setCurrent(exit);
+    return result;
+  }
+  auto unionType = dyn_cast<sim::UnpackedUnionType>(type);
+  Value result;
+  for (unsigned ordinal = 0; ordinal != count; ++ordinal) {
+    Type memberType = sim::getAggregateElementType(type, ordinal);
+    if (!sim::containsRealType(memberType))
+      continue;
+    Value member = unionType
+                       ? Value(sim::SimUnionExtractOp::create(
+                             builder, location, memberType, value, ordinal))
+                       : Value(sim::SimAggregateExtractOp::create(
+                             builder, location, memberType, value, ordinal));
+    Value found = holdsNaN(member, location);
+    if (found && unionType && unionType.getIsTagged()) {
+      Value active = sim::SimUnionIsActiveOp::create(
+          builder, location, builder.getI1Type(), value, ordinal);
+      found = arith::AndIOp::create(builder, location, active, found);
+    }
+    if (found)
+      result =
+          result ? Value(arith::OrIOp::create(builder, location, result, found))
+                 : found;
+  }
+  return result;
 }
 
 LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
@@ -3194,18 +3310,12 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
   auto nextAssignedPart = [&]() -> AssignedPart {
     if (assignedPart.target)
       return assignedPart;
-    Value realValue;
-    if (isa<FloatType>(destination.type) && isa<FloatType>(value.getType())) {
-      Operation *def = value.getDefiningOp();
-      Attribute constant;
-      bool finiteConstant = matchPattern(value, m_Constant(&constant)) &&
-                            isa<FloatAttr>(constant) &&
-                            !cast<FloatAttr>(constant).getValue().isNaN();
-      if (!finiteConstant &&
-          (!def || !isa<arith::SIToFPOp, arith::UIToFPOp>(def)))
-        realValue = value;
-    }
-    return AssignedPart{&destination, realValue, Value{}};
+    return AssignedPart{&destination,
+                        sim::containsRealType(destination.type) &&
+                                sim::containsRealType(value.getType())
+                            ? value
+                            : Value{},
+                        Value{}, nullptr};
   };
   llvm::SaveAndRestore<AssignedPart> assigned(assignedPart, nextAssignedPart());
   llvm::SaveAndRestore<bool> writing(writingCapturedLValue, true);
@@ -3241,8 +3351,8 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
         if (failed(positionInParent(*level, *patch, *mask, location)))
           return failure();
       recordImplicitWrite(root->reference);
-      sim::SimArgumentRefStoreOp::create(builder, location, *patch, *ref,
-                                         *mask);
+      sim::SimArgumentRefStoreOp::create(builder, location, *patch, *ref, *mask,
+                                         DenseI64ArrayAttr{});
       return success();
     }
   }
@@ -3453,13 +3563,15 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
         return failure();
       }
       sim::SimArgumentRefStoreOp::create(builder, location, published,
-                                         destination.reference);
+                                         destination.reference, Value{},
+                                         getAssignedPart(destination));
     } else if (isa<sim::ReferencePathType>(referenceType)) {
       if (nonblocking)
         sim::SimReferencePathNBAEnqueueOp::create(builder, location, published,
                                                   destination.reference, delay);
       else if (failed(storeReference(destination.reference, published, location,
-                                     StoredValue::Owned)))
+                                     StoredValue::Owned,
+                                     getAssignedPart(destination))))
         return failure();
     } else if (isa<sim::DriverType>(referenceType)) {
       if (nonblocking) {
@@ -4473,6 +4585,23 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
         return success();
       }
     }
+    // Only the element that the index selects is assigned a NaN (9.4.2,
+    // 11.4.5): through a reference, name its storage.
+    if (sim::containsRealType(destination.type) && !continuousProjection &&
+        holdsNoManagedHandle(destination.type) &&
+        isPartOf<sim::ArgumentRefType, sim::ReferencePathType>(destination)) {
+      FailureOr<Value> path = createPartPath(destination, location);
+      if (failed(path))
+        return failure();
+      CapturedLValue selected;
+      selected.semanticNode = destination.semanticNode;
+      selected.type = destination.type;
+      selected.reference = *path;
+      llvm::SaveAndRestore<const CapturedLValue *> named(assignedPart.named,
+                                                         &destination);
+      return writeCapturedLValue(selected, *replacement, false, false, location,
+                                 delay, StoredValue::Owned);
+    }
     FailureOr<Value> aggregate = loadCapturedLValue(base, location);
     if (failed(aggregate) || failed(replacement) ||
         sim::getAggregateElementType((*aggregate).getType(), 0) !=
@@ -4482,7 +4611,7 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
         builder, location, (*aggregate).getType(), *aggregate, *replacement,
         destination.index);
     Value valid = assignedPart.valid;
-    if (assignedPart.realValue)
+    if (assignedPart.value)
       valid = conjoin(
           builder, location, valid,
           arrayIndexDenotesStorage(destination.index, base.type, location));

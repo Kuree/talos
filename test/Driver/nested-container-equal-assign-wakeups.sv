@@ -76,8 +76,8 @@ module top;
     #1 qref = '{'{4, 7}};
     #2;
 
-    // Whole-struct NaN assignment compares by bytes, while direct real member
-    // and nested real-element NaN writes wake @*.
+    // A NaN assigned again wakes @*, whether with the whole struct, by itself
+    // or as an element of a nested queue (6.12, 9.4.2, 11.4.5).
     begin
       bit [63:0] nanBits = 64'h7ff8_0000_0000_0001;
       RealRow nr;
@@ -99,4 +99,4 @@ endmodule
 // CHECK-NEXT: map 7 0
 // CHECK-NEXT: map 9 1
 // CHECK-NEXT: ref 99 4
-// CHECK-NEXT: nan 2 2
+// CHECK-NEXT: nan 3 2

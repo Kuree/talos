@@ -2389,9 +2389,17 @@ TEST_F(CoverageRuntimeDesignTest,
 
 // Own the descriptor and GC lane as long as the constructor payload is live.
 struct CrossWithQueue {
-  talos_rt_element_type_v1 element{
-      TALOS_RT_VERSION, TALOS_RT_ELEMENT_AGGREGATE, 220, 0, 0, 1, 1, 8, nullptr,
-      nullptr};
+  talos_rt_element_type_v1 element{TALOS_RT_VERSION,
+                                   TALOS_RT_ELEMENT_AGGREGATE,
+                                   220,
+                                   0,
+                                   0,
+                                   1,
+                                   1,
+                                   8,
+                                   nullptr,
+                                   nullptr,
+                                   nullptr};
   talos_rt_gc_lane_v1 *lane = nullptr;
   talos_rt_object_v1 *queue = nullptr;
   talos_rt_gc_root_v1 root{};
@@ -2652,9 +2660,17 @@ TEST_F(CoverageRuntimeDesignTest,
   talos_rt_gc_lane_v1 *lane = nullptr;
   ASSERT_EQ(talos_rt_v1_gc_lane_create(local, &lane), TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_gc_lane_enter(lane), TALOS_RT_OK);
-  talos_rt_element_type_v1 element{
-      TALOS_RT_VERSION, TALOS_RT_ELEMENT_AGGREGATE, 220, 0, 0, 1, 1, 8, nullptr,
-      nullptr};
+  talos_rt_element_type_v1 element{TALOS_RT_VERSION,
+                                   TALOS_RT_ELEMENT_AGGREGATE,
+                                   220,
+                                   0,
+                                   0,
+                                   1,
+                                   1,
+                                   8,
+                                   nullptr,
+                                   nullptr,
+                                   nullptr};
   talos_rt_object_v1 *firstQueue = nullptr;
   talos_rt_object_v1 *secondQueue = nullptr;
   ASSERT_EQ(talos_rt_v1_queue_create(lane, &element, UINT64_MAX, &firstQueue),
@@ -3488,9 +3504,17 @@ TEST_F(CoverageRuntimeDesignTest, StringConstructorValuesAndRefPathsSurviveGc) {
   const talos_rt_trace_entry_v1 entry{
       0, 0, 1, TALOS_RT_TRACE_STRONG, TALOS_RT_MANAGED_SLOT_STRING, nullptr};
   const talos_rt_trace_layout_v1 trace{TALOS_RT_VERSION, 0, 8, 8, &entry, 1};
-  const talos_rt_element_type_v1 element{
-      TALOS_RT_VERSION, TALOS_RT_ELEMENT_STRING, 99, 0, 0, 8, 8, 0, &trace,
-      nullptr};
+  const talos_rt_element_type_v1 element{TALOS_RT_VERSION,
+                                         TALOS_RT_ELEMENT_STRING,
+                                         99,
+                                         0,
+                                         0,
+                                         8,
+                                         8,
+                                         0,
+                                         &trace,
+                                         nullptr,
+                                         nullptr};
   talos_rt_object_v1 *array = nullptr;
   talos_rt_gc_root_v1 arrayRoot{};
   ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &arrayRoot, &array), TALOS_RT_OK);
@@ -3590,9 +3614,17 @@ TEST_F(CoverageRuntimeDesignTest,
   bool entered = false;
   ASSERT_EQ(talos_rt_managed_execution_enter(context, &lane, &entered),
             TALOS_RT_OK);
-  const talos_rt_element_type_v1 element{
-      TALOS_RT_VERSION, TALOS_RT_ELEMENT_BITS, 99, 0, 0, 4, 4, 32, nullptr,
-      nullptr};
+  const talos_rt_element_type_v1 element{TALOS_RT_VERSION,
+                                         TALOS_RT_ELEMENT_BITS,
+                                         99,
+                                         0,
+                                         0,
+                                         4,
+                                         4,
+                                         32,
+                                         nullptr,
+                                         nullptr,
+                                         nullptr};
   talos_rt_object_v1 *frozen = nullptr;
   ASSERT_EQ(talos_rt_v1_dynamic_array_create(lane, &element, 1, &frozen),
             TALOS_RT_OK);
@@ -4800,10 +4832,19 @@ TEST_F(CoverageRuntimeDesignTest,
                                          1,
                                          192,
                                          &trace,
+                                         nullptr,
                                          nullptr};
-  const talos_rt_element_type_v1 nestedElement{
-      TALOS_RT_VERSION, TALOS_RT_ELEMENT_BITS, 100, 0, 0, 4, 1, 32, nullptr,
-      nullptr};
+  const talos_rt_element_type_v1 nestedElement{TALOS_RT_VERSION,
+                                               TALOS_RT_ELEMENT_BITS,
+                                               100,
+                                               0,
+                                               0,
+                                               4,
+                                               1,
+                                               32,
+                                               nullptr,
+                                               nullptr,
+                                               nullptr};
   talos_rt_gc_managed_root_range_v1 recordRoots{};
   ASSERT_EQ(talos_rt_v1_gc_managed_root_range_push(lane, &recordRoots,
                                                    &record.label, 2),

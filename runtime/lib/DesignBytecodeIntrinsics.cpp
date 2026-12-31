@@ -848,6 +848,39 @@ invokeRealAggregateNBA(const Image &image, Frame &frame,
   return TALOS_RT_OK;
 }
 
+// The table of reals that the inputs of `site` from `first` on spell, three
+// for each entry, or null if it does not describe a value of `width` bits.
+static const std::vector<talos_rt_real_span_v1> *
+decodeSiteRealSpans(const Image &image, Frame &frame, talos_rt_context *context,
+                    const IntrinsicSite &site, uint32_t siteIndex,
+                    uint32_t first, uint64_t width) {
+  std::lock_guard<TalosContextMutex> lock(context->mutex);
+  auto &cached = context->bytecodeRealSpans[{&image, siteIndex}];
+  if (!cached.empty())
+    return &cached;
+  auto scalar = [&](uint32_t index) {
+    return readScalar(image, frame,
+                      operandAt(image, site.firstOperand + index).second);
+  };
+  std::vector<talos_rt_real_span_v1> decoded;
+  decoded.reserve((site.inputCount - first) / 3);
+  for (uint32_t i = first; i < site.inputCount; i += 3) {
+    auto offset = scalar(i);
+    auto stride = scalar(i + 1);
+    auto meta = scalar(i + 2);
+    if (!offset || !stride || !meta)
+      return nullptr;
+    decoded.push_back({*offset, *stride, static_cast<uint32_t>(*meta >> 32),
+                       static_cast<uint16_t>(*meta & 0xffffu),
+                       static_cast<uint16_t>((*meta >> 16) & 0xffffu)});
+  }
+  if (!validateRealSpans(decoded.data(), static_cast<uint32_t>(decoded.size()),
+                         width))
+    return nullptr;
+  cached = std::move(decoded);
+  return &cached;
+}
+
 // Out-of-line real and real-aggregate managed object store / NBA helper so
 // integer object stores and NBAs keep minimal stack and register pressure.
 [[gnu::noinline]] static talos_rt_status invokeManagedRealStoreOrNBA(
@@ -920,35 +953,12 @@ invokeRealAggregateNBA(const Image &image, Frame &frame,
   if (realAggregate) {
     if (*planeSize > UINT64_MAX / 8)
       return TALOS_RT_INVALID_BYTECODE;
-    const talos_rt_real_span_v1 *spanPtr = nullptr;
-    uint32_t spanCount = 0;
-    {
-      std::lock_guard<TalosContextMutex> lock(context->mutex);
-      auto &cached = context->bytecodeRealSpans[{&image, siteIndex}];
-      if (cached.empty()) {
-        std::vector<talos_rt_real_span_v1> decoded;
-        uint32_t first = blocking ? 3 : 4;
-        decoded.reserve((site.inputCount - first) / 3);
-        for (uint32_t i = first; i < site.inputCount; i += 3) {
-          auto off = scalar(i);
-          auto stride = scalar(i + 1);
-          auto meta = scalar(i + 2);
-          if (!off || !stride || !meta)
-            return TALOS_RT_INVALID_BYTECODE;
-          decoded.push_back({*off, *stride, static_cast<uint32_t>(*meta >> 32),
-                             static_cast<uint16_t>(*meta & 0xffffu),
-                             static_cast<uint16_t>((*meta >> 16) & 0xffffu)});
-        }
-        if (!validateRealSpans(decoded.data(),
-                               static_cast<uint32_t>(decoded.size()),
-                               *planeSize * 8))
-          return TALOS_RT_INVALID_BYTECODE;
-        cached = std::move(decoded);
-      }
-      spanPtr = cached.data();
-      spanCount = static_cast<uint32_t>(cached.size());
-    }
-    return writeRealField(spanPtr, spanCount);
+    const auto *spans =
+        decodeSiteRealSpans(image, frame, context, site, siteIndex,
+                            blocking ? 3 : 4, *planeSize * 8);
+    return spans ? writeRealField(spans->data(),
+                                  static_cast<uint32_t>(spans->size()))
+                 : TALOS_RT_INVALID_BYTECODE;
   }
   static constexpr talos_rt_real_span_v1 kReal32Span = {0, 0, 1, 32, 0};
   static constexpr talos_rt_real_span_v1 kReal64Span = {0, 0, 1, 64, 0};
@@ -3768,6 +3778,18 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
           frame.data + input.offset,
           fourState ? frame.data + input.offset + scratchPlaneSize : nullptr,
           frame.data + mask.offset);
+    }
+    if (site.inputCount > 5) {
+      const auto *spans = decodeSiteRealSpans(image, frame, context, site,
+                                              siteIndex, 5, *bitWidth);
+      if (event || valueKind != TALOS_RT_ARGUMENT_VALUE_BITS || !spans)
+        return TALOS_RT_INVALID_BYTECODE;
+      return talos_rt_v1_argument_ref_store_reals(
+          context, stateValue, stateUnknown, image.stateBitCount, owner,
+          payload, managed, *bitWidth, *planeSize, fourState,
+          frame.data + input.offset,
+          fourState ? frame.data + input.offset + scratchPlaneSize : nullptr,
+          spans->data(), static_cast<uint32_t>(spans->size()));
     }
     return talos_rt_v1_argument_ref_store(
         context, stateValue, stateUnknown, image.stateBitCount, owner, payload,
