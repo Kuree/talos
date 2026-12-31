@@ -28,10 +28,15 @@
 #include "talos/Runtime/Runtime.h"
 #include "talos/Runtime/StableHandle.h"
 
+#include "mlir/Analysis/DataFlow/ConstantPropagationAnalysis.h"
+#include "mlir/Analysis/DataFlow/DeadCodeAnalysis.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/IR/SymbolTable.h"
+#include "mlir/Interfaces/ControlFlowInterfaces.h"
+#include "mlir/Interfaces/FunctionInterfaces.h"
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
@@ -426,9 +431,136 @@ LogicalResult NativeEvalPlanBuilder::verifyOrderedNBAStages() {
   llvm::DenseMap<uint32_t, uint32_t> rootsByState;
   for (auto [index, root] : llvm::enumerate(nbaRoots))
     rootsByState.try_emplace(root.static_state, index);
+  llvm::DenseMap<Operation *, llvm::DenseSet<Block *>> unreachableByFunc;
+  auto isReachable = [&](Operation *op) -> bool {
+    auto function = op->getParentOfType<FunctionOpInterface>();
+    if (!function || function.isExternal())
+      return true;
+    Region &body = function.getFunctionBody();
+    if (body.empty())
+      return true;
+    auto entry = unreachableByFunc.try_emplace(function.getOperation());
+    llvm::DenseSet<Block *> &unreachable = entry.first->second;
+    if (entry.second) {
+      DataFlowSolver solver(DataFlowConfig().setInterprocedural(false));
+      solver.load<dataflow::DeadCodeAnalysis>();
+      solver.load<dataflow::SparseConstantPropagation>();
+      bool solved = succeeded(solver.initializeAndRun(function));
+      auto constantInt = [&](Value value) -> std::optional<APInt> {
+        APInt bits;
+        if (matchPattern(value, m_ConstantInt(&bits)))
+          return bits;
+        if (solved)
+          if (auto *lattice =
+                  solver
+                      .lookupState<dataflow::Lattice<dataflow::ConstantValue>>(
+                          value))
+            if (!lattice->getValue().isUninitialized())
+              if (auto attr = dyn_cast_or_null<IntegerAttr>(
+                      lattice->getValue().getConstantValue()))
+                return attr.getValue();
+        return std::nullopt;
+      };
+      llvm::DenseSet<Block *> reachable;
+      SmallVector<Block *> worklist{&body.front()};
+      reachable.insert(&body.front());
+      while (!worklist.empty()) {
+        Block *block = worklist.pop_back_val();
+        auto enqueue = [&](Block *successor) {
+          if (successor && reachable.insert(successor).second)
+            worklist.push_back(successor);
+        };
+        Operation *terminator = block->getTerminator();
+        if (!terminator)
+          continue;
+        if (auto branch = dyn_cast<cf::CondBranchOp>(terminator)) {
+          if (auto cond = constantInt(branch.getCondition()))
+            enqueue(!cond->isZero() ? branch.getTrueDest()
+                                    : branch.getFalseDest());
+          else {
+            enqueue(branch.getTrueDest());
+            enqueue(branch.getFalseDest());
+          }
+          continue;
+        }
+        if (auto branch = dyn_cast<LLVM::CondBrOp>(terminator)) {
+          if (auto cond = constantInt(branch.getCondition()))
+            enqueue(!cond->isZero() ? branch.getTrueDest()
+                                    : branch.getFalseDest());
+          else {
+            enqueue(branch.getTrueDest());
+            enqueue(branch.getFalseDest());
+          }
+          continue;
+        }
+        if (auto sw = dyn_cast<cf::SwitchOp>(terminator)) {
+          if (auto key = constantInt(sw.getFlag())) {
+            Block *target = sw.getDefaultDestination();
+            if (auto values = sw.getCaseValues())
+              for (auto [value, dest] :
+                   llvm::zip_equal(*values, sw.getCaseDestinations()))
+                if (value == *key) {
+                  target = dest;
+                  break;
+                }
+            enqueue(target);
+          } else {
+            for (Block *successor : terminator->getSuccessors())
+              enqueue(successor);
+          }
+          continue;
+        }
+        if (auto sw = dyn_cast<LLVM::SwitchOp>(terminator)) {
+          if (auto key = constantInt(sw.getValue())) {
+            Block *target = sw.getDefaultDestination();
+            if (auto values = sw.getCaseValues())
+              for (auto [value, dest] :
+                   llvm::zip_equal(*values, sw.getCaseDestinations()))
+                if (value == *key) {
+                  target = dest;
+                  break;
+                }
+            enqueue(target);
+          } else {
+            for (Block *successor : terminator->getSuccessors())
+              enqueue(successor);
+          }
+          continue;
+        }
+        for (Block *successor : terminator->getSuccessors())
+          enqueue(successor);
+      }
+      for (Block &block : body)
+        if (!reachable.contains(&block))
+          unreachable.insert(&block);
+      if (solved) {
+        auto *entryLive = solver.lookupState<dataflow::Executable>(
+            solver.getProgramPointBefore(&body.front()));
+        if (entryLive && entryLive->isLive()) {
+          function.walk([&](Operation *nested) {
+            if (!isa<RegionBranchOpInterface>(nested))
+              return;
+            for (Region &region : nested->getRegions())
+              for (Block &block : region) {
+                auto *state = solver.lookupState<dataflow::Executable>(
+                    solver.getProgramPointBefore(&block));
+                if (!state || !state->isLive())
+                  unreachable.insert(&block);
+              }
+          });
+        }
+      }
+    }
+    for (Block *block = op->getBlock(); block;
+         block = block->getParentOp() ? block->getParentOp()->getBlock()
+                                      : nullptr)
+      if (unreachable.contains(block))
+        return false;
+    return true;
+  };
   WalkResult walked = module.walk([&](Operation *op) {
     auto root = getUnqueuedNBARoot(op, rootsByState);
-    if (!root || !orderedNBARoots.contains(*root))
+    if (!root || !orderedNBARoots.contains(*root) || !isReachable(op))
       return WalkResult::advance();
     op->emitError("internal error: this nonblocking assignment bypasses the "
                   "ordered queue of NBA root ")

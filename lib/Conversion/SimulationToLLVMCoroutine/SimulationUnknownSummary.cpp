@@ -279,10 +279,39 @@ private:
     builder.setInsertionPointToStart(continuation);
   }
 
-  /// Whether `value` (an integer) differs from `pattern` in a bit of
-  /// `tracked`.
+  /// Whether `value` (an integer or fixed-length integer vector) differs from
+  /// `pattern` in a bit of `tracked`.
   static Value differs(OpBuilder &builder, Location location, Value value,
                        const APInt &tracked, const APInt &pattern) {
+    if (auto vector = dyn_cast<VectorType>(value.getType())) {
+      auto element = cast<IntegerType>(vector.getElementType());
+      unsigned elementWidth = element.getWidth();
+      int64_t lanes = vector.getNumElements();
+      auto constant = [&](const APInt &bits) {
+        SmallVector<APInt> elements;
+        elements.reserve(lanes);
+        for (int64_t lane = 0; lane != lanes; ++lane)
+          elements.push_back(
+              bits.extractBits(elementWidth, lane * elementWidth));
+        return LLVM::ConstantOp::create(
+            builder, location, vector,
+            DenseIntElementsAttr::get(vector, elements));
+      };
+      if (!pattern.isZero()) {
+        Value patternVec = constant(pattern);
+        value = LLVM::XOrOp::create(builder, location, value, patternVec);
+      }
+      if (!tracked.isAllOnes()) {
+        Value trackedVec = constant(tracked);
+        value = LLVM::AndOp::create(builder, location, value, trackedVec);
+      }
+      Value reduced =
+          LLVM::vector_reduce_or::create(builder, location, element, value);
+      Value zero = LLVM::ConstantOp::create(builder, location, element,
+                                            builder.getIntegerAttr(element, 0));
+      return LLVM::ICmpOp::create(builder, location, LLVM::ICmpPredicate::ne,
+                                  reduced, zero);
+    }
     auto type = cast<IntegerType>(value.getType());
     auto constant = [&](const APInt &bits) {
       return LLVM::ConstantOp::create(builder, location, type,
@@ -361,31 +390,64 @@ private:
       at.dynamicOffset = store.getDynamicOffset();
       at.staticOffset = store.getStaticOffset();
       at.writtenBits = store.getWrittenBitsAttr();
-      auto type = dyn_cast<IntegerType>(value.getType());
+      auto intType = dyn_cast<IntegerType>(value.getType());
+      auto vecType = dyn_cast<VectorType>(value.getType());
+      bool isIntVector = vecType && !vecType.isScalable() &&
+                         vecType.getRank() == 1 &&
+                         isa<IntegerType>(vecType.getElementType());
       builder.setInsertionPointAfter(write);
-      if (!type) {
-        // Not a canonical packed word: report it unconditionally.
+      if (!intType && !isIntVector) {
+        // Not a canonical packed word or integer vector: report
+        // unconditionally.
         markAll(builder, location);
         return;
       }
+      uint64_t width = intType ? uint64_t(intType.getWidth())
+                               : uint64_t(vecType.getNumElements()) *
+                                     vecType.getElementTypeBitWidth();
       APInt tracked, pattern, constant;
       bool exact;
       std::optional<ArrayRef<Root>> roots =
-          resolve(at, type.getWidth(), tracked, pattern, exact);
+          resolve(at, width, tracked, pattern, exact);
       if (roots && (roots->empty() || tracked.isZero()))
         return;
-      if (exact && matchPattern(value, m_ConstantInt(&constant)) &&
-          ((constant ^ pattern) & tracked).isZero())
-        return;
+      if (exact) {
+        if (intType && matchPattern(value, m_ConstantInt(&constant)) &&
+            ((constant ^ pattern) & tracked).isZero())
+          return;
+        if (isIntVector) {
+          if (isa_and_nonnull<LLVM::ZeroOp>(value.getDefiningOp()) &&
+              (pattern & tracked).isZero())
+            return;
+          if (auto constantOp = value.getDefiningOp<LLVM::ConstantOp>())
+            if (auto dense =
+                    dyn_cast<DenseIntElementsAttr>(constantOp.getValue())) {
+              unsigned elementWidth = vecType.getElementTypeBitWidth();
+              bool matches = true;
+              for (auto [lane, elemVal] :
+                   llvm::enumerate(dense.getValues<APInt>())) {
+                APInt expected =
+                    pattern.extractBits(elementWidth, lane * elementWidth);
+                APInt mask =
+                    tracked.extractBits(elementWidth, lane * elementWidth);
+                if (((elemVal ^ expected) & mask) != 0) {
+                  matches = false;
+                  break;
+                }
+              }
+              if (matches)
+                return;
+            }
+        }
+      }
       Value test = exact ? differs(builder, location, value, tracked, pattern)
                          : always(builder, location);
       guarded(builder, location, test, [&] {
         if (roots)
           markRoots(builder, location, *roots);
         else
-          markThroughRuntime(
-              builder, location, at,
-              llvmConstant(builder, location, i64, type.getWidth()));
+          markThroughRuntime(builder, location, at,
+                             llvmConstant(builder, location, i64, width));
       });
       return;
     }

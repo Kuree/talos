@@ -346,6 +346,14 @@ bool emitDirectDynamicPackedStore(
     const NativeStateLayout *layout, bool assumeClean, bool continuous,
     bool logicValue, bool twoState, schedule::SourceOwnerAttr sourceOwner,
     const NativeStateAccessInfo *access = nullptr, bool nbaEquivalent = false);
+bool emitDirectDynamicBulkStore(
+    mlir::ConversionPatternRewriter &rewriter, mlir::Location location,
+    mlir::Value handle, mlir::Value valueBuffer, mlir::Value unknownBuffer,
+    unsigned width, const NativeStateLayout *layout, bool assumeClean,
+    bool continuous, bool logicValue, bool twoState,
+    schedule::SourceOwnerAttr sourceOwner,
+    const NativeStateAccessInfo *access = nullptr, bool nbaEquivalent = false,
+    bool unwatchedPrivate = false);
 
 /// Compiler-side field indices for talos_rt_native_schedule_plan. Keep all
 /// LLVM literal construction and aggregate access tied to one named layout.

@@ -37,13 +37,19 @@ public:
   /// compile-time fold that drops the earlier write, is exact.
   bool storageMayMerge(uint64_t descriptor) const {
     return known && !observable.contains(descriptor) &&
-           !changeWatched.contains(descriptor);
+           !changeWatched.contains(descriptor) &&
+           !perRootOrdered.contains(descriptor);
   }
   /// Only waits for any change observe the root. A merge is exact when it
   /// records bits rewritten with a different value (the transient mask) and
   /// the commit reports them as changed.
   bool storageNeedsTransients(uint64_t descriptor) const {
     return known && changeWatched.contains(descriptor);
+  }
+  /// Only change waits observe the root, including a two-state converted view.
+  /// Its own updates stay unmerged, but cross-root commit order is unseen.
+  bool storagePerRootOrdered(uint64_t descriptor) const {
+    return known && perRootOrdered.contains(descriptor);
   }
   bool commitMayMerge(uint32_t commit) const {
     auto storage = commitStorage.find(commit);
@@ -53,6 +59,11 @@ public:
     auto storage = commitStorage.find(commit);
     return storage != commitStorage.end() &&
            storageNeedsTransients(storage->second);
+  }
+  bool commitPerRootOrdered(uint32_t commit) const {
+    auto storage = commitStorage.find(commit);
+    return storage != commitStorage.end() &&
+           storagePerRootOrdered(storage->second);
   }
   /// Under --debug-check-wakeups: processes wait for this root, and a merge
   /// without the mask loses nothing that they could show.
@@ -71,6 +82,7 @@ private:
   bool known = false;
   llvm::DenseSet<uint64_t> observable;
   llvm::DenseSet<uint64_t> changeWatched;
+  llvm::DenseSet<uint64_t> perRootOrdered;
   llvm::DenseSet<uint64_t> privateInfluence;
   llvm::DenseSet<uint64_t> mergeExempt;
   llvm::DenseMap<uint32_t, uint64_t> commitStorage;

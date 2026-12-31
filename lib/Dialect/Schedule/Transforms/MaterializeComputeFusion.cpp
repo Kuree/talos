@@ -7085,6 +7085,7 @@ void TalosSimMaterializeComputeFusionPass::runOnOperation() {
       }
       schedule::remove<schedule::metadata::nbaTransientObservable>(design);
       schedule::remove<schedule::metadata::nbaChangeWatched>(design);
+      schedule::remove<schedule::metadata::nbaPerRootOrdered>(design);
       schedule::remove<schedule::metadata::nbaMergeExempt>(design);
       schedule::remove<schedule::Field::NbaPrivateInfluence>(design);
       schedule::remove<schedule::Field::NbaGuardedPrivateInfluence>(design);
@@ -7111,6 +7112,8 @@ void TalosSimMaterializeComputeFusionPass::runOnOperation() {
           design, sorted(observers->observable));
       ::talos::schedule::set<schedule::metadata::nbaChangeWatched>(
           design, sorted(observers->changeWatched));
+      ::talos::schedule::set<schedule::metadata::nbaPerRootOrdered>(
+          design, sorted(observers->perRootOrdered));
       if (native::has<native::CheckWakeups>(
               design->getParentOfType<ModuleOp>()))
         ::talos::schedule::set<schedule::metadata::nbaMergeExempt>(
@@ -7166,6 +7169,7 @@ void TalosSimMaterializeComputeFusionPass::runOnOperation() {
       SmallVector<int64_t> roots;
       sim::forEachDesignOp(design, [&](sim::SimStorageDeclOp storage) {
         if (!observers->changeWatched.contains(storage.getId()) &&
+            !observers->perRootOrdered.contains(storage.getId()) &&
             !influence.mayReachObserver(
                 {schedule::ComputeResourceKind::Storage, storage.getId()}))
           roots.push_back(storage.getId());

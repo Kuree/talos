@@ -34,6 +34,12 @@ inline constexpr auto nbaTransientObservable =
 /// nbaTransientObservable present means none.
 inline constexpr auto nbaChangeWatched =
     ::talos::schedule::Field::NbaChangeWatched;
+/// Storage descriptors watched only by change waits including a two-state
+/// converted view (IEEE 1800-2023 6.11.2, 7.3.1). These keep per-root ordered
+/// updates rather than a raw transient mask, but do not observe cross-root
+/// commit order. Absence with nbaTransientObservable present means none.
+inline constexpr auto nbaPerRootOrdered =
+    ::talos::schedule::Field::NbaPerRootOrdered;
 /// Under --debug-check-wakeups, the storage descriptors outside of both lists
 /// for which processes wait all the same, as a sorted i64 array: a merge loses
 /// nothing that these processes could show.

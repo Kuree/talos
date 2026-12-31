@@ -149,6 +149,10 @@ struct NativeStaticNBAPlan {
   // provably stages one update per barrier per bit is exact for them: with no
   // bit written twice there is no intermediate value to lose.
   llvm::SmallVector<bool> changeWatchedRoots;
+  // Roots watched only by change waits including a two-state converted view:
+  // their own updates stay ordered per root, without requiring global
+  // cross-root ordering with unrelated roots (IEEE 1800-2023 6.11.2, 7.3.1).
+  llvm::SmallVector<bool> perRootOrderedRoots;
   // Under --debug-check-wakeups, the roots that merge without a mask although
   // processes wait for them, as nothing is lost.
   llvm::SmallVector<bool> mergeExemptRoots;

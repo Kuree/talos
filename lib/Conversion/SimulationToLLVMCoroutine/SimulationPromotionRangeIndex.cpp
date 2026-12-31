@@ -711,6 +711,11 @@ struct NativeFunctionProofPublications {
              static_cast<uint64_t>(ranges[low * 2]) >= begin + width;
     };
     auto bits = inputs.bits;
+    auto isPackedVector = [](Type type) {
+      auto vector = dyn_cast<VectorType>(type);
+      return vector && !vector.isScalable() && vector.getRank() == 1 &&
+             vector.getElementType().isInteger(64);
+    };
     auto disjointStore = [&](const NativeMemoryAccess &store) {
       if (DenseI64ArrayAttr range = store.writtenBits) {
         // The generated dynamic store's clipped mask proves containment.
@@ -720,12 +725,18 @@ struct NativeFunctionProofPublications {
             static_cast<uint64_t>(range[1]) <= bits.getUInt() - range[0])
           return disjointRange(range[0], range[1]);
       }
-      auto type = dyn_cast<IntegerType>(store.type);
-      if (!type || !store.offset || *store.offset > UINT64_MAX / 8)
+      uint64_t widthBits = 0;
+      if (auto type = dyn_cast<IntegerType>(store.type))
+        widthBits = ((uint64_t{type.getWidth()} + 7) / 8) * 8;
+      else if (isPackedVector(store.type))
+        widthBits =
+            uint64_t(cast<VectorType>(store.type).getNumElements()) * 64;
+      else
+        return false;
+      if (!store.offset || *store.offset > UINT64_MAX / 8)
         return false;
       uint64_t begin = *store.offset * 8;
-      uint64_t width = ((uint64_t{type.getWidth()} + 7) / 8) * 8;
-      return disjointRange(begin, width);
+      return disjointRange(begin, widthBits);
     };
     // The unknown plane is written by typed stores, and by copies and fills
     // of its window addresses; native finalization rejects any other access.
@@ -740,7 +751,7 @@ struct NativeFunctionProofPublications {
       auto store = *getNativeMemoryAccess(operation);
       if (disjointStore(store))
         continue;
-      if (!isa<IntegerType>(store.type)) {
+      if (!isa<IntegerType>(store.type) && !isPackedVector(store.type)) {
         operation->emitError(
             "canonical proof publication requires packed integer storage");
         valid = false;
@@ -894,11 +905,10 @@ public:
       Location location = operation->getLoc();
       auto typed = cast<schedule::NativeStateStoreOp>(operation);
       auto store = *getNativeMemoryAccess(operation);
-      auto type = cast<IntegerType>(store.type);
       builder.setInsertionPoint(operation);
       auto read = schedule::NativeStateLoadOp::create(
-          builder, location, type, typed.getPlane(), typed.getDynamicOffset(),
-          typed.getStaticOffset(), 1);
+          builder, location, store.type, typed.getPlane(),
+          typed.getDynamicOffset(), typed.getStaticOffset(), 1);
       read.setWindowAttr(typed.getWindowAttr());
       Value old = read;
       // Bit offsets must stay representable after scaling by eight.
@@ -909,6 +919,47 @@ public:
                                        typed.getStaticOffset());
       Value delta = LLVM::XOrOp::create(builder, location, old, store.stored);
       builder.setInsertionPointAfter(operation);
+      if (auto vector = dyn_cast<VectorType>(store.type)) {
+        Value anyDelta =
+            LLVM::vector_reduce_or::create(builder, location, i64, delta);
+        Value zero64 = constant(location, 0);
+        Value hasAny = LLVM::ICmpOp::create(
+            builder, location, LLVM::ICmpPredicate::ne, anyDelta, zero64);
+        Block *head = builder.getInsertionBlock();
+        Block *continuation = head->splitBlock(builder.getInsertionPoint());
+        Block *changed = new Block;
+        head->getParent()->getBlocks().insert(continuation->getIterator(),
+                                              changed);
+        builder.setInsertionPointToEnd(head);
+        LLVM::CondBrOp::create(builder, location, hasAny, changed,
+                               continuation);
+        builder.setInsertionPointToStart(changed);
+        Type i32 = builder.getI32Type();
+        for (int64_t lane = 0; lane != vector.getNumElements(); ++lane) {
+          uint64_t bit = static_cast<uint64_t>(lane) * 64;
+          Value laneIndex = llvmConstant(builder, location, i32, lane);
+          Value chunk = LLVM::ExtractElementOp::create(builder, location, delta,
+                                                       laneIndex);
+          Value offset = bit ? LLVM::AddOp::create(builder, location, bitOffset,
+                                                   constant(location, bit))
+                                   .getResult()
+                             : bitOffset;
+          publish(location,
+                  constantBytes
+                      ? std::optional<uint64_t>(*constantBytes * 8 + bit)
+                      : std::nullopt,
+                  offset, chunk, [&] {
+                    Value idx = llvmConstant(builder, location, i32, lane);
+                    return LLVM::ExtractElementOp::create(builder, location,
+                                                          store.stored, idx)
+                        .getResult();
+                  });
+        }
+        LLVM::BrOp::create(builder, location, ValueRange{}, continuation);
+        builder.setInsertionPointToStart(continuation);
+        continue;
+      }
+      auto type = cast<IntegerType>(store.type);
       for (uint64_t bit = 0; bit < type.getWidth(); bit += 64) {
         Value chunk = delta;
         if (bit)

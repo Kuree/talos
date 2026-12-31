@@ -742,6 +742,7 @@ LogicalResult lowerPackedSimulationOperations(
       proofFunctions.size());
   std::vector<SmallVector<Operation *>> completeSliceProofs(
       proofFunctions.size());
+  std::vector<SmallVector<Operation *>> unreachableNBAs(proofFunctions.size());
   parallelForEach(
       context, llvm::seq<size_t>(0, proofFunctions.size()), [&](size_t index) {
         auto function = proofFunctions[index];
@@ -751,8 +752,15 @@ LogicalResult lowerPackedSimulationOperations(
         // Freeze containment on the source CFG before conversion rewrites
         // handles. Each worker owns its solver and result; no proof is
         // inferred from a partially converted operation (LRM 11.5.1).
+        // A nonblocking assignment in an unreachable block can never execute,
+        // so drop it instead of letting missing dead-block range facts force a
+        // runtime fallback (IEEE 1800-2023 4.6(b), 10.4.2).
         std::unique_ptr<analysis::NativeWordRangeAnalysis> sliceRanges;
         function.walk([&](sim::SimNBAEnqueueOp enqueue) {
+          if (!handleProofs[index].isExecutable(enqueue->getBlock())) {
+            unreachableNBAs[index].push_back(enqueue);
+            return;
+          }
           Operation *view = enqueue.getDestination().getDefiningOp();
           if (!isa_and_present<sim::SimRefDynExtractOp,
                                sim::SimDriverDynExtractOp>(view))
@@ -760,10 +768,17 @@ LogicalResult lowerPackedSimulationOperations(
           if (!sliceRanges)
             sliceRanges =
                 std::make_unique<analysis::NativeWordRangeAnalysis>(function);
+          if (!sliceRanges->isReachable(enqueue)) {
+            unreachableNBAs[index].push_back(enqueue);
+            return;
+          }
           if (sliceRanges->containsPackedSlice(view))
             completeSliceProofs[index].push_back(enqueue);
         });
       });
+  for (const auto &dead : unreachableNBAs)
+    for (Operation *enqueue : dead)
+      enqueue->erase();
   for (const auto &proofs : completeSliceProofs)
     completePackedSliceNBAs.insert(proofs.begin(), proofs.end());
   for (const auto &handles : handleProofs) {

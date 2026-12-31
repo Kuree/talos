@@ -781,6 +781,16 @@ getSubelementIndexMap(Type type, bool limitArray) {
   unsigned count = getAggregateNumElements(type);
   if (limitArray && count > 64)
     return std::nullopt;
+  // IEEE 1800-2023 7.2.1: a packed structure with any four-state member is a
+  // four-state vector as a whole, so two-state member bits can hold X or Z
+  // until read through that member. Splitting it into slots of its declared
+  // member types would discard those unknown bits.
+  if (auto structure = dyn_cast<PackedStructType>(type);
+      structure && containsFourStateLeaf(structure)) {
+    for (unsigned index = 0; index < count; ++index)
+      if (!containsFourStateLeaf(getAggregateElementType(structure, index)))
+        return std::nullopt;
+  }
   DenseMap<Attribute, Type> elements;
   for (unsigned index = 0; index < count; ++index)
     elements.insert({getSubelementIndexAttr(type.getContext(), index),

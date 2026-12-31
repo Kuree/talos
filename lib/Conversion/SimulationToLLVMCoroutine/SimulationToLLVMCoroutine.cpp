@@ -2677,29 +2677,6 @@ LogicalResult NativePipelineAnalysis::materialize() {
     return success();
   if (!analyses.empty())
     declareProcessSpawnRuntimeABI(module);
-  bool deferSpawnBodies = native::has<native::ClosedExecutable>(module);
-  SmallVector<std::pair<LLVM::LLVMFuncOp, SimulationProcessFrameAnalysis *>>
-      spawnHelpers;
-  SymbolTable helperSymbols(module);
-  for (auto &entry : analyses) {
-    auto function = cast<sim::SimFuncOp>(entry.first);
-    if (failed(makeProcessActivationHelper(module, helperSymbols, function,
-                                           *entry.second)))
-      return failure();
-    auto helper = makeProcessSpawnHelper(
-        module, helperSymbols, function, *entry.second,
-        processSchedules[entry.first], /*materializeBody=*/false);
-    if (failed(helper))
-      return failure();
-    spawnHelpers.emplace_back(*helper, entry.second.get());
-  }
-  // Publish every helper and plan global before workers run. Bodies only
-  // read the frozen frame layouts and mutate their own declared function.
-  if (!deferSpawnBodies &&
-      failed(failableParallelForEach(context, spawnHelpers, [](auto &pending) {
-        return detail::makeProcessSpawnBody(pending.first, *pending.second);
-      })))
-    return failure();
   if (useAOT && evalScheduler) {
     std::optional<detail::NativeEvalDecline> decline;
     FailureOr<bool> evalPlan = makeNativeEvalPlan(
@@ -2724,6 +2701,18 @@ LogicalResult NativePipelineAnalysis::materialize() {
       ::talos::schedule::set<evalRuntimeNBAFallbackAttr>(
           module, UnitAttr::get(context));
       evalScheduler = false;
+      // Started-owner admission assumed the generated eval scheduler would own
+      // every wake of these actors. Without an eval plan, the legacy scheduler
+      // runs each actor through its own descriptor, so clear startup admission
+      // before spawn helpers mark them virtual/bytecode-only (IEEE 1800-2023
+      // 4.9.1, 9.2).
+      for (auto &entry : analyses) {
+        auto function = cast<sim::SimFuncOp>(entry.first);
+        ::talos::schedule::remove<::talos::schedule::Field::NativeStartedAt>(
+            function);
+        ::talos::schedule::remove<
+            ::talos::schedule::Field::NativeTimeZeroActivation>(function);
+      }
       // The legacy hybrid cannot claim the framed continuations of a partial
       // plan, and nothing lowered here can be undone. As for a partial plan
       // that loses its ownership earlier (see planOwnership), the driver
@@ -2752,6 +2741,29 @@ LogicalResult NativePipelineAnalysis::materialize() {
       }
     }
   }
+  bool deferSpawnBodies = native::has<native::ClosedExecutable>(module);
+  SmallVector<std::pair<LLVM::LLVMFuncOp, SimulationProcessFrameAnalysis *>>
+      spawnHelpers;
+  SymbolTable helperSymbols(module);
+  for (auto &entry : analyses) {
+    auto function = cast<sim::SimFuncOp>(entry.first);
+    if (failed(makeProcessActivationHelper(module, helperSymbols, function,
+                                           *entry.second)))
+      return failure();
+    auto helper = makeProcessSpawnHelper(
+        module, helperSymbols, function, *entry.second,
+        processSchedules[entry.first], /*materializeBody=*/false);
+    if (failed(helper))
+      return failure();
+    spawnHelpers.emplace_back(*helper, entry.second.get());
+  }
+  // Publish every helper and plan global before workers run. Bodies only
+  // read the frozen frame layouts and mutate their own declared function.
+  if (!deferSpawnBodies &&
+      failed(failableParallelForEach(context, spawnHelpers, [](auto &pending) {
+        return detail::makeProcessSpawnBody(pending.first, *pending.second);
+      })))
+    return failure();
   // A static NBA stage, handle-addressed state access or transition, or a
   // handle chain the eval plan did not rewrite is a runtime call from here
   // on, including to the legacy plan.

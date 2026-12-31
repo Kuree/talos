@@ -343,6 +343,8 @@ def NbaMergeExempt : ScheduleField<"NbaMergeExempt", "schedule.nba.merge_exempt"
     "::mlir::DenseI64ArrayAttr">;
 def NbaChangeWatched : ScheduleField<"NbaChangeWatched", "schedule.nba.change_watched",
     "::mlir::DenseI64ArrayAttr">;
+def NbaPerRootOrdered : ScheduleField<"NbaPerRootOrdered", "schedule.nba.per_root_ordered",
+    "::mlir::DenseI64ArrayAttr">;
 def NbaPrivateInfluence : ScheduleField<"NbaPrivateInfluence", "schedule.nba.private_influence",
     "::mlir::DenseI64ArrayAttr">;
 // Source-only observer proof, usable by a closed writable-VPI executor with

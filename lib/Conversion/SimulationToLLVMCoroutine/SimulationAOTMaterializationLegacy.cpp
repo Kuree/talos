@@ -597,16 +597,17 @@ LogicalResult makeNativeAOTPlanLegacy(
           arith::XOrIOp::create(builder, location, oldUnknown, newUnknown));
       // A change watcher also wakes on a bit that changed and changed back
       // within this barrier; a tracked root has no edge watcher.
+      Value transientMask;
       if (rootIndex < staticNBAPlan.trackTransients.size() &&
           staticNBAPlan.trackTransients[rootIndex]) {
-        changed = arith::OrIOp::create(
-            builder, location, changed,
-            arith::AndIOp::create(builder, location,
-                                  schedule::NativeNBAAccumulatorLoadOp::create(
-                                      builder, location, i64, accumulatorBase,
-                                      NBAField::Transient, 0, 8),
-                                  llvmConstant(builder, location, i64,
-                                               scalarMask(root.bit_width))));
+        Value loadedTransient = schedule::NativeNBAAccumulatorLoadOp::create(
+            builder, location, i64, accumulatorBase, NBAField::Transient, 0, 8);
+        Value maskConst =
+            llvmConstant(builder, location, i64, scalarMask(root.bit_width));
+        transientMask = arith::AndIOp::create(builder, location,
+                                              loadedTransient, maskConst);
+        changed =
+            arith::OrIOp::create(builder, location, changed, transientMask);
         schedule::NativeNBAAccumulatorStoreOp::create(
             builder, location, llvmConstant(builder, location, i64, 0),
             accumulatorBase, NBAField::Transient, 0, 8);
@@ -698,6 +699,9 @@ LogicalResult makeNativeAOTPlanLegacy(
           switch (group.edge) {
           case TALOS_RT_WAIT_CHANGE_TO_BITS:
             observed = arith::XOrIOp::create(builder, location, oldOne, newOne);
+            if (transientMask)
+              observed = arith::OrIOp::create(builder, location, observed,
+                                              transientMask);
             break;
           case TALOS_RT_WAIT_EDGE_POSEDGE:
             observed = posedge;

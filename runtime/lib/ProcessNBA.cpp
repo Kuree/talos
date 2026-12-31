@@ -1094,12 +1094,18 @@ publishNBAWaitWordsUnlocked(talos_rt_context *context,
               before.begin() + words);
   // Where the merged updates have committed, a bit that is as before but
   // changed in between is published as both of its changes (4.6, 9.4.2).
+  // Use a known flipped bit so converted ChangeToBits watchers see a 0/1
+  // round trip even when the resting value is X or Z (6.11.2, 7.3.1).
   std::vector<uint64_t> between = before;
   if (!stagedNBAFlips(context, root))
-    for (size_t word = 0; word != words; ++word)
-      between[word] ^= std::exchange(range.flipped[first + word], 0) &
-                       ~((after[word] ^ before[word]) |
-                         (after[words + word] ^ before[words + word]));
+    for (size_t word = 0; word != words; ++word) {
+      uint64_t flip = std::exchange(range.flipped[first + word], 0) &
+                      ~((after[word] ^ before[word]) |
+                        (after[words + word] ^ before[words + word]));
+      uint64_t knownOne = before[word] & ~before[words + word];
+      between[word] = (before[word] & ~flip) | (~knownOne & flip);
+      between[words + word] = before[words + word] & ~flip;
+    }
   if (after == before && between == before)
     return TALOS_RT_OK;
   // A runtime copy of the planes takes the update before a computed wait
@@ -3868,11 +3874,12 @@ static talos_rt_status queueMergedNBA(talos_rt_context *context,
           runValue.push_back(0);
           runUnknown.push_back(0);
         }
-        uint64_t word =
-            merged.value[bit / 64] ^ (flipped ? flipped[bit / 64] : 0);
+        uint64_t flip = flipped ? flipped[bit / 64] : 0;
+        uint64_t knownOne = merged.value[bit / 64] & ~merged.unknown[bit / 64];
+        uint64_t word = (merged.value[bit / 64] & ~flip) | (~knownOne & flip);
+        uint64_t unkWord = merged.unknown[bit / 64] & ~flip;
         runValue.back() |= (word >> (bit % 64) & 1) << (index % 64);
-        runUnknown.back() |= (merged.unknown[bit / 64] >> (bit % 64) & 1)
-                             << (index % 64);
+        runUnknown.back() |= (unkWord >> (bit % 64) & 1) << (index % 64);
       }
       if (auto status =
               queueCapturedNBA(context, root, static_cast<int64_t>(first),
@@ -5299,11 +5306,12 @@ talos_rt_status commitStaticNBARootUnlocked(talos_rt_context *context,
           (oldValue & ~writeMask) | (accumulator.value[word] & writeMask);
       uint64_t newUnknown =
           (oldUnknown & ~writeMask) | (accumulator.unknown[word] & writeMask);
+      uint64_t transientBits = (word < accumulator.transient.size()
+                                    ? (accumulator.transient[word] & writeMask)
+                                    : uint64_t{0}) &
+                               widthMask;
       uint64_t changedBits =
-          ((oldValue ^ newValue) | (oldUnknown ^ newUnknown) |
-           (word < accumulator.transient.size()
-                ? (accumulator.transient[word] & writeMask)
-                : uint64_t{0})) &
+          ((oldValue ^ newValue) | (oldUnknown ^ newUnknown) | transientBits) &
           widthMask;
       if (trackTransitions) {
         uint64_t oldZero = ~oldUnknown & ~oldValue & widthMask;
@@ -5311,8 +5319,9 @@ talos_rt_status commitStaticNBARootUnlocked(talos_rt_context *context,
         uint64_t newZero = ~newUnknown & ~newValue & widthMask;
         uint64_t newOne = ~newUnknown & newValue & widthMask;
         // This word of the write mask is consumed. Keep the converted
-        // change for the publication after the whole root is committed.
-        accumulator.writeMask[word] = oldOne ^ newOne;
+        // change (including any transient round trip) for the publication
+        // after the whole root is committed.
+        accumulator.writeMask[word] = (oldOne ^ newOne) | transientBits;
         accumulator.changed[word] = changedBits;
         accumulator.posedge[word] =
             ((oldZero & ~newZero) | (oldUnknown & newOne)) & widthMask;

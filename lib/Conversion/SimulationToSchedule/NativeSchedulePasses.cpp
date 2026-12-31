@@ -3035,13 +3035,17 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
             return;
           // The generated accumulator publishes one old-to-final transition.
           // An activation with observable intermediate writes needs a closed
-          // ordered queue or a runtime checkpoint throughout.
+          // ordered queue or a runtime checkpoint throughout. Change-only roots
+          // (including converted change waits) cannot observe cross-root commit
+          // order, so they require per-root closure rather than global order.
+          bool perRootOnly = staticNBAPlan.changeWatchedRoots[root->second] ||
+                             staticNBAPlan.perRootOrderedRoots[root->second];
           bodyNeedsOrderedNBA[index] |=
-              !staticNBAPlan.mergeSafeRoots[root->second] &&
-              !staticNBAPlan.changeWatchedRoots[root->second];
+              !staticNBAPlan.mergeSafeRoots[root->second] && !perRootOnly;
           bodyUsesOrderedQueue[index] |=
               !staticNBAPlan.mergeSafeRoots[root->second];
-          if (staticNBAPlan.roots[root->second].bit_width > 64)
+          if (staticNBAPlan.roots[root->second].bit_width > 64 ||
+              staticNBAPlan.perRootOrderedRoots[root->second])
             bodyWideRoots[index].insert(root->second);
           if (current == function) {
             generatedOrigins[root->second].insert(semanticOrigin(site.getId()));
@@ -3122,6 +3126,8 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
           if (!ranges)
             ranges =
                 std::make_unique<analysis::NativeWordRangeAnalysis>(function);
+          if (!ranges->isReachable(enqueue))
+            return;
           completeSlice = ranges->containsPackedSlice(view);
         }
         target = view.getInput();
@@ -3207,7 +3213,8 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
       if (root != staticNBAPlan.siteRoots.end() &&
           root->second < staticNBAPlan.mergeSafeRoots.size() &&
           (staticNBAPlan.mergeSafeRoots[root->second] ||
-           staticNBAPlan.changeWatchedRoots[root->second]))
+           staticNBAPlan.changeWatchedRoots[root->second] ||
+           staticNBAPlan.perRootOrderedRoots[root->second]))
         return;
       bool supported = root != staticNBAPlan.siteRoots.end() &&
                        root->second < orderedRootClosed.size() &&

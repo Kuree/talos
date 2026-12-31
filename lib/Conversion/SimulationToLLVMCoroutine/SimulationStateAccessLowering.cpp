@@ -989,6 +989,19 @@ public:
       Location location = op.getLoc();
       Value handle = adaptor.getReference().front();
       bool fourState = containsLogic(valueType) && !twoState;
+      if (!directRange && !runtimePublication &&
+          emitDirectDynamicBulkStore(
+              rewriter, location, handle, adaptor.getValue().front(),
+              fourState && adaptor.getValue().size() == 2
+                  ? adaptor.getValue()[1]
+                  : Value{},
+              *width, directLayout, assumeClean, continuous,
+              containsLogic(valueType), twoState,
+              ::talos::schedule::get<schedule::metadata::evalSourceOwner>(op),
+              access, nbaEquivalent, unwatchedPrivate)) {
+        rewriter.eraseOp(op);
+        return success();
+      }
       auto snapshot = [&](schedule::StatePlane plane) {
         return loadBulkStatePlane(rewriter, location, handle, *width, plane,
                                   stateBitCount, directLayout, assumeClean, op);

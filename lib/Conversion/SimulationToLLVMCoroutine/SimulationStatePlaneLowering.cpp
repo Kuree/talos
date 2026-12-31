@@ -2,6 +2,7 @@
 
 #include "NativeHandleChain.h"
 #include "NativeStateAccess.h"
+#include "SimulationLocalStorageLowering.h"
 #include "SimulationToLLVMCoroutinePrivate.h"
 #include "talos/Conversion/SimulationToLLVMCoroutine.h"
 #include "talos/Dialect/Native/NativeDialect.h"
@@ -18,6 +19,7 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Transforms/DialectConversion.h"
 
@@ -1418,6 +1420,1332 @@ bool emitDirectDynamicPackedStore(
   emitResolvedDynamicPackedStore(rewriter, location, *range, value, unknown,
                                  layout, twoState, sourceOwner, accessUnit,
                                  nbaEquivalent, continuous, logicValue);
+  return true;
+}
+
+namespace {
+
+std::optional<unsigned> constantBitMod8(Value value, unsigned depth = 0) {
+  APInt constant;
+  if (matchPattern(value, m_ConstantInt(&constant)))
+    return static_cast<unsigned>(constant.getZExtValue() & 7);
+  if (depth == 16)
+    return std::nullopt;
+  Operation *op = value.getDefiningOp();
+  if (!op)
+    return std::nullopt;
+  if (isa<arith::AddIOp, LLVM::AddOp>(op)) {
+    auto lhs = constantBitMod8(op->getOperand(0), depth + 1);
+    auto rhs = constantBitMod8(op->getOperand(1), depth + 1);
+    if (lhs && rhs)
+      return (*lhs + *rhs) & 7;
+    return std::nullopt;
+  }
+  if (isa<arith::SubIOp, LLVM::SubOp>(op)) {
+    auto lhs = constantBitMod8(op->getOperand(0), depth + 1);
+    auto rhs = constantBitMod8(op->getOperand(1), depth + 1);
+    if (lhs && rhs)
+      return (*lhs - *rhs) & 7;
+    return std::nullopt;
+  }
+  if (isa<arith::MulIOp, LLVM::MulOp>(op)) {
+    auto lhs = constantBitMod8(op->getOperand(0), depth + 1);
+    auto rhs = constantBitMod8(op->getOperand(1), depth + 1);
+    if ((lhs && *lhs == 0) || (rhs && *rhs == 0))
+      return 0;
+    if (lhs && rhs)
+      return (*lhs * *rhs) & 7;
+    return std::nullopt;
+  }
+  if (isa<arith::ShLIOp, LLVM::ShlOp>(op)) {
+    APInt shift;
+    if (matchPattern(op->getOperand(1), m_ConstantInt(&shift))) {
+      if (shift.uge(3))
+        return 0;
+      if (auto lhs = constantBitMod8(op->getOperand(0), depth + 1))
+        return (*lhs << shift.getZExtValue()) & 7;
+    }
+    return std::nullopt;
+  }
+  if (isa<arith::SelectOp, LLVM::SelectOp>(op)) {
+    auto trueMod = constantBitMod8(op->getOperand(1), depth + 1);
+    auto falseMod = constantBitMod8(op->getOperand(2), depth + 1);
+    if (trueMod && falseMod && *trueMod == *falseMod)
+      return *trueMod;
+    return std::nullopt;
+  }
+  if (isa<arith::ExtUIOp, arith::ExtSIOp, arith::TruncIOp, LLVM::ZExtOp,
+          LLVM::SExtOp, LLVM::TruncOp>(op)) {
+    if (auto inputType = dyn_cast<IntegerType>(op->getOperand(0).getType());
+        inputType && inputType.getWidth() >= 3)
+      return constantBitMod8(op->getOperand(0), depth + 1);
+  }
+  return std::nullopt;
+}
+
+struct BulkChunk {
+  uint64_t offset;
+  Type type;
+  unsigned bytes;
+};
+
+SmallVector<BulkChunk> buildBulkChunks(OpBuilder &builder, uint64_t startOffset,
+                                       uint64_t totalBytes) {
+  Type i64 = builder.getI64Type();
+  SmallVector<BulkChunk> chunks;
+  uint64_t emitted = 0;
+  auto v8i64 = VectorType::get({8}, i64);
+  auto v4i64 = VectorType::get({4}, i64);
+  auto v2i64 = VectorType::get({2}, i64);
+  while (totalBytes - emitted >= 64) {
+    chunks.push_back({startOffset + emitted, v8i64, 64});
+    emitted += 64;
+  }
+  if (totalBytes - emitted >= 32) {
+    chunks.push_back({startOffset + emitted, v4i64, 32});
+    emitted += 32;
+  }
+  if (totalBytes - emitted >= 16) {
+    chunks.push_back({startOffset + emitted, v2i64, 16});
+    emitted += 16;
+  }
+  if (totalBytes - emitted >= 8) {
+    chunks.push_back({startOffset + emitted, i64, 8});
+    emitted += 8;
+  }
+  if (totalBytes - emitted >= 4) {
+    chunks.push_back({startOffset + emitted, builder.getI32Type(), 4});
+    emitted += 4;
+  }
+  if (totalBytes - emitted >= 2) {
+    chunks.push_back({startOffset + emitted, builder.getI16Type(), 2});
+    emitted += 2;
+  }
+  if (totalBytes - emitted >= 1)
+    chunks.push_back({startOffset + emitted, builder.getI8Type(), 1});
+  return chunks;
+}
+
+void annotateDynamicBulkAccess(Operation *operation, schedule::StatePlane plane,
+                               uint64_t rootOffset, uint64_t rootWidth,
+                               bool isStore) {
+  if (!schedule::isCanonicalStatePlane(plane) ||
+      rootOffset > UINT64_MAX - rootWidth ||
+      rootOffset + rootWidth > UINT64_MAX - 7)
+    return;
+  uint64_t begin = rootOffset / 8;
+  uint64_t end = (rootOffset + rootWidth + 7) / 8;
+  setNativeAccessWindow(operation,
+                        DenseI64ArrayAttr::get(operation->getContext(),
+                                               {int64_t(begin), int64_t(end)}));
+  if (isStore && plane == schedule::StatePlane::Unknown)
+    setNativeAccessWrittenBits(
+        operation,
+        DenseI64ArrayAttr::get(operation->getContext(),
+                               {int64_t(rootOffset), int64_t(rootWidth)}));
+}
+
+Value createAllOnesValue(OpBuilder &builder, Location location, Type type) {
+  if (auto vector = dyn_cast<VectorType>(type)) {
+    unsigned elemWidth = vector.getElementTypeBitWidth();
+    return LLVM::ConstantOp::create(
+        builder, location, vector,
+        DenseIntElementsAttr::get(vector, APInt::getAllOnes(elemWidth)));
+  }
+  auto intType = cast<IntegerType>(type);
+  return arith::ConstantOp::create(
+      builder, location, intType,
+      builder.getIntegerAttr(intType, APInt::getAllOnes(intType.getWidth())));
+}
+
+Value loadBulkSourceChunk(OpBuilder &builder, Location location, Type type,
+                          Value buffer, Value dynamicBytes,
+                          uint64_t staticBytes, bool mask) {
+  if (mask)
+    return createAllOnesValue(builder, location, type);
+  if (!buffer)
+    return LLVM::ZeroOp::create(builder, location, type);
+  return createLoadAt(builder, location, type, buffer, dynamicBytes,
+                      staticBytes, 1);
+}
+
+Value loadBulkTail64(OpBuilder &builder, Location location, Value buffer,
+                     uint64_t startByte, unsigned remBits) {
+  Type i64 = builder.getI64Type();
+  if (!buffer || remBits == 0)
+    return llvmConstant(builder, location, i64, 0);
+  unsigned remBytes = llvm::divideCeil(remBits, 8u);
+  Value result;
+  unsigned loaded = 0;
+  for (unsigned chunk : {4u, 2u, 1u}) {
+    if (remBytes - loaded < chunk)
+      continue;
+    Type chunkType = builder.getIntegerType(chunk * 8);
+    Value part = createLoadAt(builder, location, chunkType, buffer, Value{},
+                              startByte + loaded, 1);
+    Value extended = LLVM::ZExtOp::create(builder, location, i64, part);
+    if (loaded != 0) {
+      Value shift = llvmConstant(builder, location, i64, loaded * 8);
+      extended = arith::ShLIOp::create(builder, location, extended, shift);
+    }
+    result = result ? arith::OrIOp::create(builder, location, result, extended)
+                          .getResult()
+                    : extended;
+    loaded += chunk;
+  }
+  if (!result)
+    return llvmConstant(builder, location, i64, 0);
+  if (remBits < 64) {
+    Value mask =
+        llvmConstant(builder, location, i64, (uint64_t{1} << remBits) - 1);
+    result = arith::AndIOp::create(builder, location, result, mask);
+  }
+  return result;
+}
+
+Value loadTransitionContext(OpBuilder &builder, Location location) {
+  Type pointer = LLVM::LLVMPointerType::get(builder.getContext());
+  Value address = LLVM::AddressOfOp::create(builder, location, pointer,
+                                            "__talos_current_context");
+  return LLVM::LoadOp::create(builder, location, pointer, address, 8);
+}
+
+void emitBulkTransitionChunk(OpBuilder &builder, Location location,
+                             Value context, Value localBitOffset,
+                             uint64_t extraBitOffset, unsigned chunkBits,
+                             Value oldVal, Value oldUnk, Value newVal,
+                             Value newUnk, uint32_t staticID,
+                             schedule::SourceOwnerAttr sourceOwner,
+                             bool nbaEquivalent) {
+  Value offset = localBitOffset;
+  if (extraBitOffset != 0) {
+    Value delta =
+        llvmConstant(builder, location, builder.getI64Type(), extraBitOffset);
+    offset = arith::AddIOp::create(builder, location, localBitOffset, delta);
+  }
+  auto transition = schedule::NativeTransitionOp::create(
+      builder, location, context, offset, oldVal, oldUnk, newVal, newUnk,
+      builder.getI64IntegerAttr(staticID), builder.getI64IntegerAttr(chunkBits),
+      sourceOwner);
+  if (nbaEquivalent)
+    ::talos::schedule::set<::talos::schedule::Field::EvalNbaEquivalentStore>(
+        transition, builder.getUnitAttr());
+}
+
+void emitBulkTransitionsFromBuffers(
+    ConversionPatternRewriter &rewriter, Location location,
+    Value localBitOffset, unsigned width, Value oldValBuf, Value oldUnkBuf,
+    Value newValBuf, Value newUnkBuf, bool fourState, uint32_t staticID,
+    schedule::SourceOwnerAttr sourceOwner, bool nbaEquivalent) {
+  Type i64 = rewriter.getI64Type();
+  Value context = loadTransitionContext(rewriter, location);
+  Value zero64 = llvmConstant(rewriter, location, i64, 0);
+  uint64_t fullWords = width / 64;
+  unsigned remBits = width % 64;
+  constexpr uint64_t kMaxUnrolledWords = 64;
+  if (fullWords <= kMaxUnrolledWords) {
+    for (uint64_t word = 0; word != fullWords; ++word) {
+      uint64_t byteOff = word * 8;
+      Value oldV =
+          createLoadAt(rewriter, location, i64, oldValBuf, Value{}, byteOff, 1);
+      Value newV = loadBulkSourceChunk(rewriter, location, i64, newValBuf,
+                                       Value{}, byteOff, /*mask=*/false);
+      Value oldU = fourState ? createLoadAt(rewriter, location, i64, oldUnkBuf,
+                                            Value{}, byteOff, 1)
+                             : zero64;
+      Value newU = fourState ? loadBulkSourceChunk(rewriter, location, i64,
+                                                   newUnkBuf, Value{}, byteOff,
+                                                   /*mask=*/false)
+                             : zero64;
+      emitBulkTransitionChunk(rewriter, location, context, localBitOffset,
+                              word * 64, 64, oldV, oldU, newV, newU, staticID,
+                              sourceOwner, nbaEquivalent);
+    }
+  } else {
+    uint64_t loopBytes = fullWords * 8;
+    Value step = llvmConstant(rewriter, location, i64, 8);
+    Value limit = llvmConstant(rewriter, location, i64, loopBytes);
+    Value three = llvmConstant(rewriter, location, i64, 3);
+    Block *head = rewriter.getInsertionBlock();
+    Block *after = rewriter.splitBlock(head, rewriter.getInsertionPoint());
+    Block *loop = rewriter.createBlock(after, {i64}, {location});
+    rewriter.setInsertionPointToEnd(head);
+    cf::BranchOp::create(rewriter, location, loop, ValueRange{zero64});
+    rewriter.setInsertionPointToStart(loop);
+    Value byteOff = loop->getArgument(0);
+    Value oldV =
+        createLoadAt(rewriter, location, i64, oldValBuf, byteOff, 0, 1);
+    Value newV = loadBulkSourceChunk(rewriter, location, i64, newValBuf,
+                                     byteOff, 0, /*mask=*/false);
+    Value oldU = fourState ? createLoadAt(rewriter, location, i64, oldUnkBuf,
+                                          byteOff, 0, 1)
+                           : zero64;
+    Value newU = fourState ? loadBulkSourceChunk(rewriter, location, i64,
+                                                 newUnkBuf, byteOff, 0,
+                                                 /*mask=*/false)
+                           : zero64;
+    Value bitDelta = arith::ShLIOp::create(rewriter, location, byteOff, three);
+    Value bitPos =
+        arith::AddIOp::create(rewriter, location, localBitOffset, bitDelta);
+    emitBulkTransitionChunk(rewriter, location, context, bitPos, 0, 64, oldV,
+                            oldU, newV, newU, staticID, sourceOwner,
+                            nbaEquivalent);
+    Value next = arith::AddIOp::create(rewriter, location, byteOff, step);
+    Value more = arith::CmpIOp::create(rewriter, location,
+                                       arith::CmpIPredicate::ult, next, limit);
+    cf::CondBranchOp::create(rewriter, location, more, loop, ValueRange{next},
+                             after, ValueRange{});
+    rewriter.setInsertionPointToStart(after);
+  }
+  if (remBits != 0) {
+    uint64_t tailByte = fullWords * 8;
+    Value oldV =
+        loadBulkTail64(rewriter, location, oldValBuf, tailByte, remBits);
+    Value newV =
+        loadBulkTail64(rewriter, location, newValBuf, tailByte, remBits);
+    Value oldU = fourState ? loadBulkTail64(rewriter, location, oldUnkBuf,
+                                            tailByte, remBits)
+                           : zero64;
+    Value newU = fourState ? loadBulkTail64(rewriter, location, newUnkBuf,
+                                            tailByte, remBits)
+                           : zero64;
+    emitBulkTransitionChunk(rewriter, location, context, localBitOffset,
+                            fullWords * 64, remBits, oldV, oldU, newV, newU,
+                            staticID, sourceOwner, nbaEquivalent);
+  }
+}
+
+void emitAlignedDynamicBulkStore(
+    ConversionPatternRewriter &rewriter, Location location,
+    const DirectDynamicStateRange &range, Value localBitOffset, Value byte,
+    unsigned width, Value valueBuffer, Value unknownBuffer, bool fourState,
+    bool retain, bool retainUnknown, bool needsNotification,
+    schedule::SourceOwnerAttr sourceOwner, bool nbaEquivalent) {
+  Type i8 = rewriter.getI8Type();
+  Type i32 = rewriter.getI32Type();
+  Type i64 = rewriter.getI64Type();
+  uint64_t fullBytes = width / 8;
+  unsigned tailBits = width % 8;
+  constexpr uint64_t kMaxStraightLineBytes = 512;
+  constexpr uint64_t kLoopBlockBytes = 256;
+
+  auto stateLoad = [&](Type type, schedule::StatePlane plane, Value dynByte,
+                       uint64_t staticByte) -> Value {
+    auto load = schedule::NativeStateLoadOp::create(
+        rewriter, location, type, plane, dynByte, staticByte, 1);
+    annotateDynamicBulkAccess(load, plane, range.rootOffset, range.rootWidth,
+                              /*isStore=*/false);
+    return load.getResult();
+  };
+  auto stateStore = [&](Value val, schedule::StatePlane plane, Value dynByte,
+                        uint64_t staticByte) {
+    auto store = schedule::NativeStateStoreOp::create(
+        rewriter, location, val, plane, dynByte, staticByte, 1);
+    annotateDynamicBulkAccess(store, plane, range.rootOffset, range.rootWidth,
+                              /*isStore=*/true);
+  };
+  auto storeTailBits = [&](schedule::StatePlane plane, Value newTailByte,
+                           Value cachedOldTail) {
+    Value oldTail =
+        cachedOldTail ? cachedOldTail : stateLoad(i8, plane, byte, fullBytes);
+    Value mask = llvmConstant(rewriter, location, i8, (1u << tailBits) - 1);
+    Value diff =
+        arith::XOrIOp::create(rewriter, location, oldTail, newTailByte);
+    Value masked = arith::AndIOp::create(rewriter, location, diff, mask);
+    Value merged = arith::XOrIOp::create(rewriter, location, oldTail, masked);
+    stateStore(merged, plane, byte, fullBytes);
+  };
+
+  if (fullBytes <= kMaxStraightLineBytes) {
+    SmallVector<BulkChunk> chunks = buildBulkChunks(rewriter, 0, fullBytes);
+    SmallVector<Value> oldValChunks, oldUnkChunks, newValChunks, newUnkChunks;
+    Value oldValTail, oldUnkTail, newValTail, newUnkTail;
+
+    if (needsNotification) {
+      for (const BulkChunk &chunk : chunks)
+        oldValChunks.push_back(stateLoad(
+            chunk.type, schedule::StatePlane::Value, byte, chunk.offset));
+      if (tailBits != 0)
+        oldValTail =
+            stateLoad(i8, schedule::StatePlane::Value, byte, fullBytes);
+      if (fourState) {
+        for (const BulkChunk &chunk : chunks)
+          oldUnkChunks.push_back(stateLoad(
+              chunk.type, schedule::StatePlane::Unknown, byte, chunk.offset));
+        if (tailBits != 0)
+          oldUnkTail =
+              stateLoad(i8, schedule::StatePlane::Unknown, byte, fullBytes);
+      }
+    }
+
+    // Load all source chunks before storing any: the input may borrow a state
+    // plane window.
+    for (const BulkChunk &chunk : chunks)
+      newValChunks.push_back(loadBulkSourceChunk(
+          rewriter, location, chunk.type, valueBuffer, Value{}, chunk.offset,
+          /*mask=*/false));
+    if (tailBits != 0)
+      newValTail = loadBulkSourceChunk(rewriter, location, i8, valueBuffer,
+                                       Value{}, fullBytes, /*mask=*/false);
+    if (fourState) {
+      for (const BulkChunk &chunk : chunks)
+        newUnkChunks.push_back(
+            loadBulkSourceChunk(rewriter, location, chunk.type, unknownBuffer,
+                                Value{}, chunk.offset, /*mask=*/false));
+      if (tailBits != 0)
+        newUnkTail = loadBulkSourceChunk(rewriter, location, i8, unknownBuffer,
+                                         Value{}, fullBytes, /*mask=*/false);
+    }
+
+    auto emitChunks = [&](schedule::StatePlane plane, ArrayRef<Value> values,
+                          Value tailVal, Value cachedOldTail) {
+      for (auto [chunk, value] : llvm::zip_equal(chunks, values))
+        stateStore(value, plane, byte, chunk.offset);
+      if (tailBits != 0)
+        storeTailBits(plane, tailVal, cachedOldTail);
+    };
+
+    if (retain) {
+      emitChunks(schedule::StatePlane::ContributionValue, newValChunks,
+                 newValTail, Value{});
+      if (retainUnknown)
+        emitChunks(schedule::StatePlane::ContributionUnknown, newUnkChunks,
+                   newUnkTail, Value{});
+      SmallVector<Value> maskChunks;
+      for (const BulkChunk &chunk : chunks)
+        maskChunks.push_back(
+            createAllOnesValue(rewriter, location, chunk.type));
+      Value maskTail =
+          tailBits ? llvmConstant(rewriter, location, i8, 255) : Value{};
+      emitChunks(schedule::StatePlane::ContributionMask, maskChunks, maskTail,
+                 Value{});
+    }
+    emitChunks(schedule::StatePlane::Value, newValChunks, newValTail,
+               oldValTail);
+    if (fourState)
+      emitChunks(schedule::StatePlane::Unknown, newUnkChunks, newUnkTail,
+                 oldUnkTail);
+
+    if (needsNotification) {
+      Value context = loadTransitionContext(rewriter, location);
+      Value zero64 = llvmConstant(rewriter, location, i64, 0);
+      auto extractWords = [&](ArrayRef<Value> values,
+                              Value tailVal) -> SmallVector<Value> {
+        SmallVector<Value> words;
+        Value partial;
+        unsigned partialBytes = 0;
+        for (auto [chunk, value] : llvm::zip_equal(chunks, values)) {
+          if (auto vector = dyn_cast<VectorType>(chunk.type)) {
+            for (int64_t lane = 0; lane != vector.getNumElements(); ++lane) {
+              Value idx = llvmConstant(rewriter, location, i32, lane);
+              words.push_back(
+                  LLVM::ExtractElementOp::create(rewriter, location, value, idx)
+                      .getResult());
+            }
+          } else if (chunk.bytes == 8) {
+            words.push_back(value);
+          } else {
+            Value extended =
+                LLVM::ZExtOp::create(rewriter, location, i64, value);
+            if (partialBytes != 0) {
+              Value shift =
+                  llvmConstant(rewriter, location, i64, partialBytes * 8);
+              extended =
+                  arith::ShLIOp::create(rewriter, location, extended, shift);
+            }
+            partial = partial ? arith::OrIOp::create(rewriter, location,
+                                                     partial, extended)
+                                    .getResult()
+                              : extended;
+            partialBytes += chunk.bytes;
+          }
+        }
+        if (tailBits != 0) {
+          Value mask =
+              llvmConstant(rewriter, location, i8, (1u << tailBits) - 1);
+          Value maskedTail =
+              arith::AndIOp::create(rewriter, location, tailVal, mask);
+          Value extended =
+              LLVM::ZExtOp::create(rewriter, location, i64, maskedTail);
+          if (partialBytes != 0) {
+            Value shift =
+                llvmConstant(rewriter, location, i64, partialBytes * 8);
+            extended =
+                arith::ShLIOp::create(rewriter, location, extended, shift);
+          }
+          partial = partial ? arith::OrIOp::create(rewriter, location, partial,
+                                                   extended)
+                                  .getResult()
+                            : extended;
+        }
+        if (partial)
+          words.push_back(partial);
+        return words;
+      };
+      SmallVector<Value> oldValWords = extractWords(oldValChunks, oldValTail);
+      SmallVector<Value> newValWords = extractWords(newValChunks, newValTail);
+      SmallVector<Value> oldUnkWords, newUnkWords;
+      if (fourState) {
+        oldUnkWords = extractWords(oldUnkChunks, oldUnkTail);
+        newUnkWords = extractWords(newUnkChunks, newUnkTail);
+      }
+      for (size_t index = 0; index != oldValWords.size(); ++index) {
+        uint64_t lowBit = index * 64;
+        unsigned chunkBits =
+            static_cast<unsigned>(std::min<uint64_t>(64, width - lowBit));
+        emitBulkTransitionChunk(
+            rewriter, location, context, localBitOffset, lowBit, chunkBits,
+            oldValWords[index], fourState ? oldUnkWords[index] : zero64,
+            newValWords[index], fourState ? newUnkWords[index] : zero64,
+            range.staticID, sourceOwner, nbaEquivalent);
+      }
+    }
+    return;
+  }
+
+  // Wide aligned bulk store: 256-byte/iteration loop of 4 x vector<8xi64>
+  // stores so IR size stays O(1), followed by straight-line remainder.
+  uint64_t totalBytes = llvm::divideCeil<uint64_t>(width, 8u);
+  uint64_t loopBytes = (fullBytes / kLoopBlockBytes) * kLoopBlockBytes;
+  SmallVector<BulkChunk> remChunks =
+      buildBulkChunks(rewriter, loopBytes, fullBytes - loopBytes);
+  auto v8i64 = VectorType::get({8}, i64);
+  Value zero64 = llvmConstant(rewriter, location, i64, 0);
+  Value step64 = llvmConstant(rewriter, location, i64, kLoopBlockBytes);
+  Value limit64 = llvmConstant(rewriter, location, i64, loopBytes);
+
+  auto snapshotPlane = [&](schedule::StatePlane plane) -> Value {
+    Value buffer = entryAlloca(rewriter, location, i8, totalBytes, 8);
+    Block *head = rewriter.getInsertionBlock();
+    Block *after = rewriter.splitBlock(head, rewriter.getInsertionPoint());
+    Block *loop = rewriter.createBlock(after, {i64}, {location});
+    rewriter.setInsertionPointToEnd(head);
+    cf::BranchOp::create(rewriter, location, loop, ValueRange{zero64});
+    rewriter.setInsertionPointToStart(loop);
+    Value off = loop->getArgument(0);
+    Value dstOff = arith::AddIOp::create(rewriter, location, byte, off);
+    for (uint64_t delta = 0; delta != kLoopBlockBytes; delta += 64) {
+      Value vec = stateLoad(v8i64, plane, dstOff, delta);
+      createStoreAt(rewriter, location, vec, buffer, off, delta, 8);
+    }
+    Value next = arith::AddIOp::create(rewriter, location, off, step64);
+    Value more = arith::CmpIOp::create(
+        rewriter, location, arith::CmpIPredicate::ult, next, limit64);
+    cf::CondBranchOp::create(rewriter, location, more, loop, ValueRange{next},
+                             after, ValueRange{});
+    rewriter.setInsertionPointToStart(after);
+    for (const BulkChunk &chunk : remChunks) {
+      Value part = stateLoad(chunk.type, plane, byte, chunk.offset);
+      createStoreAt(rewriter, location, part, buffer, Value{}, chunk.offset, 1);
+    }
+    if (tailBits != 0) {
+      Value tail = stateLoad(i8, plane, byte, fullBytes);
+      createStoreAt(rewriter, location, tail, buffer, Value{}, fullBytes, 1);
+    }
+    return buffer;
+  };
+
+  Value oldValBuf, oldUnkBuf;
+  if (needsNotification) {
+    oldValBuf = snapshotPlane(schedule::StatePlane::Value);
+    if (fourState)
+      oldUnkBuf = snapshotPlane(schedule::StatePlane::Unknown);
+  }
+
+  auto writePlaneLoop = [&](schedule::StatePlane plane, Value srcBuf,
+                            bool mask) {
+    Block *head = rewriter.getInsertionBlock();
+    Block *after = rewriter.splitBlock(head, rewriter.getInsertionPoint());
+    Block *loop = rewriter.createBlock(after, {i64}, {location});
+    rewriter.setInsertionPointToEnd(head);
+    cf::BranchOp::create(rewriter, location, loop, ValueRange{zero64});
+    rewriter.setInsertionPointToStart(loop);
+    Value off = loop->getArgument(0);
+    Value dstOff = arith::AddIOp::create(rewriter, location, byte, off);
+    for (uint64_t delta = 0; delta != kLoopBlockBytes; delta += 64) {
+      Value vec = loadBulkSourceChunk(rewriter, location, v8i64, srcBuf, off,
+                                      delta, mask);
+      stateStore(vec, plane, dstOff, delta);
+    }
+    Value next = arith::AddIOp::create(rewriter, location, off, step64);
+    Value more = arith::CmpIOp::create(
+        rewriter, location, arith::CmpIPredicate::ult, next, limit64);
+    cf::CondBranchOp::create(rewriter, location, more, loop, ValueRange{next},
+                             after, ValueRange{});
+    rewriter.setInsertionPointToStart(after);
+    for (const BulkChunk &chunk : remChunks) {
+      Value part = loadBulkSourceChunk(rewriter, location, chunk.type, srcBuf,
+                                       Value{}, chunk.offset, mask);
+      stateStore(part, plane, byte, chunk.offset);
+    }
+    if (tailBits != 0) {
+      Value newTail = loadBulkSourceChunk(rewriter, location, i8, srcBuf,
+                                          Value{}, fullBytes, mask);
+      storeTailBits(plane, newTail, Value{});
+    }
+  };
+
+  if (retain) {
+    writePlaneLoop(schedule::StatePlane::ContributionValue, valueBuffer, false);
+    if (retainUnknown)
+      writePlaneLoop(schedule::StatePlane::ContributionUnknown, unknownBuffer,
+                     false);
+    writePlaneLoop(schedule::StatePlane::ContributionMask, Value{}, true);
+  }
+  writePlaneLoop(schedule::StatePlane::Value, valueBuffer, false);
+  if (fourState)
+    writePlaneLoop(schedule::StatePlane::Unknown, unknownBuffer, false);
+
+  if (needsNotification)
+    emitBulkTransitionsFromBuffers(rewriter, location, localBitOffset, width,
+                                   oldValBuf, oldUnkBuf, valueBuffer,
+                                   unknownBuffer, fourState, range.staticID,
+                                   sourceOwner, nbaEquivalent);
+}
+
+void emitUnalignedDynamicBulkStore(
+    ConversionPatternRewriter &rewriter, Location location,
+    const DirectDynamicStateRange &range, Value localBitOffset, Value byte,
+    Value bit, std::optional<unsigned> staticBit, unsigned width,
+    Value valueBuffer, Value unknownBuffer, bool fourState, bool retain,
+    bool retainUnknown, bool needsNotification,
+    schedule::SourceOwnerAttr sourceOwner, bool nbaEquivalent) {
+  // Caller guarantees 1 <= bit <= 7, so 8 - bit and 64 - bit are in [1, 7]
+  // and [57, 63] respectively (no shift-by-width UB).
+  Type i8 = rewriter.getI8Type();
+  Type i16 = rewriter.getI16Type();
+  Type i64 = rewriter.getI64Type();
+  Value zero64 = llvmConstant(rewriter, location, i64, 0);
+  Value bit8 = LLVM::TruncOp::create(rewriter, location, i8, bit);
+  Value bit16 = LLVM::TruncOp::create(rewriter, location, i16, bit);
+  Value invBit8 = arith::SubIOp::create(
+      rewriter, location, llvmConstant(rewriter, location, i8, 8), bit8);
+  Value invBit64 = arith::SubIOp::create(
+      rewriter, location, llvmConstant(rewriter, location, i64, 64), bit);
+  uint64_t totalBytes = llvm::divideCeil<uint64_t>(width, 8u);
+  uint64_t fullWords = width / 64;
+  unsigned remBits = width % 64;
+  unsigned remBytes = remBits / 8;
+  unsigned remSubBits = remBits % 8;
+  uint64_t lastOffset = fullWords * 8 + remBytes;
+  constexpr uint64_t kMaxUnrolledWords = 64;
+
+  auto stateLoad = [&](Type type, schedule::StatePlane plane, Value dynByte,
+                       uint64_t staticByte) -> Value {
+    auto load = schedule::NativeStateLoadOp::create(
+        rewriter, location, type, plane, dynByte, staticByte, 1);
+    annotateDynamicBulkAccess(load, plane, range.rootOffset, range.rootWidth,
+                              /*isStore=*/false);
+    return load.getResult();
+  };
+  auto stateStore = [&](Value val, schedule::StatePlane plane, Value dynByte,
+                        uint64_t staticByte) {
+    auto store = schedule::NativeStateStoreOp::create(
+        rewriter, location, val, plane, dynByte, staticByte, 1);
+    annotateDynamicBulkAccess(store, plane, range.rootOffset, range.rootWidth,
+                              /*isStore=*/true);
+  };
+
+  auto snapshotUnaligned = [&](schedule::StatePlane plane) -> Value {
+    Value buffer = entryAlloca(rewriter, location, i8, totalBytes, 8);
+    auto extractWord = [&](Value dynDst, uint64_t staticDst, Value dynBuf,
+                           uint64_t staticBuf) {
+      Value lo = stateLoad(i64, plane, dynDst, staticDst);
+      Value hi = stateLoad(i8, plane, dynDst, staticDst + 8);
+      Value shiftedLo = arith::ShRUIOp::create(rewriter, location, lo, bit);
+      Value extHi = LLVM::ZExtOp::create(rewriter, location, i64, hi);
+      Value shiftedHi =
+          arith::ShLIOp::create(rewriter, location, extHi, invBit64);
+      Value word =
+          arith::OrIOp::create(rewriter, location, shiftedLo, shiftedHi);
+      createStoreAt(rewriter, location, word, buffer, dynBuf, staticBuf, 8);
+    };
+    if (fullWords <= kMaxUnrolledWords) {
+      for (uint64_t w = 0; w != fullWords; ++w)
+        extractWord(byte, w * 8, Value{}, w * 8);
+    } else {
+      Value step = llvmConstant(rewriter, location, i64, 8);
+      Value limit = llvmConstant(rewriter, location, i64, fullWords * 8);
+      Block *head = rewriter.getInsertionBlock();
+      Block *after = rewriter.splitBlock(head, rewriter.getInsertionPoint());
+      Block *loop = rewriter.createBlock(after, {i64}, {location});
+      rewriter.setInsertionPointToEnd(head);
+      cf::BranchOp::create(rewriter, location, loop, ValueRange{zero64});
+      rewriter.setInsertionPointToStart(loop);
+      Value off = loop->getArgument(0);
+      Value dstOff = arith::AddIOp::create(rewriter, location, byte, off);
+      extractWord(dstOff, 0, off, 0);
+      Value next = arith::AddIOp::create(rewriter, location, off, step);
+      Value more = arith::CmpIOp::create(
+          rewriter, location, arith::CmpIPredicate::ult, next, limit);
+      cf::CondBranchOp::create(rewriter, location, more, loop, ValueRange{next},
+                               after, ValueRange{});
+      rewriter.setInsertionPointToStart(after);
+    }
+    for (unsigned b = 0; b != remBytes; ++b) {
+      uint64_t off = fullWords * 8 + b;
+      Value b0 = stateLoad(i8, plane, byte, off);
+      Value b1 = stateLoad(i8, plane, byte, off + 1);
+      Value lo = arith::ShRUIOp::create(rewriter, location, b0, bit8);
+      Value hi = arith::ShLIOp::create(rewriter, location, b1, invBit8);
+      Value val = arith::OrIOp::create(rewriter, location, lo, hi);
+      createStoreAt(rewriter, location, val, buffer, Value{}, off, 1);
+    }
+    if (remSubBits != 0) {
+      Value b0 = stateLoad(i8, plane, byte, lastOffset);
+      Value lo = arith::ShRUIOp::create(rewriter, location, b0, bit8);
+      Value val = lo;
+      auto mergeHigh = [&]() -> Value {
+        Value b1 = stateLoad(i8, plane, byte, lastOffset + 1);
+        Value hi = arith::ShLIOp::create(rewriter, location, b1, invBit8);
+        return arith::OrIOp::create(rewriter, location, lo, hi);
+      };
+      if (staticBit) {
+        if (*staticBit + remSubBits > 8)
+          val = mergeHigh();
+      } else {
+        Value endBit = arith::AddIOp::create(
+            rewriter, location, bit,
+            llvmConstant(rewriter, location, i64, remSubBits));
+        Value crosses = arith::CmpIOp::create(
+            rewriter, location, arith::CmpIPredicate::ugt, endBit,
+            llvmConstant(rewriter, location, i64, 8));
+        Block *head = rewriter.getInsertionBlock();
+        Block *join = rewriter.splitBlock(head, rewriter.getInsertionPoint());
+        Value joined = join->addArgument(i8, location);
+        Block *twoBytes =
+            rewriter.createBlock(head->getParent(), join->getIterator());
+        rewriter.setInsertionPointToEnd(head);
+        cf::CondBranchOp::create(rewriter, location, crosses, twoBytes,
+                                 ValueRange{}, join, ValueRange{lo});
+        rewriter.setInsertionPointToStart(twoBytes);
+        Value combined = mergeHigh();
+        cf::BranchOp::create(rewriter, location, join, ValueRange{combined});
+        rewriter.setInsertionPointToStart(join);
+        val = joined;
+      }
+      Value mask = llvmConstant(rewriter, location, i8, (1u << remSubBits) - 1);
+      val = arith::AndIOp::create(rewriter, location, val, mask);
+      createStoreAt(rewriter, location, val, buffer, Value{}, lastOffset, 1);
+    }
+    return buffer;
+  };
+
+  Value oldValBuf, oldUnkBuf;
+  if (needsNotification) {
+    oldValBuf = snapshotUnaligned(schedule::StatePlane::Value);
+    if (fourState)
+      oldUnkBuf = snapshotUnaligned(schedule::StatePlane::Unknown);
+  }
+
+  auto writePlaneUnaligned = [&](schedule::StatePlane plane, Value srcBuf,
+                                 bool mask) {
+    Value oldHead = stateLoad(i8, plane, byte, 0);
+    Value one8 = llvmConstant(rewriter, location, i8, 1);
+    Value headShifted = arith::ShLIOp::create(rewriter, location, one8, bit8);
+    Value headMask =
+        arith::SubIOp::create(rewriter, location, headShifted, one8);
+    Value preserved =
+        arith::AndIOp::create(rewriter, location, oldHead, headMask);
+    Value carry = LLVM::ZExtOp::create(rewriter, location, i64, preserved);
+
+    if (fullWords <= kMaxUnrolledWords) {
+      for (uint64_t w = 0; w != fullWords; ++w) {
+        Value srcWord = loadBulkSourceChunk(rewriter, location, i64, srcBuf,
+                                            Value{}, w * 8, mask);
+        Value shifted = arith::ShLIOp::create(rewriter, location, srcWord, bit);
+        Value outWord =
+            arith::OrIOp::create(rewriter, location, carry, shifted);
+        stateStore(outWord, plane, byte, w * 8);
+        carry = arith::ShRUIOp::create(rewriter, location, srcWord, invBit64);
+      }
+    } else {
+      Value step = llvmConstant(rewriter, location, i64, 8);
+      Value limit = llvmConstant(rewriter, location, i64, fullWords * 8);
+      Block *head = rewriter.getInsertionBlock();
+      Block *after = rewriter.splitBlock(head, rewriter.getInsertionPoint());
+      Value outCarry = after->addArgument(i64, location);
+      Block *loop =
+          rewriter.createBlock(after, {i64, i64}, {location, location});
+      rewriter.setInsertionPointToEnd(head);
+      cf::BranchOp::create(rewriter, location, loop, ValueRange{zero64, carry});
+      rewriter.setInsertionPointToStart(loop);
+      Value off = loop->getArgument(0);
+      Value curCarry = loop->getArgument(1);
+      Value dstOff = arith::AddIOp::create(rewriter, location, byte, off);
+      Value srcWord =
+          loadBulkSourceChunk(rewriter, location, i64, srcBuf, off, 0, mask);
+      Value shifted = arith::ShLIOp::create(rewriter, location, srcWord, bit);
+      Value outWord =
+          arith::OrIOp::create(rewriter, location, curCarry, shifted);
+      stateStore(outWord, plane, dstOff, 0);
+      Value nextCarry =
+          arith::ShRUIOp::create(rewriter, location, srcWord, invBit64);
+      Value nextOff = arith::AddIOp::create(rewriter, location, off, step);
+      Value more = arith::CmpIOp::create(
+          rewriter, location, arith::CmpIPredicate::ult, nextOff, limit);
+      cf::CondBranchOp::create(rewriter, location, more, loop,
+                               ValueRange{nextOff, nextCarry}, after,
+                               ValueRange{nextCarry});
+      rewriter.setInsertionPointToStart(after);
+      carry = outCarry;
+    }
+
+    for (unsigned b = 0; b != remBytes; ++b) {
+      uint64_t off = fullWords * 8 + b;
+      Value srcByte = loadBulkSourceChunk(rewriter, location, i8, srcBuf,
+                                          Value{}, off, mask);
+      Value carry8 = LLVM::TruncOp::create(rewriter, location, i8, carry);
+      Value shifted = arith::ShLIOp::create(rewriter, location, srcByte, bit8);
+      Value outByte = arith::OrIOp::create(rewriter, location, carry8, shifted);
+      stateStore(outByte, plane, byte, off);
+      Value nextCarry8 =
+          arith::ShRUIOp::create(rewriter, location, srcByte, invBit8);
+      carry = LLVM::ZExtOp::create(rewriter, location, i64, nextCarry8);
+    }
+
+    Value combined = LLVM::TruncOp::create(rewriter, location, i16, carry);
+    if (remSubBits != 0) {
+      Value srcTail = loadBulkSourceChunk(rewriter, location, i8, srcBuf,
+                                          Value{}, lastOffset, mask);
+      Value subMask =
+          llvmConstant(rewriter, location, i8, (1u << remSubBits) - 1);
+      Value maskedSub =
+          arith::AndIOp::create(rewriter, location, srcTail, subMask);
+      Value sub16 = LLVM::ZExtOp::create(rewriter, location, i16, maskedSub);
+      Value shiftedSub =
+          arith::ShLIOp::create(rewriter, location, sub16, bit16);
+      combined = arith::OrIOp::create(rewriter, location, combined, shiftedSub);
+    }
+    Value totalTail =
+        remSubBits == 0 ? bit
+                        : arith::AddIOp::create(
+                              rewriter, location, bit,
+                              llvmConstant(rewriter, location, i64, remSubBits))
+                              .getResult();
+    auto storeOneTailByte = [&] {
+      Value val8 = LLVM::TruncOp::create(rewriter, location, i8, combined);
+      Value one16 = llvmConstant(rewriter, location, i16, 1);
+      Value total16 = LLVM::TruncOp::create(rewriter, location, i16, totalTail);
+      Value shiftedMask =
+          arith::ShLIOp::create(rewriter, location, one16, total16);
+      Value mask16 =
+          arith::SubIOp::create(rewriter, location, shiftedMask, one16);
+      Value mask8 = LLVM::TruncOp::create(rewriter, location, i8, mask16);
+      Value old = stateLoad(i8, plane, byte, lastOffset);
+      Value diff = arith::XOrIOp::create(rewriter, location, old, val8);
+      Value masked = arith::AndIOp::create(rewriter, location, diff, mask8);
+      Value merged = arith::XOrIOp::create(rewriter, location, old, masked);
+      stateStore(merged, plane, byte, lastOffset);
+    };
+    auto storeTwoTailBytes = [&] {
+      Value low8 = LLVM::TruncOp::create(rewriter, location, i8, combined);
+      stateStore(low8, plane, byte, lastOffset);
+      Value eight16 = llvmConstant(rewriter, location, i16, 8);
+      Value high16 =
+          arith::ShRUIOp::create(rewriter, location, combined, eight16);
+      Value high8 = LLVM::TruncOp::create(rewriter, location, i8, high16);
+      Value rem2 =
+          arith::SubIOp::create(rewriter, location, totalTail,
+                                llvmConstant(rewriter, location, i64, 8));
+      Value rem2_8 = LLVM::TruncOp::create(rewriter, location, i8, rem2);
+      Value shiftedMask =
+          arith::ShLIOp::create(rewriter, location, one8, rem2_8);
+      Value mask8 =
+          arith::SubIOp::create(rewriter, location, shiftedMask, one8);
+      Value old2 = stateLoad(i8, plane, byte, lastOffset + 1);
+      Value diff = arith::XOrIOp::create(rewriter, location, old2, high8);
+      Value masked = arith::AndIOp::create(rewriter, location, diff, mask8);
+      Value merged = arith::XOrIOp::create(rewriter, location, old2, masked);
+      stateStore(merged, plane, byte, lastOffset + 1);
+    };
+    if (remSubBits == 0) {
+      storeOneTailByte();
+    } else if (staticBit) {
+      if (*staticBit + remSubBits <= 8)
+        storeOneTailByte();
+      else
+        storeTwoTailBytes();
+    } else {
+      Value crosses = arith::CmpIOp::create(
+          rewriter, location, arith::CmpIPredicate::ugt, totalTail,
+          llvmConstant(rewriter, location, i64, 8));
+      Block *head = rewriter.getInsertionBlock();
+      Block *join = rewriter.splitBlock(head, rewriter.getInsertionPoint());
+      Block *two = rewriter.createBlock(head->getParent(), join->getIterator());
+      Block *one = rewriter.createBlock(head->getParent(), join->getIterator());
+      rewriter.setInsertionPointToEnd(head);
+      cf::CondBranchOp::create(rewriter, location, crosses, two, one);
+      rewriter.setInsertionPointToStart(two);
+      storeTwoTailBytes();
+      cf::BranchOp::create(rewriter, location, join);
+      rewriter.setInsertionPointToStart(one);
+      storeOneTailByte();
+      cf::BranchOp::create(rewriter, location, join);
+      rewriter.setInsertionPointToStart(join);
+    }
+  };
+
+  if (retain) {
+    writePlaneUnaligned(schedule::StatePlane::ContributionValue, valueBuffer,
+                        false);
+    if (retainUnknown)
+      writePlaneUnaligned(schedule::StatePlane::ContributionUnknown,
+                          unknownBuffer, false);
+    writePlaneUnaligned(schedule::StatePlane::ContributionMask, Value{}, true);
+  }
+  writePlaneUnaligned(schedule::StatePlane::Value, valueBuffer, false);
+  if (fourState)
+    writePlaneUnaligned(schedule::StatePlane::Unknown, unknownBuffer, false);
+
+  if (needsNotification)
+    emitBulkTransitionsFromBuffers(rewriter, location, localBitOffset, width,
+                                   oldValBuf, oldUnkBuf, valueBuffer,
+                                   unknownBuffer, fourState, range.staticID,
+                                   sourceOwner, nbaEquivalent);
+}
+
+void emitFullWidthDynamicBulkStore(
+    ConversionPatternRewriter &rewriter, Location location,
+    const DirectDynamicStateRange &range, Value localBitOffset, unsigned width,
+    Value valueBuffer, Value unknownBuffer, bool fourState, bool retain,
+    bool retainUnknown, bool needsNotification,
+    schedule::SourceOwnerAttr sourceOwner, bool nbaEquivalent) {
+  Type i64 = rewriter.getI64Type();
+  Value rootOff = llvmConstant(rewriter, location, i64, range.rootOffset);
+  Value absolute =
+      arith::AddIOp::create(rewriter, location, localBitOffset, rootOff);
+  Value byte = arith::ShRUIOp::create(rewriter, location, absolute,
+                                      llvmConstant(rewriter, location, i64, 3));
+  std::optional<unsigned> staticMod = constantBitMod8(absolute);
+  if (staticMod && *staticMod == 0) {
+    emitAlignedDynamicBulkStore(rewriter, location, range, localBitOffset, byte,
+                                width, valueBuffer, unknownBuffer, fourState,
+                                retain, retainUnknown, needsNotification,
+                                sourceOwner, nbaEquivalent);
+    return;
+  }
+  if (staticMod) {
+    Value bitConst = llvmConstant(rewriter, location, i64, *staticMod);
+    emitUnalignedDynamicBulkStore(
+        rewriter, location, range, localBitOffset, byte, bitConst, staticMod,
+        width, valueBuffer, unknownBuffer, fourState, retain, retainUnknown,
+        needsNotification, sourceOwner, nbaEquivalent);
+    return;
+  }
+  Value bit = arith::AndIOp::create(rewriter, location, absolute,
+                                    llvmConstant(rewriter, location, i64, 7));
+  Value isAligned =
+      arith::CmpIOp::create(rewriter, location, arith::CmpIPredicate::eq, bit,
+                            llvmConstant(rewriter, location, i64, 0));
+  Block *head = rewriter.getInsertionBlock();
+  Block *join = rewriter.splitBlock(head, rewriter.getInsertionPoint());
+  Block *aligned = rewriter.createBlock(head->getParent(), join->getIterator());
+  Block *unaligned =
+      rewriter.createBlock(head->getParent(), join->getIterator());
+  rewriter.setInsertionPointToEnd(head);
+  cf::CondBranchOp::create(rewriter, location, isAligned, aligned, unaligned);
+  rewriter.setInsertionPointToStart(aligned);
+  emitAlignedDynamicBulkStore(rewriter, location, range, localBitOffset, byte,
+                              width, valueBuffer, unknownBuffer, fourState,
+                              retain, retainUnknown, needsNotification,
+                              sourceOwner, nbaEquivalent);
+  cf::BranchOp::create(rewriter, location, join);
+  rewriter.setInsertionPointToStart(unaligned);
+  emitUnalignedDynamicBulkStore(rewriter, location, range, localBitOffset, byte,
+                                bit, std::nullopt, width, valueBuffer,
+                                unknownBuffer, fourState, retain, retainUnknown,
+                                needsNotification, sourceOwner, nbaEquivalent);
+  cf::BranchOp::create(rewriter, location, join);
+  rewriter.setInsertionPointToStart(join);
+}
+
+// Copy `bitCount` (>= 1) bits from `srcBuf` at `srcBitOffset` to `targetPlane`
+// at `dstBitOffset`, updating one destination byte per iteration. Used only on
+// the overhanging partial-slice cold path (IEEE 1800-2023 11.5.1).
+void emitDynamicBitRangeStore(ConversionPatternRewriter &rewriter,
+                              Location location,
+                              const DirectDynamicStateRange &range,
+                              schedule::StatePlane targetPlane, Value srcBuf,
+                              Value srcBitOffset, Value dstBitOffset,
+                              Value bitCount, bool mask) {
+  Type i8 = rewriter.getI8Type();
+  Type i16 = rewriter.getI16Type();
+  Type i64 = rewriter.getI64Type();
+  Value zero64 = llvmConstant(rewriter, location, i64, 0);
+  Value three64 = llvmConstant(rewriter, location, i64, 3);
+  Value seven64 = llvmConstant(rewriter, location, i64, 7);
+  Value eight64 = llvmConstant(rewriter, location, i64, 8);
+  Value one16 = llvmConstant(rewriter, location, i16, 1);
+
+  Block *head = rewriter.getInsertionBlock();
+  Block *after = rewriter.splitBlock(head, rewriter.getInsertionPoint());
+  Block *loop = rewriter.createBlock(after, {i64}, {location});
+  rewriter.setInsertionPointToEnd(head);
+  cf::BranchOp::create(rewriter, location, loop, ValueRange{zero64});
+  rewriter.setInsertionPointToStart(loop);
+  Value done = loop->getArgument(0);
+  Value dstCur = arith::AddIOp::create(rewriter, location, dstBitOffset, done);
+  Value dstByte = arith::ShRUIOp::create(rewriter, location, dstCur, three64);
+  Value dstBit = arith::AndIOp::create(rewriter, location, dstCur, seven64);
+  Value rem = arith::SubIOp::create(rewriter, location, bitCount, done);
+  Value room = arith::SubIOp::create(rewriter, location, eight64, dstBit);
+  Value fits = arith::CmpIOp::create(rewriter, location,
+                                     arith::CmpIPredicate::ule, rem, room);
+  Value step = arith::SelectOp::create(rewriter, location, fits, rem, room);
+
+  Value srcBits;
+  if (mask) {
+    srcBits = llvmConstant(rewriter, location, i8, 255);
+  } else if (!srcBuf) {
+    srcBits = llvmConstant(rewriter, location, i8, 0);
+  } else {
+    Value srcCur =
+        arith::AddIOp::create(rewriter, location, srcBitOffset, done);
+    Value srcByte = arith::ShRUIOp::create(rewriter, location, srcCur, three64);
+    Value srcBit = arith::AndIOp::create(rewriter, location, srcCur, seven64);
+    Value b0 = createLoadAt(rewriter, location, i8, srcBuf, srcByte, 0, 1);
+    Value srcBit8 = LLVM::TruncOp::create(rewriter, location, i8, srcBit);
+    Value lo = arith::ShRUIOp::create(rewriter, location, b0, srcBit8);
+    Value srcEnd = arith::AddIOp::create(rewriter, location, srcBit, step);
+    Value crosses = arith::CmpIOp::create(
+        rewriter, location, arith::CmpIPredicate::ugt, srcEnd, eight64);
+    Block *cur = rewriter.getInsertionBlock();
+    Block *srcJoin = rewriter.splitBlock(cur, rewriter.getInsertionPoint());
+    Value joined = srcJoin->addArgument(i8, location);
+    Block *loadHi =
+        rewriter.createBlock(cur->getParent(), srcJoin->getIterator());
+    rewriter.setInsertionPointToEnd(cur);
+    cf::CondBranchOp::create(rewriter, location, crosses, loadHi, ValueRange{},
+                             srcJoin, ValueRange{lo});
+    rewriter.setInsertionPointToStart(loadHi);
+    Value b1 = createLoadAt(rewriter, location, i8, srcBuf, srcByte, 1, 1);
+    Value invSrc8 = arith::SubIOp::create(
+        rewriter, location, llvmConstant(rewriter, location, i8, 8), srcBit8);
+    Value hi = arith::ShLIOp::create(rewriter, location, b1, invSrc8);
+    Value combined = arith::OrIOp::create(rewriter, location, lo, hi);
+    cf::BranchOp::create(rewriter, location, srcJoin, ValueRange{combined});
+    rewriter.setInsertionPointToStart(srcJoin);
+    srcBits = joined;
+  }
+
+  Value step16 = LLVM::TruncOp::create(rewriter, location, i16, step);
+  Value shiftedOne = arith::ShLIOp::create(rewriter, location, one16, step16);
+  Value lowMask16 =
+      arith::SubIOp::create(rewriter, location, shiftedOne, one16);
+  Value dstBit16 = LLVM::TruncOp::create(rewriter, location, i16, dstBit);
+  Value byteMask16 =
+      arith::ShLIOp::create(rewriter, location, lowMask16, dstBit16);
+  Value byteMask = LLVM::TruncOp::create(rewriter, location, i8, byteMask16);
+  Value dstBit8 = LLVM::TruncOp::create(rewriter, location, i8, dstBit);
+  Value positioned =
+      arith::ShLIOp::create(rewriter, location, srcBits, dstBit8);
+
+  auto oldLoad = schedule::NativeStateLoadOp::create(
+      rewriter, location, i8, targetPlane, dstByte, 0, 1);
+  annotateDynamicBulkAccess(oldLoad, targetPlane, range.rootOffset,
+                            range.rootWidth, /*isStore=*/false);
+  Value diff = arith::XOrIOp::create(rewriter, location, oldLoad.getResult(),
+                                     positioned);
+  Value masked = arith::AndIOp::create(rewriter, location, diff, byteMask);
+  Value merged =
+      arith::XOrIOp::create(rewriter, location, oldLoad.getResult(), masked);
+  auto store = schedule::NativeStateStoreOp::create(rewriter, location, merged,
+                                                    targetPlane, dstByte, 0, 1);
+  annotateDynamicBulkAccess(store, targetPlane, range.rootOffset,
+                            range.rootWidth, /*isStore=*/true);
+
+  Value nextDone = arith::AddIOp::create(rewriter, location, done, step);
+  Value more = arith::CmpIOp::create(
+      rewriter, location, arith::CmpIPredicate::ult, nextDone, bitCount);
+  cf::CondBranchOp::create(rewriter, location, more, loop, ValueRange{nextDone},
+                           after, ValueRange{});
+  rewriter.setInsertionPointToStart(after);
+}
+
+// Snapshot `width` bits from `plane` at `srcBitOffset` (already including
+// rootOffset) into a canonical byte buffer. Used on the overhanging cold path
+// when notifications must be published.
+Value snapshotDynamicBitRange(ConversionPatternRewriter &rewriter,
+                              Location location,
+                              const DirectDynamicStateRange &range,
+                              schedule::StatePlane plane, Value srcBitOffset,
+                              unsigned width) {
+  Type i8 = rewriter.getI8Type();
+  Type i64 = rewriter.getI64Type();
+  uint64_t totalBytes = llvm::divideCeil<uint64_t>(width, 8u);
+  Value buffer = entryAlloca(rewriter, location, i8, totalBytes, 8);
+  Value zero64 = llvmConstant(rewriter, location, i64, 0);
+  Value three64 = llvmConstant(rewriter, location, i64, 3);
+  Value seven64 = llvmConstant(rewriter, location, i64, 7);
+  Value eight64 = llvmConstant(rewriter, location, i64, 8);
+  Value totalBitsVal = llvmConstant(rewriter, location, i64, width);
+
+  Block *head = rewriter.getInsertionBlock();
+  Block *after = rewriter.splitBlock(head, rewriter.getInsertionPoint());
+  Block *loop = rewriter.createBlock(after, {i64}, {location});
+  rewriter.setInsertionPointToEnd(head);
+  cf::BranchOp::create(rewriter, location, loop, ValueRange{zero64});
+  rewriter.setInsertionPointToStart(loop);
+  Value byteIdx = loop->getArgument(0);
+  Value bitIdx = arith::ShLIOp::create(rewriter, location, byteIdx, three64);
+  Value rem = arith::SubIOp::create(rewriter, location, totalBitsVal, bitIdx);
+  Value fits = arith::CmpIOp::create(rewriter, location,
+                                     arith::CmpIPredicate::ule, rem, eight64);
+  Value step = arith::SelectOp::create(rewriter, location, fits, rem, eight64);
+  Value srcCur =
+      arith::AddIOp::create(rewriter, location, srcBitOffset, bitIdx);
+  Value srcByte = arith::ShRUIOp::create(rewriter, location, srcCur, three64);
+  Value srcBit = arith::AndIOp::create(rewriter, location, srcCur, seven64);
+  auto b0Load = schedule::NativeStateLoadOp::create(rewriter, location, i8,
+                                                    plane, srcByte, 0, 1);
+  annotateDynamicBulkAccess(b0Load, plane, range.rootOffset, range.rootWidth,
+                            /*isStore=*/false);
+  Value srcBit8 = LLVM::TruncOp::create(rewriter, location, i8, srcBit);
+  Value lo =
+      arith::ShRUIOp::create(rewriter, location, b0Load.getResult(), srcBit8);
+  Value srcEnd = arith::AddIOp::create(rewriter, location, srcBit, step);
+  Value crosses = arith::CmpIOp::create(
+      rewriter, location, arith::CmpIPredicate::ugt, srcEnd, eight64);
+  Block *cur = rewriter.getInsertionBlock();
+  Block *join = rewriter.splitBlock(cur, rewriter.getInsertionPoint());
+  Value joined = join->addArgument(i8, location);
+  Block *loadHi = rewriter.createBlock(cur->getParent(), join->getIterator());
+  rewriter.setInsertionPointToEnd(cur);
+  cf::CondBranchOp::create(rewriter, location, crosses, loadHi, ValueRange{},
+                           join, ValueRange{lo});
+  rewriter.setInsertionPointToStart(loadHi);
+  auto b1Load = schedule::NativeStateLoadOp::create(rewriter, location, i8,
+                                                    plane, srcByte, 1, 1);
+  annotateDynamicBulkAccess(b1Load, plane, range.rootOffset, range.rootWidth,
+                            /*isStore=*/false);
+  Value invSrc8 = arith::SubIOp::create(
+      rewriter, location, llvmConstant(rewriter, location, i8, 8), srcBit8);
+  Value hi =
+      arith::ShLIOp::create(rewriter, location, b1Load.getResult(), invSrc8);
+  Value combined = arith::OrIOp::create(rewriter, location, lo, hi);
+  cf::BranchOp::create(rewriter, location, join, ValueRange{combined});
+  rewriter.setInsertionPointToStart(join);
+  createStoreAt(rewriter, location, joined, buffer, byteIdx, 0, 1);
+  Value one64 = llvmConstant(rewriter, location, i64, 1);
+  Value nextByte = arith::AddIOp::create(rewriter, location, byteIdx, one64);
+  Value limitBytes = llvmConstant(rewriter, location, i64, totalBytes);
+  Value more = arith::CmpIOp::create(
+      rewriter, location, arith::CmpIPredicate::ult, nextByte, limitBytes);
+  cf::CondBranchOp::create(rewriter, location, more, loop, ValueRange{nextByte},
+                           after, ValueRange{});
+  rewriter.setInsertionPointToStart(after);
+  return buffer;
+}
+
+} // namespace
+
+bool emitDirectDynamicBulkStore(ConversionPatternRewriter &rewriter,
+                                Location location, Value handle,
+                                Value valueBuffer, Value unknownBuffer,
+                                unsigned width, const NativeStateLayout *layout,
+                                bool assumeClean, bool continuous,
+                                bool logicValue, bool twoState,
+                                schedule::SourceOwnerAttr sourceOwner,
+                                const NativeStateAccessInfo *access,
+                                bool nbaEquivalent, bool unwatchedPrivate) {
+  if (width == 0 || !layout || !layout->transitionHandlesExact)
+    return false;
+  auto range = resolveDirectDynamicStateRange(handle, width, layout, access);
+  if (!range || (range->guarded && (continuous || !assumeClean)))
+    return false;
+
+  bool fourState = logicValue && !twoState;
+  bool retain = continuous && layout->directContinuous;
+  bool retainUnknown = retain && fourState;
+  uint64_t totalBytes = llvm::divideCeil<uint64_t>(width, 8u);
+  uint64_t fullBytes = width / 8;
+  constexpr uint64_t kMaxStraightLineBytes = 512;
+
+  bool needsNotification =
+      !unwatchedPrivate && layout->transitionHandles.contains(range->staticID);
+  if (!needsNotification && !range->guarded)
+    noteUnreportedStore(rewriter.getInsertionBlock(), range->staticID);
+  if (auto function = rewriter.getInsertionBlock()->getParentOp())
+    if (auto roots = native::get<native::NoTransitionRoots>(function))
+      needsNotification &= !llvm::is_contained(
+          roots.asArrayRef(), static_cast<int32_t>(range->staticID));
+
+  bool guaranteedFullWidth = range->inBounds || range->wholeOrInvalid;
+  std::optional<unsigned> bitMod =
+      constantBitMod8(range->bitOffset)
+          ? std::optional<unsigned>(
+                (*constantBitMod8(range->bitOffset) + range->rootOffset) & 7)
+          : std::nullopt;
+  bool alwaysAligned = bitMod && *bitMod == 0;
+
+  bool aliasedSource =
+      getStateWindow(valueBuffer).has_value() ||
+      (fourState && unknownBuffer && getStateWindow(unknownBuffer).has_value());
+  bool needsSourceCopy =
+      aliasedSource && (fullBytes > kMaxStraightLineBytes || !alwaysAligned ||
+                        !guaranteedFullWidth);
+  bool needsOldBuffer =
+      needsNotification && (fullBytes > kMaxStraightLineBytes ||
+                            !alwaysAligned || !guaranteedFullWidth);
+  if ((needsSourceCopy || needsOldBuffer) && !fitsStackBuffer(totalBytes))
+    return false;
+
+  if (needsSourceCopy) {
+    Type i8 = rewriter.getI8Type();
+    Value size =
+        llvmConstant(rewriter, location, rewriter.getI64Type(), totalBytes);
+    auto copyLocal = [&](Value src) -> Value {
+      if (!src || !getStateWindow(src))
+        return src;
+      Value tmp = entryAlloca(rewriter, location, i8, totalBytes, 8);
+      LLVM::MemcpyOp::create(rewriter, location, tmp, src, size, false);
+      return tmp;
+    };
+    valueBuffer = copyLocal(valueBuffer);
+    if (fourState)
+      unknownBuffer = copyLocal(unknownBuffer);
+  }
+
+  if (range->inBounds) {
+    emitFullWidthDynamicBulkStore(rewriter, location, *range, range->bitOffset,
+                                  width, valueBuffer, unknownBuffer, fourState,
+                                  retain, retainUnknown, needsNotification,
+                                  sourceOwner, nbaEquivalent);
+    return true;
+  }
+
+  if (range->wholeOrInvalid) {
+    Block *head = rewriter.getInsertionBlock();
+    Block *done = rewriter.splitBlock(head, rewriter.getInsertionPoint());
+    Block *body = rewriter.createBlock(head->getParent(), done->getIterator());
+    rewriter.setInsertionPointToEnd(head);
+    cf::CondBranchOp::create(rewriter, location, range->valid, body, done);
+    rewriter.setInsertionPointToStart(body);
+    emitFullWidthDynamicBulkStore(rewriter, location, *range, range->bitOffset,
+                                  width, valueBuffer, unknownBuffer, fourState,
+                                  retain, retainUnknown, needsNotification,
+                                  sourceOwner, nbaEquivalent);
+    cf::BranchOp::create(rewriter, location, done);
+    rewriter.setInsertionPointToStart(done);
+    return true;
+  }
+
+  // General dynamic slice: clip overhanging selects to the root's bits
+  // (IEEE 1800-2023 11.5.1), taking the fast full-width vector path whenever
+  // the slice is in bounds at run time.
+  Type i64 = rewriter.getI64Type();
+  Value zero64 = llvmConstant(rewriter, location, i64, 0);
+  Value offset = range->bitOffset;
+  Value negWidth = llvmConstant(rewriter, location, i64, -int64_t(width));
+  Value rootWidthVal = llvmConstant(rewriter, location, i64, range->rootWidth);
+  Value aboveBegin = arith::CmpIOp::create(
+      rewriter, location, arith::CmpIPredicate::sgt, offset, negWidth);
+  Value belowEnd = arith::CmpIOp::create(
+      rewriter, location, arith::CmpIPredicate::slt, offset, rootWidthVal);
+  Value overlapsRange =
+      arith::AndIOp::create(rewriter, location, aboveBegin, belowEnd);
+  Value valid =
+      arith::AndIOp::create(rewriter, location, range->valid, overlapsRange);
+
+  Block *head = rewriter.getInsertionBlock();
+  Block *done = rewriter.splitBlock(head, rewriter.getInsertionPoint());
+  Block *active = rewriter.createBlock(head->getParent(), done->getIterator());
+  Block *full = rewriter.createBlock(head->getParent(), done->getIterator());
+  Block *partial = rewriter.createBlock(head->getParent(), done->getIterator());
+  rewriter.setInsertionPointToEnd(head);
+  cf::CondBranchOp::create(rewriter, location, valid, active, done);
+
+  rewriter.setInsertionPointToStart(active);
+  Value nonNegative = arith::CmpIOp::create(
+      rewriter, location, arith::CmpIPredicate::sge, offset, zero64);
+  Value lastStart =
+      llvmConstant(rewriter, location, i64, range->rootWidth - width);
+  Value fitsHigh = arith::CmpIOp::create(
+      rewriter, location, arith::CmpIPredicate::sle, offset, lastStart);
+  Value inBoundsRuntime =
+      arith::AndIOp::create(rewriter, location, nonNegative, fitsHigh);
+  cf::CondBranchOp::create(rewriter, location, inBoundsRuntime, full, partial);
+
+  rewriter.setInsertionPointToStart(full);
+  emitFullWidthDynamicBulkStore(rewriter, location, *range, offset, width,
+                                valueBuffer, unknownBuffer, fourState, retain,
+                                retainUnknown, needsNotification, sourceOwner,
+                                nbaEquivalent);
+  cf::BranchOp::create(rewriter, location, done);
+
+  rewriter.setInsertionPointToStart(partial);
+  Value isNeg = arith::CmpIOp::create(
+      rewriter, location, arith::CmpIPredicate::slt, offset, zero64);
+  Value negOff = arith::SubIOp::create(rewriter, location, zero64, offset);
+  Value srcLow =
+      arith::SelectOp::create(rewriter, location, isNeg, negOff, zero64);
+  Value dstLow =
+      arith::SelectOp::create(rewriter, location, isNeg, zero64, offset);
+  Value widthVal = llvmConstant(rewriter, location, i64, width);
+  Value rawEnd = arith::AddIOp::create(rewriter, location, offset, widthVal);
+  Value aboveRoot = arith::CmpIOp::create(
+      rewriter, location, arith::CmpIPredicate::sgt, rawEnd, rootWidthVal);
+  Value dstEnd = arith::SelectOp::create(rewriter, location, aboveRoot,
+                                         rootWidthVal, rawEnd);
+  Value copyBits = arith::SubIOp::create(rewriter, location, dstEnd, dstLow);
+  Value rootOffVal = llvmConstant(rewriter, location, i64, range->rootOffset);
+  Value dstAbs = arith::AddIOp::create(rewriter, location, rootOffVal, dstLow);
+
+  Value clamped, clampedAbs, oldValBuf, oldUnkBuf;
+  if (needsNotification) {
+    Value isAbove = arith::CmpIOp::create(
+        rewriter, location, arith::CmpIPredicate::sgt, offset, lastStart);
+    Value lowClamped =
+        arith::SelectOp::create(rewriter, location, isNeg, zero64, offset);
+    clamped = arith::SelectOp::create(rewriter, location, isAbove, lastStart,
+                                      lowClamped);
+    clampedAbs = arith::AddIOp::create(rewriter, location, rootOffVal, clamped);
+    oldValBuf =
+        snapshotDynamicBitRange(rewriter, location, *range,
+                                schedule::StatePlane::Value, clampedAbs, width);
+    if (fourState)
+      oldUnkBuf = snapshotDynamicBitRange(rewriter, location, *range,
+                                          schedule::StatePlane::Unknown,
+                                          clampedAbs, width);
+  }
+
+  if (retain) {
+    emitDynamicBitRangeStore(rewriter, location, *range,
+                             schedule::StatePlane::ContributionValue,
+                             valueBuffer, srcLow, dstAbs, copyBits, false);
+    if (retainUnknown)
+      emitDynamicBitRangeStore(rewriter, location, *range,
+                               schedule::StatePlane::ContributionUnknown,
+                               unknownBuffer, srcLow, dstAbs, copyBits, false);
+    emitDynamicBitRangeStore(rewriter, location, *range,
+                             schedule::StatePlane::ContributionMask, Value{},
+                             srcLow, dstAbs, copyBits, true);
+  }
+  emitDynamicBitRangeStore(rewriter, location, *range,
+                           schedule::StatePlane::Value, valueBuffer, srcLow,
+                           dstAbs, copyBits, false);
+  if (fourState)
+    emitDynamicBitRangeStore(rewriter, location, *range,
+                             schedule::StatePlane::Unknown, unknownBuffer,
+                             srcLow, dstAbs, copyBits, false);
+
+  if (needsNotification) {
+    Value newValBuf =
+        snapshotDynamicBitRange(rewriter, location, *range,
+                                schedule::StatePlane::Value, clampedAbs, width);
+    Value newUnkBuf;
+    if (fourState)
+      newUnkBuf = snapshotDynamicBitRange(rewriter, location, *range,
+                                          schedule::StatePlane::Unknown,
+                                          clampedAbs, width);
+    emitBulkTransitionsFromBuffers(
+        rewriter, location, clamped, width, oldValBuf, oldUnkBuf, newValBuf,
+        newUnkBuf, fourState, range->staticID, sourceOwner, nbaEquivalent);
+  }
+
+  cf::BranchOp::create(rewriter, location, done);
+  rewriter.setInsertionPointToStart(done);
   return true;
 }
 

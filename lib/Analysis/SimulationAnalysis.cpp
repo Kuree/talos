@@ -104,6 +104,10 @@ NBAMergeSafety::NBAMergeSafety(sim::SimDesignOp design) {
           ::talos::schedule::get<schedule::metadata::nbaChangeWatched>(design))
     for (int64_t descriptor : watched.asArrayRef())
       changeWatched.insert(static_cast<uint64_t>(descriptor));
+  if (auto ordered =
+          ::talos::schedule::get<schedule::metadata::nbaPerRootOrdered>(design))
+    for (int64_t descriptor : ordered.asArrayRef())
+      perRootOrdered.insert(static_cast<uint64_t>(descriptor));
   if (auto exempt =
           ::talos::schedule::get<schedule::metadata::nbaMergeExempt>(design))
     for (int64_t descriptor : exempt.asArrayRef())

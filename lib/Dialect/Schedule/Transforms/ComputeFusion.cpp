@@ -2865,7 +2865,36 @@ computeNBATransientObservers(sim::SimDesignOp design, bool guardedVPI) {
       }
       if (watch.getResource() != schedule::ComputeResourceKind::Storage)
         continue;
-      if (watch.getTrigger() == schedule::ComputeTriggerKind::ChangeToBits)
+      // An explicit procedural event control on a converted view (such as
+      // @(u.two_state)) must not wake on a 0 -> X -> 0 round trip in one slot
+      // (6.11.2, 7.3.1, 9.4.2). Combinational, continuous and wildcard
+      // processes may re-evaluate when a read storage root changes transiently,
+      // so they can stay merge-safe with transient masks.
+      auto allowsExtraConvertedWake = [](sim::SimFuncOp actor) {
+        switch (actor.getEntryKind()) {
+        case sim::EntryKind::AlwaysComb:
+        case sim::EntryKind::AlwaysLatch:
+        case sim::EntryKind::Continuous:
+        case sim::EntryKind::PortInput:
+        case sim::EntryKind::PortOutput:
+          return true;
+        case sim::EntryKind::Always:
+          return !actor
+                      .walk([](Operation *op) {
+                        if (!sim::isSuspensionOp(op))
+                          return WalkResult::advance();
+                        return schedule::has<
+                                   schedule::metadata::topLevelWildcardWait>(op)
+                                   ? WalkResult::advance()
+                                   : WalkResult::interrupt();
+                      })
+                      .wasInterrupted();
+        default:
+          return false;
+        }
+      };
+      if (watch.getTrigger() == schedule::ComputeTriggerKind::ChangeToBits &&
+          !allowsExtraConvertedWake(function))
         converted.insert(watch.getDescriptor());
       // A dynamic watch wakes on a change anywhere in its root, which the
       // commit's per-bit change report covers as well.
@@ -2930,12 +2959,13 @@ computeNBATransientObservers(sim::SimDesignOp design, bool guardedVPI) {
                 .wasInterrupted();
   };
   // A raw transient mask cannot distinguish 0 -> X -> 0 from 0 -> 1
-  // -> 0 (6.11.2, 7.3.1). Keep separate updates unless there can only
-  // be one write per bit, as proved below.
+  // -> 0 (6.11.2, 7.3.1). Keep separate per-root updates unless there can only
+  // be one write per bit, as proved below; change waits still cannot observe
+  // cross-root commit order (9.4.2).
   auto orderConverted = [&] {
     for (uint64_t root : converted)
       if (result.changeWatched.erase(root))
-        observable.insert(root);
+        result.perRootOrdered.insert(root);
   };
   if (processControl || !writersComplete || result.changeWatched.empty()) {
     orderConverted();
@@ -3119,6 +3149,7 @@ computeNBATransientObservers(sim::SimDesignOp design, bool guardedVPI) {
   // Another process may need the values between the updates after all.
   llvm::set_subtract(result.mergeExempt, result.observable);
   llvm::set_subtract(result.mergeExempt, result.changeWatched);
+  llvm::set_subtract(result.mergeExempt, result.perRootOrdered);
   return result;
 }
 

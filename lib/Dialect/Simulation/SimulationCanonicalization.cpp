@@ -3495,6 +3495,15 @@ struct SimplifyAggregateConstruct final
     }
     if (!source || source.getType() != op.getResult().getType())
       return failure();
+    // IEEE 1800-2023 7.2.1: reading a two-state member from a four-state
+    // packed structure converts X and Z to zero, so rebuilding the structure
+    // from its extracted members is not an identity.
+    if (isa<PackedStructType>(op.getType()) &&
+        containsFourStateLeaf(op.getType()) &&
+        llvm::any_of(op.getElements(), [](Value element) {
+          return !containsFourStateLeaf(element.getType());
+        }))
+      return failure();
     rewriter.replaceOp(op, source);
     return success();
   }
@@ -3704,6 +3713,12 @@ struct SimplifyAggregateInsert final : OpRewritePattern<SimAggregateInsertOp> {
             op.getReplacement().getDefiningOp<SimAggregateExtractOp>();
         extract && extract.getInput() == op.getInput() &&
         extract.getIndex() == op.getIndex()) {
+      // IEEE 1800-2023 7.2.1: extracting a two-state member of a four-state
+      // packed structure converts X and Z to zero before writing it back.
+      if (isa<PackedStructType>(op.getType()) &&
+          containsFourStateLeaf(op.getType()) &&
+          !containsFourStateLeaf(op.getReplacement().getType()))
+        return failure();
       rewriter.replaceOp(op, op.getInput());
       return success();
     }

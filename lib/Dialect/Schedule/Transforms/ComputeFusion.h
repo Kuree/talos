@@ -305,6 +305,9 @@ struct NBATransientObservers {
   /// Seen only by waits for any change of whole references. A merged commit
   /// is exact for these when it also reports rewritten bits.
   llvm::DenseSet<uint64_t> changeWatched;
+  /// Seen only by change waits, including a two-state converted view. Their own
+  /// updates stay unmerged, but cross-root commit order is unobservable.
+  llvm::DenseSet<uint64_t> perRootOrdered;
   /// Watched, but only by processes whose extra activation is unobservable, or
   /// for a change of a root that gets at most one update in a time slot.
   llvm::DenseSet<uint64_t> mergeExempt;

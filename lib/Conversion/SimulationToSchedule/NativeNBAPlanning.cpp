@@ -587,6 +587,7 @@ FailureOr<NativeStaticNBAPlan> buildNativeStaticNBAPlan(
   plan.trackTransients.assign(plan.roots.size(), false);
   plan.barrierChangeRoots.assign(plan.roots.size(), false);
   plan.changeWatchedRoots.assign(plan.roots.size(), false);
+  plan.perRootOrderedRoots.assign(plan.roots.size(), false);
   plan.mergeExemptRoots.assign(plan.roots.size(), false);
   for (auto [index, root] : llvm::enumerate(plan.roots)) {
     plan.privateInfluenceRoots[index] =
@@ -606,6 +607,8 @@ FailureOr<NativeStaticNBAPlan> buildNativeStaticNBAPlan(
         mergeSafety.commitIsMergeExempt(root.commit_node);
     plan.changeWatchedRoots[index] =
         mergeSafety.commitNeedsTransients(root.commit_node);
+    plan.perRootOrderedRoots[index] =
+        mergeSafety.commitPerRootOrdered(root.commit_node);
     // A root seen only by change waits merges with a transient mask. Every
     // generated and runtime merge of a scalar root maintains that mask.
     plan.trackTransients[index] =

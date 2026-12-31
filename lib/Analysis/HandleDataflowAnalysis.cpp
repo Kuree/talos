@@ -6,6 +6,7 @@
 #include "mlir/Analysis/DataFlow/IntegerRangeAnalysis.h"
 #include "mlir/Analysis/DataFlow/SparseAnalysis.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "talos/Analysis/LogicBitAnalysis.h"
 #include "talos/Analysis/NetConnectivityAnalysis.h"
 #include "talos/Analysis/ParallelWalk.h"
@@ -822,18 +823,32 @@ solveHandles(sim::SimFuncOp function,
       result.candidates.try_emplace(value, state->getValue().candidates.begin(),
                                     state->getValue().candidates.end());
   };
-  function.walk([&](Operation *op) {
+  auto *entryExecutable =
+      function.getBody().empty()
+          ? nullptr
+          : solver.lookupState<dataflow::Executable>(
+                solver.getProgramPointBefore(&function.getBody().front()));
+  bool entryLive = entryExecutable && entryExecutable->isLive();
+  function.walk<WalkOrder::PreOrder>([&](Operation *op) {
     for (Value value : op->getResults())
       record(value);
-    for (auto &region : op->getRegions())
+    bool parentDead = op != function.getOperation() &&
+                      result.nonExecutableBlocks.contains(op->getBlock());
+    for (auto &region : op->getRegions()) {
+      bool tracked = entryLive && (&region == &function.getBody() ||
+                                   isa<RegionBranchOpInterface>(op));
       for (auto &block : region) {
-        if (auto *state = solver.lookupState<dataflow::Executable>(
-                solver.getProgramPointBefore(&block));
-            state && !state->isLive())
+        if (parentDead) {
           result.nonExecutableBlocks.insert(&block);
+        } else if (auto *state = solver.lookupState<dataflow::Executable>(
+                       solver.getProgramPointBefore(&block));
+                   state ? !state->isLive() : tracked) {
+          result.nonExecutableBlocks.insert(&block);
+        }
         for (Value value : block.getArguments())
           record(value);
       }
+    }
   });
   return result;
 }
