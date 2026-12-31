@@ -604,6 +604,12 @@ UnitLowering::lowerForeach(semantic::SVForeachLoopStatementOp op) {
     return success();
   }
 
+  // A fixed range supplies the bounds without reading the elements. The
+  // collection designator is evaluated once on entry (12.7.3).
+  for (Operation *index : getEffectfulSelectors(children.front()))
+    if (failed(lowerSelectIndex(index)))
+      return failure();
+
   struct Dimension {
     int64_t left;
     int64_t right;

@@ -86,21 +86,6 @@ static bool isConstantOperand(Operation *operand) {
          getFirstChild(parent) == operand;
 }
 
-/// Whether this expression is the index of an element select or the base of
-/// an indexed part-select (IEEE 1800-2023 11.5.1). A constant expression there
-/// makes the select a static prefix (11.5.3).
-static bool isSelectIndexOperand(Operation *operand) {
-  Operation *parent = operand->getParentOp();
-  if (isa<semantic::SVElementSelectExpressionOp>(parent))
-    return getFirstChild(parent) != operand;
-  auto select = dyn_cast<semantic::SVRangeSelectExpressionOp>(parent);
-  if (!select ||
-      select.getSelectionKind() == semantic::SVRangeSelectionKind::Simple)
-    return false;
-  SmallVector<Operation *> children = getChildren(parent);
-  return children.size() == 3 && children[1] == operand;
-}
-
 /// Whether the simulation evaluates `expression`, so that what the functions in
 /// it do shows. Elaboration evaluates an index that has to be constant, in the
 /// target of a continuous assignment or force (IEEE 1800-2023 10.2, 10.6.2).
@@ -826,136 +811,45 @@ void SemanticInventory::run() {
                             "talos.sv.expression.");
   };
 
-  analysis::SourcePurityAnalysis repeated(
-      [&](SymbolRefAttr ref) {
-        return validated.symbols.lookup(ref.getLeafReference());
-      },
-      caseCannotReport);
-  bool observabilityScanned = false;
-  DumpVarsCoverage dumpCoverage;
-  llvm::DenseSet<Operation *> externallyNamedStaticVariables;
-  llvm::DenseMap<Operation *, bool> observableStaticCache;
   auto lookupSymbol = [&](SymbolRefAttr ref) -> Operation * {
     return ref ? validated.symbols.lookup(ref.getLeafReference()) : nullptr;
   };
-  auto isStaticSubroutineVariable = [](Operation *op) {
-    if (isStaticFormal(op) || isStaticReturnVariable(op))
-      return true;
-    auto variable = dyn_cast<semantic::SVVariableSymbolOp>(op);
-    return variable &&
-           variable.getLifetime() == semantic::SVVariableLifetime::Static;
-  };
-  auto ensureObservabilityScanned = [&]() {
-    if (observabilityScanned)
-      return;
-    observabilityScanned = true;
-    semanticRoot->walk<WalkOrder::PreOrder>([&](Operation *op) -> WalkResult {
-      if (auto block = dyn_cast<semantic::SVGenerateBlockSymbolOp>(op)) {
-        if (auto inactive = block->getAttrOfType<BoolAttr>("is_uninstantiated");
-            inactive && inactive.getValue())
-          return WalkResult::skip();
-      }
-      if (isa<semantic::SVInstanceBodySymbolOp>(op) &&
-          isCompileTimeOnlyInstanceMember(op))
-        return WalkResult::skip();
-      if (auto sysCall = dyn_cast<semantic::SVCallExpressionOp>(op);
-          sysCall && sysCall.getIsSystemCall()) {
-        if (sysCall.getCalleeName() == "$dumpvars")
-          dumpCoverage.addCall(sysCall, semanticRoot, lookupSymbol);
-        return WalkResult::advance();
-      }
-      SymbolRefAttr ref;
-      if (auto named = dyn_cast<semantic::SVNamedValueExpressionOp>(op))
-        ref = named.getReferencedSymbolAttr();
-      else if (auto hier =
-                   dyn_cast<semantic::SVHierarchicalValueExpressionOp>(op))
-        ref = hier.getReferencedSymbolAttr();
-      else
-        return WalkResult::advance();
-      Operation *target = lookupSymbol(ref);
-      if (!target)
-        return WalkResult::advance();
-      auto owner = target->getParentOfType<semantic::SVSubroutineSymbolOp>();
-      if (!owner || !isStaticSubroutineVariable(target))
-        return WalkResult::advance();
-      bool sameOwner = false;
-      for (Operation *parent = op->getParentOp(); parent;
-           parent = parent->getParentOp()) {
-        if (auto block = dyn_cast<semantic::SVBlockStatementOp>(parent);
-            block &&
-            block.getBlockKind() != semantic::SVStatementBlockKind::Sequential)
-          break;
-        if (parent == owner) {
-          sameOwner = true;
-          break;
-        }
-        if (isa<semantic::SVSubroutineSymbolOp>(parent))
-          break;
-      }
-      if (!sameOwner)
-        externallyNamedStaticVariables.insert(target);
-      return WalkResult::advance();
-    });
-  };
-  // Whether calling `call` (or a function it calls) writes a static argument,
-  // return variable or local that code outside the function can observe
-  // through a hierarchical name, a waveform dump, or VPI (IEEE 1800-2023
-  // 13.4.1, 13.4.2, 21.7.1.2, 37.41).
   bool vpiCanObserve =
       preserveVPIMethodBindings && !native::has<native::NoVPIApplication>(module);
-  auto hasObservableStaticVariable = [&](semantic::SVCallExpressionOp call) {
-    ensureObservabilityScanned();
-    auto root = dyn_cast_or_null<semantic::SVSubroutineSymbolOp>(
-        lookupSymbol(call.getReferencedSymbolAttr()));
-    if (!root)
-      return false;
-    if (auto cached = observableStaticCache.find(root);
-        cached != observableStaticCache.end())
-      return cached->second;
-    bool observable = false;
-    llvm::SmallPtrSet<Operation *, 8> visited;
-    SmallVector<semantic::SVSubroutineSymbolOp, 8> worklist{root};
-    visited.insert(root);
-    while (!worklist.empty() && !observable) {
-      semantic::SVSubroutineSymbolOp callee = worklist.pop_back_val();
-      callee.walk([&](Operation *op) {
-        if (observable || op == callee)
-          return;
-        if (op->getParentOfType<semantic::SVSubroutineSymbolOp>() == callee &&
-            isStaticSubroutineVariable(op)) {
-          if (vpiCanObserve || dumpCoverage.covers(op) ||
-              externallyNamedStaticVariables.contains(op)) {
-            observable = true;
-            return;
-          }
+  std::optional<DumpVarsCoverage> dumps;
+  analysis::SourcePurityAnalysis repeated(
+      lookupSymbol, caseCannotReport, [&](Operation *variable) {
+        if (vpiCanObserve)
+          return true;
+        if (!dumps) {
+          dumps.emplace();
+          semanticRoot->walk([&](semantic::SVCallExpressionOp call) {
+            if (call.getIsSystemCall() && call.getCalleeName() == "$dumpvars")
+              dumps->addCall(call, semanticRoot, lookupSymbol);
+          });
         }
-        if (auto nested = dyn_cast<semantic::SVCallExpressionOp>(op);
-            nested && !nested.getIsSystemCall()) {
-          if (auto target = dyn_cast_or_null<semantic::SVSubroutineSymbolOp>(
-                  lookupSymbol(nested.getReferencedSymbolAttr())))
-            if (visited.insert(target).second)
-              worklist.push_back(target);
-        }
+        return dumps->covers(variable);
       });
-    }
-    observableStaticCache[root] = observable;
-    return observable;
-  };
-  auto callsObservableFunction = [&](Operation *expression) {
-    return expression
-        ->walk([&](semantic::SVCallExpressionOp call) {
-          return !call.getIsSystemCall() && hasObservableStaticVariable(call)
-                     ? WalkResult::interrupt()
-                     : WalkResult::advance();
-        })
-        .wasInterrupted();
-  };
   bool twoState = native::has<native::TwoState>(module);
   // Freeze call-specific frontend facts while the whole elaborated inventory
   // is still available. This walk already visits every operation for
   // `$dumpports`, so repairing an affected expression chain below adds no
   // additional whole-design traversal.
   semanticRoot->walk<WalkOrder::PostOrder>([&](Operation *operation) {
+    // A delay can use its elaborated value only if no transition needs to
+    // read or publish state, or to run any other visible action (28.16).
+    if (isa<semantic::SVDelayControlOp, semantic::SVDelay3ControlOp>(
+            operation)) {
+      auto *owner = operation->getParentOp();
+      if (owner->hasAttr("delay_fs") &&
+          getRuntimePropagationDelay(owner) == operation) {
+        if (repeated.isConstantIndexExpression(operation) &&
+            repeated.isPureExpression(operation))
+          sim::remove<sim::metadata::RuntimePropagationUnitDelay>(owner);
+        else
+          owner->removeAttr("delay_fs");
+      }
+    }
     bool staleFold = staleFoldExpressions.erase(operation);
     bool callFold = callFoldExpressions.erase(operation);
 
@@ -988,21 +882,7 @@ void SemanticInventory::run() {
 
     auto call = dyn_cast<semantic::SVCallExpressionOp>(operation);
 
-    // IEEE 1800-2023 13.4.2 gives locals in an ordinary static function
-    // persistent simulation state, while 13.4.3 initializes them afresh for
-    // each elaboration-time constant-function invocation. Slang can therefore
-    // cache a valid elaboration value on a call that has different run-time
-    // behavior. Preserve the call's cached value for mandatory constant
-    // operands (range bounds, indexed widths, replication counts, pattern
-    // keys), and classify select indices below into CONSTANT vs DYNAMIC.
-    bool isUserCall = call && !call.getIsSystemCall();
-    if (isUserCall) {
-      Operation *parent = operation->getParentOp();
-      if (isSemanticExpression(parent))
-        callFoldExpressions.insert(parent);
-      else
-        staleFold = true;
-    }
+    callFold |= call && !call.getIsSystemCall();
 
     // IEEE 1800-2017 20.7 expands intermediate typedefs before numbering
     // dimensions. Slang's cached value currently uses the flattened storage
@@ -1012,16 +892,10 @@ void SemanticInventory::run() {
     if (call && call->hasAttr(arrayQueryDimensionsAttrName))
       staleFold = true;
 
-    // A single select index or indexed part-select base is CONSTANT when its
-    // whole expression is a known constant expression and no function in it
-    // reads a design variable or retained static state across calls or
-    // recursion (IEEE 1800-2023 11.2.1, 11.5.3, 13.4.1, 13.4.2, 13.4.3).
-    // Its elaborated value is then used for everything, including under
-    // `--two-state`; when the call can be observed at run time, it is marked
-    // `observable_index_call` so lowering still evaluates it in place. Every
-    // other index is DYNAMIC.
-    if (!staleFold && (callFold || isUserCall) &&
-        isSelectIndexOperand(operation)) {
+    // A constant call gives the static prefix its elaborated address
+    // (11.5.3). Its effects still belong to the enclosing expression.
+    if (!staleFold && callFold &&
+        getSelectIndex(operation->getParentOp()) == operation) {
       auto folded =
           operation->getAttrOfType<StringAttr>(foldedConstantAttrName);
       if (!folded && twoState)
@@ -1030,23 +904,16 @@ void SemanticInventory::run() {
       if (folded && !hasUnknownBits(folded.getValue()) &&
           repeated.isConstantIndexExpression(operation)) {
         operation->setAttr(foldedConstantAttrName, folded);
-        bool observable = isEvaluatedAtRunTime(operation) &&
-                          (!repeated.isPureExpression(operation) ||
-                           callsObservableFunction(operation));
-        if (observable) {
+        if (isEvaluatedAtRunTime(operation) &&
+            !repeated.isPureExpression(operation)) {
           operation->setAttr(observableIndexCallAttrName,
                              UnitAttr::get(context));
-          if (Operation *parent = operation->getParentOp();
-              isSemanticExpression(parent))
-            callFoldExpressions.insert(parent);
+          callFoldExpressions.insert(operation->getParentOp());
         }
         callFold = false;
       } else {
         operation->removeAttr(elaboratedConstantAttrName);
-        callFold = true;
       }
-    } else if (!staleFold && isUserCall) {
-      callFold = true;
     }
     if ((staleFold || callFold) && isSemanticExpression(operation)) {
       // IEEE 1800-2023 13.4.3 evaluates a constant function call in a

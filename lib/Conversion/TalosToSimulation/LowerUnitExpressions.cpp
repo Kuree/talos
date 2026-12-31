@@ -791,7 +791,8 @@ UnitLowering::lowerReferencedValue(Operation *op, StringRef path, bool lvalue) {
   return value;
 }
 
-FailureOr<Value> UnitLowering::lowerLiteral(Operation *op) {
+FailureOr<Value> UnitLowering::lowerLiteral(Operation *op,
+                                            std::optional<StringRef> spelling) {
   Location location = getSemanticLocation(op);
   FailureOr<Type> type = getNormalizedSemanticType(op);
   if (failed(type))
@@ -802,7 +803,8 @@ FailureOr<Value> UnitLowering::lowerLiteral(Operation *op) {
     return failure();
   }
   std::optional<unsigned> width = sim::getPackedWidth(scalarType);
-  std::optional<StringRef> spelling = getConstantSpelling(op);
+  if (!spelling)
+    spelling = getConstantSpelling(op);
   if (!width || !spelling) {
     unsupported(op) << " (integer literal representation)";
     return failure();
@@ -5119,13 +5121,55 @@ void UnitLowering::leaveOutElements(Operation *select) {
       leftOutElements.insert(getPatternOperand(element));
 }
 
-LogicalResult UnitLowering::evaluateObservableIndex(Operation *index) {
-  if (!index || !index->hasAttr(observableIndexCallAttrName))
-    return success();
-  llvm::SaveAndRestore evaluating(evaluatingObservableIndex, index);
-  llvm::SaveAndRestore resetReadWindow(selectionRecordsReadWindow, false);
-  llvm::SaveAndRestore resetReceiver(excludingReceiver, false);
-  return failed(lowerExpression(index)) ? failure() : success();
+FailureOr<Value> UnitLowering::lowerSelectIndex(Operation *index,
+                                                bool fixedView) {
+  if (Value captured = expressionCaptures.lookup(index))
+    return captured;
+  // A call can supply both a constant address and an observable action.
+  // Evaluate the action where the select occurs, even for a fixed view.
+  if (index->hasAttr(observableIndexCallAttrName)) {
+    llvm::SaveAndRestore resetReadWindow(selectionRecordsReadWindow, false);
+    llvm::SaveAndRestore resetReceiver(excludingReceiver, false);
+    if (failed(lowerExpression(index)))
+      return failure();
+  }
+  if (fixedView)
+    return Value{};
+  Operation *parent = index->getParentOp();
+  if (isa<semantic::SVRangeSelectExpressionOp>(parent) &&
+      index->getPrevNode() && getSelectIndex(parent) != index)
+    if (auto spelling = getElaboratedConstantSpelling(index))
+      return lowerLiteral(index, spelling);
+  if (index->hasAttr(foldedConstantAttrName) && getSelectIndex(parent) == index)
+    return lowerLiteral(index);
+  return lowerExpression(index);
+}
+
+// Visit selected and discarded operands in expression order. Each leaf owns
+// its own indices. Replication repeats a value, never its evaluation (11.3.5,
+// 11.4.12.1).
+LogicalResult UnitLowering::visitBitOperands(
+    Operation *node, llvm::function_ref<WalkResult(Operation *)> visit) {
+  auto result = visit(node);
+  if (!result.wasSkipped() && !result.wasInterrupted()) {
+    auto children = getChildren(node);
+    if (isa<semantic::SVConcatenationExpressionOp,
+            semantic::SVSimpleAssignmentPatternExpressionOp>(node)) {
+      for (Operation *child : children)
+        if (failed(visitBitOperands(getPatternOperand(child), visit)))
+          return failure();
+    } else if (!children.empty()) {
+      Operation *base = isa<semantic::SVReplicationExpressionOp>(node)
+                            ? children.back()
+                            : children.front();
+      if (failed(visitBitOperands(base, visit)))
+        return failure();
+      if (auto *index = getSelectIndex(node))
+        if (failed(lowerSelectIndex(index, /*fixedView=*/true)))
+          return failure();
+    }
+  }
+  return failure(result.wasInterrupted());
 }
 
 /// Read the pieces in expression order. Replication repeats a value, never
@@ -5164,52 +5208,16 @@ FailureOr<Value> UnitLowering::readBitPieces(Operation *op) {
   }
   llvm::SmallDenseMap<Operation *, Value, 4> evaluated;
   if (hasObservableIndexCall(op)) {
-    // Evaluate leaves and any observable constant select indices between `op`
-    // and those leaves in expression order, once each (11.3.5, 11.4.12.1).
-    std::function<LogicalResult(Operation *)> evalTree =
-        [&](Operation *node) -> LogicalResult {
-      if (auto found = windows.find(node); found != windows.end()) {
-        auto [it, inserted] = evaluated.try_emplace(node);
-        if (inserted) {
+    if (failed(visitBitOperands(op, [&](Operation *node) {
+          auto found = windows.find(node);
+          if (found == windows.end())
+            return WalkResult::advance();
           auto input = readOperand(node, found->second);
           if (failed(input))
-            return failure();
-          auto scalar = toPackedScalar(*input, location);
-          if (failed(scalar))
-            return failure();
-          it->second = *scalar;
-        }
-        return success();
-      }
-      if (isa<semantic::SVConcatenationExpressionOp,
-              semantic::SVSimpleAssignmentPatternExpressionOp>(node)) {
-        for (Operation *child : getChildren(node))
-          if (failed(evalTree(getPatternOperand(child))))
-            return failure();
-        return success();
-      }
-      if (isa<semantic::SVReplicationExpressionOp>(node)) {
-        SmallVector<Operation *> children = getChildren(node);
-        return children.empty() ? success() : evalTree(children.back());
-      }
-      if (isa<semantic::SVConversionExpressionOp,
-              semantic::SVMemberAccessExpressionOp>(node)) {
-        SmallVector<Operation *> children = getChildren(node);
-        return children.empty() ? success() : evalTree(children.front());
-      }
-      if (isa<semantic::SVElementSelectExpressionOp,
-              semantic::SVRangeSelectExpressionOp>(node)) {
-        SmallVector<Operation *> children = getChildren(node);
-        if (children.empty() || failed(evalTree(children.front())))
-          return failure();
-        if (children.size() >= 2 &&
-            failed(evaluateObservableIndex(children[1])))
-          return failure();
-        return success();
-      }
-      return success();
-    };
-    if (failed(evalTree(op)))
+            return WalkResult::interrupt();
+          evaluated[node] = *input;
+          return WalkResult::skip();
+        })))
       return failure();
   }
   SmallVector<Value> inputs;
@@ -5321,20 +5329,21 @@ FailureOr<Value> UnitLowering::readBitPieces(Operation *op) {
   return joinBits(inputs, *type, location);
 }
 
-/// Record a window of the bits that `op` reads. Sets `netViews` if it is a
-/// net whose view can be used directly. An @* builds views at the wait.
+/// Record just the selected bits. Once a net window is recorded, loading
+/// the member for its value must not add a wider wait (7.2.1, 11.5.3).
 bool UnitLowering::recordOperandWindow(Operation *op,
                                        const StaticReadWindow &window,
                                        bool &netViews) {
-  if (window.toBits || observesImplicitEvent() || !window.reference ||
-      !isa<sim::NetType>(window.reference.getType()))
+  if (!window.reference || !isa<sim::NetType>(window.reference.getType()))
+    return recordReadWindow(window);
+  netViews = true;
+  if (window.toBits || observesImplicitEvent())
     return recordReadWindow(window);
   Type stored = cast<sim::NetType>(window.reference.getType()).getElementType();
   SmallVector<sim::StorageView> views;
   if (!sim::planStorageViews(stored, window.offset, window.width, UINT_MAX,
                              views))
     return false;
-  netViews = true;
   for (const auto &view : views) {
     Value selected = sim::createStorageView(builder, getSemanticLocation(op),
                                             window.reference, view);
@@ -5428,12 +5437,10 @@ FailureOr<Value> UnitLowering::lowerStaticNetRead(Operation *op) {
       net, llvm::to_vector(llvm::reverse(chain)), getSemanticLocation(op));
   if (failed(view) || !*view)
     return view;
-  for (Operation *select : llvm::reverse(chain)) {
-    SmallVector<Operation *> selectChildren = getChildren(select);
-    if (selectChildren.size() >= 2 &&
-        failed(evaluateObservableIndex(selectChildren[1])))
-      return failure();
-  }
+  for (Operation *select : llvm::reverse(chain))
+    if (auto *index = getSelectIndex(select))
+      if (failed(lowerSelectIndex(index, /*fixedView=*/true)))
+        return failure();
   Location location = getSemanticLocation(op);
   FailureOr<Type> resultType = getNormalizedSemanticType(op);
   if (failed(resultType))
@@ -5465,7 +5472,7 @@ UnitLowering::captureSelectOperands(Operation *op,
   for (Operation *operand : getEffectfulSelectors(op)) {
     if (expressionCaptures.contains(operand))
       continue;
-    FailureOr<Value> value = lowerExpression(operand);
+    FailureOr<Value> value = lowerSelectIndex(operand);
     if (failed(value))
       return failure();
     expressionCaptures[operand] = *value;
@@ -5505,12 +5512,10 @@ FailureOr<Value> UnitLowering::lowerScalarNet(Operation *op, Value value) {
   Value valid;
   for (Operation *select : llvm::reverse(chain)) {
     bool fixed = isFixedSelect(select);
-    if (fixed && !value) {
-      SmallVector<Operation *> selectChildren = getChildren(select);
-      if (selectChildren.size() >= 2 &&
-          failed(evaluateObservableIndex(selectChildren[1])))
-        return failure();
-    }
+    if (fixed && !value)
+      if (auto *index = getSelectIndex(select))
+        if (failed(lowerSelectIndex(index, /*fixedView=*/true)))
+          return failure();
     FailureOr<Value> selected =
         fixed ? lowerNetView(view, select, location, /*taggedMembers=*/true)
               : lowerVariableNetView(view, select, valid, location);
@@ -5586,7 +5591,7 @@ FailureOr<Value> UnitLowering::lowerVariableNetView(Value net, Operation *op,
   if (count == 0)
     return Value{};
   // Test the whole index: its low 64 bits alone can name an element.
-  FailureOr<Value> index = lowerExpression(indexNode);
+  FailureOr<Value> index = lowerSelectIndex(indexNode);
   if (failed(index))
     return failure();
   FailureOr<Value> wide =
@@ -7186,6 +7191,9 @@ UnitLowering::lowerPackedSelectionAddress(Operation *op, Type sourceValueType,
                                       : getConstantSpelling(index);
   };
   if (auto spelling = indexSpelling(children[1])) {
+    if (!constantOnly &&
+        failed(lowerSelectIndex(children[1], /*fixedView=*/true)))
+      return failure();
     auto first = parseConstantIndex(children[1], *spelling, location);
     if (failed(first))
       return failure();
@@ -7255,7 +7263,7 @@ UnitLowering::lowerPackedSelectionAddress(Operation *op, Type sourceValueType,
       unsupported(op) << " (dynamic simple range selection)";
       return failure();
     }
-    FailureOr<Value> index = lowerExpression(children[1]);
+    FailureOr<Value> index = lowerSelectIndex(children[1]);
     if (failed(index))
       return failure();
     FailureOr<Value> widened = widenIndex(*index, children[1]);
@@ -7376,7 +7384,7 @@ FailureOr<SmallVector<Value>> UnitLowering::unpackedSliceIndices(
   // as no operation, as for a slice out of the array's range.
   Value known;
   auto lowerIndex = [&](Operation *index) -> FailureOr<Value> {
-    FailureOr<Value> value = lowerExpression(index);
+    FailureOr<Value> value = lowerSelectIndex(index);
     if (failed(value))
       return failure();
     FailureOr<Value> scalar =
@@ -7553,7 +7561,7 @@ FailureOr<Value> UnitLowering::lowerSequentialContainerIndex(
              failure();
     return unboundedPlaceholder;
   }
-  FailureOr<Value> lowered = lowerExpression(index);
+  FailureOr<Value> lowered = lowerSelectIndex(index);
   if (failed(lowered))
     return failure();
   return toContainerIndex(*lowered, isSignedNode(index), location);
@@ -7650,8 +7658,6 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue,
   }
   if (failed(resultType) || failed(input))
     return failure();
-  if (failed(evaluateObservableIndex(children[1])))
-    return failure();
   if (continuousProjection && lvalue && !*input)
     return Value{};
 
@@ -7698,14 +7704,16 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue,
       if (*offset)
         lowBit = (*offset)->first;
     } else if (sim::getPackedWidth(sourceValueType)) {
-      FailureOr<PackedSelectionAddress> address =
-          lowerPackedSelectionAddress(op, sourceValueType, *resultType);
+      FailureOr<PackedSelectionAddress> address = lowerPackedSelectionAddress(
+          op, sourceValueType, *resultType, /*constantOnly=*/true);
       if (failed(address))
         return failure();
       if (address->constant && !address->padding)
         lowBit = address->lowBit;
     }
     if (lowBit) {
+      if (failed(lowerSelectIndex(children[1], /*fixedView=*/true)))
+        return failure();
       Type viewType = getNetViewElementType(
           cast<sim::NetType>(selectedNet.getType()).getElementType(),
           *resultType);
@@ -7744,7 +7752,7 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue,
       auto descriptor =
           describeContainerElement(array.getElementType(), location);
       auto stride = sim::getArrayElementStorageStride(array);
-      auto index = lowerExpression(children[1]);
+      auto index = lowerSelectIndex(children[1]);
       if (failed(owner) || failed(descriptor) || !stride || failed(index))
         return failure();
       auto normalized =
@@ -8193,7 +8201,7 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue,
       unsupported(op) << " (string range selection)";
       return failure();
     }
-    FailureOr<Value> index = lowerExpression(children[1]);
+    FailureOr<Value> index = lowerSelectIndex(children[1]);
     if (failed(index))
       return failure();
     // A string index is the int argument of getc (6.16.3).
@@ -8228,6 +8236,8 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue,
   // out-of-range, or nonconstant unpacked index does not identify one stable
   // descriptor window.
   if (netAggregateSelect && isa<sim::UnpackedArrayType>(sourceValueType)) {
+    if (failed(lowerSelectIndex(children[1], /*fixedView=*/true)))
+      return failure();
     std::optional<StringRef> spelling =
         getElaboratedConstantSpelling(children[1]);
     if (!spelling) {
@@ -8291,6 +8301,8 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue,
         return Value{};
     }
     if (ordinal) {
+      if (failed(lowerSelectIndex(children[1], /*fixedView=*/true)))
+        return failure();
       if (isa<sim::RefType>((*input).getType())) {
         Value selected = sim::SimRefSubelementOp::create(
             builder, location,
@@ -8311,7 +8323,7 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue,
       return readMember(*input, *ordinal, *resultType, location);
     }
 
-    FailureOr<Value> index = lowerExpression(children[1]);
+    FailureOr<Value> index = lowerSelectIndex(children[1]);
     if (failed(index))
       return failure();
     FailureOr<Value> widened =

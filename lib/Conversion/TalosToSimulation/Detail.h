@@ -881,6 +881,8 @@ getStaticSelectWindow(::mlir::Operation *op,
 /// Whether `expr` contains a constant select index whose call must run at run
 /// time because its effects can be observed.
 bool hasObservableIndexCall(::mlir::Operation *expr);
+/// The single subscript or indexed part-select base, if any (11.5.1).
+::mlir::Operation *getSelectIndex(::mlir::Operation *select);
 /// Whether every index operand of `select` is constant (using the elaborated
 /// constant for mandatory constant range bounds and indexed widths).
 bool isFixedSelect(::mlir::Operation *select);

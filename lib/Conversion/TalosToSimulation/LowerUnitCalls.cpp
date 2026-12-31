@@ -1358,7 +1358,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
 
     SmallVector<Value> loweredIndices;
     for (Operation *index : arrayIndices) {
-      FailureOr<Value> value = lowerExpression(index);
+      FailureOr<Value> value = lowerSelectIndex(index);
       auto sourceType = index->getAttrOfType<TypeAttr>("semantic_type");
       FailureOr<Value> normalized =
           succeeded(value)

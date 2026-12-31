@@ -20,6 +20,8 @@ module top;
   logic [3:0] bits = 15;
   logic v;
   initial begin
+    pair = a[mark(1, "BAD"):mark(2, "BAD")];
+    a[mark(1, "BAD"):mark(2, "BAD")] = pair;
     pair = a[mark(1, "R") +: 2];
     $display("%0d %0d", pair[0], pair[1]);
     a[mark(0, "W") +: 2] = pair;

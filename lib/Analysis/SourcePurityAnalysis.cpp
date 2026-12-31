@@ -197,49 +197,9 @@ bool SourcePurityAnalysis::isPureSystemFunction(StringRef name) {
       .Default(false);
 }
 
-bool SourcePurityAnalysis::canReenter(ir::SVSubroutineSymbolOp function,
-                                      ir::SVCallExpressionOp call) {
-  if (call.getIsSystemCall() || call.getIsBuiltinMethod())
-    return false;
-  if (call.getHasThisClass())
-    return true;
-  auto root = dyn_cast_or_null<ir::SVSubroutineSymbolOp>(
-      resolve(call.getReferencedSymbolAttr()));
-  if (!root || root.getIsDpiImport().value_or(false) ||
-      root.getIsDeclaredVirtual().value_or(false))
-    return true;
-  llvm::SmallSetVector<ir::SVSubroutineSymbolOp, 8> reachable;
-  reachable.insert(root);
-  for (size_t i = 0; i < reachable.size(); ++i) {
-    auto current = reachable[i];
-    if (current == function)
-      return true;
-    bool unknown = false;
-    current.walk([&](ir::SVCallExpressionOp nested) {
-      if (unknown || nested.getIsSystemCall() || nested.getIsBuiltinMethod())
-        return;
-      if (nested.getHasThisClass()) {
-        unknown = true;
-        return;
-      }
-      auto target = dyn_cast_or_null<ir::SVSubroutineSymbolOp>(
-          resolve(nested.getReferencedSymbolAttr()));
-      if (!target || target.getIsDpiImport().value_or(false) ||
-          target.getIsDeclaredVirtual().value_or(false)) {
-        unknown = true;
-        return;
-      }
-      reachable.insert(target);
-    });
-    if (unknown)
-      return true;
-  }
-  return false;
-}
-
-// A static scratch variable or static argument is private only when no one
-// observes the stores (when `checkExternalObservation` is set) and no path can
-// read the value left by a previous or nested recursive call (13.4.2).
+// A recursive call anywhere in a static function can overwrite its shared
+// storage, including an input argument (13.4.2). Check the whole call graph
+// before asking which variables are assigned on every path.
 bool SourcePurityAnalysis::keepsState(ir::SVSubroutineSymbolOp function,
                                       bool checkExternalObservation) {
   using Analysis = SourceAssignmentAnalysis;
@@ -248,6 +208,8 @@ bool SourcePurityAnalysis::keepsState(ir::SVSubroutineSymbolOp function,
   Operation *result = resolve(function.getReturnVariableSymbolAttr());
   bool isStatic =
       function.getDefaultLifetime() == ir::SVVariableLifetime::Static;
+  bool visible = false;
+  bool hasStatic = isStatic;
   function.walk([&](Operation *op) {
     if (auto variable = dyn_cast<ir::SVVariableSymbolOp>(op)) {
       if (variable.getLifetime() != ir::SVVariableLifetime::Static &&
@@ -255,59 +217,61 @@ bool SourcePurityAnalysis::keepsState(ir::SVSubroutineSymbolOp function,
         return;
       numbers.try_emplace(variable, variables.size());
       variables.emplace_back().neededAtReturn = variable == result;
-      return;
-    }
-    if (auto formal = dyn_cast<ir::SVFormalArgumentSymbolOp>(op)) {
-      if (formal->getParentOp() != function ||
-          formal.getDirection() == ir::SVArgumentDirection::Ref)
+    } else {
+      auto formal = dyn_cast<ir::SVFormalArgumentSymbolOp>(op);
+      // Only input arguments can pass inspect(). The call assigns them.
+      if (!formal || formal.getDirection() == ir::SVArgumentDirection::Ref ||
+          (!isStatic && formal.getLifetime() != ir::SVVariableLifetime::Static))
         return;
-      if (!isStatic && formal.getLifetime() != ir::SVVariableLifetime::Static)
-        return;
-      numbers.try_emplace(formal, variables.size());
-      auto &var = variables.emplace_back();
-      var.assignedAtEntry =
-          formal.getDirection() == ir::SVArgumentDirection::In ||
-          formal.getDirection() == ir::SVArgumentDirection::InOut;
-      var.neededAtReturn =
-          formal.getDirection() == ir::SVArgumentDirection::Out ||
-          formal.getDirection() == ir::SVArgumentDirection::InOut;
     }
+    hasStatic = true;
+    if (checkExternalObservation && observer && observer(op))
+      visible = true;
   });
-  if (!isStatic && variables.empty())
-    return false;
+  if (!hasStatic || visible)
+    return visible;
   if (checkExternalObservation) {
     if (!indexedStaticUses) {
       auto module = function->getParentOfType<ModuleOp>();
       if (!module)
         return true;
-      module.walk([&](ir::SVHierarchicalValueExpressionOp use) {
-        Operation *target = resolve(getReferencedSymbol(use));
-        if (target)
+      module.walk([&](Operation *use) {
+        auto ref = getReferencedSymbol(use);
+        if (Operation *target = resolve(ref))
           if (auto owner = target->getParentOfType<ir::SVSubroutineSymbolOp>())
-            observed.insert(owner);
+            if (!owner->isProperAncestor(use))
+              observed.insert(owner);
       });
       indexedStaticUses = true;
     }
     if (observed.contains(function))
       return true;
   }
+  llvm::SmallSetVector<ir::SVSubroutineSymbolOp, 8> reachable;
+  reachable.insert(function);
+  for (size_t i = 0; i < reachable.size(); ++i) {
+    auto current = reachable[i];
+    if (current
+            .walk([&](ir::SVCallExpressionOp call) {
+              if (call.getIsSystemCall() || call.getIsBuiltinMethod())
+                return WalkResult::advance();
+              auto target = dyn_cast_or_null<ir::SVSubroutineSymbolOp>(
+                  resolve(call.getReferencedSymbolAttr()));
+              if (!target || target == function || call.getHasThisClass() ||
+                  target.getIsDpiImport().value_or(false) ||
+                  target.getIsDeclaredVirtual().value_or(false))
+                return WalkResult::interrupt();
+              reachable.insert(target);
+              return WalkResult::advance();
+            })
+            .wasInterrupted())
+      return true;
+  }
   if (variables.empty())
     return false;
 
-  llvm::DenseMap<Operation *, Operation *> declStmts;
-  function.walk([&](ir::SVVariableDeclStatementOp decl) {
-    if (Operation *var = resolve(decl.getReferencedSymbolAttr()))
-      declStmts.try_emplace(var, decl);
-  });
-
   SmallVector<Analysis::Access> accesses;
-  llvm::DenseSet<Operation *> reentries;
   function.walk([&](Operation *op) {
-    if (auto call = dyn_cast<ir::SVCallExpressionOp>(op)) {
-      if (!call.getIsSystemCall() && canReenter(function, call))
-        reentries.insert(op);
-      return;
-    }
     if (isa<ir::SVReturnStatementOp>(op)) {
       auto found = numbers.find(result);
       auto children = getChildren(op);
@@ -322,13 +286,10 @@ bool SourcePurityAnalysis::keepsState(ir::SVSubroutineSymbolOp function,
     if (found == numbers.end())
       return;
     if (auto initOwner = op->getParentOfType<ir::SVVariableSymbolOp>()) {
-      // Static variable initializers run once at time zero, not during the
-      // call. An automatic variable initializer runs at its declaration
-      // statement and may read a static formal or local clobbered by recursion.
-      if (initOwner.getLifetime() == ir::SVVariableLifetime::Static)
-        return;
-      Operation *site = declStmts.lookup(initOwner);
-      accesses.push_back({site ? site : function.getOperation(), found->second});
+      // A static initializer runs only once. Conservatively require any
+      // static value used by an automatic initializer at entry (13.4.2).
+      if (initOwner.getLifetime() != ir::SVVariableLifetime::Static)
+        accesses.push_back({function, found->second});
       return;
     }
     auto assignment = dyn_cast<ir::SVAssignmentExpressionOp>(op->getParentOp());
@@ -338,7 +299,7 @@ bool SourcePurityAnalysis::keepsState(ir::SVSubroutineSymbolOp function,
     else
       accesses.push_back({op, found->second});
   });
-  Analysis assigned(function, variables, accesses, {}, reentries,
+  Analysis assigned(function, variables, accesses, {}, {},
                     [](Operation *) -> std::optional<bool> { return {}; });
   return llvm::any_of(llvm::seq<unsigned>(0, variables.size()),
                       [&](unsigned i) { return assigned.usesEarlierValue(i); });
@@ -574,49 +535,29 @@ SourcePurityAnalysis::inspect(Operation *root, ir::SVSubroutineSymbolOp fn,
 }
 
 const SourcePurityAnalysis::FunctionSummary &
-SourcePurityAnalysis::analyzeFunction(ir::SVSubroutineSymbolOp fn) {
-  if (auto found = summaries.find(fn); found != summaries.end())
+SourcePurityAnalysis::analyzeFunction(ir::SVSubroutineSymbolOp fn,
+                                      bool valueOnly) {
+  auto &cache = valueOnly ? valueSummaries : summaries;
+  auto &direct = valueOnly ? valueDirectSummaries : directSummaries;
+  if (auto found = cache.find(fn); found != cache.end())
     return found->second;
   llvm::SmallSetVector<ir::SVSubroutineSymbolOp, 8> reachable;
   reachable.insert(fn);
   FunctionSummary result;
   for (size_t i = 0; i < reachable.size(); ++i) {
     auto current = reachable[i];
-    auto [it, fresh] = directSummaries.try_emplace(current);
+    auto [it, fresh] = direct.try_emplace(current);
     if (fresh)
-      it->second = inspect(current, current, /*valueOnly=*/false);
+      it->second = inspect(current, current, valueOnly);
     const DirectSummary &effects = it->second;
     if (!effects.readOnly)
-      return summaries.try_emplace(fn).first->second;
+      return cache.try_emplace(fn).first->second;
     llvm::append_range(result.externalReads, effects.externalReads);
     for (auto callee : effects.callees)
       reachable.insert(callee);
   }
   result.readOnly = true;
-  return summaries.try_emplace(fn, std::move(result)).first->second;
-}
-
-const SourcePurityAnalysis::FunctionSummary &
-SourcePurityAnalysis::analyzeValueFunction(ir::SVSubroutineSymbolOp fn) {
-  if (auto found = valueSummaries.find(fn); found != valueSummaries.end())
-    return found->second;
-  llvm::SmallSetVector<ir::SVSubroutineSymbolOp, 8> reachable;
-  reachable.insert(fn);
-  FunctionSummary result;
-  for (size_t i = 0; i < reachable.size(); ++i) {
-    auto current = reachable[i];
-    auto [it, fresh] = valueDirectSummaries.try_emplace(current);
-    if (fresh)
-      it->second = inspect(current, current, /*valueOnly=*/true);
-    const DirectSummary &effects = it->second;
-    if (!effects.readOnly)
-      return valueSummaries.try_emplace(fn).first->second;
-    llvm::append_range(result.externalReads, effects.externalReads);
-    for (auto callee : effects.callees)
-      reachable.insert(callee);
-  }
-  result.readOnly = true;
-  return valueSummaries.try_emplace(fn, std::move(result)).first->second;
+  return cache.try_emplace(fn, std::move(result)).first->second;
 }
 
 const SourcePurityAnalysis::FunctionSummary *
@@ -651,7 +592,7 @@ bool SourcePurityAnalysis::isConstantIndexExpression(Operation *root) {
   if (!effects.readOnly || !effects.externalReads.empty())
     return false;
   return llvm::all_of(effects.callees, [&](ir::SVSubroutineSymbolOp callee) {
-    const auto &summary = analyzeValueFunction(callee);
+    const auto &summary = analyzeFunction(callee, /*valueOnly=*/true);
     return summary.readOnly && summary.externalReads.empty();
   });
 }

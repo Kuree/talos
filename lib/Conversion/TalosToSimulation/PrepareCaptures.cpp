@@ -449,9 +449,15 @@ static bool isFixedForeachCollectionUse(Operation *reference) {
     if (!foreach)
       continue;
     SmallVector<Operation *> children = getChildren(foreach);
-    return children.size() == 2 &&
-           containsNestedOperation(children.front(), reference) &&
-           !foreach_metadata::hasRuntimeDimension(foreach.getLoopDimensions());
+    if (children.size() != 2 ||
+        !containsNestedOperation(children.front(), reference) ||
+        foreach_metadata::hasRuntimeDimension(foreach.getLoopDimensions()))
+      return false;
+    // A fixed array needs no load, but its selectors still run (12.7.3).
+    return llvm::none_of(getEffectfulSelectors(children.front()),
+                         [&](Operation *operand) {
+                           return containsNestedOperation(operand, reference);
+                         });
   }
   return false;
 }
@@ -861,10 +867,8 @@ static SmallVector<Operation *> getReturnedValues(Operation *function) {
   return values;
 }
 
-/// Whether the static function `function`, whose body does not name its return
-/// variable, can return without having executed one of the return statements
-/// with a value of `returned`. The result is then the value that the variable
-/// already has.
+/// A path that reaches the end without assigning the implicit result
+/// returns the saved value (13.4.1, 13.4.2).
 static bool returnsEarlierValue(Operation *function,
                                 ArrayRef<Operation *> returned) {
   using Analysis = analysis::SourceAssignmentAnalysis;
@@ -1009,7 +1013,7 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
                         const llvm::StringMap<Operation *> &semanticSymbols,
                         ArrayRef<semantic::SVClassTypeOp> classSources,
                         const DumpVarsCoverage &dumpCoverage,
-                        bool optimizePartialOutputs) {
+                        bool optimizePartialOutputs, bool vpiCanObserve) {
   bool invalid = false;
   PreparedCaptures result;
   PreparedUnits analysisUnits = units;
@@ -1076,6 +1080,8 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
   llvm::DenseMap<Operation *, llvm::StringSet<>> subroutineLocalDescriptors;
   auto &writtenDescriptors = result.writtenDescriptors;
   llvm::DenseSet<Operation *> writtenRefs;
+  llvm::DenseMap<Operation *, SmallVector<Operation *>> resultAssignments;
+  llvm::DenseSet<Operation *> observedResults;
   // Preserve a name for the delay diagnostic, even when an unnamed effect
   // reached the caller first.
   auto recordPublication = [&](Operation *source, StringRef name = {}) {
@@ -1965,7 +1971,29 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       // names remain unchanged; only private executable lookup uses this key.
       bool automaticLocal =
           referencedSymbol && isAutomaticLocalSymbol(referencedSymbol);
-      if (!isa<semantic::SVVariableDeclStatementOp>(nested) &&
+      // Defer whole assignments to the function's own result until all
+      // paths and outside references are known (13.4.1).
+      bool assignsResult = false;
+      if (referencedSymbol && isStaticReturnVariable(referencedSymbol)) {
+        auto owner = getOwningSubroutine(referencedSymbol);
+        auto assignment =
+            dyn_cast<semantic::SVAssignmentExpressionOp>(nested->getParentOp());
+        if (owner != unit.source)
+          observedResults.insert(referencedSymbol);
+        else if (assignment && isWriteOnly(nested) &&
+                 !assignment.getHasTimingControl() &&
+                 assignment.getAssignmentKind() ==
+                     semantic::SVAssignmentKind::Blocking) {
+          resultAssignments[owner].push_back(assignment);
+          assignsResult = true;
+        } else if (!isWriteOnly(nested)) {
+          result.savedReturnReaders.insert(owner);
+          // Returning the saved value unchanged does not publish a new value.
+          if (!isa<semantic::SVReturnStatementOp>(nested->getParentOp()))
+            observedResults.insert(referencedSymbol);
+        }
+      }
+      if (!assignsResult && !isa<semantic::SVVariableDeclStatementOp>(nested) &&
           isWrittenReferenceUse(nested) &&
           (selectsThroughHandle(nested) ||
            (!automaticLocal &&
@@ -2426,38 +2454,47 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
   if (invalid)
     return failure();
 
-  // A return statement with a value overrides the value of the function's
-  // implicit variable, so it assigns that of a static function, which keeps
-  // the value (IEEE 1800-2023 13.4.1, 13.4.2). Record the assignment where the
-  // body names the variable.
-  auto recordReturnWrite = [&](Operation *function, StringRef path) {
-    writtenDescriptors[function].insert(path);
-    result.wholeWrittenDescriptors[function].insert(path);
-  };
-  llvm::DenseMap<Operation *, SmallVector<Operation *>> returnedValues;
-  // The return variables of the static functions whose body does not name it.
-  llvm::StringMap<Operation *> unusedReturnVariables;
+  // Both forms of return assign the same implicit variable (13.4.1).
+  // A private result assigned on every path cannot publish shared state.
   for (const PreparedUnit &unit : analysisUnits.units) {
     auto function = dyn_cast<semantic::SVSubroutineSymbolOp>(unit.source);
     if (!function || function.getIsDpiImport().value_or(false))
       continue;
-    SmallVector<Operation *> children = getChildren(function);
-    auto variable = llvm::find_if(children, isStaticReturnVariable);
-    if (variable == children.end())
+    auto children = getChildren(function);
+    auto found = llvm::find_if(children, isStaticReturnVariable);
+    if (found == children.end())
       continue;
-    StringRef path = getHierarchyName(*variable);
-    SmallVector<Operation *> values = getReturnedValues(function);
-    if (!values.empty())
+    Operation *variable = *found;
+    StringRef path = getHierarchyName(variable);
+    auto &captures = result.descriptors[function];
+    bool named = llvm::any_of(
+        captures, [&](const auto &capture) { return capture.first == path; });
+    bool visible = observedResults.contains(variable) ||
+                   dumpCoverage.covers(variable) || (named && vpiCanObserve);
+    auto writes = getReturnedValues(function);
+    bool returns = !writes.empty();
+    if (returns)
       result.returnsValue.insert(function);
-    if (llvm::none_of(result.descriptors[function], [&](const auto &capture) {
-          return capture.first == path;
-        })) {
-      unusedReturnVariables[path] = *variable;
-    } else if (!values.empty()) {
-      recordReturnWrite(function, path);
-      recordPublication(function, getDebugName(*variable));
+    if (auto assignments = resultAssignments.find(function);
+        assignments != resultAssignments.end())
+      llvm::append_range(writes, assignments->second);
+    bool retained = !writes.empty() && returnsEarlierValue(function, writes);
+    if (retained)
+      result.savedReturnReaders.insert(function);
+    if (!named) {
+      if (!visible && !retained)
+        continue;
+      auto descriptor = descriptors.find(path);
+      if (descriptor == descriptors.end())
+        continue;
+      captures.push_back({path.str(), descriptor->second});
     }
-    returnedValues.try_emplace(function, std::move(values));
+    if (returns) {
+      writtenDescriptors[function].insert(path);
+      result.wholeWrittenDescriptors[function].insert(path);
+    }
+    if ((visible || retained) && !writes.empty())
+      recordPublication(function, getDebugName(variable));
   }
 
   // A subroutine-local static is part of the callee ABI, but a local that the
@@ -2577,6 +2614,13 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
           sampledCalls.try_emplace({target, isSuper}, call);
           return false;
         }
+        // Net delays exclude every DPI import. Only a context import can
+        // also call back into SystemVerilog (35.5.3).
+        if (auto fn = dyn_cast<semantic::SVSubroutineSymbolOp>(target);
+            fn && fn.getIsDpiImport().value_or(false)) {
+          result.mayNotRunInNetDelay.insert(caller);
+          result.disallowedNetDelaySubroutines.try_emplace(caller, fn);
+        }
         recordForkedCall(call, caller, target);
         return targets.insert(target).second;
       };
@@ -2628,13 +2672,9 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
                      subroutine.getIsDpiContext().value_or(false)
                : !target && candidates.empty() && !call.getIsSystemCall() &&
                      !call.getIsBuiltinMethod());
-      if (foreign && caller == unit.source) {
+      if (foreign && caller == unit.source)
         result.mayRunForeignCode.insert(caller);
-        if (subroutine) {
-          result.publishingSubroutines.try_emplace(caller, subroutine);
-          result.disallowedNetDelaySubroutines.try_emplace(caller, subroutine);
-        }
-      } else if (foreign)
+      else if (foreign)
         sampledForeignCall = call;
       if (caller == unit.source &&
           call.getReferencedPath().value_or("").starts_with("std::process::"))
@@ -3419,62 +3459,14 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
             return capture.first == path;
           }))
         captured.push_back({path.str(), descriptor->second});
-      if (observedFormals.contains(formal)) {
+      if (observedFormals.contains(formal))
         recordPublication(unit.source, getDebugName(formal));
-        result.observedVariables.try_emplace(unit.source, formal);
-      }
-    }
-  }
-
-  // The other static functions need their return variable only if other code
-  // names it, or if a call can end without a value and so return the one that
-  // an earlier call left (IEEE 1800-2023 13.4.1, 13.4.2).
-  if (!unusedReturnVariables.empty()) {
-    llvm::DenseSet<Operation *> named;
-    auto addNamed = [&](StringRef path) {
-      if (Operation *variable = unusedReturnVariables.lookup(path))
-        named.insert(variable);
-    };
-    for (const auto &entry : result.descriptors)
-      for (const auto &capture : entry.second)
-        addNamed(capture.first);
-    for (const auto &entry : result.readDescriptors)
-      for (const auto &path : entry.second)
-        addNamed(path.getKey());
-    for (Operation *variable : dumpCoverage.coveredVariables)
-      if (variable)
-        addNamed(getHierarchyName(variable));
-    for (const PreparedUnit &unit : analysisUnits.units) {
-      auto values = returnedValues.find(unit.source);
-      if (values == returnedValues.end())
-        continue;
-      SmallVector<Operation *> children = getChildren(unit.source);
-      Operation *variable = *llvm::find_if(children, isStaticReturnVariable);
-      StringRef path = getHierarchyName(variable);
-      bool observed = named.contains(variable);
-      auto descriptor = descriptors.find(path);
-      if (!unusedReturnVariables.contains(path) ||
-          descriptor == descriptors.end() ||
-          (!observed && (values->second.empty() ||
-                         !returnsEarlierValue(unit.source, values->second))))
-        continue;
-      result.descriptors[unit.source].push_back(
-          {path.str(), descriptor->second});
-      if (!values->second.empty()) {
-        recordReturnWrite(unit.source, path);
-        recordPublication(unit.source, getDebugName(variable));
-        if (observed)
-          result.observedVariables.try_emplace(unit.source, variable);
-      }
     }
   }
 
   for (const PreparedUnit &unit : analysisUnits.units) {
     if (!isa<semantic::SVSubroutineSymbolOp>(unit.source))
       continue;
-    if (result.mayPublishSchedulerState.contains(unit.source) ||
-        result.mayRunForeignCode.contains(unit.source))
-      result.publishingSubroutines.try_emplace(unit.source, unit.source);
     if (result.mayNotRunInNetDelay.contains(unit.source) ||
         result.mayRunForeignCode.contains(unit.source))
       result.disallowedNetDelaySubroutines.try_emplace(unit.source,
@@ -3704,7 +3696,6 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
             enqueue(caller);
         } else if (recordPublication(caller, actual ? getDebugName(actual)
                                                     : StringRef{})) {
-          result.publishingSubroutines.try_emplace(caller, source);
           enqueue(caller);
         }
       }
@@ -3836,10 +3827,6 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       if (auto effect = result.mayPublishSchedulerState.find(source);
           effect != result.mayPublishSchedulerState.end())
         changed |= recordPublication(destination, effect->second);
-      if (Operation *variable = result.observedVariables.lookup(source))
-        result.observedVariables.try_emplace(destination, variable);
-      if (Operation *subroutine = result.publishingSubroutines.lookup(source))
-        result.publishingSubroutines.try_emplace(destination, subroutine);
       if (result.mayNotRunInNetDelay.contains(source) &&
           result.mayNotRunInNetDelay.insert(destination).second)
         changed = true;

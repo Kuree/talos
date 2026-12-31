@@ -2294,8 +2294,12 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
                 !carriesOwnLiteralValue) {
     const slang::ConstantValue *folded = node.getConstant();
     slang::ConstantValue index;
-    if (!folded && !currentScopes.empty() && containerIndices.erase(&node)) {
-      slang::ast::EvalContext context(currentScopes.back()->asSymbol());
+    if (!folded && !currentScopes.empty() && selectIndices.erase(&node)) {
+      // Slang skips speculative evaluation of functions with static locals.
+      // Get the elaborated value (13.4.3). The inventory checks that no call
+      // can read retained state before using this value as an address.
+      slang::ast::EvalContext context(currentScopes.back()->asSymbol(),
+                                      slang::ast::EvalFlags::RequireConstant);
       index = node.eval(context);
       folded = &index;
     }
@@ -3769,8 +3773,9 @@ void SlangASTImporter::importNode(const Node &node,
 
   slang::SourceRange range = getSourceRange(node);
   if constexpr (std::same_as<BareNode, slang::ast::ElementSelectExpression>) {
-    if (!node.value().type->hasFixedRange())
-      containerIndices.insert(&node.selector());
+    if (!node.selector().getConstant() &&
+        node.selector().kind != slang::ast::ExpressionKind::IntegerLiteral)
+      selectIndices.insert(&node.selector());
     if (node.value().type->isAssociativeArray()) {
       // Each subscript ends at its own ']'. Slang gives each expansion
       // a separate buffer and reuses it when elaborating another instance
@@ -3782,6 +3787,11 @@ void SlangASTImporter::importNode(const Node &node,
       attrs.append(sim::named<sim::metadata::AssocReadSite>(
           builder.getI32IntegerAttr(site.first->second)));
     }
+  }
+  if constexpr (std::same_as<BareNode, slang::ast::RangeSelectExpression>) {
+    if (!node.left().getConstant() &&
+        node.getSelectionKind() != slang::ast::RangeSelectionKind::Simple)
+      selectIndices.insert(&node.left());
   }
   if constexpr (std::same_as<BareNode, slang::ast::SequenceConcatExpr>) {
     if (!range.start().valid() && lexicalAssertionTiming) {

@@ -16,6 +16,7 @@ namespace talos::analysis {
 class SourcePurityAnalysis {
 public:
   using SymbolLookup = std::function<mlir::Operation *(mlir::SymbolRefAttr)>;
+  using StaticObserver = std::function<bool(mlir::Operation *)>;
   using CaseProof = std::function<bool(ir::SVCaseStatementOp)>;
   using ExternalReadPredicate =
       llvm::function_ref<bool(mlir::Operation *reference,
@@ -31,15 +32,18 @@ public:
     llvm::SmallVector<Read, 4> externalReads;
   };
 
-  explicit SourcePurityAnalysis(SymbolLookup lookup, CaseProof safeCase = {})
-      : lookup(std::move(lookup)), safeCase(std::move(safeCase)) {}
+  explicit SourcePurityAnalysis(SymbolLookup lookup, CaseProof safeCase = {},
+                                StaticObserver observer = {})
+      : lookup(std::move(lookup)), safeCase(std::move(safeCase)),
+        observer(std::move(observer)) {}
 
   /// Whether a system function computes its result from the values of its
   /// arguments and does nothing else.
   static bool isPureSystemFunction(llvm::StringRef name);
   /// Built-in string and array methods that write their receiver.
   static bool mutatesReceiver(llvm::StringRef name);
-  const FunctionSummary &analyzeFunction(ir::SVSubroutineSymbolOp function);
+  const FunctionSummary &analyzeFunction(ir::SVSubroutineSymbolOp function,
+                                         bool valueOnly = false);
   /// Returns null if the call can have effects other than reading its inputs.
   const FunctionSummary *getCallee(ir::SVCallExpressionOp call);
   bool isPureExpression(mlir::Operation *root,
@@ -58,9 +62,6 @@ private:
   DirectSummary inspect(mlir::Operation *root,
                         ir::SVSubroutineSymbolOp function,
                         bool valueOnly = false);
-  const FunctionSummary &analyzeValueFunction(ir::SVSubroutineSymbolOp function);
-  bool canReenter(ir::SVSubroutineSymbolOp function,
-                  ir::SVCallExpressionOp call);
   bool keepsState(ir::SVSubroutineSymbolOp function,
                   bool checkExternalObservation = true);
   mlir::Operation *resolve(mlir::SymbolRefAttr ref) const {
@@ -69,6 +70,7 @@ private:
 
   SymbolLookup lookup;
   CaseProof safeCase;
+  StaticObserver observer;
   bool indexedStaticUses = false;
   llvm::DenseSet<mlir::Operation *> observed;
   llvm::DenseMap<mlir::Operation *, DirectSummary> directSummaries;

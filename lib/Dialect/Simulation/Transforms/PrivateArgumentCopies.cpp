@@ -711,7 +711,7 @@ class TalosSimPrivateArgumentCopiesPass final
         return getAnalysis<analysis::ClassDispatchAnalysis>();
       };
       CallGraph calls(getOperation(), table, dispatch);
-      DenseSet<Operation *> readOnlyRoots = getReadOnlyRoots(table);
+      DenseSet<Operation *> readOnlyRoots = getReadOnlyRoots();
       if (!readOnlyRoots.empty() &&
           failed(createCopies(calls, table, readOnlyRoots, makesElements)))
         return signalPassFailure();
@@ -744,7 +744,7 @@ class TalosSimPrivateArgumentCopiesPass final
   /// strobe covergroup samplers. Net delay evaluators write the real static
   /// variables of the functions they call (IEEE 1800-2023 13.4.1, 13.4.2,
   /// 28.16).
-  DenseSet<Operation *> getReadOnlyRoots(SymbolTable &table) {
+  DenseSet<Operation *> getReadOnlyRoots() {
     DenseSet<Operation *> roots;
     for (auto function : getOperation().getOps<sim::SimFuncOp>()) {
       sim::EntryKind kind = function.getEntryKind();

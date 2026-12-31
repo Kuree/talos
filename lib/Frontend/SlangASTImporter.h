@@ -1142,9 +1142,8 @@ private:
   /// Two-state compiles: the operands whose x and z bits are a wildcard
   /// pattern rather than data, marked by the operation that reads them.
   llvm::SmallPtrSet<const slang::ast::Expression *, 8> twoStatePatternOperands;
-  /// The indices of queues, dynamic and associative arrays. Slang checks no
-  /// bounds there and leaves them unevaluated.
-  llvm::SmallPtrSet<const slang::ast::Expression *, 8> containerIndices;
+  /// Select operands for which Slang may not have cached a constant.
+  llvm::SmallPtrSet<const slang::ast::Expression *, 8> selectIndices;
   llvm::SmallVector<const slang::ast::Symbol *, 4> currentProcedures;
   unsigned assertionContextDepth = 0;
   llvm::SmallPtrSet<const slang::ast::TimingControl *, 4>

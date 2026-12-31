@@ -101,4 +101,19 @@ module {
     }
     talos.sv.symbol.formal_argument @w <{direction = 3 : i32, name = "r", node_id = 88 : i64, semantic_type = !int}> {}
   }
+
+  // Recursion in an automatic initializer can replace the static input
+  // before the return (13.4.2).
+  // CHECK: {{^}}recur: impure{{$}}
+  talos.sv.symbol.subroutine @recur <{default_lifetime = 1 : i32, name = "recur", node_id = 90 : i64, subroutine_kind = 0 : i32}> {
+    talos.sv.statement.return <{node_id = 91 : i64}> {
+      talos.sv.expression.named_value <{node_id = 92 : i64, referenced_path = "recur.n", referenced_symbol = @n, semantic_type = !int}> {}
+    }
+    talos.sv.symbol.formal_argument @n <{direction = 0 : i32, name = "n", node_id = 93 : i64, semantic_type = !int}> {}
+    talos.sv.symbol.variable @tmp <{lifetime = 0 : i32, name = "tmp", node_id = 94 : i64, semantic_type = !int}> {
+      talos.sv.expression.call <{argument_count = 1 : i64, callee_name = "recur", constraint_restrictions = [], defaulted_arguments = array<i64: 0>, has_inline_constraints = false, has_iterator_expression = false, has_output_arguments = false, has_this_class = false, is_super_class = false, is_system_call = false, node_id = 95 : i64, referenced_symbol = @recur, semantic_type = !int, subroutine_kind = 0 : i32}> {
+        talos.sv.expression.integer_literal <{constant_value = "0", node_id = 96 : i64, semantic_type = !int}> {}
+      }
+    }
+  }
 }

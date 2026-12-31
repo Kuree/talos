@@ -778,7 +778,7 @@ LogicalResult UnitLowering::ClockingIndices::capture(Operation *expression) {
       unit.observedDependencies, nullptr);
   auto reads = getObserverReads(expression);
   for (Operation *index : reads.indices) {
-    FailureOr<Value> value = unit.lowerExpression(index);
+    FailureOr<Value> value = unit.lowerSelectIndex(index);
     if (failed(value))
       return failure();
     Value capture = *value;

@@ -109,17 +109,12 @@ struct PreparedCaptures {
   llvm::DenseSet<mlir::Operation *> retainedFormals;
   // The static functions that contain a return statement with a value.
   llvm::DenseSet<mlir::Operation *> returnsValue;
+  // A covergroup event cannot sample a function's saved result.
+  llvm::DenseSet<mlir::Operation *> savedReturnReaders;
   // The subroutines that only a call from C can run: those exported with DPI and
   // all that they call, without those that other code calls too (IEEE 1800-2023
   // 35.7).
   llvm::DenseSet<mlir::Operation *> exportOnlyCode;
-  // For each code unit that writes an argument or return variable of a static
-  // subroutine where other code can observe it, itself or in a function it
-  // calls, one of these variables.
-  llvm::DenseMap<mlir::Operation *, mlir::Operation *> observedVariables;
-  // For each code unit that may publish scheduler state or run foreign code
-  // through a subroutine call, one of those subroutines.
-  llvm::DenseMap<mlir::Operation *, mlir::Operation *> publishingSubroutines;
   // Transitive code-unit summary of units that cannot run during net-delay
   // evaluation (triggers, overrides, process control, forks, or nonblocking
   // assignments), and one subroutine responsible when reached through a call.
@@ -175,7 +170,8 @@ mlir::FailureOr<PreparedCaptures> analyzeCodeUnitCaptures(
     const llvm::StringMap<DescriptorInfo> &descriptors,
     const llvm::StringMap<mlir::Operation *> &semanticSymbols,
     mlir::ArrayRef<ir::SVClassTypeOp> classSources,
-    const DumpVarsCoverage &dumpCoverage, bool optimizePartialOutputs);
+    const DumpVarsCoverage &dumpCoverage, bool optimizePartialOutputs,
+    bool vpiCanObserve);
 
 } // namespace talos::simlowering
 

@@ -170,13 +170,12 @@ public:
 /// accepts only `SymbolKind::Variable` there and wraps the call and enclosing
 /// statements as invalid; recover those calls while keeping errors on
 /// automatic, `ref`, and other invalid arguments.
-class DumpVarsStaticFormals
-    : public slang::ast::ASTVisitor<
-          DumpVarsStaticFormals,
-          slang::ast::VisitFlags::Symbols |
-              slang::ast::VisitFlags::Statements |
-              slang::ast::VisitFlags::Expressions |
-              slang::ast::VisitFlags::Bad> {
+class SystemCallArguments
+    : public slang::ast::ASTVisitor<SystemCallArguments,
+                                    slang::ast::VisitFlags::Symbols |
+                                        slang::ast::VisitFlags::Statements |
+                                        slang::ast::VisitFlags::Expressions |
+                                        slang::ast::VisitFlags::Bad> {
 public:
   void handle(const slang::ast::InstanceSymbol &instance) {
     if (instance.body.isUninstantiated())
@@ -188,6 +187,21 @@ public:
     if (block.isUninstantiated)
       return;
     visitDefault(block);
+  }
+
+  // $countdrivers accepts a single bit of a vector net (D.2). Slang
+  // checks the argument without looking through packed selects.
+  void handle(const slang::ast::CallExpression &call) {
+    using namespace slang::ast;
+    if (call.isSystemCall() && call.getSubroutineName() == "$countdrivers" &&
+        !call.arguments().empty()) {
+      const Expression *arg = call.arguments().front();
+      if (arg->kind == ExpressionKind::ElementSelect && arg->type->isScalar())
+        if (auto *net = arg->getSymbolReference();
+            net && net->kind == SymbolKind::Net)
+          locations.push_back(arg->sourceRange.start());
+    }
+    visitDefault(call);
   }
 
   void handle(const slang::ast::InvalidSymbol &) { sawUnrecovered = true; }
@@ -1362,26 +1376,28 @@ endpackage
   // expression (such as an undeclared identifier) are reported too.
   if (assertions.samplingClock)
     compilation->getRoot().visit(sampling);
-  DumpVarsStaticFormals dumpVarsFormals;
+  SystemCallArguments systemArgs;
   if (llvm::any_of(compilation->getAllDiagnostics(),
                    [](const slang::Diagnostic &diag) {
-                     return diag.code == slang::diag::ExpectedModOrVarName;
+                     return diag.code == slang::diag::ExpectedModOrVarName ||
+                            diag.code == slang::diag::ExpectedNetRef;
                    }))
-    compilation->getRoot().visit(dumpVarsFormals);
+    compilation->getRoot().visit(systemArgs);
   // A pulse style must precede every path to the output (30.7.4.1).
   driver.diagEngine.setSeverity(slang::diag::InvalidPulseStyle,
                                 slang::DiagnosticSeverity::Error);
   driver.diagEngine.setMessage(slang::diag::InvalidPulseStyle,
                                "declare {0} before the module path to '{1}'");
-  if (sampling.locations.empty() && dumpVarsFormals.locations.empty()) {
+  if (sampling.locations.empty() && systemArgs.locations.empty()) {
     driver.reportCompilation(*compilation, /*quiet=*/true);
   } else {
     for (const auto &diag : compilation->getAllDiagnostics()) {
       if (diag.code == slang::diag::TimingInFuncNotAllowed &&
           llvm::is_contained(sampling.locations, diag.location))
         continue;
-      if (diag.code == slang::diag::ExpectedModOrVarName &&
-          llvm::is_contained(dumpVarsFormals.locations, diag.location))
+      if ((diag.code == slang::diag::ExpectedModOrVarName ||
+           diag.code == slang::diag::ExpectedNetRef) &&
+          llvm::is_contained(systemArgs.locations, diag.location))
         continue;
       driver.diagEngine.issue(diag);
     }
@@ -1452,9 +1468,9 @@ endpackage
                             collectVPIReflection, userSystemTasks);
   importer.samplingClocks = std::move(sampling.clocks);
   importer.recoveredDumpVarsStatements =
-      std::move(dumpVarsFormals.recoveredStatements);
+      std::move(systemArgs.recoveredStatements);
   importer.recoveredDumpVarsExpressions =
-      std::move(dumpVarsFormals.recoveredExpressions);
+      std::move(systemArgs.recoveredExpressions);
   // Definitions are kept in Compilation's deterministic definition map and
   // are not children of RootSymbol. Import them explicitly so modules,
   // interfaces, programs, and primitives remain represented even when they

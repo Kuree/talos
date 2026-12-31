@@ -1,5 +1,3 @@
-// XFAIL: *
-// Slang v11 rejects a net bit-select as the Annex-D $countdrivers argument.
 // RUN: talos -O0 --vpi=off %s -o %t.o0.native
 // RUN: %t.o0.native | FileCheck %s
 // RUN: talos -O0 --vpi=off --execution-tier=bytecode %s -o %t.o0.bytecode
@@ -18,6 +16,7 @@ endmodule
 
 module countdrivers;
   wire scalar;
+  function int ix(int x); $write("bit %0d ",x); return x; endfunction
   wire [1:0] bus;
   logic data0, data1, enable0, enable1;
   integer forced, total, zeros, ones, unknowns, multiple;
@@ -43,7 +42,7 @@ module countdrivers;
       $fatal(0, "scalar counts: %0d %0d %0d %0d %0d %0d", multiple,
              forced, total, zeros, ones, unknowns);
 
-    multiple = $countdrivers(bus[1], forced, total, zeros, ones, unknowns);
+    multiple = $countdrivers(bus[ix(1)], forced, total, zeros, ones, unknowns);
     if (multiple != 0 || forced != 0 || total != 1 || zeros != 0 ||
         ones != 1 || unknowns != 0)
       $fatal(0, "bit-select counts: %0d %0d %0d %0d %0d %0d", multiple,
@@ -81,4 +80,4 @@ module countdrivers;
   end
 endmodule
 
-// CHECK: COUNTDRIVERS PASS
+// CHECK: {{^}}bit 1 COUNTDRIVERS PASS

@@ -882,6 +882,15 @@ bool hasObservableIndexCall(Operation *expr) {
       .wasInterrupted();
 }
 
+Operation *getSelectIndex(Operation *select) {
+  auto range = dyn_cast<semantic::SVRangeSelectExpressionOp>(select);
+  if (range ? range.getSelectionKind() == semantic::SVRangeSelectionKind::Simple
+            : !isa<semantic::SVElementSelectExpressionOp>(select))
+    return nullptr;
+  auto children = getChildren(select);
+  return children.size() >= 2 ? children[1] : nullptr;
+}
+
 bool isFixedSelect(Operation *select) {
   SmallVector<Operation *> children = getChildren(select);
   if (isa<semantic::SVMemberAccessExpressionOp>(select))
@@ -929,12 +938,21 @@ std::optional<APInt> getConstantIndex(Operation *index) {
   return succeeded(value) ? *value : std::nullopt;
 }
 
+static std::optional<APInt> elaboratedIndex(Operation *index) {
+  auto spelling = getElaboratedConstantSpelling(index);
+  if (!spelling)
+    return std::nullopt;
+  auto value = parseConstantIndex(index, *spelling, getSemanticLocation(index));
+  return succeeded(value) ? *value : std::nullopt;
+}
+
 std::optional<unsigned> getConstantElement(Operation *op,
                                            sim::UnpackedArrayType array,
                                            Type resultType,
                                            IndexEvaluator evaluate) {
   SmallVector<Operation *> children = getChildren(op);
-  std::optional<APInt> index = evaluate(children[1]);
+  auto index =
+      getSelectIndex(op) ? evaluate(children[1]) : elaboratedIndex(children[1]);
   if (!index)
     return std::nullopt;
   unsigned count = 1;
@@ -1020,17 +1038,8 @@ static std::optional<APInt> getSelectOffset(Operation *op, Type sourceType,
   auto range = dyn_cast<semantic::SVRangeSelectExpressionOp>(op);
   if (range)
     kind = range.getSelectionKind();
-  auto elaboratedIndex = [](Operation *bound) -> std::optional<APInt> {
-    auto spelling = getElaboratedConstantSpelling(bound);
-    if (!spelling)
-      return std::nullopt;
-    auto value = parseConstantIndex(bound, *spelling, getSemanticLocation(bound));
-    return succeeded(value) ? *value : std::nullopt;
-  };
-  std::optional<APInt> index =
-      (range && kind == semantic::SVRangeSelectionKind::Simple)
-          ? elaboratedIndex(children[1])
-          : evaluate(children[1]);
+  auto index =
+      getSelectIndex(op) ? evaluate(children[1]) : elaboratedIndex(children[1]);
   if (range && kind == semantic::SVRangeSelectionKind::Simple && index) {
     std::optional<APInt> end = elaboratedIndex(children[2]);
     index = end ? std::optional<APInt>(getLowerBound(*index, *end, descending))
@@ -1081,18 +1090,10 @@ Operation *getSelectedAggregate(Operation *expression) {
              : nullptr;
 }
 
-/// Whether a bound of `select` has no value yet, as opposed to an unknown one.
-/// Both bounds of a non-indexed part-select are constant expressions (11.5.1).
-/// Their elaborated value is enough, also if they call a function.
+// Neither a simple bound nor an indexed width is a run-time address (11.5.1).
 static bool hasUnresolvedIndex(Operation *select, IndexEvaluator evaluate) {
-  auto range = dyn_cast<semantic::SVRangeSelectExpressionOp>(select);
-  bool simple = range && range.getSelectionKind() ==
-                             semantic::SVRangeSelectionKind::Simple;
-  return llvm::any_of(
-      llvm::drop_begin(getChildren(select)), [&](Operation *bound) {
-        return !evaluate(bound) && !getConstantSpelling(bound) &&
-               !(simple && getElaboratedConstantSpelling(bound));
-      });
+  Operation *index = getSelectIndex(select);
+  return index && !evaluate(index) && !getConstantSpelling(index);
 }
 
 SmallVector<BitPiece> mapExpressionBits(Operation *expression,
@@ -1631,11 +1632,8 @@ static ObserverReads getClockingSlice(Operation *expression) {
     SmallVector<Operation *> children = getChildren(base);
     if (children.empty())
       return {expression, {}};
-    // Only the base of an indexed part select can be dynamic (11.5.1).
-    bool indexed = range && range.getSelectionKind() !=
-                                semantic::SVRangeSelectionKind::Simple;
-    if ((element || indexed) && children.size() >= 2)
-      indices.push_back(children[1]);
+    if (Operation *index = getSelectIndex(base))
+      indices.push_back(index);
     base = children.front();
   }
   std::reverse(indices.begin(), indices.end());
@@ -1707,7 +1705,8 @@ SmallVector<Operation *> getEffectfulSelectors(Operation *expression) {
   if (isa<semantic::SVMemberAccessExpressionOp>(base))
     selectors.push_back(getChildren(base).front());
   for (Operation *select : llvm::reverse(chain))
-    llvm::append_range(selectors, llvm::drop_begin(getChildren(select)));
+    if (Operation *index = getSelectIndex(select))
+      selectors.push_back(index);
   llvm::erase_if(selectors,
                  [](Operation *operand) { return !mayHaveEffect(operand); });
   return selectors;

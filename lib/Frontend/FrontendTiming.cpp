@@ -1199,30 +1199,25 @@ bool SlangASTImporter::addStaticPropagationDelay(
     return false;
   }
 
-  // Propagation delays on nets, continuous assignments, and primitives are
-  // evaluated at run time, not as constant expressions (IEEE 1800-2023 10.3.3,
-  // 28.16). Do not freeze a delay that calls a user subroutine, so static
-  // functions run or are diagnosed consistently instead of evaluating with
-  // fresh elaboration locals.
-  auto hasUserSubroutineCall = [](const slang::ast::Expression &expr) {
-    struct Visitor
-        : slang::ast::ASTVisitor<Visitor, slang::ast::VisitFlags::Expressions> {
-      bool found = false;
-      void handle(const slang::ast::CallExpression &call) {
-        if (std::holds_alternative<const slang::ast::SubroutineSymbol *>(
-                call.subroutine)) {
-          found = true;
-          return;
-        }
+  // A net or continuous assignment keeps its delay expression alongside
+  // the candidate constant until the inventory can check all callees and
+  // observers (10.3.3, 13.4.2, 28.16). Primitive calls require the switch
+  // checks at the point of evaluation.
+  struct Calls
+      : slang::ast::ASTVisitor<Calls, slang::ast::VisitFlags::Expressions> {
+    bool found = false;
+    void handle(const slang::ast::CallExpression &call) {
+      if (!call.isSystemCall())
+        found = true;
+      else
         visitDefault(call);
-      }
-    } visitor;
-    expr.visit(visitor);
-    return visitor.found;
-  };
+    }
+  } calls;
   for (const auto *expression : expressions)
-    if (hasUserSubroutineCall(*expression))
-      return false;
+    expression->visit(calls);
+  if (calls.found &&
+      contextSymbol.kind == slang::ast::SymbolKind::PrimitiveInstance)
+    return false;
 
   slang::TimeScale scale;
   if (const slang::ast::Scope *scope = contextSymbol.getParentScope())
@@ -1237,8 +1232,9 @@ bool SlangASTImporter::addStaticPropagationDelay(
   // expressions. Slang deliberately excludes specparams from an ordinary
   // constant-evaluation context, so opt into them for the static
   // propagation-delay snapshot taken at elaboration.
-  slang::ast::EvalContext evalContext(contextSymbol,
-                                      slang::ast::EvalFlags::SpecparamsAllowed);
+  slang::ast::EvalContext evalContext(
+      contextSymbol, slang::ast::EvalFlags::SpecparamsAllowed |
+                         slang::ast::EvalFlags::RequireConstant);
   auto freeze =
       [&](const slang::ConstantValue &value) -> std::optional<int64_t> {
     if (!value)
@@ -1287,8 +1283,12 @@ bool SlangASTImporter::addStaticPropagationDelay(
       return false;
     delays.push_back(applyMode(*delay));
   }
-  if (!disabled && control)
+  if (!disabled && control) {
     attrs.set("delay_fs", builder.getDenseI64ArrayAttr(delays));
+    if (calls.found)
+      attrs.set(sim::metadata::RuntimePropagationUnitDelay::getNameStr(),
+                builder.getBoolAttr(delayMode == 4));
+  }
   if (!reflectPrimitive)
     return true;
 

@@ -235,6 +235,18 @@ void DumpVarsCoverage::addScope(Operation *scope, int64_t maxDepth) {
 void DumpVarsCoverage::addCall(
     semantic::SVCallExpressionOp call, semantic::SVRootSymbolOp semanticRoot,
     llvm::function_ref<Operation *(SymbolRefAttr)> lookupSymbol) {
+  for (Operation *parent = call->getParentOp(); parent;
+       parent = parent->getParentOp()) {
+    if (auto block = dyn_cast<semantic::SVGenerateBlockSymbolOp>(parent)) {
+      if (auto inactive = block->getAttrOfType<BoolAttr>("is_uninstantiated");
+          inactive && inactive.getValue())
+        return;
+    }
+    if (isa<semantic::SVInstanceBodySymbolOp>(parent) &&
+        isCompileTimeOnlyInstanceMember(parent))
+      return;
+  }
+
   if (allVariables)
     return;
   SmallVector<Operation *> args = getChildren(call);
@@ -371,17 +383,6 @@ void DesignPreparation::run() {
     semanticCalls.push_back(call);
     if (!call.getIsSystemCall() || call.getCalleeName() != "$dumpvars")
       return;
-    for (Operation *parent = call->getParentOp(); parent;
-         parent = parent->getParentOp()) {
-      if (auto block = dyn_cast<semantic::SVGenerateBlockSymbolOp>(parent)) {
-        if (auto inactive = block->getAttrOfType<BoolAttr>("is_uninstantiated");
-            inactive && inactive.getValue())
-          return;
-      }
-      if (isa<semantic::SVInstanceBodySymbolOp>(parent) &&
-          isCompileTimeOnlyInstanceMember(parent))
-        return;
-    }
     dumpCoverage.addCall(call, semanticRoot, [&](SymbolRefAttr ref) {
       return ref ? semanticSymbols.lookup(ref.getLeafReference()) : nullptr;
     });

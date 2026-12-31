@@ -1042,7 +1042,8 @@ FailureOr<Value> UnitLowering::lowerAssocKey(Operation *node,
   Operation *written = node;
   auto conversion = dyn_cast<semantic::SVConversionExpressionOp>(node);
   auto implicit = node->getAttrOfType<BoolAttr>("is_implicit");
-  if (keyWidth && conversion && implicit && implicit.getValue()) {
+  if (keyWidth && conversion && implicit && implicit.getValue() &&
+      !node->hasAttr(foldedConstantAttrName)) {
     SmallVector<Operation *> children = getChildren(conversion);
     FailureOr<Type> source = children.size() == 1
                                  ? getNormalizedSemanticType(children.front())
@@ -1051,7 +1052,7 @@ FailureOr<Value> UnitLowering::lowerAssocKey(Operation *node,
         isa_and_nonnull<sim::LogicType>(sim::getPackedScalarType(*source)))
       written = children.front();
   }
-  FailureOr<Value> key = lowerExpression(written);
+  FailureOr<Value> key = lowerSelectIndex(written);
   if (failed(key))
     return failure();
   auto logic = dyn_cast_or_null<sim::LogicType>(
@@ -6494,15 +6495,6 @@ FailureOr<Value> UnitLowering::lowerExpression(Operation *op, bool lvalue) {
         << "lvalue-reference placeholder has no resolved value";
     return failure();
   }
-  // Slices, containers and invalid addresses may still request the value
-  // of a folded index. They use the same constant as an in-range element,
-  // unless we are explicitly evaluating the index expression for its
-  // observable effects.
-  if (!lvalue && op != evaluatingObservableIndex &&
-      isa_and_nonnull<semantic::SVElementSelectExpressionOp,
-                      semantic::SVRangeSelectExpressionOp>(op->getParentOp()) &&
-      op->getPrevNode() && op->hasAttr(foldedConstantAttrName))
-    return lowerLiteral(op);
   if (!sampleAssertionValues && !sampleAssertionDefaults &&
       sim::has<sim::metadata::StaticNetConstant>(op) &&
       isa<semantic::SVNamedValueExpressionOp,
