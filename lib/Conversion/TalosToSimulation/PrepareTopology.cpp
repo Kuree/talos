@@ -1213,6 +1213,10 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
                                                 connection.getFormalPath()))
         result.isolationConnections.insert(connection);
     }
+  // Pairs of nets that a port connection makes one, the outer one first, and
+  // the outer net of each input port among them.
+  SmallVector<std::pair<std::string, std::string>> wholeNets;
+  llvm::StringMap<std::string> sharedInputs;
   for (semantic::SVPortConnectionOp connection : result.connections) {
     if (result.isolationConnections.contains(connection))
       continue;
@@ -1259,21 +1263,24 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
       if (failed(low) || !isWholeView(*low) || low->path != internal)
         continue;
     }
-    uniteNetAliases(view->path, internal);
+    if (connection.getDirection() == semantic::SVArgumentDirection::In)
+      sharedInputs.try_emplace(internal, view->path);
+    wholeNets.emplace_back(view->path, internal.str());
   }
 
-  // Both sides of a whole-net connection need the shared net, including
-  // an input that is itself the actual of another port. Only a remaining
-  // passive input can use private storage for its assignment (23.3.3).
+  // An input port without another driver only repeats what it is connected to.
+  // If that is a variable or an expression, the port has an assignment of its
+  // own (23.3.3.2), and a variable is enough for the value. The same holds for
+  // the inputs below that pass this port on. Inputs that are connected to a
+  // real net share it instead, without an assignment (23.3.3.7).
   if (optimizeInputs) {
+    llvm::StringSet<> passiveInputs;
     for (semantic::SVPortConnectionOp connection : result.connections) {
       if (connection.getDirection() != semantic::SVArgumentDirection::In ||
           !connection->hasAttr("driven_only_by_input_port") ||
           !getPortActualLValue(connection))
         continue;
       StringRef path = connection.getInternalPath().value_or(StringRef{});
-      if (netAliasParents.contains(path))
-        continue;
       auto net = nets.lookup(path);
       if (!net || !getChildren(net).empty() || netGroups.needsNets(path))
         continue;
@@ -1294,9 +1301,28 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
                         symbols.lookup(ref.getLeafReference().getValue())))
           continue;
       }
-      result.valueInputPorts.insert(path);
+      passiveInputs.insert(path);
     }
+    // Whether the chain of ports above `path` starts with an assignment.
+    llvm::StringMap<bool> assigned;
+    auto isAssigned = [&](auto &self, StringRef path) -> bool {
+      if (!passiveInputs.contains(path))
+        return false;
+      auto shared = sharedInputs.find(path);
+      if (shared == sharedInputs.end())
+        return true;
+      if (assigned.try_emplace(path, false).second)
+        assigned[path] = self(self, shared->second);
+      return assigned.lookup(path);
+    };
+    for (const auto &entry : passiveInputs)
+      if (isAssigned(isAssigned, entry.getKey()))
+        result.valueInputPorts.insert(entry.getKey());
   }
+  for (const auto &[external, internal] : wholeNets)
+    if (!result.valueInputPorts.contains(external) &&
+        !result.valueInputPorts.contains(internal))
+      uniteNetAliases(external, internal);
 
   // A whole ref port may itself participate in a net-alias class in prepared
   // MLIR.  Pull every transitive whole-view target into that class.  Selected

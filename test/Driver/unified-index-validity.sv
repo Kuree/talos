@@ -1,12 +1,13 @@
-// RUN: talos -O0 %s -o %t.o0 && %t.o0 2>/dev/null | FileCheck %s --check-prefix=CHECK --check-prefix=FOUR
-// RUN: talos -O3 %s -o %t.o3 && %t.o3 2>/dev/null | FileCheck %s --check-prefix=CHECK --check-prefix=FOUR
-// RUN: talos -O3 --two-state %s -o %t.two && %t.two 2>/dev/null | FileCheck %s --check-prefix=CHECK --check-prefix=TWO
-// RUN: talos -O3 --native-scheduler=generic %s -o %t.gen && %t.gen 2>/dev/null | FileCheck %s --check-prefix=CHECK --check-prefix=FOUR
-// RUN: talos -O3 --execution-tier=bytecode %s -o %t.bc && %t.bc 2>/dev/null | FileCheck %s --check-prefix=CHECK --check-prefix=FOUR
-// RUN: talos -O3 --debug-check-wakeups %s -o %t.chk && %t.chk 2>/dev/null | FileCheck %s --check-prefix=CHECK --check-prefix=FOUR
+// RUN: talos -O0 %s -o %t.o0 && not --status=19 %t.o0 2>/dev/null | FileCheck %s --check-prefix=CHECK --check-prefix=FOUR
+// RUN: talos -O3 %s -o %t.o3 && not --status=19 %t.o3 2>/dev/null | FileCheck %s --check-prefix=CHECK --check-prefix=FOUR
+// RUN: talos -O3 --two-state %s -o %t.two && not --status=19 %t.two 2>/dev/null | FileCheck %s --check-prefix=CHECK --check-prefix=TWO
+// RUN: talos -O3 --native-scheduler=generic %s -o %t.gen && not --status=19 %t.gen 2>/dev/null | FileCheck %s --check-prefix=CHECK --check-prefix=FOUR
+// RUN: talos -O3 --execution-tier=bytecode %s -o %t.bc && not --status=19 %t.bc 2>/dev/null | FileCheck %s --check-prefix=CHECK --check-prefix=FOUR
+// RUN: talos -O3 --debug-check-wakeups %s -o %t.chk && not --status=19 %t.chk 2>/dev/null | FileCheck %s --check-prefix=CHECK --check-prefix=FOUR
 
 // 5.7.1, 6.16.2, 6.16.3, 6.16.8, 7.4.5, 7.8.4, 7.8.5, 7.10.2, 10-1, 11.4.14.4,
-// 11.5.1, 18.5.11, 21.3.3. Unified index and associative key evaluation.
+// 11.5.1, 18.5.11, 21.3.3. Unified index and associative key evaluation. An x
+// or z in an index of a constraint is an error (18.3), so the runs end with 19.
 module top;
   typedef struct { logic [4:0] a; int b; } S;
   typedef union { logic [79:0] a, b; } U;
