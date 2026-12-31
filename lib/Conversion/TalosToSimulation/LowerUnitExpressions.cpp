@@ -7038,7 +7038,7 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
       container = *materialized;
       recordContainerSizeRead(container, location);
       auto site = sim::get<sim::metadata::AssocReadSite>(op);
-      if (!holdsContainerDefault(*resultType)) {
+      if (!holdsContainerDefault(*resultType) && !speculativeReadCounts) {
         auto read = sim::SimAssocReadOp::create(builder, location, *resultType,
                                                 container, *convertedKey,
                                                 /*quiet=*/readsSpeculatively);
@@ -7055,8 +7055,32 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
           *convertedKey, /*quiet=*/readsSpeculatively);
       if (site)
         sim::set<sim::metadata::AssocReadSite>(read, site);
+      Value entry = read.getValue();
+      if (speculativeReadCounts) {
+        Value missing = arith::XOrIOp::create(
+            builder, location, read.getPresent(),
+            arith::ConstantIntOp::create(builder, location, 1, 1));
+        Value warns = arith::AndIOp::create(builder, location, missing,
+                                            speculativeReadCounts);
+        Block *warn = addBlock();
+        Block *next = addBlock();
+        entry = next->addArgument(*resultType, location);
+        cf::CondBranchOp::create(builder, location, warns, warn, ValueRange{},
+                                 next, ValueRange{read.getValue()});
+        setCurrent(warn);
+        auto reported = sim::SimAssocReadOp::create(
+            builder, location, *resultType, container, *convertedKey,
+            /*quiet=*/false);
+        if (site)
+          sim::set<sim::metadata::AssocReadSite>(reported, site);
+        cf::BranchOp::create(builder, location, next,
+                             ValueRange{reported.getResult()});
+        setCurrent(next);
+      }
+      if (!holdsContainerDefault(*resultType))
+        return entry;
       Value value = chooseStoredContainers(
-          read.getValue(), [present = read.getPresent()]() { return present; },
+          entry, [present = read.getPresent()]() { return present; },
           /*testsContainer=*/false, *resultType, {}, location);
       if (!value)
         return failure();

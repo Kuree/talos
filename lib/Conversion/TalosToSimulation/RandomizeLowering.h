@@ -551,6 +551,8 @@ private:
     // A state-selected arm or element has a live dependency mask rather than
     // the union of every syntactically referenced random property bit.
     bool dynamicInputs = false;
+    // The expression that a kept state value was read for.
+    mlir::Operation *reader = nullptr;
   };
   llvm::DenseMap<mlir::Operation *, uint32_t> emittedArithmeticValues;
   mlir::Operation *priorityHardTarget = nullptr;
@@ -607,6 +609,12 @@ private:
   mlir::Operation *arithmeticValidity(mlir::Operation *expression);
   mlir::FailureOr<SafeConstraintValue>
   safeConstraintValue(mlir::Operation *expression);
+  /// Whether the guards of the constraint that `expression` is in include it
+  /// (IEEE 1800-2023 18.5.12).
+  mlir::FailureOr<mlir::Value> readIsIncluded(mlir::Operation *expression);
+  /// Whether the value read for `reader` also reports the missing associative
+  /// array entries that `expression`, which is the same, has to report.
+  bool reportsSameReads(mlir::Operation *reader, mlir::Operation *expression);
   /// The object among the `random_object_index` of an expression that its
   /// handle names. The position is zero if it is none of them.
   struct RandomObjectPosition {

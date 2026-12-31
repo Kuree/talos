@@ -2477,6 +2477,10 @@ private:
   /// Whether an expression is evaluated that the source may not evaluate, so
   /// that its reads print no warning.
   bool readsSpeculatively = false;
+  /// Whether the value of such a read is used after all, so that a missing
+  /// entry needs its warning (IEEE 1800-2023 7.8.6). None means that it is not
+  /// known.
+  ::mlir::Value speculativeReadCounts;
   uint64_t nextForkOrdinal = 0;
   uint64_t nextRandomPlanOrdinal = 0;
   /// The result type of the randomize() plan being lowered for a function of

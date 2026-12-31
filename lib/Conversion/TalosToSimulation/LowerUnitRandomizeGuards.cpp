@@ -45,30 +45,86 @@ RandomizeLowering::safeQueueIndexValue(Operation *index, Value queue) {
   return safeConstraintValue(index);
 }
 
-/// Whether a guard may exclude `expression` from the evaluation of its
-/// constraint in the call `randomize` (IEEE 1800-2023 18.5.12). The first
-/// operand of a guarded form is the guard, which that form always evaluates.
-static bool isBelowGuard(Operation *expression, Operation *randomize) {
-  auto isGuarded = [](Operation *parent) {
-    if (auto binary = dyn_cast<semantic::SVBinaryExpressionOp>(parent))
-      switch (binary.getOperatorKind()) {
-      case semantic::SVBinaryOperator::LogicalAnd:
-      case semantic::SVBinaryOperator::LogicalOr:
-      case semantic::SVBinaryOperator::LogicalImplication:
-        return true;
-      default:
-        return false;
-      }
-    return isa<semantic::SVImplicationConstraintOp,
-               semantic::SVConditionalConstraintOp,
-               semantic::SVConditionalExpressionOp>(parent);
-  };
+/// The guards that may exclude `expression` from the evaluation of its
+/// constraint in the call `randomize`, each with the value that includes it
+/// (IEEE 1800-2023 18.5.12). The first operand of a guarded form is the guard,
+/// which that form always evaluates.
+static SmallVector<std::pair<Operation *, bool>>
+getGuards(Operation *expression, Operation *randomize) {
+  SmallVector<std::pair<Operation *, bool>> guards;
   Operation *child = expression;
   for (Operation *parent = child->getParentOp(); parent && parent != randomize;
-       child = parent, parent = parent->getParentOp())
-    if (isGuarded(parent) && child != getChildren(parent).front())
-      return true;
-  return false;
+       child = parent, parent = parent->getParentOp()) {
+    bool alternative = false;
+    if (auto binary = dyn_cast<semantic::SVBinaryExpressionOp>(parent)) {
+      switch (binary.getOperatorKind()) {
+      case semantic::SVBinaryOperator::LogicalOr:
+        alternative = true;
+        break;
+      case semantic::SVBinaryOperator::LogicalAnd:
+      case semantic::SVBinaryOperator::LogicalImplication:
+        break;
+      default:
+        continue;
+      }
+    } else if (!isa<semantic::SVImplicationConstraintOp,
+                    semantic::SVConditionalConstraintOp,
+                    semantic::SVConditionalExpressionOp>(parent)) {
+      continue;
+    }
+    SmallVector<Operation *> children = getChildren(parent);
+    if (child == children.front())
+      continue;
+    if (isa<semantic::SVConditionalConstraintOp,
+            semantic::SVConditionalExpressionOp>(parent))
+      alternative = child == children.back() && children.size() > 2;
+    guards.push_back({children.front(), !alternative});
+  }
+  return guards;
+}
+
+bool RandomizeLowering::reportsSameReads(Operation *reader,
+                                         Operation *expression) {
+  if (!reader || reader == expression)
+    return true;
+  auto guards = getGuards(reader, op);
+  auto others = getGuards(expression, op);
+  if (llvm::equal(guards, others, [&](const auto &guard, const auto &other) {
+        return guard.second == other.second &&
+               arithmetic->canonical(guard.first) ==
+                   arithmetic->canonical(other.first);
+      }))
+    return true;
+  return !expression
+              ->walk([](semantic::SVElementSelectExpressionOp select) {
+                auto type = queryNormalizedSemanticType(
+                    getChildren(select.getOperation()).front());
+                return succeeded(type) && isa<sim::AssocArrayType>(*type)
+                           ? WalkResult::interrupt()
+                           : WalkResult::advance();
+              })
+              .wasInterrupted();
+}
+
+FailureOr<Value> RandomizeLowering::readIsIncluded(Operation *expression) {
+  Location location = getSemanticLocation(expression);
+  llvm::SaveAndRestore arithmeticValues(preserveArithmeticSource, false);
+  Value included = guardConstant(true);
+  for (auto [guard, expected] : getGuards(expression, op)) {
+    // A guard with a random variable leaves a conditional constraint, whose
+    // parts are all evaluated.
+    if (dependsOnCandidate(guard))
+      continue;
+    auto state = safeConstraintValue(guard);
+    if (failed(state))
+      return failure();
+    auto holds = unit.truthValue(state->value, location);
+    if (failed(holds))
+      return failure();
+    included = guardAnd(
+        included, guardAnd(state->valid, expected ? *holds : guardNot(*holds)));
+  }
+  return included;
 }
 
 FailureOr<RandomizeLowering::SafeConstraintValue>
@@ -109,7 +165,9 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
   auto &stateValues =
       preserveArithmeticSource ? safeRawStateValues : safeStateValues;
   if (stateKey)
-    if (auto found = stateValues.find(stateKey); found != stateValues.end())
+    if (auto found = stateValues.find(stateKey);
+        found != stateValues.end() &&
+        reportsSameReads(found->second.reader, expression))
       return found->second;
   FailureOr<Type> resultType = getNormalizedSemanticType(expression);
   if (failed(resultType))
@@ -1112,12 +1170,23 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
     auto canSelect = [](Type type) {
       return isa<FloatType>(type) || sim::getPackedScalarType(type);
     };
+    // Whether no guard excludes a read of an associative array, which warns
+    // about a missing entry only then (7.8.6).
+    Value included;
+    if (!candidate && isa<semantic::SVElementSelectExpressionOp>(expression) &&
+        isa<sim::AssocArrayType>(safeValues.front().value.getType())) {
+      auto condition = readIsIncluded(expression);
+      if (failed(condition))
+        return failure();
+      if (!matchPattern(*condition, m_One()))
+        included = *condition;
+    }
     auto lowerUncachedExpression = [&]() -> FailureOr<Value> {
-      // An operand below a guard is read before the guard is known, and one
-      // that depends on a random variable for each candidate.
+      // An operand that depends on a random variable is read for each
+      // candidate, and one below a guard also where the guard excludes it.
       llvm::SaveAndRestore speculative(unit.readsSpeculatively,
-                                       candidate ||
-                                           isBelowGuard(expression, op));
+                                       candidate || included);
+      llvm::SaveAndRestore reported(unit.speculativeReadCounts, included);
       SmallVector<std::pair<Operation *, Value>> references;
       auto restore = llvm::scope_exit([&] {
         for (auto [actual, reference] : llvm::reverse(references)) {
@@ -1408,6 +1477,7 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
   }
   SafeConstraintValue safe{result,         valid,  random,       guardInputs,
                            guardArguments, errors, dynamicInputs};
+  safe.reader = expression;
   if (stateKey && freezeSafeStateValues)
     stateValues[stateKey] = safe;
   if (stateKey && freezeSafeStateValues &&
