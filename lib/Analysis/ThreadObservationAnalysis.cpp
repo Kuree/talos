@@ -37,6 +37,25 @@ bool observesExecutingThread(Operation *operation) {
               getNativeRuntimeSymbol(NativeRuntimeEntry::VpiUserSystemTask));
 }
 
+bool mayUseRandomStream(sim::SimFuncOp process) {
+  return process.getBody()
+      .walk([](Operation *op) {
+        if (isa<sim::SimProcessCurrentOp, CallOpInterface, sim::SimDPICallOp,
+                sim::SimObserverBindOp, sim::SimCovergroupClockingSpawnOp>(op))
+          return WalkResult::interrupt();
+        auto interface = dyn_cast<MemoryEffectOpInterface>(op);
+        if (!interface)
+          return WalkResult::interrupt();
+        SmallVector<MemoryEffects::EffectInstance> effects;
+        interface.getEffects(effects);
+        for (const auto &effect : effects)
+          if (effect.getResource() == sim::RNGResource::get())
+            return WalkResult::interrupt();
+        return WalkResult::advance();
+      })
+      .wasInterrupted();
+}
+
 bool observesStartupWorkers(Operation *root) {
   return root
       ->walk([](Operation *op) {

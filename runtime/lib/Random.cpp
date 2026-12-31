@@ -292,6 +292,8 @@ extern "C" talos_rt_status talos_rt_v1_random_initialization_enter(
 // IEEE 1800-2023 18.14.1 (lrm-2023.txt:36826-36840): every original static
 // process draws a seed. If its spawn survives, let the scheduler replay the
 // same split from a copy of the parent without advancing the lexical RNG again.
+// If the process starts at another place than its draw, a second reservation
+// there finds the same split.
 extern "C" talos_rt_status
 talos_rt_v1_random_reserve_source(talos_rt_context *context, uint64_t source) {
   if (!context || source == 0)
@@ -309,15 +311,19 @@ talos_rt_v1_random_reserve_source(talos_rt_context *context, uint64_t source) {
           std::make_unique<InitializationRandomScopes::SourceStreams>();
     auto &sources = *scopes->sourceStreams;
     auto [record, inserted] = sources.states.try_emplace(source);
-    if (!inserted)
-      return TALOS_RT_INVALID_LIFECYCLE;
     auto &state = record->second;
+    if (!inserted) {
+      state.spawnParent = state.parent;
+      context->activeRandom = &state.spawnParent;
+      return TALOS_RT_OK;
+    }
     if (source < (uint64_t{1} << 20)) {
       if (source >= sources.bySource.size())
         sources.bySource.resize(static_cast<size_t>(source) + 1, nullptr);
       sources.bySource[static_cast<size_t>(source)] = &state.stream;
     }
-    state.spawnParent = shareNumbers(parent);
+    state.parent = shareNumbers(parent);
+    state.spawnParent = state.parent;
     talos_rt_random_split_initialization_unlocked(context, scopes->activeScope,
                                                    state.stream);
     context->activeRandom = &state.spawnParent;

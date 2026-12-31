@@ -4,6 +4,10 @@
 #include "mlir/IR/Operation.h"
 #include "llvm/ADT/DenseMap.h"
 
+namespace talos::sim {
+class SimFuncOp;
+} // namespace talos::sim
+
 namespace talos::analysis {
 
 /// Whether a function's complete executable closure can observe the process
@@ -31,6 +35,11 @@ bool observesStartupWorkers(mlir::Operation *root);
 
 /// Whether one operation, ignoring its callees, observes the executing thread.
 bool observesExecutingThread(mlir::Operation *operation);
+
+/// Whether a process may draw from its random stream, expose its own handle or
+/// seed another activation (IEEE 1800-2023 18.14.2). Every call, including an
+/// observer callback, may do so.
+bool mayUseRandomStream(sim::SimFuncOp process);
 
 } // namespace talos::analysis
 #endif

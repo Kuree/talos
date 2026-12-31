@@ -562,6 +562,40 @@ TEST_F(InitializationRandomTest, DirectSourceRandomEntriesMatchScopedStreams) {
             TALOS_RT_INVALID_LIFECYCLE);
 }
 
+// A process that starts later than its draw still starts with the seed that was
+// reserved for it, and draws nothing from its scope (IEEE 1800-2023 18.14.1).
+TEST_F(InitializationRandomTest, SecondReservationFindsTheSeedOfTheFirst) {
+  auto reserve = [&](uint64_t source) {
+    uint64_t scope = enter(77);
+    EXPECT_EQ(talos_rt_v1_random_reserve_source(context, source), TALOS_RT_OK);
+    return scope;
+  };
+  auto reserved = [&](uint64_t source) {
+    uint64_t activation = 0;
+    EXPECT_EQ(talos_rt_v1_random_source_enter(context, source, &activation),
+              TALOS_RT_OK);
+    talos_rt_random_state_v1 state = *context->activeRandom;
+    EXPECT_EQ(talos_rt_v1_random_source_leave(context, activation),
+              TALOS_RT_OK);
+    return state;
+  };
+  // Another process starts at the place of the first reservation.
+  uint64_t scope = reserve(4);
+  add();
+  leave(scope);
+  leave(reserve(9));
+  scope = reserve(4);
+  size_t moved = add();
+  leave(scope);
+  leave(reserve(5));
+  same(context->scheduledProcesses[moved].random, reserved(4));
+
+  uint64_t twin = enter(78);
+  for (uint64_t source : {4, 9, 5})
+    same(context->scheduledProcesses[add()].random, reserved(source));
+  leave(twin);
+}
+
 TEST_F(InitializationRandomTest, DirectActorRandomEntriesUseActorSlotStream) {
   size_t first = add();
   size_t second = add();

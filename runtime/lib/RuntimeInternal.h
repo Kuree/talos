@@ -2175,6 +2175,9 @@ struct InitializationRandomScopes {
   struct SourceStreams {
     struct State {
       RandomStream stream;
+      // The initialization stream before the draw, and the copy that a spawn
+      // draws from.
+      RandomStream parent;
       RandomStream spawnParent;
     };
     struct Binding {

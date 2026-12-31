@@ -23,6 +23,7 @@
 #include "talos/Analysis/SimulationVPIAnalysis.h"
 #include "talos/Analysis/StateDomainAnalysis.h"
 #include "talos/Analysis/TaskActivationAnalysis.h"
+#include "talos/Analysis/ThreadObservationAnalysis.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/SimulationResources.h"
 #include "talos/Dialect/Simulation/SimulationSwitches.h"
@@ -3012,7 +3013,6 @@ LogicalResult ComputeGraphBuilder::buildFragments() {
     }
   }
   sharePublications();
-  assignLanes(fragments, options.workers);
 
   // Every slice of one root descriptor commits through one node. Roots come
   // from fragment effects (which include substituted callee summaries) and
@@ -3062,6 +3062,49 @@ LogicalResult ComputeGraphBuilder::buildFragments() {
   return success();
 }
 
+/// Moves the starts of processes in the root initializer.
+///
+/// A process takes its seed from the initialization stream of its scope in the
+/// order in which the design has its processes (IEEE 1800-2023 18.14.1). The
+/// reservation of the seed therefore stays where it is, and a process that may
+/// use its random stream gets another one at its new place, which finds the
+/// seed of the first.
+class StartMover {
+public:
+  /// `root` is the block of the root initializer that has the starts.
+  explicit StartMover(Fragment &root) : root(root) {
+    for (auto reservation : root.block->getOps<sim::SimRandomReserveSourceOp>())
+      reservations.try_emplace(reservation.getSource(), reservation);
+  }
+
+  void move(sim::SimSpawnOp spawn, sim::SimFuncOp process, Operation *before) {
+    spawn->moveBefore(before);
+    auto id = process.getCodeUnitIdAttr();
+    auto reservation = id ? reservations.lookup(id.getValue().getZExtValue())
+                          : sim::SimRandomReserveSourceOp{};
+    if (!reservation || !analysis::mayUseRandomStream(process))
+      return;
+    Operation *scope = reservation->getPrevNode();
+    while (scope && !isa<sim::SimRandomInitializationEnterOp>(scope))
+      scope = scope->getPrevNode();
+    if (!scope)
+      return;
+    OpBuilder builder(spawn);
+    Operation *stream = builder.clone(*scope);
+    Operation *seed = builder.clone(*reservation);
+    builder.setInsertionPointAfter(spawn);
+    auto leave = sim::SimRandomInitializationLeaveOp::create(
+        builder, spawn.getLoc(), reservation.getExecutionContext(),
+        stream->getResult(0));
+    for (Operation *added : {stream, seed, leave.getOperation()})
+      root.cost += analysis::getSimulationOperationCost(*added);
+  }
+
+private:
+  Fragment &root;
+  llvm::DenseMap<uint64_t, sim::SimRandomReserveSourceOp> reservations;
+};
+
 /// Order the time-zero propagation spawns by what they carry.
 ///
 /// IEEE 1800-2017 4.9.1 evaluates every continuous assignment at time zero "in
@@ -3077,11 +3120,12 @@ LogicalResult ComputeGraphBuilder::buildFragments() {
 /// whole chain propagate before the readers run. A combinational loop has no
 /// such order; its members keep the order they had.
 void ComputeGraphBuilder::orderStartupSpawns() {
-  sim::SimFuncOp root;
+  Fragment *root = nullptr;
   for (Fragment &fragment : fragments)
-    if (fragment.function.getEntryKind() == sim::EntryKind::RootInitializer)
-      root = fragment.function;
-  if (!root || root.getBody().empty())
+    if (fragment.function.getEntryKind() == sim::EntryKind::RootInitializer &&
+        fragment.block->isEntryBlock())
+      root = &fragment;
+  if (!root)
     return;
   bool hasComputedEventStartup =
       ::talos::schedule::has<sim::computedEventStartupAttrName>(design);
@@ -3092,6 +3136,7 @@ void ComputeGraphBuilder::orderStartupSpawns() {
     SmallVector<const ComputeEffect *> writes;
   };
   llvm::StringMap<Flow> flows;
+  llvm::StringMap<sim::SimFuncOp> functions;
   for (Fragment &fragment : fragments) {
     sim::EntryKind entryKind = fragment.function.getEntryKind();
     bool eventInput =
@@ -3112,6 +3157,7 @@ void ComputeGraphBuilder::orderStartupSpawns() {
              fragment.function)))
       continue;
     Flow &flow = flows[fragment.function.getSymName()];
+    functions[fragment.function.getSymName()] = fragment.function;
     for (const ComputeEffect &effect : fragment.effects) {
       if (!effect.target.descriptor)
         continue;
@@ -3132,7 +3178,7 @@ void ComputeGraphBuilder::orderStartupSpawns() {
   }
 
   SmallVector<sim::SimSpawnOp> spawns;
-  for (sim::SimSpawnOp spawn : root.getBody().front().getOps<sim::SimSpawnOp>())
+  for (sim::SimSpawnOp spawn : root->block->getOps<sim::SimSpawnOp>())
     if (flows.contains(spawn.getCallee()))
       spawns.push_back(spawn);
   if (spawns.size() < 2)
@@ -3234,8 +3280,10 @@ void ComputeGraphBuilder::orderStartupSpawns() {
   // Every spawn moves to just past where the last of them sat, so each one
   // still follows the operands materialized for it.
   Operation *anchor = spawns.back()->getNextNode();
+  StartMover starts(*root);
   for (unsigned index : order)
-    spawns[index]->moveBefore(anchor);
+    starts.move(spawns[index], functions.lookup(spawns[index].getCallee()),
+                anchor);
 }
 
 void ComputeGraphBuilder::buildControlEdges() {
@@ -4008,6 +4056,7 @@ FailureOr<ComputeGraphResult> ComputeGraphBuilder::derive() {
   if (failed(buildFragments()))
     return failure();
   orderStartupSpawns();
+  assignLanes(fragments, options.workers);
   buildControlEdges();
   if (uint64_t(fragments.size()) + startupPhases.size() > maxNodeId + 1)
     return design.emitOpError(

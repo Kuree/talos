@@ -4,6 +4,7 @@
 #include "UnitLoweringInputs.h"
 #include "Detail.h"
 #include "talos/Analysis/HandleDataflowAnalysis.h"
+#include "talos/Analysis/ThreadObservationAnalysis.h"
 #include "talos/Conversion/TalosToSimulation.h"
 #include "talos/Dialect/DPI/DPIDialect.h"
 #include "talos/Dialect/Simulation/SimulationResources.h"
@@ -229,10 +230,9 @@ void UnitLoweringInputs::saveOutlines(sim::SimFuncOp function,
 }
 
 // Decide before inlining and scheduling change which calls and processes
-// remain (18.14.2). A detached helper needs no number if it cannot draw,
-// expose its own handle, or seed another activation. Treat calls, including
-// observer callbacks, conservatively. A used spawn result can name the child
-// even if the child itself never calls process::self (9.7).
+// remain (18.14.2). A detached helper needs no number if it cannot use its
+// stream. A used spawn result can name the child even if the child itself never
+// calls process::self (9.7).
 static void markStreamlessHelpers(sim::SimDesignOp design) {
   llvm::DenseMap<StringAttr, sim::SimFuncOp> helpers;
   for (auto fn : design.getOps<sim::SimFuncOp>()) {
@@ -240,21 +240,7 @@ static void markStreamlessHelpers(sim::SimDesignOp design) {
          !schedule::has<schedule::Field::DetachedRandom>(fn)) ||
         fn.isExternal())
       continue;
-    auto usesStream = fn.getBody().walk([](Operation *op) {
-      if (isa<sim::SimProcessCurrentOp, CallOpInterface, sim::SimDPICallOp,
-              sim::SimObserverBindOp, sim::SimCovergroupClockingSpawnOp>(op))
-        return WalkResult::interrupt();
-      auto interface = dyn_cast<MemoryEffectOpInterface>(op);
-      if (!interface)
-        return WalkResult::interrupt();
-      SmallVector<MemoryEffects::EffectInstance> effects;
-      interface.getEffects(effects);
-      for (const auto &effect : effects)
-        if (effect.getResource() == sim::RNGResource::get())
-          return WalkResult::interrupt();
-      return WalkResult::advance();
-    });
-    if (!usesStream.wasInterrupted())
+    if (!analysis::mayUseRandomStream(fn))
       helpers.try_emplace(fn.getSymNameAttr(), fn);
   }
   if (helpers.empty())

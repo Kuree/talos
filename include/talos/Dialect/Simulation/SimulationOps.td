@@ -2663,6 +2663,12 @@ class SimSourceRandomOp<string mnemonic> : SimOp<mnemonic, [
 
 def SimRandomReserveSourceOp : SimSourceRandomOp<"random.reserve_source"> {
   let summary = "reserve a static process's seed from its lexical RNG";
+  let description = [{
+    Draws the seed of a process from the bound initialization stream, and lets
+    the next spawn take it (IEEE 1800-2023 18.14.1). Another reservation for the
+    same process draws nothing: its next spawn takes the seed that the first one
+    reserved.
+  }];
   let arguments = (ins SimContextType:$execution_context, I64Attr:$source);
 }
 
