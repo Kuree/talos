@@ -10,6 +10,7 @@
 #include "gtest/gtest.h"
 
 #include "../lib/FlatU64Table.h"
+#include "../lib/PrivateEntries.h"
 #include "../lib/RuntimeInternal.h"
 #include "../lib/StrengthFormat.h"
 
@@ -6656,6 +6657,103 @@ TEST_F(ManagedHeapTest, KeepsSampledPropertiesOfTheTimeStep) {
   object = nullptr;
   ASSERT_EQ(talos_rt_v1_gc_collect(lane), TALOS_RT_OK);
   EXPECT_TRUE(context->sampledObjects.empty());
+}
+
+// IEEE 1800-2023 8.29, 16.5.1: an expired sample drops its references to
+// discarded objects, whether or not the image was materialized during its step,
+// while a sample that is still in its time step survives collection.
+TEST_F(ManagedHeapTest, ReclaimsExpiredSampledProperties) {
+  ASSERT_EQ(talos_rt_v1_class_register(context, &nodeDescriptor), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_sampled_property_register(context, 1, kNodeLinkOffset,
+                                                  sizeof(void *)),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_sampled_property_register(context, 1, kNodeValueOffset,
+                                                  sizeof(uint64_t)),
+            TALOS_RT_OK);
+  talos_rt_object_v1 *owner = nullptr;
+  ASSERT_EQ(talos_rt_v1_object_allocate(lane, &nodeDescriptor, &owner),
+            TALOS_RT_OK);
+  talos_rt_gc_root_v1 root{};
+  ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &root, &owner), TALOS_RT_OK);
+  auto liveCount = [&]() {
+    talos_rt_gc_statistics_v1 stats{};
+    EXPECT_EQ(talos_rt_v1_gc_statistics(context, &stats), TALOS_RT_OK);
+    return stats.live_objects;
+  };
+  auto writeValue = [&](uint64_t value) {
+    ASSERT_EQ(talos_rt_v1_object_write(owner, kNodeValueOffset, &value,
+                                       sizeof(value)),
+              TALOS_RT_OK);
+  };
+
+  // Unread sample: saved bytes retain the referent only during the same step.
+  talos_rt_object_v1 *child = nullptr;
+  ASSERT_EQ(talos_rt_v1_object_allocate(lane, &nodeDescriptor, &child),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_object_field_store(owner, kNodeLinkOffset, child),
+            TALOS_RT_OK);
+  child = nullptr;
+  writeValue(11);
+
+  context->schedulerTime = 10;
+  ASSERT_EQ(talos_rt_v1_object_field_store(owner, kNodeLinkOffset, nullptr),
+            TALOS_RT_OK);
+  writeValue(22);
+  ASSERT_EQ(talos_rt_v1_gc_collect(lane), TALOS_RT_OK);
+  EXPECT_EQ(liveCount(), 2u);
+
+  context->schedulerTime = 11;
+  ASSERT_EQ(talos_rt_v1_gc_collect(lane), TALOS_RT_OK);
+  EXPECT_EQ(liveCount(), 1u);
+  EXPECT_TRUE(context->sampledObjects.empty());
+
+  // Materialized sample: survives collection during its step, then both the
+  // image and its referent are reclaimed after time advances.
+  ASSERT_EQ(talos_rt_v1_object_allocate(lane, &nodeDescriptor, &child),
+            TALOS_RT_OK);
+  uint64_t childID = talos_rt_v1_object_id(child);
+  ASSERT_EQ(talos_rt_v1_object_field_store(owner, kNodeLinkOffset, child),
+            TALOS_RT_OK);
+  child = nullptr;
+  writeValue(33);
+
+  context->schedulerTime = 20;
+  ASSERT_EQ(talos_rt_v1_object_field_store(owner, kNodeLinkOffset, nullptr),
+            TALOS_RT_OK);
+  writeValue(44);
+  ASSERT_EQ(talos_rt_v1_gc_collect(lane), TALOS_RT_OK);
+  EXPECT_EQ(liveCount(), 2u);
+
+  talos_rt_object_v1 *image = nullptr;
+  ASSERT_EQ(talos_rt_v1_object_sampled(lane, owner, &image), TALOS_RT_OK);
+  ASSERT_NE(image, owner);
+  uint64_t sampledValue = 0;
+  ASSERT_EQ(talos_rt_v1_object_read(image, kNodeValueOffset, &sampledValue,
+                                    sizeof(sampledValue)),
+            TALOS_RT_OK);
+  EXPECT_EQ(sampledValue, 33u);
+  ASSERT_EQ(talos_rt_v1_object_field_load(image, kNodeLinkOffset, &child),
+            TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_object_id(child), childID);
+  image = nullptr;
+  child = nullptr;
+
+  ASSERT_EQ(talos_rt_v1_gc_collect(lane), TALOS_RT_OK);
+  EXPECT_EQ(liveCount(), 3u);
+  ASSERT_EQ(talos_rt_v1_object_sampled(lane, owner, &image), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_object_field_load(image, kNodeLinkOffset, &child),
+            TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_object_id(child), childID);
+  image = nullptr;
+  child = nullptr;
+
+  context->schedulerTime = 21;
+  ASSERT_EQ(talos_rt_v1_gc_collect(lane), TALOS_RT_OK);
+  EXPECT_EQ(liveCount(), 1u);
+  EXPECT_TRUE(context->sampledObjects.empty());
+  ASSERT_EQ(talos_rt_v1_object_sampled(lane, owner, &image), TALOS_RT_OK);
+  EXPECT_EQ(image, owner);
+  ASSERT_EQ(talos_rt_v1_gc_root_pop(lane, &root), TALOS_RT_OK);
 }
 
 TEST_F(ManagedHeapTest, DispatchesOverridesAndShallowCopiesDynamicType) {

@@ -214,6 +214,118 @@ TEST_F(SampledPropertyTest, OnlyWrittenSampledContainersNeedCapture) {
   EXPECT_TRUE(context->dirtySampledContainers.empty());
 }
 
+// Expiring a sample drops discarded referents and materialized images while
+// retaining cached container copies needed by later mutations (8.29, 16.5.1).
+TEST_F(SampledPropertyTest, ExpiredSampleKeepsCachedContainerCopy) {
+  const talos_rt_trace_entry_v1 mixedEntries[2]{
+      {sizeof(Word), 0, 1, TALOS_RT_TRACE_STRONG,
+       TALOS_RT_MANAGED_SLOT_CONTAINER, nullptr},
+      {2 * sizeof(Word), 0, 1, TALOS_RT_TRACE_STRONG,
+       TALOS_RT_MANAGED_SLOT_CLASS, nullptr}};
+  const talos_rt_trace_layout_v1 mixedLayout{
+      TALOS_RT_VERSION, 0, 3 * sizeof(Word), alignof(Word), mixedEntries, 2};
+  talos_rt_class_descriptor_v1 mixed{};
+  mixed.version = TALOS_RT_VERSION;
+  mixed.class_id = 2;
+  mixed.instance_size = mixedLayout.size;
+  mixed.instance_alignment = mixedLayout.alignment;
+  mixed.layout = &mixedLayout;
+  ASSERT_EQ(talos_rt_v1_class_register(context, &mixed), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_sampled_property_register(context, 2, sizeof(Word),
+                                                  sizeof(Word)),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_sampled_property_register(context, 2, 2 * sizeof(Word),
+                                                  sizeof(Word)),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_gc_set_threshold(context, 1u << 20), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_object_allocate(lane, &mixed, &owner), TALOS_RT_OK);
+  auto liveCount = [&]() {
+    talos_rt_gc_statistics_v1 stats{};
+    EXPECT_EQ(talos_rt_v1_gc_statistics(context, &stats), TALOS_RT_OK);
+    return stats.live_objects;
+  };
+  talos_rt_object_v1 *queue = nullptr, *child = nullptr;
+  install(1, &queue);
+  uint64_t v1 = 10, v2 = 20, v3 = 30;
+  ASSERT_EQ(talos_rt_v1_queue_push(lane, queue, 0, &v1, nullptr), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_object_allocate(lane, &mixed, &child), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_object_field_store(owner, 2 * sizeof(Word), child),
+            TALOS_RT_OK);
+  child = nullptr;
+  advance();
+  ASSERT_EQ(talos_rt_v1_gc_collect(lane), TALOS_RT_OK);
+  uint64_t baseWithChild = liveCount();
+
+  // Drop child without touching queue or reading the sample.
+  ASSERT_EQ(talos_rt_v1_object_field_store(owner, 2 * sizeof(Word), nullptr),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_gc_collect(lane), TALOS_RT_OK);
+  EXPECT_EQ(liveCount(), baseWithChild);
+
+  // Advancing time expires the unread sample and reclaims child, while the
+  // cached queue copy survives for a mutation in the new time step.
+  advance();
+  ASSERT_EQ(talos_rt_v1_gc_collect(lane), TALOS_RT_OK);
+  EXPECT_EQ(liveCount(), baseWithChild - 1);
+  ASSERT_EQ(talos_rt_v1_queue_push(lane, queue, 0, &v2, nullptr), TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_container_size(read(1)), 1u);
+
+  // Repeat with a materialized image that holds a second discarded child.
+  ASSERT_EQ(talos_rt_v1_object_allocate(lane, &mixed, &child), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_object_field_store(owner, 2 * sizeof(Word), child),
+            TALOS_RT_OK);
+  child = nullptr;
+  advance();
+  ASSERT_EQ(talos_rt_v1_object_field_store(owner, 2 * sizeof(Word), nullptr),
+            TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_container_size(read(1)), 2u);
+  ASSERT_EQ(talos_rt_v1_gc_collect(lane), TALOS_RT_OK);
+  EXPECT_EQ(liveCount(), baseWithChild + 1);
+
+  advance();
+  ASSERT_EQ(talos_rt_v1_gc_collect(lane), TALOS_RT_OK);
+  EXPECT_EQ(liveCount(), baseWithChild - 1);
+  ASSERT_EQ(talos_rt_v1_queue_push(lane, queue, 0, &v3, nullptr), TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_container_size(read(1)), 2u);
+}
+
+// Reclaiming a sampled object drops its pending container-capture entries and
+// disarms the Preponed hook when no static snapshot needs it (8.29, 16.5.1).
+TEST_F(SampledPropertyTest, PrunesDeadDirtySampledContainersOnCollection) {
+  ASSERT_EQ(talos_rt_v1_class_register(context, &type), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_sampled_property_register(context, 1, sizeof(Word),
+                                                  sizeof(Word)),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_gc_set_threshold(context, 1u << 20), TALOS_RT_OK);
+  talos_rt_object_v1 *queue = nullptr;
+  for (unsigned i = 0; i < 128; ++i) {
+    ASSERT_EQ(talos_rt_v1_object_allocate(lane, &type, &owner), TALOS_RT_OK);
+    install(1, &queue);
+  }
+  ASSERT_EQ(talos_rt_v1_gc_collect(lane), TALOS_RT_OK);
+  EXPECT_EQ(context->dirtySampledContainers.size(), 1u);
+  EXPECT_NE(context->preponedSlotHooks & kPreponedSnapshotSlotHook, 0u);
+
+  // The surviving owner is still captured at the next Preponed, which then
+  // disarms the hook when no static snapshot exists.
+  uint64_t v = 7;
+  ASSERT_EQ(talos_rt_v1_queue_push(lane, queue, 0, &v, nullptr), TALOS_RT_OK);
+  advance();
+  EXPECT_TRUE(context->dirtySampledContainers.empty());
+  EXPECT_EQ(context->preponedSlotHooks & kPreponedSnapshotSlotHook, 0u);
+
+  // Dirty again, then drop the owner before time advances.
+  ASSERT_EQ(talos_rt_v1_queue_push(lane, queue, 0, &v, nullptr), TALOS_RT_OK);
+  EXPECT_EQ(context->dirtySampledContainers.size(), 1u);
+  EXPECT_NE(context->preponedSlotHooks & kPreponedSnapshotSlotHook, 0u);
+  owner = nullptr;
+  queue = nullptr;
+  ASSERT_EQ(talos_rt_v1_gc_collect(lane), TALOS_RT_OK);
+  EXPECT_TRUE(context->dirtySampledContainers.empty());
+  EXPECT_TRUE(context->sampledContainerOwners.empty());
+  EXPECT_EQ(context->preponedSlotHooks & kPreponedSnapshotSlotHook, 0u);
+}
+
 TEST_F(ManagedValueTest, StringsAreImmutableNonInternedManagedValues) {
   talos_rt_string_v1 first = 0;
   talos_rt_string_v1 second = 0;

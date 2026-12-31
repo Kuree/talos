@@ -2450,26 +2450,40 @@ private:
     while (!pending.empty()) {
       ObjectMetadata *metadata = pending.back();
       pending.pop_back();
-      ObjectLock lock(metadata);
       if (metadata->kind == TALOS_RT_MANAGED_CLASS) {
-        traceLayout(static_cast<uint8_t *>(metadata->object),
-                    metadata->descriptor->layout, metadata, pending, weakSlots);
-        // The sampled properties live as long as their object.
+        {
+          ObjectLock lock(metadata);
+          traceLayout(static_cast<uint8_t *>(metadata->object),
+                      metadata->descriptor->layout, metadata, pending,
+                      weakSlots);
+        }
+        // Sampled properties are valid only during their time step (8.29,
+        // 16.5.1). Cached container copies stay for later writes.
         if (context &&
             (metadata->hasManagedWatch.load(std::memory_order_relaxed) &
-             ObjectMetadata::kManagedSampled))
+             ObjectMetadata::kManagedSampled)) {
+          std::lock_guard<TalosContextMutex> contextLock(context->mutex);
           if (auto sampled = context->sampledObjects.find(metadata->identity);
               sampled != context->sampledObjects.end()) {
-            markObject(sampled->second.before, pending);
-            if (!sampled->second.saved.empty())
-              traceLayout(sampled->second.saved.data(),
-                          metadata->descriptor->layout, metadata, pending,
-                          weakSlots);
+            auto &sample = sampled->second;
             // Cloning one container can collect its cached siblings.
-            for (const auto &slot : sampled->second.containerSlots)
+            for (const auto &slot : sample.containerSlots)
               markObject(slot.snapshotObject, pending);
+            if (metadata->sampleTime == context->schedulerTime) {
+              markObject(sample.before, pending);
+              if (!sample.saved.empty())
+                traceLayout(sample.saved.data(), metadata->descriptor->layout,
+                            metadata, pending, weakSlots);
+            } else if (sample.containerSlots.empty()) {
+              context->sampledObjects.erase(sampled);
+            } else {
+              sample.before = nullptr;
+              std::vector<uint8_t>().swap(sample.saved);
+            }
           }
+        }
       } else {
+        ObjectLock lock(metadata);
         struct RuntimeTraceVisitor {
           ManagedHeap *heap;
           std::vector<ObjectMetadata *> *pending;
@@ -2496,6 +2510,7 @@ private:
     uint64_t currentLiveObjects = 0;
     uint64_t currentLiveBytes = 0;
     uint64_t reclaimed = 0;
+    bool prunedDirtySampledContainers = false;
     // Drops what the context keeps for an object that dies. An identity and a
     // watch token are never used again, so a wait that still names one stays
     // unaware of a new object in the same slot.
@@ -2506,9 +2521,11 @@ private:
         auto it = context->sampledObjects.find(metadata.identity);
         if (it != context->sampledObjects.end()) {
           auto &slots = it->second.containerSlots;
-          for (size_t i = 0; i < slots.size(); ++i)
+          for (size_t i = 0; i < slots.size(); ++i) {
+            prunedDirtySampledContainers |= slots[i].dirty;
             talos_rt_sampled_container_watch(context, {metadata.identity, i},
                                              slots[i].liveIdentity, nullptr);
+          }
           context->sampledObjects.erase(it);
         }
       }
@@ -2602,6 +2619,24 @@ private:
           static_cast<const talos_rt_object_v1 *>(metadata.object));
       ++reclaimed;
       it = largeAllocations.erase(it);
+    }
+
+    if (prunedDirtySampledContainers && context) {
+      std::lock_guard<TalosContextMutex> lock(context->mutex);
+      auto &dirty = context->dirtySampledContainers;
+      dirty.erase(std::remove_if(dirty.begin(), dirty.end(),
+                                 [&](const auto &key) {
+                                   return !context->sampledObjects.count(
+                                       key.first);
+                                 }),
+                  dirty.end());
+      if (dirty.empty()) {
+        if (dirty.capacity() > 64)
+          std::vector<talos_rt_context::SampledSlotKey>().swap(dirty);
+        if (!context->execution ||
+            !(context->execution->flags & TALOS_RT_EXECUTION_PREPONED_SNAPSHOT))
+          context->preponedSlotHooks &= ~kPreponedSnapshotSlotHook;
+      }
     }
 
     // Keep two completely empty chunks hot. Removing excess chunks also

@@ -366,7 +366,8 @@ captureContainers(talos_rt_context *context, uint8_t *sampledValue,
 
 // An in-place mutation may have no class store. Refresh only slots whose
 // handle or contents changed since the last capture. An owner can die while
-// another slot is being cloned, so resolve each identity just before use.
+// another slot is being cloned, so detach the queue and resolve each identity
+// just before use.
 static talos_rt_status
 captureProperties(talos_rt_context *context,
                   std::optional<ManagedExecutionScope> &managedExecution) {
@@ -374,7 +375,9 @@ captureProperties(talos_rt_context *context,
   if (managedExecution->getStatus() != TALOS_RT_OK)
     return managedExecution->getStatus();
   auto *lane = managedExecution->getLane();
-  for (auto key : context->dirtySampledContainers) {
+  std::vector<talos_rt_context::SampledSlotKey> dirty;
+  dirty.swap(context->dirtySampledContainers);
+  for (auto key : dirty) {
     auto found = context->sampledObjects.find(key.first);
     if (found == context->sampledObjects.end())
       continue;
@@ -401,7 +404,15 @@ captureProperties(talos_rt_context *context,
                             : nullptr);
     slot.dirty = false;
   }
-  context->dirtySampledContainers.clear();
+  if (context->dirtySampledContainers.empty()) {
+    if (dirty.capacity() <= 64) {
+      dirty.clear();
+      context->dirtySampledContainers.swap(dirty);
+    }
+    if (!context->execution ||
+        !(context->execution->flags & TALOS_RT_EXECUTION_PREPONED_SNAPSHOT))
+      context->preponedSlotHooks &= ~kPreponedSnapshotSlotHook;
+  }
   return TALOS_RT_OK;
 }
 
