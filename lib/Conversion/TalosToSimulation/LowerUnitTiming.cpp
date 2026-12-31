@@ -3068,11 +3068,14 @@ LogicalResult UnitLowering::emitInferredWait(Operation *control,
                                              bool callsSubroutine) {
   bool procedural = isa<semantic::SVAssignmentExpressionOp>(control);
   bool star = !procedural && control != function.getOperation();
-  auto clearOwnUpdates = llvm::scope_exit([&] {
+  // Later passes do not know these marks, and would keep each capture of the
+  // block that nothing uses.
+  auto clearMarks = llvm::scope_exit([&] {
     if (!star && !procedural) {
       ::talos::schedule::remove<schedule::metadata::ownUpdatesIgnoredWait>(
           function);
       sim::remove<sim::metadata::CallsTask>(function);
+      sim::remove<sim::metadata::PassesWritableReference>(function);
     }
   });
   Location location = star ? getSemanticLocation(control) : function.getLoc();

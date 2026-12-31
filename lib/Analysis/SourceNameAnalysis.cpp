@@ -203,6 +203,10 @@ bool transfer(NameSummary &caller) {
               possible.use = NameUse::PossibleWrite;
               caller.add(std::move(possible));
             }
+            // Where a call can also run nothing, no write is common to all
+            // that it can run.
+            if (dispatch.mayDoNothing)
+              return;
             if (!alternative)
               writes.push_back(std::move(item));
             else
@@ -274,10 +278,6 @@ bool transfer(NameSummary &caller) {
         emit(std::move(name));
       }
     }
-    // A class that the object may have overrides neither pre_randomize() nor
-    // post_randomize(), so the classes have no write in common (18.6.2).
-    if (dispatch.mayDoNothing)
-      continue;
     for (auto &name : writes)
       caller.add(std::move(name));
   }

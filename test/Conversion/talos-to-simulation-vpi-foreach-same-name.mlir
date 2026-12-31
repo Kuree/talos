@@ -13,7 +13,6 @@
 // CHECK: simulation.vpi_local.decl @[[I:.*]] id 1 in {{.*}} hierarchy "top.i" debug "i" : i32
 // CHECK: simulation.vpi_foreach.decl {{.*}} indices [@[[I]]]
 
-!bit = !talos.integral<1, false, false, 0 : 0, bit>
 !int = !talos.integral<32, true, false, 31 : 0, int>
 !array = !talos.ranged_unpacked_array<0 : 1 x !int>
 module {

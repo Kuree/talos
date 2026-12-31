@@ -34,7 +34,6 @@
 // Dynamic reads + partial writes (queue and nested queue): watch containers
 // directly with self-write suppression and no clone.
 // CHECK-LABEL: simulation.func private @unit_0(
-// CHECK-SAME: simulation.passes_writable_reference
 // CHECK-NOT: simulation.container.clone
 // CHECK: simulation.managed.watch container_size
 // CHECK: simulation.managed.watch container_size
@@ -43,7 +42,6 @@
 // Partial write before whole-element read (8b 2-state, 130b 4-state, 72b packed
 // struct): element watches keep full element widths with self-write suppression.
 // CHECK-LABEL: simulation.func private @unit_1(
-// CHECK-SAME: simulation.passes_writable_reference
 // CHECK-DAG: simulation.managed.watch element {{.*}} element [0, 0, 8]
 // CHECK-DAG: simulation.managed.watch element {{.*}} element [0, 0, 130]
 // CHECK-DAG: simulation.managed.watch element {{.*}} element [0, 0, 72]
@@ -52,12 +50,10 @@
 // Partial member write before whole-element read on unpacked struct/union:
 // observer watch without invalid bit width.
 // CHECK-LABEL: simulation.func private @unit_2(
-// CHECK-SAME: simulation.passes_writable_reference
 // CHECK: simulation.suspend.observe {{.*}} {schedule.own_updates_ignored_wait}
 
 // Nested queue element in always_latch: watches enclosing container, no clone.
 // CHECK-LABEL: simulation.func private @unit_3(
-// CHECK-SAME: simulation.passes_writable_reference
 // CHECK-NOT: simulation.container.clone
 // CHECK: simulation.managed.watch container_size
 // CHECK: simulation.suspend.any {{.*}} {schedule.own_updates_ignored_wait, schedule.procedural_event_wait}
