@@ -1642,11 +1642,11 @@ struct InertialNetPending {
   bool value = false;
   bool unknown = false;
   bool chargeDecay = false;
-  // Of a root in NetAliasCache::delayedSwitchRoots: what it passes on then, as
-  // a view if it lies on a loop of switches and as its strengths if not.
-  SwitchNetView switchView;
   uint16_t switchStrengths = 0;
-  // The same for a root of a PathSwitchNetwork.
+  uint32_t delayedRootId = UINT32_MAX;
+  uint64_t sequence = 0;
+  // Of a root in a cyclic or path switch network: what it passes on then.
+  SwitchNetView switchView;
   SwitchRoutesRef routes;
 };
 
@@ -2880,9 +2880,22 @@ struct NetAliasCache {
   std::unordered_map<uint32_t, std::vector<uint64_t>> delayedMosByControl;
   std::unordered_map<uint64_t, std::vector<uint64_t>> delayedMosBySource;
   std::unordered_map<uint64_t, std::vector<uint64_t>> delayedMosByDestination;
-  // The roots with a net delay whose strengths a switch passes on or something
-  // can show (IEEE 1800-2023 21.2.1.4).
+  // The roots with a net delay whose strengths a switch passes on (IEEE
+  // 1800-2023 28.8, 28.16).
   std::unordered_set<uint64_t> delayedSwitchRoots;
+  // Dense ids 0..D-1 of all non-user-defined roots with a net delay, indexed
+  // by components->rootIndex(root); empty when the design has no delayed nets.
+  std::vector<uint32_t> delayedRootIds;
+  std::vector<uint64_t> delayedRootsList;
+  uint32_t delayedRootId(uint64_t root) const {
+    if (delayedRootIds.empty() || !components)
+      return UINT32_MAX;
+    uint64_t at = components->rootIndex(root);
+    return at != UINT64_MAX ? delayedRootIds[at] : UINT32_MAX;
+  }
+  bool isDelayedRoot(uint64_t root) const {
+    return delayedRootId(root) != UINT32_MAX;
+  }
   // Whether some NetPassComponent needs drive records.
   bool hasDelayedLoops = false;
   NetResolutionByRoot resolutionByRoot;
@@ -4148,9 +4161,9 @@ struct talos_rt_context {
                      InertialDriverSiteHash>
       inertialDriverPending;
   std::unordered_map<uint64_t, InertialNetPending> inertialNetPending;
-  // The strengths that each root with a delay passes on, if it lies on no loop
-  // of switches.
-  std::unordered_map<uint64_t, uint16_t> heldSwitchStrengths;
+  // The delivered strengths of each delayed root, indexed by
+  // NetAliasCache::delayedRootId(root). Zero means not yet explicitly set.
+  std::vector<uint16_t> deliveredNetStrengths;
   // Current channel records and the snapshots passed on by delayed nets.
   std::unordered_map<uint64_t, std::shared_ptr<const SwitchNetRecord>>
       switchNetRecords;
@@ -4548,13 +4561,6 @@ struct talos_rt_context {
   CanonicalPlane stateUnknown;
   bool twoState() const {
     return execution && (execution->flags & TALOS_RT_EXECUTION_TWO_STATE);
-  }
-  // Whether something can read the strength of a net (IEEE 1800-2023 21.2.1.4,
-  // 38.15).
-  bool showsNetStrengths() const {
-    return execution &&
-           (execution->flags & (TALOS_RT_EXECUTION_SHOWS_NET_STRENGTHS |
-                                TALOS_RT_EXECUTION_VPI_READ)) != 0;
   }
   // Canonical state captured once at entry to each time slot, before any
   // Active-region work. Sampled-value reads never consult the live planes.

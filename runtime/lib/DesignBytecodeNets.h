@@ -129,10 +129,19 @@ bool isComplementaryDriverPair(const Image &image, talos_rt_context *context,
                                uint64_t width);
 bool publishNetBits(talos_rt_context *context, const NetAliasCache &cache,
                     std::vector<NetPublication> &publications, bool &changed);
+struct DelayedNetDelivery {
+  uint64_t root;
+  bool chargeDecay;
+};
+
+// Installs the delivered strength of a delayed root on transition delivery.
+void setDeliveredNetStrength(talos_rt_context *context, uint64_t root,
+                             uint16_t strengths);
 // The switches pass on the values that nets with a delay have now taken (IEEE
 // 1800-2023 28.16).
 bool passOnDelayedNets(const NetAliasCache &cache, talos_rt_context *context,
                        const std::vector<NetPublication> &publications,
+                       const std::vector<DelayedNetDelivery> &deliveries,
                        bool &changed);
 bool resolveNetRoots(const NetAliasCache &cache, talos_rt_context *context,
                      std::vector<uint64_t> roots, bool &changed,

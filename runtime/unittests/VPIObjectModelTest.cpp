@@ -76,10 +76,10 @@ TEST(VPIObjectModel, RefObjectTypespecRequiresNetVariableOrPartSelectActual) {
   EXPECT_FALSE(hasRefObjectTypespecActual(vpiParameter));
 }
 
-constexpr size_t kExpectedTraversalCount = 1966;
+constexpr size_t kExpectedTraversalCount = 1971;
 static_assert(sizeof(vpiTraversals) / sizeof(vpiTraversals[0]) ==
               kExpectedTraversalCount);
-constexpr size_t kExpectedPropertyCount = 2350;
+constexpr size_t kExpectedPropertyCount = 2351;
 static_assert(sizeof(vpiProperties) / sizeof(vpiProperties[0]) ==
               kExpectedPropertyCount);
 constexpr size_t kExpectedValuePolicyCount = 57;
@@ -432,8 +432,8 @@ std::map<uint32_t, KindSet> buildReadPropertyApplicabilityOracle() {
   arrayMembers.insert({vpiPackage, vpiModule, vpiInterface, vpiProgram, vpiGate,
                        vpiSwitch, vpiUdp, vpiNamedEvent, vpiGenScope});
   add(arrayMembers, {vpiArrayMember, vpiArray});
-  add({vpiEnumNet, vpiStructNet, vpiPackedArrayNet, vpiStructVar, vpiUnionVar,
-       vpiEnumVar, vpiPackedArrayVar},
+  add({vpiEnumNet, vpiStructNet, vpiUnionNet, vpiPackedArrayNet, vpiStructVar,
+       vpiUnionVar, vpiEnumVar, vpiPackedArrayVar},
       {vpiPackedArrayMember});
   KindSet constantSelect = ordinaryVariables;
   constantSelect.insert({vpiRefObj, vpiParameter, vpiSpecParam, vpiVarSelect,
@@ -2967,8 +2967,8 @@ TEST(VPIObjectModel, IndexedValuePropertiesHaveExactLrmApplicability) {
                               vpiGate, vpiSwitch, vpiUdp, vpiNamedEvent,
                               vpiGenScope});
   const KindSet packedArrayMemberExpected{
-      vpiEnumNet,  vpiStructNet, vpiPackedArrayNet, vpiStructVar,
-      vpiUnionVar, vpiEnumVar,   vpiPackedArrayVar};
+      vpiEnumNet,   vpiStructNet, vpiUnionNet, vpiPackedArrayNet,
+      vpiStructVar, vpiUnionVar,  vpiEnumVar,  vpiPackedArrayVar};
   KindSet constantSelectExpected = valueExpected;
   constantSelectExpected.insert({vpiRefObj, vpiParameter, vpiSpecParam,
                                  vpiVarSelect, vpiBitSelect, vpiPartSelect,

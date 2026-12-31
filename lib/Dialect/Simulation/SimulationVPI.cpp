@@ -400,6 +400,7 @@ uint32_t vpiKindForNet(VPITypeSemanticsAttr type) {
     switch (element.getKind()) {
     case Kind::Enum:
     case Kind::PackedStruct:
+    case Kind::PackedUnion:
       return static_cast<uint16_t>(VPIKind::PackedArrayNet);
     default:
       return vpiKindForNet(element);

@@ -599,7 +599,7 @@ def SignedPropertyObjects : VPIObjectSet<"SignedPropertyObjects",
    Constant, FuncCall, MethodFuncCall, SysFuncCall, LetExpr], [NetFamily]>;
 def PackedArrayMemberPropertyObjects : VPIObjectSet<
   "PackedArrayMemberPropertyObjects",
-  [EnumNet, StructNet, PackedArrayNet, StructVar, UnionVar, EnumVar,
+  [EnumNet, StructNet, UnionNet, PackedArrayNet, StructVar, UnionVar, EnumVar,
    PackedArrayVar]>;
 def StructUnionMemberPropertyObjects : VPIObjectSet<
   "StructUnionMemberPropertyObjects",

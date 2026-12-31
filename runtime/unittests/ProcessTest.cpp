@@ -21581,9 +21581,12 @@ TEST(Scheduler, NetDeclarationDelaysApplyAfterDriverResolution) {
   EXPECT_TRUE(context->inertialNetPending.empty());
 
   // Re-resolving the same target retains its original deadline. Returning to
-  // the visible value before that deadline rejects the pulse completely.
+  // the visible value and strength before that deadline rejects the pulse
+  // completely.
   context->stateValue[0] &= ~uint64_t{1};
   context->stateUnknown[0] &= ~uint64_t{1};
+  if (!context->deliveredNetStrengths.empty())
+    context->deliveredNetStrengths[0] = uint16_t{1} << 1; // St0
   context->stateValue[0] |= uint64_t{1} << 8;
   changed = false;
   ASSERT_TRUE(
@@ -21625,6 +21628,222 @@ TEST(Scheduler, NetDeclarationDelaysApplyAfterDriverResolution) {
   EXPECT_TRUE(context->scheduledNBAs.empty());
   EXPECT_TRUE(context->inertialDriverPending.empty());
   EXPECT_TRUE(context->inertialNetPending.empty());
+  talos_rt_v1_context_destroy(context);
+}
+
+TEST(Scheduler, RejectedStrengthPulseCancelsDeadline) {
+  // Returning to the delivered strength cancels a pending strength-only
+  // transition, and switching to a third strength replaces the deadline
+  // rather than reusing the earlier one (IEEE 1800-2023 28.16).
+  constexpr uint64_t descriptorsOffset = 24;
+  std::vector<uint8_t> bytes(descriptorsOffset + 4 * 32, 0);
+  auto write32 = [&](uint64_t offset, uint32_t value) {
+    std::memcpy(bytes.data() + offset, &value, sizeof(value));
+  };
+  auto write64 = [&](uint64_t offset, uint64_t value) {
+    std::memcpy(bytes.data() + offset, &value, sizeof(value));
+  };
+  write64(0, 5);
+  write64(8, 7);
+  write64(16, 9);
+  auto writeDescriptor = [&](uint64_t index, uint32_t function,
+                             uint32_t argument, uint64_t valueOffset,
+                             uint64_t unknownOffset) {
+    uint64_t record = descriptorsOffset + index * 32;
+    write32(record, function);
+    write32(record + 4, argument);
+    write64(record + 8, valueOffset);
+    write64(record + 16, unknownOffset);
+    write64(record + 24, 1);
+  };
+  constexpr uint32_t weakFlags = (4u << 3) | (4u << 7);
+  constexpr uint32_t pullFlags = (6u << 3) | (6u << 7);
+  constexpr uint32_t strongFlags = (7u << 3) | (7u << 7);
+  writeDescriptor(0, talos::designbytecode::kNetStateDescriptor, 1u | 8u, 0, 0);
+  writeDescriptor(1, talos::designbytecode::kDriverStateDescriptor,
+                  1u | weakFlags, 8, 0);
+  writeDescriptor(2, talos::designbytecode::kDriverStateDescriptor,
+                  1u | strongFlags, 9, 0);
+  writeDescriptor(3, talos::designbytecode::kDriverStateDescriptor,
+                  1u | pullFlags, 10, 0);
+
+  talos::designbytecode::Image image{};
+  image.data = bytes.data();
+  image.size = bytes.size();
+  image.constants = 0;
+  image.constantSize = 24;
+  image.stateDescriptors = descriptorsOffset;
+  image.stateDescriptorCount = 4;
+  image.stateBitCount = 16;
+  ASSERT_TRUE(talos::designbytecode::validateImage(image));
+
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.state_bit_count = 16;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 1),
+            TALOS_RT_OK);
+  context->designBytecodeImage = image;
+  auto set = [&](uint64_t bit, bool v, bool u) {
+    uint64_t m = uint64_t{1} << bit;
+    context->stateValue[0] =
+        v ? (context->stateValue[0] | m) : (context->stateValue[0] & ~m);
+    context->stateUnknown[0] =
+        u ? (context->stateUnknown[0] | m) : (context->stateUnknown[0] & ~m);
+  };
+  auto resolve = [&] {
+    bool changed = false;
+    ASSERT_TRUE(talos::designbytecode::resolveDrivenNets(image, context, 8, 11,
+                                                         changed));
+  };
+
+  // Settle at We1 at t=5.
+  set(0, true, true);
+  set(8, true, false);
+  set(9, true, true);
+  set(10, true, true);
+  resolve();
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  EXPECT_EQ(context->schedulerTime, 5u);
+
+  // Enable St1 at t=10 (due 15), cancel at t=12, re-enable at t=14 -> due 19.
+  context->schedulerTime = 10;
+  set(9, true, false);
+  resolve();
+  ASSERT_EQ(context->scheduledNBAs.size(), 1u);
+  EXPECT_EQ(context->scheduledNBAs.front().dueTime, 15u);
+
+  context->schedulerTime = 12;
+  set(9, true, true);
+  resolve();
+  EXPECT_TRUE(context->scheduledNBAs.empty());
+  EXPECT_TRUE(context->inertialNetPending.empty());
+
+  context->schedulerTime = 14;
+  set(9, true, false);
+  resolve();
+  ASSERT_EQ(context->scheduledNBAs.size(), 1u);
+  EXPECT_EQ(context->scheduledNBAs.front().dueTime, 19u);
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  EXPECT_EQ(context->schedulerTime, 19u);
+
+  // Replace pending Pu1 (due 35) with We1 at t=32 -> due 37.
+  context->schedulerTime = 30;
+  set(9, true, true);
+  set(10, true, false);
+  resolve();
+  ASSERT_EQ(context->scheduledNBAs.size(), 1u);
+  EXPECT_EQ(context->scheduledNBAs.front().dueTime, 35u);
+
+  context->schedulerTime = 32;
+  set(10, true, true);
+  resolve();
+  ASSERT_EQ(context->scheduledNBAs.size(), 1u);
+  EXPECT_EQ(context->scheduledNBAs.front().dueTime, 37u);
+  talos_rt_v1_context_destroy(context);
+}
+
+TEST(Scheduler, TwoStateNetTurnoffUsesThirdDelay) {
+  // Under --two-state, turning off a delayed net selects the turn-off delay
+  // from the resolved four-state Z transition rather than the fall delay
+  // (IEEE 1800-2023 28.16 Table 28-9).
+  constexpr uint64_t descriptorsOffset = 24;
+  std::vector<uint8_t> bytes(descriptorsOffset + 2 * 32, 0);
+  auto write32 = [&](uint64_t offset, uint32_t value) {
+    std::memcpy(bytes.data() + offset, &value, sizeof(value));
+  };
+  auto write64 = [&](uint64_t offset, uint64_t value) {
+    std::memcpy(bytes.data() + offset, &value, sizeof(value));
+  };
+  write64(0, 5);
+  write64(8, 3);
+  write64(16, 9);
+  auto writeDescriptor = [&](uint64_t index, uint32_t function,
+                             uint32_t argument, uint64_t valueOffset,
+                             uint64_t unknownOffset) {
+    uint64_t record = descriptorsOffset + index * 32;
+    write32(record, function);
+    write32(record + 4, argument);
+    write64(record + 8, valueOffset);
+    write64(record + 16, unknownOffset);
+    write64(record + 24, 1);
+  };
+  // Net bit 0 is two-state (argument bit 0 = 0) with propagation delays (bit
+  // 3). Under --two-state, a releasable 1-driver encodes (highz0, strong1): 0
+  // is Z.
+  constexpr uint32_t highz0Strong1 = (1u << 3) | (7u << 7);
+  writeDescriptor(0, talos::designbytecode::kNetStateDescriptor, 8u, 0, 0);
+  writeDescriptor(1, talos::designbytecode::kDriverStateDescriptor,
+                  1u | highz0Strong1, 8, 0);
+
+  talos::designbytecode::Image image{};
+  image.data = bytes.data();
+  image.size = bytes.size();
+  image.constants = 0;
+  image.constantSize = 24;
+  image.stateDescriptors = descriptorsOffset;
+  image.stateDescriptorCount = 2;
+  image.stateBitCount = 16;
+  ASSERT_TRUE(talos::designbytecode::validateImage(image));
+
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.flags = TALOS_RT_EXECUTION_TWO_STATE;
+  execution.state_bit_count = 16;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 1),
+            TALOS_RT_OK);
+  context->designBytecodeImage = image;
+  auto set = [&](uint64_t bit, bool v, bool u) {
+    uint64_t m = uint64_t{1} << bit;
+    context->stateValue[0] =
+        v ? (context->stateValue[0] | m) : (context->stateValue[0] & ~m);
+    context->stateUnknown[0] =
+        u ? (context->stateUnknown[0] | m) : (context->stateUnknown[0] & ~m);
+  };
+  auto resolve = [&] {
+    bool changed = false;
+    ASSERT_TRUE(talos::designbytecode::resolveDrivenNets(image, context, 8, 9,
+                                                         changed));
+  };
+
+  // Drive 1 -> rises at t=5.
+  set(0, false, false);
+  set(8, true, false);
+  resolve();
+  ASSERT_EQ(context->scheduledNBAs.size(), 1u);
+  EXPECT_EQ(context->scheduledNBAs.front().dueTime, 5u);
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  EXPECT_EQ(context->schedulerTime, 5u);
+  EXPECT_EQ(context->stateValue[0] & 1, 1u);
+
+  // Turn off at t=10 (0 on a highz0/strong1 driver is HiZ) -> must use
+  // turn-off delay 9 (due 19), not fall delay 3.
+  context->schedulerTime = 10;
+  set(8, false, false);
+  resolve();
+  ASSERT_EQ(context->scheduledNBAs.size(), 1u);
+  EXPECT_EQ(context->scheduledNBAs.front().dueTime, 19u);
+
+  // Short 5-tick off pulse cancelled at t=15.
+  context->schedulerTime = 15;
+  set(8, true, false);
+  resolve();
+  EXPECT_TRUE(context->scheduledNBAs.empty());
+
+  // Sustained turn-off at t=20 arrives at t=29 as 0.
+  context->schedulerTime = 20;
+  set(8, false, false);
+  resolve();
+  ASSERT_EQ(context->scheduledNBAs.size(), 1u);
+  EXPECT_EQ(context->scheduledNBAs.front().dueTime, 29u);
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  EXPECT_EQ(context->schedulerTime, 29u);
+  EXPECT_EQ(context->stateValue[0] & 1, 0u);
   talos_rt_v1_context_destroy(context);
 }
 
@@ -21719,7 +21938,8 @@ TEST(Scheduler, TriregChargeDecayStartsCancelsAndUsesItsOwnDelay) {
   EXPECT_EQ(state(), std::pair(true, false));
 
   // Re-resolving all-z does not restart decay. A driver returning with the
-  // retained value ends decay immediately and needs no replacement event.
+  // retained value cancels decay and schedules its drive strength after the
+  // rise delay (IEEE 1800-2023 28.16, 28.16.2).
   context->schedulerTime = 10;
   resolve();
   ASSERT_EQ(context->scheduledNBAs.size(), 1u);
@@ -21727,8 +21947,9 @@ TEST(Scheduler, TriregChargeDecayStartsCancelsAndUsesItsOwnDelay) {
   context->schedulerTime = 12;
   set(8, true, false);
   resolve();
-  EXPECT_TRUE(context->scheduledNBAs.empty());
-  EXPECT_TRUE(context->inertialNetPending.empty());
+  ASSERT_EQ(context->scheduledNBAs.size(), 1u);
+  EXPECT_EQ(context->scheduledNBAs.front().dueTime, 19u);
+  EXPECT_FALSE(context->scheduledNBAs.front().inertialNetChargeDecay);
   EXPECT_EQ(state(), std::pair(true, false));
 
   // With no returning driver, a stored known value decays to x.

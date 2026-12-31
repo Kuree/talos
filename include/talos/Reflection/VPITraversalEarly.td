@@ -95,7 +95,7 @@ def VPIEarlyRefActuals : VPIObjectSet<"EarlyRefActuals",
 def VPIEarlyPackedVarElements : VPIObjectSet<"EarlyPackedVarElements",
   [EnumVar, StructVar, UnionVar, PackedArrayVar]>;
 def VPIEarlyPackedNetElements : VPIObjectSet<"EarlyPackedNetElements",
-  [EnumNet, StructNet, PackedArrayNet]>;
+  [EnumNet, StructNet, UnionNet, PackedArrayNet]>;
 def VPIEarlyTypespecMembers : VPIObjectSet<"EarlyTypespecMembers",
   [TypespecMember]>;
 def VPIEarlyEnumConsts : VPIObjectSet<"EarlyEnumConsts", [EnumConst]>;
@@ -483,20 +483,20 @@ def VPIEarlyNetTypespec : VPITraversalEdge<
     [InterconnectArray]>,
   Typespec, HandleMode, VPIEarlyNetTypespecTargets, NoOrder, "37.16; 37.24">;
 def VPIEarlyVectorNetRanges : VPITraversalEdge<
-  VPIObjectSet<"EarlyVectorNetSources", [Net, StructNet, EnumNet, IntegerNet,
-    TimeNet, PackedArrayNet]>, Range, IterateMode, RangeObjects, IndexOrder,
-  "37.16">;
+  VPIObjectSet<"EarlyVectorNetSources", [Net, StructNet, UnionNet, EnumNet,
+    IntegerNet, TimeNet, PackedArrayNet]>, Range, IterateMode, RangeObjects,
+  IndexOrder, "37.16">;
 def VPIEarlyVectorNetLeftRange : VPITraversalEdge<
-  VPIObjectSet<"EarlyVectorNetLeftSources", [Net, StructNet, EnumNet,
+  VPIObjectSet<"EarlyVectorNetLeftSources", [Net, StructNet, UnionNet, EnumNet,
     IntegerNet, TimeNet, PackedArrayNet]>, LeftRangeRel, HandleMode,
   VPIEarlyOrdinaryExpressions, NoOrder, "37.16">;
 def VPIEarlyVectorNetRightRange : VPITraversalEdge<
-  VPIObjectSet<"EarlyVectorNetRightSources", [Net, StructNet, EnumNet,
+  VPIObjectSet<"EarlyVectorNetRightSources", [Net, StructNet, UnionNet, EnumNet,
     IntegerNet, TimeNet, PackedArrayNet]>, RightRangeRel, HandleMode,
   VPIEarlyOrdinaryExpressions, NoOrder, "37.16">;
 def VPIEarlyStructNetMembers : VPITraversalEdge<
-  VPIObjectSet<"EarlyStructNetSources", [StructNet]>, MemberRel, IterateMode,
-  VPIEarlyNets, NoOrder, "37.16">;
+  VPIObjectSet<"EarlyStructNetSources", [StructNet, UnionNet]>, MemberRel,
+  IterateMode, VPIEarlyNets, NoOrder, "37.16; 37.26">;
 def VPIEarlyPackedNetElementsEdge : VPITraversalEdge<
   VPIObjectSet<"EarlyPackedNetSources", [PackedArrayNet]>, ElementRel,
   IterateMode, VPIEarlyPackedNetElements, IndexOrder, "37.16">;

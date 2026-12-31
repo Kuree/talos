@@ -5,8 +5,8 @@
 
 // A switch passes on a change of the strength of its source also where the
 // value of the source stays, and the strength can decide the value behind the
-// switch (IEEE 1800-2023 28.12.1). A net delay of the source does not hold back
-// the strength (28.16 gives no rule for it).
+// switch (IEEE 1800-2023 28.12.1). A net delay of the source delays the
+// strength change too before the switch passes it on (28.16).
 `timescale 1ns/1ns
 module top;
   logic v = 1, more = 0, on = 1;

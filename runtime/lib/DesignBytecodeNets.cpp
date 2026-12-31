@@ -359,7 +359,14 @@ static std::optional<uint32_t> drivenBoundary(const NetAliasCache &cache,
                pass.delayed.begin();
   uint64_t root = pass.roots[index];
   uint8_t kind = cache.resolutionByRoot.at(root);
-  if ((kind == 0 || kind == 9) && cache.driverBits.at(root).size() == 1 &&
+  if (kind != 0 && kind != 9)
+    return std::nullopt;
+  // Another trireg in the component can share charge or out-drive a weaker
+  // local driver; keep full switch-network resolution in that case (6.6.4.1).
+  for (uint32_t i = 0; i != pass.roots.size(); ++i)
+    if (i != index && cache.resolutionByRoot.at(pass.roots[i]) == 9)
+      return std::nullopt;
+  if (cache.driverBits.at(root).size() == 1 &&
       !cache.delayedMosByDestination.count(root))
     return index;
   return std::nullopt;
@@ -670,19 +677,25 @@ NetAliasCache *getNetAliasCache(const Image &image, talos_rt_context *context) {
         cache.delayedSwitchRoots.insert(roots[index]);
       }
   }
-  for (uint64_t root : delayedRoots)
+  // Assign a dense id to every non-user-defined root with a net delay,
+  // independent of %v or VPI (IEEE 1800-2023 28.16). Designs without delayed
+  // nets leave delayedRootIds empty and pay nothing.
+  for (const NetAliasRange &net : cache.nets)
+    for (uint64_t bit = 0; bit != net.propagationDelays.size(); ++bit)
+      if (net.propagationDelays[bit] && !net.userDefined) {
+        uint64_t root = cache.rootByBit.at(net.valueOffset + bit);
+        if (cache.delayedRootIds.empty())
+          cache.delayedRootIds.assign(netBits, UINT32_MAX);
+        uint64_t at = components->rootIndex(root);
+        if (at != UINT64_MAX && cache.delayedRootIds[at] == UINT32_MAX) {
+          cache.delayedRootIds[at] =
+              static_cast<uint32_t>(cache.delayedRootsList.size());
+          cache.delayedRootsList.push_back(root);
+        }
+      }
+  for (uint64_t root : cache.delayedRootsList)
     if (cache.delayedMosBySource.count(root))
       cache.delayedSwitchRoots.insert(root);
-  // Something can show the strengths of a net before its delay ends. That also
-  // holds for a zero delay, which ends later in the same time step.
-  if (context->showsNetStrengths())
-    for (const NetAliasRange &net : cache.nets)
-      for (uint64_t bit = 0; bit != net.propagationDelays.size(); ++bit)
-        if (net.propagationDelays[bit] && !net.userDefined) {
-          uint64_t root = cache.rootByBit.at(net.valueOffset + bit);
-          if (!cache.passComponentByRoot.count(root))
-            cache.delayedSwitchRoots.insert(root);
-        }
   {
     uint64_t driverBitCount = 0;
     for (const CaptureRecord &driver : drivers)
@@ -988,41 +1001,80 @@ void cancelNetBit(talos_rt_context *context, uint64_t destination) {
   context->inertialNetPending.erase(destination);
 }
 
-enum class NetChange : uint8_t {
-  Drive,
-  // As Drive, and the net takes a new strength even where the value stays.
-  Strength,
-  ChargeDecay
-};
+// One place decides which propagation delay applies to a net transition
+// (IEEE 1800-2023 28.16 Table 28-9, 28.16.2).
+static uint64_t selectNetDelay(const std::array<uint64_t, 3> &delays,
+                               bool value, bool unknown, uint8_t resolution,
+                               bool chargeDecay) {
+  if (chargeDecay)
+    return delays[2];
+  if (!unknown)
+    return delays[value ? 0 : 1];
+  if (value)
+    return delays[2];
+  if (resolution == 9)
+    return std::min(delays[0], delays[1]);
+  return std::min({delays[0], delays[1], delays[2]});
+}
 
-// Schedules the value that a net takes after its delay.
+// Schedules, keeps, replaces, or cancels the pending transition of a delayed
+// net bit (IEEE 1800-2023 28.16, 28.16.2). Returns false only on runtime error.
+// `outPending` receives the live pending entry if one remains after this call.
+template <typename SampleDelay>
 bool scheduleNetBit(talos_rt_context *context, uint64_t root,
-                    uint64_t destination, bool value, bool unknown,
-                    const std::array<uint64_t, 3> &delays, uint8_t resolution,
-                    NetChange change) {
-  const bool chargeDecay = change == NetChange::ChargeDecay;
-  if (auto pending = context->inertialNetPending.find(destination);
-      pending != context->inertialNetPending.end() &&
-      pending->second.value == value && pending->second.unknown == unknown &&
-      pending->second.chargeDecay == chargeDecay)
+                    uint64_t destination, bool currentValue,
+                    bool currentUnknown, bool publishValue, bool publishUnknown,
+                    bool delayValue, bool delayUnknown,
+                    uint16_t targetStrengths, uint16_t deliveredStrengths,
+                    uint32_t delayedId, bool compareStrength,
+                    const std::array<uint64_t, 3> &defaultDelays,
+                    uint8_t resolution, bool chargeDecay,
+                    SampleDelay &&sampleDelay,
+                    InertialNetPending **outPending = nullptr) {
+  if (outPending)
+    *outPending = nullptr;
+  auto pending = context->inertialNetPending.find(destination);
+  if (pending != context->inertialNetPending.end() &&
+      pending->second.value == publishValue &&
+      pending->second.unknown == publishUnknown &&
+      pending->second.chargeDecay == chargeDecay &&
+      (chargeDecay || !compareStrength ||
+       pending->second.switchStrengths == targetStrengths)) {
+    if (!chargeDecay && targetStrengths)
+      pending->second.switchStrengths = targetStrengths;
+    if (outPending)
+      *outPending = &pending->second;
     return true;
+  }
 
-  bool currentValue = bit(context->stateValue, destination);
-  bool currentUnknown = bit(context->stateUnknown, destination);
-  const bool valueStays = currentValue == value && currentUnknown == unknown;
-  if (valueStays) {
-    if (context->saif) {
-      uint8_t v = value, u = unknown;
+  const bool valueStays =
+      currentValue == publishValue && currentUnknown == publishUnknown;
+  const bool strengthStays =
+      !compareStrength || deliveredStrengths == targetStrengths;
+  if (chargeDecay ? valueStays : (valueStays && strengthStays)) {
+    if (context->saif && pending != context->inertialNetPending.end()) {
+      uint8_t v = publishValue, u = publishUnknown;
       for (const auto &leading : context->scheduledNBAs)
         if (leading.inertialNetBit == destination && !leading.cancelled &&
-            (leading.inlineValue != value || leading.inlineUnknown != unknown))
+            (leading.inlineValue != publishValue ||
+             leading.inlineUnknown != publishUnknown))
           talos_rt_saif_reject_pulse_unlocked(context, leading, destination, 1,
                                               &v, &u);
     }
-    cancelNetBit(context, destination);
-    if (change != NetChange::Strength)
-      return true;
+    if (pending != context->inertialNetPending.end())
+      cancelNetBit(context, destination);
+    return true;
   }
+
+  const std::array<uint64_t, 3> *times = sampleDelay(defaultDelays);
+  if (!times)
+    return false;
+  if (chargeDecay && (*times)[2] == UINT64_MAX) {
+    if (pending != context->inertialNetPending.end())
+      cancelNetBit(context, destination);
+    return true;
+  }
+
   if (context->nextSchedulerSequence == 0 ||
       context->nextSchedulerSequence == UINT64_MAX) {
     context->schedulerStatus = TALOS_RT_OUT_OF_RESOURCES;
@@ -1034,17 +1086,8 @@ bool scheduleNetBit(talos_rt_context *context, uint64_t root,
     context->schedulerStatus = TALOS_RT_INVALID_HANDLE;
     return false;
   }
-  uint64_t delay;
-  if (chargeDecay)
-    delay = delays[2];
-  else if (!unknown)
-    delay = delays[value ? 0 : 1];
-  else if (value)
-    delay = delays[2];
-  else if (resolution == 9)
-    delay = std::min(delays[0], delays[1]);
-  else
-    delay = std::min({delays[0], delays[1], delays[2]});
+  uint64_t delay =
+      selectNetDelay(*times, delayValue, delayUnknown, resolution, chargeDecay);
   if (context->saifReferenceModel)
     delay = 0;
   ScheduledNBA update;
@@ -1056,7 +1099,8 @@ bool scheduleNetBit(talos_rt_context *context, uint64_t root,
   update.dueTime = delay > UINT64_MAX - context->schedulerTime
                        ? UINT64_MAX
                        : context->schedulerTime + delay;
-  cancelNetBit(context, destination);
+  if (pending != context->inertialNetPending.end())
+    cancelNetBit(context, destination);
   update.execRegion = TALOS_RT_REGION_ACTIVE;
   // Native/generic execution binds compiler-emitted planes during startup.
   // Write those planes as the scheduled destination while applyNative also
@@ -1074,17 +1118,26 @@ bool scheduleNetBit(talos_rt_context *context, uint64_t root,
   update.bitOffset = handle;
   update.bitWidth = 1;
   update.inlinePacked = true;
-  update.inlineValue = value;
-  update.inlineUnknown = unknown;
+  update.inlineValue = publishValue;
+  update.inlineUnknown = publishUnknown;
   update.inertialNetBit = destination;
   update.inertialNetGroup = root;
   update.inertialNetChargeDecay = chargeDecay;
   if (context->saif && !valueStays)
     talos_rt_saif_event_issued_unlocked(context, update);
+  uint64_t seq = update.sequence;
   context->enqueueNBA(std::move(update));
-  context->inertialNetPending.emplace(
-      destination,
-      InertialNetPending{value, unknown, chargeDecay, {}, 0, nullptr});
+  auto [inserted, _] = context->inertialNetPending.emplace(
+      destination, InertialNetPending{publishValue,
+                                      publishUnknown,
+                                      chargeDecay,
+                                      targetStrengths,
+                                      delayedId,
+                                      seq,
+                                      {},
+                                      nullptr});
+  if (outPending)
+    *outPending = &inserted->second;
   return true;
 }
 
@@ -3124,12 +3177,12 @@ private:
         uint8_t state = stateOf(device);
         if (state == 0 || device.source == without)
           continue;
-        // An unconditional directed connection is an input port (32.4.4).
-        // Even supply strength crosses it unchanged.
-        uint8_t reduction = device.directed && !device.controlled
+        // An unconditional nonresistive directed connection is an input port
+        // (32.4.4). Even supply strength crosses it unchanged.
+        uint8_t reduction = device.resistive ? 1
+                            : (device.directed && !device.controlled)
                                 ? SwitchRoutes::sameNet
-                            : device.resistive ? 1
-                                               : 0;
+                                : 0;
         result.links.push_back({at, visit(device.source),
                                 state == 1 ? reduction : uint8_t{5}, reduction,
                                 device.directed});
@@ -3954,101 +4007,6 @@ static bool forEachRootDrive(const NetAliasCache &cache,
   return true;
 }
 
-static bool sharedCharge(const NetAliasCache &cache, talos_rt_context *context,
-                         uint64_t root, uint16_t &chargeStrengths,
-                         bool query = false) {
-  // IEEE 1800-2017 6.6.4 and 28.16: once every active driver is Z,
-  // resolve the stored charges on the component at their declared
-  // small/medium/large strengths. This is charge sharing; unlike an
-  // active driver, a weaker stored charge can lose to a stronger one.
-  // 6.6.4.1: the charge spreads over the capacitive network, the trireg
-  // nets that conducting pass switches connect to this one.
-  chargeStrengths = strengthBit(0);
-  // IEEE 1800-2023 E.3: within one charge strength, the larger relative
-  // strength of the capacitance decides. A net with no integer has the
-  // strength level itself.
-  std::array<unsigned, 8> largestCapacity{};
-  auto capacityOf = [&](uint64_t member, uint8_t strength) -> unsigned {
-    auto capacity = cache.chargeCapacityByBit.find(member);
-    return capacity == cache.chargeCapacityByBit.end() ? strength
-                                                       : capacity->second;
-  };
-  bool comparingCapacity = !cache.chargeCapacityByBit.empty();
-  auto noteCapacities = [&](uint64_t sourceRoot, uint8_t,
-                            uint8_t possibleResistiveEdges) {
-    auto sourceMembers = cache.members.find(sourceRoot);
-    if (possibleResistiveEdges == 5 || sourceMembers == cache.members.end())
-      return true;
-    for (uint64_t member : sourceMembers->second) {
-      auto strength = cache.chargeStrengthByBit.find(member);
-      if (strength != cache.chargeStrengthByBit.end())
-        largestCapacity[strength->second] =
-            std::max(largestCapacity[strength->second],
-                     capacityOf(member, strength->second));
-    }
-    return true;
-  };
-  auto accumulateCharges = [&](uint64_t sourceRoot, uint8_t resistiveEdges,
-                               uint8_t possibleResistiveEdges) {
-    if (possibleResistiveEdges == 5)
-      return true;
-    auto sourceMembers = cache.members.find(sourceRoot);
-    if (sourceMembers == cache.members.end())
-      return false;
-    for (uint64_t member : sourceMembers->second) {
-      auto strength = cache.chargeStrengthByBit.find(member);
-      if (strength == cache.chargeStrengthByBit.end())
-        continue;
-      if (comparingCapacity && capacityOf(member, strength->second) <
-                                   largestCapacity[strength->second])
-        continue;
-      uint16_t stored = storedChargeStrengths(
-          bit(context->stateValue, member), bit(context->stateUnknown, member),
-          strength->second);
-      if (sourceRoot != root)
-        stored =
-            propagateFromRemote(stored, resistiveEdges, possibleResistiveEdges);
-      chargeStrengths = combineStrengthRanges(chargeStrengths, stored);
-    }
-    return true;
-  };
-  if (auto component = cache.passComponentByRoot.find(root);
-      component != cache.passComponentByRoot.end()) {
-    const NetPassComponent &passComponent =
-        cache.passComponents.at(component->second);
-    const std::vector<uint64_t> &roots = passComponent.roots;
-    if (passComponent.paths) {
-      DriverStateReader read(context, context->nativeStateValue != nullptr,
-                             /*useSchedulePlan=*/false);
-      PathNetworkView view(cache, context, passComponent, read, query);
-      chargeStrengths = view.strengths(view.routes(view.indexOf(root)));
-      return true;
-    }
-    auto target = std::lower_bound(roots.begin(), roots.end(), root);
-    if (target == roots.end() || *target != root ||
-        passComponent.reachableSources.size() != roots.size())
-      return false;
-    const auto &sources =
-        passComponent.reachableSources[target - roots.begin()];
-    if (comparingCapacity)
-      for (const NetPassComponent::ReachableSource &source : sources)
-        if (source.index < roots.size())
-          noteCapacities(roots[source.index], source.definiteReduction,
-                         source.possibleReduction);
-    for (const NetPassComponent::ReachableSource &source : sources)
-      if (source.index >= roots.size() ||
-          !accumulateCharges(roots[source.index], source.definiteReduction,
-                             source.possibleReduction))
-        return false;
-  } else {
-    if (comparingCapacity)
-      noteCapacities(root, 0, 0);
-    if (!accumulateCharges(root, 0, 0))
-      return false;
-  }
-  return true;
-}
-
 template <typename Resolver>
 static void addRootCharges(const NetAliasCache &cache,
                            const talos_rt_context *context, uint64_t root,
@@ -4070,6 +4028,33 @@ static void addRootCharges(const NetAliasCache &cache,
     }
 }
 
+static uint16_t ownTriregCharge(const NetAliasCache &cache, uint64_t root,
+                                bool value, bool unknown) {
+  for (uint64_t bitIndex : cache.members.at(root))
+    if (auto charge = cache.chargeStrengthByBit.find(bitIndex);
+        charge != cache.chargeStrengthByBit.end())
+      return storedChargeStrengths(value, unknown, charge->second);
+  return strengthBit(0);
+}
+
+// IEEE 1800-2023 6.6.4.1, 6.6.4.2: a trireg in the capacitive state shows the
+// strength of the shared charge while its stored value agrees with it, and the
+// strength of its own charge otherwise (such as after one trireg in a joined
+// network decays).
+static uint16_t effectiveTriregStrength(const NetAliasCache &cache,
+                                        const talos_rt_context *context,
+                                        uint64_t root, uint16_t sharedStrengths,
+                                        bool value, bool unknown) {
+  if (sharedStrengths != strengthBit(0)) {
+    auto [sv, su] = runtime::resolvedBit(sharedStrengths);
+    bool agrees = context->twoState() ? (!unknown && value == (!su && sv))
+                                      : (value == sv && unknown == su);
+    if (agrees)
+      return sharedStrengths;
+  }
+  return ownTriregCharge(cache, root, value, unknown);
+}
+
 static uint16_t withStoredCharge(const NetAliasCache &cache,
                                  const talos_rt_context *context, uint64_t root,
                                  uint16_t strengths) {
@@ -4089,16 +4074,41 @@ static uint16_t withStoredCharge(const NetAliasCache &cache,
   return strengths;
 }
 
-// The strengths that a net with a delay, on no loop of switches, passes on
-// (IEEE 1800-2023 28.16): those from when it took its value.
+// The strengths that a net with a delay, on no loop of switches, shows and
+// passes on (IEEE 1800-2023 28.16): those from when it took its value.
 static uint16_t heldStrengths(const NetAliasCache &cache,
                               const talos_rt_context *context, uint64_t root) {
-  auto held = context->heldSwitchStrengths.find(root);
+  uint32_t id = cache.delayedRootId(root);
   uint16_t strengths =
-      held == context->heldSwitchStrengths.end()
-          ? implicitNetStrength(cache.resolutionByRoot.at(root))
-          : held->second;
+      (id != UINT32_MAX && id < context->deliveredNetStrengths.size() &&
+       context->deliveredNetStrengths[id] != 0)
+          ? context->deliveredNetStrengths[id]
+          : implicitNetStrength(cache.resolutionByRoot.at(root));
   return withStoredCharge(cache, context, root, strengths);
+}
+
+static bool setDeliveredStrength(const NetAliasCache &cache,
+                                 talos_rt_context *context, uint64_t root,
+                                 uint16_t strengths) {
+  uint32_t id = cache.delayedRootId(root);
+  if (id == UINT32_MAX)
+    return false;
+  if (context->deliveredNetStrengths.size() <= id)
+    context->deliveredNetStrengths.resize(cache.delayedRootsList.size(), 0);
+  uint16_t previous =
+      context->deliveredNetStrengths[id] != 0
+          ? context->deliveredNetStrengths[id]
+          : implicitNetStrength(cache.resolutionByRoot.at(root));
+  context->deliveredNetStrengths[id] = strengths;
+  return previous != strengths;
+}
+
+void setDeliveredNetStrength(talos_rt_context *context, uint64_t root,
+                             uint16_t strengths) {
+  if (!context || context->netAliases.execution != context->execution)
+    return;
+  if (setDeliveredStrength(context->netAliases, context, root, strengths))
+    context->noteStrengthChange();
 }
 
 // Calls `add` with each drive that the net at `source` contributes to the one
@@ -4385,6 +4395,109 @@ private:
   const NetPassComponent &component;
 };
 
+static bool sharedCharge(const NetAliasCache &cache, talos_rt_context *context,
+                         uint64_t root, uint16_t &chargeStrengths,
+                         bool query = false) {
+  // IEEE 1800-2023 6.6.4 and 28.16: once every active driver is Z,
+  // resolve the stored charges on the component at their declared
+  // small/medium/large strengths. This is charge sharing; unlike an
+  // active driver, a weaker stored charge can lose to a stronger one.
+  // 6.6.4.1: the charge spreads over the capacitive network, the trireg
+  // nets that conducting pass switches connect to this one.
+  chargeStrengths = strengthBit(0);
+  // IEEE 1800-2023 E.3: within one charge strength, the larger relative
+  // strength of the capacitance decides. A net with no integer has the
+  // strength level itself.
+  std::array<unsigned, 8> largestCapacity{};
+  auto capacityOf = [&](uint64_t member, uint8_t strength) -> unsigned {
+    auto capacity = cache.chargeCapacityByBit.find(member);
+    return capacity == cache.chargeCapacityByBit.end() ? strength
+                                                       : capacity->second;
+  };
+  bool comparingCapacity = !cache.chargeCapacityByBit.empty();
+  auto noteCapacities = [&](uint64_t sourceRoot, uint8_t,
+                            uint8_t possibleResistiveEdges) {
+    auto sourceMembers = cache.members.find(sourceRoot);
+    if (possibleResistiveEdges == 5 || sourceMembers == cache.members.end())
+      return true;
+    for (uint64_t member : sourceMembers->second) {
+      auto strength = cache.chargeStrengthByBit.find(member);
+      if (strength != cache.chargeStrengthByBit.end())
+        largestCapacity[strength->second] =
+            std::max(largestCapacity[strength->second],
+                     capacityOf(member, strength->second));
+    }
+    return true;
+  };
+  auto accumulateCharges = [&](uint64_t sourceRoot, uint8_t resistiveEdges,
+                               uint8_t possibleResistiveEdges) {
+    if (possibleResistiveEdges == 5)
+      return true;
+    auto sourceMembers = cache.members.find(sourceRoot);
+    if (sourceMembers == cache.members.end())
+      return false;
+    for (uint64_t member : sourceMembers->second) {
+      auto strength = cache.chargeStrengthByBit.find(member);
+      if (strength == cache.chargeStrengthByBit.end())
+        continue;
+      if (comparingCapacity && capacityOf(member, strength->second) <
+                                   largestCapacity[strength->second])
+        continue;
+      uint16_t stored = storedChargeStrengths(
+          bit(context->stateValue, member), bit(context->stateUnknown, member),
+          strength->second);
+      if (sourceRoot != root)
+        stored =
+            propagateFromRemote(stored, resistiveEdges, possibleResistiveEdges);
+      chargeStrengths = combineStrengthRanges(chargeStrengths, stored);
+    }
+    return true;
+  };
+  if (auto component = cache.passComponentByRoot.find(root);
+      component != cache.passComponentByRoot.end()) {
+    const NetPassComponent &passComponent =
+        cache.passComponents.at(component->second);
+    const std::vector<uint64_t> &roots = passComponent.roots;
+    if (passComponent.paths) {
+      DriverStateReader read(context, context->nativeStateValue != nullptr,
+                             /*useSchedulePlan=*/false);
+      PathNetworkView view(cache, context, passComponent, read, query);
+      chargeStrengths = view.strengths(view.routes(view.indexOf(root)));
+      return true;
+    }
+    if (passComponent.needsDriveRecords()) {
+      DelayedSwitchNetwork network(cache, context, passComponent);
+      size_t index = network.indexOf(root);
+      chargeStrengths = network.resolve(
+          query ? network.passedOn(index) : network.arriving(index), index,
+          /*includeCharge=*/true);
+      return true;
+    }
+    auto target = std::lower_bound(roots.begin(), roots.end(), root);
+    if (target == roots.end() || *target != root ||
+        passComponent.reachableSources.size() != roots.size())
+      return false;
+    const auto &sources =
+        passComponent.reachableSources[target - roots.begin()];
+    if (comparingCapacity)
+      for (const NetPassComponent::ReachableSource &source : sources)
+        if (source.index < roots.size())
+          noteCapacities(roots[source.index], source.definiteReduction,
+                         source.possibleReduction);
+    for (const NetPassComponent::ReachableSource &source : sources)
+      if (source.index >= roots.size() ||
+          !accumulateCharges(roots[source.index], source.definiteReduction,
+                             source.possibleReduction))
+        return false;
+  } else {
+    if (comparingCapacity)
+      noteCapacities(root, 0, 0);
+    if (!accumulateCharges(root, 0, 0))
+      return false;
+  }
+  return true;
+}
+
 // `query` reads a mirror driver's contribution from its net bit: native drives
 // leave that slot stale. Queries are the strength format (IEEE 1800-2023
 // 21.2.1.4), VPI strength values and delayed MOS sources; resolution after a
@@ -4399,6 +4512,14 @@ static bool computeDrivenStrengths(const NetAliasCache &cache,
     return false;
   DriverStateReader stateBit(context, useNativeState, schedule);
   uint8_t resolution = cache.resolutionByRoot.at(root);
+  // A delayed net shows only what has arrived (or a force, 10.6.2, 28.16).
+  // For non-trireg nets this also keeps remote trireg charge hidden until the
+  // net's propagation delay has elapsed.
+  if (query && cache.isDelayedRoot(root) && resolution != 9) {
+    auto forced = forcedStrengths(cache, context, root, stateBit);
+    resolvedStrengths = forced ? *forced : heldStrengths(cache, context, root);
+    return true;
+  }
   auto component = cache.passComponentByRoot.find(root);
   resolvedStrengths = strengthBit(0);
   bool drivenZero = false, drivenOne = false;
@@ -4416,10 +4537,25 @@ static bool computeDrivenStrengths(const NetAliasCache &cache,
           ? nullptr
           : &cache.passComponents.at(component->second);
   if (pass && pass->paths) [[unlikely]] {
+    if (query && resolution == 9) {
+      if (auto forced = forcedStrengths(cache, context, root, stateBit)) {
+        resolvedStrengths = *forced;
+        return true;
+      }
+      if (cache.isDelayedRoot(root)) {
+        resolvedStrengths = heldStrengths(cache, context, root);
+        return true;
+      }
+    }
     PathNetworkView view(cache, context, *pass, stateBit, query);
     SwitchRoutes routes = view.routes(view.indexOf(root));
-    resolvedStrengths = (resolution == 9 && !query) ? view.active(routes)
-                                                    : view.strengths(routes);
+    if (resolution == 9 && query && view.active(routes) == strengthBit(0))
+      resolvedStrengths =
+          effectiveTriregStrength(cache, context, root, view.strengths(routes),
+                                  stateBit(false, root), stateBit(true, root));
+    else
+      resolvedStrengths = (resolution == 9 && !query) ? view.active(routes)
+                                                      : view.strengths(routes);
     if (!query && context->saif) {
       view.forEachSureDrive(routes,
                             [&](uint16_t strengths) { noteDrive(strengths); });
@@ -4430,6 +4566,31 @@ static bool computeDrivenStrengths(const NetAliasCache &cache,
     return true;
   }
   if (pass && pass->needsDriveRecords()) [[unlikely]] {
+    if (query && resolution == 9) {
+      if (auto forced = forcedStrengths(cache, context, root, stateBit)) {
+        resolvedStrengths = *forced;
+        return true;
+      }
+      if (cache.isDelayedRoot(root)) {
+        resolvedStrengths = heldStrengths(cache, context, root);
+        return true;
+      }
+      DelayedSwitchNetwork network(cache, context, *pass);
+      size_t index = network.indexOf(root);
+      SwitchNetView view = network.passedOn(index);
+      if (network.resolve(view, index, /*includeCharge=*/false) ==
+          strengthBit(0)) {
+        uint16_t shared = network.resolve(view, index, /*includeCharge=*/true);
+        resolvedStrengths = effectiveTriregStrength(
+            cache, context, root, shared, stateBit(false, root),
+            stateBit(true, root));
+      } else {
+        resolvedStrengths = withStoredCharge(
+            cache, context, root,
+            network.resolve(view, index, /*includeCharge=*/true));
+      }
+      return true;
+    }
     DelayedSwitchNetwork network(cache, context, *pass);
     size_t index = network.indexOf(root);
     resolvedStrengths = network.resolve(
@@ -4445,11 +4606,9 @@ static bool computeDrivenStrengths(const NetAliasCache &cache,
                                           drivenZero && drivenOne);
     return true;
   }
-  if (query && !cache.delayedSwitchRoots.empty() &&
-      cache.delayedSwitchRoots.count(root)) {
+  if (query && cache.isDelayedRoot(root)) {
     // A force takes effect at once (10.6.2).
-    auto forced =
-        pass ? std::nullopt : forcedStrengths(cache, context, root, stateBit);
+    auto forced = forcedStrengths(cache, context, root, stateBit);
     resolvedStrengths = forced ? *forced : heldStrengths(cache, context, root);
     return true;
   }
@@ -4570,7 +4729,8 @@ static uint16_t strengthsToHold(const NetAliasCache &cache,
                                 talos_rt_context *context, uint64_t root,
                                 bool useNativeState, uint16_t strengths) {
   if (!context->twoState() || cache.passComponentByRoot.count(root) ||
-      cache.delayedMosBySource.count(root))
+      cache.delayedMosBySource.count(root) ||
+      cache.driverBits.at(root).size() <= 1)
     return strengths;
   DriverStateReader stateBit(context, useNativeState,
                              /*useSchedulePlan=*/false);
@@ -4598,10 +4758,32 @@ static bool computeResolvedStrengths(const NetAliasCache &cache,
     return false;
   if (cache.chargeStrengthByBit.empty())
     return true;
+  uint8_t resolution = cache.resolutionByRoot.at(root);
   if (strengths == strengthBit(0)) {
-    if (!query && cache.resolutionByRoot.at(root) == 9)
+    if (query && cache.isDelayedRoot(root) && resolution != 9)
       return true;
-    return sharedCharge(cache, context, root, strengths, query);
+    if (!query && resolution == 9)
+      return true;
+    // PathSwitchNetwork and DelayedSwitchNetwork already include reachable
+    // charge in computeDrivenStrengths while respecting pending wire delays.
+    if (auto comp = cache.passComponentByRoot.find(root);
+        comp != cache.passComponentByRoot.end()) {
+      const NetPassComponent &pass = cache.passComponents.at(comp->second);
+      if (pass.paths || pass.needsDriveRecords())
+        return true;
+    }
+    uint16_t shared = strengthBit(0);
+    if (!sharedCharge(cache, context, root, shared, query))
+      return false;
+    if (query && resolution == 9) {
+      DriverStateReader stateBit(context, useNativeState, schedule);
+      strengths =
+          effectiveTriregStrength(cache, context, root, shared,
+                                  stateBit(false, root), stateBit(true, root));
+    } else {
+      strengths = shared;
+    }
+    return true;
   }
   // A standalone trireg (or one with no conducting switch neighbors) did not
   // run NetworkResolver; combine H/L active ranges with its local charge.
@@ -4985,18 +5167,22 @@ static bool keepsValue(const NetAliasCache &cache,
   return true;
 }
 
-static bool delaysStrengthAlone(const NetAliasCache &cache, uint64_t root) {
-  return !cache.passComponentByRoot.count(root) &&
-         !cache.delayedMosBySource.count(root);
+// Whether the nets of `root` already hold both the value and delivered
+// strength of `strengths` (so no propagation delay is needed to keep switch
+// views or routes up to date when dominated background drivers change).
+static bool keepsState(const NetAliasCache &cache,
+                       const talos_rt_context *context, uint64_t root,
+                       uint16_t strengths) {
+  return keepsValue(cache, context, root, strengths) &&
+         heldStrengths(cache, context, root) == strengths;
 }
 
 // Whether a root of NetAliasCache::delayedSwitchRoots that resolves to
 // `strengths` passes that on without its delay: if it is forced or enters
-// charge storage (IEEE 1800-2023 10.6.2, 28.16.2), if one of the nets that a
-// port joined to it has no delay, or if its value stays. IEEE 1800-2023 28.16
-// gives no delay for a change of the strength alone. A net that a switch reads
-// has none; any other net has the delay to the value (delaysStrengthAlone), so
-// that drivers that change one after the other show no strength in between.
+// charge storage (IEEE 1800-2023 10.6.2, 28.16.2), or if one of the nets that
+// a port joined to it has no delay. Every delayed net applies its own
+// transition delay to strength-only changes too (28.16), so drivers changing in
+// one step never expose an intermediate strength to %v, $monitor, or switches.
 static bool passesOnAtOnce(const NetAliasCache &cache,
                            const talos_rt_context *context, uint64_t root,
                            uint16_t strengths) {
@@ -5010,8 +5196,7 @@ static bool passesOnAtOnce(const NetAliasCache &cache,
         context->isOverridden(/*assign=*/false, member))
       return true;
   }
-  return !delaysStrengthAlone(cache, root) &&
-         keepsValue(cache, context, root, strengths);
+  return false;
 }
 
 // A new competing drive or force can return through a switch. Until
@@ -5099,11 +5284,12 @@ static bool updateDelayedSwitchNetworks(const NetAliasCache &cache,
                index && !context->overridesActive() &&
                localDriveWins(cache, context, pass, stateBit, *index, local) &&
                !runtime::resolvedBit(local).unknown &&
-               passesOnAtOnce(cache, context, pass.roots[*index], local)) {
+               (passesOnAtOnce(cache, context, pass.roots[*index], local) ||
+                keepsState(cache, context, pass.roots[*index], local))) {
       // Once the only delayed net has taken its own dominant drive, no
       // earlier sample can reach another net (28.12.1, 28.16).
       uint64_t root = pass.roots[*index];
-      context->heldSwitchStrengths[root] = local;
+      setDeliveredStrength(cache, context, root, local);
       context->switchNetViews.erase(root);
       for (uint64_t member : pass.roots)
         context->switchNetRecords.erase(member);
@@ -5132,7 +5318,8 @@ static bool updateDelayedSwitchNetworks(const NetAliasCache &cache,
               view, index, cache.resolutionByRoot.at(root) != 9);
           if (view == known ||
               (!atOnce(root) &&
-               !passesOnAtOnce(cache, context, root, resolved)))
+               !passesOnAtOnce(cache, context, root, resolved) &&
+               !keepsState(cache, context, root, resolved)))
             continue;
           known = std::move(view);
           progress = passedOn = true;
@@ -5286,7 +5473,8 @@ static bool settlePathNetwork(const NetAliasCache &cache,
                               talos_rt_context *context, NetPassComponent &pass,
                               bool &changed, bool useNativeState,
                               bool initializing,
-                              const std::vector<uint64_t> *released) {
+                              const std::vector<uint64_t> *released,
+                              bool preserveTriregs = false) {
   PathSwitchNetwork &network = *pass.paths;
   DriverStateReader read(context, useNativeState, /*useSchedulePlan=*/false);
   NetPathBatch batch;
@@ -5409,10 +5597,14 @@ static bool settlePathNetwork(const NetAliasCache &cache,
             return false;
           }
           SwitchRoutesRef &held = network.held[index];
+          bool decayRefresh =
+              preserveTriregs && network.nodes[index].resolution == 9;
+          uint16_t netStr = view.netStrengths(index, *routes);
           if ((held && *held == *routes) ||
-              !(showsAtOnce(root, initializing, released) ||
-                passesOnAtOnce(cache, context, root,
-                               view.netStrengths(index, *routes))))
+              (!decayRefresh &&
+               !(showsAtOnce(root, initializing, released) ||
+                 passesOnAtOnce(cache, context, root, netStr) ||
+                 keepsState(cache, context, root, netStr))))
             continue;
           held = std::make_shared<SwitchRoutes>(std::move(*routes));
           propagate(index, PathSwitchNetwork::none, /*passThrough=*/true);
@@ -5428,12 +5620,31 @@ static bool settlePathNetwork(const NetAliasCache &cache,
       for (uint32_t index : dirtyRoots) {
         dirtyRoot[index] = 0;
         uint64_t root = pass.roots[index];
+        if (preserveTriregs && network.nodes[index].resolution == 9) {
+          PathNetworkView view(cache, context, pass, read);
+          SwitchRoutes routes = view.routes(index);
+          if (view.active(routes) == strengthBit(0)) {
+            uint16_t eff = effectiveTriregStrength(
+                cache, context, root, view.strengths(routes),
+                bit(context->stateValue, root),
+                bit(context->stateUnknown, root));
+            if (cache.isDelayedRoot(root)) {
+              if (setDeliveredStrength(cache, context, root, eff))
+                context->noteStrengthChange();
+            } else {
+              context->noteStrengthChange();
+            }
+          }
+          continue;
+        }
         roots.push_back(root);
         if (network.hasCharge && network.nodes[index].resolution == 9)
           triregBefore.emplace_back(index, bit(context->stateValue, root),
                                     bit(context->stateUnknown, root));
       }
       dirtyRoots.clear();
+      if (roots.empty())
+        break;
       bool different = false;
       if (!resolveNetRootsFromDrivers(cache, context, std::move(roots),
                                       different, useNativeState, released,
@@ -5602,12 +5813,12 @@ static bool resolveNetRootsFromDrivers(
   auto atOnce = [&](uint64_t root) {
     return showsAtOnce(root, rootInitializing, releasedRoots);
   };
-  bool delayed = !receiversOnly && !cache.delayedSwitchRoots.empty() &&
-                 std::any_of(affectedRoots.begin(), affectedRoots.end(),
-                             [&](uint64_t root) {
-                               return cache.delayedSwitchRoots.count(root);
-                             });
-  if (delayed) {
+  bool delayedSwitch =
+      !receiversOnly && !cache.delayedSwitchRoots.empty() &&
+      std::any_of(
+          affectedRoots.begin(), affectedRoots.end(),
+          [&](uint64_t root) { return cache.delayedSwitchRoots.count(root); });
+  if (delayedSwitch) {
     if (cache.hasDelayedLoops &&
         !updateDelayedSwitchNetworks(cache, context, affectedRoots,
                                      useNativeState, atOnce))
@@ -5710,58 +5921,13 @@ static bool resolveNetRootsFromDrivers(
                                   /*useSchedulePlan=*/false, /*query=*/false,
                                   resolvedStrengths))
       return false;
-    const bool passesOnLater = delayed && cache.delayedSwitchRoots.count(root);
-    const bool onLoop =
-        passesOnLater && DelayedSwitchNetwork::find(cache, context, root);
-    const uint16_t arrivingStrengths =
-        passesOnLater ? strengthsToHold(cache, context, root, useNativeState,
-                                        resolvedStrengths)
-                      : resolvedStrengths;
-    if (passesOnLater && !onLoop &&
-        heldStrengths(cache, context, root) != arrivingStrengths &&
-        (atOnce(root) ||
-         passesOnAtOnce(cache, context, root, resolvedStrengths)))
-      context->heldSwitchStrengths[root] = arrivingStrengths;
-    const bool strengthWaits =
-        passesOnLater && delaysStrengthAlone(cache, root) &&
-        heldStrengths(cache, context, root) != arrivingStrengths;
-    if (auto outgoing = cache.delayedMosBySource.find(root);
-        outgoing != cache.delayedMosBySource.end()) {
-      uint16_t passedStrengths = resolvedStrengths;
-      if (passesOnLater) {
-        if (!computeResolvedStrengths(cache, context, root, useNativeState,
-                                      /*useSchedulePlan=*/false, /*query=*/true,
-                                      passedStrengths))
-          return false;
-      } else if (passedStrengths == strengthBit(0) && resolution == 9 &&
-                 !cache.chargeStrengthByBit.empty()) {
-        if (!sharedCharge(cache, context, root, passedStrengths,
-                          /*query=*/false))
-          return false;
-      }
-      for (uint64_t edgeKey : outgoing->second) {
-        auto edge = cache.delayedMosEdges.find(edgeKey);
-        if (edge == cache.delayedMosEdges.end())
-          return false;
-        auto control = context->delayedMosControls.find(edge->second.control);
-        if (control == context->delayedMosControls.end())
-          continue;
-        uint16_t strengths = passedStrengths;
-        if (edge->second.sourceInside != UINT32_MAX)
-          strengths =
-              insideStrengths(cache, context, edge->second, useNativeState);
-        if (!scheduleDelayedMosEdge(context, edge->second, strengths,
-                                    control->second, useNativeState))
-          return false;
-      }
-    }
     auto [resolvedValue, resolvedUnknown] =
         runtime::resolvedBit(resolvedStrengths);
     bool resolvedZ = resolvedValue && resolvedUnknown;
     bool chargeValue = false;
     bool chargeUnknown = true;
+    uint16_t chargeStrengths = strengthBit(0);
     if (resolution == 9 && resolvedZ) {
-      uint16_t chargeStrengths;
       if (!sharedCharge(cache, context, root, chargeStrengths))
         return false;
       // Only a known 0 or 1 charge survives; anything else, including no
@@ -5770,6 +5936,75 @@ static bool resolveNetRootsFromDrivers(
       chargeUnknown = charge.unknown;
       chargeValue = !charge.unknown && charge.value;
     }
+    const uint32_t delayedId = cache.delayedRootId(root);
+    const bool passesOnLater = delayedId != UINT32_MAX;
+    const bool onLoop = passesOnLater && cache.hasDelayedLoops &&
+                        DelayedSwitchNetwork::find(cache, context, root);
+    const uint16_t arrivingStrengths =
+        (resolution == 9 && resolvedZ)
+            ? effectiveTriregStrength(cache, context, root, chargeStrengths,
+                                      chargeValue,
+                                      !context->twoState() && chargeUnknown)
+            : (passesOnLater
+                   ? strengthsToHold(cache, context, root, useNativeState,
+                                     resolvedStrengths)
+                   : resolvedStrengths);
+    const bool compareStrength = passesOnLater;
+    uint16_t currentDelivered = 0;
+    if (passesOnLater) {
+      if (context->deliveredNetStrengths.size() <= delayedId)
+        context->deliveredNetStrengths.resize(cache.delayedRootsList.size(), 0);
+      uint16_t raw = context->deliveredNetStrengths[delayedId];
+      currentDelivered =
+          withStoredCharge(cache, context, root,
+                           raw != 0 ? raw : implicitNetStrength(resolution));
+      if (currentDelivered != arrivingStrengths) {
+        bool immediate = atOnce(root);
+        if (!immediate && (resolution == 9 || context->overridesActive() ||
+                           members->second.size() > 1))
+          immediate = passesOnAtOnce(cache, context, root, resolvedStrengths);
+        if (immediate) {
+          context->deliveredNetStrengths[delayedId] = arrivingStrengths;
+          currentDelivered =
+              withStoredCharge(cache, context, root, arrivingStrengths);
+          if (!rootInitializing)
+            context->noteStrengthChange();
+        }
+      }
+    }
+    if (!cache.delayedMosBySource.empty())
+      if (auto outgoing = cache.delayedMosBySource.find(root);
+          outgoing != cache.delayedMosBySource.end()) {
+        uint16_t passedStrengths = resolvedStrengths;
+        if (passesOnLater) {
+          if (!computeResolvedStrengths(cache, context, root, useNativeState,
+                                        /*useSchedulePlan=*/false,
+                                        /*query=*/true, passedStrengths))
+            return false;
+        } else if (passedStrengths == strengthBit(0) && resolution == 9 &&
+                   !cache.chargeStrengthByBit.empty()) {
+          if (!sharedCharge(cache, context, root, passedStrengths,
+                            /*query=*/false))
+            return false;
+        }
+        for (uint64_t edgeKey : outgoing->second) {
+          auto edge = cache.delayedMosEdges.find(edgeKey);
+          if (edge == cache.delayedMosEdges.end())
+            return false;
+          auto control = context->delayedMosControls.find(edge->second.control);
+          if (control == context->delayedMosControls.end())
+            continue;
+          uint16_t strengths = passedStrengths;
+          if (edge->second.sourceInside != UINT32_MAX)
+            strengths =
+                insideStrengths(cache, context, edge->second, useNativeState);
+          if (!scheduleDelayedMosEdge(context, edge->second, strengths,
+                                      control->second, useNativeState))
+            return false;
+        }
+      }
+    bool anyPending = false;
+    InertialNetPending *singlePending = nullptr;
     for (uint64_t destination : members->second) {
       const NetAliasRange *net = cache.netContaining(destination);
       if (!net)
@@ -5780,7 +6015,7 @@ static bool resolveNetRootsFromDrivers(
                               : (resolvedUnknown ? false : resolvedValue);
       if (resolution == 9 && resolvedZ) {
         publishValue = chargeValue;
-        publishUnknown = chargeUnknown;
+        publishUnknown = net->fourState && chargeUnknown;
       }
       uint64_t mask = uint64_t{1} << (destination % 64);
       bool forced = destination / 64 < context->forceMask.size() &&
@@ -5807,62 +6042,61 @@ static bool resolveNetRootsFromDrivers(
       bool revealed = releasedRoots && !(resolution == 9 && resolvedZ) &&
                       std::binary_search(releasedRoots->begin(),
                                          releasedRoots->end(), root);
-      if (delays && !rootInitializing && !revealed) {
+      if (delays && !rootInitializing && !revealed && !forced && !assigned) {
         const auto *dynamic = cache.dynamicDelays.get();
         const auto *evaluator = dynamic ? dynamic->forRoot(root) : nullptr;
+        auto evalDelay = [&](const std::array<uint64_t, 3> &defaults)
+            -> const std::array<uint64_t, 3> * {
+          return evaluator ? sampleDelay(*evaluator, defaults) : &defaults;
+        };
+        InertialNetPending *livePending = nullptr;
         if (resolution == 9 && resolvedZ) {
           // Charge sharing takes effect on entry to the capacitive state;
           // decay is a later transition from that shared value to x.
           publications.push_back(publication);
-          bool decay = !forced && !assigned && !publishUnknown;
-          const auto *times = &*delays;
-          if (decay && evaluator) {
-            auto pending = context->inertialNetPending.find(destination);
-            if (pending != context->inertialNetPending.end() &&
-                pending->second.chargeDecay)
-              continue;
-            times = sampleDelay(*evaluator, *times);
-            if (!times)
-              return false;
-          }
-          if (decay && (*times)[2] != UINT64_MAX) {
+          bool decay = !publishUnknown;
+          if (decay && ((*delays)[2] != UINT64_MAX || evaluator)) {
+            uint16_t decayStrengths =
+                ownTriregCharge(cache, root, false, !context->twoState());
             // Two states hold the x of the lost charge as 0.
-            if (!scheduleNetBit(context, root, destination, false,
-                                !context->twoState(), *times, resolution,
-                                NetChange::ChargeDecay))
+            if (!scheduleNetBit(context, root, destination, publishValue,
+                                publishUnknown, false, !context->twoState(),
+                                false, true, decayStrengths, currentDelivered,
+                                delayedId, /*compareStrength=*/false, *delays,
+                                resolution, /*chargeDecay=*/true, evalDelay,
+                                &livePending))
               return false;
           } else {
             cancelNetBit(context, destination);
           }
         } else {
-          const auto *times = &*delays;
-          if (evaluator &&
-              (strengthWaits || publication.oldValue != publication.value ||
-               publication.oldUnknown != publication.unknown)) {
-            auto pending = context->inertialNetPending.find(destination);
-            if (pending != context->inertialNetPending.end() &&
-                pending->second.value == publishValue &&
-                pending->second.unknown == publishUnknown &&
-                !pending->second.chargeDecay)
-              continue;
-            times = sampleDelay(*evaluator, *times);
-            if (!times)
-              return false;
-          }
-          if (!scheduleNetBit(context, root, destination, publishValue,
-                              publishUnknown, *times, resolution,
-                              strengthWaits ? NetChange::Strength
-                                            : NetChange::Drive))
+          // Select rise/fall/turn-off/x delay from the resolved four-state
+          // value even under --two-state (IEEE 1800-2023 28.16 Table 28-9).
+          if (!scheduleNetBit(context, root, destination,
+                              bit(context->stateValue, destination),
+                              bit(context->stateUnknown, destination),
+                              publishValue, publishUnknown, resolvedValue,
+                              resolvedUnknown, arrivingStrengths,
+                              currentDelivered, delayedId, compareStrength,
+                              *delays, resolution, /*chargeDecay=*/false,
+                              evalDelay, &livePending))
             return false;
         }
+        if (livePending) {
+          anyPending = true;
+          singlePending = livePending;
+        }
       } else {
-        // A change that waits is from before the drivers had this value.
-        if (revealed && context->inertialNetPending.count(destination))
+        // A change that waits is from before a force or release.
+        if ((revealed || forced || assigned) &&
+            !context->inertialNetPending.empty() &&
+            context->inertialNetPending.count(destination))
           cancelNetBit(context, destination);
         publications.push_back(publication);
       }
     }
-    if (passesOnLater && !context->inertialNetPending.empty()) {
+    if (passesOnLater && anyPending && !(resolution == 9 && resolvedZ) &&
+        !cache.passComponentByRoot.empty()) {
       SwitchRoutesRef routes =
           routesOfNetwork(cache, context, root, useNativeState);
       if (context->schedulerStatus != TALOS_RT_OK)
@@ -5872,25 +6106,32 @@ static bool resolveNetRootsFromDrivers(
         auto network = DelayedSwitchNetwork::find(cache, context, root);
         view = network->arriving(network->indexOf(root));
       }
-      for (uint64_t destination : members->second)
-        if (auto pending = context->inertialNetPending.find(destination);
-            pending != context->inertialNetPending.end()) {
-          pending->second.switchView = view;
-          pending->second.routes = routes;
-          pending->second.switchStrengths = arrivingStrengths;
-          // Until this drive arrives nothing else in a single-source
-          // component can change. A control change supplies all its roots.
-          if (root == soleChange && !onLoop && !pending->second.chargeDecay &&
-              root == affectedRoots.front() && members->second.size() == 1 &&
-              !cache.chargeStrengthByBit.count(destination)) {
-            auto component = cache.passComponentByRoot.find(root);
-            if (component != cache.passComponentByRoot.end()) {
-              auto &pass = cache.passComponents.at(component->second);
-              if (pass.singleDelayedSource || pass.drivenBoundary)
-                return finishDelays();
+      if (routes || !view.empty()) {
+        if (members->second.size() == 1 && singlePending) {
+          singlePending->switchView = std::move(view);
+          singlePending->routes = std::move(routes);
+        } else {
+          for (uint64_t destination : members->second)
+            if (auto pending = context->inertialNetPending.find(destination);
+                pending != context->inertialNetPending.end()) {
+              pending->second.switchView = view;
+              pending->second.routes = routes;
             }
-          }
         }
+      }
+      // Until this drive arrives nothing else in a single-source
+      // component can change. A control change supplies all its roots.
+      if (root == soleChange && !onLoop && singlePending &&
+          !singlePending->chargeDecay && root == affectedRoots.front() &&
+          members->second.size() == 1 &&
+          !cache.chargeStrengthByBit.count(members->second.front())) {
+        auto component = cache.passComponentByRoot.find(root);
+        if (component != cache.passComponentByRoot.end()) {
+          auto &pass = cache.passComponents.at(component->second);
+          if (pass.singleDelayedSource || pass.drivenBoundary)
+            return finishDelays();
+        }
+      }
     }
   }
   if (publications.empty())
@@ -5902,12 +6143,152 @@ static bool resolveNetRootsFromDrivers(
 
 bool passOnDelayedNets(const NetAliasCache &cache, talos_rt_context *context,
                        const std::vector<NetPublication> &publications,
+                       const std::vector<DelayedNetDelivery> &deliveries,
                        bool &changed) {
-  std::vector<uint64_t> roots;
+  const bool useNativeState = context->nativeStateValue != nullptr;
+  std::vector<uint64_t> decayRoots, normalRoots;
+  for (const DelayedNetDelivery &delivery : deliveries) {
+    if (!cache.delayedSwitchRoots.count(delivery.root))
+      continue;
+    if (delivery.chargeDecay)
+      decayRoots.push_back(delivery.root);
+    else
+      normalRoots.push_back(delivery.root);
+  }
+  auto dedup = [](std::vector<uint64_t> &list) {
+    if (list.size() <= 1)
+      return;
+    std::sort(list.begin(), list.end());
+    list.erase(std::unique(list.begin(), list.end()), list.end());
+  };
+  dedup(decayRoots);
   for (const NetPublication &publication : publications) {
     uint64_t root = cache.rootByBit.at(publication.destination);
     if (!cache.delayedSwitchRoots.count(root))
       continue;
+    if (!decayRoots.empty() &&
+        std::binary_search(decayRoots.begin(), decayRoots.end(), root))
+      continue;
+    normalRoots.push_back(root);
+  }
+  dedup(normalRoots);
+
+  if (!decayRoots.empty()) {
+    // IEEE 1800-2023 6.6.4.1, 6.6.4.2: when one trireg decays in a switch
+    // network, only that trireg becomes X; joined triregs keep their stored
+    // values, and non-trireg nets take whatever shared charge remains.
+    if (cache.hasDelayedLoops) {
+      std::vector<uint64_t> networkFirsts;
+      for (uint64_t root : decayRoots) {
+        auto where = cache.passComponentByRoot.find(root);
+        if (where == cache.passComponentByRoot.end())
+          continue;
+        const auto &pass = cache.passComponents.at(where->second);
+        if (!pass.paths && pass.hasDelayedLoop && !pass.singleDelayedSource)
+          networkFirsts.push_back(pass.roots.front());
+      }
+      dedup(networkFirsts);
+      if (!networkFirsts.empty() &&
+          !updateDelayedSwitchNetworks(cache, context, networkFirsts,
+                                       useNativeState,
+                                       [](uint64_t) { return false; }))
+        return false;
+    }
+    std::vector<uint64_t> decayReceivers;
+    std::vector<uint64_t> decayPathComponents;
+    std::unordered_set<uint64_t> refreshedTriregs;
+    for (uint64_t root : decayRoots) {
+      if (!cache.delayedMosBySource.empty())
+        if (auto outgoing = cache.delayedMosBySource.find(root);
+            outgoing != cache.delayedMosBySource.end()) {
+          uint16_t passedStrengths = 0;
+          if (!computeResolvedStrengths(cache, context, root, useNativeState,
+                                        /*useSchedulePlan=*/false,
+                                        /*query=*/true, passedStrengths))
+            return false;
+          for (uint64_t edgeKey : outgoing->second) {
+            auto edge = cache.delayedMosEdges.find(edgeKey);
+            if (edge == cache.delayedMosEdges.end())
+              return false;
+            auto control =
+                context->delayedMosControls.find(edge->second.control);
+            if (control == context->delayedMosControls.end())
+              continue;
+            uint16_t strengths = passedStrengths;
+            if (edge->second.sourceInside != UINT32_MAX)
+              strengths =
+                  insideStrengths(cache, context, edge->second, useNativeState);
+            if (!scheduleDelayedMosEdge(context, edge->second, strengths,
+                                        control->second, useNativeState))
+              return false;
+          }
+        }
+      auto where = cache.passComponentByRoot.find(root);
+      if (where == cache.passComponentByRoot.end())
+        continue;
+      auto &pass = context->netAliases.passComponents.at(where->second);
+      auto index =
+          std::lower_bound(pass.roots.begin(), pass.roots.end(), root) -
+          pass.roots.begin();
+      if (pass.paths) {
+        pass.paths->dirtySeeds.push_back({static_cast<uint32_t>(index),
+                                          PathSwitchNetwork::none,
+                                          /*passThrough=*/true});
+        pass.paths->explicitSeed = true;
+        decayPathComponents.push_back(where->second);
+        continue;
+      }
+      bool conductsOut = pass.conductsOut[index] != 0;
+      for (uint64_t memberRoot : pass.roots) {
+        if (cache.resolutionByRoot.at(memberRoot) == 9) {
+          if (!refreshedTriregs.insert(memberRoot).second)
+            continue;
+          uint16_t active = strengthBit(0);
+          if (memberRoot != root &&
+              !computeDrivenStrengths(cache, context, memberRoot,
+                                      useNativeState, /*useSchedulePlan=*/false,
+                                      /*query=*/false, active))
+            return false;
+          if (active == strengthBit(0)) {
+            uint16_t shared = strengthBit(0);
+            if (!sharedCharge(cache, context, memberRoot, shared))
+              return false;
+            uint16_t eff =
+                effectiveTriregStrength(cache, context, memberRoot, shared,
+                                        bit(context->stateValue, memberRoot),
+                                        bit(context->stateUnknown, memberRoot));
+            if (cache.isDelayedRoot(memberRoot)) {
+              if (setDeliveredStrength(cache, context, memberRoot, eff))
+                context->noteStrengthChange();
+            } else {
+              context->noteStrengthChange();
+            }
+          }
+        } else if (conductsOut) {
+          decayReceivers.push_back(memberRoot);
+        }
+      }
+    }
+    dedup(decayReceivers);
+    if (!decayReceivers.empty() &&
+        !resolveNetRootsFromDrivers(cache, context, std::move(decayReceivers),
+                                    changed, useNativeState, nullptr,
+                                    /*receiversOnly=*/true,
+                                    /*pathsUpdated=*/false,
+                                    /*initializing=*/false,
+                                    /*expandRoots=*/false))
+      return false;
+    dedup(decayPathComponents);
+    for (uint64_t component : decayPathComponents)
+      if (!settlePathNetwork(cache, context,
+                             context->netAliases.passComponents.at(component),
+                             changed, useNativeState, /*initializing=*/false,
+                             nullptr, /*preserveTriregs=*/true))
+        return false;
+  }
+
+  std::vector<uint64_t> roots;
+  for (uint64_t root : normalRoots) {
     // A later control change will use the newly held value. Until then
     // a nonconducting switch cannot propagate it (28.8).
     if (!cache.delayedMosBySource.count(root)) {
@@ -5922,19 +6303,19 @@ bool passOnDelayedNets(const NetAliasCache &cache, talos_rt_context *context,
       // At the only delay of this component the new value is already
       // installed. Just its receivers need to resolve again (28.16).
       if ((pass.drivenBoundary || pass.singleDelayedSource) && roots.empty() &&
-          publications.size() == 1 && context->netDepositHolds.empty()) {
+          normalRoots.size() == 1 && decayRoots.empty() &&
+          context->netDepositHolds.empty()) {
         roots = pass.roots;
         roots.erase(roots.begin() + index);
-        return resolveNetRootsFromDrivers(
-            cache, context, std::move(roots), changed,
-            context->nativeStateValue != nullptr, nullptr, true);
+        return resolveNetRootsFromDrivers(cache, context, std::move(roots),
+                                          changed, useNativeState, nullptr,
+                                          true);
       }
     }
     roots.push_back(root);
   }
-  return roots.empty() ||
-         resolveNetRoots(cache, context, std::move(roots), changed,
-                         context->nativeStateValue != nullptr);
+  return roots.empty() || resolveNetRoots(cache, context, std::move(roots),
+                                          changed, useNativeState);
 }
 
 // Resolving a root from its drivers ends any deposit hold on it.
@@ -7109,25 +7490,32 @@ static bool resolveInitialDriverNets(const Image &image,
 using namespace talos::designbytecode;
 
 bool holdInitialNetStrengths(talos_rt_context *context) {
-  if (!context->showsNetStrengths())
+  if (!context || !context->designBytecodeImageValidated)
     return true;
   NetAliasCache *cache =
       getNetAliasCache(context->designBytecodeImage, context);
   if (!cache)
     return false;
-  for (uint64_t root : cache->delayedSwitchRoots) {
+  if (cache->delayedRootsList.empty())
+    return true;
+  if (context->deliveredNetStrengths.size() < cache->delayedRootsList.size())
+    context->deliveredNetStrengths.resize(cache->delayedRootsList.size(), 0);
+  const bool useNativeState = context->nativeStateValue != nullptr;
+  for (size_t id = 0; id != cache->delayedRootsList.size(); ++id) {
+    uint64_t root = cache->delayedRootsList[id];
     if (cache->passComponentByRoot.count(root) ||
-        context->heldSwitchStrengths.count(root))
+        context->deliveredNetStrengths[id] != 0 ||
+        (!context->inertialNetPending.empty() &&
+         context->inertialNetPending.count(root)))
       continue;
     uint16_t strengths;
-    if (!computeResolvedStrengths(*cache, context, root,
-                                  /*useNativeState=*/true,
+    if (!computeResolvedStrengths(*cache, context, root, useNativeState,
                                   /*useSchedulePlan=*/false, /*query=*/false,
                                   strengths))
       return false;
     if (keepsValue(*cache, context, root, strengths))
-      context->heldSwitchStrengths[root] = strengthsToHold(
-          *cache, context, root, /*useNativeState=*/true, strengths);
+      context->deliveredNetStrengths[id] =
+          strengthsToHold(*cache, context, root, useNativeState, strengths);
   }
   return true;
 }
@@ -7294,12 +7682,14 @@ designNetStrength(talos_rt_context *context, uint64_t netHandle,
       if (auto charge = cache->chargeStrengthByBit.find(absolute);
           charge != cache->chargeStrengthByBit.end()) {
         DriverStateReader stateBit(context, useNativeState, schedule);
-        *outStrengths = storedChargeStrengths(stateBit(false, absolute),
-                                              stateBit(true, absolute),
-                                              charge->second);
+        uint16_t shared = strengthBit(0);
         if (cache->passComponentByRoot.count(root->second) &&
-            !sharedCharge(*cache, context, root->second, *outStrengths))
+            !sharedCharge(*cache, context, root->second, shared,
+                          /*query=*/true))
           return TALOS_RT_INVALID_HANDLE;
+        *outStrengths = effectiveTriregStrength(
+            *cache, context, root->second, shared, stateBit(false, absolute),
+            stateBit(true, absolute));
       }
     return TALOS_RT_OK;
   }

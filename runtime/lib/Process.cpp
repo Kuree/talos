@@ -8880,6 +8880,8 @@ talos_rt_status runScheduler(talos_rt_context *context,
           return clockingStatus;
         std::vector<talos::designbytecode::NetPublication>
             delayedNetPublications;
+        std::vector<talos::designbytecode::DelayedNetDelivery>
+            delayedNetDeliveries;
         uint64_t delayedNetGroup = UINT64_MAX;
         uint64_t delayedNetDueTime = UINT64_MAX;
         std::shared_ptr<const SAIFCause> delayedNetCause;
@@ -8907,7 +8909,7 @@ talos_rt_status runScheduler(talos_rt_context *context,
             context->schedulerStatus = TALOS_RT_INVALID_DESIGN;
             return false;
           }
-          if (delayedNetPublications.empty()) {
+          if (delayedNetPublications.empty() && delayedNetDeliveries.empty()) {
             delayedNetGroup = UINT64_MAX;
             delayedNetDueTime = UINT64_MAX;
             return flushSnapshots();
@@ -8918,14 +8920,17 @@ talos_rt_status runScheduler(talos_rt_context *context,
           // Cancellation must leave the draining FIFO's indices intact.
           NativeNBAUpdateScope updateScope(*context);
           auto publications = std::move(delayedNetPublications);
+          auto deliveries = std::move(delayedNetDeliveries);
           publicationFlushed = true;
           delayedNetPublications.clear();
+          delayedNetDeliveries.clear();
           delayedNetGroup = UINT64_MAX;
           delayedNetDueTime = UINT64_MAX;
           auto *cache = talos::designbytecode::getNetAliasCache(
               context->designBytecodeImage, context);
-          if (!cache || !talos::designbytecode::publishNetBits(
-                            context, *cache, publications, changed)) {
+          if (!cache || (!publications.empty() &&
+                         !talos::designbytecode::publishNetBits(
+                             context, *cache, publications, changed))) {
             if (context->schedulerStatus == TALOS_RT_OK)
               context->schedulerStatus = TALOS_RT_INVALID_HANDLE;
             return false;
@@ -8934,7 +8939,7 @@ talos_rt_status runScheduler(talos_rt_context *context,
             if (!flushSnapshots())
               return false;
             if (!talos::designbytecode::passOnDelayedNets(
-                    *cache, context, publications, changed)) {
+                    *cache, context, publications, deliveries, changed)) {
               if (context->schedulerStatus == TALOS_RT_OK)
                 context->schedulerStatus = TALOS_RT_INVALID_HANDLE;
               return false;
@@ -9582,20 +9587,44 @@ talos_rt_status runScheduler(talos_rt_context *context,
             auto pending =
                 context->inertialNetPending.find(update.inertialNetBit);
             if (pending != context->inertialNetPending.end() &&
-                pending->second.value == (update.inlineValue != 0) &&
-                pending->second.unknown == (update.inlineUnknown != 0) &&
-                pending->second.chargeDecay == update.inertialNetChargeDecay) {
+                (pending->second.sequence != 0
+                     ? pending->second.sequence == update.sequence
+                     : (pending->second.value == (update.inlineValue != 0) &&
+                        pending->second.unknown ==
+                            (update.inlineUnknown != 0) &&
+                        pending->second.chargeDecay ==
+                            update.inertialNetChargeDecay))) {
               if (pending->second.routes)
                 holdSwitchRoutes(context, update.inertialNetGroup,
                                  std::move(pending->second.routes));
               else if (!pending->second.switchView.empty())
                 context->switchNetViews[update.inertialNetGroup] =
                     std::move(pending->second.switchView);
-              else if (pending->second.switchStrengths) {
-                context->heldSwitchStrengths[update.inertialNetGroup] =
-                    pending->second.switchStrengths;
-                context->noteStrengthChange();
+              if (pending->second.switchStrengths) {
+                uint32_t id = pending->second.delayedRootId;
+                if (id < context->deliveredNetStrengths.size()) {
+                  uint16_t &slot = context->deliveredNetStrengths[id];
+                  if (slot != pending->second.switchStrengths) {
+                    slot = pending->second.switchStrengths;
+                    context->noteStrengthChange();
+                  }
+                } else {
+                  talos::designbytecode::setDeliveredNetStrength(
+                      context, update.inertialNetGroup,
+                      pending->second.switchStrengths);
+                }
               }
+              if (context->netAliases.execution == context->execution &&
+                  !context->netAliases.delayedSwitchRoots.empty() &&
+                  context->netAliases.delayedSwitchRoots.count(
+                      update.inertialNetGroup) &&
+                  (delayedNetDeliveries.empty() ||
+                   delayedNetDeliveries.back().root !=
+                       update.inertialNetGroup ||
+                   delayedNetDeliveries.back().chargeDecay !=
+                       update.inertialNetChargeDecay))
+                delayedNetDeliveries.push_back(
+                    {update.inertialNetGroup, update.inertialNetChargeDecay});
               context->inertialNetPending.erase(pending);
             }
           }
@@ -9765,7 +9794,8 @@ talos_rt_status runScheduler(talos_rt_context *context,
           }
           for (;; ++index) {
             if (index == context->scheduledNBAs.size()) {
-              if (delayedNetPublications.empty())
+              if (delayedNetPublications.empty() &&
+                  delayedNetDeliveries.empty())
                 break;
               if (!flushDelayedNetPublications())
                 return context->schedulerStatus;
@@ -9923,7 +9953,8 @@ talos_rt_status runScheduler(talos_rt_context *context,
                                   passSequence),
                          designSequence));
             if (sequence == UINT64_MAX) {
-              bool hadDelayedPublications = !delayedNetPublications.empty();
+              bool hadDelayedPublications = !delayedNetPublications.empty() ||
+                                            !delayedNetDeliveries.empty();
               if (!flushDelayedNetPublications())
                 return context->schedulerStatus;
               if (hadDelayedPublications)
@@ -10563,9 +10594,12 @@ static talos_rt_status executeSelectedDescriptor(
                                            kNativeLogicalProcessTag | token,
                                            scheduled.programOwner);
         if (scheduled.rootProcess) {
-          if (tier == TALOS_RT_TIER_NATIVE &&
-              !importNativeRootInitializerPlanesUnlocked(context))
+          if (tier == TALOS_RT_TIER_NATIVE) {
+            if (!importNativeRootInitializerPlanesUnlocked(context))
+              return TALOS_RT_LAYOUT_MISMATCH;
+          } else if (!holdInitialNetStrengths(context)) {
             return TALOS_RT_LAYOUT_MISMATCH;
+          }
           talos_rt_program_seal_unlocked(context);
           if (talos_rt_status status =
                   armStartedNativeAOTActorsUnlocked(context);

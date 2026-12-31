@@ -100,6 +100,6 @@ module attributes {
 // CHECK-NEXT: object name=top.logic_vector kind=2 vpi_kind=48 {{.*}} width=8
 // CHECK-NEXT: object name=top.packed_record_net kind=3 vpi_kind=693 {{.*}} width=2
 // CHECK-NEXT: object name=top.packed_record_value kind=2 vpi_kind=623 {{.*}} width=2
-// CHECK-NEXT: object name=top.packed_union_net kind=3 vpi_kind=525 {{.*}} width=2
+// CHECK-NEXT: object name=top.packed_union_net kind=3 vpi_kind=693 {{.*}} width=2
 // CHECK-NEXT: object name=top.real_value kind=2 vpi_kind=47 {{.*}} width=64
 // CHECK-NEXT: object name=top.shortreal_value kind=2 vpi_kind=613 {{.*}} width=32 {{.*}} type_kind=1 type_flags=0x0

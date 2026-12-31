@@ -228,6 +228,7 @@ bool vpi::isIndexedPackedArrayMember(const __vpiHandle *handle,
   switch (objectType) {
   case vpiEnumNet:
   case vpiStructNet:
+  case vpiUnionNet:
   case vpiPackedArrayNet:
   case vpiStructVar:
   case vpiUnionVar:
