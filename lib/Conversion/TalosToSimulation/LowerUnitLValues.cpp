@@ -341,6 +341,9 @@ static bool selectsFromConcatenation(Operation *expression) {
 
 FailureOr<UnitLowering::CapturedLValue>
 UnitLowering::captureLValue(Operation *destination, Location location) {
+  if (failed(runIndexCalls(destination)))
+    return failure();
+  llvm::SaveAndRestore selected(capturedSelect, destination);
   CapturedLValue captured;
   captured.semanticNode = destination;
   FailureOr<Type> destinationType = getNormalizedSemanticType(destination);

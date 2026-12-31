@@ -69,6 +69,9 @@ inline constexpr ::mlir::StringLiteral foldedConstantAttrName =
 /// The two-state importer writes it, so the spelling is fixed there as well.
 inline constexpr ::mlir::StringLiteral elaboratedConstantAttrName =
     "elaborated_constant";
+/// Mark of a constant index of a select whose functions do more than return the
+/// value, so that each evaluation of the select calls them.
+inline constexpr ::mlir::StringLiteral runsCallsAttrName = "runs_calls";
 /// Mark of a conversion of a signed operand to the unsigned type of the
 /// expression around it, which extends the operand with zeros (IEEE 1800-2023
 /// 11.8.2). Written by the Slang importer, so the spelling is fixed there as

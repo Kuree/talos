@@ -24,6 +24,7 @@
 #include "PrepareExpressions.h"
 #include "PrepareTopology.h"
 #include "PrepareValidation.h"
+#include "RepeatedValue.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Simulation/SimulationVPI.h"
 #include "talos/Dialect/UPF/UPFOps.h"
@@ -93,6 +94,38 @@ static bool isSelectIndexOperand(Operation *operand) {
     return false;
   SmallVector<Operation *> children = getChildren(parent);
   return children.size() == 3 && children[1] == operand;
+}
+
+/// Whether the simulation evaluates `expression`, so that what the functions in
+/// it do shows. Elaboration evaluates an index that has to be constant, in the
+/// target of a continuous assignment or force (IEEE 1800-2023 10.2, 10.6.2).
+/// Functions in assertions, constraints and covergroups have no other effects
+/// (16.6, 18.5.11, 19.5). An index in a port connection or an event control
+/// also keeps its elaboration value, without the calls.
+static bool isEvaluatedAtRunTime(Operation *expression) {
+  bool isTarget = false;
+  for (Operation *op = expression, *parent = op->getParentOp(); parent;
+       op = parent, parent = parent->getParentOp()) {
+    if (isa<semantic::SVContinuousAssignSymbolOp,
+            semantic::SVProceduralAssignStatementOp>(parent))
+      return !isTarget;
+    if (isa<semantic::SVProceduralDeassignStatementOp>(parent))
+      return false;
+    if (isa<semantic::SVVariableSymbolOp, semantic::SVClassPropertySymbolOp,
+            semantic::SVFormalArgumentSymbolOp>(parent))
+      return true;
+    if (auto assignment = dyn_cast<semantic::SVAssignmentExpressionOp>(parent))
+      isTarget |=
+          getChildren(assignment)[assignment.getHasTimingControl() ? 1 : 0] ==
+          op;
+    StringRef name = parent->getName().getStringRef();
+    if (name.starts_with("talos.sv.statement."))
+      return true;
+    if (!name.starts_with("talos.sv.expression.") &&
+        !isa<semantic::SVDelayControlOp>(parent))
+      return false;
+  }
+  return false;
 }
 
 /// Whether the two-state value of `expression` can differ from its
@@ -790,6 +823,32 @@ void SemanticInventory::run() {
                             "talos.sv.expression.");
   };
 
+  const llvm::StringMap<DescriptorInfo> noDescriptors;
+  RepeatedValue repeated(validated.symbols, noDescriptors,
+                         /*waitsForCallees=*/false);
+  auto isUserCall = [](Operation *operation) {
+    auto call = dyn_cast<semantic::SVCallExpressionOp>(operation);
+    return call && !call.getIsSystemCall();
+  };
+  // Whether a user function that `expression` calls satisfies `test`.
+  auto anyUserCall =
+      [&](Operation *expression,
+          llvm::function_ref<bool(semantic::SVCallExpressionOp)> test) {
+        return expression
+            ->walk([&](semantic::SVCallExpressionOp call) {
+              return !call.getIsSystemCall() && test(call)
+                         ? WalkResult::interrupt()
+                         : WalkResult::advance();
+            })
+            .wasInterrupted();
+      };
+  auto readsEarlierState = [&](semantic::SVCallExpressionOp call) {
+    return repeated.readsEarlierState(call);
+  };
+  auto hasOtherEffect = [&](semantic::SVCallExpressionOp call) {
+    return !repeated.holdsForArguments(call);
+  };
+
   // Freeze call-specific frontend facts while the whole elaborated inventory
   // is still available. This walk already visits every operation for
   // `$dumpports`, so repairing an affected expression chain below adds no
@@ -856,10 +915,17 @@ void SemanticInventory::run() {
     // constant expression (11.2.1), which makes its select a static prefix
     // (11.5.3), so it keeps the elaboration value. A two-state compile keeps
     // it as it keeps a parameter's, when only the calls made the frontend
-    // withhold the fold.
+    // withhold the fold. A function that prints, for example, still runs
+    // whenever the simulation evaluates the select, and one that counts its
+    // calls returns another value then.
     if (!staleFold && isSemanticExpression(operation) &&
         isSelectIndexOperand(operation)) {
-      if (callFold && operation->hasAttr(foldedConstantAttrName))
+      bool runsCalls = (callFold || isUserCall(operation)) &&
+                       isEvaluatedAtRunTime(operation) &&
+                       anyUserCall(operation, hasOtherEffect);
+      if (runsCalls && anyUserCall(operation, readsEarlierState))
+        callFold = true;
+      else if (callFold && operation->hasAttr(foldedConstantAttrName))
         callFold = false;
       else if (auto elaborated = operation->getAttrOfType<StringAttr>(
                    elaboratedConstantAttrName);
@@ -867,6 +933,12 @@ void SemanticInventory::run() {
                differsOnlyThroughCalls(operation)) {
         operation->setAttr(foldedConstantAttrName, elaborated);
         callFold = false;
+      }
+      if (runsCalls && operation->hasAttr(foldedConstantAttrName) &&
+          !callFold) {
+        operation->setAttr(runsCallsAttrName, UnitAttr::get(context));
+        // A select of a parameter is not a constant then.
+        callFoldExpressions.insert(operation->getParentOp());
       }
     }
     if ((staleFold || callFold) && isSemanticExpression(operation)) {

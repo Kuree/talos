@@ -4782,6 +4782,10 @@ FailureOr<Value> UnitLowering::lowerStaticNetRead(Operation *op) {
   Value net = values.lookup(*path);
   if (!net || !isa<sim::NetType>(net.getType()))
     return Value{};
+  // The caller runs those of `op`.
+  for (Operation *select : ArrayRef(chain).drop_front())
+    if (failed(runIndexCalls(select)))
+      return failure();
   FailureOr<Value> view = lowerNetView(
       net, llvm::to_vector(llvm::reverse(chain)), getSemanticLocation(op));
   if (failed(view) || !*view)
@@ -6824,7 +6828,20 @@ FailureOr<Value> UnitLowering::lowerSequentialContainerIndex(
   return toContainerIndex(*lowered, isSignedNode(index), location);
 }
 
+LogicalResult UnitLowering::runIndexCalls(Operation *select) {
+  if (select == capturedSelect ||
+      !isa<semantic::SVElementSelectExpressionOp,
+           semantic::SVRangeSelectExpressionOp>(select))
+    return success();
+  Operation *index = getChildren(select)[1];
+  if (!index->hasAttr(runsCallsAttrName) || expressionCaptures.contains(index))
+    return success();
+  return lowerExpression(index);
+}
+
 FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
+  if (failed(runIndexCalls(op)))
+    return failure();
   bool recordsWindow = !lvalue && recordStaticReadWindow(op);
   SmallVector<Operation *> plannedOperands;
   if (!lvalue && !recordsWindow && !selectionRecordsReadWindow &&

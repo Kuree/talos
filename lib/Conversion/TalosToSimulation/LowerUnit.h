@@ -385,6 +385,9 @@ private:
   ::mlir::FailureOr<::mlir::Value> lowerNewArray(::mlir::Operation *op);
   ::mlir::FailureOr<::mlir::Value> lowerSelection(::mlir::Operation *op,
                                                   bool lvalue);
+  /// Calls the functions in the constant indices of `select` that do more than
+  /// return a value (IEEE 1800-2023 13.4).
+  ::mlir::LogicalResult runIndexCalls(::mlir::Operation *select);
   /// Lower one dynamic-array or queue index. Queue `$` expressions observe
   /// `container`'s current last index for reads and captured lvalues alike.
   ::mlir::FailureOr<::mlir::Value> lowerSequentialContainerIndex(
@@ -2189,6 +2192,8 @@ private:
   /// The base an lvalue select was already captured from, which lowering the
   /// select uses instead of evaluating the base again.
   ::llvm::DenseMap<::mlir::Operation *, ::mlir::Value> capturedSelectionBases;
+  /// The write target whose own index calls have run.
+  ::mlir::Operation *capturedSelect = nullptr;
   ::llvm::StringMap<uint64_t> descriptorIDs;
   ::llvm::DenseMap<uint64_t, ::mlir::Value> nodeLvalues;
   bool deferDriverResolution = false;
