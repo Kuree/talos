@@ -2685,7 +2685,9 @@ private:
       bool formalSigned;
       bool destinationSigned;
     };
-    ::mlir::SmallVector<CopyOut> copyOuts;
+    // Without inline elements: on Windows a CopyOut is larger than SmallVector
+    // allows for its default.
+    ::mlir::SmallVector<CopyOut, 0> copyOuts;
   };
   ::mlir::LogicalResult
   copyRandSequenceOutputs(RandSequenceProductionReturn &production,

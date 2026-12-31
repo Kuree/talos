@@ -7901,8 +7901,10 @@ LogicalResult UnitLowering::writeHighZDriver(
       builder.getIntegerAttr(type, APInt::getAllOnes(type.getWidth()));
   Value highZ = sim::SimLogicConstantOp::create(builder, location, logicType,
                                                 planes, planes);
+  Value drives = toLogic(mask);
+  Value level = toLogic(*scalar);
   Value transition = sim::SimLogicBitwiseMuxOp::create(
-      builder, location, logicType, toLogic(mask), highZ, toLogic(*scalar));
+      builder, location, logicType, drives, highZ, level);
   return scheduleHighZDriver(targets, values, transition, *delays, location);
 }
 

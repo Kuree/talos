@@ -833,9 +833,9 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
     // Neither arm is read if the condition has an error.
     yes = guardOr(*falseGuard, safeValues[1].isDefined());
     no = guardOr(*trueGuard, safeValues[2].isDefined());
-    defined =
-        guardAnd(safeValues[0].isDefined(),
-                 guardOr(guardNot(safeValues[0].valid), guardAnd(yes, no)));
+    Value invalid = guardNot(safeValues[0].valid);
+    Value arms = guardAnd(yes, no);
+    defined = guardAnd(safeValues[0].isDefined(), guardOr(invalid, arms));
     yes = guardAnd(yesEnabled, safeValues[1].random);
     no = guardAnd(noEnabled, safeValues[2].random);
     random = guardAnd(valid, guardOr(safeValues[0].random, guardOr(yes, no)));

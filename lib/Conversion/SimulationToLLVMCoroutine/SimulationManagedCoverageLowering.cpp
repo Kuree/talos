@@ -1182,29 +1182,20 @@ public:
     for (size_t i = 0; i != inputCount; ++i) {
       if (adaptor.getInputs()[i].size() != 1)
         return failure();
-      LLVM::StoreOp::create(
-          rewriter, location, adaptor.getInputs()[i].front(),
-          byteGEP(rewriter, location, inputHandles, i * sizeof(uint64_t)),
-          alignof(uint64_t));
-      LLVM::StoreOp::create(
-          rewriter, location,
-          llvmConstant(rewriter, location, i64,
-                       static_cast<uint64_t>(op.getInputLows()[i])),
-          byteGEP(rewriter, location, inputLows, i * sizeof(uint64_t)),
-          alignof(uint64_t));
-      LLVM::StoreOp::create(
-          rewriter, location,
-          llvmConstant(rewriter, location, i64,
-                       static_cast<uint64_t>(op.getInputWidths()[i])),
-          byteGEP(rewriter, location, inputWidths, i * sizeof(uint64_t)),
-          alignof(uint64_t));
+      auto store = [&](Value table, Value value) {
+        Value slot = byteGEP(rewriter, location, table, i * sizeof(uint64_t));
+        LLVM::StoreOp::create(rewriter, location, value, slot,
+                              alignof(uint64_t));
+      };
+      auto storeConstant = [&](Value table, int64_t value) {
+        store(table, llvmConstant(rewriter, location, i64,
+                                  static_cast<uint64_t>(value)));
+      };
+      store(inputHandles, adaptor.getInputs()[i].front());
+      storeConstant(inputLows, op.getInputLows()[i]);
+      storeConstant(inputWidths, op.getInputWidths()[i]);
       if (inputLsbs != inputLows)
-        LLVM::StoreOp::create(
-            rewriter, location,
-            llvmConstant(rewriter, location, i64,
-                         static_cast<uint64_t>(op.getInputLsbs()[i])),
-            byteGEP(rewriter, location, inputLsbs, i * sizeof(uint64_t)),
-            alignof(uint64_t));
+        storeConstant(inputLsbs, op.getInputLsbs()[i]);
     }
 
     // Registration only reads these tables. The default pulse limits

@@ -4948,7 +4948,9 @@ Value UnitLowering::emitWasStored(Value copy) {
 
 FailureOr<Value>
 UnitLowering::lowerSystemCall(semantic::SVCallExpressionOp op) {
-  SmallVector<OutputCopy> copies;
+  // Without inline elements: on Windows an OutputCopy is larger than
+  // SmallVector allows for its default.
+  SmallVector<OutputCopy, 0> copies;
   FailureOr<Value> result = [&] {
     llvm::SaveAndRestore<SmallVectorImpl<OutputCopy> *> collected(outputCopies,
                                                                   &copies);

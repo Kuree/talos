@@ -1913,11 +1913,12 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
       Value mustHandoff = arith::CmpIOp::create(
           builder, location, arith::CmpIPredicate::ne, prioritySignalPending,
           llvmConstant(builder, location, i32, 0));
-      cf::CondBranchOp::create(
-          builder, location, mustHandoff, directHandoff(),
-          ValueRange{
-              llvmConstant(builder, location, i32, TALOS_RT_AOT_CHECKPOINT)},
-          executeOwner, ValueRange{});
+      Block *handoff = directHandoff();
+      Value checkpoint =
+          llvmConstant(builder, location, i32, TALOS_RT_AOT_CHECKPOINT);
+      cf::CondBranchOp::create(builder, location, mustHandoff, handoff,
+                               ValueRange{checkpoint}, executeOwner,
+                               ValueRange{});
       builder.setInsertionPointToStart(executeOwner);
     };
     // Clock-edge owners are already quiescent with respect to the preceding

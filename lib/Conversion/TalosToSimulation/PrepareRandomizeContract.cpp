@@ -1106,7 +1106,9 @@ bool DesignPreparation::freezeRandomizeContract(
         .Default(Type{});
   };
   SmallVector<RandomProperty, 0> properties;
-  SmallVector<RandomContainerProperty> containerProperties;
+  // Without inline elements: on Windows a RandomContainerProperty is larger
+  // than SmallVector allows for its default.
+  SmallVector<RandomContainerProperty, 0> containerProperties;
   SmallVector<NestedObjectPlan, 0> nestedObjectPlans;
   SmallVector<RecursiveAliasGuard, 0> recursiveAliasGuards;
   llvm::SmallPtrSet<Operation *, 4> objectArrays;
@@ -2951,7 +2953,7 @@ bool DesignPreparation::freezeRandomizeContract(
                false)});
     }
   auto extractRuntimeElementPlan =
-      [&](SmallVector<RandomContainerProperty>::iterator container,
+      [&](SmallVector<RandomContainerProperty, 0>::iterator container,
           ArrayRef<Operation *> references,
           std::optional<unsigned> sizeProperty = std::nullopt) -> bool {
     // A dynamic array without a size constraint and an associative array
