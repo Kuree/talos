@@ -21,7 +21,6 @@
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
-#include "llvm/ADT/IntEqClasses.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
@@ -288,8 +287,9 @@ void DesignPreparation::prepareReleases() {
   }
 
   // Of the procedural assigns of a variable, only the active one may run again
-  // (10.6.1). Names of overlapping parts share the storage that tells which
-  // one is active.
+  // (10.6.1). Partition each variable at target boundaries. An assign
+  // replaces the owners of just the intervals it covers. A deassign
+  // clears the same intervals when it executes.
   struct Assigned {
     Target target;
     std::optional<int64_t> epoch;
@@ -321,26 +321,45 @@ void DesignPreparation::prepareReleases() {
       assigned[target.part.id].push_back({target, epoch});
   });
   for (auto &[id, names] : assigned) {
-    llvm::IntEqClasses groups(names.size());
-    for (unsigned i = 0; i != names.size(); ++i)
-      for (unsigned j = 0; j != i; ++j)
-        if (names[i].target.part.overlaps(names[j].target.part))
-          groups.join(i, j);
-    groups.compress();
-    SmallVector<int64_t> owners(groups.getNumClasses(), -1);
-    for (auto [index, assign] : llvm::enumerate(names))
-      if (int64_t &owner = owners[groups[index]]; assign.epoch && owner < 0)
-        owner = declareCounter(assign.target.name, ".$release_owner",
-                               "__talos_release_owner");
-    for (auto [index, assign] : llvm::enumerate(names)) {
-      int64_t owner = owners[groups[index]];
-      if (owner < 0)
-        continue;
-      sim::set<sim::metadata::ReleaseOwnerStorage>(
-          assign.target.name, builder.getI64IntegerAttr(owner));
+    SmallVector<uint64_t> bounds;
+    for (const Assigned &assign : names)
+      bounds.append({assign.target.part.offset, assign.target.part.end()});
+    llvm::sort(bounds);
+    bounds.erase(std::unique(bounds.begin(), bounds.end()), bounds.end());
+
+    SmallVector<int64_t> owners(bounds.size(), -1);
+    auto forParts = [&](const Assigned &assign, auto visit) {
+      const auto &target = assign.target.part;
+      auto start = llvm::lower_bound(bounds, target.offset);
+      for (size_t i = start - bounds.begin(); bounds[i] < target.end(); ++i)
+        visit(owners[i], StoragePart{target.id, bounds[i],
+                                     bounds[i + 1] - bounds[i], target.exact});
+    };
+    // Plain copies need no reevaluation, but can displace an owner.
+    for (const Assigned &assign : names)
       if (assign.epoch)
-        drivers[id].push_back(
-            {assign.target.part, *assign.epoch, /*immediate=*/true, owner});
+        forParts(assign, [&](int64_t &owner, StoragePart part) {
+          if (owner < 0)
+            owner = declareCounter(assign.target.name, ".$release_owner",
+                                   "__talos_release_owner");
+          drivers[part.id].push_back(
+              {part, *assign.epoch, /*immediate=*/true, owner});
+        });
+    for (const Assigned &assign : names) {
+      SmallVector<int64_t> parts;
+      forParts(assign, [&](int64_t owner, StoragePart part) {
+        if (owner >= 0)
+          parts.append(
+              {static_cast<int64_t>(part.offset - assign.target.part.offset),
+               static_cast<int64_t>(part.width), assign.epoch.value_or(0),
+               owner, /*immediate=*/true});
+      });
+      if (parts.size() == 5)
+        sim::set<sim::metadata::ReleaseOwnerStorage>(
+            assign.target.name, builder.getI64IntegerAttr(parts[3]));
+      else if (!parts.empty())
+        sim::set<sim::metadata::ReleasedParts>(
+            assign.target.name, builder.getDenseI64ArrayAttr(parts));
     }
   }
 

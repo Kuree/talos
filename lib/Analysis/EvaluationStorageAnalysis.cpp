@@ -576,6 +576,12 @@ EvaluationStorageAnalysis::getClasses(Value handle) {
   return walk.classes.takeVector();
 }
 
+bool EvaluationStorageAnalysis::isPrivateObject(Value handle) {
+  assert(isa<sim::ClassHandleType>(handle.getType()));
+  Walk walk(*this, /*findClasses=*/false);
+  return walk.run(handle, Walk::Kind::Handles);
+}
+
 bool EvaluationStorageAnalysis::isPrivate(Value reference) {
   Value storage = getReferenceRoot(reference);
   if (storage.getDefiningOp<sim::SimRefAllocOp>())

@@ -5293,6 +5293,24 @@ talos_rt_v1_object_sampled(talos_rt_gc_lane_v1 *lane,
     sampled.current.assign(bytes, bytes + metadata->descriptor->instance_size);
     sampled.before = before;
     sampled.keptSince = context->schedulerTime;
+    // Include embedded fields and candidate slots of unions. Descriptors
+    // passed directly to the runtime need not have been registered.
+    ClassLayoutValidation layouts;
+    const auto *handles = metadata->traceHandles;
+    if (!handles)
+      handles = layouts.get(metadata->descriptor->layout);
+    if (!handles)
+      return TALOS_RT_INVALID_DESIGN;
+    handles->forEach([&](TraceHandle handle) {
+      auto kind = handle.slotKind;
+      if (handle.kind == TALOS_RT_TRACE_STRONG &&
+          (kind == TALOS_RT_MANAGED_SLOT_CONTAINER ||
+           ((kind & TALOS_RT_MANAGED_SLOT_CANDIDATE) &&
+            (kind & TALOS_RT_MANAGED_ROOT_KIND_CONTAINER))))
+        sampled.containerSlots.push_back({handle.offset * 8});
+    });
+    if (!sampled.containerSlots.empty())
+      context->preponedSlotHooks |= kPreponedSnapshotSlotHook;
   }
   TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
   metadata->hasManagedWatch.fetch_or(ObjectMetadata::kManagedSampled,

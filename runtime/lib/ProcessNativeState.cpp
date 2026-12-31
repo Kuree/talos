@@ -8,6 +8,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "OverrideWords.h"
 #include "ProcessAllocation.h"
 #include "ProcessContext.h"
 #include "ProcessObservers.h"
@@ -1330,6 +1331,8 @@ void talos_rt_claim_override_range_unlocked(
     uint64_t owner, std::vector<uint64_t> &retiredOwners) {
   auto &owners =
       assign ? context->dynamicAssignOwners : context->dynamicForceOwners;
+  if (!owner && owners.empty())
+    return;
   for (uint64_t offset = 0; offset != width; ++offset) {
     uint64_t bit = begin + offset;
     auto previous = owners.find(bit);
@@ -1352,18 +1355,19 @@ void talos_rt_release_override_range_unlocked(
 void talos_rt_release_reevaluated_bits_unlocked(talos_rt_context *context,
                                                 uint64_t begin,
                                                 uint64_t width) {
-  for (uint64_t bit = begin; bit != begin + width; ++bit) {
-    if (!context->isOverridden(/*assign=*/false, bit))
-      continue;
-    const uint64_t limb = bit / 64, mask = uint64_t{1} << (bit % 64);
-    const bool evaluated =
-        context->isOverridden(/*assign=*/true, bit)
-            ? context->dynamicAssignOwners.count(bit) != 0
-            : limb < context->continuousMask.size() &&
-                  (context->continuousMask[limb] & mask) != 0;
+  forOverrideWords(begin, width, [&](OverrideWord word, uint64_t) {
+    uint64_t forced = word.bits(context->forceMask);
+    uint64_t assigned = word.bits(context->assignMask);
+    uint64_t evaluated =
+        forced & ~assigned & word.bits(context->continuousMask);
+    for (uint64_t bits = forced & assigned; bits; bits &= bits - 1) {
+      unsigned bit = __builtin_ctzll(bits);
+      if (context->dynamicAssignOwners.count(word.limb() * 64 + bit))
+        evaluated |= uint64_t{1} << bit;
+    }
     if (evaluated)
-      context->clearForceBits(limb, mask);
-  }
+      context->clearForceBits(word.limb(), evaluated);
+  });
 }
 
 bool talos_rt_override_owner_matches_unlocked(const talos_rt_context *context,
@@ -1576,49 +1580,19 @@ nativeOverride(talos_rt_context *context, uint8_t *globalValue,
       } else if (context->forceMask.empty()) {
         context->forceMask.assign(limbs, 0);
       }
-      for (uint64_t bit = 0; bit != bitWidth; ++bit) {
-        uint64_t destination = absolute + bit;
-        uint64_t mask = uint64_t{1} << (destination % 64);
-        uint64_t limb = destination / 64;
-        bool oldV = (context->stateValue[limb] & mask) != 0;
-        bool oldU = (context->stateUnknown[limb] & mask) != 0;
-        bool nextV = byteBit(value, bit);
-        bool nextU = unknown && byteBit(unknown, bit);
-        setByteBit(oldValue, bit, oldV);
-        setByteBit(oldUnknown, bit, oldU);
-        if (dynamic && !claim &&
-            !talos_rt_override_owner_matches_unlocked(
-                context, destination, assign != 0, ownerProcess)) {
-          setByteBit(publishedValue, bit, oldV);
-          setByteBit(publishedUnknown, bit, oldU);
-          continue;
-        }
-        if (assign) {
-          context->setAssignBits(limb, mask);
-          context->assignValue[limb] = nextV
-                                           ? context->assignValue[limb] | mask
-                                           : context->assignValue[limb] & ~mask;
-          context->assignUnknown[limb] =
-              nextU ? context->assignUnknown[limb] | mask
-                    : context->assignUnknown[limb] & ~mask;
-          if (limb < context->forceMask.size() &&
-              (context->forceMask[limb] & mask) != 0) {
-            nextV = oldV;
-            nextU = oldU;
-          }
-        } else {
-          context->setForceBits(limb, mask);
-        }
-        context->stateValue[limb] = nextV ? context->stateValue[limb] | mask
-                                          : context->stateValue[limb] & ~mask;
-        context->stateUnknown[limb] = nextU
-                                          ? context->stateUnknown[limb] | mask
-                                          : context->stateUnknown[limb] & ~mask;
-        setByteBit(globalValue, destination, nextV);
-        setByteBit(globalUnknown, destination, nextU);
-        setByteBit(publishedValue, bit, nextV);
-        setByteBit(publishedUnknown, bit, nextU);
-      }
+      uint64_t owner = dynamic && !claim ? ownerProcess : 0;
+      forOverrideWords(
+          absolute, bitWidth, [&](OverrideWord part, uint64_t bit) {
+            auto change = part.drive(context, assign, owner,
+                                     loadPackedBytes(value, bit, part.width),
+                                     loadPackedBytes(unknown, bit, part.width));
+            storePackedBytes(oldValue, bit, part.width, change.oldValue);
+            storePackedBytes(oldUnknown, bit, part.width, change.oldUnknown);
+            part.mirror(globalValue, change.written, change.value);
+            part.mirror(globalUnknown, change.written, change.unknown);
+            storePackedBytes(publishedValue, bit, part.width, change.value);
+            storePackedBytes(publishedUnknown, bit, part.width, change.unknown);
+          });
       talos_rt_aot_external_write_range_unlocked(context, absolute, bitWidth,
                                                  true);
     }
@@ -1711,49 +1685,23 @@ extern "C" talos_rt_status talos_rt_v1_native_release_override(
         return TALOS_RT_INVALID_HANDLE;
       talos_rt_release_override_range_unlocked(context, absolute, bitWidth,
                                                assign != 0, retiredOwners);
-      for (uint64_t bit = 0; bit != bitWidth; ++bit) {
-        uint64_t destination = absolute + bit;
-        uint64_t mask = uint64_t{1} << (destination % 64);
-        uint64_t limb = destination / 64;
-        bool oldV = (context->stateValue[limb] & mask) != 0;
-        bool oldU = (context->stateUnknown[limb] & mask) != 0;
-        setByteBit(oldValue.data(), bit, oldV);
-        setByteBit(oldUnknown.data(), bit, oldU);
-        bool nextV = oldV, nextU = oldU;
-        const bool released = context->isOverridden(assign, destination);
-        if (released) {
-          if (assign)
-            context->clearAssignBits(limb, mask);
-          else
-            context->clearForceBits(limb, mask);
-        }
-        bool forced = limb < context->forceMask.size() &&
-                      (context->forceMask[limb] & mask) != 0;
-        bool assigned = limb < context->assignMask.size() &&
-                        (context->assignMask[limb] & mask) != 0;
-        bool retained = limb < context->continuousMask.size() &&
-                        (context->continuousMask[limb] & mask) != 0;
-        if (released && !forced && (assigned || retained)) {
-          if (assigned) {
-            nextV = (context->assignValue[limb] & mask) != 0;
-            nextU = (context->assignUnknown[limb] & mask) != 0;
-          } else {
-            nextV = (context->continuousValue[limb] & mask) != 0;
-            nextU = (context->continuousUnknown[limb] & mask) != 0;
-          }
-          context->stateValue[limb] = nextV ? context->stateValue[limb] | mask
-                                            : context->stateValue[limb] & ~mask;
-          context->stateUnknown[limb] =
-              nextU ? context->stateUnknown[limb] | mask
-                    : context->stateUnknown[limb] & ~mask;
-          setByteBit(globalValue, destination, nextV);
-          setByteBit(globalUnknown, destination, nextU);
-          markNativeUnknownBitsUnlocked(context, destination, 1, nextU);
-          changed |= oldV != nextV || oldU != nextU;
-        }
-        setByteBit(publishedValue.data(), bit, nextV);
-        setByteBit(publishedUnknown.data(), bit, nextU);
-      }
+      forOverrideWords(
+          absolute, bitWidth, [&](OverrideWord part, uint64_t bit) {
+            auto change = part.release(context, assign);
+            storePackedBytes(oldValue.data(), bit, part.width, change.oldValue);
+            storePackedBytes(oldUnknown.data(), bit, part.width,
+                             change.oldUnknown);
+            part.mirror(globalValue, change.written, change.value);
+            part.mirror(globalUnknown, change.written, change.unknown);
+            if (change.written)
+              markNativeUnknownBitsUnlocked(context, part.start, part.width,
+                                            change.unknown, change.written);
+            changed |= change.changed() != 0;
+            storePackedBytes(publishedValue.data(), bit, part.width,
+                             change.value);
+            storePackedBytes(publishedUnknown.data(), bit, part.width,
+                             change.unknown);
+          });
       talos_rt_aot_release_range_unlocked(context, absolute, bitWidth);
     }
     if (changed)

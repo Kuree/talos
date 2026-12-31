@@ -5492,12 +5492,19 @@ Value UnitLowering::getContextStorage(uint64_t id, Type type) {
 
 void UnitLowering::setReleaseOwner(Operation *node, int64_t epoch) {
   auto owner = sim::get<sim::metadata::ReleaseOwnerStorage>(node);
-  if (!owner)
+  auto parts = sim::get<sim::metadata::ReleasedParts>(node);
+  if (!owner && !parts)
     return;
   Location location = getSemanticLocation(node);
-  Value storage = getContextStorage(owner.getInt(), builder.getI64Type());
   Value active = arith::ConstantIntOp::create(builder, location, epoch, 64);
-  sim::SimRefStoreOp::create(builder, location, active, storage);
+  auto setOwner = [&](int64_t id) {
+    Value storage = getContextStorage(id, builder.getI64Type());
+    sim::SimRefStoreOp::create(builder, location, active, storage);
+  };
+  if (owner)
+    setOwner(owner.getInt());
+  for (const auto &part : sim::ReleasedPart::decode(parts))
+    setOwner(part.owner);
 }
 
 void UnitLowering::keepReleasedParts(Value target, Operation *node) {
@@ -5554,25 +5561,31 @@ void UnitLowering::keepReleasedParts(Value target, Operation *node) {
 void UnitLowering::advanceReleaseEpochs(Operation *node) {
   Location location = getSemanticLocation(node);
   Type i64 = builder.getI64Type();
-  llvm::SmallDenseSet<int64_t> advanced;
+  // One driver may still own only some of its intervals (10.6.1).
+  llvm::SmallMapVector<int64_t, SmallVector<int64_t, 1>, 4> drivers;
+  for (const auto &part :
+       sim::ReleasedPart::decode(sim::get<sim::metadata::ReleasedParts>(node)))
+    drivers[part.epoch].push_back(part.owner);
   llvm::SmallDenseMap<int64_t, Value> owners;
-  for (const sim::ReleasedPart &part : sim::ReleasedPart::decode(
-           sim::get<sim::metadata::ReleasedParts>(node))) {
-    if (!advanced.insert(part.epoch).second)
-      continue;
-    Value storage = getContextStorage(part.epoch, i64);
+  for (const auto &[epoch, parts] : drivers) {
+    Value storage = getContextStorage(epoch, i64);
     Value count = sim::SimRefLoadOp::create(builder, location, i64, storage);
     Value step = arith::ConstantIntOp::create(builder, location, 1, 64);
-    if (part.owner >= 0) {
-      Value &active = owners[part.owner];
-      if (!active)
-        active = sim::SimRefLoadOp::create(builder, location, i64,
-                                           getContextStorage(part.owner, i64));
-      Value id =
-          arith::ConstantIntOp::create(builder, location, part.epoch, 64);
-      Value owns = arith::CmpIOp::create(builder, location,
-                                         arith::CmpIPredicate::eq, active, id);
-      step = arith::ExtUIOp::create(builder, location, i64, owns);
+    if (parts.front() >= 0) {
+      Value id = arith::ConstantIntOp::create(builder, location, epoch, 64);
+      Value any;
+      for (int64_t owner : parts) {
+        Value &active = owners[owner];
+        if (!active)
+          active = sim::SimRefLoadOp::create(builder, location, i64,
+                                             getContextStorage(owner, i64));
+        Value owns = arith::CmpIOp::create(
+            builder, location, arith::CmpIPredicate::eq, active, id);
+        if (any)
+          owns = arith::OrIOp::create(builder, location, any, owns);
+        any = owns;
+      }
+      step = arith::ExtUIOp::create(builder, location, i64, any);
     }
     Value next = arith::AddIOp::create(builder, location, count, step);
     sim::SimRefStoreOp::create(builder, location, next, storage);

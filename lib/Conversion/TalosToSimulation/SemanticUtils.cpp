@@ -348,20 +348,9 @@ static bool readsContainer(Operation *expression, bool sampling) {
   Type type = getType(expression);
   if (!type || (!sim::getPackedWidth(type) && !isa<FloatType>(type)))
     return false;
-  // Evaluate a user function once on the sampled arguments (16.5.1).
-  // Watching its result would also call it on changes to live containers.
-  auto call = dyn_cast<semantic::SVCallExpressionOp>(expression);
-  if (sampling && call && !call.getIsSystemCall() && !call.getIsBuiltinMethod())
-    return false;
   std::function<bool(Operation *)> reaches = [&](Operation *operation) {
     for (Operation *child : getChildren(operation)) {
       Type childType = getType(child);
-      // Nor is a selection from the result of a user function a read of a
-      // container: the function reads present values (16.5.1).
-      auto callee = dyn_cast<semantic::SVCallExpressionOp>(child);
-      if (sampling && callee && !callee.getIsSystemCall() &&
-          !callee.getIsBuiltinMethod())
-        continue;
       // An associative lookup can warn on a missing key. Perform it only
       // when the expression is evaluated, on the sampled copy (7.8.6).
       if (sampling && isa_and_nonnull<sim::AssocArrayType>(childType))
@@ -379,7 +368,19 @@ static bool readsContainer(Operation *expression, bool sampling) {
     }
     return false;
   };
-  return reaches(expression);
+  if (!reaches(expression))
+    return false;
+  // A call anywhere in the selection, including an index, runs once at
+  // the point of use (16.5.1). Sample its operands and the container
+  // separately so that watching the selection cannot invoke the call.
+  return !sampling ||
+         !expression
+              ->walk([](semantic::SVCallExpressionOp call) {
+                return !call.getIsSystemCall() && !call.getIsBuiltinMethod()
+                           ? WalkResult::interrupt()
+                           : WalkResult::advance();
+              })
+              .wasInterrupted();
 }
 
 bool readsDynamicContainerValue(Operation *expression) {

@@ -4565,6 +4565,9 @@ struct talos_rt_context {
   struct SampledObject {
     talos_rt_object_v1 *before = nullptr;
     std::vector<uint8_t> current;
+    // A container can change without a field write. Keep its value at
+    // Preponed, in the corresponding slot of the traced object `before`.
+    std::vector<SampledContainerSlot> containerSlots;
     uint64_t changedAt = UINT64_MAX;
     // The time step that started to keep the values. The object is new there,
     // so that a read in it takes the present value.
@@ -4719,12 +4722,10 @@ struct talos_rt_context {
   void setForceBits(size_t limb, uint64_t bits) {
     forceBitCount += __builtin_popcountll(bits & ~forceMask[limb]);
     forceMask[limb] |= bits;
-    noteForcedStrength();
   }
   void clearForceBits(size_t limb, uint64_t bits) {
     forceBitCount -= __builtin_popcountll(bits & forceMask[limb]);
     forceMask[limb] &= ~bits;
-    noteForcedStrength();
   }
   // A force can change the strength of a net that a monitor shows, and not its
   // value (IEEE 1800-2023 21.2.1.4).

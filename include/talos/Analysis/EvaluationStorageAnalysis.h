@@ -66,6 +66,9 @@ public:
   /// property of an object that it made, at every call.
   bool isPrivate(mlir::Value reference);
 
+  /// Whether every object that `handle` can name is made by this evaluation.
+  bool isPrivateObject(mlir::Value handle);
+
 private:
   friend class DesignOrigins;
   struct Targets {

@@ -6,6 +6,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "DesignDatabaseShared.h"
+#include "OverrideWords.h"
 
 using namespace talos::runtime::design;
 
@@ -135,8 +136,11 @@ static talos_rt_status accessStateRange(
           context->forceMask.assign(context->stateValue.size(), 0);
         if (context->proceduralSpecifyPaths)
           context->cancelProceduralTarget(stateOffset, width);
-        for (uint64_t bit = stateOffset; bit != stateOffset + width; ++bit)
-          context->setForceBits(bit / 64, uint64_t{1} << (bit % 64));
+        talos::runtime::forOverrideWords(
+            stateOffset, width,
+            [&](talos::runtime::OverrideWord word, uint64_t) {
+              context->setForceBits(word.limb(), word.mask());
+            });
       }
     }
     const auto *readPlan =
@@ -850,45 +854,30 @@ releaseDesignState(talos_rt_context *context, talos_rt_design_cursor_v1 cursor,
     // can hand entire roots back to generated code below.
     refreshCleanRootsFromGeneratedPlanesUnlocked(
         context, stateOffset, bitWidth, directStateReadPlanUnlocked(context));
-    for (uint64_t bit = 0; bit != bitWidth; ++bit) {
-      uint64_t absolute = stateOffset + bit;
-      uint64_t limb = absolute / 64;
-      uint64_t mask = uint64_t{1} << (absolute % 64);
-      const bool forced = context->isOverridden(/*assign=*/false, absolute);
-      if (forced)
-        context->clearForceBits(limb, mask);
-      bool assigned = context->isOverridden(/*assign=*/true, absolute);
-      bool retained = limb < context->continuousMask.size() &&
-                      (context->continuousMask[limb] & mask) != 0;
-      // The bit keeps the forced value until its assignment is evaluated.
-      const bool evaluated =
-          epochs.evaluates(absolute) &&
-          (!assigned || context->dynamicAssignOwners.count(absolute) != 0);
-      bool oldValueBit = (context->stateValue[limb] & mask) != 0;
-      bool oldUnknownBit = (context->stateUnknown[limb] & mask) != 0;
-      bool newValueBit = oldValueBit;
-      bool newUnknownBit = oldUnknownBit;
-      if (forced && !evaluated && (assigned || retained)) {
-        newValueBit = assigned ? (context->assignValue[limb] & mask) != 0
-                               : (context->continuousValue[limb] & mask) != 0;
-        newUnknownBit = assigned
-                            ? (context->assignUnknown[limb] & mask) != 0
-                            : (context->continuousUnknown[limb] & mask) != 0;
-        context->stateValue[limb] = newValueBit
-                                        ? context->stateValue[limb] | mask
-                                        : context->stateValue[limb] & ~mask;
-        context->stateUnknown[limb] = newUnknownBit
-                                          ? context->stateUnknown[limb] | mask
-                                          : context->stateUnknown[limb] & ~mask;
-        uint32_t edges = transitionEdges(oldValueBit, oldUnknownBit,
-                                         newValueBit, newUnknownBit);
-        stateChanged |= edges != 0;
-      }
-      setPackedByte(oldValue.data(), bit, oldValueBit);
-      setPackedByte(oldUnknown.data(), bit, oldUnknownBit);
-      setPackedByte(newValue.data(), bit, newValueBit);
-      setPackedByte(newUnknown.data(), bit, newUnknownBit);
-    }
+    talos::runtime::forOverrideWords(
+        stateOffset, bitWidth,
+        [&](talos::runtime::OverrideWord word, uint64_t bit) {
+          uint64_t keep = 0;
+          // Reevaluation leaves the forced value in place until the driver
+          // runs.
+          if (!epochs.parts.empty())
+            for (uint64_t bits = word.bits(context->forceMask); bits;
+                 bits &= bits - 1) {
+              unsigned index = __builtin_ctzll(bits);
+              uint64_t at = word.limb() * 64 + index;
+              if (epochs.evaluates(at) &&
+                  (!context->isOverridden(true, at) ||
+                   context->dynamicAssignOwners.count(at)))
+                keep |= uint64_t{1} << index;
+            }
+          auto change = word.release(context, false, keep);
+          stateChanged |= change.changed() != 0;
+          storePackedBytes(oldValue.data(), bit, word.width, change.oldValue);
+          storePackedBytes(oldUnknown.data(), bit, word.width,
+                           change.oldUnknown);
+          storePackedBytes(newValue.data(), bit, word.width, change.value);
+          storePackedBytes(newUnknown.data(), bit, word.width, change.unknown);
+        });
     if (stateChanged)
       talos_rt_aot_external_write_unlocked(context);
     // Generic native fragments may resume direct addressing as soon as the

@@ -24,7 +24,7 @@
 // CHECK: simulation.func private @[[REAL_FORK:unit_0\.fork\.22\.1\.0]](
 // CHECK-SAME: attributes {simulation.hierarchical_name = "top.$code_unit_8.$fork.22.0"} {
 // CHECK: simulation.func private @[[ASSIGN:top\.\$override\.11]](
-// CHECK-SAME: attributes {schedule.detached_random, schedule.prime_on_spawn
+// CHECK-SAME: attributes {schedule.detached_controls, schedule.detached_random, schedule.prime_on_spawn
 
 module attributes {coverage.language_version = 2023 : i32} {
   talos.sv.symbol.definition @s0.top <{definition_kind = 0 : i32, hierarchical_name = "top", name = "top", node_id = 0 : i64, original_source_range = !talos.source_range<"det.sv", 1, 1, "det.sv", 10, 10, "">, source_end_column = 10 : i64, source_end_line = 10 : i64, source_file = "det.sv", source_range = !talos.source_range<"det.sv", 1, 1, "det.sv", 10, 10, "">}> attributes {simulation.vpi_def_net_type = 1 : i32, simulation.vpi_unconn_drive = 1 : i32} {

@@ -10232,6 +10232,51 @@ TEST(Scheduler, NativeWordOverrideReusesOwnerWithoutAllocation) {
   talos_rt_v1_context_destroy(context);
 }
 
+// A variable has no net strength (21.2.1.4). Neither a force nor a release
+// of it schedules a strength check. Exercise partial boundary words and a
+// complete word with both planes, including an assign beneath the force.
+TEST(Scheduler, VariableOverridesDoNotReportStrength) {
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.state_bit_count = 192;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 3, 130),
+            TALOS_RT_OK);
+  uint64_t handle = talos_rt_v1_native_state_static_handle(1);
+  uint8_t value[24] = {}, unknown[24] = {}, data[17] = {}, x[17] = {};
+  context->monitorWaiters.emplace_back();
+  ASSERT_EQ(talos_rt_v1_native_override(context, value, unknown, 192, handle,
+                                        130, TALOS_RT_DESCRIPTOR_STORAGE, 0,
+                                        data, nullptr),
+            TALOS_RT_OK);
+  EXPECT_EQ(context->forceBitCount, 130u);
+  EXPECT_EQ(context->slotWatches.pending & kMonitorPendingDue, 0u);
+  context->slotWatches.pending = 0;
+  std::memset(data, 0xff, sizeof(data));
+  x[7] = 0xff;
+  ASSERT_EQ(talos_rt_v1_native_override(context, value, unknown, 192, handle,
+                                        130, TALOS_RT_DESCRIPTOR_STORAGE, 1,
+                                        data, x),
+            TALOS_RT_OK);
+  EXPECT_EQ(value[0], 0u);
+  EXPECT_EQ(unknown[7], 0u);
+  ASSERT_EQ(talos_rt_v1_native_release_override(
+                context, value, unknown, 192, handle, 130,
+                TALOS_RT_DESCRIPTOR_STORAGE, TALOS_RT_DB_OVERRIDE_FORCE),
+            TALOS_RT_OK);
+  EXPECT_EQ(context->slotWatches.pending & kMonitorPendingDue, 0u);
+  EXPECT_EQ(context->forceBitCount, 0u);
+  EXPECT_EQ(context->assignBitCount, 130u);
+  EXPECT_EQ(value[0], 0xf8u);
+  EXPECT_EQ(value[16], 0x1fu);
+  EXPECT_EQ(unknown[7], 0xf8u);
+  EXPECT_EQ(unknown[8], 7u);
+  context->monitorWaiters.clear();
+  talos_rt_v1_context_destroy(context);
+}
+
 // The override counts follow the force and assign bits (IEEE 1800-2023
 // 10.6.1, 10.6.2): forcing bits that are already forced adds nothing, and
 // after the last release the masks stay allocated while no override remains.

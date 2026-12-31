@@ -4,6 +4,7 @@
 #include "ComputedWaits.h"
 #include "DesignBytecodeLogic.h"
 #include "NativeWriterScope.h"
+#include "OverrideWords.h"
 #include "ProcessObservers.h"
 #include "ProcessPacking.h"
 #include "ProcessShared.h"
@@ -5774,7 +5775,11 @@ talos_rt_status talos_rt_force_design_nets(talos_rt_context *context,
     if (context->forceMask.empty())
       context->forceMask.assign(context->stateValue.size(), 0);
     std::vector<NetPublication> publications;
+    talos::runtime::NetForceWords<true> masks(context);
     for (const auto &[root, forced] : forcedRoots) {
+      // A switch may read a previously forced source.
+      if (!cache->passComponents.empty())
+        masks.flush();
       if (!startSwitchRecords(*cache, context, root))
         return TALOS_RT_INVALID_DESIGN;
       auto members = cache->members.find(root);
@@ -5790,14 +5795,15 @@ talos_rt_status talos_rt_force_design_nets(talos_rt_context *context,
         publications.push_back(
             {destination, bit(context->stateValue, destination),
              bit(context->stateUnknown, destination), nextValue, nextUnknown});
-        context->setForceBits(destination / 64,
-                              uint64_t{1} << (destination % 64));
+        masks.add(destination);
         // Every alias of a forced net must leave the clean native path, even
         // when forcing the value already present produces no transition.
         talos_rt_aot_external_write_range_unlocked(context, destination, 1,
                                                    true);
       }
     }
+    masks.flush();
+    context->noteForcedStrength();
     bool changed = false;
     if (!publishNetBits(context, *cache, publications, changed))
       return context->schedulerStatus;
@@ -6134,6 +6140,7 @@ talos_rt_status talos_rt_release_design_nets(talos_rt_context *context,
     roots.erase(std::unique(roots.begin(), roots.end()), roots.end());
     std::vector<uint64_t> releasedBits;
     std::vector<uint64_t> resolvedRoots, releasedRoots;
+    talos::runtime::NetForceWords<false> masks(context);
     for (uint64_t root : roots) {
       auto members = cache->members.find(root);
       if (members == cache->members.end())
@@ -6143,7 +6150,7 @@ talos_rt_status talos_rt_release_design_nets(talos_rt_context *context,
         if (destination / 64 < context->forceMask.size()) {
           uint64_t mask = uint64_t{1} << (destination % 64);
           forced |= (context->forceMask[destination / 64] & mask) != 0;
-          context->clearForceBits(destination / 64, mask);
+          masks.add(destination);
           releasedBits.push_back(destination);
         }
       // IEEE 1800-2023 38.34: a release frees a net from a forced value; a
@@ -6153,6 +6160,9 @@ talos_rt_status talos_rt_release_design_nets(talos_rt_context *context,
       if (forced || !context->netDepositHolds.count(root))
         resolvedRoots.push_back(root);
     }
+    masks.flush();
+    if (!releasedRoots.empty())
+      context->noteForcedStrength();
     bool changed = false;
     if (!resolvedRoots.empty() &&
         !resolveNetRoots(*cache, context, std::move(resolvedRoots), changed,

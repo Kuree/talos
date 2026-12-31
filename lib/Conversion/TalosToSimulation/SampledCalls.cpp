@@ -14,6 +14,8 @@
 
 #include "Detail.h"
 #include "LowerUnit.h"
+#include "talos/Analysis/EvaluationStorageAnalysis.h"
+#include "talos/Dialect/Simulation/SimulationResources.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
@@ -56,6 +58,14 @@ sim::SimFuncOp createSampledFunction(OpBuilder &builder, Location location,
   return function;
 }
 
+static Value isTimeZero(OpBuilder &builder, Location location, Value context) {
+  Value now = sim::SimTimeNowOp::create(builder, location, builder.getI64Type(),
+                                        context);
+  Value zero = arith::ConstantIntOp::create(builder, location, 0, 64);
+  return arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq, now,
+                               zero);
+}
+
 Value createSampledNetRead(OpBuilder &builder, Location location, Value context,
                            Value source, Type type) {
   Value sampled =
@@ -67,29 +77,28 @@ Value createSampledNetRead(OpBuilder &builder, Location location, Value context,
   Value initial = createDefaultValue(builder, location, type);
   if (!initial)
     return {};
-  Value now = sim::SimTimeNowOp::create(builder, location, builder.getI64Type(),
-                                        context);
-  Value zero = arith::ConstantIntOp::create(builder, location, 0, 64);
-  Value first = arith::CmpIOp::create(builder, location,
-                                      arith::CmpIPredicate::eq, now, zero);
+  Value first = isTimeZero(builder, location, context);
   return arith::SelectOp::create(builder, location, first, initial, sampled);
 }
 
-/// Whether a value of `type` selects an object or an interface instance. The
-/// default of such a variable is null until a process assigns it, and nothing
-/// can be read through null, so a read takes the instance of the tick.
-static bool selectsInstance(Type type) {
-  return isa<sim::ClassHandleType, sim::VirtualInterfaceType>(type);
-}
-
-/// Whether `type` holds a queue or another array that writes change in place.
-static bool holdsContainer(Type type) {
-  SmallVector<sim::ManagedHandleSlot> slots;
-  return !sim::getManagedHandleSlots(type, slots) ||
-         llvm::any_of(slots, [](const sim::ManagedHandleSlot &slot) {
-           return slot.kindMask &
-                  static_cast<uint32_t>(sim::ManagedHandleKind::Container);
-         });
+/// Only dispatch and interface selection need an instance on a missing
+/// tick. A comparison or a value argument sees the declared handle, even
+/// when the same load also supplies a receiver (16.5.1).
+static void keepReceivers(OpBuilder &builder, Value result, Value context,
+                          Value reference) {
+  if (!isa<sim::ClassHandleType, sim::VirtualInterfaceType>(result.getType()))
+    return;
+  Value instance;
+  for (OpOperand &use : llvm::make_early_inc_range(result.getUses())) {
+    if (use.getOperandNumber() != 0 ||
+        !isa<sim::SimClassDirectCallOp, sim::SimClassVirtualCallOp,
+             sim::SimVirtualInterfaceScopeOp>(use.getOwner()))
+      continue;
+    if (!instance)
+      instance = sim::SimSampledReadOp::create(
+          builder, result.getLoc(), result.getType(), context, reference);
+    use.set(instance);
+  }
 }
 
 Value createSampledPropertyRead(OpBuilder &builder, Location location,
@@ -98,10 +107,10 @@ Value createSampledPropertyRead(OpBuilder &builder, Location location,
   Type type = cast<sim::ManagedRefType>(reference.getType()).getElementType();
   // The default sampled value of a property that is not static is the one of
   // its type (16.5.1).
-  if (isDefault && !selectsInstance(type))
+  if (isDefault)
     return createDefaultValue(builder, location, type);
   auto field = reference.getDefiningOp<sim::SimClassFieldRefOp>();
-  if (!field || holdsContainer(type))
+  if (!field)
     return {};
   Value object = sim::SimClassSampledOp::create(builder, location,
                                                 field.getObject().getType(),
@@ -194,6 +203,8 @@ public:
     }
     for (sim::SimSampledDefaultOp read : defaults) {
       OpBuilder builder(read);
+      keepReceivers(builder, read.getResult(), getContext(read),
+                    read.getSource());
       Value value = readDeclared(builder, read.getLoc(), read.getSource(),
                                  read.getResult().getType());
       if (!value)
@@ -221,7 +232,7 @@ public:
         return failure();
     }
     trackObjects();
-    return success();
+    return guardPropertyReads();
   }
 
 private:
@@ -334,14 +345,93 @@ private:
     return isa<sim::SimRefLoadOp, sim::SimNetReadOp>(op);
   }
 
-  /// Whether `user` may read the property that it gets a reference to.
-  static bool readsProperty(Operation *user) {
-    auto effects = dyn_cast<MemoryEffectOpInterface>(user);
-    return !effects || effects.hasNoEffect() ||
-           effects.hasEffect<MemoryEffects::Read>();
+  // Classify the reads once, for both discovery and rewriting. New reads of
+  // simulation state must have a rule here before a sampled call can use them.
+  enum class Read {
+    None,
+    Load,
+    Transfer,
+    Property,
+    ObjectCopy,
+    Event,
+    Call,
+    Unknown
+  };
+  static Read classify(Operation *op) {
+    if (isLoad(op))
+      return Read::Load;
+    if (isa<sim::SimRefCopyOp, sim::SimArgumentRefFromRefOp>(op))
+      return Read::Transfer;
+    if (isa<sim::SimManagedLoadOp, sim::SimArgumentRefFromManagedOp>(op))
+      return Read::Property;
+    if (isa<sim::SimClassCopyOp>(op))
+      return Read::ObjectCopy;
+    if (isa<sim::SimEventTriggeredOp>(op))
+      return Read::Event;
+    if (isa<sim::SimCallOp, sim::SimClassDirectCallOp,
+            sim::SimClassVirtualCallOp>(op))
+      return Read::Call;
+
+    auto effects = dyn_cast<MemoryEffectOpInterface>(op);
+    if (!effects || !effects.hasEffect<MemoryEffects::Read>())
+      return Read::None;
+    // References have already been rebound at the call site. Operations
+    // on values (including containers and immutable strings) see the sampled
+    // operands. Time, process control and history reads have their own rules.
+    if (isa<sim::SimArgumentRefLoadOp, sim::SimArgumentRefStoreOp,
+            sim::SimReferencePathIndexOp, sim::SimReferencePathAssocOp,
+            sim::SimReferencePathStringCharacterOp,
+            sim::SimReferencePathAggregateElementOp,
+            sim::SimReferencePathAggregateSliceOp, sim::SimSampledReadOp,
+            sim::SimSampledDefaultOp, sim::SimClassSampledOp,
+            sim::SimClockedSampleReadOp, sim::SimSampledHistoryOp,
+            sim::SimTimeNowOp, sim::SimTerminationRequestedOp,
+            sim::SimControlEscapePendingOp, sim::SimClassAllocOp,
+            sim::SimGCSafepointOp, sim::SimBoxIsTypeOp,
+            sim::SimAggregateCreateStringsOp, sim::SimContainerSizeOp,
+            sim::SimContainerEqualOp, sim::SimContainerCreateLikeOp,
+            sim::SimContainerCreateOp, sim::SimContainerCloneOp,
+            sim::SimContainerImportFixedOp, sim::SimContainerExportFixedOp,
+            sim::SimContainerExportBitstreamOp, sim::SimContainerReadOp,
+            sim::SimContainerWriteOp, sim::SimContainerDeleteOp,
+            sim::SimContainerSwapOp, sim::SimContainerEpochOp,
+            sim::SimContainerNotifyOwnerOp, sim::SimQueueDeleteOp,
+            sim::SimQueuePopOp, sim::SimQueueInsertOp, sim::SimQueuePushBackOp,
+            sim::SimAssocCreateOp, sim::SimAssocReadOp, sim::SimAssocTryReadOp,
+            sim::SimAssocWriteOp, sim::SimAssocExistsOp,
+            sim::SimAssocHasDefaultOp, sim::SimAssocDeleteOp,
+            sim::SimAssocSetDefaultOp, sim::SimAssocTraverseOp,
+            sim::SimArrayUniqueKeyOp, sim::SimStringLiteralOp,
+            sim::SimStringFromPackedOp, sim::SimStringScanSourceOp,
+            sim::SimStringConcatOp, sim::SimStringRepeatOp,
+            sim::SimStringPutcOp, sim::SimStringSubstrOp,
+            sim::SimStringCaseConvertOp, sim::SimStringFormatIntegerOp,
+            sim::SimStringFormatRealOp, sim::SimStringOutputFormatOp,
+            sim::SimDisplayOp>(op))
+      return Read::None;
+    SmallVector<MemoryEffects::EffectInstance> reads;
+    effects.getEffects<MemoryEffects::Read>(reads);
+    for (auto &read : reads)
+      if (isa<sim::StorageResource, sim::NetResource, sim::HeapResource,
+              sim::SchedulerResource>(read.getResource()))
+        return Read::Unknown;
+    return Read::None;
   }
-  static bool hasPropertyRead(sim::SimClassFieldRefOp field) {
-    return llvm::any_of(field->getUsers(), readsProperty);
+
+  struct ReadOp {
+    Operation *op;
+    Read kind;
+  };
+
+  ArrayRef<ReadOp> getReads(sim::SimFuncOp function) {
+    auto entry = plans.try_emplace(function);
+    if (entry.second)
+      function.walk([&](Operation *op) {
+        Read kind = classify(op);
+        if (kind != Read::None)
+          entry.first->second.push_back({op, kind});
+      });
+    return entry.first->second;
   }
 
   /// The functions that `call` can reach, each with its class, derived classes
@@ -391,37 +481,27 @@ private:
         if (callee)
           reached.insert(callee);
       };
-      bool found =
-          current
-              .walk([&](Operation *op) {
-                if (isLoad(op) && isSampled(current, op->getOperand(0)))
-                  return WalkResult::interrupt();
-                if (isa<sim::SimRefCopyOp, sim::SimArgumentRefFromRefOp>(op) &&
-                    isSampled(current, op->getOperand(0)))
-                  return WalkResult::interrupt();
-                if (auto field = dyn_cast<sim::SimClassFieldRefOp>(op);
-                    field && hasPropertyRead(field))
-                  return WalkResult::interrupt();
-                if (auto call = dyn_cast<sim::SimCallOp>(op)) {
-                  // A ref argument is read in the callee.
-                  for (Value operand : call.getOperands())
-                    if (isa<sim::RefType>(operand.getType()) &&
-                        isSampled(current, operand))
-                      return WalkResult::interrupt();
-                  add(lookup(call.getCalleeAttr()));
-                } else if (auto call =
-                               dyn_cast<sim::SimClassDirectCallOp>(op)) {
-                  add(lookup(call.getCalleeAttr()));
-                } else if (auto call =
-                               dyn_cast<sim::SimClassVirtualCallOp>(op)) {
-                  for (auto &[owner, callee] : getOverrides(call))
-                    add(callee);
-                }
-                return WalkResult::advance();
-              })
-              .wasInterrupted();
-      if (found)
-        return readers[function] = true;
+      for (auto [op, kind] : getReads(current)) {
+        if (kind == Read::Load || kind == Read::Transfer) {
+          if (isSampled(current, op->getOperand(0)))
+            return readers[function] = true;
+          continue;
+        }
+        if (kind != Read::Call)
+          return readers[function] = true;
+        for (Value operand : op->getOperands())
+          if (isa<sim::RefType>(operand.getType()) &&
+              isSampled(current, operand))
+            return readers[function] = true;
+        if (auto call = dyn_cast<sim::SimCallOp>(op))
+          add(lookup(call.getCalleeAttr()));
+        else if (auto direct = dyn_cast<sim::SimClassDirectCallOp>(op))
+          add(lookup(direct.getCalleeAttr()));
+        else
+          for (auto &[owner, callee] :
+               getOverrides(cast<sim::SimClassVirtualCallOp>(op)))
+            add(callee);
+      }
     }
     return false;
   }
@@ -429,9 +509,10 @@ private:
   /// The copy of `target` with these reads. `extras` are the types of the
   /// arguments with earlier values.
   FailureOr<FlatSymbolRefAttr> specialize(sim::SimFuncOp target, Source source,
-                                          ArrayAttr reads, TypeRange extras) {
-    auto &known =
-        copies[{target.getOperation(), {static_cast<unsigned>(source), reads}}];
+                                          ArrayAttr reads, TypeRange extras,
+                                          DenseI32ArrayAttr privateArgs) {
+    auto &known = copies[{target.getOperation(), static_cast<unsigned>(source),
+                          reads, privateArgs}];
     if (known)
       return known;
     std::string name = (target.getSymName() + ".$sampled").str();
@@ -459,18 +540,18 @@ private:
     // Set first: a recursive function calls its own copy.
     known = FlatSymbolRefAttr::get(copy.getSymNameAttr());
     FlatSymbolRefAttr symbol = known;
-    if (failed(fill(copy, target, source, reads)))
+    if (failed(fill(copy, target, source, reads, privateArgs)))
       return failure();
     return symbol;
   }
 
   /// Has a call of any kind go to copies of its functions with these reads.
   LogicalResult redirect(Operation *op, Source source, ArrayAttr reads,
-                         ValueRange extras);
+                         ValueRange extras, DenseI32ArrayAttr privateArgs = {});
 
   /// Fills `copy` with the body of `target`, with its reads replaced.
   LogicalResult fill(sim::SimFuncOp copy, sim::SimFuncOp target, Source source,
-                     ArrayAttr reads);
+                     ArrayAttr reads, DenseI32ArrayAttr privateArgs = {});
 
   /// Moves each read through a merged handle to the predecessors that select
   /// it.
@@ -502,15 +583,18 @@ private:
   void indexClasses();
 
   void trackObjects();
+  LogicalResult guardPropertyReads();
 
   sim::SimDesignOp design;
   SymbolTable symbols;
   llvm::DenseMap<uint64_t, sim::SimStorageDeclOp> storages;
   llvm::DenseMap<uint64_t, sim::SimNetDeclOp> nets;
   uint64_t nextStorage = 0;
+  llvm::DenseMap<Operation *, SmallVector<ReadOp>> plans;
   llvm::DenseMap<Operation *, bool> readers;
-  llvm::DenseMap<std::pair<Operation *, std::pair<unsigned, ArrayAttr>>,
-                 FlatSymbolRefAttr>
+  llvm::DenseMap<
+      std::tuple<Operation *, unsigned, ArrayAttr, DenseI32ArrayAttr>,
+      FlatSymbolRefAttr>
       copies;
   std::optional<llvm::DenseMap<uint64_t, Initializer>> initializers;
   llvm::DenseMap<uint64_t, uint64_t> snapshots;
@@ -711,9 +795,6 @@ Value SampledCalls::readDeclared(OpBuilder &builder, Location location,
                                  Value handle, Type type) {
   Value context = getContext(builder.getInsertionBlock()->getParentOp());
   std::optional<Root> root = getRoot(handle);
-  if (root && !root->second && selectsInstance(type))
-    return sim::SimSampledReadOp::create(builder, location, type, context,
-                                         handle);
   if (!initializers)
     indexInitializers();
   auto found = root && !root->second ? initializers->find(root->first)
@@ -745,7 +826,8 @@ Value SampledCalls::readDeclared(OpBuilder &builder, Location location,
 }
 
 LogicalResult SampledCalls::fill(sim::SimFuncOp copy, sim::SimFuncOp target,
-                                 Source source, ArrayAttr reads) {
+                                 Source source, ArrayAttr reads,
+                                 DenseI32ArrayAttr privateArgs) {
   IRMapping mapping;
   target.getBody().cloneInto(&copy.getBody(), mapping);
   Block &entry = copy.getBody().front();
@@ -827,15 +909,60 @@ LogicalResult SampledCalls::fill(sim::SimFuncOp copy, sim::SimFuncOp target,
     return {};
   };
 
+  // Identify private receivers on the original function before replacing
+  // any loads. The evaluation owns allocations reached through branches,
+  // returned by helpers or stored in other private objects (16.5.1).
+  analysis::DesignOrigins origins(design);
+  std::optional<analysis::EvaluationStorageAnalysis> storage;
+  auto isPrivate = [&](Value object) {
+    while (auto cast = object.getDefiningOp<sim::SimClassCastOp>())
+      object = cast.getObject();
+    if (auto arg = dyn_cast<BlockArgument>(object);
+        arg && arg.getOwner()->isEntryBlock())
+      return privateArgs &&
+             llvm::is_contained(privateArgs.asArrayRef(), arg.getArgNumber());
+    if (object.getDefiningOp<sim::SimClassAllocOp>())
+      return true;
+    if (!storage)
+      storage.emplace(target, origins);
+    return storage->isPrivateObject(object);
+  };
+
   // Have all that reads a variable load it: a copy, and a call that passes it
   // by ref, which then gets a variable of its own.
-  SmallVector<Operation *> work;
-  copy.walk([&](Operation *op) {
-    if (isa<sim::SimRefCopyOp, sim::SimArgumentRefFromRefOp, sim::SimCallOp,
-            sim::SimClassDirectCallOp, sim::SimClassVirtualCallOp>(op))
-      work.push_back(op);
-  });
-  for (Operation *op : work) {
+  struct Pending {
+    Operation *op;
+    Read kind;
+    DenseI32ArrayAttr bindings;
+  };
+  SmallVector<Pending> work;
+  for (auto [original, kind] : getReads(target)) {
+    if (kind == Read::Load)
+      continue;
+    Operation *op = mapping.lookup(original);
+    DenseI32ArrayAttr bindings;
+    if (kind == Read::ObjectCopy &&
+        isPrivate(cast<sim::SimClassCopyOp>(original).getSource()))
+      continue;
+    if (kind == Read::Property) {
+      auto field =
+          original->getOperand(0).getDefiningOp<sim::SimClassFieldRefOp>();
+      if (field && isPrivate(field.getObject()))
+        continue;
+    } else if (kind == Read::Call) {
+      SmallVector<int32_t> args;
+      // A method has an implicit context argument before its receiver.
+      unsigned offset = isa<sim::SimCallOp>(op) ? 0 : 1;
+      for (auto [i, operand] : llvm::enumerate(original->getOperands()))
+        if (isa<sim::ClassHandleType>(operand.getType()) && isPrivate(operand))
+          args.push_back(i + offset);
+      if (!args.empty())
+        bindings = DenseI32ArrayAttr::get(copy.getContext(), args);
+    }
+    if (kind != Read::Transfer)
+      work.push_back({op, kind, bindings});
+    if (kind != Read::Transfer && kind != Read::Call)
+      continue;
     OpBuilder builder(op);
     auto load = [&](Value handle) -> Value {
       return sim::SimRefLoadOp::create(
@@ -870,64 +997,89 @@ LogicalResult SampledCalls::fill(sim::SimFuncOp copy, sim::SimFuncOp target,
   }
   splitMergedReads(copy);
 
-  work.clear();
+  // Copies, arguments and merged references may have introduced new
+  // loads. Rebind these before changing any of their users.
+  SmallVector<Operation *> loads;
   copy.walk([&](Operation *op) {
-    if (isLoad(op) ||
-        isa<sim::SimClassFieldRefOp, sim::SimCallOp, sim::SimClassDirectCallOp,
-            sim::SimClassVirtualCallOp>(op))
-      work.push_back(op);
+    if (isLoad(op) && isSampled(target, op->getOperand(0)))
+      loads.push_back(op);
   });
-  for (Operation *op : work) {
+  for (Operation *op : loads) {
     OpBuilder builder(op);
-    if (isLoad(op)) {
-      if (!isSampled(target, op->getOperand(0)))
-        continue;
-      Value value = readSample(builder, op->getLoc(), op->getOperand(0),
-                               op->getResult(0).getType());
-      if (!value)
+    Value result = op->getResult(0);
+    Value handle = op->getOperand(0);
+    if (source == Source::Declared)
+      keepReceivers(builder, result, context, handle);
+    Value value = readSample(builder, op->getLoc(), handle, result.getType());
+    if (!value)
+      return failure();
+    result.replaceAllUsesWith(value);
+    op->erase();
+  }
+  for (auto [op, kind, bindings] : work) {
+    OpBuilder builder(op);
+    Location loc = op->getLoc();
+    switch (kind) {
+    case Read::None:
+    case Read::Load:
+    case Read::Transfer:
+      llvm_unreachable("already handled");
+    case Read::ObjectCopy:
+      return emitError(loc) << "cannot sample a copy of an external object";
+    case Read::Unknown:
+      return emitError(loc) << "cannot sample '" << op->getName() << "'";
+    case Read::Call: {
+      if (failed(redirect(op, source, reads, extras, bindings)))
         return failure();
+      break;
+    }
+    case Read::Event:
+      // A tick sampler runs in Postponed (16.5.1). Only the missing
+      // tick needs a replacement.
+      if (source == Source::Arguments)
+        return emitError(loc)
+               << "cannot sample 'triggered' through an automatic argument";
+      if (source == Source::Declared) {
+        Value value = arith::ConstantIntOp::create(builder, loc, 0, 1);
+        op->getResult(0).replaceAllUsesWith(value);
+        op->erase();
+      }
+      break;
+    case Read::Property: {
+      auto field = op->getOperand(0).getDefiningOp<sim::SimClassFieldRefOp>();
+      if (!field)
+        return emitError(loc) << "cannot sample this property";
+      Value value;
+      if (source != Source::Arguments)
+        value = createSampledPropertyRead(builder, loc, context, field,
+                                          source == Source::Declared);
+      if (!value)
+        return emitError(loc)
+               << "cannot sample '" << getFieldName(field) << "'";
+      if (source == Source::Preponed)
+        sampledClasses.insert(getClass(field.getObject()));
+      if (isa<sim::SimArgumentRefFromManagedOp>(op)) {
+        Value variable = sim::SimRefAllocOp::create(
+            builder, loc, refTo(value.getType()), value);
+        value = sim::SimArgumentRefFromRefOp::create(
+            builder, loc, op->getResult(0).getType(), variable);
+      }
       op->getResult(0).replaceAllUsesWith(value);
       op->erase();
-    } else if (auto field = dyn_cast<sim::SimClassFieldRefOp>(op)) {
-      if (!hasPropertyRead(field))
-        continue;
-      SmallVector<Operation *> users(
-          llvm::make_filter_range(field->getUsers(), readsProperty));
-      for (Operation *user : users) {
-        builder.setInsertionPoint(user);
-        Value value;
-        if (source != Source::Arguments &&
-            isa<sim::SimManagedLoadOp, sim::SimArgumentRefFromManagedOp>(user))
-          value = createSampledPropertyRead(builder, user->getLoc(), context,
-                                            field, source == Source::Declared);
-        if (!value)
-          return emitError(user->getLoc())
-                 << "cannot sample '" << getFieldName(field) << "'";
-        if (source == Source::Preponed)
-          sampledClasses.insert(getClass(field.getObject()));
-        // A property passed by ref is a variable of its own.
-        if (isa<sim::SimArgumentRefFromManagedOp>(user)) {
-          Value variable = sim::SimRefAllocOp::create(
-              builder, user->getLoc(), refTo(value.getType()), value);
-          value = sim::SimArgumentRefFromRefOp::create(
-              builder, user->getLoc(), user->getResult(0).getType(), variable);
-        }
-        user->getResult(0).replaceAllUsesWith(value);
-        user->erase();
-      }
       if (field.use_empty())
         field.erase();
-    } else if (failed(redirect(op, source, reads, extras))) {
-      return failure();
+      break;
+    }
     }
   }
   return success();
 }
 
 LogicalResult SampledCalls::redirect(Operation *op, Source source,
-                                     ArrayAttr reads, ValueRange extras) {
+                                     ArrayAttr reads, ValueRange extras,
+                                     DenseI32ArrayAttr privateArgs) {
   auto getCopy = [&](sim::SimFuncOp callee) -> FailureOr<FlatSymbolRefAttr> {
-    return specialize(callee, source, reads, TypeRange(extras));
+    return specialize(callee, source, reads, TypeRange(extras), privateArgs);
   };
   sim::remove<sim::metadata::VpiCallSite>(op);
   if (auto call = dyn_cast<sim::SimClassVirtualCallOp>(op)) {
@@ -1039,6 +1191,40 @@ bool SampledCalls::isDerived(StringAttr name, StringAttr base) {
     if (type.getSymNameAttr() == base)
       return true;
   return false;
+}
+
+// The first tick can itself be at time zero. A nonstatic property then
+// has its type default, even with a property initializer (16.5.1). Branch
+// around the load: the handle at time zero may itself be null.
+LogicalResult SampledCalls::guardPropertyReads() {
+  if (sampledClasses.empty())
+    return success();
+  SmallVector<sim::SimManagedLoadOp> loads;
+  design.walk([&](sim::SimManagedLoadOp load) {
+    auto field = load.getReference().getDefiningOp<sim::SimClassFieldRefOp>();
+    if (field && field.getObject().getDefiningOp<sim::SimClassSampledOp>())
+      loads.push_back(load);
+  });
+  for (auto load : loads) {
+    Location loc = load.getLoc();
+    Block *before = load->getBlock();
+    Block *read = before->splitBlock(load->getIterator());
+    Block *join = read->splitBlock(std::next(load->getIterator()));
+    Value result = join->addArgument(load.getType(), loc);
+    load.replaceAllUsesWith(result);
+    OpBuilder builder = OpBuilder::atBlockEnd(before);
+    Value first = isTimeZero(builder, loc, getContext(load));
+    Block *initial = builder.createBlock(read);
+    Value value = createDefaultValue(builder, loc, load.getType());
+    if (!value)
+      return emitError(loc) << "cannot sample this property at time zero";
+    cf::BranchOp::create(builder, loc, join, value);
+    builder.setInsertionPointToEnd(before);
+    cf::CondBranchOp::create(builder, loc, first, initial, read);
+    builder.setInsertionPointToEnd(read);
+    cf::BranchOp::create(builder, loc, join, load.getResult());
+  }
+  return success();
 }
 
 void SampledCalls::trackObjects() {

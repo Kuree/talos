@@ -8035,6 +8035,13 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue,
       unsupported(op) << " (string range selection)";
       return failure();
     }
+    // A sampled selection can still have the reference to the string.
+    // Read the string before evaluating its index (16.5.1).
+    if (isa<sim::RefType>((*input).getType())) {
+      input = loadReference(*input, location);
+      if (failed(input))
+        return failure();
+    }
     FailureOr<Value> index = lowerSelectIndex(children[1]);
     if (failed(index))
       return failure();

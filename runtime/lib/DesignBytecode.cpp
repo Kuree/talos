@@ -6,6 +6,7 @@
 #include "DesignBytecodeLogic.h"
 #include "DesignBytecodeNets.h"
 #include "DesignBytecodeRoots.h"
+#include "OverrideWords.h"
 #include "ProcessObservers.h"
 #include "ProcessPacking.h"
 #include "ProcessShared.h"
@@ -1260,6 +1261,24 @@ inline void checkPlanes(Loop *loop) {
       c->execution->state_bit_count <= c->stateValue.size() * 64 &&
       c->execution->state_bit_count <= c->stateUnknown.size() * 64;
   loop->checkBindings();
+}
+
+// Only changed bits need a record for edge tests and signal snapshots.
+template <typename Transitions>
+void appendOverrideTransitions(
+    Transitions &transitions,
+    const talos::runtime::OverrideWord::Change &change, uint64_t offset,
+    bool bounded, uint32_t id, int64_t start) {
+  for (uint64_t changed = change.changed(); changed; changed &= changed - 1) {
+    unsigned bit = __builtin_ctzll(changed);
+    uint64_t mask = uint64_t{1} << bit;
+    uint64_t coordinate = static_cast<uint64_t>(start) + offset + bit;
+    transitions.push_back(
+        {offset + bit,
+         bounded ? encodeStaticHandle(id, coordinate) : coordinate,
+         (change.oldValue & mask) != 0, (change.oldUnknown & mask) != 0,
+         (change.value & mask) != 0, (change.unknown & mask) != 0});
+  }
 }
 
 inline void recordEdges(PackedSignalTransitionBuffer &edges, unsigned bit,
@@ -4659,14 +4678,19 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
             return TALOS_RT_INVALID_HANDLE;
           staticState = &found->second;
         }
+        uint64_t overrideBegin = 0;
         if (isOverride) {
           if (start < 0 || value.width == 0 ||
               value.width > static_cast<uint64_t>(end - start))
             return TALOS_RT_INVALID_HANDLE;
-          uint64_t overrideBegin =
-              boundedStatic
-                  ? staticState->bitOffset + static_cast<uint64_t>(start)
-                  : static_cast<uint64_t>(start);
+          overrideBegin = boundedStatic ? staticState->bitOffset +
+                                              static_cast<uint64_t>(start)
+                                        : static_cast<uint64_t>(start);
+          uint64_t available = boundedStatic ? staticState->bitWidth
+                                             : context->stateValue.size() * 64;
+          if (start < begin || static_cast<uint64_t>(start) > available ||
+              value.width > available - static_cast<uint64_t>(start))
+            return TALOS_RT_INVALID_HANDLE;
           if (!dynamicOverride || overrideClaim) {
             talos_rt_claim_override_range_unlocked(
                 context, overrideBegin, value.width, isAssignOverride,
@@ -4976,12 +5000,36 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
             mirroredEnd = packedStoreBit + value.width;
           }
         }
-        if (!local && !isLoad && !packedStore)
+        if (isOverride) {
+          uint64_t owner =
+              dynamicOverride && !overrideClaim ? overrideOwner : 0;
+          talos::runtime::forOverrideWords(
+              overrideBegin, value.width,
+              [&](talos::runtime::OverrideWord part, uint64_t offset) {
+                auto change = part.drive(
+                    context, isAssignOverride, owner,
+                    loadPackedBits(value.value, offset, part.width),
+                    loadPackedBits(value.unknown, offset, part.width));
+                if (!change.written)
+                  return;
+                mirroredBegin =
+                    std::min(mirroredBegin,
+                             part.start + __builtin_ctzll(change.written));
+                mirroredEnd =
+                    std::max(mirroredEnd,
+                             part.start + 64 - __builtin_clzll(change.written));
+                if (!equalStringContents)
+                  appendOverrideTransitions(transitions, change, offset,
+                                            boundedStatic, staticID, start);
+              });
+          changed = !transitions.empty();
+        } else if (!local && !isLoad && !packedStore)
           transitions.reserve(static_cast<size_t>(std::min<uint64_t>(
               value.width, std::numeric_limits<size_t>::max())));
-        for (uint64_t bitIndex =
-                 packedLoad || packedAutomaticLoad || packedStore ? value.width
-                                                                  : 0;
+        for (uint64_t bitIndex = isOverride || packedLoad ||
+                                         packedAutomaticLoad || packedStore
+                                     ? value.width
+                                     : 0;
              bitIndex != value.width; ++bitIndex) {
           bool valid = bitIndex <= uint64_t{INT64_MAX} &&
                        start <= INT64_MAX - static_cast<int64_t>(bitIndex);
@@ -5031,7 +5079,7 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
               setBit(context->continuousUnknown, storageBit, newUnknown);
               context->continuousMask[storageBit / 64] |= forceMask;
             }
-            if (!isOverride && !local && !automatic && (forced || assigned))
+            if (!local && !automatic && (forced || assigned))
               continue;
             bool oldValue = automatic
                                 ? automaticBit(automaticState->value, absolute)
@@ -5041,28 +5089,6 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
                 automatic ? automaticBit(automaticState->unknown, absolute)
                 : local   ? bit(localValue.unknown, storageBit)
                           : bit(context->stateUnknown, storageBit);
-            if (dynamicOverride && !overrideClaim &&
-                !talos_rt_override_owner_matches_unlocked(
-                    context, storageBit, isAssignOverride, overrideOwner))
-              continue;
-            if (isOverride) {
-              uint64_t limb = storageBit / 64;
-              // Reevaluation updates the value, but usually leaves the same
-              // bits assigned or forced (10.6.1, 10.6.2).
-              if (isAssignOverride) {
-                if (!assigned)
-                  context->setAssignBits(limb, forceMask);
-                setBit(context->assignValue, storageBit, newValue);
-                setBit(context->assignUnknown, storageBit, newUnknown);
-                if (forced) {
-                  newValue = oldValue;
-                  newUnknown = oldUnknown;
-                }
-              } else if (!forced) {
-                context->setForceBits(limb, forceMask);
-              }
-            }
-            // An assign below a force changes nothing that is visible (10.6.2).
             if (!equalStringContents) {
               changed |= oldValue != newValue;
               changed |= oldUnknown != newUnknown;
@@ -5373,48 +5399,13 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
         talos_rt_release_override_range_unlocked(context, storageBegin, width,
                                                  releaseAssign,
                                                  retiredOverrideOwners);
-        for (uint64_t bitIndex = 0; bitIndex != width; ++bitIndex) {
-          uint64_t storageBit = storageBegin + bitIndex;
-          uint64_t mask = uint64_t{1} << (storageBit % 64);
-          uint64_t limb = storageBit / 64;
-          bool oldValue = bit(context->stateValue, storageBit);
-          bool oldUnknown = bit(context->stateUnknown, storageBit);
-          bool newValue = oldValue;
-          bool newUnknown = oldUnknown;
-          const bool released =
-              context->isOverridden(releaseAssign, storageBit);
-          if (released) {
-            if (releaseAssign)
-              context->clearAssignBits(limb, mask);
-            else
-              context->clearForceBits(limb, mask);
-          }
-          bool forced = limb < context->forceMask.size() &&
-                        (context->forceMask[limb] & mask) != 0;
-          bool assigned = limb < context->assignMask.size() &&
-                          (context->assignMask[limb] & mask) != 0;
-          bool retained = limb < context->continuousMask.size() &&
-                          (context->continuousMask[limb] & mask) != 0;
-          if (released && !forced && (assigned || retained)) {
-            if (assigned) {
-              newValue = bit(context->assignValue, storageBit);
-              newUnknown = bit(context->assignUnknown, storageBit);
-            } else {
-              newValue = bit(context->continuousValue, storageBit);
-              newUnknown = bit(context->continuousUnknown, storageBit);
-            }
-            setBit(context->stateValue, storageBit, newValue);
-            setBit(context->stateUnknown, storageBit, newUnknown);
-          }
-          if (oldValue != newValue || oldUnknown != newUnknown) {
-            int64_t coordinate = start + static_cast<int64_t>(bitIndex);
-            transitions.push_back(
-                {bitIndex,
-                 boundedStatic ? encodeStaticHandle(staticID, coordinate)
-                               : storageBit,
-                 oldValue, oldUnknown, newValue, newUnknown});
-          }
-        }
+        talos::runtime::forOverrideWords(
+            storageBegin, width,
+            [&](talos::runtime::OverrideWord part, uint64_t offset) {
+              auto change = part.release(context, releaseAssign);
+              appendOverrideTransitions(transitions, change, offset,
+                                        boundedStatic, staticID, start);
+            });
         // IEEE 1800-2023 10.6.2: the released variable reveals its procedural
         // assign or retained continuous value. Report the range to the bound
         // native planes, the generated unknown summary and promotion
