@@ -1197,6 +1197,31 @@ bool SlangASTImporter::addStaticPropagationDelay(
     return false;
   }
 
+  // Propagation delays on nets, continuous assignments, and primitives are
+  // evaluated at run time, not as constant expressions (IEEE 1800-2023 10.3.3,
+  // 28.16). Do not freeze a delay that calls a user subroutine, so static
+  // functions run or are diagnosed consistently instead of evaluating with
+  // fresh elaboration locals.
+  auto hasUserSubroutineCall = [](const slang::ast::Expression &expr) {
+    struct Visitor
+        : slang::ast::ASTVisitor<Visitor, slang::ast::VisitFlags::Expressions> {
+      bool found = false;
+      void handle(const slang::ast::CallExpression &call) {
+        if (std::holds_alternative<const slang::ast::SubroutineSymbol *>(
+                call.subroutine)) {
+          found = true;
+          return;
+        }
+        visitDefault(call);
+      }
+    } visitor;
+    expr.visit(visitor);
+    return visitor.found;
+  };
+  for (const auto *expression : expressions)
+    if (hasUserSubroutineCall(*expression))
+      return false;
+
   slang::TimeScale scale;
   if (const slang::ast::Scope *scope = contextSymbol.getParentScope())
     scale = scope->getTimeScale().value_or(slang::TimeScale{});

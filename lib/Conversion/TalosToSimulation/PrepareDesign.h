@@ -507,6 +507,7 @@ private:
   bool randomizeAlternativesRefused = false;
 
   // Capture sets and call contracts.
+  DumpVarsCoverage dumpCoverage;
   PreparedCaptures preparedCaptures;
   llvm::DenseMap<uint64_t, mlir::DenseI64ArrayAttr> primitiveDelayCells;
   llvm::DenseMap<uint64_t, mlir::FlatSymbolRefAttr> undelayedWritableGates;

@@ -44,14 +44,25 @@ public:
   const FunctionSummary *getCallee(ir::SVCallExpressionOp call);
   bool isPureExpression(mlir::Operation *root,
                         ExternalReadPredicate allowExternalRead = {});
+  /// Whether `root` computes a fixed value from constant operands and its
+  /// arguments without reading any design variable or any retained static
+  /// local, argument, or return value across calls or recursion (IEEE
+  /// 1800-2023 11.2.1, 13.4.1, 13.4.2). Observable output and external
+  /// inspection of a callee's static variables do not disqualify it.
+  bool isConstantIndexExpression(mlir::Operation *root);
 
 private:
   struct DirectSummary : FunctionSummary {
     llvm::SmallVector<ir::SVSubroutineSymbolOp, 4> callees;
   };
   DirectSummary inspect(mlir::Operation *root,
-                        ir::SVSubroutineSymbolOp function);
-  bool keepsState(ir::SVSubroutineSymbolOp function);
+                        ir::SVSubroutineSymbolOp function,
+                        bool valueOnly = false);
+  const FunctionSummary &analyzeValueFunction(ir::SVSubroutineSymbolOp function);
+  bool canReenter(ir::SVSubroutineSymbolOp function,
+                  ir::SVCallExpressionOp call);
+  bool keepsState(ir::SVSubroutineSymbolOp function,
+                  bool checkExternalObservation = true);
   mlir::Operation *resolve(mlir::SymbolRefAttr ref) const {
     return ref ? lookup(ref) : nullptr;
   }
@@ -62,6 +73,8 @@ private:
   llvm::DenseSet<mlir::Operation *> observed;
   llvm::DenseMap<mlir::Operation *, DirectSummary> directSummaries;
   llvm::DenseMap<mlir::Operation *, FunctionSummary> summaries;
+  llvm::DenseMap<mlir::Operation *, DirectSummary> valueDirectSummaries;
+  llvm::DenseMap<mlir::Operation *, FunctionSummary> valueSummaries;
 };
 
 } // namespace talos::analysis

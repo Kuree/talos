@@ -64,11 +64,17 @@ inline constexpr ::mlir::StringLiteral readMemEnumElementValuesAttrName =
 /// Written by the Slang importer, so the spelling is fixed there as well.
 inline constexpr ::mlir::StringLiteral foldedConstantAttrName =
     "folded_constant";
-/// Elaboration value for constant operands and static prefixes. It can
-/// differ from the value computed when the expression executes.
+/// Elaboration value for constant operands. It can differ from the value
+/// computed when the expression executes.
 /// The two-state importer writes it, so the spelling is fixed there as well.
 inline constexpr ::mlir::StringLiteral elaboratedConstantAttrName =
     "elaborated_constant";
+/// Mark on a constant select index whose call can be observed at run time.
+/// Lowering uses its folded constant for the selected bit or element and still
+/// evaluates the index expression in place for its effects and sensitivity
+/// (IEEE 1800-2023 11.3.5, 11.5.3).
+inline constexpr ::mlir::StringLiteral observableIndexCallAttrName =
+    "observable_index_call";
 /// Mark of a conversion of a signed operand to the unsigned type of the
 /// expression around it, which extends the operand with zeros (IEEE 1800-2023
 /// 11.8.2). Written by the Slang importer, so the spelling is fixed there as
@@ -872,18 +878,12 @@ std::optional<std::pair<uint64_t, uint64_t>>
 getStaticSelectWindow(::mlir::Operation *op,
                       IndexEvaluator evaluate = getConstantIndex,
                       bool *toBits = nullptr);
-/// Whether all operands outside user function calls agree in two states.
-bool differsOnlyThroughCalls(::mlir::Operation *expression);
-/// Whether a select has an index evaluated at run time with an elaboration
-/// value for its static prefix, including a select within its base.
-bool hasRuntimePrefixIndex(::mlir::Operation *select);
-/// The value of an index for the longest static prefix (11.5.3), also if a
-/// call in it is evaluated at run time.
-std::optional<::llvm::APInt> getPrefixIndex(::mlir::Operation *index);
-/// The window for implicit sensitivity (11.5.3), including a select whose
-/// index has an elaboration value but must be evaluated at run time.
-std::optional<std::pair<uint64_t, uint64_t>>
-getStaticPrefixWindow(::mlir::Operation *select, bool *toBits = nullptr);
+/// Whether `expr` contains a constant select index whose call must run at run
+/// time because its effects can be observed.
+bool hasObservableIndexCall(::mlir::Operation *expr);
+/// Whether every index operand of `select` is constant (using the elaborated
+/// constant for mandatory constant range bounds and indexed widths).
+bool isFixedSelect(::mlir::Operation *select);
 /// What a longest static prefix that starts with `select`, an element of a
 /// queue, dynamic or associative array, names of a packed element: the lowest
 /// bit in the upper half and the width in the lower half. Without a known part
@@ -894,9 +894,6 @@ uint64_t getContainerElementBits(::mlir::Operation *select,
 /// Whether an expression, also a string, has the same value throughout the
 /// simulation.
 bool isConstantString(::mlir::Operation *expression);
-/// The value of an index in a longest static prefix, also if the index calls a
-/// function that the process still calls.
-std::optional<::llvm::APInt> getPrefixIndex(::mlir::Operation *index);
 /// For a caller that asks more than once and has looked up the types of `op`.
 std::optional<std::pair<uint64_t, uint64_t>>
 getStaticSelectWindow(::mlir::Operation *op, const SelectTypes &types,
@@ -1130,6 +1127,25 @@ inline bool isVirtualReceiver(::mlir::Operation *op) {
          ::mlir::isa_and_nonnull<semantic::SVMemberAccessExpressionOp>(
              op->getParentOp());
 }
+
+/// Scopes and variables that `$dumpvars` calls in the design can dump
+/// (IEEE 1800-2023 21.7.1.2).
+struct DumpVarsCoverage {
+  bool allVariables = false;
+  llvm::DenseSet<::mlir::Operation *> coveredScopes;
+  llvm::DenseSet<::mlir::Operation *> coveredVariables;
+
+  void addCall(
+      semantic::SVCallExpressionOp call, semantic::SVRootSymbolOp semanticRoot,
+      llvm::function_ref<::mlir::Operation *(::mlir::SymbolRefAttr)>
+          lookupSymbol);
+
+  bool covers(::mlir::Operation *symbol) const;
+
+private:
+  llvm::DenseMap<::mlir::Operation *, int64_t> scopeRemainingDepth;
+  void addScope(::mlir::Operation *scope, int64_t maxDepth);
+};
 
 } // namespace talos::simlowering
 

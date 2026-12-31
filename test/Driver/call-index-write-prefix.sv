@@ -9,6 +9,7 @@ module top;
   function int row(int n);
     $write("R");
     if (n) row = n;
+    else row = 0;
   endfunction
   bit [1:0][1:0] a;
   int j = 1;

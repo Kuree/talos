@@ -864,7 +864,12 @@ void DesignPreparation::materializeCodeUnits() {
                           !alreadyCaptured;
           bool unnamed = reflectsUnnamed && !alreadyCaptured &&
                          !namedPaths.contains(getHierarchyName(formal));
-          if ((reflectsFormals || shared || retained || unnamed) &&
+          // A static formal argument covered by `$dumpvars` must keep its
+          // static storage updated on each call even without VPI (IEEE
+          // 1800-2023 13.4.2, 21.7.1.2).
+          bool dumped =
+              !dpiImport && !alreadyCaptured && dumpCoverage.covers(formal);
+          if ((reflectsFormals || shared || retained || unnamed || dumped) &&
               isStaticFormal(formal)) {
             auto storage = descriptors.find(getHierarchyName(formal));
             if (storage != descriptors.end() &&
@@ -950,10 +955,16 @@ void DesignPreparation::materializeCodeUnits() {
       if (returnPath && !isStored(*returnPath) &&
           subroutine.getDefaultLifetime() ==
               semantic::SVVariableLifetime::Static) {
+        Operation *returnVar = nullptr;
+        if (std::optional<SymbolRefAttr> returnSymbol =
+                subroutine.getReturnVariableSymbol())
+          returnVar = semanticSymbols.lookup(returnSymbol->getLeafReference());
         auto storage = descriptors.find(*returnPath);
         if (dpiImport || preparedCaptures.returnsValue.contains(unit.source))
           markUnstored(*returnPath);
-        else if (preserveVPIMethodBindings && storage != descriptors.end() &&
+        else if ((preserveVPIMethodBindings ||
+                  (returnVar && dumpCoverage.covers(returnVar))) &&
+                 storage != descriptors.end() &&
                  isContextResolvableStorage(storage->second))
           bindings.push_back(sim::DescriptorBindingAttr::get(
               context, builder.getStringAttr(*returnPath), storage->second.id,

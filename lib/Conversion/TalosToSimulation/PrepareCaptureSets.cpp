@@ -388,7 +388,7 @@ void DesignPreparation::computeCaptureSets() {
   // and none starts with the automatic-local prefix the analysis reserves.
   FailureOr<PreparedCaptures> analyzedCaptures = analyzeCodeUnitCaptures(
       design, preparedUnits, descriptors, semanticSymbols, classSources,
-      optimizePartialOutputs);
+      dumpCoverage, optimizePartialOutputs);
   if (failed(analyzedCaptures))
     return abort();
   preparedCaptures = std::move(*analyzedCaptures);
@@ -686,6 +686,84 @@ void DesignPreparation::computeCaptureSets() {
     eventCallMayPublishCache[source] = mayPublish;
     return mayPublish;
   };
+  auto readsOwnSavedReturn =
+      [&](semantic::SVSubroutineSymbolOp subroutine) -> bool {
+    if (subroutine.getSubroutineKind() != semantic::SVSubroutineKind::Function ||
+        subroutine.getDefaultLifetime() !=
+            semantic::SVVariableLifetime::Static ||
+        getOwningClass(subroutine) ||
+        preparedCaptures.mayRunForeignCode.contains(subroutine) ||
+        !mayPublishSchedulerState.contains(subroutine))
+      return false;
+    std::optional<StringRef> returnPath = subroutine.getReturnVariablePath();
+    if (!returnPath)
+      return false;
+    const auto &written = unitWrittenCaptures.lookup(subroutine);
+    if (written.size() != 1 || !written.contains(*returnPath))
+      return false;
+    bool readsReturn = false;
+    subroutine.walk([&](Operation *nested) {
+      if (readsReturn)
+        return;
+      if (!isa<semantic::SVNamedValueExpressionOp,
+               semantic::SVHierarchicalValueExpressionOp>(nested))
+        return;
+      auto path = nested->getAttrOfType<StringAttr>("referenced_path");
+      if (!path || path.getValue() != *returnPath)
+        return;
+      if (!isWrittenResolutionReference(nested)) {
+        readsReturn = true;
+        return;
+      }
+      for (Operation *ancestor = nested->getParentOp(); ancestor;
+           ancestor = ancestor->getParentOp()) {
+        if (auto assignment =
+                dyn_cast<semantic::SVAssignmentExpressionOp>(ancestor)) {
+          if (assignment.getOperatorKind())
+            readsReturn = true;
+          break;
+        }
+        if (isa<semantic::SVUnaryExpressionOp>(ancestor)) {
+          readsReturn = true;
+          break;
+        }
+      }
+    });
+    return readsReturn || preparedCaptures.returnsValue.contains(subroutine);
+  };
+  std::function<semantic::SVSubroutineSymbolOp(
+      Operation *, llvm::SmallPtrSetImpl<Operation *> &)>
+      findSavedReturnReader =
+          [&](Operation *source,
+              llvm::SmallPtrSetImpl<Operation *> &visited)
+      -> semantic::SVSubroutineSymbolOp {
+    if (!source || !visited.insert(source).second)
+      return {};
+    semantic::SVSubroutineSymbolOp found;
+    auto *root = getObserverReads(source).root;
+    root->walk<WalkOrder::PreOrder>([&](Operation *nested) {
+      if (found)
+        return WalkResult::interrupt();
+      auto call = dyn_cast<semantic::SVCallExpressionOp>(nested);
+      if (!call)
+        return WalkResult::advance();
+      if (call.getIsSystemCall())
+        return isConstantSizeQueryCall(call) ? WalkResult::skip()
+                                             : WalkResult::advance();
+      auto subroutine = dyn_cast_or_null<semantic::SVSubroutineSymbolOp>(
+          resolveDirectCallee(call));
+      if (!subroutine)
+        return WalkResult::advance();
+      if (readsOwnSavedReturn(subroutine)) {
+        found = subroutine;
+        return WalkResult::interrupt();
+      }
+      if ((found = findSavedReturnReader(subroutine, visited)))
+        return WalkResult::interrupt();
+      return WalkResult::advance();
+    });
+    return found;
+  };
   semanticRoot->walk([&](semantic::SVCovergroupTypeOp covergroup) {
     if (covergroup.getCoverageEventKind() !=
         semantic::SVCoverageEventKind::Clocking)
@@ -701,9 +779,18 @@ void DesignPreparation::computeCaptureSets() {
       for (Operation *control : controls)
         for (Operation *expression : getChildren(control))
           if (eventCallMayPublish(expression)) {
-            emitError(getSemanticLocation(expression))
-                << "this covergroup event uses a function or method that is "
-                   "not supported there";
+            llvm::SmallPtrSet<Operation *, 8> visited;
+            if (auto reader = findSavedReturnReader(expression, visited);
+                reader && reader.getName() && !reader.getName()->empty()) {
+              emitError(getSemanticLocation(expression))
+                  << "This covergroup event cannot read the saved return value "
+                     "of "
+                  << *reader.getName();
+            } else {
+              emitError(getSemanticLocation(expression))
+                  << "this covergroup event uses a function or method that is "
+                     "not supported there";
+            }
             invalid = true;
           }
       break;

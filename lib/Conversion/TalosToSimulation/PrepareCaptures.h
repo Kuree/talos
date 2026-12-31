@@ -120,6 +120,12 @@ struct PreparedCaptures {
   // For each code unit that may publish scheduler state or run foreign code
   // through a subroutine call, one of those subroutines.
   llvm::DenseMap<mlir::Operation *, mlir::Operation *> publishingSubroutines;
+  // Transitive code-unit summary of units that cannot run during net-delay
+  // evaluation (triggers, overrides, process control, forks, or nonblocking
+  // assignments), and one subroutine responsible when reached through a call.
+  llvm::DenseSet<mlir::Operation *> mayNotRunInNetDelay;
+  llvm::DenseMap<mlir::Operation *, mlir::Operation *>
+      disallowedNetDelaySubroutines;
   // Transitive code-unit summary used where reentrant scheduler publication
   // is semantically observable, such as covergroup event-instant evaluation.
   // The value names a shared variable that the unit writes, when known.
@@ -169,7 +175,7 @@ mlir::FailureOr<PreparedCaptures> analyzeCodeUnitCaptures(
     const llvm::StringMap<DescriptorInfo> &descriptors,
     const llvm::StringMap<mlir::Operation *> &semanticSymbols,
     mlir::ArrayRef<ir::SVClassTypeOp> classSources,
-    bool optimizePartialOutputs);
+    const DumpVarsCoverage &dumpCoverage, bool optimizePartialOutputs);
 
 } // namespace talos::simlowering
 

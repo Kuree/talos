@@ -7075,6 +7075,10 @@ talos_rt_cached_vpi_code_unit_scope(const talos_rt_context *context,
                                     talos_rt_design_cursor_v1 *outCursor,
                                     uint64_t *outLexicalCodeUnitID) noexcept;
 talos_rt_status
+talos_rt_cached_code_unit_name(const talos_rt_context *context,
+                               uint64_t codeUnitID, const uint8_t **outData,
+                               uint64_t *outSize) noexcept;
+talos_rt_status
 talos_rt_cached_vpi_call_target(const talos_rt_context *context,
                                 uint64_t callID,
                                 uint64_t calleeCodeUnitID) noexcept;

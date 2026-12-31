@@ -297,7 +297,7 @@ LogicalResult materializeDPIExportBridges(ModuleOp module) {
         builder, function.getLoc(), codeUnitID,
         sourceDeclaration->second.getScopeId(),
         task ? sim::EntryKind::Task : sim::EntryKind::Function,
-        builder.getStringAttr(symbol),
+        sourceDeclaration->second.getHierarchicalNameAttr(),
         builder.getStringAttr("scope-specific DPI export bridge"),
         builder.getUnitAttr());
     auto bridge = sim::SimFuncOp::create(

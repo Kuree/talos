@@ -6,10 +6,10 @@
 //   assign y = {hi, lo}[held(0)];
 //   always_comb c = {hi, lo}[held(0)];
 //   always_latch if (en) l = {hi, lo}[held(0)];
-// Only always_comb and always_latch take the elaborated value of an index
-// with a call for their longest static prefix (IEEE 1800-2023 9.2.2.2.1,
-// 9.2.2.3, 11.5.3). Continuous assignments and net initializers wait for
-// every operand that the run-time index can select (4.9.1, 10.3.1, 10.3.2).
+// `held` reads its saved return value when n <= 0 (IEEE 1800-2023 13.4.2), so
+// `held(0)` is dynamic everywhere: continuous assignments, net initializers,
+// always_comb, and always_latch all wait for every operand the run-time index
+// can select (9.2.2.2.1, 9.2.2.3, 10.3.1, 10.3.2, 11.5.3).
 
 // CHECK-DAG: simulation.storage.decl [[HI:[0-9]+]] in 1 : i1 design hierarchy "top.hi"
 // CHECK-DAG: simulation.storage.decl [[LO:[0-9]+]] in 1 : i1 design hierarchy "top.lo"
@@ -27,16 +27,18 @@
 // CHECK-SAME: %[[Y_LO:arg[0-9]+]]: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = [[LO]] : i64}
 // CHECK: simulation.suspend.any %[[Y_HI]], %[[Y_LO]]
 
-// always_comb watches only lo (elaborated index 0).
+// always_comb watches both hi and lo because held(0) is dynamic.
 // CHECK-LABEL: simulation.func private @unit_3(
+// CHECK-SAME: %[[C_HI:arg[0-9]+]]: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = [[HI]] : i64}
 // CHECK-SAME: %[[C_LO:arg[0-9]+]]: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = [[LO]] : i64}
-// CHECK: simulation.suspend.change %[[C_LO]]
+// CHECK: simulation.suspend.any %[[C_HI]], %[[C_LO]]
 
-// always_latch watches only en and lo (not hi).
+// always_latch watches en, hi, and lo because held(0) is dynamic.
 // CHECK-LABEL: simulation.func private @unit_4(
+// CHECK-SAME: %[[L_HI:arg[0-9]+]]: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = [[HI]] : i64}
 // CHECK-SAME: %[[L_LO:arg[0-9]+]]: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = [[LO]] : i64}
 // CHECK-SAME: %[[L_EN:arg[0-9]+]]: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = [[EN]] : i64}
-// CHECK: simulation.suspend.any %[[L_EN]], %[[L_LO]]
+// CHECK: simulation.suspend.any %[[L_EN]], %[[L_HI]], %[[L_LO]]
 
 !int = !talos.integral<32, true, false, 31 : 0, int>
 !bit = !talos.integral<1, false, false, 0 : 0, bit>

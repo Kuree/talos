@@ -46,8 +46,11 @@ ObserverWriteAnalysis::ObserverWriteAnalysis(
   if (design.getBody().empty())
     return;
   llvm::SetVector<StringRef> names;
-  design.walk([&](sim::SimObserverBindOp binding) {
-    names.insert(binding.getEvaluator());
+  design.walk([&](Operation *op) {
+    if (auto binding = dyn_cast<sim::SimObserverBindOp>(op))
+      names.insert(binding.getEvaluator());
+    else if (auto delay = dyn_cast<sim::SimNetAttachDelayEvaluatorOp>(op))
+      names.insert(delay.getEvaluator());
   });
   if (names.empty())
     return;

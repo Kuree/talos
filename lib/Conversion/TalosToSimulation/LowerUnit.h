@@ -224,7 +224,9 @@ private:
   ::llvm::SmallPtrSet<::mlir::Operation *, 4> leftOutElements;
   ::mlir::FailureOr<::mlir::Value>
   readOperand(::mlir::Operation *op, ::llvm::ArrayRef<SensitivityRead> reads);
-  bool recordPrefixOfRunTimeIndex(::mlir::Operation *op);
+  /// Evaluates a constant select index whose call can be observed in place and
+  /// discards its value while keeping its side effects and sensitivity.
+  ::mlir::LogicalResult evaluateObservableIndex(::mlir::Operation *index);
   bool recordOperandWindow(::mlir::Operation *op,
                            const StaticReadWindow &window, bool &netViews);
   ::mlir::FailureOr<::mlir::Value> joinBits(::mlir::ValueRange inputs,
@@ -2502,6 +2504,13 @@ private:
   /// Lowering code whose reads add no implicit sensitivity, such as the
   /// action blocks of an immediate assertion in always_comb (9.2.2.2.1).
   bool sensitivityExcluded = false;
+  /// Set when `sensitivityExcluded` suppresses plain data reads (such as a
+  /// discarded concatenation operand), so calls inside it still keep their own
+  /// and their arguments' sensitivity (IEEE 1800-2023 9.2.2.2.1, 11.3.5).
+  bool keepCallSensitivity = false;
+  /// Constant select index currently being evaluated for observable effects, so
+  /// `lowerExpression` lowers its body instead of folding it to a literal.
+  ::mlir::Operation *evaluatingObservableIndex = nullptr;
   /// Lowering the action block of an immediate assertion, in a process or in a
   /// function that one may call.
   bool inAssertionAction = false;

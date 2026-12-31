@@ -870,65 +870,33 @@ std::optional<unsigned> arrayOrdinal(Type type,
   return sim::getArrayElementOrdinal(type, index->getSExtValue());
 }
 
-/// Whether the two-state value of `expression` can differ from its
-/// elaboration-time value only through the user function calls it contains:
-/// no constant outside those calls has unknown bits, and operators on known
-/// values agree in both domains. A two-state compile flattens a literal or a
-/// constant symbol with unknown bits and keeps its source in
-/// `two_state_pattern`.
-bool differsOnlyThroughCalls(Operation *expression) {
-  if (expression->hasAttr("two_state_pattern"))
+bool hasObservableIndexCall(Operation *expr) {
+  if (!expr)
     return false;
-  if (std::optional<StringRef> spelling =
-          getElaboratedConstantSpelling(expression);
-      spelling && spelling->find_first_of("xXzZ?") != StringRef::npos)
-    return false;
-  return llvm::all_of(getChildren(expression), differsOnlyThroughCalls);
-}
-
-static bool hasPrefixIndex(Operation *index) {
-  if (!index->hasAttr(elaboratedConstantAttrName) || getConstantSpelling(index))
-    return false;
-  // In four-state builds the elaborated value is already computed in four
-  // states, so an X consumed by === or similar still yields a known prefix
-  // (IEEE 1800-2023 9.2.2.2.1, 11.5.3).
-  auto module = index->getParentOfType<ModuleOp>();
-  if (module && native::has<native::TwoState>(module) &&
-      !differsOnlyThroughCalls(index))
-    return false;
-  return index
-      ->walk([](semantic::SVCallExpressionOp call) {
-        return call.getIsSystemCall() ? WalkResult::advance()
-                                      : WalkResult::interrupt();
+  return expr
+      ->walk([](Operation *op) {
+        return op->hasAttr(observableIndexCallAttrName)
+                   ? WalkResult::interrupt()
+                   : WalkResult::advance();
       })
       .wasInterrupted();
 }
 
-bool hasRuntimePrefixIndex(Operation *select) {
-  while (isa<semantic::SVMemberAccessExpressionOp,
-             semantic::SVElementSelectExpressionOp,
-             semantic::SVRangeSelectExpressionOp>(select)) {
-    auto args = getChildren(select);
-    if (args.empty())
+bool isFixedSelect(Operation *select) {
+  SmallVector<Operation *> children = getChildren(select);
+  if (isa<semantic::SVMemberAccessExpressionOp>(select))
+    return children.size() == 1;
+  if (isa<semantic::SVElementSelectExpressionOp>(select))
+    return children.size() == 2 && getConstantSpelling(children[1]).has_value();
+  if (auto range = dyn_cast<semantic::SVRangeSelectExpressionOp>(select)) {
+    if (children.size() != 3)
       return false;
-    if (llvm::any_of(ArrayRef(args).drop_front(), hasPrefixIndex))
-      return true;
-    select = args.front();
+    if (range.getSelectionKind() == semantic::SVRangeSelectionKind::Simple)
+      return getElaboratedConstantSpelling(children[1]).has_value() &&
+             getElaboratedConstantSpelling(children[2]).has_value();
+    return getConstantSpelling(children[1]).has_value();
   }
   return false;
-}
-
-std::optional<APInt> getPrefixIndex(Operation *index) {
-  if (!hasPrefixIndex(index))
-    return getConstantIndex(index);
-  auto spelling = getElaboratedConstantSpelling(index);
-  auto value = parseConstantIndex(index, *spelling, getSemanticLocation(index));
-  return succeeded(value) ? *value : std::nullopt;
-}
-
-std::optional<std::pair<uint64_t, uint64_t>>
-getStaticPrefixWindow(Operation *select, bool *toBits) {
-  return getStaticSelectWindow(select, getPrefixIndex, toBits);
 }
 
 uint64_t getContainerElementBits(Operation *select, Operation *end) {
@@ -942,7 +910,7 @@ uint64_t getContainerElementBits(Operation *select, Operation *end) {
     if (!types || !sim::getPackedWidth(types->source))
       break;
     bool toBits = false;
-    auto window = getStaticPrefixWindow(parent, &toBits);
+    auto window = getStaticSelectWindow(parent, getConstantIndex, &toBits);
     if (!window || toBits || window->second == 0 ||
         low + window->first > INT32_MAX || window->second > INT32_MAX)
       break;
@@ -1052,9 +1020,19 @@ static std::optional<APInt> getSelectOffset(Operation *op, Type sourceType,
   auto range = dyn_cast<semantic::SVRangeSelectExpressionOp>(op);
   if (range)
     kind = range.getSelectionKind();
-  std::optional<APInt> index = evaluate(children[1]);
+  auto elaboratedIndex = [](Operation *bound) -> std::optional<APInt> {
+    auto spelling = getElaboratedConstantSpelling(bound);
+    if (!spelling)
+      return std::nullopt;
+    auto value = parseConstantIndex(bound, *spelling, getSemanticLocation(bound));
+    return succeeded(value) ? *value : std::nullopt;
+  };
+  std::optional<APInt> index =
+      (range && kind == semantic::SVRangeSelectionKind::Simple)
+          ? elaboratedIndex(children[1])
+          : evaluate(children[1]);
   if (range && kind == semantic::SVRangeSelectionKind::Simple && index) {
-    std::optional<APInt> end = evaluate(children[2]);
+    std::optional<APInt> end = elaboratedIndex(children[2]);
     index = end ? std::optional<APInt>(getLowerBound(*index, *end, descending))
                 : std::nullopt;
   }
@@ -1104,11 +1082,17 @@ Operation *getSelectedAggregate(Operation *expression) {
 }
 
 /// Whether a bound of `select` has no value yet, as opposed to an unknown one.
+/// Both bounds of a non-indexed part-select are constant expressions (11.5.1).
+/// Their elaborated value is enough, also if they call a function.
 static bool hasUnresolvedIndex(Operation *select, IndexEvaluator evaluate) {
-  return llvm::any_of(llvm::drop_begin(getChildren(select)),
-                      [&](Operation *bound) {
-                        return !evaluate(bound) && !getConstantSpelling(bound);
-                      });
+  auto range = dyn_cast<semantic::SVRangeSelectExpressionOp>(select);
+  bool simple = range && range.getSelectionKind() ==
+                             semantic::SVRangeSelectionKind::Simple;
+  return llvm::any_of(
+      llvm::drop_begin(getChildren(select)), [&](Operation *bound) {
+        return !evaluate(bound) && !getConstantSpelling(bound) &&
+               !(simple && getElaboratedConstantSpelling(bound));
+      });
 }
 
 SmallVector<BitPiece> mapExpressionBits(Operation *expression,
@@ -1434,8 +1418,20 @@ getStaticSelectWindow(Operation *op, const SelectTypes &types,
       *toBits = true;
     return std::pair{field->first, *width};
   }
-  if (!llvm::all_of(llvm::drop_begin(getChildren(op)), evaluate))
+  if (auto range = dyn_cast<semantic::SVRangeSelectExpressionOp>(op)) {
+    SmallVector<Operation *> children = getChildren(op);
+    if (children.size() != 3)
+      return std::nullopt;
+    if (range.getSelectionKind() == semantic::SVRangeSelectionKind::Simple) {
+      if (!getElaboratedConstantSpelling(children[1]) ||
+          !getElaboratedConstantSpelling(children[2]))
+        return std::nullopt;
+    } else if (!evaluate(children[1])) {
+      return std::nullopt;
+    }
+  } else if (!llvm::all_of(llvm::drop_begin(getChildren(op)), evaluate)) {
     return std::nullopt;
+  }
   if (auto array = dyn_cast<sim::UnpackedArrayType>(sourceType)) {
     auto first = getConstantElement(op, array, resultType, evaluate);
     if (!first)
@@ -1607,6 +1603,8 @@ ClockingVariablePaths getClockingVariablePaths(Operation *node) {
 static bool isInvariantSelectIndex(Operation *index) {
   if (index->hasAttr("sdf_annotated_specparam"))
     return false;
+  if (index->hasAttr(observableIndexCallAttrName))
+    return false;
   if (getConstantSpelling(index))
     return true;
   if (!index->hasAttr(elaboratedConstantAttrName))
@@ -1743,8 +1741,16 @@ bool isAddressableExpression(Operation *operation) {
       isa<semantic::SVElementSelectExpressionOp>(operation) ? 2u : 3u;
   if (children.size() != expected || !isAddressableExpression(children.front()))
     return false;
-  return llvm::all_of(ArrayRef<Operation *>(children).drop_front(),
-                      isInvariantSelectIndex);
+  if (auto range = dyn_cast<semantic::SVRangeSelectExpressionOp>(operation)) {
+    if (range.getSelectionKind() == semantic::SVRangeSelectionKind::Simple)
+      return !children[1]->hasAttr("sdf_annotated_specparam") &&
+             !children[2]->hasAttr("sdf_annotated_specparam") &&
+             getElaboratedConstantSpelling(children[1]).has_value() &&
+             getElaboratedConstantSpelling(children[2]).has_value();
+    // Indexed part-select width is a mandatory constant expression (11.5.1).
+    return isInvariantSelectIndex(children[1]);
+  }
+  return isInvariantSelectIndex(children[1]);
 }
 
 Operation *getTimingConditionOperand(Operation *operation, int32_t predicate) {

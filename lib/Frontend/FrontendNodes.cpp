@@ -478,10 +478,18 @@ inline constexpr bool isInvalidSemanticNode =
 #undef SLANG_AST_NODE
 
 void SlangASTImporter::handle(const slang::ast::InvalidStatement &node) {
+  if (recoveredDumpVarsStatements.contains(&node) && node.child) {
+    node.child->visit(*this);
+    return;
+  }
   recordInvalidNode(node, "InvalidStatement");
 }
 
 void SlangASTImporter::handle(const slang::ast::InvalidExpression &node) {
+  if (recoveredDumpVarsExpressions.contains(&node) && node.child) {
+    node.child->visit(*this);
+    return;
+  }
   recordInvalidNode(node, "InvalidExpression");
 }
 
@@ -1012,6 +1020,10 @@ void SlangASTImporter::addCallAttributes(const slang::ast::CallExpression &node,
                                          NamedAttrList &attrs,
                                          OperationName operationName) {
   using Op = slangir::CallExpressionOp;
+  if (node.isSystemCall() && node.getSubroutineName() == "$dumpvars" &&
+      node.type->isError())
+    attrs.set("semantic_type",
+              TypeAttr::get(slangir::VoidType::get(builder.getContext())));
   SET_OP_ATTR(CalleeName, builder.getStringAttr(node.getSubroutineName()));
   SET_OP_ATTR(IsSystemCall, builder.getBoolAttr(node.isSystemCall()));
   if (const auto *system =

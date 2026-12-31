@@ -494,6 +494,12 @@ UnitLowering::recordCalleeReads(Operation *op, Location location,
 }
 
 FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
+  // Calls inside a discarded concatenation operand (or a container element
+  // index) still contribute their own and their arguments' sensitivity
+  // (IEEE 1800-2023 9.2.2.2.1, 9.4.2.2, 11.3.5).
+  llvm::SaveAndRestore restoreCallSensitivity(
+      sensitivityExcluded, keepCallSensitivity ? false : sensitivityExcluded);
+  llvm::SaveAndRestore clearKeepCall(keepCallSensitivity, false);
   if (nestedObjectCall != op &&
       sim::has<sim::metadata::RandomNestedStateField>(op))
     return lowerNestedObjectValue(op, /*lvalue=*/false);

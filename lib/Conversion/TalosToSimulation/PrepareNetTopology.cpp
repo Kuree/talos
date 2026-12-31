@@ -394,7 +394,7 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
       return appendLeaf(expression, runs);
     // Collapsing a port connection would skip evaluation of its index
     // on every change of the source (4.9.1, 23.3.3).
-    if (!driver && hasRuntimePrefixIndex(expression))
+    if (!driver && hasObservableIndexCall(expression))
       return false;
     auto pieces =
         mapExpressionBits(expression, constantIndex, /*storage=*/true);

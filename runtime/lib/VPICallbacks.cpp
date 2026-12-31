@@ -1537,13 +1537,63 @@ vpiHandle registerValueChangeCallback(VPIState *state, p_cb_data data) {
   // from those retained source writers and the runtime net resolver
   // (IEEE 1800-2023 38.36.1, lines 74040–74048).
   if (!sourceRun && !observedRun) {
-    setError(
-        state,
-        execution && (execution->flags & TALOS_RT_EXECUTION_DPI_EXPORTS)
-            ? "value change callbacks are not supported when an exported "
-              "function or task can change design variables, wait, or call "
-              "C code or class methods"
-            : "value change callbacks are not supported in this design");
+    if (execution && (execution->flags & TALOS_RT_EXECUTION_DPI_EXPORTS)) {
+      std::string taskName;
+      if (execution->reserved >= sizeof(*execution)) {
+        uintptr_t base = reinterpret_cast<uintptr_t>(execution);
+        if (execution->reserved <=
+            std::numeric_limits<uintptr_t>::max() - base) {
+          uintptr_t address = base + static_cast<uintptr_t>(execution->reserved);
+          if (address % alignof(talos_rt_execution_extension_v1) == 0) {
+            auto *extension =
+                reinterpret_cast<const talos_rt_execution_extension_v1 *>(
+                    address);
+            if (extension->version == TALOS_RT_EXECUTION_EXTENSION_VERSION &&
+                extension->size == sizeof(*extension) && extension->exports) {
+              for (uint64_t i = 0; i != extension->export_count; ++i) {
+                const auto &entry = extension->exports[i];
+                if ((entry.flags & TALOS_RT_EXPORT_TASK) == 0)
+                  continue;
+                const uint8_t *nameData = nullptr;
+                uint64_t nameSize = 0;
+                if (talos_rt_cached_code_unit_name(
+                        state->context, entry.code_unit_id, &nameData,
+                        &nameSize) == TALOS_RT_OK &&
+                    nameData && nameSize != 0) {
+                  TALOS_RT_TRY {
+                    taskName.assign(reinterpret_cast<const char *>(nameData),
+                                    static_cast<size_t>(nameSize));
+                  }
+                  TALOS_RT_CATCH_ALL { taskName.clear(); }
+                  break;
+                }
+              }
+            }
+          }
+        }
+      }
+      if (!taskName.empty()) {
+        std::string message;
+        TALOS_RT_TRY {
+          message =
+              "value change callbacks are not supported with exported task '" +
+              taskName + "'";
+        }
+        TALOS_RT_CATCH_ALL { message.clear(); }
+        setError(state,
+                 !message.empty()
+                     ? message.c_str()
+                     : "value change callbacks are not supported with an "
+                       "exported task");
+      } else {
+        setError(state,
+                 "value change callbacks are not supported when an exported "
+                 "function or task can change design variables, wait, or call "
+                 "C code or class methods");
+      }
+    } else {
+      setError(state, "value change callbacks are not supported in this design");
+    }
     return nullptr;
   }
   auto *source = findHandle(data->obj);

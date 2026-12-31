@@ -32,6 +32,7 @@
 
 #include "llvm/ADT/STLExtras.h"
 
+#include <limits>
 #include <optional>
 
 using namespace mlir;
@@ -181,6 +182,170 @@ Operation *getFirstChild(Operation *operation) {
   return &operation->getRegion(0).front().front();
 }
 
+void DumpVarsCoverage::addScope(Operation *scope, int64_t maxDepth) {
+  if (!scope || allVariables)
+    return;
+  int64_t initialRemaining =
+      maxDepth <= 0 ? std::numeric_limits<int64_t>::max() : maxDepth - 1;
+  SmallVector<std::pair<Operation *, int64_t>> worklist{
+      {scope, initialRemaining}};
+  while (!worklist.empty()) {
+    auto [current, remaining] = worklist.pop_back_val();
+    auto existing = scopeRemainingDepth.find(current);
+    if (existing != scopeRemainingDepth.end() && existing->second >= remaining)
+      continue;
+    scopeRemainingDepth[current] = remaining;
+    coveredScopes.insert(current);
+    if (remaining <= 0)
+      continue;
+    int64_t nextRemaining = remaining == std::numeric_limits<int64_t>::max()
+                                ? remaining
+                                : remaining - 1;
+    SmallVector<Operation *> scan;
+    for (Region &region : current->getRegions())
+      for (Block &block : region)
+        for (Operation &child : block)
+          scan.push_back(&child);
+    while (!scan.empty()) {
+      Operation *op = scan.pop_back_val();
+      if (auto block = dyn_cast<semantic::SVGenerateBlockSymbolOp>(op)) {
+        if (auto inactive = block->getAttrOfType<BoolAttr>("is_uninstantiated");
+            inactive && inactive.getValue())
+          continue;
+      }
+      if (auto body = dyn_cast<semantic::SVInstanceBodySymbolOp>(op)) {
+        if (!isCompileTimeOnlyInstanceMember(body)) {
+          worklist.emplace_back(body, nextRemaining);
+          continue;
+        }
+      }
+      if (isa<semantic::SVInstanceSymbolOp, semantic::SVInstanceArraySymbolOp,
+              semantic::SVGenerateBlockSymbolOp,
+              semantic::SVGenerateBlockArraySymbolOp,
+              semantic::SVInstanceBodySymbolOp>(op)) {
+        for (Region &region : op->getRegions())
+          for (Block &block : region)
+            for (Operation &child : block)
+              scan.push_back(&child);
+      }
+    }
+  }
+}
+
+void DumpVarsCoverage::addCall(
+    semantic::SVCallExpressionOp call, semantic::SVRootSymbolOp semanticRoot,
+    llvm::function_ref<Operation *(SymbolRefAttr)> lookupSymbol) {
+  if (allVariables)
+    return;
+  SmallVector<Operation *> args = getChildren(call);
+  if (args.empty()) {
+    allVariables = true;
+    return;
+  }
+  auto parseLevels = [](Operation *expr) -> std::optional<int64_t> {
+    std::optional<APInt> value = getConstantIndex(expr);
+    if (!value)
+      return std::nullopt;
+    if (value->isNegative() || value->isZero())
+      return int64_t(0);
+    if (value->getActiveBits() > 62)
+      return std::numeric_limits<int64_t>::max();
+    return value->getSExtValue();
+  };
+  std::optional<int64_t> levels = parseLevels(args.front());
+  if (args.size() == 1) {
+    if (!levels || *levels <= 0) {
+      allVariables = true;
+      return;
+    }
+    int64_t rootDepth = *levels == std::numeric_limits<int64_t>::max()
+                            ? *levels
+                            : *levels + 1;
+    addScope(semanticRoot, rootDepth);
+    return;
+  }
+  int64_t maxDepth = levels && *levels > 0 ? *levels : 0;
+  for (Operation *arg : llvm::drop_begin(args)) {
+    SymbolRefAttr ref = arg->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+    Operation *target = ref ? lookupSymbol(ref) : nullptr;
+    if (!target) {
+      allVariables = true;
+      return;
+    }
+    if (auto instance = dyn_cast<semantic::SVInstanceSymbolOp>(target)) {
+      semantic::SVInstanceBodySymbolOp body;
+      for (Operation *child : getChildren(instance))
+        if ((body = dyn_cast<semantic::SVInstanceBodySymbolOp>(child)))
+          break;
+      if (!body) {
+        allVariables = true;
+        return;
+      }
+      addScope(body, maxDepth);
+      continue;
+    }
+    if (isa<semantic::SVInstanceBodySymbolOp, semantic::SVRootSymbolOp>(
+            target)) {
+      addScope(target, maxDepth);
+      continue;
+    }
+    if (isa<semantic::SVVariableSymbolOp, semantic::SVFormalArgumentSymbolOp,
+            semantic::SVNetSymbolOp>(target)) {
+      coveredVariables.insert(target);
+      continue;
+    }
+    if (isa<semantic::SVGenerateBlockSymbolOp,
+            semantic::SVStatementBlockSymbolOp, semantic::SVPackageSymbolOp,
+            semantic::SVCompilationUnitSymbolOp,
+            semantic::SVSubroutineSymbolOp>(target)) {
+      target->walk<WalkOrder::PreOrder>([&](Operation *nested) -> WalkResult {
+        if (auto block = dyn_cast<semantic::SVGenerateBlockSymbolOp>(nested)) {
+          if (auto inactive =
+                  block->getAttrOfType<BoolAttr>("is_uninstantiated");
+              inactive && inactive.getValue())
+            return WalkResult::skip();
+        }
+        if (auto body = dyn_cast<semantic::SVInstanceBodySymbolOp>(nested)) {
+          if (!isCompileTimeOnlyInstanceMember(body)) {
+            addScope(body, maxDepth);
+            return WalkResult::skip();
+          }
+        }
+        if (isa<semantic::SVVariableSymbolOp,
+                semantic::SVFormalArgumentSymbolOp, semantic::SVNetSymbolOp>(
+                nested))
+          coveredVariables.insert(nested);
+        return WalkResult::advance();
+      });
+      continue;
+    }
+    allVariables = true;
+    return;
+  }
+}
+
+bool DumpVarsCoverage::covers(Operation *symbol) const {
+  if (allVariables)
+    return true;
+  if (!symbol)
+    return false;
+  if (coveredVariables.contains(symbol))
+    return true;
+  if (coveredScopes.empty())
+    return false;
+  for (Operation *parent = symbol->getParentOp(); parent;
+       parent = parent->getParentOp()) {
+    if (auto body = dyn_cast<semantic::SVInstanceBodySymbolOp>(parent)) {
+      if (isCompileTimeOnlyInstanceMember(body))
+        continue;
+      return coveredScopes.contains(body);
+    }
+    if (isa<semantic::SVRootSymbolOp>(parent))
+      return coveredScopes.contains(parent);
+  }
+  return false;
+}
+
 void DesignPreparation::run() {
   indexSemanticDesign();
   if (hasFailed())
@@ -204,6 +369,22 @@ void DesignPreparation::run() {
   SmallVector<semantic::SVCallExpressionOp> semanticCalls;
   semanticRoot->walk([&](semantic::SVCallExpressionOp call) {
     semanticCalls.push_back(call);
+    if (!call.getIsSystemCall() || call.getCalleeName() != "$dumpvars")
+      return;
+    for (Operation *parent = call->getParentOp(); parent;
+         parent = parent->getParentOp()) {
+      if (auto block = dyn_cast<semantic::SVGenerateBlockSymbolOp>(parent)) {
+        if (auto inactive = block->getAttrOfType<BoolAttr>("is_uninstantiated");
+            inactive && inactive.getValue())
+          return;
+      }
+      if (isa<semantic::SVInstanceBodySymbolOp>(parent) &&
+          isCompileTimeOnlyInstanceMember(parent))
+        return;
+    }
+    dumpCoverage.addCall(call, semanticRoot, [&](SymbolRefAttr ref) {
+      return ref ? semanticSymbols.lookup(ref.getLeafReference()) : nullptr;
+    });
   });
   if (failed(bindInterfaceObjectCalls(semanticCalls)))
     return abort();

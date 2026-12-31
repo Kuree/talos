@@ -22,6 +22,7 @@
 
 #include "slang/diagnostics/DeclarationsDiags.h"
 #include "slang/diagnostics/StatementsDiags.h"
+#include "slang/diagnostics/SysFuncsDiags.h"
 #include "slang/diagnostics/TextDiagnosticClient.h"
 #include "slang/driver/Driver.h"
 #include "slang/util/OS.h"
@@ -162,6 +163,110 @@ public:
 
   decltype(SlangASTImporter::samplingClocks) clocks;
   SmallVector<slang::SourceLocation> locations;
+};
+
+/// A static formal argument of a static subroutine is a static variable that
+/// `$dumpvars` may name directly (IEEE 1800-2023 13.4.2, 21.7.1.2). Slang
+/// accepts only `SymbolKind::Variable` there and wraps the call and enclosing
+/// statements as invalid; recover those calls while keeping errors on
+/// automatic, `ref`, and other invalid arguments.
+class DumpVarsStaticFormals
+    : public slang::ast::ASTVisitor<
+          DumpVarsStaticFormals,
+          slang::ast::VisitFlags::Symbols |
+              slang::ast::VisitFlags::Statements |
+              slang::ast::VisitFlags::Expressions |
+              slang::ast::VisitFlags::Bad> {
+public:
+  void handle(const slang::ast::InstanceSymbol &instance) {
+    if (instance.body.isUninstantiated())
+      return;
+    visitDefault(instance);
+  }
+
+  void handle(const slang::ast::GenerateBlockSymbol &block) {
+    if (block.isUninstantiated)
+      return;
+    visitDefault(block);
+  }
+
+  void handle(const slang::ast::InvalidSymbol &) { sawUnrecovered = true; }
+  void handle(const slang::ast::InvalidTimingControl &) {
+    sawUnrecovered = true;
+  }
+
+  void handle(const slang::ast::InvalidStatement &inv) {
+    if (!inv.child) {
+      sawUnrecovered = true;
+      return;
+    }
+    bool prevUnrecovered = sawUnrecovered;
+    size_t prevRecovered = recoveredExpressions.size();
+    sawUnrecovered = false;
+    inv.child->visit(*this);
+    if (!sawUnrecovered && recoveredExpressions.size() > prevRecovered) {
+      recoveredStatements.insert(&inv);
+      sawUnrecovered = prevUnrecovered;
+    } else {
+      sawUnrecovered = true;
+    }
+  }
+
+  void handle(const slang::ast::InvalidExpression &inv) {
+    using namespace slang::ast;
+    const auto *call =
+        inv.child ? inv.child->as_if<CallExpression>() : nullptr;
+    if (!call || !call->isSystemCall() ||
+        call->getSubroutineName() != "$dumpvars") {
+      sawUnrecovered = true;
+      return;
+    }
+    auto args = call->arguments();
+    if (args.empty() || args[0]->bad() || !args[0]->type->isIntegral()) {
+      sawUnrecovered = true;
+      return;
+    }
+    SmallVector<const Expression *, 4> formalWrappers;
+    SmallVector<slang::SourceLocation, 4> formalLocations;
+    bool allArgsOk = true;
+    for (size_t i = 1; i != args.size(); ++i) {
+      const Expression *arg = args[i];
+      if (!arg->bad())
+        continue;
+      const auto *badArg = arg->as_if<InvalidExpression>();
+      const auto *ref =
+          badArg && badArg->child
+              ? badArg->child->as_if<ArbitrarySymbolExpression>()
+              : nullptr;
+      const auto *formal = ref && ref->symbol
+                               ? ref->symbol->as_if<FormalArgumentSymbol>()
+                               : nullptr;
+      const Scope *parent = formal ? formal->getParentScope() : nullptr;
+      if (formal && formal->lifetime == VariableLifetime::Static &&
+          formal->direction != ArgumentDirection::Ref && parent &&
+          parent->asSymbol().kind == SymbolKind::Subroutine) {
+        formalWrappers.push_back(badArg);
+        formalLocations.push_back(ref->sourceRange.start());
+      } else {
+        allArgsOk = false;
+      }
+    }
+    if (!formalLocations.empty())
+      locations.append(formalLocations.begin(), formalLocations.end());
+    if (allArgsOk && !formalWrappers.empty()) {
+      recoveredExpressions.insert(&inv);
+      recoveredExpressions.insert(formalWrappers.begin(), formalWrappers.end());
+    } else {
+      sawUnrecovered = true;
+    }
+  }
+
+  llvm::SmallPtrSet<const slang::ast::Statement *, 8> recoveredStatements;
+  llvm::SmallPtrSet<const slang::ast::Expression *, 8> recoveredExpressions;
+  SmallVector<slang::SourceLocation> locations;
+
+private:
+  bool sawUnrecovered = false;
 };
 
 /// Slang analyzes one of several equal instances of a module and marks the
@@ -1257,17 +1362,26 @@ endpackage
   // expression (such as an undeclared identifier) are reported too.
   if (assertions.samplingClock)
     compilation->getRoot().visit(sampling);
+  DumpVarsStaticFormals dumpVarsFormals;
+  if (llvm::any_of(compilation->getAllDiagnostics(),
+                   [](const slang::Diagnostic &diag) {
+                     return diag.code == slang::diag::ExpectedModOrVarName;
+                   }))
+    compilation->getRoot().visit(dumpVarsFormals);
   // A pulse style must precede every path to the output (30.7.4.1).
   driver.diagEngine.setSeverity(slang::diag::InvalidPulseStyle,
                                 slang::DiagnosticSeverity::Error);
   driver.diagEngine.setMessage(slang::diag::InvalidPulseStyle,
                                "declare {0} before the module path to '{1}'");
-  if (sampling.locations.empty()) {
+  if (sampling.locations.empty() && dumpVarsFormals.locations.empty()) {
     driver.reportCompilation(*compilation, /*quiet=*/true);
   } else {
     for (const auto &diag : compilation->getAllDiagnostics()) {
       if (diag.code == slang::diag::TimingInFuncNotAllowed &&
           llvm::is_contained(sampling.locations, diag.location))
+        continue;
+      if (diag.code == slang::diag::ExpectedModOrVarName &&
+          llvm::is_contained(dumpVarsFormals.locations, diag.location))
         continue;
       driver.diagEngine.issue(diag);
     }
@@ -1337,6 +1451,10 @@ endpackage
                             compilerBuffers, options.enableUPF,
                             collectVPIReflection, userSystemTasks);
   importer.samplingClocks = std::move(sampling.clocks);
+  importer.recoveredDumpVarsStatements =
+      std::move(dumpVarsFormals.recoveredStatements);
+  importer.recoveredDumpVarsExpressions =
+      std::move(dumpVarsFormals.recoveredExpressions);
   // Definitions are kept in Compilation's deterministic definition map and
   // are not children of RootSymbol. Import them explicitly so modules,
   // interfaces, programs, and primitives remain represented even when they

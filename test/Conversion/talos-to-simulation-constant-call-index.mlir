@@ -10,19 +10,20 @@
 //     a[shown(2)] = 1;
 //   end
 // A constant index calls a function that prints each time the select is
-// evaluated, but one that only returns a value never. The select stays a static
-// prefix, so the always_comb waits for b[0] alone (IEEE 1800-2023 9.2.2.2.1,
-// 11.5.3, 13.4.3).
+// evaluated, but one that only returns a value never. The elaborated value
+// addresses the fixed bit and the select stays a static prefix, so the
+// always_comb waits for b[0] alone (IEEE 1800-2023 9.2.2.2.1, 11.5.3, 13.4.3).
 
 // CHECK-LABEL: simulation.func private @unit_0(
 // CHECK: simulation.display
 // CHECK-LABEL: simulation.func private @unit_2(
-// CHECK: %[[R:.+]] = simulation.call @unit_0(
-// CHECK: %[[RI:.+]] = arith.extsi %[[R]] :
-// CHECK: %[[VALUE:.+]] = simulation.array.extract_dynamic %{{.*}}[%[[RI]]]
-// CHECK: %[[W:.+]] = simulation.call @unit_0(
-// CHECK: %[[WI:.+]] = arith.extsi %[[W]] :
-// CHECK: %[[TARGET:.+]] = simulation.ref.array_element %arg1[%[[WI]]]
+// CHECK: %[[SRC:.+]] = simulation.ref.subelement %arg1{{\[\[7\]\]}}
+// CHECK: %[[VALUE:.+]] = simulation.ref.load %[[SRC]]
+// CHECK: simulation.call @unit_0(
+// CHECK-NOT: simulation.array.extract_dynamic
+// CHECK: simulation.call @unit_0(
+// CHECK-NOT: simulation.ref.array_element
+// CHECK: %[[TARGET:.+]] = simulation.ref.subelement %arg1{{\[\[4\]\]}}
 // CHECK: simulation.ref.store %[[VALUE]] to %[[TARGET]]
 // CHECK-NOT: simulation.call
 // CHECK: %[[READ:.+]] = simulation.ref.extract %arg1 from 0
@@ -31,9 +32,9 @@
 // CHECK-NOT: simulation.call
 // CHECK: simulation.ref.subelement %arg1{{\[\[6\]\]}}
 // CHECK: simulation.ref.store
-// CHECK: %[[I:.+]] = simulation.call @unit_0(
-// CHECK: %[[EXT:.+]] = arith.extsi %[[I]] :
-// CHECK: simulation.ref.array_element %arg1[%[[EXT]]]
+// CHECK: simulation.call @unit_0(
+// CHECK-NOT: simulation.ref.array_element
+// CHECK: simulation.ref.subelement %arg1{{\[\[5\]\]}}
 // CHECK-NOT: simulation.call
 
 !int = !talos.integral<32, true, false, 31 : 0, int>

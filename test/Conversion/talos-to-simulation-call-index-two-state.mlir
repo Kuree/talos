@@ -1,35 +1,37 @@
 // RUN: talos-opt %s --lower-talos-to-sim=opt-level=0 | FileCheck %s
 
-// Under --two-state, a four-state elaborated index is used for the value or
-// for the static prefix only if neither the index nor any function it calls
-// can see an X or Z (literal or uninitialized four-state variable). Otherwise
-// the call runs at run time and the wait covers the whole vector.
+// Under --two-state, a constant select index whose functions read no design
+// variable and no retained static state uses its elaborated value for both the
+// selected bit and the longest static prefix (IEEE 1800-2023 11.2.1, 11.5.3,
+// 13.4.3).
 
 // CHECK-DAG: simulation.storage.decl [[DATA:[0-9]+]] in 1 : !simulation.packed_array<1 : 0 x i1> design hierarchy "top.data"
 
-// initial: has_x(1) and has_uninit(1) run at runtime (selecting bit 1, ordinal
-// 0, not the four-state elaborated bit 0); clean(1) folds to bit 1.
+// initial: all three functions are constant and unobservable, so none runs and
+// each uses its elaborated bit (0, 0, 1 -> ordinals 1, 1, 0).
 // CHECK-LABEL: simulation.func private @unit_3(
-// CHECK: simulation.call @unit_0(
-// CHECK: simulation.array.extract_dynamic
-// CHECK-NOT: simulation.ref.subelement {{.*}}{{\[\[1\]\]}}
+// CHECK-NOT: simulation.call
+// CHECK: %[[E0:.+]] = simulation.ref.subelement {{.*}}{{\[\[1\]\]}}
+// CHECK: simulation.ref.load %[[E0]]
+// CHECK: simulation.ref.load %[[E0]]
 // CHECK: simulation.ref.subelement {{.*}}{{\[\[0\]\]}}
-// CHECK: simulation.call @unit_1(
-// CHECK-NOT: simulation.call @unit_2(
+// CHECK-NOT: simulation.call
 
-// always_comb with has_x(1) watches whole data.
+// always_comb with has_x(1) watches elaborated bit 0.
 // CHECK-LABEL: simulation.func private @unit_4(
 // CHECK-SAME: %[[D4:arg[0-9]+]]: !simulation.ref<!simulation.packed_array<1 : 0 x i1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = [[DATA]] : i64}
-// CHECK: simulation.call @unit_0(
-// CHECK: simulation.suspend.change %[[D4]]
+// CHECK-NOT: simulation.call
+// CHECK: %[[B4:.+]] = simulation.ref.extract %[[D4]] from 0
+// CHECK-NEXT: simulation.suspend.change %[[B4]]
 
-// always_comb with has_uninit(1) watches whole data.
+// always_comb with has_uninit(1) watches elaborated bit 0.
 // CHECK-LABEL: simulation.func private @unit_5(
 // CHECK-SAME: %[[D5:arg[0-9]+]]: !simulation.ref<!simulation.packed_array<1 : 0 x i1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = [[DATA]] : i64}
-// CHECK: simulation.call @unit_1(
-// CHECK: simulation.suspend.change %[[D5]]
+// CHECK-NOT: simulation.call
+// CHECK: %[[B5:.+]] = simulation.ref.extract %[[D5]] from 0
+// CHECK-NEXT: simulation.suspend.change %[[B5]]
 
-// always_comb with clean(1) watches only bit 1.
+// always_comb with clean(1) watches elaborated bit 1.
 // CHECK-LABEL: simulation.func private @unit_6(
 // CHECK-SAME: %[[D6:arg[0-9]+]]: !simulation.ref<!simulation.packed_array<1 : 0 x i1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = [[DATA]] : i64}
 // CHECK-NOT: simulation.call

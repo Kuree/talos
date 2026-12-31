@@ -695,8 +695,7 @@ class TalosSimPrivateArgumentCopiesPass final
       if (!subroutine &&
           function
               .walk([](Operation *op) {
-                return isa<sim::SimMonitorCurrentOp,
-                           sim::SimNetAttachDelayEvaluatorOp>(op)
+                return isa<sim::SimMonitorCurrentOp>(op)
                            ? WalkResult::interrupt()
                            : WalkResult::advance();
               })
@@ -740,8 +739,10 @@ class TalosSimPrivateArgumentCopiesPass final
     return success();
   }
 
-  /// The functions that must not write: what runs in the Postponed region,
-  /// strobe covergroup samplers, and the delay evaluators of nets.
+  /// The functions that must not write: what runs in the Postponed region and
+  /// strobe covergroup samplers. Net delay evaluators write the real static
+  /// variables of the functions they call (IEEE 1800-2023 13.4.1, 13.4.2,
+  /// 28.16).
   DenseSet<Operation *> getReadOnlyRoots(SymbolTable &table) {
     DenseSet<Operation *> roots;
     for (auto function : getOperation().getOps<sim::SimFuncOp>()) {
@@ -758,8 +759,6 @@ class TalosSimPrivateArgumentCopiesPass final
       bool monitor = false;
       function.walk([&](Operation *op) {
         monitor |= isa<sim::SimMonitorCurrentOp>(op);
-        if (auto attach = dyn_cast<sim::SimNetAttachDelayEvaluatorOp>(op))
-          roots.insert(table.lookup(attach.getEvaluator()));
       });
       if (monitor)
         roots.insert(function);

@@ -247,6 +247,10 @@ public:
   llvm::DenseMap<const slang::ast::ClockingEventExpression *,
                  const slang::ast::TimingControl *>
       samplingClocks;
+  llvm::SmallPtrSet<const slang::ast::Statement *, 8>
+      recoveredDumpVarsStatements;
+  llvm::SmallPtrSet<const slang::ast::Expression *, 8>
+      recoveredDumpVarsExpressions;
 
   [[nodiscard]] bool succeeded() const { return !sawInvalidNode; }
 

@@ -1290,7 +1290,6 @@ bool talos_rt_check_wakeups_unlocked(talos_rt_context *context) {
          scheduled.suspendKind != TALOS_RT_SUSPEND_EDGE) ||
         !wait || signalWaitWoken(scheduled))
       return;
-    bool design = !(logical & kNativeLogicalProcessTag);
     bool generated =
         process && talos_rt_static_fanout_owns_wait_unlocked(context, *process);
     bool subscribed = !scheduled.signalSubscriptions.empty();

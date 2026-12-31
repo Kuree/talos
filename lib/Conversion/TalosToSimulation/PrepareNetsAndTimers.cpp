@@ -1275,42 +1275,33 @@ void DesignPreparation::materializeNetsAndTimers() {
     Operation *owner =
         unit.mosDelaySource ? unit.source : unit.source->getParentOp();
     auto mos = sim::get<sim::metadata::MosTopologyIds>(owner);
-    if (!unit.mosDelaySource &&
+    if (!unit.mosDelaySource && mos &&
         (preparedCaptures.mayRunForeignCode.contains(unit.source) ||
          preparedCaptures.mayPublishSchedulerState.contains(unit.source))) {
-      if (mos) {
-        StringRef name =
-            preparedCaptures.mayPublishSchedulerState.lookup(unit.source);
-        auto error = emitError(getSemanticLocation(unit.source));
-        if (!name.empty())
-          error << "MOS delay function writes shared variable '" << name << "'";
-        else
-          error << "MOS delay function may change shared state";
-        return abort();
-      }
-      if (Operation *variable =
-              preparedCaptures.observedVariables.lookup(unit.source)) {
-        emitError(getSemanticLocation(unit.source))
-            << "the static function '"
-            << getDisplayHierarchyName(variable->getParentOp())
-            << "' can't be called in the delay of a net, which must not write "
-               "a variable, because code outside of the function reads its "
-            << (isStaticFormal(variable) ? "argument '" : "return variable '")
-            << getDebugName(variable) << "'";
-        return abort();
-      }
+      StringRef name =
+          preparedCaptures.mayPublishSchedulerState.lookup(unit.source);
+      auto error = emitError(getSemanticLocation(unit.source));
+      if (!name.empty())
+        error << "MOS delay function writes shared variable '" << name << "'";
+      else
+        error << "MOS delay function may change shared state";
+      return abort();
+    }
+    if (!unit.mosDelaySource && !mos &&
+        (preparedCaptures.mayRunForeignCode.contains(unit.source) ||
+         preparedCaptures.mayNotRunInNetDelay.contains(unit.source))) {
       if (Operation *function =
-              preparedCaptures.publishingSubroutines.lookup(unit.source)) {
+              preparedCaptures.disallowedNetDelaySubroutines.lookup(
+                  unit.source)) {
         StringRef name = getDebugName(function);
         emitError(getSemanticLocation(unit.source))
             << "function '"
             << (name.empty() ? getDisplayHierarchyName(function) : name)
-            << "' can't be called in the delay of a net because it changes a "
-               "variable";
+            << "' can't be called in the delay of a net";
         return abort();
       }
       emitError(getSemanticLocation(unit.source))
-          << "the delay of a net can't change a variable";
+          << "this expression can't be used in the delay of a net";
       return abort();
     }
     Location location = getSemanticLocation(owner);

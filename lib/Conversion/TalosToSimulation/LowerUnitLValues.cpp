@@ -1,6 +1,7 @@
 //===- LowerUnitLValues.cpp - Lower assignments and port lvalues ------===//
 
 #include "LowerUnit.h"
+#include "PrepareTopology.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/UPF/UPFOps.h"
@@ -144,12 +145,6 @@ bool UnitLowering::drivesDelayedNet(Value driver) {
 }
 
 namespace {
-
-Operation *getSingleRegionRoot(Region &region) {
-  if (region.empty() || region.front().empty())
-    return nullptr;
-  return &region.front().front();
-}
 
 /// Whether a dynamic container's element sits under this designator. IEEE
 /// 1800-2017 7.5, 7.8, and 7.10 give queues, associative arrays, and dynamic
@@ -370,6 +365,44 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
     auto pieces = mapExpressionBits(destination);
     if (resolvesBits(pieces, destination)) {
       captured.kind = CapturedLValue::Kind::Concatenation;
+      llvm::SmallPtrSet<Operation *, 4> pieceLeaves;
+      for (const BitPiece &piece : pieces)
+        if (piece.operand)
+          pieceLeaves.insert(piece.operand);
+      std::function<LogicalResult(Operation *)> evalLValueIndices =
+          [&](Operation *node) -> LogicalResult {
+        if (pieceLeaves.contains(node))
+          return success();
+        if (isa<semantic::SVConcatenationExpressionOp,
+                semantic::SVSimpleAssignmentPatternExpressionOp>(node)) {
+          for (Operation *child : getChildren(node))
+            if (failed(evalLValueIndices(getPatternOperand(child))))
+              return failure();
+          return success();
+        }
+        if (isa<semantic::SVReplicationExpressionOp>(node)) {
+          SmallVector<Operation *> children = getChildren(node);
+          return children.empty() ? success()
+                                  : evalLValueIndices(children.back());
+        }
+        if (isa<semantic::SVConversionExpressionOp,
+                semantic::SVMemberAccessExpressionOp>(node)) {
+          SmallVector<Operation *> children = getChildren(node);
+          return children.empty() ? success()
+                                  : evalLValueIndices(children.front());
+        }
+        if (isa<semantic::SVElementSelectExpressionOp,
+                semantic::SVRangeSelectExpressionOp>(node)) {
+          SmallVector<Operation *> children = getChildren(node);
+          if (children.empty() || failed(evalLValueIndices(children.front())))
+            return failure();
+          if (children.size() >= 2 &&
+              failed(evaluateObservableIndex(children[1])))
+            return failure();
+          return success();
+        }
+        return success();
+      };
       for (const BitPiece &piece : pieces) {
         assert(piece.count == 1 && "a replication is no destination");
         if (!piece.width) {
@@ -403,6 +436,8 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
         part.resultLow = piece.resultLow;
         captured.children.push_back(std::move(part));
       }
+      if (failed(evalLValueIndices(destination)))
+        return failure();
       return captured;
     }
   }
@@ -477,12 +512,11 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
         selectsOperands) {
       FailureOr<CapturedLValue> base =
           captureLValue(selection.front(), location);
+      if (failed(base) || failed(evaluateObservableIndex(selection[1])))
+        return failure();
       unsigned count = sim::getAggregateNumElements(resultArray);
-      FailureOr<SmallVector<Value>> indices =
-          succeeded(base)
-              ? unpackedSliceIndices(range, ArrayRef(selection).drop_front(),
-                                     sourceArray, count, location)
-              : FailureOr<SmallVector<Value>>(failure());
+      FailureOr<SmallVector<Value>> indices = unpackedSliceIndices(
+          range, ArrayRef(selection).drop_front(), sourceArray, count, location);
       if (failed(indices))
         return failure();
       captured.kind = CapturedLValue::Kind::AggregateSlice;
@@ -503,6 +537,8 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
         return failure();
       if (continuousProjection && !*base)
         return captured;
+      if (failed(evaluateObservableIndex(selection[1])))
+        return failure();
       bool reference = isa<sim::RefType>((*base).getType());
       bool driver = isa<sim::DriverType>((*base).getType());
       unsigned count = sim::getAggregateNumElements(resultArray);
@@ -646,12 +682,12 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
         FailureOr<Value> container = succeeded(base)
                                          ? loadCapturedLValue(*base, location)
                                          : FailureOr<Value>(failure());
-        FailureOr<Value> index =
-            succeeded(container)
-                ? lowerSequentialContainerIndex(selection[1], *baseType,
-                                                *container, location)
-                : FailureOr<Value>(failure());
-        if (failed(base) || failed(container) || failed(index))
+        if (failed(base) || failed(container) ||
+            failed(evaluateObservableIndex(selection[1])))
+          return failure();
+        FailureOr<Value> index = lowerSequentialContainerIndex(
+            selection[1], *baseType, *container, location);
+        if (failed(index))
           return failure();
         captured.kind = CapturedLValue::Kind::ContainerElement;
         captured.container = *container;
@@ -665,7 +701,8 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
         FailureOr<Value> container = succeeded(base)
                                          ? loadCapturedLValue(*base, location)
                                          : FailureOr<Value>(failure());
-        if (failed(base) || failed(container))
+        if (failed(base) || failed(container) ||
+            failed(evaluateObservableIndex(selection[1])))
           return failure();
         // A wildcard key keeps its value as written for the validity check.
         bool wildcard = isa<sim::BoxType>(array.getKeyType());
@@ -699,6 +736,8 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
           if (failed(coverage))
             return failure();
           if (*coverage) {
+            if (failed(evaluateObservableIndex(selection[1])))
+              return failure();
             // The int argument of putc (6.16.2).
             auto index = lowerExpression(selection[1]);
             auto normalized =
@@ -718,8 +757,10 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
         if (selectsOperands) {
           FailureOr<CapturedLValue> string =
               captureLValue(selection.front(), location);
+          if (failed(string) || failed(evaluateObservableIndex(selection[1])))
+            return failure();
           FailureOr<Value> index = lowerExpression(selection[1]);
-          if (failed(string) || failed(index))
+          if (failed(index))
             return failure();
           FailureOr<Value> position =
               toIntegerArgumentIndex(*index, selection[1], location);
@@ -731,8 +772,10 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
           return captured;
         }
         FailureOr<Value> base = lowerExpression(selection.front(), true);
+        if (failed(base) || failed(evaluateObservableIndex(selection[1])))
+          return failure();
         FailureOr<Value> index = lowerExpression(selection[1]);
-        if (failed(base) || failed(index))
+        if (failed(index))
           return failure();
         if (!*base ||
             !isa_and_nonnull<sim::StringType>(getReferenceElementType(*base)))
@@ -767,7 +810,7 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
         if (auto ordinal = arrayOrdinal(*baseType, *index)) {
           FailureOr<CapturedLValue> base =
               captureLValue(selection.front(), location);
-          if (failed(base))
+          if (failed(base) || failed(evaluateObservableIndex(selection[1])))
             return failure();
           captured.kind = CapturedLValue::Kind::AggregateElement;
           captured.ordinal = *ordinal;
@@ -788,8 +831,10 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
            isClassPropertySubvalue(selection.front()))) {
         FailureOr<CapturedLValue> base =
             captureLValue(selection.front(), location);
+        if (failed(base) || failed(evaluateObservableIndex(selection[1])))
+          return failure();
         FailureOr<Value> index = lowerExpression(selection[1]);
-        if (failed(base) || failed(index))
+        if (failed(index))
           return failure();
         FailureOr<Value> normalized =
             toArrayIndex(*index, isSignedNode(selection[1]), location);
@@ -929,6 +974,9 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
                 << "delayed continuous assignment requires a constant select";
             return failure();
           }
+          if (!continuousProjection && selection.size() >= 2 &&
+              failed(evaluateObservableIndex(selection[1])))
+            return failure();
           // Keep the original type for assignment conversion and concatenation
           // widths. Only the final store uses the narrower reference.
           if (!address->selectedWidth || !base->reference)
@@ -989,6 +1037,9 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
             !(reachesOutsideStorage &&
               isa<sim::RefType>(base->reference.getType()));
         if (!hasDirectView) {
+          if (selection.size() >= 2 &&
+              failed(evaluateObservableIndex(selection[1])))
+            return failure();
           FailureOr<PackedSelectionAddress> address =
               lowerPackedSelectionAddress(destination, *baseType,
                                           *destinationType);

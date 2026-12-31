@@ -3,22 +3,25 @@
 // RUN: cd %t && talos -O3 %s -o %t/o3 && ./o3 && FileCheck %s --input-file=%t/out.vcd
 // RUN: cd %t && talos -O3 --execution-tier=bytecode %s -o %t/bc && ./bc && FileCheck %s --input-file=%t/out.vcd
 
-// A dump shows each value of the variables of a static subroutine (21.7.1.2),
-// also when nothing reads them. An argument or return variable that the
-// subroutine keeps in a private copy is left out: its value is not known. A return statement with a
-// value changes the return variable (13.4.1).
-// CHECK-NOT: f.s
+// A bare dump shows each static variable and argument of a static subroutine
+// (IEEE 1800-2023 13.4.2, 21.7.1.2), also when nothing reads them. An unnamed
+// return variable of a function that returns by expression stays private, while
+// a return statement with a value still updates a named return variable
+// (13.4.1).
 // CHECK-NOT: f.f
-// CHECK: $var {{.*}} [[SUM:[^ ]+]] f.sum
-// CHECK: $var {{.*}} [[KEEP:[^ ]+]] keep.keep
-// CHECK: $var {{.*}} [[OVER:[^ ]+]] over.over
-// CHECK: $var {{.*}} [[O:[^ ]+]] t.o
+// CHECK-DAG: $var {{.*}} [[S:[^ ]+]] f.s
+// CHECK-DAG: $var {{.*}} [[SUM:[^ ]+]] f.sum
+// CHECK-DAG: $var {{.*}} [[KEEP:[^ ]+]] keep.keep
+// CHECK-DAG: $var {{.*}} [[OVER:[^ ]+]] over.over
+// CHECK-DAG: $var {{.*}} [[O:[^ ]+]] t.o
 // CHECK: #2
+// CHECK-DAG: b1010 [[S]]
 // CHECK-DAG: b1010 [[SUM]]
 // CHECK-DAG: b1100 [[KEEP]]
 // CHECK-DAG: b11110 [[OVER]]
 // CHECK-DAG: b10100 [[O]]
 // CHECK: #4
+// CHECK-DAG: b1011 [[S]]
 // CHECK-DAG: b10101 [[SUM]]
 // CHECK-DAG: b1101 [[KEEP]]
 // CHECK-DAG: b100001 [[OVER]]

@@ -1,9 +1,9 @@
 // RUN: talos-opt %s --lower-talos-to-sim=opt-level=0 --split-input-file --verify-diagnostics
 
 // wire #(d(a)) w; assign w = a[0]; initial y = d.b;
-// A net delay is evaluated where nothing may be written. A static function
-// whose argument other code reads would write it there, so the call is refused
-// (IEEE 1800-2023 6.21, 13.4.2).
+// A net delay evaluator writes the real static argument variable so later
+// readers see the value passed to the call (IEEE 1800-2023 6.21, 13.4.2,
+// 28.16).
 
 !logic = !talos.integral<1, false, true, 0 : 0, logic>
 module {
@@ -15,7 +15,6 @@ module {
         talos.sv.symbol.variable @s5.a <{hierarchical_name = "top.a", lifetime = 1 : i32, name = "a", node_id = 5 : i64, semantic_type = !talos.integral<32, true, false, 31 : 0, int>}> {}
         talos.sv.symbol.variable @s6.y <{hierarchical_name = "top.y", lifetime = 1 : i32, name = "y", node_id = 6 : i64, semantic_type = !talos.integral<32, true, false, 31 : 0, int>}> {}
         talos.sv.symbol.net @s7.w <{hierarchical_name = "top.w", is_implicit = false, name = "w", net_kind = 1 : i32, node_id = 7 : i64, semantic_type = !logic}> attributes {simulation.runtime_propagation_unit_delay = false} {
-          // expected-error@+1 {{the static function 'top.d' can't be called in the delay of a net, which must not write a variable, because code outside of the function reads its argument 'b'}}
           talos.sv.timing.delay3 <{delay_count = 1 : i64, node_id = 8 : i64}> {
             talos.sv.expression.call <{argument_count = 1 : i64, callee_name = "d", constraint_restrictions = [], defaulted_arguments = array<i64: 0>, has_inline_constraints = false, has_iterator_expression = false, has_output_arguments = false, has_this_class = false, is_super_class = false, is_system_call = false, node_id = 9 : i64, referenced_path = "top.d", referenced_symbol = @s1.$root::@s3.top::@s4.top::@s8.d, semantic_type = !talos.integral<32, true, false, 31 : 0, int>, subroutine_kind = 0 : i32}> attributes {is_signed = true} {
               talos.sv.expression.named_value <{node_id = 10 : i64, referenced_path = "top.a", referenced_symbol = @s1.$root::@s3.top::@s4.top::@s5.a, semantic_type = !talos.integral<32, true, false, 31 : 0, int>}> attributes {is_signed = true} {}

@@ -137,6 +137,8 @@ FailureOr<StaticStorageView> getStaticStorageView(Operation *expression) {
     return failure();
   if (children.size() < 2)
     return failure();
+  if (children[1]->hasAttr(observableIndexCallAttrName))
+    return failure();
   // A fixed view needs the entire select to be in range (11.5.1).
   // A partial one is expanded and retains its missing pieces.
   if (auto array = dyn_cast<sim::UnpackedArrayType>(base->viewType)) {

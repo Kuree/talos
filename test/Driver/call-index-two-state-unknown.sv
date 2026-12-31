@@ -5,10 +5,11 @@
 // RUN: talos -O3 --two-state --execution-tier=bytecode %s -o %t.tbc && %t.tbc | FileCheck %s --check-prefix=TWO
 // RUN: talos -O3 --two-state --debug-check-wakeups %s -o %t.tdbg && %t.tdbg | FileCheck %s --check-prefix=TWO
 
-// Under --two-state, a four-state elaborated index value is used only when
-// neither the index nor any function it calls can observe an X or Z literal
-// or an uninitialized four-state variable. Otherwise it runs at run time and
-// the wait covers everything it can select.
+// Under --two-state, constant select indices whose functions read no design
+// variable or retained static state keep their elaborated value for both the
+// selected bit and the longest static prefix (IEEE 1800-2023 11.2.1, 11.5.3,
+// 13.4.3). Standalone calls and dynamic variable-index calls evaluate in two
+// states at run time.
 module top;
   localparam logic LPX = 1'bx;
 
@@ -60,6 +61,6 @@ module top;
   end
   // FOUR: vals 0 0 0 / 0 0 / 0 0 / 1 0
   // FOUR-NEXT: comb 0 0 0
-  // TWO: vals 1 1 1 / 1 1 / 1 1 / 1 1
-  // TWO-NEXT: comb 1 1 1
+  // TWO: vals 1 0 1 / 1 0 / 1 0 / 1 0
+  // TWO-NEXT: comb 0 0 0
 endmodule

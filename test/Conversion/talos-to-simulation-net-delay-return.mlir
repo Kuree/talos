@@ -54,7 +54,7 @@ module {
 
 // -----
 
-// A function that changes another variable is still refused in a net delay,
+// A function that uses a nonblocking assignment cannot run in a net delay,
 // naming the function.
 
 !word = !talos.integral<32, true, false, 31 : 0, int>
@@ -69,7 +69,7 @@ module {
         talos.sv.symbol.variable @s5.v <{hierarchical_name = "top.v", lifetime = 1 : i32, name = "v", node_id = 5 : i64, semantic_type = !word}> {}
         talos.sv.symbol.variable @s6.src <{hierarchical_name = "top.src", lifetime = 1 : i32, name = "src", node_id = 6 : i64, semantic_type = !zero}> {}
         talos.sv.symbol.net @s7.y <{hierarchical_name = "top.y", is_implicit = false, name = "y", net_kind = 1 : i32, node_id = 7 : i64, semantic_type = !logic}> attributes {simulation.runtime_propagation_unit_delay = false} {
-          // expected-error@+1 {{function 'f' can't be called in the delay of a net because it changes a variable}}
+          // expected-error@+1 {{function 'f' can't be called in the delay of a net}}
           talos.sv.timing.delay3 <{delay_count = 1 : i64, node_id = 8 : i64}> {
             talos.sv.expression.call <{argument_count = 1 : i64, callee_name = "f", constraint_restrictions = [], defaulted_arguments = array<i64: 0>, has_inline_constraints = false, has_iterator_expression = false, has_output_arguments = false, has_this_class = false, is_super_class = false, is_system_call = false, node_id = 9 : i64, referenced_path = "top.f", referenced_symbol = @s1.$root::@s3.top::@s4.top::@s8.f, semantic_type = !word, subroutine_kind = 0 : i32}> attributes {is_signed = true} {
               talos.sv.expression.named_value <{node_id = 10 : i64, referenced_path = "top.v", referenced_symbol = @s1.$root::@s3.top::@s4.top::@s5.v, semantic_type = !word}> attributes {is_signed = true} {}
@@ -79,7 +79,7 @@ module {
         talos.sv.symbol.subroutine @s8.f <{default_lifetime = 1 : i32, hierarchical_name = "top.f", name = "f", node_id = 11 : i64, return_variable_path = "top.f.f", return_variable_symbol = @s1.$root::@s3.top::@s4.top::@s8.f::@s10.f, semantic_type = !talos.subroutine<(!word) -> !word, false>, subroutine_kind = 0 : i32}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
           talos.sv.statement.list <{node_id = 12 : i64}> {
             talos.sv.statement.expression_statement <{node_id = 13 : i64}> {
-              talos.sv.expression.assignment <{assignment_kind = 0 : i32, node_id = 14 : i64, semantic_type = !word}> {
+              talos.sv.expression.assignment <{assignment_kind = 1 : i32, node_id = 14 : i64, semantic_type = !word}> {
                 talos.sv.expression.named_value <{node_id = 15 : i64, referenced_path = "top.v", referenced_symbol = @s1.$root::@s3.top::@s4.top::@s5.v, semantic_type = !word}> attributes {is_signed = true} {}
                 talos.sv.expression.named_value <{node_id = 16 : i64, referenced_path = "top.f.x", referenced_symbol = @s1.$root::@s3.top::@s4.top::@s8.f::@s9.x, semantic_type = !word}> attributes {is_signed = true} {}
               }

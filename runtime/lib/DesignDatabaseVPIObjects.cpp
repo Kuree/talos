@@ -1315,6 +1315,29 @@ talos_rt_cached_vpi_code_unit_scope(const talos_rt_context *context,
   return TALOS_RT_OK;
 }
 
+talos_rt_status talos_rt_cached_code_unit_name(const talos_rt_context *context,
+                                               uint64_t codeUnitID,
+                                               const uint8_t **outData,
+                                               uint64_t *outSize) noexcept {
+  if (!outData || !outSize)
+    return TALOS_RT_INVALID_ARGUMENT;
+  *outData = nullptr;
+  *outSize = 0;
+  const Database *database = cachedDatabase(context);
+  if (!database)
+    return TALOS_RT_INVALID_HANDLE;
+  for (uint64_t index = 0; index != database->objectCount; ++index) {
+    const uint64_t offset = database->objects + index * kObjectSize;
+    const uint8_t *object = database->data + offset;
+    if ((recordKind(object) != TALOS_RT_DESIGN_RECORD_PROCESS &&
+         recordKind(object) != TALOS_RT_DESIGN_RECORD_FUNCTION) ||
+        read64(object + 8) != codeUnitID)
+      continue;
+    return talos_rt_cached_design_name(context, {offset}, outData, outSize);
+  }
+  return TALOS_RT_EOF;
+}
+
 talos_rt_status
 talos_rt_cached_vpi_resolution_target(const talos_rt_context *context,
                                       uint64_t netID,

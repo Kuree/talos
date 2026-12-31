@@ -1,7 +1,9 @@
 //===- DesignBytecodeNets.cpp - Bytecode net resolution -----------------===//
 
 #include "DesignBytecodeNets.h"
+#include "ComputedWaits.h"
 #include "DesignBytecodeLogic.h"
+#include "NativeWriterScope.h"
 #include "ProcessObservers.h"
 #include "ProcessPacking.h"
 #include "ProcessShared.h"
@@ -2409,19 +2411,33 @@ static talos_rt_status readNetDelay(talos_rt_context *context,
                                    const talos_rt_observer_descriptor_v1 &eval,
                                    std::array<uint64_t, 3> &ticks,
                                    bool useNativeState) {
-  // The evaluator observes the resolved net's current design state and
-  // cannot publish changes. Keep the net transaction intact across that read.
-  struct ObserverDepth {
+  if (context->observerDepth >= 256)
+    return TALOS_RT_OUT_OF_RESOURCES;
+  // The evaluator may write static variables of the functions it calls (IEEE
+  // 1800-2023 13.4.1, 13.4.2, 28.16). Keep native/canonical planes coherent
+  // and defer VPI callbacks and computed waiters until net resolution finishes.
+  struct ObserverGuard {
     talos_rt_context *context;
-    explicit ObserverDepth(talos_rt_context *context) : context(context) {
+    explicit ObserverGuard(talos_rt_context *context) : context(context) {
       ++context->observerDepth;
+      if (context->nativeStateSpecializationFast)
+        *context->nativeStateSpecializationFast = 0;
     }
-    ~ObserverDepth() { --context->observerDepth; }
+    ~ObserverGuard() {
+      --context->observerDepth;
+      if (context->nativeStateSpecializationFast)
+        refreshNativeStaticSpecializationFastUnlocked(context);
+    }
   } scope(context);
   std::array<uint64_t, 3> unknown{};
-  if (useNativeState && eval.native_evaluator)
+  if (useNativeState && eval.native_evaluator) {
+    ManagedExecutionScope managedExecution(context);
+    if (managedExecution.getStatus() != TALOS_RT_OK)
+      return managedExecution.getStatus();
+    NativeWriterScope writer(context, NativeWriter::Open);
     return eval.native_evaluator(context, nullptr, 0, ticks.data(),
                                  unknown.data(), ticks.size());
+  }
   if (eval.bytecode_function == TALOS_RT_OBSERVER_NO_BYTECODE)
     return TALOS_RT_TIER_UNAVAILABLE;
   return talos_rt_execute_design_observer(
@@ -2620,6 +2636,8 @@ static bool resolveNetRootsFromDrivers(
     orderByDevices(cache, affectedRoots);
   }
   std::vector<NetPublication> publications;
+  std::optional<VPIChangeBatch> delayVPIChanges;
+  std::optional<talos::runtime::ObserverPublications> delayPublications;
   std::optional<std::unordered_map<const talos_rt_observer_descriptor_v1 *,
                                    std::array<uint64_t, 3>>>
       sampledDelays;
@@ -2630,6 +2648,10 @@ static bool resolveNetRootsFromDrivers(
       sampledDelays.emplace();
     auto [sample, first] = sampledDelays->try_emplace(&evaluator);
     if (first) {
+      if (!delayVPIChanges)
+        delayVPIChanges.emplace(context);
+      if (!delayPublications)
+        delayPublications.emplace(context);
       talos_rt_status status =
           readNetDelay(context, evaluator, sample->second, useNativeState);
       if (status != TALOS_RT_OK) {
@@ -2640,6 +2662,16 @@ static bool resolveNetRootsFromDrivers(
         sample->second[2] = defaults[2];
     }
     return &sample->second;
+  };
+  auto finishDelays = [&]() -> bool {
+    if (delayPublications) {
+      bool ok = delayPublications->deliver();
+      delayPublications.reset();
+      if (!ok)
+        return false;
+    }
+    delayVPIChanges.reset();
+    return context->schedulerStatus == TALOS_RT_OK;
   };
   for (uint64_t root : affectedRoots) {
     auto members = cache.members.find(root);
@@ -2836,15 +2868,17 @@ static bool resolveNetRootsFromDrivers(
             if (component != cache.passComponentByRoot.end()) {
               auto &pass = cache.passComponents.at(component->second);
               if (pass.singleDelayedSource || pass.drivenBoundary)
-                return true;
+                return finishDelays();
             }
           }
         }
     }
   }
   if (publications.empty())
-    return true;
-  return publishNetBits(context, cache, publications, changed);
+    return finishDelays();
+  if (!publishNetBits(context, cache, publications, changed))
+    return false;
+  return finishDelays();
 }
 
 bool passOnDelayedNets(const NetAliasCache &cache, talos_rt_context *context,

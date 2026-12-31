@@ -3069,7 +3069,7 @@ LogicalResult UnitLowering::recordNamedEvents(Operation *operand, Value event) {
   for (Operation *part = operand; part != base;
        part = getChildren(part).front())
     for (Operation *index : llvm::drop_begin(getChildren(part))) {
-      known &= isConstantString(index) || getPrefixIndex(index);
+      known &= isConstantString(index) || getConstantIndex(index);
       if (!isConstantString(index))
         prefix = getChildren(part).front();
     }
@@ -3625,25 +3625,6 @@ bool UnitLowering::recordPartWrite(const CapturedLValue &target,
   if (!observedWrites || writtenBitsRecorded ||
       (nonblocking && !observeNonblockingWrites))
     return false;
-  // A dynamic reference cannot tell which bits its source selects at
-  // elaboration. Use the same prefix as for a read (9.2.2.2.1, 11.5.3).
-  if (target.semanticNode && hasRuntimePrefixIndex(target.semanticNode)) {
-    // In a[f(1)][j], a variable j leaves a[f(1)] as the prefix.
-    for (Operation *select = target.semanticNode;
-         isa<semantic::SVElementSelectExpressionOp,
-             semantic::SVRangeSelectExpressionOp,
-             semantic::SVMemberAccessExpressionOp>(select);
-         select = getChildren(select).front()) {
-      auto part = getStaticReadWindow(select);
-      if (!part || !part->reference ||
-          !isa<sim::RefType>(part->reference.getType()))
-        continue;
-      (*observedWrites)[part->reference].push_back({part->offset, part->width});
-      if (nonblocking)
-        observedNonblockingWrites.insert(part->reference);
-      return true;
-    }
-  }
   SmallVector<const CapturedLValue *> levels;
   bool inUnion = false;
   const CapturedLValue *level = &target;
@@ -6220,6 +6201,9 @@ FailureOr<Value> UnitLowering::lowerExpression(Operation *op, bool lvalue) {
                      semantic::SVElementSelectExpressionOp,
                      semantic::SVRangeSelectExpressionOp>(op) &&
                  recordContainerElement(op);
+  llvm::SaveAndRestore keepCalls(
+      keepCallSensitivity,
+      keepCallSensitivity || (element && !sensitivityExcluded));
   llvm::SaveAndRestore excluded(
       sensitivityExcluded,
       element || selecting || (sensitivityExcluded && !excludingReceiver));
@@ -6336,8 +6320,10 @@ FailureOr<Value> UnitLowering::lowerExpression(Operation *op, bool lvalue) {
     return failure();
   }
   // Slices, containers and invalid addresses may still request the value
-  // of a folded index. They use the same constant as an in-range element.
-  if (!lvalue &&
+  // of a folded index. They use the same constant as an in-range element,
+  // unless we are explicitly evaluating the index expression for its
+  // observable effects.
+  if (!lvalue && op != evaluatingObservableIndex &&
       isa_and_nonnull<semantic::SVElementSelectExpressionOp,
                       semantic::SVRangeSelectExpressionOp>(op->getParentOp()) &&
       op->getPrevNode() && op->hasAttr(foldedConstantAttrName))
