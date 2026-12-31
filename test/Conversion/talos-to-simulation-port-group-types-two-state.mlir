@@ -450,4 +450,3 @@ module attributes {native.two_state} {
     }
   }
 }
-

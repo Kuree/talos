@@ -37,7 +37,7 @@ struct TalosCanonicalizePass final
     auto cache = sim::getContextCache<CanonicalPatterns>(context);
     auto dialects = context->getLoadedDialects();
     auto operations = context->getRegisteredOperations();
-    std::lock_guard lock(cache->mutex);
+    std::lock_guard<std::mutex> lock(cache->mutex);
     if (!cache->patterns || cache->dialects != dialects.size() ||
         cache->operations != operations.size()) {
       RewritePatternSet owning(context);

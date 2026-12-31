@@ -2857,7 +2857,7 @@ struct NetPassComponent {
   std::vector<uint32_t> loops;
   // Whether a net with a delay lies on a loop with another net. If not, each
   // one ends the closures above: what is behind it reaches the others only as
-  // the strengths that it passes on (talos_rt_context::heldSwitchStrengths).
+  // the strengths that it passes on (talos_rt_context::deliveredNetStrengths).
   bool hasDelayedLoop = false;
   // A single drive on the only delayed net needs no origin records, even
   // on a loop. A force can introduce another drive.

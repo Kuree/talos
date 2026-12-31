@@ -113,9 +113,9 @@ module {
     // CHECK: simulation.suspend.any %arg1, %arg3 edges [0, 0]
     simulation.func private @hidden(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
-        %in0: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, 
-        %in1: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, 
-        %c: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, 
+        %in0: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
+        %in1: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64},
+        %c: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64},
         %out: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64})
         <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
@@ -134,9 +134,9 @@ module {
     // CHECK: simulation.suspend.any %[[LOW]], %[[HIGH]] edges [0, 0]
     simulation.func private @halves(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
-        %in0: !simulation.ref<!word> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}, 
-        %in1: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}, 
-        %c: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}, 
+        %in0: !simulation.ref<!word> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64},
+        %in1: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64},
+        %c: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64},
         %out: !simulation.ref<!word> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 7 : i64})
         <{entry_kind = 7 : i32, code_unit_id = 3 : i64}> {
       cf.br ^body
@@ -155,9 +155,9 @@ module {
     // CHECK: simulation.suspend.any %[[LOW]], %[[HIGH]], %arg3 edges [0, 0, 0]
     simulation.func private @gap(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
-        %in0: !simulation.ref<!word> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 8 : i64}, 
-        %in1: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}, 
-        %c: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 10 : i64}, 
+        %in0: !simulation.ref<!word> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 8 : i64},
+        %in1: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64},
+        %c: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 10 : i64},
         %out: !simulation.ref<!word> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 11 : i64})
         <{entry_kind = 7 : i32, code_unit_id = 4 : i64}> {
       cf.br ^body
@@ -175,9 +175,9 @@ module {
     // CHECK: simulation.suspend.any %[[PART]], %arg3 edges [0, 0]
     simulation.func private @member(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
-        %in0: !simulation.ref<!record> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 12 : i64}, 
-        %in1: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 13 : i64}, 
-        %c: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 14 : i64}, 
+        %in0: !simulation.ref<!record> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 12 : i64},
+        %in1: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 13 : i64},
+        %c: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 14 : i64},
         %out: !simulation.ref<!simulation.logic<70>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 15 : i64})
         <{entry_kind = 7 : i32, code_unit_id = 5 : i64}> {
       cf.br ^body
@@ -196,9 +196,9 @@ module {
     // CHECK: simulation.suspend.any %[[PART]], %arg2, %arg3 edges [0, 0, 0]
     simulation.func private @element(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
-        %in0: !simulation.ref<!list> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 16 : i64}, 
-        %in1: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 17 : i64}, 
-        %c: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 18 : i64}, 
+        %in0: !simulation.ref<!list> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 16 : i64},
+        %in1: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 17 : i64},
+        %c: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 18 : i64},
         %out: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 19 : i64})
         <{entry_kind = 7 : i32, code_unit_id = 6 : i64}> {
       cf.br ^body
@@ -217,9 +217,9 @@ module {
     // CHECK: simulation.suspend.any %[[PART]], %arg2, %arg3 edges [0, 0, 0]
     simulation.func private @selected(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
-        %in0: !simulation.ref<!list> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 20 : i64}, 
-        %in1: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 21 : i64}, 
-        %c: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 22 : i64}, 
+        %in0: !simulation.ref<!list> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 20 : i64},
+        %in1: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 21 : i64},
+        %c: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 22 : i64},
         %out: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 23 : i64})
         <{entry_kind = 7 : i32, code_unit_id = 7 : i64}> {
       cf.br ^body
@@ -237,9 +237,9 @@ module {
     // CHECK: simulation.suspend.any %[[PART]], %arg3 edges [0, 0]
     simulation.func private @overlay(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
-        %in0: !simulation.ref<!choice> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 24 : i64}, 
-        %in1: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 25 : i64}, 
-        %c: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 26 : i64}, 
+        %in0: !simulation.ref<!choice> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 24 : i64},
+        %in1: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 25 : i64},
+        %c: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 26 : i64},
         %out: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 27 : i64})
         <{entry_kind = 7 : i32, code_unit_id = 8 : i64}> {
       cf.br ^body
@@ -257,9 +257,9 @@ module {
     // CHECK: simulation.suspend.any %[[PART]], %arg3 edges [0, 0]
     simulation.func private @packed(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
-        %in0: !simulation.ref<!pair> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 28 : i64}, 
-        %in1: !simulation.ref<!lanes> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 29 : i64}, 
-        %c: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 30 : i64}, 
+        %in0: !simulation.ref<!pair> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 28 : i64},
+        %in1: !simulation.ref<!lanes> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 29 : i64},
+        %c: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 30 : i64},
         %out: !simulation.ref<i80> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 31 : i64})
         <{entry_kind = 7 : i32, code_unit_id = 9 : i64}> {
       cf.br ^body

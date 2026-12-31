@@ -294,4 +294,3 @@ module attributes {coverage.language_version = 2023 : i32} {
     }
   }
 }
-

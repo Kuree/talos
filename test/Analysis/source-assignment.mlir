@@ -327,7 +327,7 @@ talos.sv.symbol.subroutine @condition <{default_lifetime = 1 : i32, hierarchical
       talos.sv.expression.integer_literal <{constant_value = "7", node_id = 183 : i64, semantic_type = !int}> {}
     }
     talos.sv.statement.list <{node_id = 186 : i64}> {
-      
+
     }
   }
   talos.sv.symbol.formal_argument @s <{direction = 0 : i32, hierarchical_name = "s", lifetime = 1 : i32, name = "s", node_id = 189 : i64, semantic_type = !int}> {}
@@ -346,7 +346,7 @@ talos.sv.symbol.subroutine @skipped_operand <{default_lifetime = 1 : i32, hierar
       }
     }
     talos.sv.statement.list <{node_id = 196 : i64}> {
-      
+
     }
   }
   talos.sv.symbol.formal_argument @s <{direction = 0 : i32, hierarchical_name = "s", lifetime = 1 : i32, name = "s", node_id = 199 : i64, semantic_type = !int}> {}

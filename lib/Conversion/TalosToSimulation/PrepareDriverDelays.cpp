@@ -234,7 +234,7 @@ LoadSources findLoadSources(
                        [&](StringRef, const PathSources::Driven &bits, uint64_t,
                            uint64_t, uint64_t) { inside.insert(keyOf(bits)); });
       }
-    sole = llvm::all_of(all, [&](const Key &key) {
+    sole = llvm::all_of(all, [&, &port = port](const Key &key) {
       return portOf(key) == port || inside.contains(key);
     });
   }

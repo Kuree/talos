@@ -275,6 +275,9 @@ LogicalResult UnitLowering::captureReportArguments(
         }
         ++next;
       }
+      // A memory that the task reads by name isn't an argument value to save
+      // (16.4.1). The task reads its contents when the action runs
+      // (20.16, 21.5).
       if ((index == 1 && (name == "$writememb" || name == "$writememh")) ||
           (index == 2 &&
            (name.starts_with("$sync$") || name.starts_with("$async$"))))

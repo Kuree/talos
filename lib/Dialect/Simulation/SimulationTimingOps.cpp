@@ -573,12 +573,12 @@ LogicalResult SimProceduralPathRegisterOp::verify() {
   ArrayRef<int64_t> runs = getSourceRuns();
   if (runs.size() != getSources().size() * 4)
     return emitOpError("requires four numbers for each source");
+  const int64_t rootWidth = getOutputRootWidth();
   for (auto [index, source] : llvm::enumerate(getSources())) {
     ArrayRef<int64_t> run = runs.slice(index * 4, 4);
     bool isSwitch = isa<NetType>(source.getType());
     if (isSwitch != (run[0] != 0) || run[0] < 0 || run[1] < 0 || run[2] < 0 ||
-        run[3] <= 0 || run[2] >= getOutputRootWidth() ||
-        run[3] > getOutputRootWidth() - run[2])
+        run[3] <= 0 || run[2] >= rootWidth || run[3] > rootWidth - run[2])
       return emitOpError("source bits are out of bounds");
   }
   auto destWidth = getPackedWidth(net ? net.getElementType()

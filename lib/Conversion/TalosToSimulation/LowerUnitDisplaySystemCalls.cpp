@@ -1008,7 +1008,7 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
         (uncheckedConversion ? TALOS_RT_OUTPUT_ITEM_PATTERN : 0);
     // The net that %v of the operand shows the strength of, or null. A value
     // derived from a net, as by arithmetic, is no net (21.2.1.4).
-    auto findNet = [&](Value scalar) -> FailureOr<Value> {
+    auto findNet = [&, child = child](Value scalar) -> FailureOr<Value> {
       if ((consumingSpecifier != 'v' && consumingSpecifier != '?') ||
           sim::getPackedWidth(scalar.getType()) != 1u)
         return Value{};
