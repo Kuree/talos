@@ -3,6 +3,7 @@
 #include "BytecodeEncoder.h"
 #include "BytecodeSerialization.h"
 #include "talos/Analysis/NativeStorageLayout.h"
+#include "talos/Dialect/Simulation/SimulationSplat.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 
@@ -185,9 +186,11 @@ LogicalResult Encoder::encodeReplicate(FunctionPlan &plan,
 
 LogicalResult Encoder::encodeAggregateSplat(FunctionPlan &plan,
                                             sim::SimAggregateSplatOp op) {
-  uint64_t count = sim::getAggregateNumElements(op.getResult().getType());
-  if (count == 0)
-    return op.emitOpError("zero aggregate splat count");
+  auto layout = sim::getSplatLayout(op);
+  if (!layout)
+    return op.emitOpError("invalid aggregate splat layout");
+  uint64_t count = layout->count;
+  uint64_t stride = layout->strideBits;
   uint32_t destination = reg(plan, op.getResult());
   uint32_t source = aggregateInputRegister(plan, op.getInput());
   if (destination == kInvalidRegister || source == kInvalidRegister)
@@ -204,17 +207,23 @@ LogicalResult Encoder::encodeAggregateSplat(FunctionPlan &plan,
   }
   Layout destinationLayout = plan.layouts[destination];
   Layout sourceLayout = plan.layouts[source];
-  auto stride = sim::getArrayElementStorageStride(op.getResult().getType());
   if ((sourceLayout.kind != Bits && sourceLayout.kind != Logic) ||
       destinationLayout.kind != sourceLayout.kind || sourceLayout.width == 0 ||
-      !stride || *stride < sourceLayout.width || *stride > UINT32_MAX ||
-      count > UINT32_MAX / *stride ||
-      *stride * count != destinationLayout.width)
+      stride < sourceLayout.width || stride > UINT32_MAX ||
+      count > UINT32_MAX / stride || stride * count != destinationLayout.width)
     return op.emitOpError("aggregate splat has incompatible bytecode layouts");
-  if (*stride != sourceLayout.width) {
+  // The interpreter has a fast insert into one word, but no fast replication.
+  if (destinationLayout.width <= 64) {
+    emit({Constant, 0, destination, 0, 0, 0, 0,
+          addZeroConstant(destinationLayout)});
+    for (uint64_t index = 0; index != count; ++index)
+      emit({Insert, 0, destination, destination, source, 0, 0, index * stride});
+    return success();
+  }
+  if (stride != sourceLayout.width) {
     Type type = sourceLayout.kind == Logic
-                    ? Type(sim::LogicType::get(op.getContext(), *stride))
-                    : Type(IntegerType::get(op.getContext(), *stride));
+                    ? Type(sim::LogicType::get(op.getContext(), stride))
+                    : Type(IntegerType::get(op.getContext(), stride));
     uint32_t padded = temporary(plan, type);
     if (padded == kInvalidRegister)
       return failure();

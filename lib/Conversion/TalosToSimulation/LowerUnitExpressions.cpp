@@ -5961,6 +5961,31 @@ FailureOr<Value> UnitLowering::lowerAssignmentPattern(Operation *op) {
         return failure();
       itemValues.push_back(*value);
     }
+    // IEEE 1800-2023 10.9.1: one replication covers a dimension.
+    // Preserve its period through lowering. Convert each item once, as for
+    // the expanded pattern, and keep managed elements separately owned.
+    if (auto array = dyn_cast<sim::UnpackedArrayType>(*resultType);
+        array && repetitions > 1 && isShareable(array.getElementType()) &&
+        (items.size() > 1 || !isa<FloatType>(array.getElementType()))) {
+      for (auto [i, item] : llvm::enumerate(items)) {
+        auto value = convert(itemValues[i], array.getElementType(),
+                             isSignedNode(item), getSemanticLocation(item));
+        if (failed(value))
+          return failure();
+        itemValues[i] = *value;
+      }
+      Value pattern = itemValues.front();
+      if (items.size() > 1) {
+        Type group = sim::UnpackedArrayType::get(
+            function.getContext(), array.getElementType(), 0, items.size() - 1);
+        auto encoded = analysis::encodeNativeStorageLayout(group, function);
+        if (failed(encoded))
+          return failure();
+        pattern = constructAggregate(*encoded, itemValues);
+      }
+      return sim::SimAggregateSplatOp::create(builder, location, array, pattern)
+          .getResult();
+    }
     SmallVector<Value> elements;
     elements.reserve(elementCount);
     for (uint64_t repetition = 0; repetition < repetitions; ++repetition)

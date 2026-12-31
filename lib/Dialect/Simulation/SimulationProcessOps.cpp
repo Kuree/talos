@@ -1769,14 +1769,23 @@ LogicalResult SimAggregateSplatOp::verify() {
   if (getAggregateNumElements(type) == 0)
     return emitOpError("result array must not be empty");
   Type element = getAggregateElementType(type, 0);
-  if (getInput().getType() != element)
-    return emitOpError("input must match the array element type");
+  if (getInput().getType() != element) {
+    auto group = dyn_cast<UnpackedArrayType>(getInput().getType());
+    if (!isa<UnpackedArrayType>(type) || !group ||
+        group.getElementType() != element ||
+        getAggregateNumElements(group) < 2 ||
+        getAggregateNumElements(type) % getAggregateNumElements(group) != 0 ||
+        getArrayElementStorageStride(type) !=
+            getArrayElementStorageStride(group))
+      return emitOpError(
+          "input must match the element or a whole repeating group");
+  }
   SmallVector<ManagedHandleSlot> managedSlots;
   if (!getManagedHandleSlots(element, managedSlots))
     return emitOpError("array element has no fixed storage layout");
   if (!managedSlots.empty())
     return emitOpError("managed array elements cannot be splatted");
-  if (isa<FloatType>(element))
+  if (isa<FloatType>(getInput().getType()))
     return emitOpError("floating-point array elements cannot be splatted");
   return success();
 }

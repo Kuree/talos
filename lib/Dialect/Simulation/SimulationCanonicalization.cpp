@@ -3315,7 +3315,13 @@ struct SimplifyAggregateExtract final
         return success();
       }
     if (auto splat = op.getInput().getDefiningOp<SimAggregateSplatOp>()) {
-      rewriter.replaceOp(op, splat.getInput());
+      Value input = splat.getInput();
+      if (input.getType() == resultType)
+        rewriter.replaceOp(op, input);
+      else
+        rewriter.replaceOpWithNewOp<SimAggregateExtractOp>(
+            op, resultType, input,
+            index % getAggregateNumElements(input.getType()));
       return success();
     }
     if (auto construct =
@@ -3504,6 +3510,22 @@ struct SimplifyAggregateSplat final : OpRewritePattern<SimAggregateSplatOp> {
 
   LogicalResult matchAndRewrite(SimAggregateSplatOp op,
                                 PatternRewriter &rewriter) const override {
+    // A group that repeats one element is that element, repeated more often.
+    Type type = getAggregateElementType(op.getResult().getType(), 0);
+    Value element;
+    if (auto splat = op.getInput().getDefiningOp<SimAggregateSplatOp>())
+      element = splat.getInput();
+    else if (auto group =
+                 op.getInput().getDefiningOp<SimAggregateConstructOp>();
+             group && getPackedScalarType(type) &&
+             llvm::all_equal(group->getOperands()))
+      element = group->getOperand(0);
+    if (element && op.getInput().getType() != type &&
+        element.getType() == type) {
+      rewriter.modifyOpInPlace(op,
+                               [&] { op.getInputMutable().assign(element); });
+      return success();
+    }
     if (getAggregateNumElements(op.getResult().getType()) != 1)
       return failure();
     rewriter.replaceOp(op, SimAggregateConstructOp::create(

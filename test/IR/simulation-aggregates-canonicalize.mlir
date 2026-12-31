@@ -315,6 +315,23 @@ func.func @construct_splat(%a: i8) -> !array {
   %s = simulation.aggregate.construct %a, %a, %a : (i8, i8, i8) -> !array
   return %s : !array
 }
+// Repeating a repeated element is one repetition (IEEE 1800-2023 10.9.1).
+// CHECK-LABEL: func.func @splat_splat
+// CHECK-NEXT: %[[S:.*]] = simulation.aggregate.splat %arg0 : (i8) -> !simulation.unpacked_array<0 : 5 x i8>
+// CHECK-NEXT: return %[[S]]
+func.func @splat_splat(%a: i8) -> !simulation.unpacked_array<0 : 5 x i8> {
+  %pair = simulation.aggregate.splat %a : (i8) -> !array
+  %s = simulation.aggregate.splat %pair : (!array) -> !simulation.unpacked_array<0 : 5 x i8>
+  return %s : !simulation.unpacked_array<0 : 5 x i8>
+}
+// CHECK-LABEL: func.func @splat_group_of_one_element
+// CHECK-NEXT: %[[S:.*]] = simulation.aggregate.splat %arg0 : (!simulation.logic<3>)
+// CHECK-NEXT: return %[[S]]
+func.func @splat_group_of_one_element(%a: !simulation.logic<3>) -> !simulation.unpacked_array<0 : 3 x !simulation.logic<3>> {
+  %pair = simulation.aggregate.construct %a, %a : (!simulation.logic<3>, !simulation.logic<3>) -> !simulation.unpacked_array<0 : 1 x !simulation.logic<3>>
+  %s = simulation.aggregate.splat %pair : (!simulation.unpacked_array<0 : 1 x !simulation.logic<3>>) -> !simulation.unpacked_array<0 : 3 x !simulation.logic<3>>
+  return %s : !simulation.unpacked_array<0 : 3 x !simulation.logic<3>>
+}
 // CHECK-LABEL: func.func @insert_construct
 // CHECK: simulation.aggregate.construct %arg0, %arg2, %arg0
 // CHECK-NOT: simulation.aggregate.insert

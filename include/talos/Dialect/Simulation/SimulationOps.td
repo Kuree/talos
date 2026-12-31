@@ -5624,11 +5624,11 @@ def SimAggregateConstructOp : SimOp<"aggregate.construct", [Pure]> {
 }
 
 def SimAggregateSplatOp : SimOp<"aggregate.splat", [Pure]> {
-  let summary = "fill every element of a fixed array with one value";
+  let summary = "repeat a value or a group of elements across a fixed array";
   let description = [{
-    This is the compact form of a fixed-array assignment pattern whose
-    elements are all the same SSA value. It avoids making compiler memory and
-    instruction count proportional to the declared array length.
+    An element fills every position. For an unpacked result, the input may
+    also be a fixed unpacked array of elements whose length divides the
+    result length. The input repeats in declaration order (10.9.1).
   }];
   let arguments = (ins AnyType:$input);
   let results = (outs AnyType:$result);

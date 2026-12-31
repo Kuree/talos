@@ -2,6 +2,7 @@
 
 #include "SimulationToLLVMCoroutinePrivate.h"
 #include "talos/Analysis/NativeStorageLayout.h"
+#include "talos/Dialect/Simulation/SimulationSplat.h"
 
 #include "talos/Dialect/Schedule/ScheduleOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
@@ -314,13 +315,14 @@ public:
         nativeStateWidth(op.getResult().getType());
     std::optional<unsigned> elementWidth =
         nativeStateWidth(op.getInput().getType());
-    uint64_t count = sim::getAggregateNumElements(op.getResult().getType());
-    auto stride = sim::getArrayElementStorageStride(op.getResult().getType());
-    if (!resultWidth || !elementWidth || count == 0 || *elementWidth == 0 ||
-        !stride || *stride < *elementWidth ||
-        count > std::numeric_limits<uint64_t>::max() / *stride ||
-        *stride * count != *resultWidth || adaptor.getInput().empty())
+    auto layout = sim::getSplatLayout(op);
+    if (!layout || !resultWidth || !elementWidth || *elementWidth == 0 ||
+        layout->strideBits < *elementWidth ||
+        layout->strideBits * layout->count != *resultWidth ||
+        adaptor.getInput().empty())
       return failure();
+    uint64_t count = layout->count;
+    uint64_t stride = layout->strideBits;
 
     IntegerType outputType = rewriter.getIntegerType(*resultWidth);
     auto constant = [&](uint64_t value) {
@@ -347,15 +349,15 @@ public:
           Value placed = block;
           if (resultElements != 0)
             placed = arith::ShLIOp::create(rewriter, op.getLoc(), block,
-                                           constant(resultElements * *stride));
+                                           constant(resultElements * stride));
           result = arith::OrIOp::create(rewriter, op.getLoc(), result, placed);
           resultElements += blockElements;
         }
         remaining >>= 1;
         if (remaining == 0)
           break;
-        Value shifted = arith::ShLIOp::create(
-            rewriter, op.getLoc(), block, constant(blockElements * *stride));
+        Value shifted = arith::ShLIOp::create(rewriter, op.getLoc(), block,
+                                              constant(blockElements * stride));
         block = arith::OrIOp::create(rewriter, op.getLoc(), block, shifted);
         blockElements *= 2;
       }

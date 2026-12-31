@@ -14,6 +14,7 @@
 #include "SimulationToLLVMCoroutinePrivate.h"
 #include "talos/Analysis/LocalStorageAnalysis.h"
 #include "talos/Analysis/NativeStorageLayout.h"
+#include "talos/Dialect/Simulation/SimulationSplat.h"
 
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
@@ -323,8 +324,10 @@ public:
     if (!locals.isMemoryValue(op.getResult()))
       return failure();
     Location location = op.getLoc();
-    Type type = op.getResult().getType();
-    uint64_t stride = *sim::getArrayElementStorageStride(type) / 8;
+    auto layout = sim::getSplatLayout(op);
+    if (!layout || layout->strideBits % 8)
+      return failure();
+    uint64_t stride = layout->strideBits / 8;
     uint64_t elementBytes =
         llvm::divideCeil(*nativeStateWidth(op.getInput().getType()), 8u);
     SmallVector<Value> planes = allocateAggregate(rewriter, op.getResult());
@@ -340,8 +343,7 @@ public:
                                false);
       else
         storeAt(rewriter, location, plane, 0, element, 1);
-      repeatPrefix(rewriter, location, plane, stride,
-                   stride * sim::getAggregateNumElements(type));
+      repeatPrefix(rewriter, location, plane, stride, stride * layout->count);
     }
     rewriter.replaceOpWithMultiple(op, {ValueRange(planes)});
     return success();
