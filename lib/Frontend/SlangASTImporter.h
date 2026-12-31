@@ -244,6 +244,10 @@ public:
       const llvm::SmallPtrSetImpl<const slang::ast::SystemSubroutine *>
           &userSystemTasks);
 
+  llvm::DenseMap<const slang::ast::ClockingEventExpression *,
+                 const slang::ast::TimingControl *>
+      samplingClocks;
+
   [[nodiscard]] bool succeeded() const { return !sawInvalidNode; }
 
   mlir::LogicalResult checkDPIDeclarations() const;
@@ -458,6 +462,11 @@ private:
 
   const slang::ast::ClockingBlockSymbol *
   getGlobalClocking(const slang::ast::CallExpression &call);
+
+  const slang::ast::ClockingBlockSymbol *getDefaultClockingBlock() const;
+
+  const slang::ast::TimingControl *
+  getImplicitSampledFunctionClock(const slang::ast::CallExpression &call);
 
   unsigned minTypMaxPhase() const;
 
@@ -1104,6 +1113,7 @@ private:
   /// pattern rather than data, marked by the operation that reads them.
   llvm::SmallPtrSet<const slang::ast::Expression *, 8> twoStatePatternOperands;
   llvm::SmallVector<const slang::ast::Symbol *, 4> currentProcedures;
+  unsigned assertionContextDepth = 0;
   llvm::SmallPtrSet<const slang::ast::TimingControl *, 4>
       synchronousDriveCycles;
   llvm::SmallVector<PendingReference, 0> pendingReferences;

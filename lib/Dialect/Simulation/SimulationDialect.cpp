@@ -121,8 +121,8 @@ bool isColdRuntimeCheckpoint(Operation *operation) {
     });
   return isa<SimFinishOp, SimStopOp, SimFatalOp, SimProgramExitOp, SimErrorOp,
              SimStatusCheckOp, SimDisplayOp, SimStringScanFieldOp,
-             SimSampledReadOp, SimSampledHistoryOp, SimClockedSampleReadOp,
-             SimDeferredEnqueueOp, SimMonitorRegisterOp>(operation);
+             SimSampledHistoryOp, SimClockedSampleReadOp, SimDeferredEnqueueOp,
+             SimMonitorRegisterOp>(operation);
 }
 
 bool isInlineStringOperation(Operation *operation) {
@@ -938,7 +938,8 @@ static const llvm::StringMap<discardable::PayloadCheck> &declarations() {
       metadata::PersistentUntilNonoverlapped, metadata::PersistentUntilStrong,
       metadata::ProceduralAssertionAttempt,
       metadata::ProceduralAssertionEpochReference,
-      metadata::ReleaseEpochStorage, metadata::ProceduralAssertionEpochValue,
+      metadata::ReleaseEpochStorage, metadata::ReleaseOwnerStorage,
+      metadata::ReleaseReevaluatedBits, metadata::ProceduralAssertionEpochValue,
       metadata::PropertyAbortAction, metadata::SampleDefaultConstant,
       metadata::SampleDefaultCurrent, metadata::SampleDefaultDynamic,
       metadata::SampleDefaultSnapshot, metadata::SequenceEndpointDefaultClock,
@@ -1001,6 +1002,8 @@ static const llvm::StringMap<discardable::PayloadCheck> &declarations() {
       metadata::InitializeSubelement, metadata::InitializeTypeOptionKind,
       metadata::InitializeTypeOptionOwner, metadata::IsTask, metadata::Lowered,
       metadata::NbaEventAction, metadata::ClockingEdgeSampler,
+      metadata::ImplicitEventWait, metadata::ImplicitWrites,
+      metadata::NoImplicitSensitivity,
       metadata::NbaEventCodeUnitId, metadata::NbaEventHierarchy,
       metadata::ClockingIndex, metadata::Observer, metadata::ObserverCaptures,
       metadata::ObserverCoercedType, metadata::ObserverDependencies,
@@ -1010,7 +1013,8 @@ static const llvm::StringMap<discardable::PayloadCheck> &declarations() {
       metadata::ResumableControlTarget, metadata::ExternalControlTarget,
       metadata::OutermostScopeDisable, metadata::ReturnVariablePath,
       metadata::ReportsManagedReads, metadata::ReportsCalleeReads,
-      metadata::SampledObserver, metadata::StaticClassProperty,
+      metadata::RepeatableCall, metadata::SampledObserver,
+      metadata::StaticClassProperty,
       metadata::StaticClassReceiver, metadata::EmptyRandomizeHook,
       metadata::StaticInitializer, metadata::StaticNetConstant,
       metadata::StaticSiteId, metadata::SubroutineStorage,

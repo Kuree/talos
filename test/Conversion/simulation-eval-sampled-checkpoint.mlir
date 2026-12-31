@@ -1,14 +1,22 @@
 // RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(simulation.func(talos-sim-thread-suspension),talos-sim-build-compute-graph,talos-sim-verify-compute-graph,talos-sim-materialize-graph-regions,talos-sim-materialize-compute-fusion,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep),convert-talos-sim-processes-to-llvm-coroutines)' | FileCheck %s
 
-// Preponed snapshots, sampled-history rings and clocked-sample rings are
-// runtime-owned. Each query must independently create a checkpoint; none may
-// silently enter a hot generated closure just because the surrounding output
-// supports snapshots.
+// The runtime keeps the Preponed snapshots, the sampled-history rings and the
+// clocked-sample rings (IEEE 1800-2023 16.5.1, 16.9.3). The generated closure
+// can ask it for a snapshot or a clocked sample, because these calls have no
+// effect on the process. A sampled history counts evaluations, so the closure
+// leaves its path to the runtime (status 26).
 // CHECK: module attributes {{.*}}schedule.eval.generated
-// CHECK-DAG: llvm.func @work.__talos_eval_body_0.__talos_checkpoint_path
-// CHECK-DAG: llvm.call @talos_rt_v1_sampled_read
-// CHECK-DAG: llvm.call @talos_rt_v1_sampled_history
-// CHECK-DAG: llvm.call @talos_rt_v1_clocked_sample_read
+// CHECK: llvm.func @work.__talos_table_body(
+// CHECK: llvm.call @talos_rt_v1_sampled_history
+// CHECK-LABEL: llvm.func @work.__talos_eval_body_0(
+// CHECK-NOT: llvm.call @talos_rt_v1_sampled_history
+// CHECK: llvm.call @talos_rt_v1_clocked_sample_read
+// CHECK-NOT: llvm.call @talos_rt_v1_sampled_history
+// CHECK: llvm.mlir.constant(26 : i32)
+// CHECK-NOT: llvm.call @talos_rt_v1_sampled_history
+// CHECK: llvm.call @talos_rt_v1_sampled_read
+// CHECK-LABEL: llvm.func @__talos_eval_promotion_ready_v1
+// CHECK-NOT: llvm.call @talos_rt_v1_sampled_history
 module attributes {
   llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128",
   llvm.target_triple = "x86_64-unknown-linux-gnu",

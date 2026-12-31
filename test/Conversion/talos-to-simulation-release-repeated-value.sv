@@ -1,0 +1,130 @@
+// RUN: talos -emit-sim %s | FileCheck %s --implicit-check-not='$release_'
+// RUN: talos -emit-sim --vpi=full %s | FileCheck %s --check-prefix=VPI --implicit-check-not='.same{{[A-Za-z]*}}.$release_'
+
+// IEEE 1800-2023 10.6.2: a release evaluates an assignment again only if that
+// may give another value than the last evaluation. It may if the expression
+// reads the time, has a side effect or reads what its process does not wait
+// for. The process of a procedural assign waits for what a called function
+// reads, that of a continuous assignment does not.
+module top;
+  int data, global_data, calls;
+
+  function automatic int pure_sum(input int value);
+    int sum;
+    for (int i = 0; i < 4; i++)
+      if (value[i]) sum += i;
+    return sum + $clog2(value);
+  endfunction
+  function automatic int nested(input int value);
+    return pure_sum(value) + 1;
+  endfunction
+  function automatic int fixed_rows(input int value);
+    int rows[2][3], sum;
+    foreach (rows[i, j]) rows[i][j] = value + i * j;
+    foreach (rows[i]) sum += rows[i][2];
+    return sum;
+  endfunction
+  function int assigned_first(input int value);
+    int scaled;
+    scaled = value * 2;
+    assigned_first = scaled + 1;
+  endfunction
+  import "DPI-C" pure function int foreign_pure(input int value);
+  function automatic int reads_global(input int value);
+    return value + global_data;
+  endfunction
+
+  function int keeps_state(input int value);
+    int sum;
+    sum += value;
+    return sum;
+  endfunction
+  function int keeps_result(input int value);
+    if (value > 2) keeps_result = value;
+  endfunction
+  function automatic int writes_global(input int value);
+    calls++;
+    return value;
+  endfunction
+  function automatic int writes_in_loop(input int value);
+    int row[2];
+    foreach (row[i]) calls += i;
+    return value;
+  endfunction
+  function automatic int queue_rows(input int value);
+    int rows[$];
+    rows.push_back(value);
+    foreach (rows[i]) value += rows[i];
+    return value;
+  endfunction
+  function automatic int reads_time(input int value);
+    return value + $time;
+  endfunction
+  function automatic int recursive(input int value);
+    if (value > 0) return other(value - 1);
+    return $random;
+  endfunction
+  function automatic int other(input int value);
+    return recursive(value - 1);
+  endfunction
+  function automatic int checked(input int value);
+    unique if (value == 1) return 2;
+    else if (value == 2) return 3;
+  endfunction
+  import "DPI-C" function int foreign(input int value);
+
+  int sameA, sameB, sameC, sameD, sameE, sameF, sameG,
+      sameH, sameI;
+  assign sameA = nested(data);
+  assign sameB = assigned_first(data);
+  assign sameC = foreign_pure(data) + pure_sum(data);
+  assign sameD = data;
+  assign sameH = fixed_rows(data);
+
+  int contGlobal, contState, contResult, contWrite, contTime, contRecursive,
+      contOther, contChecked, contForeign, contLoop, contQueue;
+  assign contGlobal = reads_global(data);
+  assign contState = keeps_state(data);
+  assign contResult = keeps_result(data);
+  assign contWrite = writes_global(data);
+  assign contTime = reads_time(data);
+  assign contRecursive = recursive(data);
+  assign contOther = other(data);
+  assign contChecked = checked(data);
+  assign contForeign = foreign(data);
+  assign contLoop = writes_in_loop(data);
+  assign contQueue = queue_rows(data);
+
+  int procWrite;
+  initial begin
+    assign sameE = nested(data);
+    assign sameF = reads_global(data);
+    assign sameG = assigned_first(data);
+    assign sameI = fixed_rows(data);
+    assign procWrite = writes_global(data);
+    release {sameA, sameB, sameC, sameD, sameE, sameF, sameG, sameH,
+             sameI};
+    release {contGlobal, contState, contResult, contWrite, contTime,
+             contRecursive, contOther, contChecked, contForeign, contLoop,
+             contQueue};
+    release procWrite;
+  end
+endmodule
+
+// CHECK-DAG: hierarchy "top.contGlobal.$release_epoch"
+// CHECK-DAG: hierarchy "top.contState.$release_epoch"
+// CHECK-DAG: hierarchy "top.contResult.$release_epoch"
+// CHECK-DAG: hierarchy "top.contWrite.$release_epoch"
+// CHECK-DAG: hierarchy "top.contTime.$release_epoch"
+// CHECK-DAG: hierarchy "top.contRecursive.$release_epoch"
+// CHECK-DAG: hierarchy "top.contOther.$release_epoch"
+// CHECK-DAG: hierarchy "top.contChecked.$release_epoch"
+// CHECK-DAG: hierarchy "top.contForeign.$release_epoch"
+// CHECK-DAG: hierarchy "top.contLoop.$release_epoch"
+// CHECK-DAG: hierarchy "top.contQueue.$release_epoch"
+// CHECK-DAG: hierarchy "top.procWrite.$release_epoch"
+// CHECK-DAG: hierarchy "top.procWrite.$release_owner"
+
+// VPI-DAG: hierarchy "top.contGlobal.$release_epoch"
+// VPI-DAG: hierarchy "top.procWrite.$release_epoch"
+// VPI-DAG: hierarchy "top.procWrite.$release_owner"

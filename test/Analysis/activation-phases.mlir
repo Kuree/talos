@@ -493,3 +493,33 @@ module {
     }
   }
 }
+
+// -----
+
+// The scheduler changes the bit of simulation.time_step.notify as the first
+// event of each slot after time zero (4.4.2.2).
+!step = !simulation.ref<i1>
+module {
+  simulation.design @time_step {
+    simulation.scope.decl 0
+    simulation.storage.decl 0 in 0 : i1 design
+    simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
+    simulation.code_unit.decl 2 in 0 always hierarchy "first"
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
+      %step = simulation.context.storage %ctx[0] : !step
+      simulation.time_step.notify %step : !step
+      %p0 = simulation.spawn @first(%ctx, %step) : !simulation.context, !step -> !simulation.process
+      simulation.return
+    }
+    // CHECK: phases time_step valid=1
+    // CHECK: @first: ^0{1|-} ^1{1|1} ^2{-|1}
+    simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %step: !step {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
+      cf.br ^wait
+    ^wait:
+      simulation.suspend.change %step to ^body : !step
+    ^body:
+      cf.br ^wait
+    }
+    // CHECK: s0 changes {-|1}
+  }
+}

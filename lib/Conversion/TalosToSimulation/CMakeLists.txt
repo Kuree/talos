@@ -79,6 +79,7 @@ add_mlir_library(TalosToSimulation
   PrepareRandomFunctions.cpp
   PrepareRandomIteration.cpp
   PrepareRandomTemplates.cpp
+  PrepareReleases.cpp
   PrepareStatements.cpp
   PrepareInterfaceDispatch.cpp
   PrepareTopology.cpp

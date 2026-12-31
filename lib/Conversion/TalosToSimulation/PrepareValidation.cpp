@@ -771,6 +771,7 @@ validateSemanticDesign(ModuleOp module, bool pruneUnusedCoverage) {
   // producing target IR, so constructs never survive as silently dropped
   // semantics.
   llvm::DenseMap<Attribute, SmallVector<Type, 0>> objectTypesByAttribute;
+  llvm::SmallPtrSet<Operation *, 4> checkedClockingInputs;
   module.walk([&](Operation *op) {
     if (!isSemanticOp(op))
       return;
@@ -778,29 +779,127 @@ validateSemanticDesign(ModuleOp module, bool pruneUnusedCoverage) {
         owner != embeddedCoverageOwnerByOperation.end() &&
         result.unusedEmbeddedCovergroupTypes.contains(owner->second))
       return;
-    // A static checker instance body is an elaborated scope: its variables,
-    // procedures and static assertions execute under the checker scheduling
-    // rules (IEEE 1800-2023 17.5, 17.7.3). Reject only the checker features
-    // that have no executable lowering.
+    // IEEE 1800-2023 16.5.1: an input variable of a clocking block whose
+    // sampled value is used, in a concurrent assertion or by a sampled value
+    // function, is sampled with #1step sampling; any other sampling of it is an
+    // error. Action blocks and const casts read current values, not samples. So
+    // do clocking events, the condition of a disable iff (16.12) and the gate
+    // of $past (16.9.3). A query function whose result depends only on static
+    // types or fixed dimensions evaluates no operand (20.6, 20.7).
+    auto isArrayRangeQuery = [](StringRef name) {
+      return name == "$left" || name == "$right" || name == "$low" ||
+             name == "$high" || name == "$increment" || name == "$size";
+    };
+    auto isNotSampled = [&](Operation *nested) {
+      if (isConstCast(nested) || getConstantSpelling(nested) ||
+          isa<semantic::SVClockingEventExpressionOp,
+              semantic::SVSignalEventControlOp, semantic::SVEventListControlOp>(
+              nested))
+        return true;
+      if (auto call = dyn_cast<semantic::SVCallExpressionOp>(nested);
+          call && call.getIsSystemCall()) {
+        StringRef name = call.getCalleeName();
+        // IEEE 1800-2023 20.6.1, 20.6.3, 20.7: $typename, $isunbounded,
+        // $dimensions and $unpacked_dimensions inspect only the static type or
+        // parameter without evaluating their argument.
+        if (name == "$typename" || name == "$isunbounded" ||
+            name == "$dimensions" || name == "$unpacked_dimensions")
+          return true;
+        // IEEE 1800-2023 20.6.2: $bits does not evaluate fixed-size operands,
+        // while a dynamically sized operand reads its current size.
+        if (name == "$bits") {
+          SmallVector<Operation *> args = getChildren(call);
+          if (args.empty())
+            return true;
+          auto semanticType =
+              args.front()->getAttrOfType<TypeAttr>("semantic_type");
+          return semanticType &&
+                 getSemanticBitstreamWidth(semanticType.getValue()).has_value();
+        }
+      }
+      if (auto caller = dyn_cast_or_null<semantic::SVCallExpressionOp>(
+              nested->getParentOp());
+          caller && caller.getIsSystemCall()) {
+        StringRef name = caller.getCalleeName();
+        SmallVector<Operation *> args = getChildren(caller);
+        if (isSampledValueFunction(name) || isGlobalSampledFunction(name)) {
+          if (!args.empty() && args.front() != nested)
+            return true;
+        }
+        // IEEE 1800-2023 20.7: array range queries on fixed dimensions return
+        // elaboration constants without evaluating the array operand; the
+        // optional dimension argument is still evaluated and sampled.
+        if (isArrayRangeQuery(name) && !args.empty() &&
+            args.front() == nested) {
+          if (auto semanticType =
+                  args.front()->getAttrOfType<TypeAttr>("semantic_type")) {
+            FailureOr<SmallVector<SemanticDimension>> dims =
+                getArrayQueryDimensions(caller, semanticType.getValue());
+            if (succeeded(dims) && !dims->empty()) {
+              if (args.size() == 1)
+                return dims->front().isFixed();
+              if (auto spelling = getConstantSpelling(args[1])) {
+                auto dimension = parseConstantIndex(
+                    args[1], *spelling, getSemanticLocation(args[1]));
+                if (failed(dimension) || !*dimension || (*dimension)->slt(1) ||
+                    (*dimension)->sgt(dims->size()))
+                  return true;
+                return (*dims)[(*dimension)->getZExtValue() - 1].isFixed();
+              }
+              return llvm::all_of(*dims, [](const SemanticDimension &dim) {
+                return dim.isFixed();
+              });
+            }
+          }
+        }
+      }
+      if (auto disabled =
+              dyn_cast_or_null<semantic::SVDisableIffAssertionExprOp>(
+                  nested->getParentOp())) {
+        SmallVector<Operation *> parts = getChildren(disabled);
+        if (!parts.empty() && parts.front() == nested)
+          return true;
+      }
+      return false;
+    };
+    auto requireOneStepInputs = [&](Operation *sampled, StringRef user) {
+      sampled->walk<WalkOrder::PreOrder>([&](Operation *nested) {
+        if (isNotSampled(nested))
+          return WalkResult::skip();
+        if (!nested->hasAttr(clockingInputSkewEdgeAttrName))
+          return WalkResult::advance();
+        // The expression that the clocking block samples is no part of the
+        // value that the user samples.
+        if (nested->hasAttr(clockingInputSkewOneStepAttrName) ||
+            !checkedClockingInputs.insert(nested).second)
+          return WalkResult::skip();
+        emitError(getSemanticLocation(nested))
+            << "IEEE 1800-2023 16.5.1 requires a clocking block input used "
+            << user << " to have #1step sampling";
+        invalid = true;
+        return WalkResult::skip();
+      });
+    };
     if (auto assertion = dyn_cast<semantic::SVConcurrentAssertionStatementOp>(op)) {
-      // IEEE 1800-2023 16.5.1: an input variable of a clocking block is sampled
-      // with #1step sampling in a concurrent assertion, and any other sampling
-      // of it is an error. Action blocks read current values, not samples.
       SmallVector<Operation *> children = getChildren(assertion);
       size_t actions = static_cast<size_t>(assertion.getHasPassAction()) +
                        static_cast<size_t>(assertion.getHasFailAction());
       for (Operation *child : ArrayRef<Operation *>(children).drop_back(
                std::min(actions, children.size())))
-        child->walk([&](Operation *nested) {
-          if (!nested->hasAttr(clockingInputSkewEdgeAttrName) ||
-              nested->hasAttr(clockingInputSkewOneStepAttrName))
-            return;
-          emitError(getSemanticLocation(nested))
-              << "IEEE 1800-2023 16.5.1 requires a clocking block input used "
-                 "in a concurrent assertion to have #1step sampling";
-          invalid = true;
-        });
+        requireOneStepInputs(child, "in a concurrent assertion");
     }
+    if (auto call = dyn_cast<semantic::SVCallExpressionOp>(op);
+        call && call.getIsSystemCall() &&
+        (isSampledValueFunction(call.getCalleeName()) ||
+         isGlobalSampledFunction(call.getCalleeName()))) {
+      SmallVector<Operation *> arguments = getChildren(call);
+      if (!arguments.empty())
+        requireOneStepInputs(arguments.front(), "by a sampled value function");
+    }
+    // A static checker instance body is an elaborated scope: its variables,
+    // procedures and static assertions execute under the checker scheduling
+    // rules (IEEE 1800-2023 17.5, 17.7.3). Reject only the checker features
+    // that have no executable lowering.
     if (auto variable = dyn_cast<semantic::SVVariableSymbolOp>(op);
         variable && variable.getIsCheckerFreeVariable()) {
       // Preparation solves packed variables, which are active or inactive

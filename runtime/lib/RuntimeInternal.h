@@ -4042,12 +4042,20 @@ struct talos_rt_context {
   // those detached observers are design-lifetime services. The VPI signal bit
   // is set while a cbSignal callback is registered (IEEE 1800-2023 38.36.3).
   // A generated clock loop's per-step handoff test reads the same byte
-  // (kVPIHandoffSlotHook).
-  uint8_t preponedSlotHooks = 0;
+  // (kHandoffSlotHook).
+  uint16_t preponedSlotHooks = 0;
   // The time step whose Postponed region changed the coverage that a process
   // waits for. The waits wake when a later step begins, whatever begins it
   // (IEEE 1800-2023 4.4.2.9, 9.4.3, 19.3). UINT64_MAX: none.
   uint64_t coverageStep = UINT64_MAX;
+  // The state bit that changes as each time step begins and the handle that
+  // its waits know (talos_rt_v1_time_step_notify). `timeStepPublished` is the
+  // time of the last step whose waits have been woken, by the runtime or by the
+  // generated loop that entered the step: a step begins once, although the
+  // runtime can enter it again in the middle, at a checkpoint.
+  uint64_t timeStepBit = UINT64_MAX;
+  uint64_t timeStepHandle = UINT64_MAX;
+  uint64_t timeStepPublished = UINT64_MAX;
   // End-of-slot (Postponed) work a generated periodic loop must hand to the
   // runtime: kDumpSlotHook while a VCD or extended VCD file is open (IEEE
   // 1800-2023 21.7). The loop reads this byte through its periodic control.
@@ -6455,6 +6463,11 @@ void talos_rt_claim_override_range_unlocked(
 void talos_rt_release_override_range_unlocked(
     talos_rt_context *context, uint64_t begin, uint64_t width, bool assign,
     std::vector<uint64_t> &retiredOwners);
+// IEEE 1800-2023 10.6.2: ends the force of each bit of the range that a
+// procedural assign with an evaluator, or a continuous assignment, drives. The
+// bit keeps the forced value, as the caller has the assignment evaluated again.
+void talos_rt_release_reevaluated_bits_unlocked(talos_rt_context *context,
+                                                uint64_t begin, uint64_t width);
 bool talos_rt_override_owner_matches_unlocked(const talos_rt_context *context,
                                               uint64_t bit, bool assign,
                                               uint64_t owner);
@@ -6663,26 +6676,39 @@ inline constexpr uint8_t kPreponedObserverSlotHook = 1;
 inline constexpr uint8_t kVPISignalSlotHook = 2;
 inline constexpr uint8_t kPreponedSnapshotSlotHook = 4;
 inline constexpr uint8_t kVPINextTimeSlotHook = 8;
-// No Preponed work: VPI asks a generated clock loop to look at its state
-// after each step (talos_rt_v1_scheduler_handoff_pending), which tests this
-// one bit. Set while a cbSignal callback is registered (kVPISignalSlotHook),
-// while a periodic clock or alias is watched by a VPI value-change callback
-// (clockHandoff, IEEE 1800-2023 38.36.1), or while a VPI synchronization point
-// (a synchronization callback or a scheduled put) is due at the current time.
-inline constexpr uint8_t kVPIHandoffSlotHook = 16;
+// No Preponed work: a generated clock loop looks after each step whether the
+// runtime has to run the next one (talos_rt_v1_scheduler_handoff_pending),
+// which tests this one bit. Set while a cbSignal callback is registered
+// (kVPISignalSlotHook), while a periodic clock or alias is watched by a VPI
+// value-change callback (clockHandoff, IEEE 1800-2023 38.36.1), while a VPI
+// synchronization point (a synchronization callback or a scheduled put) is due
+// at the current time, or while a process has asked for the next step
+// (kNextStepSlotHook). refreshHandoffHook keeps it current.
+inline constexpr uint8_t kHandoffSlotHook = 16;
 // Waits on coverage wake as the next time step begins
 // (talos_rt_context::coverageStep).
 inline constexpr uint8_t kCoverageSlotHook = 64;
+// The bit that changes as each time step begins
+// (talos_rt_context::timeStepBit).
+inline constexpr uint16_t kTimeStepSlotHook = 256;
+// The same bit, for the next time step only. A generated clock loop does not
+// know who waits for it, so the loop hands that step to the runtime.
+inline constexpr uint16_t kNextStepSlotHook = 512;
 
-inline void talos_rt_refresh_vpi_handoff_hook(talos_rt_context *context) {
-  if ((context->preponedSlotHooks & kVPISignalSlotHook) ||
+/// Keeps kHandoffSlotHook. A synchronization point made due inside a step
+/// comes from a VPI call, which refreshes this; one that falls due as time
+/// advances is the loop's runtime deadline
+/// (nextPeriodicRuntimeDeadlineUnlocked), where the loop hands back anyway.
+inline void refreshHandoffHook(talos_rt_context *context) {
+  if ((context->preponedSlotHooks & (kVPISignalSlotHook | kNextStepSlotHook)) ||
       (context->observedWriters && context->observedWriters->clockHandoff) ||
       (context->nextVPISyncCallback &&
        *context->nextVPISyncCallback <= context->schedulerTime))
-    context->preponedSlotHooks |= kVPIHandoffSlotHook;
+    context->preponedSlotHooks |= kHandoffSlotHook;
   else
-    context->preponedSlotHooks &= ~kVPIHandoffSlotHook;
+    context->preponedSlotHooks &= ~kHandoffSlotHook;
 }
+
 // talos_rt_context::vpiNBACapture.
 inline constexpr uint8_t kVPINBACapturePending = 1;
 inline constexpr uint8_t kVPINBACaptureFirstCut = 2;

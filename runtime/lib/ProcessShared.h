@@ -513,6 +513,9 @@ talos_rt_status
 enterSchedulerTimeSlotUnlocked(talos_rt_context *context,
                                talos_rt_sampled_plane_copy copy = nullptr);
 bool talos_rt_vpi_pre_nba_sync_due_unlocked(talos_rt_context *context);
+// Changes the bit of talos_rt_v1_time_step_notify if the current time step has
+// not published it yet.
+talos_rt_status publishTimeStepUnlocked(talos_rt_context *context);
 talos_rt_status retireInvalidPowerNBAsUnlocked(talos_rt_context *context);
 bool powerNBAAllowedUnlocked(talos_rt_context *context, uint64_t sequence,
                              uint8_t half);

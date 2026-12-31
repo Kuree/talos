@@ -5941,12 +5941,25 @@ def SimReleaseOverrideOp : SimOp<"release_override", [
     MemoryEffects<[MemWrite<SimSchedulerResource>]>
   ]> {
   let summary = "release a whole static scalar force or procedural assign";
+  let description = [{
+    A bit that the operation releases takes the value of its procedural assign
+    or continuous assignment again.
+
+    With `reevaluated`, it only ends the force of the bits that such an
+    assignment drives, and they keep the forced value: the caller has the
+    assignment evaluated again without a delay, and the value from before that
+    evaluation must not appear (IEEE 1800-2023 10.6.2). A release of the whole
+    variable follows for the other bits.
+  }];
   let arguments = (ins
     Arg<AnyType, "", [
       MemWrite<SimStorageResource>, MemWrite<SimNetResource>
     ]>:$target,
-    BoolAttr:$is_assign);
-  let assemblyFormat = "$target `assign` $is_assign attr-dict `:` type($target)";
+    BoolAttr:$is_assign,
+    UnitAttr:$reevaluated);
+  let assemblyFormat = "$target `assign` $is_assign "
+                       "(`reevaluated` $reevaluated^)? attr-dict `:` "
+                       "type($target)";
   let hasVerifier = 1;
 }
 
@@ -7063,6 +7076,27 @@ def SimEventTriggeredOp
   let arguments = (ins SimEventType:$event);
   let results = (outs I1:$result);
   let assemblyFormat = "$event attr-dict";
+}
+
+def SimTimeStepNotifyOp : SimOp<"time_step.notify"> {
+  let summary = "make the beginning of a time step a change of one bit";
+  let description = [{
+    From now on the runtime, or the generated clock loop that enters the time
+    step, changes the bit at the beginning of each time step, after the
+    Preponed region and before any process runs (IEEE 1800-2023 4.4.2.1,
+    4.4.2.2). A process that waits for a change of the bit does what a time
+    step begins with. The value of the bit has no meaning.
+
+    With `once`, only the next time step changes the bit. A process asks for
+    it right before it waits. The runtime enters that step itself, so the
+    generated clock loop pays nothing as long as nobody asks.
+  }];
+  let arguments = (ins
+    Arg<AnyTypeOf<[SimRefType]>, "", [MemWrite]>:$step,
+    UnitAttr:$once
+  );
+  let assemblyFormat = "(`once` $once^)? $step attr-dict `:` type($step)";
+  let hasVerifier = 1;
 }
 
 def SimClockingOutputTrackOp : SimOp<"clocking_output.track", [

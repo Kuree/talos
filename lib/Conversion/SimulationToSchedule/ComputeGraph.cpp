@@ -525,6 +525,12 @@ SmallVector<ComputeEffect> collectDirectEffects(const FunctionInfo &info,
           appendEffect(info, schedule::ComputeEffectKind::Write,
                        op.getReference(), effects);
         })
+        .Case<sim::SimTimeStepNotifyOp>([&](auto op) {
+          // The bit changes when each later time step begins (4.4.2.2).
+          appendEffect(info, schedule::ComputeEffectKind::Write, op.getStep(),
+                       effects, schedule::ComputeTriggerKind::None,
+                       /*deferred=*/true);
+        })
         .Case<sim::SimNetReadOp>([&](auto op) {
           appendEffect(info, schedule::ComputeEffectKind::Read, op.getNet(),
                        effects);

@@ -194,6 +194,11 @@ inline ::mlir::Type getDisplayedValueType(::mlir::Type type) {
                    sim::DynamicArrayType::get(type.getContext(), type));
 }
 
+inline bool isSampledValueFunction(::llvm::StringRef name) {
+  return name == "$sampled" || name == "$past" || name == "$rose" ||
+         name == "$fell" || name == "$stable" || name == "$changed";
+}
+
 inline bool isGlobalPastSampledFunction(::llvm::StringRef name) {
   return name == "$past_gclk" || name == "$rose_gclk" || name == "$fell_gclk" ||
          name == "$stable_gclk" || name == "$changed_gclk";

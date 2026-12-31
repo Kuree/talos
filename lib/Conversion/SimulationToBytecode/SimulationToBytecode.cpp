@@ -90,7 +90,14 @@ collectSampledAccesses(sim::SimDesignOp design) {
   SmallVector<SampledAccess> accesses;
   bool invalidSampledRange = false;
   std::optional<analysis::HandleDataflowAnalysis> provenanceAnalysis;
-  std::optional<llvm::DenseSet<uint64_t>> scalarStringStorages;
+  std::optional<llvm::DenseSet<uint64_t>> staticStringStorages;
+  auto holdsStrings = [](Type type) {
+    SmallVector<sim::ManagedHandleSlot> slots;
+    return sim::getManagedHandleSlots(type, slots) &&
+           llvm::any_of(slots, [](auto slot) {
+             return slot.kindMask & TALOS_RT_MANAGED_ROOT_KIND_STRING;
+           });
+  };
   sim::forEachDesignOp(design, [&](sim::SimFuncOp function) {
     std::optional<analysis::HandleFacts> provenance;
     function.walk([&](sim::SimSampledReadOp sampled) {
@@ -105,25 +112,23 @@ collectSampledAccesses(sim::SimDesignOp design) {
       auto found = provenance->find(sampled.getSource());
       Type resultType = sampled.getResult().getType();
       std::optional<unsigned> width = sim::getSampledValueWidth(resultType);
-      if (isa<sim::StringType>(resultType)) {
-        if (!scalarStringStorages) {
-          scalarStringStorages.emplace();
+      if (holdsStrings(resultType)) {
+        if (!staticStringStorages) {
+          staticStringStorages.emplace();
+          // The scheduler registers every string slot inside a sampled
+          // range as a GC root, including those of arrays and structures.
           for (auto decl : design.getOps<sim::SimStorageDeclOp>())
-            if (isa<sim::StringType>(decl.getType()) &&
-                decl.getLifetime() != sim::Lifetime::Automatic)
-              scalarStringStorages->insert(decl.getId());
+            if (decl.getLifetime() != sim::Lifetime::Automatic &&
+                holdsStrings(decl.getType()))
+              staticStringStorages->insert(decl.getId());
         }
-        constexpr unsigned stringWidth = sizeof(talos_rt_string_v1) * 8;
         if (found == provenance->end() || !found->second.descriptor ||
             found->second.resource != schedule::ComputeResourceKind::Storage ||
-            !scalarStringStorages->contains(*found->second.descriptor) ||
-            found->second.dynamic || found->second.low ||
-            found->second.width != stringWidth) {
-          sampled.emitOpError("sampled strings require scalar static storage");
+            !staticStringStorages->contains(*found->second.descriptor)) {
+          sampled.emitOpError("sampled strings require static storage");
           invalidSampledRange = true;
           return;
         }
-        width = stringWidth;
       }
       if (found == provenance->end() || !found->second.descriptor || !width) {
         sampled.emitOpError("requires a proven canonical descriptor and a "

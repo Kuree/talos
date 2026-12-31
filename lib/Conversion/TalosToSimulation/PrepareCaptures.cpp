@@ -1005,6 +1005,19 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
   };
   auto recordReadWindow = [&](Operation *source, Operation *reader,
                               StringRef path) {
+    // Keep the capture for execution. Only live reads contribute windows
+    // for implicit sensitivity (9.2.2.2.1). The step publisher supplies
+    // the dependency for a sampled read, including through nested calls.
+    // A const cast inside the sample still takes the current value (16.5.1).
+    ReadWindows &windows = readWindows[source][path];
+    for (Operation *op = reader; op && op != source; op = op->getParentOp()) {
+      if (isConstCast(op))
+        break;
+      auto call = dyn_cast<semantic::SVCallExpressionOp>(op);
+      if (call && call.getIsSystemCall() &&
+          isSampledValueFunction(call.getCalleeName()))
+        return;
+    }
     std::pair<uint64_t, uint64_t> window{0, UINT64_MAX};
     if (isa<semantic::SVNamedValueExpressionOp,
             semantic::SVHierarchicalValueExpressionOp,
@@ -1018,7 +1031,6 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
           break;
         window = {window.first + selected->first, selected->second};
       }
-    ReadWindows &windows = readWindows[source][path];
     if (!llvm::is_contained(windows, window))
       windows.push_back(window);
   };
@@ -1067,6 +1079,14 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
     };
     const bool keepsWindows = keepsReadWindows(unit.source);
     auto recordRead = [&](Operation *reader, StringRef path) {
+      // An explicit sampling clock is captured for its sampler. It is not
+      // an operand of the enclosing value observer (16.9.3, 10.6.2).
+      if (unit.entryKind == sim::EntryKind::Observer)
+        if (auto clock =
+                reader
+                    ->getParentOfType<semantic::SVClockingEventExpressionOp>();
+            clock && unit.source->isAncestor(clock))
+          return;
       recordPathRead(reader, path);
       if (keepsWindows && !addsNoSensitivity(reader, unit.source))
         recordReadWindow(unit.source, reader, path);
@@ -3389,23 +3409,29 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
 
   // An observer gets handles of all that its expression reads from the unit
   // that contains it, also of what only a called function names (IEEE 1800-2023
-  // 9.4.2, 10.6). A subroutine binds that storage from its context.
+  // 9.4.2, 10.6). A subroutine binds that storage from its context. A process
+  // is not sensitive to what only the history of an expression reads (16.9.3),
+  // but it starts the sampler of the history.
   for (const PreparedUnit &unit : analysisUnits.units) {
     if (unit.entryKind != sim::EntryKind::Observer)
       continue;
     Operation *owner = unit.source->getParentOp();
     while (owner && !entryKinds.contains(owner))
       owner = owner->getParentOp();
-    if (!owner || !result.contextStorageSources.contains(owner))
+    if (!owner || (!result.contextStorageSources.contains(owner) &&
+                   !sim::has<sim::metadata::SampledObserver>(unit.source)))
       continue;
     auto observed = result.descriptors.find(unit.source);
     if (observed == result.descriptors.end())
       continue;
     SmallVector<std::pair<std::string, DescriptorInfo>> missing;
-    auto &paths = capturedPaths[owner];
+    llvm::StringSet<> bound;
+    for (const auto &capture : result.descriptors[owner])
+      bound.insert(capture.first);
+    const bool subroutine = result.contextStorageSources.contains(owner);
     for (const auto &capture : observed->second)
-      if (isContextResolvableStorage(capture.second) &&
-          paths.insert(capture.first).second)
+      if ((!subroutine || isContextResolvableStorage(capture.second)) &&
+          bound.insert(capture.first).second)
         missing.push_back(capture);
     llvm::append_range(result.descriptors[owner], missing);
   }

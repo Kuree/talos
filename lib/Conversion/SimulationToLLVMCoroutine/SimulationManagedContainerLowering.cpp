@@ -1437,16 +1437,93 @@ public:
 class SampledReadConversion final
     : public OpConversionPattern<sim::SimSampledReadOp> {
   const DenseMap<Operation *, uint64_t> &offsets;
+  const LocalStorageLowering *locals;
+
+  /// Reads a value that lives in memory. It stays in the snapshot, which no
+  /// process changes before the next time step, if its place there is known.
+  void readIntoMemory(sim::SimSampledReadOp op, Value context, Value source,
+                      unsigned width,
+                      ConversionPatternRewriter &rewriter) const {
+    Location loc = op.getLoc();
+    Type i64 = rewriter.getI64Type(),
+         pointer = LLVM::LLVMPointerType::get(rewriter.getContext());
+    SmallVector<Value> buffers = allocateAggregate(rewriter, op.getResult());
+    // The runtime writes both planes, also for a two-state value.
+    Value unknown =
+        buffers.size() == 2
+            ? buffers[1]
+            : allocatePlaneBuffer(rewriter, loc, (width + 7) / 8,
+                                  getLastMemoryUser(op.getResult()));
+    auto read = [&] {
+      Value status =
+          LLVM::CallOp::create(
+              rewriter, loc, TypeRange{rewriter.getI32Type()},
+              getNativeRuntimeSymbol(NativeRuntimeEntry::SampledRead),
+              ValueRange{context, source,
+                         llvmConstant(rewriter, loc, i64, width), buffers[0],
+                         unknown})
+              .getResult();
+      reportManagedStatus(rewriter, loc, context, status);
+    };
+    auto found = offsets.find(op);
+    if (found == offsets.end() || found->second % 8) {
+      read();
+      rewriter.replaceOpWithMultiple(op, ArrayRef<SmallVector<Value>>{buffers});
+      return;
+    }
+    SmallVector<Value> planes;
+    Value present;
+    Value null = LLVM::ZeroOp::create(rewriter, loc, pointer);
+    for (unsigned selector = 0; selector != buffers.size(); ++selector) {
+      Value index =
+          llvmConstant(rewriter, loc, rewriter.getI32Type(), selector);
+      Value base = LLVM::CallOp::create(
+                       rewriter, loc, TypeRange{pointer},
+                       getNativeRuntimeSymbol(NativeRuntimeEntry::SampledPlane),
+                       ValueRange{context, index})
+                       .getResult();
+      Value bound = LLVM::ICmpOp::create(rewriter, loc, LLVM::ICmpPredicate::ne,
+                                         base, null);
+      present =
+          present
+              ? LLVM::AndOp::create(rewriter, loc, present, bound).getResult()
+              : bound;
+      planes.push_back(byteGEP(rewriter, loc, base, found->second / 8));
+    }
+    Block *head = rewriter.getInsertionBlock();
+    Block *join = rewriter.splitBlock(head, rewriter.getInsertionPoint());
+    Block *slow = rewriter.createBlock(head->getParent(), join->getIterator());
+    rewriter.setInsertionPointToEnd(head);
+    cf::CondBranchOp::create(rewriter, loc, present, join, planes, slow,
+                             ValueRange{});
+    rewriter.setInsertionPointToEnd(slow);
+    read();
+    cf::BranchOp::create(rewriter, loc, join, buffers);
+    SmallVector<Value> results;
+    for (unsigned plane = 0; plane != buffers.size(); ++plane)
+      results.push_back(join->addArgument(pointer, loc));
+    rewriter.setInsertionPoint(op);
+    rewriter.replaceOpWithMultiple(op, ArrayRef<SmallVector<Value>>{results});
+  }
 
 public:
   SampledReadConversion(TypeConverter &converter, MLIRContext *context,
-                        const DenseMap<Operation *, uint64_t> &offsets)
-      : OpConversionPattern(converter, context), offsets(offsets) {}
+                        const DenseMap<Operation *, uint64_t> &offsets,
+                        const LocalStorageLowering *locals)
+      : OpConversionPattern(converter, context), offsets(offsets),
+        locals(locals) {}
   LogicalResult
   matchAndRewrite(sim::SimSampledReadOp op, OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     if (adaptor.getExecutionContext().size() != 1 || adaptor.getSource().size() != 1)
       return failure();
+    if (locals && locals->isMemoryValue(op.getResult())) {
+      readIntoMemory(op, adaptor.getExecutionContext().front(),
+                     adaptor.getSource().front(),
+                     *sim::getSampledValueWidth(op.getResult().getType()),
+                     rewriter);
+      return success();
+    }
     SmallVector<Type> types;
     if (failed(
             getTypeConverter()->convertType(op.getResult().getType(), types)) ||
@@ -1483,15 +1560,10 @@ public:
             LLVM::LoadOp::create(rewriter, loc, plane, unknown, 1));
       return results;
     };
-    auto function = op->getParentOfType<sim::SimFuncOp>();
-    bool observed = function &&
-                    function.getHomeRegion() == sim::EventRegion::Observed &&
-                    function.getEntryKind() != sim::EntryKind::Function &&
-                    function.getEntryKind() != sim::EntryKind::Observer;
     auto found = offsets.find(op);
     bool oneWord = found != offsets.end() && width <= 64 - found->second % 64;
     SmallVector<Value> results;
-    if (found == offsets.end() || (!oneWord && !observed)) {
+    if (found == offsets.end()) {
       results = genericRead();
     } else {
       uint64_t bit = found->second;
@@ -1521,67 +1593,63 @@ public:
         }
         return values;
       };
-      if (!observed) {
-        results = checkedWords();
-      } else {
-        // Both planes belong to the same Preponed snapshot (1800-2023
-        // 16.5.1). Select the view once for this read, including a wide or
-        // unaligned slice. Missing planes take the checked path at this site.
-        SmallVector<Value> bases;
-        Value present;
-        Value null = LLVM::ZeroOp::create(rewriter, loc, pointer);
-        for (unsigned selector = 0; selector != types.size(); ++selector) {
-          Value index =
-              llvmConstant(rewriter, loc, rewriter.getI32Type(), selector);
-          Value base =
-              LLVM::CallOp::create(
-                  rewriter, loc, TypeRange{pointer},
-                  getNativeRuntimeSymbol(NativeRuntimeEntry::SampledPlane),
-                  ValueRange{ctx, index})
-                  .getResult();
-          bases.push_back(base);
-          Value bound = LLVM::ICmpOp::create(
-              rewriter, loc, LLVM::ICmpPredicate::ne, base, null);
-          present = present ? LLVM::AndOp::create(rewriter, loc, present, bound)
-                                  .getResult()
-                            : bound;
-        }
-        Block *head = rewriter.getInsertionBlock();
-        Block *join = rewriter.splitBlock(head, rewriter.getInsertionPoint());
-        Region *region = head->getParent();
-        Block *fast = rewriter.createBlock(region, join->getIterator());
-        Block *slow = rewriter.createBlock(region, join->getIterator());
-        rewriter.setInsertionPointToEnd(head);
-        cf::CondBranchOp::create(rewriter, loc, present, fast, slow);
-
-        rewriter.setInsertionPointToEnd(fast);
-        SmallVector<Value> direct;
-        for (Value base : bases) {
-          Value source;
-          Type span;
-          unsigned shift;
-          if (oneWord) {
-            span = i64;
-            shift = bit % 64;
-            source = LLVM::GEPOp::create(rewriter, loc, pointer, i64, base,
-                                         ValueRange{word});
-          } else {
-            shift = bit % 8;
-            span = rewriter.getIntegerType(((shift + width + 7) / 8) * 8);
-            source = byteGEP(rewriter, loc, base, bit / 8);
-          }
-          Value value = LLVM::LoadOp::create(rewriter, loc, span, source,
-                                             oneWord ? 8 : 1);
-          direct.push_back(extract(value, shift));
-        }
-        cf::BranchOp::create(rewriter, loc, join, direct);
-        rewriter.setInsertionPointToEnd(slow);
-        cf::BranchOp::create(rewriter, loc, join,
-                             oneWord ? checkedWords() : genericRead());
-        for (unsigned i = 0; i != types.size(); ++i)
-          results.push_back(join->addArgument(plane, loc));
-        rewriter.setInsertionPoint(op);
+      // Both planes belong to the same Preponed snapshot (1800-2023
+      // 16.5.1). Select the view once for this read, including a wide or
+      // unaligned slice. Missing planes take the checked path at this site.
+      SmallVector<Value> bases;
+      Value present;
+      Value null = LLVM::ZeroOp::create(rewriter, loc, pointer);
+      for (unsigned selector = 0; selector != types.size(); ++selector) {
+        Value index =
+            llvmConstant(rewriter, loc, rewriter.getI32Type(), selector);
+        Value base =
+            LLVM::CallOp::create(
+                rewriter, loc, TypeRange{pointer},
+                getNativeRuntimeSymbol(NativeRuntimeEntry::SampledPlane),
+                ValueRange{ctx, index})
+                .getResult();
+        bases.push_back(base);
+        Value bound = LLVM::ICmpOp::create(
+            rewriter, loc, LLVM::ICmpPredicate::ne, base, null);
+        present = present ? LLVM::AndOp::create(rewriter, loc, present, bound)
+                                .getResult()
+                          : bound;
       }
+      Block *head = rewriter.getInsertionBlock();
+      Block *join = rewriter.splitBlock(head, rewriter.getInsertionPoint());
+      Region *region = head->getParent();
+      Block *fast = rewriter.createBlock(region, join->getIterator());
+      Block *slow = rewriter.createBlock(region, join->getIterator());
+      rewriter.setInsertionPointToEnd(head);
+      cf::CondBranchOp::create(rewriter, loc, present, fast, slow);
+
+      rewriter.setInsertionPointToEnd(fast);
+      SmallVector<Value> direct;
+      for (Value base : bases) {
+        Value source;
+        Type span;
+        unsigned shift;
+        if (oneWord) {
+          span = i64;
+          shift = bit % 64;
+          source = LLVM::GEPOp::create(rewriter, loc, pointer, i64, base,
+                                       ValueRange{word});
+        } else {
+          shift = bit % 8;
+          span = rewriter.getIntegerType(((shift + width + 7) / 8) * 8);
+          source = byteGEP(rewriter, loc, base, bit / 8);
+        }
+        Value value = LLVM::LoadOp::create(rewriter, loc, span, source,
+                                           oneWord ? 8 : 1);
+        direct.push_back(extract(value, shift));
+      }
+      cf::BranchOp::create(rewriter, loc, join, direct);
+      rewriter.setInsertionPointToEnd(slow);
+      cf::BranchOp::create(rewriter, loc, join,
+                           oneWord ? checkedWords() : genericRead());
+      for (unsigned i = 0; i != types.size(); ++i)
+        results.push_back(join->addArgument(plane, loc));
+      rewriter.setInsertionPoint(op);
     }
     if (real)
       results[0] = LLVM::BitcastOp::create(rewriter, loc, real, results[0]);
@@ -2583,7 +2651,8 @@ void populateManagedContainerToLLVMConversionPatterns(
                RandomRealFromRankConversion, SampledHistoryConversion,
                ClockedSampleUpdateConversion, ClockedSampleReadConversion>(
       converter, context);
-  patterns.add<SampledReadConversion>(converter, context, sampledOffsets);
+  patterns.add<SampledReadConversion>(converter, context, sampledOffsets,
+                                      locals);
   populateManagedAssociativeToLLVMConversionPatterns(patterns, converter,
                                                      locals);
 }

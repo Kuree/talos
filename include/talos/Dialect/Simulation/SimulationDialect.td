@@ -307,10 +307,21 @@ def TalosSimulationDialect : Dialect {
     // deferred assertion flush point (IEEE 1800 16.4.2). On a deferred
     // assertion and on the enqueue of its pending report.
     "::mlir::IntegerAttr":$deferred_epoch_storage,
-    // On a release of variables and on a continuous assignment of one of them:
-    // the storage that the release advances to have the assignment evaluated
-    // again (IEEE 1800-2023 10.6.2).
+    // On an assignment whose expression a release evaluates again (a continuous
+    // assignment, a port connection or a procedural assign): the storage of the
+    // counters for which it waits. On a variable, and where a release names it:
+    // the counters of its assignments, which a release advances (IEEE
+    // 1800-2023 10.6.2).
     "::mlir::DenseI64ArrayAttr":$release_epoch_storage,
+    // On a variable that procedural assigns drive, and where a procedural
+    // assign, a deassign or a release names it: the storage that holds the ID
+    // of the counter of the active assign, or 0. A release advances only that
+    // counter.
+    "::mlir::IntegerAttr":$release_owner_storage,
+    // On a variable and where a release names it: the offset and width of each
+    // part that a continuous assignment or port connection drives without a
+    // delay when it is evaluated again.
+    "::mlir::DenseI64ArrayAttr":$release_reevaluated_bits,
     // On a block that a disable names and on that disable: the storage that
     // the disable advances to clear the pending procedural concurrent
     // assertions of the block (IEEE 1800-2023 16.14.6.4).
@@ -621,6 +632,17 @@ def TalosSimulationDialect : Dialect {
     // It runs before the others of its region, so that a clocking event at that
     // edge finds the sample (IEEE 1800-2023 14.13).
     "::mlir::UnitAttr":$clocking_edge_sampler,
+    // Marks a suspension lowered from an implicit event control (@*).
+    "::mlir::UnitAttr":$implicit_event_wait,
+    // What an always_comb or always_latch process, or a function it calls,
+    // writes: a storage descriptor, the first bit and the number of bits for
+    // each part, -1 for all bits. Its implicit sensitivity leaves them out
+    // (IEEE 1800-2023 9.2.2.2.1).
+    "::mlir::DenseI64ArrayAttr":$implicit_writes,
+    // A read of a sampled value, or a call, that adds nothing to the implicit
+    // sensitivity of always_comb and always_latch, such as one in the action
+    // block of an immediate assertion (IEEE 1800-2023 9.2.2.2.1).
+    "::mlir::UnitAttr":$no_implicit_sensitivity,
     // The code arming the event evaluates this subtree once and supplies
     // its result to the observer (IEEE 1800-2023 14.15).
     "::mlir::UnitAttr":$clocking_index,
@@ -660,6 +682,10 @@ def TalosSimulationDialect : Dialect {
     // its callee that reports the managed values it reads, so the condition is
     // evaluated again when one of them changes (IEEE 1800-2023 9.4.2).
     "::mlir::UnitAttr":$reports_callee_reads,
+    // A call in the argument of a sampled value function whose result depends
+    // only on its arguments and which has no other effect. It can be evaluated
+    // on the past values of its arguments (IEEE 1800-2023 16.9.3).
+    "::mlir::UnitAttr":$repeatable_call,
     "::mlir::UnitAttr":$sampled_observer,
     "::mlir::UnitAttr":$static_class_property,
     "::mlir::UnitAttr":$static_class_receiver,

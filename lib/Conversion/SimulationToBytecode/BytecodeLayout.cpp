@@ -175,6 +175,41 @@ FailureOr<StateLayout> buildStateLayout(sim::SimDesignOp design) {
   result.driverOffsets = analyzed->driverOffsets;
   result.bits = analyzed->bitCount;
 
+  for (auto variable :
+       design.getBody().front().getOps<sim::SimStorageDeclOp>()) {
+    auto epochs = sim::get<sim::metadata::ReleaseEpochStorage>(variable);
+    if (!epochs)
+      continue;
+    auto parts = sim::get<sim::metadata::ReleaseReevaluatedBits>(variable);
+    std::optional<uint64_t> width =
+        analysis::getSimulationStorageBitWidth(variable.getType());
+    auto offset = result.storageOffsets.find(variable.getId());
+    auto owner = sim::get<sim::metadata::ReleaseOwnerStorage>(variable);
+    auto ownerOffset =
+        owner ? result.storageOffsets.find(owner.getInt()) : offset;
+    for (int64_t id : epochs.asArrayRef()) {
+      auto epoch = result.storageOffsets.find(id);
+      if (!width || offset == result.storageOffsets.end() ||
+          ownerOffset == result.storageOffsets.end() ||
+          epoch == result.storageOffsets.end())
+        return variable.emitOpError("has no release epoch in the design state"),
+               failure();
+      if (owner) {
+        result.releaseEpochs.push_back({offset->second, *width, epoch->second,
+                                        /*reevaluated=*/true,
+                                        ownerOffset->second,
+                                        static_cast<uint64_t>(id)});
+        continue;
+      }
+      result.releaseEpochs.push_back(
+          {offset->second, *width, epoch->second, /*reevaluated=*/false});
+      for (int64_t index = 0; parts && index != parts.size(); index += 2)
+        result.releaseEpochs.push_back({offset->second + parts[index],
+                                        static_cast<uint64_t>(parts[index + 1]),
+                                        epoch->second, /*reevaluated=*/true});
+    }
+  }
+
   llvm::DenseMap<uint64_t, size_t> netLayoutIndices;
   for (const auto &net : analyzed->netLayouts) {
     netLayoutIndices.try_emplace(net.id, result.netLayouts.size());

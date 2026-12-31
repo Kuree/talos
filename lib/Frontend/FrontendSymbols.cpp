@@ -132,9 +132,8 @@ bool SlangASTImporter::collectArrayQueryDimensions(
     return complete;
   }
 
-  // A run of dimensions written on one declaration keeps its outer-to-inner
-  // order. The type named by that declaration is expanded first, however,
-  // so recurse through a trailing alias before appending the whole run.
+  // IEEE 1800-2023 7.4.4, 20.7: the dimensions of a declaration vary less
+  // rapidly than those of the type that it names, so they come first.
   SmallVector<ArrayQueryDimension, 4> localUnpacked;
   const slang::ast::Type *element = &type;
   while (true) {
@@ -180,10 +179,8 @@ bool SlangASTImporter::collectArrayQueryDimensions(
     break;
   }
   if (!localUnpacked.empty()) {
-    if (!collectArrayQueryDimensions(*element, inventory, activeAliases))
-      return false;
     inventory.unpacked.append(localUnpacked);
-    return true;
+    return collectArrayQueryDimensions(*element, inventory, activeAliases);
   }
 
   SmallVector<ArrayQueryDimension, 2> localPacked;
@@ -203,10 +200,8 @@ bool SlangASTImporter::collectArrayQueryDimensions(
     }
   }
   if (!localPacked.empty()) {
-    if (!collectArrayQueryDimensions(*element, inventory, activeAliases))
-      return false;
     inventory.packed.append(localPacked);
-    return true;
+    return collectArrayQueryDimensions(*element, inventory, activeAliases);
   }
 
   if (type.kind == SK::StringType) {
@@ -663,6 +658,20 @@ SlangASTImporter::getSymbolPaths(const slang::ast::Symbol &symbol) {
         needsExactPath =
             scope->asSymbol().kind == slang::ast::SymbolKind::Subroutine &&
             isInCompilationUnit(scope->asSymbol());
+    if (symbol.kind == slang::ast::SymbolKind::Iterator) {
+      // IEEE 1800-2023 7.12, 23.6: an iterator hides a member of its scope
+      // with the same name, but a hierarchical name still denotes the member.
+      const slang::ast::Scope *named = symbol.getParentScope();
+      while (named &&
+             named->asSymbol().kind == slang::ast::SymbolKind::StatementBlock &&
+             named->asSymbol().name.empty())
+        named = named->asSymbol().getParentScope();
+      const slang::ast::Symbol *member =
+          named ? named->find(symbol.name) : nullptr;
+      if (member && member != &symbol)
+        path +=
+            (privateShadowPathComponent + Twine(nextShadowedSymbolId++)).str();
+    }
     if (needsExactPath) {
       // IEEE 1800-2023 9.3.4: the items of an unnamed block cannot be
       // referenced hierarchically, and the display path omits the block.

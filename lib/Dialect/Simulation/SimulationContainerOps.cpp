@@ -188,6 +188,9 @@ std::optional<unsigned> getSampledValueWidth(Type type) {
     return width;
   if (auto real = dyn_cast<FloatType>(type))
     return real.getWidth();
+  // A string is stored as the 64-bit handle of an immutable object.
+  if (isa<StringType>(type))
+    return 64;
   if (auto array = dyn_cast<UnpackedArrayType>(type)) {
     if (!getSampledValueWidth(array.getElementType()))
       return std::nullopt;
@@ -469,6 +472,41 @@ bool planStorageViews(Type type, uint64_t low, uint64_t width, unsigned limit,
                       SmallVectorImpl<StorageView> &views) {
   SmallVector<int64_t> path;
   return planStorageViews(type, low, width, limit, path, views).has_value();
+}
+
+Value createValuesDiffer(OpBuilder &builder, Location loc, Value lhs,
+                         Value rhs) {
+  Type type = lhs.getType();
+  if (auto intType = dyn_cast<IntegerType>(type)) {
+    if (intType.getWidth() <= 128)
+      return arith::CmpIOp::create(builder, loc, arith::CmpIPredicate::ne, lhs,
+                                   rhs);
+    Type logicType = LogicType::get(builder.getContext(), intType.getWidth());
+    Value lhsLogic = SimLogicFromBitsOp::create(builder, loc, logicType, lhs);
+    Value rhsLogic = SimLogicFromBitsOp::create(builder, loc, logicType, rhs);
+    return SimLogicCompareOp::create(builder, loc, builder.getI1Type(),
+                                     CompareKind::CaseNe, lhsLogic, rhsLogic);
+  }
+  if (isa<LogicType>(type))
+    return SimLogicCompareOp::create(builder, loc, builder.getI1Type(),
+                                     CompareKind::CaseNe, lhs, rhs);
+  if (getPackedWidth(type)) {
+    Type scalar = getPackedScalarType(type);
+    Value flatL = SimPackedFlattenOp::create(builder, loc, scalar, lhs);
+    Value flatR = SimPackedFlattenOp::create(builder, loc, scalar, rhs);
+    return createValuesDiffer(builder, loc, flatL, flatR);
+  }
+  if (isa<StringType>(type)) {
+    Value cmp =
+        SimStringCompareOp::create(builder, loc, builder.getI32Type(), lhs, rhs,
+                                   builder.getBoolAttr(false));
+    Value zero = arith::ConstantOp::create(builder, loc, builder.getI32Type(),
+                                           builder.getI32IntegerAttr(0));
+    return arith::CmpIOp::create(builder, loc, arith::CmpIPredicate::ne, cmp,
+                                 zero);
+  }
+  return arith::ConstantOp::create(builder, loc, builder.getI1Type(),
+                                   builder.getBoolAttr(true));
 }
 
 Value createStorageView(OpBuilder &builder, Location location, Value reference,

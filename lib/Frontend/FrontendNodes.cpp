@@ -145,6 +145,42 @@ bool foldsAlikeInTwoState(const slang::ast::Expression &expression) {
   return !finder.found;
 }
 
+bool isArrayQueryFunction(StringRef name) {
+  return llvm::StringSwitch<bool>(name)
+      .Cases({"$dimensions", "$unpacked_dimensions", "$left", "$right", "$low",
+              "$high", "$increment", "$size"},
+             true)
+      .Default(false);
+}
+
+/// Finds an array query of a scalar bit, logic or reg. Slang gives it no
+/// dimension, but its type is equivalent to a simple bit vector of one bit, so
+/// it has one (IEEE 1800-2023 6.22.2, 20.7).
+struct ScalarQueryFinder
+    : slang::ast::ASTVisitor<ScalarQueryFinder,
+                             slang::ast::VisitFlags::Expressions> {
+  bool found = false;
+
+  template <std::derived_from<slang::ast::Expression> T>
+  void handle(const T &node) {
+    if constexpr (std::same_as<T, slang::ast::CallExpression>)
+      found |= node.isSystemCall() && !node.arguments().empty() &&
+               isArrayQueryFunction(node.getSubroutineName()) &&
+               node.getSubroutineName() != "$unpacked_dimensions" &&
+               node.arguments().front()->type->isScalar();
+    if (!found)
+      visitDefault(node);
+  }
+};
+
+/// Whether Slang's fold of `expression` relies on the dimensions that it gives
+/// a scalar.
+bool queriesScalar(const slang::ast::Expression &expression) {
+  ScalarQueryFinder finder;
+  expression.visit(finder);
+  return finder.found;
+}
+
 /// Finds what keeps an expression from folding to its elaboration value: a
 /// call of a user subroutine, or a specparam that SDF annotation changes.
 struct PatternFoldBlocker
@@ -1065,12 +1101,7 @@ void SlangASTImporter::addCallAttributes(const slang::ast::CallExpression &node,
   SET_OP_ATTR(HasInlineConstraints, builder.getBoolAttr(false));
   SET_OP_ATTR(ConstraintRestrictions, builder.getArrayAttr({}));
   bool isArrayQuery =
-      node.isSystemCall() &&
-      llvm::StringSwitch<bool>(node.getSubroutineName())
-          .Cases({"$dimensions", "$unpacked_dimensions", "$left", "$right",
-                  "$low", "$high", "$increment", "$size"},
-                 true)
-          .Default(false);
+      node.isSystemCall() && isArrayQueryFunction(node.getSubroutineName());
   if (isArrayQuery && !node.arguments().empty() && node.arguments().front())
     if (ArrayAttr dimensions =
             getArrayQueryDimensions(*node.arguments().front()->type))
@@ -2252,8 +2283,9 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
       // Slang evaluated this using the source four-state semantics. When the
       // two-state value can differ, keep it for elaboration-only bounds/counts,
       // but let executable expressions be folded again after their operands
-      // enter the two-state domain.
-      attrs.set(twoState && !foldsAlikeInTwoState(node)
+      // enter the two-state domain. The same holds for what Slang derives from
+      // the dimensions of a scalar.
+      attrs.set((twoState && !foldsAlikeInTwoState(node)) || queriesScalar(node)
                     ? "elaborated_constant"
                     : foldedConstantAttrName,
                 getFoldedIntegerString(folded->integer()));
@@ -3943,6 +3975,12 @@ void SlangASTImporter::importNode(const Node &node,
     currentProcedures.push_back(&node);
     pushedProcedure = true;
   }
+  constexpr bool isAssertionContext =
+      std::same_as<T, slang::ast::SequenceSymbol> ||
+      std::same_as<T, slang::ast::PropertySymbol> ||
+      std::derived_from<T, slang::ast::AssertionExpr>;
+  if constexpr (isAssertionContext)
+    ++assertionContextDepth;
   if constexpr (std::same_as<T, slang::ast::CovergroupBodySymbol>) {
     const slang::ast::Symbol &owner = node.getParentScope()->asSymbol();
     for (const slang::ast::CoverageOptionSetter &option : node.options)
@@ -4100,8 +4138,16 @@ void SlangASTImporter::importNode(const Node &node,
         event->iffCondition->visit(*this);
       }
     }
+  } else if constexpr (std::same_as<T, slang::ast::ClockingEventExpression>) {
+    if (const auto *clock = samplingClocks.lookup(&node))
+      clock->visit(*this);
+    else
+      this->visitDefault(node);
   } else if constexpr (std::same_as<T, slang::ast::CallExpression>) {
     this->visitDefault(node);
+    if (const slang::ast::TimingControl *clock =
+            getImplicitSampledFunctionClock(node))
+      clock->visit(*this);
     if (node.isSystemCall() && node.getSubroutineName() == "$inferred_disable")
       if (const slang::ast::Expression *disable =
               getInstantiationDefaultDisable())
@@ -4378,8 +4424,11 @@ void SlangASTImporter::importNode(const Node &node,
     auto *savedClock = activeAssertionClock;
     activeAssertionClock = imported.event ? &imported : nullptr;
     if (const slang::ast::Expression *disable =
-            getAssertionDefaultDisable(node))
+            getAssertionDefaultDisable(node)) {
+      ++assertionContextDepth;
       disable->visit(*this);
+      --assertionContextDepth;
+    }
     auto contextualClock = contextualAssertionClocks.find(&node);
     if (contextualClock != contextualAssertionClocks.end()) {
       contextualClock->second->visit(*this);
@@ -4504,6 +4553,8 @@ void SlangASTImporter::importNode(const Node &node,
   } else {
     this->visitDefault(node);
   }
+  if constexpr (isAssertionContext)
+    --assertionContextDepth;
   if (pushedProcedure)
     currentProcedures.pop_back();
   if constexpr (std::same_as<T, slang::ast::ProceduralBlockSymbol>)

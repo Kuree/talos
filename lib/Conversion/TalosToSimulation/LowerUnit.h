@@ -70,6 +70,15 @@ public:
 
   ::mlir::LogicalResult lower(::mlir::ArrayRef<::mlir::Operation *> roots);
 
+  /// The variable a reference is a view of, and the bits of it the reference
+  /// names: all of them when an index is dynamic.
+  struct ReferenceWindow {
+    ::mlir::Value root;
+    uint64_t offset;
+    uint64_t width;
+  };
+  static ReferenceWindow getReferenceWindow(::mlir::Value reference);
+
   UnitOutlines outlines;
   /// Where the innermost statement that failed stands, if any did.
   std::optional<::mlir::Location> failedStatement;
@@ -265,6 +274,7 @@ private:
   lowerContextDeterminedExpression(::mlir::Operation *op);
   ::mlir::FailureOr<::mlir::Value> lowerNestedObjectValue(::mlir::Operation *op,
                                                           bool lvalue);
+  mlir::FailureOr<mlir::Value> lowerSampleDefault(mlir::Operation *op);
   ::mlir::FailureOr<::mlir::Value>
   lowerNamedValue(semantic::SVNamedValueExpressionOp op, bool lvalue);
   ::mlir::FailureOr<::mlir::Value>
@@ -873,9 +883,35 @@ private:
   /// The capture attributes of `value` when it is a descriptor-bound signal
   /// argument of this unit, which a clocked sampler can also capture.
   ::mlir::DictionaryAttr getSignalCapture(::mlir::Value value);
+  struct StaticClockedSubelement {
+    ::mlir::Operation *root;
+    ::llvm::SmallVector<int64_t, 4> ordinals;
+    ::mlir::Type leafType;
+  };
+  static bool isClockedSampleLeafType(::mlir::Type type);
+  static bool isClockedSampleSupportedType(::mlir::Type type,
+                                           unsigned maxLeaves = 1024);
+  static ::mlir::FailureOr<::mlir::Value> emitClockedSampleRead(
+      ::mlir::OpBuilder &builder, ::mlir::Location location,
+      ::mlir::Value context, ::mlir::Type type, ::llvm::StringRef identity,
+      uint64_t rootID, uint64_t depth, uint64_t age,
+      ::llvm::SmallVectorImpl<unsigned> &path, bool strictlyPrior = false);
+  static ::mlir::LogicalResult
+  emitClockedSampleUpdate(::mlir::OpBuilder &builder, ::mlir::Location location,
+                          ::mlir::Value context, ::mlir::Value current,
+                          ::mlir::Value gate, ::llvm::StringRef identity,
+                          uint64_t rootID, uint64_t depth,
+                          ::llvm::SmallVectorImpl<unsigned> &path);
+  std::optional<StaticClockedSubelement>
+  extractStaticClockedSubelement(::mlir::Operation *expression);
+  bool canBindStaticObserver(::mlir::Operation *operand);
+  ::mlir::FailureOr<sim::SimObserverBindOp>
+  combineConditionObservers(sim::SimObserverBindOp first,
+                            sim::SimObserverBindOp second,
+                            ::mlir::Location location);
   bool canLowerClockedHistory(::mlir::Operation *expression,
                               ::mlir::Operation *gateExpression,
-                              ::mlir::Operation *clock, bool callsAllowed);
+                              ::mlir::Operation *clock);
   ::mlir::FailureOr<::mlir::Value>
   lowerClockedHistory(::mlir::Operation *expression,
                       ::mlir::Operation *gateExpression,
@@ -884,6 +920,15 @@ private:
   ::mlir::FailureOr<::mlir::Value>
   lowerClockedHistoryOperand(::mlir::Operation *operand,
                              ::mlir::Location location);
+  struct SampledDynamicSource {
+    uint64_t siteID;
+    std::string key;
+    ::mlir::Type type;
+  };
+  /// Prepares the helper sampler for a packed expression reading a dynamic
+  /// container and returns its sample site, plan key, and normalized type.
+  ::mlir::FailureOr<SampledDynamicSource>
+  prepareSampledDynamicSampler(::mlir::Operation *expression);
   /// IEEE 1800-2023 16.5.1: the sampled value of a packed expression that
   /// reads a dynamic container, which the Preponed snapshot does not hold.
   ::mlir::FailureOr<::mlir::Value>
@@ -1318,6 +1363,17 @@ private:
   void recordSensitivity(::mlir::Value value);
   /// The design storage `id` of the compiler, through the execution context.
   ::mlir::Value getContextStorage(uint64_t id, ::mlir::Type type);
+  /// Records that the procedural assign with the release epoch `epoch` drives
+  /// the variable that `node` names, or 0 for none that a release evaluates
+  /// again (IEEE 1800-2023 10.6.1, 10.6.2).
+  void setReleaseOwner(::mlir::Operation *node, int64_t epoch);
+  /// Ends the force of the bits of `target`, the variable that `node` names,
+  /// that its release evaluates again without a delay. They keep the forced
+  /// value until then; the release of the whole variable restores the others.
+  void releaseReevaluatedBits(::mlir::Value target, ::mlir::Operation *node);
+  /// Has the assignments that drive the variable that `node` names evaluated
+  /// again (IEEE 1800-2023 10.6.2).
+  void advanceReleaseEpochs(::mlir::Operation *node);
   /// Whether the variables a called subroutine's body reads join the implicit
   /// sensitivity being collected; `task` names a task callee.
   bool calleeBodyReadsAreSensitive(bool task);
@@ -1920,14 +1976,6 @@ private:
   void emitVPICheckpoint(::mlir::Operation *statement);
 
   ::mlir::InFlightDiagnostic unsupported(::mlir::Operation *op);
-  /// The variable a reference is a view of, and the bits of it the reference
-  /// names: all of them when an index is dynamic.
-  struct ReferenceWindow {
-    ::mlir::Value root;
-    uint64_t offset;
-    uint64_t width;
-  };
-  static ReferenceWindow getReferenceWindow(::mlir::Value reference);
   void recordImplicitWrite(::mlir::Value value, bool nonblocking = false);
   /// Records the class properties that an assignment to `target` writes whole.
   void recordImplicitPropertyWrite(const CapturedLValue &target);
@@ -2268,6 +2316,12 @@ private:
   /// Lowering code whose reads add no implicit sensitivity, such as the
   /// action blocks of an immediate assertion in always_comb (9.2.2.2.1).
   bool sensitivityExcluded = false;
+  /// Lowering the action block of an immediate assertion, in a process or in a
+  /// function that one may call.
+  bool inAssertionAction = false;
+  /// Marks the reads of sampled values and the calls that `lower` creates here
+  /// if they add nothing to the implicit sensitivity.
+  void markInsensitive(::mlir::Operation *operation) const;
   /// Set while `sensitivityExcluded` is, for the handle that selects the object
   /// of an assignment target.
   bool selectingAssignedObject = false;
@@ -2353,6 +2407,9 @@ private:
   scheduleContinuousUpdate(ContinuousProjection &projection,
                            ::mlir::Location location, bool netDelay);
   bool sampleAssertionValues = false;
+  /// The operand of a sampled value function (16.9.3), including a call
+  /// explicitly written in an assertion.
+  bool samplingFunctionOperand = false;
   /// The home of the assertion monitor being lowered, and where its waits
   /// resume.
   sim::EventRegion monitorHomeRegion = sim::EventRegion::Observed;
@@ -2396,7 +2453,7 @@ private:
   /// that only the selected state range is sampled. A clocked sampler records
   /// whole variables, so clocked history selects from their values instead.
   bool selectsSampledReferences(::mlir::Operation *base) const;
-  static ::mlir::FailureOr<::mlir::Value>
+  ::mlir::FailureOr<::mlir::Value>
   emitPreponedSampleRead(::mlir::OpBuilder &builder, ::mlir::Location location,
                          ::mlir::Value context, ::mlir::Value source,
                          ::mlir::Type type);

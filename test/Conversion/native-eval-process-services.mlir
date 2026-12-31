@@ -1,9 +1,9 @@
-// RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(talos-sim-build-compute-graph{vpi=full},talos-sim-verify-compute-graph,talos-sim-materialize-compute-fusion,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep),prepare-native-schedule-inputs,schedule-plan-native-state,prepare-native-process-frames,schedule-plan-native-actors,schedule-specialize-native-captures,convert-simulation-to-native-schedule,prepare-native-managed-roots,schedule-mark-clean-native-nba,schedule-specialize-native-eval)' | FileCheck %s
+// RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(talos-sim-build-compute-graph{vpi=full},talos-sim-verify-compute-graph,talos-sim-materialize-compute-fusion,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep),prepare-native-schedule-inputs,schedule-plan-native-state,prepare-native-process-frames,schedule-plan-native-actors,schedule-specialize-native-captures,convert-simulation-to-native-schedule,prepare-native-managed-roots,schedule-mark-clean-native-nba,schedule-specialize-native-eval)' | FileCheck %s --implicit-check-not='@snapshot.__talos_eval_body_0.__talos_clean.__talos_checkpoint_path'
 
-// IEEE 1800-2023 16.5.1, 16.9.3 and 13.5.2. Only the source process
-// reads the conditional snapshot or updates its history. The unconditional
-// clocked read and packed references have no direct exit.
-// CHECK-DAG: simulation.func private @snapshot.__talos_eval_body_0.__talos_clean({{.*}}schedule.process_checkpoint
+// IEEE 1800-2023 16.5.1, 16.9.3 and 13.5.2. The generated closure reads the
+// snapshot itself. Only the source process updates its history. The
+// unconditional clocked read and packed references have no direct exit.
+// CHECK-DAG: simulation.func private @snapshot.__talos_eval_body_0.__talos_clean.__talos_two_state_0(
 // CHECK-DAG: simulation.func private @history.__talos_eval_body_0.__talos_clean({{.*}}schedule.process_checkpoint
 // CHECK-DAG: simulation.func private @alternate.__talos_eval_body_0.__talos_clean({{.*}}schedule.eval.checkpoint_only
 // A separate sampler owns this ring. The read-only branch needs only

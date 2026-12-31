@@ -1,11 +1,10 @@
 // RUN: %split-file %s %t
-// RUN: not talos-opt %t/aggregate.mlir '--lower-talos-to-sim=opt-level=0' -o /dev/null 2>&1 | FileCheck %s --check-prefix=AGGREGATE
-// RUN: not talos-opt %t/history.mlir '--lower-talos-to-sim=opt-level=0' -o /dev/null 2>&1 | FileCheck %s --check-prefix=HISTORY
+// RUN: talos-opt %t/aggregate.mlir '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=AGGREGATE
+// RUN: talos-opt %t/history.mlir '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=HISTORY
 
-// This lowering only roots whole static string slots in the Preponed
-// snapshot (IEEE 1800-2023 16.5.1, lrm-2023.txt:25521–25525).
-// AGGREGATE: error: sampled strings require scalar static storage
-// HISTORY: error: sampled-value expressions currently require packed or real values
+// A fixed array element has a Preponed sample (IEEE 1800-2023 16.5.1).
+// AGGREGATE: simulation.assert.sampled_read {{.*}} -> !simulation.string
+// HISTORY: simulation.assert.sampled_read {{.*}} -> !simulation.string
 
 //--- aggregate.mlir
 !bit = !talos.integral<1, false, false, 0 : 0, bit>

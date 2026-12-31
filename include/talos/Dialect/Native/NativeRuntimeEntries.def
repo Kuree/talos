@@ -511,6 +511,11 @@ TALOS_NATIVE_RUNTIME(ClockingBlockEventPending,
 TALOS_NATIVE_RUNTIME(ClockingBlockEventOccurred,
                      talos_rt_v1_clocking_block_event_occurred,
                      SIG(I32, Ptr, I64, I64, I32), None)
+// Asks for the beginning of the next time step or of each one. It only sets a
+// flag, which the generated clock loop tests after each step.
+TALOS_NATIVE_RUNTIME(TimeStepNotify, talos_rt_v1_time_step_notify,
+                     SIG(I32, Ptr, I64, I32),
+                     EvalInline | PendingTransparent | ReadinessTransparent)
 TALOS_NATIVE_RUNTIME(ClockingOutputTrack, talos_rt_v1_clocking_output_track,
                      SIG(I32, Ptr, I64, I64, I32), None)
 TALOS_NATIVE_RUNTIME(ContainerClone, talos_rt_v1_container_clone,
@@ -1182,14 +1187,20 @@ TALOS_NATIVE_RUNTIME(SampledHistory, talos_rt_v1_sampled_history,
                      SIG(I32, Ptr, I64, I64, I64, I32, I32, Ptr, Ptr, Ptr, Ptr),
                      None)
 TALOS_NATIVE_RUNTIME(SampledPlane, talos_rt_v1_sampled_plane,
-                     SIG(Ptr, Ptr, I32), None)
+                     SIG(Ptr, Ptr, I32),
+                     EvalInline | PendingTransparent | ReadinessTransparent |
+                         CutQuiet | HandoffQuiet)
 TALOS_NATIVE_RUNTIME(SampledStringRootsRegister,
                      talos_rt_v1_sampled_string_roots_register,
                      SIG(I32, Ptr, Ptr, I64), Cold)
 TALOS_NATIVE_RUNTIME(SampledRead, talos_rt_v1_sampled_read,
-                     SIG(I32, Ptr, I64, I64, Ptr, Ptr), None)
+                     SIG(I32, Ptr, I64, I64, Ptr, Ptr),
+                     EvalInline | PendingTransparent | ReadinessTransparent |
+                         CutQuiet)
 TALOS_NATIVE_RUNTIME(SampledWord, talos_rt_v1_sampled_word,
-                     SIG(I64, Ptr, I64, I32), None)
+                     SIG(I64, Ptr, I64, I32),
+                     EvalInline | PendingTransparent | ReadinessTransparent |
+                         CutQuiet)
 TALOS_NATIVE_RUNTIME(ScanDynamicValidate, talos_rt_v1_scan_dynamic_validate,
                      SIG(I32, Ptr, I64, I32, I32, I32, I64, Ptr), None)
 TALOS_NATIVE_RUNTIME(SchedulerAddAot, talos_rt_v1_scheduler_add_aot,

@@ -14,6 +14,9 @@ module native_array_query_system_functions;
     enum_zero
   } ranged_enum_t;
 
+  typedef logic scalar_t;
+  bit scalar_bit;
+
   logic [3:1][2:4] matrix [7:5][-2:0];
   integer dimension;
   logic [1:0] narrow_unsigned_dimension;
@@ -36,6 +39,11 @@ module native_array_query_system_functions;
              $dimensions(logic [0:0]), $dimensions(logic),
              $dimensions(int), $dimensions(packed_pair_t),
              $unpacked_dimensions(packed_pair_t));
+    // A scalar is equivalent to a simple bit vector of one bit (IEEE 1800-2023
+    // 6.22.2, 20.7), also where an operator uses the count.
+    $display("scalar=%0d,%0d,%0d,%b", $dimensions(scalar_bit),
+             $dimensions(scalar_t), $unpacked_dimensions(scalar_bit),
+             $dimensions(scalar_bit) == 1);
 
     $display("types=%0d,%0d,%0d,%0d,%0d,%0d",
              $left(logic [2:5]), $right(logic [2:5]),
@@ -106,7 +114,8 @@ module native_array_query_system_functions;
   end
 endmodule
 
-// CHECK: dimensions=4,2,1,0,1,1,0
+// CHECK: dimensions=4,2,1,1,1,1,0
+// CHECK-NEXT: scalar=1,1,0,1
 // CHECK-NEXT: types=2,5,2,5,-1,4
 // CHECK-NEXT: aggregate=4,0,5
 // CHECK-NEXT: integral-types=1,2,0,3,63,64

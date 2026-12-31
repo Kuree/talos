@@ -39,6 +39,7 @@
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Support/MathExtras.h"
+#include <cstddef>
 #include <map>
 
 using namespace mlir;
@@ -516,6 +517,32 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
           falling.setBit(owner);
       }
     }
+    // Each edge of a clock is a time step of its own or a part of one, so it
+    // wakes the waits for the beginning of the step as well. The runtime does
+    // not wake them in a step that the loop entered
+    // (talos_rt_v1_time_step_notify).
+    const std::optional<uint32_t> stepState = staticFanoutPlan.timeStepState;
+    if (stepState)
+      for (uint32_t fanoutIndex : fanoutIndicesOf(*stepState)) {
+        const talos_rt_static_fanout_entry &fanout = fanoutEntries[fanoutIndex];
+        if (fanoutRoute(fanout) == TALOS_RT_FANOUT_RUNTIME ||
+            fanout.kernel >= clockKernels.size())
+          continue;
+        uint32_t owner = periodicOwnerBits[fanoutIndex] == UINT32_MAX
+                             ? fanout.merged_bit
+                             : periodicOwnerBits[fanoutIndex];
+        auto &masks = canDispatchClockOwnerDirectly(owner) ? clockDirectMasks
+                                                           : clockMasks;
+        for (auto &[rising, falling] : masks) {
+          rising.setBit(owner);
+          falling.setBit(owner);
+        }
+        if (conditionalViews)
+          for (auto &[rising, falling] : sourceClockMasks) {
+            rising.setBit(owner);
+            falling.setBit(owner);
+          }
+      }
     for (const NativePeriodicAlias &alias : periodicAliases) {
       auto clock = llvm::find_if(periodicClocks, [&](const auto &candidate) {
         return candidate.getStaticState() == alias.getSourceStaticState() &&
@@ -622,8 +649,15 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
 
     Value nextEdges =
         entryAlloca(builder, location, i64, periodicClocks.size(), 8);
+    // The loop reads the fields of the runtime's structure by number.
+    using Control = talos_rt_native_periodic_control_v1;
+    static_assert(offsetof(Control, next_runtime_deadline) == 2 * 8 &&
+                  offsetof(Control, postponed_slot_hooks) == 3 * 8 &&
+                  offsetof(Control, slot_watches) == 4 * 8 &&
+                  offsetof(Control, time_step_published) == 5 * 8 &&
+                  sizeof(Control) == 6 * 8);
     Type controlType = LLVM::LLVMStructType::getLiteral(
-        context, {pointer, pointer, i64, pointer, pointer});
+        context, {pointer, pointer, i64, pointer, pointer, pointer});
     Value control = entryAlloca(builder, location, controlType, 1, 8);
     Value nodes =
         LLVM::AddressOfOp::create(builder, location, pointer, nodesName);
@@ -728,7 +762,11 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
     // produces no generated ingress needs only its physical clock update.
     // Keep those updates in calendar order: another domain may sample the
     // clock level even when it has no sensitivity to that edge.
+    const bool runtimeWaitsForStep =
+        stepState &&
+        staticFanoutPlan.runtimeTransitionStates.contains(*stepState);
     bool canSkipSilentSlot =
+        !runtimeWaitsForStep &&
         llvm::none_of(
             periodicClocks,
             [&](const NativePeriodicClock &clock) {
@@ -831,6 +869,11 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
     Value preparedDeadline = LLVM::LoadOp::create(
         builder, location, i64,
         fieldGEP(builder, location, control, controlType, 2), 8);
+    Value stepPublishedAddress;
+    if (stepState)
+      stepPublishedAddress = LLVM::LoadOp::create(
+          builder, location, pointer,
+          fieldGEP(builder, location, control, controlType, 5), 0);
     // IEEE 1800-2023 4.4.2.9, 21.7: an open value change dump records each
     // slot's changes at the slot's own time. While the runtime's postponed
     // byte is set, every slot this loop owns ends in the runtime's hook; a
@@ -1235,6 +1278,9 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
     };
 
     builder.setInsertionPointToStart(step);
+    if (stepPublishedAddress)
+      LLVM::StoreOp::create(builder, location, step->getArgument(0),
+                            stepPublishedAddress, 8);
     Value quiet;
     Block *quietEnd = nullptr;
     auto sampledRanges = getSampledRangeLayout(module, stateLayout.bitCount);
@@ -1384,6 +1430,28 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
       }
       return success();
     };
+    // A process of the runtime waits for a real change of the bit.
+    if (runtimeWaitsForStep) {
+      const uint64_t bit = stateLayout.findBound(*stepState)->offset;
+      Value mask = llvmConstant(builder, location, builder.getI8Type(),
+                                uint8_t{1} << (bit % 8));
+      Value zero = llvmConstant(builder, location, builder.getI8Type(), 0);
+      Value oldByte = schedule::NativeStateLoadOp::create(
+                          builder, location, builder.getI8Type(), stateValue,
+                          Value{}, bit / 8, 1)
+                          ->getResult(0);
+      Value newByte = arith::XOrIOp::create(builder, location, oldByte, mask);
+      schedule::NativeStateStoreOp::create(builder, location, newByte,
+                                           stateValue, Value{}, bit / 8, 1);
+      Value oldBit = arith::AndIOp::create(builder, location, oldByte, mask);
+      Value newBit = arith::AndIOp::create(builder, location, newByte, mask);
+      Value oldSet = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::ne, oldBit, zero);
+      Value newSet = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::ne, newBit, zero);
+      if (mlir::failed(publishRuntimeClockBit(*stepState, bit, oldSet, newSet)))
+        return failure();
+    }
     for (auto [clockIndex, clock] : llvm::enumerate(periodicClocks)) {
       Value edgeAddress = byteGEP(builder, location, nextEdges,
                                   uint64_t{clockIndex} * sizeof(uint64_t));

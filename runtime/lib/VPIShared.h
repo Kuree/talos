@@ -1232,13 +1232,6 @@ inline void runPendingReset(VPIState *state) noexcept {
     runPendingClientReturn(state);
 }
 
-/// Keeps kVPIHandoffSlotHook: a generated clock loop asks VPI after each step
-/// while a signal is watched, a periodic clock/alias watch requires handoff,
-/// or a synchronization point is due now.
-inline void refreshVPIHandoffHook(talos_rt_context *context) {
-  talos_rt_refresh_vpi_handoff_hook(context);
-}
-
 #if TALOS_RT_VPI_SIGNALS
 
 /// Puts back (or reinstalls) the actions of every watched signal, around a
@@ -1278,7 +1271,7 @@ inline void refreshSyncCallbackDeadline(VPIState *state) {
       (!next || state->scheduledPutQueue.begin()->first < *next))
     next = state->scheduledPutQueue.begin()->first;
   state->context->nextVPISyncCallback = next;
-  refreshVPIHandoffHook(state->context);
+  refreshHandoffHook(state->context);
 }
 
 inline void acquireObservationDemand(VPIState *state, PLI_INT32 reason) {

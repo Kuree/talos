@@ -108,12 +108,26 @@ struct StateLayout {
     bool passRhsToLhs;
     bool passDelayed;
   };
+  // What a release through VPI does to a part of a variable (IEEE 1800-2023
+  // 10.6.2, 38.34): it advances the epoch, and if that evaluates the part again
+  // without a delay, the part keeps the forced value until then. For a
+  // procedural assign, it does so only while the 64-bit state at `owner` holds
+  // `activeId`.
+  struct ReleaseEpoch {
+    uint64_t offset;
+    uint64_t width;
+    uint64_t epochOffset;
+    bool reevaluated;
+    std::optional<uint64_t> owner = std::nullopt;
+    uint64_t activeId = 0;
+  };
   llvm::DenseMap<uint64_t, uint64_t> storage;
   llvm::DenseMap<uint64_t, uint64_t> nets;
   llvm::DenseMap<uint64_t, uint64_t> drivers;
   llvm::DenseMap<uint64_t, uint64_t> storageOffsets;
   llvm::DenseMap<uint64_t, uint64_t> netOffsets;
   llvm::DenseMap<uint64_t, uint64_t> driverOffsets;
+  llvm::SmallVector<ReleaseEpoch> releaseEpochs;
   llvm::SmallVector<Net> netLayouts;
   llvm::SmallVector<Driver> driverLayouts;
   llvm::SmallVector<Connection> connections;

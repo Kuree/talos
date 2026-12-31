@@ -3170,16 +3170,16 @@ talos_rt_v1_scheduler_handoff_pending(talos_rt_context *context) {
 
 extern "C" uint32_t
 talos_rt_v1_periodic_handoff_pending(talos_rt_context *context) {
-  // Expiring a triggered state (15.5.3) and publishing a strobed sample
-  // both require entry to the next slot. Test their existing hook bits
-  // together with the VPI handoff request.
+  // Expiring a triggered state (15.5.3), publishing a strobed sample and a
+  // process that asked for the next step all require entry to the next slot.
+  // Test their hook bits together with the request of VPI.
   if (context->schedulerStatus != TALOS_RT_OK ||
       talos_rt_generated_deferred_reports_pending(context))
     return 1;
-  constexpr uint8_t pending =
-      kPendingStrobeHook | kCoverageSlotHook | kTriggeredSlotHook;
-  uint8_t hooks = context->preponedSlotHooks;
-  if (hooks & (pending | kVPIHandoffSlotHook)) [[unlikely]]
+  constexpr uint16_t pending = kPendingStrobeHook | kCoverageSlotHook |
+                               kTriggeredSlotHook | kNextStepSlotHook;
+  uint16_t hooks = context->preponedSlotHooks;
+  if (hooks & (pending | kHandoffSlotHook)) [[unlikely]]
     return (hooks & pending) || vpiHandoffPendingUnlocked(context);
   return 0;
 }
@@ -5305,6 +5305,26 @@ talos_rt_status runPreponedHooks(talos_rt_context *context,
   TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_ARGUMENT; }
 }
 
+talos_rt_status publishTimeStepUnlocked(talos_rt_context *context) {
+  if (context->timeStepPublished == context->schedulerTime)
+    return TALOS_RT_OK;
+  context->timeStepPublished = context->schedulerTime;
+  const uint64_t bit = context->timeStepBit;
+  const uint64_t old = loadPackedBits(context->stateValue, bit, 1);
+  const uint8_t oldValue = static_cast<uint8_t>(old);
+  const uint8_t newValue = oldValue ^ 1, zero = 0, one = 1;
+  if (!storeNativeScheduleStateUnlocked(context, bit, 1, newValue, 0,
+                                        uint64_t{0}))
+    return TALOS_RT_LAYOUT_MISMATCH;
+  storePackedBits(context->stateValue, bit, 1, uint64_t{newValue});
+  if (!publishCommittedSignalTransitionUnlocked(
+          context, context->timeStepHandle, 1, &one, &newValue, &oldValue,
+          &oldValue, &zero, &newValue, &zero))
+    return context->schedulerStatus == TALOS_RT_OK ? TALOS_RT_INVALID_DESIGN
+                                                   : context->schedulerStatus;
+  return TALOS_RT_OK;
+}
+
 talos_rt_status
 enterSchedulerTimeSlotUnlocked(talos_rt_context *context,
                                talos_rt_sampled_plane_copy copy) {
@@ -5349,6 +5369,17 @@ enterSchedulerTimeSlotUnlocked(talos_rt_context *context,
     context->coverageStep = UINT64_MAX;
     if (talos_rt_status published =
             talos_rt_publish_coverage(context, TALOS_RT_OK);
+        published != TALOS_RT_OK)
+      return context->schedulerStatus = published;
+  }
+  // The step is entered: its first event can wake processes.
+  if (context->preponedSlotHooks & (kTimeStepSlotHook | kNextStepSlotHook) &&
+      context->timeStepPublished != context->schedulerTime) [[unlikely]] {
+    if (context->preponedSlotHooks & kNextStepSlotHook) {
+      context->preponedSlotHooks &= ~kNextStepSlotHook;
+      refreshHandoffHook(context);
+    }
+    if (talos_rt_status published = publishTimeStepUnlocked(context);
         published != TALOS_RT_OK)
       return context->schedulerStatus = published;
   }
@@ -10205,8 +10236,10 @@ talos_rt_status runScheduler(talos_rt_context *context,
         // boundary before returning control.  Whether that state is
         // two-state is a generated-kernel routing decision: persistent X/Z
         // must re-enter the four-state Tier-1 variant instead of trapping the
-        // whole model in the fine scheduler.
+        // whole model in the fine scheduler. A step that a process asked for
+        // is entered here first.
         if (context->nativeScheduleStopAtCleanBoundary &&
+            !(context->preponedSlotHooks & kNextStepSlotHook) &&
             nativeAOTTransientBoundaryClean(context) &&
             context->activeTriggeredEvents.empty()) {
           context->nativeScheduleCleanBoundaryReached = true;

@@ -305,6 +305,13 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
     return safe;
   }
   SmallVector<Operation *> operands = arithmetic->operands(expression);
+  // A sampled function of state is one input to the solve (18.5.11,
+  // 16.9.3). Binding its arguments here would replace the sampled reads
+  // with live values before the call can evaluate them.
+  if (auto call = dyn_cast<semantic::SVCallExpressionOp>(expression);
+      !candidate && call && call.getIsSystemCall() &&
+      isSampledValueFunction(call.getCalleeName()))
+    operands.clear();
   // An array method's with clause reads its iterator, which only lowering the
   // whole call binds. Only the array is read whatever the iterator is; the
   // errors of the clause are collected as the call evaluates it.

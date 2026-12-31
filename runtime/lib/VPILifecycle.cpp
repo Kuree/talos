@@ -1368,9 +1368,10 @@ talos_rt_v1_vpi_shutdown(talos_rt_context *context) {
       unwatchSignal(state, signal);
 #endif
   context->vpiState = nullptr;
-  context->preponedSlotHooks &= ~(kVPINextTimeSlotHook | kVPIHandoffSlotHook);
+  context->preponedSlotHooks &= ~kVPINextTimeSlotHook;
   context->nextVPITimeCallback.reset();
   context->nextVPISyncCallback.reset();
+  refreshHandoffHook(context);
   clearActiveState(state);
   delete state;
 }

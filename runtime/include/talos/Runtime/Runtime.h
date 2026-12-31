@@ -1276,6 +1276,8 @@ enum {
   TALOS_RT_DB_OVERRIDE_ASSIGN = 1,
   TALOS_RT_DB_OVERRIDE_DYNAMIC = 2,
   TALOS_RT_DB_OVERRIDE_CLAIM = 4,
+  // Of a release: see talos_rt_v1_native_release_override.
+  TALOS_RT_DB_OVERRIDE_REEVALUATED = 8,
   TALOS_RT_DB_OVERRIDE_KIND_MASK = 1,
   TALOS_RT_DB_OVERRIDE_FLAG_MASK = 7
 };
@@ -1475,6 +1477,7 @@ enum {
   TALOS_RT_INTRINSIC_V1_DEFERRED_FLUSH = UINT32_C(0x00010263),
   TALOS_RT_INTRINSIC_V1_CLOCKING_BLOCK_EVENT_OCCURRED = UINT32_C(0x00010264),
   TALOS_RT_INTRINSIC_V1_MONITOR_SAMPLE = UINT32_C(0x00010265),
+  TALOS_RT_INTRINSIC_V1_TIME_STEP_NOTIFY = UINT32_C(0x00010266),
   TALOS_RT_INTRINSIC_V1_IMPORT = UINT32_C(0x00010300),
   TALOS_RT_INTRINSIC_V1_DPI_IMPORT = UINT32_C(0x00010301),
   TALOS_RT_INTRINSIC_V1_CLASS_ALLOC = UINT32_C(0x00010400),
@@ -4149,6 +4152,9 @@ typedef struct talos_rt_native_periodic_control_v1 {
   // What the end of a slot compares when a waiting $monitor is all that
   // `postponed_slot_hooks` stands for. Stable like it.
   const talos_rt_slot_watches_v1 *slot_watches;
+  // The loop stores the time of each step that it enters here, if it wakes the
+  // waits for the beginning of the step (talos_rt_v1_time_step_notify).
+  uint64_t *time_step_published;
 } talos_rt_native_periodic_control_v1;
 
 // The value of `postponed_slot_hooks` for which `slot_watches` tells whether
@@ -5586,6 +5592,15 @@ void talos_rt_v1_scheduler_event_replace_after(talos_rt_context *context,
                                                uint32_t active, uint64_t delay);
 uint32_t talos_rt_v1_scheduler_event_triggered(talos_rt_context *context,
                                                uint64_t stable_id);
+// From now on the bit `stable_id` changes at the beginning of each time step,
+// before any process runs (IEEE 1800-2023 4.4.2.1, 4.4.2.2). The runtime
+// publishes the change in a step that it enters. A generated clock loop wakes
+// the waiting processes itself in a step that it enters, and records the time
+// through its periodic control. One context has one such bit. With `once`, only
+// the next time step changes the bit, and the runtime enters that step.
+talos_rt_status talos_rt_v1_time_step_notify(talos_rt_context *context,
+                                             uint64_t stable_id,
+                                             uint32_t once);
 // Register/query one statically bound clocking-output event. Registration is
 // idempotent and installs a sparse pay-to-play signal subscription; `current`
 // is nonzero only after the requested edge has occurred at the current

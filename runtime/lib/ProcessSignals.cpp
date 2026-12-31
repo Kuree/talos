@@ -527,6 +527,36 @@ bool talos_rt_register_vpi_signal_subscription_unlocked(
 }
 
 extern "C" talos_rt_status
+talos_rt_v1_time_step_notify(talos_rt_context *context, uint64_t stableID,
+                             uint32_t once) {
+  if (!context)
+    return TALOS_RT_INVALID_ARGUMENT;
+  ContextTransaction transaction(context);
+  TALOS_RT_TRY {
+    ContextMutexLock lock(context);
+    if (context->schedulerStatus != TALOS_RT_OK)
+      return context->schedulerStatus;
+    EventSnapshotTarget target{};
+    talos_rt_status status = validateEventSnapshotTargetUnlocked(
+        context, {stableID, /*width=*/1, /*flags=*/0}, target);
+    if (status != TALOS_RT_OK)
+      return status;
+    if (context->timeStepBit != UINT64_MAX &&
+        context->timeStepBit != target.bitOffset)
+      return TALOS_RT_INVALID_DESIGN;
+    context->timeStepBit = target.bitOffset;
+    context->timeStepHandle = target.publicationHandle;
+    // The current step, or the one of the initialization, has begun.
+    context->timeStepPublished = context->schedulerTime;
+    context->preponedSlotHooks |=
+        once ? kNextStepSlotHook | kHandoffSlotHook : kTimeStepSlotHook;
+    return TALOS_RT_OK;
+  }
+  TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
+  TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_ARGUMENT; }
+}
+
+extern "C" talos_rt_status
 talos_rt_v1_clocking_output_track(talos_rt_context *context, uint64_t stableID,
                                   uint64_t bitWidth, uint32_t edge) {
   if (!context || stableID == UINT64_MAX || bitWidth == 0 ||

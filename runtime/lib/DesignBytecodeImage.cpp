@@ -488,6 +488,7 @@ bool validIntrinsic(const Image &image, const Function &function,
       signature.id != TALOS_RT_INTRINSIC_V1_CLOCKING_OUTPUT_CURRENT &&
       signature.id != TALOS_RT_INTRINSIC_V1_CLOCKING_BLOCK_EVENT_PENDING &&
       signature.id != TALOS_RT_INTRINSIC_V1_CLOCKING_BLOCK_EVENT_OCCURRED &&
+      signature.id != TALOS_RT_INTRINSIC_V1_TIME_STEP_NOTIFY &&
       signature.id != TALOS_RT_INTRINSIC_V1_NOCHANGE_UPDATE &&
       signature.id != TALOS_RT_INTRINSIC_V1_PASS_SWITCH_CONTROL &&
       signature.id != TALOS_RT_INTRINSIC_V1_PASS_SWITCH_CONTROL_DELAYED &&
@@ -762,6 +763,9 @@ bool validIntrinsic(const Image &image, const Function &function,
   case TALOS_RT_INTRINSIC_V1_CLOCK_OCCURRENCE_CONSUME:
     return signature.flags != 0 && site.inputCount == 0 &&
            site.outputCount == 1 && bits(output(0), 64);
+  case TALOS_RT_INTRINSIC_V1_TIME_STEP_NOTIFY:
+    return signature.flags <= 1 && site.inputCount == 1 &&
+           site.outputCount == 0 && handle(input(0));
   case TALOS_RT_INTRINSIC_V1_CLOCKING_OUTPUT_TRACK:
     return signature.flags <= TALOS_RT_WAIT_EDGE_BOTH && site.inputCount == 2 &&
            site.outputCount == 0 && handle(input(0)) && bits(input(1), 64);
@@ -3099,7 +3103,8 @@ bool validateFunctionCode(const Image &image, uint32_t functionIndex,
                       functionIndex, pc, instruction.opcode);
       break;
     case TALOS_RT_DB_RELEASE_STATE:
-      if (instruction.flags > TALOS_RT_DB_OVERRIDE_ASSIGN ||
+      if ((instruction.flags > TALOS_RT_DB_OVERRIDE_ASSIGN &&
+           instruction.flags != TALOS_RT_DB_OVERRIDE_REEVALUATED) ||
           instruction.destination || instruction.source1 ||
           instruction.source2 || instruction.auxiliary ||
           instruction.immediate || !reg(instruction.source0) ||
@@ -3484,6 +3489,25 @@ bool validateImage(const Image &image, bool validateCode) {
       }
     }
   }
+  // The release epochs of VPI: a part of a variable in valueOffset and
+  // planeSize, its 64-bit epoch in unknownOffset.
+  bool needsOwner = false;
+  for (; captureIndex != image.stateDescriptorCount; ++captureIndex) {
+    CaptureRecord epoch = captureAt(image, captureIndex);
+    if (epoch.function != kReleaseEpochStateDescriptor)
+      break;
+    const bool owner = epoch.argument == kReleaseEpochOwner;
+    if (epoch.argument > kReleaseEpochOwner || owner != needsOwner ||
+        epoch.planeSize == 0 || epoch.valueOffset > image.stateBitCount ||
+        epoch.planeSize > image.stateBitCount - epoch.valueOffset ||
+        image.stateBitCount < 64 ||
+        (owner ? epoch.planeSize != 64
+               : epoch.unknownOffset > image.stateBitCount - 64))
+      return reject(__LINE__, "invalid release epoch record");
+    needsOwner = epoch.argument == kReleaseEpochAssign;
+  }
+  if (needsOwner)
+    return reject(__LINE__, "release epoch record without its owner");
   uint64_t previousNetEnd = 0;
   std::vector<CaptureRecord> netRecords;
   for (; captureIndex != image.stateDescriptorCount; ++captureIndex) {

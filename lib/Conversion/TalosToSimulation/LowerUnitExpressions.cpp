@@ -33,8 +33,34 @@ bool isTaggedUnionType(Type type) {
   return false;
 }
 
+/// Whether the expression around `op` selects a part of its value.
+bool isSelectedFrom(Operation *op) {
+  Operation *parent = op->getParentOp();
+  return isa_and_nonnull<semantic::SVElementSelectExpressionOp,
+                         semantic::SVRangeSelectExpressionOp,
+                         semantic::SVMemberAccessExpressionOp>(parent) &&
+         getChildren(parent).front() == op;
+}
+
 bool isClockedSampleAggregate(Type type) {
   return isa<sim::UnpackedArrayType, sim::UnpackedStructType>(type);
+}
+
+bool countClockedSampleLeaves(Type type, unsigned &remaining) {
+  if (sim::getPackedWidth(type) || isa<FloatType>(type)) {
+    if (remaining == 0)
+      return false;
+    --remaining;
+    return true;
+  }
+  if (!isClockedSampleAggregate(type))
+    return false;
+  for (unsigned ordinal = 0, count = sim::getAggregateNumElements(type);
+       ordinal != count; ++ordinal)
+    if (!countClockedSampleLeaves(sim::getAggregateElementType(type, ordinal),
+                                  remaining))
+      return false;
+  return true;
 }
 
 uint64_t clockedSampleLeafID(StringRef identity, uint64_t rootID,
@@ -45,88 +71,6 @@ uint64_t clockedSampleLeafID(StringRef identity, uint64_t rootID,
   for (unsigned ordinal : path)
     key += (Twine("|") + Twine(ordinal)).str();
   return stableCodeUnitID(key);
-}
-
-FailureOr<Value> emitClockedSampleRead(OpBuilder &builder, Location location,
-                                       Value context, Type type,
-                                       StringRef identity, uint64_t rootID,
-                                       uint64_t depth, uint64_t age,
-                                       SmallVectorImpl<unsigned> &path) {
-  if (sim::getPackedWidth(type))
-    return sim::SimClockedSampleReadOp::create(
-               builder, location, type, context,
-               builder.getI64IntegerAttr(
-                   clockedSampleLeafID(identity, rootID, path)),
-               builder.getI64IntegerAttr(depth), builder.getI64IntegerAttr(age))
-        .getResult();
-  // A real is kept as its bits.
-  if (auto real = dyn_cast<FloatType>(type)) {
-    FailureOr<Value> bits = emitClockedSampleRead(
-        builder, location, context, builder.getIntegerType(real.getWidth()),
-        identity, rootID, depth, age, path);
-    if (failed(bits))
-      return failure();
-    return arith::BitcastOp::create(builder, location, type, *bits).getResult();
-  }
-  if (!isClockedSampleAggregate(type))
-    return emitError(location)
-               << "clocking input sampling does not support type " << type,
-           failure();
-
-  SmallVector<Value> elements;
-  unsigned count = sim::getAggregateNumElements(type);
-  elements.reserve(count);
-  for (unsigned ordinal = 0; ordinal != count; ++ordinal) {
-    path.push_back(ordinal);
-    FailureOr<Value> element = emitClockedSampleRead(
-        builder, location, context, sim::getAggregateElementType(type, ordinal),
-        identity, rootID, depth, age, path);
-    path.pop_back();
-    if (failed(element))
-      return failure();
-    elements.push_back(*element);
-  }
-  return sim::SimAggregateConstructOp::create(builder, location, type, elements)
-      .getResult();
-}
-
-LogicalResult emitClockedSampleUpdate(OpBuilder &builder, Location location,
-                                      Value context, Value current, Value gate,
-                                      StringRef identity, uint64_t rootID,
-                                      uint64_t depth,
-                                      SmallVectorImpl<unsigned> &path) {
-  Type type = current.getType();
-  if (sim::getPackedWidth(type)) {
-    sim::SimClockedSampleUpdateOp::create(
-        builder, location, context, current, gate,
-        builder.getI64IntegerAttr(clockedSampleLeafID(identity, rootID, path)),
-        builder.getI64IntegerAttr(depth));
-    return success();
-  }
-  if (auto real = dyn_cast<FloatType>(type)) {
-    Value bits = arith::BitcastOp::create(
-        builder, location, builder.getIntegerType(real.getWidth()), current);
-    return emitClockedSampleUpdate(builder, location, context, bits, gate,
-                                   identity, rootID, depth, path);
-  }
-  if (!isClockedSampleAggregate(type))
-    return emitError(location)
-           << "clocking input sampling does not support type " << type;
-
-  for (unsigned ordinal = 0, count = sim::getAggregateNumElements(type);
-       ordinal != count; ++ordinal) {
-    Type elementType = sim::getAggregateElementType(type, ordinal);
-    Value element = sim::SimAggregateExtractOp::create(
-        builder, location, elementType, current, ordinal);
-    path.push_back(ordinal);
-    LogicalResult updated =
-        emitClockedSampleUpdate(builder, location, context, element, gate,
-                                identity, rootID, depth, path);
-    path.pop_back();
-    if (failed(updated))
-      return failure();
-  }
-  return success();
 }
 
 /// Whether an input skew with `skewEdge` samples at an edge of the clock at
@@ -191,19 +135,40 @@ FailureOr<uint64_t> parseClockingInputSkew(Operation *op, StringRef delayName,
 
 } // namespace
 
-FailureOr<Value> UnitLowering::emitPreponedSampleRead(OpBuilder &builder,
-                                                      Location location,
-                                                      Value context,
-                                                      Value source, Type type) {
-  // A built-in net is one physical range. Sampling it directly preserves
-  // overlapping union members and their tag, and a dynamic array selection
-  // does not need a separate sampled-read operation for every element.
-  if (isa<sim::NetType>(source.getType()) || sim::getPackedWidth(type) ||
-      isa<FloatType>(type))
-    return sim::SimSampledReadOp::create(builder, location, type, context,
-                                         source)
+bool UnitLowering::isClockedSampleLeafType(Type type) {
+  return type &&
+         (sim::getPackedWidth(type).has_value() || isa<FloatType>(type));
+}
+
+bool UnitLowering::isClockedSampleSupportedType(Type type, unsigned maxLeaves) {
+  if (!type)
+    return false;
+  unsigned remaining = maxLeaves;
+  return countClockedSampleLeaves(type, remaining);
+}
+
+FailureOr<Value> UnitLowering::emitClockedSampleRead(
+    OpBuilder &builder, Location location, Value context, Type type,
+    StringRef identity, uint64_t rootID, uint64_t depth, uint64_t age,
+    SmallVectorImpl<unsigned> &path, bool strictlyPrior) {
+  if (sim::getPackedWidth(type) || isa<sim::StringType>(type))
+    return sim::SimClockedSampleReadOp::create(
+               builder, location, type, context,
+               builder.getI64IntegerAttr(
+                   clockedSampleLeafID(identity, rootID, path)),
+               builder.getI64IntegerAttr(depth), builder.getI64IntegerAttr(age),
+               strictlyPrior ? builder.getUnitAttr() : UnitAttr{})
         .getResult();
-  if (!isClockedSampleAggregate(type) || !isa<sim::RefType>(source.getType()))
+  // A real is kept as its bits.
+  if (auto real = dyn_cast<FloatType>(type)) {
+    FailureOr<Value> bits = emitClockedSampleRead(
+        builder, location, context, builder.getIntegerType(real.getWidth()),
+        identity, rootID, depth, age, path, strictlyPrior);
+    if (failed(bits))
+      return failure();
+    return arith::BitcastOp::create(builder, location, type, *bits).getResult();
+  }
+  if (!isClockedSampleAggregate(type))
     return emitError(location)
                << "clocking input sampling does not support type " << type,
            failure();
@@ -212,18 +177,96 @@ FailureOr<Value> UnitLowering::emitPreponedSampleRead(OpBuilder &builder,
   unsigned count = sim::getAggregateNumElements(type);
   elements.reserve(count);
   for (unsigned ordinal = 0; ordinal != count; ++ordinal) {
-    Type elementType = sim::getAggregateElementType(type, ordinal);
-    Value elementRef = sim::SimRefSubelementOp::create(
-        builder, location, sim::RefType::get(type.getContext(), elementType),
-        source, builder.getDenseI64ArrayAttr({static_cast<int64_t>(ordinal)}));
-    FailureOr<Value> element = emitPreponedSampleRead(
-        builder, location, context, elementRef, elementType);
+    path.push_back(ordinal);
+    FailureOr<Value> element = emitClockedSampleRead(
+        builder, location, context, sim::getAggregateElementType(type, ordinal),
+        identity, rootID, depth, age, path, strictlyPrior);
+    path.pop_back();
     if (failed(element))
       return failure();
     elements.push_back(*element);
   }
   return sim::SimAggregateConstructOp::create(builder, location, type, elements)
       .getResult();
+}
+
+LogicalResult UnitLowering::emitClockedSampleUpdate(
+    OpBuilder &builder, Location location, Value context, Value current,
+    Value gate, StringRef identity, uint64_t rootID, uint64_t depth,
+    SmallVectorImpl<unsigned> &path) {
+  Type type = current.getType();
+  if (sim::getPackedWidth(type) || isa<sim::StringType>(type)) {
+    sim::SimClockedSampleUpdateOp::create(
+        builder, location, context, current, gate,
+        builder.getI64IntegerAttr(clockedSampleLeafID(identity, rootID, path)),
+        builder.getI64IntegerAttr(depth));
+    return success();
+  }
+  if (auto real = dyn_cast<FloatType>(type)) {
+    Value bits = arith::BitcastOp::create(
+        builder, location, builder.getIntegerType(real.getWidth()), current);
+    return emitClockedSampleUpdate(builder, location, context, bits, gate,
+                                   identity, rootID, depth, path);
+  }
+  if (!isClockedSampleAggregate(type))
+    return emitError(location)
+           << "clocking input sampling does not support type " << type;
+
+  for (unsigned ordinal = 0, count = sim::getAggregateNumElements(type);
+       ordinal != count; ++ordinal) {
+    Type elementType = sim::getAggregateElementType(type, ordinal);
+    Value element = sim::SimAggregateExtractOp::create(
+        builder, location, elementType, current, ordinal);
+    path.push_back(ordinal);
+    LogicalResult updated =
+        emitClockedSampleUpdate(builder, location, context, element, gate,
+                                identity, rootID, depth, path);
+    path.pop_back();
+    if (failed(updated))
+      return failure();
+  }
+  return success();
+}
+
+FailureOr<Value> UnitLowering::emitPreponedSampleRead(OpBuilder &builder,
+                                                      Location location,
+                                                      Value context,
+                                                      Value source, Type type) {
+  // The snapshot of the time step holds the storage of a fixed-size value as
+  // it is, with the handles of its strings. One read of the whole value also
+  // keeps the overlapping members and the tag of a union.
+  bool net = isa<sim::NetType>(source.getType());
+  if (net || sim::getSampledValueWidth(type)) {
+    Value sampled =
+        sim::SimSampledReadOp::create(builder, location, type, context, source);
+    markInsensitive(sampled.getDefiningOp());
+    // At time zero a net has the sampled default of its data type (16.5.1),
+    // even though the resolved value before its first drive can be Z.
+    if (net && samplingFunctionOperand && sim::containsFourStateLeaf(type)) {
+      Value initial = createDefaultValue(builder, location, type);
+      if (!initial)
+        return failure();
+      Value now = sim::SimTimeNowOp::create(builder, location,
+                                            builder.getI64Type(), context);
+      Value zero = arith::ConstantIntOp::create(builder, location, 0, 64);
+      Value first = arith::CmpIOp::create(builder, location,
+                                          arith::CmpIPredicate::eq, now, zero);
+      return arith::SelectOp::create(builder, location, first, initial, sampled)
+          .getResult();
+    }
+    return sampled;
+  }
+  if (!isa<sim::RefType>(source.getType()))
+    return emitError(location)
+               << "the sampled value of a net can't have the type " << type,
+           failure();
+  // The snapshot has no dynamic containers and no class objects.
+  if (isa<sim::UnpackedArrayType, sim::UnpackedStructType,
+          sim::UnpackedUnionType>(type))
+    return emitError(location) << "can't sample a value with members of "
+                                  "dynamic size or class type",
+           failure();
+  return sim::SimRefLoadOp::create(builder, location, type, source).getResult();
 }
 
 //===----------------------------------------------------------------------===//
@@ -510,59 +553,66 @@ FailureOr<Value> UnitLowering::lowerNestedObjectValue(Operation *op,
   return resume->getArgument(0);
 }
 
+/// The value of a variable or net before the first tick of a history: the
+/// initial value of its declaration, or else the default of its type (IEEE
+/// 1800-2023 16.5.1, 16.9.3).
+FailureOr<Value> UnitLowering::lowerSampleDefault(Operation *op) {
+  if (auto snapshotID = sim::get<sim::metadata::SampleDefaultSnapshot>(op)) {
+    FailureOr<Type> type = getNormalizedSemanticType(op);
+    if (failed(type))
+      return failure();
+    Value snapshot = sim::SimContextStorageOp::create(
+        builder, getSemanticLocation(op),
+        sim::RefType::get(function.getContext(), *type),
+        function.getBody().front().getArgument(0), snapshotID);
+    return sim::SimRefLoadOp::create(builder, getSemanticLocation(op), *type,
+                                     snapshot)
+        .getResult();
+  }
+  if (sim::has<sim::metadata::SampleDefaultDynamic>(op))
+    return emitError(getSemanticLocation(op))
+               << "sampled history default requires preservation of a "
+                  "nonconstant declaration initializer",
+           failure();
+  FailureOr<Type> type = getNormalizedSemanticType(op);
+  if (failed(type))
+    return failure();
+  auto spelling = sim::get<sim::metadata::SampleDefaultConstant>(op);
+  if (!spelling)
+    return createDefaultValue(builder, getSemanticLocation(op), *type);
+  Type scalarType = sim::getPackedScalarType(*type);
+  auto width = sim::getPackedWidth(*type);
+  if (!scalarType || !width)
+    return emitError(getSemanticLocation(op))
+               << "sampled declaration default requires a packed value",
+           failure();
+  auto parsed =
+      parseSVInteger(spelling.getValue(), *width, getSemanticLocation(op));
+  if (failed(parsed))
+    return failure();
+  Value value;
+  if (auto integer = dyn_cast<IntegerType>(scalarType))
+    value = arith::ConstantOp::create(
+        builder, getSemanticLocation(op), integer,
+        builder.getIntegerAttr(integer, parsed->value & ~parsed->unknown));
+  else {
+    auto planeType = builder.getIntegerType(*width);
+    value = sim::SimLogicConstantOp::create(
+        builder, getSemanticLocation(op), scalarType,
+        builder.getIntegerAttr(planeType, parsed->value),
+        builder.getIntegerAttr(planeType, parsed->unknown));
+  }
+  return convert(value, *type, isSignedNode(op), getSemanticLocation(op));
+}
+
 FailureOr<Value>
 UnitLowering::lowerNamedValue(semantic::SVNamedValueExpressionOp op,
                               bool lvalue) {
   if (sampleAssertionDefaults && !lvalue &&
       !sim::has<sim::metadata::SampleDefaultCurrent>(op) &&
-      !getConstantSpelling(op)) {
-    if (auto snapshotID = sim::get<sim::metadata::SampleDefaultSnapshot>(op)) {
-      FailureOr<Type> type = getNormalizedSemanticType(op);
-      if (failed(type))
-        return failure();
-      Value snapshot = sim::SimContextStorageOp::create(
-          builder, getSemanticLocation(op),
-          sim::RefType::get(function.getContext(), *type),
-          function.getBody().front().getArgument(0), snapshotID);
-      return sim::SimRefLoadOp::create(builder, getSemanticLocation(op), *type,
-                                       snapshot)
-          .getResult();
-    }
-    if (sim::has<sim::metadata::SampleDefaultDynamic>(op))
-      return emitError(getSemanticLocation(op))
-                 << "sampled history default requires preservation of a "
-                    "nonconstant declaration initializer",
-             failure();
-    FailureOr<Type> type = getNormalizedSemanticType(op);
-    if (failed(type))
-      return failure();
-    auto spelling = sim::get<sim::metadata::SampleDefaultConstant>(op);
-    if (!spelling)
-      return createDefaultValue(builder, getSemanticLocation(op), *type);
-    Type scalarType = sim::getPackedScalarType(*type);
-    auto width = sim::getPackedWidth(*type);
-    if (!scalarType || !width)
-      return emitError(getSemanticLocation(op))
-                 << "sampled declaration default requires a packed value",
-             failure();
-    auto parsed =
-        parseSVInteger(spelling.getValue(), *width, getSemanticLocation(op));
-    if (failed(parsed))
-      return failure();
-    Value value;
-    if (auto integer = dyn_cast<IntegerType>(scalarType))
-      value = arith::ConstantOp::create(
-          builder, getSemanticLocation(op), integer,
-          builder.getIntegerAttr(integer, parsed->value & ~parsed->unknown));
-    else {
-      auto planeType = builder.getIntegerType(*width);
-      value = sim::SimLogicConstantOp::create(
-          builder, getSemanticLocation(op), scalarType,
-          builder.getIntegerAttr(planeType, parsed->value),
-          builder.getIntegerAttr(planeType, parsed->unknown));
-    }
-    return convert(value, *type, isSignedNode(op), getSemanticLocation(op));
-  }
+      !iteratorIndices.contains(op.getReferencedPath()) &&
+      !getConstantSpelling(op))
+    return lowerSampleDefault(op);
   if (sim::has<sim::metadata::RandomNestedStateField>(op))
     return lowerNestedObjectValue(op, lvalue);
   // Inside an inline constraint, thisObject is the randomized object. So it is
@@ -793,26 +843,42 @@ UnitLowering::lowerReferencedValue(Operation *op, StringRef path, bool lvalue) {
   // local is an implementation detail and must remain eligible for promotion
   // instead of escaping through a suspend operation.
   if (auto ref = dyn_cast<sim::RefType>(value.getType())) {
-    recordSensitivity(value);
     if (sampleAssertionValues && isSampledReference(value)) {
       if (isa<sim::StringType>(ref.getElementType()) && !getSignalCapture(value))
         return emitError(location)
                    << "sampled strings require scalar static storage",
                failure();
       // Preserve an aggregate reference until selections have narrowed it to
-      // packed storage. sampled_read snapshots packed state ranges; sampling
-      // the containing unpacked array both loses the selected identity and is
-      // outside the operation's contract.
-      if (!sim::getPackedWidth(ref.getElementType()) &&
-          !isa<FloatType, sim::StringType>(ref.getElementType()))
-        return value;
-      if (clockedHistoryRead)
+      // packed storage, unless clocked history needs the whole fixed unpacked
+      // aggregate for a dynamic selection (e.g., $past(a[i])).
+      if (clockedHistoryRead &&
+          (isClockedSampleSupportedType(ref.getElementType()) ||
+           isa<sim::StringType>(ref.getElementType())))
         return lowerClockedHistoryOperand(op, location);
+      // A selection takes the sample of the part that it selects.
+      if (!sim::getPackedWidth(ref.getElementType()) &&
+          !isa<FloatType, sim::StringType>(ref.getElementType())) {
+        if (!isClockedSampleAggregate(ref.getElementType()))
+          recordSensitivity(value);
+        return (isClockedSampleAggregate(ref.getElementType()) ||
+                isa<sim::QueueType, sim::DynamicArrayType, sim::AssocArrayType>(
+                    ref.getElementType())) &&
+                       !clockedHistoryRead && !isSelectedFrom(op)
+                   ? loadStorage(value, location)
+                   : FailureOr<Value>(value);
+      }
+      // Static sampled values wake combinational readers only when their
+      // sampled value changes, not on raw writes during the time step
+      // (IEEE 1800-2023 9.2.2.2.1, 9.4.2, 10.3.2, 16.5.1).
+      if (!getSignalCapture(value))
+        recordSensitivity(value);
       Value context = function.getBody().front().getArgument(0);
-      return sim::SimSampledReadOp::create(builder, location,
-                                           ref.getElementType(), context, value)
-          .getResult();
+      auto sampled = sim::SimSampledReadOp::create(
+          builder, location, ref.getElementType(), context, value);
+      markInsensitive(sampled);
+      return sampled.getResult();
     }
+    recordSensitivity(value);
     return sim::SimRefLoadOp::create(builder, location, ref.getElementType(),
                                      value)
         .getResult();
@@ -825,11 +891,17 @@ UnitLowering::lowerReferencedValue(Operation *op, StringRef path, bool lvalue) {
   }
   if (isa<sim::ReferencePathType>(value.getType()))
     return loadReference(value, location);
-  if (isa<sim::NetType>(value.getType())) {
+  if (auto net = dyn_cast<sim::NetType>(value.getType())) {
+    if (sampleAssertionValues && isSampledReference(value)) {
+      if (clockedHistoryRead)
+        return lowerClockedHistoryOperand(op, location);
+      if (!getSignalCapture(value) ||
+          (!sim::getPackedWidth(net.getElementType()) &&
+           !isa<FloatType>(net.getElementType())))
+        recordSensitivity(value);
+      return loadReference(value, location);
+    }
     recordSensitivity(value);
-    if (sampleAssertionValues && clockedHistoryRead &&
-        isSampledReference(value))
-      return lowerClockedHistoryOperand(op, location);
     return loadReference(value, location);
   }
   if (isa<sim::DriverType>(value.getType())) {
@@ -2815,7 +2887,8 @@ FailureOr<Value> UnitLowering::bindVirtualClockingObserver(
                       /*includeStaticDependencies=*/true, &overrides);
 }
 
-FailureOr<Value> UnitLowering::lowerSampledDynamicValue(Operation *expression) {
+FailureOr<UnitLowering::SampledDynamicSource>
+UnitLowering::prepareSampledDynamicSampler(Operation *expression) {
   // IEEE 1800-2023 16.5.1: the value is sampled in Preponed, before any
   // region of the time step changes the container. A helper re-evaluates the
   // expression in Postponed of every time step in which it changes, so the
@@ -2856,10 +2929,20 @@ FailureOr<Value> UnitLowering::lowerSampledDynamicValue(Operation *expression) {
       location, observerType, evaluator, captureCount, values, valueAttrs, key);
   if (failed(site))
     return failure();
+  return SampledDynamicSource{*site, std::move(key), type};
+}
+
+FailureOr<Value> UnitLowering::lowerSampledDynamicValue(Operation *expression) {
+  Location location = getSemanticLocation(expression);
+  FailureOr<SampledDynamicSource> source =
+      prepareSampledDynamicSampler(expression);
+  if (failed(source))
+    return failure();
   SmallVector<unsigned> path;
   return emitClockedSampleRead(builder, location,
-                               function.getBody().front().getArgument(0), type,
-                               key, *site, 1, 0, path);
+                               function.getBody().front().getArgument(0),
+                               source->type, source->key, source->siteID, 1, 0,
+                               path, /*strictlyPrior=*/true);
 }
 
 FailureOr<uint64_t> UnitLowering::getSampledDynamicSampler(
@@ -2942,16 +3025,25 @@ FailureOr<uint64_t> UnitLowering::getSampledDynamicSampler(
                                     ArrayAttr{})
           .getResult(0);
     };
-    auto update = [&](OpBuilder &updateBuilder) -> LogicalResult {
+    auto update = [&](OpBuilder &updateBuilder,
+                      bool initialize) -> LogicalResult {
       Value gate = arith::ConstantOp::create(updateBuilder, location,
                                              updateBuilder.getI1Type(),
                                              updateBuilder.getBoolAttr(true));
+      Value value = evaluate(updateBuilder);
       SmallVector<unsigned> path;
-      return emitClockedSampleUpdate(
-          updateBuilder, location, entry.getArgument(0),
-          evaluate(updateBuilder), gate, key, siteID, 1, path);
+      // The ring has two slots. At time zero a strictly-prior read skips
+      // the entry stamped with time zero. Seed both slots with the declaration
+      // value so this also works before the first Postponed update (16.5.1).
+      if (initialize && failed(emitClockedSampleUpdate(
+                            updateBuilder, location, entry.getArgument(0),
+                            value, gate, key, siteID, 1, path)))
+        return failure();
+      return emitClockedSampleUpdate(updateBuilder, location,
+                                     entry.getArgument(0), value, gate, key,
+                                     siteID, 1, path);
     };
-    if (failed(update(entryBuilder)))
+    if (failed(update(entryBuilder, /*initialize=*/true)))
       return failure();
     cf::BranchOp::create(entryBuilder, location, wait);
     // The computed wait record is sized from the binding at the suspension.
@@ -2974,7 +3066,7 @@ FailureOr<uint64_t> UnitLowering::getSampledDynamicSampler(
         sim::EventRegionAttr::get(context, sim::EventRegion::Postponed),
         changed);
     OpBuilder changedBuilder = OpBuilder::atBlockEnd(changed);
-    if (failed(update(changedBuilder)))
+    if (failed(update(changedBuilder, /*initialize=*/false)))
       return failure();
     cf::BranchOp::create(changedBuilder, location, wait);
     sim::mark<sim::metadata::Lowered>(sampler);
@@ -4611,8 +4703,11 @@ static Type getNetViewElementType(Type storage, Type selected) {
 }
 
 FailureOr<Value> UnitLowering::lowerStaticNetRead(Operation *op) {
-  // A sampled or past value reads the net at its root.
-  if (clockedHistoryRead || sampleAssertionValues || sampleAssertionDefaults)
+  // Histories have their own sampling sites. For $sampled, preserve
+  // static net views so publication compares just the selected bits
+  // (IEEE 1800-2023 9.2.2.2.1, 16.5.1).
+  if (clockedHistoryRead || sampleAssertionDefaults ||
+      (sampleAssertionValues && !samplingFunctionOperand))
     return Value{};
   // IEEE 1800-2023 9.2.2.2.1, 11.5.3: the longest static prefix of a chain
   // of constant selects is all of it, so a combinational process watches only
@@ -4635,11 +4730,20 @@ FailureOr<Value> UnitLowering::lowerStaticNetRead(Operation *op) {
     chain.push_back(base);
     base = children.front();
   }
-  auto named = dyn_cast<semantic::SVNamedValueExpressionOp>(base);
-  if (!named || named->hasAttr(clockingVariableAttrName) || chain.empty() ||
-      coverageInputs.lookup(named.getReferencedPath()).formal)
+  std::optional<StringRef> path;
+  if (auto named = dyn_cast<semantic::SVNamedValueExpressionOp>(base))
+    path = named.getReferencedPath();
+  // The current value of a hierarchical name reads the net itself, with the
+  // selected bits as a window of its wait (getStaticReadWindow).
+  else if (auto hierarchical =
+               dyn_cast<semantic::SVHierarchicalValueExpressionOp>(base);
+           hierarchical && sampleAssertionValues &&
+           !base->hasAttr("talos.current_sampled_value"))
+    path = hierarchical.getReferencedPath();
+  if (!path || base->hasAttr(clockingVariableAttrName) || chain.empty() ||
+      coverageInputs.lookup(*path).formal)
     return Value{};
-  Value net = values.lookup(named.getReferencedPath());
+  Value net = values.lookup(*path);
   if (!net || !isa<sim::NetType>(net.getType()))
     return Value{};
   FailureOr<Value> view = lowerNetView(
@@ -4650,7 +4754,10 @@ FailureOr<Value> UnitLowering::lowerStaticNetRead(Operation *op) {
   FailureOr<Type> resultType = getNormalizedSemanticType(op);
   if (failed(resultType))
     return failure();
-  recordNetViewSensitivity(*view, net);
+  if (sampleAssertionValues && base->hasAttr("talos.current_sampled_value"))
+    currentValueReferences.insert(net);
+  if (!sampleAssertionValues || !isSampledReference(net))
+    recordNetViewSensitivity(*view, net);
   FailureOr<Value> loaded = loadReference(*view, location);
   if (failed(loaded) || (*loaded).getType() == *resultType)
     return loaded;
@@ -5028,6 +5135,9 @@ UnitLowering::lowerMember(semantic::SVMemberAccessExpressionOp op,
                                        lvalue);
   }
   if (!lvalue) {
+    if (sampleAssertionValues && clockedHistoryRead &&
+        extractStaticClockedSubelement(op))
+      return lowerClockedHistoryOperand(op, location);
     FailureOr<Value> view = lowerStaticNetRead(op);
     if (failed(view) || *view)
       return view;
@@ -6677,6 +6787,9 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
   if (auto leafPath = sim::get<sim::metadata::InterconnectLeafPath>(op))
     return lowerReferencedValue(op, leafPath.getValue(), lvalue);
   if (!lvalue) {
+    if (sampleAssertionValues && clockedHistoryRead &&
+        extractStaticClockedSubelement(op))
+      return lowerClockedHistoryOperand(op, location);
     FailureOr<Value> view = lowerStaticNetRead(op);
     if (failed(view) || *view)
       return view;

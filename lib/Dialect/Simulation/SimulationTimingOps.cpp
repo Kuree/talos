@@ -300,6 +300,17 @@ static LogicalResult verifyTrackedClockDescriptors(Operation *op,
   return success();
 }
 
+LogicalResult SimTimeStepNotifyOp::verify() {
+  if (!cast<RefType>(getStep().getType()).getElementType().isInteger(1))
+    return emitOpError("requires a reference to one two-state bit");
+  if (getOnce())
+    return success();
+  auto function = (*this)->getParentOfType<SimFuncOp>();
+  if (!function || function.getEntryKind() != EntryKind::RootInitializer)
+    return emitOpError("belongs in the root initializer");
+  return success();
+}
+
 LogicalResult SimClockingOutputCurrentOp::verify() {
   return verifyTrackedClockDescriptors(*this, getDescriptors());
 }

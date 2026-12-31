@@ -908,6 +908,7 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
     plan.runtimeTransitionStates.clear();
     plan.runtimeWatches.clear();
     plan.clockingEventStates.clear();
+    plan.timeStepState.reset();
     plan.exact = false;
   };
   auto resumeClosure = [&](uint32_t suspension) {
@@ -1129,13 +1130,30 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
           sim::has<sim::metadata::PersistentMonitor>(function) &&
           ::talos::schedule::has<
               ::talos::schedule::Field::EvalPostponedObservers>(module);
+      // An internal clocked-sample actor with a Postponed observe wait only
+      // samples at the end of a time slot; its primary and condition inputs
+      // stay on the transition bridge below without needing conditional Active
+      // scheduling (IEEE 1800-2023 16.5.1, 16.9.3).
+      bool postponedClockedSampler =
+          function->hasAttr("internal") &&
+          function.getEntryKind() == sim::EntryKind::Always &&
+          llvm::any_of(function.getBody(), [](Block &bodyBlock) {
+            return llvm::any_of(bodyBlock, [](Operation &op) {
+              return isa<sim::SimClockedSampleUpdateOp>(op);
+            });
+          });
       // The veto covers the actor, but each conditional wait has its
       // own source position. Report each site once across all fragments.
       auto inserted = conditionalActors.try_emplace(function, false);
       if (inserted.second && !runtimeOwnedFanoutActors.contains(function))
         function.walk([&](Operation *operation) {
-          if (isa<sim::SimSuspendObserveOp>(operation) && postponedMonitor)
-            return;
+          if (auto observe = dyn_cast<sim::SimSuspendObserveOp>(operation)) {
+            if (postponedMonitor)
+              return;
+            if (postponedClockedSampler &&
+                observe.getResumeRegion() == sim::EventRegion::Postponed)
+              return;
+          }
           // A repeat event control has no condition and resumes in the
           // caller's region (SimSuspendClockSetOp::verify). The runtime
           // counts occurrences of the primary watches bound below (9.4.5).
@@ -1497,6 +1515,28 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
   // generated code has to publish each change of the clock.
   design.walk([&](sim::SimFuncOp function) {
     std::optional<analysis::HandleFacts> provenance;
+    function.walk([&](sim::SimTimeStepNotifyOp notify) {
+      // The runtime enters a step that a process asked for.
+      if (!plan.exact || notify.getOnce())
+        return;
+      if (!provenance)
+        provenance = analysis::deriveHandleFacts(function);
+      auto fact = provenance->find(notify.getStep());
+      talos_rt_stable_handle_v1 decoded{};
+      if (fact != provenance->end() && fact->second.descriptor &&
+          !fact->second.dynamic && fact->second.low == 0 &&
+          fact->second.resource == schedule::ComputeResourceKind::Storage)
+        if (auto handle = stateLayout.storage.find(*fact->second.descriptor);
+            handle != stateLayout.storage.end() &&
+            talos_rt_stable_handle_decode(handle->second, &decoded) &&
+            decoded.kind == TALOS_RT_STABLE_HANDLE_STATIC &&
+            decoded.offset == 0 && stateLayout.findBound(decoded.id)) {
+          plan.timeStepState = decoded.id;
+          return;
+        }
+      disableExactFanout("time step bit is not statically bound", function,
+                         notify, "dynamic-wait");
+    });
     function.walk([&](sim::SimClockingOutputTrackOp track) {
       if (!plan.exact)
         return;

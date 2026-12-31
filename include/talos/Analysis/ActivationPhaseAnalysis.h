@@ -21,6 +21,8 @@ namespace talos::analysis {
 ///   triggers may resume in any phase.
 /// - Signal waits inherit their roots' change phases. Blocking writes use
 ///   the writer's phase, immediate NBAs the next, and delayed NBAs any phase.
+/// - The bit of simulation.time_step.notify changes in phase 1 of each slot
+///   after time zero.
 /// - Non-suspending tasks preserve caller phases; proven copies preserve
 ///   source change phases.
 ///

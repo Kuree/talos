@@ -371,6 +371,10 @@ using DefaultAssertionFailure =
     TalosSimulationDialect::DefaultAssertionFailureAttrHelper;
 using AssertionEpochStorage =
     TalosSimulationDialect::AssertionEpochStorageAttrHelper;
+using ReleaseReevaluatedBits =
+    TalosSimulationDialect::ReleaseReevaluatedBitsAttrHelper;
+using ReleaseOwnerStorage =
+    TalosSimulationDialect::ReleaseOwnerStorageAttrHelper;
 using ReleaseEpochStorage =
     TalosSimulationDialect::ReleaseEpochStorageAttrHelper;
 using DeferredEpochStorage =
@@ -707,6 +711,10 @@ using NbaEventCodeUnitId = TalosSimulationDialect::NbaEventCodeUnitIdAttrHelper;
 using NbaEventAction = TalosSimulationDialect::NbaEventActionAttrHelper;
 using ClockingEdgeSampler =
     TalosSimulationDialect::ClockingEdgeSamplerAttrHelper;
+using ImplicitEventWait = TalosSimulationDialect::ImplicitEventWaitAttrHelper;
+using ImplicitWrites = TalosSimulationDialect::ImplicitWritesAttrHelper;
+using NoImplicitSensitivity =
+    TalosSimulationDialect::NoImplicitSensitivityAttrHelper;
 using ClockingIndex = TalosSimulationDialect::ClockingIndexAttrHelper;
 using NbaEventHierarchy = TalosSimulationDialect::NbaEventHierarchyAttrHelper;
 using Observer = TalosSimulationDialect::ObserverAttrHelper;
@@ -730,6 +738,7 @@ using ReturnVariablePath = TalosSimulationDialect::ReturnVariablePathAttrHelper;
 using ReportsManagedReads =
     TalosSimulationDialect::ReportsManagedReadsAttrHelper;
 using ReportsCalleeReads = TalosSimulationDialect::ReportsCalleeReadsAttrHelper;
+using RepeatableCall = TalosSimulationDialect::RepeatableCallAttrHelper;
 using SampledObserver = TalosSimulationDialect::SampledObserverAttrHelper;
 using StaticClassProperty =
     TalosSimulationDialect::StaticClassPropertyAttrHelper;

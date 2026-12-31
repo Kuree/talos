@@ -142,6 +142,17 @@ private:
   /// epochs.
   void buildDesignShell();
 
+  /// Declares the storage through which the release of a variable has the
+  /// assignment that drives it evaluated again, and records it on the
+  /// assignments, the releases and the variables (IEEE 1800-2023 10.6.2). Part
+  /// of buildDesignShell().
+  void prepareReleases();
+
+  /// Marks the calls in the arguments of sampled value functions that can be
+  /// evaluated on the past values of their arguments (IEEE 1800-2023 16.9.3).
+  /// Part of buildDesignShell().
+  void markRepeatableCalls();
+
   /// Materializes the continuous driver map and prepares specify-block timing:
   /// delayed timing-check signals, source terminal drivers, module paths with
   /// PATHPULSE$ and SDF pulse limits, the 31.9.1 negative timing check repair,

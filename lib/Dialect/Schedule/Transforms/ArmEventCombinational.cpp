@@ -319,6 +319,8 @@ void TalosSimArmEventCombinationalPass::runOnOperation() {
         function.getEntryKind() != sim::EntryKind::Always ||
         function.getHomeRegion() != sim::EventRegion::Active ||
         !function.getCodeUnitIdAttr() ||
+        // Its order before the other processes is a part of its meaning.
+        sim::has<sim::metadata::ClockingEdgeSampler>(function) ||
         symbolUses.lookup(function.getSymNameAttr()) != 1)
       continue;
     auto spawned = spawns.find(function.getSymNameAttr());

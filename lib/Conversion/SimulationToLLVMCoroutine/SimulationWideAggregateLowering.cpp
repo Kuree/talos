@@ -674,7 +674,7 @@ void LocalStorageLowering::planWideAggregates(
         sim::SimAggregateDefaultOp, sim::SimAggregateSplatOp,
         sim::SimAggregateConstructOp, sim::SimContainerExportFixedOp,
         sim::SimContainerReadOp, sim::SimQueuePopOp, sim::SimAssocReadOp,
-        sim::SimAssocTryReadOp>(op);
+        sim::SimAssocTryReadOp, sim::SimSampledReadOp>(op);
   };
   auto isSplatArrayCandidate = [&](Value value) {
     auto splat = value.getDefiningOp<sim::SimAggregateSplatOp>();
@@ -725,8 +725,8 @@ void LocalStorageLowering::planWideAggregates(
                    sim::SimAggregateCreateStringsOp>(operation)) {
       if (isa_and_present<sim::SimContainerExportFixedOp,
                           sim::SimContainerReadOp, sim::SimQueuePopOp,
-                          sim::SimAssocReadOp, sim::SimAssocTryReadOp>(
-              operation)) {
+                          sim::SimAssocReadOp, sim::SimAssocTryReadOp,
+                          sim::SimSampledReadOp>(operation)) {
         // The runtime fills whole bytes.
         if (*nativeStateWidth(value.getType()) % 8 != 0)
           return false;
@@ -799,6 +799,9 @@ void LocalStorageLowering::planWideAggregates(
       continue;
     memoryValues.insert(value);
     Operation *operation = value.getDefiningOp();
+    // No consumer may change the snapshot of the time step.
+    if (isa<sim::SimSampledReadOp>(operation))
+      borrowedValues.insert(value);
     if (auto load = dyn_cast<sim::SimManagedElementLoadOp>(operation);
         isa<sim::SimManagedLoadOp>(operation) ||
         (load && load.getIndices().empty())) {

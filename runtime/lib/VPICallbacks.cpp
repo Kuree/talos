@@ -167,7 +167,7 @@ bool watchSignal(VPIState *state, int signal) {
     if (state->watchedSignals++ == 0) {
       ContextMutexLock lock(state->context);
       state->context->preponedSlotHooks |= kVPISignalSlotHook;
-      refreshVPIHandoffHook(state->context);
+      refreshHandoffHook(state->context);
     }
   }
   ++watch.callbacks;
@@ -190,7 +190,7 @@ void vpi::unwatchSignal(VPIState *state, int signal) {
     {
       ContextMutexLock lock(state->context);
       state->context->preponedSlotHooks &= ~kVPISignalSlotHook;
-      refreshVPIHandoffHook(state->context);
+      refreshHandoffHook(state->context);
     }
     signalOwner.store(nullptr);
   }
@@ -903,7 +903,7 @@ static vpiHandle registerCallback(VPIState *state, p_cb_data callbackData) {
       // Exclusive run_until holds its deadline by value. An earlier callback
       // must interrupt it even when registered in that drain (38.36.2).
       // Observation demand does not stop a running loop. A synchronization
-      // point due now is checked after each step (refreshVPIHandoffHook).
+      // point due now is checked after each step (refreshHandoffHook).
       auto *context = state->context;
       if (timer && context->nativeScheduleRunning &&
           context->nativeSchedulePlan &&

@@ -1348,6 +1348,23 @@ void talos_rt_release_override_range_unlocked(
                                          retiredOwners);
 }
 
+void talos_rt_release_reevaluated_bits_unlocked(talos_rt_context *context,
+                                                uint64_t begin,
+                                                uint64_t width) {
+  for (uint64_t bit = begin; bit != begin + width; ++bit) {
+    if (!context->isOverridden(/*assign=*/false, bit))
+      continue;
+    const uint64_t limb = bit / 64, mask = uint64_t{1} << (bit % 64);
+    const bool evaluated =
+        context->isOverridden(/*assign=*/true, bit)
+            ? context->dynamicAssignOwners.count(bit) != 0
+            : limb < context->continuousMask.size() &&
+                  (context->continuousMask[limb] & mask) != 0;
+    if (evaluated)
+      context->clearForceBits(limb, mask);
+  }
+}
+
 bool talos_rt_override_owner_matches_unlocked(const talos_rt_context *context,
                                               uint64_t bit, bool assign,
                                               uint64_t owner) {
@@ -1627,12 +1644,16 @@ extern "C" talos_rt_status talos_rt_v1_native_dynamic_override(
 extern "C" talos_rt_status talos_rt_v1_native_release_override(
     talos_rt_context *context, uint8_t *globalValue, uint8_t *globalUnknown,
     uint64_t globalBitCount, uint64_t handle, uint64_t bitWidth,
-    uint32_t descriptorKind, uint32_t assign) {
+    uint32_t descriptorKind, uint32_t kind) {
+  const bool assign = kind == TALOS_RT_DB_OVERRIDE_ASSIGN;
+  const bool reevaluated = kind == TALOS_RT_DB_OVERRIDE_REEVALUATED;
   if (!context || !globalValue || (!globalUnknown && !context->twoState()) ||
-      bitWidth == 0 || bitWidth > UINT64_MAX - 7 || assign > 1 ||
+      bitWidth == 0 || bitWidth > UINT64_MAX - 7 ||
+      (kind != TALOS_RT_DB_OVERRIDE_FORCE && !assign && !reevaluated) ||
       (descriptorKind != TALOS_RT_DESCRIPTOR_STORAGE &&
        descriptorKind != TALOS_RT_DESCRIPTOR_NET) ||
-      (assign && descriptorKind != TALOS_RT_DESCRIPTOR_STORAGE) ||
+      ((assign || reevaluated) &&
+       descriptorKind != TALOS_RT_DESCRIPTOR_STORAGE) ||
       !context->execution ||
       context->execution->state_bit_count != globalBitCount)
     return TALOS_RT_INVALID_ARGUMENT;
@@ -1660,6 +1681,13 @@ extern "C" talos_rt_status talos_rt_v1_native_release_override(
         return status;
       return talos_rt_retire_override_owners(context, std::move(retiredOwners));
     }
+    if (reevaluated) {
+      ContextMutexLock lock(context);
+      if (!staticOverrideRange(context, handle, bitWidth, absolute))
+        return TALOS_RT_INVALID_HANDLE;
+      talos_rt_release_reevaluated_bits_unlocked(context, absolute, bitWidth);
+      return TALOS_RT_OK;
+    }
     std::vector<uint8_t> oldValue(static_cast<size_t>(byteCount), 0);
     std::vector<uint8_t> oldUnknown(static_cast<size_t>(byteCount), 0);
     std::vector<uint8_t> publishedValue(static_cast<size_t>(byteCount), 0);
@@ -1680,11 +1708,11 @@ extern "C" talos_rt_status talos_rt_v1_native_release_override(
         setByteBit(oldValue.data(), bit, oldV);
         setByteBit(oldUnknown.data(), bit, oldU);
         bool nextV = oldV, nextU = oldU;
-        if (assign) {
-          if (limb < context->assignMask.size())
+        const bool released = context->isOverridden(assign, destination);
+        if (released) {
+          if (assign)
             context->clearAssignBits(limb, mask);
-        } else {
-          if (limb < context->forceMask.size())
+          else
             context->clearForceBits(limb, mask);
         }
         bool forced = limb < context->forceMask.size() &&
@@ -1693,7 +1721,7 @@ extern "C" talos_rt_status talos_rt_v1_native_release_override(
                         (context->assignMask[limb] & mask) != 0;
         bool retained = limb < context->continuousMask.size() &&
                         (context->continuousMask[limb] & mask) != 0;
-        if (!forced && (assigned || retained)) {
+        if (released && !forced && (assigned || retained)) {
           if (assigned) {
             nextV = (context->assignValue[limb] & mask) != 0;
             nextU = (context->assignUnknown[limb] & mask) != 0;

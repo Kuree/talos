@@ -376,7 +376,11 @@ public:
                        llvmConstant(rewriter, location, i64, *width),
                        llvmConstant(rewriter, location, i32, descriptorKind),
                        llvmConstant(rewriter, location, i32,
-                                    op.getIsAssign() ? 1 : 0)})
+                                    op.getIsAssign()
+                                        ? TALOS_RT_DB_OVERRIDE_ASSIGN
+                                    : op.getReevaluated()
+                                        ? TALOS_RT_DB_OVERRIDE_REEVALUATED
+                                        : TALOS_RT_DB_OVERRIDE_FORCE)})
             .getResult();
     LLVM::CallOp::create(
         rewriter, location, TypeRange{},

@@ -370,6 +370,7 @@ LogicalResult UnitLowering::lowerImmediateAssertion(
       function.getEntryKind() == sim::EntryKind::AlwaysLatch;
   auto withoutActionSensitivity =
       [&](function_ref<LogicalResult()> lower) -> LogicalResult {
+    llvm::SaveAndRestore<bool> action(inAssertionAction, true);
     if (!insensitiveActions)
       return lower();
     llvm::SaveAndRestore<llvm::SetVector<Value> *> dependencies(

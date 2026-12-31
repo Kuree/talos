@@ -150,6 +150,33 @@ public:
   }
 };
 
+class TimeStepNotifyConversion final
+    : public OpConversionPattern<sim::SimTimeStepNotifyOp> {
+public:
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(sim::SimTimeStepNotifyOp operation, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (adaptor.getStep().size() != 1)
+      return failure();
+    Location location = operation.getLoc();
+    Value context = loadCurrentRuntimeContext(rewriter, location);
+    Value status =
+        LLVM::CallOp::create(
+            rewriter, location, TypeRange{rewriter.getI32Type()},
+            getNativeRuntimeCallee(rewriter.getContext(),
+                                   NativeRuntimeEntry::TimeStepNotify),
+            ValueRange{context, adaptor.getStep().front(),
+                       llvmConstant(rewriter, location, rewriter.getI32Type(),
+                                    operation.getOnce())})
+            .getResult();
+    reportManagedStatus(rewriter, location, context, status);
+    rewriter.eraseOp(operation);
+    return success();
+  }
+};
+
 class ClockingOutputTrackConversion final
     : public OpConversionPattern<sim::SimClockingOutputTrackOp> {
 public:
@@ -442,15 +469,16 @@ public:
 
 void populateEventToLLVMConversionPatterns(RewritePatternSet &patterns,
                                            TypeConverter &converter) {
-  patterns.add<EventCreateConversion, AggregateCreateEventsConversion,
-               EventTriggerConversion, EventTriggeredConversion,
-               ClockingOutputTrackConversion, ClockingOutputCurrentConversion,
-               ClockingBlockEventPendingConversion,
-               ClockingBlockEventOccurredConversion, WaitOrderFailedConversion,
-               ClockOccurrenceConsumeConversion, IdentityWatchConversion,
-               ObserverManagedReadConversion, ObserverReadsBeginConversion,
-               NoChangeUpdateConversion, EventEqualConversion>(
-      converter, patterns.getContext());
+  patterns
+      .add<EventCreateConversion, AggregateCreateEventsConversion,
+           EventTriggerConversion, EventTriggeredConversion,
+           TimeStepNotifyConversion, ClockingOutputTrackConversion,
+           ClockingOutputCurrentConversion, ClockingBlockEventPendingConversion,
+           ClockingBlockEventOccurredConversion, WaitOrderFailedConversion,
+           ClockOccurrenceConsumeConversion, IdentityWatchConversion,
+           ObserverManagedReadConversion, ObserverReadsBeginConversion,
+           NoChangeUpdateConversion, EventEqualConversion>(
+          converter, patterns.getContext());
 }
 
 } // namespace talos::detail

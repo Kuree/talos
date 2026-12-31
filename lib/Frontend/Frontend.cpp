@@ -21,6 +21,7 @@
 #include "llvm/Support/MemoryBuffer.h"
 
 #include "slang/diagnostics/DeclarationsDiags.h"
+#include "slang/diagnostics/StatementsDiags.h"
 #include "slang/diagnostics/TextDiagnosticClient.h"
 #include "slang/driver/Driver.h"
 #include "slang/util/OS.h"
@@ -93,13 +94,74 @@ public:
 };
 
 /// Finds the concurrent assertions and expect statements of the source.
-class ConcurrentAssertionScan
-    : public slang::syntax::SyntaxVisitor<ConcurrentAssertionScan> {
+class AssertionSyntaxScan
+    : public slang::syntax::SyntaxVisitor<AssertionSyntaxScan> {
 public:
   void handle(const slang::syntax::ConcurrentAssertionStatementSyntax &) {
     found = true;
   }
+
+  void handle(const slang::syntax::ClockingPropertyExprSyntax &expr) {
+    using slang::syntax::SyntaxKind;
+    if (expr.parent && expr.parent->kind == SyntaxKind::OrderedArgument)
+      for (auto scope = expr.parent; scope; scope = scope->parent)
+        if (scope->kind == SyntaxKind::FunctionDeclaration ||
+            scope->kind == SyntaxKind::FinalBlock) {
+          samplingClock = true;
+          break;
+        }
+    visitDefault(expr);
+  }
+
   bool found = false;
+  bool samplingClock = false;
+};
+
+// A sampled function's clock argument selects an event without passing
+// time (16.9.3). Slang can bind it as a procedural wait in a function or
+// final block. Bind only those invalid event arguments in the call's scope,
+// in the nonprocedural context of a sampling clock. Keep diagnostics for
+// the new binding and for all ordinary procedural timing controls.
+class SamplingClocks
+    : public slang::ast::ASTVisitor<SamplingClocks,
+                                    slang::ast::VisitFlags::AllGood> {
+public:
+  void handle(const slang::ast::CallExpression &call) {
+    visitDefault(call);
+    using namespace slang::ast;
+    using namespace slang::syntax;
+    if (!call.isSystemCall() || !call.syntax || call.arguments().empty())
+      return;
+    StringRef name = call.getSubroutineName();
+    if (name != "$past" && name != "$rose" && name != "$fell" &&
+        name != "$stable" && name != "$changed")
+      return;
+    const auto *event =
+        call.arguments().back()->as_if<ClockingEventExpression>();
+    if (!event || !event->timingControl.bad() || clocks.contains(event))
+      return;
+    const auto *syntax = call.syntax->as_if<InvocationExpressionSyntax>();
+    if (!syntax || !syntax->arguments ||
+        syntax->arguments->parameters.size() != call.arguments().size())
+      return;
+    const auto *arg = syntax->arguments->parameters[call.arguments().size() - 1]
+                          ->as_if<OrderedArgumentSyntax>();
+    const auto *expr =
+        arg ? arg->expr->as_if<ClockingPropertyExprSyntax>() : nullptr;
+    if (!expr)
+      return;
+    const auto &system =
+        std::get<CallExpression::SystemCallInfo>(call.subroutine);
+    ASTContext context(*system.scope, LookupLocation::max,
+                       ASTFlags::NonProcedural);
+    const auto &clock = TimingControl::bind(*expr->event, context);
+    locations.push_back(expr->event->sourceRange().start());
+    if (!clock.bad())
+      clocks.try_emplace(event, &clock);
+  }
+
+  decltype(SlangASTImporter::samplingClocks) clocks;
+  SmallVector<slang::SourceLocation> locations;
 };
 
 /// Slang analyzes one of several equal instances of a module and marks the
@@ -1043,9 +1105,9 @@ importSystemVerilog(ArrayRef<std::string> inputFilenames, MLIRContext &context,
   if (!driver.parseAllSources())
     return failure();
 
-  ConcurrentAssertionScan assertions;
+  AssertionSyntaxScan assertions;
   for (const auto &tree : driver.syntaxTrees)
-    if (!assertions.found)
+    if (!assertions.found || !assertions.samplingClock)
       tree->root().visit(assertions);
   // Analysis needs the bodies that it reads to be elaborated.
   if (assertions.found)
@@ -1190,7 +1252,21 @@ endpackage
       compilation->addSystemSubroutine(task);
     }
   }
-  driver.reportCompilation(*compilation, /*quiet=*/true);
+  SamplingClocks sampling;
+  // Bind before slang freezes the diagnostic list, so errors in a clock
+  // expression (such as an undeclared identifier) are reported too.
+  if (assertions.samplingClock)
+    compilation->getRoot().visit(sampling);
+  if (sampling.locations.empty()) {
+    driver.reportCompilation(*compilation, /*quiet=*/true);
+  } else {
+    for (const auto &diag : compilation->getAllDiagnostics()) {
+      if (diag.code == slang::diag::TimingInFuncNotAllowed &&
+          llvm::is_contained(sampling.locations, diag.location))
+        continue;
+      driver.diagEngine.issue(diag);
+    }
+  }
   if (assertions.found) {
     DuplicateInstanceClear clear;
     compilation->getRoot().visit(clear);
@@ -1255,6 +1331,7 @@ endpackage
                             *analysisManager, *sdfAnnotations, options.twoState,
                             compilerBuffers, options.enableUPF,
                             collectVPIReflection, userSystemTasks);
+  importer.samplingClocks = std::move(sampling.clocks);
   // Definitions are kept in Compilation's deterministic definition map and
   // are not children of RootSymbol. Import them explicitly so modules,
   // interfaces, programs, and primitives remain represented even when they

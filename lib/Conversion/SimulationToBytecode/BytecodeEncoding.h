@@ -120,6 +120,8 @@ constexpr uint32_t kIntrinsicWaitOrderFailed =
     TALOS_RT_INTRINSIC_V1_WAIT_ORDER_FAILED;
 constexpr uint32_t kIntrinsicClockOccurrenceConsume =
     TALOS_RT_INTRINSIC_V1_CLOCK_OCCURRENCE_CONSUME;
+constexpr uint32_t kIntrinsicTimeStepNotify =
+    TALOS_RT_INTRINSIC_V1_TIME_STEP_NOTIFY;
 constexpr uint32_t kIntrinsicClockingOutputTrack =
     TALOS_RT_INTRINSIC_V1_CLOCKING_OUTPUT_TRACK;
 constexpr uint32_t kIntrinsicClockingOutputCurrent =

@@ -5269,7 +5269,7 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
       if (local || automatic || start < 0 || start > end ||
           (descriptorKind != TALOS_RT_DESCRIPTOR_STORAGE &&
            descriptorKind != TALOS_RT_DESCRIPTOR_NET) ||
-          (instruction.flags == TALOS_RT_DB_OVERRIDE_ASSIGN &&
+          (instruction.flags != TALOS_RT_DB_OVERRIDE_FORCE &&
            descriptorKind != TALOS_RT_DESCRIPTOR_STORAGE))
         return TALOS_RT_INVALID_HANDLE;
 
@@ -5315,6 +5315,13 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
         break;
       }
 
+      if (instruction.flags == TALOS_RT_DB_OVERRIDE_REEVALUATED) {
+        std::lock_guard<TalosContextMutex> lock(context->mutex);
+        talos_rt_release_reevaluated_bits_unlocked(context, storageBegin,
+                                                   width);
+        break;
+      }
+
       struct PendingTransition {
         uint64_t bitIndex;
         uint64_t handle;
@@ -5339,11 +5346,12 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
           bool oldUnknown = bit(context->stateUnknown, storageBit);
           bool newValue = oldValue;
           bool newUnknown = oldUnknown;
-          if (releaseAssign) {
-            if (limb < context->assignMask.size())
+          const bool released =
+              context->isOverridden(releaseAssign, storageBit);
+          if (released) {
+            if (releaseAssign)
               context->clearAssignBits(limb, mask);
-          } else {
-            if (limb < context->forceMask.size())
+            else
               context->clearForceBits(limb, mask);
           }
           bool forced = limb < context->forceMask.size() &&
@@ -5352,7 +5360,7 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
                           (context->assignMask[limb] & mask) != 0;
           bool retained = limb < context->continuousMask.size() &&
                           (context->continuousMask[limb] & mask) != 0;
-          if (!forced && (assigned || retained)) {
+          if (released && !forced && (assigned || retained)) {
             if (assigned) {
               newValue = bit(context->assignValue, storageBit);
               newUnknown = bit(context->assignUnknown, storageBit);

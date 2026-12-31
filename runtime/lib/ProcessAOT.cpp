@@ -206,6 +206,7 @@ bool nativeAOTTransientBoundaryClean(const talos_rt_context *context) {
 bool nativePeriodicAOTEnvironmentClean(const talos_rt_context *context) {
   if (!nativeAOTTransientBoundaryClean(context) ||
       context->programFinishPending ||
+      (context->preponedSlotHooks & kNextStepSlotHook) ||
       talos_rt_iff_reads_generated_state(context))
     return false;
   if (!context->activeComputedObserverWaiterCount)
@@ -2872,7 +2873,7 @@ static talos_rt_status preparePeriodicClock(
       bool watched = watchesPeriodicOutput(context);
       if (context->observedWriters)
         context->observedWriters->clockHandoff = watched;
-      talos_rt_refresh_vpi_handoff_hook(context);
+      refreshHandoffHook(context);
       if (watched || scope.aliasReprepare)
         return TALOS_RT_TIER_UNAVAILABLE;
     }
@@ -3717,6 +3718,7 @@ static talos_rt_status preparePeriodicClock(
     outControl->slot_watches = &context->slotWatches;
     if (context->postponedSlotHooks & kMonitorSlotHook)
       talos_rt_refresh_slot_watches_unlocked(context);
+    outControl->time_step_published = &context->timeStepPublished;
     // The loop reads the postponed byte afresh after this; a disarm by the
     // bootstrap's own slot dumps above needs no transient handoff.
     context->postponedHooksDisarmed = false;
@@ -4092,7 +4094,7 @@ static bool periodicCallbacksCovered(talos_rt_context *context) {
     return false;
   if (auto sync = context->nextVPISyncCallback) {
     if (*sync == now)
-      return (context->preponedSlotHooks & kVPIHandoffSlotHook) &&
+      return (context->preponedSlotHooks & kHandoffSlotHook) &&
              !talos_rt_vpi_pre_nba_sync_due_unlocked(context);
     return *sync > now && *sync >= deadline;
   }
@@ -4350,7 +4352,7 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_execute_read_guarded_actor(
       !context->postponedHooksDisarmed && !context->postponedObserversPending &&
       !(context->preponedSlotHooks &
         (kVPINextTimeSlotHook | kVPISignalSlotHook | kTriggeredSlotHook |
-         kPendingStrobeHook | kCoverageSlotHook)) &&
+         kPendingStrobeHook | kCoverageSlotHook | kNextStepSlotHook)) &&
       context->nativePollCandidates.empty() &&
       context->designPollCandidates.empty() &&
       context->unstartedActiveActors.empty() &&
@@ -4690,6 +4692,8 @@ talos_rt_v1_scheduler_run_aot(talos_rt_context *context) {
            talos_rt_generated_deferred_reports_pending(context) ||
            ((context->preponedSlotHooks & kVPISignalSlotHook) &&
             talos_rt_vpi_signals_pending()) ||
+           // The fine scheduler enters the step that a process asked for.
+           (context->preponedSlotHooks & kNextStepSlotHook) ||
            context->vpiObservationDemand || context->forceBitCount ||
            context->assignBitCount || context->postponedHooksDisarmed ||
            context->postponedObserversPending ||
@@ -5785,7 +5789,7 @@ talos_rt_observe_writers_unlocked(talos_rt_context *context, uint64_t offset,
           context->postponedSlotHooks |= kVPIWriterSlotHook;
       }
       observed.clockHandoff = clockHandoff;
-      talos_rt_refresh_vpi_handoff_hook(context);
+      refreshHandoffHook(context);
     }
     for (uint32_t slot : actors) {
       if (resolvedNet)
@@ -5888,7 +5892,7 @@ void talos_rt_unobserve_writers_unlocked(talos_rt_context *context,
     context->observedWriters.reset();
   } else if (context->nativeScopedWrite)
     observed.clockHandoff = watchesPeriodicOutput(context);
-  talos_rt_refresh_vpi_handoff_hook(context);
+  refreshHandoffHook(context);
   context->nativeScheduleDirtyRootsPresent =
       !context->nativeScheduleTransientDirtyRoots.empty() ||
       !context->nativeSchedulePersistentDirtyRoots.empty();

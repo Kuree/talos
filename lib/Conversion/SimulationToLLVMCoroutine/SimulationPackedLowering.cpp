@@ -865,7 +865,8 @@ LogicalResult lowerPackedSimulationOperations(
         auto fact = provenance.find(read.getSource());
         auto proof = handles.certificates.find(read.getSource());
         auto width = nativeStateWidth(read.getResult().getType());
-        if (!dataLayout.isLittleEndian() || !width || *width > 4096 ||
+        if (!dataLayout.isLittleEndian() || !width ||
+            (*width > 4096 && !isWideAggregate(read.getResult().getType())) ||
             fact == provenance.end() || !fact->second.descriptor ||
             fact->second.dynamic || fact->second.width != *width ||
             proof == handles.certificates.end() || !proof->second.inBounds)
@@ -1810,8 +1811,8 @@ LogicalResult lowerPackedSimulationOperations(
         sim::SimNBAEnqueueOp, sim::SimPowerNBAOp, sim::SimPowerNBAViewOp,
         sim::SimEventCreateOp, sim::SimAggregateCreateEventsOp,
         sim::SimEventTriggerOp, sim::SimEventTriggeredOp,
-        sim::SimClockingOutputTrackOp, sim::SimClockingOutputCurrentOp,
-        sim::SimClockingBlockEventPendingOp,
+        sim::SimTimeStepNotifyOp, sim::SimClockingOutputTrackOp,
+        sim::SimClockingOutputCurrentOp, sim::SimClockingBlockEventPendingOp,
         sim::SimClockingBlockEventOccurredOp, sim::SimWaitOrderFailedOp,
         sim::SimClockOccurrenceConsumeOp, sim::SimNoChangeUpdateOp,
         sim::SimEventEqualOp, sim::SimDisableChildrenOp, sim::SimControlEnterOp,

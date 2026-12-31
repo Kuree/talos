@@ -76,6 +76,7 @@ void declareNativeRuntimeABI(ModuleOp module) {
                                  Entry::SchedulerEventAfter,
                                  Entry::SchedulerEventReplaceAfter,
                                  Entry::SchedulerEventTriggered,
+                                 Entry::TimeStepNotify,
                                  Entry::ClockingOutputTrack,
                                  Entry::ClockingOutputCurrent,
                                  Entry::ClockingBlockEventPending,

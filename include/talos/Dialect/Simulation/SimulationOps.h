@@ -210,6 +210,12 @@ inline constexpr auto computedEventStartupAttrName =
                                 ::mlir::Value reference,
                                 const StorageView &view);
 
+/// Whether two packed values or strings differ, X and Z included. For any other
+/// type the answer is always yes.
+::mlir::Value createValuesDiffer(::mlir::OpBuilder &builder,
+                                 ::mlir::Location location, ::mlir::Value lhs,
+                                 ::mlir::Value rhs);
+
 /// Number of ordinary wait entries required by a suspension operation.
 /// Computed-observer waits use their own variable-sized record.
 uint32_t getWaitEntryCount(::mlir::Operation *operation);

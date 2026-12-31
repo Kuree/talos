@@ -501,14 +501,16 @@ void DesignPreparation::freezeCallContract(semantic::SVCallExpressionOp call) {
   for (Operation *reader : readers)
     if (auto found = preparedCaptures.readWindows.find(reader);
         found != preparedCaptures.readWindows.end())
-      for (const auto &read : found->second)
+      for (const auto &read : found->second) {
+        // An empty list means that the function reads only the sample.
+        auto &parts = windows[read.getKey()];
         for (auto [offset, width] : read.second) {
           if (width == UINT64_MAX)
             readWhole.insert(read.getKey());
-          llvm::append_values(windows[read.getKey()],
-                              static_cast<int64_t>(offset),
+          llvm::append_values(parts, static_cast<int64_t>(offset),
                               static_cast<int64_t>(width));
         }
+      }
   SmallVector<NamedAttribute> readWindows;
   for (const auto &read : windows)
     if (!readWhole.contains(read.getKey()))

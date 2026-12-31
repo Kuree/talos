@@ -117,8 +117,8 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
 // unconditionally. Both assertions read the same history identity.
 // CHECK-COUNT-2: simulation.code_unit.decl {{[0-9]+}} in 0 always hierarchy {{.*}} debug "alternate-clock sampler"
 // CHECK-NOT: debug "alternate-clock sampler"
-// CHECK: simulation.spawn @[[COMBINED:unit_2[.][$]clocked_sample[.][0-9]+]]({{.*}}, {{.*}}, {{.*}}, {{.*}}, {{.*}})
 // CHECK: simulation.spawn @[[SHARED:unit_0[.][$]clocked_sample[.][0-9]+]]({{.*}}, {{.*}}, {{.*}}, {{.*}})
+// CHECK: simulation.spawn @[[COMBINED:unit_2[.][$]clocked_sample[.][0-9]+]]({{.*}}, {{.*}}, {{.*}}, {{.*}}, {{.*}}, {{.*}})
 // CHECK-NOT: simulation.spawn @{{.*}}[.][$]clocked_sample
 // CHECK: simulation.func private @[[SHARED]](
 // CHECK-SAME: %arg0: !simulation.context
@@ -135,21 +135,18 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
 // CHECK: simulation.assert.clocked_sample_read {{.*}} id [[SHARED_ID]] depth 2 age 1
 // CHECK-NOT: simulation.assert.clocked_sample_read
 
-// The simultaneous form captures source, clock, iff, and gate separately.
-// Only the iff controls suspension; the gate is sampled from the same
-// Preponed snapshot and reaches the update as an independent i1.
+// IEEE 1800-2023 16.9.3: when both a clock iff and a $past gate are present,
+// both are evaluated at the clock edge via a combined condition observer
+// (ev iff expression2), and the accepted sample updates history from the
+// Preponed snapshot unconditionally.
 // CHECK: simulation.func private @[[COMBINED]](
 // CHECK-SAME: %arg0: !simulation.context
 // CHECK-SAME: %arg1: !simulation.ref<!simulation.logic<1>>
-// CHECK-SAME: %arg2: !simulation.ref<!simulation.logic<1>>
-// CHECK-SAME: %arg3: !simulation.ref<!simulation.logic<1>>
-// CHECK-SAME: %arg4: !simulation.ref<!simulation.logic<1>>
-// CHECK: simulation.suspend.edge_iff posedge %arg2 iff %arg3
+// CHECK: simulation.suspend.observe {{.*}} conditions 1 edges [1] indices [0]
 // CHECK-SAME: resume_region = 16 : i32
 // CHECK: %[[SOURCE:.*]] = simulation.assert.sampled_read %arg0 from %arg1
-// CHECK-NEXT: %[[GATE:.*]] = simulation.assert.sampled_read %arg0 from %arg4
-// CHECK-NEXT: %[[GATE_TRUTH:.*]] = simulation.logic.is_true %[[GATE]]
-// CHECK-NEXT: simulation.assert.clocked_sample_update %arg0 from %[[SOURCE]] gate %[[GATE_TRUTH]] id [[COMBINED_ID:[0-9]+]] depth 2
+// CHECK-NEXT: %[[COMBINED_TRUE:.*]] = arith.constant {{.*}}true
+// CHECK-NEXT: simulation.assert.clocked_sample_update %arg0 from %[[SOURCE]] gate %[[COMBINED_TRUE]] id [[COMBINED_ID:[0-9]+]] depth 2
 // CHECK-NOT: simulation.assert.sampled_read
 // CHECK: simulation.assert.clocked_sample_read {{.*}} id [[COMBINED_ID]] depth 2 age 1
 // CHECK-NOT: simulation.assert.clocked_sample_read

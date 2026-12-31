@@ -134,20 +134,20 @@ module attributes {
 }
 
 // CHECK-LABEL: llvm.func @__talos_aot_schedule_run_v1(
-// CHECK: %[[CONTROL:.*]] = llvm.alloca {{.*}} x !llvm.struct<(ptr, ptr, i64, ptr, ptr)>
+// CHECK: %[[CONTROL:.*]] = llvm.alloca {{.*}} x !llvm.struct<(ptr, ptr, i64, ptr, ptr, ptr)>
 // CHECK: llvm.call @talos_rt_v2_scheduler_prepare_periodic_aot({{.*}}, %[[CONTROL]])
 // Pointer-sized control fields must use typed struct indices, not the host's
 // byte offsets. The extra RUN exercises this exact path with wasm32 layout.
-// CHECK: %[[TERMINATION:.*]] = llvm.getelementptr %[[CONTROL]][0, 1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(ptr, ptr, i64, ptr, ptr)>
+// CHECK: %[[TERMINATION:.*]] = llvm.getelementptr %[[CONTROL]][0, 1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(ptr, ptr, i64, ptr, ptr, ptr)>
 // CHECK-NEXT: %[[TERMINATION_PTR:.*]] = llvm.load %[[TERMINATION]] : !llvm.ptr -> !llvm.ptr
-// CHECK: %[[TIME:.*]] = llvm.getelementptr %[[CONTROL]][0, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(ptr, ptr, i64, ptr, ptr)>
+// CHECK: %[[TIME:.*]] = llvm.getelementptr %[[CONTROL]][0, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(ptr, ptr, i64, ptr, ptr, ptr)>
 // CHECK-NEXT: llvm.load %[[TIME]] : !llvm.ptr -> !llvm.ptr
-// CHECK: %[[DEADLINE:.*]] = llvm.getelementptr %[[CONTROL]][0, 2] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(ptr, ptr, i64, ptr, ptr)>
+// CHECK: %[[DEADLINE:.*]] = llvm.getelementptr %[[CONTROL]][0, 2] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(ptr, ptr, i64, ptr, ptr, ptr)>
 // CHECK-NEXT: llvm.load %[[DEADLINE]] {{.*}} : !llvm.ptr -> i64
-// CHECK: %[[HOOKS:.*]] = llvm.getelementptr %[[CONTROL]][0, 3] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(ptr, ptr, i64, ptr, ptr)>
+// CHECK: %[[HOOKS:.*]] = llvm.getelementptr %[[CONTROL]][0, 3] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(ptr, ptr, i64, ptr, ptr, ptr)>
 // CHECK-NEXT: %[[HOOKS_PTR:.*]] = llvm.load %[[HOOKS]] : !llvm.ptr -> !llvm.ptr
 // The design contains only dump tasks. Leave the monitor table untouched.
-// CHECK-NOT: llvm.getelementptr %[[CONTROL]][0, 4]
+// CHECK-NOT: llvm.getelementptr %[[CONTROL]][0, {{[45]}}]
 // No runtime work runs inside the exclusive loop without leaving it, so it
 // reads the postponed byte once per entry and tests that value at slot ends.
 // CHECK-NEXT: %[[HOOK_BYTE:.*]] = llvm.load %[[HOOKS_PTR]] {{.*}}: !llvm.ptr -> i8

@@ -726,6 +726,67 @@ talos_rt_status talos_rt_force_design_slice(talos_rt_context *context,
                           /*requireWholeObject=*/false);
 }
 
+namespace {
+/// What a release evaluates again (IEEE 1800-2023 10.6.2, 38.34).
+struct ReleaseEpochs {
+  /// The state offset of each 64-bit counter to advance.
+  std::vector<uint64_t> counters;
+  /// The begin and end of each part that this evaluates without a delay.
+  std::vector<std::pair<uint64_t, uint64_t>> parts;
+
+  bool evaluates(uint64_t bit) const {
+    return std::any_of(parts.begin(), parts.end(), [&](const auto &part) {
+      return bit >= part.first && bit < part.second;
+    });
+  }
+};
+} // namespace
+
+static talos_rt_status findReleaseEpochs(talos_rt_context *context,
+                                         uint64_t offset, uint64_t width,
+                                         ReleaseEpochs &result) {
+  using namespace talos::designbytecode;
+  if (!context->designBytecodeImageValidated)
+    return TALOS_RT_OK;
+  const Image &image = context->designBytecodeImage;
+  uint64_t first = 0, last = image.stateDescriptorCount;
+  while (first < last) {
+    uint64_t middle = first + (last - first) / 2;
+    if (captureAt(image, middle).function < kReleaseEpochStateDescriptor)
+      first = middle + 1;
+    else
+      last = middle;
+  }
+  for (; first != image.stateDescriptorCount; ++first) {
+    CaptureRecord record = captureAt(image, first);
+    if (record.function != kReleaseEpochStateDescriptor)
+      break;
+    uint64_t begin = record.valueOffset, end = begin + record.planeSize;
+    const bool assign = record.argument == kReleaseEpochAssign;
+    // The validation of the image has found the owner record.
+    if (assign)
+      ++first;
+    if (begin >= offset + width || end <= offset)
+      continue;
+    if (assign) {
+      CaptureRecord owner = captureAt(image, first);
+      uint64_t active = 0, unknown = 0;
+      talos_rt_status status = accessStateRange(
+          context, TALOS_RT_DESIGN_RECORD_STORAGE, owner.valueOffset, 64,
+          /*fourState=*/false, &active, &unknown, /*write=*/false);
+      if (status != TALOS_RT_OK)
+        return status;
+      if (active != owner.unknownOffset)
+        continue;
+    }
+    if (record.argument != kReleaseEpochCounter)
+      result.parts.emplace_back(begin, end);
+    if (record.argument != kReleaseEpochPart)
+      result.counters.push_back(record.unknownOffset);
+  }
+  return TALOS_RT_OK;
+}
+
 static talos_rt_status
 releaseDesignState(talos_rt_context *context, talos_rt_design_cursor_v1 cursor,
                    uint64_t bitOffset, std::optional<uint64_t> selectionWidth) {
@@ -761,7 +822,12 @@ releaseDesignState(talos_rt_context *context, talos_rt_design_cursor_v1 cursor,
   if (byteCount > std::numeric_limits<size_t>::max())
     return TALOS_RT_OUT_OF_RESOURCES;
   std::vector<uint8_t> oldValue, oldUnknown, newValue, newUnknown;
+  ReleaseEpochs epochs;
   TALOS_RT_TRY {
+    talos_rt_status found =
+        findReleaseEpochs(context, stateOffset, bitWidth, epochs);
+    if (found != TALOS_RT_OK)
+      return found;
     oldValue.assign(static_cast<size_t>(byteCount), 0);
     oldUnknown.assign(static_cast<size_t>(byteCount), 0);
     newValue.assign(static_cast<size_t>(byteCount), 0);
@@ -786,17 +852,21 @@ releaseDesignState(talos_rt_context *context, talos_rt_design_cursor_v1 cursor,
       uint64_t absolute = stateOffset + bit;
       uint64_t limb = absolute / 64;
       uint64_t mask = uint64_t{1} << (absolute % 64);
-      if (limb < context->forceMask.size())
+      const bool forced = context->isOverridden(/*assign=*/false, absolute);
+      if (forced)
         context->clearForceBits(limb, mask);
-      bool assigned = limb < context->assignMask.size() &&
-                      (context->assignMask[limb] & mask) != 0;
+      bool assigned = context->isOverridden(/*assign=*/true, absolute);
       bool retained = limb < context->continuousMask.size() &&
                       (context->continuousMask[limb] & mask) != 0;
+      // The bit keeps the forced value until its assignment is evaluated.
+      const bool evaluated =
+          epochs.evaluates(absolute) &&
+          (!assigned || context->dynamicAssignOwners.count(absolute) != 0);
       bool oldValueBit = (context->stateValue[limb] & mask) != 0;
       bool oldUnknownBit = (context->stateUnknown[limb] & mask) != 0;
       bool newValueBit = oldValueBit;
       bool newUnknownBit = oldUnknownBit;
-      if (assigned || retained) {
+      if (forced && !evaluated && (assigned || retained)) {
         newValueBit = assigned ? (context->assignValue[limb] & mask) != 0
                                : (context->continuousValue[limb] & mask) != 0;
         newUnknownBit = assigned
@@ -831,7 +901,19 @@ releaseDesignState(talos_rt_context *context, talos_rt_design_cursor_v1 cursor,
     publishOverrideTransition(context, signalBase, bitWidth, oldValue.data(),
                               oldUnknown.data(), newValue.data(),
                               newUnknown.data());
-  return finishDesignOverride(context, kind, stateOffset, bitWidth);
+  talos_rt_status status =
+      finishDesignOverride(context, kind, stateOffset, bitWidth);
+  for (uint64_t counter : epochs.counters) {
+    uint64_t epoch = 0, unknown = 0;
+    if (status == TALOS_RT_OK)
+      status = accessStateRange(context, kind, counter, 64, /*fourState=*/false,
+                                &epoch, &unknown, /*write=*/false);
+    ++epoch;
+    if (status == TALOS_RT_OK)
+      status = accessStateRange(context, kind, counter, 64, /*fourState=*/false,
+                                &epoch, &unknown, /*write=*/true);
+  }
+  return status;
 }
 
 extern "C" talos_rt_status

@@ -4717,6 +4717,14 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
   case TALOS_RT_INTRINSIC_V1_CLOCK_OCCURRENCE_CONSUME:
     return sentinel(
         0, talos_rt_v1_clock_occurrence_consume(context, signature.flags));
+  case TALOS_RT_INTRINSIC_V1_TIME_STEP_NOTIFY: {
+    Layout step = layoutAt(image, frame.function, inputRegister(0));
+    uint64_t stable = UINT64_MAX;
+    if (step.kind != TALOS_RT_DBREG_HANDLE ||
+        !encodeCanonicalHandle(frame.data + step.offset, stable))
+      return TALOS_RT_INVALID_HANDLE;
+    return talos_rt_v1_time_step_notify(context, stable, signature.flags);
+  }
   case TALOS_RT_INTRINSIC_V1_CLOCKING_OUTPUT_TRACK:
   case TALOS_RT_INTRINSIC_V1_CLOCKING_OUTPUT_CURRENT:
   case TALOS_RT_INTRINSIC_V1_CLOCKING_BLOCK_EVENT_PENDING:

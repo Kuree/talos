@@ -31,10 +31,13 @@ module {
   }
 }
 
-// Each fixed unpacked element is sampled independently at the Preponed
-// boundary and retained independently at the clocking event.
-// CHECK-COUNT-2: simulation.assert.sampled_read
-// CHECK-COUNT-2: simulation.assert.clocked_sample_update
+// One read takes the Preponed value of the whole array. Each fixed unpacked
+// element is retained independently at the clocking event.
+// CHECK: %[[ARRAY:.+]] = simulation.assert.sampled_read
+// CHECK: %[[FIRST:.+]] = simulation.aggregate.extract %[[ARRAY]][0]
+// CHECK: simulation.assert.clocked_sample_update %arg0 from %[[FIRST]]
+// CHECK: %[[SECOND:.+]] = simulation.aggregate.extract %[[ARRAY]][1]
+// CHECK: simulation.assert.clocked_sample_update %arg0 from %[[SECOND]]
 // The source-level read reconstructs the declared array. The sampler's
 // temporary construction is folded into its two leaf updates.
 // CHECK-COUNT-2: simulation.assert.clocked_sample_read

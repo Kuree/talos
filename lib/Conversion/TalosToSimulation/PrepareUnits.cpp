@@ -542,6 +542,11 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
           // triggers in functions: their intra-assignment controls schedule
           // background work without suspending the calling function.
           Operation *parent = nested->getParentOp();
+          // Clocking events on sampled value functions ($past/$rose/...) are
+          // non-blocking sampling clocks, not procedural waits (16.9.3).
+          if (isa_and_nonnull<semantic::SVClockingEventExpressionOp,
+                              semantic::SVCallExpressionOp>(parent))
+            return WalkResult::skip();
           if (auto assignment =
                   dyn_cast<semantic::SVAssignmentExpressionOp>(parent);
               assignment && assignment.getHasTimingControl() &&
@@ -967,6 +972,150 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
                              : semantic::SVParameterSymbolOp{})
       copyConstantSymbolValue(reference, parameter);
   });
+  auto isSampledFn = [](StringRef callee) {
+    return isSampledValueFunction(callee) || isGlobalSampledFunction(callee);
+  };
+  llvm::SmallPtrSet<Operation *, 16> sampledDynamicOutlined;
+  // Whether an expression reads only static variables and nets, so that a
+  // process of its own can evaluate it.
+  auto readsOnlyStatics = [&](Operation *expression) {
+    return !expression
+                ->walk([&](Operation *nested) {
+                  if (isConstCast(nested) ||
+                      sim::has<sim::metadata::ClassField>(nested) ||
+                      nested->hasAttr("virtual_interface_clocking") ||
+                      isa<semantic::SVAssignmentExpressionOp>(nested))
+                    return WalkResult::interrupt();
+                  auto named =
+                      dyn_cast<semantic::SVNamedValueExpressionOp>(nested);
+                  auto symbol =
+                      named ? named.getReferencedSymbolAttr() : SymbolRefAttr{};
+                  Operation *declaration =
+                      symbol ? semanticSymbols.lookup(symbol.getLeafReference())
+                             : nullptr;
+                  if (isa_and_nonnull<semantic::SVFormalArgumentSymbolOp,
+                                      semantic::SVLocalAssertionVarSymbolOp,
+                                      semantic::SVAssertionPortSymbolOp>(
+                          declaration))
+                    return WalkResult::interrupt();
+                  auto variable =
+                      dyn_cast_or_null<semantic::SVVariableSymbolOp>(
+                          declaration);
+                  return variable && variable.getLifetime() !=
+                                         semantic::SVVariableLifetime::Static
+                             ? WalkResult::interrupt()
+                             : WalkResult::advance();
+                })
+                .wasInterrupted();
+  };
+  // IEEE 1800-2023 16.9.3: the history of an expression has its sampled value
+  // at each tick of the clock, whether or not the procedure evaluates the call
+  // there. Operators apply to the histories of their operands. A call may read
+  // more than its arguments, and a nested history, a stream or an input of a
+  // clocking block has no variable to keep, so the sampler evaluates these.
+  auto needsTickEvaluation = [&](Operation *expression) {
+    return expression
+        ->walk([&](Operation *nested) {
+          if (isa<semantic::SVStreamingConcatenationExpressionOp>(nested) ||
+              nested->hasAttr(clockingVariableAttrName))
+            return WalkResult::interrupt();
+          auto call = dyn_cast<semantic::SVCallExpressionOp>(nested);
+          if (!call || call.getIsBuiltinMethod())
+            return WalkResult::advance();
+          return !call.getIsSystemCall() ||
+                         (isSampledFn(call.getCalleeName()) &&
+                          call.getCalleeName() != "$sampled")
+                     ? WalkResult::interrupt()
+                     : WalkResult::advance();
+        })
+        .wasInterrupted();
+  };
+  // Whether a concurrent assertion evaluates `operation` at its own ticks.
+  auto isAssertionPredicate = [](Operation *operation) {
+    for (Operation *child = operation, *parent = child->getParentOp(); parent;
+         child = parent, parent = parent->getParentOp()) {
+      auto assertion =
+          dyn_cast<semantic::SVConcurrentAssertionStatementOp>(parent);
+      if (!assertion)
+        continue;
+      SmallVector<Operation *> children = getChildren(assertion);
+      size_t actions = static_cast<size_t>(assertion.getHasPassAction()) +
+                       static_cast<size_t>(assertion.getHasFailAction());
+      return !llvm::is_contained(
+          ArrayRef<Operation *>(children).take_back(actions), child);
+    }
+    return false;
+  };
+  auto outlineSampledDynamic = [&](Operation *root, uint64_t unitID,
+                                   const std::string &hierarchy,
+                                   bool requireStaticOnly) {
+    auto isStaticDynamicExpr = [&](Operation *expr) {
+      return !expr->walk([&](Operation *sub) {
+                    if (isConstCast(sub))
+                      return WalkResult::interrupt();
+                    if (auto nestedCall =
+                            dyn_cast<semantic::SVCallExpressionOp>(sub);
+                        nestedCall && nestedCall.getIsSystemCall() &&
+                        isSampledFn(nestedCall.getCalleeName()))
+                      return WalkResult::interrupt();
+                    if (auto named =
+                            dyn_cast<semantic::SVNamedValueExpressionOp>(sub)) {
+                      if (named->hasAttr(clockingVariableAttrName) ||
+                          named->hasAttr("virtual_interface_clocking") ||
+                          sim::has<sim::metadata::ClassField>(named))
+                        return WalkResult::interrupt();
+                      auto ref = named.getReferencedSymbolAttr();
+                      if (!ref)
+                        return WalkResult::advance();
+                      auto it = semanticSymbols.find(ref.getLeafReference());
+                      if (it == semanticSymbols.end())
+                        return WalkResult::advance();
+                      if (isa<semantic::SVFormalArgumentSymbolOp,
+                              semantic::SVLocalAssertionVarSymbolOp,
+                              semantic::SVAssertionPortSymbolOp>(it->second))
+                        return WalkResult::interrupt();
+                      if (auto var = dyn_cast<semantic::SVVariableSymbolOp>(
+                              it->second))
+                        if (var.getLifetime() !=
+                            semantic::SVVariableLifetime::Static)
+                          return WalkResult::interrupt();
+                    }
+                    return WalkResult::advance();
+                  })
+                  .wasInterrupted();
+    };
+    root->walk<WalkOrder::PreOrder>([&](Operation *expression) {
+      if (isConstCast(expression))
+        return WalkResult::skip();
+      if (auto disabled =
+              dyn_cast<semantic::SVDisableIffAssertionExprOp>(expression)) {
+        SmallVector<Operation *> operands = getChildren(disabled);
+        if (operands.size() == 2)
+          operands.back()->walk<WalkOrder::PreOrder>([&](Operation *inner) {
+            if (isConstCast(inner))
+              return WalkResult::skip();
+            if (!readsDynamicContainerValue(inner))
+              return WalkResult::advance();
+            if (requireStaticOnly && !isStaticDynamicExpr(inner))
+              return WalkResult::advance();
+            if (sampledDynamicOutlined.insert(inner).second)
+              observerCandidates.push_back({inner, ObserverResult::Value,
+                                            "sampled_dynamic", unitID,
+                                            hierarchy});
+            return WalkResult::skip();
+          });
+        return WalkResult::skip();
+      }
+      if (!readsDynamicContainerValue(expression))
+        return WalkResult::advance();
+      if (requireStaticOnly && !isStaticDynamicExpr(expression))
+        return WalkResult::advance();
+      if (sampledDynamicOutlined.insert(expression).second)
+        observerCandidates.push_back({expression, ObserverResult::Value,
+                                      "sampled_dynamic", unitID, hierarchy});
+      return WalkResult::skip();
+    });
+  };
   const size_t ordinaryUnitCount = result.units.size();
   for (size_t unitIndex = 0; unitIndex != ordinaryUnitCount; ++unitIndex) {
     PreparedUnit &unit = result.units[unitIndex];
@@ -983,15 +1132,8 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
                                                       : SmallVector<Operation *>{};
         if (instanceChildren.empty())
           continue;
-        instanceChildren.front()->walk<WalkOrder::PreOrder>(
-            [&](Operation *expression) {
-              if (!readsDynamicContainerValue(expression))
-                return WalkResult::advance();
-              observerCandidates.push_back(
-                  {expression, ObserverResult::Value, "sampled_dynamic",
-                   unit.id, unit.hierarchy});
-              return WalkResult::skip();
-            });
+        outlineSampledDynamic(instanceChildren.front(), unit.id, unit.hierarchy,
+                              /*requireStaticOnly=*/false);
       }
     auto collectObservers = [&](Operation *nested) {
       if (auto override =
@@ -1048,28 +1190,22 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
         for (Operation *child : ArrayRef<Operation *>(children)
                                     .drop_front(defaultDisable)
                                     .drop_back(actions))
-          child->walk<WalkOrder::PreOrder>([&](Operation *expression) {
-            if (auto disabled = dyn_cast<semantic::SVDisableIffAssertionExprOp>(
-                    expression)) {
-              SmallVector<Operation *> operands = getChildren(disabled);
-              if (operands.size() == 2)
-                operands.back()->walk<WalkOrder::PreOrder>(
-                    [&](Operation *inner) {
-                      if (!readsDynamicContainerValue(inner))
-                        return WalkResult::advance();
-                      observerCandidates.push_back(
-                          {inner, ObserverResult::Value, "sampled_dynamic",
-                           unit.id, unit.hierarchy});
-                      return WalkResult::skip();
-                    });
-              return WalkResult::skip();
-            }
-            if (!readsDynamicContainerValue(expression))
-              return WalkResult::advance();
-            observerCandidates.push_back({expression, ObserverResult::Value,
-                                          "sampled_dynamic", unit.id,
-                                          unit.hierarchy});
-            return WalkResult::skip();
+          outlineSampledDynamic(child, unit.id, unit.hierarchy,
+                                /*requireStaticOnly=*/false);
+        // Action blocks run procedurally; only $sampled/$past calls inside
+        // them sample dynamic containers.
+        for (Operation *action :
+             ArrayRef<Operation *>(children).take_back(actions))
+          action->walk([&](semantic::SVCallExpressionOp call) {
+            if (!call.getIsSystemCall())
+              return;
+            StringRef callee = call.getCalleeName();
+            if (!isSampledFn(callee))
+              return;
+            SmallVector<Operation *> args = getChildren(call);
+            if (!args.empty())
+              outlineSampledDynamic(args.front(), unit.id, unit.hierarchy,
+                                    /*requireStaticOnly=*/true);
           });
         return;
       }
@@ -1291,6 +1427,44 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
           for (Operation *argument : differingArguments)
             observerCandidates.push_back({argument, ObserverResult::Differs,
                                           "monitor", unit.id, unit.hierarchy});
+        }
+        if (isSampledFn(name)) {
+          SmallVector<Operation *> args = getChildren(call);
+          if (!args.empty() && name != "$sampled" &&
+              !isGlobalSampledFunction(name) &&
+              needsTickEvaluation(args.front()) &&
+              readsOnlyStatics(args.front()) && !isAssertionPredicate(call))
+            observerCandidates.push_back({args.front(), ObserverResult::Value,
+                                          "sampled_expression", unit.id,
+                                          unit.hierarchy, /*sampled=*/true});
+          if (!args.empty())
+            outlineSampledDynamic(args.front(), unit.id, unit.hierarchy,
+                                  /*requireStaticOnly=*/true);
+        }
+        if (name == "$past") {
+          SmallVector<Operation *> args = getChildren(call);
+          uint64_t argCount = call.getArgumentCount();
+          if (argCount >= 3 && args.size() >= 3 &&
+              !isa<semantic::SVEmptyArgumentExpressionOp>(args[2])) {
+            Operation *gate = args[2];
+            bool usesAssertionLocal =
+                gate->walk([&](semantic::SVNamedValueExpressionOp named) {
+                      auto ref = named.getReferencedSymbolAttr();
+                      if (!ref)
+                        return WalkResult::advance();
+                      auto it = semanticSymbols.find(ref.getLeafReference());
+                      if (it != semanticSymbols.end() &&
+                          isa<semantic::SVLocalAssertionVarSymbolOp,
+                              semantic::SVAssertionPortSymbolOp>(it->second))
+                        return WalkResult::interrupt();
+                      return WalkResult::advance();
+                    })
+                    .wasInterrupted();
+            if (!usesAssertionLocal)
+              observerCandidates.push_back({gate, ObserverResult::Truth,
+                                            "past_gate", unit.id,
+                                            unit.hierarchy});
+          }
         }
       }
       auto event = dyn_cast<semantic::SVSignalEventControlOp>(nested);
@@ -1604,6 +1778,7 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
                                                          "monitor",
                                                          "primary",
                                                          "iff",
+                                                         "past_gate",
                                                          "clocking_source",
                                                          "clocking_primary",
                                                          "clocking_iff",

@@ -5,6 +5,7 @@ add_mlir_library(TalosSimulationToSchedule
   ExtractPeriodicClocks.cpp
   MaterializeClockedControl.cpp
   SimulationToSchedule.cpp
+  SleepUnwrittenSamples.cpp
   Utils.cpp
   DEPENDS
   TalosConversionPassIncGen

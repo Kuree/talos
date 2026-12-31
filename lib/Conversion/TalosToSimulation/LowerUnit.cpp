@@ -1650,23 +1650,25 @@ FailureOr<Value> UnitLowering::loadRandomObject(Value owner,
 FailureOr<Value> UnitLowering::loadStorage(Value reference, Location location) {
   if (auto type = dyn_cast<sim::RefType>(reference.getType())) {
     if (sampleAssertionValues && isSampledReference(reference) &&
-        isa<sim::StringType>(type.getElementType()))
-      return emitError(location) << "sampled strings require scalar static storage",
-             failure();
-    if (sampleAssertionValues && isSampledReference(reference) &&
         (sim::getPackedWidth(type.getElementType()) ||
-         isa<FloatType>(type.getElementType()))) {
+         isa<FloatType, sim::StringType, sim::UnpackedArrayType,
+             sim::UnpackedStructType, sim::UnpackedUnionType>(
+             type.getElementType()))) {
       // Clocked samplers record whole variables. canLowerClockedHistory
       // admits only operands that read one before any selection.
       if (clockedHistoryRead)
         return emitError(location)
                    << "past sampled value requires whole packed variables",
                failure();
-      return sim::SimSampledReadOp::create(
-                 builder, location, type.getElementType(),
-                 function.getBody().front().getArgument(0), reference)
-          .getResult();
+      return emitPreponedSampleRead(builder, location,
+                                    function.getBody().front().getArgument(0),
+                                    reference, type.getElementType());
     }
+    // The snapshot has no class objects (16.5.1).
+    if (sampleAssertionValues && isSampledReference(reference) &&
+        isa<sim::ClassHandleType>(type.getElementType()))
+      return emitError(location) << "can't sample a value of class type",
+             failure();
     return sim::SimRefLoadOp::create(builder, location, type.getElementType(),
                                      reference)
         .getResult();
@@ -1951,6 +1953,11 @@ void UnitLowering::recordSensitivity(Value value) {
     if (!selectionRecordsReadWindow)
       sensitivityReadWindows[value].push_back({0, UINT64_MAX});
   }
+}
+
+void UnitLowering::markInsensitive(Operation *operation) const {
+  if (sensitivityExcluded || inAssertionAction)
+    sim::mark<sim::metadata::NoImplicitSensitivity>(operation);
 }
 
 void UnitLowering::recordReadWindows(Value reference,
@@ -2987,6 +2994,8 @@ LogicalResult UnitLowering::recordCalleeRead(Value capture, bool containers,
                                              Location location) {
   if (!observesImplicitSensitivity())
     windows = {};
+  if (windows && windows.empty())
+    return success();
   auto net = dyn_cast<sim::NetType>(capture.getType());
   auto argument = dyn_cast<BlockArgument>(capture);
   if (!windows || !argument ||
@@ -5793,6 +5802,88 @@ Value UnitLowering::getContextStorage(uint64_t id, Type type) {
       function.getBody().front().getArgument(0), id);
 }
 
+void UnitLowering::setReleaseOwner(Operation *node, int64_t epoch) {
+  auto owner = sim::get<sim::metadata::ReleaseOwnerStorage>(node);
+  if (!owner)
+    return;
+  Location location = getSemanticLocation(node);
+  Value storage = getContextStorage(owner.getInt(), builder.getI64Type());
+  Value active = arith::ConstantIntOp::create(builder, location, epoch, 64);
+  sim::SimRefStoreOp::create(builder, location, active, storage);
+}
+
+void UnitLowering::releaseReevaluatedBits(Value target, Operation *node) {
+  Location location = getSemanticLocation(node);
+  auto release = [&](Value part) {
+    sim::SimReleaseOverrideOp::create(builder, location, part,
+                                      /*is_assign=*/false,
+                                      /*reevaluated=*/true);
+  };
+  if (auto owner = sim::get<sim::metadata::ReleaseOwnerStorage>(node)) {
+    Type i64 = builder.getI64Type();
+    Value active = sim::SimRefLoadOp::create(
+        builder, location, i64, getContextStorage(owner.getInt(), i64));
+    Value none = arith::ConstantIntOp::create(builder, location, 0, 64);
+    Value evaluated = arith::CmpIOp::create(
+        builder, location, arith::CmpIPredicate::ne, active, none);
+    Block *keep = addBlock();
+    Block *resume = addBlock();
+    cf::CondBranchOp::create(builder, location, evaluated, keep, resume);
+    setCurrent(keep);
+    release(target);
+    cf::BranchOp::create(builder, location, resume);
+    setCurrent(resume);
+  }
+  auto parts = sim::get<sim::metadata::ReleaseReevaluatedBits>(node);
+  if (!parts)
+    return;
+  Type type = cast<sim::RefType>(target.getType()).getElementType();
+  std::optional<unsigned> width = getOverrideBitWidth(type);
+  Type scalar = sim::getPackedScalarType(type);
+  for (size_t index = 0; index != parts.size(); index += 2) {
+    const int64_t offset = parts[index], size = parts[index + 1];
+    if (offset == 0 && size == *width) {
+      release(target);
+      continue;
+    }
+    // The stale value of an element of an unpacked variable does show.
+    if (!scalar)
+      continue;
+    MLIRContext *context = function.getContext();
+    Type bits = isa<sim::LogicType>(scalar)
+                    ? Type(sim::LogicType::get(context, size))
+                    : Type(builder.getIntegerType(size));
+    release(sim::SimRefExtractOp::create(
+        builder, location, sim::RefType::get(context, bits), target,
+        builder.getI64IntegerAttr(offset)));
+  }
+}
+
+void UnitLowering::advanceReleaseEpochs(Operation *node) {
+  auto epochs = sim::get<sim::metadata::ReleaseEpochStorage>(node);
+  if (!epochs)
+    return;
+  Location location = getSemanticLocation(node);
+  Type i64 = builder.getI64Type();
+  Value active;
+  if (auto owner = sim::get<sim::metadata::ReleaseOwnerStorage>(node))
+    active = sim::SimRefLoadOp::create(builder, location, i64,
+                                       getContextStorage(owner.getInt(), i64));
+  for (int64_t epoch : epochs.asArrayRef()) {
+    Value storage = getContextStorage(epoch, i64);
+    Value count = sim::SimRefLoadOp::create(builder, location, i64, storage);
+    Value step = arith::ConstantIntOp::create(builder, location, 1, 64);
+    if (active) {
+      Value id = arith::ConstantIntOp::create(builder, location, epoch, 64);
+      Value owns = arith::CmpIOp::create(builder, location,
+                                         arith::CmpIPredicate::eq, active, id);
+      step = arith::ExtUIOp::create(builder, location, i64, owns);
+    }
+    Value next = arith::AddIOp::create(builder, location, count, step);
+    sim::SimRefStoreOp::create(builder, location, next, storage);
+  }
+}
+
 FailureOr<Value> UnitLowering::lowerExpression(Operation *op, bool lvalue) {
   // IEEE 1800-2023 9.2.2.2.1, 9.4.2.2: neither always_comb nor @* waits for a
   // handle that only selects the object that an assignment writes, but both do
@@ -5845,8 +5936,11 @@ FailureOr<Value> UnitLowering::lowerExpression(Operation *op, bool lvalue) {
       return current;
     }
     if (sampleAssertionValues && sim::get<sim::metadata::Observer>(op) &&
-        readsDynamicContainerValue(op))
+        readsDynamicContainerValue(op) && canBindStaticObserver(op)) {
+      if (clockedHistoryRead)
+        return lowerClockedHistoryOperand(op, getSemanticLocation(op));
       return lowerSampledDynamicValue(op);
+    }
     if (sim::has<sim::metadata::RandomArithmeticOperand>(op)) {
       emitError(op->getLoc())
           << "random arithmetic formal operand was not bound before lowering";
@@ -5993,10 +6087,13 @@ FailureOr<Value> UnitLowering::lowerExpression(Operation *op, bool lvalue) {
                                    interface.getReferencedPath(), *type);
   }
   if (auto hierarchical =
-          dyn_cast<semantic::SVHierarchicalValueExpressionOp>(op))
+          dyn_cast<semantic::SVHierarchicalValueExpressionOp>(op)) {
+    if (sampleAssertionDefaults && !lvalue && !getConstantSpelling(op))
+      return lowerSampleDefault(op);
     return watchWholeContainerRead(
         op, lowerReferencedValue(op, hierarchical.getReferencedPath(), lvalue),
         lvalue);
+  }
   if (isa<semantic::SVIntegerLiteralOp,
           semantic::SVUnbasedUnsizedIntegerLiteralOp>(op))
     return lowerLiteral(op);
@@ -7914,6 +8011,7 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
       unsigned width;
     };
     SmallVector<OverrideTarget> targets;
+    SmallVector<Operation *> targetNodes;
     bool concatenated = isa<semantic::SVConcatenationExpressionOp>(lhs);
     std::function<LogicalResult(Operation *)> collectTarget =
         [&](Operation *node) -> LogicalResult {
@@ -7969,6 +8067,7 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
         return failure();
       }
       targets.push_back({*lowered, elementType, *width});
+      targetNodes.push_back(node);
       return success();
     };
     if (failed(collectTarget(lhs)) || targets.empty())
@@ -7994,6 +8093,13 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
         convert(*value, *overrideValueType, isSignedNode(rhs), location);
     if (failed(converted))
       return failure();
+    // The release of the variable evaluates the expression again (10.6.2).
+    SmallVector<int64_t> releaseEpochs;
+    if (auto epochs = sim::get<sim::metadata::ReleaseEpochStorage>(override))
+      llvm::append_range(releaseEpochs, epochs.asArrayRef());
+    if (isAssign)
+      for (Operation *node : targetNodes)
+        setReleaseOwner(node, releaseEpochs.empty() ? 0 : releaseEpochs[0]);
     bool watchOverrideResultContainer =
         isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType>(
             *overrideValueType);
@@ -8104,7 +8210,15 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
     auto binding = observed->getDefiningOp<sim::SimObserverBindOp>();
     if (!binding)
       return failure();
-    if (!binding.getDependencies().empty()) {
+    // A subroutine can read sampled values, which are no dependencies here:
+    // materializeSampledWakeups adds them to the wait of the evaluator.
+    bool hasCall = false, callsSubroutine = false;
+    rhs->walk([&](semantic::SVCallExpressionOp call) {
+      hasCall = true;
+      callsSubroutine |= !call.getIsSystemCall();
+    });
+    if (!binding.getDependencies().empty() || callsSubroutine ||
+        !releaseEpochs.empty()) {
       auto nodeID = override->getAttrOfType<IntegerAttr>("node_id");
       auto parentHierarchy =
           sim::get<sim::metadata::HierarchicalName>(function);
@@ -8127,6 +8241,32 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
           declarationBuilder.getStringAttr("dynamic override evaluator"),
           declarationBuilder.getUnitAttr());
       OpBuilder outlineBuilder = getOutlineBuilder(/*after=*/true);
+      // The statement itself evaluated the expression. A second evaluation
+      // shows if the expression has a call (IEEE 1800-2023 4.9.2, 10.6). The
+      // evaluator then begins with one only if what it waits for has changed
+      // since, which the values from after the first evaluation tell.
+      const bool startsWaiting =
+          hasCall && llvm::all_of(binding.getDependencies(), [](Value value) {
+            Type type;
+            if (auto reference = dyn_cast<sim::RefType>(value.getType()))
+              type = reference.getElementType();
+            else if (auto net = dyn_cast<sim::NetType>(value.getType()))
+              type = net.getElementType();
+            return type &&
+                   (sim::getPackedScalarType(type) || isa<FloatType>(type));
+          });
+      SmallVector<Value> earlierValues;
+      if (startsWaiting) {
+        SmallVector<Value> watched(binding.getDependencies());
+        for (int64_t epoch : releaseEpochs)
+          watched.push_back(getContextStorage(epoch, builder.getI64Type()));
+        for (Value reference : watched) {
+          FailureOr<Value> earlier = loadReference(reference, location);
+          if (failed(earlier))
+            return failure();
+          earlierValues.push_back(*earlier);
+        }
+      }
       SmallVector<Type> inputs{sim::ContextType::get(context)};
       SmallVector<DictionaryAttr> argumentAttrs{
           captureMetadata(outlineBuilder, sim::CaptureKind::Context)};
@@ -8137,6 +8277,11 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
       }
       for (Value operand : binding.getValues()) {
         inputs.push_back(operand.getType());
+        argumentAttrs.push_back(
+            captureMetadata(outlineBuilder, sim::CaptureKind::Formal));
+      }
+      for (Value earlier : earlierValues) {
+        inputs.push_back(earlier.getType());
         argumentAttrs.push_back(
             captureMetadata(outlineBuilder, sim::CaptureKind::Formal));
       }
@@ -8160,8 +8305,42 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
       Block &entry = evaluator.getBody().front();
       Block *update = new Block();
       evaluator.getBody().push_back(update);
+      Block *wait = update;
       OpBuilder entryBuilder = OpBuilder::atBlockEnd(&entry);
-      cf::BranchOp::create(entryBuilder, location, update);
+      SmallVector<Value> watchedEpochs;
+      for (int64_t epoch : releaseEpochs)
+        watchedEpochs.push_back(sim::SimContextStorageOp::create(
+            entryBuilder, location,
+            sim::RefType::get(context, builder.getI64Type()),
+            entry.getArgument(0), epoch));
+      if (startsWaiting) {
+        wait = new Block();
+        evaluator.getBody().push_back(wait);
+        SmallVector<Value> watched(entry.getArguments().slice(
+            1 + targets.size() + binding.getCaptureCount(),
+            binding.getDependencies().size()));
+        llvm::append_range(watched, watchedEpochs);
+        OpBuilder::InsertionGuard guard(builder);
+        llvm::SaveAndRestore change(comparesForChange, true);
+        builder.setInsertionPointToEnd(&entry);
+        Value unchanged = arith::ConstantIntOp::create(builder, location, 1, 1);
+        for (auto [reference, earlier] : llvm::zip_equal(
+                 watched, entry.getArguments().take_back(watched.size()))) {
+          FailureOr<Value> now = loadReference(reference, location);
+          if (failed(now))
+            return failure();
+          FailureOr<Value> same =
+              conditionalEqual(earlier, *now, now->getType(), location,
+                               /*caseEquality=*/true);
+          if (failed(same))
+            return failure();
+          unchanged =
+              arith::AndIOp::create(builder, location, unchanged, *same);
+        }
+        cf::CondBranchOp::create(builder, location, unchanged, wait, update);
+      } else {
+        cf::BranchOp::create(entryBuilder, location, update);
+      }
 
       OpBuilder updateBuilder = OpBuilder::atBlockEnd(update);
       SmallVector<Value> callOperands{entry.getArgument(0)};
@@ -8233,23 +8412,38 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
                 input, watch.getKind());
         localDependencies.push_back(local);
       }
+      llvm::append_range(localDependencies, watchedEpochs);
       if (watchOverrideResultContainer)
         localDependencies.push_back(sim::SimManagedWatchOp::create(
             updateBuilder, location,
             sim::ManagedWatchType::get(function.getContext()), observedCurrent,
             sim::ManagedWatchKind::ContainerSize));
+      if (wait != update) {
+        cf::BranchOp::create(updateBuilder, location, wait);
+        updateBuilder.setInsertionPointToEnd(wait);
+      }
       SmallVector<int32_t> dependencyEdges(
           localDependencies.size(),
           static_cast<int32_t>(sim::EdgeKind::Change));
-      if (localDependencies.size() == 1)
-        sim::SimSuspendChangeOp::create(
+      Operation *suspend;
+      if (localDependencies.empty())
+        suspend = sim::SimSuspendForeverOp::create(
+            updateBuilder, location, ValueRange{},
+            schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, update);
+      else if (localDependencies.size() == 1)
+        suspend = sim::SimSuspendChangeOp::create(
             updateBuilder, location, localDependencies.front(), ValueRange{},
             schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, update);
       else
-        sim::SimSuspendAnyOp::create(
+        suspend = sim::SimSuspendAnyOp::create(
             updateBuilder, location, localDependencies,
             updateBuilder.getDenseI32ArrayAttr(dependencyEdges),
             schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, update);
+      // The evaluator does not wait while it runs, so that a function whose
+      // variable the expression depends on may write it (IEEE 1800-2023 4.3).
+      if (callsSubroutine && !localDependencies.empty())
+        schedule::set<schedule::metadata::proceduralEventWait>(
+            suspend, builder.getUnitAttr());
       sim::mark<sim::metadata::Lowered>(evaluator);
 
       SmallVector<Value> spawnOperands{
@@ -8257,6 +8451,7 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
       for (const OverrideTarget &target : targets)
         spawnOperands.push_back(target.handle);
       llvm::append_range(spawnOperands, binding.getValues());
+      llvm::append_range(spawnOperands, earlierValues);
       Value ownerProcess =
           sim::SimSpawnOp::create(builder, location, evaluator.getSymNameAttr(),
                                   spawnOperands, ArrayAttr{}, ArrayAttr{})
@@ -8291,6 +8486,7 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
     Operation *lhs = children.front();
     bool isAssign = !release.getIsRelease();
     SmallVector<Value> targets;
+    SmallVector<Operation *> targetNodes;
     std::function<LogicalResult(Operation *)> collectTarget =
         [&](Operation *node) -> LogicalResult {
       if (isa<semantic::SVConcatenationExpressionOp>(node)) {
@@ -8343,23 +8539,22 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
             << "release and deassign require fixed executable storage";
         return failure();
       }
+      if (isAssign)
+        setReleaseOwner(node, 0);
+      else
+        releaseReevaluatedBits(*target, node);
       targets.push_back(*target);
+      targetNodes.push_back(node);
       return success();
     };
     if (failed(collectTarget(lhs)) || targets.empty())
       return failure();
     for (Value target : targets)
-      sim::SimReleaseOverrideOp::create(builder, location, target,
-                                        builder.getBoolAttr(isAssign));
-    if (auto epochs = sim::get<sim::metadata::ReleaseEpochStorage>(op))
-      for (int64_t epoch : epochs.asArrayRef()) {
-        Value storage = getContextStorage(epoch, builder.getI64Type());
-        Value count = sim::SimRefLoadOp::create(builder, location,
-                                                builder.getI64Type(), storage);
-        Value one = arith::ConstantIntOp::create(builder, location, 1, 64);
-        Value next = arith::AddIOp::create(builder, location, count, one);
-        sim::SimRefStoreOp::create(builder, location, next, storage);
-      }
+      sim::SimReleaseOverrideOp::create(builder, location, target, isAssign,
+                                        /*reevaluated=*/false);
+    if (!isAssign)
+      for (Operation *node : targetNodes)
+        advanceReleaseEpochs(node);
     return success();
   }
   if (auto block = dyn_cast<semantic::SVBlockStatementOp>(op)) {
@@ -10305,6 +10500,32 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
     }
   }
   shareInterfaceMemberWrites(implicitProcessWrites);
+  // The published copies of sampled values do not exist yet. What the process
+  // reads from them is subject to the same writes. The unknown part of a
+  // variable that a function writes has the whole variable as its longest
+  // static prefix (11.5.3).
+  if (entryKind == sim::EntryKind::AlwaysComb ||
+      entryKind == sim::EntryKind::AlwaysLatch) {
+    SmallVector<int64_t> writes;
+    auto add = [&](Value root, uint64_t offset, uint64_t width) {
+      DictionaryAttr capture = getSignalCapture(root);
+      auto descriptor = capture ? capture.getAs<IntegerAttr>(
+                                      sim::metadata::DescriptorId::getNameStr())
+                                : IntegerAttr{};
+      if (!descriptor || !isa<sim::RefType>(root.getType()))
+        return;
+      writes.append({descriptor.getInt(), static_cast<int64_t>(offset),
+                     width == UINT64_MAX ? -1 : static_cast<int64_t>(width)});
+    };
+    for (const auto &[root, windows] : implicitProcessWrites)
+      for (auto [offset, width] : windows)
+        add(root, offset, width);
+    for (const auto &[root, nonblocking] : calleePartWrites)
+      add(root, 0, UINT64_MAX);
+    if (!writes.empty())
+      sim::set<sim::metadata::ImplicitWrites>(
+          function, builder.getDenseI64ArrayAttr(writes));
+  }
   // Longest-static-prefix sensitivity also applies when this procedure does
   // not write the declaration. Watching the whole input in that case wakes
   // on unrelated fields and elements and can create false combinational

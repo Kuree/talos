@@ -87,6 +87,8 @@ struct NativeStaticFanoutPlan {
   // Members of runtimeTransitionStates that are the clock of a clocking event
   // which the runtime tracks, each with the place of one such event.
   llvm::MapVector<uint32_t, mlir::Location> clockingEventStates;
+  // The bit that changes as each time step begins (time_step.notify).
+  std::optional<uint32_t> timeStepState;
   // The table of the same name in the installed plan.
   llvm::SmallVector<talos_rt_watched_range> watchedRanges;
   bool exact = false;

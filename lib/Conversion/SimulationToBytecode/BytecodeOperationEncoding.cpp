@@ -676,6 +676,9 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
     return emitIntrinsic(plan, kIntrinsicClockOccurrenceConsume, {},
                          {op.getMask()},
                          static_cast<uint32_t>(op.getOccurrenceSite()));
+  if (auto op = dyn_cast<sim::SimTimeStepNotifyOp>(operation))
+    return emitIntrinsic(plan, kIntrinsicTimeStepNotify, {op.getStep()}, {},
+                         op.getOnce());
   if (auto op = dyn_cast<sim::SimClockingOutputTrackOp>(operation)) {
     uint32_t width = emitU64Constant(plan, op.getWidth());
     if (width == kInvalidRegister)

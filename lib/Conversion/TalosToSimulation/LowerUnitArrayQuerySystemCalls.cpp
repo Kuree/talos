@@ -89,6 +89,11 @@ getArrayQueryDimensions(semantic::SVCallExpressionOp op, Type type) {
       dimensions.push_back(dimension);
     }
   }
+  // A scalar bit, logic or reg is equivalent to a simple bit vector of one bit
+  // and so has one dimension (6.22.2, 20.7).
+  if (dimensions.empty() && getSemanticPackedWidth(type) == 1u)
+    dimensions.push_back(
+        {SemanticDimensionKind::Fixed, /*unpacked=*/false, 0, 0, {}});
   return dimensions;
 }
 

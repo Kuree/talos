@@ -102,10 +102,9 @@ endmodule
 // DISABLE: simulation.func private @unit_0.fork.{{[0-9]+}}.0.48({{.*}}%[[RST:arg[0-9]+]]: !simulation.ref<i1> {{{[^}]*}}descriptor_id = 1 : i64}
 // DISABLE: simulation.ref.load %[[RST]]
 
-// INSIDE: %[[FIRST:[0-9]+]] = simulation.ref.subelement %{{.*}}{{\[\[}}0{{\]\]}}
-// INSIDE-NEXT: simulation.assert.sampled_read %arg0 from %[[FIRST]]
-// INSIDE: %[[SECOND:[0-9]+]] = simulation.ref.subelement %{{.*}}{{\[\[}}1{{\]\]}}
-// INSIDE-NEXT: simulation.assert.sampled_read %arg0 from %[[SECOND]]
+// INSIDE: %[[ARRAY:[0-9]+]] = simulation.assert.sampled_read %arg0 from {{.*}} -> !simulation.unpacked_array<3 : 4 x i32>
+// INSIDE: simulation.aggregate.extract %[[ARRAY]][0]
+// INSIDE: simulation.aggregate.extract %[[ARRAY]][1]
 
 // TYPEDEF: simulation.storage.decl {{[0-9]+}} in {{.*}}"top.inst.us"
 

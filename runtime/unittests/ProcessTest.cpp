@@ -5625,6 +5625,120 @@ TEST(Scheduler, FinishedConditionalWaitersLeaveTheConditionalSet) {
   talos_rt_v1_context_destroy(context);
 }
 
+uint64_t timeStepHandle = 0;
+std::vector<uint64_t> timeStepWakes;
+unsigned timeStepTicks = 0;
+
+// forever @(bit) record the time;
+talos_rt_status timeStepWaitExecute(talos_rt_process_instance_v1 *instance) {
+  if (!instance || !instance->action)
+    return TALOS_RT_INVALID_ARGUMENT;
+  instance->native_handle = instance;
+  if (instance->continuation == 1)
+    timeStepWakes.push_back(instance->context->schedulerTime);
+  auto *wait = reinterpret_cast<talos_rt_wait_record_v1 *>(instance->frame);
+  auto *entry = reinterpret_cast<talos_rt_wait_entry_v1 *>(wait + 1);
+  *wait = {TALOS_RT_VERSION, TALOS_RT_SUSPEND_CHANGE, 0, 1, 0, 0};
+  entry[0] = {timeStepHandle, TALOS_RT_WAIT_EDGE_CHANGE, 1};
+  *instance->action = {TALOS_RT_FRAGMENT_SUSPEND,
+                       TALOS_RT_SUSPEND_CHANGE,
+                       1,
+                       TALOS_RT_ACTION_FRAME_WAIT_RECORD,
+                       0,
+                       48};
+  return TALOS_RT_OK;
+}
+
+// #0; #5; #0; #5;
+talos_rt_status timeStepTickExecute(talos_rt_process_instance_v1 *instance) {
+  if (!instance || !instance->action)
+    return TALOS_RT_INVALID_ARGUMENT;
+  instance->native_handle = instance;
+  if (timeStepTicks == 4) {
+    *instance->action = {
+        TALOS_RT_FRAGMENT_TERMINATE, TALOS_RT_SUSPEND_NONE, 0, 0, 0, 0};
+    return TALOS_RT_OK;
+  }
+  const uint64_t delay = timeStepTicks++ % 2 ? 5 : 0;
+  auto *wait = reinterpret_cast<talos_rt_wait_record_v1 *>(instance->frame);
+  *wait = {TALOS_RT_VERSION, TALOS_RT_SUSPEND_DELAY, 0, 0, delay, 0};
+  *instance->action = {TALOS_RT_FRAGMENT_SUSPEND,
+                       TALOS_RT_SUSPEND_DELAY,
+                       1,
+                       TALOS_RT_ACTION_FRAME_WAIT_RECORD,
+                       0,
+                       48};
+  return TALOS_RT_OK;
+}
+
+TEST(Scheduler, ATimeStepChangesItsBitOnce) {
+  // A time step begins once (IEEE 1800-2023 4.4.2.1): neither the processes of
+  // time zero nor a zero delay in the middle of a step (4.4.2.3) change its
+  // bit again.
+  timeStepWakes.clear();
+  timeStepTicks = 0;
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.state_bit_count = 1;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 1),
+            TALOS_RT_OK);
+  timeStepHandle = talos_rt_v1_native_state_static_handle(1);
+  ASSERT_EQ(talos_rt_v1_time_step_notify(context, timeStepHandle, 0),
+            TALOS_RT_OK);
+  SchedulerFixture waiter(31), ticker(32);
+  waiter.descriptor.execution = ticker.descriptor.execution = &execution;
+  waiter.descriptor.native_execute = timeStepWaitExecute;
+  ticker.descriptor.native_execute = timeStepTickExecute;
+  ASSERT_EQ(
+      talos_rt_v1_scheduler_add(context, makeSchedulerInstance(waiter), 0),
+      TALOS_RT_OK);
+  ASSERT_EQ(
+      talos_rt_v1_scheduler_add(context, makeSchedulerInstance(ticker), 0),
+      TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  EXPECT_EQ(timeStepWakes, (std::vector<uint64_t>{5, 10}));
+  EXPECT_EQ(context->timeStepPublished, 10u);
+  talos_rt_v1_context_destroy(context);
+}
+
+TEST(Scheduler, ATimeStepRequestCountsOnce) {
+  // A process that asks for the next time step sees that step begin (IEEE
+  // 1800-2023 4.4.2.1), and no later one. A step that is asked for needs the
+  // runtime, so no generated clock loop may enter it.
+  timeStepWakes.clear();
+  timeStepTicks = 0;
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.state_bit_count = 1;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 1),
+            TALOS_RT_OK);
+  timeStepHandle = talos_rt_v1_native_state_static_handle(1);
+  EXPECT_EQ(talos_rt_v1_scheduler_handoff_pending(context), 0u);
+  ASSERT_EQ(talos_rt_v1_time_step_notify(context, timeStepHandle, 1),
+            TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_scheduler_handoff_pending(context), 1u);
+  SchedulerFixture waiter(31), ticker(32);
+  waiter.descriptor.execution = ticker.descriptor.execution = &execution;
+  waiter.descriptor.native_execute = timeStepWaitExecute;
+  ticker.descriptor.native_execute = timeStepTickExecute;
+  ASSERT_EQ(
+      talos_rt_v1_scheduler_add(context, makeSchedulerInstance(waiter), 0),
+      TALOS_RT_OK);
+  ASSERT_EQ(
+      talos_rt_v1_scheduler_add(context, makeSchedulerInstance(ticker), 0),
+      TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  EXPECT_EQ(timeStepWakes, (std::vector<uint64_t>{5}));
+  EXPECT_EQ(talos_rt_v1_scheduler_handoff_pending(context), 0u);
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(Scheduler, DueDelaysJoinTheReadyCohortInKeyOrder) {
   // Two-tier B2 S2: delays that wake in the same time slot join the cached
   // ready cohort (well over its 16-candidate threshold here) instead of being
@@ -9977,6 +10091,54 @@ TEST(Scheduler, NativeOverrideCountsTrackMaskBitsAcrossRelease) {
   EXPECT_FALSE(context->overridesActive());
   EXPECT_FALSE(context->forceMask.empty());
   EXPECT_FALSE(context->assignMask.empty());
+
+  talos_rt_v1_context_destroy(context);
+}
+
+// IEEE 1800-2023 10.6.2: a bit whose procedural assign is evaluated again keeps
+// the forced value until then. The other bits show the assigned value at once,
+// and a bit that no force overrides keeps its value.
+TEST(Scheduler, NativeReleaseKeepsBitsThatAreEvaluatedAgain) {
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.state_bit_count = 16;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 16),
+            TALOS_RT_OK);
+  uint64_t root = talos_rt_v1_native_state_static_handle(1);
+  ASSERT_NE(root, UINT64_MAX);
+  uint8_t globalValue[2] = {};
+  uint8_t globalUnknown[2] = {};
+  constexpr uint8_t ones[2] = {0xff, 0xff};
+  constexpr uint8_t zeros[2] = {};
+  auto override = [&](const uint8_t *value, uint32_t assign) {
+    return talos_rt_v1_native_override(context, globalValue, globalUnknown, 16,
+                                       root, 16, TALOS_RT_DESCRIPTOR_STORAGE,
+                                       assign, value, zeros);
+  };
+  auto release = [&](uint32_t kind) {
+    return talos_rt_v1_native_release_override(
+        context, globalValue, globalUnknown, 16, root, 16,
+        TALOS_RT_DESCRIPTOR_STORAGE, kind);
+  };
+  ASSERT_EQ(override(ones, 1), TALOS_RT_OK);
+  ASSERT_EQ(override(zeros, 0), TALOS_RT_OK);
+  constexpr uint64_t evaluator = 7;
+  for (uint64_t bit = 0; bit != 8; ++bit)
+    context->dynamicAssignOwners[bit] = evaluator;
+
+  ASSERT_EQ(release(TALOS_RT_DB_OVERRIDE_REEVALUATED), TALOS_RT_OK);
+  EXPECT_EQ(context->forceBitCount, 8u);
+  EXPECT_EQ(globalValue[0], 0u);
+  EXPECT_EQ(globalValue[1], 0u);
+  ASSERT_EQ(release(0), TALOS_RT_OK);
+  EXPECT_EQ(context->forceBitCount, 0u);
+  EXPECT_EQ(globalValue[0], 0u);
+  EXPECT_EQ(globalValue[1], 0xffu);
+  ASSERT_EQ(release(0), TALOS_RT_OK);
+  EXPECT_EQ(globalValue[0], 0u);
 
   talos_rt_v1_context_destroy(context);
 }

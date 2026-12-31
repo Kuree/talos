@@ -94,6 +94,9 @@ struct ActivationPhaseAnalysis::Shared {
   /// Roots that may change in any phase without a write that a fragment
   /// records: by the context import, or by the propagation of a net.
   DenseSet<uint64_t> unseenWriters;
+  /// Roots that the scheduler changes as the first event of each time slot
+  /// after time zero (simulation.time_step.notify).
+  DenseSet<uint64_t> timeStepRoots;
   DenseMap<StringAttr, SmallVector<sim::SimTaskCallOp>> taskCalls;
   /// All direct entries supplying reference formals, including fork captures.
   /// A spawned process keeps the supplied reference; it does not turn a
@@ -265,6 +268,10 @@ public:
     for (uint64_t root : shared.unseenWriters) {
       PhaseState *state = rootState(root);
       propagateIfChanged(state, state->merge(Phases::any()));
+    }
+    for (uint64_t root : shared.timeStepRoots) {
+      PhaseState *state = rootState(root);
+      propagateIfChanged(state, state->merge({0, firstPhase}));
     }
     for (auto &[block, summary] : shared.summaries)
       visitBlock(block, summary);
@@ -757,6 +764,14 @@ ActivationPhaseAnalysis::ActivationPhaseAnalysis(
   }
 
   addNetsThatChangeUnwritten(design, facts.unseenWriters);
+  design.walk([&](sim::SimTimeStepNotifyOp notify) {
+    std::optional<uint64_t> root = facts.rootOf(
+        notify->getParentOfType<sim::SimFuncOp>(), notify.getStep());
+    if (root)
+      facts.timeStepRoots.insert(*root);
+    else
+      facts.unseenWriters.insert(anyRoot);
+  });
 
   // Each function's blocks summarize from its own body; the solve below
   // joins them across processes through roots, starts and returns.

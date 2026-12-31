@@ -14,6 +14,19 @@
 namespace talos::designbytecode {
 
 constexpr uint32_t kInvalidRegister = UINT32_MAX;
+constexpr uint32_t kReleaseEpochStateDescriptor = UINT32_MAX - 2;
+/// What a kReleaseEpochStateDescriptor record says, in its `argument`.
+enum ReleaseEpochKind : uint32_t {
+  /// A release of the part advances the epoch.
+  kReleaseEpochCounter = 0,
+  /// That evaluates the part again without a delay.
+  kReleaseEpochPart = 1,
+  /// Both, for a procedural assign. A kReleaseEpochOwner record follows.
+  kReleaseEpochAssign = 2,
+  /// The assign is active while the 64 bits at valueOffset hold the value in
+  /// unknownOffset.
+  kReleaseEpochOwner = 3,
+};
 constexpr uint32_t kNetStateDescriptor = UINT32_MAX - 1;
 constexpr uint32_t kDriverStateDescriptor = UINT32_MAX;
 constexpr uint32_t kAutomaticHandleKind = UINT32_C(1) << 30;

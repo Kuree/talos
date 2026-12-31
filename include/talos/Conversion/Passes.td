@@ -822,6 +822,14 @@ def TalosSimExtractPeriodicClocksPass
     In any other process that never ends, equal positive constant delays
     become waits on a private periodic clock. All its assignments, including
     the publication of NBAs and the initialization, stay in the process.
+
+    With --vpi=full a client can write a clock at any time (IEEE 1800-2023
+    38.34), so the clock processes stay as they are. Histories on a periodic
+    clock still become registers, which take every value from the snapshot of
+    the time step.
+    The histories and the published copies of a variable that the design never
+    writes change only after a client writes it: until then the histories
+    assign nothing, and the copies need no time step.
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",

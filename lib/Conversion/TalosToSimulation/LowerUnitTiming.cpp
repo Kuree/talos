@@ -2786,9 +2786,10 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
       // in the CFG for ordinary structured lowering, but permanently suspend
       // instead of rejecting the legal (and intentionally inert) process.
       setCurrent(waitBlock);
-      sim::SimSuspendForeverOp::create(builder, location, ValueRange{},
-                                       schedule::ContinuationSiteAttr{},
-                                       sim::EventRegionAttr{}, continuation);
+      auto suspend = sim::SimSuspendForeverOp::create(
+          builder, location, ValueRange{}, schedule::ContinuationSiteAttr{},
+          sim::EventRegionAttr{}, continuation);
+      sim::mark<sim::metadata::ImplicitEventWait>(suspend);
       setCurrent(statementEnd);
       return success();
     }
@@ -2880,6 +2881,7 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
           builder, location, waited.front(), ValueRange{},
           schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{},
           continuation);
+      sim::mark<sim::metadata::ImplicitEventWait>(suspend);
       ::talos::schedule::set<schedule::metadata::proceduralEventWait>(
           suspend, builder.getUnitAttr());
       if (control == topLevelWildcardControl)
@@ -2890,6 +2892,7 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
           builder, location, waited, builder.getDenseI32ArrayAttr(edges),
           schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{},
           continuation);
+      sim::mark<sim::metadata::ImplicitEventWait>(suspend);
       ::talos::schedule::set<schedule::metadata::proceduralEventWait>(
           suspend, builder.getUnitAttr());
       if (control == topLevelWildcardControl)
@@ -3131,21 +3134,26 @@ LogicalResult UnitLowering::lowerWait(semantic::SVWaitStatementOp op) {
   if (dependencies.empty() && !writes &&
       !callsReportingSubroutine(children[0])) {
     std::optional<bool> truth = foldConstantTruth(*condition);
-    if (!truth) {
+    // Sampled values are no dependencies here, whether the condition reads them
+    // or a subroutine that it calls: materializeSampledWakeups adds them to the
+    // observer, and refuses a condition that reads nothing.
+    if (!truth && !sim::has<sim::metadata::Observer>(children[0])) {
       unsupported(op)
           << " (computed wait condition has no readable dependency)";
       return failure();
     }
-    emitBranch(*truth ? bodyBlock : suspendBlock);
-    if (!*truth) {
-      setCurrent(suspendBlock);
-      sim::SimSuspendForeverOp::create(builder, location, ValueRange{},
-                                       schedule::ContinuationSiteAttr{},
-                                       sim::EventRegionAttr{}, bodyBlock);
-    } else
-      suspendBlock->erase();
-    setCurrent(bodyBlock);
-    return lowerStatement(children[1]);
+    if (truth) {
+      emitBranch(*truth ? bodyBlock : suspendBlock);
+      if (!*truth) {
+        setCurrent(suspendBlock);
+        sim::SimSuspendForeverOp::create(builder, location, ValueRange{},
+                                         schedule::ContinuationSiteAttr{},
+                                         sim::EventRegionAttr{}, bodyBlock);
+      } else
+        suspendBlock->erase();
+      setCurrent(bodyBlock);
+      return lowerStatement(children[1]);
+    }
   }
   // IEEE 1800-2023 9.4, 9.4.3: the process tests the condition, waits for a
   // change of what it reads and tests it again when it runs, as in a while loop

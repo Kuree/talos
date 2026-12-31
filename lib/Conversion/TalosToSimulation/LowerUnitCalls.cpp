@@ -469,6 +469,8 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
         isa<sim::SimCallOp, sim::SimClassDirectCallOp,
             sim::SimClassVirtualCallOp>(lowered.getOperation()))
       sim::mark<sim::metadata::ReportsCalleeReads>(lowered);
+    if (isa<sim::SimCallOp>(lowered.getOperation()))
+      markInsensitive(lowered);
     if (hasVPIFrameInstrumentation() &&
         isa<sim::SimCallOp, sim::SimClassDirectCallOp,
             sim::SimClassVirtualCallOp, sim::SimDPICallOp>(

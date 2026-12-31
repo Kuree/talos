@@ -61,7 +61,8 @@ std::optional<uint64_t> getProvenanceSpan(::mlir::Type type);
 /// For a reference, this is the extent of the referenced object.
 std::optional<uint64_t> getElementStorageSpan(::mlir::Type type);
 
-/// Width of a sampled integral or real value, or a fixed aggregate of them.
+/// Width of a sampled integral, real or string value, or of a fixed aggregate
+/// of them.
 std::optional<unsigned> getSampledValueWidth(::mlir::Type type);
 
 /// Natural bit alignment used by structural provenance layout.

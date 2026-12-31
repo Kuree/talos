@@ -553,7 +553,7 @@ bool DesignPreparation::freezeScopeRandomizeContract(
     }
     return RandomConstraintCallTarget{target, {}};
   };
-  auto isScopeArrayFunction = [&](semantic::SVCallExpressionOp expression) {
+  auto isScopeQuery = [&](semantic::SVCallExpressionOp expression) {
     if (!expression.getIsSystemCall())
       return false;
     StringRef name = expression.getCalleeName();
@@ -565,8 +565,10 @@ bool DesignPreparation::freezeScopeRandomizeContract(
       if (property && properties[*property].containerSize)
         return true;
     }
-    // One of a variable that randomize() does not change is state.
-    if (isContainerQueryMethod(expression))
+    // Queries of state, including samples in an expanded function, are
+    // evaluated before solving (18.5.11, 18.12, 16.9.3). A random argument
+    // would instead need a value from the solver.
+    if (isContainerQueryMethod(expression) || isSampledValueFunction(name))
       return !expression
                   ->walk([&](Operation *node) {
                     return propertyForExpression(node) ? WalkResult::interrupt()
@@ -578,7 +580,7 @@ bool DesignPreparation::freezeScopeRandomizeContract(
   if (failed(expandRandomConstraintFunctions(
           constraintRoots, semanticSymbols, builder, randomIndices,
           [&](semantic::SVCallExpressionOp expression) {
-            return isScopeArrayFunction(expression) ||
+            return isScopeQuery(expression) ||
                    (expression.getIsSystemCall() &&
                     isRandomConstraintSystemFunction(
                         expression.getCalleeName()));
@@ -597,8 +599,17 @@ bool DesignPreparation::freezeScopeRandomizeContract(
     }
     root->walk([&](Operation *nested) {
       auto function = dyn_cast<semantic::SVCallExpressionOp>(nested);
-      if (function && isScopeArrayFunction(function))
+      if (function && isScopeQuery(function))
         return;
+      // The clock and omitted arguments specify the history (16.9.3).
+      // They are not expressions to evaluate in the constraint program.
+      if (isa<semantic::SVEmptyArgumentExpressionOp,
+              semantic::SVClockingEventExpressionOp,
+              semantic::SVSignalEventControlOp>(nested))
+        if (auto call = nested->getParentOfType<semantic::SVCallExpressionOp>();
+            call && call.getIsSystemCall() &&
+            isSampledValueFunction(call.getCalleeName()))
+          return;
       if (function &&
           !sim::has<sim::metadata::RandomNativeFunction>(function) &&
           !(function.getIsSystemCall() &&

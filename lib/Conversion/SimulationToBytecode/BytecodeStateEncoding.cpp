@@ -212,10 +212,10 @@ Encoder::encodeStateOperation(FunctionPlan &plan, Operation *operation) {
                                      emitU64Constant(plan, flags)},
                                     {});
     }
-    emit({ReleaseState,
-          static_cast<uint16_t>(op.getIsAssign() ? TALOS_RT_DB_OVERRIDE_ASSIGN
-                                                 : TALOS_RT_DB_OVERRIDE_FORCE),
-          0, reg(plan, op.getTarget())});
+    uint16_t flags = op.getIsAssign()      ? TALOS_RT_DB_OVERRIDE_ASSIGN
+                     : op.getReevaluated() ? TALOS_RT_DB_OVERRIDE_REEVALUATED
+                                           : TALOS_RT_DB_OVERRIDE_FORCE;
+    emit({ReleaseState, flags, 0, reg(plan, op.getTarget())});
     return success();
   }
   if (auto op = dyn_cast<sim::SimDriverDriveOp>(operation)) {

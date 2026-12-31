@@ -316,6 +316,70 @@ bool SlangASTImporter::isStaticTimeZeroEquivalent(
 }
 
 const slang::ast::ClockingBlockSymbol *
+SlangASTImporter::getDefaultClockingBlock() const {
+  const slang::ast::Scope *scope = getCurrentScope();
+  if (!scope)
+    return nullptr;
+  if (const slang::ast::Symbol *clocking =
+          compilation.getDefaultClocking(*scope))
+    return &clocking->as<slang::ast::ClockingBlockSymbol>();
+  // IEEE 1800-2023 14.12: nested modules and interfaces inherit default
+  // clocking from their enclosing instance body, while programs do not.
+  const slang::ast::InstanceBodySymbol *body = scope->getContainingInstance();
+  if (!body || body->getDefinition().definitionKind ==
+                   slang::ast::DefinitionKind::Program)
+    return nullptr;
+  for (const slang::ast::Scope *parent = body->getParentScope(); parent;
+       parent = parent->asSymbol().getParentScope())
+    if (parent->asSymbol().kind == slang::ast::SymbolKind::InstanceBody)
+      if (const slang::ast::Symbol *clocking =
+              compilation.getDefaultClocking(*parent))
+        return &clocking->as<slang::ast::ClockingBlockSymbol>();
+  return nullptr;
+}
+
+const slang::ast::TimingControl *
+SlangASTImporter::getImplicitSampledFunctionClock(
+    const slang::ast::CallExpression &call) {
+  if (assertionContextDepth != 0 || !call.isSystemCall())
+    return nullptr;
+  StringRef name = call.getSubroutineName();
+  bool isPast = name == "$past";
+  if (!isPast && name != "$rose" && name != "$fell" && name != "$stable" &&
+      name != "$changed")
+    return nullptr;
+  auto arguments = call.arguments();
+  size_t clockIndex = isPast ? 3u : 1u;
+  if (arguments.size() > clockIndex && arguments[clockIndex] &&
+      arguments[clockIndex]->kind != slang::ast::ExpressionKind::EmptyArgument)
+    return nullptr;
+  // IEEE 1800-2023 16.9.3, 16.14.6.1: an action block of a concurrent
+  // assertion resolves an omitted clocking event to the assertion's leading
+  // clocking event.
+  if (activeAssertionClock && activeAssertionClock->event &&
+      !activeAssertionClock->event->bad())
+    return activeAssertionClock->event;
+  // IEEE 1800-2023 16.9.3, 16.14.6: outside assertions, infer the clock from
+  // the enclosing procedure when possible; otherwise use default clocking
+  // (14.12). Subroutines and continuous assignments infer no procedural clock
+  // and therefore resolve to default clocking.
+  if (!currentProcedures.empty())
+    if (const slang::analysis::AnalyzedProcedure *procedure =
+            getAnalyzedProcedure(*currentProcedures.back()))
+      if (const slang::ast::TimingControl *clock =
+              procedure->getInferredClock();
+          clock && !clock->bad())
+        return clock;
+  if (const slang::ast::ClockingBlockSymbol *clocking =
+          getDefaultClockingBlock()) {
+    const slang::ast::TimingControl &event = clocking->getEvent();
+    if (!event.bad())
+      return &event;
+  }
+  return nullptr;
+}
+
+const slang::ast::ClockingBlockSymbol *
 SlangASTImporter::getGlobalClocking(const slang::ast::CallExpression &call) {
   StringRef name = call.getSubroutineName();
   bool usesGlobalClock = name == "$global_clock" || name == "$past_gclk" ||

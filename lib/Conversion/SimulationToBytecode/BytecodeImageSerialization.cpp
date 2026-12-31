@@ -341,6 +341,22 @@ SmallVector<uint8_t> serializeBytecodeImage(
     append64(output, capture.unknownOffset);
     append64(output, capture.planeSize);
   }
+  uint64_t releaseRecords = state.releaseEpochs.size();
+  for (const StateLayout::ReleaseEpoch &epoch : state.releaseEpochs) {
+    append32(output, UINT32_MAX - 2);
+    append32(output, epoch.owner ? 2 : epoch.reevaluated);
+    append64(output, epoch.offset);
+    append64(output, epoch.epochOffset);
+    append64(output, epoch.width);
+    if (!epoch.owner)
+      continue;
+    ++releaseRecords;
+    append32(output, UINT32_MAX - 2);
+    append32(output, 3);
+    append64(output, *epoch.owner);
+    append64(output, epoch.activeId);
+    append64(output, 64);
+  }
   // Static net descriptors precede drivers. They let a design-bound context
   // reproduce the native initial Z state even when a net has no drivers.
   for (auto [index, net] : llvm::enumerate(state.netLayouts)) {
@@ -419,7 +435,7 @@ SmallVector<uint8_t> serializeBytecodeImage(
   write64(output, offsetof(Header, site_count), intrinsicSites.size());
   write64(output, offsetof(Header, state_offset), stateOffset);
   write64(output, offsetof(Header, state_count),
-          captureRecords.size() + state.netLayouts.size() +
+          captureRecords.size() + releaseRecords + state.netLayouts.size() +
               state.driverLayouts.size());
   write64(output, offsetof(Header, connectivity_offset), connectivityOffset);
   write64(output, offsetof(Header, connectivity_count),

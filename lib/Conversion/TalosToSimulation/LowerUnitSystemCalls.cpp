@@ -16,14 +16,48 @@
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/SaveAndRestore.h"
 
+#include <limits>
 #include <optional>
 
 using namespace mlir;
 
 namespace talos::simlowering {
 namespace {
+std::optional<StringRef> getStaticNamedPath(Operation *op) {
+  if (auto named = dyn_cast_or_null<semantic::SVNamedValueExpressionOp>(op))
+    return named.getReferencedPath();
+  if (auto hier =
+          dyn_cast_or_null<semantic::SVHierarchicalValueExpressionOp>(op))
+    return hier.getReferencedPath();
+  return std::nullopt;
+}
+
+bool isRealConversion(StringRef name) {
+  return llvm::StringSwitch<bool>(name)
+      .Cases({"$itor", "$rtoi", "$bitstoreal", "$realtobits",
+              "$bitstoshortreal", "$shortrealtobits"},
+             true)
+      .Default(false);
+}
+
+bool isRealMath(StringRef name) {
+  return llvm::StringSwitch<bool>(name)
+      .Cases({"$ceil",  "$floor", "$sqrt",  "$exp",  "$ln",   "$log10",
+              "$pow",   "$atan2", "$hypot", "$sin",  "$cos",  "$tan",
+              "$asin",  "$acos",  "$atan",  "$sinh", "$cosh", "$tanh",
+              "$asinh", "$acosh", "$atanh"},
+             true)
+      .Default(false);
+}
+
+bool isEnumIterationMethod(StringRef name) {
+  return llvm::StringSwitch<bool>(name)
+      .Cases({"first", "last", "next", "prev", "num"}, true)
+      .Default(false);
+}
+
 bool needsExpressionHistoryDefault(Operation *expression) {
-  return !isa<semantic::SVNamedValueExpressionOp>(expression) ||
+  return !getStaticNamedPath(expression).has_value() ||
          getConstantSpelling(expression).has_value() ||
          sim::has<sim::metadata::SampleDefaultConstant>(expression) ||
          sim::has<sim::metadata::SampleDefaultSnapshot>(expression) ||
@@ -31,12 +65,377 @@ bool needsExpressionHistoryDefault(Operation *expression) {
          sim::has<sim::metadata::SampleDefaultCurrent>(expression);
 }
 
+enum class ConstantTruth { Unknown, False, True, Ambiguous };
+enum class ConstantMatch { Unknown, NoMatch, Match };
+
+std::optional<ParsedConstant> parseConstantPacked(Operation *expression,
+                                                  unsigned width) {
+  if (!expression || width == 0)
+    return std::nullopt;
+  if (FailureOr<std::optional<TwoStatePattern>> pattern =
+          getTwoStatePattern(expression, width);
+      succeeded(pattern) && *pattern)
+    return ParsedConstant{(*pattern)->value, (*pattern)->unknown};
+  std::optional<StringRef> spelling = getConstantSpelling(expression);
+  if (!spelling)
+    return std::nullopt;
+  FailureOr<ParsedConstant> parsed =
+      parseSVInteger(*spelling, width, getSemanticLocation(expression));
+  if (failed(parsed))
+    return std::nullopt;
+  return *parsed;
+}
+
+ConstantTruth evaluateConstantCondition(Operation *expression) {
+  if (!expression)
+    return ConstantTruth::Unknown;
+  auto semanticType = expression->getAttrOfType<TypeAttr>("semantic_type");
+  if (!semanticType)
+    return ConstantTruth::Unknown;
+  if (std::optional<uint64_t> width =
+          getSemanticPackedWidth(semanticType.getValue())) {
+    if (*width == 0 || *width > std::numeric_limits<unsigned>::max())
+      return ConstantTruth::Unknown;
+    std::optional<ParsedConstant> parsed =
+        parseConstantPacked(expression, static_cast<unsigned>(*width));
+    if (!parsed)
+      return ConstantTruth::Unknown;
+    if (!(parsed->value & ~parsed->unknown).isZero())
+      return ConstantTruth::True;
+    return parsed->unknown.isZero() ? ConstantTruth::False
+                                    : ConstantTruth::Ambiguous;
+  }
+  if (isa<semantic::RealType, semantic::ShortRealType, semantic::RealtimeType>(
+          semanticType.getValue())) {
+    std::optional<StringRef> spelling = getConstantSpelling(expression);
+    if (!spelling)
+      return ConstantTruth::Unknown;
+    double value = 0.0;
+    if (spelling->getAsDouble(value))
+      return ConstantTruth::Unknown;
+    return value != 0.0 ? ConstantTruth::True : ConstantTruth::False;
+  }
+  return ConstantTruth::Unknown;
+}
+
+bool isConstantExactOne(Operation *expression) {
+  if (!expression)
+    return false;
+  auto semanticType = expression->getAttrOfType<TypeAttr>("semantic_type");
+  std::optional<uint64_t> width =
+      semanticType ? getSemanticPackedWidth(semanticType.getValue())
+                   : std::nullopt;
+  if (!width || *width == 0 || *width > std::numeric_limits<unsigned>::max())
+    return false;
+  std::optional<ParsedConstant> parsed =
+      parseConstantPacked(expression, static_cast<unsigned>(*width));
+  if (!parsed || !parsed->unknown.isZero())
+    return false;
+  if (isSignedExpression(expression) && parsed->value.isNegative())
+    return false;
+  return parsed->value.isOne();
+}
+
+ConstantMatch evaluateConstantCaseMatch(Operation *selector, Operation *label,
+                                        semantic::SVCaseCondition kind) {
+  if (kind == semantic::SVCaseCondition::Inside)
+    return ConstantMatch::Unknown;
+  if (std::optional<int64_t> selType = getTypeReferenceIdentity(selector)) {
+    std::optional<int64_t> lblType = getTypeReferenceIdentity(label);
+    if (!lblType)
+      return ConstantMatch::Unknown;
+    return *selType == *lblType ? ConstantMatch::Match : ConstantMatch::NoMatch;
+  }
+  auto selSemType = selector
+                        ? selector->getAttrOfType<TypeAttr>("semantic_type")
+                        : TypeAttr{};
+  auto lblSemType =
+      label ? label->getAttrOfType<TypeAttr>("semantic_type") : TypeAttr{};
+  std::optional<uint64_t> selWidth =
+      selSemType ? getSemanticPackedWidth(selSemType.getValue()) : std::nullopt;
+  std::optional<uint64_t> lblWidth =
+      lblSemType ? getSemanticPackedWidth(lblSemType.getValue()) : std::nullopt;
+  if (!selWidth || !lblWidth || *selWidth == 0 || *selWidth != *lblWidth ||
+      *selWidth > std::numeric_limits<unsigned>::max())
+    return ConstantMatch::Unknown;
+  unsigned width = static_cast<unsigned>(*selWidth);
+  std::optional<ParsedConstant> sel = parseConstantPacked(selector, width);
+  std::optional<ParsedConstant> lbl = parseConstantPacked(label, width);
+  if (!sel || !lbl)
+    return ConstantMatch::Unknown;
+  APInt wildcard(width, 0);
+  if (kind == semantic::SVCaseCondition::WildcardJustZ)
+    wildcard = (sel->value & sel->unknown) | (lbl->value & lbl->unknown);
+  else if (kind == semantic::SVCaseCondition::WildcardXOrZ)
+    wildcard = sel->unknown | lbl->unknown;
+  APInt care = ~wildcard;
+  bool matched = ((sel->value ^ lbl->value) & care).isZero() &&
+                 ((sel->unknown ^ lbl->unknown) & care).isZero();
+  return matched ? ConstantMatch::Match : ConstantMatch::NoMatch;
+}
+
+/// Whether `cur` is guaranteed to be evaluated exactly once whenever `parent`
+/// executes (IEEE 1800-2023 11.3.5, 12.4, 12.5, 12.7, 16.9.3).
+bool isChildEvaluatedOnce(Operation *parent, Operation *cur,
+                          Operation *clockControl) {
+  if (isa<semantic::SVSubroutineSymbolOp, semantic::SVWhileLoopStatementOp,
+          semantic::SVForeverLoopStatementOp,
+          semantic::SVForeachLoopStatementOp, semantic::SVWaitStatementOp,
+          semantic::SVWaitOrderStatementOp,
+          semantic::SVRandSequenceStatementOp>(parent))
+    return false;
+  if (isa<semantic::SVDoWhileLoopStatementOp>(parent)) {
+    SmallVector<Operation *> parts = getChildren(parent);
+    if (parts.size() != 2 || cur != parts[1])
+      return false;
+    ConstantTruth truth = evaluateConstantCondition(parts[0]);
+    return truth == ConstantTruth::False || truth == ConstantTruth::Ambiguous;
+  }
+  if (isa<semantic::SVRepeatLoopStatementOp>(parent)) {
+    SmallVector<Operation *> parts = getChildren(parent);
+    if (parts.size() != 2)
+      return false;
+    if (cur == parts[0])
+      return true;
+    return cur == parts[1] && isConstantExactOne(parts[0]);
+  }
+  if (auto forLoop = dyn_cast<semantic::SVForLoopStatementOp>(parent)) {
+    SmallVector<Operation *> parts = getChildren(forLoop);
+    uint64_t initCount = forLoop.getInitializerCount();
+    return initCount <= parts.size() &&
+           llvm::is_contained(
+               ArrayRef<Operation *>(parts).take_front(initCount), cur);
+  }
+  if (auto cond = dyn_cast<semantic::SVConditionalStatementOp>(parent)) {
+    SmallVector<Operation *> parts = getChildren(cond);
+    ArrayRef<int64_t> patternFlags = cond.getConditionPatternFlags();
+    size_t condCount = cond.getConditionCount();
+    if (condCount == 0 || patternFlags.size() != condCount)
+      return false;
+    size_t conditionChildren = condCount;
+    for (int64_t flag : patternFlags)
+      conditionChildren += static_cast<size_t>(flag);
+    size_t statementCount = 1 + static_cast<size_t>(cond.getHasElse());
+    if (parts.size() != conditionChildren + statementCount)
+      return false;
+    bool allTrue = true;
+    bool knownFalse = false;
+    size_t childIndex = 0;
+    for (size_t i = 0; i < condCount; ++i) {
+      Operation *expr = parts[childIndex++];
+      Operation *pattern = patternFlags[i] ? parts[childIndex++] : nullptr;
+      if (cur == expr)
+        return allTrue;
+      if (cur == pattern)
+        return false;
+      if (pattern) {
+        allTrue = false;
+        break;
+      }
+      ConstantTruth truth = evaluateConstantCondition(expr);
+      if (truth == ConstantTruth::True)
+        continue;
+      allTrue = false;
+      if (truth == ConstantTruth::False || truth == ConstantTruth::Ambiguous)
+        knownFalse = true;
+      break;
+    }
+    if (cur == parts[conditionChildren])
+      return allTrue;
+    if (cond.getHasElse() && cur == parts[conditionChildren + 1])
+      return knownFalse;
+    return false;
+  }
+  if (auto caseStmt = dyn_cast<semantic::SVCaseStatementOp>(parent)) {
+    auto layout = caseStmt.getLayout();
+    if (!layout)
+      return false;
+    Operation *selector = layout->selector();
+    if (cur == selector)
+      return true;
+    size_t itemCount = caseStmt.getItemCount();
+    ArrayRef<Operation *> statements = layout->statements();
+    for (size_t item = 0; item < itemCount; ++item) {
+      for (Operation *label : layout->labels(item)) {
+        if (cur == label)
+          return true;
+        ConstantMatch match = evaluateConstantCaseMatch(
+            selector, label, caseStmt.getConditionKind());
+        if (match == ConstantMatch::Match)
+          return cur == statements[item];
+        if (match == ConstantMatch::Unknown)
+          return false;
+      }
+    }
+    return caseStmt.getHasDefault() && cur == statements.back();
+  }
+  if (auto patternCase = dyn_cast<semantic::SVPatternCaseStatementOp>(parent)) {
+    auto layout = patternCase.getLayout();
+    if (!layout)
+      return false;
+    if (cur == layout->selector())
+      return true;
+    return patternCase.getItemCount() == 0 && patternCase.getHasDefault() &&
+           cur == layout->statements().back();
+  }
+  if (auto randCase = dyn_cast<semantic::SVRandCaseStatementOp>(parent)) {
+    auto layout = randCase.getLayout();
+    if (!layout)
+      return false;
+    return llvm::is_contained(layout->weights(), cur);
+  }
+  if (auto immAssert =
+          dyn_cast<semantic::SVImmediateAssertionStatementOp>(parent)) {
+    SmallVector<Operation *> parts = getChildren(immAssert);
+    if (parts.empty())
+      return false;
+    if (cur == parts.front())
+      return true;
+    ConstantTruth truth = evaluateConstantCondition(parts.front());
+    size_t index = 1;
+    if (immAssert.getHasPassAction()) {
+      if (index < parts.size() && cur == parts[index])
+        return truth == ConstantTruth::True;
+      ++index;
+    }
+    if (immAssert.getHasFailAction() && index < parts.size() &&
+        cur == parts[index])
+      return truth == ConstantTruth::False || truth == ConstantTruth::Ambiguous;
+    return false;
+  }
+  if (auto tern = dyn_cast<semantic::SVConditionalExpressionOp>(parent)) {
+    SmallVector<Operation *> parts = getChildren(tern);
+    ArrayRef<int64_t> patternFlags = tern.getConditionPatternFlags();
+    size_t condCount = tern.getConditionCount();
+    if (condCount == 0 || patternFlags.size() != condCount)
+      return false;
+    size_t conditionChildren = condCount;
+    for (int64_t flag : patternFlags)
+      conditionChildren += static_cast<size_t>(flag);
+    if (parts.size() != conditionChildren + 2)
+      return false;
+    bool allTrue = true;
+    bool knownFalse = false;
+    size_t childIndex = 0;
+    for (size_t i = 0; i < condCount; ++i) {
+      Operation *expr = parts[childIndex++];
+      Operation *pattern = patternFlags[i] ? parts[childIndex++] : nullptr;
+      if (cur == expr)
+        return allTrue;
+      if (cur == pattern)
+        return false;
+      if (pattern) {
+        allTrue = false;
+        break;
+      }
+      ConstantTruth truth = evaluateConstantCondition(expr);
+      if (truth == ConstantTruth::True)
+        continue;
+      allTrue = false;
+      if (truth == ConstantTruth::False)
+        knownFalse = true;
+      break;
+    }
+    if (cur == parts[conditionChildren])
+      return allTrue;
+    if (cur == parts[conditionChildren + 1])
+      return knownFalse;
+    return false;
+  }
+  if (auto bin = dyn_cast<semantic::SVBinaryExpressionOp>(parent)) {
+    using Bin = semantic::SVBinaryOperator;
+    Bin kind = bin.getOperatorKind();
+    if (kind == Bin::LogicalAnd || kind == Bin::LogicalOr ||
+        kind == Bin::LogicalImplication) {
+      SmallVector<Operation *> parts = getChildren(bin);
+      if (parts.size() >= 2 && parts[1] == cur) {
+        ConstantTruth truth = evaluateConstantCondition(parts[0]);
+        return kind == Bin::LogicalOr ? truth == ConstantTruth::False
+                                      : truth == ConstantTruth::True;
+      }
+    }
+    return true;
+  }
+  if (auto call = dyn_cast<semantic::SVCallExpressionOp>(parent)) {
+    if (call.getHasIteratorExpression()) {
+      SmallVector<Operation *> parts = getChildren(call);
+      if (!parts.empty() && parts.front() == cur)
+        return false;
+    }
+    return true;
+  }
+  if (auto timed = dyn_cast<semantic::SVTimedStatementOp>(parent)) {
+    SmallVector<Operation *> parts = getChildren(timed);
+    return clockControl && parts.size() == 2 && parts[0] == clockControl &&
+           parts[1] == cur;
+  }
+  return true;
+}
+
+bool isConditionallyEvaluatedInProcedure(Operation *op,
+                                         Operation *clockControl) {
+  Operation *cur = op;
+  for (Operation *parent = op ? op->getParentOp() : nullptr; parent;
+       cur = parent, parent = parent->getParentOp()) {
+    if (isa<semantic::SVProceduralBlockSymbolOp,
+            semantic::SVContinuousAssignSymbolOp>(parent))
+      return false;
+    if (!isChildEvaluatedOnce(parent, cur, clockControl))
+      return true;
+  }
+  return false;
+}
+
 uint64_t historyValidityID(uint64_t siteID) {
   return stableCodeUnitID((Twine(siteID) + ".$history_valid").str());
 }
+
+// For history, the block event and the clock that triggers it occur in
+// the same time step (14.10, 16.9.3). Use the frozen edge or the event of
+// the block's monitor, just as for a global clock.
+Operation *resolveHistoryClock(Operation *clock) {
+  auto event = dyn_cast_or_null<semantic::SVSignalEventControlOp>(clock);
+  if (!event || event.getHasIff())
+    return clock;
+  auto children = getChildren(event);
+  if (children.size() == 1 && denotesClockingEvent(children.front()) &&
+      children.front()->hasAttr(clockingEventPathAttrName))
+    return children.front();
+  return clock;
+}
+
+/// Whether two clocks are the same edge of the same static signal.
+bool isSameSignalEdge(Operation *lhs, Operation *rhs) {
+  if (lhs == rhs)
+    return lhs;
+  auto first = dyn_cast_or_null<semantic::SVSignalEventControlOp>(lhs);
+  auto second = dyn_cast_or_null<semantic::SVSignalEventControlOp>(rhs);
+  if (!first || !second || first.getHasIff() || second.getHasIff() ||
+      first.getEdgeKind() != second.getEdgeKind())
+    return false;
+  std::optional<StringRef> path =
+      getStaticNamedPath(getChildren(first).front());
+  return path && path == getStaticNamedPath(getChildren(second).front());
+}
+
+/// Whether the sampler of a history evaluates `expression` at each tick of the
+/// clock (IEEE 1800-2023 16.9.3), instead of keeping its operands.
+bool isEvaluatedAtTicks(Operation *expression) {
+  return sim::has<sim::metadata::SampledObserver>(expression) &&
+         sim::has<sim::metadata::Observer>(expression);
+}
+
+bool hasHistoryClockDescriptor(Operation *clock) {
+  auto call = dyn_cast_or_null<semantic::SVCallExpressionOp>(clock);
+  return clock && (denotesClockingEvent(clock) ||
+                   (call && isGlobalSampledFunction(call.getCalleeName())));
+}
+
 bool hasComputedOperand(semantic::SVSignalEventControlOp event) {
   return event && llvm::any_of(getChildren(event), [](Operation *operand) {
-           return !isa<semantic::SVNamedValueExpressionOp>(operand);
+           return !getStaticNamedPath(operand).has_value() ||
+                  operand->hasAttr(clockingAccessDirectionAttrName) ||
+                  sim::has<sim::metadata::ClassField>(operand);
          });
 }
 bool needsSampleClockObserver(semantic::SVSignalEventControlOp event) {
@@ -51,6 +450,22 @@ bool needsSampleClockObserver(semantic::SVSignalEventControlOp event) {
 
 static DictionaryAttr getSampleCapture(sim::SimFuncOp function, Value value,
                                        bool allowEvent) {
+  if (auto storage = value.getDefiningOp<sim::SimContextStorageOp>()) {
+    OpBuilder builder(function.getContext());
+    return captureMetadata(builder, sim::CaptureKind::Storage,
+                           storage.getIdAttr().getValue().getZExtValue());
+  }
+  if (auto net = value.getDefiningOp<sim::SimContextNetOp>()) {
+    OpBuilder builder(function.getContext());
+    return captureMetadata(builder, sim::CaptureKind::Net,
+                           net.getIdAttr().getValue().getZExtValue());
+  }
+  if (allowEvent)
+    if (auto event = value.getDefiningOp<sim::SimContextEventOp>()) {
+      OpBuilder builder(function.getContext());
+      return captureMetadata(builder, sim::CaptureKind::Event,
+                             event.getIdAttr().getValue().getZExtValue());
+    }
   auto argument = dyn_cast<BlockArgument>(value);
   if (!argument || argument.getOwner() != &function.getBody().front())
     return {};
@@ -74,14 +489,303 @@ DictionaryAttr UnitLowering::getSignalCapture(Value value) {
   return getSampleCapture(function, value, /*allowEvent=*/false);
 }
 
+std::optional<UnitLowering::StaticClockedSubelement>
+UnitLowering::extractStaticClockedSubelement(Operation *expression) {
+  if (!isa_and_nonnull<semantic::SVElementSelectExpressionOp,
+                       semantic::SVMemberAccessExpressionOp>(expression))
+    return std::nullopt;
+  FailureOr<Type> leafType = queryNormalizedSemanticType(expression);
+  if (failed(leafType) || !isClockedSampleLeafType(*leafType))
+    return std::nullopt;
+  SmallVector<int64_t, 4> reversedOrdinals;
+  Operation *cursor = expression;
+  Type expectedType = *leafType;
+  while (isa<semantic::SVElementSelectExpressionOp,
+             semantic::SVMemberAccessExpressionOp>(cursor)) {
+    SmallVector<Operation *> children = getChildren(cursor);
+    if (auto member = dyn_cast<semantic::SVMemberAccessExpressionOp>(cursor)) {
+      if (children.size() != 1 || getConstantSpelling(member) ||
+          sim::has<sim::metadata::StaticClassProperty>(member) ||
+          sim::has<sim::metadata::ClassField>(member) ||
+          member->hasAttr("virtual_interface_clocking") ||
+          member->hasAttr("virtual_interface_clocking_block_event"))
+        return std::nullopt;
+      FailureOr<Type> baseType = queryNormalizedSemanticType(children.front());
+      if (failed(baseType) ||
+          !isa<sim::UnpackedStructType, sim::PackedStructType>(*baseType))
+        return std::nullopt;
+      auto ordinalAttr = member->getAttrOfType<IntegerAttr>("field_ordinal");
+      if (!ordinalAttr || ordinalAttr.getValue().isNegative() ||
+          ordinalAttr.getValue().getActiveBits() > 32)
+        return std::nullopt;
+      unsigned ordinal = ordinalAttr.getValue().getZExtValue();
+      if (ordinal >= sim::getAggregateNumElements(*baseType) ||
+          sim::getAggregateElementType(*baseType, ordinal) != expectedType)
+        return std::nullopt;
+      reversedOrdinals.push_back(static_cast<int64_t>(ordinal));
+      expectedType = *baseType;
+      cursor = children.front();
+      continue;
+    }
+    if (children.size() != 2)
+      return std::nullopt;
+    FailureOr<Type> baseType = queryNormalizedSemanticType(children.front());
+    // A constant element of a packed array has its own static prefix
+    // too. Keep that element through sampling so other bits do not wake
+    // the history's readers (9.2.2.2.1, 11.5.3, 16.9.3).
+    if (failed(baseType) ||
+        !isa<sim::UnpackedArrayType, sim::PackedArrayType>(*baseType))
+      return std::nullopt;
+    std::optional<int64_t> constantIndex;
+    if (std::optional<StringRef> spelling = getConstantSpelling(children[1])) {
+      FailureOr<ParsedConstant> parsed =
+          parseSVInteger(*spelling, 64, getSemanticLocation(children[1]));
+      if (failed(parsed) || !parsed->unknown.isZero())
+        return std::nullopt;
+      constantIndex = isSignedNode(children[1])
+                          ? parsed->value.getSExtValue()
+                          : static_cast<int64_t>(parsed->value.getZExtValue());
+    } else if (auto idxNamed =
+                   dyn_cast<semantic::SVNamedValueExpressionOp>(children[1]);
+               idxNamed &&
+               automaticLocals.contains(idxNamed.getReferencedPath())) {
+      // A local automatic variable initialized to a constant and never written
+      // in its declaring block always selects the same static element
+      // (IEEE 1800-2023 16.5.1, 16.9.3).
+      StringRef idxPath = idxNamed.getReferencedPath();
+      Value localRef = lvalues.lookup(idxPath);
+      auto alloc = localRef ? localRef.getDefiningOp<sim::SimRefAllocOp>()
+                            : sim::SimRefAllocOp{};
+      std::optional<int64_t> initVal;
+      if (alloc) {
+        if (auto c = alloc.getInitialValue().getDefiningOp<arith::ConstantOp>())
+          if (auto intAttr = dyn_cast<IntegerAttr>(c.getValue()))
+            initVal =
+                isSignedNode(idxNamed)
+                    ? intAttr.getValue().sextOrTrunc(64).getSExtValue()
+                    : static_cast<int64_t>(
+                          intAttr.getValue().zextOrTrunc(64).getZExtValue());
+      }
+      if (initVal) {
+        Operation *declScope = nullptr;
+        for (Operation *parent = idxNamed->getParentOp(); parent && !declScope;
+             parent = parent->getParentOp()) {
+          if (isa<semantic::SVBlockStatementOp>(parent)) {
+            parent->walk([&](semantic::SVVariableDeclStatementOp decl) {
+              if (decl.getReferencedPath() == idxPath)
+                declScope = parent;
+            });
+          }
+        }
+        bool mutated = !declScope;
+        if (declScope) {
+          declScope->walk([&](Operation *nested) {
+            if (mutated)
+              return;
+            auto mentionsIdx = [&](Operation *subtree) {
+              bool found = false;
+              subtree->walk([&](semantic::SVNamedValueExpressionOp ref) {
+                if (ref.getReferencedPath() == idxPath)
+                  found = true;
+              });
+              return found;
+            };
+            auto writesIdx = [&](auto &self, Operation *lhs) -> bool {
+              if (auto ref = dyn_cast<semantic::SVNamedValueExpressionOp>(lhs))
+                return ref.getReferencedPath() == idxPath;
+              if (isa<semantic::SVElementSelectExpressionOp,
+                      semantic::SVRangeSelectExpressionOp,
+                      semantic::SVMemberAccessExpressionOp>(lhs)) {
+                SmallVector<Operation *> parts = getChildren(lhs);
+                return !parts.empty() && self(self, parts.front());
+              }
+              if (isa<semantic::SVConcatenationExpressionOp,
+                      semantic::SVStreamingConcatenationExpressionOp>(lhs)) {
+                return llvm::any_of(getChildren(lhs), [&](Operation *part) {
+                  return self(self, part);
+                });
+              }
+              return mentionsIdx(lhs);
+            };
+            if (auto assign =
+                    dyn_cast<semantic::SVAssignmentExpressionOp>(nested)) {
+              SmallVector<Operation *> parts = getChildren(assign);
+              if (!parts.empty() && writesIdx(writesIdx, parts.front()))
+                mutated = true;
+            } else if (auto unary =
+                           dyn_cast<semantic::SVUnaryExpressionOp>(nested)) {
+              using Unary = semantic::SVUnaryOperator;
+              Unary kind = unary.getOperatorKind();
+              if ((kind == Unary::Preincrement || kind == Unary::Predecrement ||
+                   kind == Unary::Postincrement ||
+                   kind == Unary::Postdecrement) &&
+                  mentionsIdx(unary))
+                mutated = true;
+            } else if (auto call =
+                           dyn_cast<semantic::SVCallExpressionOp>(nested)) {
+              if (call.getHasOutputArguments() && mentionsIdx(call))
+                mutated = true;
+            }
+          });
+        }
+        if (!mutated)
+          constantIndex = *initVal;
+      }
+    }
+    if (!constantIndex)
+      return std::nullopt;
+    auto ordinal = sim::getArrayElementOrdinal(*baseType, *constantIndex);
+    if (!ordinal ||
+        sim::getAggregateElementType(*baseType, *ordinal) != expectedType)
+      return std::nullopt;
+    reversedOrdinals.push_back(*ordinal);
+    expectedType = *baseType;
+    cursor = children.front();
+  }
+  std::optional<StringRef> rootPath = getStaticNamedPath(cursor);
+  if (!rootPath || reversedOrdinals.empty() ||
+      sim::has<sim::metadata::ClassField>(cursor) ||
+      cursor->hasAttr(clockingAccessDirectionAttrName) ||
+      cursor->hasAttr("talos.current_sampled_value") ||
+      coverageInputs.lookup(*rootPath).formal)
+    return std::nullopt;
+  Value bound;
+  if (auto node = cursor->getAttrOfType<IntegerAttr>("node_id"))
+    bound = nodeLvalues.lookup(node.getValue().getZExtValue());
+  if (!bound)
+    bound = lvalues.lookup(*rootPath);
+  if (!bound)
+    bound = values.lookup(*rootPath);
+  if (!bound || !getSignalCapture(bound) ||
+      currentValueReferences.contains(bound))
+    return std::nullopt;
+  SmallVector<int64_t, 4> ordinals(reversedOrdinals.rbegin(),
+                                   reversedOrdinals.rend());
+  return StaticClockedSubelement{cursor, std::move(ordinals), *leafType};
+}
+
+bool UnitLowering::canBindStaticObserver(Operation *operand) {
+  if (!operand || !sim::has<sim::metadata::Observer>(operand))
+    return false;
+  auto capturePaths = sim::get<sim::metadata::ObserverCaptures>(operand);
+  auto dependencyPaths = sim::get<sim::metadata::ObserverDependencies>(operand);
+  if (!capturePaths || !dependencyPaths)
+    return false;
+  auto isStaticBinding = [&](Attribute attr) {
+    auto path = dyn_cast<StringAttr>(attr);
+    if (!path)
+      return false;
+    Value value = values.lookup(path.getValue());
+    if (!value)
+      value = lvalues.lookup(path.getValue());
+    return value && getSampleCapture(function, value, /*allowEvent=*/true);
+  };
+  // The sampler evaluates such an expression at each tick and waits for none of
+  // its variables.
+  return llvm::all_of(capturePaths, isStaticBinding) &&
+         (isEvaluatedAtTicks(operand) ||
+          llvm::all_of(dependencyPaths, isStaticBinding));
+}
+
+FailureOr<sim::SimObserverBindOp>
+UnitLowering::combineConditionObservers(sim::SimObserverBindOp first,
+                                        sim::SimObserverBindOp second,
+                                        Location location) {
+  SmallVector<Value> combinedCaptures;
+  SmallVector<unsigned> firstIndices;
+  SmallVector<unsigned> secondIndices;
+  auto addCapture = [&](Value capture) -> unsigned {
+    for (auto [idx, existing] : llvm::enumerate(combinedCaptures))
+      if (existing == capture)
+        return idx;
+    combinedCaptures.push_back(capture);
+    return combinedCaptures.size() - 1;
+  };
+  for (Value capture : first.getCaptures())
+    firstIndices.push_back(addCapture(capture));
+  for (Value capture : second.getCaptures())
+    secondIndices.push_back(addCapture(capture));
+
+  SmallVector<Value> combinedValues(combinedCaptures.begin(),
+                                    combinedCaptures.end());
+  auto addDep = [&](Value dep) {
+    if (!llvm::is_contained(combinedValues, dep))
+      combinedValues.push_back(dep);
+  };
+  for (Value dep : first.getDependencies())
+    addDep(dep);
+  for (Value dep : second.getDependencies())
+    addDep(dep);
+
+  SmallVector<Type> captureTypes;
+  captureTypes.reserve(combinedCaptures.size());
+  for (Value capture : combinedCaptures)
+    captureTypes.push_back(capture.getType());
+
+  std::string key =
+      (Twine(first.getEvaluator()) + "|" + Twine(second.getEvaluator())).str();
+  for (unsigned idx : firstIndices)
+    key += (Twine("|f:") + Twine(idx)).str();
+  for (unsigned idx : secondIndices)
+    key += (Twine("|s:") + Twine(idx)).str();
+  uint64_t hash = stableCodeUnitID((Twine("$clocked_cond|") + key).str());
+  std::string identity =
+      (function.getSymName() + ".$clocked_cond." + Twine(hash)).str();
+
+  sim::SimFuncOp evaluator =
+      outlineObserver(identity, "sampled clock condition", captureTypes,
+                      builder.getI1Type(), ObserverResult::Truth, location);
+  Block &entry = evaluator.getBody().front();
+  Block *checkSecond = new Block();
+  Block *done = new Block();
+  done->addArgument(builder.getI1Type(), location);
+  evaluator.getBody().push_back(checkSecond);
+  evaluator.getBody().push_back(done);
+
+  OpBuilder evalBuilder = OpBuilder::atBlockEnd(&entry);
+  SmallVector<Value> firstArgs{entry.getArgument(0)};
+  for (unsigned idx : firstIndices)
+    firstArgs.push_back(entry.getArgument(idx + 1));
+  Value firstResult =
+      sim::SimCallOp::create(
+          evalBuilder, location, TypeRange{builder.getI1Type()},
+          first.getEvaluatorAttr(), firstArgs, ArrayAttr{}, ArrayAttr{})
+          .getResult(0);
+  cf::CondBranchOp::create(evalBuilder, location, firstResult, checkSecond,
+                           ValueRange{}, done, ValueRange{firstResult});
+
+  evalBuilder.setInsertionPointToEnd(checkSecond);
+  SmallVector<Value> secondArgs{entry.getArgument(0)};
+  for (unsigned idx : secondIndices)
+    secondArgs.push_back(entry.getArgument(idx + 1));
+  Value secondResult =
+      sim::SimCallOp::create(
+          evalBuilder, location, TypeRange{builder.getI1Type()},
+          second.getEvaluatorAttr(), secondArgs, ArrayAttr{}, ArrayAttr{})
+          .getResult(0);
+  cf::BranchOp::create(evalBuilder, location, done, ValueRange{secondResult});
+
+  evalBuilder.setInsertionPointToEnd(done);
+  sim::SimReturnOp::create(evalBuilder, location,
+                           ValueRange{done->getArgument(0)});
+  sim::mark<sim::metadata::Lowered>(evaluator);
+
+  Type observerType =
+      sim::ObserverType::get(function.getContext(), builder.getI1Type());
+  return sim::SimObserverBindOp::create(
+      builder, location, observerType,
+      FlatSymbolRefAttr::get(evaluator.getSymNameAttr()), combinedValues,
+      builder.getI32IntegerAttr(combinedCaptures.size()));
+}
+
 FailureOr<Value> UnitLowering::lowerAlternateClockSample(
     Operation *expression, Operation *gateExpression, Operation *clock,
     uint64_t depth, uint64_t age, Location location) {
+  llvm::SaveAndRestore sampling(samplingFunctionOperand, true);
+  clock = resolveHistoryClock(clock);
   auto event = dyn_cast<semantic::SVSignalEventControlOp>(clock);
-  auto globalCall = dyn_cast<semantic::SVCallExpressionOp>(clock);
-  bool globalClock =
-      globalCall && isGlobalSampledFunction(globalCall.getCalleeName());
-  if (!event && !globalClock)
+  bool descriptorClock = hasHistoryClockDescriptor(clock);
+  if (!event && !descriptorClock)
     return emitError(location) << "sampled value has no static clock",
            failure();
 
@@ -89,7 +793,7 @@ FailureOr<Value> UnitLowering::lowerAlternateClockSample(
   Operation *clockExpression = nullptr;
   Operation *clockCondition = nullptr;
   semantic::EdgeKind edge = semantic::EdgeKind::Change;
-  StringAttr globalClockPath;
+  StringAttr clockPath;
   bool usesClockingEvent = false;
   if (event) {
     clockChildren = getChildren(event);
@@ -101,13 +805,12 @@ FailureOr<Value> UnitLowering::lowerAlternateClockSample(
     clockCondition = event.getHasIff() ? clockChildren[1] : nullptr;
     edge = event.getEdgeKind();
   } else {
-    globalClockPath =
-        clock->getAttrOfType<StringAttr>(clockingEventPathAttrName);
+    clockPath = clock->getAttrOfType<StringAttr>(clockingEventPathAttrName);
     auto frozenEdge =
         clock->getAttrOfType<semantic::EdgeKindAttr>(clockingEventEdgeAttrName);
     usesClockingEvent = clock->hasAttr(clockingEventMonitorRequiredAttrName) ||
                         clock->hasAttr(clockingEventListAttrName);
-    if (!clock->hasAttr(clockingBlockEventAttrName) || !globalClockPath ||
+    if (!clock->hasAttr(clockingBlockEventAttrName) || !clockPath ||
         !frozenEdge ||
         (!usesClockingEvent && clock->hasAttr(clockingEventHasIffAttrName)))
       return emitError(location)
@@ -116,33 +819,95 @@ FailureOr<Value> UnitLowering::lowerAlternateClockSample(
              failure();
     edge = frozenEdge.getValue();
   }
-  const bool needsObserver = needsSampleClockObserver(event);
-  auto gateNode =
-      gateExpression
-          ? dyn_cast<semantic::SVNamedValueExpressionOp>(gateExpression)
-          : semantic::SVNamedValueExpressionOp{};
-  if (!isAddressableExpression(expression) || (gateExpression && !gateNode)) {
+  auto isPackedCondition = [](Type type) {
+    return type && isa<sim::LogicType, IntegerType>(type);
+  };
+  bool barePackedGate = false;
+  if (gateExpression && getStaticNamedPath(gateExpression)) {
+    FailureOr<Type> gateSemType = queryNormalizedSemanticType(gateExpression);
+    barePackedGate =
+        succeeded(gateSemType) && isPackedCondition(*gateSemType) &&
+        !gateExpression->hasAttr(clockingAccessDirectionAttrName) &&
+        !sim::has<sim::metadata::ClassField>(gateExpression) &&
+        !gateExpression->hasAttr("talos.current_sampled_value");
+  }
+  bool isEventClock = usesClockingEvent;
+  if (event) {
+    SmallVector<Operation *> evChildren = getChildren(event);
+    if (!evChildren.empty()) {
+      FailureOr<Type> evType = queryNormalizedSemanticType(evChildren.front());
+      isEventClock = succeeded(evType) && isa<sim::EventType>(*evType);
+    }
+  }
+  // IEEE 1800-2023 16.9.3: when both a clock iff and a $past gate are present,
+  // evaluate both at the clock edge via a combined observer rather than reading
+  // the gate in Preponed.
+  const bool usesGateObserver =
+      gateExpression &&
+      (!barePackedGate || isEventClock || clockCondition != nullptr ||
+       needsSampleClockObserver(event));
+  const bool needsObserver = needsSampleClockObserver(event) ||
+                             usesGateObserver ||
+                             (isEventClock && clockCondition != nullptr);
+
+  sim::SimObserverBindOp sourceBinding;
+  if (isEvaluatedAtTicks(expression)) {
+    llvm::SaveAndRestore<bool> current(sampleAssertionValues, false);
+    llvm::SaveAndRestore<bool> excluded(sensitivityExcluded, true);
+    FailureOr<Value> observer =
+        bindObserver(expression, /*dynamicDependencies=*/{},
+                     /*includeStaticDependencies=*/false);
+    if (failed(observer))
+      return failure();
+    sourceBinding = observer->getDefiningOp<sim::SimObserverBindOp>();
+    if (!sourceBinding)
+      return emitError(location) << "sampled expression has no evaluator",
+             failure();
+  }
+  // Only the sampler needs the evaluator.
+  llvm::scope_exit eraseBinding([&] {
+    if (sourceBinding)
+      sourceBinding.erase();
+  });
+  std::optional<StaticClockedSubelement> subelement =
+      sourceBinding ? std::nullopt : extractStaticClockedSubelement(expression);
+  bool isSampledDynamic = !sourceBinding && !subelement &&
+                          sim::get<sim::metadata::Observer>(expression) &&
+                          readsDynamicContainerValue(expression) &&
+                          canBindStaticObserver(expression);
+  std::optional<SampledDynamicSource> dynamicSource;
+  if (isSampledDynamic) {
+    FailureOr<SampledDynamicSource> prepared =
+        prepareSampledDynamicSampler(expression);
+    if (failed(prepared))
+      return failure();
+    dynamicSource = std::move(*prepared);
+  }
+  Operation *sourceTarget = subelement ? subelement->root : expression;
+  // The sampler reads a signal of the snapshot itself.
+  bool readsSignal = !isSampledDynamic && !sourceBinding;
+  if (readsSignal && !subelement && !isAddressableExpression(expression)) {
     emitError(location)
         << "clocked sampled values currently require direct named "
-           "packed source and gate signals";
+           "static source signals";
     return failure();
   }
 
-  FailureOr<Value> source = lowerExpression(expression, true);
+  FailureOr<Value> source = readsSignal ? lowerExpression(sourceTarget, true)
+                                        : FailureOr<Value>(Value{});
   FailureOr<Value> watched = failure();
   if (!needsObserver)
-    watched =
-        globalClock
-            ? lowerReferencedValue(clock, globalClockPath.getValue(), true)
-            : lowerExpression(clockExpression, true);
+    watched = descriptorClock
+                  ? lowerReferencedValue(clock, clockPath.getValue(), true)
+                  : lowerExpression(clockExpression, true);
   FailureOr<Value> gate = failure();
   FailureOr<Value> clockQualifier = failure();
-  if (gateExpression)
+  if (gateExpression && !needsObserver)
     gate = lowerExpression(gateExpression, true);
   if (clockCondition && !needsObserver)
     clockQualifier = lowerExpression(clockCondition, true);
-  if (failed(source) || (!needsObserver && failed(watched)) ||
-      (gateExpression && failed(gate)) ||
+  if ((readsSignal && failed(source)) || (!needsObserver && failed(watched)) ||
+      (gateExpression && !needsObserver && failed(gate)) ||
       (clockCondition && !needsObserver && failed(clockQualifier)))
     return failure();
 
@@ -151,19 +916,27 @@ FailureOr<Value> UnitLowering::lowerAlternateClockSample(
       return net.getElementType();
     return getReferenceElementType(reference);
   };
-  Type sourceType = elementType(*source);
-  Type gateType = gateExpression ? elementType(*gate) : Type{};
+  Type sourceType =
+      sourceBinding
+          ? cast<sim::ObserverType>(sourceBinding.getType()).getResultType()
+      : isSampledDynamic
+          ? dynamicSource->type
+          : (subelement ? subelement->leafType : elementType(*source));
+  Type gateType =
+      gateExpression && !needsObserver ? elementType(*gate) : Type{};
   Type clockConditionType =
       clockCondition && !needsObserver ? elementType(*clockQualifier) : Type{};
-  auto isPackedCondition = [](Type type) {
-    return type && isa<sim::LogicType, IntegerType>(type);
-  };
-  if (!sourceType || !sim::getPackedWidth(sourceType) ||
-      (gateExpression && !isPackedCondition(gateType)) ||
+  bool stringHistory = isa_and_nonnull<sim::StringType>(sourceType);
+  if (stringHistory && depth > 1024)
+    return emitError(location) << "string history exceeds 1024 ticks",
+           failure();
+  if (!sourceType ||
+      (!stringHistory && !isClockedSampleSupportedType(sourceType)) ||
+      (gateExpression && !needsObserver && !isPackedCondition(gateType)) ||
       (clockCondition && !needsObserver &&
        !isPackedCondition(clockConditionType))) {
     emitError(location)
-        << "clocked sampled values require packed source storage and "
+        << "clocked sampled values require supported source storage and "
            "packed gate and clock-iff conditions";
     return failure();
   }
@@ -172,18 +945,22 @@ FailureOr<Value> UnitLowering::lowerAlternateClockSample(
     return emitError(location) << "qualified global clock requires a resolved "
                                  "clocking event descriptor",
            failure();
-  DictionaryAttr sourceAttrs = getSignalCapture(*source);
-  DictionaryAttr clockAttrs = needsObserver
-                                  ? DictionaryAttr{}
-                                  : getSampleCapture(function, *watched,
-                                                     usesClockingEvent);
-  DictionaryAttr gateAttrs =
-      gateExpression ? getSignalCapture(*gate) : DictionaryAttr{};
+  DictionaryAttr sourceAttrs =
+      readsSignal ? getSignalCapture(*source) : DictionaryAttr{};
+  DictionaryAttr clockAttrs =
+      needsObserver
+          ? DictionaryAttr{}
+          : getSampleCapture(function, *watched,
+                             usesClockingEvent ||
+                                 isa<sim::EventType>((*watched).getType()));
+  DictionaryAttr gateAttrs = gateExpression && !needsObserver
+                                 ? getSignalCapture(*gate)
+                                 : DictionaryAttr{};
   DictionaryAttr clockConditionAttrs =
       clockCondition && !needsObserver ? getSignalCapture(*clockQualifier)
                                        : DictionaryAttr{};
-  if (!sourceAttrs || (!needsObserver && !clockAttrs) ||
-      (gateExpression && !gateAttrs) ||
+  if ((readsSignal && !sourceAttrs) || (!needsObserver && !clockAttrs) ||
+      (gateExpression && !needsObserver && !gateAttrs) ||
       (clockCondition && !needsObserver && !clockConditionAttrs)) {
     emitError(location)
         << "clocked sampled values require statically descriptor-"
@@ -198,16 +975,30 @@ FailureOr<Value> UnitLowering::lowerAlternateClockSample(
       return failure();
     auto binding = value->getDefiningOp<sim::SimObserverBindOp>();
     if (!binding || llvm::any_of(binding.getValues(), [&](Value capture) {
-          return !getSignalCapture(capture);
+          return !getSampleCapture(function, capture, /*allowEvent=*/true);
         }))
       return emitError(getSemanticLocation(operand))
                  << "sampled clock observer requires statically bound captures",
              failure();
     return binding;
   };
-  sim::SimObserverBindOp primaryBinding, conditionBinding;
+  sim::SimObserverBindOp primaryBinding, conditionBinding, gateBinding;
   if (needsObserver) {
-    FailureOr<sim::SimObserverBindOp> primary = bindClock(clockExpression);
+    FailureOr<sim::SimObserverBindOp> primary = failure();
+    if (event) {
+      primary = bindClock(clockExpression);
+    } else {
+      // The event of a clocking block has no expression to evaluate.
+      FailureOr<Value> handle =
+          lowerReferencedValue(clock, clockPath.getValue(), true);
+      if (failed(handle))
+        return failure();
+      FailureOr<std::pair<Value, Value>> bound =
+          bindClockPrimary(*handle, clock);
+      if (failed(bound))
+        return failure();
+      primary = bound->first.getDefiningOp<sim::SimObserverBindOp>();
+    }
     if (failed(primary))
       return failure();
     primaryBinding = *primary;
@@ -216,6 +1007,12 @@ FailureOr<Value> UnitLowering::lowerAlternateClockSample(
       if (failed(condition))
         return failure();
       conditionBinding = *condition;
+    }
+    if (gateExpression) {
+      FailureOr<sim::SimObserverBindOp> gateObs = bindClock(gateExpression);
+      if (failed(gateObs))
+        return failure();
+      gateBinding = *gateObs;
     }
   }
 
@@ -233,24 +1030,49 @@ FailureOr<Value> UnitLowering::lowerAlternateClockSample(
   // while separate assertion code units referring to the same object should
   // intentionally share one sampler. A gate-only plan and an iff-only plan
   // using the same condition also share: both lower to one edge-iff suspend
-  // and an unconditional update. Only the simultaneous form has a distinct
-  // update gate.
+  // and an unconditional update.
   DictionaryAttr suspendConditionAttrs =
-      clockCondition ? clockConditionAttrs
-                     : (gateExpression ? gateAttrs : DictionaryAttr{});
+      !needsObserver
+          ? (clockCondition ? clockConditionAttrs
+                            : (gateExpression ? gateAttrs : DictionaryAttr{}))
+          : DictionaryAttr{};
   DictionaryAttr updateGateAttrs =
-      (clockCondition || needsObserver) && gateExpression ? gateAttrs
-                                                          : DictionaryAttr{};
-  std::string clockKey =
-      needsObserver
-          ? (Twine(primaryBinding.getEvaluator()) + "|" +
-             (conditionBinding ? Twine(conditionBinding.getEvaluator())
-                               : Twine("true"))).str()
-          : captureKey(clockAttrs);
+      !needsObserver && clockCondition && gateExpression ? gateAttrs
+                                                         : DictionaryAttr{};
+  std::string sourceKey;
+  if (sourceBinding) {
+    // Instances of a module can share an evaluator.
+    sourceKey = ("eval:" + sourceBinding.getEvaluator()).str();
+    for (Value capture : sourceBinding.getCaptures())
+      sourceKey += "," + captureKey(getSampleCapture(function, capture,
+                                                     /*allowEvent=*/true));
+  } else {
+    sourceKey = isSampledDynamic ? "dyn:" + dynamicSource->key
+                                 : captureKey(sourceAttrs);
+  }
+  if (subelement) {
+    sourceKey += "|sub:";
+    for (auto [idx, ord] : llvm::enumerate(subelement->ordinals)) {
+      if (idx)
+        sourceKey += ",";
+      sourceKey += Twine(ord).str();
+    }
+  }
+  std::string clockKey;
+  if (needsObserver) {
+    clockKey =
+        (Twine(primaryBinding.getEvaluator()) + "|" +
+         (conditionBinding ? Twine(conditionBinding.getEvaluator())
+                           : Twine("true")) +
+         "|gate:" +
+         (gateBinding ? Twine(gateBinding.getEvaluator()) : Twine("true")))
+            .str();
+  } else {
+    clockKey = captureKey(clockAttrs);
+  }
   std::string key =
-      (Twine(captureKey(sourceAttrs)) + "|" +
-       Twine(static_cast<uint32_t>(edge)) + "|" + clockKey +
-       "|condition:" +
+      (Twine(sourceKey) + "|" + Twine(static_cast<uint32_t>(edge)) + "|" +
+       clockKey + "|condition:" +
        (suspendConditionAttrs ? Twine(captureKey(suspendConditionAttrs))
                               : Twine("true")) +
        "|gate:" +
@@ -269,25 +1091,56 @@ FailureOr<Value> UnitLowering::lowerAlternateClockSample(
     siteID = stableCodeUnitID((Twine("$clocked_sample|") + key).str());
     alternateClockSamplePlans[key] = {siteID, depth, sourceType};
 
+    sim::SimObserverBindOp effectiveConditionBinding;
+    if (needsObserver) {
+      if (conditionBinding && gateBinding) {
+        FailureOr<sim::SimObserverBindOp> combined =
+            combineConditionObservers(conditionBinding, gateBinding, location);
+        if (failed(combined))
+          return failure();
+        effectiveConditionBinding = *combined;
+      } else if (conditionBinding) {
+        effectiveConditionBinding = conditionBinding;
+      } else if (gateBinding) {
+        effectiveConditionBinding = gateBinding;
+      }
+    }
+
     MLIRContext *context = function.getContext();
     Value processContext = function.getBody().front().getArgument(0);
-    SmallVector<Type> inputs{processContext.getType(), (*source).getType()};
+    SmallVector<Type> inputs{processContext.getType()};
     SmallVector<DictionaryAttr> argumentAttrs{
-        captureMetadata(builder, sim::CaptureKind::Context), sourceAttrs};
+        captureMetadata(builder, sim::CaptureKind::Context)};
+    std::optional<unsigned> sourceArgument;
+    if (sourceBinding) {
+      sourceArgument = inputs.size();
+      for (Value capture : sourceBinding.getCaptures()) {
+        inputs.push_back(capture.getType());
+        argumentAttrs.push_back(
+            getSampleCapture(function, capture, /*allowEvent=*/true));
+      }
+    } else if (readsSignal) {
+      sourceArgument = inputs.size();
+      inputs.push_back((*source).getType());
+      argumentAttrs.push_back(sourceAttrs);
+    }
     auto addObserverInputs = [&](sim::SimObserverBindOp binding) {
       unsigned start = inputs.size();
       for (Value capture : binding.getValues()) {
         inputs.push_back(capture.getType());
-        argumentAttrs.push_back(getSignalCapture(capture));
+        argumentAttrs.push_back(
+            getSampleCapture(function, capture, /*allowEvent=*/true));
       }
       return start;
     };
     unsigned primaryStart = 0, conditionStart = 0;
+    std::optional<unsigned> watchedArgument;
     if (needsObserver) {
       primaryStart = addObserverInputs(primaryBinding);
-      if (conditionBinding)
-        conditionStart = addObserverInputs(conditionBinding);
+      if (effectiveConditionBinding)
+        conditionStart = addObserverInputs(effectiveConditionBinding);
     } else {
+      watchedArgument = inputs.size();
       inputs.push_back((*watched).getType());
       argumentAttrs.push_back(clockAttrs);
     }
@@ -298,7 +1151,7 @@ FailureOr<Value> UnitLowering::lowerAlternateClockSample(
       inputs.push_back((*clockQualifier).getType());
       argumentAttrs.push_back(clockConditionAttrs);
     }
-    if (gateExpression) {
+    if (gateExpression && !needsObserver) {
       gateArgument = inputs.size();
       inputs.push_back((*gate).getType());
       argumentAttrs.push_back(gateAttrs);
@@ -341,58 +1194,69 @@ FailureOr<Value> UnitLowering::lowerAlternateClockSample(
     cf::BranchOp::create(entryBuilder, location, wait);
     OpBuilder waitBuilder = OpBuilder::atBlockEnd(wait);
     Operation *suspend = nullptr;
-    // A gate-only plan can use the edge-iff suspension directly. When both
-    // controls are present, the clock's iff decides whether the event occurs,
-    // while the independent $past gate controls the history update below.
     std::optional<unsigned> suspendConditionArgument =
         clockConditionArgument ? clockConditionArgument : gateArgument;
     if (needsObserver) {
-      // IEEE 1800-2023 9.4.2 (LRM 14690–14699) allows the expression
-      // itself to be the edge primary. Re-evaluate that value on each
-      // re-arm and let the scheduler observe its ordinary dependencies.
+      // IEEE 1800-2023 9.4.2 and 16.9.3: evaluate both the event primary and
+      // any iff/gate qualification at the clock edge, and update history once
+      // per time slot in Postponed.
       auto rebind = [&](sim::SimObserverBindOp binding, unsigned start) {
         auto values =
             entry.getArguments().slice(start, binding.getNumOperands());
-        return sim::SimObserverBindOp::create(
+        auto rebound = sim::SimObserverBindOp::create(
             waitBuilder, location, binding.getResult().getType(),
             binding.getEvaluatorAttr(), values, binding.getCaptureCountAttr());
+        if (::talos::schedule::has<observerEventPrimaryAttrName>(binding))
+          ::talos::schedule::set<observerEventPrimaryAttrName>(
+              rebound, waitBuilder.getUnitAttr());
+        return rebound;
       };
       auto primary = rebind(primaryBinding, primaryStart);
-      SmallVector<Value> resultInputs{entry.getArgument(0)};
-      llvm::append_range(resultInputs, primary.getCaptures());
-      Type watchedType = cast<sim::ObserverType>(primary.getResult().getType())
-                             .getResultType();
-      Value initial = sim::SimCallOp::create(
-                          waitBuilder, location, TypeRange{watchedType},
-                          primary.getEvaluatorAttr(), resultInputs, ArrayAttr{},
-                          ArrayAttr{})
-                          .getResult(0);
+      Value initial;
+      if (::talos::schedule::has<observerEventPrimaryAttrName>(
+              primaryBinding)) {
+        initial = arith::ConstantOp::create(waitBuilder, location,
+                                            waitBuilder.getI1Type(),
+                                            waitBuilder.getBoolAttr(false));
+      } else {
+        SmallVector<Value> resultInputs{entry.getArgument(0)};
+        llvm::append_range(resultInputs, primary.getCaptures());
+        Type watchedType =
+            cast<sim::ObserverType>(primary.getResult().getType())
+                .getResultType();
+        initial = sim::SimCallOp::create(waitBuilder, location,
+                                         TypeRange{watchedType},
+                                         primary.getEvaluatorAttr(),
+                                         resultInputs, ArrayAttr{}, ArrayAttr{})
+                      .getResult(0);
+      }
       SmallVector<Value> observers{primary.getResult(), initial};
-      if (conditionBinding)
+      if (effectiveConditionBinding)
         observers.push_back(
-            rebind(conditionBinding, conditionStart).getResult());
-      suspend = sim::SimSuspendObserveOp::create(
-                    waitBuilder, location, observers,
-                    conditionBinding ? 1 : 0,
-                    ArrayRef<int32_t>{static_cast<int32_t>(edge)},
-                    ArrayRef<int32_t>{conditionBinding ? 0 : -1},
-                    schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{},
-                    sample)
-                    .getOperation();
-    } else if (usesClockingEvent) {
-      // IEEE 1800-2023 16.9.4 (LRM 27142–27145, 27162–27169) makes
-      // global history follow the resolved clock occurrences. The clocking
-      // actor has already evaluated the event expression and its iff.
+            rebind(effectiveConditionBinding, conditionStart).getResult());
+      suspend =
+          sim::SimSuspendObserveOp::create(
+              waitBuilder, location, observers,
+              effectiveConditionBinding ? 1 : 0,
+              ArrayRef<int32_t>{static_cast<int32_t>(edge)},
+              ArrayRef<int32_t>{effectiveConditionBinding ? 0 : -1},
+              schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, sample)
+              .getOperation();
+    } else if (usesClockingEvent ||
+               isa<sim::EventType>(
+                   entry.getArgument(*watchedArgument).getType())) {
+      // The clocking actor already evaluated the event and its iff.
+      // Follow the resolved occurrences (14.10, 16.9.3).
       suspend = sim::SimSuspendEventOp::create(
-                    waitBuilder, location, entry.getArgument(2), ValueRange{},
-                    schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{},
-                    sample)
+                    waitBuilder, location, entry.getArgument(*watchedArgument),
+                    ValueRange{}, schedule::ContinuationSiteAttr{},
+                    sim::EventRegionAttr{}, sample)
                     .getOperation();
     } else if (suspendConditionArgument)
       suspend =
           sim::SimSuspendEdgeIffOp::create(
               waitBuilder, location, static_cast<sim::EdgeKind>(edge),
-              entry.getArgument(2),
+              entry.getArgument(*watchedArgument),
               entry.getArgument(*suspendConditionArgument), ValueRange{},
               schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, sample)
               .getOperation();
@@ -400,24 +1264,74 @@ FailureOr<Value> UnitLowering::lowerAlternateClockSample(
       suspend =
           sim::SimSuspendEdgeOp::create(
               waitBuilder, location, static_cast<sim::EdgeKind>(edge),
-              entry.getArgument(2), ValueRange{},
+              entry.getArgument(*watchedArgument), ValueRange{},
               schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, sample)
               .getOperation();
-    // IEEE 1800-2017 16.9.3 selects samples from strictly prior time steps.
+    // IEEE 1800-2023 16.9.3 selects samples from strictly prior time steps.
     // Updating in Postponed leaves an occurrence in the caller's current slot
-    // invisible during concurrent assertion evaluation in Observed, while the
-    // sampled read below still observes this slot's Preponed snapshot.
-    suspend->setAttr(
-        "resume_region",
-        sim::EventRegionAttr::get(context, sim::EventRegion::Postponed));
+    // invisible during concurrent assertion evaluation in Observed and across
+    // repeated edges in the same slot, while the sampled read below still
+    // observes this slot's Preponed snapshot.
+    // String registers take all their inputs from the Preponed snapshot,
+    // including the previous register contents (16.5.1).
+    if (!stringHistory)
+      suspend->setAttr(
+          "resume_region",
+          sim::EventRegionAttr::get(context, sim::EventRegion::Postponed));
     OpBuilder sampleBuilder = OpBuilder::atBlockEnd(sample);
-    Value currentSample = sim::SimSampledReadOp::create(
-        sampleBuilder, location, sourceType, entry.getArgument(0),
-        entry.getArgument(1));
+    FailureOr<Value> currentSample = failure();
+    if (sourceBinding) {
+      SmallVector<Value> operands{entry.getArgument(0)};
+      llvm::append_range(
+          operands, entry.getArguments().slice(
+                        *sourceArgument, sourceBinding.getCaptures().size()));
+      currentSample =
+          sim::SimCallOp::create(sampleBuilder, location, TypeRange{sourceType},
+                                 sourceBinding.getEvaluatorAttr(), operands,
+                                 ArrayAttr{}, ArrayAttr{})
+              .getResult(0);
+    } else if (isSampledDynamic) {
+      SmallVector<unsigned> dynPath;
+      currentSample = emitClockedSampleRead(
+          sampleBuilder, location, entry.getArgument(0), sourceType,
+          dynamicSource->key, dynamicSource->siteID, /*depth=*/1, /*age=*/0,
+          dynPath, /*strictlyPrior=*/true);
+    } else {
+      Value sampleHandle = entry.getArgument(*sourceArgument);
+      if (subelement) {
+        if (isa<sim::RefType>(sampleHandle.getType())) {
+          sampleHandle = sim::SimRefSubelementOp::create(
+              sampleBuilder, location, sim::RefType::get(context, sourceType),
+              sampleHandle,
+              sampleBuilder.getDenseI64ArrayAttr(subelement->ordinals));
+        } else if (auto net = dyn_cast<sim::NetType>(sampleHandle.getType())) {
+          Type curType = net.getElementType();
+          uint64_t lowBit = 0;
+          for (int64_t ord : subelement->ordinals) {
+            auto sub = sim::getAggregateProvenanceSubelement(curType, ord);
+            if (!sub)
+              return emitError(location)
+                         << "clocked sampled net subelement has no static "
+                            "layout",
+                     failure();
+            lowBit += sub->first;
+            curType = sim::getAggregateElementType(curType, ord);
+          }
+          sampleHandle = sim::SimNetExtractOp::create(
+              sampleBuilder, location, sim::NetType::get(context, sourceType),
+              sampleHandle, sampleBuilder.getI64IntegerAttr(lowBit));
+        }
+      }
+      currentSample =
+          emitPreponedSampleRead(sampleBuilder, location, entry.getArgument(0),
+                                 sampleHandle, sourceType);
+    }
+    if (failed(currentSample))
+      return failure();
     Value gateValue = arith::ConstantOp::create(
         sampleBuilder, location, sampleBuilder.getI1Type(),
         sampleBuilder.getBoolAttr(true));
-    if ((clockCondition || needsObserver) && gateExpression) {
+    if (!needsObserver && clockCondition && gateExpression) {
       Value sampledGate = sim::SimSampledReadOp::create(
           sampleBuilder, location, gateType, entry.getArgument(0),
           entry.getArgument(*gateArgument));
@@ -434,11 +1348,12 @@ FailureOr<Value> UnitLowering::lowerAlternateClockSample(
                                   arith::CmpIPredicate::ne, sampledGate, zero);
       }
     }
-    sim::SimClockedSampleUpdateOp::create(
-        sampleBuilder, location, entry.getArgument(0), currentSample, gateValue,
-        sampleBuilder.getI64IntegerAttr(siteID),
-        sampleBuilder.getI64IntegerAttr(depth));
-    if (needsExpressionHistoryDefault(expression)) {
+    SmallVector<unsigned> updatePath;
+    if (failed(emitClockedSampleUpdate(
+            sampleBuilder, location, entry.getArgument(0), *currentSample,
+            gateValue, key, siteID, depth, updatePath)))
+      return failure();
+    if (!stringHistory && needsExpressionHistoryDefault(expression)) {
       Value valid = arith::ConstantOp::create(sampleBuilder, location,
                                               sampleBuilder.getI1Type(),
                                               sampleBuilder.getBoolAttr(true));
@@ -452,14 +1367,24 @@ FailureOr<Value> UnitLowering::lowerAlternateClockSample(
   }
 
   Value processContext = function.getBody().front().getArgument(0);
-  Value prior =
-      sim::SimClockedSampleReadOp::create(
-          builder, location, sourceType, processContext,
-          builder.getI64IntegerAttr(siteID), builder.getI64IntegerAttr(depth),
-          builder.getI64IntegerAttr(age), builder.getUnitAttr())
-          .getResult();
-  if (!needsExpressionHistoryDefault(expression))
-    return prior;
+  SmallVector<unsigned> readPath;
+  FailureOr<Value> prior = emitClockedSampleRead(
+      builder, location, processContext, sourceType, key, siteID, depth, age,
+      readPath, /*strictlyPrior=*/true);
+  if (failed(prior))
+    return failure();
+  SmallVector<Operation *> created{(*prior).getDefiningOp()};
+  while (!created.empty()) {
+    Operation *read = created.pop_back_val();
+    if (isa<sim::SimClockedSampleReadOp>(read))
+      markInsensitive(read);
+    else
+      for (Value part : read->getOperands())
+        if (Operation *definition = part.getDefiningOp())
+          created.push_back(definition);
+  }
+  if (stringHistory || !needsExpressionHistoryDefault(expression))
+    return *prior;
   Value valid = sim::SimClockedSampleReadOp::create(
       builder, location, builder.getI1Type(), processContext,
       builder.getI64IntegerAttr(historyValidityID(siteID)),
@@ -468,13 +1393,21 @@ FailureOr<Value> UnitLowering::lowerAlternateClockSample(
   Block *missing = addBlock();
   Block *join = addBlock();
   join->addArgument(sourceType, location);
-  cf::CondBranchOp::create(builder, location, valid, join, ValueRange{prior},
+  cf::CondBranchOp::create(builder, location, valid, join, ValueRange{*prior},
                            missing, ValueRange{});
   setCurrent(missing);
   bool savedDefaults = sampleAssertionDefaults;
+  bool savedSampled = sampleAssertionValues;
+  llvm::SaveAndRestore<bool> savedSensitivityExcluded(sensitivityExcluded,
+                                                      true);
   sampleAssertionDefaults = true;
-  FailureOr<Value> initial = lowerSampledValue(expression, location);
+  sampleAssertionValues = false;
+  FailureOr<Value> initial = lowerExpression(expression);
   sampleAssertionDefaults = savedDefaults;
+  sampleAssertionValues = savedSampled;
+  if (failed(initial))
+    return failure();
+  initial = convert(*initial, sourceType, isSignedNode(expression), location);
   if (failed(initial))
     return failure();
   cf::BranchOp::create(builder, location, join, ValueRange{*initial});
@@ -482,83 +1415,174 @@ FailureOr<Value> UnitLowering::lowerAlternateClockSample(
   return join->getArgument(0);
 }
 
+/// The function `name` without the global clock, if it reads a past value.
+static StringRef getHistoryFunction(StringRef name) {
+  name.consume_back("_gclk");
+  return llvm::StringSwitch<StringRef>(name)
+      .Cases({"$past", "$rose", "$fell", "$stable", "$changed"}, name)
+      .Default({});
+}
+
 bool UnitLowering::canLowerClockedHistory(Operation *expression,
                                           Operation *gateExpression,
-                                          Operation *clock, bool callsAllowed) {
+                                          Operation *clock) {
   // The sampler process receives each signal it reads as a descriptor-bound
   // capture of this unit.
-  auto isCapturedSignal = [&](Operation *operand) {
-    auto named = dyn_cast<semantic::SVNamedValueExpressionOp>(operand);
-    if (!named || sim::has<sim::metadata::ClassField>(named) ||
-        named->hasAttr(clockingAccessDirectionAttrName) ||
-        coverageInputs.lookup(named.getReferencedPath()).formal)
+  auto isCapturedClockSignal = [&](Operation *operand, bool allowEvent) {
+    std::optional<StringRef> path = getStaticNamedPath(operand);
+    if (!path || sim::has<sim::metadata::ClassField>(operand) ||
+        operand->hasAttr(clockingAccessDirectionAttrName) ||
+        operand->hasAttr("talos.current_sampled_value") ||
+        coverageInputs.lookup(*path).formal)
       return false;
     Value bound;
-    if (auto node = named->getAttrOfType<IntegerAttr>("node_id"))
+    if (auto node = operand->getAttrOfType<IntegerAttr>("node_id"))
       bound = nodeLvalues.lookup(node.getValue().getZExtValue());
     if (!bound)
-      bound = lvalues.lookup(named.getReferencedPath());
-    return bound && getSignalCapture(bound);
+      bound = lvalues.lookup(*path);
+    if (!bound)
+      bound = values.lookup(*path);
+    return bound && getSampleCapture(function, bound, allowEvent) &&
+           !currentValueReferences.contains(bound);
+  };
+  auto isCapturedSignal = [&](Operation *operand) {
+    return isCapturedClockSignal(operand, /*allowEvent=*/false);
+  };
+  auto isBarePackedCondition = [&](Operation *operand) {
+    if (!isCapturedSignal(operand))
+      return false;
+    FailureOr<Type> type = queryNormalizedSemanticType(operand);
+    return succeeded(type) && isa<sim::LogicType, IntegerType>(*type);
   };
   // The sampler waits for the resolved clock occurrence, including a
-  // computed explicit event or an iff-qualified global clock.
-  auto globalCall = dyn_cast_or_null<semantic::SVCallExpressionOp>(clock);
-  if (!globalCall || !isGlobalSampledFunction(globalCall.getCalleeName())) {
+  // computed explicit event, a general gate expression, or an iff-qualified
+  // global clock.
+  clock = resolveHistoryClock(clock);
+  if (hasHistoryClockDescriptor(clock)) {
+    if (gateExpression && !isBarePackedCondition(gateExpression) &&
+        !canBindStaticObserver(gateExpression))
+      return false;
+  } else {
     auto event = dyn_cast_or_null<semantic::SVSignalEventControlOp>(clock);
     if (!event)
       return false;
     SmallVector<Operation *> clockChildren = getChildren(event);
-    if (clockChildren.size() != (event.getHasIff() ? 2u : 1u) ||
-        (!needsSampleClockObserver(event) &&
-         !llvm::all_of(clockChildren, isCapturedSignal)))
+    if (clockChildren.size() != (event.getHasIff() ? 2u : 1u))
       return false;
+    if (clockChildren.front()->hasAttr(clockingBlockEventAttrName) ||
+        clockChildren.front()->hasAttr(
+            "virtual_interface_clocking_block_event"))
+      return false;
+    FailureOr<Type> primaryType =
+        queryNormalizedSemanticType(clockChildren.front());
+    bool isEventClock =
+        succeeded(primaryType) && isa<sim::EventType>(*primaryType);
+    bool bareGate = gateExpression && isBarePackedCondition(gateExpression);
+    bool needsObs =
+        needsSampleClockObserver(event) ||
+        (gateExpression && (!bareGate || isEventClock || event.getHasIff())) ||
+        (isEventClock && event.getHasIff());
+    if (!needsObs) {
+      if (!isCapturedClockSignal(clockChildren.front(),
+                                 /*allowEvent=*/isEventClock))
+        return false;
+      if (event.getHasIff() && !isCapturedSignal(clockChildren[1]))
+        return false;
+    } else {
+      if (!llvm::all_of(clockChildren, [&](Operation *child) {
+            return canBindStaticObserver(child);
+          }))
+        return false;
+      if (gateExpression && !canBindStaticObserver(gateExpression))
+        return false;
+    }
   }
-  // It records whole packed variables, so every static variable must be
-  // read whole before any selection. Constants and automatic variables read
-  // their current values.
-  auto isPacked = [&](Operation *operand) {
-    FailureOr<Type> type = queryNormalizedSemanticType(operand);
-    return succeeded(type) && sim::getPackedWidth(*type).has_value();
-  };
+  if (isEvaluatedAtTicks(expression)) {
+    FailureOr<Type> type = queryNormalizedSemanticType(expression);
+    return succeeded(type) && isClockedSampleSupportedType(*type) &&
+           canBindStaticObserver(expression);
+  }
   auto isSampledVariable = [&](Operation *operand) {
-    return isCapturedSignal(operand) && isPacked(operand);
+    if (!isCapturedSignal(operand))
+      return false;
+    FailureOr<Type> type = queryNormalizedSemanticType(operand);
+    return succeeded(type) &&
+           (isClockedSampleSupportedType(*type) || isa<sim::StringType>(*type));
   };
-  if (gateExpression && !isSampledVariable(gateExpression))
-    return false;
   auto isHistoryOperand = [&](Operation *nested) {
-    if (auto named = dyn_cast<semantic::SVNamedValueExpressionOp>(nested))
-      return sim::has<sim::metadata::SampleDefaultCurrent>(named) ||
-             isSampledVariable(named);
+    if (getStaticNamedPath(nested))
+      return sim::has<sim::metadata::SampleDefaultCurrent>(nested) ||
+             isSampledVariable(nested);
     if (auto member = dyn_cast<semantic::SVMemberAccessExpressionOp>(nested)) {
       SmallVector<Operation *> children = getChildren(member);
-      return children.size() == 1 && isPacked(children.front());
+      if (children.size() != 1)
+        return false;
+      FailureOr<Type> baseType = queryNormalizedSemanticType(children.front());
+      return succeeded(baseType) &&
+             (sim::getPackedWidth(*baseType).has_value() ||
+              isa<sim::UnpackedStructType>(*baseType));
     }
-    // A call evaluates on past operands. A caller that lowers expression1
-    // twice admits only pure bit-vector functions (20.9).
+    // Evaluate the expression on the clocked values of its arguments
+    // (16.5.1). Math functions (20.8), conversions and reductions need no
+    // state of their own, even if the call is skipped or repeated.
     if (auto call = dyn_cast<semantic::SVCallExpressionOp>(nested)) {
+      if (call.getIsBuiltinMethod()) {
+        StringRef callee = call.getCalleeName();
+        return isEnumIterationMethod(callee) || callee == "sum" ||
+               callee == "product" || callee == "and" || callee == "or" ||
+               callee == "xor";
+      }
       if (!call.getIsSystemCall())
-        return callsAllowed;
+        return sim::has<sim::metadata::RepeatableCall>(call);
       StringRef callee = call.getCalleeName();
-      return callee == "$signed" || callee == "$unsigned" ||
+      return isRealMath(callee) || isRealConversion(callee) ||
+             callee == "$clog2" || callee == "$sampled" ||
+             callee == "$signed" || callee == "$unsigned" ||
              callee == "$countones" || callee == "$countbits" ||
              callee == "$onehot" || callee == "$onehot0" ||
              callee == "$isunknown";
     }
-    return isa<semantic::SVIntegerLiteralOp,
-               semantic::SVUnbasedUnsizedIntegerLiteralOp,
-               semantic::SVUnaryExpressionOp, semantic::SVBinaryExpressionOp,
-               semantic::SVConditionalExpressionOp,
-               semantic::SVInsideExpressionOp,
-               semantic::SVValueRangeExpressionOp,
-               semantic::SVConcatenationExpressionOp,
-               semantic::SVReplicationExpressionOp,
-               semantic::SVElementSelectExpressionOp,
-               semantic::SVRangeSelectExpressionOp,
-               semantic::SVConversionExpressionOp>(nested);
+    return isa<
+        semantic::SVIntegerLiteralOp,
+        semantic::SVUnbasedUnsizedIntegerLiteralOp, semantic::SVRealLiteralOp,
+        semantic::SVTimeLiteralOp, semantic::SVUnaryExpressionOp,
+        semantic::SVBinaryExpressionOp, semantic::SVConditionalExpressionOp,
+        semantic::SVInsideExpressionOp, semantic::SVValueRangeExpressionOp,
+        semantic::SVConcatenationExpressionOp,
+        semantic::SVReplicationExpressionOp,
+        semantic::SVStreamingConcatenationExpressionOp,
+        semantic::SVElementSelectExpressionOp,
+        semantic::SVRangeSelectExpressionOp,
+        semantic::SVConversionExpressionOp>(nested);
+  };
+  // The history of a history on the same clock is the history of the inner
+  // argument that many ticks earlier (16.9.3). A gate of either one would
+  // count other ticks.
+  auto isNestedHistory = [&](Operation *nested) {
+    auto call = dyn_cast<semantic::SVCallExpressionOp>(nested);
+    if (gateExpression || !call || !call.getIsSystemCall() ||
+        isGlobalPastSampledFunction(call.getCalleeName()))
+      return false;
+    StringRef history = getHistoryFunction(call.getCalleeName());
+    if (history.empty() ||
+        call.getArgumentCount() > (history == "$past" ? 2 : 1))
+      return false;
+    SmallVector<Operation *> children = getChildren(call);
+    Operation *inferred = children.size() == call.getArgumentCount() + 1
+                              ? children.back()
+                              : activeSampledClock;
+    return isSameSignalEdge(resolveHistoryClock(inferred), clock) &&
+           canLowerClockedHistory(children.front(), /*gateExpression=*/nullptr,
+                                  clock);
   };
   return !expression
               ->walk<WalkOrder::PreOrder>([&](Operation *nested) {
-                if (getConstantSpelling(nested))
+                if (isConstCast(nested) || getConstantSpelling(nested) ||
+                    extractStaticClockedSubelement(nested) ||
+                    (sim::get<sim::metadata::Observer>(nested) &&
+                     readsDynamicContainerValue(nested) &&
+                     canBindStaticObserver(nested)) ||
+                    isNestedHistory(nested))
                   return WalkResult::skip();
                 return isHistoryOperand(nested) ? WalkResult::advance()
                                                 : WalkResult::interrupt();
@@ -571,9 +1595,13 @@ FailureOr<Value> UnitLowering::lowerClockedHistory(Operation *expression,
                                                    Operation *clock,
                                                    uint64_t depth, uint64_t age,
                                                    Location location) {
+  if (isEvaluatedAtTicks(expression))
+    return lowerAlternateClockSample(expression, gateExpression, clock, depth,
+                                     age, location);
   std::optional<ClockedHistoryRead> saved = clockedHistoryRead;
   clockedHistoryRead = ClockedHistoryRead{clock, gateExpression, depth, age};
-  FailureOr<Value> past = lowerSampledValue(expression, location);
+  FailureOr<Value> past =
+      lowerSampledValue(expression, location, /*allowString=*/true);
   clockedHistoryRead = saved;
   return past;
 }
@@ -596,6 +1624,7 @@ FailureOr<Value> UnitLowering::lowerSampledValue(Operation *expression,
   // the expression itself need not denote storage. Reuse assertion rvalue
   // lowering so packed selections sample their base and selector correctly.
   // Restore the caller's mode before lowering surrounding procedural work.
+  llvm::SaveAndRestore sampling(samplingFunctionOperand, true);
   bool savedSampleAssertionValues = sampleAssertionValues;
   sampleAssertionValues = !sampleAssertionDefaults;
   FailureOr<Value> sampled = lowerExpression(expression);
@@ -750,14 +1779,6 @@ UnitLowering::lowerUserSystemTask(semantic::SVCallExpressionOp op) {
   return arith::ConstantOp::create(builder, location, builder.getI1Type(),
                                    builder.getBoolAttr(false))
       .getResult();
-}
-
-/// The function `name` without the global clock, if it reads a past value.
-static StringRef getHistoryFunction(StringRef name) {
-  name.consume_back("_gclk");
-  return llvm::StringSwitch<StringRef>(name)
-      .Cases({"$past", "$rose", "$fell", "$stable", "$changed"}, name)
-      .Default({});
 }
 
 FailureOr<Value>
@@ -1292,13 +2313,7 @@ UnitLowering::lowerSystemCallBody(semantic::SVCallExpressionOp op) {
     return convertResult(multiple);
   }
 
-  bool realConversion =
-      llvm::StringSwitch<bool>(name)
-          .Cases({"$itor", "$rtoi", "$bitstoreal", "$realtobits",
-                  "$bitstoshortreal", "$shortrealtobits"},
-                 true)
-          .Default(false);
-  if (realConversion)
+  if (isRealConversion(name))
     return lowerRealConversionSystemCall(op);
 
   if (name == "$urandom" || name == "$srandom") {
@@ -1749,6 +2764,11 @@ UnitLowering::lowerSystemCallBody(semantic::SVCallExpressionOp op) {
   bool globalPastFunction = isGlobalPastSampledFunction(name);
   StringRef historyName = getHistoryFunction(name);
   if (!historyName.empty()) {
+    Operation *resolvedClock = nullptr;
+    if (!globalPastFunction && children.size() == op.getArgumentCount() + 1 &&
+        isa<semantic::SVSignalEventControlOp, semantic::SVEventListControlOp>(
+            children.back()))
+      resolvedClock = children.pop_back_val();
     size_t maximum = globalPastFunction ? 1 : historyName == "$past" ? 4 : 2;
     if (children.empty() || children.size() > maximum) {
       emitError(location) << name << " requires "
@@ -1767,7 +2787,7 @@ UnitLowering::lowerSystemCallBody(semantic::SVCallExpressionOp op) {
       return convertResult(
           constant(builder.getI1Type(), historyName == "$stable"));
     }
-    if (sampledTick && sampleAssertionValues &&
+    if (sampledTick && sampleAssertionValues && !clockedHistoryRead &&
         !conditionalAssertionEvaluation) {
       if (Value result = sampledTick->results.lookup(op))
         return result;
@@ -1826,21 +2846,28 @@ UnitLowering::lowerSystemCallBody(semantic::SVCallExpressionOp op) {
     // variables evaluates only what its live attempts reach, so that holds for
     // it too. Automatic variables keep their current values (16.5.1).
     Operation *historyClock = nullptr;
-    if ((!sampleAssertionValues || conditionalAssertionEvaluation ||
+    // The evaluator of a sampled expression runs at the ticks of another clock
+    // or in every time step.
+    if (!clockedHistoryRead &&
+        (!sampleAssertionValues || resolvedClock != nullptr ||
+         function.getEntryKind() == sim::EntryKind::Observer ||
+         conditionalAssertionEvaluation || gateExpression != nullptr ||
          needsSampleClockObserver(explicitEvent)) &&
         !globalPastFunction) {
       Operation *clock =
-          clockArgument ? explicitEvent.getOperation() : activeSampledClock;
-      auto inferredEvent =
-          dyn_cast_or_null<semantic::SVSignalEventControlOp>(clock);
-      // An inferred computed event may depend on the caller's activation.
-      // Its per-evaluation history cannot be made a static sampler capture.
-      if ((clockArgument || !hasComputedOperand(inferredEvent)) &&
-          canLowerClockedHistory(children.front(), gateExpression, clock,
-                                 /*callsAllowed=*/historyName == "$past")) {
+          clockArgument ? explicitEvent.getOperation()
+                        : (resolvedClock ? resolvedClock : activeSampledClock);
+      auto inferredEvent = dyn_cast_or_null<semantic::SVSignalEventControlOp>(
+          resolveHistoryClock(clock));
+      // An inferred computed event from activeSampledClock (without a
+      // frontend-resolved clock) may depend on the caller's activation.
+      if ((clockArgument || resolvedClock ||
+           !hasComputedOperand(inferredEvent)) &&
+          canLowerClockedHistory(children.front(), gateExpression, clock)) {
         // The history of the evaluations would miss each tick at which the
         // procedure does not evaluate the call (IEEE 1800-2023 16.9.3).
-        if (!clockArgument && needsSampleClockObserver(inferredEvent)) {
+        if (!clockArgument && !resolvedClock &&
+            needsSampleClockObserver(inferredEvent)) {
           emitError(location)
               << historyName
               << " with an inferred clock that has a real iff condition is "
@@ -1852,7 +2879,7 @@ UnitLowering::lowerSystemCallBody(semantic::SVCallExpressionOp op) {
     }
 
     bool alternateClock = globalPastFunction;
-    if (clockArgument && !historyClock) {
+    if (clockArgument && !historyClock && !clockedHistoryRead) {
       SmallVector<Operation *> explicitChildren =
           explicitEvent ? getChildren(explicitEvent)
                         : SmallVector<Operation *>{};
@@ -1929,14 +2956,37 @@ UnitLowering::lowerSystemCallBody(semantic::SVCallExpressionOp op) {
     if (alternateClock && !historyClock) {
       Operation *sampleClock =
           globalPastFunction ? op.getOperation() : explicitEvent.getOperation();
-      if (canLowerClockedHistory(children.front(), gateExpression, sampleClock,
-                                 /*callsAllowed=*/historyName == "$past"))
+      if (canLowerClockedHistory(children.front(), gateExpression, sampleClock))
         historyClock = sampleClock;
     }
 
     FailureOr<Value> current = failure();
     Value previous;
-    if (historyClock) {
+    if (clockedHistoryRead) {
+      // A history of this history: canLowerClockedHistory has checked that
+      // both count the same ticks.
+      const ClockedHistoryRead outer = *clockedHistoryRead;
+      auto readEarlier = [&](uint64_t ticks) {
+        return lowerClockedHistory(children.front(), /*gateExpression=*/nullptr,
+                                   outer.clock, outer.depth + ticks,
+                                   outer.age + ticks, location);
+      };
+      FailureOr<Value> past = readEarlier(depth);
+      if (failed(past))
+        return failure();
+      if (historyName == "$past")
+        return convertResult(*past);
+      previous = *past;
+      current = readEarlier(0);
+      if (failed(current))
+        return failure();
+      if (isa<FloatType>(previous.getType()) &&
+          (historyName == "$rose" || historyName == "$fell")) {
+        emitError(getSemanticLocation(children.front()))
+            << historyName << " requires an integral expression";
+        return failure();
+      }
+    } else if (historyClock) {
       if (historyName == "$past") {
         FailureOr<Value> past =
             lowerClockedHistory(children.front(), gateExpression, historyClock,
@@ -1947,6 +2997,12 @@ UnitLowering::lowerSystemCallBody(semantic::SVCallExpressionOp op) {
       current = sampledValue(children.front());
       if (failed(current))
         return failure();
+      if (isa<FloatType>((*current).getType()) &&
+          (historyName == "$rose" || historyName == "$fell")) {
+        emitError(getSemanticLocation(children.front()))
+            << historyName << " requires an integral expression";
+        return failure();
+      }
       FailureOr<Value> prior = lowerClockedHistory(
           children.front(), nullptr, historyClock, 1, 0, location);
       if (failed(prior))
@@ -1969,6 +3025,12 @@ UnitLowering::lowerSystemCallBody(semantic::SVCallExpressionOp op) {
         return failure();
       previous = *prior;
     } else {
+      if (!sampleAssertionValues &&
+          isConditionallyEvaluatedInProcedure(op, activeSampledClock)) {
+        emitError(location) << "unsupported operand of '" << name
+                            << "' in a conditional statement";
+        return failure();
+      }
       current = sampledValue(children.front());
       if (failed(current))
         return failure();
@@ -2760,11 +3822,7 @@ UnitLowering::lowerSystemCallBody(semantic::SVCallExpressionOp op) {
     return convertResult(result);
   }
 
-  bool enumIterationMethod =
-      llvm::StringSwitch<bool>(name)
-          .Cases({"first", "last", "next", "prev", "num"}, true)
-          .Default(false);
-  if (enumIterationMethod) {
+  if (isEnumIterationMethod(name)) {
     bool takesCount = name == "next" || name == "prev";
     if ((takesCount && (children.empty() || children.size() > 2)) ||
         (!takesCount && children.size() != 1)) {
@@ -2878,15 +3936,7 @@ UnitLowering::lowerSystemCallBody(semantic::SVCallExpressionOp op) {
   }
 
   // The whole of IEEE 1800-2017 Table 20-4.
-  bool realMath =
-      llvm::StringSwitch<bool>(name)
-          .Cases({"$ceil",  "$floor", "$sqrt",  "$exp",  "$ln",   "$log10",
-                  "$pow",   "$atan2", "$hypot", "$sin",  "$cos",  "$tan",
-                  "$asin",  "$acos",  "$atan",  "$sinh", "$cosh", "$tanh",
-                  "$asinh", "$acosh", "$atanh"},
-                 true)
-          .Default(false);
-  if (realMath)
+  if (isRealMath(name))
     return lowerRealMathSystemCall(op);
 
   bool arrayQuery =

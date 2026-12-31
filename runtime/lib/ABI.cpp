@@ -2150,6 +2150,8 @@ ABI_FUNCTION(talos_rt_v1_scheduler_event_replace_after,
              void (*)(talos_rt_context *, uint64_t, uint32_t, uint64_t));
 ABI_FUNCTION(talos_rt_v1_scheduler_event_triggered,
              uint32_t (*)(talos_rt_context *, uint64_t));
+ABI_FUNCTION(talos_rt_v1_time_step_notify,
+             talos_rt_status (*)(talos_rt_context *, uint64_t, uint32_t));
 ABI_FUNCTION(talos_rt_v1_clocking_output_track,
              talos_rt_status (*)(talos_rt_context *, uint64_t, uint64_t,
                                  uint32_t));
