@@ -108,11 +108,10 @@ struct PreparedCaptures {
   // starts, and the other arguments of these subroutines. The subroutine uses
   // their static variables (IEEE 1800-2023 6.21, 13.3.1, 13.4.2).
   llvm::DenseSet<mlir::Operation *> sharedFormals;
-  // Static function output formals that are not named outside the function but
-  // may retain a value left by a prior call because the body does not
-  // definitely overwrite the whole formal before reading or returning it
-  // (IEEE 1800-2023 6.21, 13.4.2, 13.5).
-  llvm::DenseSet<mlir::Operation *> retainedOutputFormals;
+  // The other arguments of static functions that a call can read, or copy out
+  // at its return, with the value that an earlier or nested call left in them
+  // (IEEE 1800-2023 6.21, 13.4.2).
+  llvm::DenseSet<mlir::Operation *> retainedFormals;
   // For each code unit that writes such an argument where other code can
   // observe it, itself or in a function it calls, one of these arguments.
   llvm::DenseMap<mlir::Operation *, mlir::Operation *> observedArguments;

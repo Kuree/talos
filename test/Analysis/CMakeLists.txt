@@ -24,6 +24,7 @@ add_mlir_library(TalosAnalysisTestPasses
   SimulationScheduleAnalysisTestPass.cpp
   SimulationVPIAnalysisTestPass.cpp
   StaticSpecializationAnalysisTestPass.cpp
+  SourceAssignmentAnalysisTestPass.cpp
   StateDomainTestPass.cpp
   StorageWriteAnalysisTestPass.cpp
   TaskActivationAnalysisTestPass.cpp
@@ -42,6 +43,7 @@ add_mlir_library(TalosAnalysisTestPasses
   LINK_COMPONENTS Core TargetParser
   LINK_LIBS PUBLIC
   TalosCoverage
+  TalosIR
   TalosSimulationAnalysis
   TalosScheduleTransforms
   TalosSimulationIR

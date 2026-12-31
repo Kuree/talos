@@ -54,6 +54,7 @@ add_mlir_library(TalosSimulationAnalysis
   SimulationVPIAnalysis.cpp
   StaticSpecializationAnalysis.cpp
   SSAValueAnalysis.cpp
+  SourceAssignmentAnalysis.cpp
   SourceMemoryAnalysis.cpp
   StateDomainAnalysis.cpp
   KnownVersioningAnalysis.cpp
@@ -71,6 +72,7 @@ add_mlir_library(TalosSimulationAnalysis
   LINK_LIBS PUBLIC
   TalosSimulationIR
   TalosScheduleIR
+  TalosIR
   TalosNativeIR
   TalosTransforms
   MLIRAnalysis

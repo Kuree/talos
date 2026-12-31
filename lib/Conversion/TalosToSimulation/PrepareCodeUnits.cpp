@@ -835,11 +835,10 @@ void DesignPreparation::materializeCodeUnits() {
           bool shared = !directTask &&
                         preparedCaptures.sharedFormals.contains(formal) &&
                         !alreadyCaptured;
-          bool retainedOutput =
-              !directTask &&
-              preparedCaptures.retainedOutputFormals.contains(formal) &&
-              !alreadyCaptured;
-          if ((reflectsFormals || shared || retainedOutput) &&
+          bool retained = !directTask &&
+                          preparedCaptures.retainedFormals.contains(formal) &&
+                          !alreadyCaptured;
+          if ((reflectsFormals || shared || retained) &&
               isStaticFormal(formal)) {
             auto storage = descriptors.find(getHierarchyName(formal));
             if (storage != descriptors.end() &&

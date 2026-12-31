@@ -4,19 +4,44 @@
 
 #include "Detail.h"
 
+#include "talos/Analysis/SourceAssignmentAnalysis.h"
 #include "talos/Dialect/ForeachLoopMetadata.h"
 
 #include "llvm/ADT/EquivalenceClasses.h"
+#include "llvm/ADT/GraphTraits.h"
+#include "llvm/ADT/SCCIterator.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallSet.h"
 #include "llvm/ADT/TypeSwitch.h"
+#include "llvm/Support/Allocator.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <functional>
+#include <limits>
 #include <optional>
 
 using namespace mlir;
+
+namespace {
+/// A code unit and those that it may call.
+struct CallNode {
+  Operation *unit = nullptr;
+  SmallVector<CallNode *> callees;
+};
+} // namespace
+
+template <> struct llvm::GraphTraits<CallNode *> {
+  using NodeRef = CallNode *;
+  using ChildIteratorType = SmallVectorImpl<CallNode *>::iterator;
+  static NodeRef getEntryNode(CallNode *node) { return node; }
+  static ChildIteratorType child_begin(NodeRef node) {
+    return node->callees.begin();
+  }
+  static ChildIteratorType child_end(NodeRef node) {
+    return node->callees.end();
+  }
+};
 
 namespace talos::simlowering {
 
@@ -261,78 +286,6 @@ static bool isWriteOnlyReferenceUse(
            isStorageBaseUse(children[destinationIndex], reference);
   }
   return false;
-}
-
-/// Whether `subroutine`'s top-level straight-line body unconditionally assigns
-/// the whole `formal` before any read of `formal` or exit, with no later call
-/// that could re-enter `subroutine` (IEEE 1800-2023 6.21, 13.4.2, 13.5).
-static bool alwaysWholeAssignsOutput(Operation *subroutine, Operation *formal) {
-  StringRef formalPath = getHierarchyName(formal);
-  auto referencesFormalOrCalls = [&](Operation *root) {
-    bool found = false;
-    root->walk([&](Operation *op) {
-      if (auto binding = getBindingReference(op);
-          binding && binding->path == formalPath) {
-        found = true;
-        return WalkResult::interrupt();
-      }
-      if (auto path = op->getAttrOfType<StringAttr>("referenced_path");
-          path && path.getValue() == formalPath) {
-        found = true;
-        return WalkResult::interrupt();
-      }
-      if (auto call = dyn_cast<semantic::SVCallExpressionOp>(op);
-          call && (!call.getIsSystemCall() ||
-                   sim::has<sim::metadata::Randomize>(call))) {
-        found = true;
-        return WalkResult::interrupt();
-      }
-      if (isa<semantic::SVNewClassExpressionOp,
-              semantic::SVNewCovergroupExpressionOp>(op)) {
-        found = true;
-        return WalkResult::interrupt();
-      }
-      return WalkResult::advance();
-    });
-    return found;
-  };
-  bool assigned = false;
-  std::function<bool(Operation *)> visit = [&](Operation *stmt) -> bool {
-    if (isa<SymbolOpInterface, semantic::SVEmptyStatementOp>(stmt))
-      return true;
-    if (isa<semantic::SVStatementListOp>(stmt))
-      return llvm::all_of(getChildren(stmt), visit);
-    if (auto block = dyn_cast<semantic::SVBlockStatementOp>(stmt);
-        block &&
-        block.getBlockKind() == semantic::SVStatementBlockKind::Sequential)
-      return llvm::all_of(getChildren(stmt), visit);
-    if (auto exprStmt = dyn_cast<semantic::SVExpressionStatementOp>(stmt)) {
-      SmallVector<Operation *> children = getChildren(exprStmt);
-      if (children.size() == 1) {
-        if (auto assign =
-                dyn_cast<semantic::SVAssignmentExpressionOp>(children.front());
-            assign &&
-            assign.getAssignmentKind() == semantic::SVAssignmentKind::Blocking &&
-            !assign.getOperatorKind() && !assign.getHasTimingControl()) {
-          SmallVector<Operation *> operands = getChildren(assign);
-          if (operands.size() == 2) {
-            if (auto lhs =
-                    dyn_cast<semantic::SVNamedValueExpressionOp>(operands[0]);
-                lhs && lhs.getReferencedPath() == formalPath &&
-                !referencesFormalOrCalls(operands[1])) {
-              assigned = true;
-              return true;
-            }
-          }
-        }
-      }
-    }
-    return false;
-  };
-  for (Operation *child : getChildren(subroutine))
-    if (!visit(child))
-      return false;
-  return assigned;
 }
 
 static bool isWrittenReferenceUse(Operation *reference) {
@@ -611,6 +564,170 @@ static bool copiesOut(Operation *formal) {
          direction == semantic::SVArgumentDirection::InOut;
 }
 
+/// Those of `roots`, and the units that they call, that a call can enter again
+/// before it returns.
+static llvm::DenseSet<Operation *> findRecursiveUnits(
+    ArrayRef<Operation *> roots,
+    const llvm::DenseMap<Operation *, SmallVector<Operation *>> &callEdges,
+    ArrayRef<std::pair<Operation *, Operation *>> overrides,
+    const llvm::DenseSet<Operation *> &mayRunForeignCode,
+    ArrayRef<PreparedUnit> units) {
+  llvm::SpecificBumpPtrAllocator<CallNode> allocator;
+  llvm::DenseMap<Operation *, CallNode *> nodes;
+  auto getNode = [&](Operation *unit) {
+    CallNode *&node = nodes[unit];
+    if (!node)
+      node = new (allocator.Allocate()) CallNode{unit, {}};
+    return node;
+  };
+  for (const auto &edge : callEdges) {
+    CallNode *caller = getNode(edge.first);
+    for (Operation *callee : edge.second)
+      caller->callees.push_back(getNode(callee));
+  }
+  // A call of a virtual method may run one that overrides it (8.20).
+  for (auto [method, overridden] : overrides)
+    getNode(overridden)->callees.push_back(getNode(method));
+  // Foreign code may call each exported subroutine (35.7).
+  CallNode foreign, entry;
+  for (const PreparedUnit &unit : units)
+    if (unit.source->hasAttr("dpi_export_c_identifier"))
+      foreign.callees.push_back(getNode(unit.source));
+  for (Operation *unit : mayRunForeignCode)
+    getNode(unit)->callees.push_back(&foreign);
+  for (Operation *root : roots)
+    entry.callees.push_back(getNode(root));
+  llvm::DenseSet<Operation *> recursive;
+  for (auto cycle = llvm::scc_begin(&entry); !cycle.isAtEnd(); ++cycle)
+    if (cycle.hasCycle())
+      for (CallNode *node : *cycle)
+        recursive.insert(node->unit);
+  return recursive;
+}
+
+/// The truth value of a condition that elaboration folded (IEEE
+/// 1800-2023 12.4).
+static std::optional<bool> getConstantTruth(Operation *condition) {
+  std::optional<StringRef> spelling = getConstantSpelling(condition);
+  auto type = condition->getAttrOfType<TypeAttr>("semantic_type");
+  std::optional<uint64_t> width =
+      spelling && type ? getSemanticPackedWidth(type.getValue()) : std::nullopt;
+  if (!width || *width > std::numeric_limits<unsigned>::max())
+    return std::nullopt;
+  FailureOr<ParsedConstant> parsed = parseSVInteger(
+      *spelling, unsigned(*width), getSemanticLocation(condition));
+  if (failed(parsed))
+    return std::nullopt;
+  return !(parsed->value & ~parsed->unknown).isZero();
+}
+
+/// Adds to `retained` the arguments of the static function `subroutine` that
+/// can still have the value that an earlier call left in them where the body
+/// reads them or the return copies them out: an output that some path does not
+/// write, and with `recursive`, for a function that can call itself, also any
+/// other argument named after that call (IEEE 1800-2023 6.21, 13.4.2).
+static void
+collectRetainedFormals(Operation *subroutine, bool recursive,
+                       llvm::function_ref<bool(Operation *)> isWriteOnly,
+                       llvm::DenseSet<Operation *> &retained) {
+  using Analysis = analysis::SourceAssignmentAnalysis;
+  SmallVector<Operation *> formals;
+  SmallVector<Analysis::Variable> variables;
+  llvm::StringMap<unsigned> numbers;
+  bool hasOutput = false;
+  for (Operation *formal : getChildren(subroutine)) {
+    if (!isStaticFormal(formal))
+      continue;
+    auto direction =
+        cast<semantic::SVFormalArgumentSymbolOp>(formal).getDirection();
+    bool isOutput = direction == semantic::SVArgumentDirection::Out;
+    hasOutput |= isOutput;
+    numbers.try_emplace(getHierarchyName(formal), formals.size());
+    formals.push_back(formal);
+    Analysis::Variable &variable = variables.emplace_back();
+    variable.assignedAtEntry = !isOutput;
+    variable.neededAtReturn = copiesOut(formal);
+    if (std::optional<Type> type = queryNormalizedSemanticType(formal))
+      if (auto width = sim::getElementStorageSpan(*type); width && *width)
+        variable.width = *width;
+  }
+  if (!hasOutput && (!recursive || formals.empty()))
+    return;
+
+  SmallVector<Analysis::Access> accesses;
+  llvm::DenseSet<Operation *> reentries;
+  subroutine->walk<WalkOrder::PreOrder>([&](Operation *op) {
+    // A default is evaluated by the call that omits the argument (13.5.3), and
+    // a query of a fixed size evaluates nothing (20.6.2).
+    if (isa<semantic::SVFormalArgumentSymbolOp>(op) ||
+        isConstantSizeQueryCall(op))
+      return WalkResult::skip();
+    if (recursive) {
+      auto call = dyn_cast<semantic::SVCallExpressionOp>(op);
+      if (isa<semantic::SVNewClassExpressionOp,
+              semantic::SVNewCovergroupExpressionOp>(op) ||
+          (call && (!call.getIsSystemCall() || call.getIsUserSystemTask() ||
+                    sim::has<sim::metadata::Randomize>(call))))
+        reentries.insert(op);
+    }
+    auto binding = getBindingReference(op);
+    auto path = op->getAttrOfType<StringAttr>("referenced_path");
+    auto found = numbers.find(binding ? binding->path
+                              : path  ? path.getValue()
+                                      : StringRef{});
+    if (found == numbers.end() ||
+        (isa<semantic::SVVariableDeclStatementOp>(op) &&
+         getChildren(op).empty()) ||
+        isFixedForeachCollectionUse(op))
+      return WalkResult::advance();
+    // The part that the selects with constant bounds around it name.
+    Analysis::Access access{op, found->second};
+    uint64_t variableWidth = variables[access.variable].width;
+    access.width = variableWidth;
+    Operation *value = op;
+    bool exact = true;
+    for (Operation *select = op->getParentOp();
+         isa_and_nonnull<semantic::SVMemberAccessExpressionOp,
+                         semantic::SVElementSelectExpressionOp,
+                         semantic::SVRangeSelectExpressionOp>(select) &&
+         getChildren(select).front() == value;
+         value = select, select = select->getParentOp()) {
+      auto window = variableWidth == UINT64_MAX || !exact
+                        ? std::nullopt
+                        : getStaticSelectWindow(select);
+      if (window && window->second && window->first < access.width &&
+          window->second <= access.width - window->first) {
+        access.low += window->first;
+        access.width = window->second;
+      } else {
+        exact = false;
+      }
+    }
+    Operation *target = value;
+    while (isa<semantic::SVConcatenationExpressionOp>(target->getParentOp()))
+      target = target->getParentOp();
+    auto assignment =
+        dyn_cast<semantic::SVAssignmentExpressionOp>(target->getParentOp());
+    if (!isWriteOnly(op) || !assignment || selectsThroughHandle(op)) {
+      accesses.push_back(access);
+      // An inout actual and `+=` write it, too, but only after the read.
+      return WalkResult::advance();
+    }
+    if (!exact || assignment.getHasTimingControl() ||
+        assignment.getAssignmentKind() != semantic::SVAssignmentKind::Blocking)
+      return WalkResult::advance();
+    access.op = assignment;
+    access.isWrite = true;
+    accesses.push_back(access);
+    return WalkResult::advance();
+  });
+  Analysis assignments(subroutine, variables, accesses, reentries,
+                       getConstantTruth);
+  for (auto [index, formal] : llvm::enumerate(formals))
+    if (assignments.usesEarlierValue(index))
+      retained.insert(formal);
+}
+
 /// Whether a display that runs at the end of the time slot, or of a later one,
 /// reads `reference` (IEEE 1800-2023 21.2.2, 21.2.3).
 static bool isPostponedDisplayUse(Operation *reference) {
@@ -623,20 +740,6 @@ static bool isPostponedDisplayUse(Operation *reference) {
           name.starts_with("$monitor") || name.starts_with("$fmonitor"))
         return true;
     }
-  return false;
-}
-
-/// Whether `operation` executes in a read-only postponed display or final
-/// deferred assertion action (IEEE 1800-2023 4.4.2.9, 16.4, 21.2.2, 21.2.3).
-static bool isReadOnlyPostponedUse(Operation *operation) {
-  if (isPostponedDisplayUse(operation))
-    return true;
-  for (Operation *parent = operation->getParentOp(); parent;
-       parent = parent->getParentOp())
-    if (auto assertion =
-            dyn_cast<semantic::SVImmediateAssertionStatementOp>(parent);
-        assertion && assertion.getIsFinal())
-      return true;
   return false;
 }
 
@@ -2008,18 +2111,11 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       sampledCalls;
   SmallVector<semantic::SVNewClassExpressionOp> sampledConstructions;
   Operation *sampledForeignCall = nullptr;
-  SmallVector<llvm::PointerIntPair<Operation *, 1, bool>> postponedCalls;
-  SmallVector<semantic::SVNewClassExpressionOp> postponedConstructions;
-  bool postponedForeignCall = false;
   for (const PreparedUnit &unit : analysisUnits.units) {
     llvm::SmallDenseSet<Operation *> targets;
     Operation *caller = unit.source;
     auto recordCall = [&](semantic::SVCallExpressionOp call) {
       const bool isSuper = call.getIsSuperClass() && !call.getHasThisClass();
-      const bool inPostponed =
-          caller == unit.source &&
-          (unit.observerResult == ObserverResult::NetDelay ||
-           isReadOnlyPostponedUse(call));
       auto addTarget = [&](Operation *target) {
         if (caller != unit.source) {
           sampledCalls.try_emplace({target, isSuper}, call);
@@ -2032,8 +2128,6 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
           analysisUnits.resolveDirectCallee(call, semanticSymbols);
       if (target && addTarget(target))
         callEdges[caller].push_back(target);
-      if (inPostponed && target)
-        postponedCalls.push_back({target, isSuper});
       if (target)
         conditionalCalls.erase({caller, target});
       if (target && !isSuper) {
@@ -2047,8 +2141,6 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       for (const PreparedVirtualInterfaceCallee *candidate : candidates) {
         if (addTarget(candidate->source))
           callEdges[caller].push_back(candidate->source);
-        if (inPostponed)
-          postponedCalls.push_back({candidate->source, false});
         if (candidates.size() > 1)
           uncertainCalls.insert({caller, candidate->source});
       }
@@ -2068,13 +2160,10 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
                      subroutine.getIsDpiContext().value_or(false)
                : !target && candidates.empty() && !call.getIsSystemCall() &&
                      !call.getIsBuiltinMethod());
-      if (foreign && caller == unit.source) {
+      if (foreign && caller == unit.source)
         result.mayRunForeignCode.insert(caller);
-        if (inPostponed)
-          postponedForeignCall = true;
-      } else if (foreign) {
+      else if (foreign)
         sampledForeignCall = call;
-      }
       auto findHook = [&](sim::RandomizeHookAttr hook) -> Operation * {
         return hook
                    ? semanticSymbols.lookup(hook.getSource().getLeafReference())
@@ -2495,9 +2584,6 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
         return;
       addEdge(unit.source, constructor);
       recordForkedCall(construct, unit.source, constructor);
-      if (unit.observerResult == ObserverResult::NetDelay ||
-          isReadOnlyPostponedUse(construct))
-        postponedConstructions.push_back(construct);
     });
 
   SmallVector<std::pair<Operation *, Operation *>> virtualOverrideEdges;
@@ -2608,63 +2694,6 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
               /*dispatches=*/!superCalls.contains({source, target}));
       if (result.mayRunForeignCode.contains(source))
         reachExports(call);
-    }
-  }
-  // Subroutines reachable from read-only postponed calls ($strobe, $monitor,
-  // final deferred assertions, net delay evaluators, and strobe covergroups;
-  // IEEE 1800-2023 4.4.2.9, 16.4, 21.2.2, 21.2.3).
-  llvm::DenseSet<Operation *> postponedReachable;
-  bool hasStrobeCovergroup = false;
-  for (Operation *group : sampledCovergroups) {
-    group->walk([&](semantic::SVCoverageOptionOp option) {
-      if (option.getOptionKind() == semantic::SVCoverageOptionKind::Strobe)
-        hasStrobeCovergroup = true;
-    });
-    if (hasStrobeCovergroup)
-      break;
-  }
-  if (hasStrobeCovergroup)
-    for (const auto &entry : sampledBy)
-      postponedReachable.insert(entry.first);
-  if (!postponedCalls.empty() || !postponedConstructions.empty() ||
-      postponedForeignCall) {
-    llvm::DenseMap<Operation *, SmallVector<Operation *>> overrides;
-    for (auto [method, overridden] : virtualOverrideEdges)
-      overrides[overridden].push_back(method);
-    SmallVector<Operation *> pending;
-    llvm::DenseSet<Operation *> dispatched;
-    auto reach = [&](Operation *target, bool dispatches) {
-      SmallVector<Operation *> methods{target};
-      for (size_t index = 0; index != methods.size(); ++index) {
-        Operation *method = methods[index];
-        if (postponedReachable.insert(method).second)
-          pending.push_back(method);
-        if (dispatches && dispatched.insert(method).second)
-          llvm::append_range(methods, overrides.lookup(method));
-      }
-    };
-    bool reachesExports = false;
-    auto reachExports = [&]() {
-      if (std::exchange(reachesExports, true))
-        return;
-      for (const PreparedUnit &unit : analysisUnits.units)
-        if (unit.source->hasAttr("dpi_export_c_identifier"))
-          reach(unit.source, /*dispatches=*/false);
-    };
-    for (auto callee : postponedCalls)
-      reach(callee.getPointer(), /*dispatches=*/!callee.getInt());
-    for (semantic::SVNewClassExpressionOp construct : postponedConstructions)
-      if (semantic::SVClassTypeOp classType = resolveClass(construct))
-        if (Operation *constructor = constructorSources.lookup(classType))
-          reach(constructor, /*dispatches=*/false);
-    if (postponedForeignCall)
-      reachExports();
-    while (!pending.empty()) {
-      Operation *source = pending.pop_back_val();
-      for (Operation *target : callEdges.lookup(source))
-        reach(target, /*dispatches=*/!superCalls.contains({source, target}));
-      if (result.mayRunForeignCode.contains(source))
-        reachExports();
     }
   }
   // Nor does it name a static variable of a subroutine or a named block of an
@@ -2779,6 +2808,27 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
           }))
         result.sharedFormals.insert_range(formals);
     }
+  // A task that names its argument uses the variable for it anyway. Those of a
+  // function that nothing else names need it only if a call can use the value
+  // from an earlier one.
+  SmallVector<Operation *> staticFunctions;
+  for (const PreparedUnit &unit : analysisUnits.units)
+    if (auto subroutine = dyn_cast<semantic::SVSubroutineSymbolOp>(unit.source);
+        subroutine && unit.entryKind == sim::EntryKind::Function &&
+        !subroutine.getIsDpiImport().value_or(false) &&
+        llvm::any_of(getChildren(subroutine), [&](Operation *formal) {
+          return isStaticFormal(formal) &&
+                 !result.sharedFormals.contains(formal);
+        }))
+      staticFunctions.push_back(subroutine);
+  if (!staticFunctions.empty()) {
+    llvm::DenseSet<Operation *> recursive =
+        findRecursiveUnits(staticFunctions, callEdges, virtualOverrideEdges,
+                           result.mayRunForeignCode, analysisUnits.units);
+    for (Operation *function : staticFunctions)
+      collectRetainedFormals(function, recursive.contains(function),
+                             isWriteOnly, result.retainedFormals);
+  }
   // A call writes the arguments that others can use. A task has their storage
   // already if its body names them. It copies an output or inout from its
   // variable when it returns, which a call that overlaps can have written
@@ -2788,30 +2838,20 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       continue;
     for (Operation *formal : getChildren(unit.source)) {
       bool shared = result.sharedFormals.contains(formal);
-      // IEEE 1800-2023 4.4.2.9, 6.21, 13.4.2, 13.5: an output formal of a
-      // static function reached from a read-only postponed call retains the
-      // value left by the previous call unless the body unconditionally writes
-      // the whole formal, so back it with design storage that postponed
-      // evaluations copy privately. Functions no postponed call reaches are
-      // left unchanged.
-      bool retainedOutput =
-          !shared && unit.entryKind == sim::EntryKind::Function &&
-          postponedReachable.contains(unit.source) &&
-          isStaticFormal(formal) &&
-          cast<semantic::SVFormalArgumentSymbolOp>(formal).getDirection() ==
-              semantic::SVArgumentDirection::Out &&
-          !cast<semantic::SVSubroutineSymbolOp>(unit.source)
-               .getIsDpiImport()
-               .value_or(false) &&
-          !alwaysWholeAssignsOutput(unit.source, formal);
-      if (retainedOutput)
-        result.retainedOutputFormals.insert(formal);
-      if (!shared && !retainedOutput &&
+      bool retained = !shared && result.retainedFormals.contains(formal);
+      if (!shared && !retained &&
           (unit.entryKind != sim::EntryKind::Task || !isStaticFormal(formal) ||
            !copiesOut(formal)))
         continue;
       StringRef path = getHierarchyName(formal);
       auto descriptor = descriptors.find(path);
+      if (retained && (descriptor == descriptors.end() ||
+                       !isContextResolvableStorage(descriptor->second))) {
+        emitError(getSemanticLocation(formal))
+            << "a static function can't keep the value of its argument '"
+            << getDebugName(formal) << "' between calls";
+        return failure();
+      }
       if (descriptor == descriptors.end()) {
         if (!shared)
           continue;

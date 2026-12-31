@@ -81,6 +81,7 @@ int main(int argc, char **argv) {
   talos::registerSimulationScheduleAnalysisTestPass();
   talos::registerSimulationVPIAnalysisTestPass();
   talos::registerStaticSpecializationAnalysisTestPass();
+  talos::registerSourceAssignmentAnalysisTestPass();
   talos::registerStateDomainTestPasses();
   talos::registerModuleTestPasses();
   talos::registerNativeBackendTestPipeline();

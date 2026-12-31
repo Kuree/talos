@@ -104,15 +104,15 @@ module {
 
 // -----
 
-// A static function with an unshared output formal that no postponed call
-// reaches does not allocate design storage, whereas one reached from $strobe
-// keeps design storage and runs on a private copy inside $strobe
+// The output of a static function that some path does not write is a variable of
+// the design. In $strobe, the function runs on a private copy of it
 // (IEEE 1800-2023 4.4.2.9, 6.21, 13.4.2, 13.5).
 
 // CHECK-LABEL: simulation.func private @unit_0(
-// CHECK-NOT: simulation.context.storage
-// CHECK-NOT: simulation.ref.store
-// CHECK: simulation.return
+// CHECK: %[[OUT:.+]] = simulation.context.storage
+// CHECK: simulation.ref.store %{{.+}} to %[[OUT]]
+// CHECK: %[[OLD:.+]] = simulation.ref.load %[[OUT]]
+// CHECK: simulation.return %[[OLD]]
 // CHECK-LABEL: simulation.func private @unit_1.__private(
 // CHECK-SAME: %[[OUTPRIV:[^ :]+]]: !simulation.ref<i32>
 // CHECK-NOT: simulation.context.storage
