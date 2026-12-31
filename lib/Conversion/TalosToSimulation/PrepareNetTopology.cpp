@@ -340,7 +340,7 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
     const llvm::StringMap<Operation *> &semanticSymbols,
     llvm::StringMap<DescriptorInfo> &descriptors,
     const PreparedScopeDeclarations &scopes, HighZMasks &highZMasks,
-    OpBuilder &builder) {
+    OpBuilder &builder, NetNameTopology *names) {
   struct NetRun {
     DescriptorInfo descriptor;
     uint64_t offset;
@@ -649,6 +649,9 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
           std::min(left.width - lhsConsumed, right.width - rhsConsumed);
       uint64_t leftOffset = left.offset + lhsConsumed;
       uint64_t rightOffset = right.offset + rhsConsumed;
+      if (names)
+        names->joins.push_back(
+            {{left.path, leftOffset}, {right.path, rightOffset}, width});
       for (uint64_t bit = 0; bit != width; ++bit) {
         StaticEdgeKey edge{left.descriptor.id, right.descriptor.id,
                            leftOffset + bit, rightOffset + bit};
@@ -819,14 +822,22 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
          internalDescriptor->second.kind == DescriptorInfo::Kind::Net &&
          internalDescriptor->second.netKind == sim::NetResolutionKind::UWire) ||
         referencesUWireNet(actual);
-    // IEEE 1800-2023 32.4.4: an SDF-annotated interconnect delay separates the
-    // load port's net from the net that drives it, so the connection is a
-    // delayed driver and not a collapse (23.3.3.7).
+    // IEEE 1800-2023 32.4.4: an interconnect delay separates the load port's net
+    // from the net that drives it, so the connection drives the port's net and
+    // does not collapse with it (23.3.3.7).
     // A selected isolation connection retains an executable output actor
     // even if both endpoints are nets (IEEE 1801-2018 9.8, upf.txt:14929-14951).
     bool isolated = ports.isolationConnections.contains(connection);
-    if (internalNet && actualNet && !isolated &&
-        !connection->hasAttr("sdf_interconnect")) {
+    const bool interconnect = connection->hasAttr("sdf_interconnect");
+    if (interconnect && names && actualNet) {
+      uint64_t low = 0;
+      for (const NetRun &run : rhs) {
+        names->loads.push_back(
+            {connection, low, {run.path, run.offset}, run.width});
+        low += run.width;
+      }
+    }
+    if (internalNet && actualNet && !isolated && !interconnect) {
       if (totalWidth(lhs) != totalWidth(rhs)) {
         splitUnpackedArrayRuns(lhs);
         splitUnpackedArrayRuns(rhs);
@@ -855,6 +866,13 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
              "simulated net";
     sourceUnits.push_back(connection);
   }
+
+  if (names)
+    for (const auto &[lhs, rhs] : ports.wholeNetAliases)
+      if (auto net = descriptors.find(lhs); net != descriptors.end())
+        if (auto width =
+                analysis::getSimulationStorageBitWidth(net->second.type))
+          names->joins.push_back({{lhs, 0}, {rhs, 0}, *width});
 
   // IEEE 1800-2023 10.11: the members of an alias share the physical nets of
   // their bits. Join every member to the first one bit by bit; the overlay
@@ -1164,6 +1182,17 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
         pass->setAttr("controlled", builder.getBoolAttr(true));
         pass->setAttr("control_group",
                       builder.getI64IntegerAttr(*controlGroup));
+      }
+      if (names) {
+        uint64_t control = (controlled ? *controlGroup : passSwitchId) + 1;
+        names->terminals.push_back({{lhs.path, lhs.offset + lhsConsumed},
+                                    width,
+                                    control});
+        // A MOS switch has its output on the left.
+        if (!topologyMos)
+          names->terminals.push_back({{rhs.path, rhs.offset + rhsConsumed},
+                                      width,
+                                      control});
       }
       lhsConsumed += width;
       rhsConsumed += width;

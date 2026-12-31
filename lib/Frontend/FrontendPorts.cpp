@@ -157,11 +157,7 @@ void SlangASTImporter::importPortConnections(
       const auto &port = formal.as<slang::ast::PortSymbol>();
       if (ArrayAttr layers = getVPITypedefLayers(port.getType()))
         attrs.set("vpi_typedef_layers", layers);
-      // IEEE 1800-2023 32.4.4: an annotated load port keeps its own net, so
-      // the connection must stay a delayed driver instead of collapsing.
-      if (port.internalSymbol &&
-          sdfAnnotations.getInterconnectAnnotations(*port.internalSymbol))
-        attrs.set("sdf_interconnect", builder.getUnitAttr());
+      addInterconnectDelay(attrs, instance, port, direction);
     }
     attrs.set("is_net", builder.getBoolAttr(isNet));
     if (drivenOnlyByInput)

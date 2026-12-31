@@ -23,5 +23,4 @@
     (INSTANCE)
     (DELAY (ABSOLUTE
       (NETDELAY dut.net_load (3))
-      (PORT dut.port_load (4))
-      (PORT dut.inout_load (5))))))
+      (PORT dut.port_load (4))))))

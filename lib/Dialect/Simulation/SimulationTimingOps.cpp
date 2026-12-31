@@ -566,8 +566,19 @@ LogicalResult SimProceduralPathRegisterOp::verifySymbolUses(
 LogicalResult SimProceduralPathRegisterOp::verify() {
   Type dest = getDestination().getType();
   auto net = dyn_cast<NetType>(dest);
-  if (!net && !getDrivers().empty())
-    return emitOpError("only a net destination can have drivers");
+  if (!net && !getSources().empty())
+    return emitOpError("only a net destination can have sources");
+  ArrayRef<int64_t> runs = getSourceRuns();
+  if (runs.size() != getSources().size() * 4)
+    return emitOpError("requires four numbers for each source");
+  for (auto [index, source] : llvm::enumerate(getSources())) {
+    ArrayRef<int64_t> run = runs.slice(index * 4, 4);
+    bool isSwitch = isa<NetType>(source.getType());
+    if (isSwitch != (run[0] != 0) || run[0] < 0 || run[1] < 0 || run[2] < 0 ||
+        run[3] <= 0 || run[2] >= getOutputRootWidth() ||
+        run[3] > getOutputRootWidth() - run[2])
+      return emitOpError("source bits are out of bounds");
+  }
   auto destWidth = getPackedWidth(net ? net.getElementType()
                                       : cast<RefType>(dest).getElementType());
   if (!destWidth || *destWidth == 0 ||
@@ -578,10 +589,12 @@ LogicalResult SimProceduralPathRegisterOp::verify() {
       getOutputWidth() > getOutputRootWidth() - getOutputLow())
     return emitOpError("output selection is out of bounds");
   size_t inputCount = getInputs().size();
-  if (inputCount == 0 || getInputLows().size() != inputCount ||
+  if (getInputLows().size() != inputCount ||
       getInputWidths().size() != inputCount ||
       getInputLsbs().size() != inputCount)
-    return emitOpError("requires nonempty matching input selections");
+    return emitOpError("requires matching input selections");
+  if (inputCount == 0 && (getEdgeSensitive() || getConditionKind() != 0))
+    return emitOpError("an edge or a condition requires an input");
   for (size_t i = 0; i != inputCount; ++i) {
     if (getInputLows()[i] < 0 || getInputWidths()[i] <= 0 ||
         getInputLsbs()[i] < 0)

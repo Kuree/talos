@@ -50,7 +50,7 @@
 // CHECK: sdf.cell
 // CHECK: sdf.path_delay
 // CHECK-SAME: delays [#sdf.delay_value
-// CHECK: #sdf.condition_token
+// CHECK: #sdf.condition
 // CHECK: sdf.interconnect_delay
 // CHECK: sdf.terminal_delay
 // CHECK: sdf.pulse
@@ -63,4 +63,4 @@
 
 // GENERIC: "sdf.delay_file"
 // GENERIC: "sdf.path_delay"
-// GENERIC: #sdf.condition<tokens = [#sdf.condition_token
+// GENERIC: #sdf.condition<["id:a", "value:1", "binary:=="]>

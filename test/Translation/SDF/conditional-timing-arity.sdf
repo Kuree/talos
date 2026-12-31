@@ -7,6 +7,6 @@
     (CELLTYPE "dut")
     (INSTANCE)
     (TIMINGCHECK
-      (HOLD (COND data==1 data ignored) clk (1)))))
+      (HOLD (COND data) clk (1)))))
 
-// CHECK: error: conditional timing event requires exactly one expression and port
+// CHECK: error: SDF COND needs a condition and a port

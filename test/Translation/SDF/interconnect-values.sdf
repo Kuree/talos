@@ -1,0 +1,16 @@
+// RUN: talos-translate --import-sdf %s | FileCheck %s
+// PORT and INTERCONNECT take twelve delays, each with its own pulse limits, as
+// IOPATH does (IEEE 1800-2023 32.4.4, 32.8).
+// CHECK: sdf.interconnect_delay absolute {{.*}}typ = <"11">>, #sdf.delay_value<form = scalar, typ = <"12">>]
+// CHECK: sdf.terminal_delay absolute port
+// CHECK-SAME: error_limits = [#sdf.delay_value<form = scalar, typ = <"5">>, #sdf.delay_value<form = empty>]
+// CHECK-SAME: pulse_fields = array<i1: true, false>
+// CHECK-SAME: reject_limits = [#sdf.delay_value<form = scalar, typ = <"1">>
+(DELAYFILE
+  (SDFVERSION "4.0")
+  (TIMESCALE 1ns)
+  (CELL (CELLTYPE "top") (INSTANCE)
+    (DELAY (ABSOLUTE
+      (INTERCONNECT a/o b/i (1) (2) (3) (4) (5) (6) (7) (8) (9) (10) (11) (12))
+      (PORT b/i ((8) (1) (5)) (9)))))
+)

@@ -38,6 +38,7 @@
 #include <map>
 #include <memory>
 #include <new>
+#include <numeric>
 #include <optional>
 #include <tuple>
 #include <type_traits>
@@ -2775,7 +2776,8 @@ bool notifyProceduralPathSourcesImpl(
   ClockConditionPublicationView sample{stableID, bitWidth, edgeBitOffset,
                                        newValue, newUnknown};
   for (const auto &ref : refs) {
-    auto &rule = state->dests[ref.destIndex].rules[ref.ruleIndex];
+    auto &dest = state->dests[ref.destIndex];
+    auto &rule = dest.rules[ref.ruleIndex];
     auto &input = rule.inputs[ref.inputIndex];
     // Specified edges use the LSB. With no specified edge, any
     // transition at the terminal counts (30.4.3).
@@ -2788,10 +2790,12 @@ bool notifyProceduralPathSourcesImpl(
          bit < std::min(end, low + input.changes.size()); ++bit) {
       if (!matches(bit, 0))
         continue;
+      // The guard of another edge only decides about ifnone (30.4.4.4).
+      bool edge = !rule.edge() || matches(bit, rule.edge());
       bool guard = !(rule.flags & TALOS_RT_PROCEDURAL_PATH_EDGE_SENSITIVE) ||
-                   pathGuard(context, rule, newValue ? &sample : nullptr);
-      input.changes[bit - low] = {context->schedulerTime, true,
-                                  matches(bit, rule.edge()), guard};
+                   ((edge || dest.hasFallback) &&
+                    pathGuard(context, rule, newValue ? &sample : nullptr));
+      input.changes[bit - low] = {context->schedulerTime, true, edge, guard};
     }
   }
   return context->schedulerStatus == TALOS_RT_OK;
@@ -2802,8 +2806,6 @@ bool notifyProceduralPathSourcesImpl(
 template <class Visit>
 void pathSources(const ProceduralSpecifyPathRule &rule, uint64_t bit,
                  Visit visit) {
-  if (!rule.covers(bit))
-    return;
   for (const auto &input : rule.inputs) {
     if (rule.edge()) {
       visit(input.staticID, input.lsb, input.changes.front());
@@ -2819,23 +2821,64 @@ void pathSources(const ProceduralSpecifyPathRule &rule, uint64_t bit,
 
 } // namespace
 
+void ProceduralSpecifyPathDest::indexRules() {
+  hasFallback = std::any_of(rules.begin(), rules.end(), [](const auto &rule) {
+    return rule.condition() == 2;
+  });
+  // Two passes: count the rules of each bit, then place them.
+  firstBitRule.assign(width + 1, 0);
+  for (const auto &rule : rules)
+    for (uint64_t i = 0; i != rule.outputWidth; ++i)
+      ++firstBitRule[rule.outputLow + i + 1];
+  std::partial_sum(firstBitRule.begin(), firstBitRule.end(),
+                   firstBitRule.begin());
+  bitRules.resize(firstBitRule.back());
+  std::vector<uint32_t> next(firstBitRule.begin(), firstBitRule.end() - 1);
+  for (uint32_t index = 0; index != rules.size(); ++index)
+    for (uint64_t i = 0; i != rules[index].outputWidth; ++i)
+      bitRules[next[rules[index].outputLow + i]++] = index;
+}
+
 std::optional<PathTiming>
 selectProceduralPath(talos_rt_context *context,
-                     const ProceduralSpecifyPathDest &dest, uint64_t bit,
+                     ProceduralSpecifyPathDest &dest, uint64_t bit,
                      uint8_t from, uint8_t target) {
+  if (dest.firstBitRule.empty())
+    dest.indexRules();
+  // Calls `visit` with each rule that ends at `bit`.
+  auto forEachRule = [&](auto visit) {
+    for (uint32_t at = dest.firstBitRule[bit],
+                  end = dest.firstBitRule[bit + 1];
+         at != end; ++at)
+      visit(dest.rules[dest.bitRules[at]]);
+  };
   // Tables 30-2 and 30-3, indexed by 0, 1, X and Z.
   static constexpr uint8_t transitions[4][4] = {
       {0, 0, 6, 2}, {1, 0, 8, 4}, {9, 7, 0, 10}, {5, 3, 11, 0}};
   unsigned transition = transitions[from][target];
+  auto timing = [&](const ProceduralSpecifyPathRule &rule, uint64_t start) {
+    auto delay = rule.delays[transition];
+    // Extend 30.6 to procedural assignments. A late update is due now.
+    auto deadline = start + std::min(delay, UINT64_MAX - start);
+    return PathTiming{std::max(context->schedulerTime, deadline),
+                      rule.pulseReject[transition], rule.pulseError[transition],
+                      rule.flags};
+  };
+  // An interconnect delay counts from its driver (32.4.4).
+  if (dest.rules.front().inputs.empty()) {
+    if (context->saifReferenceModel)
+      return std::nullopt;
+    return timing(dest.rules.front(), context->schedulerTime);
+  }
   uint64_t latest = 0;
   bool hasFallback = false;
-  for (const auto &rule : dest.rules) {
-    hasFallback |= rule.condition() == 2 && rule.covers(bit);
+  forEachRule([&](const ProceduralSpecifyPathRule &rule) {
+    hasFallback |= rule.condition() == 2;
     pathSources(rule, bit, [&](auto, auto, const PathSourceChange &change) {
       if (change.valid)
         latest = std::max(latest, change.time);
     });
-  }
+  });
 
   // A newer, disabled path still rules out an older input (30.5.3).
   // Sample a simple guard once per rule, and use the saved input sample
@@ -2850,9 +2893,9 @@ selectProceduralPath(talos_rt_context *context,
         (rule.delays[transition] == best->delays[transition] && &rule < best))
       best = &rule;
   };
-  for (const auto &rule : dest.rules) {
+  forEachRule([&](const ProceduralSpecifyPathRule &rule) {
     if (rule.condition() == 2)
-      continue;
+      return;
     bool sampled = false, truth = false;
     pathSources(
         rule, bit,
@@ -2875,9 +2918,9 @@ selectProceduralPath(talos_rt_context *context,
           if (change.edge)
             choose(rule);
         });
-  }
+  });
   if (guarded)
-    for (const auto &rule : dest.rules)
+    forEachRule([&](const ProceduralSpecifyPathRule &rule) {
       if (rule.condition() == 2)
         pathSources(
             rule, bit,
@@ -2887,14 +2930,10 @@ selectProceduralPath(talos_rt_context *context,
                       TALOS_RT_STABLE_HANDLE_STATIC, id, source)))
                 choose(rule);
             });
+    });
   if (!best || context->saifReferenceModel)
     return std::nullopt;
-  auto delay = best->delays[transition];
-  // Extend 30.6 to procedural assignments. A late update is due now.
-  auto deadline = latest + std::min(delay, UINT64_MAX - latest);
-  return PathTiming{std::max(context->schedulerTime, deadline),
-                    best->pulseReject[transition], best->pulseError[transition],
-                    best->flags};
+  return timing(*best, latest);
 }
 
 namespace {
@@ -2978,12 +3017,15 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_procedural_path_register(
     const uint64_t *inputLows, const uint64_t *inputWidths,
     const uint64_t *inputLsbs, const uint64_t *delays12,
     const uint64_t *pulseReject12, const uint64_t *pulseError12,
-    uint32_t driverCount, const uint64_t *driverHandles) {
+    uint32_t sourceCount, const talos_rt_path_source_v1 *sources,
+    uint32_t moduleCount, const uint64_t *modules) {
   if (!context || destWidth == 0 || outputWidth == 0 || outputLow > destWidth ||
-      outputWidth > destWidth - outputLow || inputCount == 0 || !inputHandles ||
-      !inputLows || !inputWidths || !inputLsbs || !delays12 || !pulseReject12 ||
+      outputWidth > destWidth - outputLow || !delays12 || !pulseReject12 ||
       !pulseError12 ||
-      (driverCount && (!driverHandles || !(flags & TALOS_RT_PATH_NET))) ||
+      (inputCount &&
+       (!inputHandles || !inputLows || !inputWidths || !inputLsbs)) ||
+      (sourceCount && (!sources || !(flags & TALOS_RT_PATH_NET))) ||
+      (moduleCount && !modules) ||
       (conditionCaptureCount != 0 && !conditionCaptures))
     return TALOS_RT_INVALID_ARGUMENT;
   uint32_t destStaticID = 0;
@@ -3025,13 +3067,15 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_procedural_path_register(
       dest.transitions.resize(destWidth);
       if (net) {
         dest.net.resize(destWidth);
-        if (driverCount)
-          dest.drivers.assign(driverHandles, driverHandles + driverCount);
+        if (sourceCount)
+          dest.sources.assign(sources, sources + sourceCount);
+        if (moduleCount)
+          dest.modules.assign(modules, modules + moduleCount);
         state.boundNets = false;
       }
       state.dests.push_back(std::move(dest));
     } else if (state.dests[destIndex].width != destWidth ||
-               state.dests[destIndex].staticID != destStaticID || driverCount) {
+               state.dests[destIndex].staticID != destStaticID || sourceCount) {
       return TALOS_RT_INVALID_ARGUMENT;
     }
 
@@ -3084,6 +3128,8 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_procedural_path_register(
                                          srcStaticID, false);
     }
     dest.rules.push_back(std::move(rule));
+    dest.firstBitRule.clear();
+    dest.hasFallback = true;
     state.registrations.emplace_back(destIndex, ruleIndex);
     return TALOS_RT_OK;
   }

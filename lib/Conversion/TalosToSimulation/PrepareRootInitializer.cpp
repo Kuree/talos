@@ -60,11 +60,24 @@ void DesignPreparation::fillRootInitializer() {
         destination = sim::SimContextStorageOp::create(
             rootBuilder, loc, sim::RefType::get(context, rule.destination.type),
             simContext, id);
-      SmallVector<Value> drivers;
-      for (const DescriptorInfo &driver : rule.drivers)
-        drivers.push_back(sim::SimContextDriverOp::create(
-            rootBuilder, loc, sim::DriverType::get(context, driver.rootType),
-            simContext, rootBuilder.getI64IntegerAttr(driver.id)));
+      SmallVector<Value> sources;
+      SmallVector<int64_t> sourceRuns;
+      for (const NetPathSource &source : rule.sources) {
+        auto sourceId = rootBuilder.getI64IntegerAttr(source.descriptor.id);
+        if (source.control)
+          sources.push_back(sim::SimContextNetOp::create(
+              rootBuilder, loc,
+              sim::NetType::get(context, source.descriptor.type), simContext,
+              sourceId));
+        else
+          sources.push_back(sim::SimContextDriverOp::create(
+              rootBuilder, loc,
+              sim::DriverType::get(context, source.descriptor.rootType),
+              simContext, sourceId));
+        for (uint64_t part :
+             {source.control, source.low, source.outputLow, source.width})
+          sourceRuns.push_back(static_cast<int64_t>(part));
+      }
       Value condition;
       if (rule.conditionKind == 1) {
         PreparedUnit *condUnit =
@@ -109,7 +122,7 @@ void DesignPreparation::fillRootInitializer() {
         inputLsbs.push_back(static_cast<int64_t>(input.lsb));
       }
       sim::SimProceduralPathRegisterOp::create(
-          rootBuilder, loc, simContext, destination, condition, inputs, drivers,
+          rootBuilder, loc, simContext, destination, condition, inputs, sources,
           rootBuilder.getI64IntegerAttr(rule.site),
           rootBuilder.getI64IntegerAttr(rule.outputLow),
           rootBuilder.getI64IntegerAttr(rule.outputWidth),
@@ -126,7 +139,9 @@ void DesignPreparation::fillRootInitializer() {
           rootBuilder.getDenseI64ArrayAttr(rule.pulseReject),
           rootBuilder.getDenseI64ArrayAttr(rule.pulseError),
           rootBuilder.getBoolAttr(rule.pulseOnDetect),
-          rootBuilder.getBoolAttr(rule.pulseShowCancelled));
+          rootBuilder.getBoolAttr(rule.pulseShowCancelled),
+          rootBuilder.getDenseI64ArrayAttr(sourceRuns),
+          rootBuilder.getDenseI64ArrayAttr(rule.modules));
     }
   }
 

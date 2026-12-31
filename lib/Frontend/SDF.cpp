@@ -5,6 +5,7 @@
 #include "talos/Dialect/SDF/SDFOps.h"
 #include "talos/Frontend/SDF.h"
 #include "talos/Runtime/SDFAnnotationLog.h"
+#include "talos/Runtime/SDFCondition.h"
 #include "talos/Runtime/SDFDecimal.h"
 #include "talos/Runtime/SDFSyntax.h"
 
@@ -33,6 +34,7 @@
 #include "slang/text/SourceManager.h"
 
 #include "llvm/ADT/EquivalenceClasses.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/ADT/StringSwitch.h"
@@ -54,6 +56,38 @@
 using namespace llvm;
 
 namespace talos::frontend {
+
+std::string getSDFConditionText(const slang::ast::Symbol &scope,
+                                const slang::ast::Expression &expression) {
+  const auto &source = expression.unwrapImplicitConversions();
+  if (!source.syntax)
+    return {};
+  // Use the expanded tokens. A macro definition's source range can name its
+  // formal parameters instead of the operands of COND (32.4.1).
+  llvm::StringMap<std::string> constants;
+  slang::ast::EvalContext context(scope);
+  source.visitSymbolReferences(
+      [&](const slang::ast::Expression &reference,
+          const slang::ast::Symbol &symbol) {
+        using Kind = slang::ast::SymbolKind;
+        if (!reference.syntax ||
+            (symbol.kind != Kind::Parameter && symbol.kind != Kind::Specparam &&
+             symbol.kind != Kind::EnumValue))
+          return;
+        slang::ConstantValue value = reference.eval(context);
+        auto name = sdf::PathCondition::guard(reference.syntax->toString());
+        if (value && value.isInteger() && !value.integer().hasUnknown() &&
+            name.size() == 1 && StringRef(name.front()).starts_with("id:"))
+          constants[StringRef(name.front()).drop_front(3)] =
+              value.integer().toString(slang::LiteralBase::Decimal,
+                                       /*includeBase=*/false);
+      });
+  return sdf::PathCondition::sourceText(
+      source.syntax->toString(), [&](std::string_view name) {
+        return constants.lookup(StringRef(name.data(), name.size()));
+      });
+}
+
 namespace {
 
 using sdf::syntax::formatByteLimit;
@@ -108,14 +142,8 @@ struct ParsedIOPath {
     std::string name;
     std::optional<int32_t> index;
   };
-  /// One operand or operator of a postfix SDF condition. The list is empty when
-  /// the construct has no condition.
-  struct ConditionToken {
-    sdf::ConditionOpcode opcode = sdf::ConditionOpcode::Port;
-    Port port;
-    int64_t constant = 0;
-  };
-  using Condition = SmallVector<ConditionToken, 4>;
+  /// Empty when the construct has no condition.
+  using Condition = sdf::PathCondition::Expression;
 
   Port input;
   Port output;
@@ -178,15 +206,11 @@ struct ParsedPulse {
 };
 
 /// One SDF INTERCONNECT, or PORT when `source` is empty (IEEE 1800-2023
-/// 32.4.4). The delays are the rise, fall, and turn-off values.
+/// 32.4.4). The delays and pulse limits are those of an IOPATH, and the load is
+/// its output.
 struct ParsedInterconnect {
   std::optional<ParsedIOPath::Port> source;
-  ParsedIOPath::Port load;
-  SDFAnnotationDatabase::DelayAnnotation::Kind kind =
-      SDFAnnotationDatabase::DelayAnnotation::Kind::Absolute;
-  SmallVector<ParsedIOPath::DelayValue, 3> delays;
-  unsigned line = 1;
-  unsigned column = 1;
+  ParsedIOPath path;
 };
 
 struct ParsedCell {
@@ -229,10 +253,15 @@ static std::optional<size_t> countParsedSDFEntries(const ParsedSDF &sdf) {
         !add(cell.interconnects.size()) ||
         !add(cell.unsupportedTimingData.size()))
       return std::nullopt;
-    for (const ParsedIOPath &path : cell.paths)
-      if (!add(path.delays.size()) || !add(path.rejectLimits.size()) ||
-          !add(path.errorLimits.size()))
-        return std::nullopt;
+    auto addValues = [&](const ParsedIOPath &path) {
+      return add(path.delays.size()) && add(path.rejectLimits.size()) &&
+             add(path.errorLimits.size());
+    };
+    if (!llvm::all_of(cell.paths, addValues) ||
+        !llvm::all_of(cell.interconnects, [&](const auto &interconnect) {
+          return addValues(interconnect.path);
+        }))
+      return std::nullopt;
   }
   return count;
 }
@@ -704,66 +733,6 @@ static bool terminalMatches(const slang::ast::Symbol &path,
   return value && *value == *annotation.index;
 }
 
-/// IEEE 1800-2023 32.4.1, 32.4.2: an SDF condition matches a SystemVerilog
-/// condition with the same operators and operands. Walk the postfix tokens from
-/// the end, so the operator of `source` comes first and its right operand next.
-static bool conditionTokensMatch(const slang::ast::Symbol &scope,
-                                 const slang::ast::Expression &source,
-                                 ArrayRef<ParsedIOPath::ConditionToken> tokens,
-                                 size_t &cursor) {
-  if (cursor == 0)
-    return false;
-  const ParsedIOPath::ConditionToken &token = tokens[--cursor];
-  const slang::ast::Expression *expression = &source;
-  while (const auto *conversion =
-             expression->as_if<slang::ast::ConversionExpression>()) {
-    if (!conversion->isImplicit())
-      break;
-    expression = &conversion->operand();
-  }
-  using Binary = slang::ast::BinaryOperator;
-  auto binaryMatches = [&](std::initializer_list<Binary> operators) {
-    const auto *binary = expression->as_if<slang::ast::BinaryExpression>();
-    return binary && llvm::is_contained(operators, binary->op) &&
-           conditionTokensMatch(scope, binary->right(), tokens, cursor) &&
-           conditionTokensMatch(scope, binary->left(), tokens, cursor);
-  };
-  switch (token.opcode) {
-  case sdf::ConditionOpcode::Port:
-    return terminalMatches(scope, expression, token.port);
-  case sdf::ConditionOpcode::Constant: {
-    slang::ast::EvalContext context(scope);
-    slang::ConstantValue value = expression->eval(context);
-    if (!value || !value.isInteger() || value.integer().hasUnknown())
-      return false;
-    std::optional<int64_t> constant = value.integer().as<int64_t>();
-    return constant && *constant == token.constant;
-  }
-  case sdf::ConditionOpcode::Not: {
-    const auto *unary = expression->as_if<slang::ast::UnaryExpression>();
-    return unary &&
-           (unary->op == slang::ast::UnaryOperator::LogicalNot ||
-            unary->op == slang::ast::UnaryOperator::BitwiseNot) &&
-           conditionTokensMatch(scope, unary->operand(), tokens, cursor);
-  }
-  case sdf::ConditionOpcode::And:
-    return binaryMatches({Binary::BinaryAnd, Binary::LogicalAnd});
-  case sdf::ConditionOpcode::Or:
-    return binaryMatches({Binary::BinaryOr, Binary::LogicalOr});
-  case sdf::ConditionOpcode::Xor:
-    return binaryMatches({Binary::BinaryXor});
-  case sdf::ConditionOpcode::Eq:
-    return binaryMatches({Binary::Equality});
-  case sdf::ConditionOpcode::Ne:
-    return binaryMatches({Binary::Inequality});
-  case sdf::ConditionOpcode::CaseEq:
-    return binaryMatches({Binary::CaseEquality});
-  case sdf::ConditionOpcode::CaseNe:
-    return binaryMatches({Binary::CaseInequality});
-  }
-  return false;
-}
-
 /// An SDF construct with no condition places no requirement (32.4.2), but one
 /// with a condition needs the same condition on the SystemVerilog side.
 static bool conditionMatches(const slang::ast::Symbol &scope,
@@ -771,9 +740,8 @@ static bool conditionMatches(const slang::ast::Symbol &scope,
                              const ParsedIOPath::Condition &condition) {
   if (condition.empty())
     return true;
-  size_t cursor = condition.size();
-  return source && conditionTokensMatch(scope, *source, condition, cursor) &&
-         cursor == 0;
+  return source && sdf::PathCondition::matches(
+                       getSDFConditionText(scope, *source), condition);
 }
 
 // Keep the matching positions, so a full connection can have distinct
@@ -1403,256 +1371,17 @@ private:
                                   hasIndex, index, edge);
   }
 
-  std::optional<sdf::ConditionOpcode> conditionOpcode(StringRef spelling) {
-    return llvm::StringSwitch<std::optional<sdf::ConditionOpcode>>(
-               spelling.lower())
-        .Cases({"!", "~"}, sdf::ConditionOpcode::Not)
-        .Cases({"&&", "&"}, sdf::ConditionOpcode::And)
-        .Cases({"||", "|"}, sdf::ConditionOpcode::Or)
-        .Case("^", sdf::ConditionOpcode::Xor)
-        .Case("==", sdf::ConditionOpcode::Eq)
-        .Case("!=", sdf::ConditionOpcode::Ne)
-        .Case("===", sdf::ConditionOpcode::CaseEq)
-        .Case("!==", sdf::ConditionOpcode::CaseNe)
-        .Default(std::nullopt);
-  }
-
-  struct ConditionLexeme {
-    enum class Kind { Operand, Operator } kind;
-    StringRef spelling;
-    sdf::ConditionOpcode opcode = sdf::ConditionOpcode::Port;
-  };
-
-  bool lexCompactCondition(const SDFNode &node,
-                           SmallVectorImpl<ConditionLexeme> &lexemes) {
-    StringRef spelling = node.text;
-    // An escaped SDF identifier ends at token whitespace; operator glyphs in
-    // that spelling are identifier data, not condition syntax.
-    if (spelling.starts_with("\\")) {
-      lexemes.push_back({ConditionLexeme::Kind::Operand, spelling,
-                         sdf::ConditionOpcode::Port});
-      return true;
-    }
-    size_t cursor = 0;
-    auto operatorAt = [&](size_t at)
-        -> std::optional<std::pair<sdf::ConditionOpcode, size_t>> {
-      StringRef remaining = spelling.drop_front(at);
-      for (auto candidate : {std::pair<StringLiteral, sdf::ConditionOpcode>{
-                                 "!==", sdf::ConditionOpcode::CaseNe},
-                             {"===", sdf::ConditionOpcode::CaseEq},
-                             {"!=", sdf::ConditionOpcode::Ne},
-                             {"==", sdf::ConditionOpcode::Eq},
-                             {"&&", sdf::ConditionOpcode::And},
-                             {"||", sdf::ConditionOpcode::Or},
-                             {"!", sdf::ConditionOpcode::Not},
-                             {"~", sdf::ConditionOpcode::Not},
-                             {"&", sdf::ConditionOpcode::And},
-                             {"|", sdf::ConditionOpcode::Or},
-                             {"^", sdf::ConditionOpcode::Xor}})
-        if (remaining.starts_with(candidate.first))
-          return std::pair(candidate.second, candidate.first.size());
-      return std::nullopt;
-    };
-    while (cursor < spelling.size()) {
-      if (auto op = operatorAt(cursor)) {
-        lexemes.push_back({ConditionLexeme::Kind::Operator,
-                           spelling.slice(cursor, cursor + op->second),
-                           op->first});
-        cursor += op->second;
-      } else {
-        size_t begin = cursor;
-        while (cursor < spelling.size() && !operatorAt(cursor))
-          ++cursor;
-        if (begin == cursor) {
-          error(node, "condition contains an empty operand");
-          return false;
-        }
-        lexemes.push_back({ConditionLexeme::Kind::Operand,
-                           spelling.slice(begin, cursor),
-                           sdf::ConditionOpcode::Port});
-      }
-      if (lexemes.size() > 4096) {
-        error(node, "condition exceeds the supported token limit of 4096");
-        return false;
-      }
-    }
-    return !lexemes.empty();
-  }
-
-  bool appendConditionOperand(const SDFNode &node, StringRef spelling,
-                              SmallVectorImpl<mlir::Attribute> &tokens) {
-    std::string lowerStorage = spelling.lower();
-    StringRef lower = lowerStorage;
-    std::optional<int64_t> constant =
-        llvm::StringSwitch<std::optional<int64_t>>(lower)
-            .Cases({"0", "1'b0"}, 0)
-            .Cases({"1", "1'b1"}, 1)
-            .Cases({"x", "1'bx"}, 2)
-            .Cases({"z", "1'bz"}, 3)
-            .Default(std::nullopt);
-    if (constant) {
-      if (tokens.size() >= 4096) {
-        error(node, "condition exceeds the supported token limit of 4096");
-        return false;
-      }
-      auto token = checked<sdf::ConditionTokenAttr>(
-          node, sdf::ConditionOpcode::Constant, sdf::PortAttr{},
-          builder.getI64IntegerAttr(*constant));
-      if (!token)
-        return false;
-      tokens.push_back(token);
-      return true;
-    }
-    SDFNode operand = node;
-    operand.text = spelling.str();
-    auto port = parsePort(operand);
-    if (!port)
-      return false;
-    if (tokens.size() >= 4096) {
-      error(node, "condition exceeds the supported token limit of 4096");
-      return false;
-    }
-    auto token = checked<sdf::ConditionTokenAttr>(
-        node, sdf::ConditionOpcode::Port, port, mlir::IntegerAttr{});
-    if (!token)
-      return false;
-    tokens.push_back(token);
-    return true;
-  }
-
-  bool appendCompactCondition(const SDFNode &node,
-                              SmallVectorImpl<mlir::Attribute> &tokens) {
-    SmallVector<ConditionLexeme, 16> lexemes;
-    if (!lexCompactCondition(node, lexemes))
-      return false;
-    size_t cursor = 0;
-    auto appendOperator = [&](sdf::ConditionOpcode opcode) {
-      if (tokens.size() >= 4096) {
-        error(node, "condition exceeds the supported token limit of 4096");
-        return false;
-      }
-      auto token = checked<sdf::ConditionTokenAttr>(
-          node, opcode, sdf::PortAttr{}, mlir::IntegerAttr{});
-      if (!token)
-        return false;
-      tokens.push_back(token);
-      return true;
-    };
-    std::function<bool(unsigned)> parseExpression;
-    auto precedence = [](sdf::ConditionOpcode opcode) -> unsigned {
-      switch (opcode) {
-      case sdf::ConditionOpcode::Or:
-        return 1;
-      case sdf::ConditionOpcode::Xor:
-        return 2;
-      case sdf::ConditionOpcode::And:
-        return 3;
-      case sdf::ConditionOpcode::Eq:
-      case sdf::ConditionOpcode::Ne:
-      case sdf::ConditionOpcode::CaseEq:
-      case sdf::ConditionOpcode::CaseNe:
-        return 4;
-      default:
-        return 0;
-      }
-    };
-    std::function<bool()> parseUnary = [&]() {
-      size_t notCount = 0;
-      while (cursor < lexemes.size() &&
-             lexemes[cursor].kind == ConditionLexeme::Kind::Operator &&
-             lexemes[cursor].opcode == sdf::ConditionOpcode::Not) {
-        ++cursor;
-        ++notCount;
-      }
-      if (cursor >= lexemes.size() ||
-          lexemes[cursor].kind != ConditionLexeme::Kind::Operand)
-        return false;
-      if (!appendConditionOperand(node, lexemes[cursor++].spelling, tokens))
-        return false;
-      while (notCount--)
-        if (!appendOperator(sdf::ConditionOpcode::Not))
-          return false;
-      return true;
-    };
-    parseExpression = [&](unsigned minimumPrecedence) {
-      if (!parseUnary())
-        return false;
-      while (cursor < lexemes.size() &&
-             lexemes[cursor].kind == ConditionLexeme::Kind::Operator) {
-        sdf::ConditionOpcode opcode = lexemes[cursor].opcode;
-        unsigned currentPrecedence = precedence(opcode);
-        if (currentPrecedence < minimumPrecedence || currentPrecedence == 0)
-          break;
-        ++cursor;
-        if (!parseExpression(currentPrecedence + 1))
-          return false;
-        if (!appendOperator(opcode))
-          return false;
-      }
-      return true;
-    };
-    if (!parseExpression(1) || cursor != lexemes.size()) {
-      error(node, "condition has malformed compact operator syntax");
-      return false;
-    }
-    return true;
-  }
-
-  bool appendCondition(const SDFNode &node,
-                       SmallVectorImpl<mlir::Attribute> &tokens) {
-    auto appendOperator = [&](sdf::ConditionOpcode opcode) {
-      if (tokens.size() >= 4096) {
-        error(node, "condition exceeds the supported token limit of 4096");
-        return false;
-      }
-      auto token = checked<sdf::ConditionTokenAttr>(
-          node, opcode, sdf::PortAttr{}, mlir::IntegerAttr{});
-      if (!token)
-        return false;
-      tokens.push_back(token);
-      return true;
-    };
-    if (node.kind == SDFNode::Kind::Atom) {
-      return appendCompactCondition(node, tokens);
-    }
-    if (node.kind != SDFNode::Kind::List || node.children.empty()) {
-      error(node, "condition contains an unsupported operand");
-      return false;
-    }
-    if (node.children.size() == 1)
-      return appendCondition(node.children.front(), tokens);
-    if (node.children.size() == 2) {
-      auto opcode = conditionOpcode(node.children[0].text);
-      if (!opcode || *opcode != sdf::ConditionOpcode::Not ||
-          !appendCondition(node.children[1], tokens)) {
-        error(node, "condition requires a supported unary operator");
-        return false;
-      }
-      return appendOperator(*opcode);
-    }
-    if (node.children.size() == 3) {
-      auto prefix = conditionOpcode(node.children[0].text);
-      auto infix = conditionOpcode(node.children[1].text);
-      std::optional<sdf::ConditionOpcode> opcode = prefix ? prefix : infix;
-      const SDFNode &left = prefix ? node.children[1] : node.children[0];
-      const SDFNode &right = node.children[2];
-      if (!opcode || *opcode == sdf::ConditionOpcode::Not ||
-          !appendCondition(left, tokens) || !appendCondition(right, tokens)) {
-        error(node, "condition requires a supported binary operator");
-        return false;
-      }
-      return appendOperator(*opcode);
-    }
-    error(node, "condition expression exceeds the normalized operator arity");
-    return false;
-  }
-
-  sdf::ConditionAttr parseCondition(const SDFNode &node) {
+  /// The condition of `record`, which `trailing` other children follow.
+  sdf::ConditionAttr parseCondition(const SDFNode &record, size_t trailing) {
     SmallVector<mlir::Attribute, 16> tokens;
-    if (!appendCondition(node, tokens) || tokens.size() > 4096)
+    for (const std::string &token :
+         sdf::PathCondition::condition(record, trailing))
+      tokens.push_back(builder.getStringAttr(token));
+    if (tokens.empty() || tokens.size() > 4096) {
+      error(record, "invalid SDF condition");
       return {};
-    return checked<sdf::ConditionAttr>(node, builder.getArrayAttr(tokens),
-                                       false);
+    }
+    return checked<sdf::ConditionAttr>(record, builder.getArrayAttr(tokens));
   }
 
   sdf::TimingEventAttr parseTimingEvent(const SDFNode &node) {
@@ -1661,13 +1390,14 @@ private:
     if (node.kind == SDFNode::Kind::List && !node.children.empty() &&
         keyword(node.children.front(), "COND")) {
       // IEEE 1800-2023 32.4.2 writes (COND !mode (posedge clk)).
-      if (node.children.size() != 3) {
-        error(node, "conditional timing event requires exactly one expression "
-                    "and port");
+      if (node.children.size() < 3) {
+        error(node, "SDF COND needs a condition and a port");
         return {};
       }
-      condition = parseCondition(node.children[1]);
-      portNode = &node.children[2];
+      condition = parseCondition(node, /*trailing=*/1);
+      if (!condition)
+        return {};
+      portNode = &node.children.back();
     }
     auto port = parsePort(*portNode);
     return port ? checked<sdf::TimingEventAttr>(node, port, condition)
@@ -1738,8 +1468,8 @@ private:
     if (formHead(record, "IOPATH"))
       return parsePath(record, mode, sdf::PathKind::IOPath, {});
     if (const SDFNode *form = formHead(record, "COND")) {
-      if (form->children.size() != 3) {
-        error(record, "COND requires exactly one expression and IOPATH");
+      if (form->children.size() < 3) {
+        error(record, "SDF COND needs a condition and an IOPATH");
         return;
       }
       const SDFNode &path = form->children.back();
@@ -1747,7 +1477,9 @@ private:
         error(record, "COND must contain IOPATH");
         return;
       }
-      auto condition = parseCondition(form->children[1]);
+      auto condition = parseCondition(*form, /*trailing=*/1);
+      if (!condition)
+        return;
       return parsePath(path, mode, sdf::PathKind::Cond, condition);
     }
     if (const SDFNode *form = formHead(record, "CONDELSE")) {
@@ -1779,9 +1511,22 @@ private:
       error(record, "IOPATH requires input, output, and delay values");
       return;
     }
-    auto input = parsePort(record.children[1]);
-    auto output = parsePort(record.children[2]);
-    auto values = ArrayRef(record.children).drop_front(3);
+    SmallVector<mlir::NamedAttribute> attrs{
+        named("mode", builder.getI32IntegerAttr(static_cast<int32_t>(mode))),
+        named("kind", builder.getI32IntegerAttr(static_cast<int32_t>(kind))),
+        named("input", parsePort(record.children[1])),
+        named("output", parsePort(record.children[2]))};
+    if (!parsePathValues(ArrayRef(record.children).drop_front(3), attrs))
+      return;
+    if (condition)
+      attrs.push_back(named("condition", condition));
+    createOp<sdf::SDFPathDelayOp>(record, attrs);
+  }
+
+  /// The delays of a path or an interconnect, each with its own pulse limits
+  /// if the file gives them (IEEE 1800-2023 32.4.4, 32.7).
+  bool parsePathValues(ArrayRef<SDFNode> values,
+                       SmallVectorImpl<mlir::NamedAttribute> &attrs) {
     SmallVector<mlir::Attribute, 12> delays, reject, errorLimits;
     SmallVector<bool, 12> explicitFields;
     auto empty = sdf::DelayValueAttr::get(
@@ -1791,10 +1536,8 @@ private:
       bool nested = value.kind == SDFNode::Kind::List && !group.empty() &&
                     group.front().kind == SDFNode::Kind::List;
       if (nested && (group.size() < 2 || group.size() > 3)) {
-        error(
-            value,
-            "nested IOPATH value expects a delay and one or two pulse limits");
-        return;
+        error(value, "an SDF path delay takes one or two pulse limits");
+        return false;
       }
       auto delay = parseDelayValue(nested ? group.front() : value);
       bool explicitField = nested;
@@ -1802,26 +1545,20 @@ private:
       auto e =
           explicitField && group.size() == 3 ? parseDelayValue(group[2]) : r;
       if (!delay || !r || !e)
-        return;
+        return false;
       delays.push_back(delay);
       reject.push_back(r);
       errorLimits.push_back(e);
       explicitFields.push_back(explicitField);
     }
-    SmallVector<mlir::NamedAttribute> attrs{
-        named("mode", builder.getI32IntegerAttr(static_cast<int32_t>(mode))),
-        named("kind", builder.getI32IntegerAttr(static_cast<int32_t>(kind))),
-        named("input", input), named("output", output),
-        named("delays", builder.getArrayAttr(delays))};
+    attrs.push_back(named("delays", builder.getArrayAttr(delays)));
     if (llvm::is_contained(explicitFields, true)) {
       attrs.push_back(
           named("pulse_fields", builder.getDenseBoolArrayAttr(explicitFields)));
       attrs.push_back(named("reject_limits", builder.getArrayAttr(reject)));
       attrs.push_back(named("error_limits", builder.getArrayAttr(errorLimits)));
     }
-    if (condition)
-      attrs.push_back(named("condition", condition));
-    createOp<sdf::SDFPathDelayOp>(record, attrs);
+    return true;
   }
 
   void parseInterconnect(const SDFNode &record, sdf::DelayMode mode) {
@@ -1829,13 +1566,12 @@ private:
       error(record, "INTERCONNECT requires two ports and delay values");
       return;
     }
-    createOp<sdf::SDFInterconnectDelayOp>(
-        record,
-        {named("mode", builder.getI32IntegerAttr(static_cast<int32_t>(mode))),
-         named("source_port", parsePort(record.children[1])),
-         named("destination_port", parsePort(record.children[2])),
-         named("delays",
-               parseDelayList(ArrayRef(record.children).drop_front(3)))});
+    SmallVector<mlir::NamedAttribute> attrs{
+        named("mode", builder.getI32IntegerAttr(static_cast<int32_t>(mode))),
+        named("source_port", parsePort(record.children[1])),
+        named("destination_port", parsePort(record.children[2]))};
+    if (parsePathValues(ArrayRef(record.children).drop_front(3), attrs))
+      createOp<sdf::SDFInterconnectDelayOp>(record, attrs);
   }
 
   void parseTerminal(const SDFNode &record, sdf::DelayMode mode,
@@ -1854,9 +1590,12 @@ private:
     }
     SmallVector<mlir::NamedAttribute> attrs{
         named("mode", builder.getI32IntegerAttr(static_cast<int32_t>(mode))),
-        named("kind", builder.getI32IntegerAttr(static_cast<int32_t>(kind))),
-        named("delays", parseDelayList(
-                            ArrayRef(record.children).drop_front(delayStart)))};
+        named("kind", builder.getI32IntegerAttr(static_cast<int32_t>(kind)))};
+    auto values = ArrayRef(record.children).drop_front(delayStart);
+    if (kind == sdf::TerminalDelayKind::Device)
+      attrs.push_back(named("delays", parseDelayList(values)));
+    else if (!parsePathValues(values, attrs))
+      return;
     if (terminal)
       attrs.push_back(named("terminal", terminal));
     createOp<sdf::SDFTerminalDelayOp>(record, attrs);
@@ -1931,11 +1670,12 @@ private:
              ArrayRef(record.children).drop_front(required)) {
           const SDFNode *stamp = formHead(extra, "SCOND");
           const SDFNode *check = formHead(extra, "CCOND");
-          if (!combined || (!stamp && !check) || extra.children.size() != 2) {
+          if (!combined || (!stamp && !check) || extra.children.size() < 2) {
             wrongArity = true;
             break;
           }
-          (stamp ? timestamp : timecheck) = parseCondition(extra.children[1]);
+          (stamp ? timestamp : timecheck) =
+              parseCondition(extra, /*trailing=*/0);
         }
       if (wrongArity) {
         error(record, "timing-check record has the wrong arity");
@@ -2136,16 +1876,8 @@ static std::optional<ParsedSDF> consumeSDFIR(mlir::ModuleOp module) {
         ParsedIOPath::Condition result;
         if (!condition)
           return result;
-        for (mlir::Attribute attribute : condition.getTokens()) {
-          auto token = cast<sdf::ConditionTokenAttr>(attribute);
-          ParsedIOPath::ConditionToken copy;
-          copy.opcode = token.getOpcode();
-          if (token.getPort())
-            copy.port = copyPortAttr(token.getPort());
-          if (token.getConstant())
-            copy.constant = token.getConstant().getInt();
-          result.push_back(std::move(copy));
-        }
+        for (auto token : condition.getTokens().getAsRange<mlir::StringAttr>())
+          result.push_back(token.str());
         return result;
       };
       if (auto check = dyn_cast<sdf::SDFTimingCheckOp>(operation)) {
@@ -2218,6 +1950,34 @@ static std::optional<ParsedSDF> consumeSDFIR(mlir::ModuleOp module) {
         cell.pulses.push_back(std::move(parsed));
         continue;
       }
+      // The mode, delays and pulse limits of a path or an interconnect.
+      auto copyTiming = [&](auto op, ParsedIOPath &path) {
+        using Annotation = SDFAnnotationDatabase::DelayAnnotation;
+        std::tie(path.line, path.column) = sourcePosition(op);
+        bool increment = op.getMode() == sdf::DelayMode::Increment;
+        path.kind = increment ? Annotation::Kind::Increment
+                              : Annotation::Kind::Absolute;
+        auto copy = [&](mlir::ArrayAttr values, auto &destination) {
+          for (auto value : values.getAsRange<sdf::DelayValueAttr>()) {
+            auto parsed = convertValue(op, value, increment,
+                                       "invalid nonnegative SDF delay value");
+            if (!parsed)
+              return false;
+            destination.push_back(std::move(*parsed));
+          }
+          return true;
+        };
+        if (!copy(op.getDelays(), path.delays))
+          return false;
+        if (!op.getPulseFieldsAttr())
+          return true;
+        for (auto [index, explicitField] :
+             llvm::enumerate(op.getPulseFieldsAttr().asArrayRef()))
+          if (explicitField)
+            path.pulseFields |= 1u << index;
+        return copy(op.getRejectLimitsAttr(), path.rejectLimits) &&
+               copy(op.getErrorLimitsAttr(), path.errorLimits);
+      };
       auto interconnect = dyn_cast<sdf::SDFInterconnectDelayOp>(operation);
       auto terminal = dyn_cast<sdf::SDFTerminalDelayOp>(operation);
       if (interconnect ||
@@ -2227,40 +1987,18 @@ static std::optional<ParsedSDF> consumeSDFIR(mlir::ModuleOp module) {
             terminal.getKind() == sdf::TerminalDelayKind::NetDelay) &&
            terminal.getTerminal())) {
         ParsedInterconnect parsed;
-        std::tie(parsed.line, parsed.column) = sourcePosition(&operation);
-        sdf::DelayMode mode =
-            interconnect ? interconnect.getMode() : terminal.getMode();
-        parsed.kind = mode == sdf::DelayMode::Increment
-                          ? SDFAnnotationDatabase::DelayAnnotation::Kind::
-                                Increment
-                          : SDFAnnotationDatabase::DelayAnnotation::Kind::
-                                Absolute;
+        bool valid = false;
         if (interconnect) {
           parsed.source = copyPortAttr(interconnect.getSourcePort());
-          parsed.load = copyPortAttr(interconnect.getDestinationPort());
+          parsed.path.output = copyPortAttr(interconnect.getDestinationPort());
+          valid = copyTiming(interconnect, parsed.path);
         } else {
-          parsed.load = copyPortAttr(*terminal.getTerminal());
+          parsed.path.output = copyPortAttr(*terminal.getTerminal());
+          valid = copyTiming(terminal, parsed.path);
         }
-        mlir::ArrayAttr delays =
-            interconnect ? interconnect.getDelays() : terminal.getDelays();
-        // IEEE 1800-2023 32.4.4 gives an interconnect twelve transition
-        // delays; the net-delay form carries rise, fall, and turn-off.
-        bool supported = delays.size() <= 3;
-        for (mlir::Attribute attribute : delays) {
-          std::optional<ParsedIOPath::DelayValue> value =
-              convertValue(&operation, cast<sdf::DelayValueAttr>(attribute),
-                           parsed.kind == SDFAnnotationDatabase::
-                                              DelayAnnotation::Kind::Increment);
-          if (!value)
-            return std::nullopt;
-          parsed.delays.push_back(std::move(*value));
-        }
-        if (supported)
-          cell.interconnects.push_back(std::move(parsed));
-        else
-          cell.unsupportedTimingData.push_back(
-              {"interconnect delay with more than three values", parsed.line,
-               parsed.column});
+        if (!valid)
+          return std::nullopt;
+        cell.interconnects.push_back(std::move(parsed));
         continue;
       }
       auto pathOp = dyn_cast<sdf::SDFPathDelayOp>(operation);
@@ -2275,11 +2013,8 @@ static std::optional<ParsedSDF> consumeSDFIR(mlir::ModuleOp module) {
         continue;
       }
       ParsedIOPath path;
-      std::tie(path.line, path.column) = sourcePosition(&operation);
-      sdf::DelayMode pathMode = pathOp ? pathOp.getMode() : terminal.getMode();
-      path.kind = pathMode == sdf::DelayMode::Increment
-                      ? SDFAnnotationDatabase::DelayAnnotation::Kind::Increment
-                      : SDFAnnotationDatabase::DelayAnnotation::Kind::Absolute;
+      if (!(pathOp ? copyTiming(pathOp, path) : copyTiming(terminal, path)))
+        return std::nullopt;
       if (pathOp) {
         path.condition = copyCondition(pathOp.getConditionAttr());
         path.condElse = pathOp.getKind() == sdf::PathKind::CondElse;
@@ -2293,30 +2028,6 @@ static std::optional<ParsedSDF> consumeSDFIR(mlir::ModuleOp module) {
         path.device = true;
         if (terminal.getTerminal())
           path.output = copyPortAttr(*terminal.getTerminal());
-      }
-      bool increment =
-          path.kind == SDFAnnotationDatabase::DelayAnnotation::Kind::Increment;
-      auto copyDelays = [&](mlir::ArrayAttr values, auto &destination) {
-        for (auto value : values.getAsRange<sdf::DelayValueAttr>()) {
-          auto parsed = convertValue(&operation, value, increment,
-                                     "invalid nonnegative SDF delay value");
-          if (!parsed)
-            return false;
-          destination.push_back(std::move(*parsed));
-        }
-        return true;
-      };
-      if (!copyDelays(pathOp ? pathOp.getDelays() : terminal.getDelays(),
-                      path.delays))
-        return std::nullopt;
-      if (pathOp && pathOp.getPulseFieldsAttr()) {
-        for (auto [index, explicitField] :
-             llvm::enumerate(pathOp.getPulseFieldsAttr().asArrayRef()))
-          if (explicitField)
-            path.pulseFields |= 1u << index;
-        if (!copyDelays(pathOp.getRejectLimitsAttr(), path.rejectLimits) ||
-            !copyDelays(pathOp.getErrorLimitsAttr(), path.errorLimits))
-          return std::nullopt;
       }
       cell.paths.push_back(std::move(path));
     }
@@ -2368,6 +2079,26 @@ SDFAnnotationDatabase::getLog(const slang::ast::CallExpression &call) const {
   return found == logs.end() ? nullptr : &found->second;
 }
 
+bool SDFAnnotationDatabase::isAnnotatedLate(
+    const slang::ast::InstanceSymbol &instance, bool interconnect) const {
+  if (runtimeCalls.empty())
+    return false;
+  const slang::ast::Symbol *symbol = &instance;
+  while (symbol) {
+    if (llvm::any_of(runtimeCalls, [&](const auto &call) {
+          return call.second.scope == symbol &&
+                 (!interconnect || call.second.interconnect);
+        }))
+      return true;
+    const slang::ast::Scope *scope = symbol->getParentScope();
+    if (!scope)
+      return false;
+    const auto *body = scope->asSymbol().as_if<slang::ast::InstanceBodySymbol>();
+    symbol = body ? body->parentInstance : &scope->asSymbol();
+  }
+  return false;
+}
+
 const SDFAnnotationDatabase::RuntimeCall *SDFAnnotationDatabase::getRuntimeCall(
     const slang::ast::CallExpression &call) const {
   auto found = runtimeCalls.find(&call);
@@ -2377,6 +2108,30 @@ const SDFAnnotationDatabase::RuntimeCall *SDFAnnotationDatabase::getRuntimeCall(
 bool SDFAnnotationDatabase::isAppliedCall(
     const slang::ast::CallExpression &call) const {
   return appliedCalls.contains(&call);
+}
+
+/// Whether the file of an annotation during simulation can have interconnect
+/// delays, for which the ports need nets of their own. False needs a file that
+/// exists now; the runtime refuses such delays if the file gets them later.
+static bool mayHaveInterconnectDelays(StringRef filename) {
+  ErrorOr<std::unique_ptr<MemoryBuffer>> buffer =
+      MemoryBuffer::getFile(filename, /*IsText=*/true);
+  if (!buffer)
+    return true;
+  StringRef text = (*buffer)->getBuffer();
+  for (size_t at = text.find('('); at != StringRef::npos;
+       at = text.find('(', at + 1)) {
+    StringRef form = text.substr(at + 1).ltrim();
+    // A comment can stand before the keyword.
+    if (form.starts_with("/"))
+      return true;
+    StringRef keyword = form.take_while(isAlpha);
+    if (keyword.equals_insensitive("INTERCONNECT") ||
+        keyword.equals_insensitive("PORT") ||
+        keyword.equals_insensitive("NETDELAY"))
+      return true;
+  }
+  return false;
 }
 
 std::unique_ptr<SDFAnnotationDatabase>
@@ -2559,7 +2314,8 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
       result->runtimeCalls.try_emplace(
           call, SDFAnnotationDatabase::RuntimeCall{
                     scope, corner, sourceCorner, std::move(factor),
-                    std::move(logFilename)});
+                    std::move(logFilename),
+                    !filename || mayHaveInterconnectDelays(*filename)});
       continue;
     }
     std::shared_ptr<const ParsedSDF> sdf;
@@ -2755,6 +2511,44 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
         std::optional<slang::TimeScale> timeScale = target->body.getTimeScale();
         uint64_t precisionFs =
             timeScale ? timeScaleValueFemtoseconds(timeScale->precision) : 0;
+        // The delays and pulse limits of a path or an interconnect.
+        auto readTiming = [&](const ParsedIOPath &annotation,
+                              SDFAnnotationDatabase::DelayAnnotation &update) {
+          update.kind = annotation.kind;
+          update.filename = annotationFilename;
+          update.line = annotation.line;
+          update.column = annotation.column;
+          update.fileOrder = fileOrder;
+          auto roundFields = [&](SDFAnnotationDatabase::DelayFields &fields,
+                                 ArrayRef<ParsedIOPath::DelayValue> values) {
+            for (const auto &value : values) {
+              std::optional<int64_t> rounded;
+              if (!selectDelayValue(value, *mtm, sdf->timeScaleFs, precisionFs,
+                                    scaling, rounded))
+                return false;
+              fields.delays.push_back(rounded);
+            }
+            if (followsTool && collectTimingCorners)
+              retainInactiveSDFFields(fields, values, *mtm, sdf->timeScaleFs,
+                                      precisionFs, scaling);
+            return true;
+          };
+          update.explicitPulseFields = annotation.pulseFields;
+          if (update.explicitPulseFields)
+            update.limits = std::make_unique<
+                std::array<SDFAnnotationDatabase::DelayFields, 2>>();
+          if (roundFields(update, annotation.delays) &&
+              (!update.limits ||
+               (roundFields((*update.limits)[0], annotation.rejectLimits) &&
+                roundFields((*update.limits)[1], annotation.errorLimits))))
+            return true;
+          errs() << *filename << ':' << annotation.line << ':'
+                 << annotation.column
+                 << ": error: SDF delay is incompatible with target "
+                    "precision\n";
+          invalid = true;
+          return false;
+        };
         for (const ParsedIOPath &annotation : cell.paths) {
           bool matched = false;
           for (const slang::ast::TimingPathSymbol *path : cached->second) {
@@ -2785,40 +2579,8 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
               return nullptr;
             }
             ++matchedDelayUpdates;
-            update.kind = annotation.kind;
-            update.filename = annotationFilename;
-            update.line = annotation.line;
-            update.column = annotation.column;
-            update.fileOrder = fileOrder;
-            auto roundFields = [&](SDFAnnotationDatabase::DelayFields &fields,
-                                   ArrayRef<ParsedIOPath::DelayValue> values) {
-              for (const auto &value : values) {
-                std::optional<int64_t> rounded;
-                if (!selectDelayValue(value, *mtm, sdf->timeScaleFs,
-                                      precisionFs, scaling, rounded))
-                  return false;
-                fields.delays.push_back(rounded);
-              }
-              if (followsTool && collectTimingCorners)
-                retainInactiveSDFFields(fields, values, *mtm, sdf->timeScaleFs,
-                                        precisionFs, scaling);
-              return true;
-            };
-            update.explicitPulseFields = annotation.pulseFields;
-            if (update.explicitPulseFields)
-              update.limits = std::make_unique<
-                  std::array<SDFAnnotationDatabase::DelayFields, 2>>();
-            if (!roundFields(update, annotation.delays) ||
-                (update.limits &&
-                 (!roundFields((*update.limits)[0], annotation.rejectLimits) ||
-                  !roundFields((*update.limits)[1], annotation.errorLimits)))) {
-              errs() << *filename << ':' << annotation.line << ':'
-                     << annotation.column
-                     << ": error: SDF delay is incompatible with target "
-                        "precision\n";
-              invalid = true;
+            if (!readTiming(annotation, update))
               continue;
-            }
             // IEEE 1800-2017 32.5/.6 make ABSOLUTE replacement and INCREMENT
             // addition observable in annotation order. Retain only this
             // bounded compile-time sequence; semantic import folds it into
@@ -3016,20 +2778,20 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
         }
 
         // IEEE 1800-2023 32.4.4: annotate the internal net of the load port.
-        for (const ParsedInterconnect &annotation : cell.interconnects) {
+        for (const auto &[sourcePort, annotation] : cell.interconnects) {
           if (!chargeWork(annotation.line, annotation.column))
             return nullptr;
           const slang::ast::PortSymbol *load =
-              annotation.load.index
+              annotation.output.index
                   ? nullptr
-                  : resolveModulePort(*target, annotation.load.name,
+                  : resolveModulePort(*target, annotation.output.name,
                                       sdf->divider);
           using slang::ast::ArgumentDirection;
           if (!load || !load->internalSymbol ||
               load->direction == ArgumentDirection::Out ||
               load->direction == ArgumentDirection::Ref) {
             logSkipped(annotation.line, annotation.column, "INTERCONNECT",
-                       annotation.load.name);
+                       annotation.output.name);
             errs() << *filename << ':' << annotation.line << ':'
                    << annotation.column
                    << ": warning: SDF interconnect load did not match an "
@@ -3039,53 +2801,29 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
           // An inout's net carries signals both ways, so one direction's delay
           // cannot be a delayed driver of the load's net.
           if (load->direction == ArgumentDirection::InOut) {
-            logSkipped(annotation.line, annotation.column, "INTERCONNECT",
-                       annotation.load.name);
             errs() << *filename << ':' << annotation.line << ':'
                    << annotation.column
-                   << ": warning: SDF interconnect delay to an inout module "
-                      "port is not applied\n";
+                   << ": error: an SDF interconnect delay to an inout port is "
+                      "not supported\n";
+            invalid = true;
             continue;
           }
-          if (annotation.source) {
+          SDFAnnotationDatabase::DelayAnnotation update;
+          if (sourcePort) {
             const slang::ast::PortSymbol *source =
-                annotation.source->index
-                    ? nullptr
-                    : resolveModulePort(*target, annotation.source->name,
-                                        sdf->divider);
-            if (!source || source->direction == ArgumentDirection::In)
+                sourcePort->index ? nullptr
+                                  : resolveModulePort(*target, sourcePort->name,
+                                                      sdf->divider);
+            if (source && source->direction != ArgumentDirection::In)
+              update.source = source->internalSymbol;
+            else
               errs() << *filename << ':' << annotation.line << ':'
                      << annotation.column
                      << ": warning: SDF interconnect source did not match an "
                         "output or inout module port\n";
           }
-          SDFAnnotationDatabase::DelayAnnotation update;
-          update.kind = annotation.kind;
-          update.filename = annotationFilename;
-          update.line = annotation.line;
-          update.column = annotation.column;
-          SmallVector<std::optional<int64_t>, 3> values;
-          bool roundedAll = true;
-          for (const ParsedIOPath::DelayValue &value : annotation.delays) {
-            std::optional<int64_t> rounded;
-            roundedAll &=
-                roundValue(value, annotation.line, annotation.column, rounded);
-            values.push_back(rounded);
-          }
-          if (!roundedAll || values.empty())
+          if (!readTiming(annotation, update))
             continue;
-          // IEEE 1800-2023 28.16 expands one, two, or three delays to the
-          // rise, fall, and turn-off delays.
-          if (values.size() == 1)
-            update.delays = {values[0], values[0], values[0]};
-          else if (values.size() == 2)
-            update.delays = {values[0], values[1],
-                             values[0] && values[1]
-                                 ? std::optional<int64_t>(
-                                       std::min(*values[0], *values[1]))
-                                 : std::nullopt};
-          else
-            update.delays.assign(values.begin(), values.end());
           if (matchedDelayUpdates == maxMatchedDelayUpdates) {
             errs() << *filename << ':' << annotation.line << ':'
                    << annotation.column

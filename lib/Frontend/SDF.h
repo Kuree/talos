@@ -28,6 +28,7 @@ class SourceManager;
 namespace ast {
 class CallExpression;
 class Compilation;
+class Expression;
 class InstanceSymbol;
 class SpecparamSymbol;
 class Symbol;
@@ -37,6 +38,11 @@ class TimingPathSymbol;
 } // namespace slang
 
 namespace talos::frontend {
+
+/// The condition `expression` of a path or timing check as SDF compares it
+/// (sdf::PathCondition::sourceText).
+std::string getSDFConditionText(const slang::ast::Symbol &scope,
+                                const slang::ast::Expression &expression);
 
 class SDFAnnotationDatabase {
 public:
@@ -81,6 +87,9 @@ public:
     uint64_t fileOrder = 0;
     unsigned line = 1;
     unsigned column = 1;
+    /// The net or variable of the source port of an INTERCONNECT, or null for a
+    /// delay from all sources (32.4.4).
+    const slang::ast::Symbol *source = nullptr;
 
     bool precedes(const DelayAnnotation &other) const {
       return std::tie(fileOrder, line, column) <
@@ -102,8 +111,8 @@ public:
   /// IEEE 1800-2023 30.7.3: the banks hold the reject and error limits.
   const DelayAnnotations *
   getPathPulseAnnotations(const slang::ast::TimingPathSymbol &path) const;
-  /// IEEE 1800-2023 32.4.4: `delays` holds rise, fall, and turn-off delays
-  /// of the signal at an annotated input or inout port's internal net.
+  /// IEEE 1800-2023 32.4.4: the delays from the sources of an input port to its
+  /// internal net or variable.
   const DelayAnnotations *
   getInterconnectAnnotations(const slang::ast::Symbol &portNet) const;
   bool isAppliedCall(const slang::ast::CallExpression &call) const;
@@ -118,9 +127,16 @@ public:
     unsigned sourceCorner;
     std::string factor;
     std::optional<std::string> logPath;
+    /// False if the file exists now and has no interconnect delay.
+    bool interconnect;
   };
   const RuntimeCall *
   getRuntimeCall(const slang::ast::CallExpression &call) const;
+  bool hasRuntimeCalls() const { return !runtimeCalls.empty(); }
+  /// Whether an annotation during simulation can reach `instance`; with
+  /// `interconnect` only one that can have interconnect delays.
+  bool isAnnotatedLate(const slang::ast::InstanceSymbol &instance,
+                       bool interconnect = false) const;
 
 private:
   friend std::unique_ptr<SDFAnnotationDatabase>

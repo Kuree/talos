@@ -45,14 +45,11 @@ endmodule
 
 // The !mode SETUPHOLD matches no declaration here.
 // WARN: Inputs/sdf-matching.sdf:15:{{[0-9]+}}: warning: SDF TIMINGCHECK did not match a timing check
-// An inout's net carries signals both ways.
-// WARN: Inputs/sdf-matching.sdf:{{[0-9]+}}:{{[0-9]+}}: warning: SDF interconnect delay to an inout module port is not applied
 
 // LABEL reevaluates the path delay T + 2 (32.4.3). DEVICE w reaches both paths
 // to w and no other. PATHPULSEPERCENT stays a percentage of each transition.
-// CHECK: slang.symbol.net {{.*}}delay_fs = array<i64: 3000000, 3000000, 3000000>{{.*}}hierarchical_name = "sdf_match_top.dut.net_load"
-// CHECK: slang.symbol.net {{.*}}delay_fs = array<i64: 4000000, 4000000, 4000000>{{.*}}hierarchical_name = "sdf_match_top.dut.port_load"
-// CHECK-NOT: delay_fs{{.*}}inout_load
+// CHECK: slang.port.connection {{.*}}formal_name = "net_load"{{.*}}sdf_interconnect = {{\[\[}}0], {delay = [3000000]}], sdf_interconnect_sources = [""]
+// CHECK: slang.port.connection {{.*}}formal_name = "port_load"{{.*}}sdf_interconnect = {{\[\[}}0], {delay = [4000000]}], sdf_interconnect_sources = [""]
 // CHECK: slang.symbol.timing_path {{.*}}delay_fs = array<i64: 5000000>
 // CHECK: slang.symbol.timing_path {{.*}}delay_fs = array<i64: 7000000>
 // CHECK: slang.symbol.timing_path {{.*}}delay_fs = array<i64: 3000000>

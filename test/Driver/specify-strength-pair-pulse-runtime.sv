@@ -72,7 +72,7 @@ endmodule
 
 // CHECK: PASSED
 // SIM: simulation.timing_path.procedural.register
-// SIM-SAME: drivers({{%[a-zA-Z0-9_]+}}, {{%[a-zA-Z0-9_]+}} :
+// SIM-SAME: sources({{%[a-zA-Z0-9_]+}}, {{%[a-zA-Z0-9_]+}} :
 // SIM-SAME: pulse_error = array<i64: 4000,
 // SIM-SAME: pulse_on_detect = true
 // SIM-SAME: pulse_reject = array<i64: 2000,

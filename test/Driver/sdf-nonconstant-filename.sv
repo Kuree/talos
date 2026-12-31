@@ -12,9 +12,9 @@
 // APPLIED: sdf_compile_time_applied
 
 // A filename that another process may write is resolved at execution.
-// WRITTEN: sdf_runtime = {corner = 1 : i64, factor = "", log = "", scope = "sdf_written_filename", source_corner = 1 : i64}
+// WRITTEN: sdf_runtime = {corner = 1 : i64, factor = "", interconnect = true, log = "", scope = "sdf_written_filename", source_corner = 1 : i64}
 // TARGET: simulation.file.sdf_annotate
-// TARGET-SAME: paths = [{cell_type = "sdf_written_cell", {{.*}}input = "a", instance = "u", output = "y", precision = 1000000 : i64, registration = 0 : i64,{{.*}}}]
+// TARGET-SAME: paths = [{{.*}}cell_type = "sdf_written_cell", {{.*}}input = "a", instance = "u", {{.*}}output = "y", precision = 1000000 : i64, registration = 1 : i64,{{.*}}}]
 
 //--- initializer.sv
 `timescale 1ns / 1ns

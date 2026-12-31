@@ -1081,6 +1081,8 @@ void SlangASTImporter::addCallAttributes(const slang::ast::CallExpression &node,
             builder.getNamedAttr(
                 "log", builder.getStringAttr(
                            runtimeSDF->logPath.value_or(std::string()))),
+            builder.getNamedAttr("interconnect",
+                                 builder.getBoolAttr(runtimeSDF->interconnect)),
         }));
   if (sdfAnnotations.isAppliedCall(node))
     attrs.set("talos.sdf_compile_time_applied", builder.getUnitAttr());
@@ -1507,8 +1509,6 @@ void SlangASTImporter::addNetAttributes(const slang::ast::NetSymbol &node,
                                           begin, end - begin + 1)));
     }
   }
-  if (const auto *annotations = sdfAnnotations.getInterconnectAnnotations(node))
-    addInterconnectDelay(attrs, *annotations, node);
 }
 
 void SlangASTImporter::addDisableAttributes(
@@ -1951,8 +1951,10 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
     addPulseStyleAttributes(node, attrs);
   }
 
-  if constexpr (std::same_as<T, slang::ast::SpecparamSymbol>)
+  if constexpr (std::same_as<T, slang::ast::SpecparamSymbol>) {
     addAuthoredPathPulse(attrs, node);
+    addLateLabel(attrs, node);
+  }
 
   if constexpr (std::same_as<T, slang::ast::RootSymbol>) {
     if (std::optional<uint64_t> precision =

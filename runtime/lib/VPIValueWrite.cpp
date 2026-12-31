@@ -1117,7 +1117,9 @@ static bool cancelOverlappingContinuousUpdates(VPIState *state, PLI_INT32 mode,
        !context->proceduralSpecifyPaths))
     return true;
   const auto &put = state->scheduledPuts.at(id);
-  if (put.target.namedEvent || put.info.kind != TALOS_RT_DESIGN_RECORD_STORAGE)
+  const bool net = put.info.kind == TALOS_RT_DESIGN_RECORD_NET;
+  if (put.target.namedEvent ||
+      (!net && put.info.kind != TALOS_RT_DESIGN_RECORD_STORAGE))
     return true;
   uint64_t start;
   if (talos_rt_design_state_offset(context, put.storage, put.target.bitOffset,
@@ -1127,6 +1129,12 @@ static bool cancelOverlappingContinuousUpdates(VPIState *state, PLI_INT32 mode,
   }
   auto after = mode == vpiInertialDelay ? std::nullopt
                                         : std::optional<uint64_t>(put.dueTime);
+  if (net) {
+    if (cancelNetPathTarget(context, start, put.target.bitWidth, after))
+      return true;
+    setError(state, "invalid VPI scheduled net target", vpiInternal);
+    return false;
+  }
   context->cancelContinuousTarget(start, put.target.bitWidth, after);
   context->cancelProceduralTarget(start, put.target.bitWidth, after);
   return true;

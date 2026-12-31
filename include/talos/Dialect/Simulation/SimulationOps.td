@@ -6285,14 +6285,20 @@ def SimProceduralPathRegisterOp : SimOp<"timing_path.procedural.register", [
   let description = [{
     Record input changes and edge conditions at their source. Choose a delay
     at the output update (30.5.3). For a net, the first rule for a site names
-    the drivers inside the module, including both banks of a strength pair.
-    Register nested sites from the inside out (30.6).
+    what drives the output inside the module: drivers, including both banks of
+    a strength pair, and nets at which a switch conducts to the output. Each of
+    these `sources` has four numbers in `source_runs`: the control number of
+    the switch (0 for a driver), the low bit in the source, the low bit in the
+    output, and the width. `modules` numbers the module of the path and those
+    around it. Register nested sites from the inside out (30.6). A rule
+    without inputs is an interconnect delay: it counts from the change of the
+    sources (32.4.4).
   }];
   let arguments = (ins SimContextType:$execution_context,
                        AnyTypeOf<[SimRefType, SimNetType]>:$destination,
                        Optional<SimObserverType>:$condition,
                        Variadic<AnyTypeOf<[SimNetType, SimRefType]>>:$inputs,
-                       Variadic<SimDriverType>:$drivers,
+                       Variadic<AnyTypeOf<[SimDriverType, SimNetType]>>:$sources,
                        I64Attr:$site_id,
                        I64Attr:$output_low,
                        I64Attr:$output_width,
@@ -6309,11 +6315,13 @@ def SimProceduralPathRegisterOp : SimOp<"timing_path.procedural.register", [
                        DenseI64ArrayAttr:$pulse_reject,
                        DenseI64ArrayAttr:$pulse_error,
                        DefaultValuedAttr<BoolAttr, "false">:$pulse_on_detect,
-                       DefaultValuedAttr<BoolAttr, "false">:$pulse_show_cancelled);
+                       DefaultValuedAttr<BoolAttr, "false">:$pulse_show_cancelled,
+                       DefaultValuedAttr<DenseI64ArrayAttr, "{}">:$source_runs,
+                       DefaultValuedAttr<DenseI64ArrayAttr, "{}">:$modules);
   let assemblyFormat = [{
     $execution_context `,` $destination (`cond` $condition^ `:` qualified(type($condition)))?
     `inputs` `(` $inputs `)`
-    (`drivers` `(` $drivers^ `:` qualified(type($drivers)) `)`)?
+    (`sources` `(` $sources^ `:` qualified(type($sources)) `)`)?
     `site` $site_id
     prop-dict attr-dict `:` qualified(type($destination))
     (`,` qualified(type($inputs))^)?

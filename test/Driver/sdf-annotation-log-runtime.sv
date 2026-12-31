@@ -11,7 +11,7 @@
 // LOG-NEXT: {{^}}first.sdf:{{[0-9]+}}:{{[0-9]+}} skipped IOPATH top.first
 // LOG-NEXT: {{^}}first.sdf:{{[0-9]+}}:{{[0-9]+}} TIMINGCHECK top.first value[2]=4000000fs value[3]=-2000000fs
 // LOG-NEXT: {{^}}first.sdf:{{[0-9]+}}:{{[0-9]+}} skipped TIMINGCHECK top.first
-// LOG-NEXT: {{^}}first.sdf:{{[0-9]+}}:{{[0-9]+}} INTERCONNECT top.load.i value[0]=2000000fs value[1]=2000000fs value[2]=2000000fs
+// LOG-NEXT: {{^}}first.sdf:{{[0-9]+}}:{{[0-9]+}} INTERCONNECT top.load.i value[0]=2000000fs
 // LOG-NEXT: {{^}}first.sdf:{{[0-9]+}}:{{[0-9]+}} skipped INTERCONNECT load.missing
 // LOG-NEXT: {{^}}first.sdf:{{[0-9]+}}:{{[0-9]+}} skipped CELL missing
 // LOG-NEXT: {{^}}second.sdf:{{[0-9]+}}:{{[0-9]+}} IOPATH top.second value[0]=4000000fs value[1]=4000000fs

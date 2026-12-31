@@ -347,7 +347,7 @@ NativeStateLayoutAnalysis::compute(ModuleOp module) {
       // The drivers start at X until their first path delivery. Initialize
       // both planes before the root runs, so a partial driver cannot make
       // an artificial transition on a neighboring bit at time zero (6.7.1).
-      for (Value driver : path.getDrivers())
+      for (Value driver : path.getSources())
         if (auto id = getNativeStaticDriverID(driver))
           initialXDrivers.insert(*id);
     } else if (isa<sim::SimDriverDriveChangedOp,

@@ -5313,6 +5313,15 @@ enum {
   TALOS_RT_PROCEDURAL_PATH_PULSE_SHOW_CANCELLED = UINT32_C(1) << 7,
   TALOS_RT_PATH_NET = UINT32_C(1) << 10,
 };
+// What drives output bits of a module path from inside the module: `width` bits
+// from `low` of a driver, or a switch with this control number at a net.
+typedef struct talos_rt_path_source_v1 {
+  uint64_t handle;
+  uint64_t control;
+  uint64_t low;
+  uint64_t output_low;
+  uint64_t width;
+} talos_rt_path_source_v1;
 // Register one module path on a variable or a net so source
 // transitions record their qualifying edge times and destination writes select
 // the active path delay at write time (IEEE 1800-2023 30.4.3, 30.5.3).
@@ -5326,7 +5335,8 @@ talos_rt_status talos_rt_v1_scheduler_procedural_path_register(
     const uint64_t *input_lows, const uint64_t *input_widths,
     const uint64_t *input_lsbs, const uint64_t *delays_12,
     const uint64_t *pulse_reject_12, const uint64_t *pulse_error_12,
-    uint32_t driver_count, const uint64_t *driver_handles);
+    uint32_t source_count, const talos_rt_path_source_v1 *sources,
+    uint32_t module_count, const uint64_t *modules);
 // Write packed bits to a procedural specify-path destination variable, choosing
 // the active module path at write time and scheduling an inertial/pulse update.
 talos_rt_status talos_rt_v1_scheduler_procedural_path_store(

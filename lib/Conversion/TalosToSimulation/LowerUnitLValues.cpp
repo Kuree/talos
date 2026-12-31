@@ -8763,7 +8763,12 @@ UnitLowering::lowerPortConnection(semantic::SVPortConnectionOp op) {
     // The port has its own copy of a dynamic array. Sharing the array of the
     // actual, which changes in place, would hide the change from the module.
     converted = cloneSequentialValue(*converted, location);
-    if (isa<sim::RefType>(destination.getType())) {
+    if (std::optional<uint64_t> siteID =
+            getProceduralTimingPathStorageID(destination)) {
+      sim::SimRefStoreProceduralPathOp::create(
+          builder, location, destination, *converted, Value{},
+          builder.getI64IntegerAttr(*siteID), builder.getBoolAttr(false));
+    } else if (isa<sim::RefType>(destination.getType())) {
       auto store = sim::SimRefStoreOp::create(builder, location, *converted,
                                               destination);
       if (continuousStore)

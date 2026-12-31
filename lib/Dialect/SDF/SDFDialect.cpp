@@ -110,56 +110,15 @@ PortAttr::verify(llvm::function_ref<InFlightDiagnostic()> emitError,
 }
 
 LogicalResult
-ConditionTokenAttr::verify(llvm::function_ref<InFlightDiagnostic()> emitError,
-                           ConditionOpcode opcode, PortAttr port,
-                           IntegerAttr constant) {
-  if (opcode == ConditionOpcode::Port)
-    return port && !constant
-               ? success()
-               : emitError() << "port token requires exactly one port";
-  if (opcode == ConditionOpcode::Constant) {
-    if (!constant || port)
-      return emitError() << "constant token requires exactly one constant";
-    int64_t value = constant.getInt();
-    return value >= 0 && value <= 3
-               ? success()
-               : emitError() << "condition constant must encode 0, 1, X, or Z";
-  }
-  if (port || constant)
-    return emitError() << "condition operator cannot carry an operand";
-  return success();
-}
-
-LogicalResult
 ConditionAttr::verify(llvm::function_ref<InFlightDiagnostic()> emitError,
-                      ArrayAttr tokens, bool) {
-  // IEEE 1800-2017 32.4 preserves condition structure. A bounded postfix
-  // stream avoids an opaque expression string and admits linear validation.
+                      ArrayAttr tokens) {
   if (!tokens || tokens.empty() || tokens.size() > 4096)
     return emitError() << "condition requires 1..4096 postfix tokens";
-  int64_t depth = 0;
-  for (Attribute attribute : tokens) {
-    auto token = dyn_cast<ConditionTokenAttr>(attribute);
-    if (!token)
-      return emitError() << "condition contains a non-token attribute";
-    switch (token.getOpcode()) {
-    case ConditionOpcode::Port:
-    case ConditionOpcode::Constant:
-      ++depth;
-      break;
-    case ConditionOpcode::Not:
-      if (depth < 1)
-        return emitError() << "condition postfix stack underflow";
-      break;
-    default:
-      if (depth < 2)
-        return emitError() << "condition postfix stack underflow";
-      --depth;
-      break;
-    }
-  }
-  return depth == 1 ? success()
-                    : emitError() << "condition must produce exactly one value";
+  for (Attribute attribute : tokens)
+    if (auto token = dyn_cast<StringAttr>(attribute);
+        !token || token.getValue().empty())
+      return emitError() << "condition token must be a nonempty string";
+  return success();
 }
 
 LogicalResult
@@ -235,6 +194,28 @@ LogicalResult SDFCellOp::verify() {
   return success();
 }
 
+/// The pulse limits of an operation with path delays.
+template <typename Op>
+static LogicalResult verifyPulseFields(Op op) {
+  auto fields = op.getPulseFieldsAttr();
+  ArrayAttr reject = op.getRejectLimitsAttr();
+  ArrayAttr error = op.getErrorLimitsAttr();
+  if (fields || reject || error) {
+    size_t count = op.getDelays().size();
+    if (!fields || !reject || !error || fields.asArrayRef().size() != count ||
+        reject.size() != count || error.size() != count ||
+        !llvm::is_contained(fields.asArrayRef(), true))
+      return op.emitOpError("pulse fields and limits must align with the delays");
+    for (auto [explicitField, r, e] : llvm::zip_equal(
+             fields.asArrayRef(), reject.getAsRange<DelayValueAttr>(),
+             error.getAsRange<DelayValueAttr>()))
+      if (!explicitField && (r.getForm() != DelayValueForm::Empty ||
+                             e.getForm() != DelayValueForm::Empty))
+        return op.emitOpError("default pulse fields cannot have explicit limits");
+  }
+  return success();
+}
+
 LogicalResult SDFPathDelayOp::verify() {
   if (!hasLegalDelayArity(getDelays()))
     return emitOpError("requires 1, 2, 3, 6, or 12 delay values");
@@ -244,23 +225,7 @@ LogicalResult SDFPathDelayOp::verify() {
   if (hasCondition != (getKind() == PathKind::Cond))
     return emitOpError(
         "COND requires, and IOPATH/CONDELSE forbid, a condition");
-  auto fields = getPulseFieldsAttr();
-  auto reject = getRejectLimitsAttr();
-  auto error = getErrorLimitsAttr();
-  if (fields || reject || error) {
-    size_t count = getDelays().size();
-    if (!fields || !reject || !error || fields.asArrayRef().size() != count ||
-        reject.size() != count || error.size() != count ||
-        !llvm::is_contained(fields.asArrayRef(), true))
-      return emitOpError("pulse fields and limits must align with the delays");
-    for (auto [explicitField, r, e] : llvm::zip_equal(
-             fields.asArrayRef(), reject.getAsRange<DelayValueAttr>(),
-             error.getAsRange<DelayValueAttr>()))
-      if (!explicitField && (r.getForm() != DelayValueForm::Empty ||
-                             e.getForm() != DelayValueForm::Empty))
-        return emitOpError("default pulse fields cannot have explicit limits");
-  }
-  return success();
+  return verifyPulseFields(*this);
 }
 
 LogicalResult SDFTimingCheckOp::verify() {
@@ -289,9 +254,9 @@ LogicalResult SDFLabelOp::verify() {
 }
 
 LogicalResult SDFInterconnectDelayOp::verify() {
-  return hasLegalDelayArity(getDelays())
-             ? success()
-             : emitOpError("requires 1, 2, 3, 6, or 12 delay values");
+  if (!hasLegalDelayArity(getDelays()))
+    return emitOpError("requires 1, 2, 3, 6, or 12 delay values");
+  return verifyPulseFields(*this);
 }
 
 LogicalResult SDFTerminalDelayOp::verify() {
@@ -299,7 +264,7 @@ LogicalResult SDFTerminalDelayOp::verify() {
     return emitOpError("requires 1, 2, 3, 6, or 12 delay values");
   if (getKind() != TerminalDelayKind::Device && !getTerminalAttr())
     return emitOpError("PORT and NETDELAY require a terminal");
-  return success();
+  return verifyPulseFields(*this);
 }
 
 LogicalResult SDFPulseOp::verify() {

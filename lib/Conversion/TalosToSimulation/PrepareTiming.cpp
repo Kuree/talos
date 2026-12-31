@@ -149,6 +149,7 @@ readSDFPulseFields(ArrayAttr attr, bool increment) {
 
 struct ReplayedPathTiming {
   PathBank delays, reject, error;
+  uint32_t annotatedLimits = 0;
 };
 
 struct AuthoredPulseSeed {
@@ -335,6 +336,7 @@ replaySDFPulsePlan(ArrayAttr plan, uint64_t precision,
     }
   }
   ReplayedPathTiming result;
+  result.annotatedLimits = annotatedReject | uint32_t(annotatedError) << 12;
   for (unsigned index = 0; index != delays.size(); ++index) {
     if (!delays[index] || !reject[index] || !error[index] ||
         *reject[index] < 0 || *error[index] < *reject[index])
@@ -359,6 +361,44 @@ static bool fitsPathArity(const ReplayedPathTiming &bank, size_t arity) {
 constexpr std::array<size_t, 5> pathArities{1, 2, 3, 6, 12};
 
 } // namespace
+
+void DesignPreparation::prepareInterconnectDelays() {
+  if (!hasTimingPaths)
+    return;
+  auto percent = [&](IntegerAttr attr) { return attr ? attr.getUInt() : 100; };
+  const uint64_t rejectPercent =
+      percent(sim::get<sim::metadata::PulseRejectPercent>(module));
+  const uint64_t errorPercent =
+      percent(sim::get<sim::metadata::PulseErrorPercent>(module));
+  semanticRoot->walk([&](semantic::SVPortConnectionOp connection) {
+    auto plan = connection->getAttrOfType<ArrayAttr>("sdf_interconnect");
+    auto output = connection.getInternalPath();
+    if (!plan || !output)
+      return;
+    auto descriptor = descriptors.find(*output);
+    auto width = descriptor == descriptors.end()
+                     ? std::nullopt
+                     : sim::getPackedWidth(descriptor->second.type);
+    auto timing = replaySDFPulsePlan(plan, designPrecisionFs, std::nullopt,
+                                     rejectPercent, errorPercent);
+    if (!width || !timing) {
+      emitError(getSemanticLocation(connection))
+          << "cannot apply the SDF interconnect delay of this port";
+      invalid = true;
+      return;
+    }
+    SimpleTimingPath path{connection, {}, {output->str(), *width, 0, *width, 0}};
+    path.delays.assign(timing->delays.begin(), timing->delays.end());
+    path.pulseRejectLimits.assign(timing->reject.begin(), timing->reject.end());
+    path.pulseErrorLimits.assign(timing->error.begin(), timing->error.end());
+    path.annotatedLimits = timing->annotatedLimits;
+    if (auto global = sim::get<sim::metadata::PulseOnDetect>(module))
+      path.pulseOnDetect = global.getValue();
+    if (auto global = sim::get<sim::metadata::PulseShowCancelled>(module))
+      path.pulseShowCancelled = global.getValue();
+    simpleTimingPaths[*output].push_back(std::move(path));
+  });
+}
 
 void DesignPreparation::prepareNetTopologyAndTiming() {
   // IEEE 1800-2023 31.9.4: without negative timing checks, and for a check with
@@ -393,7 +433,8 @@ void DesignPreparation::prepareNetTopologyAndTiming() {
                         portAliases);
   FailureOr<ContinuousDriverMap> preparedNetTopology = materializeNetTopology(
       sourceUnits, portAliases, delayedSignalCopies, semanticSymbols,
-      descriptors, scopes, highZMasks, builder);
+      descriptors, scopes, highZMasks, builder,
+      hasTimingPaths ? &netNames : nullptr);
   if (failed(preparedNetTopology))
     return abort();
   continuousDrivers = std::move(*preparedNetTopology);
@@ -1057,7 +1098,10 @@ void DesignPreparation::prepareNetTopologyAndTiming() {
            static_cast<int32_t>(edgeIdentifierValue),
            static_cast<int32_t>(edgePolarityValue), normalizedDelays,
            rejectLimits, errorLimits, pulseOnDetect, pulseShowCancelled,
-           pathOperands->condition, ifnone});
+           pathOperands->condition, ifnone,
+           sdfTiming ? sdfTiming->annotatedLimits
+                     : (sdfReject || sdfRejectPercent ? 0xfffu : 0u) |
+                           (sdfError || sdfErrorPercent ? 0xfff000u : 0u)});
     }
   };
   semanticRoot->walk([&](semantic::SVTimingPathSymbolOp path) {
@@ -1068,6 +1112,7 @@ void DesignPreparation::prepareNetTopologyAndTiming() {
       preparePath(path, {}, true);
     }
   });
+  prepareInterconnectDelays();
 
   // Negative combined timing checks need one delayed copy per original
   // terminal across the complete design instance.  Solve that inventory here,

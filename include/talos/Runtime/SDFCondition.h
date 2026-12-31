@@ -1,18 +1,22 @@
 //===- SDFCondition.h - Expressions in SDF COND records --------*- C++ -*-===//
 
-#ifndef TALOS_RUNTIME_LIB_SDFCONDITION_H
-#define TALOS_RUNTIME_LIB_SDFCONDITION_H
+#ifndef TALOS_RUNTIME_SDFCONDITION_H
+#define TALOS_RUNTIME_SDFCONDITION_H
 
 #include "talos/Runtime/SDFSyntax.h"
 
+#include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace talos::sdf {
 
+// The one reader of conditions: of COND, SCOND and CCOND in an SDF file, at
+// startup and during simulation, and of the conditions in the source.
 // Compare trees in postfix order (32.4.1). Operand order, selects, and
 // operator arity are significant. Parentheses only affect the parse.
 // The precedence of the path operators in Table 30-1 follows 11.3.2.
@@ -70,7 +74,10 @@ class PathCondition {
       if (text.front() == '\\') {
         n = text.find_first_of(" \n\r\t");
       } else {
-        n = text.find_first_of(" \n\r\t()[]{}?:,!~&|^=<>+-*/%");
+        constexpr Text ends = " \n\r\t()[]{}?:,!~&|^=<>+-*/%";
+        n = text.find_first_of(ends);
+        while (n != 0 && n != Text::npos && text.substr(n, 2) == "::")
+          n = text.find_first_of(ends, n + 2);
         if (!n) {
           n = 1;
           for (Text op : {"===", "!==", "==", "!=", "&&", "||", "^~", "~^",
@@ -134,8 +141,15 @@ class PathCondition {
     Text digits = number;
     int base = 10;
     size_t quote = digits.find('\'');
+    unsigned width = 0;
+    bool isSigned = false;
     if (quote != Text::npos) {
+      std::from_chars(digits.data(), digits.data() + quote, width);
       digits.remove_prefix(quote + 1);
+      if (digits.size() > 1 && digits.front() == 's') {
+        isSigned = true;
+        digits.remove_prefix(1);
+      }
       if (digits.size() > 1) {
         switch (digits.front()) {
         case 'b':
@@ -160,8 +174,17 @@ class PathCondition {
     uint64_t value;
     auto parsed = std::from_chars(digits.data(), digits.data() + digits.size(),
                                   value, base);
-    if (parsed.ec == std::errc() && parsed.ptr == digits.data() + digits.size())
+    if (parsed.ec == std::errc() &&
+        parsed.ptr == digits.data() + digits.size()) {
+      if (width != 0 && width < 64)
+        value &= (uint64_t{1} << width) - 1;
+      // The sign bit of a signed literal counts (5.7.1).
+      if (isSigned && width != 0 && width <= 64 && (value >> (width - 1)) != 0)
+        return "value:-" + std::to_string((width == 64 ? 0 : uint64_t{1}
+                                                                 << width) -
+                                          value);
       return "value:" + std::to_string(value);
+    }
     return "literal:" + number;
   }
 
@@ -236,18 +259,54 @@ public:
       return std::move(parser.result);
     return {};
   }
-  static Expression condition(const syntax::SDFNode &record) {
+  // The condition of a record: all between its keyword, or the name after
+  // that, and the last `trailing` children.
+  static Expression condition(const syntax::SDFNode &record,
+                              size_t trailing = 1) {
     PathCondition parser;
     const auto &args = record.children;
-    size_t start =
-        args.size() > 3 && args[1].kind == syntax::SDFNode::Kind::String ? 2
-                                                                         : 1;
-    for (size_t i = start; i + 1 < args.size(); ++i)
+    size_t start = args.size() > 2 + trailing &&
+                           args[1].kind == syntax::SDFNode::Kind::String
+                       ? 2
+                       : 1;
+    for (size_t i = start; i + trailing < args.size(); ++i)
       if (!parser.lex(args[i]))
         return {};
     if (parser.expression(0, 0) && parser.cursor == parser.tokens.size())
       return std::move(parser.result);
     return {};
+  }
+
+  // A condition of the source in one string, a line for each token. A name of a
+  // constant also carries its value after a tab: SDF can give either.
+  template <typename ValueOf>
+  static std::string sourceText(Text text, ValueOf valueOf) {
+    std::string lines;
+    for (const std::string &token : guard(text)) {
+      if (!lines.empty())
+        lines.push_back('\n');
+      lines += token;
+      if (token.compare(0, 3, "id:") == 0)
+        if (std::string value = valueOf(Text(token).substr(3)); !value.empty())
+          lines += "\tvalue:" + value;
+    }
+    return lines;
+  }
+
+  static bool matches(Text source, const Expression &condition) {
+    if (source.empty() || condition.empty())
+      return false;
+    for (const std::string &token : condition) {
+      if (source.empty())
+        return false;
+      Text line = source.substr(0, source.find('\n'));
+      source.remove_prefix(std::min(line.size() + 1, source.size()));
+      size_t tab = line.find('\t');
+      if (line.substr(0, tab) != token &&
+          (tab == Text::npos || line.substr(tab + 1) != token))
+        return false;
+    }
+    return source.empty();
   }
 };
 

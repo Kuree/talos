@@ -818,8 +818,10 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
       }
       paths.push_back(view->path);
     }
-    for (StringRef path : ArrayRef<std::string>(paths).drop_front())
+    for (StringRef path : ArrayRef<std::string>(paths).drop_front()) {
       uniteNetAliases(paths.front(), path);
+      result.wholeNetAliases.emplace_back(paths.front(), path.str());
+    }
   };
 
   // A virtual interface selects the event of the instance it holds when the

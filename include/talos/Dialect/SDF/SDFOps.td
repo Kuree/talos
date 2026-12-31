@@ -110,13 +110,17 @@ def SDFInterconnectDelayOp
   let summary = "annotate a delay between hierarchical port endpoints";
   let description = [{
     Records the source and destination ports, annotation mode, and 1, 2, 3,
-    6, or 12 delay values for an INTERCONNECT record.
+    6, or 12 delay values for an INTERCONNECT record, with pulse limits as in
+    `sdf.path_delay`.
   }];
   let arguments = (ins SDFDelayMode:$mode, SDFPortAttr:$source_port,
-      SDFPortAttr:$destination_port, SDFDelayValueArrayAttr:$delays);
+      SDFPortAttr:$destination_port, SDFDelayValueArrayAttr:$delays,
+      OptionalAttr<DenseBoolArrayAttr>:$pulse_fields,
+      OptionalAttr<SDFDelayValueArrayAttr>:$reject_limits,
+      OptionalAttr<SDFDelayValueArrayAttr>:$error_limits);
   let assemblyFormat = [{
     $mode qualified($source_port) `to` qualified($destination_port)
-    `delays` $delays attr-dict
+    `delays` $delays prop-dict attr-dict
   }];
   let hasVerifier = 1;
 }
@@ -126,13 +130,17 @@ def SDFTerminalDelayOp
   let summary = "annotate a port, net, or device delay";
   let description = [{
     Records a PORT, NETDELAY, or DEVICE annotation with 1, 2, 3, 6, or 12
-    delay values. PORT and NETDELAY require a terminal; DEVICE may omit it.
+    delay values, with pulse limits as in `sdf.path_delay`. PORT and NETDELAY
+    require a terminal; DEVICE may omit it.
   }];
   let arguments = (ins SDFDelayMode:$mode, SDFTerminalDelayKind:$kind,
       OptionalAttr<SDFPortAttr>:$terminal,
-      SDFDelayValueArrayAttr:$delays);
+      SDFDelayValueArrayAttr:$delays,
+      OptionalAttr<DenseBoolArrayAttr>:$pulse_fields,
+      OptionalAttr<SDFDelayValueArrayAttr>:$reject_limits,
+      OptionalAttr<SDFDelayValueArrayAttr>:$error_limits);
   let assemblyFormat = [{
-    $mode $kind (qualified($terminal)^)? `delays` $delays attr-dict
+    $mode $kind (qualified($terminal)^)? `delays` $delays prop-dict attr-dict
   }];
   let hasVerifier = 1;
 }

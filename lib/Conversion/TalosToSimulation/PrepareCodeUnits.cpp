@@ -1795,8 +1795,13 @@ void DesignPreparation::materializeCodeUnits() {
         // it below an operation without the SymbolTable trait.
         if (isa<SymbolOpInterface>(child))
           continue;
-        if (sim::has<sim::metadata::PropagationDelays>(unit.function) &&
-            isa<semantic::SVDelayControlOp, semantic::SVDelay3ControlOp>(child))
+        // Only a delay that the transitions evaluate is code. The others are
+        // attributes, or omitted by the delay mode of the module (Annex E).
+        if (isa<semantic::SVNetSymbolOp, semantic::SVContinuousAssignSymbolOp,
+                semantic::SVPrimitiveInstanceSymbolOp>(unit.source) &&
+            isa<semantic::SVDelayControlOp, semantic::SVDelay3ControlOp>(
+                child) &&
+            !sim::has<sim::metadata::RuntimePropagationUnitDelay>(unit.source))
           continue;
         Operation *clonedChild = child;
         if (moveBody)

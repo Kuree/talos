@@ -1963,6 +1963,7 @@ ABI_FUNCTION(talos_rt_v1_scheduler_procedural_path_register,
                                  const uint64_t *, const uint64_t *,
                                  const uint64_t *, const uint64_t *,
                                  const uint64_t *, const uint64_t *,
+                                 uint32_t, const talos_rt_path_source_v1 *,
                                  uint32_t, const uint64_t *));
 ABI_FUNCTION(talos_rt_v1_scheduler_procedural_path_store,
              talos_rt_status (*)(talos_rt_context *, uint8_t *, uint8_t *,

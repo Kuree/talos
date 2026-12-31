@@ -18,6 +18,7 @@
 #include "TimedUpdateQueue.h"
 #include "talos/Coverage/CoverageDatabase.h"
 #include "talos/Reflection/DesignReflection.h"
+#include "talos/Runtime/SDFLabel.h"
 #include "talos/Runtime/EvalNBAQueue.h"
 #include "talos/Runtime/ReadySet.h"
 #include "talos/Runtime/Runtime.h"
@@ -1392,6 +1393,8 @@ struct ProceduralSpecifyPathInput {
 
 struct ProceduralSpecifyPathRule {
   std::vector<ProceduralSpecifyPathInput> inputs;
+  // The limits that SDF has set (RuntimeAnnotationTable::Path).
+  uint32_t annotatedLimits = 0;
   uint64_t outputLow = 0;
   uint64_t outputWidth = 0;
   uint32_t flags = 0;
@@ -1408,9 +1411,6 @@ struct ProceduralSpecifyPathRule {
   unsigned edge() const {
     return (flags & TALOS_RT_PROCEDURAL_PATH_EDGE_MASK) >>
            TALOS_RT_PROCEDURAL_PATH_EDGE_SHIFT;
-  }
-  bool covers(uint64_t bit) const {
-    return bit >= outputLow && bit - outputLow < outputWidth;
   }
 };
 
@@ -1538,6 +1538,14 @@ struct ProceduralSpecifyPathDest {
   uint64_t width = 0;
   std::vector<ProceduralPathBit> transitions;
   std::vector<ProceduralSpecifyPathRule> rules;
+  // The rules of each output bit, in order: those of bit b are
+  // bitRules[firstBitRule[b]] up to bitRules[firstBitRule[b + 1]]. Built at the
+  // first use after a registration.
+  std::vector<uint32_t> firstBitRule;
+  std::vector<uint32_t> bitRules;
+  // Whether there can be an ifnone path; exact once the index exists.
+  bool hasFallback = true;
+  void indexRules();
   // Present on a module output net. Different scopes can share one
   // collapsed net while contributing separate module delays (30.6).
   struct NetBit {
@@ -1546,35 +1554,59 @@ struct ProceduralSpecifyPathDest {
     uint16_t requested = 0;
   };
   std::vector<NetBit> net;
-  std::vector<uint64_t> drivers;
+  std::vector<talos_rt_path_source_v1> sources;
+  // The module of the path, then those around it that have paths too.
+  std::vector<uint64_t> modules;
 };
 
 std::optional<PathTiming>
 selectProceduralPath(talos_rt_context *context,
-                     const ProceduralSpecifyPathDest &dest, uint64_t bit,
+                     ProceduralSpecifyPathDest &dest, uint64_t bit,
                      uint8_t from, uint8_t target);
 
 struct NetPathRoot {
-  // Each raw driver or nested output contributes once to a resolution.
+  // Each raw driver, switch or nested output contributes once to a resolution.
+  // `devices` are indices into NetAliasCache::passNeighbors, `delayedDevices`
+  // are keys of NetAliasCache::delayedMosEdges.
   struct Inputs {
     std::vector<size_t> drivers;
     std::vector<size_t> children;
+    std::vector<size_t> devices;
+    std::vector<uint64_t> delayedDevices;
   };
   struct Stage {
     size_t dest;
     uint64_t bit;
     Inputs inputs;
   };
+  // Nested stages come before those that contain them.
   std::vector<Stage> stages;
   Inputs outside;
+  // The stages that contain the terminal of a switch directly, by the control
+  // number and the net bit of the terminal.
+  std::map<std::pair<uint32_t, uint64_t>, std::vector<size_t>> terminals;
+};
+
+/// The specparams that LABEL has changed (32.4.3), by hierarchical name.
+struct SDFLabelState {
+  std::map<std::string, talos::sdf::LabelValue, std::less<>> values;
+  /// Those whose initializer has a new value because of another one.
+  std::set<std::string, std::less<>> dependent;
 };
 
 struct ProceduralSpecifyPathState {
+  SDFLabelState labels;
   // SDF references the root initializer's ordered registrations. Keep
   // indices stable even as another declaration grows a destination.
   std::vector<std::pair<size_t, size_t>> registrations;
   std::unordered_map<uint64_t, size_t> netSites;
   std::unordered_map<uint64_t, NetPathRoot> netRoots;
+  // The components (NetAliasCache::passComponents) in which a switch of a
+  // module drives an output with a path.
+  std::unordered_set<uint64_t> switchedComponents;
+  // Those that also have the input of a path. The input takes its new value
+  // before the path selects a delay.
+  std::unordered_set<uint64_t> inputComponents;
   bool boundNets = false;
   struct SourceRef {
     size_t destIndex = 0;
@@ -1794,6 +1826,10 @@ using InertialCalendar = std::map<InertialKey, ScheduledNBA>;
 void cancelPathEvent(talos_rt_context *context, ProceduralPathBit::Event event,
                      uint64_t handle = UINT64_MAX, uint8_t next = 0);
 ScheduledNBA *allocatePathDelivery(talos_rt_context *context, uint64_t due);
+// Removes the pending changes of module paths on net bits [start, start + width),
+// or only those after `after`.
+bool cancelNetPathTarget(talos_rt_context *context, uint64_t start,
+                         uint64_t width, std::optional<uint64_t> after);
 bool deliverNetPath(talos_rt_context *context, ScheduledNBA &event,
                     bool &changed);
 
@@ -2740,6 +2776,9 @@ struct NetPassNeighbor {
   // discovery, but contributes only where `receives` is true.
   bool directed = false;
   bool receives = true;
+  // The net bits of the terminal here and of the one at `root`.
+  uint64_t bit = 0;
+  uint64_t farBit = 0;
 };
 
 struct NetControlledPassEdge {
@@ -2756,6 +2795,7 @@ struct NetDelayedMosEdge {
   uint64_t sourceRoot = 0;
   uint64_t destinationRoot = 0;
   bool resistive = false;
+  uint64_t destinationBit = 0;
 };
 
 struct NetPassComponent {

@@ -4407,7 +4407,7 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
         static_cast<uint32_t>(*flags));
   }
   case TALOS_RT_INTRINSIC_V1_PROCEDURAL_PATH_REGISTER: {
-    if (!context || !context->execution || site.inputCount < 50 ||
+    if (!context || !context->execution || site.inputCount < 46 ||
         site.outputCount != 0)
       return TALOS_RT_INVALID_BYTECODE;
     auto decodeStaticHandleReg = [&](uint32_t inputIdx, uint64_t &outHandle,
@@ -4443,24 +4443,39 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     if (!destWidth || !siteID || !outputLow || !outputWidth || !flags ||
         !conditionGroup || !conditionObserverID || !conditionCaptureCount ||
         !inputCountValue || *flags > UINT32_MAX ||
-        *conditionCaptureCount > UINT32_MAX || *inputCountValue == 0 ||
+        *conditionCaptureCount > UINT32_MAX ||
         *inputCountValue > UINT32_MAX)
       return TALOS_RT_INVALID_BYTECODE;
     uint32_t inputCount = static_cast<uint32_t>(*inputCountValue);
     uint32_t captureCount = static_cast<uint32_t>(*conditionCaptureCount);
     uint64_t expectedInputs =
         uint64_t{46} + uint64_t{inputCount} * 4 + captureCount;
-    std::vector<uint64_t> drivers;
+    std::vector<talos_rt_path_source_v1> sources;
+    std::vector<uint64_t> modules;
     if (*flags & TALOS_RT_PATH_NET) {
       if (expectedInputs >= site.inputCount)
         return TALOS_RT_INVALID_BYTECODE;
       auto count = scalar(expectedInputs++);
-      if (!count || *count != site.inputCount - expectedInputs)
+      if (!count || *count > (site.inputCount - expectedInputs) / 5)
         return TALOS_RT_INVALID_BYTECODE;
-      drivers.resize(*count);
-      for (auto &driver : drivers)
-        if (!decodeStaticHandleReg(expectedInputs++, driver, true))
+      sources.resize(*count);
+      for (auto &source : sources) {
+        uint64_t at = expectedInputs;
+        expectedInputs += 5;
+        auto control = scalar(at + 1), low = scalar(at + 2),
+             output = scalar(at + 3), width = scalar(at + 4);
+        if (!control || !low || !output || !width)
+          return TALOS_RT_INVALID_BYTECODE;
+        source = {0, *control, *low, *output, *width};
+        if (!decodeStaticHandleReg(at, source.handle, *control == 0))
           return TALOS_RT_INVALID_HANDLE;
+      }
+      while (expectedInputs != site.inputCount) {
+        auto module = scalar(expectedInputs++);
+        if (!module)
+          return TALOS_RT_INVALID_BYTECODE;
+        modules.push_back(*module);
+      }
     }
     if (site.inputCount != expectedInputs)
       return TALOS_RT_INVALID_BYTECODE;
@@ -4512,7 +4527,8 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
         captureCount, /*nativeCondition=*/0, inputCount, inputHandles.data(),
         inputLows.data(), inputWidths.data(), inputLsbs.data(), delays.data(),
         pulseReject.data(), pulseError.data(),
-        static_cast<uint32_t>(drivers.size()), drivers.data());
+        static_cast<uint32_t>(sources.size()), sources.data(),
+        static_cast<uint32_t>(modules.size()), modules.data());
   }
   case TALOS_RT_INTRINSIC_V1_PROCEDURAL_PATH_STORE: {
     if (!context || !context->execution)

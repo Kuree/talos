@@ -63,13 +63,49 @@ encodeSDFAnnotationTable(SimSDFAnnotateOp op) {
         return op.emitOpError("invalid runtime SDF path identity");
       appendText(value.getValue());
     }
-      auto guard = path.getAs<mlir::StringAttr>("guard");
-      appendText(guard ? guard.getValue() : llvm::StringRef());
-      for (auto name : {"reject_percent", "error_percent"}) {
-        auto percent = path.getAs<mlir::IntegerAttr>(name);
-        appendWord(percent ? percent.getUInt() : 100);
-      }
+    auto appendOptionalText = [&](llvm::StringRef name) {
+      auto text = path.getAs<mlir::StringAttr>(name);
+      appendText(text ? text.getValue() : llvm::StringRef());
+    };
+    auto appendOptionalWord = [&](llvm::StringRef name, uint64_t missing) {
+      auto word = path.getAs<mlir::IntegerAttr>(name);
+      appendWord(word ? word.getUInt() : missing);
+    };
+    appendOptionalText("guard");
+    appendOptionalWord("reject_percent", 100);
+    appendOptionalWord("error_percent", 100);
+    appendOptionalWord("annotated_limits", 0);
+    appendOptionalWord("unit", 0);
+    appendOptionalText("label_delays");
+    appendOptionalText("label_pulse");
   }
+  auto interconnect = table.getAs<mlir::BoolAttr>("interconnect");
+  appendWord(!interconnect || interconnect.getValue());
+  auto ports = table.getAs<mlir::StringAttr>("unsupported_ports");
+  appendText(ports ? ports.getValue() : llvm::StringRef());
+  auto specparams = table.getAs<mlir::ArrayAttr>("specparams");
+  appendWord(specparams ? specparams.size() : 0);
+  if (specparams)
+    for (mlir::Attribute entry : specparams) {
+      auto specparam = mlir::dyn_cast<mlir::DictionaryAttr>(entry);
+      if (!specparam)
+        return op.emitOpError("invalid runtime SDF specparam record");
+      for (llvm::StringRef name :
+           {"instance", "cell_type", "name", "path", "value", "expression"}) {
+        auto value = specparam.getAs<mlir::StringAttr>(name);
+        if (!value)
+          return op.emitOpError("invalid runtime SDF specparam text");
+        appendText(value.getValue());
+      }
+      for (llvm::StringRef name : {"unit", "precision"}) {
+        auto value = specparam.getAs<mlir::IntegerAttr>(name);
+        if (!value || value.getInt() <= 0)
+          return op.emitOpError("invalid runtime SDF specparam time scale");
+        appendWord(value.getInt());
+      }
+      auto fixed = specparam.getAs<mlir::BoolAttr>("fixed");
+      appendWord(fixed && fixed.getValue());
+    }
   return bytes;
 }
 

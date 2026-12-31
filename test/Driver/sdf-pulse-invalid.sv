@@ -4,7 +4,7 @@
 // RUN: cd %t && not talos -DBAD_EDGE -emit-slang input.sv -o /dev/null 2>&1 | FileCheck %s --check-prefix=EDGE
 
 // PERCENT: SDF pulse percentage is outside
-// GROUP: nested IOPATH value expects a delay and one or two pulse limits
+// GROUP: error: an SDF path delay takes one or two pulse limits
 // EDGE: output cannot specify an edge
 
 //--- input.sv

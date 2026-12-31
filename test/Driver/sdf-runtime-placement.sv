@@ -34,7 +34,7 @@ endmodule
 
 // IEEE 1800-2023 32.9 (lrm-2023.txt:61498–61506): calls nested under
 // timing or control flow execute at their procedural statement.
-// CHECK-COUNT-5: sdf_runtime = {corner = 1 : i64, factor = "", log = "", scope = "sdf_runtime_placement", source_corner = 1 : i64}
+// CHECK-COUNT-5: sdf_runtime = {corner = 1 : i64, factor = "", interconnect = true, log = "", scope = "sdf_runtime_placement", source_corner = 1 : i64}
 // The false branch is retained by Slang and removed from Simulation IR.
-// TARGET-COUNT-4: simulation.file.sdf_annotate {{.*}}paths = [{cell_type = "sdf_runtime_cell", {{.*}}input = "a", instance = "u", output = "y", precision = 1000000 : i64, registration = 0 : i64,{{.*}}}]
+// TARGET-COUNT-4: simulation.file.sdf_annotate {{.*}}paths = [{{.*}}cell_type = "sdf_runtime_cell", {{.*}}input = "a", instance = "u", {{.*}}output = "y", precision = 1000000 : i64, registration = 1 : i64,{{.*}}}]
 // TARGET-NOT: simulation.file.sdf_annotate

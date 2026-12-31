@@ -601,9 +601,14 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
       for (Value capture : condBinding.getCaptures())
         inputs.push_back(reg(plan, capture));
     if (flags & TALOS_RT_PATH_NET) {
-      inputs.push_back(emitU64Constant(plan, op.getDrivers().size()));
-      for (Value driver : op.getDrivers())
-        inputs.push_back(reg(plan, driver));
+      inputs.push_back(emitU64Constant(plan, op.getSources().size()));
+      for (auto [index, source] : llvm::enumerate(op.getSources())) {
+        inputs.push_back(reg(plan, source));
+        for (int64_t part : op.getSourceRuns().slice(index * 4, 4))
+          inputs.push_back(emitU64Constant(plan, static_cast<uint64_t>(part)));
+      }
+      for (int64_t module : op.getModules())
+        inputs.push_back(emitU64Constant(plan, static_cast<uint64_t>(module)));
     }
     return emitIntrinsicRegisters(plan, kIntrinsicProceduralPathRegister,
                                   inputs, {});

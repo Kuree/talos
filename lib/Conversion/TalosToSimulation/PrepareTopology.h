@@ -76,6 +76,8 @@ struct PreparedPortAliases {
   /// Aliases whose members are not all whole nets of one type. They join
   /// bit by bit through static net connections.
   mlir::SmallVector<ir::SVNetAliasSymbolOp> partialNetAliases;
+  /// The names that the other aliases give to one net.
+  mlir::SmallVector<std::pair<std::string, std::string>> wholeNetAliases;
 };
 
 /// The sole operation in the first block of a semantic inventory region.

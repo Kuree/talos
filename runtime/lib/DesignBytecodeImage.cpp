@@ -690,7 +690,7 @@ bool validIntrinsic(const Image &image, const Function &function,
            result->kind == TALOS_RT_DBREG_BITS && result->width == lhs->width;
   }
   case TALOS_RT_INTRINSIC_V1_PROCEDURAL_PATH_REGISTER: {
-    if (signature.flags != 0 || site.inputCount < 50 || site.outputCount != 0 ||
+    if (signature.flags != 0 || site.inputCount < 46 || site.outputCount != 0 ||
         !handle(input(0)))
       return false;
     for (uint32_t index = 1; index != 46; ++index)

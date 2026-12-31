@@ -32,6 +32,5 @@ endmodule
 // CHECK: timing_check_arg_time_fs = array<i64: 0, 0, 4000000, -2000000, 0>
 // A use of the annotated specparam is marked so its fold is recomputed.
 // CHECK: sdf_annotated_specparam
-// INTERCONNECT (32.4.4) keeps the load connection as a delayed driver.
-// CHECK: sdf_interconnect
-// CHECK: slang.symbol.net {{.*}}delay_fs = array<i64: 3000000, 3000000, 3000000>
+// INTERCONNECT (32.4.4) is a delay at the connection of its load.
+// CHECK: slang.port.connection {{.*}}sdf_interconnect = {{\[\[}}0], {delay = [3000000]}], sdf_interconnect_sources = ["sdf_kinds_top.dut.y"]

@@ -8,4 +8,4 @@
     (INSTANCE)
     (DELAY (ABSOLUTE (COND a&& (IOPATH a z (1)))))))
 
-// CHECK: error: condition has malformed compact operator syntax
+// CHECK: error: invalid SDF condition

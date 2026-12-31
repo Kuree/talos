@@ -110,7 +110,9 @@ module {
 
 // The two drivers share one four-bit parallel registration (30.4.5).
 // CHECK: simulation.timing_path.procedural.register
-// CHECK-SAME: drivers({{%[a-zA-Z0-9_]+}}, {{%[a-zA-Z0-9_]+}} :
+// CHECK-SAME: sources({{%[a-zA-Z0-9_]+}}, {{%[a-zA-Z0-9_]+}} :
 // CHECK-SAME: input_widths = array<i64: 4>
 // CHECK-SAME: output_width = 4
+// Each driver has its own two bits of the output.
+// CHECK-SAME: source_runs = array<i64: 0, 2, 2, 2, 0, 0, 0, 2>
 // CHECK-COUNT-2: simulation.driver.drive_delayed_net

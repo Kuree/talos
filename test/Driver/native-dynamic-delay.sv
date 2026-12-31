@@ -28,6 +28,7 @@ endmodule
 // CHECK-NEXT: delay32
 // CHECK-NEXT: delay64
 // AOT-ERROR: design is ineligible for native AOT scheduling: dynamic deadline
+// AOT-ERROR-NOT: builtin.module
 // HYBRID-NOT: @unit_0.__talos_bytecode_continuations
 // HYBRID-DAG: call i64 @talos_rt_v1_process_spawn
 // HYBRID-DAG: call i32 @talos_rt_v1_scheduler_run

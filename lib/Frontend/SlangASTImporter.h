@@ -684,6 +684,32 @@ private:
   void addAuthoredPathPulse(mlir::NamedAttrList &attrs,
                             const slang::ast::SpecparamSymbol &node);
 
+  // Defined in FrontendLateLabels.cpp.
+
+  /// Specparams with uses that a LABEL during simulation can't change: their
+  /// value is part of the compiled design there.
+  struct LateLabels {
+    llvm::DenseSet<const slang::ast::SpecparamSymbol *> fixed;
+  };
+  std::optional<LateLabels> lateLabels;
+  const LateLabels &getLateLabels();
+  /// Whether an annotation during simulation can reach the module of `symbol`.
+  bool isLabeledLate(const slang::ast::Symbol &symbol) const;
+  /// `expression` as talos/Runtime/SDFLabel.h describes it, or none.
+  std::optional<std::string>
+  encodeLabelExpression(const slang::ast::Expression &expression,
+                        const slang::ast::Symbol &owner);
+  std::optional<mlir::ArrayAttr> encodeLabelExpressions(
+      llvm::ArrayRef<const slang::ast::Expression *> expressions,
+      const slang::ast::Symbol &owner);
+  /// Add what a LABEL during simulation needs of a specparam, and of a module
+  /// path with the PATHPULSE$ `pulse` or none.
+  void addLateLabel(mlir::NamedAttrList &attrs,
+                    const slang::ast::SpecparamSymbol &node);
+  void addLateLabels(mlir::NamedAttrList &attrs,
+                     const slang::ast::TimingPathSymbol &node,
+                     const slang::ast::SpecparamSymbol *pulse);
+
   struct OrderedPathTiming {
     SDFAnnotationDatabase::DelayVector source;
     llvm::SmallVector<PathAnnotationEvent, 4> events;
@@ -696,13 +722,13 @@ private:
       uint64_t unitFs, uint64_t precisionFs,
       llvm::ArrayRef<PathAnnotationEvent> sdfEvents);
 
-  /// IEEE 1800-2023 32.4.4: an interconnect delay delays the signal that the
-  /// load port's internal net receives. Fold the ordered annotations into the
-  /// net's own propagation delay (rise, fall, turn-off).
-  void addInterconnectDelay(
-      mlir::NamedAttrList &attrs,
-      const SDFAnnotationDatabase::DelayAnnotations &annotations,
-      const slang::ast::NetSymbol &node);
+  /// IEEE 1800-2023 32.4.4: mark the connection of an input port that has an
+  /// interconnect delay, or can get one during simulation. The port keeps its
+  /// own net, which receives the signal through the delay.
+  void addInterconnectDelay(mlir::NamedAttrList &attrs,
+                            const slang::ast::InstanceSymbol &instance,
+                            const slang::ast::PortSymbol &port,
+                            slang::ast::ArgumentDirection direction);
 
   void importPrimitiveDelay(const slang::ast::TimingControl *delay,
                             const slang::ast::Symbol &symbol);

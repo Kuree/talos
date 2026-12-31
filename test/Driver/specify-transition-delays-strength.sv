@@ -39,6 +39,6 @@ endmodule
 
 // CHECK: PASSED
 // SIM: simulation.timing_path.procedural.register
-// SIM-SAME: drivers({{%[a-zA-Z0-9_]+}} :
+// SIM-SAME: sources({{%[a-zA-Z0-9_]+}} :
 // SIM-SAME: delays = array<i64: 2, 3, 20, 21, 22, 1,
 // SIM: simulation.driver.drive_delayed_net

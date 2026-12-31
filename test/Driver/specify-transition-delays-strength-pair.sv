@@ -11,7 +11,7 @@ endmodule
 
 // Both banks feed one output. Each pair keeps all twelve transitions.
 // SIM: simulation.timing_path.procedural.register
-// SIM-SAME: drivers({{%[a-zA-Z0-9_]+}}, {{%[a-zA-Z0-9_]+}} :
+// SIM-SAME: sources({{%[a-zA-Z0-9_]+}}, {{%[a-zA-Z0-9_]+}} :
 // SIM-SAME: delays = array<i64: 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12>
 // SIM: simulation.timing_path.procedural.register
 // SIM-COUNT-2: simulation.driver.drive_delayed_net

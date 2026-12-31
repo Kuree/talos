@@ -1072,45 +1072,47 @@ SlangASTImporter::OrderedPathTiming SlangASTImporter::prepareOrderedPathTiming(
 }
 
 void SlangASTImporter::addInterconnectDelay(
-    NamedAttrList &attrs,
-    const SDFAnnotationDatabase::DelayAnnotations &annotations,
-    const slang::ast::NetSymbol &node) {
-  using DelayAnnotation = SDFAnnotationDatabase::DelayAnnotation;
-  if (attrs.get("unsupported_delay")) {
-    emitError(sourceLocation(node.location))
-        << "IEEE 1800-2023 32.4.4: SDF interconnect annotation of a net "
-           "with a non-constant delay is not supported";
+    NamedAttrList &attrs, const slang::ast::InstanceSymbol &instance,
+    const slang::ast::PortSymbol &port,
+    slang::ast::ArgumentDirection direction) {
+  using slang::ast::ArgumentDirection;
+  if (!port.internalSymbol || direction == ArgumentDirection::Out ||
+      direction == ArgumentDirection::Ref)
+    return;
+  const auto *annotations =
+      sdfAnnotations.getInterconnectAnnotations(*port.internalSymbol);
+  if (!annotations &&
+      !sdfAnnotations.isAnnotatedLate(instance, /*interconnect=*/true))
+    return;
+  if (!port.getType().isIntegral() || direction != ArgumentDirection::In) {
+    if (annotations) {
+      emitError(sourceLocation(port.location))
+          << "an SDF interconnect delay needs an input port of an integral "
+             "type";
+      sawInvalidNode = true;
+    }
+    attrs.set("sdf_interconnect_unsupported", builder.getUnitAttr());
+    return;
+  }
+  // The delay is a path with one delay of 0 that annotations change. The
+  // sources are in the order of the annotations; an empty one means all.
+  SmallVector<PathAnnotationEvent> events;
+  SmallVector<Attribute> sources;
+  if (annotations)
+    for (const PathAnnotation &annotation : *annotations) {
+      events.push_back({&annotation, PathAnnotationEvent::Delay, {}});
+      sources.push_back(builder.getStringAttr(
+          annotation.source ? getSymbolPath(*annotation.source) : ""));
+    }
+  const std::optional<int64_t> zero = 0;
+  const unsigned corner = minTypMaxPhase();
+  ArrayAttr plan = buildSDFPulsePlan(builder, zero, events, corner, corner);
+  if (!plan) {
     sawInvalidNode = true;
     return;
   }
-  std::array<int64_t, 3> current{0, 0, 0};
-  if (auto existing =
-          llvm::dyn_cast_if_present<DenseI64ArrayAttr>(attrs.get("delay_fs"))) {
-    ArrayRef<int64_t> values = existing.asArrayRef();
-    if (!values.empty() && values.size() <= 3)
-      current = timing::expandGateDelays(values.data(), values.size());
-  }
-  for (const DelayAnnotation &annotation : annotations) {
-    for (auto [index, update] : llvm::enumerate(annotation.delays)) {
-      if (!update || index >= current.size())
-        continue;
-      if (annotation.kind == DelayAnnotation::Kind::Absolute) {
-        current[index] = *update;
-        continue;
-      }
-      int64_t sum;
-      if (__builtin_add_overflow(current[index], *update, &sum) || sum < 0) {
-        llvm::errs() << *annotation.filename << ':' << annotation.line << ':'
-                     << annotation.column
-                     << ": error: SDF INCREMENT produces a negative or "
-                        "overflowing interconnect delay\n";
-        sawInvalidNode = true;
-        return;
-      }
-      current[index] = sum;
-    }
-  }
-  attrs.set("delay_fs", builder.getDenseI64ArrayAttr(current));
+  attrs.set("sdf_interconnect", plan);
+  attrs.set("sdf_interconnect_sources", builder.getArrayAttr(sources));
 }
 
 void SlangASTImporter::importPrimitiveDelay(
@@ -1351,6 +1353,7 @@ void SlangASTImporter::addTimingPathAttributes(
     uint64_t low;
     uint64_t width;
     uint64_t lsb;
+    bool selected;
   };
   slang::ast::EvalContext terminalEvalContext(node);
   auto directStaticTerminal = [&](const slang::ast::Expression *expression)
@@ -1370,28 +1373,30 @@ void SlangASTImporter::addTimingPathAttributes(
       return std::nullopt;
     uint64_t low = 0;
     uint64_t lsb = 0;
-    if (expression->kind == slang::ast::ExpressionKind::ElementSelect ||
-        expression->kind == slang::ast::ExpressionKind::RangeSelect) {
+    const bool selected =
+        expression->kind == slang::ast::ExpressionKind::ElementSelect ||
+        expression->kind == slang::ast::ExpressionKind::RangeSelect;
+    if (selected) {
       // Slang normalizes a packed selector into physical offsets from the
       // right-hand end of the declared root range. Preserve the normalized
       // right bound separately: Clause 30.4.3 samples that semantic LSB,
       // which is not necessarily the low storage offset for an ascending
       // or reversed selected descriptor.
-      std::optional<slang::ConstantRange> selected =
+      std::optional<slang::ConstantRange> range =
           expression->evalSelector(terminalEvalContext,
                                    /*enforceBounds=*/false);
-      if (!selected || selected->left < 0 || selected->right < 0 ||
-          selected->fullWidth() != width)
+      if (!range || range->left < 0 || range->right < 0 ||
+          range->fullWidth() != width)
         return std::nullopt;
-      low = static_cast<uint64_t>(selected->lower());
-      lsb = static_cast<uint64_t>(selected->right);
+      low = static_cast<uint64_t>(range->lower());
+      lsb = static_cast<uint64_t>(range->right);
       if (low > rootWidth || width > rootWidth - low)
         return std::nullopt;
     } else if (width != rootWidth) {
       return std::nullopt;
     }
     return DirectTimingTerminal{getSymbolPath(*symbol), rootWidth, low, width,
-                                lsb};
+                                lsb, selected};
   };
 
   auto inputs = node.getInputs();
@@ -1414,7 +1419,8 @@ void SlangASTImporter::addTimingPathAttributes(
     fields.set("low", builder.getI64IntegerAttr(terminal.low));
     fields.set("width", builder.getI64IntegerAttr(terminal.width));
     fields.set("lsb", builder.getI64IntegerAttr(terminal.lsb));
-    if (terminal.width != terminal.rootWidth) {
+    // A bit of a vector of one bit has a select too (32.4.1).
+    if (terminal.selected) {
       auto range = expr->getSymbolReference()
                        ->as<slang::ast::ValueSymbol>()
                        .getType()
@@ -1457,14 +1463,14 @@ void SlangASTImporter::addTimingPathAttributes(
   attrs.set("timing_output_path", builder.getStringAttr(output->path));
   attrs.set("timing_output_width", builder.getI64IntegerAttr(output->width));
   attrs.set("timing_output_terminal", outputTerminals.front());
-  if (auto *guard = node.getConditionExpr()) {
-    // Use the expanded tokens. A macro definition's source range can
-    // name its formal parameters instead of the operands of COND (32.4.1).
-    auto *syntax = guard->unwrapImplicitConversions().syntax;
-    attrs.set("timing_guard", syntax
-                                  ? builder.getStringAttr(syntax->toString())
-                                  : builder.getStringAttr(getSpelling(*guard)));
-  }
+  if (auto *guard = node.getConditionExpr())
+    attrs.set("timing_guard",
+              builder.getStringAttr(getSDFConditionText(node, *guard)));
+  if (isLabeledLate(node))
+    addLateLabels(attrs, node,
+                  findPathPulse(node,
+                                cast<StringAttr>(inputPaths.front()).getValue(),
+                                output->path));
   slang::TimeScale scale;
   if (const slang::ast::Scope *scope = node.getParentScope())
     scale = scope->getTimeScale().value_or(slang::TimeScale{});

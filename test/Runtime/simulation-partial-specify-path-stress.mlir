@@ -36,7 +36,7 @@ module attributes {
       %driver = simulation.context.driver %ctx[0] :
           !simulation.driver<!simulation.logic<512>>
       %out = simulation.context.net %ctx[0] : !simulation.net<!simulation.logic<512>>
-      simulation.timing_path.procedural.register %ctx, %out inputs(%count) drivers(%driver : !simulation.driver<!simulation.logic<512>>) site 1 <{
+      simulation.timing_path.procedural.register %ctx, %out inputs(%count) sources(%driver : !simulation.driver<!simulation.logic<512>>) site 1 <{
         condition_group = 0 : i32, condition_kind = 0 : i32,
         delays = array<i64: 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000>,
         edge_identifier = 0 : i32, edge_sensitive = false, full = true,
@@ -44,7 +44,9 @@ module attributes {
         input_widths = array<i64: 1>, output_low = 0 : i64,
         output_root_width = 512 : i64, output_width = 512 : i64,
         pulse_error = array<i64: 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000>,
-        pulse_reject = array<i64: 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000>
+        modules = array<i64: 0>,
+        pulse_reject = array<i64: 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000>,
+        source_runs = array<i64: 0, 0, 0, 512>
       }> : !simulation.net<!simulation.logic<512>>, !simulation.ref<!simulation.logic<64>>
       %test = simulation.spawn @test(%ctx, %count, %driver) :
           !simulation.context, !simulation.ref<!simulation.logic<64>>,

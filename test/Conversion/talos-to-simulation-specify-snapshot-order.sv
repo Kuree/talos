@@ -29,6 +29,6 @@ endmodule
 
 // CHECK-NOT: $timing_path_snapshot
 // CHECK: simulation.timing_path.procedural.register
-// CHECK-SAME: drivers({{(%[a-zA-Z0-9_]+, ){7}%[a-zA-Z0-9_]+}} :
+// CHECK-SAME: sources({{(%[a-zA-Z0-9_]+, ){7}%[a-zA-Z0-9_]+}} :
 // CHECK: simulation.timing_path.procedural.register
 // CHECK-NOT: simulation.timing_path.procedural.register

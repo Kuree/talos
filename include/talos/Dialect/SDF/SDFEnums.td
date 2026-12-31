@@ -75,22 +75,6 @@ def SDFTimeUnit : I32EnumAttr<"TimeUnit", "SDF TIMESCALE unit", [
   SDFUnitS, SDFUnitMS, SDFUnitUS, SDFUnitNS, SDFUnitPS, SDFUnitFS
 ]> { let cppNamespace = "::talos::sdf"; }
 
-def SDFCondPort : I32EnumAttrCase<"Port", 0, "port">;
-def SDFCondConstant : I32EnumAttrCase<"Constant", 1, "constant">;
-def SDFCondNot : I32EnumAttrCase<"Not", 2, "not">;
-def SDFCondAnd : I32EnumAttrCase<"And", 3, "and">;
-def SDFCondOr : I32EnumAttrCase<"Or", 4, "or">;
-def SDFCondXor : I32EnumAttrCase<"Xor", 5, "xor">;
-def SDFCondEq : I32EnumAttrCase<"Eq", 6, "eq">;
-def SDFCondNe : I32EnumAttrCase<"Ne", 7, "ne">;
-def SDFCondCaseEq : I32EnumAttrCase<"CaseEq", 8, "caseeq">;
-def SDFCondCaseNe : I32EnumAttrCase<"CaseNe", 9, "casene">;
-def SDFConditionOpcode
-    : I32EnumAttr<"ConditionOpcode", "postfix SDF condition opcode", [
-        SDFCondPort, SDFCondConstant, SDFCondNot, SDFCondAnd, SDFCondOr,
-        SDFCondXor, SDFCondEq, SDFCondNe, SDFCondCaseEq, SDFCondCaseNe
-      ]> { let cppNamespace = "::talos::sdf"; }
-
 def SDFDelayEmpty : I32EnumAttrCase<"Empty", 0, "empty">;
 def SDFDelayScalar : I32EnumAttrCase<"Scalar", 1, "scalar">;
 def SDFDelayTriple : I32EnumAttrCase<"Triple", 2, "triple">;

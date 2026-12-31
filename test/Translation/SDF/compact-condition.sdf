@@ -10,23 +10,14 @@
     (DELAY
       (ABSOLUTE
         (COND a&&b (IOPATH a z (1)))
-        (COND a==1 (IOPATH a z (2)))))
+        (COND a==1 (IOPATH a z (2)))
+        (COND !a & (b | c[2] == 2'sb01) (IOPATH a z (4)))))
     (TIMINGCHECK
       (HOLD (COND data!==1'b0 data) clk (3)))))
 
-// IEEE 1800-2017 32.4 conditions are normalized into typed postfix tokens;
-// compact operators must never disappear into a port spelling.
-// CHECK: when #sdf.condition
-// CHECK-SAME: opcode = port, port = <name = "a"
-// CHECK-SAME: opcode = port, port = <name = "b"
-// CHECK-SAME: opcode = and
-// CHECK: when #sdf.condition
-// CHECK-SAME: opcode = port, port = <name = "a"
-// CHECK-SAME: opcode = constant, constant = 1
-// CHECK-SAME: opcode = eq
-// CHECK: condition = <tokens =
-// CHECK-SAME: opcode = port, port = <name = "data"
-// CHECK-SAME: opcode = constant, constant = 0
-// CHECK-SAME: opcode = casene
-// CHECK-NOT: name = "a&&b"
-// CHECK-NOT: name = "a==1"
+// Operators keep their spelling and precedence; a literal is its value
+// (IEEE 1800-2023 32.4.1, 11.3.2, 5.7.1).
+// CHECK: when #sdf.condition<["id:a", "id:b", "binary:&&"]>
+// CHECK: when #sdf.condition<["id:a", "value:1", "binary:=="]>
+// CHECK: when #sdf.condition<["id:a", "unary:!", "id:b", "id:c", "value:2", "bit", "value:1", "binary:==", "binary:|", "binary:&"]>
+// CHECK: condition = <["id:data", "value:0", "binary:!=="]>

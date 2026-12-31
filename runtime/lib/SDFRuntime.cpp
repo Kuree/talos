@@ -3,8 +3,8 @@
 #include "ProcessPacking.h"
 #include "ProcessShared.h"
 #include "RuntimeInternal.h"
-#include "SDFCondition.h"
 #include "talos/Runtime/SDFAnnotationLog.h"
+#include "talos/Runtime/SDFCondition.h"
 #include "talos/Runtime/SDFDecimal.h"
 #include "talos/Runtime/SDFRuntimeLayout.h"
 #include "talos/Runtime/SDFSyntax.h"
@@ -14,10 +14,14 @@
 #include <array>
 #include <cctype>
 #include <cstdio>
+#include <cmath>
+#include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 
 namespace {
@@ -101,20 +105,25 @@ std::optional<uint64_t> readTimescale(const SDFNode &node) {
 using InputDelay = std::optional<ExactDecimal>;
 
 bool readDelay(const SDFNode &delay, unsigned corner, InputDelay &selected) {
-  if (delay.kind != SDFNode::Kind::List || delay.children.size() > 1)
-    return {};
-  if (delay.children.empty())
-    return true;
-  if (delay.children.front().kind != SDFNode::Kind::Atom)
-    return {};
-  std::string_view spelling = delay.children.front().text;
+  // As at startup, a value may stand without its parentheses.
+  const SDFNode *value = &delay;
+  if (delay.kind == SDFNode::Kind::List) {
+    if (delay.children.empty())
+      return true;
+    if (delay.children.size() > 1)
+      return false;
+    value = &delay.children.front();
+  }
+  if (value->kind != SDFNode::Kind::Atom)
+    return false;
+  std::string_view spelling = value->text;
   std::array<std::string_view, 3> members{spelling, spelling, spelling};
   auto first = spelling.find(':');
   if (first != std::string_view::npos) {
     auto second = spelling.find(':', first + 1);
     if (second == std::string_view::npos ||
         spelling.find(':', second + 1) != std::string_view::npos)
-      return {};
+      return false;
     members = {spelling.substr(0, first),
                spelling.substr(first + 1, second - first - 1),
                spelling.substr(second + 1)};
@@ -191,11 +200,13 @@ std::optional<std::string> normalizeInstance(std::string_view spelling,
 namespace {
 
 using Path = RuntimeAnnotationTable::Path;
+using Specparam = RuntimeAnnotationTable::Specparam;
 using DelayBank = std::array<uint64_t, Path::transitionCount>;
 using Fields = std::array<std::optional<int64_t>, Path::transitionCount>;
 
 struct Timing {
   DelayBank delays{}, reject{}, error{};
+  uint32_t annotatedLimits = 0;
   ProceduralSpecifyPathRule *rule = nullptr;
 };
 
@@ -252,8 +263,15 @@ public:
     // Warn and skip unsupported records (32.3). An invalid value leaves
     // every bank at the value it had before this file.
     for (const SDFNode &child : root->children)
-      if (form(child, "CELL") && !applyCell(child, log))
-        return TALOS_RT_OK;
+      if (form(child, "CELL") && !applyCell(child, log)) {
+        if (failure.empty())
+          return TALOS_RT_OK;
+        setLastError(context, failure);
+        return TALOS_RT_INVALID_DESIGN;
+      }
+    if (hasNestedLoads())
+      return error(TALOS_RT_INVALID_DESIGN, "SDF delays to two ports along one "
+                                         "connection are not supported");
     talos_rt_status status;
     if (log) {
       talos_rt_string_v1 entries = 0;
@@ -273,7 +291,10 @@ public:
         bank->rule->delays = bank->delays;
         bank->rule->pulseReject = bank->reject;
         bank->rule->pulseError = bank->error;
+        bank->rule->annotatedLimits = bank->annotatedLimits;
       }
+    if (labels)
+      registered->labels = std::move(*labels);
     return TALOS_RT_OK;
   }
 
@@ -361,9 +382,26 @@ private:
           !table.read(path.cellType) || !table.read(path.input) ||
           !table.read(path.output) || !table.read(path.guard) ||
           !table.read(path.rejectPercent) || !table.read(path.errorPercent) ||
-          path.errorPercent > 100 || path.rejectPercent > path.errorPercent)
+          path.errorPercent > 100 || path.rejectPercent > path.errorPercent ||
+          !table.read(path.annotatedLimits) || !table.read(path.unitFs) ||
+          !table.read(path.labelDelays) || !table.read(path.labelPulse))
         return false;
       paths.push_back(path);
+    }
+    uint64_t count = 0;
+    if (!table.read(loadsCompiled) || !table.read(unsupportedPorts) ||
+        !table.read(count))
+      return false;
+    for (; count; --count) {
+      Specparam specparam;
+      if (!table.read(specparam.instance) || !table.read(specparam.cellType) ||
+          !table.read(specparam.name) || !table.read(specparam.path) ||
+          !table.read(specparam.value) || !table.read(specparam.expression) ||
+          !table.read(specparam.unitFs) || !specparam.unitFs ||
+          !table.read(specparam.precisionFs) || !specparam.precisionFs ||
+          !table.read(specparam.fixed))
+        return false;
+      specparams.emplace(specparam.path, specparam);
     }
     return table.empty();
   }
@@ -423,6 +461,11 @@ private:
         continue;
       if (form(child, "TIMINGENV"))
         continue;
+      if (form(child, "LABEL")) {
+        if (!applyLabels(child, cellType, *normalized, wildcard, log))
+          return false;
+        continue;
+      }
       if (!form(child, "DELAY")) {
         skipped(child, cellType);
         continue;
@@ -466,13 +509,28 @@ private:
       skipped(record, cellType);
       return true;
     };
+    const bool interconnect = form(*item, "INTERCONNECT");
+    const bool load = item == &record &&
+                      (interconnect || form(record, "PORT") ||
+                       form(record, "NETDELAY"));
+    if (load && !interconnect) {
+      first = 2;
+      count = args.size() > first ? args.size() - first : 0;
+    }
     if (pulse ? (count != 1 && count != 2)
-              : (!form(*item, "IOPATH") ||
+              : ((!load && !form(*item, "IOPATH")) ||
                  !talos::timing::isPathDelayCount(count)))
       return skip();
     uint32_t edge = 0;
     std::string input, output;
-    if (!all) {
+    PortName from, to;
+    if (load) {
+      if (!readPort(args[first - 1], to) ||
+          (interconnect && !readPort(args[1], from)))
+        return skip();
+      input = from.port;
+      output = to.port;
+    } else if (!all) {
       auto *source = &args[1];
       if (source->kind == SDFNode::Kind::List && source->children.size() == 2) {
         edge = form(*source, "posedge") ? 1 : form(*source, "negedge") ? 2 : 0;
@@ -525,20 +583,40 @@ private:
       if (++work > RuntimeAnnotationTable::maxApplicationWork)
         return warn(record, "runtime SDF application-work limit exceeded");
       const Path &path = paths[target];
-      if (path.cellType != cellType ||
-          (!wildcard && path.instance != instance) ||
-          (!all && (path.input != input || path.output != output)))
-        continue;
       auto *rule = rules[target];
+      if (rule->inputs.empty() != load)
+        continue;
+      if (load) {
+        std::string source;
+        if (path.output != output ||
+            !loadMatches(path, cellType, instance, wildcard, from, to, source))
+          continue;
+        if (interconnect)
+          switch (sourceKind(path, source, from.port)) {
+          case SourceKind::Missing:
+            warn(record, "the source of this INTERCONNECT is not on the net of "
+                         "its load");
+            break;
+          case SourceKind::OneOfSeveral:
+            return stop(record, "an SDF INTERCONNECT delay from one of several "
+                                "sources of a net is not supported");
+          case SourceKind::Sole:
+            break;
+          }
+      } else if (path.cellType != cellType ||
+                 (!wildcard && path.instance != instance) ||
+                 (!all && (path.input != input || path.output != output))) {
+        continue;
+      }
       if ((edge && rule->edge() != edge) ||
           (fallback && rule->condition() != 2) ||
-          (conditional && (rule->condition() != 1 || guard.empty() ||
-                           PathCondition::guard(path.guard) != guard)))
+          (conditional && (rule->condition() != 1 ||
+                           !PathCondition::matches(path.guard, guard))))
         continue;
       matched = true;
       auto &next = staged[target];
       if (!next)
-        next = Timing{rule->delays, rule->pulseReject, rule->pulseError, rule};
+        next = snapshot(target);
       std::vector<AnnotationLogField> logFields;
       // Round percentages to the module precision (30.7.2, 32.7).
       auto ratio = [&](uint64_t ticks,
@@ -609,6 +687,10 @@ private:
             logFields.push_back({label, i, std::to_string(*change) + "fs"});
           return true;
         };
+        if (reject[i])
+          next->annotatedLimits |= 1u << i;
+        if (error[i])
+          next->annotatedLimits |= 1u << (12 + i);
         if (!update(next->delays[i], changes[i], "value") ||
             !update(next->reject[i], reject[i], "reject") ||
             !update(next->error[i], error[i], "error") ||
@@ -626,8 +708,23 @@ private:
                                  record.column, kind, name, logFields);
       }
     }
+    if (load && !matched && !loadsCompiled)
+      return stop(record, "compile again: the SDF file had no interconnect "
+                          "delays at compile time");
+    if (load && !matched && !wildcard) {
+      const std::string loadInstance = join(instance, to.instance);
+      if (anyLine(unsupportedPorts, [&](auto scope, auto name) {
+            return scope == loadInstance && name == to.port;
+          }))
+        return stop(record, "an SDF interconnect delay needs an input port of "
+                            "an integral type");
+    }
     if (!matched) {
-      if (conditional)
+      if (load)
+        warn(record, std::string(kind) + " has no input port '" +
+                         (to.instance.empty() ? "" : to.instance + ".") +
+                         to.port + "' with an adjustable delay");
+      else if (conditional)
         warn(record, "SDF condition does not match a specify path from '" +
                          input + "' to '" + output + "'");
       else
@@ -641,6 +738,361 @@ private:
     return true;
   }
 
+  Timing snapshot(size_t target) const {
+    ProceduralSpecifyPathRule *rule = rules[target];
+    return {rule->delays, rule->pulseReject, rule->pulseError,
+            rule->annotatedLimits | uint32_t(paths[target].annotatedLimits),
+            rule};
+  }
+
+  // The value of a specparam after the LABELs so far.
+  std::optional<LabelValue> specparamValue(std::string_view name) {
+    if (auto found = labels->values.find(name); found != labels->values.end())
+      return found->second;
+    auto specparam = specparams.find(name);
+    if (specparam == specparams.end())
+      return std::nullopt;
+    auto parameter = [&](std::string_view name) { return specparamValue(name); };
+    if (!labels->dependent.count(name))
+      return LabelExpression::evaluate(specparam->second.value, parameter);
+    auto value =
+        LabelExpression::evaluate(specparam->second.expression, parameter);
+    if (value)
+      labels->values.emplace(name, *value);
+    return value;
+  }
+
+  static bool dependsOn(std::string_view expression,
+                        const std::set<std::string_view> &names) {
+    bool found = false;
+    LabelExpression::forEachToken(expression, [&](std::string_view token) {
+      found |= !token.empty() && token.front() == 'p' &&
+               names.count(token.substr(1)) != 0;
+    });
+    return found;
+  }
+
+  /// The femtoseconds of a path delay, or -1 (30.5.1).
+  static int64_t delayFemtoseconds(const LabelValue &value, uint64_t unitFs,
+                                   uint64_t precisionFs) {
+    if (value.isNegative())
+      return 0;
+    if (!value.isReal())
+      return value.bits > uint64_t(INT64_MAX) / unitFs
+                 ? -1
+                 : int64_t(value.bits * unitFs);
+    double result = std::round(value.real * double(unitFs / precisionFs)) *
+                    double(precisionFs);
+    return result < 0x1p63 ? int64_t(result) : -1;
+  }
+
+  bool applyLabels(const SDFNode &section, std::string_view cellType,
+                   std::string_view instance, bool wildcard, bool log) {
+    for (const SDFNode &mode : section.children) {
+      if (&mode == &section.children.front())
+        continue;
+      bool increment = form(mode, "INCREMENT");
+      if (!increment && !form(mode, "ABSOLUTE")) {
+        skipped(mode, cellType);
+        continue;
+      }
+      for (size_t index = 1; index < mode.children.size(); ++index)
+        if (!applyLabel(mode.children[index], cellType, instance, wildcard,
+                        increment, log))
+          return false;
+    }
+    return true;
+  }
+
+  bool applyLabel(const SDFNode &record, std::string_view cellType,
+                  std::string_view instance, bool wildcard, bool increment,
+                  bool log) {
+    InputDelay delay;
+    if (record.kind != SDFNode::Kind::List || record.children.size() != 2 ||
+        record.children[0].kind != SDFNode::Kind::Atom ||
+        !readDelay(record.children[1], sourceCorner, delay))
+      return warn(record, "invalid SDF LABEL");
+    const std::string name = unescapeTerminal(record.children[0].text);
+    if (delay && factor)
+      delay = multiplyDecimal(*delay, *factor);
+    bool matched = false;
+    for (const auto &[path, specparam] : specparams) {
+      if (++work > RuntimeAnnotationTable::maxApplicationWork)
+        return warn(record, "runtime SDF application-work limit exceeded");
+      if (specparam.name != name || specparam.cellType != cellType ||
+          (!wildcard && specparam.instance != instance))
+        continue;
+      matched = true;
+      if (!delay)
+        continue;
+      auto femtoseconds = roundDelay(*delay, scaleFs, specparam.precisionFs);
+      if (!femtoseconds)
+        return warn(record, "invalid SDF delay value");
+      if (!setSpecparam(record, specparam, *femtoseconds, increment))
+        return false;
+      if (log)
+        appendAnnotationLogEntry(
+            logEntries, basename, record.line, record.column, "LABEL",
+            join(join(scope, specparam.instance), name),
+            {{"value", 0, std::to_string(*femtoseconds) + "fs"}});
+    }
+    if (!matched) {
+      warn(record, "SDF LABEL '" + name + "' does not match a specparam");
+      if (log)
+        appendAnnotationLogEntry(logEntries, basename, record.line,
+                                 record.column, "LABEL", instance, {},
+                                 /*skipped=*/true);
+    }
+    return true;
+  }
+
+  bool setSpecparam(const SDFNode &record, const Specparam &specparam,
+                    int64_t femtoseconds, bool increment) {
+    if (!labels)
+      labels = context->proceduralSpecifyPaths
+                   ? context->proceduralSpecifyPaths->labels
+                   : SDFLabelState{};
+    auto unknown = [&] {
+      return stop(record, "a delay has no known value after this SDF LABEL");
+    };
+    auto old = specparamValue(specparam.path);
+    if (!old)
+      return unknown();
+    double value = double(femtoseconds) / double(specparam.unitFs) +
+                   (increment ? old->asReal() : 0);
+    std::optional<LabelValue> next = LabelValue::makeReal(value);
+    if (!old->isReal())
+      next = next->castTo(old->width, old->isSigned);
+    if (!next)
+      return unknown();
+    // An initializer that names a changed specparam has a new value, also after
+    // its own earlier LABEL.
+    std::set<std::string_view> changed{specparam.path};
+    for (bool more = true; more;) {
+      more = false;
+      for (const auto &[path, other] : specparams)
+        if (!changed.count(path) && dependsOn(other.expression, changed)) {
+          changed.insert(path);
+          more = true;
+        }
+    }
+    for (std::string_view path : changed) {
+      if (const Specparam &user = specparams.find(path)->second; user.fixed)
+        return stop(record, "SDF LABEL can't change specparam '" +
+                                std::string(user.name) +
+                                "' during simulation: it is used outside of "
+                                "module path delays");
+      if (auto value = labels->values.find(path); value != labels->values.end())
+        labels->values.erase(value);
+      if (path != specparam.path)
+        labels->dependent.emplace(path);
+    }
+    labels->values.insert_or_assign(std::string(specparam.path), *next);
+    for (size_t target = 0; target != paths.size(); ++target)
+      if (!updatePath(target, changed))
+        return unknown();
+    return true;
+  }
+
+  // Compute the delays and limits of a path that depend on `changed` again.
+  bool updatePath(size_t target, const std::set<std::string_view> &changed) {
+    const Path &path = paths[target];
+    auto &next = staged[target];
+    // Reads the expressions in `text`, and a bit for each that has changed.
+    auto read = [&](std::string_view text, Fields &values, size_t &count,
+                    unsigned &mask) {
+      for (count = 0; !text.empty(); ++count) {
+        size_t end = text.find("\n\n");
+        if (end == std::string_view::npos || count == values.size())
+          return false;
+        auto expression = text.substr(0, end);
+        text.remove_prefix(end + 2);
+        auto value = LabelExpression::evaluate(
+            expression,
+            [&](std::string_view name) { return specparamValue(name); });
+        int64_t femtoseconds =
+            value ? delayFemtoseconds(*value, path.unitFs, path.precisionFs)
+                  : -1;
+        if (femtoseconds < 0)
+          return false;
+        values[count] = femtoseconds;
+        if (dependsOn(expression, changed))
+          mask |= 1u << count;
+      }
+      return true;
+    };
+    if (path.labelDelays.empty() || (!dependsOn(path.labelDelays, changed) &&
+                                     !dependsOn(path.labelPulse, changed)))
+      return true;
+    Fields delays{}, pulse{};
+    size_t count = 0, limits = 0;
+    unsigned delayMask = 0, pulseMask = 0;
+    if (!read(path.labelDelays, delays, count, delayMask) ||
+        !read(path.labelPulse, pulse, limits, pulseMask) ||
+        !talos::timing::isPathDelayCount(count))
+      return false;
+    if (!next)
+      next = snapshot(target);
+    delays = expand(delays, count);
+    std::array<bool, 12> mask{};
+    for (size_t i = 0; i != count; ++i)
+      mask[i] = delayMask & (1u << i);
+    auto either = [](bool a, bool b) { return a || b; };
+    mask = talos::timing::expandPathDelays(mask.data(), count, either, either);
+    auto limit = [&](uint64_t &ticks, unsigned bit, uint64_t percent,
+                     unsigned which, size_t i) {
+      if (next->annotatedLimits & (1u << bit))
+        return;
+      if (limits == 2) {
+        if (pulseMask & (1u << which))
+          ticks = uint64_t(*pulse[which]) / designPrecisionFs;
+      } else if (mask[i]) {
+        // The default limits follow the delay (30.7.2).
+        uint64_t steps = uint64_t(*delays[i]) / path.precisionFs;
+        ticks = uint64_t((__int128(steps) * percent + 50) / 100) *
+                (path.precisionFs / designPrecisionFs);
+      }
+    };
+    for (size_t i = 0; i != Path::transitionCount; ++i) {
+      if (mask[i])
+        next->delays[i] = uint64_t(*delays[i]) / designPrecisionFs;
+      limit(next->reject[i], i, path.rejectPercent, 0, i);
+      limit(next->error[i], 12 + i, path.errorPercent, 1, i);
+      next->error[i] = std::max(next->error[i], next->reject[i]);
+    }
+    return true;
+  }
+
+  /// A port as an INTERCONNECT, PORT or NETDELAY names it, from the scope of the
+  /// CELL (32.4.4).
+  struct PortName {
+    std::string instance, port;
+  };
+
+  bool readPort(const SDFNode &node, PortName &name) const {
+    if (node.kind != SDFNode::Kind::Atom)
+      return false;
+    std::string_view text = node.text;
+    size_t split = std::string_view::npos;
+    for (size_t i = 0; i < text.size(); ++i) {
+      if (text[i] == '\\')
+        ++i;
+      else if (text[i] == divider || text[i] == '.')
+        split = i;
+    }
+    if (split != std::string_view::npos) {
+      auto instance = normalizeInstance(text.substr(0, split), divider);
+      if (!instance || instance->empty())
+        return false;
+      name.instance = std::move(*instance);
+      text.remove_prefix(split + 1);
+    }
+    name.port = unescapeTerminal(text);
+    return !name.port.empty();
+  }
+
+  static std::string join(std::string_view scope, std::string_view name) {
+    std::string result(scope);
+    if (!scope.empty() && !name.empty())
+      result.push_back('.');
+    return result.append(name);
+  }
+
+  /// Calls `visit` with both parts of each line of `text` until one is true.
+  template <typename Visit>
+  static bool anyLine(std::string_view text, Visit visit) {
+    while (!text.empty()) {
+      auto line = text.substr(0, text.find('\n'));
+      text.remove_prefix(std::min(line.size() + 1, text.size()));
+      size_t tab = std::min(line.find('\t'), line.size());
+      if (visit(line.substr(0, tab),
+                line.substr(std::min(tab + 1, line.size()))))
+        return true;
+    }
+    return false;
+  }
+
+  /// Whether `path` is the load `to` of a CELL. Then `source` is the instance
+  /// of `from`.
+  static bool loadMatches(const Path &path, std::string_view cellType,
+                          std::string_view instance, bool wildcard,
+                          const PortName &from, const PortName &to,
+                          std::string &source) {
+    return anyLine(path.cellType, [&](auto scope, auto type) {
+      if (type != cellType || (!wildcard && scope != instance) ||
+          path.instance != join(scope, to.instance))
+        return false;
+      source = join(scope, from.instance);
+      return true;
+    });
+  }
+
+  enum class SourceKind { Missing, OneOfSeveral, Sole };
+  static SourceKind sourceKind(const Path &path, std::string_view instance,
+                               std::string_view port) {
+    SourceKind kind = SourceKind::Missing;
+    anyLine(path.guard, [&](std::string_view line, std::string_view name) {
+      if (line == "*")
+        kind = SourceKind::Sole;
+      else if (line.front() != '^' && line.substr(1) == instance &&
+               name == port)
+        kind = line.front() == '1' ? SourceKind::Sole
+                                   : SourceKind::OneOfSeveral;
+      return kind != SourceKind::Missing;
+    });
+    return kind;
+  }
+
+  /// The port of an outer instance through which a load gets its signal can
+  /// have a delay too. Each delay counts from the source (32.4.4), which a
+  /// chain of two ports can't do.
+  bool hasNestedLoads() const {
+    std::map<std::pair<std::string_view, std::string_view>, size_t> loads;
+    for (size_t i = 0; i != paths.size(); ++i)
+      if (rules[i]->inputs.empty())
+        loads.emplace(std::pair(paths[i].instance, paths[i].output), i);
+    auto delayed = [&](size_t index) {
+      const auto &delays =
+          staged[index] ? staged[index]->delays : rules[index]->delays;
+      return std::any_of(delays.begin(), delays.end(),
+                         [](uint64_t delay) { return delay != 0; });
+    };
+    for (const auto &entry : loads) {
+      if (!staged[entry.second] || !delayed(entry.second))
+        continue;
+      std::vector<size_t> pending{entry.second};
+      std::unordered_set<size_t> seen;
+      while (!pending.empty()) {
+        size_t inner = pending.back();
+        pending.pop_back();
+        if (anyLine(paths[inner].guard, [&](std::string_view line,
+                                            std::string_view name) {
+              auto outer = line.front() == '^'
+                               ? loads.find({line.substr(1), name})
+                               : loads.end();
+              if (outer == loads.end() || !seen.insert(outer->second).second)
+                return false;
+              pending.push_back(outer->second);
+              return delayed(outer->second);
+            }))
+          return true;
+      }
+    }
+    return false;
+  }
+
+  /// Stops the simulation: the design would run with a wrong delay.
+  bool stop(const SDFNode &node, std::string_view message) {
+    failure = diagnostic(node.line, node.column, message);
+    return false;
+  }
+
+  std::string failure;
+  uint64_t loadsCompiled = 1;
+  std::string_view unsupportedPorts;
+  std::map<std::string_view, Specparam> specparams;
+  /// The state of the context with the changes of this file.
+  std::optional<SDFLabelState> labels;
   talos_rt_context *context;
   std::string_view filename;
   std::string_view basename;

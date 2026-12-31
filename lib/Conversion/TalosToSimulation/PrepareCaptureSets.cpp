@@ -603,8 +603,72 @@ void DesignPreparation::computeCaptureSets() {
       timingCheckDelayCells[anchor.getSymNameAttr()] = *cells;
     }
   }
+  SmallVector<semantic::SVSpecparamSymbolOp> labels;
+  if (!runtimeSDFCalls.empty())
+    semanticRoot->walk([&](semantic::SVSpecparamSymbolOp specparam) {
+      if (specparam->hasAttr("sdf_label_value"))
+        labels.push_back(specparam);
+    });
+  // The input and inout ports that can't have an interconnect delay.
+  SmallVector<Operation *> unsupportedLoads;
+  if (!runtimeSDFCalls.empty()) {
+    llvm::StringSet<> paths;
+    semanticRoot->walk([&](semantic::SVPortConnectionOp connection) {
+      if (connection->hasAttr("sdf_interconnect_unsupported") &&
+          connection.getInternalPath())
+        paths.insert(*connection.getInternalPath());
+    });
+    if (!paths.empty())
+      semanticRoot->walk([&](Operation *symbol) {
+        if (isa<semantic::SVNetSymbolOp, semantic::SVVariableSymbolOp>(
+                symbol) &&
+            paths.contains(getHierarchyName(symbol)))
+          unsupportedLoads.push_back(symbol);
+      });
+  }
   for (auto call : runtimeSDFCalls) {
     NamedAttrList table(call.getSdfRuntimeAttr());
+    // The specparams that a LABEL of this call can change (32.4.3).
+    SmallVector<Attribute> targets;
+    auto scope = call.getSdfRuntimeAttr().getAs<StringAttr>("scope");
+    for (auto specparam : labels) {
+      auto body = specparam->getParentOfType<semantic::SVInstanceBodySymbolOp>();
+      StringRef instance = body ? getHierarchyName(body) : StringRef();
+      auto cellType = body ? sim::get<sim::metadata::VpiDefinitionName>(body)
+                           : StringAttr{};
+      auto quantum = body ? body->getAttrOfType<IntegerAttr>("time_precision_fs")
+                          : IntegerAttr{};
+      if (!scope || !cellType || !quantum ||
+          !instance.consume_front(scope.getValue()) ||
+          !(instance.empty() || instance.consume_front(".")))
+        continue;
+      targets.push_back(builder.getDictionaryAttr({
+          builder.getNamedAttr("instance", builder.getStringAttr(instance)),
+          builder.getNamedAttr("cell_type", cellType),
+          builder.getNamedAttr("name",
+                               builder.getStringAttr(getDebugName(specparam))),
+          builder.getNamedAttr(
+              "path", builder.getStringAttr(getHierarchyName(specparam))),
+          builder.getNamedAttr("value", specparam->getAttr("sdf_label_value")),
+          builder.getNamedAttr("expression",
+                               specparam->getAttr("sdf_label_expression")),
+          builder.getNamedAttr("unit",
+                               specparam->getAttr("sdf_label_unit_fs")),
+          builder.getNamedAttr("precision", quantum),
+          builder.getNamedAttr("fixed", builder.getBoolAttr(specparam->hasAttr(
+                                            "sdf_label_fixed"))),
+      }));
+    }
+    table.set("specparams", builder.getArrayAttr(targets));
+    std::string ports;
+    for (Operation *symbol : unsupportedLoads) {
+      auto body = symbol->getParentOfType<semantic::SVInstanceBodySymbolOp>();
+      StringRef instance = body ? getHierarchyName(body) : StringRef();
+      if (scope && instance.consume_front(scope.getValue()) &&
+          (instance.empty() || instance.consume_front(".")))
+        ports += (instance + "\t" + getDebugName(symbol) + "\n").str();
+    }
+    table.set("unsupported_ports", builder.getStringAttr(ports));
     table.set("precision", builder.getI64IntegerAttr(designPrecisionFs));
     table.set("paths", builder.getArrayAttr(sdfCallTargets.lookup(call)));
     call.setSdfRuntimeAttr(table.getDictionary(context));

@@ -82,7 +82,9 @@ private:
     bool isWhole() const { return low == 0 && width == rootWidth; }
   };
   struct SimpleTimingPath {
-    semantic::SVTimingPathSymbolOp declaration;
+    /// A module path, or the connection of an input port for an interconnect
+    /// delay (32.4.4), which has no inputs and counts from its driver.
+    mlir::Operation *declaration;
     mlir::SmallVector<TimingTerminal, 2> inputs;
     TimingTerminal output;
     bool full = false;
@@ -97,13 +99,20 @@ private:
     bool pulseShowCancelled = false;
     mlir::Operation *condition = nullptr;
     bool ifnone = false;
+    /// The reject and error limits that SDF has set, a bit for each transition;
+    /// the error limits follow the twelve reject limits.
+    uint32_t annotatedLimits = 0;
   };
   struct PreparedTimingPath {
-    semantic::SVTimingPathSymbolOp declaration;
+    mlir::Operation *declaration;
     std::string outputPath;
     DescriptorInfo destination;
     uint64_t site = 0;
-    mlir::SmallVector<DescriptorInfo, 1> drivers;
+    /// What drives the output net from inside the module. Only the first rule of
+    /// a site lists it.
+    mlir::SmallVector<NetPathSource, 1> sources;
+    /// The module of the path and the modules around it that have paths.
+    mlir::SmallVector<int64_t, 2> modules;
     uint64_t outputLow = 0;
     uint64_t outputWidth = 0;
     uint64_t outputRootWidth = 0;
@@ -195,8 +204,15 @@ private:
   /// and the records of the sequence method matched.
   void prepareNetTopologyAndTiming();
 
+  /// Reads the interconnect delays of input ports (32.4.4).
+  void prepareInterconnectDelays();
   /// Prepares each module path and its SDF targets for registration.
   void prepareDriverDelays();
+  /// Marks the nets on which a path changes the drive later. `switched` are
+  /// the outputs that a switch drives.
+  void markDelayedNets(
+      mlir::ArrayRef<uint64_t> outputs,
+      mlir::ArrayRef<std::pair<uint64_t, mlir::Location>> switched);
 
   /// Records the nets whose sole driver is a literal, for static initializers
   /// to fold; materializes the code-unit declarations with their procedural
@@ -420,6 +436,7 @@ private:
   llvm::StringSet<> explicitDelayedSources;
   llvm::DenseMap<mlir::Type, semantic::SVEnumTypeOp> enumDeclarations;
   bool hasTimingChecks = false;
+  bool hasTimingPaths = false;
   uint64_t designPrecisionFs = std::numeric_limits<uint64_t>::max();
 
   // The design shell and its declarations.
@@ -463,6 +480,8 @@ private:
   // Timing.
   bool negativeChecksEnabled = false;
   ContinuousDriverMap continuousDrivers;
+  /// Filled only if a module path needs it.
+  NetNameTopology netNames;
   llvm::StringMap<mlir::SmallVector<SimpleTimingPath, 2>> simpleTimingPaths;
   llvm::DenseSet<mlir::Operation *> solvedNegativeCorners;
   /// The distribution items with a warning, as each randomize() call prepares

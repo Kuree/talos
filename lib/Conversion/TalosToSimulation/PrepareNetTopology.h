@@ -35,6 +35,50 @@ struct DriverInfo {
   std::optional<std::pair<uint64_t, uint64_t>> reachable{};
 };
 
+/// The bits of a net by the name that the source uses: the names of a collapsed
+/// net belong to different modules.
+struct NamedNetBits {
+  std::string path;
+  uint64_t low;
+};
+
+/// What joins the names of nets, and the switches at them.
+struct NetNameTopology {
+  struct Join {
+    NamedNetBits lhs, rhs;
+    uint64_t width;
+  };
+  /// A terminal of a switch through which the switch can drive its net. The
+  /// control number is that of the bytecode image.
+  struct SwitchTerminal {
+    NamedNetBits bits;
+    uint64_t width;
+    uint64_t control;
+  };
+  /// Bits of a net at an input port that has an interconnect delay. The port's
+  /// own net has its bit `low` from there.
+  struct Load {
+    mlir::Operation *connection;
+    uint64_t low;
+    NamedNetBits source;
+    uint64_t width;
+  };
+  llvm::SmallVector<Join> joins;
+  llvm::SmallVector<SwitchTerminal> terminals;
+  llvm::SmallVector<Load> loads;
+};
+
+/// Bits of a driver, or the terminal bits of a switch at a net, that drive bits
+/// of a module path output from inside the module.
+struct NetPathSource {
+  DescriptorInfo descriptor;
+  /// The control number of a switch, or 0.
+  uint64_t control = 0;
+  uint64_t low = 0;
+  uint64_t outputLow = 0;
+  uint64_t width = 0;
+};
+
 using ContinuousDriverMap =
     llvm::DenseMap<mlir::Operation *, mlir::SmallVector<DriverInfo>>;
 
@@ -46,7 +90,7 @@ mlir::FailureOr<ContinuousDriverMap> materializeNetTopology(
     const llvm::StringMap<mlir::Operation *> &semanticSymbols,
     llvm::StringMap<DescriptorInfo> &descriptors,
     const PreparedScopeDeclarations &scopes, HighZMasks &highZMasks,
-    mlir::OpBuilder &builder);
+    mlir::OpBuilder &builder, NetNameTopology *names = nullptr);
 
 } // namespace talos::simlowering
 

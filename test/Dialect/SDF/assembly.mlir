@@ -8,9 +8,7 @@
 #posedge_a = #sdf.port<name = "a", hasIndex = false, index = 0, edge = posedge>
 #delay = #sdf.delay_value<form = scalar, typ = <"1.25">>
 #empty = #sdf.delay_value<form = empty>
-#condition = #sdf.condition<tokens = [
-  #sdf.condition_token<opcode = port, port = <name = "a", hasIndex = false, index = 0, edge = none>>
-], inverted = false>
+#condition = #sdf.condition<["id:a"]>
 
 module {
   // CHECK: sdf.delay_file "timing.sdf" version "4.0" <{design = "dut"}> attributes {test.note = "retained"}

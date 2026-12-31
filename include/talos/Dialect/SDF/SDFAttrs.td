@@ -40,24 +40,16 @@ def SDFPortArrayAttr : TypedArrayAttrBase<SDFPortAttr, "SDF port array"> {
   let constBuilderCall = "$_builder.getArrayAttr($0)";
 }
 
-def SDFConditionTokenAttr : SDFAttr<"ConditionToken", "condition_token"> {
-  let summary = "one operand or operator in a postfix SDF condition";
-  let parameters = (ins EnumParameter<SDFConditionOpcode>:$opcode,
-      OptionalParameter<"::talos::sdf::PortAttr">:$port,
-      OptionalParameter<"::mlir::IntegerAttr">:$constant);
-  let assemblyFormat = "`<` struct(params) `>`";
-  let genVerifyDecl = 1;
-}
-
-def SDFConditionTokenArrayAttr
-    : TypedArrayAttrBase<SDFConditionTokenAttr, "SDF condition-token array"> {
-  let constBuilderCall = "$_builder.getArrayAttr($0)";
-}
-
 def SDFConditionAttr : SDFAttr<"Condition", "condition"> {
-  let summary = "bounded typed postfix SDF conditional expression";
-  let parameters = (ins "::mlir::ArrayAttr":$tokens, "bool":$inverted);
-  let assemblyFormat = "`<` struct(params) `>`";
+  let summary = "SDF conditional expression in postfix order";
+  let description = [{
+    Each token is a string: `id:` with a name, `value:` with an integer, X or Z,
+    `unary:` or `binary:` with the operator as the file writes it, or the name
+    of another operation. Parentheses are gone. talos::sdf::PathCondition
+    makes and compares the tokens (IEEE 1800-2023 32.4.1).
+  }];
+  let parameters = (ins "::mlir::ArrayAttr":$tokens);
+  let assemblyFormat = "`<` $tokens `>`";
   let genVerifyDecl = 1;
 }
 

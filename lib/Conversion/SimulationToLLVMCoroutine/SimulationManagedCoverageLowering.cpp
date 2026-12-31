@@ -1241,16 +1241,40 @@ public:
              ? TALOS_RT_PROCEDURAL_PATH_PULSE_SHOW_CANCELLED
              : 0);
 
-    Value drivers = null;
-    if (!op.getDrivers().empty()) {
-      drivers = entryAlloca(rewriter, location, i64, op.getDrivers().size(),
+    // Fills a table of 64-bit words.
+    auto storeWord = [&](Value table, size_t index, Value word) {
+      LLVM::StoreOp::create(
+          rewriter, location, word,
+          byteGEP(rewriter, location, table, index * sizeof(uint64_t)),
+          alignof(uint64_t));
+    };
+    Value sources = null, modules = null;
+    size_t sourceCount = op.getSources().size();
+    size_t moduleCount = op.getModules().size();
+    if (sourceCount != 0) {
+      constexpr size_t words =
+          sizeof(talos_rt_path_source_v1) / sizeof(uint64_t);
+      sources = entryAlloca(rewriter, location, i64, sourceCount * words,
                             alignof(uint64_t));
-      for (auto [i, driver] : llvm::enumerate(adaptor.getDrivers())) {
-        if (driver.size() != 1)
+      for (auto [i, source] : llvm::enumerate(adaptor.getSources())) {
+        if (source.size() != 1)
           return failure();
-        Value slot = byteGEP(rewriter, location, drivers, i * sizeof(uint64_t));
-        LLVM::StoreOp::create(rewriter, location, driver.front(), slot,
-                              alignof(uint64_t));
+        storeWord(sources, i * words, source.front());
+        for (size_t part = 0; part != 4; ++part) {
+          Value word = llvmConstant(
+              rewriter, location, i64,
+              static_cast<uint64_t>(op.getSourceRuns()[i * 4 + part]));
+          storeWord(sources, i * words + 1 + part, word);
+        }
+      }
+    }
+    if (moduleCount != 0) {
+      modules = entryAlloca(rewriter, location, i64, moduleCount,
+                            alignof(uint64_t));
+      for (auto [i, module] : llvm::enumerate(op.getModules())) {
+        Value word = llvmConstant(rewriter, location, i64,
+                                  static_cast<uint64_t>(module));
+        storeWord(modules, i, word);
       }
     }
 
@@ -1288,8 +1312,10 @@ public:
                 delaysArr,
                 rejectArr,
                 errorArr,
-                llvmConstant(rewriter, location, i32, op.getDrivers().size()),
-                drivers})
+                llvmConstant(rewriter, location, i32, sourceCount),
+                sources,
+                llvmConstant(rewriter, location, i32, moduleCount),
+                modules})
             .getResult();
     LLVM::CallOp::create(
         rewriter, location, TypeRange{},

@@ -1729,14 +1729,18 @@ LogicalResult NativePipelineAnalysis::planActors() {
       !(evalScheduler && certifiedStaticSuperstep)) {
     if (module
             .walk([](sim::SimProceduralPathRegisterOp path) {
-              path.emitError("use automatic scheduling for module path delays "
-                             "on variables");
+              if (!isa<sim::RefType>(path.getDestination().getType()))
+                return WalkResult::advance();
+              emitError(path.getLoc())
+                  << "use automatic scheduling for module path delays on "
+                     "variables";
               return WalkResult::interrupt();
             })
             .wasInterrupted())
       return failure();
     InFlightDiagnostic diagnostic =
-        module.emitError("design is ineligible for native AOT scheduling: ");
+        emitError(module.getLoc())
+        << "design is ineligible for native AOT scheduling: ";
     if (aotEligibility.getReasons().empty())
       diagnostic << "no statically schedulable process actors";
     else

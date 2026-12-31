@@ -169,6 +169,9 @@ void DesignPreparation::indexSemanticDesign() {
             call && namesRandomizeHook(call))
           randomizeHookCalls.push_back(call);
         hasTimingChecks |= isa<semantic::SVSystemTimingCheckSymbolOp>(op);
+        hasTimingPaths |= isa<semantic::SVTimingPathSymbolOp>(op) ||
+                          (isa<semantic::SVPortConnectionOp>(op) &&
+                           op->hasAttr("sdf_interconnect"));
         // talos-sim-prepare-inventory marks the processes it adds for each use
         // of the sequence method matched, and the drivers it adds for explicit
         // delayed signals.
