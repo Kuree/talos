@@ -77,8 +77,27 @@ inline void unite(Ranges &target, llvm::ArrayRef<Range> incoming) {
   }
   target = std::move(result);
 }
+/// The ranges from the first one that reaches past the start of `start`. A
+/// client that asks for one object after the other does not walk all ranges in
+/// front of it each time.
+inline llvm::ArrayRef<Range> dropBefore(llvm::ArrayRef<Range> ranges,
+                                        const Range &start) {
+  return llvm::ArrayRef<Range>(
+      llvm::partition_point(ranges,
+                            [&](const Range &range) {
+                              return range.root < start.root ||
+                                     (range.root == start.root &&
+                                      range.low + range.width <= start.low);
+                            }),
+      ranges.end());
+}
 inline Ranges intersect(llvm::ArrayRef<Range> a, llvm::ArrayRef<Range> b) {
   Ranges result;
+  if (a.empty() || b.empty())
+    return result;
+  a = dropBefore(a, b.front());
+  if (!a.empty())
+    b = dropBefore(b, a.front());
   size_t i = 0, j = 0;
   while (i != a.size() && j != b.size()) {
     const auto &x = a[i];
@@ -104,6 +123,8 @@ inline Ranges intersect(llvm::ArrayRef<Range> a, llvm::ArrayRef<Range> b) {
 }
 inline Ranges subtract(llvm::ArrayRef<Range> a, llvm::ArrayRef<Range> b) {
   Ranges result;
+  if (!a.empty())
+    b = dropBefore(b, a.front());
   size_t j = 0;
   for (const Range &x : a) {
     uint64_t cursor = x.low, end = x.low + x.width;

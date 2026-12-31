@@ -149,9 +149,14 @@ def TalosSimRefineContinuousSensitivityPass
     An always_comb or always_latch procedure waits for all that its text reads,
     also in branches that are never taken, and for the longest static prefix of
     a select (IEEE 1800 9.2.2.2.1, 11.5.3). Where RedundantWakeupAnalysis
-    proves that nothing can see an extra run, the wait keeps only the bits that
-    the remaining body can read. The same holds for a continuous assignment
-    with branches.
+    proves that nothing can see an extra run, the wait leaves out bits that the
+    remaining body cannot read. The same holds for a continuous assignment with
+    branches.
+
+    The wait keeps at most one watch for each watch that it had: the smallest
+    view, one packed range or one aggregate, that has all needed bits. A change
+    between them runs the process once more, which nothing can see. A watch for
+    each part would instead cost a wakeup for each part when all change.
     Requires VPI off and closed, unambiguous storage bindings. Run before
     compute-graph construction, after executable simplification.
   }];

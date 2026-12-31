@@ -1682,6 +1682,15 @@ publishSignalOccurrenceUnlocked(talos_rt_context *context, uint64_t stableID,
       subscription->lastExaminedSequence = sequence;
       if (context->signalDiagnosticsEnabled)
         ++context->signalDiagnostics.subscribersExamined;
+      // A wait that has woken needs no other change (9.4.2), so its other
+      // parts, and later writes to the same one, need no comparison. A monitor
+      // counts each change.
+      if (subscription->latch && subscription->latch->triggered &&
+          (subscription->target == SignalSubscription::NativeDirectWait ||
+           subscription->target == SignalSubscription::DesignDirectWait ||
+           (talos_rt_is_change_wait(subscription->edge) &&
+            subscription->latch->monitorChange == MonitorChange::Unused)))
+        continue;
       if (subscription->stableID != stableID) {
         int64_t delta = offset(subscription->stableID) - start;
         if (delta >= 0
@@ -1689,14 +1698,6 @@ publishSignalOccurrenceUnlocked(talos_rt_context *context, uint64_t stableID,
                 : static_cast<uint64_t>(-delta) >= subscription->bitWidth)
           continue;
       }
-      // Once an overlapping store has woken a direct waiter, another
-      // store before it resumes cannot wake it again (9.4.2).
-      if (subscription->latch && subscription->latch->triggered &&
-          (subscription->target == SignalSubscription::NativeDirectWait ||
-           subscription->target == SignalSubscription::DesignDirectWait ||
-           (talos_rt_is_change_wait(subscription->edge) &&
-            subscription->latch->monitorChange == MonitorChange::Unused)))
-        continue;
       if (subscription->suppressActiveSelf && subscription->waiterToken != 0) {
         uint64_t logicalToken =
             subscription->target == SignalSubscription::NativeDirectWait

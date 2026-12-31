@@ -478,6 +478,56 @@ bool planStorageViews(Type type, uint64_t low, uint64_t width, unsigned limit,
   return planStorageViews(type, low, width, limit, path, views).has_value();
 }
 
+std::optional<StorageView> getCoveringView(Type type, uint64_t low,
+                                           uint64_t width) {
+  auto span = getProvenanceSpan(type);
+  if (!span || !width || low >= *span || width > *span - low)
+    return std::nullopt;
+  StorageView view{{}, type, 0, *span};
+  while (!getPackedWidth(view.type)) {
+    if (auto unionType = dyn_cast<UnpackedUnionType>(view.type);
+        unionType && !unionType.getIsTagged()) {
+      // The members share their bits: one that names just the window is enough.
+      for (unsigned i = 0, end = getAggregateNumElements(unionType); i != end;
+           ++i) {
+        auto member =
+            getCoveringView(getAggregateElementType(unionType, i), low, width);
+        if (!member || member->width != width)
+          continue;
+        view.path.push_back(i);
+        llvm::append_range(view.path, member->path);
+        return StorageView{view.path, member->type, member->low, width};
+      }
+      return view;
+    }
+    if (!isa<UnpackedArrayType, UnpackedStructType>(view.type))
+      return view;
+    unsigned index = 0, count = getAggregateNumElements(view.type);
+    if (auto stride = getArrayElementStorageStride(view.type);
+        stride && *stride)
+      index = low / *stride;
+    std::optional<std::pair<uint64_t, uint64_t>> child;
+    for (; index < count; ++index) {
+      child = getAggregateProvenanceSubelement(view.type, index);
+      if (!child)
+        return view;
+      if (low < child->first + child->second)
+        break;
+    }
+    // The window starts in the padding before this member, or ends after it.
+    if (index >= count || low < child->first ||
+        width > child->first + child->second - low)
+      return view;
+    low -= child->first;
+    view.path.push_back(index);
+    view.type = getAggregateElementType(view.type, index);
+    view.width = *getProvenanceSpan(view.type);
+  }
+  view.low = low;
+  view.width = width;
+  return view;
+}
+
 Value createValuesDiffer(OpBuilder &builder, Location loc, Value lhs,
                          Value rhs) {
   Type type = lhs.getType();

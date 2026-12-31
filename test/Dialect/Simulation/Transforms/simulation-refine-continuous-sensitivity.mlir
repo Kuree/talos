@@ -27,10 +27,8 @@ module {
     // CHECK-LABEL: simulation.func private @copy(
     // CHECK: simulation.ref.array_element
     // CHECK: simulation.ref.store
-    // CHECK: %[[INDEX:.*]] = simulation.context.storage %arg0[1]
-    // CHECK: %[[ROOT:.*]] = simulation.context.storage %arg0[0]
-    // CHECK: %[[OUTER:.*]] = simulation.ref.subelement %[[ROOT]]{{\[\[}}1]]
-    // CHECK: simulation.suspend.any %[[INDEX]], %[[OUTER]] edges [0, 0]
+    // CHECK: %[[OUTER:.*]] = simulation.ref.subelement %arg1{{\[\[}}1]]
+    // CHECK: simulation.suspend.any %[[OUTER]], %arg2 edges [0, 0]
     // KEEP-LABEL: simulation.func private @copy(
     // KEEP: simulation.suspend.any %arg1, %arg2 edges [0, 0]
     simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!outer> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %index: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %output: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
@@ -73,9 +71,9 @@ module {
     }
     // CHECK-LABEL: simulation.design @union_member
     // CHECK: simulation.func private @copy(
-    // CHECK: %[[UNION:.*]] = simulation.context.storage %arg0[0]
-    // CHECK: %[[SECOND:.*]] = simulation.ref.subelement %[[UNION]]{{\[\[}}1, 1]]
-    // CHECK-NEXT: simulation.suspend.any %[[SECOND]] edges [0] to
+    // CHECK: simulation.ref.store
+    // CHECK-NEXT: %[[SECOND:.*]] = simulation.ref.subelement %arg1{{\[\[}}1, 1]]
+    // CHECK-NEXT: simulation.suspend.change %[[SECOND]] to
     // KEEP-LABEL: simulation.design @union_member
     // KEEP: simulation.suspend.change %arg1 to
     simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!union> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %output: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
@@ -298,9 +296,9 @@ module {
 
 // CHECK-LABEL: simulation.design @unrelated_formal
 // CHECK: simulation.func private @copy(
-// CHECK: simulation.context.storage %arg0[1]
-// CHECK: simulation.ref.subelement {{.*}}{{\[\[}}1]]
-// CHECK: simulation.suspend.any
+// CHECK: simulation.ref.store
+// CHECK-NEXT: %[[ROW:.*]] = simulation.ref.subelement %arg1{{\[\[}}1]]
+// CHECK-NEXT: simulation.suspend.any %[[ROW]], %arg2 edges [0, 0]
 // KEEP-LABEL: simulation.design @unrelated_formal
 // KEEP: simulation.suspend.any %arg1, %arg2 edges [0, 0]
 
@@ -621,12 +619,11 @@ module {
 
 // -----
 
-// A packed slice becomes a typed view; change is replaced by any.
+// A packed slice becomes a typed view.
 // CHECK-LABEL: simulation.design @packed_slice
 // CHECK: simulation.ref.store
-// CHECK: %[[BASE:.*]] = simulation.context.storage %arg0[0]
-// CHECK: %[[SLICE:.*]] = simulation.ref.extract %[[BASE]] from 12 : !simulation.ref<i64> -> !simulation.ref<i8>
-// CHECK: simulation.suspend.any %[[SLICE]] edges [0] to ^bb{{[0-9]+}}
+// CHECK-NEXT: %[[SLICE:.*]] = simulation.ref.extract %{{.*}} from 12 : !simulation.ref<i64> -> !simulation.ref<i8>
+// CHECK-NEXT: simulation.suspend.change %[[SLICE]] to ^bb{{[0-9]+}}
 // KEEP-LABEL: simulation.design @packed_slice
 // KEEP: simulation.suspend.change %{{.*}} to ^bb{{[0-9]+}} : !simulation.ref<i64>
 module {
@@ -656,13 +653,11 @@ module {
 
 // -----
 
-// Merge adjacent and duplicate reads, retaining separated intervals.
+// One range has all that is read, also where a part between is not.
 // CHECK-LABEL: simulation.design @merged_ranges
 // CHECK: simulation.ref.store
-// CHECK: %[[BASE:.*]] = simulation.context.storage %arg0[0]
-// CHECK: %[[AB:.*]] = simulation.ref.extract %[[BASE]] from 4 : !simulation.ref<i64> -> !simulation.ref<i16>
-// CHECK: %[[C:.*]] = simulation.ref.extract %[[BASE]] from 40 : !simulation.ref<i64> -> !simulation.ref<i8>
-// CHECK: simulation.suspend.any %[[AB]], %[[C]] edges [0, 0]
+// CHECK-NEXT: %[[ALL:.*]] = simulation.ref.extract %{{.*}} from 4 : !simulation.ref<i64> -> !simulation.ref<i44>
+// CHECK-NEXT: simulation.suspend.change %[[ALL]] to
 // KEEP-LABEL: simulation.design @merged_ranges
 // KEEP: simulation.suspend.change %{{.*}} to ^bb{{[0-9]+}} : !simulation.ref<i64>
 module {
@@ -800,7 +795,7 @@ module {
 // A root initialization before any barrier does not add an active writer.
 // CHECK-LABEL: simulation.design @initial_write
 // CHECK: simulation.func private @copy
-// CHECK: simulation.suspend.any
+// CHECK: simulation.suspend.change %{{.*}} to ^bb{{[0-9]+}} : !simulation.ref<i8>
 // KEEP-LABEL: simulation.design @initial_write
 // KEEP: simulation.suspend.change %{{.*}} to ^bb{{[0-9]+}} : !simulation.ref<i64>
 module {
@@ -934,10 +929,8 @@ module {
     // CHECK-LABEL: simulation.func private @copy(
     // CHECK: simulation.ref.array_element
     // CHECK: simulation.ref.store
-    // CHECK: %[[INDEX:.*]] = simulation.context.storage %arg0[1]
-    // CHECK: %[[ROOT:.*]] = simulation.context.storage %arg0[0]
-    // CHECK: %[[OUTER:.*]] = simulation.ref.subelement %[[ROOT]]{{\[\[}}999999]]
-    // CHECK: simulation.suspend.any %[[INDEX]], %[[OUTER]] edges [0, 0]
+    // CHECK: %[[OUTER:.*]] = simulation.ref.subelement %arg1{{\[\[}}999999]]
+    // CHECK: simulation.suspend.any %[[OUTER]], %arg2 edges [0, 0]
     // KEEP-LABEL: simulation.func private @copy(
     // KEEP: simulation.suspend.any %arg1, %arg2 edges [0, 0]
     simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!outer> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %index: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %output: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
@@ -955,12 +948,11 @@ module {
 
 // -----
 
-// A packed slice becomes a typed view; change is replaced by any.
+// A packed slice becomes a typed view.
 // CHECK-LABEL: simulation.design @logic_slice
 // CHECK: simulation.ref.store
-// CHECK: %[[BASE:.*]] = simulation.context.storage %arg0[0]
-// CHECK: %[[SLICE:.*]] = simulation.ref.extract %[[BASE]] from 12 : !simulation.ref<!simulation.logic<64>> -> !simulation.ref<!simulation.logic<8>>
-// CHECK: simulation.suspend.any %[[SLICE]] edges [0] to ^bb{{[0-9]+}}
+// CHECK-NEXT: %[[SLICE:.*]] = simulation.ref.extract %{{.*}} from 12 : !simulation.ref<!simulation.logic<64>> -> !simulation.ref<!simulation.logic<8>>
+// CHECK-NEXT: simulation.suspend.change %[[SLICE]] to ^bb{{[0-9]+}}
 // KEEP-LABEL: simulation.design @logic_slice
 // KEEP: simulation.suspend.change %{{.*}} to ^bb{{[0-9]+}} : !simulation.ref<!simulation.logic<64>>
 module {

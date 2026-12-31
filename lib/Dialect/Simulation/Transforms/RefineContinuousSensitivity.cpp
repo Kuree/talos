@@ -25,7 +25,6 @@
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/Transforms/Passes.h"
 #include "llvm/ADT/DenseMap.h"
-#include "llvm/ADT/MapVector.h"
 
 using namespace mlir;
 namespace talos {
@@ -33,15 +32,12 @@ namespace talos {
 #include "talos/Dialect/Simulation/Transforms/Passes.h.inc"
 namespace {
 using analysis::HandleFact;
-using Range = std::pair<uint64_t, uint64_t>;
 
 bool overlaps(const HandleFact &a, const HandleFact &b) {
   return a.descriptor == b.descriptor && a.width && b.width &&
          (a.low <= b.low ? b.low - a.low < a.width : a.low - b.low < b.width);
 }
 
-// The most views one variable may need before its wait stays as it is.
-constexpr unsigned maxViews = 64;
 // The most separate members of an aggregate that are told from its padding.
 constexpr size_t maxRuns = 1024;
 
@@ -176,7 +172,7 @@ struct TalosSimRefineContinuousSensitivityPass
           [](Operation *op) { return sim::isSuspensionOp(op); });
       if (!safe || !must.containsBefore(store, wait))
         continue;
-      llvm::MapVector<uint64_t, SmallVector<Range>> reads;
+      analysis::Ranges reads;
       for (auto load : loads) {
         auto found = derived.find(load.getReference());
         if (found == derived.end() || !found->second.descriptor ||
@@ -184,118 +180,33 @@ struct TalosSimRefineContinuousSensitivityPass
           safe = false;
           break;
         }
-        const auto &range = found->second;
         // Sparse handle provenance retains the static parent of a dynamic
         // selection. Never watch just its currently selected element.
-        reads[*range.descriptor].emplace_back(range.low,
-                                              range.low + range.width);
+        auto root = analysis::ActivationMemoryAnalysis::getRoot(
+            found->second.resource, *found->second.descriptor);
+        safe &= root.has_value();
+        if (root)
+          reads.push_back({*root, found->second.low, found->second.width});
       }
-      SmallVector<Value> oldWatches;
+      SmallVector<Value> watched;
       if (auto change = dyn_cast<sim::SimSuspendChangeOp>(wait))
-        oldWatches.push_back(change.getWatched());
+        watched.push_back(change.getWatched());
       else {
         auto any = cast<sim::SimSuspendAnyOp>(wait);
-        llvm::append_range(oldWatches, any.getWatched());
+        llvm::append_range(watched, any.getWatched());
         safe &= llvm::all_of(any.getEdges(), [](int32_t edge) {
           return edge == static_cast<int32_t>(sim::EdgeKind::Change);
         });
       }
-      uint64_t oldBits = 0, newBits = 0;
-      for (Value watched : oldWatches) {
-        auto found = derived.find(watched);
-        if (!isa<sim::RefType>(watched.getType()) || found == derived.end() ||
-            !found->second.descriptor || found->second.dynamic) {
-          safe = false;
-          break;
-        }
-        if (found->second.width > UINT64_MAX - oldBits) {
-          safe = false;
-          break;
-        }
-        oldBits += found->second.width;
-      }
-      llvm::MapVector<uint64_t, SmallVector<sim::StorageView>> planned;
-      for (auto &[id, ranges] : reads) {
-        auto declaration = inventory.getDeclaration(id);
-        if (!declaration ||
-            declaration.getLifetime() != sim::Lifetime::Design) {
-          safe = false;
-          break;
-        }
-        llvm::sort(ranges);
-        SmallVector<Range> merged;
-        for (auto range : ranges) {
-          if (!merged.empty() && range.first <= merged.back().second)
-            merged.back().second = std::max(merged.back().second, range.second);
-          else
-            merged.push_back(range);
-        }
-        for (auto [low, high] : merged) {
-          bool covered =
-              llvm::any_of(oldWatches, [&, descriptor = id, begin = low,
-                                        end = high](Value watched) {
-                const auto &old = derived.lookup(watched);
-                return old.descriptor == descriptor && begin >= old.low &&
-                       end <= old.low + old.width;
-              });
-          safe &= covered &&
-                  sim::planStorageViews(declaration.getType(), low, high - low,
-                                        maxViews, planned[id]);
-          if (high - low > UINT64_MAX - newBits)
-            safe = false;
-          else
-            newBits += high - low;
-        }
-      }
-      Value context;
-      for (Value argument : function.getBody().front().getArguments())
-        if (isa<sim::ContextType>(argument.getType()))
-          context = argument;
-      if (!safe || !context || newBits >= oldBits || planned.empty() ||
-          llvm::any_of(planned,
-                       [](const auto &entry) { return entry.second.empty(); }))
+      safe &= llvm::all_of(watched, [](Value value) {
+        return isa<sim::RefType>(value.getType());
+      });
+      analysis::normalize(reads);
+      if (!safe || !narrowWait(derived, wait, watched, reads))
         continue;
-      OpBuilder builder(wait);
-      SmallVector<Value> watched;
-      for (auto &[id, views] : planned) {
-        auto root = sim::SimContextStorageOp::create(
-            builder, wait->getLoc(),
-            sim::RefType::get(&getContext(),
-                              inventory.getDeclaration(id).getType()),
-            context, id);
-        for (const auto &view : views)
-          watched.push_back(
-              sim::createStorageView(builder, wait->getLoc(), root, view));
-      }
-      if (auto any = dyn_cast<sim::SimSuspendAnyOp>(wait)) {
-        unsigned count = watched.size();
-        llvm::append_range(watched, any.getContinuationOperands());
-        any.getValuesMutable().assign(watched);
-        any.setEdgesAttr(
-            builder.getDenseI32ArrayAttr(SmallVector<int32_t>(count, 0)));
-      } else {
-        auto change = cast<sim::SimSuspendChangeOp>(wait);
-        watchAny(change, watched);
-      }
       ++refined;
     }
     return refined;
-  }
-
-  /// Makes a wait for one object a wait for all of `watched`.
-  static void watchAny(sim::SimSuspendChangeOp change,
-                       ArrayRef<Value> watched) {
-    OpBuilder builder(change);
-    SmallVector<Value> values(watched);
-    llvm::append_range(values, change.getContinuationOperands());
-    auto rebuilt = sim::SimSuspendAnyOp::create(
-        builder, change.getLoc(), values,
-        builder.getDenseI32ArrayAttr(SmallVector<int32_t>(watched.size(), 0)),
-        change.getSiteAttr(), change.getResumeRegionAttr(),
-        change.getContinuation());
-    for (NamedAttribute attr : change->getDiscardableAttrs())
-      rebuilt->setDiscardableAttr(attr.getName(), attr.getValue());
-    change.erase();
   }
 
   /// The bits that a wait watches, without those between the members of an
@@ -401,14 +312,14 @@ struct TalosSimRefineContinuousSensitivityPass
     return narrowed;
   }
 
-  /// Lets the wait watch only what `inputs` has of each object. Returns
-  /// whether the wait changed.
+  /// Lets the wait watch only the smallest view of each object that has all of
+  /// `inputs`. Returns whether the wait changed.
   static bool narrowWait(const analysis::HandleFacts &facts, Operation *wait,
                          ArrayRef<Value> watched,
                          const analysis::Ranges &inputs) {
     struct Part {
       Value watched;
-      SmallVector<sim::StorageView> views;
+      std::optional<sim::StorageView> view;
     };
     SmallVector<Part> parts;
     bool changed = false;
@@ -421,18 +332,19 @@ struct TalosSimRefineContinuousSensitivityPass
       }
       Part part{value, {}};
       if (!analysis::subtract(bits, needed).empty()) {
+        // A view for each needed part would cost a subscription and a wakeup
+        // for each part when the whole object changes, while a change between
+        // two parts costs one run that nothing can see. So the wait never has
+        // more views than before.
         uint64_t base = facts.find(value)->second.low;
-        // An object of many separate parts is watched as a whole.
-        if (llvm::all_of(needed,
-                         [&](const analysis::Range &range) {
-                           return sim::planStorageViews(
-                               getElementType(value), range.low - base,
-                               range.width, maxViews, part.views);
-                         }) &&
-            !part.views.empty())
-          changed = true;
-        else
-          part.views.clear();
+        uint64_t low = needed.front().low - base;
+        uint64_t end = needed.back().low + needed.back().width - base;
+        Type type = getElementType(value);
+        part.view = sim::getCoveringView(type, low, end - low);
+        if (part.view && part.view->path.empty() &&
+            part.view->width == sim::getProvenanceSpan(type))
+          part.view.reset();
+        changed |= part.view.has_value();
       }
       parts.push_back(std::move(part));
     }
@@ -441,24 +353,20 @@ struct TalosSimRefineContinuousSensitivityPass
       return false;
     OpBuilder builder(wait);
     SmallVector<Value> values;
-    for (Part &part : parts) {
-      if (part.views.empty())
-        values.push_back(part.watched);
-      for (const sim::StorageView &view : part.views)
-        values.push_back(sim::createStorageView(builder, wait->getLoc(),
-                                                part.watched, view));
-    }
+    for (Part &part : parts)
+      values.push_back(part.view
+                           ? sim::createStorageView(builder, wait->getLoc(),
+                                                    part.watched, *part.view)
+                           : part.watched);
     if (auto any = dyn_cast<sim::SimSuspendAnyOp>(wait)) {
       unsigned count = values.size();
       llvm::append_range(values, any.getContinuationOperands());
       any.getValuesMutable().assign(values);
       any.setEdgesAttr(
           builder.getDenseI32ArrayAttr(SmallVector<int32_t>(count, 0)));
-    } else if (auto change = cast<sim::SimSuspendChangeOp>(wait);
-               values.size() == 1)
-      change.getWatchedMutable().assign(values.front());
-    else
-      watchAny(change, values);
+    } else
+      cast<sim::SimSuspendChangeOp>(wait).getWatchedMutable().assign(
+          values.front());
     return true;
   }
 };

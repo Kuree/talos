@@ -160,22 +160,17 @@ module {
       simulation.ref.store %value to %out : i8, !simulation.ref<i8>
       simulation.suspend.change %a to ^body : !simulation.ref<!array>
     }
-    // Two members, one watch for each.
     // CHECK-LABEL: simulation.func private @unpacked_field(
-    // CHECK: %{{.*}} = simulation.ref.subelement %[[A:.*]]{{\[\[}}2]]
-    // CHECK: %[[S:.*]] = simulation.ref.subelement %[[A]]{{\[\[}}0]]
-    // CHECK-NEXT: %[[L:.*]] = simulation.ref.subelement %[[A]]{{\[\[}}2]]
-    // CHECK-NEXT: simulation.suspend.any %[[S]], %[[L]] edges [0, 0] to
+    // CHECK: simulation.ref.store
+    // CHECK: %[[PART:.*]] = simulation.ref.subelement %{{.*}}{{\[\[}}2]]
+    // CHECK-NEXT: simulation.suspend.change %[[PART]] to
     simulation.func private @unpacked_field(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 8 : i64}> {
       %a = simulation.context.storage %ctx[6] : !simulation.ref<!record>
       %out = simulation.context.storage %ctx[16] : !simulation.ref<i8>
       cf.br ^body
     ^body:
-      %small = simulation.ref.subelement %a[[0]] : !simulation.ref<!record> -> !simulation.ref<i8>
-      %x = simulation.ref.load %small : !simulation.ref<i8> -> i8
       %last = simulation.ref.subelement %a[[2]] : !simulation.ref<!record> -> !simulation.ref<i8>
-      %y = simulation.ref.load %last : !simulation.ref<i8> -> i8
-      %value = arith.xori %x, %y : i8
+      %value = simulation.ref.load %last : !simulation.ref<i8> -> i8
       simulation.ref.store %value to %out : i8, !simulation.ref<i8>
       simulation.suspend.change %a to ^body : !simulation.ref<!record>
     }

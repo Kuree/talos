@@ -4,6 +4,7 @@
 #define TALOS_ANALYSIS_STORAGEACCESSINVENTORY_H
 
 #include "talos/Analysis/HandleDataflowAnalysis.h"
+#include "talos/Analysis/OverlapIndex.h"
 #include "talos/Analysis/StorageWriteAnalysis.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "llvm/ADT/ArrayRef.h"
@@ -45,11 +46,6 @@ public:
   const HandleFacts &getFacts(sim::SimFuncOp function) const {
     return facts.find(function)->second;
   }
-  llvm::ArrayRef<Access> getWriters(uint64_t descriptor) const {
-    auto found = writers.find(descriptor);
-    return found == writers.end() ? llvm::ArrayRef<Access>()
-                                  : llvm::ArrayRef<Access>(found->second);
-  }
   /// Whether an operation for which `own` is false may write some of the bits
   /// after the processes have started.
   bool hasOtherWriter(uint64_t descriptor, uint64_t low, uint64_t width,
@@ -74,11 +70,12 @@ private:
   bool valid = false;
   bool unknownObserver = false;
   sim::SimFuncOp root;
-  std::optional<NoBarrierAnalysis> initialization;
   llvm::DenseMap<uint64_t, sim::SimStorageDeclOp> declarations;
   llvm::DenseMap<mlir::Operation *, sim::SimSpawnOp> instances;
   llvm::DenseMap<mlir::Operation *, HandleFacts> facts;
-  llvm::DenseMap<uint64_t, llvm::SmallVector<Access>> writers, changeWaits;
+  /// The writes that can happen after the processes have started.
+  llvm::DenseMap<uint64_t, OverlapIndex<mlir::Operation *>> writers;
+  llvm::DenseMap<uint64_t, llvm::SmallVector<Access>> changeWaits;
   llvm::DenseSet<uint64_t> observed;
   llvm::DenseMap<uint64_t, unsigned> driverHandles;
 };

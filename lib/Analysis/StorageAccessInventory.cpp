@@ -15,12 +15,6 @@ namespace talos::analysis {
 namespace {
 using Resource = schedule::ComputeResourceKind;
 
-bool overlaps(const HandleFact &fact, uint64_t low, uint64_t width) {
-  return fact.width && width &&
-         (fact.low <= low ? low - fact.low < fact.width
-                          : fact.low - low < width);
-}
-
 /// Whether a function of this kind runs as a process. Others can be part of an
 /// expression that a wait evaluates in the middle of a run (9.4.2).
 bool isProcess(sim::EntryKind kind) {
@@ -46,7 +40,7 @@ StorageAccessInventory::StorageAccessInventory(
     if (it.hasCycle())
       return;
   DominanceInfo dominance(root);
-  initialization.emplace(root, [](Operation *op) {
+  NoBarrierAnalysis initialization(root, [](Operation *op) {
     return sim::isSuspensionOp(op) ||
            isa<sim::SimCallOp, sim::SimTaskCallOp>(op);
   });
@@ -200,10 +194,17 @@ StorageAccessInventory::StorageAccessInventory(
               continue;
           }
         }
-        writers[*found->second.descriptor].emplace_back(op, found->second);
+        // The variable has this value before a process runs.
+        if (function == root && isa<sim::SimRefStoreOp>(op) &&
+            initialization.isSafeBefore(op))
+          continue;
+        writers[*found->second.descriptor].add(found->second.low,
+                                               found->second.width, op);
       }
     });
   }
+  for (auto &[descriptor, index] : writers)
+    index.finish();
   valid = !unknownWrite;
 }
 
@@ -226,12 +227,9 @@ bool StorageAccessInventory::hasMatchingBindings(
 bool StorageAccessInventory::hasOtherWriter(
     uint64_t descriptor, uint64_t low, uint64_t width,
     llvm::function_ref<bool(Operation *)> own) const {
-  return llvm::any_of(getWriters(descriptor), [&](const Access &access) {
-    auto [writer, fact] = access;
-    return !own(writer) && overlaps(fact, low, width) &&
-           !(isa<sim::SimRefStoreOp>(writer) &&
-             writer->getParentOfType<sim::SimFuncOp>() == root &&
-             initialization->isSafeBefore(writer));
-  });
+  auto found = writers.find(descriptor);
+  return found != writers.end() &&
+         found->second.any(low, width,
+                           [&](Operation *writer) { return !own(writer); });
 }
 } // namespace talos::analysis

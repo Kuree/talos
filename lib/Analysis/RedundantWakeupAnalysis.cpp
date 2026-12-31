@@ -6,6 +6,7 @@
 #include "talos/Analysis/DPIEffectAnalysis.h"
 #include "talos/Analysis/DemandedBitAnalysis.h"
 #include "talos/Analysis/ObserverWriteAnalysis.h"
+#include "talos/Analysis/OverlapIndex.h"
 #include "talos/Analysis/ParallelWalk.h"
 #include "talos/Analysis/SimulationEffectAnalysis.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
@@ -284,11 +285,20 @@ void RedundantWakeupAnalysis::analyze(ArrayRef<sim::SimFuncOp> functions) {
     return;
   // Without a run of one process, a process that waits for its intermediate
   // values does not run either. Prove the same for that process and for all
-  // that follow from it.
-  DenseMap<Operation *, SmallVector<Process *, 2>> causes;
-  SmallVector<Process *> exposed;
-  DenseMap<Process *, Operation *> owners;
+  // that follow from it. Many processes can wait for a variable that many
+  // write, so each wait and each written range is taken from an index of its
+  // variable when it is found for the first time, and pairs are never listed.
+  DenseMap<uint64_t, OverlapIndex<Operation *>> waits, producers;
+  DenseMap<Operation *, Ranges> watched;
+  SmallVector<Operation *> exposed;
   SmallVector<sim::SimFuncOp> pending(functions);
+  auto isObserved = [&](const Range &range) {
+    auto variable = isStorage(range.root) ? inventory.getDeclaration(range.root)
+                                          : sim::SimStorageDeclOp();
+    return !variable || valuesObserved ||
+           inventory.hasOtherObserver(range.root) ||
+           sim::hasTransitionObservers(variable);
+  };
   while (!pending.empty()) {
     SmallVector<std::pair<sim::SimFuncOp, Process *>> round;
     for (sim::SimFuncOp function : pending) {
@@ -296,7 +306,6 @@ void RedundantWakeupAnalysis::analyze(ArrayRef<sim::SimFuncOp> functions) {
       if (!inserted)
         continue;
       entry->second = std::make_unique<Process>();
-      owners[entry->second.get()] = function;
       round.push_back({function, entry->second.get()});
     }
     pending.clear();
@@ -304,38 +313,43 @@ void RedundantWakeupAnalysis::analyze(ArrayRef<sim::SimFuncOp> functions) {
       prove(round[index].first, *round[index].second);
     });
     for (auto [function, process] : round) {
-      if (!process->failure.empty()) {
-        exposed.push_back(process);
+      process->exposed = process->failure.empty() &&
+                         llvm::any_of(process->repeated, isObserved);
+      if (process->exposed || !process->failure.empty()) {
+        exposed.push_back(function);
         continue;
       }
       for (const Range &range : process->repeated) {
-        auto variable = isStorage(range.root)
-                            ? inventory.getDeclaration(range.root)
-                            : sim::SimStorageDeclOp();
-        if (!variable || valuesObserved ||
-            inventory.hasOtherObserver(range.root) ||
-            sim::hasTransitionObservers(variable)) {
-          process->exposed = true;
-          break;
+        producers[range.root].add(range.low, range.width, function);
+        auto [entry, inserted] = waits.try_emplace(range.root);
+        if (inserted) {
+          for (const auto &[wait, fact] : inventory.getChangeWaits(range.root))
+            entry->second.add(fact.low, fact.width, wait);
+          entry->second.finish();
         }
-        for (const auto &[wait, fact] : inventory.getChangeWaits(range.root))
-          if (fact.width && fact.low < range.low + range.width &&
-              range.low < fact.low + fact.width) {
-            auto waiter = wait->getParentOfType<sim::SimFuncOp>();
-            causes[waiter].push_back(process);
-            pending.push_back(waiter);
-          }
+        entry->second.take(
+            range.low, range.width,
+            [&](uint64_t low, uint64_t width, Operation *wait) {
+              auto waiter = wait->getParentOfType<sim::SimFuncOp>();
+              watched[waiter].push_back({range.root, low, width});
+              pending.push_back(waiter);
+            });
       }
-      if (process->exposed)
-        exposed.push_back(process);
     }
   }
+  for (auto &[root, index] : producers)
+    index.finish();
   while (!exposed.empty())
-    for (Process *cause : causes.lookup(owners.lookup(exposed.pop_back_val())))
-      if (!cause->exposed) {
-        cause->exposed = true;
-        exposed.push_back(cause);
-      }
+    for (const Range &range : watched.lookup(exposed.pop_back_val()))
+      producers.find(range.root)
+          ->second.take(range.low, range.width,
+                        [&](uint64_t, uint64_t, Operation *producer) {
+                          Process &process = *processes.find(producer)->second;
+                          if (process.exposed)
+                            return;
+                          process.exposed = true;
+                          exposed.push_back(producer);
+                        });
 }
 
 StringRef RedundantWakeupAnalysis::getReason(sim::SimFuncOp function) const {

@@ -102,6 +102,12 @@ bool planStorageViews(::mlir::Type type, uint64_t low, uint64_t width,
                       unsigned limit,
                       ::llvm::SmallVectorImpl<StorageView> &views);
 
+/// The smallest single view of `type` that covers the provenance bits
+/// [low, low + width): one packed range, or the innermost aggregate that has
+/// them all. None if the window is empty or outside of the type.
+std::optional<StorageView> getCoveringView(::mlir::Type type, uint64_t low,
+                                           uint64_t width);
+
 /// Distance in canonical storage bits between successive fixed array elements.
 /// Unlike an element's value width, an unpacked stride includes tail padding.
 std::optional<uint64_t> getArrayElementStorageStride(::mlir::Type type);

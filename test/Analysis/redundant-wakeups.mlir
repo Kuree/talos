@@ -687,3 +687,170 @@ module {
     }
   }
 }
+
+// -----
+
+// Several processes make the parts of one variable, each with intermediate
+// values. What sees a part decides only for the process that makes it, and what
+// sees the value of a waiting process decides for all that it follows.
+!ref = !simulation.ref<i8>
+!pair = !simulation.ref<i16>
+module {
+  simulation.design @parts {
+    simulation.scope.decl 0
+    simulation.storage.decl 0 in 0 : i8 design
+    simulation.storage.decl 1 in 0 : i8 design
+    simulation.storage.decl 2 in 0 : i16 design
+    simulation.storage.decl 3 in 0 : i8 design
+    simulation.storage.decl 4 in 0 : i16 design
+    simulation.storage.decl 5 in 0 : i8 design
+    simulation.storage.decl 6 in 0 : i16 design
+    simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
+    simulation.code_unit.decl 2 in 0 always_comb hierarchy "low"
+    simulation.code_unit.decl 3 in 0 always_comb hierarchy "high"
+    simulation.code_unit.decl 4 in 0 always_comb hierarchy "both"
+    simulation.code_unit.decl 5 in 0 initial hierarchy "see_both"
+    simulation.code_unit.decl 6 in 0 always_comb hierarchy "low_quiet"
+    simulation.code_unit.decl 7 in 0 always_comb hierarchy "high_quiet"
+    simulation.code_unit.decl 8 in 0 always_comb hierarchy "both_quiet"
+    simulation.code_unit.decl 9 in 0 always_comb hierarchy "low_alone"
+    simulation.code_unit.decl 10 in 0 always_comb hierarchy "high_seen"
+    simulation.code_unit.decl 11 in 0 initial hierarchy "see_high"
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
+      %p0 = simulation.spawn @low(%ctx) : !simulation.context -> !simulation.process
+      %p1 = simulation.spawn @high(%ctx) : !simulation.context -> !simulation.process
+      %p2 = simulation.spawn @both(%ctx) : !simulation.context -> !simulation.process
+      %p3 = simulation.spawn @see_both(%ctx) : !simulation.context -> !simulation.process
+      %p4 = simulation.spawn @low_quiet(%ctx) : !simulation.context -> !simulation.process
+      %p5 = simulation.spawn @high_quiet(%ctx) : !simulation.context -> !simulation.process
+      %p6 = simulation.spawn @both_quiet(%ctx) : !simulation.context -> !simulation.process
+      %p7 = simulation.spawn @low_alone(%ctx) : !simulation.context -> !simulation.process
+      %p8 = simulation.spawn @high_seen(%ctx) : !simulation.context -> !simulation.process
+      %p9 = simulation.spawn @see_high(%ctx) : !simulation.context -> !simulation.process
+      simulation.return
+    }
+    // CHECK: @low: keep, an intermediate value can be seen
+    simulation.func private @low(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
+      %a = simulation.context.storage %ctx[0] : !ref
+      %unused = simulation.context.storage %ctx[1] : !ref
+      %pair = simulation.context.storage %ctx[2] : !pair
+      %out = simulation.ref.extract %pair from 0 : !pair -> !ref
+      %zero = arith.constant 0 : i8
+      cf.br ^body
+    ^body:
+      simulation.ref.store %zero to %out : i8, !ref
+      %value = simulation.ref.load %a : !ref -> i8
+      simulation.ref.store %value to %out : i8, !ref
+      simulation.suspend.any %a, %unused edges [0, 0] to ^body : !ref, !ref
+    }
+    // CHECK: @high: keep, an intermediate value can be seen
+    simulation.func private @high(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
+      %a = simulation.context.storage %ctx[0] : !ref
+      %unused = simulation.context.storage %ctx[1] : !ref
+      %pair = simulation.context.storage %ctx[2] : !pair
+      %out = simulation.ref.extract %pair from 8 : !pair -> !ref
+      %zero = arith.constant 0 : i8
+      cf.br ^body
+    ^body:
+      simulation.ref.store %zero to %out : i8, !ref
+      %value = simulation.ref.load %a : !ref -> i8
+      simulation.ref.store %value to %out : i8, !ref
+      simulation.suspend.any %a, %unused edges [0, 0] to ^body : !ref, !ref
+    }
+    // CHECK: @both: keep, an intermediate value can be seen
+    simulation.func private @both(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
+      %pair = simulation.context.storage %ctx[2] : !pair
+      %out = simulation.context.storage %ctx[3] : !ref
+      %zero = arith.constant 0 : i8
+      cf.br ^body
+    ^body:
+      simulation.ref.store %zero to %out : i8, !ref
+      %value = simulation.ref.load %pair : !pair -> i16
+      %byte = arith.trunci %value : i16 to i8
+      simulation.ref.store %byte to %out : i8, !ref
+      simulation.suspend.change %pair to ^body : !pair
+    }
+    simulation.func private @see_both(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
+      %out = simulation.context.storage %ctx[3] : !ref
+      simulation.suspend.change %out to ^end : !ref
+    ^end:
+      simulation.return
+    }
+    // CHECK: @low_quiet: 0[0+8]
+    simulation.func private @low_quiet(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 6 : i64}> {
+      %a = simulation.context.storage %ctx[0] : !ref
+      %unused = simulation.context.storage %ctx[1] : !ref
+      %pair = simulation.context.storage %ctx[4] : !pair
+      %out = simulation.ref.extract %pair from 0 : !pair -> !ref
+      %zero = arith.constant 0 : i8
+      cf.br ^body
+    ^body:
+      simulation.ref.store %zero to %out : i8, !ref
+      %value = simulation.ref.load %a : !ref -> i8
+      simulation.ref.store %value to %out : i8, !ref
+      simulation.suspend.any %a, %unused edges [0, 0] to ^body : !ref, !ref
+    }
+    // CHECK: @high_quiet: 0[0+8]
+    simulation.func private @high_quiet(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 7 : i64}> {
+      %a = simulation.context.storage %ctx[0] : !ref
+      %unused = simulation.context.storage %ctx[1] : !ref
+      %pair = simulation.context.storage %ctx[4] : !pair
+      %out = simulation.ref.extract %pair from 8 : !pair -> !ref
+      %zero = arith.constant 0 : i8
+      cf.br ^body
+    ^body:
+      simulation.ref.store %zero to %out : i8, !ref
+      %value = simulation.ref.load %a : !ref -> i8
+      simulation.ref.store %value to %out : i8, !ref
+      simulation.suspend.any %a, %unused edges [0, 0] to ^body : !ref, !ref
+    }
+    // CHECK: @both_quiet: 4[0+8]
+    simulation.func private @both_quiet(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 8 : i64}> {
+      %pair = simulation.context.storage %ctx[4] : !pair
+      %out = simulation.context.storage %ctx[5] : !ref
+      %zero = arith.constant 0 : i8
+      cf.br ^body
+    ^body:
+      simulation.ref.store %zero to %out : i8, !ref
+      %value = simulation.ref.load %pair : !pair -> i16
+      %byte = arith.trunci %value : i16 to i8
+      simulation.ref.store %byte to %out : i8, !ref
+      simulation.suspend.change %pair to ^body : !pair
+    }
+    // CHECK: @low_alone: 0[0+8]
+    simulation.func private @low_alone(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 9 : i64}> {
+      %a = simulation.context.storage %ctx[0] : !ref
+      %unused = simulation.context.storage %ctx[1] : !ref
+      %pair = simulation.context.storage %ctx[6] : !pair
+      %out = simulation.ref.extract %pair from 0 : !pair -> !ref
+      %zero = arith.constant 0 : i8
+      cf.br ^body
+    ^body:
+      simulation.ref.store %zero to %out : i8, !ref
+      %value = simulation.ref.load %a : !ref -> i8
+      simulation.ref.store %value to %out : i8, !ref
+      simulation.suspend.any %a, %unused edges [0, 0] to ^body : !ref, !ref
+    }
+    // CHECK: @high_seen: keep, an intermediate value can be seen
+    simulation.func private @high_seen(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 10 : i64}> {
+      %a = simulation.context.storage %ctx[0] : !ref
+      %unused = simulation.context.storage %ctx[1] : !ref
+      %pair = simulation.context.storage %ctx[6] : !pair
+      %out = simulation.ref.extract %pair from 8 : !pair -> !ref
+      %zero = arith.constant 0 : i8
+      cf.br ^body
+    ^body:
+      simulation.ref.store %zero to %out : i8, !ref
+      %value = simulation.ref.load %a : !ref -> i8
+      simulation.ref.store %value to %out : i8, !ref
+      simulation.suspend.any %a, %unused edges [0, 0] to ^body : !ref, !ref
+    }
+    simulation.func private @see_high(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 11 : i64}> {
+      %pair = simulation.context.storage %ctx[6] : !pair
+      %out = simulation.ref.extract %pair from 8 : !pair -> !ref
+      simulation.suspend.change %out to ^end : !ref
+    ^end:
+      simulation.return
+    }
+  }
+}
