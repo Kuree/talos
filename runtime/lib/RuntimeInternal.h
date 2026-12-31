@@ -871,8 +871,6 @@ struct WakeupCheck {
   // in place of the processes that forward it.
   const talos_rt_native_periodic_alias_v1 *aliases = nullptr;
   uint64_t aliasCount = 0;
-  // Their readers use the clock itself, so the copies may be old.
-  bool aliasViews = false;
   // Of each wait, by actor slot and continuation, whose process does not read
   // all that it watches: the rows of the installed plan, which cover what it
   // reads (TALOS_RT_FANOUT_LIVE_INPUTS).

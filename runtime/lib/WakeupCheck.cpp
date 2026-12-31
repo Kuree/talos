@@ -834,6 +834,48 @@ bool WakeupCheckCommit::finish() {
   return true;
 }
 
+/// Whether a clock copy that the periodic loop writes matches its source bit
+/// in both value and unknown planes, or is held by a force, procedural assign
+/// or VPI net deposit (IEEE 1800-2023 10.6.1, 10.6.2, 38.34).
+static bool aliasCopyCurrent(const talos_rt_context *context,
+                             const talos_rt_native_schedule_plan *plan,
+                             const talos_rt_native_periodic_alias_v1 &alias) {
+  const uint64_t target = alias.target_bit_offset;
+  auto masked = [&](const std::vector<uint64_t> &mask) {
+    return target / 64 < mask.size() &&
+           (mask[target / 64] >> (target % 64) & 1);
+  };
+  if (masked(context->forceMask) || masked(context->assignMask) ||
+      (!context->netDepositHolds.empty() &&
+       masked(context->netDepositWatchMask)))
+    return true;
+  if (!plan || !plan->state_value ||
+      (plan->state_bit_count &&
+       (alias.source_bit_offset >= plan->state_bit_count ||
+        target >= plan->state_bit_count)))
+    return false;
+  auto covers = [&](uint64_t bit, const auto &roots) {
+    return std::any_of(roots.begin(), roots.end(), [&](uint32_t id) {
+      const NativeStaticState *root = findNativeStaticState(context, id);
+      return root && bit >= root->bitOffset &&
+             bit - root->bitOffset < root->bitWidth;
+    });
+  };
+  auto read = [&](uint64_t bit) {
+    if (!context->stateValue.shared() &&
+        (covers(bit, context->nativeScheduleTransientDirtyRoots) ||
+         covers(bit, context->nativeSchedulePersistentDirtyRoots)) &&
+        bit / 64 < context->stateValue.size())
+      return WatchedBit{
+          (context->stateValue[bit / 64] >> (bit % 64) & 1) != 0,
+          bit / 64 < context->stateUnknown.size() &&
+              (context->stateUnknown[bit / 64] >> (bit % 64) & 1) != 0};
+    return WatchedBit{byteBit(plan->state_value, bit),
+                      plan->state_unknown && byteBit(plan->state_unknown, bit)};
+  };
+  return read(alias.source_bit_offset) == read(target);
+}
+
 void talos_rt_end_clock_copies_unlocked(talos_rt_context *context) {
   WakeupCheck &state = *context->wakeupCheck;
   const auto *plan = context->nativeSchedulePlan;
@@ -841,13 +883,9 @@ void talos_rt_end_clock_copies_unlocked(talos_rt_context *context) {
   const uint32_t count = std::exchange(state.aliasCount, 0);
   for (uint32_t index = 0; plan && index != count; ++index) {
     const auto &alias = state.aliases[index];
-    if (state.aliasViews ||
-        alias.forwarding_actor_slot >=
+    if (alias.forwarding_actor_slot >=
             context->nativeScheduleActorTokens.size() ||
-        alias.source_bit_offset >= plan->state_bit_count ||
-        alias.target_bit_offset >= plan->state_bit_count ||
-        byteBit(plan->state_value, alias.source_bit_offset) !=
-            byteBit(plan->state_value, alias.target_bit_offset))
+        !aliasCopyCurrent(context, plan, alias))
       continue;
     const ScheduledProcess *process = findScheduledProcess(
         context,
@@ -1291,25 +1329,7 @@ bool talos_rt_check_wakeups_unlocked(talos_rt_context *context) {
         found->second.size() != wait->count)
       return;
     if (alias != end) {
-      const auto *plan = context->nativeSchedulePlan;
-      auto read = [&](uint64_t bit) {
-        return WatchedBit{byteBit(plan->state_value, bit),
-                          plan->state_unknown &&
-                              byteBit(plan->state_unknown, bit)};
-      };
-      // A copy that is forced, assigned or held at a VPI put does not follow
-      // (IEEE 1800-2023 10.6.1, 10.6.2, 38.34).
-      const uint64_t target = alias->target_bit_offset;
-      auto masked = [&](const std::vector<uint64_t> &mask) {
-        return target / 64 < mask.size() &&
-               (mask[target / 64] >> (target % 64) & 1);
-      };
-      const bool overridden = masked(context->forceMask) ||
-                              masked(context->assignMask) ||
-                              (!context->netDepositHolds.empty() &&
-                               masked(context->netDepositWatchMask));
-      if (!state.aliasViews && !overridden &&
-          read(alias->source_bit_offset) != read(target))
+      if (!aliasCopyCurrent(context, context->nativeSchedulePlan, *alias))
         return fail(logical, "is replaced by a copy that is not up to date");
       talos_rt_note_sleep_unlocked(context, logical, scheduled.suspendKind,
                                    wait);

@@ -3185,6 +3185,9 @@ static talos_rt_status preparePeriodicClock(
             std::fprintf(stderr, "talos-periodic-reject=tier3-bootstrap\n");
           return TALOS_RT_TIER_UNAVAILABLE;
         }
+        if (context->wakeupCheck && context->wakeupCheck->aliasCount)
+            [[unlikely]]
+          talos_rt_end_clock_copies_unlocked(context);
         status = advanceBootstrap();
         if (status != TALOS_RT_OK)
           return status;
@@ -3248,6 +3251,9 @@ static talos_rt_status preparePeriodicClock(
       // (9.4.2), so the ordinary scheduler runs this slot, clocks included.
       if (runtimeDeadline == nextTime) {
         ++periodicBootstrapSteps;
+        if (context->wakeupCheck && context->wakeupCheck->aliasCount)
+            [[unlikely]]
+          talos_rt_end_clock_copies_unlocked(context);
         status = advanceBootstrap();
         if (status != TALOS_RT_OK)
           return status;
@@ -3258,6 +3264,9 @@ static talos_rt_status preparePeriodicClock(
       if (status != TALOS_RT_OK)
         return status;
       if (runtimeDeadline < nextTime) {
+        if (context->wakeupCheck && context->wakeupCheck->aliasCount)
+            [[unlikely]]
+          talos_rt_end_clock_copies_unlocked(context);
         status = drainNativeAOTCurrentSlotUnlocked(context);
         if (status != TALOS_RT_OK)
           return status;
@@ -3275,6 +3284,12 @@ static talos_rt_status preparePeriodicClock(
         tracksPeriodicClock(context, clocks, clockCount, aliases, aliasCount,
                             &events);
         firstEdge = false;
+      }
+      // Direct bootstrap edges update the clock copies themselves in place of
+      // the forwarding actors (IEEE 1800-2023 9.4.2, 23.3.3).
+      if (context->wakeupCheck) [[unlikely]] {
+        context->wakeupCheck->aliases = aliases;
+        context->wakeupCheck->aliasCount = aliasCount;
       }
       activated.clear();
       for (uint32_t clockIndex = 0; clockIndex != clockCount; ++clockIndex) {
@@ -3682,7 +3697,6 @@ static talos_rt_status preparePeriodicClock(
     if (context->wakeupCheck) [[unlikely]] {
       context->wakeupCheck->aliases = aliases;
       context->wakeupCheck->aliasCount = aliasCount;
-      context->wakeupCheck->aliasViews = useViews;
     }
     context->nativePeriodicClockActorSlots.clear();
     context->nativePeriodicClockActorSlots.reserve(clockCount);
@@ -3754,8 +3768,8 @@ static talos_rt_status preparePeriodicClock(
   TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_DESIGN; }
 }
 
-/// Preparation can take clock edges of its own, for which the check has to know
-/// the copies of the clock, too.
+/// Preparation can take direct clock edges of its own; settle their copies
+/// if it returns without entering the generated loop.
 static talos_rt_status preparePeriodicClockChecked(
     talos_rt_context *context, const talos_rt_native_schedule_node *nodes,
     uint32_t nodeCount, const talos_rt_native_periodic_clock_v2 *clocks,
@@ -3763,18 +3777,10 @@ static talos_rt_status preparePeriodicClockChecked(
     uint32_t aliasCount, uint64_t *nextEdges,
     talos_rt_native_periodic_control_v1 *outControl, uint32_t *useViews) {
   WakeupCheck *check = context ? context->wakeupCheck.get() : nullptr;
-  if (check) [[unlikely]] {
-    check->aliases = aliases;
-    check->aliasCount = aliasCount;
-    check->aliasViews = useViews;
-  }
   talos_rt_status status = preparePeriodicClock(
       context, nodes, nodeCount, clocks, clockCount, aliases, aliasCount,
       nextEdges, outControl, useViews);
-  if (check && status == TALOS_RT_INVALID_ARGUMENT) [[unlikely]] {
-    // The table itself can be what is not valid.
-    check->aliasCount = 0;
-  } else if (check && status != TALOS_RT_OK) [[unlikely]] {
+  if (check && status != TALOS_RT_OK && check->aliasCount) [[unlikely]] {
     TALOS_RT_TRY { talos_rt_end_clock_copies_unlocked(context); }
     TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
   }
@@ -4251,6 +4257,10 @@ extern "C" talos_rt_status talos_rt_v2_scheduler_handoff_periodic_aot(
         context->nativePollCandidates.insert(scheduled.token);
       setNativeAOTDeadlineUnlocked(context, clock.actor_slot, nextEdges[index]);
     }
+    // The generated loop no longer writes clock copies once it hands off its
+    // clocks (IEEE 1800-2023 9.4.2, 23.3.3).
+    if (context->wakeupCheck && context->wakeupCheck->aliasCount) [[unlikely]]
+      talos_rt_end_clock_copies_unlocked(context);
     return TALOS_RT_OK;
   }
   TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }

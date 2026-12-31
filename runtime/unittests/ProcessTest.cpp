@@ -26646,6 +26646,153 @@ TEST(Scheduler, WakeupCheckForgetsARejectedClockTable) {
   EXPECT_EQ(context->wakeupCheck->aliasCount, 0u);
 }
 
+TEST(Scheduler, WakeupCheckTracksReadPeriodicClockCopies) {
+  // With VPI read views, a prepared periodic loop updates each projected clock
+  // copy in place of the forwarding process (IEEE 1800-2023 9.4.2, 23.3.3).
+  // The wake-up check must verify that the copy follows while the loop owns it
+  // and settle the forwarding process's sleep snapshot at handoff only when
+  // the copy is current in both planes.
+  AOTTestState state;
+  auto plan = makeAOTPlan(state);
+  uint64_t ingress = 0, activeMask = 0;
+  const talos_rt_native_clock_kernel kernel{
+      1, TALOS_RT_WAIT_EDGE_CHANGE, 0, 1, &ingress, 1, 0, &activeMask};
+  const talos_rt_native_merged_fragment fragment{
+      1, 1, 0, 0, 3, TALOS_RT_MERGED_FRAGMENT_FALLBACK, nullptr};
+  const talos_rt_static_fanout_entry row{
+      1, 1, 1, TALOS_RT_WAIT_EDGE_CHANGE, 3, TALOS_RT_FANOUT_PERIODIC_ALIAS, 0,
+      1, 0, 0};
+  plan.flags = TALOS_RT_NATIVE_SCHEDULE_EVAL |
+               TALOS_RT_NATIVE_SCHEDULE_STATIC_EVAL_ISLAND |
+               TALOS_RT_NATIVE_SCHEDULE_STATIC_CONTROL |
+               TALOS_RT_NATIVE_SCHEDULE_GENERATED_ACTIONS |
+               TALOS_RT_NATIVE_SCHEDULE_STATIC_FANOUT |
+               TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL |
+               TALOS_RT_NATIVE_SCHEDULE_SHARED_PERIODIC;
+  plan.clock_kernels = &kernel;
+  plan.clock_kernel_count = 1;
+  plan.merged_fragments = &fragment;
+  plan.merged_fragment_count = 1;
+  plan.timeslot_coordinator = clockCoordinator;
+  plan.promotion_invalidate = schedulerInvalidatePromotion;
+  plan.promotion_ready = schedulerPromotionReady;
+  clockCoordinatorIngress = &ingress;
+  clockCoordinatorWords = 1;
+  plan.fanout_entries = &row;
+  plan.fanout_entry_count = 1;
+  alignas(uint64_t) uint8_t value[8]{}, unknown[8]{};
+  plan.state_value = value;
+  plan.state_unknown = unknown;
+  plan.state_bit_count = 2;
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.state_bit_count = 2;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 1),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 2, 1, 1),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_sync(context, value, unknown, 2),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan), TALOS_RT_OK);
+  context->nativeScopedWrite = std::make_unique<NativeScopedWriteState>();
+  context->wakeupCheck.reset(new WakeupCheck);
+
+  SchedulerFixture source(1), forwarder(2);
+  source.descriptor.execution = &execution;
+  forwarder.descriptor.execution = &execution;
+  source.descriptor.native_execute = [](talos_rt_process_instance_v1 *actor) {
+    schedulerWaitKind = TALOS_RT_SUSPEND_DELAY;
+    return schedulerExecute(actor);
+  };
+  forwarder.descriptor.native_execute =
+      [](talos_rt_process_instance_v1 *actor) {
+        schedulerWaitKind = TALOS_RT_SUSPEND_CHANGE;
+        schedulerWaitHandle = talos_rt_v1_native_state_static_handle(1);
+        schedulerWaitEdge = TALOS_RT_WAIT_EDGE_CHANGE;
+        schedulerWaitWidth = 1;
+        return schedulerExecute(actor);
+      };
+  for (uint32_t slot : {0u, 1u}) {
+    auto *instance = makeSchedulerInstance(slot ? forwarder : source);
+    ASSERT_EQ(talos_rt_v1_scheduler_add_aot(context, instance, 0, slot, 0,
+                                            nullptr, nullptr, 0, nullptr, 0),
+              TALOS_RT_OK);
+  }
+  {
+    NativeAOTContextScope active(context);
+    NativeAOTMutexScope locked(context);
+    constexpr talos_rt_native_schedule_node nodes[] = {{0, 0, UINT32_MAX},
+                                                       {0, 1, UINT32_MAX},
+                                                       {1, 0, UINT32_MAX},
+                                                       {1, 1, UINT32_MAX}};
+    const talos_rt_native_periodic_clock_v2 clock{
+        0, 1, 1, 0, 0, schedulerWaitDelay, schedulerWaitDelay, nullptr, 0};
+    const talos_rt_native_periodic_alias_v1 copy{1, 1, 1, 2, 0, 1, 1};
+    talos_rt_native_periodic_control_v1 control{};
+    uint64_t nextEdge = 0;
+    uint32_t useViews = 0;
+    ASSERT_EQ(talos_rt_v2_prepare_read_periodic(
+                  context, nodes, std::size(nodes), &clock, 1, &copy, 1,
+                  &nextEdge, &control, &useViews),
+              TALOS_RT_OK);
+    ASSERT_EQ(useViews, 1u);
+    ASSERT_EQ(context->wakeupCheck->aliasCount, 1u);
+
+    // A stale copy while the loop owns the clock is a real fault.
+    value[0] = 0b01;
+    testing::internal::CaptureStderr();
+    EXPECT_FALSE(talos_rt_check_wakeups_unlocked(context));
+    EXPECT_NE(testing::internal::GetCapturedStderr().find("copy"),
+              std::string::npos);
+    context->wakeupCheck->reported = false;
+    context->schedulerStatus = TALOS_RT_OK;
+
+    // An up-to-date copy passes and stays valid across handoff, including when
+    // re-entering preparation is then declined.
+    value[0] = 0b11;
+    EXPECT_TRUE(talos_rt_check_wakeups_unlocked(context));
+    value[0] = 0b00;
+    ASSERT_EQ(talos_rt_v2_scheduler_handoff_periodic_aot(context, &clock, 1,
+                                                         &nextEdge),
+              TALOS_RT_OK);
+    EXPECT_EQ(context->wakeupCheck->aliasCount, 0u);
+    EXPECT_TRUE(talos_rt_check_wakeups_unlocked(context));
+    ASSERT_EQ(talos_rt_v1_clocking_output_track(
+                  context, talos_rt_v1_native_state_static_handle(1), 1,
+                  TALOS_RT_WAIT_EDGE_POSEDGE),
+              TALOS_RT_OK);
+    EXPECT_EQ(talos_rt_v2_prepare_read_periodic(
+                  context, nodes, std::size(nodes), &clock, 1, &copy, 1,
+                  &nextEdge, &control, &useViews),
+              TALOS_RT_TIER_UNAVAILABLE);
+    EXPECT_EQ(context->wakeupCheck->aliasCount, 0u);
+    EXPECT_TRUE(talos_rt_check_wakeups_unlocked(context));
+    context->clockOccurrences.reset();
+
+    // A copy left X at handoff must not hide a missed wake-up.
+    ASSERT_EQ(talos_rt_v2_prepare_read_periodic(
+                  context, nodes, std::size(nodes), &clock, 1, &copy, 1,
+                  &nextEdge, &control, &useViews),
+              TALOS_RT_OK);
+    ASSERT_EQ(useViews, 1u);
+    value[0] = 0b11;
+    unknown[0] = 0b10;
+    ASSERT_EQ(talos_rt_v2_scheduler_handoff_periodic_aot(context, &clock, 1,
+                                                         &nextEdge),
+              TALOS_RT_OK);
+    EXPECT_EQ(context->wakeupCheck->aliasCount, 0u);
+    testing::internal::CaptureStderr();
+    EXPECT_FALSE(talos_rt_check_wakeups_unlocked(context));
+    EXPECT_NE(testing::internal::GetCapturedStderr().find("sleeps through"),
+              std::string::npos);
+  }
+  clockCoordinatorIngress = nullptr;
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(Scheduler, WakeupCheckComparesTheBitsThatAProcessReads) {
   // The owner watches the 32 bits of state 1 and reads the last one, for which
   // alone the plan has a row.
