@@ -129,6 +129,9 @@ bool transfer(NameSummary &caller) {
   size_t before = caller.names.size();
   bool complete = caller.complete;
   for (auto &dispatch : caller.calls) {
+    // One class of the dispatch has no such method.
+    if (dispatch.empty())
+      continue;
     SmallVector<SourceName, 0> common;
     SmallVector<SourceName, 0> writes;
     unsigned alternative = 0;
