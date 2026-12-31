@@ -61,10 +61,6 @@ int32_t vpiDriveStrength(semantic::SVDriveStrength strength);
 mlir::FailureOr<StaticStorageView>
 getStaticStorageView(mlir::Operation *expression);
 
-/// Whether `op` is the compiler-generated return variable of a static
-/// subroutine.
-bool isStaticReturnVariable(mlir::Operation *op);
-
 /// Materializes one design's descriptors: run() calls the phases in order. The
 /// members are materializeDesignDescriptors' parameters and the state the
 /// phases share.

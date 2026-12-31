@@ -104,6 +104,10 @@ bool isStatefulSystemCall(llvm::StringRef name);
 /// Whether a formal belongs to a subroutine with static default lifetime.
 bool isStaticFormal(mlir::Operation *operation);
 
+/// Whether `op` is the compiler-generated return variable of a static
+/// subroutine.
+bool isStaticReturnVariable(mlir::Operation *op);
+
 /// Whether an operation is nested inside an executable semantic code unit.
 bool isNestedInCodeUnit(mlir::Operation *operation);
 

@@ -1237,15 +1237,15 @@ void DesignPreparation::materializeNetsAndTimers() {
       continue;
     if (preparedCaptures.mayRunForeignCode.contains(unit.source) ||
         preparedCaptures.mayPublishSchedulerState.contains(unit.source)) {
-      if (Operation *formal =
-              preparedCaptures.observedArguments.lookup(unit.source)) {
+      if (Operation *variable =
+              preparedCaptures.observedVariables.lookup(unit.source)) {
         emitError(getSemanticLocation(unit.source))
             << "the static function '"
-            << getDisplayHierarchyName(formal->getParentOp())
+            << getDisplayHierarchyName(variable->getParentOp())
             << "' can't be called in the delay of a net, which must not write "
                "a variable, because code outside of the function reads its "
-               "argument '"
-            << getDebugName(formal) << "'";
+            << (isStaticFormal(variable) ? "argument '" : "return variable '")
+            << getDebugName(variable) << "'";
         return abort();
       }
       emitError(getSemanticLocation(unit.source))

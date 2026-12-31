@@ -37,6 +37,12 @@ module attributes {llvm.data_layout = "e-p:64:64-i64:64", llvm.target_triple = "
           talos.sv.statement.empty <{node_id = 14 : i64}> {}
           talos.sv.symbol.variable @result <{hierarchical_name = "top.static_result.static_result", is_compiler_generated, name = "static_result", node_id = 15 : i64, semantic_type = !word}> {}
         }
+        talos.sv.symbol.subroutine @copied_result <{default_lifetime = 1 : i32, hierarchical_name = "top.copied_result", name = "copied_result", node_id = 50 : i64, semantic_type = !talos.subroutine<() -> !word, false>, subroutine_kind = 0 : i32, return_variable_path = "top.copied_result.copied_result", return_variable_symbol = @root::@top::@body::@copied_result::@result}> {
+          talos.sv.statement.return <{node_id = 51 : i64}> {
+            talos.sv.expression.integer_literal <{constant_value = "5", node_id = 52 : i64, semantic_type = !word}> {}
+          }
+          talos.sv.symbol.variable @result <{hierarchical_name = "top.copied_result.copied_result", is_compiler_generated, name = "copied_result", node_id = 53 : i64, semantic_type = !word}> {}
+        }
         talos.sv.symbol.subroutine @vector_result <{default_lifetime = 0 : i32, hierarchical_name = "top.vector_result", name = "vector_result", node_id = 16 : i64, semantic_type = !talos.subroutine<() -> !vector, false>, subroutine_kind = 0 : i32, return_variable_path = "top.vector_result.vector_result", return_variable_symbol = @root::@top::@body::@vector_result::@result}> {
           talos.sv.statement.empty <{node_id = 17 : i64}> {}
           talos.sv.symbol.variable @result <{hierarchical_name = "top.vector_result.vector_result", is_compiler_generated, name = "vector_result", node_id = 18 : i64, semantic_type = !vector}> {}

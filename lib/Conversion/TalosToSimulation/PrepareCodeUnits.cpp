@@ -821,6 +821,16 @@ void DesignPreparation::materializeCodeUnits() {
                                                    : WalkResult::advance();
                })
                .wasInterrupted());
+      // The body has no copy of an argument that it does not name, so VPI has
+      // full access to it if the call stores the value (37.41). A call of an
+      // import passes its arguments to C and stores none.
+      llvm::StringSet<> namedPaths;
+      const bool reflectsUnnamed = preserveVPIMethodBindings && !dpiImport;
+      if (reflectsUnnamed)
+        subroutine.walk([&](Operation *nested) {
+          if (auto path = nested->getAttrOfType<StringAttr>("referenced_path"))
+            namedPaths.insert(path.getValue());
+        });
       SmallVector<semantic::SVFormalArgumentSymbolOp> formals;
       for (Operation *child : getChildren(unit.source))
         if (auto formal = dyn_cast<semantic::SVFormalArgumentSymbolOp>(child))
@@ -905,7 +915,9 @@ void DesignPreparation::materializeCodeUnits() {
           bool retained = !directTask &&
                           preparedCaptures.retainedFormals.contains(formal) &&
                           !alreadyCaptured;
-          if ((reflectsFormals || shared || retained) &&
+          bool unnamed = reflectsUnnamed && !alreadyCaptured &&
+                         !namedPaths.contains(getHierarchyName(formal));
+          if ((reflectsFormals || shared || retained || unnamed) &&
               isStaticFormal(formal)) {
             auto storage = descriptors.find(getHierarchyName(formal));
             if (storage != descriptors.end() &&
@@ -963,22 +975,43 @@ void DesignPreparation::materializeCodeUnits() {
         argAttrs = std::move(reorderedAttrs);
         bindings = std::move(formalBindings);
       }
-      auto checkStored = [&](StringRef path) {
-        auto storage = descriptors.find(path);
-        if (storage != descriptors.end() &&
-            llvm::none_of(bindings, [&](Attribute binding) {
-              auto stored = dyn_cast<sim::DescriptorBindingAttr>(binding);
-              return stored && stored.getDescriptor() == storage->second.id;
-            }))
+      auto isStored = [&](StringRef path) {
+        return llvm::any_of(bindings,
+                            [&](Attribute binding) {
+                              auto stored =
+                                  dyn_cast<sim::DescriptorBindingAttr>(binding);
+                              return stored &&
+                                     stored.getPath().getValue() == path;
+                            }) ||
+               llvm::any_of(captures, [&](const auto &capture) {
+                 return capture.first == path;
+               });
+      };
+      auto markUnstored = [&](StringRef path) {
+        if (auto storage = descriptors.find(path); storage != descriptors.end())
           unstoredVariables.insert(storage->second.id);
       };
       for (Operation *formal : formals)
-        if (isStaticFormal(formal))
-          checkStored(getHierarchyName(formal));
-      if (subroutine.getDefaultLifetime() ==
-          semantic::SVVariableLifetime::Static)
-        if (std::optional<StringRef> path = subroutine.getReturnVariablePath())
-          checkStored(*path);
+        if (isStaticFormal(formal) && !isStored(getHierarchyName(formal)))
+          markUnstored(getHierarchyName(formal));
+      // A function without a return statement that has a value returns the
+      // value of its variable, which VPI can write. In the others that have no
+      // use for the variable, a store by each such statement would make a
+      // function with no other effect write a variable (IEEE 1800-2023 13.4.1,
+      // 13.4.2).
+      std::optional<StringRef> returnPath = subroutine.getReturnVariablePath();
+      if (returnPath && !isStored(*returnPath) &&
+          subroutine.getDefaultLifetime() ==
+              semantic::SVVariableLifetime::Static) {
+        auto storage = descriptors.find(*returnPath);
+        if (dpiImport || preparedCaptures.returnsValue.contains(unit.source))
+          markUnstored(*returnPath);
+        else if (preserveVPIMethodBindings && storage != descriptors.end() &&
+                 isContextResolvableStorage(storage->second))
+          bindings.push_back(sim::DescriptorBindingAttr::get(
+              context, builder.getStringAttr(*returnPath), storage->second.id,
+              sim::RefType::get(context, storage->second.type)));
+      }
     }
 
     if (invalid)

@@ -857,6 +857,36 @@ collectRetainedFormals(Operation *subroutine, bool recursive,
       retained.insert(formal);
 }
 
+/// The values that the return statements of `function` return. A return in a
+/// production of a randsequence is not one of the function (IEEE 1800-2023
+/// 18.17.6).
+static SmallVector<Operation *> getReturnedValues(Operation *function) {
+  SmallVector<Operation *> values;
+  function->walk([&](semantic::SVReturnStatementOp statement) {
+    if (!statement->getParentOfType<semantic::SVRandSeqProductionSymbolOp>())
+      llvm::append_range(values, getChildren(statement));
+  });
+  return values;
+}
+
+/// Whether the static function `function`, whose body does not name its return
+/// variable, can return without having executed one of the return statements
+/// with a value of `returned`. The result is then the value that the variable
+/// already has.
+static bool returnsEarlierValue(Operation *function,
+                                ArrayRef<Operation *> returned) {
+  using Analysis = analysis::SourceAssignmentAnalysis;
+  Analysis::Variable variable;
+  variable.neededAtReturn = true;
+  // The statement stores the value after it has evaluated all of it.
+  SmallVector<Analysis::Access> accesses;
+  for (Operation *value : returned)
+    accesses.push_back({value, /*variable=*/0, /*isWrite=*/true});
+  return Analysis(function, variable, accesses, /*loopWrites=*/{},
+                  /*reentries=*/{}, getConstantTruth)
+      .usesEarlierValue(0);
+}
+
 /// Whether a display that runs at the end of the time slot, or of a later one,
 /// reads `reference` (IEEE 1800-2023 21.2.2, 21.2.3).
 static bool isPostponedDisplayUse(Operation *reference) {
@@ -2223,6 +2253,40 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
   if (invalid)
     return failure();
 
+  // A return statement with a value overrides the value of the function's
+  // implicit variable, so it assigns that of a static function, which keeps
+  // the value (IEEE 1800-2023 13.4.1, 13.4.2). Record the assignment where the
+  // body names the variable.
+  auto recordReturnWrite = [&](Operation *function, StringRef path) {
+    writtenDescriptors[function].insert(path);
+    result.wholeWrittenDescriptors[function].insert(path);
+  };
+  llvm::DenseMap<Operation *, SmallVector<Operation *>> returnedValues;
+  // The return variables of the static functions whose body does not name it.
+  llvm::StringMap<Operation *> unusedReturnVariables;
+  for (const PreparedUnit &unit : analysisUnits.units) {
+    auto function = dyn_cast<semantic::SVSubroutineSymbolOp>(unit.source);
+    if (!function || function.getIsDpiImport().value_or(false))
+      continue;
+    SmallVector<Operation *> children = getChildren(function);
+    auto variable = llvm::find_if(children, isStaticReturnVariable);
+    if (variable == children.end())
+      continue;
+    StringRef path = getHierarchyName(*variable);
+    SmallVector<Operation *> values = getReturnedValues(function);
+    if (!values.empty())
+      result.returnsValue.insert(function);
+    if (llvm::none_of(result.descriptors[function], [&](const auto &capture) {
+          return capture.first == path;
+        })) {
+      unusedReturnVariables[path] = *variable;
+    } else if (!values.empty()) {
+      recordReturnWrite(function, path);
+      result.mayPublishSchedulerState.insert(function);
+    }
+    returnedValues.try_emplace(function, std::move(values));
+  }
+
   // A subroutine-local static is part of the callee ABI, but a local that the
   // callee itself writes is scratch state rather than a caller-visible input.
   // Do not propagate it into an enclosing continuous or wildcard process's
@@ -3055,7 +3119,47 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
         captured.push_back({path.str(), descriptor->second});
       if (observedFormals.contains(formal)) {
         result.mayPublishSchedulerState.insert(unit.source);
-        result.observedArguments.try_emplace(unit.source, formal);
+        result.observedVariables.try_emplace(unit.source, formal);
+      }
+    }
+  }
+
+  // The other static functions need their return variable only if other code
+  // names it, or if a call can end without a value and so return the one that
+  // an earlier call left (IEEE 1800-2023 13.4.1, 13.4.2).
+  if (!unusedReturnVariables.empty()) {
+    llvm::DenseSet<Operation *> named;
+    auto addNamed = [&](StringRef path) {
+      if (Operation *variable = unusedReturnVariables.lookup(path))
+        named.insert(variable);
+    };
+    for (const auto &entry : result.descriptors)
+      for (const auto &capture : entry.second)
+        addNamed(capture.first);
+    for (const auto &entry : result.readDescriptors)
+      for (const auto &path : entry.second)
+        addNamed(path.getKey());
+    for (const PreparedUnit &unit : analysisUnits.units) {
+      auto values = returnedValues.find(unit.source);
+      if (values == returnedValues.end())
+        continue;
+      SmallVector<Operation *> children = getChildren(unit.source);
+      Operation *variable = *llvm::find_if(children, isStaticReturnVariable);
+      StringRef path = getHierarchyName(variable);
+      bool observed = named.contains(variable);
+      auto descriptor = descriptors.find(path);
+      if (!unusedReturnVariables.contains(path) ||
+          descriptor == descriptors.end() ||
+          (!observed && (values->second.empty() ||
+                         !returnsEarlierValue(unit.source, values->second))))
+        continue;
+      result.descriptors[unit.source].push_back(
+          {path.str(), descriptor->second});
+      if (!values->second.empty())
+        recordReturnWrite(unit.source, path);
+      if (observed && !values->second.empty()) {
+        result.mayPublishSchedulerState.insert(unit.source);
+        result.observedVariables.try_emplace(unit.source, variable);
       }
     }
   }
@@ -3379,8 +3483,8 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       if (result.mayPublishSchedulerState.contains(source) &&
           result.mayPublishSchedulerState.insert(destination).second)
         changed = true;
-      if (Operation *formal = result.observedArguments.lookup(source))
-        result.observedArguments.try_emplace(destination, formal);
+      if (Operation *variable = result.observedVariables.lookup(source))
+        result.observedVariables.try_emplace(destination, variable);
       if (result.mayRunForeignCode.contains(source) &&
           result.mayRunForeignCode.insert(destination).second)
         changed = true;

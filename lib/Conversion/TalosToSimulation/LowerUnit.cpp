@@ -5967,6 +5967,12 @@ UnitLowering::emitFunctionReturn(Location location,
           convert(*explicitResult, resultTypes.front(), resultSigned, location);
       if (failed(converted))
         return failure();
+      // The value replaces that of the implicit variable, which a static
+      // function keeps (IEEE 1800-2023 13.4.1, 13.4.2).
+      if (Value variable = lvalues.lookup(returnPath);
+          variable && descriptorIDs.contains(returnPath) &&
+          failed(storeReference(variable, *converted, location)))
+        return failure();
       results.push_back(cloneSequentialValue(*converted, location));
     } else {
       Value returnStorage = values.lookup(returnPath);

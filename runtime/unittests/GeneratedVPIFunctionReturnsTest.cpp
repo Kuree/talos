@@ -67,7 +67,7 @@ TEST(GeneratedDesignDatabase, FunctionReturns) {
       voidProperty = offset;
     }
   }
-  ASSERT_EQ(returns.size(), 8u);
+  ASSERT_EQ(returns.size(), 9u);
   ASSERT_NE(voidProperty, UINT64_MAX);
   auto rejects = [&](auto mutate) {
     auto bytes = image;
@@ -251,14 +251,18 @@ TEST(GeneratedDesignDatabase, FunctionReturns) {
   s_vpi_value write{};
   write.format = vpiIntVal;
   write.value.integer = 37;
-  // The function returns its value without a store to this variable, so VPI can
-  // neither write nor read it (13.4.1, 38.15, 38.34).
-  s_vpi_error_info unstored{};
   vpi_put_value(persistent, &write, nullptr, vpiNoDelay);
-  EXPECT_EQ(vpi_chk_error(&unstored), vpiNotice);
-  vpi_get_value(persistent, &write);
-  EXPECT_EQ(vpi_chk_error(&unstored), vpiNotice);
-  EXPECT_STREQ(unstored.message,
+  EXPECT_EQ(integer(persistent), 37);
+  // The return statement of this function returns its value without a store to
+  // the variable, so VPI can neither write nor read it (13.4.1, 38.15, 38.34).
+  auto unstored = named("top.copied_result.copied_result");
+  ASSERT_NE(unstored, nullptr);
+  s_vpi_error_info refused{};
+  vpi_put_value(unstored, &write, nullptr, vpiNoDelay);
+  EXPECT_EQ(vpi_chk_error(&refused), vpiNotice);
+  vpi_get_value(unstored, &write);
+  EXPECT_EQ(vpi_chk_error(&refused), vpiNotice);
+  EXPECT_STREQ(refused.message,
                "the value of an argument or return variable of this function "
                "or task is not available");
   EXPECT_EQ(vpi_get(vpiSize, voidFunction), 0);
