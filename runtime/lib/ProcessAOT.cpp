@@ -5639,8 +5639,12 @@ talos_rt_status talos_rt_bind_observed_net_writer_unlocked(
   if (found == observed->netWriters.end() ||
       found->second.token == scheduled.token)
     return TALOS_RT_OK;
+  // Only a root initializer that never suspends has no bytecode body: it runs
+  // once, natively, before any other process (IEEE 1800-2023 6.8). It drives a
+  // net only to give a delayed driver its unknown start value, and publishes
+  // the complete resolved value through the runtime.
   if (!(owner.descriptor->available_tiers & TALOS_RT_TIER_MASK_BYTECODE))
-    return TALOS_RT_TIER_UNAVAILABLE;
+    return TALOS_RT_OK;
   // The bytecode resolver commits a drive's complete resolved value before
   // notifying any subscriber (IEEE 1800-2023 38.36.1, lines 74040–74048).
   // Set the existing continuation route before the actor can execute.

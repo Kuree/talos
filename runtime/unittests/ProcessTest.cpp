@@ -19365,6 +19365,43 @@ TEST(Scheduler, WatchAcquiresAndReleasesNBAFanout) {
   talos_rt_v1_context_destroy(context);
 }
 
+// A watched net's writer publishes through its bytecode body. A root
+// initializer that never suspends has none: it gives a net the unknown start
+// value of a delayed driver (IEEE 1800-2023 6.7.1) and stays native.
+TEST(Scheduler, WatchedNetKeepsAWriterWithoutBytecodeNative) {
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  context->observedWriters = std::make_unique<NativeObservedWriters>();
+  auto &writers = context->observedWriters->netWriters;
+  writers[0].users = writers[1].users = 1;
+  const uint32_t continuations[] = {0, 7};
+  talos_rt_frame_layout_v1 layout{};
+  layout.continuations = continuations;
+  layout.continuation_count = std::size(continuations);
+  talos_rt_process_descriptor_v1 descriptor{};
+  descriptor.frame_layout = &layout;
+  talos_rt_process_instance_v1 owner{};
+  owner.descriptor = &descriptor;
+
+  ScheduledProcess root;
+  root.token = 3;
+  descriptor.available_tiers = TALOS_RT_TIER_MASK_NATIVE;
+  EXPECT_EQ(talos_rt_bind_observed_net_writer_unlocked(context, 0, root, owner),
+            TALOS_RT_OK);
+  EXPECT_TRUE(root.bytecodeContinuations.empty());
+
+  ScheduledProcess process;
+  process.token = 4;
+  descriptor.available_tiers =
+      TALOS_RT_TIER_MASK_NATIVE | TALOS_RT_TIER_MASK_BYTECODE;
+  EXPECT_EQ(
+      talos_rt_bind_observed_net_writer_unlocked(context, 1, process, owner),
+      TALOS_RT_OK);
+  EXPECT_EQ(process.bytecodeContinuations, (std::vector<uint32_t>{0, 7}));
+  EXPECT_EQ(writers[1].token, process.token);
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(Scheduler, StaticNBACommitWakesARuntimeWaitWithoutFanout) {
   AOTTestState state;
   const talos_rt_static_nba_root roots[] = {{17, 1, 70, nullptr, nullptr, 0}};
