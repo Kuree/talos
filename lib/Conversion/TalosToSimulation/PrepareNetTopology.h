@@ -84,6 +84,11 @@ struct NetPathSource {
 using ContinuousDriverMap =
     llvm::DenseMap<mlir::Operation *, mlir::SmallVector<DriverInfo>>;
 
+/// Whether `unit` is a bidirectional switch (IEEE 1800-2023 28.8).
+bool isPassSwitch(mlir::Operation *unit);
+/// Whether `unit` is a MOS switch, also a CMOS one (IEEE 1800-2023 28.7, 28.9).
+bool isMosSwitch(mlir::Operation *unit);
+
 /// Materialize static net connections and immutable driver descriptors.
 mlir::FailureOr<ContinuousDriverMap> materializeNetTopology(
     mlir::SmallVectorImpl<mlir::Operation *> &sourceUnits,

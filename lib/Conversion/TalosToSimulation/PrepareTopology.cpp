@@ -10,6 +10,7 @@
 
 #include "PrepareTopology.h"
 #include "DesignDescriptorMaterializer.h"
+#include "PrepareNetGroups.h"
 #include "PrepareStatements.h"
 #include "talos/Dialect/UPF/UPFOps.h"
 #include "talos/Frontend/UPF.h"
@@ -26,7 +27,6 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringSet.h"
-#include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/MathExtras.h"
 
 #include <algorithm>
@@ -640,74 +640,6 @@ LogicalResult expandModportExpressions(ModuleOp module) {
   return success();
 }
 
-// Only value observations can be implemented by an ordinary continuous
-// assignment to private storage (IEEE 1800-2023 23.3.3). Unknown system
-// tasks may inspect a net or the surrounding hierarchy. Keep their nets.
-static bool systemCallObservesNets(semantic::SVCallExpressionOp call) {
-  StringRef name = call.getCalleeName();
-  if (!call.getIsSystemCall() || !name.starts_with("$"))
-    return false;
-  if (name == "$sformat" || name == "$sformatf") {
-    auto args = getChildren(call);
-    unsigned format = name == "$sformat" ? 1 : 0;
-    if (format >= args.size() ||
-        !isa<semantic::SVStringLiteralOp>(args[format]))
-      return true;
-  }
-  return !llvm::StringSwitch<bool>(name)
-              .Cases({"$bits", "$clog2", "$high", "$low", "$left", "$right",
-                      "$size", "$signed", "$unsigned", "$isunknown", "$onehot",
-                      "$onehot0", "$countones", "$past", "$stable", "$rose",
-                      "$fell"},
-                     true)
-              .Cases({"$display", "$write", "$fdisplay", "$fwrite", "$sformat",
-                      "$sformatf", "$fatal", "$error", "$warning", "$info"},
-                     true)
-              .Cases({"$time", "$stime", "$realtime", "$timeformat", "$finish",
-                      "$stop", "$fopen", "$fclose", "$feof", "$fflush",
-                      "$fscanf", "$sscanf", "$readmemh", "$readmemb",
-                      "$urandom", "$system", "$test$plusargs",
-                      "$value$plusargs"},
-                     true)
-              .Default(false);
-}
-
-static bool requiresResolvedNets(Operation *op) {
-  if (auto call = dyn_cast<semantic::SVCallExpressionOp>(op))
-    return systemCallObservesNets(call);
-  if (auto literal = dyn_cast<semantic::SVStringLiteralOp>(op)) {
-    // IEEE 1800-2023 21.2.1.4: %v displays a signal's resolved strength.
-    StringRef format = literal.getConstantValue();
-    for (size_t pos; (pos = format.find('%')) != StringRef::npos;) {
-      format = format.drop_front(pos + 1);
-      if (!format.consume_front("%") &&
-          format.ltrim("-+0123456789. ").starts_with_insensitive("v"))
-        return true;
-    }
-  }
-  if (auto net = dyn_cast<semantic::SVNetSymbolOp>(op))
-    return net.getNetKind() != semantic::SVNetKind::Wire || net.getDelayFs() ||
-           net.getUnsupportedDelay() || getRuntimeNetDelay(net) ||
-           net.getDriveStrength0() ||
-           net.getDriveStrength1();
-  if (auto assign = dyn_cast<semantic::SVContinuousAssignSymbolOp>(op))
-    return assign.getDriveStrength0() || assign.getDriveStrength1();
-  if (auto port = dyn_cast<semantic::SVPortConnectionOp>(op);
-      port && port.getIsNet() && !isCompileTimeOnlyInstanceMember(port)) {
-    // A port driven from inside its instance can drive its parent and
-    // siblings too. Preserve the connected network in that case.
-    return port.getDriveStrength0() || port.getDriveStrength1() ||
-           (port.getDirection() != semantic::SVArgumentDirection::Out &&
-            (port.getDirection() != semantic::SVArgumentDirection::In ||
-             !port->hasAttr("driven_only_by_input_port")));
-  }
-  return isa<
-      semantic::SVNetAliasSymbolOp, semantic::SVPrimitiveInstanceSymbolOp,
-      semantic::SVProceduralAssignStatementOp,
-      semantic::SVProceduralDeassignStatementOp, semantic::SVTimingPathSymbolOp,
-      semantic::SVSystemTimingCheckSymbolOp>(op);
-}
-
 static bool supportsInputNetStorage(Type type) {
   while (auto array = dyn_cast<sim::UnpackedArrayType>(type))
     type = array.getElementType();
@@ -735,7 +667,7 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
   // Input and output ports of an aggregate type with events in it.
   SmallVector<EventInputCandidate> eventAggregateInputs, eventAggregateOutputs;
   llvm::StringMap<semantic::SVNetSymbolOp> nets;
-  bool hasAnnotatedTimingOrSwitches = false;
+  NetGroups netGroups(symbols, optimizeInputs);
   // Index constructor ref positions once per declaration. Repeated creates
   // must not rescan a covergroup's body or all of its formal descriptors.
   llvm::DenseMap<Type, SmallVector<unsigned>> covergroupEventRefs;
@@ -834,20 +766,11 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
 
   // Fold alias, port, and event-cell collection into one semantic-tree walk.
   semanticRoot->walk([&](Operation *op) {
-    if (optimizeInputs && requiresResolvedNets(op))
-      optimizeInputs = false;
+    netGroups.visit(op);
     if (auto net = dyn_cast<semantic::SVNetSymbolOp>(op)) {
       if (!isCompileTimeOnlyInstanceMember(net))
         nets[getHierarchyName(net)] = net;
     }
-    if (auto call = dyn_cast<semantic::SVCallExpressionOp>(op))
-      hasAnnotatedTimingOrSwitches |= call.getCalleeName() == "$sdf_annotate";
-    if (auto primitive = dyn_cast<semantic::SVPrimitiveInstanceSymbolOp>(op))
-      if (auto name = primitive->getAttrOfType<StringAttr>("primitive_name"))
-        hasAnnotatedTimingOrSwitches |= name.getValue() == "tran" ||
-                                        name.getValue() == "rtran" ||
-                                        name.getValue().starts_with("tranif") ||
-                                        name.getValue().starts_with("rtranif");
     if (isStaticFormal(op)) {
       auto type = op->getAttrOfType<TypeAttr>("semantic_type");
       if (type && isa<semantic::EventType>(type.getValue()))
@@ -1263,9 +1186,11 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
   // wire/tri/uwire port nets can use one simulated net. Variable ports and
   // conversions retain their continuous assignments under 23.3.3.2.
   // Keep the source port kind and type in semantic IR. A passive wire in a
-  // closed value-only design needs just the value of its one continuous
-  // assignment (23.3.3). Unconnected ports keep their net descriptors.
-  if (optimizeInputs && !hasAnnotatedTimingOrSwitches) {
+  // group of nets that only passes on values needs just the value of its one
+  // continuous assignment (23.3.3). Unconnected ports keep their net
+  // descriptors.
+  netGroups.build(result.connections, result.aliases);
+  if (optimizeInputs) {
     for (semantic::SVPortConnectionOp connection : result.connections) {
       if (connection.getDirection() != semantic::SVArgumentDirection::In ||
           !connection->hasAttr("driven_only_by_input_port") ||
@@ -1273,7 +1198,7 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
         continue;
       StringRef path = connection.getInternalPath().value_or(StringRef{});
       auto net = nets.lookup(path);
-      if (!net || !getChildren(net).empty())
+      if (!net || !getChildren(net).empty() || netGroups.needsNets(path))
         continue;
       auto type = queryNormalizedSemanticType(net);
       if (failed(type) || !supportsInputNetStorage(*type))
@@ -1320,53 +1245,54 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
                                                 connection.getFormalPath()))
         result.isolationConnections.insert(connection);
     }
-  if (!hasAnnotatedTimingOrSwitches)
-    for (semantic::SVPortConnectionOp connection : result.connections) {
-      if (result.isolationConnections.contains(connection))
+  for (semantic::SVPortConnectionOp connection : result.connections) {
+    if (result.isolationConnections.contains(connection))
+      continue;
+    if (connection.getDirection() != semantic::SVArgumentDirection::In &&
+        connection.getDirection() != semantic::SVArgumentDirection::Out)
+      continue;
+    StringRef internal = connection.getInternalPath().value_or(StringRef{});
+    auto formal = nets.find(internal);
+    Operation *actual = getPortActualLValue(connection);
+    // Switches read the strength of each terminal, and an interconnect delay
+    // of SDF lies between the two nets (IEEE 1800-2023 28.8, 32.4.4).
+    if (formal == nets.end() || !actual ||
+        netGroups.needsSeparateNets(internal))
+      continue;
+    FailureOr<StaticStorageView> view = getStaticStorageView(actual);
+    if (failed(view) || !isWholeView(*view))
+      continue;
+    if (result.valueInputPorts.contains(internal) ||
+        result.valueInputPorts.contains(view->path))
+      continue;
+    auto external = nets.find(view->path);
+    if (external == nets.end())
+      continue;
+    // An input port that is the variable it connects to is no net.
+    if (result.aliases.contains(internal) ||
+        result.aliases.contains(view->path))
+      continue;
+    auto eligible = [](semantic::SVNetSymbolOp net) {
+      auto kind = net.getNetKind();
+      return (kind == semantic::SVNetKind::Wire ||
+              kind == semantic::SVNetKind::Tri ||
+              kind == semantic::SVNetKind::UWire) &&
+             !net.getDelayFs() && !net.getUnsupportedDelay() &&
+             !getRuntimeNetDelay(net);
+    };
+    semantic::SVNetSymbolOp lhs = formal->second, rhs = external->second;
+    if (!eligible(lhs) || !eligible(rhs) ||
+        lhs.getNetKind() != rhs.getNetKind() ||
+        lhs->getAttr("semantic_type") != rhs->getAttr("semantic_type") ||
+        connection.getFormalType() != view->semanticType)
+      continue;
+    if (Operation *expression = getSingleRegionRoot(connection.getInternal())) {
+      FailureOr<StaticStorageView> low = getStaticStorageView(expression);
+      if (failed(low) || !isWholeView(*low) || low->path != internal)
         continue;
-      if (connection.getDirection() != semantic::SVArgumentDirection::In &&
-          connection.getDirection() != semantic::SVArgumentDirection::Out)
-        continue;
-      StringRef internal = connection.getInternalPath().value_or(StringRef{});
-      auto formal = nets.find(internal);
-      Operation *actual = getPortActualLValue(connection);
-      if (formal == nets.end() || !actual)
-        continue;
-      FailureOr<StaticStorageView> view = getStaticStorageView(actual);
-      if (failed(view) || !isWholeView(*view))
-        continue;
-      if (result.valueInputPorts.contains(internal) ||
-          result.valueInputPorts.contains(view->path))
-        continue;
-      auto external = nets.find(view->path);
-      if (external == nets.end())
-        continue;
-      // An input port that is the variable it connects to is no net.
-      if (result.aliases.contains(internal) ||
-          result.aliases.contains(view->path))
-        continue;
-      auto eligible = [](semantic::SVNetSymbolOp net) {
-        auto kind = net.getNetKind();
-        return (kind == semantic::SVNetKind::Wire ||
-                kind == semantic::SVNetKind::Tri ||
-                kind == semantic::SVNetKind::UWire) &&
-               !net.getDelayFs() && !net.getUnsupportedDelay() &&
-               !getRuntimeNetDelay(net);
-      };
-      semantic::SVNetSymbolOp lhs = formal->second, rhs = external->second;
-      if (!eligible(lhs) || !eligible(rhs) ||
-          lhs.getNetKind() != rhs.getNetKind() ||
-          lhs->getAttr("semantic_type") != rhs->getAttr("semantic_type") ||
-          connection.getFormalType() != view->semanticType)
-        continue;
-      if (Operation *expression =
-              getSingleRegionRoot(connection.getInternal())) {
-        FailureOr<StaticStorageView> low = getStaticStorageView(expression);
-        if (failed(low) || !isWholeView(*low) || low->path != internal)
-          continue;
-      }
-      uniteNetAliases(view->path, internal);
     }
+    uniteNetAliases(view->path, internal);
+  }
 
   // A whole ref port may itself participate in a net-alias class in prepared
   // MLIR.  Pull every transitive whole-view target into that class.  Selected

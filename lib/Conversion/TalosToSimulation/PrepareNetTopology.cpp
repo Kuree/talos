@@ -136,7 +136,7 @@ static bool isSameSourceExpression(Operation *left, Operation *right) {
                       });
 }
 
-static bool isPassSwitch(Operation *unit) {
+bool isPassSwitch(Operation *unit) {
   auto primitive = dyn_cast<semantic::SVPrimitiveInstanceSymbolOp>(unit);
   auto name = primitive ? primitive->getAttrOfType<StringAttr>("primitive_name")
                         : StringAttr{};
@@ -146,7 +146,7 @@ static bool isPassSwitch(Operation *unit) {
           name.getValue() == "rtranif0" || name.getValue() == "rtranif1");
 }
 
-static bool isMosSwitch(Operation *unit) {
+bool isMosSwitch(Operation *unit) {
   auto primitive = dyn_cast<semantic::SVPrimitiveInstanceSymbolOp>(unit);
   auto name = primitive ? primitive->getAttrOfType<StringAttr>("primitive_name")
                         : StringAttr{};
