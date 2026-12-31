@@ -757,8 +757,15 @@ inline Cursor jump(Cursor p, uint8_t *data, Loop *loop) {
     if (!((test.value | test.unknown) & 1))
       return p + 1;
   }
-  if constexpr (Map)
-    fastCopyRun(data, loop->runs + p->jump.first, p->jump.count);
+  if constexpr (Map) {
+    const uint32_t *run = loop->runs + p->jump.first;
+    // A single word, such as a counter carried across a wait, needs only
+    // the value loaded before the store as its parallel-copy snapshot.
+    if (p->jump.count == 1 && run[3] == sizeof(uint64_t))
+      fastStoreWord(data, run[1], fastLoad(data, run[2]));
+    else
+      fastCopyRun(data, run, p->jump.count);
+  }
   return loop->base + p->jump.target;
 }
 
@@ -3027,7 +3034,10 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
   if (pendingActivation && !caller) {
     if (scheduled && compiled && compiled->privateScratch) {
       for (auto [offset, size] : compiled->clear)
-        std::memset(frame.data + offset, 0, size);
+        if (size == sizeof(uint64_t))
+          fastStoreWord(frame.data, offset, 0);
+        else
+          std::memset(frame.data + offset, 0, size);
     } else {
       std::memset(frame.data, 0,
                   static_cast<size_t>(frame.function.scratchSize));
@@ -8863,8 +8873,11 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
       uint32_t selectedRank = UINT32_MAX;
       uint64_t selectedInsertionSequence = UINT64_MAX;
       uint32_t activePhase = context->schedulerRunningFinals ? 1u : 0u;
+      // No startup barrier to arbitrate once every actor has started.
       uint32_t unstartedActorRegion =
-          talos_rt_unstarted_actor_region(context, activePhase);
+          talos_rt_unstarted_actors(context, activePhase).empty()
+              ? UINT32_MAX
+              : talos_rt_unstarted_actor_region(context, activePhase);
       bool selectedFromReadyCohort = false;
       DesignReadyCohortState *readyCohort =
           EnableReadyCohort ? context->designReadyCohort.get() : nullptr;

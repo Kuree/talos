@@ -35,17 +35,20 @@ module specify_edge_procedural_conditional_delays;
     enable = 1; data = 0;
     #1 clock = 1; #1 clock = 0;
     $display("fall-pending %0t %b", $time, destination);
-    #2 $display("fall-done %0t %b", $time, destination);
+    // At each deadline the port connection and this process can run in
+    // either order in Active. Sample after the port update (4.4.2.2-3,
+    // 4.9.1, 4.9.6).
+    #2 #0 $display("fall-done %0t %b", $time, destination);
 
     data = 1;
     #1 clock = 1; #1 clock = 0;
     $display("rise-pending %0t %b", $time, destination);
-    #1 $display("rise-done %0t %b", $time, destination);
+    #1 #0 $display("rise-done %0t %b", $time, destination);
 
     data = 1'bx;
     #1 clock = 1; #1 clock = 0;
     $display("x-pending %0t %b", $time, destination);
-    #2 $display("x-done %0t %b", $time, destination);
+    #2 #0 $display("x-done %0t %b", $time, destination);
     $finish;
   end
 endmodule

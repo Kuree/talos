@@ -73,12 +73,35 @@ public:
   StorageWriteAnalysisTestPass(const StorageWriteAnalysisTestPass &other)
       : PassWrapper(other) {}
   Option<std::string> functions{*this, "functions", llvm::cl::init("")};
+  Option<bool> uniform{*this, "uniform", llvm::cl::init(false)};
   Option<bool> execution{*this, "execution", llvm::cl::init(true)};
   StringRef getArgument() const final { return "test-talos-storage-writes"; }
   StringRef getDescription() const final {
     return "print storage-write lattice facts";
   }
   void runOnOperation() final {
+    if (uniform) {
+      getOperation().walk([&](talos::sim::SimDesignOp design) {
+        SymbolTable symbols(design);
+        talos::analysis::HandleDataflowAnalysis handles(design);
+        llvm::StringMap<SmallVector<Operation *, 1>> users;
+        auto uses = SymbolTable::getSymbolUses(&design.getBody());
+        if (!uses)
+          return signalPassFailure();
+        for (const auto &use : *uses)
+          users[use.getSymbolRef().getRootReference().getValue()].push_back(
+              use.getUser());
+        auto roots = talos::analysis::getStorageCopySources(design, handles,
+                                                            symbols, users);
+        for (auto decl : design.getOps<talos::sim::SimStorageDeclOp>())
+          llvm::errs() << "storage " << decl.getId()
+                       << " uniform=" << roots.uniform.contains(decl.getId())
+                       << " direct=" << roots.direct.contains(decl.getId())
+                       << '\n';
+      });
+      markAllAnalysesPreserved();
+      return;
+    }
     getOperation().walk([&](talos::sim::SimFuncOp function) {
       if (!functions.empty() && function.getSymName() != functions)
         return;

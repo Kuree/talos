@@ -16,6 +16,8 @@ module {
     simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<1> design
     simulation.driver.decl 1 in 0 drives 1 : !simulation.logic<1> design
     simulation.net.pass.decl 0 in 0 1[0] to 2[0] width 1 reversed = false
+    // Net 0 is a MOS input. Only its output can have a new writer (28.7).
+    simulation.net.pass.decl 1 in 0 2[0] to 0[0] width 1 reversed = false {controlled = true, directed = true}
     simulation.code_unit.decl 1 in 0 always hierarchy "source"
     simulation.code_unit.decl 2 in 0 continuous hierarchy "plain"
     simulation.code_unit.decl 3 in 0 continuous hierarchy "switched"

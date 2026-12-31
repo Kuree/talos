@@ -45,7 +45,7 @@ private:
 
 /// Calls `write` for each variable and net that something may write without a
 /// reference to it in a body: the attributes and declarations of the design
-/// that name a descriptor. These are the two nets of a pass switch, and what
+/// that name a descriptor. These are the switch outputs (28.7-9), and what
 /// is bound to a formal of a function whose body is not there. The other
 /// attributes with descriptors do not write: the dependencies of clocking
 /// events, the bindings of names, the operands of a constraint, and what

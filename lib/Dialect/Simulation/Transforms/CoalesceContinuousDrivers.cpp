@@ -51,6 +51,11 @@
 // deposit or force on an intermediate slice, so it requires that neither can
 // happen: no VPI mutation and no override of the net.
 //
+// A disable condition is the exception: it disables an attempt when it is true
+// "at anytime" during it (16.12), so also between the updates of two members
+// that the condition reads. Keep the members separate unless an order of
+// the updates leaves every such condition a witness at an endpoint.
+//
 // Code-unit, statement and VPI declarations are kept: they describe the
 // source, and VPI derives driver relations from them rather than from the
 // runtime driver table. The first member's driver declaration takes the
@@ -63,14 +68,18 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/IR/Builders.h"
+#include "mlir/IR/Dominance.h"
 #include "mlir/IR/IRMapping.h"
 #include "mlir/IR/Matchers.h"
+#include "mlir/IR/RegionGraphTraits.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
+#include "talos/Analysis/DemandedBitAnalysis.h"
 #include "talos/Analysis/HandleDataflowAnalysis.h"
 #include "talos/Analysis/NetConnectivityAnalysis.h"
 #include "talos/Analysis/OperationAttributes.h"
 #include "talos/Analysis/ParallelWalk.h"
+#include "talos/Analysis/StorageWriteAnalysis.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
@@ -80,6 +89,7 @@
 #include "talos/Dialect/Simulation/Transforms/Passes.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/SCCIterator.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/Support/Allocator.h"
 #include "llvm/Support/raw_ostream.h"
@@ -320,6 +330,38 @@ bool sameOperation(Operation *a, Operation *b) {
                                           b->getPropertiesStorage());
 }
 
+/// Bit offset of `v` inside the flat value it was extracted from.
+std::optional<std::pair<Value, uint64_t>> extractOf(Value v, bool fourState) {
+  Operation *def = v.getDefiningOp();
+  if (!def)
+    return std::nullopt;
+  if (fourState) {
+    if (auto extract = dyn_cast<sim::SimLogicExtractOp>(def))
+      return std::make_pair(extract.getInput(), uint64_t(extract.getLowBit()));
+  } else if (auto trunc = dyn_cast<arith::TruncIOp>(def)) {
+    Value input = trunc.getIn();
+    if (auto shift = input.getDefiningOp<arith::ShRUIOp>()) {
+      APInt amount;
+      if (matchPattern(shift.getRhs(), m_ConstantInt(&amount)) &&
+          amount.ult(cast<IntegerType>(input.getType()).getWidth()))
+        return std::make_pair(shift.getLhs(), amount.getZExtValue());
+      return std::nullopt;
+    }
+    return std::make_pair(input, uint64_t(0));
+  }
+  if (auto extract = dyn_cast<sim::SimAggregateExtractOp>(def)) {
+    Type type = extract.getInput().getType();
+    if (!sim::getPackedWidth(type))
+      return std::nullopt;
+    auto sub = sim::getAggregateProvenanceSubelement(
+        type, unsigned(extract.getIndex()));
+    if (!sub)
+      return std::nullopt;
+    return std::make_pair(extract.getInput(), sub->first);
+  }
+  return std::nullopt;
+}
+
 class LaneVectorizer {
 public:
   LaneVectorizer(OpBuilder &builder, Location loc,
@@ -455,40 +497,6 @@ private:
     if (handle == def->getOperand(0))
       return std::nullopt;
     return std::make_pair(handle, offset);
-  }
-
-  /// Bit offset of `v` inside the flat value it was extracted from.
-  static std::optional<std::pair<Value, uint64_t>>
-  extractOf(Value v, bool fourState) {
-    Operation *def = v.getDefiningOp();
-    if (!def)
-      return std::nullopt;
-    if (fourState) {
-      if (auto extract = dyn_cast<sim::SimLogicExtractOp>(def))
-        return std::make_pair(extract.getInput(),
-                              uint64_t(extract.getLowBit()));
-    } else if (auto trunc = dyn_cast<arith::TruncIOp>(def)) {
-      Value input = trunc.getIn();
-      if (auto shift = input.getDefiningOp<arith::ShRUIOp>()) {
-        APInt amount;
-        if (matchPattern(shift.getRhs(), m_ConstantInt(&amount)) &&
-            amount.ult(cast<IntegerType>(input.getType()).getWidth()))
-          return std::make_pair(shift.getLhs(), amount.getZExtValue());
-        return std::nullopt;
-      }
-      return std::make_pair(input, uint64_t(0));
-    }
-    if (auto extract = dyn_cast<sim::SimAggregateExtractOp>(def)) {
-      Type type = extract.getInput().getType();
-      if (!sim::getPackedWidth(type))
-        return std::nullopt;
-      auto sub = sim::getAggregateProvenanceSubelement(
-          type, unsigned(extract.getIndex()));
-      if (!sub)
-        return std::nullopt;
-      return std::make_pair(extract.getInput(), sub->first);
-    }
-    return std::nullopt;
   }
 
   /// The one-bit values that `v` concatenates, least significant first.
@@ -1229,6 +1237,658 @@ unsigned exclusiveCone(Value v, unsigned limit) {
       work.push_back(operand);
   }
   return count;
+}
+
+/// Bits that a disable condition reads. With `oneBit` it is a single bit
+/// somewhere in the slice, read once per evaluation.
+struct DisableRead {
+  unsigned condition;
+  Slice slice;
+  bool oneBit = false;
+};
+
+/// The bits that each disable condition of the design reads (16.12; the abort
+/// conditions of 16.12.14 read sampled values and see no such state), by the
+/// variable or net they belong to: (is a net, ID) to the reads.
+using DisableReads =
+    std::map<std::pair<bool, uint64_t>, SmallVector<DisableRead>>;
+
+/// A one-bit selection observes just one member, even if the evaluator
+/// loads the entire vector first (11.5.1). The index is a separate operand:
+/// if it reads this same vector that read counts independently.
+bool selectsOneBit(Value value) {
+  while (value.hasOneUse()) {
+    OpOperand &use = *value.use_begin();
+    Operation *user = use.getOwner();
+    if (use.getOperandNumber() != 0)
+      return false;
+    // An inlined value argument may still have its private copy (13.5.1).
+    // Follow an unescaped chain of projections through the sole load.
+    if (isa<sim::SimRefAllocOp, sim::SimRefArrayElementOp,
+            sim::SimRefDynExtractOp, sim::SimRefSubelementOp,
+            sim::SimRefExtractOp>(user)) {
+      value = user->getResult(0);
+      continue;
+    }
+    if (isa<sim::SimBitsDynExtractOp, sim::SimLogicDynExtractOp,
+            sim::SimArrayDynExtractOp, sim::SimRefLoadOp>(user))
+      return sim::getPackedWidth(user->getResult(0).getType()) == 1;
+    if (!isa<sim::SimPackedFlattenOp, sim::SimPackedUnflattenOp,
+             sim::SimLogicFromBitsOp, sim::SimLogicToBitsOp,
+             sim::SimLogicExtractOp, arith::TruncIOp>(user))
+      break;
+    value = user->getResult(0);
+  }
+  return false;
+}
+
+/// A fixed projection of a storage load. Account for selections on either
+/// the handle or the loaded value, and reject shifts that introduce padding.
+std::optional<Slice> copiedSlice(const Member &member, bool &inverted) {
+  Value value = stripCasts(member.writeValue);
+  uint64_t low = 0;
+  inverted = false;
+  while (Operation *op = value.getDefiningOp()) {
+    if (isa<sim::SimPackedFlattenOp, sim::SimPackedUnflattenOp,
+            sim::SimLogicFromBitsOp>(op)) {
+      value = op->getOperand(0);
+      continue;
+    }
+    if (auto invert = dyn_cast<sim::SimLogicUnaryOp>(op)) {
+      // Two four-state complements need not recover Z.
+      if (inverted || invert.getKind() != sim::UnaryKind::BitNot)
+        return std::nullopt;
+      inverted = true;
+      value = op->getOperand(0);
+      continue;
+    }
+    if (auto invert = dyn_cast<arith::XOrIOp>(op)) {
+      APInt c;
+      if (matchPattern(invert.getRhs(), m_ConstantInt(&c)) && c.isAllOnes())
+        value = invert.getLhs();
+      else if (matchPattern(invert.getLhs(), m_ConstantInt(&c)) &&
+               c.isAllOnes())
+        value = invert.getRhs();
+      else
+        return std::nullopt;
+      inverted = !inverted;
+      continue;
+    }
+    if (auto part = extractOf(value, isa<sim::LogicType>(value.getType()))) {
+      auto width = sim::getPackedWidth(part->first.getType());
+      low += part->second;
+      if (!width || low > *width || member.width > *width - low)
+        return std::nullopt;
+      value = part->first;
+      continue;
+    }
+    auto input = member.readSlices.find(op);
+    if (input == member.readSlices.end() || input->second.net)
+      break;
+    const auto &slice = input->second;
+    if (low > slice.width || member.width > slice.width - low)
+      break;
+    return Slice{false, slice.id, slice.low + low, member.width};
+  }
+  return std::nullopt;
+}
+
+/// Whether two members write the same function of the same fixed reads.
+/// Members of a merged process read before it writes, so their new values then
+/// are equal, whatever wrote the operands (4.9.1). The body of a member is
+/// acyclic, so the recursion over block arguments ends.
+class SameValue {
+public:
+  SameValue(const Member &a, const Member &b) : a(a), b(b) {}
+
+  bool operator()() {
+    if (a.width != b.width || a.fourState != b.fourState ||
+        a.blocks.size() != b.blocks.size() || !a.ownReads.empty() ||
+        !b.ownReads.empty())
+      return false;
+    // Block arguments depend on the paths taken.
+    for (auto [left, right] : llvm::zip_equal(a.blocks, b.blocks)) {
+      Operation *x = left->getTerminator(), *y = right->getTerminator();
+      if (left == a.blocks.back())
+        break;
+      if (x->getName() != y->getName() ||
+          x->getNumOperands() != y->getNumOperands() ||
+          !llvm::equal(x->getSuccessors(), y->getSuccessors(),
+                       [&](Block *l, Block *r) {
+                         return indexOf(a, l) == indexOf(b, r);
+                       }) ||
+          x->getPropertiesAsAttribute() != y->getPropertiesAsAttribute() ||
+          !llvm::all_of(llvm::zip_equal(x->getOperands(), y->getOperands()),
+                        [&](auto pair) {
+                          return same(std::get<0>(pair), std::get<1>(pair));
+                        }))
+        return false;
+    }
+    return same(a.writeValue, b.writeValue);
+  }
+
+private:
+  static size_t indexOf(const Member &member, Block *block) {
+    return llvm::find(member.blocks, block) - member.blocks.begin();
+  }
+
+  bool same(Value left, Value right) {
+    left = stripCasts(left);
+    right = stripCasts(right);
+    if (left.getType() != right.getType())
+      return false;
+    auto [it, inserted] = known.try_emplace({left, right}, false);
+    if (!inserted)
+      return it->second;
+    bool result = compare(left, right);
+    known[{left, right}] = result;
+    return result;
+  }
+
+  bool compare(Value left, Value right) {
+    if (auto argument = dyn_cast<BlockArgument>(left)) {
+      auto other = dyn_cast<BlockArgument>(right);
+      size_t block = indexOf(a, argument.getOwner());
+      return other && block != a.blocks.size() &&
+             block == indexOf(b, other.getOwner()) &&
+             argument.getArgNumber() == other.getArgNumber();
+    }
+    Operation *x = left.getDefiningOp(), *y = right.getDefiningOp();
+    if (!y || x->getName() != y->getName() ||
+        cast<OpResult>(left).getResultNumber() !=
+            cast<OpResult>(right).getResultNumber())
+      return false;
+    if (auto read = a.readSlices.find(x); read != a.readSlices.end()) {
+      auto other = b.readSlices.find(y);
+      return other != b.readSlices.end() && !a.dynamicReads.contains(x) &&
+             !b.dynamicReads.contains(y) &&
+             read->second.net == other->second.net &&
+             read->second.id == other->second.id &&
+             read->second.low == other->second.low &&
+             read->second.width == other->second.width;
+    }
+    return x->getNumRegions() == 0 && isPureValueOp(*x) &&
+           x->getAttrDictionary() == y->getAttrDictionary() &&
+           x->getNumOperands() == y->getNumOperands() &&
+           llvm::all_of(llvm::zip_equal(x->getOperands(), y->getOperands()),
+                        [&](auto pair) {
+                          return same(std::get<0>(pair), std::get<1>(pair));
+                        });
+  }
+
+  const Member &a, &b;
+  DenseMap<std::pair<Value, Value>, bool> known;
+};
+
+/// A mixture can only move an AND towards true when all new bits are
+/// one, or away when all are zero. NOR is dual (11.4.9, 16.12). Equal
+/// multi-bit copies have the same property for a whole-vector reduction,
+/// but a projection might test different bits of different copies.
+enum class Agreement { None, Words, Bits };
+
+Agreement writesSameValue(ArrayRef<Member> members) {
+  if (!llvm::all_of(members.drop_front(), [&](const Member &member) {
+        return SameValue(members.front(), member)();
+      }))
+    return Agreement::None;
+  return members.front().width == 1 ? Agreement::Bits : Agreement::Words;
+}
+
+Agreement writesUniformly(ArrayRef<Member> members,
+                          const analysis::StorageCopySources &sources) {
+  std::optional<Slice> source;
+  bool polarity = false;
+  for (const Member &member : members) {
+    if (!member.ownReads.empty() || !member.dynamicReads.empty())
+      return Agreement::None;
+    bool inverted;
+    auto input = copiedSlice(member, inverted);
+    if (!input || !sources.direct.contains(input->id))
+      return Agreement::None;
+    if (source) {
+      if (source->id != input->id || polarity != inverted)
+        return Agreement::None;
+      bool same = source->low == input->low && source->width == input->width;
+      if (!same && !sources.uniform.contains(input->id))
+        return Agreement::None;
+    }
+    source = input;
+    polarity = inverted;
+  }
+  if (!source)
+    return Agreement::None;
+  return source->width == 1 || sources.uniform.contains(source->id)
+             ? Agreement::Bits
+             : Agreement::Words;
+}
+
+struct DriverFacts {
+  Agreement values = Agreement::None;
+  bool independent = false;
+};
+using CheckDrivers = function_ref<DriverFacts(bool net, uint64_t id)>;
+
+/// Zero and all ones are the extremes of the bitwise order 0 < X,Z < 1.
+/// None of the operators below distinguishes X from Z (11.4.7, 11.4.9).
+static std::optional<bool> extreme(Value value) {
+  APInt bits;
+  if (auto c = value.getDefiningOp<sim::SimLogicConstantOp>()) {
+    if (!c.getUnknown().isZero())
+      return std::nullopt;
+    bits = c.getValue();
+  } else if (!matchPattern(value, m_ConstantInt(&bits)))
+    return std::nullopt;
+  if (bits.isZero() || bits.isAllOnes())
+    return bits.isAllOnes();
+  return std::nullopt;
+}
+
+/// Match a short-circuit diamond. One arm bypasses the other operand and
+/// passes a constant extreme to the join. Selecting the maximum can only
+/// increase the result, selecting the minimum can only decrease it. The
+/// other arm may still use the left operand, as for a four-state &&.
+static bool matchBypass(BlockArgument result, bool increasing,
+                        DominanceInfo &dom,
+                        SmallVectorImpl<std::pair<Value, bool>> &terms) {
+  Block *join = result.getOwner();
+  cf::CondBranchOp test;
+  cf::BranchOp arm;
+  for (Block *pred : join->getPredecessors()) {
+    auto *term = pred->getTerminator();
+    if (!test && isa<cf::CondBranchOp>(term))
+      test = cast<cf::CondBranchOp>(term);
+    else if (!arm && isa<cf::BranchOp>(term))
+      arm = cast<cf::BranchOp>(term);
+    else
+      return false;
+  }
+  // The evaluated arm can itself contain short-circuit joins. Every
+  // path to its final branch must have taken the non-bypass edge.
+  if (!test || !arm || !dom.dominates(test->getBlock(), arm->getBlock()))
+    return false;
+  bool onTrue = test.getTrueDest() == join;
+  unsigned i = result.getArgNumber();
+  auto bypass = extreme(onTrue ? test.getTrueDestOperands()[i]
+                               : test.getFalseDestOperands()[i]);
+  if (!bypass)
+    return false;
+  terms.emplace_back(test.getCondition(),
+                     onTrue == *bypass ? increasing : !increasing);
+  terms.emplace_back(arm.getDestOperands()[i], increasing);
+  return true;
+}
+
+using Directions = std::map<std::pair<bool, uint64_t>, bool>;
+
+/// Match a monotone expression of fixed bit projections. Record the sign
+/// from the result down to each operand. A qualifier in a different root
+/// is fixed across the updates of this root, in either operand order.
+static Directions monotoneInputs(sim::SimFuncOp evaluator,
+                                 const analysis::HandleFacts &facts) {
+  sim::SimReturnOp ret;
+  for (Block &block : evaluator.getBody())
+    if (auto exit = dyn_cast<sim::SimReturnOp>(block.getTerminator())) {
+      if (ret)
+        return {};
+      ret = exit;
+    }
+  if (!ret || ret->getNumOperands() != 1)
+    return {};
+  Directions directions;
+  DominanceInfo dom(evaluator);
+  DenseSet<Value> seen[2];
+  SmallVector<std::pair<Value, bool>> terms{{ret->getOperand(0), true}};
+  while (!terms.empty()) {
+    auto [value, increasing] = terms.pop_back_val();
+    if (!seen[increasing].insert(value).second)
+      continue;
+    if (auto arg = dyn_cast<BlockArgument>(value)) {
+      if (!matchBypass(arg, increasing, dom, terms))
+        return {};
+      continue;
+    }
+    Operation *op = value.getDefiningOp();
+    if (isa<sim::SimNetReadOp, sim::SimRefLoadOp>(op)) {
+      auto slice = sliceOf(facts, op->getOperand(0));
+      if (!slice)
+        return {};
+      auto [it, inserted] = directions.try_emplace(
+          std::make_pair(slice->net, slice->id), increasing);
+      if (!inserted && it->second != increasing)
+        return {};
+      continue;
+    }
+    if (isa<arith::ConstantOp, sim::SimLogicConstantOp>(op))
+      continue;
+    if (isa<sim::SimLogicIsTrueOp, sim::SimLogicFromBitsOp,
+            sim::SimLogicToBitsOp, sim::SimPackedFlattenOp,
+            sim::SimPackedUnflattenOp, sim::SimLogicExtractOp,
+            sim::SimAggregateExtractOp, arith::TruncIOp, arith::ExtUIOp,
+            arith::ExtSIOp>(op)) {
+      terms.emplace_back(op->getOperand(0), increasing);
+      continue;
+    }
+    if (auto reduce = dyn_cast<sim::SimLogicReductionOp>(op)) {
+      using Kind = sim::ReductionKind;
+      Kind kind = reduce.getKind();
+      if (kind == Kind::Nor || kind == Kind::Nand)
+        increasing = !increasing;
+      else if (kind != Kind::And && kind != Kind::Or)
+        return {};
+      terms.emplace_back(reduce.getInput(), increasing);
+      continue;
+    }
+    if (auto unary = dyn_cast<sim::SimLogicUnaryOp>(op)) {
+      if (unary.getKind() != sim::UnaryKind::BitNot &&
+          unary.getKind() != sim::UnaryKind::LogicalNot)
+        return {};
+      terms.emplace_back(op->getOperand(0), !increasing);
+      continue;
+    }
+    auto binary = dyn_cast<sim::SimLogicBinaryOp>(op);
+    if (isa<arith::AndIOp, arith::OrIOp, sim::SimLogicLogicalOp>(op) ||
+        (binary && (binary.getKind() == sim::BinaryKind::And ||
+                    binary.getKind() == sim::BinaryKind::Or))) {
+      for (Value operand : op->getOperands())
+        terms.emplace_back(operand, increasing);
+      continue;
+    }
+    // Equality with all ones is AND, equality with zero is NOR. XOR
+    // with all ones complements every bit.
+    bool equal = false;
+    if (auto cmp = dyn_cast<arith::CmpIOp>(op)) {
+      equal = cmp.getPredicate() == arith::CmpIPredicate::eq;
+      if (!equal && cmp.getPredicate() != arith::CmpIPredicate::ne)
+        return {};
+    } else if (auto cmp = dyn_cast<sim::SimLogicCompareOp>(op)) {
+      using Kind = sim::CompareKind;
+      equal = cmp.getKind() == Kind::CaseEq || cmp.getKind() == Kind::Eq;
+      if (!equal && cmp.getKind() != Kind::CaseNe && cmp.getKind() != Kind::Ne)
+        return {};
+    } else if (!isa<arith::XOrIOp>(op))
+      return {};
+    Value other = op->getOperand(0);
+    auto constant = extreme(op->getOperand(1));
+    if (!constant) {
+      constant = extreme(other);
+      other = op->getOperand(1);
+    }
+    if (!constant)
+      return {};
+    terms.emplace_back(other, *constant == equal ? increasing : !increasing);
+  }
+  return directions;
+}
+
+/// If the entire condition is OR (or NAND), a 1 (or 0) witnessing its
+/// truth in a mixture already occurs in an endpoint (11.4.9, 16.12).
+/// This holds with X/Z too. The converse reductions AND and NOR can pulse.
+/// Only trace projections: a reduction of an expression such as x ^ (x>>1)
+/// need not have a witness in a single assignment.
+bool hasEndpointWitness(sim::SimFuncOp evaluator,
+                        const analysis::HandleFacts &facts,
+                        CheckDrivers drivers) {
+  bool needsUniform = false;
+  if (!evaluator.getBody().hasOneBlock())
+    return false;
+  auto ret =
+      dyn_cast<sim::SimReturnOp>(evaluator.getBody().front().getTerminator());
+  if (!ret || ret->getNumOperands() != 1)
+    return false;
+  Value value = ret->getOperand(0);
+  if (auto cmp = value.getDefiningOp<arith::CmpIOp>()) {
+    APInt constant;
+    needsUniform = cmp.getPredicate() == arith::CmpIPredicate::eq;
+    if ((!needsUniform && cmp.getPredicate() != arith::CmpIPredicate::ne) ||
+        !matchPattern(cmp.getRhs(), m_ConstantInt(&constant)) ||
+        !(constant.isZero() || constant.isAllOnes()))
+      return false;
+    value = cmp.getLhs();
+  } else if (auto cmp = value.getDefiningOp<sim::SimLogicCompareOp>()) {
+    auto c = cmp.getRhs().getDefiningOp<sim::SimLogicConstantOp>();
+    if (cmp.getKind() != sim::CompareKind::CaseEq || !c ||
+        !c.getUnknown().isZero() ||
+        !(c.getValue().isZero() || c.getValue().isAllOnes()))
+      return false;
+    needsUniform = true;
+    value = cmp.getLhs();
+  } else if (auto test = value.getDefiningOp<sim::SimLogicIsTrueOp>()) {
+    value = test->getOperand(0);
+    if (auto reduce = value.getDefiningOp<sim::SimLogicReductionOp>()) {
+      needsUniform = reduce.getKind() == sim::ReductionKind::And ||
+                     reduce.getKind() == sim::ReductionKind::Nor;
+      if (!needsUniform && reduce.getKind() != sim::ReductionKind::Or &&
+          reduce.getKind() != sim::ReductionKind::Nand)
+        return false;
+      value = reduce.getInput();
+    }
+  } else
+    return false;
+  auto width = sim::getPackedWidth(value.getType());
+  while (Operation *def = value.getDefiningOp()) {
+    if (isa<sim::SimRefLoadOp, sim::SimNetReadOp>(def)) {
+      Value handle = def->getOperand(0);
+      auto slice = sliceOf(facts, handle);
+      if (!slice || !needsUniform)
+        return slice.has_value();
+      Agreement kind = drivers(slice->net, slice->id).values;
+      return kind == Agreement::Bits ||
+             (kind == Agreement::Words &&
+              width == facts.lookup(handle).rootWidth);
+    }
+    if (!isa<sim::SimPackedFlattenOp, sim::SimLogicExtractOp,
+             sim::SimLogicFromBitsOp, sim::SimLogicToBitsOp,
+             sim::SimAggregateExtractOp, arith::TruncIOp>(def))
+      return false;
+    value = def->getOperand(0);
+  }
+  return false;
+}
+
+std::optional<DisableReads>
+collectDisableReads(ArrayRef<sim::SimSuspendObserveOp> waits,
+                    const analysis::HandleDataflowAnalysis &handles,
+                    SymbolTable &symbols, CheckDrivers drivers) {
+  DisableReads reads;
+  // All guards of a root must allow the same order (4.7, 4.9.1, 16.12).
+  // For increasing guards publish decreases first, then increases. A true
+  // intermediate result was true before the first group or stays true to
+  // the end of the second. Decreasing guards need the reverse order.
+  Directions orders;
+  for (unsigned condition = 0; condition < waits.size(); ++condition) {
+    sim::SimSuspendObserveOp wait = waits[condition];
+    analysis::HandleFacts waitFacts =
+        handles.derive(wait->getParentOfType<sim::SimFuncOp>());
+    // `read` is the value that a load of `handle` returned, if there is one,
+    // and `once` tells that an evaluation runs this load at most once.
+    auto add = [&](const analysis::HandleFacts &facts, Value handle,
+                   Value read = {}, const APInt *mask = nullptr,
+                   bool once = false) {
+      auto fact = facts.find(handle);
+      // Loads of local copies are accounted for at their initializers.
+      if (fact != facts.end() &&
+          fact->second.resource == schedule::ComputeResourceKind::Local)
+        return true;
+      if (fact == facts.end() || !fact->second.descriptor)
+        return false;
+      bool net = fact->second.resource == schedule::ComputeResourceKind::Net;
+      if (!net &&
+          fact->second.resource != schedule::ComputeResourceKind::Storage)
+        return true;
+      auto width = read ? sim::getPackedWidth(read.getType()) : std::nullopt;
+      std::optional<Slice> fixed = sliceOf(facts, handle);
+      // A selection that is not a fixed slice reads somewhere in its root.
+      Slice slice = fixed.value_or(
+          Slice{net, *fact->second.descriptor, 0, UINT64_MAX / 2});
+      auto &parts = reads[{net, slice.id}];
+      if (once && (width == 1 || (read && selectsOneBit(read)))) {
+        parts.push_back({condition, slice, true});
+      } else if (fixed && mask && width == slice.width &&
+                 mask->getBitWidth() == slice.width) {
+        // The solver unions demand over all uses, including CFG joins.
+        for (unsigned low = 0; low < slice.width;) {
+          if (!(*mask)[low]) {
+            ++low;
+            continue;
+          }
+          unsigned end = low + 1;
+          while (end < slice.width && (*mask)[end])
+            ++end;
+          parts.push_back(
+              {condition, {net, slice.id, slice.low + low, end - low}});
+          low = end;
+        }
+      } else
+        parts.push_back({condition, slice});
+      return true;
+    };
+    for (Value primary : wait.getPrimaries()) {
+      auto binding = primary.getDefiningOp<sim::SimObserverBindOp>();
+      if (!binding)
+        return std::nullopt;
+      // The evaluator's own reads, or every bit the condition depends on when
+      // they are not all visible in it.
+      auto evaluator = symbols.lookup<sim::SimFuncOp>(binding.getEvaluator());
+      bool known = evaluator && !evaluator.isExternal();
+      if (known) {
+        analysis::HandleFacts facts = handles.derive(evaluator);
+        analysis::DemandedBitAnalysis demands(evaluator);
+        bool once = true;
+        for (auto it = llvm::scc_begin(&evaluator.getBody()); !it.isAtEnd();
+             ++it)
+          if (it.hasCycle()) {
+            once = false;
+            break;
+          }
+        bool endpoint = once && hasEndpointWitness(evaluator, facts, drivers);
+        Directions ordered;
+        if (once && !endpoint)
+          for (auto [key, increasing] : monotoneInputs(evaluator, facts)) {
+            if (!drivers(key.first, key.second).independent)
+              continue;
+            // The first condition fixes the order. A conflicting one
+            // keeps its reads, preventing merges across those members.
+            auto order = orders.try_emplace(key, increasing).first;
+            if (order->second == increasing)
+              ordered.insert(*order);
+          }
+        evaluator.walk([&](Operation *op) {
+          if (isa<sim::SimNetReadOp, sim::SimRefLoadOp>(op)) {
+            if (endpoint)
+              return;
+            Value handle = op->getOperand(0);
+            if (auto part = sliceOf(facts, handle);
+                part && ordered.count({part->net, part->id}))
+              return;
+            Value read = op->getResult(0);
+            known &= add(facts, handle, read, demands.get(read), once);
+          } else
+            // A sampled value is that of the Preponed region (16.5.1), which
+            // no update of this time step changes.
+            known &= isViewOp(op) || isPureValueOp(*op) ||
+                     isa<sim::SimFuncOp, sim::SimReturnOp>(op) ||
+                     isa<sim::SimSampledReadOp, sim::SimRefAllocOp>(op) ||
+                     isa<sim::SimRefArrayElementOp, sim::SimRefDynExtractOp,
+                         sim::SimTerminationRequestedOp>(op) ||
+                     isa<cf::BranchOp, cf::CondBranchOp>(op);
+        });
+      }
+      if (!known && binding.getDependencies().empty())
+        return std::nullopt;
+      if (!known)
+        for (Value dependency : binding.getDependencies())
+          if (!add(waitFacts, dependency))
+            return std::nullopt;
+    }
+  }
+  return reads;
+}
+
+/// Intersect each read with the sorted, disjoint contributions to its root
+/// (including collapsed aliases, 23.3.3.7). A wide read contributes one
+/// interval, not an entry per writer and condition.
+void excludeVisibleUpdates(ArrayRef<Member> members,
+                           const analysis::HandleDataflowAnalysis &handles,
+                           const DisableReads &reads,
+                           SmallVectorImpl<bool> &excluded) {
+  struct Contribution {
+    uint64_t low, end;
+    unsigned member;
+    size_t runEnd = 0;
+    size_t excludeUntil = 0;
+  };
+  struct Interval {
+    Contribution *first;
+    size_t end;
+    bool multiple;
+    bool oneBit;
+  };
+  std::map<std::pair<bool, uint64_t>, SmallVector<Contribution>> roots;
+  for (unsigned index = 0; index < members.size(); ++index) {
+    const Member &member = members[index];
+    auto add = [&](Slice slice) {
+      auto key = std::make_pair(slice.net, slice.id);
+      if (reads.count(key))
+        roots[key].push_back({slice.low, slice.low + slice.width, index});
+    };
+    add(member.slice());
+    if (!member.variable)
+      for (const auto &alias : handles.getExclusiveDriveAliases(
+               member.net, member.low, member.width))
+        add({true, alias.net, alias.low, alias.width});
+  }
+
+  DenseMap<unsigned, SmallVector<Interval>> conditions;
+  for (auto &[key, writers] : roots) {
+    llvm::sort(writers, [](auto a, auto b) { return a.low < b.low; });
+    for (size_t i = writers.size(); i--;) {
+      auto &writer = writers[i];
+      writer.runEnd = i + 1;
+      if (i + 1 == writers.size())
+        continue;
+      if (writer.end > writers[i + 1].low) {
+        // No proof that each bit belongs to just one member.
+        std::fill(excluded.begin(), excluded.end(), true);
+        return;
+      }
+      if (writer.member == writers[i + 1].member)
+        writer.runEnd = writers[i + 1].runEnd;
+    }
+    for (const DisableRead &read : reads.at(key)) {
+      auto first =
+          llvm::upper_bound(writers, read.slice.low,
+                            [](uint64_t bit, auto w) { return bit < w.end; });
+      auto last =
+          llvm::lower_bound(writers, read.slice.low + read.slice.width,
+                            [](auto w, uint64_t bit) { return w.low < bit; });
+      if (first == last)
+        continue;
+      size_t end = last - writers.begin();
+      conditions[read.condition].push_back(
+          {&*first, end, first->runEnd < end, read.oneBit});
+    }
+  }
+  for (const auto &parts : llvm::make_second_range(conditions)) {
+    // A single dynamic bit can move between evaluations, but its selector
+    // cannot move between these updates unless it too reads a member.
+    if (parts.size() == 1 && parts.front().oneBit)
+      continue;
+    if (llvm::all_of(parts, [&](const Interval &part) {
+          return !part.multiple &&
+                 part.first->member == parts.front().first->member;
+        }))
+      continue;
+    for (auto part : parts)
+      part.first->excludeUntil = std::max(part.first->excludeUntil, part.end);
+  }
+  for (auto &writers : llvm::make_second_range(roots)) {
+    size_t end = 0;
+    for (auto [i, writer] : llvm::enumerate(writers)) {
+      end = std::max(end, writer.excludeUntil);
+      if (i < end)
+        excluded[writer.member] = true;
+    }
+  }
 }
 
 class TalosSimCoalesceContinuousDriversPass
@@ -2179,6 +2839,7 @@ void TalosSimCoalesceContinuousDriversPass::runOnOperation() {
   freedDrivers.clear();
   examinedLaneSets = 0;
   bool dumpPorts = false, overrides = false;
+  SmallVector<sim::SimSuspendObserveOp> disableWaits;
   DenseMap<uint64_t, sim::SimNetDeclOp> nets;
   DenseMap<uint64_t, sim::SimStorageDeclOp> storages;
   for (Operation &op : designBlock) {
@@ -2209,6 +2870,9 @@ void TalosSimCoalesceContinuousDriversPass::runOnOperation() {
     else if (isa<sim::SimOverrideOp, sim::SimDynamicOverrideOp,
                  sim::SimReleaseOverrideOp>(op))
       overrides = true;
+    else if (auto wait = dyn_cast<sim::SimSuspendObserveOp>(op))
+      if (schedule::has<schedule::Field::ConcurrentCancelLevelTrue>(op))
+        disableWaits.push_back(wait);
   });
   if (dumpPorts) {
     markAllAnalysesPreserved();
@@ -2287,15 +2951,65 @@ void TalosSimCoalesceContinuousDriversPass::runOnOperation() {
   }
 
   SymbolTable symbols(design);
+  std::optional<analysis::StorageCopySources> sources;
+  std::map<std::pair<bool, uint64_t>, DriverFacts> driverFacts;
+  std::shared_ptr<const analysis::IsolatedWireDriverTopology> topology;
+  auto checkDrivers = [&](bool net, uint64_t id) -> DriverFacts {
+    auto writers = byNet.find({!net, id});
+    if (writers == byNet.end())
+      return {};
+    auto [it, inserted] = driverFacts.try_emplace(std::make_pair(net, id));
+    DriverFacts &result = it->second;
+    if (!inserted)
+      return result;
+    // A proof for this descriptor does not cover other contributors
+    // through collapsed ports. Require an isolated wire partition (6.6.1).
+    if (net && !topology)
+      topology = analysis::getIsolatedWireDriverTopology(design);
+    if (net && !topology->partitionedDriverNets.contains(id))
+      return {};
+    // Independent packed variable bits (6.5) have the same freedom of
+    // publication order as isolated wire bits. No member reads the result.
+    result.independent =
+        !overrides &&
+        (forwarding || native::has<native::NoVPIApplication>(
+                           design->getParentOfType<ModuleOp>())) &&
+        llvm::all_of(writers->second, [](const Member &member) {
+          return member.width == 1 && member.ownReads.empty() &&
+                 member.dynamicReads.empty();
+        });
+    // Equal new values do not depend on who writes the operands or holds an
+    // old value: a deposit, or a force of a destination, stays the same through
+    // the updates (10.6.2, 38.34). Other proofs follow the writes of a source.
+    result.values = writesSameValue(writers->second);
+    if (result.values == Agreement::Bits || result.independent || !forwarding)
+      return result;
+    if (!sources)
+      sources =
+          analysis::getStorageCopySources(design, handles, symbols, usersOf);
+    if (!net && !sources->direct.contains(id))
+      return result;
+    if (Agreement uniform = writesUniformly(writers->second, *sources);
+        uniform != Agreement::None)
+      result.values = uniform;
+    return result;
+  };
+  auto disableReads =
+      collectDisableReads(disableWaits, handles, symbols, checkDrivers);
+  if (!disableReads) {
+    markAllAnalysesPreserved();
+    return;
+  }
   unsigned merged = 0, runs = 0;
   for (auto &netMembers : byNet) {
     bool variable = netMembers.first.first;
     uint64_t net = netMembers.first.second;
     std::vector<Member> &members = netMembers.second;
-    llvm::sort(members, [](const Member &a, const Member &b) {
-      return a.low < b.low;
-    });
+    llvm::sort(members,
+               [](const Member &a, const Member &b) { return a.low < b.low; });
     SmallVector<bool> excluded(members.size(), false);
+    if (!disableReads->empty())
+      excludeVisibleUpdates(members, handles, *disableReads, excluded);
     // Members of maximal contiguous runs; a member reading bits of its run
     // must read within one member, and without forwarding not at all.
     bool changed = true;

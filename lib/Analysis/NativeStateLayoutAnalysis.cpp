@@ -4,6 +4,7 @@
 
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Dialect/Native/NativeDialect.h"
+#include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Runtime/StableHandle.h"
@@ -190,6 +191,8 @@ NativeStateLayoutAnalysis::compute(ModuleOp module) {
       layout.bounds.back().initialValue = initial.getValue();
     layout.storage[declaration.getId()] = handle;
     layout.storageOffsets[declaration.getId()] = offset;
+    if (schedule::has<schedule::Field::ExchangeState>(declaration))
+      layout.exchangeStates.insert(layout.bounds.back().handleID);
     return success();
   };
   SmallVector<sim::SimStorageDeclOp> trailingStorage;

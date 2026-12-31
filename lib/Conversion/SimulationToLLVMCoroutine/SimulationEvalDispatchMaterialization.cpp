@@ -20,6 +20,7 @@
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringMap.h"
+#include "llvm/Support/SaveAndRestore.h"
 
 #include <map>
 
@@ -958,11 +959,19 @@ materializeNativeEvalDispatch(ModuleOp module,
   // while it runs: owners that keep waking each other would hold it here
   // forever (IEEE 1800-2023 4.5). From this many rounds on the runtime counts
   // them against --converge-limit, and says when it wants to be asked again.
-  constexpr int64_t uncountedRounds = 1'000'000;
+  //
+  // always_comb blocks can exchange default values that way. After some rounds
+  // in one time step a function of its own settles such cycles; a global counts
+  // how often it was called in the time step.
+  constexpr int64_t uncountedRounds = 1'000'000, roundsToSettle = 1024;
+  constexpr StringLiteral settleName = "__talos_eval_settle_exchanges_v1";
+  const bool settles = !plan.exchangeCycles.empty();
   Value rounds = entryAlloca(builder, location, i64, 1, 8);
-  LLVM::StoreOp::create(builder, location,
-                        llvmConstant(builder, location, i64, uncountedRounds),
-                        rounds, 8);
+  LLVM::StoreOp::create(
+      builder, location,
+      llvmConstant(builder, location, i64,
+                   settles ? roundsToSettle : uncountedRounds),
+      rounds, 8);
   cf::BranchOp::create(builder, location, dispatch);
   builder.setInsertionPointToStart(dispatch);
   {
@@ -981,6 +990,79 @@ materializeNativeEvalDispatch(ModuleOp module,
     cf::CondBranchOp::create(builder, location, due, count, ValueRange{}, next,
                              ValueRange{});
     builder.setInsertionPointToStart(count);
+    if (settles) {
+      Block *settle = new Block, *limit = new Block;
+      settle->insertAfter(count);
+      limit->insertAfter(settle);
+      declareNativeRuntime(module, NativeRuntimeEntry::SchedulerTime);
+      auto global = [&](StringRef name) -> Value {
+        {
+          OpBuilder::InsertionGuard guard(builder);
+          builder.setInsertionPointToStart(module.getBody());
+          LLVM::GlobalOp::create(builder, location, i64, false,
+                                 LLVM::Linkage::Internal, name,
+                                 builder.getI64IntegerAttr(-1), 8);
+        }
+        return LLVM::AddressOfOp::create(builder, location, pointer, name);
+      };
+      Value lastTime = global("__talos_eval_exchange_time_v1");
+      Value callsLeft = global("__talos_eval_exchange_calls_v1");
+      Value now =
+          LLVM::CallOp::create(builder, location, TypeRange{i64},
+                               getNativeRuntimeCallee(
+                                   context, NativeRuntimeEntry::SchedulerTime),
+                               ValueRange{fastEntry->getArgument(1)})
+              .getResult();
+      Value time = LLVM::LoadOp::create(builder, location, i64, lastTime, 8);
+      LLVM::StoreOp::create(builder, location, now, lastTime, 8);
+      Value sameTime = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::eq, now, time);
+      Value calls = LLVM::LoadOp::create(builder, location, i64, callsLeft, 8);
+      Value all = llvmConstant(builder, location, i64,
+                               uncountedRounds / roundsToSettle);
+      calls = arith::SelectOp::create(builder, location, sameTime, calls, all);
+      Value ended = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::eq, calls, zero);
+      cf::CondBranchOp::create(builder, location, ended, limit, ValueRange{},
+                               settle, ValueRange{});
+      builder.setInsertionPointToStart(settle);
+      calls = arith::SubIOp::create(builder, location, calls, one);
+      LLVM::StoreOp::create(builder, location, calls, callsLeft, 8);
+      LLVM::StoreOp::create(
+          builder, location,
+          llvmConstant(builder, location, i64, roundsToSettle), rounds, 8);
+      // The status, and in bit 32 whether an owner ran its four-state body.
+      Value result =
+          LLVM::CallOp::create(builder, location, TypeRange{i64},
+                               SymbolRefAttr::get(context, settleName),
+                               ValueRange{fastEntry->getArgument(1)})
+              .getResult();
+      Value status = LLVM::TruncOp::create(builder, location, i32, result);
+      Value high = arith::ShRUIOp::create(
+          builder, location, result, llvmConstant(builder, location, i64, 32));
+      Value fourState =
+          LLVM::TruncOp::create(builder, location, builder.getI1Type(), high);
+      Value before = LLVM::LoadOp::create(
+          builder, location, builder.getI1Type(), fourStateFallback, 1);
+      LLVM::StoreOp::create(
+          builder, location,
+          arith::OrIOp::create(builder, location, before, fourState),
+          fourStateFallback, 1);
+      Block *notOK = new Block;
+      notOK->insertAfter(settle);
+      Value ok = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::eq, status,
+          llvmConstant(builder, location, i32, TALOS_RT_OK));
+      cf::CondBranchOp::create(builder, location, ok, next, ValueRange{}, notOK,
+                               ValueRange{});
+      builder.setInsertionPointToStart(notOK);
+      Value stop = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::eq, status,
+          llvmConstant(builder, location, i32, TALOS_RT_TIER_UNAVAILABLE));
+      cf::CondBranchOp::create(builder, location, stop, stopped, ValueRange{},
+                               failed, ValueRange{status});
+      builder.setInsertionPointToStart(limit);
+    }
     Value counted =
         LLVM::CallOp::create(
             builder, location, TypeRange{i64},
@@ -1478,6 +1560,8 @@ materializeNativeEvalDispatch(ModuleOp module,
   // The execution of each owner in the coordinator's quiet switch. An owner
   // that the mixed switch has found not revoked runs the same code.
   llvm::DenseMap<unsigned, Block *> quietExecutions;
+  // The function that settles exchanges is emitted. It runs rarely.
+  bool emitSettling = false;
   // One owner's activation protocol, entered at the builder's insertion
   // point with its pending bit set; it continues at targets.dispatch.
   auto emitOwnerExecution = [&](unsigned recordIndex,
@@ -1594,7 +1678,7 @@ materializeNativeEvalDispatch(ModuleOp module,
       auto call = LLVM::CallOp::create(builder, location, TypeRange{i32},
                                        SymbolRefAttr::get(context, name),
                                        ValueRange{targets.context});
-      if (emitMixed)
+      if (emitMixed || emitSettling)
         call.setNoInline(true);
       return call.getResult();
     };
@@ -2313,6 +2397,245 @@ materializeNativeEvalDispatch(ModuleOp module,
         SmallVector<ValueRange>(wordCases.size(), ValueRange{}),
         ArrayRef<int32_t>{});
   }
+
+  // Two always_comb blocks can wake each other forever, each with a default
+  // that it overrides, although neither ends with new values. IEEE
+  // 1800-2023 4.7 lets a block arm its wait again after the writes of the
+  // other, and then a change that is gone by that time wakes nothing (9.4.2).
+  // Run the owners of each such cycle one by one. Drop the wake of a filtered
+  // owner that has run several times in a row while the state it waits for was
+  // the same each time. Time does not advance here.
+  auto emitSettle = [&] {
+    OpBuilder::InsertionGuard guard(builder);
+    llvm::SaveAndRestore settling(emitSettling, true);
+    builder.setInsertionPointToEnd(module.getBody());
+    auto function = LLVM::LLVMFuncOp::create(
+        builder, location, settleName,
+        LLVM::LLVMFunctionType::get(i64, {pointer}, false));
+    function.setLinkage(LLVM::Linkage::Internal);
+    schedule::addEvalRoles(function, schedule::EvalRole::Dispatch);
+    function->setAttr("passthrough",
+                      builder.getStrArrayAttr({"cold", "noinline"}));
+    Block *entry = function.addEntryBlock(builder);
+    Region &body = function.getBody();
+    auto newBlock = [&] {
+      auto *block = new Block;
+      body.push_back(block);
+      return block;
+    };
+    Block *leave = newBlock();
+    leave->addArgument(i32, location);
+    Block *stopSettling = newBlock();
+    auto constant = [&](uint64_t value) {
+      return llvmConstant(builder, location, i64, value);
+    };
+    auto isNot = [&](Value value, Value other) -> Value {
+      return arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
+                                   value, other);
+    };
+    builder.setInsertionPointToStart(entry);
+    Value slotCount = llvmConstant(builder, location, i32, 1);
+    auto slot = [&](Type type) -> Value {
+      return LLVM::AllocaOp::create(builder, location, pointer, type, slotCount,
+                                    8);
+    };
+    Type i1 = builder.getI1Type();
+    Value fallback = slot(i1), steps = slot(i64);
+    LLVM::StoreOp::create(builder, location,
+                          llvmConstant(builder, location, i1, 0), fallback, 1);
+    for (const NativeExchangeCycle &cycle : plan.exchangeCycles) {
+      // The comparisons of each filter: slots for a copy of its state, and the
+      // number of comparisons in a row that found it unchanged.
+      struct Piece {
+        schedule::StatePlane plane;
+        uint64_t byte, mask;
+        unsigned bits;
+        Value copy;
+      };
+      DenseMap<unsigned, std::pair<SmallVector<Piece>, Value>> filters;
+      OpBuilder::InsertPoint at = builder.saveInsertionPoint();
+      builder.setInsertionPointAfterValue(steps);
+      for (const NativeExchangeCycle::Filter &filter : cycle.filters) {
+        auto &[pieces, repeats] = filters[filter.owner];
+        repeats = slot(i64);
+        for (const NativeExchangeCycle::Range &range : filter.ranges)
+          for (auto plane :
+               {schedule::StatePlane::Value, schedule::StatePlane::Unknown}) {
+            if (plane == schedule::StatePlane::Unknown && !range.fourState)
+              continue;
+            uint64_t low = range.bitOffset, end = low + range.bitWidth;
+            while (low < end) {
+              uint64_t byte = low / 8, left = (end - byte * 8 + 7) / 8;
+              unsigned bits = 8 * llvm::bit_floor(std::min<uint64_t>(left, 8));
+              uint64_t from = low - byte * 8,
+                       to = std::min<uint64_t>(end - byte * 8, bits);
+              uint64_t mask = llvm::maskTrailingOnes<uint64_t>(to) &
+                              ~llvm::maskTrailingOnes<uint64_t>(from);
+              pieces.push_back({plane, byte, mask, bits, slot(i64)});
+              low = byte * 8 + to;
+            }
+          }
+      }
+      builder.restoreInsertionPoint(at);
+      LLVM::StoreOp::create(builder, location,
+                            constant(16 * cycle.owners.size() + 256), steps, 8);
+      for (const NativeExchangeCycle::Filter &filter : cycle.filters)
+        LLVM::StoreOp::create(builder, location, constant(0),
+                              filters[filter.owner].second, 8);
+      Block *loop = newBlock(), *choose = newBlock(), *settled = newBlock();
+      cf::BranchOp::create(builder, location, loop);
+      builder.setInsertionPointToStart(loop);
+      if (prioritySignalHandoff) {
+        // The coordinator hands off before the next owner.
+        Value pending =
+            LLVM::CallOp::create(
+                builder, location, TypeRange{i32},
+                getNativeRuntimeCallee(
+                    context,
+                    NativeRuntimeEntry::SchedulerPrioritySignalPending),
+                ValueRange{entry->getArgument(0)})
+                .getResult();
+        Block *run = newBlock();
+        Value zero = llvmConstant(builder, location, i32, 0);
+        Value handoff = isNot(pending, zero);
+        Value ok = llvmConstant(builder, location, i32, TALOS_RT_OK);
+        cf::CondBranchOp::create(builder, location, handoff, leave,
+                                 ValueRange{ok}, run, ValueRange{});
+        builder.setInsertionPointToStart(run);
+      }
+      Value left = LLVM::LoadOp::create(builder, location, i64, steps, 8);
+      left = arith::SubIOp::create(builder, location, left, constant(1));
+      LLVM::StoreOp::create(builder, location, left, steps, 8);
+      cf::CondBranchOp::create(builder, location, isNot(left, constant(0)),
+                               choose, ValueRange{}, settled, ValueRange{});
+      // The lowest ready owner of the cycle runs next.
+      builder.setInsertionPointToStart(choose);
+      std::map<uint64_t, uint64_t> words;
+      for (unsigned owner : cycle.owners)
+        if (!executors[owner].empty() &&
+            allowedOwnerMask[mergedFragments[owner].bit])
+          words[mergedFragments[owner].bit / 64] |=
+              uint64_t{1} << (mergedFragments[owner].bit % 64);
+      Block *select = newBlock();
+      select->addArgument(i64, location);
+      for (auto [word, mask] : words) {
+        Value ready = loadReadyWord(builder, location, ingressSet, word);
+        ready = arith::AndIOp::create(builder, location, ready, constant(mask));
+        Block *found = newBlock(), *other = newBlock();
+        cf::CondBranchOp::create(builder, location, isNot(ready, constant(0)),
+                                 found, ValueRange{}, other, ValueRange{});
+        builder.setInsertionPointToStart(found);
+        Value lowest = LLVM::CountTrailingZerosOp::create(builder, location,
+                                                          i64, ready, true);
+        lowest = arith::AddIOp::create(builder, location, lowest,
+                                       constant(word * 64));
+        cf::BranchOp::create(builder, location, select, ValueRange{lowest});
+        builder.setInsertionPointToStart(other);
+      }
+      cf::BranchOp::create(builder, location, settled);
+      const OwnerTargets targets{&body, entry->getArgument(0), fallback, loop,
+                                 leave, stopSettling,          {}};
+      SmallVector<APInt> cases;
+      SmallVector<Block *> destinations;
+      for (unsigned owner : cycle.owners) {
+        const talos_rt_native_merged_fragment &record = mergedFragments[owner];
+        if (executors[owner].empty() || !allowedOwnerMask[record.bit])
+          continue;
+        cases.emplace_back(64, record.bit);
+        destinations.push_back(newBlock());
+        builder.setInsertionPointToStart(destinations.back());
+        if (auto found = filters.find(owner); found != filters.end()) {
+          auto &[pieces, repeats] = found->second;
+          // This owner may have to wait for others (see emitOwnerExecution).
+          // It must run now, or the comparison says nothing about its run.
+          APInt earlier(ownerCount, 0);
+          if (owner < plan.handoffPredecessorMasks.size())
+            earlier |= plan.handoffPredecessorMasks[owner];
+          for (unsigned parent : supersedingRecords[record.bit])
+            earlier.setBit(mergedFragments[parent].bit);
+          if (!earlier.isZero()) {
+            Value pending =
+                maskedReadyWords(builder, location, ingressSet, earlier);
+            Block *run = newBlock();
+            cf::CondBranchOp::create(builder, location,
+                                     isNot(pending, constant(0)), settled,
+                                     ValueRange{}, run, ValueRange{});
+            builder.setInsertionPointToStart(run);
+          }
+          Value changed = constant(0);
+          for (const Piece &piece : pieces) {
+            Value value = schedule::NativeStateLoadOp::create(
+                builder, location, builder.getIntegerType(piece.bits),
+                piece.plane, Value{}, piece.byte, 1);
+            if (piece.bits != 64)
+              value = arith::ExtUIOp::create(builder, location, i64, value);
+            value = arith::AndIOp::create(builder, location, value,
+                                          constant(piece.mask));
+            Value old =
+                LLVM::LoadOp::create(builder, location, i64, piece.copy, 8);
+            LLVM::StoreOp::create(builder, location, value, piece.copy, 8);
+            Value difference =
+                arith::XOrIOp::create(builder, location, value, old);
+            changed =
+                arith::OrIOp::create(builder, location, changed, difference);
+          }
+          // The first comparison has no copy to compare with: it counts as a
+          // change and stores one, from which on the count is not zero.
+          Value count =
+              LLVM::LoadOp::create(builder, location, i64, repeats, 8);
+          Value first = arith::CmpIOp::create(
+              builder, location, arith::CmpIPredicate::eq, count, constant(0));
+          Value restart = arith::OrIOp::create(builder, location, first,
+                                               isNot(changed, constant(0)));
+          Value more =
+              arith::AddIOp::create(builder, location, count, constant(1));
+          count = arith::SelectOp::create(builder, location, restart,
+                                          constant(1), more);
+          LLVM::StoreOp::create(builder, location, count, repeats, 8);
+          Block *drop = newBlock(), *run = newBlock();
+          cf::CondBranchOp::create(
+              builder, location,
+              arith::CmpIOp::create(builder, location,
+                                    arith::CmpIPredicate::ugt, count,
+                                    constant(4)),
+              drop, ValueRange{}, run, ValueRange{});
+          builder.setInsertionPointToStart(drop);
+          clearIngressMask(APInt::getOneBitSet(ownerCount, record.bit));
+          cf::BranchOp::create(builder, location, loop);
+          builder.setInsertionPointToStart(run);
+        }
+        emitOwnerExecution(owner, record, targets);
+      }
+      builder.setInsertionPointToStart(select);
+      LLVM::SwitchOp::create(
+          builder, location, select->getArgument(0), settled, ValueRange{},
+          cases, destinations,
+          SmallVector<ValueRange>(cases.size(), ValueRange{}),
+          ArrayRef<int32_t>{});
+      builder.setInsertionPointToStart(settled);
+    }
+    cf::BranchOp::create(
+        builder, location, leave,
+        ValueRange{llvmConstant(builder, location, i32, TALOS_RT_OK)});
+    builder.setInsertionPointToStart(stopSettling);
+    if (stopSettling->hasNoPredecessors())
+      stopSettling->erase();
+    else
+      cf::BranchOp::create(builder, location, leave,
+                           ValueRange{llvmConstant(builder, location, i32,
+                                                   TALOS_RT_TIER_UNAVAILABLE)});
+    builder.setInsertionPointToStart(leave);
+    Value status =
+        LLVM::ZExtOp::create(builder, location, i64, leave->getArgument(0));
+    Value ran = LLVM::LoadOp::create(builder, location, i1, fallback, 1);
+    ran = LLVM::ZExtOp::create(builder, location, i64, ran);
+    ran = arith::ShLIOp::create(builder, location, ran, constant(32));
+    LLVM::ReturnOp::create(
+        builder, location,
+        arith::OrIOp::create(builder, location, status, ran).getResult());
+  };
+  if (settles)
+    emitSettle();
 
   if (revocable)
     emitOwnerRevocationTable(

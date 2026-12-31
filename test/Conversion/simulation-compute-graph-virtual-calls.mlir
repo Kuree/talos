@@ -66,7 +66,8 @@ module {
 
     // A handle of a derived class cannot select the method of a sibling.
     // CHECK: simulation.func private @derived(
-    // CHECK-SAME: effect_summary = [#schedule.effect<effect = write, resource = storage, target = descriptor, descriptor = 0,
+    // CHECK-SAME: effect_summary = [#schedule.effect<effect = read, resource = storage, target = descriptor, descriptor = 0,
+    // CHECK-SAME: #schedule.effect<effect = write, resource = storage, target = descriptor, descriptor = 0,
     // CHECK-SAME: #schedule.effect<effect = write, resource = storage, target = descriptor, descriptor = 1,
     // CHECK-NOT: #schedule.effect<
     // CHECK-SAME: entry_kind = 1
@@ -92,7 +93,8 @@ module {
     // Methods that call each other do what any of them does. The argument of
     // the innermost call is still the variable that the process passes.
     // CHECK: simulation.func private @recursive(
-    // CHECK-SAME: effect_summary = [#schedule.effect<effect = read, resource = storage, target = descriptor, descriptor = 4,
+    // CHECK-SAME: effect_summary = [#schedule.effect<effect = read, resource = storage, target = descriptor, descriptor = 3,
+    // CHECK-SAME: #schedule.effect<effect = read, resource = storage, target = descriptor, descriptor = 4,
     // CHECK-SAME: #schedule.effect<effect = write, resource = storage, target = descriptor, descriptor = 3,
     // CHECK-NOT: #schedule.effect<
     // CHECK-SAME: entry_kind = 1
@@ -127,6 +129,7 @@ module {
 
     // CHECK: simulation.func private @base_nested(
     // CHECK-SAME: effect_summary = [#schedule.effect<effect = read, resource = storage, target = descriptor, descriptor = 4,
+    // CHECK-SAME: #schedule.effect<effect = read, resource = storage, target = formal, descriptor = 0, formal = 2,
     // CHECK-SAME: #schedule.effect<effect = write, resource = storage, target = formal, descriptor = 0, formal = 2,
     // CHECK-NOT: #schedule.effect<
     // CHECK-SAME: entry_kind = 8

@@ -843,7 +843,9 @@ SimulationScheduleAnalysis::compute(sim::SimDesignOp design) {
         phase.rank = result.entryRanks.lookup(function);
         phase.blocks.push_back(&function.getBody().front());
         function.walk([&](Operation *wait) {
-          if (isa<sim::SimSuspendChangeOp, sim::SimSuspendAnyOp>(wait)) {
+          if (isa<sim::SimSuspendChangeOp, sim::SimSuspendAnyOp,
+                  sim::SimSuspendEdgeOp, sim::SimSuspendEdgeIffOp,
+                  sim::SimSuspendObserveOp>(wait)) {
             Block *body = wait->getSuccessor(0);
             phase.blocks.push_back(body);
             phase.rank = std::max(phase.rank, result.blockRanks.lookup(body));

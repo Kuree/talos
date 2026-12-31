@@ -9,7 +9,21 @@
 #include "llvm/ADT/DenseSet.h"
 #include <memory>
 
+namespace mlir {
+class SymbolTable;
+}
 namespace talos::analysis {
+/// Sources for continuous copies. The caller must exclude VPI writes.
+struct StorageCopySources {
+  /// Packed design variables written only by known stores or NBAs.
+  llvm::DenseSet<uint64_t> direct;
+  /// Two-state variables whose bits also stay equal on every write.
+  llvm::DenseSet<uint64_t> uniform;
+};
+StorageCopySources getStorageCopySources(
+    sim::SimDesignOp design, const HandleDataflowAnalysis &handles,
+    mlir::SymbolTable &symbols,
+    const llvm::StringMap<llvm::SmallVector<mlir::Operation *, 1>> &usersOf);
 
 /// Storage-view projection of the shared SSA handle lattice. A known root can
 /// have a contiguous or strided lane, or an unknown selection within that root.

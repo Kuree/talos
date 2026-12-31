@@ -22,10 +22,13 @@
 #include "talos/Analysis/SimulationScheduleAnalysis.h"
 #include "talos/Analysis/SimulationVPIAnalysis.h"
 #include "talos/Analysis/StateDomainAnalysis.h"
+#include "talos/Analysis/TaskActivationAnalysis.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/SimulationResources.h"
+#include "talos/Dialect/Simulation/SimulationSwitches.h"
 
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/IR/Threading.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
@@ -296,10 +299,23 @@ public:
     }
     unsigned kind = static_cast<unsigned>(effect.target.resource);
     byKind[kind].push_back(indexed);
-    if (effect.target.descriptor)
-      exact[{kind, *effect.target.descriptor}].push_back(indexed);
-    else
+    if (effect.target.descriptor) {
+      auto &bucket = exact[{kind, *effect.target.descriptor}];
+      bucket.items.push_back(indexed);
+      const HandleFact &target = effect.target;
+      if (target.dynamic || target.low > UINT64_MAX - target.width)
+        bucket.maxWidth = UINT64_MAX;
+      else
+        bucket.maxWidth = std::max(bucket.maxWidth, target.width);
+    } else
       wildcard[kind].push_back(indexed);
+  }
+
+  void sortRanges() {
+    for (auto &bucket : llvm::make_second_range(exact))
+      llvm::sort(bucket.items, [](IndexedEffect a, IndexedEffect b) {
+        return a.effect->target.low < b.effect->target.low;
+      });
   }
 
   template <typename Callback>
@@ -321,20 +337,43 @@ public:
     }
     if (auto found = wildcard.find(kind); found != wildcard.end())
       visit(found->second);
-    if (auto found = exact.find({kind, *target.descriptor});
-        found != exact.end())
-      visit(found->second);
+    auto found = exact.find({kind, *target.descriptor});
+    if (found == exact.end())
+      return;
+    const auto &bucket = found->second;
+    ArrayRef<IndexedEffect> items = bucket.items;
+    // On a bus with independent scalar drivers, visit only the overlapping
+    // lanes. A dynamic selection or an unbounded end still sees every lane.
+    if (!target.dynamic && bucket.maxWidth != UINT64_MAX &&
+        target.low <= UINT64_MAX - target.width) {
+      auto first = items.begin();
+      if (target.low >= bucket.maxWidth)
+        first = llvm::upper_bound(items, target.low - bucket.maxWidth,
+                                  [](uint64_t low, IndexedEffect e) {
+                                    return low < e.effect->target.low;
+                                  });
+      auto last = llvm::lower_bound(items, target.low + target.width,
+                                    [](IndexedEffect e, uint64_t end) {
+                                      return e.effect->target.low < end;
+                                    });
+      if (first >= last)
+        return;
+      items = {first, last};
+    }
+    visit(items);
   }
 
 private:
   SmallVector<IndexedEffect> all;
   SmallVector<IndexedEffect> unknown;
-  // Buckets are only ever looked up, never iterated, so nothing depends on
-  // key order. Resource kinds are small non-negative enumerators and cannot
-  // collide with the reserved empty and tombstone keys.
+  // Each bucket is sorted independently. Key order is immaterial.
   DenseMap<unsigned, SmallVector<IndexedEffect>> byKind;
   DenseMap<unsigned, SmallVector<IndexedEffect>> wildcard;
-  DenseMap<std::pair<unsigned, uint64_t>, SmallVector<IndexedEffect>> exact;
+  struct Bucket {
+    SmallVector<IndexedEffect> items;
+    uint64_t maxWidth = 0;
+  };
+  DenseMap<std::pair<unsigned, uint64_t>, Bucket> exact;
 };
 
 //===----------------------------------------------------------------------===//
@@ -350,6 +389,7 @@ struct FunctionCall {
   OperandRange actuals;
   /// The argument of the callee that gets the first of `actuals`.
   unsigned firstFormal;
+  bool monitor = false;
 };
 
 std::optional<FunctionCall> getFunctionCall(Operation *operation) {
@@ -368,16 +408,12 @@ FunctionCall getEvaluation(sim::SimObserverBindOp binding) {
   return FunctionCall{binding.getEvaluator(), {}, binding.getCaptures(), 1};
 }
 
-bool isDirectCall(Operation *operation) {
-  return isa<sim::SimCallOp, sim::SimClassDirectCallOp>(operation);
-}
-
 /// What a function does when it is called, also through the functions that it
 /// calls.
 struct Summary {
   SmallVector<ComputeEffect> effects;
   /// Those of `effects` that a call has to translate.
-  SmallVector<ComputeEffect> formalEffects;
+  SmallVector<ComputeEffect, 0> formalEffects;
   /// Functions that it starts as an independent process, directly or through a
   /// zero-time call. Indices into `ProgramAnalysis::functions`.
   SmallVector<unsigned> spawns;
@@ -421,10 +457,10 @@ struct FunctionInfo : Summary {
   DenseSet<Value> nullHandles;
   DenseMap<Value, SmallVector<HandleFact, 4>> candidates;
   SmallVector<ComputeEffect> baseEffects;
-  SmallVector<FunctionCall> calls;
+  SmallVector<FunctionCall, 0> calls;
   bool inExportClosure = false;
-  SmallVector<sim::SimObserverBindOp> observerBindings;
-  SmallVector<sim::SimProceduralPathRegisterOp> proceduralPathRegs;
+  SmallVector<sim::SimObserverBindOp, 0> observerBindings;
+  SmallVector<sim::SimProceduralPathRegisterOp, 0> proceduralPathRegs;
   /// The processes each resolved `process.event_pending` query may name.
   /// Indices into `ProgramAnalysis::functions`; unresolved queries are absent.
   DenseMap<Operation *, SmallVector<unsigned>> pendingTargets;
@@ -496,10 +532,560 @@ void appendEffect(
         {kind, provenance->second, trigger, deferred, mayDeferPath});
 }
 
-SmallVector<ComputeEffect> collectDirectEffects(const FunctionInfo &info,
-                                                Block *onlyBlock = nullptr,
-                                                bool includeForces = true) {
+/// An unhandled operation can affect any signal of the design. Keep the
+/// directions separate: a query cannot wake a waiter. Recursive operations
+/// contribute their nested operations through the walk below.
+void appendDeclaredEffects(Operation *op,
+                           SmallVectorImpl<ComputeEffect> &effects) {
+  auto memory = dyn_cast<MemoryEffectOpInterface>(op);
+  if (!memory) {
+    if (!op->hasTrait<OpTrait::HasRecursiveMemoryEffects>())
+      appendUnknown(effects);
+    return;
+  }
+  SmallVector<MemoryEffects::EffectInstance> direct;
+  memory.getEffects(direct);
+  for (const auto &effect : direct) {
+    auto *resource = effect.getResource();
+    if (resource != SideEffects::DefaultResource::get() &&
+        !isa<sim::StorageResource, sim::NetResource>(resource))
+      continue;
+    if (isa<MemoryEffects::Read>(effect.getEffect()))
+      effects.push_back({schedule::ComputeEffectKind::Read});
+    if (isa<MemoryEffects::Write>(effect.getEffect()))
+      effects.push_back({schedule::ComputeEffectKind::Write});
+  }
+}
+
+/// The active bits take the module path delay. The other written bits
+/// retain the assignment's blocking or NBA semantics (IEEE 1800-2023
+/// 30.4, 30.5, 10.4.1-2). A dynamic mask can select either case.
+std::optional<HandleFact> pathTarget(const FunctionInfo &info,
+                                     sim::SimRefStoreInertialPathOp op,
+                                     bool delayed) {
+  HandleFact target = info.provenance.lookup(op.getReference());
+  if (!accessesDesignState(schedule::ComputeEffectKind::Write, target))
+    return std::nullopt;
+  APInt written, active;
+  if (!matchPattern(op.getWriteMask(), m_ConstantInt(&written)))
+    written = APInt::getAllOnes(op.getWriteMask().getType().getWidth());
+  if (matchPattern(op.getActiveMask(), m_ConstantInt(&active)))
+    written &= delayed ? active : ~active;
+  else if (!delayed && op.getWriteMask() == op.getActiveMask())
+    return std::nullopt;
+  if (written.isZero())
+    return std::nullopt;
+  if (target.dynamic || target.width != written.getBitWidth())
+    return target;
+  unsigned low = written.countr_zero();
+  return narrowProvenance(target, low, written.getActiveBits() - low);
+}
+
+/// These NBAs use the runtime queue. The same decision supplies the fragment
+/// effect and its dynamic frontier site, even inside a zero-time function.
+std::optional<HandleFact> runtimeNBA(const FunctionInfo &info, Operation *op) {
+  if (auto store = dyn_cast<sim::SimRefStoreInertialPathOp>(op)) {
+    if (store.getNonblocking())
+      return pathTarget(info, store, false);
+    return std::nullopt;
+  }
+  Value path;
+  if (auto enqueue = dyn_cast<sim::SimReferencePathNBAEnqueueOp>(op))
+    path = enqueue.getDestination();
+  if (auto masked = dyn_cast<sim::SimManagedNBAEnqueueMaskedOp>(op);
+      masked && isa<sim::ReferencePathType>(masked.getDestination().getType()))
+    path = masked.getDestination();
+  if (!path)
+    return std::nullopt;
+  HandleFact target = info.provenance.lookup(path);
+  if (!accessesDesignState(schedule::ComputeEffectKind::NBA, target))
+    return std::nullopt;
+  return target;
+}
+
+/// A node is a component of ports and bidirectional switches (4.9.5).
+/// A MOS channel contributes from its right node to its left node (28.7,
+/// 28.9). Index the members in runs once: e.g. a bus of N pass switches
+/// sharing one terminal can have just two runs, reused by all N controls.
+struct NetPublications {
+  struct Channel {
+    unsigned output;
+    bool delayed;
+  };
+  struct Component {
+    SmallVector<HandleFact, 1> members;
+    SmallVector<Channel, 1> outputs;
+    SmallVector<unsigned, 1> inputs;
+    bool resolved = false;
+    bool netDelay = false;
+    bool shared = false;
+    unsigned channels = 0;
+    /// The nets with a delay evaluator that a contribution to a shared
+    /// component reaches (28.16).
+    SmallVector<uint64_t, 1> delayedNets;
+    sim::SimFuncOp delayReader;
+  };
+  struct Run {
+    uint64_t low, end;
+    unsigned component;
+  };
+  bool hasShared = false;
+  SmallVector<Component, 0> components;
+  DenseMap<uint64_t, SmallVector<Run>> byNet;
+  DenseMap<uint64_t, SmallVector<HandleFact>> switches;
+
+  explicit NetPublications(sim::SimDesignOp design) {
+    analysis::NetConnectivityAnalysis connectivity(design,
+                                                   /*includeSwitches=*/true);
+    DenseMap<std::pair<uint64_t, uint64_t>, unsigned> indices;
+    auto index = [&](analysis::NetBit bit) {
+      auto members = connectivity.getComponent(bit);
+      if (members.empty())
+        members = ArrayRef(bit);
+      auto root = members.front();
+      auto [it, first] =
+          indices.try_emplace({root.net, root.offset}, components.size());
+      if (first) {
+        auto &ranges = components.emplace_back().members;
+        for (auto member : members) {
+          if (!ranges.empty() && ranges.back().descriptor == member.net &&
+              ranges.back().low + ranges.back().width == member.offset) {
+            ++ranges.back().width;
+            continue;
+          }
+          ranges.push_back({schedule::ComputeResourceKind::Net,
+                            member.net,
+                            {},
+                            member.offset,
+                            1,
+                            *connectivity.getNetWidth(member.net)});
+        }
+      }
+      return it->second;
+    };
+    for (auto bit : connectivity.getConnectedBits())
+      index(bit);
+    for (auto net : design.getOps<sim::SimNetDeclOp>())
+      if (auto delays = net.getPropagationDelays())
+        if (llvm::any_of(*delays, [](int64_t d) { return d != -1; })) {
+          uint64_t width = connectivity.getNetWidth(net.getId()).value_or(0);
+          for (uint64_t i = 0; i < width; ++i) {
+            unsigned id = index({net.getId(), i});
+            components[id].netDelay = true;
+          }
+        }
+
+    // One control may operate several runs. Its left terminal is the
+    // destination or, for a pass switch, represents both terminals.
+    for (auto pass : design.getOps<sim::SimPassSwitchDeclOp>()) {
+      auto group = pass->getAttrOfType<IntegerAttr>("control_group");
+      auto &targets = switches[group ? group.getUInt() : pass.getId()];
+      uint64_t net = pass.getLhsNetId(), offset = pass.getLhsOffset();
+      auto width = connectivity.getNetWidth(net);
+      if (!width || !connectivity.getNetWidth(pass.getRhsNetId())) {
+        targets.push_back({});
+        continue;
+      }
+      targets.push_back({schedule::ComputeResourceKind::Net,
+                         net,
+                         {},
+                         offset,
+                         pass.getWidth(),
+                         *width});
+      bool directed = sim::isDirectedSwitch(pass);
+      auto delayed = pass->getAttrOfType<BoolAttr>("delayed");
+      for (uint64_t i = 0; i < pass.getWidth(); ++i) {
+        unsigned lhs = index({net, offset + i});
+        components[lhs].resolved = true;
+        ++components[lhs].channels;
+        if (!directed)
+          continue;
+        uint64_t rhsBit = pass.getRhsReversed() ? pass.getRhsOffset() - i
+                                                : pass.getRhsOffset() + i;
+        unsigned rhs = index({pass.getRhsNetId(), rhsBit});
+        ++components[rhs].channels;
+        components[rhs].outputs.push_back({lhs, delayed && delayed.getValue()});
+        components[lhs].inputs.push_back(rhs);
+      }
+    }
+    for (auto [id, component] : llvm::enumerate(components))
+      for (const HandleFact &member : component.members)
+        byNet[*member.descriptor].push_back(
+            {member.low, member.low + member.width, static_cast<unsigned>(id)});
+    for (auto &runs : llvm::make_second_range(byNet))
+      llvm::sort(runs, [](Run a, Run b) { return a.low < b.low; });
+  }
+
+  void findShared(const DenseMap<uint64_t, SmallVector<FunctionCall>> &delays) {
+    // A delay only affects when a publication reaches its consumers. Each
+    // contributor calls the delay evaluators that it reaches (addDelayCalls),
+    // but the common resolution and publications need just one owner.
+    if (switches.empty())
+      return;
+    SmallVector<bool> visited(components.size());
+    for (unsigned start = 0; start < components.size(); ++start) {
+      if (visited[start] || components[start].channels < 2)
+        continue;
+      SmallVector<unsigned> network{start};
+      visited[start] = true;
+      auto append = [&](unsigned id) {
+        if (!visited[id]) {
+          visited[id] = true;
+          network.push_back(id);
+        }
+      };
+      SmallVector<unsigned> evaluated;
+      for (unsigned i = 0; i < network.size(); ++i) {
+        const auto &node = components[network[i]];
+        if (!delays.empty() &&
+            llvm::any_of(node.members, [&](const HandleFact &member) {
+              return delays.contains(*member.descriptor);
+            }))
+          evaluated.push_back(network[i]);
+        for (Channel channel : node.outputs)
+          append(channel.output);
+        for (unsigned input : node.inputs)
+          append(input);
+      }
+      hasShared = true;
+      for (unsigned id : network)
+        components[id].shared = true;
+      // Walk upstream from each evaluated component.
+      for (unsigned end : evaluated) {
+        SmallVector<uint64_t> nets;
+        llvm::SmallDenseSet<uint64_t, 4> seen;
+        for (const HandleFact &member : components[end].members)
+          if (delays.contains(*member.descriptor) &&
+              seen.insert(*member.descriptor).second)
+            nets.push_back(*member.descriptor);
+        DenseSet<unsigned> reached{end};
+        SmallVector<unsigned> pending{end};
+        while (!pending.empty()) {
+          Component &node = components[pending.pop_back_val()];
+          llvm::append_range(node.delayedNets, nets);
+          for (unsigned input : node.inputs)
+            if (reached.insert(input).second)
+              pending.push_back(input);
+        }
+      }
+    }
+  }
+
+  ArrayRef<Run> overlapping(const HandleFact &target) const {
+    auto found = byNet.find(*target.descriptor);
+    if (found == byNet.end())
+      return {};
+    ArrayRef<Run> runs = found->second;
+    auto first = llvm::upper_bound(
+        runs, target.low, [](uint64_t low, Run r) { return low < r.end; });
+    auto last =
+        llvm::lower_bound(runs, target.low + target.width,
+                          [](Run r, uint64_t end) { return r.low < end; });
+    return {first, last};
+  }
+
+  static bool canShare(sim::SimFuncOp function, const ComputeEffect &effect) {
+    return function && function.getEntryKind() == sim::EntryKind::Continuous &&
+           function.getHomeRegion() == sim::EventRegion::Active &&
+           effect.kind == schedule::ComputeEffectKind::Drive &&
+           effect.trigger == schedule::ComputeTriggerKind::None &&
+           effect.target.resource == schedule::ComputeResourceKind::Net &&
+           effect.target.descriptor;
+  }
+
+  /// Expand publications only. All producers reach the descriptor that a
+  /// subscription names. Including subscriptions would invent new wakes.
+  void expand(SmallVectorImpl<ComputeEffect> &effects,
+              sim::SimFuncOp function = {}) const {
+    using Kind = schedule::ComputeEffectKind;
+    if (byNet.empty())
+      return;
+    struct Publication {
+      unsigned component;
+      Kind kind;
+      bool deferred;
+    };
+    SmallVector<Publication> work;
+    SmallVector<unsigned> reads;
+    DenseSet<std::tuple<unsigned, unsigned, unsigned, unsigned>> seen;
+    // Only original contributions seed the traversal. The worklist already
+    // covers every downstream channel, so no copy of the input is needed.
+    size_t count = effects.size();
+    for (size_t i = 0; i < count; ++i) {
+      ComputeEffect effect = effects[i];
+      auto &target = effect.target;
+      if (target.resource != schedule::ComputeResourceKind::Net ||
+          !target.descriptor ||
+          (effect.kind != Kind::Write && effect.kind != Kind::Drive))
+        continue;
+      if (target.dynamic)
+        effects[i].target = target = getRootProvenance(target);
+      auto firstVisit = [&](unsigned id, Kind kind, bool deferred) {
+        return seen
+            .insert({id, static_cast<unsigned>(kind),
+                     static_cast<unsigned>(effect.trigger), deferred})
+            .second;
+      };
+      auto publish = [&](unsigned id, Kind kind, bool deferred) {
+        if (firstVisit(id, kind, deferred))
+          work.push_back({id, kind, deferred});
+      };
+      // A continuous driver's direct target remains in its own summary.
+      // sharePublications supplies the common resolution at graph construction.
+      for (Run run : overlapping(target))
+        if (!components[run.component].shared || !canShare(function, effect))
+          publish(run.component, effect.kind, effect.deferred);
+
+      // A channel with delay queues its output even at zero. Net delay
+      // can leave the driver visible now and publish the value later (28.16).
+      while (!work.empty()) {
+        auto [id, kind, deferred] = work.pop_back_val();
+        const auto &component = components[id];
+        for (const auto &member : component.members)
+          effects.push_back({kind, member, effect.trigger, deferred});
+        if (component.resolved || component.netDelay)
+          reads.push_back(id);
+        if (component.netDelay && !deferred)
+          publish(id, Kind::Drive, true);
+        for (Channel channel : component.outputs)
+          publish(channel.output, channel.delayed ? Kind::Drive : kind,
+                  deferred || channel.delayed);
+      }
+      // Resolving any reached output can sample *all* its inputs. Walk
+      // upstream for reads only. A shared source cannot drive its other
+      // outputs just because one of its loads changed.
+      while (!reads.empty()) {
+        unsigned id = reads.pop_back_val();
+        if (!firstVisit(id, Kind::Read, false))
+          continue;
+        for (const auto &member : components[id].members)
+          effects.push_back({Kind::Read, member, effect.trigger});
+        llvm::append_range(reads, components[id].inputs);
+      }
+    }
+    if (effects.size() != count)
+      normalizeEffects(effects);
+  }
+};
+
+/// Signals and callbacks named indirectly by an operation.
+struct DesignBindings {
+  NetPublications nets;
+  DenseMap<uint64_t, bool> formalMayAlias;
+  DenseMap<uint64_t, SmallVector<FunctionCall>> delays;
+  SmallVector<FunctionCall> allDelays, unresolvedDelays;
+  SmallVector<FunctionCall> monitors;
+  bool unknownMonitor = false;
+  SmallVector<ComputeEffect> dumpVars, dumpPorts;
+
+  // The selection accumulates across calls (21.7.1.2). A scope, an unknown
+  // path or an object without a known backing needs the general read.
+  void indexCheckpoints(sim::SimDesignOp design, llvm::StringSet<> &paths,
+                        bool ports) {
+    using Resource = schedule::ComputeResourceKind;
+    llvm::StringSet<> matched;
+    auto select = [&](auto decl, Resource resource) {
+      auto name = decl.getHierarchicalName();
+      if (!name || !paths.contains(*name))
+        return;
+      if (auto width = sim::getProvenanceSpan(decl.getType())) {
+        matched.insert(*name);
+        dumpVars.push_back({schedule::ComputeEffectKind::Read,
+                            {resource, decl.getId(), {}, 0, *width, *width}});
+      }
+    };
+    if (!paths.empty()) {
+      for (auto scope : design.getOps<sim::SimScopeDeclOp>())
+        if (auto name = scope.getHierarchicalName();
+            name && paths.contains(*name))
+          dumpVars.push_back({});
+      for (auto storage : design.getOps<sim::SimStorageDeclOp>())
+        select(storage, Resource::Storage);
+      for (auto net : design.getOps<sim::SimNetDeclOp>())
+        select(net, Resource::Net);
+      if (matched.size() != paths.size())
+        dumpVars = {ComputeEffect{}};
+    }
+    if (!ports)
+      return;
+    // The file can be selected dynamically. Include every port, using its
+    // canonical source even when the module boundary has been collapsed.
+    for (auto port : design.getOps<sim::SimPortDeclOp>()) {
+      auto resource = port.getSourceIsNet() ? Resource::Net : Resource::Storage;
+      auto width = sim::getProvenanceSpan(port.getType());
+      if (!width) {
+        dumpPorts = {ComputeEffect{}};
+        return;
+      }
+      dumpPorts.push_back({schedule::ComputeEffectKind::Read,
+                           {resource,
+                            port.getSourceId(),
+                            {},
+                            port.getSourceLow(),
+                            *width,
+                            port.getSourceLow() + *width}});
+    }
+    if (dumpPorts.empty())
+      dumpPorts.push_back({});
+  }
+
+  explicit DesignBindings(sim::SimDesignOp design) : nets(design) {
+    // The same formal ID identifies a constructor argument and its later
+    // use. An input is a snapshot. Only a retained reference can read live
+    // storage (19.3). A missing constructor proves nothing about the handle.
+    if (!design.getOps<sim::SimCovergroupDeclOp>().empty())
+      design.walk([&](sim::SimCovergroupCreateOp create) {
+        for (auto [index, id] : llvm::enumerate(create.getFormalIds()))
+          formalMayAlias[id] |=
+              isa<sim::ArgumentRefType>(create.getPayloads()[index].getType());
+      });
+
+    llvm::StringSet<> paths;
+    bool hasDumpPorts = false;
+    design.walk([&](Operation *op) {
+      if (auto dump = dyn_cast<sim::SimDumpVarsOp>(op)) {
+        auto path = dump.getScope().getDefiningOp<sim::SimBytesConstantOp>();
+        StringRef name = path ? path.getValue() : StringRef();
+        name.consume_front("$root.");
+        paths.insert(name);
+      }
+      hasDumpPorts |= isa<sim::SimDumpPortsOp>(op);
+      if (auto registration = dyn_cast<sim::SimMonitorRegisterOp>(op)) {
+        // File monitors have independent lifetimes (21.3.2). A context
+        // monitor runs with its own captures, never the caller's formals.
+        if (registration.getDescriptor())
+          return;
+        auto spawn = registration.getProcess().getDefiningOp<sim::SimSpawnOp>();
+        if (!spawn)
+          unknownMonitor = true;
+        else
+          monitors.push_back({spawn.getCallee(),
+                              {},
+                              op->getOperands().take_front(0),
+                              0,
+                              true});
+        return;
+      }
+      auto attach = dyn_cast<sim::SimNetAttachDelayEvaluatorOp>(op);
+      if (!attach)
+        return;
+      FunctionCall call{
+          attach.getEvaluator(), {}, attach->getOperands().take_front(1), 0};
+      allDelays.push_back(call);
+      Value handle = attach.getNet();
+      while (auto view = handle.getDefiningOp<sim::SimNetExtractOp>())
+        handle = view.getInput();
+      if (auto net = handle.getDefiningOp<sim::SimContextNetOp>())
+        delays[net.getId()].push_back(call);
+      else
+        unresolvedDelays.push_back(call);
+    });
+    nets.findShared(delays);
+    indexCheckpoints(design, paths, hasDumpPorts);
+  }
+
+  // A change of any contributor can read every delay reached through
+  // its component (28.8, 28.16). The contributors already form one
+  // conflict set in sharePublications. A reader in that set orders all
+  // of them with the writers of the delays. Keep calls with side effects
+  // on every contributor. Runtime evaluation is unchanged in both cases.
+  void shareDelayReads(sim::SimDesignOp design,
+                       ArrayRef<FunctionInfo> functions) {
+    if (!nets.hasShared || delays.size() < 2 ||
+        llvm::none_of(nets.components, [](const auto &component) {
+          return component.delayedNets.size() > 1;
+        }))
+      return;
+    SymbolTable symbols(design);
+    using Activation = analysis::TaskActivationAnalysis;
+    Activation activations(design, [](sim::SimDPICallOp) { return true; });
+    for (const auto &call : allDelays) {
+      auto evaluator = symbols.lookup<sim::SimFuncOp>(call.callee);
+      if (!evaluator || activations.has(evaluator, Activation::Writes))
+        return;
+    }
+    // As for publications, choose the last direct contributor in fragment
+    // order. Deferred contributions have a separate publication owner.
+    for (const auto &info : functions)
+      for (const auto &effect : info.baseEffects)
+        if (!effect.deferred && nets.canShare(info.getFunction(), effect))
+          for (auto run : nets.overlapping(effect.target)) {
+            auto &component = nets.components[run.component];
+            if (component.delayedNets.size() > 1)
+              component.delayReader = info.getFunction();
+          }
+  }
+
+  // Delay is evaluated where a contribution reaches a net (28.16).
+  // Drive and Write already include all downstream aliases, or name a shared
+  // component, which knows the delayed nets behind it. For an NBA expand only
+  // a temporary publication: the queue still has one site.
+  void addDelayCalls(sim::SimFuncOp function, ArrayRef<ComputeEffect> effects,
+                     SmallVectorImpl<FunctionCall> &calls) const {
+    if (allDelays.empty())
+      return;
+    using Kind = schedule::ComputeEffectKind;
+    SmallVector<ComputeEffect> commits;
+    DenseSet<uint64_t> seen;
+    auto add = [&](uint64_t net) {
+      if (!seen.insert(net).second)
+        return;
+      if (auto found = delays.find(net); found != delays.end())
+        llvm::append_range(calls, found->second);
+    };
+    for (const auto &effect : effects) {
+      if (effect.kind != Kind::Drive && effect.kind != Kind::Write &&
+          effect.kind != Kind::NBA)
+        continue;
+      if (effect.target.resource != schedule::ComputeResourceKind::Net &&
+          effect.target.resource != schedule::ComputeResourceKind::Unknown)
+        continue;
+      if (!effect.target.descriptor) {
+        llvm::append_range(calls, allDelays);
+        return;
+      }
+      if (effect.kind == Kind::NBA) {
+        commits.push_back({Kind::Drive, getRootProvenance(effect.target)});
+        continue;
+      }
+      add(*effect.target.descriptor);
+      if (nets.hasShared)
+        for (auto run : nets.overlapping(effect.target)) {
+          const auto &component = nets.components[run.component];
+          if (component.delayReader && component.delayReader != function &&
+              !effect.deferred && nets.canShare(function, effect))
+            continue;
+          for (uint64_t net : component.delayedNets)
+            add(net);
+        }
+    }
+    if (!commits.empty()) {
+      nets.expand(commits);
+      for (const auto &effect : commits)
+        if (effect.kind == Kind::Drive)
+          add(*effect.target.descriptor);
+    }
+    if (!seen.empty())
+      llvm::append_range(calls, unresolvedDelays);
+  }
+};
+
+SmallVector<ComputeEffect>
+collectDirectEffects(const FunctionInfo &info, const DesignBindings &bindings,
+                     SmallVectorImpl<FunctionCall> &calls,
+                     Block *onlyBlock = nullptr, bool includeForces = true) {
   SmallVector<ComputeEffect> effects;
+  // Inertial cancellation compares with the current contribution or
+  // variable before choosing which update to queue (10.3.3, 28.16, 30.7).
+  auto inertial = [&](Value target) {
+    appendEffect(info, schedule::ComputeEffectKind::Read, target, effects);
+    appendEffect(info,
+                 isa<sim::DriverType>(target.getType())
+                     ? schedule::ComputeEffectKind::Drive
+                     : schedule::ComputeEffectKind::Write,
+                 target, effects, schedule::ComputeTriggerKind::None,
+                 /*deferred=*/true);
+  };
   auto visit = [&](Operation *operation) {
     size_t first = effects.size();
     llvm::TypeSwitch<Operation *>(operation)
@@ -510,29 +1096,34 @@ SmallVector<ComputeEffect> collectDirectEffects(const FunctionInfo &info,
         // A read or write through a formal passed by reference is one of the
         // actual, at the time of the access (IEEE 1800-2023 13.5.2). Calls
         // substitute the actual for the formal.
-        .Case<sim::SimArgumentRefLoadOp>([&](auto op) {
+        .Case<sim::SimArgumentRefLoadOp, sim::SimArgumentRefStoreOp,
+              sim::SimCovergroupTypeOptionReferenceOp>([&](auto op) {
+          // A reference store can merge into an owner (e.g. a character,
+          // 6.16). Capturing a type option validates its old value (19.7.1).
           appendEffect(info, schedule::ComputeEffectKind::Read,
                        op.getReference(), effects);
-        })
-        .Case<sim::SimArgumentRefStoreOp>([&](auto op) {
-          appendEffect(info, schedule::ComputeEffectKind::Write,
-                       op.getReference(), effects,
-                       schedule::ComputeTriggerKind::None, /*deferred=*/false,
-                       /*mayDeferPath=*/true);
+          if (isa<sim::SimArgumentRefStoreOp>(op))
+            appendEffect(info, schedule::ComputeEffectKind::Write,
+                         op.getReference(), effects,
+                         schedule::ComputeTriggerKind::None,
+                         /*deferred=*/false, /*mayDeferPath=*/true);
         })
         .Case<sim::SimContainerNotifyOwnerOp>([&](auto op) {
           if (!isa<sim::ManagedRefType>(op.getReference().getType()))
             appendEffect(info, schedule::ComputeEffectKind::Write,
                          op.getReference(), effects);
         })
+        .Case<sim::SimCovergroupCreateOp>([&](auto op) {
+          // Constructor validation can load a handle through a ref formal
+          // before any sample. Inputs are already values (19.3).
+          for (Value payload : op.getPayloads())
+            if (isa<sim::ArgumentRefType>(payload.getType()))
+              appendEffect(info, schedule::ComputeEffectKind::Read, payload,
+                           effects);
+        })
         .Case<sim::SimContinuousUpdateOp>([&](auto op) {
           for (Value target : op.getTargets())
-            appendEffect(info,
-                         isa<sim::DriverType>(target.getType())
-                             ? schedule::ComputeEffectKind::Drive
-                             : schedule::ComputeEffectKind::Write,
-                         target, effects, schedule::ComputeTriggerKind::None,
-                         /*deferred=*/true);
+            inertial(target);
         })
         .Case<sim::SimRefStoreOp>([&](auto op) {
           appendEffect(info, schedule::ComputeEffectKind::Write,
@@ -545,17 +1136,86 @@ SmallVector<ComputeEffect> collectDirectEffects(const FunctionInfo &info,
                        /*deferred=*/true);
         })
         // A procedural module path delays qualified writes to a later time
-        // slot (IEEE 1800-2023 30.4.3, 30.5).
-        .Case<sim::SimRefStoreInertialPathOp, sim::SimRefStoreProceduralPathOp>(
-            [&](auto op) {
-              appendEffect(info, schedule::ComputeEffectKind::Write,
-                           op.getReference(), effects,
-                           schedule::ComputeTriggerKind::None,
-                           /*deferred=*/true);
-            })
-        .Case<sim::SimNetReadOp>([&](auto op) {
+        // slot. The issuer compares with the current output, and a blocking
+        // write that no path delays is published now (IEEE 1800-2023 30.4.3,
+        // 30.5).
+        .Case<sim::SimRefStoreProceduralPathOp>([&](auto op) {
+          inertial(op.getReference());
+          if (!op.getNonblocking())
+            appendEffect(info, schedule::ComputeEffectKind::Write,
+                         op.getReference(), effects);
+        })
+        .Case<sim::SimRefCopyOp>([&](auto op) {
+          appendEffect(info, schedule::ComputeEffectKind::Read, op.getSource(),
+                       effects);
+          appendEffect(info, schedule::ComputeEffectKind::Write,
+                       op.getDestination(), effects);
+        })
+        .Case<sim::SimRefStoreInertialPathOp>([&](auto op) {
+          // The issuer compares even the uncovered bits with the current
+          // output. A blocking path can publish now for zero delay or an
+          // on-detect X pulse (30.5.1, 30.7.4.1).
+          appendEffect(info, schedule::ComputeEffectKind::Read,
+                       op.getReference(), effects);
+          if (auto target = pathTarget(info, op, true)) {
+            effects.push_back({schedule::ComputeEffectKind::Write, *target,
+                               schedule::ComputeTriggerKind::None, true});
+            auto mayBeZero = [](Value delay) {
+              auto time = delay.getDefiningOp<sim::SimTimeConstantOp>();
+              return !time || !time.getValue();
+            };
+            if (!op.getNonblocking() &&
+                (op.getPulseOnDetect() || mayBeZero(op.getRiseDelay()) ||
+                 mayBeZero(op.getFallDelay()) ||
+                 mayBeZero(op.getTurnoffDelay())))
+              effects.push_back({schedule::ComputeEffectKind::Write, *target});
+          }
+          if (op.getNonblocking()) {
+            if (auto target = runtimeNBA(info, op))
+              effects.push_back({schedule::ComputeEffectKind::NBA, *target});
+          } else if (auto target = pathTarget(info, op, false)) {
+            effects.push_back({schedule::ComputeEffectKind::Write, *target});
+          }
+        })
+        .Case<sim::SimReferencePathNBAEnqueueOp,
+              sim::SimManagedNBAEnqueueMaskedOp>([&](auto op) {
+          if (auto target = runtimeNBA(info, op))
+            effects.push_back({schedule::ComputeEffectKind::NBA, *target,
+                               schedule::ComputeTriggerKind::None,
+                               static_cast<bool>(op.getDelay())});
+        })
+        .Case<sim::SimNetReadOp, sim::SimNetCountDriversOp>([&](auto op) {
           appendEffect(info, schedule::ComputeEffectKind::Read, op.getNet(),
                        effects);
+        })
+        .Case<sim::SimDriverReadOp>([&](auto op) {
+          appendEffect(info, schedule::ComputeEffectKind::Read, op.getDriver(),
+                       effects);
+        })
+        .Case<sim::SimDisplayOp, sim::SimStringOutputFormatOp>([&](auto op) {
+          // %v consults the strength through the net handle (21.2.1.4).
+          for (Value item : op.getItems())
+            if (isa<sim::NetType>(item.getType()))
+              appendEffect(info, schedule::ComputeEffectKind::Read, item,
+                           effects);
+        })
+        .Case<sim::SimPassSwitchControlOp, sim::SimPassSwitchControlDelayedOp,
+              sim::SimMosDriveDelayedOp>([&](auto op) {
+          auto found = bindings.nets.switches.find(op.getPassSwitchId());
+          if (found == bindings.nets.switches.end())
+            return appendDeclaredEffects(op, effects);
+          // A delayed pass initializes its unknown state synchronously
+          // and applies zero delays inline. MOS contributions always go
+          // through the event queue, even at zero delay (28.7-9, 28.16).
+          for (const HandleFact &target : found->second) {
+            if (!target.descriptor)
+              effects.push_back({schedule::ComputeEffectKind::Read});
+            if (!isa<sim::SimMosDriveDelayedOp>(op))
+              effects.push_back({schedule::ComputeEffectKind::Drive, target});
+            if (!isa<sim::SimPassSwitchControlOp>(op))
+              effects.push_back({schedule::ComputeEffectKind::Drive, target,
+                                 schedule::ComputeTriggerKind::None, true});
+          }
         })
         .Case<sim::SimSampledReadOp>([&](auto op) {
           // IEEE 1800-2023 16.5.1: a sampled value is the source's published
@@ -564,31 +1224,31 @@ SmallVector<ComputeEffect> collectDirectEffects(const FunctionInfo &info,
           appendEffect(info, schedule::ComputeEffectKind::Read, op.getSource(),
                        effects);
         })
-        .Case<sim::SimDriverDriveOp>([&](auto op) {
-          appendEffect(info, schedule::ComputeEffectKind::Drive, op.getDriver(),
-                       effects);
-        })
-        // A gate, a net or a module path with a delay changes its output in a
-        // later time step (IEEE 1800-2023 28.16, 30.4, 32.3).
+        .Case<sim::SimDriverDriveOp, sim::SimDriverDriveChangedOp>(
+            [&](auto op) {
+              // The change flag compares with the old resolution (6.6.1).
+              if (isa<sim::SimDriverDriveChangedOp>(op))
+                appendEffect(info, schedule::ComputeEffectKind::Read,
+                             op.getDriver(), effects);
+              appendEffect(info, schedule::ComputeEffectKind::Drive,
+                           op.getDriver(), effects);
+            })
         .Case<sim::SimDriverDriveInertialOp, sim::SimDriverDriveInertialPathOp,
               sim::SimDriverDriveDelayedNetOp>([&](auto op) {
-          appendEffect(info, schedule::ComputeEffectKind::Drive, op.getDriver(),
-                       effects, schedule::ComputeTriggerKind::None,
-                       /*deferred=*/true);
+          // A net delay postpones only the resolved value. $countdrivers
+          // can see the new contribution immediately (28.16, D.2).
+          if (isa<sim::SimDriverDriveDelayedNetOp>(op))
+            appendEffect(info, schedule::ComputeEffectKind::Drive,
+                         op.getDriver(), effects);
+          inertial(op.getDriver());
         })
         .Case<sim::SimDriverDriveInertialStrengthPairOp,
               sim::SimDriverDriveInertialPathStrengthPairOp>([&](auto op) {
-          for (Value driver : {op.getLowDriver(), op.getHighDriver()})
-            appendEffect(info, schedule::ComputeEffectKind::Drive, driver,
-                         effects, schedule::ComputeTriggerKind::None,
-                         /*deferred=*/true);
+          inertial(op.getLowDriver());
+          inertial(op.getHighDriver());
         })
         .Case<sim::SimNetWriteOp>([&](auto op) {
           appendEffect(info, schedule::ComputeEffectKind::Write, op.getNet(),
-                       effects);
-        })
-        .Case<sim::SimDriverDriveChangedOp>([&](auto op) {
-          appendEffect(info, schedule::ComputeEffectKind::Drive, op.getDriver(),
                        effects);
         })
         .Case<sim::SimOverrideOp, sim::SimDynamicOverrideOp,
@@ -599,8 +1259,13 @@ SmallVector<ComputeEffect> collectDirectEffects(const FunctionInfo &info,
           if (!includeForces &&
               (!op.getIsAssign() || isa<sim::SimReleaseOverrideOp>(op)))
             return;
-          // An override can publish a new target value, as can releasing a
-          // net to its drivers (IEEE 1800-2023 10.6.2, lines 16495–16497).
+          // A variable can retain its previous bits. Net release publishes
+          // the drivers' value independently of the old forced value
+          // (10.6.1-2). NetPublications::expand adds the reads for switches and
+          // delayed resolution, just as for a drive.
+          if (!isa<sim::NetType>(op.getTarget().getType()))
+            appendEffect(info, schedule::ComputeEffectKind::Read,
+                         op.getTarget(), effects);
           appendEffect(info, schedule::ComputeEffectKind::Write, op.getTarget(),
                        effects);
         })
@@ -652,10 +1317,6 @@ SmallVector<ComputeEffect> collectDirectEffects(const FunctionInfo &info,
           // Iff and payload bodies enter the retained observer inventory.
           effects.push_back({schedule::ComputeEffectKind::Read});
         })
-        .Case<sim::SimEventSnapshotFlushOp>([&](auto) {
-          effects.push_back({schedule::ComputeEffectKind::Read});
-          effects.push_back({schedule::ComputeEffectKind::Write});
-        })
         .Case<sim::SimEventSnapshotMaskOp>([&](auto) {
           // Signal stores can synchronously latch an occurrence, even before
           // the waiting process can run in its home region (1801-2018 9.7.3).
@@ -705,29 +1366,45 @@ SmallVector<ComputeEffect> collectDirectEffects(const FunctionInfo &info,
                          effects);
           }
         })
-        .Case<sim::SimCovergroupClockEventRegisterOp>([&](auto op) {
-          for (auto [watched, edge] :
-               llvm::zip(op.getPrimaries(), op.getEdges()))
-            appendEffect(info, schedule::ComputeEffectKind::Watch, watched,
-                         effects,
-                         getTriggerKind(static_cast<sim::EdgeKind>(edge)));
-          for (Value condition : op.getConditions())
-            appendEffect(info, schedule::ComputeEffectKind::Read, condition,
-                         effects);
+        // Only $dumpvars and $dumpports select signals. A checkpoint can
+        // inspect the entire live selection (21.7.1.2-4, 21.7.3.1-3).
+        .Case<sim::SimDumpAllOp, sim::SimDumpControlOp>(
+            [&](auto op) { llvm::append_range(effects, bindings.dumpVars); })
+        .Case<sim::SimDumpPortsControlOp>([&](auto op) {
+          // Limit and flush use only session state and buffered bytes
+          // (21.7.3.4-5).
+          if (op.getAction() != sim::DumpPortsAction::Flush &&
+              op.getAction() != sim::DumpPortsAction::Limit)
+            llvm::append_range(effects, bindings.dumpPorts);
         })
-        .Case<sim::SimCovergroupBlockEventFireOp>([&](auto) {
-          // Each covergroup with this block event samples its coverpoints
-          // here, before the process goes on (IEEE 1800-2023 19.3, 19.5).
-          // Which of them exist is known only at run time.
-          effects.push_back({schedule::ComputeEffectKind::Read});
-          effects.push_back({schedule::ComputeEffectKind::Write});
+        .Case<sim::SimMonitorControlOp>([&](auto op) {
+          // Only $monitoron can evaluate the most recent display list
+          // (21.2.3). With no registration there is no signal access.
+          if (!op.getEnabled())
+            return;
+          if (bindings.unknownMonitor)
+            return appendDeclaredEffects(op, effects);
+          llvm::append_range(calls, bindings.monitors);
         })
-        .Case<sim::SimSuspendObserveOp>([&](auto op) {
+        .Case<sim::SimCovergroupFormalReadOp>([&](auto op) {
+          auto found = bindings.formalMayAlias.find(op.getFormalId());
+          if (found == bindings.formalMayAlias.end() || found->second)
+            appendDeclaredEffects(op, effects);
+        })
+        // A primary is an expression. Any change to a dependency can
+        // produce the requested edge of that expression (9.4.2, 19.3).
+        .Case<sim::SimSuspendObserveOp,
+              sim::SimCovergroupClockEventRegisterOp>([&](auto op) {
           for (Value observerValue : op.getPrimaries()) {
             auto binding =
                 observerValue.getDefiningOp<sim::SimObserverBindOp>();
-            if (!binding)
+            if (!binding) {
+              effects.push_back({schedule::ComputeEffectKind::Watch,
+                                 {},
+                                 schedule::ComputeTriggerKind::Change});
+              appendUnknown(effects);
               continue;
+            }
             for (Value dependency : binding.getDependencies())
               appendEffect(info, schedule::ComputeEffectKind::Watch, dependency,
                            effects,
@@ -738,8 +1415,10 @@ SmallVector<ComputeEffect> collectDirectEffects(const FunctionInfo &info,
           for (Value observerValue : op.getConditions()) {
             auto binding =
                 observerValue.getDefiningOp<sim::SimObserverBindOp>();
-            if (!binding)
+            if (!binding) {
+              appendUnknown(effects);
               continue;
+            }
             for (Value dependency : binding.getDependencies())
               appendEffect(info, schedule::ComputeEffectKind::Read, dependency,
                            effects);
@@ -763,30 +1442,22 @@ SmallVector<ComputeEffect> collectDirectEffects(const FunctionInfo &info,
           appendEffect(info, schedule::ComputeEffectKind::Read, op.getEvent(),
                        effects);
         })
-        .Default([&](Operation *op) {
-          if (!info.inExportClosure ||
-              isa<sim::SimFuncOp, sim::SimDPICallOp>(op) || isDirectCall(op))
-            return;
-          // A fork can execute design writes independently of the export
-          // activation. The export summary has no capture substitution for
-          // its descendants.
-          if (isa<sim::SimSpawnOp>(op)) {
-            effects.push_back({schedule::ComputeEffectKind::Write});
-            return;
-          }
-          // Conservatively inventory writes that have no specialized graph
-          // rule when they can be reached through a foreign call.
-          if (auto memory = dyn_cast<MemoryEffectOpInterface>(op)) {
-            SmallVector<MemoryEffects::EffectInstance> direct;
-            memory.getEffects(direct);
-            for (const auto &effect : direct)
-              if (isa<MemoryEffects::Write>(effect.getEffect()) &&
-                  isa<sim::StorageResource, sim::NetResource>(
-                      effect.getResource()))
-                appendEffect(info, schedule::ComputeEffectKind::Write,
-                             effect.getValue(), effects);
-          }
-        });
+        .Case<sim::SimCallOp, sim::SimClassDirectCallOp>([](Operation *) {
+          // appendCalls substitutes the actuals in the callee summaries.
+        })
+        .Case<sim::SimSpawnOp, sim::SimTaskCallOp,
+              sim::SimClassVirtualTaskCallOp, sim::SimClassVirtualCallOp>(
+            [&](Operation *) {
+              // Tasks and children have separate fragments. appendCalls joins
+              // virtual function bodies. The export closure only follows direct
+              // calls, so it cannot account for all the children they can
+              // start.
+              if (info.inExportClosure)
+                appendUnknown(effects);
+            })
+        // This also covers block-event sampling. Which covergroups run
+        // here is known only at run time (IEEE 1800-2023 19.3, 19.5).
+        .Default([&](Operation *op) { appendDeclaredEffects(op, effects); });
     auto recorded = MutableArrayRef(effects).drop_front(first);
     if (llvm::any_of(recorded, [](const ComputeEffect &effect) {
           return effect.kind == schedule::ComputeEffectKind::Watch;
@@ -794,20 +1465,22 @@ SmallVector<ComputeEffect> collectDirectEffects(const FunctionInfo &info,
       markEventEffects(recorded);
   };
   if (onlyBlock)
-    for (Operation &operation : *onlyBlock)
-      visit(&operation);
+    onlyBlock->walk(visit);
   else
-    info.getFunction().walk([&](Operation *operation) { visit(operation); });
+    info.getFunction().getBody().walk(visit);
   normalizeEffects(effects);
   return effects;
 }
 
 /// Rewrite a callee effect on formal `n` into the caller's own address space.
 /// With `wholeActual`, the effect reaches all that the actual refers to.
-ComputeEffect substituteEffect(const ComputeEffect &effect,
-                               const FunctionCall &call,
+ComputeEffect substituteEffect(ComputeEffect effect, const FunctionCall &call,
                                const FunctionInfo &caller,
                                bool wholeActual = false) {
+  // The monitor waits in its own process. Its inputs can be sampled
+  // synchronously by $monitoron without arming the caller (21.2.3).
+  if (call.monitor && effect.kind == schedule::ComputeEffectKind::Watch)
+    effect = {schedule::ComputeEffectKind::Read, effect.target};
   if (!effect.target.formal)
     return effect;
   // A site inside a shared zero-time function has one stable fragment ABI
@@ -943,13 +1616,13 @@ private:
 
 struct ProgramAnalysis {
   explicit ProgramAnalysis(sim::SimDesignOp design)
-      : design(design), classDispatch(design), connectivity(design),
-        descriptorProvenance(design) {}
+      : design(design), classDispatch(design), descriptorProvenance(design),
+        bindings(design) {}
 
   sim::SimDesignOp design;
   ::talos::analysis::ClassDispatchAnalysis classDispatch;
-  ::talos::analysis::NetConnectivityAnalysis connectivity;
   ::talos::analysis::HandleDataflowAnalysis descriptorProvenance;
+  DesignBindings bindings;
   SmallVector<FunctionInfo, 0> functions;
   llvm::StringMap<unsigned> functionIndex;
   DenseMap<Operation *, unsigned> indexForFunction;
@@ -1227,65 +1900,6 @@ struct ProgramAnalysis {
     return functions[indexForFunction.lookup(function.getOperation())];
   }
 
-  void expandConnectivity(SmallVectorImpl<ComputeEffect> &effects) const {
-    SmallVector<ComputeEffect> expanded;
-    DenseMap<std::pair<unsigned, unsigned>,
-             DenseSet<std::pair<uint64_t, uint64_t>>>
-        expandedComponents;
-    for (const ComputeEffect &effect : effects) {
-      if (effect.target.resource != schedule::ComputeResourceKind::Net ||
-          !effect.target.descriptor || effect.target.width == 0 ||
-          (effect.kind != schedule::ComputeEffectKind::Write &&
-           effect.kind != schedule::ComputeEffectKind::Drive)) {
-        expanded.push_back(effect);
-        continue;
-      }
-      // Expand publications, not subscriptions. A producer has to publish
-      // every logical descriptor in a connected component so the generated
-      // runtime transition ABI remains exact. A read or watch only needs the
-      // descriptor it names: every matching producer is expanded to that
-      // descriptor already. Expanding both sides makes a component with N
-      // port-connected clock consumers carry N effects in each consumer and
-      // turns summary construction quadratic without adding an edge. The
-      // component set also makes expansion idempotent when a callee summary
-      // already contains all producer aliases.
-      uint64_t begin = effect.target.dynamic ? 0 : effect.target.low;
-      uint64_t width =
-          effect.target.dynamic ? effect.target.rootWidth : effect.target.width;
-      for (uint64_t bit = 0; bit != width; ++bit) {
-        ::talos::analysis::NetBit source{*effect.target.descriptor,
-                                         begin + bit};
-        ArrayRef<::talos::analysis::NetBit> component =
-            connectivity.getComponent(source);
-        ::talos::analysis::NetBit canonical =
-            component.empty() ? source : component.front();
-        auto &seen =
-            expandedComponents[{static_cast<unsigned>(effect.kind),
-                                static_cast<unsigned>(effect.deferred)}];
-        if (!seen.insert({canonical.net, canonical.offset}).second)
-          continue;
-        if (component.empty())
-          component = ArrayRef(source);
-        for (::talos::analysis::NetBit member : component) {
-          std::optional<uint64_t> rootWidth =
-              connectivity.getNetWidth(member.net);
-          if (!rootWidth)
-            continue;
-          ComputeEffect alias = effect;
-          alias.target.descriptor = member.net;
-          alias.target.formal.reset();
-          alias.target.low = member.offset;
-          alias.target.width = 1;
-          alias.target.rootWidth = *rootWidth;
-          alias.target.dynamic = false;
-          expanded.push_back(alias);
-        }
-      }
-    }
-    effects.assign(expanded.begin(), expanded.end());
-    normalizeEffects(effects);
-  }
-
 private:
   using DispatchKey = std::tuple<StringRef, uint64_t, uint64_t>;
   static DispatchKey getDispatchKey(sim::SimClassVirtualCallOp call) {
@@ -1364,6 +1978,21 @@ resolvePendingTargets(sim::SimDesignOp design,
   return resolved;
 }
 
+/// The observers that execute at an event, including the sample itself
+/// (IEEE 1800-2023 9.4.2.3, 19.3, 19.5). Binding an evaluator only captures
+/// its arguments. Attribute its effects to the operation that uses it.
+void collectEventBindings(Operation *op,
+                          SmallVectorImpl<sim::SimObserverBindOp> &bindings) {
+  if (!isa<sim::SimSuspendObserveOp, sim::SimSuspendClockSetOp,
+           sim::SimCovergroupClockEventRegisterOp>(op))
+    return;
+  llvm::SmallPtrSet<Operation *, 4> seen;
+  for (Value operand : op->getOperands())
+    if (auto binding = operand.getDefiningOp<sim::SimObserverBindOp>())
+      if (seen.insert(binding).second)
+        bindings.push_back(binding);
+}
+
 /// Append what an observer's evaluation does, as the waiting process sees it.
 void appendEvaluation(const ProgramAnalysis &analysis,
                       sim::SimObserverBindOp binding,
@@ -1398,7 +2027,7 @@ SmallVector<unsigned> getCallees(const ProgramAnalysis &analysis,
 /// Summarize one node of the call graph from the summaries of its callees.
 /// Calls within its own recursive component may do anything. Return whether
 /// the summary changed.
-bool summarize(ProgramAnalysis &analysis, unsigned node,
+bool summarize(ProgramAnalysis &analysis, unsigned node, bool recursive,
                llvm::function_ref<bool(unsigned)> isMember,
                ArrayRef<SmallVector<unsigned>> directSpawns) {
   SmallVector<ComputeEffect> effects;
@@ -1415,8 +2044,12 @@ bool summarize(ProgramAnalysis &analysis, unsigned node,
       llvm::append_range(spawns, analysis.functions[target].spawns);
     }
   } else {
-    const FunctionInfo &info = analysis.functions[node];
-    effects = info.baseEffects;
+    FunctionInfo &info = analysis.functions[node];
+    // Outside a recursive component the summary is built just once.
+    if (recursive)
+      effects = info.baseEffects;
+    else
+      effects = std::move(info.baseEffects);
     spawns = directSpawns[node];
     if (llvm::any_of(info.calls, [&](const FunctionCall &call) {
           std::optional<unsigned> callee = analysis.findCallee(call);
@@ -1437,7 +2070,7 @@ bool summarize(ProgramAnalysis &analysis, unsigned node,
         info.getFunction().getEntryKind() != sim::EntryKind::Function &&
         info.getFunction().getEntryKind() != sim::EntryKind::Observer;
     analysis.expandProceduralPathWrites(effects, expandFormals);
-    analysis.expandConnectivity(effects);
+    analysis.bindings.nets.expand(effects, info.getFunction());
   }
   normalizeEffects(effects);
   Summary &summary = analysis.getSummary(node);
@@ -1537,7 +2170,7 @@ void summarizeRecursion(ProgramAnalysis &analysis, ArrayRef<unsigned> members,
   }
 
   analysis.expandProceduralPathWrites(shared, /*expandFormals=*/false);
-  analysis.expandConnectivity(shared);
+  analysis.bindings.nets.expand(shared);
   normalizeEffects(shared);
   for (unsigned member : members) {
     SmallVector<ComputeEffect> effects = shared;
@@ -1600,15 +2233,9 @@ ProgramAnalysis analyzeProgram(sim::SimDesignOp design,
     FunctionInfo &info = analysis.functions[index];
     sim::SimFuncOp function = info.getFunction();
     info.inExportClosure = exportClosure.contains(function);
-    // One walk gathers each kind of operation in walk order. Observer
-    // bindings keep their kinds' order: waits, clock sets, power NBAs,
-    // snapshot registrations, then power NBA views.
-    SmallVector<sim::SimObserverBindOp> observeBindings, clockBindings,
-        powerBindings, snapshotBindings, viewBindings;
-    auto addBinding = [](SmallVectorImpl<sim::SimObserverBindOp> &bindings,
-                         Value observer) {
+    auto addBinding = [&](Value observer) {
       if (auto binding = observer.getDefiningOp<sim::SimObserverBindOp>())
-        bindings.push_back(binding);
+        info.observerBindings.push_back(binding);
     };
     function.walk([&](Operation *operation) {
       if (auto query = dyn_cast<sim::SimProcessEventPendingOp>(operation)) {
@@ -1618,40 +2245,26 @@ ProgramAnalysis analyzeProgram(sim::SimDesignOp design,
       } else if (std::optional<FunctionCall> call =
                      getFunctionCall(operation)) {
         info.calls.push_back(*call);
-      } else if (auto observe = dyn_cast<sim::SimSuspendObserveOp>(operation)) {
-        llvm::SetVector<Operation *> bindings;
-        for (Value observer : observe.getPrimaries())
-          if (auto binding = observer.getDefiningOp<sim::SimObserverBindOp>())
-            bindings.insert(binding);
-        for (Value observer : observe.getConditions())
-          if (auto binding = observer.getDefiningOp<sim::SimObserverBindOp>())
-            bindings.insert(binding);
-        for (Operation *binding : bindings)
-          observeBindings.push_back(cast<sim::SimObserverBindOp>(binding));
-      } else if (auto clocks = dyn_cast<sim::SimSuspendClockSetOp>(operation)) {
-        for (Value condition : clocks.getConditions())
-          addBinding(clockBindings, condition);
       } else if (auto update = dyn_cast<sim::SimPowerNBAOp>(operation)) {
-        addBinding(powerBindings, update.getGuard());
+        addBinding(update.getGuard());
       } else if (auto registration =
                      dyn_cast<sim::SimEventSnapshotRegisterOp>(operation)) {
         for (Value observer : registration.getPrimaries())
-          addBinding(snapshotBindings, observer);
+          addBinding(observer);
         for (Value observer : registration.getConditions())
-          addBinding(snapshotBindings, observer);
-        addBinding(snapshotBindings, registration.getSampler());
+          addBinding(observer);
+        addBinding(registration.getSampler());
       } else if (auto update = dyn_cast<sim::SimPowerNBAViewOp>(operation)) {
-        addBinding(viewBindings, update.getGuard());
+        addBinding(update.getGuard());
       } else if (auto reg =
                      dyn_cast<sim::SimProceduralPathRegisterOp>(operation)) {
         if (Value cond = reg.getCondition())
-          addBinding(viewBindings, cond);
+          addBinding(cond);
         info.proceduralPathRegs.push_back(reg);
+      } else {
+        collectEventBindings(operation, info.observerBindings);
       }
     });
-    for (auto *bindings : {&observeBindings, &clockBindings, &powerBindings,
-                           &snapshotBindings, &viewBindings})
-      llvm::append_range(info.observerBindings, *bindings);
     if (function.getBody().empty()) {
       // A declaration may touch anything.
       info.baseEffects = {{schedule::ComputeEffectKind::Read},
@@ -1661,8 +2274,9 @@ ProgramAnalysis analyzeProgram(sim::SimDesignOp design,
       info.provenance = std::move(solved.facts);
       info.nullHandles = std::move(solved.nullHandles);
       info.candidates = std::move(solved.candidates);
-      info.baseEffects = collectDirectEffects(info, nullptr, includeForces);
-      analysis.expandConnectivity(info.baseEffects);
+      info.baseEffects = collectDirectEffects(
+          info, analysis.bindings, info.calls, nullptr, includeForces);
+      analysis.bindings.nets.expand(info.baseEffects, function);
     }
   });
 
@@ -1677,6 +2291,12 @@ ProgramAnalysis analyzeProgram(sim::SimDesignOp design,
         analysis.hasUnknownProceduralPathStorage = true;
     }
 
+  if (!analysis.bindings.allDelays.empty()) {
+    analysis.bindings.shareDelayReads(design, analysis.functions);
+    for (auto &info : analysis.functions)
+      analysis.bindings.addDelayCalls(info.getFunction(), info.baseEffects,
+                                      info.calls);
+  }
   analysis.resolveDispatch();
   unsigned numNodes = analysis.getNumCallees();
   SmallVector<SmallVector<unsigned>> callsFrom(numNodes);
@@ -1785,7 +2405,8 @@ ProgramAnalysis analyzeProgram(sim::SimDesignOp design,
       do {
         changed = false;
         for (unsigned member : members)
-          changed |= summarize(analysis, member, isMember, directSpawns);
+          changed |=
+              summarize(analysis, member, recursive, isMember, directSpawns);
       } while (recursive && changed);
     }
 
@@ -1801,27 +2422,24 @@ ProgramAnalysis analyzeProgram(sim::SimDesignOp design,
 SmallVector<ComputeEffect>
 collectFragmentEffects(const ProgramAnalysis &analysis,
                        const FunctionInfo &info, Block &block) {
-  SmallVector<ComputeEffect> effects = collectDirectEffects(info, &block);
   SmallVector<FunctionCall> calls;
-  for (Operation &operation : block)
-    if (std::optional<FunctionCall> call = getFunctionCall(&operation))
+  SmallVector<ComputeEffect> effects =
+      collectDirectEffects(info, analysis.bindings, calls, &block);
+  SmallVector<sim::SimObserverBindOp> bindings;
+  block.walk([&](Operation *operation) {
+    if (std::optional<FunctionCall> call = getFunctionCall(operation))
       calls.push_back(*call);
-  analysis.appendCalls(calls, info, effects);
-  for (sim::SimSuspendObserveOp observe :
-       block.getOps<sim::SimSuspendObserveOp>()) {
-    llvm::SetVector<Operation *> bindings;
-    for (Value observer : observe.getPrimaries())
-      if (auto binding = observer.getDefiningOp<sim::SimObserverBindOp>())
-        bindings.insert(binding);
-    for (Value observer : observe.getConditions())
-      if (auto binding = observer.getDefiningOp<sim::SimObserverBindOp>())
-        bindings.insert(binding);
-    size_t first = effects.size();
-    for (Operation *operation : bindings)
-      appendEvaluation(analysis, cast<sim::SimObserverBindOp>(operation), info,
-                       effects);
-    markEventEffects(MutableArrayRef(effects).drop_front(first));
+    collectEventBindings(operation, bindings);
+  });
+  if (!analysis.bindings.allDelays.empty()) {
+    analysis.bindings.nets.expand(effects, info.getFunction());
+    analysis.bindings.addDelayCalls(info.getFunction(), effects, calls);
   }
+  analysis.appendCalls(calls, info, effects);
+  size_t first = effects.size();
+  for (sim::SimObserverBindOp binding : bindings)
+    appendEvaluation(analysis, binding, info, effects);
+  markEventEffects(MutableArrayRef(effects).drop_front(first));
   for (sim::SimProcessEventPendingOp query :
        block.getOps<sim::SimProcessEventPendingOp>()) {
     auto targets = info.pendingTargets.find(query);
@@ -1836,7 +2454,7 @@ collectFragmentEffects(const ProgramAnalysis &analysis,
       analysis.indexForFunction.lookup(info.getFunction().getOperation()),
       effects);
   analysis.expandProceduralPathWrites(effects, /*expandFormals=*/true);
-  analysis.expandConnectivity(effects);
+  analysis.bindings.nets.expand(effects, info.getFunction());
   normalizeEffects(effects);
   return effects;
 }
@@ -2187,6 +2805,7 @@ private:
   }
 
   LogicalResult buildFragments();
+  void sharePublications();
   void orderStartupSpawns();
   void buildControlEdges();
   void buildDataEdges();
@@ -2206,6 +2825,8 @@ private:
   SmallVector<schedule::ComputeEdgeAttr> edges;
   SmallVector<analysis::StartupPhase> startupPhases;
   EffectIndex watchedEffects;
+  SmallVector<std::pair<uint32_t, uint32_t>> sharedOrder;
+  SmallVector<uint32_t> publicationOwner;
   /// Process-order edges that close a loop already proven to terminate. They
   /// remain ordinary edges in the graph; only the control-loop classification
   /// skips them, exactly as an unrolled backedge would have been absent.
@@ -2239,6 +2860,70 @@ ComputeGraphBuilder::findCommit(ArrayRef<HandleFact> roots,
 /// sentinels, so the ABI stops two short of the type's range.
 constexpr uint64_t maxNodeId = std::numeric_limits<uint32_t>::max() - 2;
 
+/// Factor the publications of continuous drivers (4.9.1, 4.9.5).
+/// The last contributor in fragment order owns a component's resolution.
+/// Walk from last to first, stopping at an already owned component: all of
+/// its downstream publications are already represented. The earlier driver
+/// precedes the owner, which precedes the subscribed consumers. These are
+/// ordering edges only. Runtime resolution still publishes each actual
+/// change to the original subscriptions, including when the owner is idle.
+void ComputeGraphBuilder::sharePublications() {
+  const auto &nets = analysis.bindings.nets;
+  if (!nets.hasShared)
+    return;
+  constexpr uint32_t absent = UINT32_MAX;
+  publicationOwner.assign(nets.components.size(), absent);
+  // A component can be reached both directly and through a delay (28.16).
+  // Only the direct owner supplies active sensitivity edges. Visit each
+  // component once per timing, even if a delayed path feeds back.
+  SmallVector<uint32_t> deferredOwner(nets.components.size(), absent);
+  SmallVector<bool> read(nets.components.size());
+  for (Fragment &fragment : llvm::reverse(fragments)) {
+    SmallVector<std::pair<unsigned, bool>> pending;
+    SmallVector<unsigned> inputs;
+    for (const ComputeEffect &effect : fragment.effects)
+      if (nets.canShare(fragment.function, effect))
+        for (auto run : nets.overlapping(effect.target))
+          if (nets.components[run.component].shared)
+            pending.emplace_back(run.component, effect.deferred);
+    if (pending.empty())
+      continue;
+    while (!pending.empty()) {
+      auto [id, deferred] = pending.pop_back_val();
+      uint32_t &owner = deferred ? deferredOwner[id] : publicationOwner[id];
+      if (owner != absent) {
+        if (owner != fragment.id)
+          sharedOrder.emplace_back(fragment.id, owner);
+        continue;
+      }
+      owner = fragment.id;
+      const auto &component = nets.components[id];
+      for (const auto &member : component.members)
+        fragment.effects.push_back({schedule::ComputeEffectKind::Drive, member,
+                                    schedule::ComputeTriggerKind::None,
+                                    deferred});
+      if (component.resolved || component.netDelay)
+        inputs.push_back(id);
+      if (component.netDelay && !deferred)
+        pending.emplace_back(id, true);
+      for (auto channel : component.outputs)
+        pending.emplace_back(channel.output, deferred || channel.delayed);
+    }
+    // Inputs contribute reads only. Any writer of such an input reaches
+    // the same output, so its conflict is shared by all contributors.
+    while (!inputs.empty()) {
+      unsigned id = inputs.pop_back_val();
+      if (read[id])
+        continue;
+      read[id] = true;
+      for (const auto &member : nets.components[id].members)
+        fragment.effects.push_back({schedule::ComputeEffectKind::Read, member});
+      llvm::append_range(inputs, nets.components[id].inputs);
+    }
+    normalizeEffects(fragment.effects);
+  }
+}
+
 LogicalResult ComputeGraphBuilder::buildFragments() {
   uint64_t nextId = 0;
   for (const FunctionInfo &info : analysis.functions) {
@@ -2265,6 +2950,7 @@ LogicalResult ComputeGraphBuilder::buildFragments() {
       fragments.back().homeRegion = info.getFunction().getHomeRegion();
     }
   }
+  sharePublications();
   assignLanes(fragments, options.workers);
 
   // Every slice of one root descriptor commits through one node. Roots come
@@ -2287,6 +2973,8 @@ LogicalResult ComputeGraphBuilder::buildFragments() {
     info.getFunction().walk([&](Operation *operation) {
       if (auto nba = dyn_cast<sim::SimNBAEnqueueOp>(operation))
         addRoot(nbaRoots, info.provenance.lookup(nba.getDestination()));
+      else if (auto target = runtimeNBA(info, operation))
+        addRoot(nbaRoots, *target);
       else if (auto nba = dyn_cast<sim::SimPowerNBAOp>(operation)) {
         addRoot(nbaRoots, info.provenance.lookup(nba.getBacking()));
         addRoot(nbaRoots, info.provenance.lookup(nba.getVisible()));
@@ -2339,8 +3027,8 @@ void ComputeGraphBuilder::orderStartupSpawns() {
 
   // What each unit consumes and produces, keyed by the symbol a spawn names.
   struct Flow {
-    SmallVector<uint64_t> reads;
-    SmallVector<uint64_t> writes;
+    SmallVector<const HandleFact *> reads;
+    SmallVector<const ComputeEffect *> writes;
   };
   llvm::StringMap<Flow> flows;
   for (Fragment &fragment : fragments) {
@@ -2364,18 +3052,17 @@ void ComputeGraphBuilder::orderStartupSpawns() {
       continue;
     Flow &flow = flows[fragment.function.getSymName()];
     for (const ComputeEffect &effect : fragment.effects) {
-      HandleFact provenance = getRootProvenance(effect.target);
-      if (!provenance.descriptor)
+      if (!effect.target.descriptor)
         continue;
       switch (effect.kind) {
       case schedule::ComputeEffectKind::Read:
       case schedule::ComputeEffectKind::Watch:
-        flow.reads.push_back(*provenance.descriptor);
+        flow.reads.push_back(&effect.target);
         break;
       case schedule::ComputeEffectKind::Write:
       case schedule::ComputeEffectKind::Drive:
         if (isActiveProducer(effect))
-          flow.writes.push_back(*provenance.descriptor);
+          flow.writes.push_back(&effect);
         break;
       default:
         break;
@@ -2390,27 +3077,53 @@ void ComputeGraphBuilder::orderStartupSpawns() {
   if (spawns.size() < 2)
     return;
 
-  // Who writes each descriptor, so a consumer finds its producers by looking
-  // up what it reads instead of asking every other spawn.
-  DenseMap<uint64_t, SmallVector<unsigned>> producersOf;
-  for (auto [index, spawn] : llvm::enumerate(spawns))
-    for (uint64_t descriptor : flows[spawn.getCallee()].writes)
-      producersOf[descriptor].push_back(static_cast<unsigned>(index));
-
-  // Edge count into each spawn from the producers of what it reads. Kahn's
-  // algorithm over that count, taking the earliest ready spawn each time, is
-  // the original order wherever the flow does not constrain it.
-  SmallVector<unsigned> waiting(spawns.size(), 0);
-  SmallVector<SmallVector<unsigned>> consumers(spawns.size());
-  for (auto [consumer, spawn] : llvm::enumerate(spawns)) {
-    DenseSet<unsigned> seen;
-    for (uint64_t descriptor : flows[spawn.getCallee()].reads)
-      for (unsigned producer : producersOf.lookup(descriptor)) {
-        if (producer == consumer || !seen.insert(producer).second)
-          continue;
-        consumers[producer].push_back(static_cast<unsigned>(consumer));
-        ++waiting[consumer];
+  // Descriptor numbers are local to a resource. Independent lanes of a
+  // vector are independent at startup too. Group identical publications:
+  // N pass controls can each read and drive the same resolved range.
+  struct Publication {
+    SmallVector<unsigned, 1> writers, readers;
+    unsigned remaining = 0;
+  };
+  SmallVector<Publication> publications;
+  SmallVector<SmallVector<unsigned>> outputs(spawns.size());
+  std::map<HandleFact, unsigned, decltype(&provenanceLess)> ranges(
+      &provenanceLess);
+  EffectIndex producers;
+  for (auto [index, spawn] : llvm::enumerate(spawns)) {
+    for (const ComputeEffect *write : flows[spawn.getCallee()].writes) {
+      auto [it, first] = ranges.try_emplace(write->target, publications.size());
+      unsigned id = it->second;
+      if (first) {
+        producers.add(id, *write);
+        publications.emplace_back();
       }
+      Publication &publication = publications[id];
+      if (!publication.writers.empty() && publication.writers.back() == index)
+        continue;
+      publication.writers.push_back(index);
+      ++publication.remaining;
+      outputs[index].push_back(id);
+    }
+  }
+  producers.sortRanges();
+
+  // Kahn's algorithm counts ranges still awaiting another producer.
+  // Taking the earliest ready spawn preserves order where unconstrained.
+  SmallVector<unsigned> waiting(spawns.size(), 0);
+  for (unsigned consumer = 0; consumer != spawns.size(); ++consumer) {
+    auto spawn = spawns[consumer];
+    for (const HandleFact *read : flows[spawn.getCallee()].reads)
+      producers.forEachAlias(*read, [&](IndexedEffect producer) {
+        auto &publication = publications[producer.owner];
+        if ((publication.remaining == 1 &&
+             publication.writers.front() == consumer) ||
+            (!publication.readers.empty() &&
+             publication.readers.back() == consumer) ||
+            !provenancesAlias(*read, producer.effect->target))
+          return;
+        publication.readers.push_back(consumer);
+        ++waiting[consumer];
+      });
   }
 
   std::priority_queue<unsigned, std::vector<unsigned>, std::greater<unsigned>>
@@ -2435,9 +3148,24 @@ void ComputeGraphBuilder::orderStartupSpawns() {
       continue;
     placed[next] = true;
     order.push_back(next);
-    for (unsigned consumer : consumers[next])
-      if (--waiting[consumer] == 0 && !placed[consumer])
-        ready.push(consumer);
+    for (unsigned id : outputs[next]) {
+      auto &publication = publications[id];
+      if (--publication.remaining > 1)
+        continue;
+      // No writer waits for itself. The last writer can proceed as soon
+      // as every other writer has run. All other readers need the last one
+      // too. Each reader list is visited at most twice.
+      auto last = llvm::find_if(publication.writers, [&](unsigned writer) {
+        return !placed[writer];
+      });
+      for (unsigned reader : publication.readers) {
+        if (placed[reader] ||
+            (last != publication.writers.end() && reader != *last))
+          continue;
+        if (--waiting[reader] == 0)
+          ready.push(reader);
+      }
+    }
   }
   if (llvm::is_sorted(order))
     return;
@@ -2557,17 +3285,43 @@ void ComputeGraphBuilder::buildDataEdges() {
     for (const ComputeEffect &effect : fragments[fragment].effects)
       if (effect.kind == schedule::ComputeEffectKind::Watch)
         watchedEffects.add(fragment, effect);
+  watchedEffects.sortRanges();
+
+  // A shared publication has a single set of sensitivity edges, even for
+  // many drivers of the very same terminal. Keep direct edges for any part
+  // of a range that is not covered by another contributor.
+  const auto &nets = analysis.bindings.nets;
+  auto covered = [&](Fragment &fragment, const ComputeEffect &effect) {
+    if (!nets.hasShared || !nets.canShare(fragment.function, effect))
+      return false;
+    uint64_t low = effect.target.low;
+    for (auto run : nets.overlapping(effect.target)) {
+      auto owner = publicationOwner[run.component];
+      if (run.low > low || owner == UINT32_MAX || owner == fragment.id)
+        return false;
+      low = run.end;
+    }
+    return low >= effect.target.low + effect.target.width;
+  };
+  ComputeEffect mergedConflict{schedule::ComputeEffectKind::Write};
+  for (auto [from, to] : sharedOrder)
+    addEdge(from, to, schedule::ComputeEdgeKind::Conflict,
+            effectAttr(mergedConflict));
 
   // Static producers directly activate matching sensitivity consumers.
   for (Fragment &producer : fragments)
     for (const ComputeEffect &produced : producer.effects) {
-      if (!isActiveProducer(produced))
+      if (!isActiveProducer(produced) || covered(producer, produced))
         continue;
       const bool triggersEvent =
           produced.kind == schedule::ComputeEffectKind::Trigger;
+      const bool unknown =
+          produced.target.resource == schedule::ComputeResourceKind::Unknown;
       watchedEffects.forEachAlias(produced.target, [&](IndexedEffect consumed) {
-        if (triggersEvent !=
-            (consumed.effect->trigger == schedule::ComputeTriggerKind::Event))
+        // An unknown effect can be a change as well as a trigger.
+        if (!unknown &&
+            triggersEvent != (consumed.effect->trigger ==
+                              schedule::ComputeTriggerKind::Event))
           return;
         Fragment &consumer = fragments[consumed.owner];
         // A procedural event control is not waiting while its body executes
@@ -2672,6 +3426,11 @@ void ComputeGraphBuilder::buildDataEdges() {
       std::swap(lhs, rhs);
     conflictParent[rhs] = lhs;
   };
+  for (auto [from, to] : sharedOrder) {
+    unsigned a = controlGroupForFragment[from], b = controlGroupForFragment[to];
+    participatesInConflict[a] = participatesInConflict[b] = true;
+    uniteConflicts(a, b);
+  }
   // The fragments of one function in one group conflict with the same others,
   // so they are compared together, as one actor. Actors with equal effects are
   // compared once: in a class library most processes call methods that reach
@@ -2710,13 +3469,44 @@ void ComputeGraphBuilder::buildDataEdges() {
     actorsByEffects[std::move(effects)].push_back(
         {function, static_cast<sim::EventRegion>(region), group});
   }
-  EffectIndex activeEffects;
+  // Only producers can conflict with a reader. Indexing the readers too
+  // would compare every pair of loads of the same MOS source.
+  EffectIndex producers;
+  // Once two different functions in the same region drive the same range,
+  // they conflict with one another and at least one conflicts with every
+  // other user, including each additional writer. Those writers still
+  // query the index below. This avoids a clique of N pass-switch controls.
+  struct Writers {
+    Operation *first = nullptr;
+    bool multiple = false;
+  };
+  DenseMap<std::tuple<unsigned, uint64_t, uint64_t, uint64_t>, Writers>
+      netWriters;
   SmallVector<ArrayRef<Actor>> actorSets;
   for (const auto &[effects, actors] : actorsByEffects) {
-    for (const ComputeEffect &effect : effects)
-      activeEffects.add(actorSets.size(), effect);
+    for (const ComputeEffect &effect : effects) {
+      if (!isActiveProducer(effect))
+        continue;
+      const auto &target = effect.target;
+      if (actors.size() == 1 &&
+          target.resource == schedule::ComputeResourceKind::Net &&
+          target.descriptor && !target.dynamic && target.width) {
+        const Actor &actor = actors.front();
+        auto &writers =
+            netWriters[{static_cast<unsigned>(actor.homeRegion),
+                        *target.descriptor, target.low, target.width}];
+        if (writers.multiple)
+          continue;
+        if (!writers.first)
+          writers.first = actor.function;
+        else if (actor.function != writers.first)
+          writers.multiple = true;
+      }
+      producers.add(actorSets.size(), effect);
+    }
     actorSets.push_back(actors);
   }
+  producers.sortRanges();
   auto recordConflicts = [&](ArrayRef<Actor> lhs, ArrayRef<Actor> rhs) {
     for (const Actor &left : lhs)
       for (const Actor &right : rhs) {
@@ -2733,8 +3523,8 @@ void ComputeGraphBuilder::buildDataEdges() {
   unsigned current = 0;
   for (const auto &entry : actorsByEffects) {
     for (const ComputeEffect &left : entry.first)
-      activeEffects.forEachAlias(left.target, [&](IndexedEffect right) {
-        if (right.owner < current || compared[right.owner] == current ||
+      producers.forEachAlias(left.target, [&](IndexedEffect right) {
+        if (compared[right.owner] == current ||
             !activeEffectsConflict(left, *right.effect))
           return;
         compared[right.owner] = current;
@@ -2746,7 +3536,6 @@ void ComputeGraphBuilder::buildDataEdges() {
   for (unsigned group = 0; group != controlGroups.size(); ++group)
     if (participatesInConflict[group])
       conflictSets[findConflictRoot(group)].push_back(group);
-  ComputeEffect mergedConflict{schedule::ComputeEffectKind::Write};
   for (auto &[root, groups] : conflictSets) {
     (void)root;
     llvm::sort(groups, [&](unsigned lhs, unsigned rhs) {
@@ -2797,15 +3586,28 @@ void ComputeGraphBuilder::buildDataEdges() {
       uint32_t id = ids[index];
       const bool deferredEvent =
           activate == schedule::ComputeEdgeKind::DeferredActivate;
-      watchedEffects.forEachAlias(
-          root, [&, root = root](IndexedEffect consumed) {
-            if (deferredEvent != (consumed.effect->trigger ==
-                                  schedule::ComputeTriggerKind::Event))
-              return;
-            if (provenancesAlias(consumed.effect->target, root))
-              addEdge(id, fragments[consumed.owner].id, activate,
-                      effectAttr(*consumed.effect));
-          });
+      auto wake = [&](const HandleFact &target) {
+        watchedEffects.forEachAlias(target, [&](IndexedEffect consumed) {
+          if (deferredEvent !=
+              (consumed.effect->trigger == schedule::ComputeTriggerKind::Event))
+            return;
+          if (provenancesAlias(consumed.effect->target, target))
+            addEdge(id, fragments[consumed.owner].id, activate,
+                    effectAttr(*consumed.effect));
+        });
+      };
+      if (root.resource != schedule::ComputeResourceKind::Net) {
+        wake(root);
+        continue;
+      }
+      // A driver NBA has one commit site. Resolution at that site can
+      // wake waiters throughout the component (4.9.4-5, 28.16).
+      SmallVector<ComputeEffect> publications{
+          {schedule::ComputeEffectKind::Drive, root}};
+      analysis.bindings.nets.expand(publications);
+      for (const auto &effect : publications)
+        if (isActiveProducer(effect))
+          wake(effect.target);
     }
   }
   normalizeEdges(edges);
@@ -2871,6 +3673,12 @@ LogicalResult ComputeGraphBuilder::buildSites(ComputeGraphResult &result) {
         result.nbaSites[operation] = schedule::NBASiteAttr::get(
             design.getContext(), site, nbaCommitIds[*commit], storage,
             delayedTiming);
+      }
+      if (auto target = runtimeNBA(info, operation)) {
+        auto commit = findCommit(nbaRoots, getRootProvenance(*target));
+        if (!commit)
+          return operation->emitOpError("has no generated commit node");
+        nbaFrontierSites[*commit].push_back(nbaSite++);
       }
       if (auto nba = dyn_cast<sim::SimPowerNBAOp>(operation)) {
         // IEEE 1801-2018 9.7.3: these two destinations commit through
@@ -3112,9 +3920,15 @@ FailureOr<ComputeGraphResult> ComputeGraphBuilder::derive() {
   if (uint64_t(fragments.size()) + startupPhases.size() > maxNodeId + 1)
     return design.emitOpError(
         "startup scheduling exceeds the 32-bit node range");
-  buildDataEdges();
   if (failed(buildSites(result)))
     return failure();
+  // Sites are the last users of SSA handles. Retain only the published
+  // summaries while indexing subscriptions and conflicts.
+  for (const FunctionInfo &info : analysis.functions)
+    result.effectSummaries[info.getFunction().getOperation()] =
+        getEffectArrayAttr(builder, info.effects);
+  analysis.functions = SmallVector<FunctionInfo, 0>();
+  buildDataEdges();
 
   SmallVector<Attribute> nodes;
   DenseMap<Operation *, SmallVector<int64_t>> functionFragments;
@@ -3153,14 +3967,10 @@ FailureOr<ComputeGraphResult> ComputeGraphBuilder::derive() {
         builder.getDenseI64ArrayAttr(eventSites[index]),
         effectAttr({schedule::ComputeEffectKind::Trigger, root,
                     schedule::ComputeTriggerKind::None, true})));
-  for (const FunctionInfo &info : analysis.functions) {
-    result.effectSummaries[info.getFunction().getOperation()] =
-        getEffectArrayAttr(builder, info.effects);
-    result.fragmentAbis[info.getFunction().getOperation()] =
-        schedule::FragmentABIAttr::get(
-            design.getContext(), schedule::metadata::schemaVersion,
-            builder.getDenseI64ArrayAttr(
-                functionFragments[info.getFunction().getOperation()]));
+  for (auto &entry : result.effectSummaries) {
+    result.fragmentAbis[entry.first] = schedule::FragmentABIAttr::get(
+        design.getContext(), schedule::metadata::schemaVersion,
+        builder.getDenseI64ArrayAttr(functionFragments[entry.first]));
   }
 
   FailureOr<ArrayAttr> regions = buildRegions();

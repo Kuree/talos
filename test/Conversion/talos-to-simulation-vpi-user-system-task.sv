@@ -42,9 +42,12 @@
 
 // 9.2.2.2.1: "The arguments of the task calls are added to the sensitivity
 // list" of an always_comb. The call publishes no frame: nothing it names is
-// automatic.
+// automatic. The application can read and write arbitrary signals in
+// addition to the arguments that determine sensitivity.
 // CHECK-LABEL: simulation.func private @unit_0(
-// CHECK-SAME: effect_summary = [#schedule.effect<effect = watch, {{.*}} descriptor = 0, {{.*}}>, #schedule.effect<effect = watch, {{.*}} descriptor = 1,
+// CHECK-SAME: effect_summary = [#schedule.effect<effect = read, resource = unknown, target = unknown,
+// CHECK-SAME: #schedule.effect<effect = write, resource = unknown, target = unknown,
+// CHECK-SAME: #schedule.effect<effect = watch, {{.*}} descriptor = 0, {{.*}}>, #schedule.effect<effect = watch, {{.*}} descriptor = 1,
 // CHECK-NOT: simulation.vpi.frame
 // CHECK: simulation.vpi.user_system_task %arg0 slot 0
 // CHECK-NEXT: simulation.termination.requested
@@ -80,7 +83,9 @@
 // 9.4.2.2: the variables "in subroutine calls" join the implicit event list
 // of @*, so the call's argument b wakes the process.
 // CHECK-LABEL: simulation.func private @unit_4(
-// CHECK-SAME: effect_summary = [#schedule.effect<effect = watch, {{.*}} descriptor = 1, {{.*}} trigger = change>]
+// CHECK-SAME: effect_summary = [#schedule.effect<effect = read, resource = unknown, target = unknown,
+// CHECK-SAME: #schedule.effect<effect = write, resource = unknown, target = unknown,
+// CHECK-SAME: #schedule.effect<effect = watch, {{.*}} descriptor = 1, {{.*}} trigger = change>]
 // CHECK: simulation.suspend.change %arg1
 // CHECK: simulation.vpi.user_system_task %arg0 slot
 

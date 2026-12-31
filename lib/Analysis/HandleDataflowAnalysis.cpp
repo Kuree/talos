@@ -28,7 +28,7 @@ namespace {
 schedule::ComputeResourceKind resourceKind(Type type) {
   // An argument for a formal passed by reference is a variable, a class
   // property or an element of an array, never a net (IEEE 1800-2023 13.5.2).
-  if (isa<sim::RefType, sim::ArgumentRefType>(type))
+  if (isa<sim::RefType, sim::ArgumentRefType, sim::ReferencePathType>(type))
     return schedule::ComputeResourceKind::Storage;
   if (isa<sim::NetType, sim::DriverType>(type))
     return schedule::ComputeResourceKind::Net;
@@ -548,15 +548,19 @@ public:
         // (IEEE 1800-2023 13.5.2): the erased handle names the same bits. It
         // proves no address for lowering.
         .Case<sim::SimArgumentRefFromRefOp, sim::SimArgumentRefRetypeOp,
-              sim::SimArgumentRefFromPathOp>([&](auto) {
-          ReferenceValue value = operands.front()->getValue();
+              sim::SimArgumentRefFromPathOp,
+              sim::SimCovergroupTypeOptionReferenceOp>([&](Operation *op) {
+          // A type option also carries the context before its static field.
+          unsigned index = isa<sim::SimCovergroupTypeOptionReferenceOp>(op);
+          ReferenceValue value = operands[index]->getValue();
           if (!value.initialized)
             return;
           value.proof = {};
           put(value);
         })
-        // A class property lives in its object, not in a design root.
-        .Case<sim::SimArgumentRefFromManagedOp>([&](auto) {
+        // Class properties and instance options live in their objects.
+        .Case<sim::SimArgumentRefFromManagedOp,
+              sim::SimCovergroupOptionReferenceOp>([&](auto) {
           ReferenceValue value = ReferenceValue::unknown();
           value.target.resource = schedule::ComputeResourceKind::Object;
           put(value);

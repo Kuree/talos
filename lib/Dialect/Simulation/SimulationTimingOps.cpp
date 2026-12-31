@@ -1474,6 +1474,24 @@ static LogicalResult verifyOutputItems(Operation *operation, ValueRange items,
   return success();
 }
 
+void SimMonitorControlOp::getEffects(
+    SmallVectorImpl<MemoryEffects::EffectInstance> &effects) {
+  // $monitoroff just disables reporting. $monitoron also evaluates the
+  // current argument list, which can call arbitrary code (21.2.3).
+  effects.emplace_back(MemoryEffects::Write::get(), SchedulerResource::get());
+  if (!getEnabled())
+    return;
+  effects.emplace_back(MemoryEffects::Read::get(), SchedulerResource::get());
+  SideEffects::Resource *resources[] = {
+      StorageResource::get(),  NetResource::get(),     ProcessResource::get(),
+      HeapResource::get(),     IOResource::get(),      RNGResource::get(),
+      CoverageResource::get(), ExternalResource::get()};
+  for (auto *resource : resources) {
+    effects.emplace_back(MemoryEffects::Read::get(), resource);
+    effects.emplace_back(MemoryEffects::Write::get(), resource);
+  }
+}
+
 LogicalResult SimDisplayOp::verify() {
   return verifyOutputItems(*this, getItems(), getItemFlags(), getDefaultRadix(),
                            getTimeMultiplierAttr(), false);

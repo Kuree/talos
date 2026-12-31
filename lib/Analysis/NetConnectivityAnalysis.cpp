@@ -5,6 +5,7 @@
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Dialect/Simulation/SimulationContextCache.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
+#include "talos/Dialect/Simulation/SimulationSwitches.h"
 
 #include "llvm/ADT/DenseSet.h"
 
@@ -310,13 +311,21 @@ DenseSet<uint64_t> getIsolatedPartitionedDriverNets(sim::SimDesignOp design) {
   return getIsolatedWireDriverTopology(design)->partitionedDriverNets;
 }
 
-NetConnectivityAnalysis::NetConnectivityAnalysis(sim::SimDesignOp design) {
+NetConnectivityAnalysis::NetConnectivityAnalysis(sim::SimDesignOp design,
+                                                 bool includeSwitches) {
   DenseSet<uint64_t> connectedNets;
-  for (Operation &operation : design.getBody().front())
-    if (auto connection = dyn_cast<sim::SimNetConnectDeclOp>(operation)) {
-      connectedNets.insert(connection.getLhsNetId());
-      connectedNets.insert(connection.getRhsNetId());
-    }
+  auto forEachConnection = [&](auto visit) {
+    for (auto port : design.getOps<sim::SimNetConnectDeclOp>())
+      visit(port, port.getRhsDominates());
+    if (includeSwitches)
+      for (auto pass : design.getOps<sim::SimPassSwitchDeclOp>())
+        if (!sim::isDirectedSwitch(pass))
+          visit(pass, std::nullopt);
+  };
+  forEachConnection([&](auto connection, std::optional<bool>) {
+    connectedNets.insert(connection.getLhsNetId());
+    connectedNets.insert(connection.getRhsNetId());
+  });
 
   uint64_t total = 0;
   for (Operation &operation : design.getBody().front()) {
@@ -351,11 +360,10 @@ NetConnectivityAnalysis::NetConnectivityAnalysis(sim::SimDesignOp design) {
   };
   SmallVector<DirectedConnection> directedConnections;
   DenseMap<uint64_t, NetBit> connectedByFlat;
-  for (Operation &operation : design.getBody().front()) {
-    auto connection = dyn_cast<sim::SimNetConnectDeclOp>(operation);
-    if (!connection || !netBases.count(connection.getLhsNetId()) ||
+  forEachConnection([&](auto connection, std::optional<bool> rhsDominates) {
+    if (!netBases.count(connection.getLhsNetId()) ||
         !netBases.count(connection.getRhsNetId()))
-      continue;
+      return;
     for (uint64_t index = 0; index != connection.getWidth(); ++index) {
       uint64_t lhs = netBases.lookup(connection.getLhsNetId()) +
                      connection.getLhsOffset() + index;
@@ -368,13 +376,13 @@ NetConnectivityAnalysis::NetConnectivityAnalysis(sim::SimDesignOp design) {
           NetBit{connection.getLhsNetId(), connection.getLhsOffset() + index});
       connectedByFlat.try_emplace(rhs,
                                   NetBit{connection.getRhsNetId(), rhsOffset});
-      directedConnections.push_back({lhs, rhs, connection.getRhsDominates()});
+      directedConnections.push_back({lhs, rhs, rhsDominates});
       uint64_t lhsRoot = find(lhs);
       uint64_t rhsRoot = find(rhs);
       if (lhsRoot != rhsRoot)
         parents[std::max(lhsRoot, rhsRoot)] = std::min(lhsRoot, rhsRoot);
     }
-  }
+  });
   for (const auto &[flat, bit] : connectedByFlat) {
     components[find(flat)].push_back(bit);
     connectedBits.push_back(bit);
@@ -411,11 +419,11 @@ NetConnectivityAnalysis::NetConnectivityAnalysis(sim::SimDesignOp design) {
       dominance[root] = {NetDominanceKind::Incomplete, members.front()};
       continue;
     }
-    SmallVector<uint64_t> sinks;
+    SmallVector<NetBit> sinks;
     for (NetBit member : members) {
       uint64_t flat = netBases.lookup(member.net) + member.offset;
       if (!outgoing.count(flat))
-        sinks.push_back(flat);
+        sinks.push_back(member);
     }
     DenseMap<uint64_t, uint64_t> incomingCount;
     SmallVector<uint64_t> pending;
@@ -443,12 +451,7 @@ NetConnectivityAnalysis::NetConnectivityAnalysis(sim::SimDesignOp design) {
       dominance[root] = {NetDominanceKind::Ambiguous, members.front()};
       continue;
     }
-    for (uint64_t sink : sinks)
-      for (NetBit member : members)
-        if (netBases.lookup(member.net) + member.offset == sink) {
-          dominatingBits[root].push_back(member);
-          break;
-        }
+    dominatingBits[root] = std::move(sinks);
     if (dominatingBits[root].size() == 1)
       dominance[root] = {NetDominanceKind::Unique,
                          dominatingBits[root].front()};

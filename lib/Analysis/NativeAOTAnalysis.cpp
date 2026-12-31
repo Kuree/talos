@@ -26,8 +26,10 @@
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Matchers.h"
+#include "mlir/IR/RegionGraphTraits.h"
 
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/SCCIterator.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/StringMap.h"
@@ -2420,6 +2422,13 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
       rejectPlan("pending signal events require runtime calendar ordering",
                  operation);
     } else if (isa<sim::SimSchedulerCohortOp>(operation)) {
+      // Only the runtime activation consults an exchange snapshot. Its
+      // evaluator resets the count instead (dropExchangeFilters), and the
+      // coordinator's snapshots live within a single Active drain (4.4.2).
+      auto actor = operation->getParentOfType<sim::SimFuncOp>();
+      if (schedule::has<schedule::Field::ExchangeState>(operation) && actor &&
+          actor.getEntryKind() == sim::EntryKind::AlwaysComb)
+        continue;
       // IEEE 1801-2018 6.50/9.7 needs actual region boundaries. The closed
       // generated clock loop can advance time and commit NBAs without
       // entering that runtime protocol. Keep native coroutines until a
@@ -3323,8 +3332,49 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
   // (10.3, 15.5.3). None of that work runs on ordinary clock edges.
   uint64_t loopCost = result.totalGraphCost -
                       (result.periodicClockCandidate ? eventWatchCost : 0);
+  // A periodic loop can pay for itself even if setup dominates the IR.
+  // Initial procedures run once (9.2.1). Count their loops but exclude
+  // acyclic blocks and the root initializer from the steady-state estimate.
+  // This affects profitability only, never which actors the plan may own.
+  bool mostlyNative = result.nativeGraphCost > loopCost / 2;
+  // Discount startup only when the periodic plan can share its calendar.
+  // A delay requiring a separate Inactive drain (4.4.2.3) prevents that.
+  if (!mostlyNative && result.periodicClockCandidate && result.eligible &&
+      llvm::none_of(restricted, [&](Operation *op) {
+        auto delay = dyn_cast<sim::SimSuspendDelayOp>(op);
+        return delay && classifyDelay(delay, result).unshared;
+      })) {
+    uint64_t total = loopCost, admitted = result.nativeGraphCost;
+    for (auto function : functions) {
+      if (function.isExternal() ||
+          (function != root &&
+           function.getEntryKind() != sim::EntryKind::Initial))
+        continue;
+      // loopCost leaves out an event-only reader already.
+      if (eventWatchers.contains(function) &&
+          !result.actorSlots.contains(function))
+        continue;
+      auto excluded = result.bytecodeFragments.find(function);
+      for (auto scc = llvm::scc_begin(&function.getBody()); !scc.isAtEnd();
+           ++scc) {
+        if (scc.hasCycle())
+          continue;
+        Block *block = scc->front();
+        auto fragment = fragmentsByBlock.find(block);
+        if (fragment == fragmentsByBlock.end())
+          continue;
+        uint64_t cost = std::max<uint64_t>(fragment->second.getCost(), 1);
+        total -= cost;
+        if (result.actorSlots.contains(function) &&
+            (excluded == result.bytecodeFragments.end() ||
+             !llvm::is_contained(excluded->second, block)))
+          admitted -= cost;
+      }
+    }
+    mostlyNative = admitted > total / 2;
+  }
   result.aotCostEffective =
-      result.eligible && result.nativeGraphCost > loopCost / 2 &&
+      result.eligible && mostlyNative &&
       (result.fullyEligible ||
        ((result.periodicClockCandidate || largeClocklessIsland) &&
         llvm::all_of(result.runtimeOwnedFanoutActors, keepsPlan) &&
@@ -3349,7 +3399,7 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
       result.designBlockers.push_back({"path-delay-publication", nullptr});
     if (!result.periodicClockCandidate && !largeClocklessIsland)
       result.designBlockers.push_back({"no-clock-process", nullptr});
-    if (result.nativeGraphCost <= loopCost / 2)
+    if (!mostlyNative)
       result.designBlockers.push_back({"mostly-runtime-design", nullptr});
   }
   return result;

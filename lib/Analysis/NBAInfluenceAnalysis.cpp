@@ -5,6 +5,7 @@
 #include "talos/Analysis/HandleDataflowAnalysis.h"
 #include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
+#include "talos/Dialect/Simulation/SimulationSwitches.h"
 #include "llvm/ADT/SetVector.h"
 
 using namespace mlir;
@@ -85,9 +86,7 @@ NBAInfluenceAnalysis::NBAInfluenceAnalysis(sim::SimDesignOp design,
   bool dumpsState =
       design
           .walk([](Operation *op) {
-            return isa<sim::SimDumpVarsOp, sim::SimDumpAllOp,
-                       sim::SimDumpControlOp, sim::SimDumpFlushOp,
-                       sim::SimDumpPortsOp, sim::SimDumpPortsControlOp>(op)
+            return isa<sim::SimDumpVarsOp, sim::SimDumpPortsOp>(op)
                        ? WalkResult::interrupt()
                        : WalkResult::advance();
           })
@@ -101,7 +100,7 @@ NBAInfluenceAnalysis::NBAInfluenceAnalysis(sim::SimDesignOp design,
     seeds.insert(found->second);
   }
   bool resolved = true;
-  sim::forEachDesignOp(design, [&](sim::SimNetConnectDeclOp connection) {
+  auto connect = [&](auto connection, bool directed) {
     Operation *lhs =
         declarations.lookup({Resource::Net, connection.getLhsNetId()});
     Operation *rhs =
@@ -110,11 +109,16 @@ NBAInfluenceAnalysis::NBAInfluenceAnalysis(sim::SimDesignOp design,
       resolved = false;
       return;
     }
-    // Root-wide may-alias closure; even a directed/partial connection is
-    // conservatively bidirectional until a range-sensitive proof is available.
-    dependencies[lhs].push_back(rhs);
+    // An observer of the output can see the source. Only ports and
+    // bidirectional switches also conduct the other way (4.9.5, 28.7-9).
+    if (!directed)
+      dependencies[lhs].push_back(rhs);
     dependencies[rhs].push_back(lhs);
-  });
+  };
+  for (auto port : design.getOps<sim::SimNetConnectDeclOp>())
+    connect(port, false);
+  for (auto pass : design.getOps<sim::SimPassSwitchDeclOp>())
+    connect(pass, sim::isDirectedSwitch(pass));
   HandleDataflowAnalysis provenance(design);
   FormalEffectResolver formals(design, provenance);
   SymbolTable symbols(design);

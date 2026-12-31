@@ -67,20 +67,14 @@ public:
     };
     if (!isMemoryEffectFree(op) || op->getNumRegions())
       return full();
-    // A constant selection of a two-state value is a shift and a truncation.
-    APInt shift;
-    const bool constantShift =
-        isa<arith::ShRUIOp>(op) &&
-        matchPattern(op->getOperand(1), m_ConstantInt(&shift)) &&
-        shift.ult(shift.getBitWidth());
     // Only explicit bitwise operations have a partial demand transfer. All
     // other users conservatively retain their full four-state semantics.
-    bool supported = isa<sim::SimLogicExtractOp, sim::SimLogicConcatOp,
-                         sim::SimLogicInsertOp, sim::SimLogicResizeOp,
-                         sim::SimLogicFromBitsOp, sim::SimLogicToBitsOp,
-                         sim::SimPackedFlattenOp, sim::SimPackedUnflattenOp,
-                         arith::TruncIOp, SelectLikeOpInterface>(op) ||
-                     constantShift;
+    bool supported = isa<
+        sim::SimLogicExtractOp, sim::SimLogicConcatOp, sim::SimLogicInsertOp,
+        sim::SimLogicResizeOp, sim::SimLogicFromBitsOp, sim::SimLogicToBitsOp,
+        sim::SimPackedFlattenOp, sim::SimPackedUnflattenOp,
+        sim::SimLogicShiftOp, arith::TruncIOp, arith::ExtUIOp, arith::ExtSIOp,
+        arith::ShRUIOp, arith::ShRSIOp, SelectLikeOpInterface>(op);
     if (auto extract = dyn_cast<sim::SimAggregateExtractOp>(op))
       supported = isa<sim::PackedArrayType, sim::PackedStructType>(
           extract.getInput().getType());
@@ -103,7 +97,41 @@ public:
       propagateIfChanged(operands[index],
                          operands[index]->meet(Demand{{bits}}));
     };
-    if (auto extract = dyn_cast<sim::SimAggregateExtractOp>(op)) {
+    // Wider values have no mask in this analysis. Never interpret the
+    // placeholder width as a truncation.
+    if (sim::getPackedWidth(op->getResult(0).getType()) != mask.getBitWidth())
+      return full();
+    if (isa<arith::ShRUIOp, arith::ShRSIOp, sim::SimLogicShiftOp>(op)) {
+      APInt amount;
+      Value rhs = op->getOperand(1);
+      if (auto constant = rhs.getDefiningOp<sim::SimLogicConstantOp>()) {
+        if (!constant.getUnknown().isZero())
+          return full();
+        amount = constant.getValue();
+      } else if (!matchPattern(rhs, m_ConstantInt(&amount)))
+        return full();
+      auto shift = dyn_cast<sim::SimLogicShiftOp>(op);
+      if ((shift && shift.getKind() == sim::ShiftKind::Left) ||
+          amount.uge(mask.getBitWidth()))
+        return full();
+      // Arithmetic right shift replicates the sign bit (11.4.10).
+      unsigned n = amount.getZExtValue();
+      APInt input = mask.shl(n);
+      if ((isa<arith::ShRSIOp>(op) ||
+           (shift && shift.getKind() == sim::ShiftKind::RightArith)) &&
+          n && !mask.lshr(mask.getBitWidth() - n).isZero())
+        input.setSignBit();
+      put(0, input);
+      setToExitState(operands[1]);
+    } else if (isa<arith::TruncIOp, arith::ExtSIOp, arith::ExtUIOp>(op)) {
+      unsigned width = bitWidth(op->getOperand(0));
+      if (sim::getPackedWidth(op->getOperand(0).getType()) != width)
+        return full();
+      APInt input = mask.zextOrTrunc(width);
+      if (isa<arith::ExtSIOp>(op) && !mask.lshr(width).isZero())
+        input.setSignBit();
+      put(0, input);
+    } else if (auto extract = dyn_cast<sim::SimAggregateExtractOp>(op)) {
       // Packed element ordinals follow the declared shape, not host byte
       // offsets (IEEE 1800-2023 7.2.1, 7.4.1). Undemanded bits, including
       // undriven Z padding, are not observed by an element extraction.
@@ -140,11 +168,6 @@ public:
       input.clearBits(low, low + width);
       put(0, input);
       put(1, mask.extractBits(width, low));
-    } else if (isa<arith::TruncIOp>(op)) {
-      put(0, mask.zext(bitWidth(op->getOperand(0))));
-    } else if (constantShift) {
-      put(0, mask.shl(shift.getZExtValue()));
-      setToExitState(operands[1]);
     } else if (auto select = dyn_cast<SelectLikeOpInterface>(op)) {
       // Every demanded result bit demands the same bit in both alternatives.
       // The predicate stays fully observed, including when it selects Z.

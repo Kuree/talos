@@ -7,8 +7,9 @@
 //===----------------------------------------------------------------------===//
 //
 // MLIR 23.1.6's GreedyPatternRewriteDriver.cpp with llvm-project commit
-// 2c6c3a3c3a59 (#225814), under our function names. Keep it free of other
-// changes; GreedyRewrite.h says when it can go.
+// 2c6c3a3c3a59 (#225814), under our function names. The driver takes a
+// caller-owned PatternApplicator so the pass can reuse its cost model.
+// Keep the rewrite algorithm in sync with MLIR. See GreedyRewrite.h.
 //
 //===----------------------------------------------------------------------===//
 
@@ -429,7 +430,7 @@ private:
 class GreedyPatternRewriteDriver : public RewriterBase::Listener {
 protected:
   explicit GreedyPatternRewriteDriver(MLIRContext *ctx,
-                                      const FrozenRewritePatternSet &patterns,
+                                      PatternApplicator &matcher,
                                       const GreedyRewriteConfig &config);
 
   /// Add the given operation to the worklist.
@@ -516,7 +517,7 @@ private:
 #endif
 
   /// The low-level pattern applicator.
-  PatternApplicator matcher;
+  PatternApplicator &matcher;
 
 #if MLIR_ENABLE_EXPENSIVE_PATTERN_API_CHECKS
   ExpensiveChecks expensiveChecks;
@@ -732,10 +733,10 @@ void ReachabilityListener::notifyOperationErased(Operation *op) {
 }
 
 GreedyPatternRewriteDriver::GreedyPatternRewriteDriver(
-    MLIRContext *ctx, const FrozenRewritePatternSet &patterns,
+    MLIRContext *ctx, PatternApplicator &matcher,
     const GreedyRewriteConfig &config)
     : rewriter(ctx), config(config),
-      reachabilityListener(this, config.getScope()), matcher(patterns)
+      reachabilityListener(this, config.getScope()), matcher(matcher)
 #if MLIR_ENABLE_EXPENSIVE_PATTERN_API_CHECKS
       // clang-format off
       , expensiveChecks(
@@ -745,9 +746,6 @@ GreedyPatternRewriteDriver::GreedyPatternRewriteDriver(
 // clang-format on
 #endif // MLIR_ENABLE_EXPENSIVE_PATTERN_API_CHECKS
 {
-  // Apply a simple cost model based solely on pattern benefit.
-  matcher.applyDefaultCostModel();
-
   // Set up listener.
 #if MLIR_ENABLE_EXPENSIVE_PATTERN_API_CHECKS
   // Chain notifications through the debug handler, reachability listener, and
@@ -1118,7 +1116,7 @@ namespace {
 class RegionPatternRewriteDriver : public GreedyPatternRewriteDriver {
 public:
   explicit RegionPatternRewriteDriver(MLIRContext *ctx,
-                                      const FrozenRewritePatternSet &patterns,
+                                      PatternApplicator &matcher,
                                       const GreedyRewriteConfig &config,
                                       Region &regions);
 
@@ -1133,9 +1131,9 @@ private:
 } // namespace
 
 RegionPatternRewriteDriver::RegionPatternRewriteDriver(
-    MLIRContext *ctx, const FrozenRewritePatternSet &patterns,
+    MLIRContext *ctx, PatternApplicator &matcher,
     const GreedyRewriteConfig &config, Region &region)
-    : GreedyPatternRewriteDriver(ctx, patterns, config), region(region) {
+    : GreedyPatternRewriteDriver(ctx, matcher, config), region(region) {
   // Populate strict mode ops.
   if (config.getStrictness() != GreedyRewriteStrictness::AnyOp) {
     region.walk([&](Operation *op) { strictModeFilteredOps.insert(op); });
@@ -1268,6 +1266,15 @@ LogicalResult RegionPatternRewriteDriver::simplify(bool *changed) && {
 LogicalResult talos::applyReachablePatternsGreedily(
     Region &region, const FrozenRewritePatternSet &patterns,
     GreedyRewriteConfig config, bool *changed) {
+  PatternApplicator matcher(patterns);
+  matcher.applyDefaultCostModel();
+  return applyReachablePatternsGreedily(region, matcher, config, changed);
+}
+
+LogicalResult talos::applyReachablePatternsGreedily(Region &region,
+                                                    PatternApplicator &matcher,
+                                                    GreedyRewriteConfig config,
+                                                    bool *changed) {
   // The top-level operation must be known to be isolated from above to
   // prevent performing canonicalizations on operations defined at or above
   // the region containing 'op'.
@@ -1285,7 +1292,7 @@ LogicalResult talos::applyReachablePatternsGreedily(
 #endif // MLIR_ENABLE_EXPENSIVE_PATTERN_API_CHECKS
 
   // Start the pattern driver.
-  RegionPatternRewriteDriver driver(region.getContext(), patterns, config,
+  RegionPatternRewriteDriver driver(region.getContext(), matcher, config,
                                     region);
   LogicalResult converged = std::move(driver).simplify(changed);
   if (failed(converged))
@@ -1319,7 +1326,7 @@ namespace {
 class MultiOpPatternRewriteDriver : public GreedyPatternRewriteDriver {
 public:
   explicit MultiOpPatternRewriteDriver(
-      MLIRContext *ctx, const FrozenRewritePatternSet &patterns,
+      MLIRContext *ctx, PatternApplicator &matcher,
       const GreedyRewriteConfig &config, ArrayRef<Operation *> ops,
       llvm::SmallDenseSet<Operation *, 4> *survivingOps = nullptr);
 
@@ -1341,10 +1348,10 @@ private:
 } // namespace
 
 MultiOpPatternRewriteDriver::MultiOpPatternRewriteDriver(
-    MLIRContext *ctx, const FrozenRewritePatternSet &patterns,
+    MLIRContext *ctx, PatternApplicator &matcher,
     const GreedyRewriteConfig &config, ArrayRef<Operation *> ops,
     llvm::SmallDenseSet<Operation *, 4> *survivingOps)
-    : GreedyPatternRewriteDriver(ctx, patterns, config),
+    : GreedyPatternRewriteDriver(ctx, matcher, config),
       survivingOps(survivingOps) {
   if (config.getStrictness() != GreedyRewriteStrictness::AnyOp)
     strictModeFilteredOps.insert_range(ops);
@@ -1432,9 +1439,10 @@ LogicalResult talos::applyReachableOpPatternsGreedily(
 
   // Start the pattern driver.
   llvm::SmallDenseSet<Operation *, 4> surviving;
-  MultiOpPatternRewriteDriver driver(ops.front()->getContext(), patterns,
-                                     config, ops,
-                                     allErased ? &surviving : nullptr);
+  PatternApplicator matcher(patterns);
+  matcher.applyDefaultCostModel();
+  MultiOpPatternRewriteDriver driver(ops.front()->getContext(), matcher, config,
+                                     ops, allErased ? &surviving : nullptr);
   LogicalResult converged = std::move(driver).simplify(ops, changed);
   if (allErased)
     *allErased = surviving.empty();

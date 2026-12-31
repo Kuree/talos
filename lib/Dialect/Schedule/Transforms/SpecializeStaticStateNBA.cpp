@@ -126,6 +126,15 @@ void TalosSimSpecializeStaticStateNBAPass::runOnOperation() {
     else
       unknownDelayedNBARoot = true;
   });
+  // The delay of a module path has the same effect (30.4, 30.5).
+  design.walk([&](sim::SimRefStoreInertialPathOp store) {
+    if (!store.getNonblocking())
+      return;
+    if (auto descriptor = resolveStorageRoot(store.getReference()))
+      delayedNBARoots.insert(*descriptor);
+    else
+      unknownDelayedNBARoot = true;
+  });
 
   llvm::SmallDenseSet<uint64_t, 16> stateEligible;
   // Roots that hold a managed handle (a string, container or class object),

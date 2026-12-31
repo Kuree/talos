@@ -8,6 +8,7 @@
 #include "talos/Analysis/PeriodicClock.h"
 #include "talos/Analysis/SimulationScheduleAnalysis.h"
 #include "talos/Dialect/Schedule/ScheduleEnums.h"
+#include "talos/Dialect/Simulation/SimulationSwitches.h"
 
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/IR/Matchers.h"
@@ -426,8 +427,8 @@ private:
 
 /// Adds the nets that change without a drive of theirs at that time: those with
 /// a delay of their own, which SDF or VPI may replace when it is zero, or with
-/// a charge that decays (IEEE 1800-2023 28.16), and the terminals of switches,
-/// which follow the other terminal and the control (28.8, 28.9). What is
+/// a charge that decays (IEEE 1800-2023 28.16), and switch outputs, which
+/// follow the input and the control (28.7-9). What is
 /// connected to them changes with them.
 void addNetsThatChangeUnwritten(sim::SimDesignOp design,
                                 DenseSet<uint64_t> &roots) {
@@ -436,8 +437,11 @@ void addNetsThatChangeUnwritten(sim::SimDesignOp design,
     if (auto delays = net.getPropagationDelays())
       if (llvm::any_of(*delays, [](int64_t delay) { return delay != -1; }))
         nets.push_back(net.getId());
-  for (auto pass : design.getOps<sim::SimPassSwitchDeclOp>())
-    llvm::append_values(nets, pass.getLhsNetId(), pass.getRhsNetId());
+  for (auto pass : design.getOps<sim::SimPassSwitchDeclOp>()) {
+    nets.push_back(pass.getLhsNetId());
+    if (!sim::isDirectedSwitch(pass))
+      nets.push_back(pass.getRhsNetId());
+  }
   if (nets.empty())
     return;
   NetConnectivityAnalysis connectivity(design);
@@ -447,14 +451,21 @@ void addNetsThatChangeUnwritten(sim::SimDesignOp design,
                      .value_or(anyRoot));
   };
   DenseSet<uint64_t> seen;
+  DenseSet<std::pair<uint64_t, uint64_t>> visited;
   for (uint64_t net : nets) {
     if (!seen.insert(net).second)
       continue;
     add(net);
     for (uint64_t bit = 0, width = connectivity.getNetWidth(net).value_or(0);
-         bit != width; ++bit)
-      for (NetBit member : connectivity.getComponent({net, bit}))
-        add(member.net);
+         bit != width; ++bit) {
+      auto aliases = connectivity.getComponent({net, bit});
+      if (aliases.empty())
+        continue;
+      NetBit root = aliases.front();
+      if (visited.insert({root.net, root.offset}).second)
+        for (NetBit member : aliases)
+          add(member.net);
+    }
   }
 }
 

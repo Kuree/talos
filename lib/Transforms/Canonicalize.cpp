@@ -1,5 +1,6 @@
 //===- Canonicalize.cpp - Canonicalize reachable operations ---------------===//
 
+#include "mlir/Rewrite/PatternApplicator.h"
 #include "talos/Transforms/GreedyRewrite.h"
 #include "talos/Transforms/Passes.h"
 
@@ -13,8 +14,12 @@ namespace {
 struct TalosCanonicalizePass final
     : impl::TalosCanonicalizePassBase<TalosCanonicalizePass> {
   using TalosCanonicalizePassBase::TalosCanonicalizePassBase;
+  TalosCanonicalizePass() = default;
+  TalosCanonicalizePass(const TalosCanonicalizePass &other)
+      : TalosCanonicalizePassBase(other), patterns(other.patterns) {}
 
   LogicalResult initialize(MLIRContext *context) override {
+    matcher.reset();
     RewritePatternSet owning(context);
     for (Dialect *dialect : context->getLoadedDialects())
       dialect->getCanonicalizationPatterns(owning);
@@ -30,10 +35,23 @@ struct TalosCanonicalizePass final
         GreedySimplifyRegionLevel::Normal);
     // Canonicalization is best-effort, so an unconverged rewrite is no
     // failure.
-    (void)applyReachablePatternsGreedily(getOperation(), *patterns, config);
+    // Each pass clone handles many functions. Sort the same patterns only
+    // once per worker. Keep the worklist and reachability local to the
+    // region and give PDL bytecode its own mutable state as before.
+    if (patterns->getPDLByteCode()) {
+      (void)applyReachablePatternsGreedily(getOperation(), *patterns, config);
+      return;
+    }
+    if (!matcher) {
+      matcher = std::make_unique<PatternApplicator>(*patterns);
+      matcher->applyDefaultCostModel();
+    }
+    for (Region &region : getOperation()->getRegions())
+      (void)applyReachablePatternsGreedily(region, *matcher, config);
   }
 
   std::shared_ptr<const FrozenRewritePatternSet> patterns;
+  std::unique_ptr<PatternApplicator> matcher;
 };
 } // namespace
 } // namespace talos

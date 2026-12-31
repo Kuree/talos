@@ -449,6 +449,10 @@ FailureOr<SmallVector<std::string>> materializeNativeRankedGroups(
       (plan.writableVPI && !plan.guardSubscriberActors))
     return executors;
   const SymbolTable promotionSymbols(module);
+  DenseSet<unsigned> filtered;
+  for (const auto &cycle : plan.exchangeCycles)
+    for (const auto &filter : cycle.filters)
+      filtered.insert(plan.fragments[filter.owner].bit);
   llvm::StringMap<sim::SimFuncOp> functions;
   ::talos::detail::walkNativeFunctions<sim::SimFuncOp>(
       module, [&](sim::SimFuncOp function) {
@@ -708,15 +712,25 @@ FailureOr<SmallVector<std::string>> materializeNativeRankedGroups(
           ingressBranch.setBranchWeights(ArrayRef<int32_t>{active, inactive});
       }
       builder.setInsertionPointToStart(execute);
-      // Consume before execution. Later members may republish this owner;
-      // that backward work must survive the sweep (LRM 4.4--4.7). Self-reading
-      // sources are excluded by the activation certificate.
-      updateEvalReadyWord(builder, loc, schedule::ReadySet::Ingress,
-                          readyLayout, owner / 64, bit, /*clear=*/true);
       bool twoState =
           !node->twoStateBody.empty() && !plan.twoStateExecutors[owner].empty();
-      if (twoState && plan.alwaysKnownOwners.test(owner)) {
-        rawCall(node->twoStateBody, owner);
+      bool known = twoState && plan.alwaysKnownOwners.test(owner);
+      // A filtered block writes none of its watched bits (9.2.2.2.1).
+      // Its single raw call cannot wake itself, so consume its bit beside
+      // its publications to the same word. Later members can wake it
+      // again (4.7, 9.4.2). Keep the shared consume before a domain test.
+      bool consumeLast = (!twoState || known) && !node->clocked &&
+                         !node->repeatable && filtered.contains(owner);
+      if (consumeLast) {
+        if (!known)
+          markCanonicalNBA(owner);
+        rawCall(known ? node->twoStateBody : node->body, owner);
+      }
+      updateEvalReadyWord(builder, loc, schedule::ReadySet::Ingress,
+                          readyLayout, owner / 64, bit, /*clear=*/true);
+      if (known || consumeLast) {
+        if (!consumeLast)
+          rawCall(node->twoStateBody, owner);
         cf::BranchOp::create(builder, loc, next);
         builder.setInsertionPointToStart(next);
         continue;

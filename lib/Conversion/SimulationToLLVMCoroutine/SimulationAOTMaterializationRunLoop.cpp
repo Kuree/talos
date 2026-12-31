@@ -16,6 +16,7 @@
 #include "SimulationEvalNBAQueue.h"
 #include "SimulationEvalReadySet.h"
 #include "SimulationToLLVMCoroutinePrivate.h"
+#include "talos/Analysis/GraphAlgorithms.h"
 #include "talos/Conversion/SimulationToLLVMCoroutine.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
@@ -28,6 +29,7 @@
 
 #include "talos/Conversion/RuntimeToLLVM.h"
 #include "talos/Runtime/Runtime.h"
+#include "talos/Runtime/StableHandle.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
@@ -2691,6 +2693,105 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
   return success();
 }
 
+/// The owners whose processes can wake each other in a cycle with a process that
+/// has an exchange filter. An owner that also runs other processes settles
+/// nothing itself.
+static SmallVector<NativeExchangeCycle> collectExchangeCycles(
+    schedule::ComputeGraphAttr graph, const NativeStateLayout &layout,
+    ArrayRef<talos_rt_native_merged_fragment> owners,
+    ArrayRef<APInt> subsumed) {
+  SmallVector<NativeExchangeCycle> cycles;
+  if (layout.exchangeStates.empty())
+    return cycles;
+  // The static state that `effect` names, or null.
+  auto boundOf = [&](schedule::ComputeEffectAttr effect)
+      -> const NativeStateLayout::Bound * {
+    bool net = effect.getResource() == schedule::ComputeResourceKind::Net;
+    if ((!net &&
+         effect.getResource() != schedule::ComputeResourceKind::Storage) ||
+        effect.getTarget() != schedule::ComputeTargetKind::Descriptor)
+      return nullptr;
+    const auto &handles = net ? layout.nets : layout.storage;
+    auto handle = handles.find(effect.getDescriptor());
+    talos_rt_stable_handle_v1 decoded{};
+    if (handle == handles.end() ||
+        !talos_rt_stable_handle_decode(handle->second, &decoded) ||
+        decoded.kind != TALOS_RT_STABLE_HANDLE_STATIC || decoded.offset)
+      return nullptr;
+    return layout.findBound(decoded.id);
+  };
+  DenseMap<uint32_t, StringAttr> functions;
+  llvm::MapVector<StringAttr, SmallVector<schedule::ComputeEffectAttr>> effects;
+  for (Attribute node : graph.getNodes()) {
+    auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(node);
+    if (!fragment)
+      continue;
+    StringAttr name = fragment.getFunction().getAttr();
+    functions[fragment.getId()] = name;
+    llvm::append_range(
+        effects[name],
+        fragment.getEffects().getAsRange<schedule::ComputeEffectAttr>());
+  }
+  DenseSet<StringAttr> filtered;
+  for (auto &[name, list] : effects)
+    if (llvm::any_of(list, [&](auto effect) {
+          auto *bound = boundOf(effect);
+          return bound && layout.exchangeStates.contains(bound->handleID);
+        }))
+      filtered.insert(name);
+  if (filtered.empty())
+    return cycles;
+  // The position of a function in `effects` names it in the graph of wakes.
+  DenseMap<StringAttr, unsigned> numberOf;
+  SmallVector<unsigned> numbers;
+  for (auto &[name, list] : effects) {
+    numberOf[name] = numbers.size();
+    numbers.push_back(numbers.size());
+  }
+  DenseMap<unsigned, SmallVector<unsigned>> wakes;
+  for (auto edge : graph.getEdges().getAsRange<schedule::ComputeEdgeAttr>()) {
+    StringAttr from = functions.lookup(edge.getSource()),
+               to = functions.lookup(edge.getTarget());
+    if (from && to && edge.getKind() == schedule::ComputeEdgeKind::Sensitivity)
+      wakes[numberOf.lookup(from)].push_back(numberOf.lookup(to));
+  }
+  SmallVector<unsigned> componentOf(numbers.size());
+  for (auto [index, component] :
+       llvm::enumerate(analysis::computeStronglyConnectedComponents<unsigned>(
+           numbers, wakes)))
+    for (unsigned number : component)
+      componentOf[number] = index;
+  llvm::MapVector<unsigned, NativeExchangeCycle> byComponent;
+  for (auto [owner, record] : llvm::enumerate(owners)) {
+    StringAttr name = functions.lookup(record.continuation);
+    if (!name)
+      continue;
+    NativeExchangeCycle &cycle = byComponent[componentOf[numberOf.lookup(name)]];
+    cycle.owners.push_back(owner);
+    if (!filtered.contains(name) || !subsumed[owner].isZero())
+      continue;
+    NativeExchangeCycle::Filter filter{unsigned(owner), {}};
+    for (schedule::ComputeEffectAttr effect : effects[name]) {
+      if (effect.getEffect() != schedule::ComputeEffectKind::Watch)
+        continue;
+      auto *bound = boundOf(effect);
+      if (!bound || layout.exchangeStates.contains(bound->handleID) ||
+          effect.getLow() >= bound->width)
+        continue;
+      uint64_t width =
+          std::min<uint64_t>(effect.getWidth() ? effect.getWidth() : UINT64_MAX,
+                             bound->width - effect.getLow());
+      filter.ranges.push_back(
+          {bound->offset + effect.getLow(), width, bound->fourState});
+    }
+    cycle.filters.push_back(std::move(filter));
+  }
+  for (auto &[component, cycle] : byComponent)
+    if (!cycle.filters.empty() && cycle.owners.size() > 1)
+      cycles.push_back(std::move(cycle));
+  return cycles;
+}
+
 LogicalResult NativeEvalPlanBuilder::planCoordinatorAndEmitDispatch() {
   // Keep the exceptional unknown-NBA drain out of coordinators that are
   // intentionally inlined into run_until. Otherwise each promoted variant
@@ -2757,6 +2858,10 @@ LogicalResult NativeEvalPlanBuilder::planCoordinatorAndEmitDispatch() {
       hasOrderedNBA};
   coordinatorPlan.firstDeferredBit = firstDeferredBit;
   coordinatorPlan.handoffPredecessorMasks = handoffPredecessorMasks;
+  const SmallVector<NativeExchangeCycle> exchangeCycles =
+      collectExchangeCycles(resolved->exchangeGraph, stateLayout,
+                            mergedFragments, ownerSubsumptionMasks);
+  coordinatorPlan.exchangeCycles = exchangeCycles;
   coordinatorPlan.publishingNBACommit = needsPublishingNBACommit();
   coordinatorPlan.publishesToVPI = vpi.allowsRead();
   SmallVector<SmallVector<uint32_t>> ownerGuardInputs;

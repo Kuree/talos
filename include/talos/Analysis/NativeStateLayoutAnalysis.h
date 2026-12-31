@@ -102,6 +102,8 @@ struct NativeStateLayoutAnalysis {
   IsolatedWireDriverTopology::SparseRanges isolatedSparseDriverRanges;
   IsolatedWireDriverTopology::SparseRanges connectedExclusiveDriverRanges;
   llvm::DenseMap<uint64_t, uint64_t> storageOffsets;
+  /// The static handle IDs of the storages with schedule Field::ExchangeState.
+  llvm::DenseSet<uint32_t> exchangeStates;
   llvm::DenseMap<uint64_t, uint64_t> netOffsets;
   llvm::DenseMap<uint64_t, uint64_t> driverOffsets;
   mlir::SmallVector<Bound> bounds;

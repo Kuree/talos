@@ -475,7 +475,16 @@ collectRankedNodes(ModuleOp module, const ResolvedNativeEvalPlan &plan,
     // always_comb excludes written expressions from sensitivity (IEEE 1800
     // 9.2.2.2.1). A read-before-write process cannot be iterated as algebraic
     // feedback, so overlapping read/write ranges keep their existing executor.
+    // The private state of an exchange filter is no feedback: the filter lets a
+    // run pass only if its inputs and thus its outputs are the last ones.
+    auto dropFilterState = [&](SmallVectorImpl<Range> &ranges) {
+      llvm::erase_if(ranges, [&](const Range &range) {
+        return stateLayout.exchangeStates.contains(range.state);
+      });
+    };
     if (safe) {
+      dropFilterState(node.reads);
+      dropFilterState(node.writes);
       normalizeRanges(node.reads);
       normalizeRanges(node.writes);
       safe = !overlap(node.reads, node.writes);
@@ -610,6 +619,8 @@ collectRankedNodes(ModuleOp module, const ResolvedNativeEvalPlan &plan,
         node.writes.clear();
         node.opaqueReads = node.opaqueWrites = false;
       }
+      dropFilterState(node.reads);
+      dropFilterState(node.writes);
       normalizeRanges(node.reads);
       normalizeRanges(node.writes);
       nodes.push_back(std::move(node));
@@ -1237,12 +1248,43 @@ NativeActivationInputs collectNativeActivationInputs(sim::SimDesignOp design,
     llvm::errs() << "talos repeatable activations: " << result.repeatable.size()
                  << '\n';
   SmallVector<sim::SimFuncOp, 0> requests;
+  DenseSet<uint64_t> countdowns;
+  for (auto storage : design.getOps<sim::SimStorageDeclOp>())
+    if (schedule::has<schedule::Field::ExchangeCountdown>(storage))
+      countdowns.insert(storage.getId());
   for (const auto &[owner, effects] : effectsByOwner) {
     if (!changeOwners.contains(owner) || result.liveIns.contains(owner) ||
         !needsProof(effects))
       continue;
-    if (auto function = symbols.lookup<sim::SimFuncOp>(owner.getValue()))
-      requests.push_back(function);
+    auto function = symbols.lookup<sim::SimFuncOp>(owner.getValue());
+    if (!function)
+      continue;
+    // An exchange filter runs on resumption only. The evaluator executes
+    // the original body on both paths, with the coordinator settling any
+    // exchange (4.7, 9.4.2). Use that body's reaching stores for ranking,
+    // so a load following a default is not an input. Keep every source
+    // watch and the original ready predicate: this proves no repeatability.
+    if (!countdowns.empty() && llvm::any_of(effects, [&](auto effect) {
+          return effect.getEffect() == schedule::ComputeEffectKind::Read &&
+                 effect.getResource() ==
+                     schedule::ComputeResourceKind::Storage &&
+                 effect.getTarget() ==
+                     schedule::ComputeTargetKind::Descriptor &&
+                 countdowns.contains(effect.getDescriptor());
+        })) {
+      auto ref = schedule::get<schedule::Field::EvalBody>(function);
+      if (auto body = ref ? symbols.lookup<sim::SimFuncOp>(ref.getValue())
+                          : sim::SimFuncOp{}) {
+        analysis::ActivationMemoryAnalysis memory(
+            body, handles, 65536,
+            analysis::ActivationMemoryAnalysis::DependencyMode::ReachingValues);
+        if (memory.isValid() && memory.hasCompleteWrites()) {
+          record(owner, memory);
+          continue;
+        }
+      }
+    }
+    requests.push_back(function);
   }
   struct Facts {
     analysis::ActivationMemoryAnalysis::Ranges liveIns, mayWrites;
@@ -1427,7 +1469,9 @@ resolveNativeEvalPlan(ModuleOp module,
                       bool hasLanguageOverride, NativeRankTrial *trial) {
   ResolvedNativeEvalPlan result;
   result.rankTrial = trial;
-  if (!staticFanoutPlan.exact)
+  result.exchangeGraph = computeGraph;
+  if (!staticFanoutPlan.exact ||
+      (!computeGraph && !stateLayout.exchangeStates.empty()))
     return result;
   result.fanoutEntries.assign(staticFanoutPlan.entries.begin(),
                               staticFanoutPlan.entries.end());

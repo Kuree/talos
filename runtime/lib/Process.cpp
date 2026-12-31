@@ -6303,7 +6303,14 @@ idleCurrentSlotResult(talos_rt_context *context,
   if (context->signalDiagnosticsEnabled)
     ++context->signalDiagnostics.schedulerIterations;
   if (complete) {
-    // The empty barrier still accounts for the generated prefix's update.
+    // The generated prefix completed the NBA barrier. As in
+    // admitSchedulerRegionUnlocked, its wakes begin a new Active iteration
+    // even when no queued update remains (4.4.2.2-4).
+    if (context->schedulerCohortEnabled) [[unlikely]] {
+      auto status = nextSchedulerCohortUnlocked(context, TALOS_RT_REGION_ACTIVE);
+      if (status != TALOS_RT_OK)
+        return status;
+    }
     if (options.generatedNBAChanged && ++context->schedulerEpoch == 0)
       context->schedulerEpoch = 1;
     ++context->schedulerSlotProgress;
@@ -7933,8 +7940,11 @@ talos_rt_status runScheduler(talos_rt_context *context,
       nativeScanSelectionGeneration = context->schedulerSelectionGeneration;
       nativeScanInsertionSequence = context->nextProcessInsertionSequence;
       uint32_t activePhase = context->schedulerRunningFinals ? 1u : 0u;
+      // No startup barrier to arbitrate once every actor has started.
       uint32_t unstartedActorRegion =
-          talos_rt_unstarted_actor_region(context, activePhase);
+          talos_rt_unstarted_actors(context, activePhase).empty()
+              ? UINT32_MAX
+              : talos_rt_unstarted_actor_region(context, activePhase);
       // Once earlier regions and the NBA barrier are empty, a cohort made
       // entirely of ordinary Observed edge resumptions has one ordering key.
       // Arbitrate it once, before constructing the general candidate heap.
@@ -8126,7 +8136,10 @@ talos_rt_status runScheduler(talos_rt_context *context,
         // these wakes for the selection after it runs. Earlier design
         // tasks, updates and callbacks still compete below (4.5).
         clearCachedNativeReady();
-      } else {
+      } else if (cachedNativeReadyValid ||
+                 !context->nativePollCandidates.empty()) {
+        // With only interpreter work there is no native ordering to
+        // maintain. A live batch must still consume its publications.
         bool cacheShapeValid =
             cachedNativeReadyValid && selectionGenerationCompatible() &&
             cachedNativeReadyTime == context->schedulerTime &&

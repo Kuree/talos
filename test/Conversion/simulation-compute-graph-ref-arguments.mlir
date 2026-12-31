@@ -23,6 +23,7 @@ module {
     // CHECK: simulation.func private @initial(
     // CHECK-SAME: effect_summary = [
     // CHECK-SAME: #schedule.effect<effect = read, resource = storage, target = descriptor, descriptor = 0, formal = 0, low = 0, width = 32,
+    // CHECK-SAME: #schedule.effect<effect = read, resource = storage, target = descriptor, descriptor = 1, formal = 0, low = 0, width = 32,
     // CHECK-SAME: #schedule.effect<effect = read, resource = storage, target = descriptor, descriptor = 2, formal = 0, low = 0, width = 32,
     // CHECK-SAME: #schedule.effect<effect = write, resource = storage, target = descriptor, descriptor = 1, formal = 0, low = 0, width = 32,
     // CHECK-SAME: #schedule.effect<effect = write, resource = storage, target = descriptor, descriptor = 3, formal = 0, low = 8, width = 8,
@@ -71,7 +72,8 @@ module {
     }
 
     // CHECK: simulation.func private @write(
-    // CHECK-SAME: effect_summary = [#schedule.effect<effect = write, resource = storage, target = formal, descriptor = 0, formal = 1, low = 0, width = 8, dynamic = false, deferred = false, trigger = none>]
+    // CHECK-SAME: effect_summary = [#schedule.effect<effect = read, resource = storage, target = formal, descriptor = 0, formal = 1, low = 0, width = 8, dynamic = false, deferred = false, trigger = none>,
+    // CHECK-SAME: #schedule.effect<effect = write, resource = storage, target = formal, descriptor = 0, formal = 1, low = 0, width = 8, dynamic = false, deferred = false, trigger = none>]
     simulation.func private @write(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !simulation.argument_ref<i8> {simulation.capture_kind = 1 : i32})

@@ -5,15 +5,135 @@
 #include "mlir/Analysis/DataFlow/DeadCodeAnalysis.h"
 #include "mlir/Analysis/DataFlow/DenseAnalysis.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/Interfaces/CallInterfaces.h"
+#include "talos/Analysis/DPIEffectAnalysis.h"
 #include "talos/Analysis/OrderedDenseAnalysis.h"
 #include "talos/Analysis/PeriodicClock.h"
+#include "talos/Analysis/ReferenceWriteAnalysis.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
+#include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Runtime/OutputItemFlags.h"
 
 using namespace mlir;
 namespace talos::analysis {
+
+/// A two-state vector starts at zero (6.8, Table 6-7). A whole-vector
+/// assignment of a repeated bit, or a complement of the old vector,
+/// preserves equality of all its bits. Check the induction step at *every*
+/// possible write, including indirect uses. Unknown aliases lose the proof.
+StorageCopySources getStorageCopySources(
+    sim::SimDesignOp design, const HandleDataflowAnalysis &handles,
+    SymbolTable &symbols,
+    const llvm::StringMap<SmallVector<Operation *, 1>> &usersOf) {
+  using Resource = schedule::ComputeResourceKind;
+  StorageCopySources sources;
+  auto &uniform = sources.uniform;
+  auto &direct = sources.direct;
+  if (DPIEffectAnalysis(design).anyCallMayAccessDesign())
+    return sources;
+  for (auto decl : design.getOps<sim::SimStorageDeclOp>())
+    if (decl.getLifetime() == sim::Lifetime::Design &&
+        sim::getPackedWidth(decl.getType())) {
+      direct.insert(decl.getId());
+      if (isa_and_nonnull<IntegerType>(
+              sim::getPackedScalarType(decl.getType())))
+        uniform.insert(decl.getId());
+    }
+  forEachWriteWithoutReference(design,
+                               [&](Operation *, Resource r, uint64_t id) {
+                                 if (r == Resource::Storage) {
+                                   direct.erase(id);
+                                   uniform.erase(id);
+                                 }
+                               });
+  ReferenceWriteAnalysis writes(symbols);
+  for (auto function : design.getOps<sim::SimFuncOp>()) {
+    if (function.isExternal())
+      continue;
+    auto facts = handles.derive(function);
+    function.walk([&](Operation *op) {
+      for (OpOperand &use : op->getOpOperands()) {
+        Value ref = use.get();
+        if (!isReferenceType(ref.getType()) ||
+            isa<sim::DriverType, sim::NetType>(ref.getType()))
+          continue;
+        auto fact = facts.lookup(ref);
+        if (fact.resource == Resource::Local ||
+            (fact.descriptor && !direct.contains(*fact.descriptor)))
+          continue;
+        bool escapes = false;
+        bool write = writes.visitUse(use, [&](Value next) {
+          if (auto arg = dyn_cast<BlockArgument>(next);
+              arg && arg.getOwner()->isEntryBlock()) {
+            auto callee =
+                dyn_cast<sim::SimFuncOp>(arg.getOwner()->getParentOp());
+            auto id = callee ? callee.getArgAttrOfType<IntegerAttr>(
+                                   arg.getArgNumber(),
+                                   sim::metadata::DescriptorId::getNameStr())
+                             : IntegerAttr();
+            escapes |= !id || fact.descriptor != id.getUInt();
+          }
+        });
+        if (!write && !escapes)
+          continue;
+        if (!fact.descriptor) {
+          // A private process can capture an automatic local. Its stores
+          // cannot affect design storage if every actual is such a local.
+          auto arg = dyn_cast<BlockArgument>(ref);
+          auto users = usersOf.find(function.getSymName());
+          if (arg && arg.getOwner() == &function.getBody().front() &&
+              function.isPrivate() && users != usersOf.end() &&
+              llvm::all_of(users->second, [&](Operation *user) {
+                auto spawn = dyn_cast<sim::SimSpawnOp>(user);
+                return spawn && spawn.getCallee() == function.getSymName() &&
+                       arg.getArgNumber() < spawn.getNumOperands() &&
+                       spawn.getOperand(arg.getArgNumber())
+                           .getDefiningOp<sim::SimRefAllocOp>();
+              }))
+            continue;
+          direct.clear();
+          uniform.clear();
+          return WalkResult::interrupt();
+        }
+        // A counter need not have equal bits for two loads of one slice
+        // to agree. Keep that weaker fact only for direct, local writes.
+        if (escapes || !isa<sim::SimRefStoreOp, sim::SimNBAEnqueueOp>(op)) {
+          direct.erase(*fact.descriptor);
+          uniform.erase(*fact.descriptor);
+          continue;
+        }
+        auto store = dyn_cast<sim::SimRefStoreOp>(op);
+        if (store && !fact.dynamic && fact.width == fact.rootWidth &&
+            fact.width == sim::getPackedWidth(store.getValue().getType())) {
+          Value v = store.getValue();
+          if (auto unpack = v.getDefiningOp<sim::SimPackedUnflattenOp>())
+            v = unpack.getInput();
+          APInt constant;
+          if (matchPattern(v, m_ConstantInt(&constant)) &&
+              (constant.isZero() || constant.isAllOnes()))
+            continue;
+          if (auto invert = v.getDefiningOp<arith::XOrIOp>();
+              invert &&
+              matchPattern(invert.getRhs(), m_ConstantInt(&constant)) &&
+              constant.isAllOnes())
+            v = invert.getLhs();
+          if (auto flat = v.getDefiningOp<sim::SimPackedFlattenOp>())
+            v = flat.getInput();
+          if (auto load = v.getDefiningOp<sim::SimRefLoadOp>();
+              load && load->getOperand(0) == ref)
+            continue;
+        }
+        uniform.erase(*fact.descriptor);
+      }
+      return WalkResult::advance();
+    });
+    if (direct.empty())
+      break;
+  }
+  return sources;
+}
 
 void StorageViewFact::print(raw_ostream &os) const {
   if (!hasRoot())

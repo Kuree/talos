@@ -5,6 +5,10 @@
 
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 
+namespace mlir {
+class PatternApplicator;
+}
+
 namespace talos {
 
 /// `mlir::applyPatternsGreedily`, except that operations in unreachable blocks
@@ -21,6 +25,12 @@ llvm::LogicalResult applyReachablePatternsGreedily(
     mlir::Region &region, const mlir::FrozenRewritePatternSet &patterns,
     mlir::GreedyRewriteConfig config = mlir::GreedyRewriteConfig(),
     bool *changed = nullptr);
+
+/// As above with the patterns already ordered by benefit. The caller
+/// owns the matcher and uses it on only one thread at a time.
+llvm::LogicalResult applyReachablePatternsGreedily(
+    mlir::Region &region, mlir::PatternApplicator &matcher,
+    mlir::GreedyRewriteConfig config, bool *changed = nullptr);
 
 /// Rewrites every region of `op`, which must be isolated from above.
 llvm::LogicalResult applyReachablePatternsGreedily(

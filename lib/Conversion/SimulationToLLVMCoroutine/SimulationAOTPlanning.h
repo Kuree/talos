@@ -420,6 +420,9 @@ materializeNativeNBAStaticPublicationCalls(mlir::ModuleOp module);
 /// transformed symbols or recompute graph closure.
 struct ResolvedNativeEvalPlan {
   NativeRankTrial *rankTrial = nullptr;
+  /// The graph whose continuation IDs identify the exchange participants,
+  /// also when no three-tier plan was requested.
+  schedule::ComputeGraphAttr exchangeGraph;
   NativeEvalTransactionPlan transaction;
   llvm::SmallVector<talos_rt_static_fanout_entry> fanoutEntries;
   llvm::SmallVector<NativeEvalClockKernel> clockKernels;
@@ -447,6 +450,23 @@ struct ResolvedNativeEvalPlan {
   /// lower-ranked owners of that selection; it waits while one is pending.
   /// Empty when no actor hands off.
   llvm::SmallVector<llvm::APInt> handoffPredecessorMasks;
+};
+
+/// Owners that can keep waking each other, with one or more among them whose
+/// process has an exchange filter (schedule Field::ExchangeState).
+struct NativeExchangeCycle {
+  struct Range {
+    uint64_t bitOffset = 0;
+    uint64_t bitWidth = 0;
+    bool fourState = false;
+  };
+  struct Filter {
+    unsigned owner = 0;
+    /// The state that the process waits for.
+    llvm::SmallVector<Range> ranges;
+  };
+  llvm::SmallVector<unsigned> owners;
+  llvm::SmallVector<Filter, 1> filters;
 };
 
 /// Immutable inputs shared by the generated coordinator variants.  Keeping
@@ -496,6 +516,7 @@ struct NativeEvalCoordinatorPlan {
   uint32_t firstDeferredBit = UINT32_MAX;
   /// See ResolvedNativeEvalPlan::handoffPredecessorMasks.
   mlir::ArrayRef<llvm::APInt> handoffPredecessorMasks{};
+  mlir::ArrayRef<NativeExchangeCycle> exchangeCycles{};
 };
 
 struct NativeThreeTierKernelPlan {

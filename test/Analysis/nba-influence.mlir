@@ -14,6 +14,15 @@ module {
     simulation.storage.decl 7 in 0 : i1 static
     simulation.net.decl 0 in 0 : !simulation.logic<1> design
     simulation.net.decl 1 in 0 : !simulation.logic<1> design {test.observer}
+    simulation.net.decl 2 in 0 : !simulation.logic<1> design
+    simulation.net.decl 3 in 0 : !simulation.logic<1> design
+    simulation.net.decl 4 in 0 : !simulation.logic<1> design
+    // 4 drives the observer network and 3 only receives from it (28.7).
+    simulation.net.pass.decl 1 in 0 3[0] to 2[0] width 1 reversed = false {controlled = true, directed = true}
+    simulation.net.pass.decl 2 in 0 2[0] to 4[0] width 1 reversed = false {controlled = true, directed = true}
+    // A contribution can reach the observer through a switch and a port
+    // even when no process changes the switch state (4.9.5, 28.8).
+    simulation.net.pass.decl 0 in 0 2[0] to 0[0] width 1 reversed = false
     simulation.net.connect.decl 0 in 0 0[0] to 1[0] width 1 reversed = false
     simulation.code_unit.decl 1 in 0 always hierarchy "test"
     simulation.func @f0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 3 : i32, code_unit_id = 1 : i64, effect_summary = [#schedule.effect<effect = read, resource = storage, target = descriptor, descriptor = 0, formal = 0, low = 0, width = 1, dynamic = false, deferred = false, trigger = none>, #schedule.effect<effect = write, resource = storage, target = descriptor, descriptor = 1, formal = 0, low = 0, width = 1, dynamic = false, deferred = false, trigger = none>]}> { simulation.return }
@@ -43,6 +52,9 @@ module {
 // CHECK: storage 7 observed=0 unread=1
 // CHECK: net 0 observed=1
 // CHECK: net 1 observed=1
+// CHECK: net 2 observed=1
+// CHECK: net 3 observed=0
+// CHECK: net 4 observed=1
   simulation.design @unknown <{compute_graph = #g}> {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : i1 static

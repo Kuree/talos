@@ -1166,12 +1166,29 @@ void ClockedKernelFusion::planKernel(
   DenseSet<StringAttr> steadyTrailing;
   const auto &best = useDeferred ? *deferred : *immediate;
   const auto &reasons = deferred ? deferredReasons : immediateReasons;
-  // A kernel that already exists without the guard can add guarded roots;
-  // when deferral alone still leaves startup readers, a guard-only deferred
-  // kernel must either fuse multiple members with multiple direct roots, or
-  // eliminate every NBA of a group that writes unconditionally with at least
-  // one root per guarded reader.
-  bool exists = !best.empty() || (readable && members.size() > 1);
+  // A group of unconditional whole-variable writes can also pay for a
+  // completion check when every root has a startup reader. Until all the
+  // readers return the NBAs stay queued, even across #0 (4.4.2, 9.2.1).
+  // A partial or conditional write can leave the queue in use even after
+  // the guard opens, so only add a guard there to an existing kernel.
+  auto writesWhole = [&](const Member &member) {
+    if (member.bodyBlocks.size() != 1)
+      return false;
+    auto updates = member.body->getOps<sim::SimNBAEnqueueOp>();
+    if (updates.empty())
+      return false;
+    auto facts = provenance->derive(member.function);
+    return llvm::all_of(updates, [&](sim::SimNBAEnqueueOp update) {
+      return !update.getDelay() &&
+             wholeStorageRoot(update.getDestination(), facts).has_value();
+    });
+  };
+  bool exists =
+      !best.empty() ||
+      (members.size() > 1 && (readable || llvm::all_of(members, writesWhole)));
+  // Otherwise a deferred kernel for the guard alone must fuse several members
+  // with several direct roots, or eliminate every NBA of a group that writes
+  // unconditionally with at least one root per guarded reader.
   if ((exists || (!readable && deferred.has_value())) &&
       reasons.count("root accessed by event activation")) {
     Mode mode = deferred ? Mode::Deferred : Mode::Immediate;

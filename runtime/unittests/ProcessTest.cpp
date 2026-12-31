@@ -5479,6 +5479,45 @@ TEST(Scheduler, WakeupCheckReportsMissingDelivererAndLostChange) {
   talos_rt_v1_context_destroy(context);
 }
 
+TEST(Scheduler, WakeupCheckReusesAnUnchangedWideSnapshot) {
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_context_check_wakeups(context), TALOS_RT_OK);
+  context->stateValue.assign(3, 0);
+  context->stateUnknown.assign(3, 0);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 5, 140),
+            TALOS_RT_OK);
+  SchedulerFixture fixture(23);
+  schedulerWaitKind = TALOS_RT_SUSPEND_CHANGE;
+  schedulerWaitEdge = TALOS_RT_WAIT_EDGE_CHANGE;
+  schedulerWaitHandle =
+      talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_STATIC, 1, 2);
+  schedulerWaitWidth = 130;
+  schedulerResumeCount = 0;
+  ASSERT_EQ(
+      talos_rt_v1_scheduler_add(context, makeSchedulerInstance(fixture), 0),
+      TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  auto &asleep = context->wakeupCheck->asleep;
+  ASSERT_EQ(asleep.size(), 1u);
+  auto &bits = asleep.begin()->second.front();
+  ASSERT_EQ(bits.size(), 130u);
+  const auto *snapshot = bits.data();
+  // The wait covers bits 7 through 136. A change outside the range needs
+  // no new snapshot. A change of the last unknown bit is an event (9.4.2).
+  context->stateValue[0] = 1 << 6;
+  context->stateUnknown[2] = 1 << 9;
+  ASSERT_TRUE(talos_rt_check_wakeups_unlocked(context));
+  EXPECT_EQ(bits.data(), snapshot);
+  context->stateUnknown[2] |= 1 << 8;
+  testing::internal::CaptureStderr();
+  bool sound = talos_rt_check_wakeups_unlocked(context);
+  std::string text = testing::internal::GetCapturedStderr();
+  EXPECT_FALSE(sound);
+  EXPECT_NE(text.find("sleeps through a change"), std::string::npos);
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(Scheduler, WakeupCheckReportsUnrecordedClockingEvents) {
   // `##0` asks later in the time slot whether a clocking event has occurred
   // (IEEE 1800-2023 14.11). No process waits for it.
@@ -16040,17 +16079,24 @@ TEST(Scheduler, IdleCurrentSlotEntriesKeepLoopEffects) {
     EXPECT_EQ(region, UINT32_MAX);
     ASSERT_EQ(context->schedulerPreponedTime, context->schedulerTime);
     // An empty barrier still accounts for the generated prefix's update.
+    // An exchange cannot delay rearming across a generated NBA, even
+    // when the runtime has no updates of its own (4.4.2.2-4).
+    talos_rt_v1_scheduler_track_cohorts(context);
+    uint64_t cohort = context->schedulerCohort;
     uint64_t epoch = context->schedulerEpoch;
     uint64_t progress = context->schedulerSlotProgress;
     ASSERT_EQ(talos_rt_v1_scheduler_complete_eval_nba(context,
                                                       TALOS_RT_REGION_NBA, 1),
               TALOS_RT_OK);
+    EXPECT_NE(context->schedulerCohort, cohort);
+    cohort = context->schedulerCohort;
     EXPECT_EQ(context->schedulerEpoch, epoch + 1);
     EXPECT_EQ(context->schedulerSlotProgress, progress + 1);
     ASSERT_EQ(talos_rt_v1_scheduler_complete_eval_nba(context,
                                                       TALOS_RT_REGION_NBA, 0),
               TALOS_RT_OK);
     EXPECT_EQ(context->schedulerEpoch, epoch + 1);
+    EXPECT_NE(context->schedulerCohort, cohort);
     EXPECT_EQ(context->schedulerSlotProgress, progress + 2);
     // Entering the loop invalidates an enclosing publication batch, and an
     // empty compaction request is retired.

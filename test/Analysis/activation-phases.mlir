@@ -496,6 +496,46 @@ module {
 
 // -----
 
+// A switch control can change the output without a driver activation.
+// Its input has only the time-zero drive (28.7, 28.9).
+!ctx = !simulation.context
+!bit = !simulation.logic<1>
+!drv = !simulation.driver<!bit>
+!net = !simulation.net<!bit>
+module {
+  simulation.design @mos {
+    simulation.scope.decl 0
+    simulation.net.decl 0 in 0 : !bit design
+    simulation.net.decl 1 in 0 : !bit design
+    simulation.driver.decl 0 in 0 drives 0 : !bit design
+    simulation.net.pass.decl 0 in 0 1[0] to 0[0] width 1 reversed = false {controlled = true, directed = true}
+    simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
+    simulation.code_unit.decl 2 in 0 initial hierarchy "drive"
+    simulation.code_unit.decl 3 in 0 initial hierarchy "watch"
+    simulation.func @root(%ctx: !ctx {simulation.capture_kind = 0 : i32}) <{code_unit_id = 1 : i64, entry_kind = 0 : i32}> {
+      %a = simulation.spawn @drive(%ctx) : !ctx -> !simulation.process
+      %b = simulation.spawn @watch(%ctx) : !ctx -> !simulation.process
+      simulation.return
+    }
+    simulation.func @drive(%ctx: !ctx {simulation.capture_kind = 0 : i32}) <{code_unit_id = 2 : i64, entry_kind = 1 : i32}> {
+      %d = simulation.context.driver %ctx[0] : !drv
+      %one = simulation.logic.constant true, false : !bit
+      simulation.driver.drive %d = %one : !drv, !bit
+      simulation.return
+    }
+    // CHECK-LABEL: phases mos valid=1
+    // CHECK: @watch: ^0{1|-} ^1{1|-}
+    simulation.func @watch(%ctx: !ctx {simulation.capture_kind = 0 : i32}) <{code_unit_id = 3 : i64, entry_kind = 1 : i32}> {
+      %n = simulation.context.net %ctx[0] : !net
+      simulation.suspend.change %n to ^next : !net
+    ^next:
+      simulation.return
+    }
+  }
+}
+
+// -----
+
 // The scheduler changes the bit of simulation.time_step.notify as the first
 // event of each slot after time zero (4.4.2.2).
 !step = !simulation.ref<i1>

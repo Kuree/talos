@@ -3,6 +3,7 @@
 #include "talos/Conversion/SimulationToBytecode.h"
 #include "talos/Conversion/FunctionalCoverageSchemaVerification.h"
 #include "talos/Dialect/Schedule/ScheduleEnums.h"
+#include "talos/Dialect/Schedule/ScheduleFields.h"
 
 #include "talos/Analysis/ClassBitstreamPlan.h"
 #include "talos/Analysis/DPIEffectAnalysis.h"
@@ -1205,12 +1206,19 @@ public:
     bool classBitstream = runtime::has<runtime::ClassBitstreamBlob>(module);
     runtime::setFeatures(module, runtime::Features::EventSnapshots,
                          encoded->requiresEventSnapshotFeature);
+    // An exchange needs no history before its first repeated pulse.
+    // scheduler_cohort starts tracking then (4.4.2). Merely encoding a
+    // fallback body must leave the generated clock loop's fast paths on.
+    bool trackCohorts =
+        module
+            .walk([](sim::SimSchedulerCohortOp query) {
+              return schedule::has<schedule::Field::ExchangeState>(query)
+                         ? WalkResult::advance()
+                         : WalkResult::interrupt();
+            })
+            .wasInterrupted();
     runtime::setFeatures(module, runtime::Features::SchedulerCohort,
-                         module
-                             .walk([](sim::SimSchedulerCohortOp) {
-                               return WalkResult::interrupt();
-                             })
-                             .wasInterrupted());
+                         trackCohorts);
     runtime::setFeatures(module, runtime::Features::DynamicScan,
                          encoded->requiresDynamicScanFeature);
     runtime::setFeatures(module, runtime::Features::ContainerBitstream,

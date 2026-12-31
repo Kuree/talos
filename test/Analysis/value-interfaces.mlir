@@ -93,5 +93,21 @@ module {
     // CHECK: fixed-shift{{.*}} demand=24
     // CHECK: shifted{{.*}} demand=3
     // CHECK: any-shift{{.*}} demand=65535
+
+    // The shift replicates the sign bit, and the two uses demand different
+    // bits of the same word (11.4.10).
+    simulation.code_unit.decl 6 in 0 function hierarchy "signed_shifts"
+    simulation.func @signed_shifts(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i8 {simulation.capture_kind = 2 : i32}) -> (i1, i1) <{entry_kind = 8 : i32, code_unit_id = 6 : i64}> {
+      %zero = arith.constant 0 : i8
+      %n = arith.constant 3 : i8
+      %m = arith.constant 7 : i8
+      %word = arith.xori %x, %zero {test.fact = "shifted"} : i8
+      %right = arith.shrsi %word, %n : i8
+      %sign = arith.shrui %right, %m : i8
+      %a = arith.trunci %sign : i8 to i1
+      %b = arith.trunci %right : i8 to i1
+      simulation.return %a, %b : i1, i1
+    }
+    // CHECK: shifted{{.*}} demand=136
   }
 }

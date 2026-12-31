@@ -503,7 +503,15 @@ struct PruneUnusedInitializationBindingsPass
     };
     SmallVector<sim::SimRandomInitializationEnterOp> entries;
     SmallVector<sim::SimRandomInitializationLeaveOp> exits;
+    SmallVector<sim::SimMonitorControlOp> monitorControls;
+    bool hasMonitor = false;
     getOperation().walk([&](Operation *operation) {
+      if (auto registration = dyn_cast<sim::SimMonitorRegisterOp>(operation))
+        hasMonitor |= !registration.getDescriptor();
+      if (auto control = dyn_cast<sim::SimMonitorControlOp>(operation)) {
+        monitorControls.push_back(control);
+        return;
+      }
       if (auto enter =
               dyn_cast<sim::SimRandomInitializationEnterOp>(operation)) {
         entries.push_back(enter);
@@ -542,6 +550,15 @@ struct PruneUnusedInitializationBindingsPass
           observable |= effect.getResource() == sim::RNGResource::get();
       }
     });
+    // Only a registered $monitor observes the flag. File monitors are
+    // independent (21.2.3, 21.3.2). With a possible registration, enabling
+    // can call arbitrary code, including a user of a random stream.
+    for (auto control : monitorControls) {
+      if (hasMonitor)
+        observable |= control.getEnabled();
+      else
+        control.erase();
+    }
     // A stream is reserved from the initialization RNG of its scope, which goes
     // below where nothing draws from one, such as with only a randomize() of a
     // handle that never holds an object.

@@ -1,12 +1,13 @@
 // RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(talos-sim-build-compute-graph,talos-sim-verify-compute-graph))' | FileCheck %s
 
-// A virtual method call in an exported function can write any storage, and the
-// operation names no reference for it. The C code called by the initial process
-// can reach the function, so its summary has a write of an unknown target.
+// The initial process calls C code that can enter the export. Its direct
+// call closure cannot account for children started by virtual methods, so
+// the export conservatively reports both directions of access.
 
 module attributes {dpi.has_exports} {
   // CHECK: simulation.func @make(
-  // CHECK-SAME: effect_summary = [#schedule.effect<effect = write, resource = unknown, target = unknown
+  // CHECK-SAME: effect_summary = [#schedule.effect<effect = read, resource = unknown, target = unknown
+  // CHECK-SAME: #schedule.effect<effect = write, resource = unknown, target = unknown
   simulation.design @method_call {
     simulation.scope.decl 0 hierarchy "top"
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"

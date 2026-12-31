@@ -1080,18 +1080,17 @@ public:
     SymbolTable symbols(design);
     bool controlled = false;
     design.walk([&](Operation *op) {
-      controlled |=
+      // A nonlocal exit can disable a deferred report even though the
+      // exit itself touches no storage (IEEE 1800-2023 9.6.2, 16.4.4).
+      bool boundary =
           isa<sim::SimOverrideOp, sim::SimReleaseOverrideOp,
               sim::SimDynamicOverrideOp, sim::SimProcessControlOp,
               sim::SimControlDisableOp, sim::SimControlDisableSelectedOp,
+              sim::SimControlNonlocalExitOp, sim::SimControlLocalBoundaryOp,
               sim::SimDisableChildrenOp, sim::SimAssertionControlOp,
               sim::SimAssertionControlDynamicOp>(op);
-      if (debug && controlled &&
-          isa<sim::SimOverrideOp, sim::SimReleaseOverrideOp,
-              sim::SimDynamicOverrideOp, sim::SimProcessControlOp,
-              sim::SimControlDisableOp, sim::SimControlDisableSelectedOp,
-              sim::SimDisableChildrenOp, sim::SimAssertionControlOp,
-              sim::SimAssertionControlDynamicOp>(op))
+      controlled |= boundary;
+      if (debug && boundary)
         llvm::errs() << "talos final report proof: control boundary "
                      << op->getName() << '\n';
       if (analysis::mayRunForeignDesignCode(op) && !isa<sim::SimDPICallOp>(op))

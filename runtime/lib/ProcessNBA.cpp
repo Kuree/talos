@@ -173,6 +173,21 @@ static void recordStaticNBATransient(StaticNBAAccumulator &accumulator,
 uint32_t nextDueNativeNBABarrierRegionUnlocked(const talos_rt_context *context,
                                                bool includeGenerated) {
   uint32_t region = UINT32_MAX;
+  const auto *plan = context->nativeSchedulePlan;
+  // A runtime-only schedule has no ordered captures or dirty pages.
+  // As in the scan below, only pending accumulators can contribute.
+  if (!plan && !context->staticNBAAccumulatorsPending &&
+      !context->nativeScheduleHasGeneratedNBAAccumulators)
+    return region;
+  if (includeGenerated && plan && plan->nba_ordered_count &&
+      *plan->nba_ordered_count != 0 &&
+      schedulerRegionEligible(context, TALOS_RT_REGION_NBA))
+    region = std::min(region, uint32_t{TALOS_RT_REGION_NBA});
+  // With one summary word an empty page rules out every staged root.
+  // An ordered capture above can still require the NBA barrier (4.4.2.4).
+  if (plan && plan->nba_dirty_roots && plan->nba_dirty_summary &&
+      plan->nba_dirty_summary_word_count == 1 && !*plan->nba_dirty_summary)
+    return region;
   // IEEE 1800-2023 4.4.2.4, 4.4.2.8, 4.5: static accumulators commit
   // only in NBA or Re-NBA. Once the earliest eligible region is found,
   // scanning the rest of a generated batch cannot change the barrier.
@@ -199,11 +214,6 @@ uint32_t nextDueNativeNBABarrierRegionUnlocked(const talos_rt_context *context,
         region = std::min(region, uint32_t(generated->exec_region));
     }
   };
-  const auto *plan = context->nativeSchedulePlan;
-  if (includeGenerated && plan && plan->nba_ordered_count &&
-      *plan->nba_ordered_count != 0 &&
-      schedulerRegionEligible(context, TALOS_RT_REGION_NBA))
-    region = std::min(region, uint32_t{TALOS_RT_REGION_NBA});
   if (plan && plan->nba_dirty_roots && plan->nba_dirty_summary) {
     // Both runtime staging and generated staging maintain this hierarchy.
     // A consumed fixed-site payload may retain valid/mask fields; only its
@@ -5808,7 +5818,17 @@ static talos_rt_status queueMergedNBA(talos_rt_context *context,
   if (auto status = queue(merged.transient, merged.transient.data());
       status != TALOS_RT_OK)
     return status;
-  return queue(merged.written, nullptr);
+  // The common whole-variable update is already one packed run. Queue
+  // the two planes directly after any transient, in the same order (4.6).
+  uint64_t left = root.bit_width;
+  for (uint64_t word : merged.written) {
+    uint64_t width = std::min<uint64_t>(64, left);
+    if (word != packedWidthMask(width))
+      return queue(merged.written, nullptr);
+    left -= width;
+  }
+  return queueCapturedNBA(context, root, 0, root.bit_width, merged.value.data(),
+                          merged.unknown.data());
 }
 
 /// Empties the runtime's own accumulator of a variable for the NBA region.

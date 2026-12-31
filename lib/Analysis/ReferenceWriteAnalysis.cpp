@@ -3,6 +3,7 @@
 #include "talos/Analysis/ReferenceWriteAnalysis.h"
 #include "talos/Dialect/Schedule/ScheduleOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
+#include "talos/Dialect/Simulation/SimulationSwitches.h"
 
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
@@ -146,9 +147,11 @@ void forEachWriteWithoutReference(
     llvm::function_ref<void(Operation *, schedule::ComputeResourceKind,
                             uint64_t)>
         write) {
-  for (auto pass : design.getOps<sim::SimPassSwitchDeclOp>())
-    for (uint64_t net : {pass.getLhsNetId(), pass.getRhsNetId()})
-      write(pass, schedule::ComputeResourceKind::Net, net);
+  for (auto pass : design.getOps<sim::SimPassSwitchDeclOp>()) {
+    write(pass, schedule::ComputeResourceKind::Net, pass.getLhsNetId());
+    if (!sim::isDirectedSwitch(pass))
+      write(pass, schedule::ComputeResourceKind::Net, pass.getRhsNetId());
+  }
   for (auto function : design.getOps<sim::SimFuncOp>()) {
     if (!function.isExternal())
       continue;

@@ -410,7 +410,7 @@ def SimVPIStaticLocalBindingOp : SimOp<"vpi_static_local.bind",
 
 def SimVPIFrameBindOp : SimOp<"vpi.frame.bind", [
     DeclareOpInterfaceMethods<SymbolUserOpInterface>,
-    MemoryEffects<[MemRead<SimStorageResource>, MemWrite<SimExternalResource>]>
+    MemoryEffects<[MemWrite<SimExternalResource>]>
   ]> {
   let summary = "bind an exact automatic local declaration to its live storage";
   let description = [{
@@ -1117,7 +1117,7 @@ def SimPassSwitchDeclOp : SimOp<"net.pass.decl", [
 }
 
 def SimPassSwitchControlOp : SimOp<"net.pass.control", [
-    MemoryEffects<[MemWrite<SimNetResource>]>
+    MemoryEffects<[MemRead<SimNetResource>, MemWrite<SimNetResource>]>
   ]> {
   let summary = "publish the four-state enable of a controlled pass switch";
   let description = [{
@@ -1131,7 +1131,8 @@ def SimPassSwitchControlOp : SimOp<"net.pass.control", [
 }
 
 def SimPassSwitchControlDelayedOp : SimOp<"net.pass.control_delayed", [
-    MemoryEffects<[MemWrite<SimSchedulerResource>, MemWrite<SimNetResource>]>
+    MemoryEffects<[MemWrite<SimSchedulerResource>, MemRead<SimNetResource>,
+                   MemWrite<SimNetResource>]>
   ]> {
   let summary = "inertially publish a delayed four-state pass-switch enable";
   let description = [{
@@ -1150,7 +1151,8 @@ def SimPassSwitchControlDelayedOp : SimOp<"net.pass.control_delayed", [
 }
 
 def SimMosDriveDelayedOp : SimOp<"net.mos.drive_delayed", [
-    MemoryEffects<[MemWrite<SimSchedulerResource>, MemWrite<SimNetResource>]>
+    MemoryEffects<[MemWrite<SimSchedulerResource>, MemRead<SimNetResource>,
+                   MemWrite<SimNetResource>]>
   ]> {
   let summary = "publish a strength-preserving inertial MOS contribution";
   let description = [{
@@ -1405,7 +1407,8 @@ def SimCovergroupReleasePreparationOp
 def SimCovergroupCreateOp : SimOp<"covergroup.create", [
     SimAllocatesManagedStorage,
     DeclareOpInterfaceMethods<SymbolUserOpInterface>,
-    MemoryEffects<[MemRead<SimCoverageResource>,
+    MemoryEffects<[MemRead<SimCoverageResource>, MemRead<SimStorageResource>,
+                   MemRead<SimHeapResource>,
                    MemWrite<SimCoverageResource>]>
   ]> {
   let summary = "create an enabled per-instance coverage accumulator";
@@ -3656,9 +3659,8 @@ def SimCovergroupOptionReferenceOp
 def SimCovergroupTypeOptionReferenceOp
     : SimOp<"covergroup.type_option_reference", [
         SimAllocatesManagedStorage,
-        MemoryEffects<[MemRead<SimCoverageResource>, MemRead<SimStorageResource>,
-                       MemRead<SimHeapResource>, MemAlloc<SimHeapResource>,
-                       MemWrite<SimHeapResource>]>
+        MemoryEffects<[MemRead<SimCoverageResource>, MemRead<SimHeapResource>,
+                       MemAlloc<SimHeapResource>, MemWrite<SimHeapResource>]>
       ]> {
   let summary = "capture a static option and its storage for a deferred write";
   let description = [{
@@ -3667,7 +3669,8 @@ def SimCovergroupTypeOptionReferenceOp
     ordinary storage, preserving numeric masks and string-character writes.
   }];
   let arguments = (ins SimContextType:$execution_context,
-                       SimArgumentRefType:$reference, I64Attr:$typeId,
+                       Arg<SimArgumentRefType, "", [MemRead<SimStorageResource>]>:$reference,
+                       I64Attr:$typeId,
                        I64Attr:$item, SimCovergroupInstanceOptionKind:$option,
                        I64:$mask, I64:$index, BoolAttr:$character);
   let results = (outs SimReferencePathType:$result);
@@ -3743,8 +3746,7 @@ def SimReferencePathAssocOp : SimOp<"reference_path.assoc", [
 def SimReferencePathStringCharacterOp
     : SimOp<"reference_path.string_character", [
         SimAllocatesManagedStorage,
-        MemoryEffects<[MemRead<SimStorageResource>,
-                       MemRead<SimHeapResource>, MemWrite<SimHeapResource>]>
+        MemoryEffects<[MemRead<SimHeapResource>, MemWrite<SimHeapResource>]>
       ]> {
   let summary = "capture a string-character lvalue for deferred update";
   let arguments = (ins SimContextType:$execution_context, SimStringType:$string,
@@ -3758,8 +3760,7 @@ def SimReferencePathStringCharacterOp
 def SimReferencePathAggregateElementOp
     : SimOp<"reference_path.aggregate_element", [
         SimAllocatesManagedStorage,
-        MemoryEffects<[MemRead<SimStorageResource>,
-                       MemRead<SimHeapResource>, MemWrite<SimHeapResource>]>
+        MemoryEffects<[MemRead<SimHeapResource>, MemWrite<SimHeapResource>]>
       ]> {
   let summary = "capture a fixed-aggregate element lvalue for deferred update";
   let arguments = (ins
@@ -3785,8 +3786,8 @@ def SimReferencePathAggregateElementOp
 def SimReferencePathAggregateSliceOp
     : SimOp<"reference_path.aggregate_slice", [
         SimAllocatesManagedStorage,
-        MemoryEffects<[MemRead<SimStorageResource>,
-                       MemRead<SimHeapResource>, MemAlloc<SimHeapResource>, MemWrite<SimHeapResource>]>
+        MemoryEffects<[MemRead<SimHeapResource>, MemAlloc<SimHeapResource>,
+                       MemWrite<SimHeapResource>]>
       ]> {
   let summary = "retain a typed bit window within a fixed aggregate reference";
   let arguments = (ins
@@ -3819,8 +3820,10 @@ def SimArgumentRefFromPathOp
   let hasVerifier = 1;
 }
 
+// Holding a reference extends the lifetime of the frame. Only the load
+// and store operations below access the variable (13.5.2).
 def SimArgumentRefFrameRetainOp : SimOp<"argument_ref.frame_retain", [
-    MemoryEffects<[MemWrite<SimStorageResource>]>
+    MemoryEffects<[MemWrite<SimProcessResource>]>
   ]> {
   let summary = "keep the storage addressed by an activation's ref formal live";
   let arguments = (ins SimArgumentRefType:$reference);
@@ -3828,7 +3831,7 @@ def SimArgumentRefFrameRetainOp : SimOp<"argument_ref.frame_retain", [
 }
 
 def SimArgumentRefFrameReleaseOp : SimOp<"argument_ref.frame_release", [
-    MemoryEffects<[MemWrite<SimStorageResource>]>
+    MemoryEffects<[MemWrite<SimProcessResource>]>
   ]> {
   let summary = "drop an activation's hold on a ref formal's storage";
   let arguments = (ins SimArgumentRefType:$reference);
@@ -4512,9 +4515,9 @@ def SimTimeScanScaleOp : SimOp<"time.scan_scale", [
 // them observes an individual variable, and none is a per-transition site.
 //===----------------------------------------------------------------------===//
 
-class SimDumpOp<string mnemonic, dag dumpArgs>
-    : SimOp<mnemonic, [MemoryEffects<[MemRead<SimIOResource>,
-                                      MemWrite<SimIOResource>]>]> {
+class SimDumpOp<string mnemonic, dag dumpArgs, list<MemoryEffect> extra = []>
+    : SimOp<mnemonic, [MemoryEffects<!listconcat(
+        [MemRead<SimIOResource>, MemWrite<SimIOResource>], extra)>]> {
   let arguments = dumpArgs;
 }
 
@@ -4546,13 +4549,17 @@ def SimDumpVarsOp : SimDumpOp<"dump.vars",
   }];
 }
 
+// Checkpoints inspect the live selection, including changes before a mode
+// switch (IEEE 1800-2023 21.7.1.3-4, 21.7.3.2-3).
 def SimDumpAllOp : SimDumpOp<"dump.all",
-    (ins SimContextType:$execution_context)> {
+    (ins SimContextType:$execution_context),
+    [MemRead<SimStorageResource>, MemRead<SimNetResource>]> {
   let summary = "emit every selected variable at the current time";
 }
 
 def SimDumpControlOp : SimDumpOp<"dump.control",
-    (ins SimContextType:$execution_context, BoolAttr:$enabled)> {
+    (ins SimContextType:$execution_context, BoolAttr:$enabled),
+    [MemRead<SimStorageResource>, MemRead<SimNetResource>]> {
   let summary = "$dumpon / $dumpoff";
 }
 
@@ -4588,7 +4595,8 @@ def SimDumpPortsOp : SimOp<"dump.ports", [
 
 def SimDumpPortsControlOp : SimOp<"dump.ports_control", [
     MemoryEffects<[MemRead<SimIOResource>, MemWrite<SimIOResource>,
-                   MemRead<SimHeapResource>]>
+                   MemRead<SimHeapResource>, MemRead<SimStorageResource>,
+                   MemRead<SimNetResource>]>
 ]> {
   let summary = "control one or all named EVCD sessions";
   let description = [{
@@ -5109,7 +5117,7 @@ def SimVPICallObservationOp : SimOp<"vpi.call.observation", [
     frame.leave endpoints. It must disappear before backend lowering.
   }];
   let arguments = (ins Arg<Variadic<SimRefType>,
-      "active frame observation", [MemRead<SimStorageResource>]>:$observed,
+      "active frame observation", [MemRead<SimProcessResource>]>:$observed,
       ArrayAttr:$ending_targets);
   let assemblyFormat = [{`(` $observed `:` type($observed) `)` prop-dict attr-dict}];
   let hasVerifier = 1;
@@ -5127,7 +5135,7 @@ def SimVPIFrameObservationEndOp : SimOp<"vpi.frame.observation_end", [
     owner-release planning consumes these endpoints; native and bytecode
     lowering then erase the marker without retaining or reading runtime state.
   }];
-  let arguments = (ins Arg<Variadic<SimRefType>, "", [MemRead<SimStorageResource>]>:$observed);
+  let arguments = (ins Arg<Variadic<SimRefType>, "", [MemRead<SimProcessResource>]>:$observed);
   let assemblyFormat = "(`(` $observed^ `:` type($observed) `)`)? attr-dict";
 }
 
@@ -5143,7 +5151,7 @@ def SimVPIFrameLeaveOp
     operation instead of executing a second leave on an unwound activation.
   }];
   let arguments = (ins SimContextType:$runtime_context, I64:$activation,
-      Arg<Variadic<SimRefType>, "", [MemRead<SimStorageResource>]>:$observed);
+      Arg<Variadic<SimRefType>, "", [MemRead<SimProcessResource>]>:$observed);
   let assemblyFormat = [{
     $runtime_context `,` $activation
     (`observing` `(` $observed^ `:` type($observed) `)`)? attr-dict
@@ -5272,7 +5280,7 @@ def SimControlMatchOp : SimOp<"control.match", [Pure]> {
 }
 
 def SimControlLocalBoundaryOp : SimOp<"control.local_boundary", [
-    Terminator, DeclareOpInterfaceMethods<BranchOpInterface>]> {
+    Terminator, NoMemoryEffect, DeclareOpInterfaceMethods<BranchOpInterface>]> {
   let summary = "retain a synchronous control exit until escape CFG lowering";
   let description = [{
     This compiler-only boundary keeps the exact activation and exit block for
@@ -5301,7 +5309,9 @@ def SimControlEscapePendingOp : SimOp<"control.escape_pending", [
   let assemblyFormat = "prop-dict attr-dict";
 }
 
-def SimControlNonlocalExitOp : SimOp<"control.nonlocal_exit"> {
+def SimControlNonlocalExitOp : SimOp<"control.nonlocal_exit", [
+    MemoryEffects<[MemWrite<SimProcessResource>]>
+  ]> {
   let summary = "mark the exceptional path of a nonlocal named-block exit";
   let description = [{
     This marker precedes a callable return selected by control.escape_pending.
@@ -5543,17 +5553,7 @@ def SimMonitorRegisterOp : SimOp<"monitor.register", [
 }
 
 def SimMonitorControlOp : SimOp<"monitor.control", [
-    MemoryEffects<[
-      MemRead<SimStorageResource>, MemWrite<SimStorageResource>,
-      MemRead<SimNetResource>, MemWrite<SimNetResource>,
-      MemRead<SimSchedulerResource>, MemWrite<SimSchedulerResource>,
-      MemRead<SimProcessResource>, MemWrite<SimProcessResource>,
-      MemRead<SimHeapResource>, MemWrite<SimHeapResource>,
-      MemRead<SimIOResource>, MemWrite<SimIOResource>,
-      MemRead<SimRNGResource>, MemWrite<SimRNGResource>,
-      MemRead<SimCoverageResource>, MemWrite<SimCoverageResource>,
-      MemRead<SimExternalResource>, MemWrite<SimExternalResource>
-    ]>
+    DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
   ]> {
   let summary = "enable or disable context-wide SystemVerilog monitor output";
   let description = [{
@@ -5903,6 +5903,7 @@ def SimOverrideOp : SimOp<"override", [
   let summary = "publish a whole static scalar force or procedural assign";
   let arguments = (ins
     Arg<AnyType, "", [
+      MemRead<SimStorageResource>, MemRead<SimNetResource>,
       MemWrite<SimStorageResource>, MemWrite<SimNetResource>
     ]>:$target,
     AnyType:$value, BoolAttr:$is_assign);
@@ -5925,6 +5926,7 @@ def SimDynamicOverrideOp : SimOp<"dynamic_override", [
   }];
   let arguments = (ins
     Arg<AnyType, "", [
+      MemRead<SimStorageResource>, MemRead<SimNetResource>,
       MemWrite<SimStorageResource>, MemWrite<SimNetResource>
     ]>:$target,
     AnyType:$value,
@@ -5953,6 +5955,7 @@ def SimReleaseOverrideOp : SimOp<"release_override", [
   }];
   let arguments = (ins
     Arg<AnyType, "", [
+      MemRead<SimStorageResource>, MemRead<SimNetResource>,
       MemWrite<SimStorageResource>, MemWrite<SimNetResource>
     ]>:$target,
     BoolAttr:$is_assign,
@@ -6118,6 +6121,8 @@ def SimDriverDriveOp : SimOp<"driver.drive", [
 def SimContinuousUpdateOp
     : SimOp<"continuous.update", [AttrSizedOperandSegments,
                                   MemoryEffects<[MemWrite<SimSchedulerResource>,
+                                                 MemRead<SimStorageResource>,
+                                                 MemRead<SimNetResource>,
                                                  MemWrite<SimStorageResource>,
                                                  MemWrite<SimNetResource>]>]> {
   let summary = "schedule a continuous assignment as one inertial update";
@@ -6140,7 +6145,8 @@ def SimContinuousUpdateOp
 }
 
 def SimDriverDriveInertialOp : SimOp<"driver.drive_inertial", [
-    MemoryEffects<[MemWrite<SimSchedulerResource>, MemWrite<SimNetResource>]>,
+    MemoryEffects<[MemWrite<SimSchedulerResource>, MemRead<SimNetResource>,
+                   MemWrite<SimNetResource>]>,
     SimDriverElementMatches<"driver", "value">
   ]> {
   let summary = "schedule an inertial gate or continuous-assignment drive";
@@ -6158,7 +6164,8 @@ def SimDriverDriveInertialOp : SimOp<"driver.drive_inertial", [
 }
 
 def SimDriverDriveInertialPathOp : SimOp<"driver.drive_inertial_path", [
-    MemoryEffects<[MemWrite<SimSchedulerResource>, MemWrite<SimNetResource>]>,
+    MemoryEffects<[MemWrite<SimSchedulerResource>, MemRead<SimNetResource>,
+                   MemWrite<SimNetResource>]>,
     SimDriverElementMatches<"driver", "value">,
     AllTypesMatch<["active_mask", "rise_mask", "fall_mask", "turnoff_mask"]>
   ]> {
@@ -6199,7 +6206,8 @@ def SimDriverDriveInertialPathOp : SimOp<"driver.drive_inertial_path", [
 }
 
 def SimRefStoreInertialPathOp : SimOp<"ref.store_inertial_path", [
-    MemoryEffects<[MemWrite<SimSchedulerResource>, MemWrite<SimStorageResource>]>,
+    MemoryEffects<[MemWrite<SimSchedulerResource>, MemRead<SimStorageResource>,
+                   MemWrite<SimStorageResource>]>,
     SimRefElementMatches<"reference", "value">,
     AllTypesMatch<["write_mask", "active_mask", "rise_mask", "fall_mask",
                    "turnoff_mask"]>
@@ -6320,7 +6328,7 @@ def SimRefStoreProceduralPathOp : SimOp<"ref.store_procedural_path", [
 def SimDriverDriveInertialStrengthPairOp : SimOp<
     "driver.drive_inertial_strength_pair", [
       MemoryEffects<[MemWrite<SimSchedulerResource>,
-                     MemWrite<SimNetResource>]>
+                     MemRead<SimNetResource>, MemWrite<SimNetResource>]>
     ]> {
   let summary = "schedule one inertial three-state strength-pair drive";
   let description = [{
@@ -6350,7 +6358,7 @@ def SimDriverDriveInertialStrengthPairOp : SimOp<
 def SimDriverDriveInertialPathStrengthPairOp : SimOp<
     "driver.drive_inertial_path_strength_pair", [
       MemoryEffects<[MemWrite<SimSchedulerResource>,
-                     MemWrite<SimNetResource>]>,
+                     MemRead<SimNetResource>, MemWrite<SimNetResource>]>,
       AllTypesMatch<["active_mask", "rise_mask", "fall_mask",
                      "turnoff_mask"]>
     ]> {
@@ -6392,7 +6400,8 @@ def SimDriverDriveInertialPathStrengthPairOp : SimOp<
 }
 
 def SimDriverDriveDelayedNetOp : SimOp<"driver.drive_delayed_net", [
-    MemoryEffects<[MemWrite<SimSchedulerResource>, MemWrite<SimNetResource>]>,
+    MemoryEffects<[MemWrite<SimSchedulerResource>, MemRead<SimNetResource>,
+                   MemWrite<SimNetResource>]>,
     SimDriverElementMatches<"driver", "value">
   ]> {
   let summary = "drive a net whose resolved value has an inertial net delay";
@@ -6408,7 +6417,7 @@ def SimDriverDriveDelayedNetOp : SimOp<"driver.drive_delayed_net", [
 }
 
 def SimDriverDriveChangedOp : SimOp<"driver.drive_changed", [
-    MemoryEffects<[MemWrite<SimNetResource>]>,
+    MemoryEffects<[MemRead<SimNetResource>, MemWrite<SimNetResource>]>,
     SimDriverElementMatches<"driver", "value">
   ]> {
   let summary = "drive a net and return whether its resolved value changed";
@@ -7314,8 +7323,7 @@ def SimEventEqualOp : SimOp<"event.equal", [Pure, SameTypeOperands]> {
 
 def SimObserverBindOp : SimOp<"observer.bind", [
     DeclareOpInterfaceMethods<SymbolUserOpInterface>,
-    MemoryEffects<[MemRead<SimStorageResource>, MemRead<SimNetResource>,
-                   MemRead<SimSchedulerResource>]>
+    MemoryEffects<[MemRead<SimSchedulerResource>]>
   ]> {
   let summary = "bind an outlined timing evaluator to captures and dependencies";
   let description = [{

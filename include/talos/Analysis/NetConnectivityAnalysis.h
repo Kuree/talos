@@ -106,14 +106,19 @@ struct NetDominance {
   NetBit bit;
 };
 
-/// Immutable topology derived only from `simulation.net.connect.decl`.
+/// Port connections. For publication analysis, include every bidirectional
+/// switch that could conduct (IEEE 1800-2023 4.9.5, 28.8). MOS channels
+/// link distinct components in the direction of data flow (28.7, 28.9).
+/// The larger bidirectional component describes
+/// possible influence only and cannot establish net equivalence.
 /// Keeping this separate from SimulationAnalysis lets concurrent IPO retain
 /// its existing cache and invalidation contract.
 class NetConnectivityAnalysis {
 public:
-  explicit NetConnectivityAnalysis(sim::SimDesignOp design);
+  explicit NetConnectivityAnalysis(sim::SimDesignOp design,
+                                   bool includeSwitches = false);
 
-  /// Every logical bit equivalent to `bit`, sorted by net ID then offset.
+  /// Every logical bit connected to `bit`, sorted by net ID then offset.
   mlir::ArrayRef<NetBit> getComponent(NetBit bit) const;
 
   /// Canonical representative of a logical bit. Unconnected bits represent

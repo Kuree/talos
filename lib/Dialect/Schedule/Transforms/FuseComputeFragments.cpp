@@ -1,6 +1,7 @@
 //===- FuseComputeFragments.cpp - Plan static AOT execution batches ------===//
 
 #include "ComputeFusion.h"
+#include "talos/Analysis/NetConnectivityAnalysis.h"
 #include "talos/Analysis/SimulationScheduleAnalysis.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
@@ -10,6 +11,7 @@
 #include "talos/Dialect/Schedule/Transforms/Passes.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
+#include "talos/Dialect/Simulation/SimulationSwitches.h"
 
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 
@@ -55,6 +57,72 @@ struct FusionCandidate {
   Operation *function;
   uint64_t instanceScope;
 };
+
+using Sensitivities = DenseMap<StringAttr, SmallVector<StringAttr>>;
+using FusionLevels = SmallVector<SmallVector<int64_t>>;
+
+/// A switch can wake a chain of continuous assignments. A straight-line
+/// kernel runs all of them on any input change and retains the watches on
+/// its own intermediate results. Splitting at every dependency also costs
+/// a kernel per level. Do so when the chains can run in parallel from one
+/// wake and at least half the work is behind those intermediate watches.
+FusionLevels splitSwitchLoads(ArrayRef<int64_t> chunk, ArrayAttr nodes,
+                              const DenseSet<StringAttr> &readers,
+                              const DenseMap<StringAttr, Attribute> &wakes,
+                              const Sensitivities &targets) {
+  Attribute common;
+  bool hasReader = false;
+  llvm::SmallDenseMap<StringAttr, unsigned> positions;
+  for (auto [index, member] : llvm::enumerate(chunk)) {
+    auto fragment = cast<schedule::ComputeFragmentAttr>(nodes[member]);
+    auto name = fragment.getFunction().getAttr();
+    positions.try_emplace(name, index);
+    if (!readers.contains(name))
+      continue;
+    // With independent inputs the cost of extra kernels is paid even
+    // when only one chain changes. Prefer a single compact body there.
+    Attribute wake = wakes.lookup(name);
+    if (hasReader && (!wake || wake != common))
+      return {};
+    hasReader = true;
+    common = wake;
+  }
+  if (!hasReader)
+    return {};
+
+  // The straight-line candidates are in acyclic schedule order. Count
+  // each body once and charge one suspend for each internal sensitivity.
+  SmallVector<unsigned> depth(chunk.size());
+  uint64_t direct = 0, downstream = 0;
+  unsigned last = 0;
+  for (auto [index, member] : llvm::enumerate(chunk)) {
+    auto fragment = cast<schedule::ComputeFragmentAttr>(nodes[member]);
+    auto name = fragment.getFunction().getAttr();
+    unsigned level = depth[index];
+    last = std::max(last, level);
+    (level ? downstream : direct) += fragment.getCost();
+    auto found = targets.find(name);
+    if (found == targets.end())
+      continue;
+    for (StringAttr target : found->second) {
+      auto next = positions.find(target);
+      if (next == positions.end())
+        continue;
+      if (next->second <= index)
+        return {};
+      ++downstream;
+      auto &dest = depth[next->second];
+      dest = std::max(dest, level + 1);
+    }
+  }
+  if (!last || downstream < direct)
+    return {};
+
+  FusionLevels levels(last + 1);
+  for (auto [index, member] : llvm::enumerate(chunk))
+    levels[depth[index]].push_back(member);
+  return levels;
+}
 
 bool isStraightLineContinuous(sim::SimFuncOp function, bool eligible,
                               bool primitiveDriverOps) {
@@ -448,13 +516,88 @@ void TalosSimFuseComputeFragmentsPass::runOnOperation() {
                          primitive}]
           .push_back(static_cast<int64_t>(index));
     }
-    DenseMap<StringAttr, SmallVector<StringAttr>> sensitivityTargets;
+    // A straight-line kernel keeps the union of its waits. A switch
+    // output can change from its control independently of the data driver
+    // (28.7-9), so its watch must stay live. Keep a driver and a reader
+    // of that output in separate kernels to avoid a self-waking kernel.
+    // A component has just one set of sensitivity edges, so the source of
+    // an edge need not be the driver in this kernel. Check the actual ranges
+    // of the kernel's drives and watches, including reversed port aliases.
+    DenseSet<StringAttr> switchWriters, switchReaders;
+    if (!design.getOps<sim::SimPassSwitchDeclOp>().empty()) {
+      analysis::NetConnectivityAnalysis ports(design);
+      struct Terminals {
+        DenseMap<uint64_t, SmallVector<uint64_t>> bits;
+        DenseSet<std::pair<uint64_t, uint64_t>> visited;
+
+        void add(const analysis::NetConnectivityAnalysis &ports, uint64_t net,
+                 uint64_t offset) {
+          auto aliases = ports.getComponent({net, offset});
+          if (aliases.empty()) {
+            bits[net].push_back(offset);
+            return;
+          }
+          auto root = aliases.front();
+          if (visited.insert({root.net, root.offset}).second)
+            for (auto bit : aliases)
+              bits[bit.net].push_back(bit.offset);
+        }
+
+        bool overlaps(schedule::ComputeEffectAttr effect) const {
+          if (effect.getResource() == schedule::ComputeResourceKind::Unknown)
+            return true;
+          if (effect.getResource() != schedule::ComputeResourceKind::Net)
+            return false;
+          if (effect.getTarget() != schedule::ComputeTargetKind::Descriptor)
+            return true;
+          auto found = bits.find(effect.getDescriptor());
+          if (found == bits.end())
+            return false;
+          if (effect.getDynamic() || !effect.getWidth())
+            return true;
+          auto bit = llvm::lower_bound(found->second, effect.getLow());
+          return bit != found->second.end() &&
+                 *bit - effect.getLow() < effect.getWidth();
+        }
+      } inputs, outputs;
+      for (auto pass : design.getOps<sim::SimPassSwitchDeclOp>()) {
+        auto &rhs = sim::isDirectedSwitch(pass) ? inputs : outputs;
+        for (uint64_t i = 0; i < pass.getWidth(); ++i) {
+          outputs.add(ports, pass.getLhsNetId(), pass.getLhsOffset() + i);
+          rhs.add(ports, pass.getRhsNetId(),
+                  pass.getRhsReversed() ? pass.getRhsOffset() - i
+                                        : pass.getRhsOffset() + i);
+        }
+      }
+      for (auto *terminals : {&inputs, &outputs})
+        for (auto &bits : llvm::make_second_range(terminals->bits))
+          llvm::sort(bits);
+      for (Attribute attribute : nodes) {
+        auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(attribute);
+        if (!fragment)
+          continue;
+        auto name = fragment.getFunction().getAttr();
+        for (auto effect :
+             fragment.getEffects().getAsRange<schedule::ComputeEffectAttr>()) {
+          using Kind = schedule::ComputeEffectKind;
+          if (effect.getEffect() == Kind::Watch && outputs.overlaps(effect))
+            switchReaders.insert(name);
+          if ((effect.getEffect() == Kind::Drive ||
+               effect.getEffect() == Kind::Write) &&
+              (outputs.overlaps(effect) || inputs.overlaps(effect)))
+            switchWriters.insert(name);
+        }
+      }
+    }
+    Sensitivities sensitivityTargets;
+    bool costSwitchLoads = !primitiveOnly && !switchReaders.empty();
+    DenseMap<StringAttr, Attribute> wakes;
     bool haveRankedCohort =
         llvm::any_of(continuousByScope, [](const auto &entry) {
           return isa_and_nonnull<sim::EntryKindAttr>(entry.first.second) &&
                  entry.second.size() >= 2;
         });
-    if (haveRankedCohort)
+    if (haveRankedCohort || costSwitchLoads)
       for (Attribute attribute : graph.getEdges()) {
         auto edge = cast<schedule::ComputeEdgeAttr>(attribute);
         if (edge.getKind() != schedule::ComputeEdgeKind::Sensitivity)
@@ -466,6 +609,36 @@ void TalosSimFuseComputeFragmentsPass::runOnOperation() {
         sensitivityTargets[source.getFunction().getAttr()].push_back(
             target.getFunction().getAttr());
       }
+    // The exact-sensitivity cohorts tell us which switch drivers wake
+    // together. This is only a cost estimate: keep every original watch.
+    if (costSwitchLoads)
+      for (const auto &[key, candidates] : bySensitivity) {
+        for (const auto &candidate : candidates) {
+          auto fragment =
+              cast<schedule::ComputeFragmentAttr>(nodes[candidate.fragment]);
+          auto name = fragment.getFunction().getAttr();
+          if (!switchWriters.contains(name))
+            continue;
+          auto found = sensitivityTargets.find(name);
+          if (found == sensitivityTargets.end())
+            continue;
+          for (StringAttr target : found->second)
+            if (switchReaders.contains(target)) {
+              auto [it, inserted] = wakes.try_emplace(target, std::get<0>(key));
+              if (!inserted && it->second != std::get<0>(key))
+                it->second = {};
+            }
+        }
+      }
+    auto addGroup = [&](ArrayRef<int64_t> group) {
+      if (group.size() < 2)
+        return;
+      fusions.push_back(schedule::ComputeFusionAttr::get(
+          design.getContext(), id++,
+          DenseI64ArrayAttr::get(design.getContext(), group), false, false,
+          {}));
+      ++plannedFusions;
+    };
     for (auto &[key, continuous] : continuousByScope) {
       llvm::sort(continuous, [&](int64_t lhs, int64_t rhs) {
         return std::tie(scheduleOrder[resumeTargets.lookup(lhs)], lhs) <
@@ -486,6 +659,23 @@ void TalosSimFuseComputeFragmentsPass::runOnOperation() {
       for (size_t offset = 0; offset < continuous.size();) {
         size_t count = std::min<size_t>(maxStraightLineMembers,
                                         continuous.size() - offset);
+        if (!switchReaders.empty() && !switchWriters.empty()) {
+          bool reads = false, writes = false;
+          for (size_t i = 0; i < count; ++i) {
+            auto name = cast<schedule::ComputeFragmentAttr>(
+                            nodes[continuous[offset + i]])
+                            .getFunction()
+                            .getAttr();
+            bool reader = switchReaders.contains(name);
+            bool writer = switchWriters.contains(name);
+            if ((reads && writer) || (writes && reader)) {
+              count = i;
+              break;
+            }
+            reads |= reader;
+            writes |= writer;
+          }
+        }
         if (rankedCombinational) {
           uint64_t cost = 0;
           for (size_t index = 0; index < count; ++index) {
@@ -517,11 +707,16 @@ void TalosSimFuseComputeFragmentsPass::runOnOperation() {
         offset += count;
         if (chunk.size() < 2)
           continue;
-        fusions.push_back(schedule::ComputeFusionAttr::get(
-            design.getContext(), id++,
-            DenseI64ArrayAttr::get(design.getContext(), chunk), false, false,
-            {}));
-        ++plannedFusions;
+        if (costSwitchLoads && !rankedCombinational) {
+          auto levels = splitSwitchLoads(chunk, nodes, switchReaders, wakes,
+                                         sensitivityTargets);
+          if (!levels.empty()) {
+            for (auto &level : levels)
+              addGroup(level);
+            continue;
+          }
+        }
+        addGroup(chunk);
       }
     }
   }

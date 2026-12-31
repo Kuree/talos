@@ -32,17 +32,19 @@ module specify_edge_procedural_twelve_delays;
     data = 1'bx;
     #1 clock = 1; #1 clock = 0;
     $display("0x-pending %0t %b", $time, destination);
-    #1 $display("0x-done %0t %b", $time, destination);
+    // At each deadline the path update and its output port copy run in
+    // Active. Observe after both settle in this slot (4.4.2.2-3, 4.9.6).
+    #1 #0 $display("0x-done %0t %b", $time, destination);
 
     data = 1'bz;
     #1 clock = 1; #1 clock = 0;
     $display("xz-pending %0t %b", $time, destination);
-    #3 $display("xz-done %0t %b", $time, destination);
+    #3 #0 $display("xz-done %0t %b", $time, destination);
 
     data = 1'bx;
     #1 clock = 1; #1 clock = 0;
     $display("zx-pending %0t %b", $time, destination);
-    #2 $display("zx-done %0t %b", $time, destination);
+    #2 #0 $display("zx-done %0t %b", $time, destination);
     $finish;
   end
 endmodule

@@ -8,6 +8,7 @@
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "mlir/Transforms/Passes.h"
 #include "talos/Analysis/ActivationControlFlow.h"
+#include "talos/Analysis/ActivationPhaseAnalysis.h"
 #include "talos/Analysis/BoundedLoopAnalysis.h"
 #include "talos/Analysis/DPIEffectAnalysis.h"
 #include "talos/Analysis/LocalStorageAnalysis.h"
@@ -39,9 +40,11 @@
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/Dominance.h"
 #include "mlir/IR/IRMapping.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Interfaces/DataLayoutInterfaces.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
+#include "mlir/Transforms/RegionUtils.h"
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
@@ -5299,16 +5302,508 @@ mapPreemptionSites(ArrayRef<analysis::ActivationRegionStep> preemptions,
   return sites;
 }
 
+/// Only delay a return to a repeating event control. A separate entry
+/// edge to the wait lets the process arm normally when it starts. Leave
+/// other suspensions and controls in other regions to the original order.
+static Operation *getAnswerWait(sim::SimFuncOp function) {
+  if (function.getEntryKind() != sim::EntryKind::Always ||
+      function.getHomeRegion() != sim::EventRegion::Active ||
+      function.isExternal())
+    return nullptr;
+  auto entry = dyn_cast<cf::BranchOp>(function.getBody().front().getTerminator());
+  if (!entry || entry.getDest()->getNumArguments())
+    return nullptr;
+  Operation *wait = entry.getDest()->getTerminator();
+  if (!isa<sim::SimSuspendEdgeOp, sim::SimSuspendEdgeIffOp,
+           sim::SimSuspendObserveOp, sim::SimSuspendChangeOp>(wait) ||
+      !schedule::has<schedule::Field::RepeatingAlwaysWait>(wait) ||
+      !analysis::resumesInEvalRegion(wait) || wait->getAttr("resume_region"))
+    return nullptr;
+  for (Block &block : function.getBody())
+    if (block.getTerminator() != wait &&
+        sim::isSuspensionOp(block.getTerminator()))
+      return nullptr;
+  return wait;
+}
+
+/// A process that watches a group output and makes a blocking write to
+/// a group input can answer a pulse directly. Only use known ranges to
+/// select a different order. No access is removed on the strength of this
+/// query, including when the inventory is incomplete.
+static bool answersDirectly(sim::SimFuncOp function,
+                            ArrayRef<analysis::Range> inputs,
+                            ArrayRef<analysis::Range> outputs) {
+  auto summary = function.getEffectSummaryAttr();
+  if (!summary)
+    return false;
+  bool watches = false, writes = false;
+  for (auto effect : summary.getAsRange<schedule::ComputeEffectAttr>()) {
+    if (effect.getTarget() != schedule::ComputeTargetKind::Descriptor ||
+        effect.getDeferred() || effect.getDynamic() || !effect.getWidth())
+      continue;
+    auto root = analysis::ActivationMemoryAnalysis::getRoot(
+        effect.getResource(), effect.getDescriptor());
+    if (!root)
+      continue;
+    analysis::Range range{*root, effect.getLow(), effect.getWidth()};
+    if (effect.getEffect() == schedule::ComputeEffectKind::Watch)
+      watches |= !analysis::intersect(outputs, {range}).empty();
+    if (effect.getEffect() == schedule::ComputeEffectKind::Write)
+      writes |= !analysis::intersect(inputs, {range}).empty();
+  }
+  return watches && writes;
+}
+
+/// Can the responders wait again without feeding a change back into their
+/// own answers? This selects an order only. Each edge still evaluates its
+/// qualifier (9.4.2.3) and every store runs.
+static bool
+answersSettle(sim::SimDesignOp design, ArrayRef<Operation *> waits,
+              DenseI64ArrayAttr immediateWriters,
+              const analysis::HandleDataflowAnalysis &handles,
+              std::optional<analysis::ActivationPhaseAnalysis> &phases) {
+  using Resource = schedule::ComputeResourceKind;
+  using Influence = analysis::NBAInfluenceAnalysis;
+  SmallVector<Influence::Root> inputs;
+  DenseMap<uint64_t, TypedAttr> stored;
+  for (Operation *wait : waits) {
+    auto function = wait->getParentOfType<sim::SimFuncOp>();
+    bool readsInputs = false;
+    WalkResult walk = function.walk([&](Operation *operation) {
+      if (operation == function || sim::isSuspensionOp(operation) ||
+          isMemoryEffectFree(operation) ||
+          isa<sim::SimRefLoadOp, sim::SimNetReadOp, sim::SimReturnOp>(
+              operation))
+        return WalkResult::advance();
+      auto store = dyn_cast<sim::SimRefStoreOp>(operation);
+      if (!store)
+        return WalkResult::interrupt();
+      auto root = resolveStorageRoot(store.getReference());
+      if (!root)
+        return WalkResult::interrupt();
+      TypedAttr value;
+      readsInputs |= !matchPattern(store.getValue(), m_Constant(&value));
+      auto [it, inserted] = stored.try_emplace(*root, value);
+      if (!inserted && (!value || it->second != value))
+        return WalkResult::interrupt();
+      return WalkResult::advance();
+    });
+    if (walk.wasInterrupted())
+      return false;
+    if (!readsInputs)
+      continue;
+    auto summary = function.getEffectSummaryAttr();
+    if (!immediateWriters || !summary)
+      return false;
+    for (auto effect : summary.getAsRange<schedule::ComputeEffectAttr>()) {
+      if (effect.getEffect() != schedule::ComputeEffectKind::Read)
+        continue;
+      auto resource = effect.getResource();
+      uint64_t id = effect.getDescriptor();
+      auto root = analysis::ActivationMemoryAnalysis::getRoot(resource, id);
+      if (!root ||
+          effect.getTarget() != schedule::ComputeTargetKind::Descriptor)
+        return false;
+      // A register written only by NBA is fixed throughout Active. A
+      // blocking clocked writer can also finish before the NBA that wakes
+      // the pulse group (4.4.2). Check startup and later slots separately.
+      if (resource == Resource::Storage &&
+          !llvm::binary_search(immediateWriters.asArrayRef(), int64_t(id)))
+        continue;
+      if (!design.getComputeGraphAttr())
+        return false;
+      if (!phases)
+        phases.emplace(design, handles);
+      if (!phases->isValid())
+        return false;
+      if (phases->getChangePhases(*root).meets(
+              phases->getPhases(wait->getSuccessor(0))))
+        inputs.emplace_back(resource, id);
+    }
+  }
+  if (inputs.empty())
+    return true;
+  // Copies, including ports, can still be settling (4.9.1). Trace their
+  // immediate dependencies back to the NBA boundary. If no answer can
+  // change an input, another pulse with a different answer requires an
+  // independent publication. Let the whole bodies run again in that case
+  // (4.7). The caller has excluded writable VPI.
+  Influence influence(design, inputs, /*guardedVPI=*/true);
+  return llvm::none_of(stored, [&](const auto &entry) {
+    return influence.mayReachObserver({Resource::Storage, entry.first});
+  });
+}
+
+/// The handles of a wait for any change of a value.
+static std::optional<SmallVector<Value>> watchedHandles(Operation *wait) {
+  if (auto change = dyn_cast<sim::SimSuspendChangeOp>(wait))
+    return SmallVector<Value>{change.getWatched()};
+  auto any = dyn_cast<sim::SimSuspendAnyOp>(wait);
+  if (!any || llvm::any_of(any.getEdges(), [](int32_t edge) {
+        return edge != static_cast<int32_t>(sim::EdgeKind::Change);
+      }))
+    return std::nullopt;
+  return SmallVector<Value>(any.getWatched());
+}
+
+/// The packed scalar that a watched handle holds, or null.
+static Type watchedScalar(Value handle) {
+  if (auto ref = dyn_cast<sim::RefType>(handle.getType()))
+    return sim::getPackedScalarType(ref.getElementType());
+  if (auto net = dyn_cast<sim::NetType>(handle.getType()))
+    return sim::getPackedScalarType(net.getElementType());
+  return {};
+}
+
+static Value loadWatched(OpBuilder &builder, Location loc, Value handle) {
+  Type scalar = watchedScalar(handle);
+  if (!scalar)
+    return {};
+  Value value;
+  if (auto ref = dyn_cast<sim::RefType>(handle.getType()))
+    value =
+        sim::SimRefLoadOp::create(builder, loc, ref.getElementType(), handle);
+  else
+    value = sim::SimNetReadOp::create(
+        builder, loc, cast<sim::NetType>(handle.getType()).getElementType(),
+        handle);
+  if (value.getType() != scalar)
+    value = sim::SimPackedFlattenOp::create(builder, loc, scalar, value);
+  return value;
+}
+
+/// Copy the views that lead from the arguments of the entry block to `handle`
+/// to the insertion point. Returns null if another operation is on the way.
+static Value rebuildHandle(OpBuilder &builder, Block *entry, Value handle) {
+  if (auto argument = dyn_cast<BlockArgument>(handle))
+    return argument.getOwner() == entry ? handle : Value{};
+  Operation *definition = handle.getDefiningOp();
+  if (definition->getNumRegions() || !isMemoryEffectFree(definition) ||
+      !isSpeculatable(definition))
+    return {};
+  IRMapping mapping;
+  for (Value operand : definition->getOperands()) {
+    Value rebuilt = rebuildHandle(builder, entry, operand);
+    if (!rebuilt)
+      return {};
+    mapping.map(operand, rebuilt);
+  }
+  Operation *copy = builder.clone(*definition, mapping);
+  return copy->getResult(cast<OpResult>(handle).getResultNumber());
+}
+
+/// An evaluator run breaks a streak of consecutive source activations.
+static void resetExchangeStreak(OpBuilder &builder, Location loc,
+                                sim::SimFuncOp body, uint64_t repeated) {
+  Value ref = sim::SimContextStorageOp::create(
+      builder, loc,
+      sim::RefType::get(builder.getContext(), builder.getI32Type()),
+      body.getBody().front().getArgument(0),
+      builder.getI64IntegerAttr(repeated));
+  Value zero = arith::ConstantIntOp::create(builder, loc, 0, 32);
+  sim::SimRefStoreOp::create(builder, loc, zero, ref);
+}
+
+/// Let `wait` pass over a change that is gone again when its process runs,
+/// once the process has run `repeats` times in a row in one Active iteration
+/// for nothing else. An always_comb whose inputs have their old values can have
+/// waited to rearm until after the writes (IEEE 1800-2023 4.7, 9.4.2), and
+/// that order ends an exchange of default values between two blocks. The body
+/// must not write what it waits for.
+///
+/// The inputs are compared in one activation of `period` only, so a process
+/// that takes no part in an exchange pays for a counter alone. Eval bodies do
+/// not even count (dropExchangeFilters): the generated coordinator settles an
+/// exchange among them.
+static bool insertExchangeFilter(sim::SimDesignOp design,
+                                 CodeUnitIndex &codeUnits,
+                                 sim::SimFuncOp function, Operation *wait,
+                                 int64_t &nextStorage, bool keepEvaluator) {
+  constexpr int64_t period = 32, repeats = 4;
+  auto handles = watchedHandles(wait);
+  Region &region = function.getBody();
+  Block *entry = &region.front();
+  if (!handles || entry->getNumArguments() == 0 || wait->getBlock() == entry ||
+      !isa<sim::ContextType>(entry->getArgument(0).getType()) ||
+      !llvm::all_of(*handles, watchedScalar))
+    return false;
+  // The wait gets a block of its own, to which a passed change returns.
+  Block *body = wait->getSuccessor(0), *from = wait->getBlock(),
+        *rearm = new Block;
+  region.getBlocks().insertAfter(from->getIterator(), rearm);
+  Location loc = wait->getLoc();
+  OpBuilder builder = OpBuilder::atBlockEnd(rearm);
+  SmallVector<Value> operands;
+  for (Value operand : wait->getOperands()) {
+    Value rebuilt = rebuildHandle(builder, entry, operand);
+    if (!rebuilt) {
+      rearm->erase();
+      return false;
+    }
+    operands.push_back(rebuilt);
+  }
+  wait->moveBefore(rearm, rearm->end());
+  wait->setOperands(operands);
+  builder.setInsertionPointToEnd(from);
+  auto toWait = cf::BranchOp::create(builder, loc, rearm);
+
+  MLIRContext *context = design.getContext();
+  OpBuilder declarations(function);
+  uint64_t scope = codeUnits.getScope(function).value_or(0);
+  Value execution = entry->getArgument(0);
+  // Private state of the process: no source variable, and none that a wait or
+  // VPI can see.
+  auto declare = [&](Type type) {
+    auto declaration = sim::SimStorageDeclOp::create(
+        declarations, loc, nextStorage++, scope, type, sim::Lifetime::Design,
+        StringAttr{}, StringAttr{},
+        schedule::ComputeObservabilityKindAttr::get(
+            context, schedule::ComputeObservabilityKind::Invisible),
+        sim::VPITypeSemanticsAttr{});
+    sim::set<sim::metadata::InternalState>(declaration, UnitAttr::get(context));
+    schedule::set<schedule::Field::ExchangeState>(declaration,
+                                                  UnitAttr::get(context));
+    return declaration;
+  };
+  auto load = [&](sim::SimStorageDeclOp storage) -> Value {
+    Type type = storage.getType();
+    Value ref = sim::SimContextStorageOp::create(
+        builder, loc, sim::RefType::get(context, type), execution,
+        builder.getI64IntegerAttr(storage.getId()));
+    return sim::SimRefLoadOp::create(builder, loc, type, ref);
+  };
+  auto store = [&](sim::SimStorageDeclOp storage, Value value) {
+    Value ref = sim::SimContextStorageOp::create(
+        builder, loc, sim::RefType::get(context, storage.getType()), execution,
+        builder.getI64IntegerAttr(storage.getId()));
+    sim::SimRefStoreOp::create(builder, loc, value, ref);
+  };
+  auto constant = [&](int64_t value) -> Value {
+    return arith::ConstantIntOp::create(builder, loc, value, 32);
+  };
+  Type i32 = declarations.getI32Type(), i64 = declarations.getI64Type();
+  // With only the source process running, its countdown can travel with
+  // the continuation. There is no need to publish a private store on every
+  // wake. A generated evaluator needs the shared filter state instead.
+  auto scheduler = schedule::get<schedule::Field::NativeScheduler>(
+      design->getParentOfType<ModuleOp>());
+  auto start = dyn_cast<cf::BranchOp>(entry->getTerminator());
+  bool carry = scheduler &&
+               scheduler.getValue() == schedule::NativeSchedulerMode::Generic &&
+               start && start.getDest() == body &&
+               !schedule::has<schedule::Field::EvalBody>(function) &&
+               llvm::hasNItems(body->getPredecessors(), 2);
+  auto countdown = carry ? sim::SimStorageDeclOp{} : declare(i32);
+  auto repeated = declare(i32), cohort = declare(i64);
+  // An evaluator already extracted before the filter was inserted has the
+  // same body and wait. As for an evaluator extracted later, the generated
+  // coordinator handles repeated inputs within an Active drain (4.4.2).
+  if (auto name = schedule::get<schedule::Field::EvalBody>(function)) {
+    auto eval = design.lookupSymbol<sim::SimFuncOp>(name.getValue());
+    if (keepEvaluator && eval && !eval.isExternal() && eval.getNumArguments() &&
+        isa<sim::ContextType>(eval.getArgument(0).getType())) {
+      OpBuilder start = OpBuilder::atBlockBegin(&eval.getBody().front());
+      resetExchangeStreak(start, loc, eval, repeated.getId());
+    } else
+      schedule::remove<schedule::Field::EvalBody>(function);
+  }
+  if (countdown)
+    schedule::set<schedule::Field::ExchangeCountdown>(
+        countdown, declarations.getI64IntegerAttr(repeated.getId()));
+  SmallVector<sim::SimStorageDeclOp> snapshots;
+  for (Value handle : *handles)
+    snapshots.push_back(declare(watchedScalar(handle)));
+
+  auto newBlock = [&] {
+    auto *block = new Block;
+    region.getBlocks().insert(body->getIterator(), block);
+    return block;
+  };
+  Block *count = newBlock(), *compare = newBlock(), *same = newBlock(),
+        *check = newBlock(), *pass = newBlock(), *fresh = newBlock();
+  SmallVector<Value> arguments;
+  for (BlockArgument argument : body->getArguments())
+    arguments.push_back(
+        count->addArgument(argument.getType(), argument.getLoc()));
+  wait->setSuccessor(count, 0);
+  Value left;
+  if (carry) {
+    builder.setInsertionPoint(start);
+    Value initial = constant(1);
+    start.getDestOperandsMutable().append(initial);
+    Value remaining = body->addArgument(i32, loc);
+    toWait.getDestOperandsMutable().append(remaining);
+    Value saved = rearm->addArgument(i32, loc);
+    cast<BranchOpInterface>(wait).getSuccessorOperands(0).append(saved);
+    left = count->addArgument(i32, loc);
+    arguments.push_back(left);
+  }
+  auto setCountdown = [&](Value value) {
+    if (carry)
+      arguments.back() = value;
+    else
+      store(countdown, value);
+  };
+  builder.setInsertionPointToEnd(count);
+  if (!carry)
+    left = load(countdown);
+  Value one = constant(1);
+  Value lower = arith::SubIOp::create(builder, loc, left, one);
+  setCountdown(lower);
+  Value due =
+      arith::CmpIOp::create(builder, loc, arith::CmpIPredicate::sle, left, one);
+  cf::CondBranchOp::create(builder, loc, due, compare, ValueRange{}, body,
+                           arguments)
+      .setBranchWeights(ArrayRef<int32_t>{1, 1 << 10});
+
+  builder.setInsertionPointToEnd(compare);
+  // Only compare successive activations. The first one after a gap
+  // (including execution of an eval body) just records a snapshot.
+  Value runs = load(repeated);
+  Value zero = constant(0);
+  Value hasSnapshot =
+      arith::CmpIOp::create(builder, loc, arith::CmpIPredicate::ne, runs, zero);
+  Value equal = hasSnapshot;
+  SmallVector<Value> values;
+  for (Value handle : *handles) {
+    Value input = rebuildHandle(builder, entry, handle);
+    values.push_back(loadWatched(builder, loc, input));
+  }
+  for (auto [value, snapshot] : llvm::zip_equal(values, snapshots)) {
+    Value old = load(snapshot);
+    Value unchanged = createPackedCaseComparison(
+        builder, loc, sim::CompareKind::CaseEq, value, old);
+    equal = arith::AndIOp::create(builder, loc, equal, unchanged);
+  }
+  cf::CondBranchOp::create(builder, loc, equal, same, ValueRange{}, fresh,
+                           ValueRange{});
+
+  // Avoid enabling cohort tracking for an isolated pulse. Start with
+  // two consecutive equal samples, and record the cohort on the third.
+  builder.setInsertionPointToEnd(same);
+  one = constant(1);
+  Value more = arith::AddIOp::create(builder, loc, runs, one);
+  store(repeated, more);
+  setCountdown(one);
+  Value repeatedPulse =
+      arith::CmpIOp::create(builder, loc, arith::CmpIPredicate::ugt, runs, one);
+  cf::CondBranchOp::create(builder, loc, repeatedPulse, check, ValueRange{},
+                           body, arguments);
+
+  // We may postpone rearming only while the previous activation could
+  // still be pending (4.7). Every Active process has finished at an Inactive
+  // or NBA boundary, even if time and all inputs are unchanged (4.4.2.2-4).
+  builder.setInsertionPointToEnd(check);
+  auto now = sim::SimSchedulerCohortOp::create(builder, loc, i64, execution);
+  schedule::set<schedule::Field::ExchangeState>(now, builder.getUnitAttr());
+  Value before = load(cohort);
+  store(cohort, now);
+  Value consecutive = arith::CmpIOp::create(
+      builder, loc, arith::CmpIPredicate::eq, now, before);
+  Value streak = arith::SelectOp::create(builder, loc, consecutive, more, one);
+  store(repeated, streak);
+  Value limit = constant(repeats);
+  Value enough = arith::CmpIOp::create(builder, loc, arith::CmpIPredicate::sgt,
+                                       streak, limit);
+  cf::CondBranchOp::create(builder, loc, enough, pass, ValueRange{}, body,
+                           arguments);
+
+  builder.setInsertionPointToEnd(pass);
+  store(repeated, zero);
+  cf::BranchOp::create(builder, loc, rearm,
+                       carry ? ValueRange{one} : ValueRange{});
+
+  // Take new values, and look at the next activation if the last one that was
+  // compared had been one of a row.
+  builder.setInsertionPointToEnd(fresh);
+  for (auto [value, snapshot] : llvm::zip_equal(values, snapshots))
+    store(snapshot, value);
+  Value later = constant(period);
+  one = constant(1);
+  Value next = arith::SelectOp::create(builder, loc, hasSnapshot, later, one);
+  setCountdown(next);
+  Value isZero =
+      arith::CmpIOp::create(builder, loc, arith::CmpIPredicate::eq, runs, zero);
+  Value phase = arith::ExtUIOp::create(builder, loc, i32, isZero);
+  store(repeated, phase);
+  cf::BranchOp::create(builder, loc, body, arguments);
+  if (carry) {
+    IRRewriter rewriter(context);
+    DominanceInfo dom(function);
+    eliminateCommonSubExpressions(rewriter, dom, function);
+  }
+  return true;
+}
+
+/// Remove the exchange filters from eval bodies. A body resets the count of
+/// equal comparisons in a row, so the source process counts only runs of its
+/// own that follow each other.
+static void dropExchangeFilters(sim::SimDesignOp design) {
+  DenseMap<uint64_t, uint64_t> counters;
+  for (auto storage : design.getOps<sim::SimStorageDeclOp>())
+    if (auto repeated =
+            schedule::get<schedule::Field::ExchangeCountdown>(storage))
+      counters[storage.getId()] = repeated.getValue().getZExtValue();
+  if (counters.empty())
+    return;
+  IRRewriter rewriter(design.getContext());
+  for (auto function : design.getOps<sim::SimFuncOp>()) {
+    if (!schedule::hasEvalRoles(function, schedule::EvalRole::EvalBody))
+      continue;
+    SmallVector<std::pair<Operation *, uint64_t>> accesses;
+    function.walk([&](Operation *operation) {
+      Value ref;
+      if (auto load = dyn_cast<sim::SimRefLoadOp>(operation))
+        ref = load.getReference();
+      else if (auto store = dyn_cast<sim::SimRefStoreOp>(operation))
+        ref = store.getReference();
+      if (!ref)
+        return;
+      if (auto root = resolveStorageRoot(ref))
+        if (auto found = counters.find(*root); found != counters.end())
+          accesses.push_back({operation, found->second});
+    });
+    if (accesses.empty())
+      continue;
+    for (auto [operation, repeated] : accesses) {
+      if (auto load = dyn_cast<sim::SimRefLoadOp>(operation)) {
+        rewriter.setInsertionPoint(load);
+        Location loc = load.getLoc();
+        resetExchangeStreak(rewriter, loc, function, repeated);
+        // No comparison is due while the count is more than one.
+        Value two = arith::ConstantIntOp::create(rewriter, loc, 2, 32);
+        rewriter.replaceAllUsesWith(load.getResult(), two);
+      }
+      rewriter.eraseOp(operation);
+    }
+    // Remove the comparison, which nothing reaches now.
+    for (Block &block : function.getBody())
+      if (auto branch = dyn_cast<cf::CondBranchOp>(block.getTerminator())) {
+        auto test = branch.getCondition().getDefiningOp<arith::CmpIOp>();
+        APInt left, right;
+        if (!test || !matchPattern(test.getLhs(), m_ConstantInt(&left)) ||
+            !matchPattern(test.getRhs(), m_ConstantInt(&right)))
+          continue;
+        bool taken = arith::applyCmpPredicate(test.getPredicate(), left, right);
+        rewriter.setInsertionPoint(branch);
+        rewriter.replaceOpWithNewOp<cf::BranchOp>(
+            branch, taken ? branch.getTrueDest() : branch.getFalseDest(),
+            taken ? branch.getTrueDestOperands()
+                  : branch.getFalseDestOperands());
+      }
+    (void)eraseUnreachableBlocks(rewriter, function.getBody());
+  }
+}
+
 /// `allowBodyCuts`: the compiler's inventory of writers is complete, so a
 /// source-ordered cut inside a body can be certified; otherwise only virtual
 /// re-arms after complete bodies are realized.
-void materializeRearmInterleavings(sim::SimDesignOp design, bool allowBodyCuts) {
-  analysis::HandleDataflowAnalysis handles(design);
-  handles.prepare(design);
-  analysis::ControlActivationAnalysis controlActivations(design);
-  SmallVector<std::unique_ptr<analysis::ActivationRegionAnalysis>> owned;
-  SmallVector<const analysis::ActivationRegionAnalysis *> activations;
-  DenseMap<const analysis::ActivationRegionAnalysis *, sim::SimFuncOp> sources;
+void materializeRearmInterleavings(sim::SimDesignOp design, bool allowBodyCuts,
+                                   bool evalScheduler) {
+  // A pulse component needs two distinct processes with repeated writes
+  // (getActivationPulseComponents). Check that before solving for handles
+  // and preparing the control and memory footprints of the whole design.
+  SmallVector<sim::SimFuncOp> candidates;
   for (auto function : design.getOps<sim::SimFuncOp>()) {
     if (function.getEntryKind() != sim::EntryKind::AlwaysComb ||
         schedule::has<schedule::Field::NativeRegionBody>(function))
@@ -5321,6 +5816,17 @@ void materializeRearmInterleavings(sim::SimDesignOp design, bool allowBodyCuts) 
              })
              .wasInterrupted())
       continue;
+    candidates.push_back(function);
+  }
+  if (candidates.size() < 2)
+    return;
+  analysis::HandleDataflowAnalysis handles(design);
+  handles.prepare(design);
+  analysis::ControlActivationAnalysis controlActivations(design);
+  SmallVector<std::unique_ptr<analysis::ActivationRegionAnalysis>> owned;
+  SmallVector<const analysis::ActivationRegionAnalysis *> activations;
+  DenseMap<const analysis::ActivationRegionAnalysis *, sim::SimFuncOp> sources;
+  for (auto function : candidates) {
     analysis::ActivationPreparationOptions preparation;
     preparation.controls = &controlActivations;
     // A re-arm plan keeps every body and its reports intact and in statement
@@ -5354,17 +5860,84 @@ void materializeRearmInterleavings(sim::SimDesignOp design, bool allowBodyCuts) 
     SmallVector<Encoding> alternatives;
   };
   SmallVector<CohortPlan, 1> cohortPlans;
+  // The first member of these pairs can have an exchange filter instead.
+  SmallVector<CohortPlan, 1> filteredPlans;
+  auto canFilter = [](const analysis::ActivationRegionAnalysis *source) {
+    return analysis::intersect(*source->getWatchedRanges(),
+                               source->getMemory().getMayWrites())
+        .empty();
+  };
+  DenseSet<Operation *> claimed;
+  std::optional<ConvexActivationGraph> paths;
+  std::optional<analysis::ActivationPhaseAnalysis> phases;
   bool trace =
       native::has<native::DebugTiming>(design->getParentOfType<ModuleOp>());
   for (const auto &cohort :
        analysis::getActivationPulseComponents(activations)) {
+    if (trace) {
+      llvm::errs() << "talos Active pulse component:";
+      for (auto *activation : cohort)
+        llvm::errs() << " " << sources.lookup(activation).getSymName();
+      llvm::errs() << '\n';
+    }
     auto plan = analysis::getActivationRearmPlan(cohort);
     if (trace && (!plan || plan->preemptions.empty()))
       llvm::errs() << "talos Active re-arm candidate: members=" << cohort.size()
                    << " witness=" << (plan ? "unproved" : "unavailable")
                    << '\n';
-    if (!plan || plan->preemptions.empty())
+    if (!plan)
       continue;
+    if (plan->preemptions.empty()) {
+      // The pulse witness compares constants and single bits. A pair of
+      // vector defaults and overrides can keep waking each other without
+      // such a witness, even if the final values never change. A possible
+      // exchange suffices to choose an order of *whole* bodies (4.7). It
+      // cannot justify removing a store or cutting before a read.
+      auto sendsVector = [](const auto *from, const auto *to) {
+        const auto &memory = from->getMemory();
+        auto repeated = analysis::intersect(memory.getRepeatedWrites(),
+                                            memory.getMustWrites());
+        auto watched = analysis::intersect(repeated, *to->getWatchedRanges());
+        return llvm::any_of(watched,
+                            [](analysis::Range r) { return r.width > 1; });
+      };
+      // Prefer a snapshot of fewer watched ranges. Every store
+      // remains visible. The original net-change check handles a change
+      // that persists until the end of the pause.
+      auto candidates = cohort;
+      llvm::stable_sort(candidates, [](const auto *lhs, const auto *rhs) {
+        return lhs->getWatchedRanges()->size() <
+               rhs->getWatchedRanges()->size();
+      });
+      DenseSet<const analysis::ActivationRegionAnalysis *> paired;
+      for (auto *first : candidates) {
+        if (paired.contains(first))
+          continue;
+        for (auto *second : candidates) {
+          if (first == second || paired.contains(second) ||
+              !sendsVector(first, second) || !sendsVector(second, first))
+            continue;
+          auto a = sources.lookup(first), b = sources.lookup(second);
+          Encoding encoding;
+          Operation *wait = first->getSuspension();
+          encoding.sites.push_back(wait);
+          encoding.afters[wait] =
+              ArrayAttr::get(design.getContext(), {FlatSymbolRefAttr::get(b)});
+          CohortPlan &pair =
+              (canFilter(first) ? filteredPlans : cohortPlans).emplace_back();
+          pair.members = {a, b};
+          pair.alternatives.push_back(std::move(encoding));
+          if (trace)
+            llvm::errs() << "talos Active vector re-arm: "
+                         << a.getSymName() << " after " << b.getSymName()
+                         << '\n';
+          paired.insert(first);
+          paired.insert(second);
+          break;
+        }
+      }
+      continue;
+    }
     analysis::ActivationInterleavingPreparation preparation(handles);
     preparation.prepare(cohort);
     analysis::ActivationInterleavingAnalysis interleaving(preparation);
@@ -5382,7 +5955,50 @@ void materializeRearmInterleavings(sim::SimDesignOp design, bool allowBodyCuts) 
     // plan below still breaks it.
     if (order && !hasOrdered && !interleaving.hasProvenLivelock())
       continue;
-    auto encode = [&](bool ordered) -> std::optional<Encoding> {
+    // If an event-controlled process answers a pulse, it can change an
+    // input that a suspended prefix has already consumed. Run complete
+    // bodies, and let the answer run through its stores but not back to its
+    // event control until after the group (IEEE 1800-2023 4.7, 9.4.2).
+    // A new pulse produced in response then reaches a still active writer.
+    analysis::Ranges inputs, outputs;
+    for (const auto *activation : cohort) {
+      analysis::unite(inputs, *activation->getWatchedRanges());
+      analysis::unite(outputs, activation->getMemory().getMayWrites());
+    }
+    SmallVector<Operation *> answers;
+    for (auto function : design.getOps<sim::SimFuncOp>())
+      if (function.getEntryKind() == sim::EntryKind::Always &&
+          !claimed.contains(function) &&
+          answersDirectly(function, inputs, outputs))
+        if (auto *wait = getAnswerWait(function)) {
+          answers.push_back(wait);
+          claimed.insert(function);
+        }
+    // An answer relayed by other processes can also invalidate a prefix.
+    // Ask the activation graph for a path out of the group and back. A
+    // whole-body handoff already has no prefix reads to protect.
+    if (answers.empty() && allowBodyCuts && design.getComputeGraphAttr() &&
+        llvm::any_of(orderedSites, [](Operation *site) {
+          return !sim::isSuspensionOp(site);
+        })) {
+      if (!paths)
+        paths.emplace(design, design.getComputeGraphAttr());
+      SmallVector<StringAttr> members, path;
+      for (auto *activation : cohort)
+        members.push_back(sources.lookup(activation).getSymNameAttr());
+      if (!paths->isConvex(members, &path))
+        for (StringAttr name : path) {
+          auto function = design.lookupSymbol<sim::SimFuncOp>(name);
+          if (!function || claimed.contains(function))
+            continue;
+          if (Operation *wait = getAnswerWait(function)) {
+            answers.push_back(wait);
+            claimed.insert(function);
+          }
+        }
+    }
+    auto encode = [&](bool ordered,
+                      bool withAnswers) -> std::optional<Encoding> {
       Encoding encoding;
       SmallVector<Operation *> selectedSites;
       if (ordered)
@@ -5402,6 +6018,15 @@ void materializeRearmInterleavings(sim::SimDesignOp design, bool allowBodyCuts) 
       if (runs.size() != handoffs + 1 ||
           llvm::is_contained(runs, sim::SimFuncOp{}))
         return std::nullopt;
+      if (withAnswers) {
+        for (Operation *wait : answers) {
+          auto writer = wait->getParentOfType<sim::SimFuncOp>();
+          runs.insert(runs.begin(), writer);
+          runs.push_back(writer);
+          selectedSites.push_back(wait);
+          selectedOwners.insert(writer);
+        }
+      }
       // Keep the compact legacy encoding when exactly one actor hands off
       // once. General orders must distinguish every run of an actor,
       // including virtual re-arms; whole-peer priorities would add cycles.
@@ -5468,6 +6093,9 @@ void materializeRearmInterleavings(sim::SimDesignOp design, bool allowBodyCuts) 
         for (const auto *activation : plan->preemptions)
           addBoundary({activation->getSuspension()},
                       sources.lookup(activation));
+        if (withAnswers)
+          for (Operation *wait : answers)
+            addBoundary({wait}, wait->getParentOfType<sim::SimFuncOp>());
       }
       for (auto &[owner, positions] : occurrences)
         supported &= nextOccurrence.lookup(owner) + 1 == positions.size();
@@ -5499,11 +6127,43 @@ void materializeRearmInterleavings(sim::SimDesignOp design, bool allowBodyCuts) 
     CohortPlan cohortPlan;
     for (const auto *activation : cohort)
       cohortPlan.members.push_back(sources.lookup(activation));
-    if (hasOrdered)
-      if (auto encoding = encode(true); encoding && realizable(*encoding))
+    // An extra handoff can keep a qualified wait out of the compiled loop.
+    DenseI64ArrayAttr immediateWriters;
+    if (!answers.empty() && allowBodyCuts)
+      immediateWriters =
+          schedule::get<schedule::Field::NbaImmediateWriters>(design);
+    const bool rearmAnswers =
+        !answers.empty() &&
+        answersSettle(design, answers, immediateWriters, handles, phases);
+    if (rearmAnswers) {
+      if (auto encoding = encode(false, false);
+          encoding && realizable(*encoding))
         cohortPlan.alternatives.push_back(std::move(*encoding));
-    if (auto encoding = encode(false); encoding && realizable(*encoding))
-      cohortPlan.alternatives.push_back(std::move(*encoding));
+      // In the runtime, settle a pair at its single re-arm site as for
+      // vectors, without scheduling another suspension on every activation.
+      if (!evalScheduler && allowBodyCuts && cohort.size() == 2 &&
+          plan->preemptions.size() == 1 && !cohortPlan.alternatives.empty() &&
+          canFilter(plan->preemptions.front())) {
+        if (cohortPlan.members.front() !=
+            sources.lookup(plan->preemptions.front()))
+          std::swap(cohortPlan.members[0], cohortPlan.members[1]);
+        filteredPlans.push_back(std::move(cohortPlan));
+        continue;
+      }
+    } else if (!answers.empty()) {
+      if (auto encoding = encode(false, true)) {
+        for (Operation *wait : answers)
+          cohortPlan.members.push_back(wait->getParentOfType<sim::SimFuncOp>());
+        cohortPlan.alternatives.push_back(std::move(*encoding));
+      }
+    }
+    if (hasOrdered)
+      if (auto encoding = encode(true, false); encoding && realizable(*encoding))
+        cohortPlan.alternatives.push_back(std::move(*encoding));
+    if (!rearmAnswers)
+      if (auto encoding = encode(false, false);
+          encoding && realizable(*encoding))
+        cohortPlan.alternatives.push_back(std::move(*encoding));
     if (cohortPlan.alternatives.empty() ||
         llvm::is_contained(cohortPlan.members, sim::SimFuncOp{}))
       continue;
@@ -5522,37 +6182,6 @@ void materializeRearmInterleavings(sim::SimDesignOp design, bool allowBodyCuts) 
   // re-armed just before that last write (4.7, 9.4.2): resume its body
   // instead of losing the change. A glitch that restores the snapshot value
   // needs no new activation; that is what ends a pulse ping-pong.
-  auto watchedHandles =
-      [](Operation *wait) -> std::optional<SmallVector<Value>> {
-    if (auto change = dyn_cast<sim::SimSuspendChangeOp>(wait))
-      return SmallVector<Value>{change.getWatched()};
-    if (auto any = dyn_cast<sim::SimSuspendAnyOp>(wait)) {
-      if (llvm::any_of(any.getEdges(), [](int32_t edge) {
-            return edge != static_cast<int32_t>(sim::EdgeKind::Change);
-          }))
-        return std::nullopt;
-      return SmallVector<Value>(any.getWatched());
-    }
-    return std::nullopt;
-  };
-  auto loadWatched = [](OpBuilder &builder, Location loc,
-                        Value handle) -> Value {
-    Value value;
-    if (auto ref = dyn_cast<sim::RefType>(handle.getType()))
-      value = sim::SimRefLoadOp::create(builder, loc, ref.getElementType(),
-                                        handle);
-    else if (auto net = dyn_cast<sim::NetType>(handle.getType()))
-      value = sim::SimNetReadOp::create(builder, loc, net.getElementType(),
-                                        handle);
-    else
-      return {};
-    Type scalar = sim::getPackedScalarType(value.getType());
-    if (!scalar)
-      return {};
-    if (value.getType() != scalar)
-      value = sim::SimPackedFlattenOp::create(builder, loc, scalar, value);
-    return value;
-  };
   // Snapshot before `delay`; its resumption compares and either re-enters
   // the body or continues to `rearm`, the block holding the original wait.
   auto insertRecheck = [&](sim::SimSuspendDelayOp delay, Operation *wait,
@@ -5591,7 +6220,12 @@ void materializeRearmInterleavings(sim::SimDesignOp design, bool allowBodyCuts) 
   auto createPreemption = [&](const Encoding &encoding, Operation *point) {
     ArrayAttr after = encoding.afters.lookup(point);
     Block *from = point->getBlock();
-    Block *continuation = from->splitBlock(point->getIterator());
+    // A responder may evaluate an expression on its way into the wait.
+    // Leave that evaluation with the wait, including on the initial path.
+    bool answer = point->getParentOfType<sim::SimFuncOp>().getEntryKind() ==
+                  sim::EntryKind::Always;
+    Block *continuation =
+        from->splitBlock(answer ? from->begin() : point->getIterator());
     OpBuilder builder = OpBuilder::atBlockEnd(from);
     Value zero = sim::SimTimeConstantOp::create(builder, point->getLoc(), 0);
     auto delay = sim::SimSuspendDelayOp::create(
@@ -5630,7 +6264,10 @@ void materializeRearmInterleavings(sim::SimDesignOp design, bool allowBodyCuts) 
         conditionalRearms[function] = wait;
       else {
         auto delay = createPreemption(encoding, wait);
-        if (!sim::isSuspensionOp(wait))
+        if (function.getEntryKind() == sim::EntryKind::Always)
+          function.getBody().front().getTerminator()->setSuccessor(
+              delay.getContinuation(), 0);
+        else if (!sim::isSuspensionOp(wait))
           bodyCuts.insert(delay);
         else
           supported &= insertRecheck(delay, wait, wait->getBlock());
@@ -5706,96 +6343,164 @@ void materializeRearmInterleavings(sim::SimDesignOp design, bool allowBodyCuts) 
     return supported;
   };
   bool changed = false;
-  for (CohortPlan &cohortPlan : cohortPlans) {
-    // A withdrawn alternative restores clones of the members, so later
-    // alternatives address their sites through the restore mapping.
-    DenseMap<Operation *, Operation *> current;
-    auto translate = [&](const Encoding &encoding) {
-      Encoding result;
-      for (Operation *site : encoding.sites) {
-        Operation *now = current.lookup(site);
-        now = now ? now : site;
-        result.sites.push_back(now);
-        if (auto after = encoding.afters.lookup(site))
-          result.afters[now] = after;
-        if (auto run = encoding.runOrders.lookup(site))
-          result.runOrders[now] = run;
-        if (auto found = encoding.resumeRuns.find(site);
-            found != encoding.resumeRuns.end())
-          result.resumeRuns[now] = found->second;
+  if (!filteredPlans.empty()) {
+    // A runtime actor can interrupt the drain between two publications.
+    // Its next entry starts with fresh snapshots. Keep the source filter
+    // in charge unless the generated plan covers all actors (4.4.2, 4.7).
+    bool keepEvaluators = false;
+    if (design.getComputeGraphAttr() &&
+        llvm::any_of(filteredPlans, [](const CohortPlan &pair) {
+          return schedule::has<schedule::Field::EvalBody>(pair.members.front());
+        })) {
+      auto plan = analysis::NativeAOTAnalysis::compute(
+          design->getParentOfType<ModuleOp>());
+      keepEvaluators = plan.isEligible() && !plan.getExcludedActorCost() &&
+                       !plan.getExcludedBlockCost();
+    }
+    CodeUnitIndex codeUnits(design);
+    int64_t nextStorage = 0;
+    for (auto storage :
+         design.getBody().front().getOps<sim::SimStorageDeclOp>())
+      nextStorage = std::max<int64_t>(nextStorage, storage.getId() + 1);
+    for (CohortPlan &pair : filteredPlans) {
+      sim::SimFuncOp function = pair.members.front();
+      if (!insertExchangeFilter(design, codeUnits, function,
+                                pair.alternatives.front().sites.front(),
+                                nextStorage, keepEvaluators)) {
+        cohortPlans.push_back(std::move(pair));
+        continue;
       }
-      return result;
-    };
-    for (const Encoding &alternative : cohortPlan.alternatives) {
-      Encoding encoding = translate(alternative);
-      bool hasBodyCut = encoding.hasBodyCut();
-      IRMapping backupMapping;
-      llvm::MapVector<Operation *, OwningOpRef<sim::SimFuncOp>> originals;
-      for (sim::SimFuncOp member : cohortPlan.members)
-        if (!originals.count(member))
-          originals.insert(
-              {member, cast<sim::SimFuncOp>(member->clone(backupMapping))});
-      bool realized = applyCohort(encoding);
-      std::string reason = realized ? "" : "unsupported recheck";
-      // Locally optimal choices need a global realization certificate too:
-      // independent input prerequisites can connect otherwise disjoint pulse
-      // SCCs into a rank cycle, and a body cut's prefix input whose producers
-      // cannot be ordered around it would expose partial state or lose an
-      // update. A failed optional proof restores this cohort's source IR; it
-      // must not reject a legal design or drop arbitrary priority edges.
-      if (realized) {
-        std::string first;
-        ScopedDiagnosticHandler speculative(
-            design.getContext(), [&](Diagnostic &diagnostic) {
-              if (first.empty())
-                first = diagnostic.str();
-              return success();
-            });
-        auto graph = simlowering::deriveComputeGraph(
-            design, {1, schedule::ComputeVPIMode::Off});
-        realized = succeeded(graph);
-        if (!realized)
-          reason = "compute graph: " + first;
-        if (realized) {
-          design.setComputeGraphAttr(graph->graph);
-          auto ranks = analysis::SimulationScheduleAnalysis::compute(design);
-          realized = succeeded(ranks) &&
-                     ranks->getUnprovedPreemptionOwners().empty();
-          if (failed(ranks))
-            reason = "phase ranks: " + first;
-          else if (!realized) {
-            reason = "unproved prefix input of";
-            for (Operation *owner : ranks->getUnprovedPreemptionOwners())
-              reason += " @" + cast<sim::SimFuncOp>(owner).getSymName().str();
-          }
-        }
-      }
-      if (realized) {
-        changed = true;
-        if (trace)
-          llvm::errs() << "talos Active re-arm interleaving realized: "
-                       << (hasBodyCut ? "source-ordered cut"
-                                      : "whole-body re-arm")
-                       << '\n';
+      if (trace)
+        llvm::errs() << "talos exchange filter: " << function.getSymName()
+                     << '\n';
+      function.removeEffectSummaryAttr();
+      function.removeFragmentAbiAttr();
+      changed = true;
+    }
+  }
+  // One alternative of one plan, applied to the source processes. It keeps
+  // their originals until the proof below.
+  struct Realization {
+    CohortPlan *plan;
+    unsigned alternative;
+    bool hasBodyCut = false;
+    IRMapping backup;
+    llvm::MapVector<Operation *, OwningOpRef<sim::SimFuncOp>> originals;
+  };
+  // A withdrawn alternative restores clones of the members, so later
+  // alternatives address their sites through the restore mapping.
+  DenseMap<Operation *, Operation *> current;
+  auto siteNow = [&](Operation *site) {
+    Operation *now = current.lookup(site);
+    return now ? now : site;
+  };
+  auto apply = [&](Realization &realization) {
+    const Encoding &source =
+        realization.plan->alternatives[realization.alternative];
+    Encoding encoding;
+    for (Operation *site : source.sites) {
+      Operation *now = siteNow(site);
+      encoding.sites.push_back(now);
+      if (auto after = source.afters.lookup(site))
+        encoding.afters[now] = after;
+      if (auto run = source.runOrders.lookup(site))
+        encoding.runOrders[now] = run;
+      if (auto found = source.resumeRuns.find(site);
+          found != source.resumeRuns.end())
+        encoding.resumeRuns[now] = found->second;
+    }
+    realization.hasBodyCut = encoding.hasBodyCut();
+    for (sim::SimFuncOp member : realization.plan->members)
+      if (!realization.originals.count(member))
+        realization.originals.insert(
+            {member, cast<sim::SimFuncOp>(member->clone(realization.backup))});
+    return applyCohort(encoding);
+  };
+  auto withdraw = [&](Realization &realization) {
+    for (auto &[operation, original] : realization.originals) {
+      auto function = cast<sim::SimFuncOp>(operation);
+      function->setAttrs(original.get()->getAttrs());
+      function.getBody().takeBody(original->getBody());
+    }
+    for (const Encoding &other : realization.plan->alternatives)
+      for (Operation *site : other.sites)
+        if (Operation *restored =
+                realization.backup.lookupOrNull(siteNow(site)))
+          current[site] = restored;
+  };
+  // Locally optimal choices need a global realization certificate too:
+  // independent input prerequisites can connect otherwise disjoint pulse
+  // SCCs into a rank cycle, and a body cut's prefix input whose producers
+  // cannot be ordered around it would expose partial state or lose an
+  // update. A failed optional proof restores this cohort's source IR; it
+  // must not reject a legal design or drop arbitrary priority edges.
+  auto certify = [&]() -> std::string {
+    std::string first;
+    ScopedDiagnosticHandler speculative(design.getContext(),
+                                        [&](Diagnostic &diagnostic) {
+                                          if (first.empty())
+                                            first = diagnostic.str();
+                                          return success();
+                                        });
+    auto graph = simlowering::deriveComputeGraph(
+        design, {1, schedule::ComputeVPIMode::Off});
+    if (failed(graph))
+      return "compute graph: " + first;
+    design.setComputeGraphAttr(graph->graph);
+    auto ranks = analysis::SimulationScheduleAnalysis::compute(design);
+    if (failed(ranks))
+      return "phase ranks: " + first;
+    std::string reason;
+    for (Operation *owner : ranks->getUnprovedPreemptionOwners())
+      reason += (reason.empty() ? "unproved prefix input of @" : " @") +
+                cast<sim::SimFuncOp>(owner).getSymName().str();
+    return reason;
+  };
+  // The proof covers the whole design, so all plans share one. Only where it
+  // fails are they divided, down to the plan whose alternative is at fault.
+  auto realize = [&](auto &self, MutableArrayRef<CohortPlan> plans,
+                     unsigned alternative) -> void {
+    SmallVector<Realization, 1> applied;
+    std::string reason;
+    for (CohortPlan &plan : plans) {
+      if (alternative >= plan.alternatives.size())
+        continue;
+      Realization &realization = applied.emplace_back();
+      realization.plan = &plan;
+      realization.alternative = alternative;
+      if (!apply(realization)) {
+        reason = "unsupported recheck";
         break;
       }
-      for (auto &[operation, original] : originals) {
-        auto function = cast<sim::SimFuncOp>(operation);
-        function->setAttrs(original.get()->getAttrs());
-        function.getBody().takeBody(original->getBody());
-      }
-      for (const Encoding &other : cohortPlan.alternatives)
-        for (Operation *site : other.sites) {
-          Operation *now = current.lookup(site);
-          now = now ? now : site;
-          if (Operation *restored = backupMapping.lookupOrNull(now))
-            current[site] = restored;
-        }
+    }
+    if (applied.empty())
+      return;
+    if (reason.empty())
+      reason = certify();
+    if (reason.empty()) {
+      changed = true;
+      if (trace)
+        for (const Realization &realization : applied)
+          llvm::errs() << "talos Active re-arm interleaving realized: "
+                       << (realization.hasBodyCut ? "source-ordered cut"
+                                                  : "whole-body re-arm")
+                       << '\n';
+      return;
+    }
+    for (Realization &realization : llvm::reverse(applied))
+      withdraw(realization);
+    if (plans.size() == 1) {
       if (trace)
         llvm::errs() << "talos Active re-arm interleaving withdrawn: " << reason
                      << "; preserved source processes\n";
+      self(self, plans, alternative + 1);
+      return;
     }
-  }
+    self(self, plans.take_front(plans.size() / 2), alternative);
+    self(self, plans.drop_front(plans.size() / 2), alternative);
+  };
+  if (!cohortPlans.empty())
+    realize(realize, cohortPlans, 0);
   design.removeComputeGraphAttr();
   if (!changed && originalGraph)
     design.setComputeGraphAttr(originalGraph);
@@ -5811,9 +6516,11 @@ void TalosSimMaterializeComputeFusionPass::runOnOperation() {
                    .preservesStaticDependencies();
   // Fusion analyses below are destroyed first. The new query then sees the
   // final original owners; materialized evaluators are never preempted.
+  bool evalScheduler = false;
   llvm::scope_exit finishRearms([&] {
+    dropExchangeFilters(design);
     if (rearm)
-      materializeRearmInterleavings(design, allowBodyCuts);
+      materializeRearmInterleavings(design, allowBodyCuts, evalScheduler);
   });
   // One mutable index serves every cohort and standalone activation. Keep
   // creations and rejected clones in sync so lookup is independent of the
@@ -5892,7 +6599,7 @@ void TalosSimMaterializeComputeFusionPass::runOnOperation() {
       return;
     }
   }
-  bool evalScheduler = useEvalBodyFusion(design);
+  evalScheduler = useEvalBodyFusion(design);
   bool cloneEvaluators = evalScheduler && materializeEvalBodies;
   // Inventory NBA transient observers while every process still has its
   // source shape. Fusion merges bodies and their waits, which would hide an
