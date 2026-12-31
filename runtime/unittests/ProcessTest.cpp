@@ -21422,8 +21422,17 @@ TEST(Scheduler, InertialStrengthPairsMatureAtomicallyAndRejectPulses) {
   ASSERT_EQ(schedule(one, one, zero, one, zero, one), TALOS_RT_OK);
   ASSERT_EQ(context->scheduledNBAs.size(), 2u);
   EXPECT_EQ(context->scheduledNBAs[0].dueTime, 18u);
+  // From H to L only the strength changes, so the waiting x keeps its time and
+  // arrives as L (IEEE 1800-2023 28.16).
+  context->schedulerTime = 13;
+  ASSERT_EQ(schedule(zero, one, one, one, zero, one), TALOS_RT_OK);
+  ASSERT_EQ(context->scheduledNBAs.size(), 2u);
+  EXPECT_EQ(context->scheduledNBAs[0].dueTime, 18u);
+  EXPECT_EQ(context->scheduledNBAs[1].dueTime, 18u);
   ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
   EXPECT_EQ(context->stateUnknown[0] & 1, 1u);
+  EXPECT_EQ((context->stateValue[0] >> 8) & 0x101, 0x100u);
+  EXPECT_TRUE(context->inertialDriverPending.empty());
 
   // A real high-impedance output uses the third (turn-off) delay.
   ASSERT_EQ(schedule(one, one, one, one, one, one), TALOS_RT_OK);
@@ -21801,6 +21810,21 @@ TEST(Scheduler, RejectedStrengthPulseCancelsDeadline) {
   resolve();
   ASSERT_EQ(context->scheduledNBAs.size(), 1u);
   EXPECT_EQ(context->scheduledNBAs.front().dueTime, 37u);
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+
+  // A 0 that waits keeps its time when a stronger driver joins, and arrives
+  // with the new strength.
+  context->schedulerTime = 40;
+  set(8, false, false);
+  resolve();
+  context->schedulerTime = 42;
+  set(9, false, false);
+  resolve();
+  ASSERT_EQ(context->scheduledNBAs.size(), 1u);
+  EXPECT_EQ(context->scheduledNBAs.front().dueTime, 47u);
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  EXPECT_EQ(context->stateValue[0] & 1, 0u);
+  EXPECT_EQ(context->deliveredNetStrengths[0], uint16_t{1} << 1); // St0
   talos_rt_v1_context_destroy(context);
 }
 
@@ -21809,7 +21833,7 @@ TEST(Scheduler, TwoStateNetTurnoffUsesThirdDelay) {
   // from the resolved four-state Z transition rather than the fall delay
   // (IEEE 1800-2023 28.16 Table 28-9).
   constexpr uint64_t descriptorsOffset = 24;
-  std::vector<uint8_t> bytes(descriptorsOffset + 2 * 32, 0);
+  std::vector<uint8_t> bytes(descriptorsOffset + 3 * 32, 0);
   auto write32 = [&](uint64_t offset, uint32_t value) {
     std::memcpy(bytes.data() + offset, &value, sizeof(value));
   };
@@ -21831,11 +21855,14 @@ TEST(Scheduler, TwoStateNetTurnoffUsesThirdDelay) {
   };
   // Net bit 0 is two-state (argument bit 0 = 0) with propagation delays (bit
   // 3). Under --two-state, a releasable 1-driver encodes (highz0, strong1): 0
-  // is Z.
+  // is Z. The 0-driver is (strong0, highz1).
   constexpr uint32_t highz0Strong1 = (1u << 3) | (7u << 7);
+  constexpr uint32_t strong0Highz1 = (7u << 3) | (1u << 7);
   writeDescriptor(0, talos::designbytecode::kNetStateDescriptor, 8u, 0, 0);
   writeDescriptor(1, talos::designbytecode::kDriverStateDescriptor,
                   1u | highz0Strong1, 8, 0);
+  writeDescriptor(2, talos::designbytecode::kDriverStateDescriptor,
+                  1u | strong0Highz1, 9, 0);
 
   talos::designbytecode::Image image{};
   image.data = bytes.data();
@@ -21843,7 +21870,7 @@ TEST(Scheduler, TwoStateNetTurnoffUsesThirdDelay) {
   image.constants = 0;
   image.constantSize = 24;
   image.stateDescriptors = descriptorsOffset;
-  image.stateDescriptorCount = 2;
+  image.stateDescriptorCount = 3;
   image.stateBitCount = 16;
   ASSERT_TRUE(talos::designbytecode::validateImage(image));
 
@@ -21866,13 +21893,14 @@ TEST(Scheduler, TwoStateNetTurnoffUsesThirdDelay) {
   };
   auto resolve = [&] {
     bool changed = false;
-    ASSERT_TRUE(talos::designbytecode::resolveDrivenNets(image, context, 8, 9,
+    ASSERT_TRUE(talos::designbytecode::resolveDrivenNets(image, context, 8, 10,
                                                          changed));
   };
 
   // Drive 1 -> rises at t=5.
   set(0, false, false);
   set(8, true, false);
+  set(9, true, false);
   resolve();
   ASSERT_EQ(context->scheduledNBAs.size(), 1u);
   EXPECT_EQ(context->scheduledNBAs.front().dueTime, 5u);
@@ -21887,6 +21915,19 @@ TEST(Scheduler, TwoStateNetTurnoffUsesThirdDelay) {
   resolve();
   ASSERT_EQ(context->scheduledNBAs.size(), 1u);
   EXPECT_EQ(context->scheduledNBAs.front().dueTime, 19u);
+
+  // Z and 0 are both 0 here, but a change between them is one of the value: it
+  // replaces the waiting change and takes its own delay.
+  context->schedulerTime = 11;
+  set(9, false, false);
+  resolve();
+  ASSERT_EQ(context->scheduledNBAs.size(), 1u);
+  EXPECT_EQ(context->scheduledNBAs.front().dueTime, 14u);
+  context->schedulerTime = 12;
+  set(9, true, false);
+  resolve();
+  ASSERT_EQ(context->scheduledNBAs.size(), 1u);
+  EXPECT_EQ(context->scheduledNBAs.front().dueTime, 21u);
 
   // Short 5-tick off pulse cancelled at t=15.
   context->schedulerTime = 15;

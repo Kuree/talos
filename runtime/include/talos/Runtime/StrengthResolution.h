@@ -118,6 +118,9 @@ inline uint16_t driverBitStrengths(bool value, bool unknown, unsigned strength0,
 struct ResolvedBit {
   bool value;
   bool unknown;
+  bool operator==(const ResolvedBit &other) const {
+    return value == other.value && unknown == other.unknown;
+  }
 };
 inline ResolvedBit resolvedBit(uint16_t strengths) {
   bool negative = (strengths & 0x007f) != 0;

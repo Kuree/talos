@@ -9419,6 +9419,42 @@ TEST(DesignBytecode, MosSamplesDelayOnSourceTransition) {
   }
 }
 
+// With an unknown control a source of 1 or 0 gives H or L, both x. The waiting
+// x keeps its time and arrives with the newest strength (28.12.2, 28.16).
+TEST(DesignBytecode, MosStrengthChangeKeepsWaitingValue) {
+  Fixture fixture;
+  fixture.bytecode = makeConnectedDriverBytecode();
+  auto &bytes = fixture.bytecode;
+  size_t connection = get64(bytes, 184);
+  put64(bytes, connection + 16, 1);
+  bytes[connection + 26] = 8 | 32 | 64 | 2 | 4;
+  put32(bytes, connection + 28, 1);
+  put64(bytes, 32, imageChecksum(bytes));
+  fixture.execution.bytecode = bytes.data();
+  fixture.execution.bytecode_size = bytes.size();
+  fixture.execution.checksum = imageChecksum(bytes);
+  fixture.execution.state_bit_count = 195;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&fixture.execution, &context),
+            TALOS_RT_OK);
+  constexpr uint64_t mask = uint64_t{1} << (130 % 64);
+  auto &events = context->scheduledPassSwitchEvents;
+  uint16_t previous = 0;
+  for (uint64_t time : {0, 2}) {
+    context->schedulerTime = time;
+    context->stateUnknown[2] &= ~mask;
+    context->stateValue[2] ^= mask;
+    ASSERT_EQ(talos_rt_resolve_design_drivers(context, 130, 131), TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_mos_drive_delayed(context, 0, 0, 1, 5, 5, 5),
+              TALOS_RT_OK);
+    ASSERT_EQ(events.size(), 1u);
+    EXPECT_EQ(events.begin()->first.first, 5u);
+    EXPECT_NE(events.begin()->second.strengths, previous);
+    previous = events.begin()->second.strengths;
+  }
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(DesignBytecode, DirectWireCallbackSeesEachCompletedValueOnce) {
   using namespace talos::designbytecode;
   Fixture fixture;

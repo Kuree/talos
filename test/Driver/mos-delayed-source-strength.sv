@@ -32,7 +32,9 @@ module mos_delayed_source_strength;
     #1 control = 1;
     #1 supply_enabled = 0;
     #1;
-    $display("t3 pending %v %v", out, blocked);
+    // The source changes only its strength at 2, so the 1 keeps its time and
+    // arrives with the new strength (28.16).
+    $display("t3 on %v %v", out, blocked);
     #1;
     $display("t4 strength %v %v %v", source, out, resistive_out);
     #1 source_value = 0;
@@ -48,7 +50,7 @@ module mos_delayed_source_strength;
   end
 endmodule
 
-// CHECK: t3 pending HiZ Su0
+// CHECK: t3 on Pu1 Su0
 // CHECK: t4 strength Pu1 Pu1 We1
 // CHECK: t8 forms-pending Pu1 Pu1 Pu1 HiZ
 // CHECK: t11 turnoff-pending Pu1

@@ -1033,22 +1033,30 @@ bool scheduleNetBit(talos_rt_context *context, uint64_t root,
                     InertialNetPending **outPending = nullptr) {
   if (outPending)
     *outPending = nullptr;
-  auto pending = context->inertialNetPending.find(destination);
-  if (pending != context->inertialNetPending.end() &&
-      pending->second.value == publishValue &&
-      pending->second.unknown == publishUnknown &&
-      pending->second.chargeDecay == chargeDecay &&
-      (chargeDecay || !compareStrength ||
-       pending->second.switchStrengths == targetStrengths)) {
-    if (!chargeDecay && targetStrengths)
-      pending->second.switchStrengths = targetStrengths;
-    if (outPending)
-      *outPending = &pending->second;
-    return true;
-  }
-
   const bool valueStays =
       currentValue == publishValue && currentUnknown == publishUnknown;
+  auto pending = context->inertialNetPending.find(destination);
+  if (pending != context->inertialNetPending.end() &&
+      pending->second.chargeDecay == chargeDecay &&
+      pending->second.delayValue == delayValue &&
+      pending->second.delayUnknown == delayUnknown) {
+    // A value that waits arrives at the time that its own last change set
+    // (10.3.3). A change of only the strength does not affect the propagation
+    // delay (28.16); the value then arrives with the newest strength. On a net
+    // that keeps its value the strength is what waits, and each new strength
+    // takes the whole delay.
+    if (chargeDecay || !compareStrength ||
+        pending->second.switchStrengths == targetStrengths || !valueStays ||
+        !(runtime::resolvedBit(deliveredStrengths) ==
+          runtime::ResolvedBit{delayValue, delayUnknown})) {
+      if (!chargeDecay && targetStrengths)
+        pending->second.switchStrengths = targetStrengths;
+      if (outPending)
+        *outPending = &pending->second;
+      return true;
+    }
+  }
+
   const bool strengthStays =
       !compareStrength || deliveredStrengths == targetStrengths;
   if (chargeDecay ? valueStays : (valueStays && strengthStays)) {
@@ -1131,6 +1139,8 @@ bool scheduleNetBit(talos_rt_context *context, uint64_t root,
       destination, InertialNetPending{publishValue,
                                       publishUnknown,
                                       chargeDecay,
+                                      delayValue,
+                                      delayUnknown,
                                       targetStrengths,
                                       delayedId,
                                       seq,
@@ -4884,14 +4894,22 @@ static bool scheduleDelayedMosEdge(talos_rt_context *context,
   if (current == context->delayedMosContributions.end())
     return false;
   auto pending = context->delayedMosPending.find(edge.key);
-  if (pending != context->delayedMosPending.end() &&
-      pending->second.strengths == target)
-    return true;
   if (pending != context->delayedMosPending.end()) {
+    if (pending->second.strengths == target)
+      return true;
     auto scheduled = pending->second.event;
     if (scheduled == context->scheduledPassSwitchEvents.end() ||
         scheduled->second.delayedMosEdge != edge.key)
       return false;
+    // As in scheduleNetBit, a value that waits keeps its time when only the
+    // strength of the input changes (28.16).
+    const runtime::ResolvedBit value = runtime::resolvedBit(target);
+    if (runtime::resolvedBit(pending->second.strengths) == value &&
+        !(runtime::resolvedBit(current->second) == value)) {
+      pending->second.strengths = target;
+      scheduled->second.strengths = target;
+      return true;
+    }
     context->scheduledPassSwitchEvents.erase(scheduled);
     context->delayedMosPending.erase(pending);
   }

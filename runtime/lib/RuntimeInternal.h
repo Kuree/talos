@@ -1654,6 +1654,10 @@ struct InertialNetPending {
   bool value = false;
   bool unknown = false;
   bool chargeDecay = false;
+  // The resolved value that selected the delay. With two states `value` holds
+  // its z and x as 0.
+  bool delayValue = false;
+  bool delayUnknown = false;
   uint16_t switchStrengths = 0;
   uint32_t delayedRootId = UINT32_MAX;
   uint64_t sequence = 0;

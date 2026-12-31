@@ -3417,7 +3417,9 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_driver_strength_pair(
       return TALOS_RT_INVALID_HANDLE;
     getDeviceDelays(context, codeUnit, riseDelay, fallDelay, turnoffDelay);
     InertialDriverSite site{codeUnit, component};
-    auto cancelPending = [&] {
+    // Cancels the updates of this site that wait, except those of a bit for
+    // which `stays` holds.
+    auto cancelPending = [&](auto &&stays) {
       if (context->saif && !context->saifReferenceModel)
         for (size_t i = 0; i + 1 < context->scheduledNBAs.size(); ++i) {
           const auto &lo = context->scheduledNBAs[i];
@@ -3431,13 +3433,14 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_driver_strength_pair(
           std::remove_if(context->scheduledNBAs.begin(),
                          context->scheduledNBAs.end(),
                          [&](const ScheduledNBA &update) {
-                           return update.inertialSite == site;
+                           return update.inertialSite == site && !stays(update);
                          }),
           context->scheduledNBAs.end());
       context->inertialDriverPending.erase(site);
     };
+    auto none = [](const ScheduledNBA &) { return false; };
     if (lowBitOffset == UINT64_MAX || highBitOffset == UINT64_MAX) {
-      cancelPending();
+      cancelPending(none);
       return lowBitOffset == highBitOffset ? TALOS_RT_OK
                                            : TALOS_RT_INVALID_HANDLE;
     }
@@ -3488,7 +3491,7 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_driver_strength_pair(
     if (!low || !high)
       return TALOS_RT_INVALID_HANDLE;
     if (low->width == 0 || high->width == 0) {
-      cancelPending();
+      cancelPending(none);
       return low->width == high->width && low->first == high->first
                  ? TALOS_RT_OK
                  : TALOS_RT_INVALID_HANDLE;
@@ -3518,18 +3521,6 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_driver_strength_pair(
     std::vector<uint8_t> targetTransitionValue = copySelected(transitionValue);
     std::vector<uint8_t> targetTransitionUnknown =
         copySelected(transitionUnknown);
-    if (auto pending = context->inertialDriverPending.find(site);
-        pending != context->inertialDriverPending.end() &&
-        pending->second.destination == low->handle &&
-        pending->second.secondDestination == high->handle &&
-        pending->second.width == low->width &&
-        pending->second.value == targetLowValue &&
-        pending->second.unknown == targetLowUnknown &&
-        pending->second.secondValue == targetHighValue &&
-        pending->second.secondUnknown == targetHighUnknown)
-      return TALOS_RT_OK;
-
-    cancelPending();
     auto currentBit = [&](const Selection &selection, bool unknown,
                           uint64_t bit) {
       uint64_t absolute = selection.state->bitOffset +
@@ -3541,8 +3532,70 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_driver_strength_pair(
     auto targetBit = [](const std::vector<uint8_t> &plane, uint64_t bit) {
       return byteBit(plane.data(), bit);
     };
+    // As for a net with a delay (scheduleNetBit), a value that waits keeps its
+    // time when only the strength of the output changes, such as from L to H,
+    // and arrives with the newest strength (28.12.2, 28.16).
+    std::vector<bool> kept;
+    auto keeps = [&](uint64_t bit) { return !kept.empty() && kept[bit]; };
+    uint64_t keptUpdates = 0;
+    // The bit of an update of this site; the high bank resolves the net.
+    auto bitOf = [&](const ScheduledNBA &update) {
+      uint32_t staticID = 0;
+      int64_t offset = 0;
+      decodeNativeStatic(update.bitOffset, staticID, offset);
+      return static_cast<uint64_t>(
+          offset - (update.forceDriverResolution ? high : low)->offset);
+    };
+    if (auto pending = context->inertialDriverPending.find(site);
+        pending != context->inertialDriverPending.end() &&
+        pending->second.destination == low->handle &&
+        pending->second.secondDestination == high->handle &&
+        pending->second.width == low->width) {
+      const InertialDriverPending &previous = pending->second;
+      if (previous.value == targetLowValue &&
+          previous.unknown == targetLowUnknown &&
+          previous.secondValue == targetHighValue &&
+          previous.secondUnknown == targetHighUnknown)
+        return TALOS_RT_OK;
+      using talos::runtime::strengthPairValue;
+      kept.resize(low->width);
+      bool keepsAny = false;
+      for (uint64_t bit = 0; bit != low->width; ++bit) {
+        auto next = strengthPairValue(
+            {targetBit(targetLowValue, bit), targetBit(targetLowUnknown, bit)},
+            {targetBit(targetHighValue, bit),
+             targetBit(targetHighUnknown, bit)});
+        auto waiting = strengthPairValue(
+            {targetBit(previous.value, bit), targetBit(previous.unknown, bit)},
+            {targetBit(previous.secondValue, bit),
+             targetBit(previous.secondUnknown, bit)});
+        auto current = strengthPairValue(
+            {currentBit(*low, false, bit), currentBit(*low, true, bit)},
+            {currentBit(*high, false, bit), currentBit(*high, true, bit)});
+        kept[bit] = next == waiting && !(next == current);
+        keepsAny |= kept[bit];
+      }
+      if (!keepsAny)
+        kept.clear();
+      for (size_t i = 0; keepsAny && i != context->scheduledNBAs.size(); ++i) {
+        ScheduledNBA &update = context->scheduledNBAs[i];
+        if (!(update.inertialSite == site) || !keeps(bitOf(update)))
+          continue;
+        uint64_t bit = bitOf(update);
+        bool final = update.forceDriverResolution;
+        update.inlineValue =
+            targetBit(final ? targetHighValue : targetLowValue, bit);
+        update.inlineUnknown =
+            targetBit(final ? targetHighUnknown : targetLowUnknown, bit);
+        ++keptUpdates;
+      }
+    }
+    cancelPending(
+        [&](const ScheduledNBA &update) { return keeps(bitOf(update)); });
     uint64_t changedBits = 0;
     for (uint64_t bit = 0; bit != low->width; ++bit) {
+      if (keeps(bit))
+        continue;
       bool lowChanged =
           currentBit(*low, false, bit) != targetBit(targetLowValue, bit) ||
           currentBit(*low, true, bit) != targetBit(targetLowUnknown, bit);
@@ -3551,7 +3604,7 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_driver_strength_pair(
           currentBit(*high, true, bit) != targetBit(targetHighUnknown, bit);
       changedBits += lowChanged || highChanged;
     }
-    if (changedBits == 0)
+    if (changedBits == 0 && keptUpdates == 0)
       return TALOS_RT_OK;
     __uint128_t updateCount = static_cast<__uint128_t>(changedBits) * 2;
     if (context->nextSchedulerSequence == 0 ||
@@ -3597,6 +3650,8 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_driver_strength_pair(
       context->enqueueNBA(std::move(update));
     };
     for (uint64_t bit = 0; bit != low->width; ++bit) {
+      if (keeps(bit))
+        continue;
       bool lowChanged =
           currentBit(*low, false, bit) != targetBit(targetLowValue, bit) ||
           currentBit(*low, true, bit) != targetBit(targetLowUnknown, bit);
@@ -3616,7 +3671,7 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_driver_strength_pair(
     pending.width = low->width;
     pending.value = std::move(targetLowValue);
     pending.unknown = std::move(targetLowUnknown);
-    pending.remaining = static_cast<uint64_t>(updateCount);
+    pending.remaining = static_cast<uint64_t>(updateCount) + keptUpdates;
     pending.secondDestination = high->handle;
     pending.secondValue = std::move(targetHighValue);
     pending.secondUnknown = std::move(targetHighUnknown);
