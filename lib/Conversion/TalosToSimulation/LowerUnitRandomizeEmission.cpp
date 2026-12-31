@@ -1094,6 +1094,10 @@ FailureOr<Value> RandomizeLowering::emitStagesAndWriteback() {
       }
       return unit.convert(bits, property.elementType, false, location, false);
     };
+    Value notifyReference =
+        !property.memberSizeProperty ? property.reference : Value{};
+    Value epoch = unit.containerEpoch(notifyReference, container, location);
+    Block *loopExit = epoch ? unit.addBlock() : nextProperty;
     if (auto assoc = dyn_cast<sim::AssocArrayType>(property.type)) {
       // IEEE 1800-2023 18.4: the value at every existing key is randomized;
       // the keys themselves are not randomizable.
@@ -1113,7 +1117,7 @@ FailureOr<Value> RandomizeLowering::emitStagesAndWriteback() {
           ValueRange{first->first, first->second, containerState});
       unit.setCurrent(header);
       cf::CondBranchOp::create(builder, location, header->getArgument(1), body,
-                               ValueRange{}, nextProperty, ValueRange{});
+                               ValueRange{}, loopExit, ValueRange{});
       unit.setCurrent(body);
       Value key = header->getArgument(0);
       Value nextState = header->getArgument(2);
@@ -1128,6 +1132,12 @@ FailureOr<Value> RandomizeLowering::emitStagesAndWriteback() {
         return failure();
       cf::BranchOp::create(builder, location, header,
                            ValueRange{next->first, next->second, nextState});
+      if (epoch) {
+        unit.setCurrent(loopExit);
+        sim::SimContainerNotifyOwnerOp::create(
+            builder, location, notifyReference, container, epoch);
+        cf::BranchOp::create(builder, location, nextProperty);
+      }
       unit.setCurrent(nextProperty);
       continue;
     }
@@ -1145,7 +1155,7 @@ FailureOr<Value> RandomizeLowering::emitStagesAndWriteback() {
     Value more = arith::CmpIOp::create(builder, location,
                                        arith::CmpIPredicate::ult, index, size);
     cf::CondBranchOp::create(builder, location, more, body, ValueRange{},
-                             nextProperty, ValueRange{});
+                             loopExit, ValueRange{});
 
     unit.setCurrent(body);
     Value nextState = loopState;
@@ -1159,6 +1169,12 @@ FailureOr<Value> RandomizeLowering::emitStagesAndWriteback() {
         arith::AddIOp::create(builder, location, index, constant64(1));
     cf::BranchOp::create(builder, location, header,
                          ValueRange{nextIndex, nextState});
+    if (epoch) {
+      unit.setCurrent(loopExit);
+      sim::SimContainerNotifyOwnerOp::create(builder, location, notifyReference,
+                                             container, epoch);
+      cf::BranchOp::create(builder, location, nextProperty);
+    }
     unit.setCurrent(nextProperty);
   }
   cf::BranchOp::create(builder, location, postBlock);
@@ -1188,6 +1204,10 @@ FailureOr<Value> RandomizeLowering::emitStagesAndWriteback() {
         TypeSwitch<Type, Type>(writeback.original.getType())
             .Case<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType>(
                 [](auto array) { return array.getElementType(); });
+    Value writebackEpoch;
+    if (!writeback.classElement && writeback.containerReference)
+      writebackEpoch = unit.containerEpoch(writeback.containerReference,
+                                           writeback.original, location);
     if (failed(forEachRuntimeElement(
             writeback.original, writeback.count, [&](Value index) {
               if (!writeback.classElement) {
@@ -1229,6 +1249,10 @@ FailureOr<Value> RandomizeLowering::emitStagesAndWriteback() {
               return success();
             })))
       return failure();
+    if (writebackEpoch)
+      sim::SimContainerNotifyOwnerOp::create(
+          builder, location, writeback.containerReference, writeback.original,
+          writebackEpoch);
     cf::BranchOp::create(builder, location, next);
     unit.setCurrent(next);
   }

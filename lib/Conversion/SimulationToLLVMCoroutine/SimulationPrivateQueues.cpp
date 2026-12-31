@@ -60,6 +60,8 @@ unsigned PrivateQueueUses::apply() const {
     native::mark<native::PrivateClassField>(load);
   for (Operation *access : accesses)
     native::mark<native::PrivateQueue>(access);
+  for (Operation *notify : notifications)
+    native::mark<native::PrivateQueue>(notify);
   return accesses.size();
 }
 
@@ -73,6 +75,7 @@ PrivateQueueUses analyzePrivateQueue(ArrayRef<Value> references,
   DenseSet<Value> fields(references.begin(), references.end());
   llvm::SetVector<Value> handles;
   SmallVector<Operation *> loads;
+  SmallVector<Operation *> notifications;
   for (Value field : references)
     for (Operation *use : field.getUsers()) {
       if (auto load = dyn_cast<sim::SimManagedLoadOp>(use)) {
@@ -84,6 +87,10 @@ PrivateQueueUses analyzePrivateQueue(ArrayRef<Value> references,
         handles.insert(load.getResult());
       } else if (auto store = dyn_cast<sim::SimRefStoreOp>(use)) {
         handles.insert(store.getValue());
+      } else if (auto notify = dyn_cast<sim::SimContainerNotifyOwnerOp>(use)) {
+        if (notify.getReference() != field)
+          return {};
+        notifications.push_back(notify);
       } else if (!staticSlot)
         return {};
     }
@@ -183,7 +190,7 @@ PrivateQueueUses analyzePrivateQueue(ArrayRef<Value> references,
   }
   if (!allocated || accesses.empty())
     return {};
-  return {std::move(loads), accesses.takeVector()};
+  return {std::move(loads), accesses.takeVector(), std::move(notifications)};
 }
 
 // A named queue may use the same representation when all its references
@@ -247,8 +254,9 @@ unsigned specializeSingleProcessQueues(sim::SimDesignOp design) {
     // reads an already latched process event, including retention (1801 9.7.3).
     if (!canonical ||
         isa<sim::SimRefLoadOp, sim::SimRefStoreOp, sim::SimRefCopyOp,
-            sim::SimNBAEnqueueOp, sim::SimRefAllocOp, sim::SimDisplayOp,
-            sim::SimObserverBindOp, sim::SimSpawnOp, sim::SimSampledReadOp,
+            sim::SimContainerNotifyOwnerOp, sim::SimNBAEnqueueOp,
+            sim::SimRefAllocOp, sim::SimDisplayOp, sim::SimObserverBindOp,
+            sim::SimSpawnOp, sim::SimSampledReadOp,
             sim::SimProcessEventPendingOp>(op))
       return false;
     sim::SimFuncOp body;
@@ -435,6 +443,8 @@ unsigned specializeSingleProcessQueues(sim::SimDesignOp design) {
           address = load.getReference();
         if (auto store = dyn_cast<sim::SimRefStoreOp>(op))
           address = store.getReference();
+        if (auto notify = dyn_cast<sim::SimContainerNotifyOwnerOp>(op))
+          address = notify.getReference();
         if (address != reference) {
           slot.admitted = false;
           continue;

@@ -648,7 +648,12 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
         emitError(location) << "mailbox::num accepts no arguments";
         return failure();
       }
-      recordBuiltinStateRead(*receiver);
+      // Reading the message count also depends on the selected mailbox
+      // itself (15.4.2, 9.4.2.2).
+      if (observesImplicitEvent())
+        recordContainerSizeRead(*receiver, location);
+      else
+        recordBuiltinStateRead(*receiver);
       Value count = sim::SimMailboxNumOp::create(builder, location, *receiver);
       FailureOr<Type> resultType = getNormalizedSemanticType(op);
       return failed(resultType)

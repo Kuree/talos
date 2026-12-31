@@ -57,6 +57,9 @@ class UnitLoweringInputs {
 public:
   SemanticTypeIndex semanticTypes;
   bool powerIntent = false;
+  bool hasImplicitEvent = false;
+  bool waitsThroughArgument = false;
+  llvm::DenseSet<uint64_t> implicitEventStorage;
   /// Whether the source calls a method named suspend, so that a process may be
   /// suspended (IEEE 1800-2023 9.7) while it waits.
   bool suspendsProcesses = false;
@@ -67,6 +70,7 @@ public:
     unsigned ordinal;
     /// The parameters' attributes, such as the descriptor a capture binds.
     mlir::ArrayAttr argAttrs;
+    bool safeSelector = false;
   };
 
   struct CodeUnit {
@@ -91,6 +95,7 @@ public:
     // template regions) usable without reading any sibling operation.
     mlir::Block declarations;
     llvm::SmallVector<mlir::Operation *> interfaceMembers;
+    llvm::DenseSet<uint64_t> interfaceStorage;
     llvm::DenseMap<mlir::StringAttr, mlir::Operation *> symbols;
     llvm::SmallVector<sim::SimClassFieldDeclOp> fields;
     llvm::DenseMap<mlir::StringAttr, Callable> callables;

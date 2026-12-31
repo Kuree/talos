@@ -62,6 +62,10 @@ bool hasSameDirectSignalWait(const ScheduledDesignTask &task,
       reinterpret_cast<const talos_rt_wait_entry_v1 *>(wait + 1);
   bool suppressActiveSelf =
       (wait->flags & TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF) != 0;
+  bool suppressOwnUpdates =
+      (wait->flags & TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES) != 0;
+  if (task.signalLatch->suppressOwnUpdates != suppressOwnUpdates)
+    return false;
   if (conditional != (task.signalLatch->conditionWidth != 0))
     return false;
   // The second entry of an `iff` wait is its condition.
@@ -72,6 +76,28 @@ bool hasSameDirectSignalWait(const ScheduledDesignTask &task,
   for (uint32_t index = 0; index != events; ++index) {
     const SignalSubscription *subscription =
         task.signalSubscriptions[index].get();
+    if (entries[index].reserved == TALOS_RT_WAIT_WIDTH_MANAGED) {
+      if (entries[index].stable_id == 0) {
+        if (subscription)
+          return false;
+        continue;
+      }
+      if ((entries[index].stable_id &
+           (kRecursiveWatchGroupBit | kClassWatchGroupBit)) != 0)
+        return false;
+      if (!subscription || subscription->stableID != entries[index].stable_id ||
+          subscription->bitWidth != TALOS_RT_WAIT_WIDTH_MANAGED ||
+          subscription->edge != entries[index].edge ||
+          subscription->suppressActiveSelf != suppressActiveSelf ||
+          subscription->target != SignalSubscription::DesignManagedWait)
+        return false;
+      continue;
+    }
+    if (entries[index].stable_id == UINT64_MAX) {
+      if (subscription)
+        return false;
+      continue;
+    }
     if (!subscription || subscription->stableID != entries[index].stable_id ||
         subscription->bitWidth != entries[index].reserved ||
         subscription->edge != entries[index].edge ||
@@ -3909,15 +3935,18 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
       std::memcpy(&start, frame.data + handle.offset + 16, 8);
       uint32_t descriptorKind =
           kind & ~(kLocalHandleKind | kAutomaticHandleKind);
-      bool nullEvent = kind == TALOS_RT_DESCRIPTOR_EVENT && start == -1;
-      if (start == kInvalidHandleStart)
+      bool nullHandle = (kind == TALOS_RT_DESCRIPTOR_EVENT && start == -1) ||
+                        ((descriptorKind == TALOS_RT_DESCRIPTOR_STORAGE ||
+                          descriptorKind == TALOS_RT_DESCRIPTOR_NET) &&
+                         start == kInvalidHandleStart);
+      if (!nullHandle && start == kInvalidHandleStart)
         return TALOS_RT_INVALID_HANDLE;
-      uint64_t raw = nullEvent ? UINT64_MAX : static_cast<uint64_t>(start);
+      uint64_t raw = nullHandle ? UINT64_MAX : static_cast<uint64_t>(start);
       bool dynamicEvent = isDynamicEventHandle(descriptorKind, raw);
-      uint64_t stable = nullEvent
+      uint64_t stable = nullHandle
                             ? UINT64_MAX
                             : (dynamicEvent ? raw : encodeGlobalHandle(start));
-      if (!nullEvent && !dynamicEvent && (kind & kAutomaticHandleKind) != 0) {
+      if (!nullHandle && !dynamicEvent && (kind & kAutomaticHandleKind) != 0) {
         uint64_t base = 0;
         std::memcpy(&base, frame.data + handle.offset + 8, 8);
         uint32_t id = 0;
@@ -3925,7 +3954,7 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
         if (!decodeAutomaticHandle(base, id, begin))
           return TALOS_RT_INVALID_HANDLE;
         stable = encodeAutomaticHandle(id, start);
-      } else if (!nullEvent && !dynamicEvent) {
+      } else if (!nullHandle && !dynamicEvent) {
         uint64_t base = 0;
         std::memcpy(&base, frame.data + handle.offset + 8, 8);
         uint32_t id = 0;
@@ -3933,7 +3962,7 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
         if (decodeStaticHandle(base, id, begin))
           stable = encodeStaticHandle(id, start);
       }
-      if (stable == UINT64_MAX && !nullEvent)
+      if (stable == UINT64_MAX && !nullHandle)
         return TALOS_RT_INVALID_HANDLE;
       Logic value{64, false, {stable}, {0}};
       write(instruction.destination, value);
@@ -9447,7 +9476,8 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
         // entries. Matching all of them in order proves the same handle,
         // width and edge checks again. Conditional and occurrence records
         // have additional payloads that must still be inspected.
-        bool sameDirect = signalWait &&
+        // Events that a loop has reported belong to this new wait alone.
+        bool sameDirect = signalWait && !context->armingManaged &&
                           behaviorFlags != TALOS_RT_WAIT_CLOCK_OCCURRENCE &&
                           hasSameDirectSignalWait(task, wait);
         bool checked = sameDirect && behaviorFlags == TALOS_RT_WAIT_FLAGS_NONE;

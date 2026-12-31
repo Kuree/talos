@@ -554,9 +554,6 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
         FailureOr<Value> container = succeeded(base)
                                          ? loadCapturedLValue(*base, location)
                                          : FailureOr<Value>(failure());
-        if (succeeded(container) && sensitiveImplicitEventWriteTarget &&
-            observesImplicitEvent())
-          recordContainerSizeRead(*container, location);
         FailureOr<Value> index =
             succeeded(container)
                 ? lowerSequentialContainerIndex(selection[1], *baseType,
@@ -578,8 +575,6 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
                                          : FailureOr<Value>(failure());
         if (failed(base) || failed(container))
           return failure();
-        if (sensitiveImplicitEventWriteTarget && observesImplicitEvent())
-          recordContainerSizeRead(*container, location);
         // A wildcard key keeps its value as written for the validity check.
         bool wildcard = isa<sim::BoxType>(array.getKeyType());
         Value written;
@@ -3701,6 +3696,9 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
     Value updated = directStorage
                         ? mutableContainer
                         : cloneSequentialValue(mutableContainer, location);
+    Value epoch;
+    if (directStorage)
+      epoch = containerEpoch(base.reference, *currentContainer, location);
     sim::SimContainerWriteOp::create(builder, location, updated,
                                      destination.index, *converted);
     if (!directStorage) {
@@ -3708,6 +3706,9 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
                                      Value{}, StoredValue::Owned)))
         return failure();
     } else {
+      if (epoch)
+        sim::SimContainerNotifyOwnerOp::create(
+            builder, location, base.reference, *currentContainer, epoch);
       Block *publish = addBlock();
       Block *published = addBlock();
       cf::CondBranchOp::create(builder, location, wasNull, publish,
@@ -3748,6 +3749,17 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
     Block *writeBody = addBlock();
     Block *mismatch = addBlock();
     Block *done = addBlock();
+    bool directStorage =
+        !nonblocking && base.kind == CapturedLValue::Kind::Reference &&
+        isa<sim::RefType, sim::ManagedRefType, sim::ArgumentRefType>(
+            base.reference.getType());
+    Value epoch;
+    Block *notify = nullptr;
+    if (directStorage) {
+      epoch = containerEpoch(base.reference, *queue, location);
+      if (epoch)
+        notify = addBlock();
+    }
     Value zero = arith::ConstantOp::create(
         builder, location, builder.getI64Type(), builder.getI64IntegerAttr(0));
     Value one = arith::ConstantOp::create(
@@ -3767,7 +3779,7 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
         arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ult,
                               ordinal, destination.limit);
     cf::CondBranchOp::create(builder, location, more, writeBody, ValueRange{},
-                             done, ValueRange{});
+                             notify ? notify : done, ValueRange{});
     setCurrent(writeBody);
     Value index =
         arith::AddIOp::create(builder, location, destination.index, ordinal);
@@ -3792,6 +3804,12 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
     }
     Value next = arith::AddIOp::create(builder, location, ordinal, one);
     cf::BranchOp::create(builder, location, writeHeader, ValueRange{next});
+    if (notify) {
+      setCurrent(notify);
+      sim::SimContainerNotifyOwnerOp::create(builder, location, base.reference,
+                                             *queue, epoch);
+      cf::BranchOp::create(builder, location, done);
+    }
     setCurrent(done);
     return success();
   }
@@ -3844,11 +3862,17 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
                         : Value(sim::SimContainerCloneOp::create(
                               builder, location, (*currentContainer).getType(),
                               *currentContainer));
+    Value epoch;
+    if (directStorage)
+      epoch = containerEpoch(existingBase.reference, updated, location);
     sim::SimAssocWriteOp::create(builder, location, updated, destination.index,
                                  *converted);
-    if (!directStorage &&
-        failed(writeCapturedLValue(existingBase, updated, false, false,
-                                   location, Value{}, StoredValue::Owned)))
+    if (epoch)
+      sim::SimContainerNotifyOwnerOp::create(
+          builder, location, existingBase.reference, updated, epoch);
+    else if (!directStorage &&
+             failed(writeCapturedLValue(existingBase, updated, false, false,
+                                        location, Value{}, StoredValue::Owned)))
       return failure();
     cf::BranchOp::create(builder, location, resume, ValueRange{updated});
     setCurrent(resume);
@@ -4349,6 +4373,32 @@ UnitLowering::captureWriteTarget(Operation *destination, Location location) {
   // write captures its target with captureLValue and reads it.
   llvm::SaveAndRestore<bool> capturing(capturingWriteTarget, true);
   return captureLValue(destination, location);
+}
+
+FailureOr<UnitLowering::CapturedLValue>
+UnitLowering::captureUpdateTarget(Operation *update, Operation *destination,
+                                  Value &oldValue, Location location) {
+  // `@*` leaves out a variable that appears only as the target of `x += y` or
+  // `x++`. As an operand, as in `z = x++`, the update appears where the outer
+  // statement reads (IEEE 1800-2023 9.4.2.2).
+  Operation *parent = update->getParentOp();
+  bool operand = !isa_and_nonnull<semantic::SVExpressionStatementOp>(parent);
+  // The initialization and the step of a for loop are assignments of their
+  // own; its condition is an expression that is read (12.7.1).
+  if (auto loop = dyn_cast_or_null<semantic::SVForLoopStatementOp>(parent))
+    operand = loop.getHasCondition() &&
+              getChildren(loop)[loop.getInitializerCount()] == update;
+  llvm::SaveAndRestore<bool> updating(capturingUpdateTarget, true);
+  llvm::SaveAndRestore<bool> sensitive(sensitiveImplicitEventWriteTarget,
+                                       operand && observesImplicitEvent());
+  FailureOr<CapturedLValue> captured = captureLValue(destination, location);
+  if (failed(captured))
+    return failure();
+  FailureOr<Value> loaded = loadCapturedLValue(*captured, location);
+  if (failed(loaded))
+    return failure();
+  oldValue = *loaded;
+  return captured;
 }
 
 FailureOr<Value> UnitLowering::lowerWriteTarget(Operation *destination) {
@@ -7715,21 +7765,19 @@ UnitLowering::lowerAssignment(semantic::SVAssignmentExpressionOp op) {
   std::optional<CapturedLValue> captured;
   FailureOr<Value> rhs = failure();
   if (compound) {
+    Value oldValue;
     FailureOr<CapturedLValue> destinationCapture =
-        captureLValue(destination, location);
+        captureUpdateTarget(op, destination, oldValue, location);
     if (failed(destinationCapture))
       return failure();
     captured = std::move(*destinationCapture);
-    FailureOr<Value> oldValue = loadCapturedLValue(*captured, location);
-    if (failed(oldValue))
-      return failure();
 
     // Slang represents the left operand of a compound assignment's explicit
     // binary subtree with an lvalue-reference placeholder. Resolve it to the
     // value loaded from the already captured destination, so every other
     // binary conversion rule remains shared with ordinary expressions.
     Value previousPlaceholder = lvalueReferencePlaceholder;
-    lvalueReferencePlaceholder = *oldValue;
+    lvalueReferencePlaceholder = oldValue;
     rhs = lowerExpression(source);
     lvalueReferencePlaceholder = previousPlaceholder;
   } else {

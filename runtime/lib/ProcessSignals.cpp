@@ -413,11 +413,13 @@ bool appendManagedSubscriptionUnlocked(
         return false;
     context->armingManagedReads.clear();
   }
-  // A null managed object has no mutation identity. Its owning storage or
-  // outer managed-field dependency remains in the same wait and will rebuild
-  // this token after the object becomes non-null.
-  if (token == 0)
+  // A null managed object has no mutation identity. Preserve the positional
+  // slot so resuspension can compare the wait identically without rebuilding
+  // unchanged subscriptions.
+  if (token == 0) {
+    subscriptions.emplace_back(nullptr);
     return true;
+  }
   if ((token & (kRecursiveWatchGroupBit | kClassWatchGroupBit)) != 0) {
     auto expand = (token & kRecursiveWatchGroupBit) != 0
                       ? talos_rt_expand_recursive_watch_group
@@ -2139,7 +2141,8 @@ bool talos_rt_notify_managed_waiters_unlocked(talos_rt_context *context,
       if ((subscription->suppressActiveSelf &&
            context->activeLogicalProcessToken == logicalToken) ||
           (subscription->latch->suppressOwnUpdates &&
-           context->updatingLogicalProcessToken == logicalToken))
+           (context->activeLogicalProcessToken == logicalToken ||
+            context->updatingLogicalProcessToken == logicalToken)))
         continue;
     }
     if (subscription->conditional() &&
@@ -2304,7 +2307,8 @@ bool talos_rt_register_computed_signal_wait_unlocked(
       if (dependency.kind == TALOS_RT_OBSERVER_DEPENDENCY_EVENT &&
           dependency.stable_id == TALOS_RT_STABLE_HANDLE_PREPONED_EVENT)
         context->preponedSlotHooks |= kPreponedObserverSlotHook;
-      if (dependency.kind != TALOS_RT_OBSERVER_DEPENDENCY_SIGNAL)
+      if (dependency.kind != TALOS_RT_OBSERVER_DEPENDENCY_SIGNAL ||
+          dependency.stable_id == UINT64_MAX)
         continue;
       if (waitMayMissGeneratedNBA(context)) [[unlikely]]
         talos_rt_await_nba_root_unlocked(context, dependency.stable_id,

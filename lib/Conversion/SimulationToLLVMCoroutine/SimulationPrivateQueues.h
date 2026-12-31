@@ -20,6 +20,7 @@ namespace talos::detail {
 struct PrivateQueueUses {
   llvm::SmallVector<mlir::Operation *> propertyLoads;
   llvm::SmallVector<mlir::Operation *> accesses;
+  llvm::SmallVector<mlir::Operation *> notifications;
   unsigned apply() const;
 };
 

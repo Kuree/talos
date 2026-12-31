@@ -260,6 +260,13 @@ Encoder::encodeContainerOperation(FunctionPlan &plan, Operation *operation) {
   if (auto op = dyn_cast<sim::SimContainerSwapOp>(operation))
     return emitIntrinsic(plan, kIntrinsicContainerSwap,
                          {op.getContainer(), op.getLeft(), op.getRight()}, {});
+  if (auto op = dyn_cast<sim::SimContainerEpochOp>(operation))
+    return emitIntrinsic(plan, kIntrinsicContainerEpoch, {op.getContainer()},
+                         {op.getEpoch()});
+  if (auto op = dyn_cast<sim::SimContainerNotifyOwnerOp>(operation))
+    return emitIntrinsic(
+        plan, kIntrinsicContainerNotifyOwner,
+        {op.getReference(), op.getContainer(), op.getPreviousEpoch()}, {});
   if (auto op = dyn_cast<sim::SimContainerDeleteOp>(operation))
     return emitIntrinsic(plan, kIntrinsicContainerDelete, {op.getContainer()},
                          {});

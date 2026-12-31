@@ -369,6 +369,10 @@ constexpr uint32_t kIntrinsicContainerClone =
     TALOS_RT_INTRINSIC_V1_CONTAINER_CLONE;
 constexpr uint32_t kIntrinsicContainerSwap =
     TALOS_RT_INTRINSIC_V1_CONTAINER_SWAP;
+constexpr uint32_t kIntrinsicContainerEpoch =
+    TALOS_RT_INTRINSIC_V1_CONTAINER_EPOCH;
+constexpr uint32_t kIntrinsicContainerNotifyOwner =
+    TALOS_RT_INTRINSIC_V1_CONTAINER_NOTIFY_OWNER;
 constexpr uint32_t kIntrinsicContainerDelete =
     TALOS_RT_INTRINSIC_V1_CONTAINER_DELETE;
 constexpr uint32_t kIntrinsicRandomBounded =

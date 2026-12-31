@@ -2482,6 +2482,133 @@ UnitLowering::emitCycleDelaySuspend(semantic::SVCycleDelayControlOp control,
   return success();
 }
 
+// Select an address, never a value to compare. Replacing the handle or
+// changing the selected member wakes the process independently (9.4.2.2).
+// A null receiver contributes no address. If the member in turn selects
+// another object, its load must also be guarded (25.9).
+void UnitLowering::addInterfaceWatch(Value member, const InterfaceRead &read,
+                                     const llvm::DenseSet<Value> &locals,
+                                     SmallVectorImpl<Value> &waited) {
+  ensureVirtualInterfaceInventory();
+  Location loc = member.getLoc();
+  Type type = member.getType();
+  SmallVector<Value> members;
+  for (auto target : read.targets)
+    members.push_back(getVirtualInterfaceHandle(target.second, type, loc));
+  FailureOr<Value> receiver = failure();
+  if (selectsSameObject(read.receiver, nullptr, &locals)) {
+    llvm::SaveAndRestore<bool> selects(selectsElementsAgain, true);
+    receiver = rematerializeManagedInput(read.receiver);
+  }
+  if (failed(receiver)) {
+    for (Value candidate : members)
+      if (!llvm::is_contained(waited, candidate))
+        waited.push_back(candidate);
+    waitFacts->candidateMembers.try_emplace(member, std::move(members));
+    return;
+  }
+  Value scope = sim::SimVirtualInterfaceScopeOp::create(
+      builder, loc, builder.getI64Type(), *receiver);
+  Value selected, valid;
+  for (auto [index, target] : llvm::enumerate(read.targets)) {
+    Value id = arith::ConstantIntOp::create(builder, loc, target.first, 64);
+    Value match = arith::CmpIOp::create(builder, loc, arith::CmpIPredicate::eq,
+                                        scope, id);
+    if (!selected) {
+      selected = isa<sim::NetType>(type)
+                     ? Value(sim::SimNetNullOp::create(builder, loc, type))
+                     : Value(sim::SimRefNullOp::create(builder, loc, type));
+      valid = match;
+    } else {
+      valid = arith::OrIOp::create(builder, loc, valid, match);
+    }
+    selected =
+        arith::SelectOp::create(builder, loc, match, members[index], selected);
+  }
+  availableAtWait[member] = selected;
+  waitFacts->validMember[selected] = valid;
+  waited.push_back(selected);
+}
+
+FailureOr<std::pair<Value, Value>>
+UnitLowering::observeArgument(Value reference, Location location) {
+  // The actual may be an element of a queue, or a property: what holds it then
+  // reports each change of any other part as well. Only a change of the value
+  // that the argument names is an event (IEEE 1800-2023 9.4.2, 13.5.2).
+  FailureOr<Value> latest = loadReference(reference, location);
+  if (failed(latest))
+    return failure();
+  Type type = latest->getType();
+  auto getScalar = [&](UnitLowering &unit, Value value) -> FailureOr<Value> {
+    if (isa<sim::ClassHandleType>(type))
+      return sim::SimClassIdOp::create(unit.builder, location,
+                                       unit.builder.getI64Type(), value)
+          .getResult();
+    return isa<FloatType>(type) ? value : unit.toPackedScalar(value, location);
+  };
+  bool scalar =
+      isa<FloatType, sim::ClassHandleType>(type) || sim::getPackedWidth(type);
+  // The runtime compares a scalar with the value it had. The evaluator compares
+  // any other value with a copy of the one it had.
+  FailureOr<Value> initial = failure();
+  SmallVector<Value> captures{reference};
+  if (scalar) {
+    initial = getScalar(*this, *latest);
+  } else {
+    bool boxed = getDisplayedValueType(type) != type;
+    FailureOr<Value> copy = boxed ? boxValue(*latest, location)
+                                  : cloneSequentialValue(*latest, location);
+    if (failed(copy))
+      return failure();
+    captures.push_back(*copy);
+    initial = Value(arith::ConstantIntOp::create(builder, location, 0, 1));
+  }
+  if (failed(initial))
+    return failure();
+  Type resultType = initial->getType();
+  sim::SimFuncOp evaluator = outlineObserver(
+      (function.getSymName() + ".$changed_argument").str(),
+      "implicit event argument", ValueRange(captures).getTypes(), resultType,
+      ObserverResult::Value, location);
+  UnitLowering nested(evaluator, loweringInputs, designOp, {});
+  Block &entry = evaluator.getBody().front();
+  nested.setCurrent(&entry);
+  FailureOr<Value> now = nested.loadReference(entry.getArgument(1), location);
+  if (failed(now))
+    return failure();
+  FailureOr<Value> result = failure();
+  if (scalar) {
+    result = getScalar(nested, *now);
+  } else {
+    Value earlier = entry.getArgument(2);
+    if (earlier.getType() != type) {
+      Value first =
+          arith::ConstantIntOp::create(nested.builder, location, 0, 64);
+      earlier = sim::SimContainerReadOp::create(nested.builder, location, type,
+                                                earlier, first);
+    }
+    nested.comparesForChange = true;
+    FailureOr<Value> same = nested.conditionalEqual(
+        *now, earlier, type, location, /*caseEquality=*/true);
+    if (failed(same))
+      return failure();
+    Value one = arith::ConstantIntOp::create(nested.builder, location, 1, 1);
+    result =
+        arith::XOrIOp::create(nested.builder, location, *same, one).getResult();
+  }
+  if (failed(result))
+    return failure();
+  sim::SimReturnOp::create(nested.builder, location, ValueRange{*result});
+  sim::mark<sim::metadata::Lowered>(evaluator);
+  auto captured = static_cast<uint32_t>(captures.size());
+  captures.push_back(reference);
+  Value observer = sim::SimObserverBindOp::create(
+      builder, location,
+      sim::ObserverType::get(builder.getContext(), resultType),
+      evaluator.getSymName(), captures, captured);
+  return std::pair(observer, *initial);
+}
+
 LogicalResult UnitLowering::lowerTiming(Operation *control,
                                         Operation *statement) {
   Location location = getSemanticLocation(control);
@@ -2526,6 +2653,7 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
     observedDependencies = &dependencies;
     implicitEventActivationLocals = &activationLocals;
     implicitEventDependencies = &dependencies;
+    llvm::SaveAndRestore statementScope(implicitStatement, statement);
     LogicalResult result = lowerControlledStatement(nullptr);
     observedDependencies = saved;
     implicitEventActivationLocals = savedActivationLocals;
@@ -2562,20 +2690,25 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
       }
       return value;
     };
-    // Whether an argument reference is only passed to calls, through
-    // retypes, or read and written in place.
+    // Whether the argument and all paths into it stay within calls and
+    // synchronous accesses. Naming an element does not extend the lifetime
+    // of the variable that holds it (6.21, 13.5.2).
     auto passedOnlyToCalls = [](Value argument) {
       SmallVector<Value> pending{argument};
       while (!pending.empty()) {
         Value reference = pending.pop_back_val();
         for (Operation *user : reference.getUsers()) {
           if (isa<sim::SimCallOp, sim::SimTaskCallOp, sim::SimArgumentRefLoadOp,
-                  sim::SimArgumentRefStoreOp>(user))
+                  sim::SimArgumentRefStoreOp, sim::SimContainerNotifyOwnerOp>(
+                  user))
             continue;
-          auto retype = dyn_cast<sim::SimArgumentRefRetypeOp>(user);
-          if (!retype)
+          if (!isa<sim::SimArgumentRefRetypeOp, sim::SimArgumentRefFromPathOp,
+                   sim::SimReferencePathIndexOp, sim::SimReferencePathAssocOp,
+                   sim::SimReferencePathAggregateElementOp,
+                   sim::SimReferencePathAggregateSliceOp,
+                   sim::SimReferencePathStringCharacterOp>(user))
             return false;
-          pending.push_back(retype.getResult());
+          pending.push_back(user->getResult(0));
         }
       }
       return true;
@@ -2590,7 +2723,8 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
         for (OpOperand &use : reference.getUses()) {
           Operation *user = use.getOwner();
           if (isa<sim::SimRefLoadOp, sim::SimRefStoreOp, sim::SimRefCopyOp,
-                  sim::SimRefReleaseOwnerOp>(user))
+                  sim::SimRefReleaseOwnerOp, sim::SimContainerNotifyOwnerOp>(
+                  user))
             continue;
           // A call returns before the statement goes on, and a ref formal
           // cannot outlive it: no detached fork may name it, and a ref
@@ -2668,15 +2802,29 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
     Operation *waitStart = waitBlock->empty() ? nullptr : &waitBlock->back();
     llvm::SaveAndRestore facts(waitFacts);
     waitFacts.emplace(function, waitBlock);
+    waitFacts->start = continuation;
+    llvm::SaveAndRestore selectionsAtWait(availableAtWait,
+                                          decltype(availableAtWait){});
     SmallVector<sim::SimManagedWatchOp> selectable;
     SharedSelections selections(*this);
+    SmallVector<Value> observers, initials;
     for (Value dependency : dependencies) {
-      // An argument reference has no handle a wait can watch directly.
-      if (isa<sim::ArgumentRefType>(dependency.getType()))
-        return emitError(location)
-                   << "an implicit event control cannot watch a ref argument "
-                      "of a method; name it in an event expression",
-               failure();
+      if (auto found = interfaceReads.find(dependency);
+          found != interfaceReads.end()) {
+        addInterfaceWatch(dependency, found->second, activationLocals, waited);
+        continue;
+      }
+      if (isa<sim::ArgumentRefType>(dependency.getType())) {
+        if (!dominatesCurrent(dependency))
+          return emitError(location) << "ref argument is unavailable at @*",
+                 failure();
+        auto observed = observeArgument(dependency, location);
+        if (failed(observed))
+          return failure();
+        observers.push_back(observed->first);
+        initials.push_back(observed->second);
+        continue;
+      }
       // The wait comes before the statement, which may itself write what
       // selects an element.
       auto managed = dependency.getDefiningOp<sim::SimManagedWatchOp>();
@@ -2685,19 +2833,7 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
                                         &activationLocals)
               ? rematerializeImplicitWatch(dependency)
               : rematerializeManagedWatch(dependency);
-      // The wait watches the dynamic arrays of each instance that a virtual
-      // interface may select. Those of a variable of the statement are its
-      // own copies, which change only while it runs.
-      if (failed(watch) && managed &&
-          managed.getKind() == sim::ManagedWatchKind::ContainerSize) {
-        Value holder = getHoldingReference(managed.getInput());
-        if (isVirtualInterfaceSelection(holder) ||
-            activationLocals.contains(holder))
-          continue;
-      }
-      // Where the statement also writes a variable of the design that selects
-      // the object, its value at the wait may not be the one that the
-      // statement uses: that stays an error.
+      // An unknown index can still leave a known set of objects.
       if (failed(watch) && managed &&
           selectsSameObject(managed.getInput(), /*header=*/nullptr,
                             &activationLocals, /*followsLocals=*/true) &&
@@ -2705,6 +2841,11 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
         selectable.push_back(managed);
         continue;
       }
+      // An opaque mailbox factory provides no identity to watch before
+      // the call. Keep the caller's ordinary argument dependencies.
+      if (failed(watch) && managed &&
+          managed.getKind() == sim::ManagedWatchKind::ContainerSize)
+        continue;
       if (failed(watch))
         return emitError(location)
                    << "implicit event dependency cannot be materialized at "
@@ -2726,7 +2867,9 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
                      << "implicit event dependency cannot be materialized at "
                         "its wait",
                  failure();
-      emitReportedReadsWait(waited, continuation);
+    }
+    if (!selectable.empty() || !observers.empty()) {
+      emitReportedReadsWait(waited, continuation, observers, initials);
       setCurrent(statementEnd);
       return success();
     }

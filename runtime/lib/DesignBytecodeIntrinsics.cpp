@@ -1414,6 +1414,41 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
       return TALOS_RT_INVALID_BYTECODE;
     return sentinel(1, matchable);
   }
+  case TALOS_RT_INTRINSIC_V1_CONTAINER_EPOCH:
+    return writeScalar(
+               image, frame, outputRegister(0),
+               talos_rt_v1_container_epoch(readManaged(inputRegister(0))))
+               ? TALOS_RT_OK
+               : TALOS_RT_INVALID_BYTECODE;
+  case TALOS_RT_INTRINSIC_V1_CONTAINER_NOTIFY_OWNER: {
+    auto previousEpoch = scalar(2);
+    if (!previousEpoch)
+      return TALOS_RT_INVALID_BYTECODE;
+    Layout refLayout = layoutAt(image, frame.function, inputRegister(0));
+    talos_rt_object_v1 *owner = nullptr;
+    uint64_t payload = UINT64_MAX;
+    uint32_t managed = 0;
+    if (refLayout.kind == TALOS_RT_DBREG_HANDLE) {
+      uint32_t kind = 0;
+      std::memcpy(&kind, frame.data + refLayout.offset, sizeof(kind));
+      if ((kind & kLocalHandleKind) != 0)
+        return TALOS_RT_OK;
+      if (!encodeCanonicalHandle(frame.data + refLayout.offset, payload))
+        return TALOS_RT_INVALID_HANDLE;
+    } else if (refLayout.kind == TALOS_RT_DBREG_MANAGED_REF) {
+      if (!readManagedRef(inputRegister(0), owner, payload))
+        return TALOS_RT_INVALID_BYTECODE;
+      managed = 1;
+    } else if (refLayout.kind == TALOS_RT_DBREG_ARGUMENT_REF) {
+      if (!readArgumentRef(inputRegister(0), owner, payload, managed))
+        return TALOS_RT_INVALID_BYTECODE;
+    } else {
+      return TALOS_RT_INVALID_BYTECODE;
+    }
+    return talos_rt_v1_container_notify_owner(
+        context, readManaged(inputRegister(1)), *previousEpoch, owner, payload,
+        managed);
+  }
   case TALOS_RT_INTRINSIC_V1_ASSOC_CREATE: {
     // The pattern plans of the elements and of an element key can follow.
     bool patterns = site.inputCount == 11 || site.inputCount == 19;

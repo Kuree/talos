@@ -4349,4 +4349,78 @@ TEST_F(ManagedValueTest, StoringAnEmptyArrayAllocatesIt) {
     EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &roots[i]), TALOS_RT_OK);
 }
 
+// IEEE 1800-2023 9.4.2: the epoch of one container advances only
+// on value-changing mutations so owner notifications skip unchanged writes,
+// empty pops, empty deletes, and missing associative-array deletes.
+TEST_F(ManagedValueTest, ContainerEpochTracksValueChanges) {
+  talos_rt_object_v1 *queue = nullptr;
+  ASSERT_EQ(talos_rt_v1_queue_create(lane, &wordElement, UINT64_MAX, &queue),
+            TALOS_RT_OK);
+  talos_rt_gc_root_v1 queueRoot{};
+  ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &queueRoot, &queue), TALOS_RT_OK);
+
+  uint64_t epoch = talos_rt_v1_container_epoch(queue);
+  // Deleting or popping an empty queue changes nothing.
+  ASSERT_EQ(talos_rt_v1_container_delete(queue), TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_container_epoch(queue), epoch);
+  uint64_t popped = 0;
+  uint32_t present = 0;
+  ASSERT_EQ(talos_rt_v1_queue_pop(queue, 0, &popped, nullptr, &present),
+            TALOS_RT_OK);
+  EXPECT_EQ(present, 0u);
+  EXPECT_EQ(talos_rt_v1_container_epoch(queue), epoch);
+
+  // Pushing and writing a new value advance the epoch; rewriting the same
+  // value or swapping equal values leaves it unchanged.
+  uint64_t value = 11;
+  ASSERT_EQ(talos_rt_v1_queue_push(lane, queue, 0, &value, nullptr),
+            TALOS_RT_OK);
+  uint64_t afterPush = talos_rt_v1_container_epoch(queue);
+  EXPECT_GT(afterPush, epoch);
+
+  ASSERT_EQ(talos_rt_v1_container_write(lane, queue, 0, &value, nullptr),
+            TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_container_epoch(queue), afterPush);
+
+  ASSERT_EQ(talos_rt_v1_queue_push(lane, queue, 0, &value, nullptr),
+            TALOS_RT_OK);
+  uint64_t afterSecondPush = talos_rt_v1_container_epoch(queue);
+  EXPECT_GT(afterSecondPush, afterPush);
+  ASSERT_EQ(talos_rt_v1_container_swap(queue, 0, 1), TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_container_epoch(queue), afterSecondPush);
+
+  uint64_t other = 22;
+  ASSERT_EQ(talos_rt_v1_container_write(lane, queue, 1, &other, nullptr),
+            TALOS_RT_OK);
+  uint64_t afterWrite = talos_rt_v1_container_epoch(queue);
+  EXPECT_GT(afterWrite, afterSecondPush);
+  ASSERT_EQ(talos_rt_v1_container_swap(queue, 0, 1), TALOS_RT_OK);
+  EXPECT_GT(talos_rt_v1_container_epoch(queue), afterWrite);
+
+  // Deleting a missing key from an associative array changes nothing.
+  talos_rt_object_v1 *assoc = nullptr;
+  ASSERT_EQ(talos_rt_v1_assoc_create(lane, &wordElement,
+                                     TALOS_RT_ASSOC_KEY_UNSIGNED, 64, &assoc),
+            TALOS_RT_OK);
+  talos_rt_gc_root_v1 assocRoot{};
+  ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &assocRoot, &assoc), TALOS_RT_OK);
+  talos_rt_assoc_key_v1 key{};
+  key.kind = TALOS_RT_ASSOC_KEY_UNSIGNED;
+  key.width = 64;
+  key.value = 7;
+  uint64_t beforeAssoc = talos_rt_v1_container_epoch(assoc);
+  ASSERT_EQ(talos_rt_v1_assoc_delete(assoc, &key), TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_container_epoch(assoc), beforeAssoc);
+  ASSERT_EQ(talos_rt_v1_assoc_write(lane, assoc, &key, &other, nullptr),
+            TALOS_RT_OK);
+  uint64_t afterAssocWrite = talos_rt_v1_container_epoch(assoc);
+  EXPECT_GT(afterAssocWrite, beforeAssoc);
+  EXPECT_EQ(talos_rt_v1_container_epoch(queue), afterWrite + 1);
+  ASSERT_EQ(talos_rt_v1_assoc_delete(assoc, &key), TALOS_RT_OK);
+  EXPECT_GT(talos_rt_v1_container_epoch(assoc), afterAssocWrite);
+
+  EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &assocRoot), TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &queueRoot), TALOS_RT_OK);
+}
+
 } // namespace

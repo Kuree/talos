@@ -1401,6 +1401,70 @@ static bool isPreparedClockEdge(const talos_rt_context *context,
          wakeHandle == stableID && stableID != UINT64_MAX;
 }
 
+// A row for a moving index covers every possible position. Test the actual
+// range in the armed wait, using only its LSB for an edge (9.4.2).
+template <typename Matches>
+static bool matchesSelectedWatch(const ScheduledProcess &process,
+                                 const talos_rt_static_fanout_entry &row,
+                                 Matches matches) {
+  // Suspension validated the offset and size of the armed frame field.
+  // A virtual owner has only the record in its start descriptor.
+  const auto *wait =
+      process.waitSize && process.instance->frame
+          ? reinterpret_cast<const talos_rt_wait_record_v1 *>(
+                static_cast<const uint8_t *>(process.instance->frame) +
+                process.waitOffset)
+          : currentWait(process);
+  if (!wait)
+    return false;
+  const auto *entries = waitEntries(wait);
+  // The upper word holds the tag and descriptor, the lower a signed offset.
+  // Subtracting the root also rejects every handle of a different descriptor.
+  uint64_t root = talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_STATIC,
+                                                row.static_state, 0);
+  for (uint32_t i = 0; i != wait->count; ++i) {
+    const auto &w = entries[i];
+    uint64_t low = w.stable_id - root;
+    if (low > INT32_MAX || w.edge != row.edge ||
+        w.reserved == TALOS_RT_WAIT_WIDTH_MANAGED)
+      continue;
+    uint64_t width = w.edge == TALOS_RT_WAIT_EDGE_CHANGE ? w.reserved : 1;
+    if (width && matches(w.stable_id, low, width))
+      return true;
+  }
+  return false;
+}
+
+// The ordinary and indexed publication paths have already tested the
+// candidate range. Restrict the same transition to the armed range. A
+// scalar mask already includes the edge test, as does a projected clock.
+static bool matchesSelectedRange(const ScheduledProcess &process,
+                                 const talos_rt_static_fanout_entry &row,
+                                 uint64_t origin, uint64_t begin, uint64_t end,
+                                 uint64_t mask,
+                                 const uint8_t *changed = nullptr,
+                                 const uint8_t *posedge = nullptr,
+                                 const uint8_t *negedge = nullptr) {
+  return matchesSelectedWatch(
+      process, row, [&](uint64_t, uint64_t low, uint64_t width) {
+        uint64_t first = std::max(low, begin);
+        uint64_t last = std::min(low + width, end);
+        if (first >= last)
+          return false;
+        uint64_t offset = first - origin;
+        width = last - first;
+        if (!changed)
+          return mask == UINT64_MAX ||
+                 ((mask >> offset) & packedWidthMask(width));
+        if (row.edge == TALOS_RT_WAIT_EDGE_CHANGE)
+          return anyPackedBits(changed, offset, width);
+        return (row.edge != TALOS_RT_WAIT_EDGE_NEGEDGE &&
+                anyPackedBits(posedge, offset, width)) ||
+               (row.edge != TALOS_RT_WAIT_EDGE_POSEDGE &&
+                anyPackedBits(negedge, offset, width));
+      });
+}
+
 template <bool UseBlocks, typename Matches>
 static inline __attribute__((always_inline)) bool
 wakeStaticFanoutRows(talos_rt_context *context,
@@ -1444,14 +1508,22 @@ wakeStaticFanoutRows(talos_rt_context *context,
              process.suspendKind != TALOS_RT_SUSPEND_EDGE) ||
             !talos_rt_static_fanout_owns_wait_unlocked(context, process))
           return true;
-        SignalSubscription wait;
-        wait.stableID = talos_rt_stable_handle_encode(
-            TALOS_RT_STABLE_HANDLE_STATIC, id,
-            static_cast<int64_t>(entry.low_bit));
-        wait.bitWidth = entry.bit_width;
-        wait.edge = entry.edge;
-        if (!matches(wait))
+        auto test = [&](uint64_t stableID, uint64_t, uint64_t width) {
+          SignalSubscription wait;
+          wait.stableID = stableID;
+          wait.bitWidth = width;
+          wait.edge = entry.edge;
+          return matches(wait);
+        };
+        if ((entry.reserved & TALOS_RT_FANOUT_DYNAMIC_WATCH) && !running)
+            [[unlikely]] {
+          if (!matchesSelectedWatch(process, entry, test))
+            return true;
+        } else if (!test(talos_rt_stable_handle_encode(
+                             TALOS_RT_STABLE_HANDLE_STATIC, id, entry.low_bit),
+                         entry.low_bit, entry.bit_width)) {
           return true;
+        }
         if (generated && direct && !running) {
           if (loopRunsCopy(context, ownEdge, entry.actor_slot,
                            entry.continuation))
@@ -2471,6 +2543,15 @@ publishStaticFanoutRows(
         (scheduled.suspendKind != TALOS_RT_SUSPEND_CHANGE &&
          scheduled.suspendKind != TALOS_RT_SUSPEND_EDGE))
       return true;
+    if ((entry->reserved & TALOS_RT_FANOUT_DYNAMIC_WATCH) && !activeSelf)
+        [[unlikely]] {
+      if (!matchesSelectedRange(
+              scheduled, *entry, publishedLow, overlapLow, overlapHigh,
+              ProjectedClock ? UINT64_MAX : scalarChanged,
+              ScalarChange || ProjectedClock ? nullptr : changed, posedge,
+              negedge))
+        return true;
+    }
     // A direct row owns its wait. Another one may only describe a wait that the
     // runtime owns: that wait has a subscription, which also knows its
     // condition (IEEE 1800-2023 9.4.2.3). The index of a projected edge or
@@ -2831,6 +2912,9 @@ extern "C" void talos_rt_v1_scheduler_signal(talos_rt_context *context,
       return;
     if (!talos_rt_publish_signal_occurrence_unlocked(context, bitOffset,
                                                      bitWidth, edges))
+      return;
+    talos_rt_invalidate_signal_snapshots_unlocked(context, bitOffset, bitWidth);
+    if (!talos_rt_notify_observer_signal_unlocked(context, bitOffset, bitWidth))
       return;
     if (++context->schedulerEpoch == 0)
       context->schedulerEpoch = 1;
@@ -4801,6 +4885,12 @@ schedulerStaticTransitionWalk(
             (scheduled.suspendKind != TALOS_RT_SUSPEND_CHANGE &&
              scheduled.suspendKind != TALOS_RT_SUSPEND_EDGE))
           return true;
+        if ((entry->reserved & TALOS_RT_FANOUT_DYNAMIC_WATCH) && !activeSelf)
+            [[unlikely]] {
+          if (!matchesSelectedRange(scheduled, *entry, lowBit, overlapLow,
+                                    overlapHigh, observed))
+            return true;
+        }
         if (!published) {
           if (context->nextSchedulerSequence == 0) {
             context->schedulerStatus = TALOS_RT_OUT_OF_RESOURCES;

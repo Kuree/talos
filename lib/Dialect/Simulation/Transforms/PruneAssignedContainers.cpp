@@ -45,11 +45,11 @@ class ContainerLocations {
 public:
   explicit ContainerLocations(sim::SimDesignOp design) : design(design) {}
 
-  StorageLocation lookupStorage(sim::SimRefLoadOp load) {
-    auto fn = load->getParentOfType<sim::SimFuncOp>();
+  StorageLocation lookupStorage(Value ref) {
+    auto fn =
+        dyn_cast_or_null<sim::SimFuncOp>(ref.getParentRegion()->getParentOp());
     if (!fn)
       return {};
-    Value ref = load.getReference();
     const auto &handles = getHandles(fn);
     auto fact = handles.facts.lookup(ref);
     if (fact.resource == schedule::ComputeResourceKind::Local)
@@ -145,11 +145,18 @@ public:
     DenseMap<Type, Watched> assigned;
     SmallVector<sim::SimContainerCloneOp> copies;
     SmallVector<sim::SimManagedWatchOp> watches;
+    SmallVector<Value> owners;
     getOperation().walk([&](Operation *op) {
       if (auto watch = dyn_cast<sim::SimManagedWatchOp>(op);
           watch && (watch.getKind() == sim::ManagedWatchKind::ContainerSize ||
                     watch.getKind() == sim::ManagedWatchKind::Field))
         watches.push_back(watch);
+      else if (auto wait = dyn_cast<sim::SimSuspendChangeOp>(op))
+        owners.push_back(wait.getWatched());
+      else if (auto wait = dyn_cast<sim::SimSuspendAnyOp>(op))
+        llvm::append_range(owners, wait.getWatched());
+      else if (auto bind = dyn_cast<sim::SimObserverBindOp>(op))
+        llvm::append_range(owners, bind.getDependencies());
       else if (auto copy = dyn_cast<sim::SimContainerCloneOp>(op);
                copy && copy.getCurrent()) {
         copies.push_back(copy);
@@ -217,7 +224,8 @@ public:
         if (auto load = dyn_cast<sim::SimRefLoadOp>(def)) {
           if (watched.unknownStorage)
             continue;
-          StorageLocation loc = getLocations().lookupStorage(load);
+          StorageLocation loc =
+              getLocations().lookupStorage(load.getReference());
           if (loc.kind == StorageLocation::Kind::Range) {
             watched.storage[loc.descriptor].push_back({loc.low, loc.end});
           } else if (loc.kind == StorageLocation::Kind::Local) {
@@ -271,6 +279,40 @@ public:
       recordContainerWatch(watch.getInput(), it->second);
     }
 
+    // A change of an array held inside a variable also wakes a wait on
+    // the variable itself. Preserve the comparison for the same locations
+    // as for a watch on the container (9.4.2, 9.4.2.2).
+    for (Value owner : owners) {
+      auto ref = dyn_cast<sim::RefType>(owner.getType());
+      auto arg = dyn_cast<sim::ArgumentRefType>(owner.getType());
+      if (!ref && !arg)
+        continue;
+      auto visit = [&](auto &&self, Type type) -> void {
+        if (auto array = dyn_cast<sim::UnpackedArrayType>(type))
+          return self(self, array.getElementType());
+        if (isa<sim::UnpackedStructType, sim::UnpackedUnionType>(type)) {
+          for (unsigned i = 0, n = sim::getAggregateNumElements(type); i < n;
+               ++i)
+            self(self, sim::getAggregateElementType(type, i));
+          return;
+        }
+        auto it = assigned.find(type);
+        if (it == assigned.end())
+          return;
+        Watched &watched = it->second;
+        if (arg) {
+          watched.unknownStorage = watched.unknownField = true;
+          return;
+        }
+        StorageLocation loc = getLocations().lookupStorage(owner);
+        if (loc.kind == StorageLocation::Kind::Range)
+          watched.storage[loc.descriptor].push_back({loc.low, loc.end});
+        else if (loc.kind == StorageLocation::Kind::Unknown)
+          watched.unknownStorage = true;
+      };
+      visit(visit, ref ? ref.getElementType() : arg.getElementType());
+    }
+
     auto overlaps = [](uint64_t aLow, uint64_t aEnd, uint64_t bLow,
                        uint64_t bEnd) { return aLow < bEnd && bLow < aEnd; };
 
@@ -291,7 +333,7 @@ public:
           return true;
         if (watched.storage.empty())
           return false;
-        StorageLocation loc = getLocations().lookupStorage(load);
+        StorageLocation loc = getLocations().lookupStorage(load.getReference());
         if (loc.kind != StorageLocation::Kind::Range)
           return true;
         auto it = watched.storage.find(loc.descriptor);

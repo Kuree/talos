@@ -22,9 +22,8 @@
 
 // CHECK-LABEL: simulation.func private @unit_3(
 // CHECK-SAME: %[[Q:arg1]]: !simulation.ref<!simulation.queue<i32, 0>>
-// CHECK: %[[LOAD:.+]] = simulation.ref.load %[[Q]]
-// CHECK-NEXT: %[[WATCH:.+]] = simulation.managed.watch container_size %[[LOAD]]
-// CHECK-NEXT: simulation.suspend.any %[[Q]], %[[WATCH]] edges [0, 0]
+// CHECK-NOT: simulation.managed.watch container_size
+// CHECK: simulation.suspend.change %[[Q]] to ^bb2
 // CHECK: simulation.reference_path.index
 // CHECK: simulation.call @unit_1(
 

@@ -577,7 +577,7 @@ FailureOr<Value> UnitLowering::lowerArrayMethod(semantic::SVCallExpressionOp op,
   }
   FailureOr<Value> receiver;
   std::optional<CapturedLValue> capturedReceiver;
-  Value commitCondition;
+  Value commitCondition, existing, epoch;
   if (receiverOverride) {
     receiver = receiverOverride;
   } else if (mutatesReceiver) {
@@ -604,14 +604,19 @@ FailureOr<Value> UnitLowering::lowerArrayMethod(semantic::SVCallExpressionOp op,
             captured->reference.getType());
     Value updated =
         directStorage ? *loaded : cloneSequentialValue(*loaded, location);
-    if (directStorage)
+    if (directStorage) {
       commitCondition = sim::SimManagedIsNullOp::create(
           builder, location, builder.getI1Type(), *loaded);
+    }
     FailureOr<Value> allocated = ensureSequentialContainer(updated, location);
     if (failed(allocated))
       return failure();
     if (captured->kind == CapturedLValue::Kind::Reference)
       recordWholeContainerWrite(captured->reference, false);
+    if (directStorage) {
+      existing = *loaded;
+      epoch = containerEpoch(captured->reference, existing, location);
+    }
     capturedReceiver.emplace(std::move(*captured));
     receiver = *allocated;
   } else {
@@ -645,11 +650,29 @@ FailureOr<Value> UnitLowering::lowerArrayMethod(semantic::SVCallExpressionOp op,
     if (!commitCondition)
       return writeCapturedLValue(*capturedReceiver, *receiver, false, false,
                                  location, Value{}, StoredValue::Owned);
+    // A newly allocated queue is published by the store. Only an existing
+    // queue can have changed in place (9.4.2).
+    if (epoch)
+      sim::SimContainerNotifyOwnerOp::create(
+          builder, location, capturedReceiver->reference, existing, epoch);
     Block *publish = addBlock();
     Block *done = addBlock();
     cf::CondBranchOp::create(builder, location, commitCondition, publish,
                              ValueRange{}, done, ValueRange{});
     setCurrent(publish);
+    // Materializing an empty queue for an operation that leaves it empty
+    // is not a change of the variable (9.4.2).
+    if (epoch && !methodName.starts_with("push_")) {
+      Value size = sim::SimContainerSizeOp::create(
+          builder, location, builder.getI64Type(), *receiver);
+      Value zero = arith::ConstantIntOp::create(builder, location, 0, 64);
+      Value empty = arith::CmpIOp::create(builder, location,
+                                          arith::CmpIPredicate::eq, size, zero);
+      Block *store = addBlock();
+      cf::CondBranchOp::create(builder, location, empty, done, ValueRange{},
+                               store, ValueRange{});
+      setCurrent(store);
+    }
     if (failed(writeCapturedLValue(*capturedReceiver, *receiver, false, false,
                                    location, Value{}, StoredValue::Owned)))
       return failure();
@@ -2041,16 +2064,15 @@ UnitLowering::lowerAssociativeArrayMethod(semantic::SVCallExpressionOp op) {
         captured->kind == CapturedLValue::Kind::Reference &&
         isa<sim::RefType, sim::ManagedRefType, sim::ArgumentRefType>(
             captured->reference.getType());
-    Value wasNull;
-    if (directStorage)
-      wasNull = sim::SimManagedIsNullOp::create(builder, location,
-                                                builder.getI1Type(), *loaded);
+    Value epoch;
     Value updated =
         directStorage ? *loaded : cloneSequentialValue(*loaded, location);
     FailureOr<Value> allocated = ensureAssocArray(updated, location);
     if (failed(allocated))
       return failure();
     updated = *allocated;
+    if (directStorage)
+      epoch = containerEpoch(captured->reference, updated, location);
     if (children.size() == 1) {
       sim::SimContainerDeleteOp::create(builder, location, updated);
     } else {
@@ -2064,16 +2086,10 @@ UnitLowering::lowerAssociativeArrayMethod(semantic::SVCallExpressionOp op) {
                                      Value{}, StoredValue::Owned)))
         return failure();
     } else {
-      Block *publish = addBlock();
-      Block *done = addBlock();
-      cf::CondBranchOp::create(builder, location, wasNull, publish,
-                               ValueRange{}, done, ValueRange{});
-      setCurrent(publish);
-      if (failed(writeCapturedLValue(*captured, updated, false, false, location,
-                                     Value{}, StoredValue::Owned)))
-        return failure();
-      cf::BranchOp::create(builder, location, done);
-      setCurrent(done);
+      // Deleting from an empty map need not publish its temporary storage.
+      if (epoch)
+        sim::SimContainerNotifyOwnerOp::create(
+            builder, location, captured->reference, updated, epoch);
     }
     return arith::ConstantOp::create(builder, location, builder.getI1Type(),
                                      builder.getBoolAttr(false))

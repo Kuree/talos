@@ -49,6 +49,31 @@ module {
     }
   }
 
+  // CHECK-LABEL: simulation.design @waits_owner_ref
+  // CHECK: %[[OLD:.+]] = simulation.ref.load %arg1
+  // CHECK-NEXT: simulation.container.clone %{{.+}}, %[[OLD]] :
+  simulation.design @waits_owner_ref {
+    simulation.scope.decl 0
+    simulation.storage.decl 0 in 0 : !simulation.queue<i32, 0> design hierarchy "top.q"
+    simulation.storage.decl 1 in 0 : !simulation.queue<i32, 0> design hierarchy "top.r"
+    simulation.code_unit.decl 1 in 0 initial hierarchy "top.assign"
+    simulation.code_unit.decl 2 in 0 always hierarchy "top.wait"
+    simulation.func private @assign(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %q: !simulation.ref<!simulation.queue<i32, 0>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r: !simulation.ref<!simulation.queue<i32, 0>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
+        <{code_unit_id = 1 : i64, entry_kind = 1 : i32}> {
+      %new = simulation.ref.load %r : !simulation.ref<!simulation.queue<i32, 0>> -> !simulation.queue<i32, 0>
+      %old = simulation.ref.load %q : !simulation.ref<!simulation.queue<i32, 0>> -> !simulation.queue<i32, 0>
+      %copy = simulation.container.clone %new, %old : (!simulation.queue<i32, 0>, !simulation.queue<i32, 0>) -> !simulation.queue<i32, 0>
+      simulation.ref.store %copy to %q : !simulation.queue<i32, 0>, !simulation.ref<!simulation.queue<i32, 0>>
+      simulation.return
+    }
+    simulation.func private @wait(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %q: !simulation.ref<!simulation.queue<i32, 0>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
+        <{code_unit_id = 2 : i64, entry_kind = 3 : i32}> {
+      cf.br ^loop
+    ^loop:
+      simulation.suspend.change %q to ^loop : !simulation.ref<!simulation.queue<i32, 0>>
+    }
+  }
+
   // The variable takes over an array that nothing else uses (`owned`).
   // CHECK-LABEL: simulation.design @owned_no_wait
   // CHECK: %[[NEW:.+]] = simulation.container.create

@@ -1578,6 +1578,15 @@ bool validIntrinsic(const Image &image, const Function &function,
            site.outputCount == 2 &&
            (numeric(input(0)) || floating(input(0)) || managed(input(0))) &&
            bytes(input(1)) && string(output(0)) && twoStateBits(output(1), 1);
+  case TALOS_RT_INTRINSIC_V1_CONTAINER_EPOCH:
+    return signature.flags == 0 && site.inputCount == 1 && managed(input(0)) &&
+           site.outputCount == 1 && twoStateBits(output(0), 64);
+  case TALOS_RT_INTRINSIC_V1_CONTAINER_NOTIFY_OWNER:
+    return signature.flags == 0 && site.inputCount == 3 && managed(input(1)) &&
+           site.outputCount == 0 &&
+           (handle(input(0)) || managedRef(input(0)) ||
+            argumentRef(input(0))) &&
+           twoStateBits(input(2), 64);
   case TALOS_RT_INTRINSIC_V1_ASSOC_CREATE: {
     // An element-keyed array also carries its key's element descriptor, trace
     // and equality plan. The pattern plans of the elements and of the key can

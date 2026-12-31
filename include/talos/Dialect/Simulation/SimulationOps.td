@@ -2431,6 +2431,31 @@ def SimContainerSwapOp : SimOp<"container.swap", [
   let hasVerifier = 1;
 }
 
+def SimContainerEpochOp : SimOp<"container.mutation_serial", [
+    MemoryEffects<[MemRead<SimHeapResource>]>
+  ]> {
+  let summary = "read the current mutation epoch of a container";
+  let arguments = (ins AnyType:$container);
+  let results = (outs I64:$epoch);
+  let assemblyFormat = "$container attr-dict `:` type($container)";
+  let hasVerifier = 1;
+}
+
+def SimContainerNotifyOwnerOp : SimOp<"container.notify_owner", [
+    MemoryEffects<[MemRead<SimHeapResource>, MemWrite<SimHeapResource>,
+                   MemWrite<SimStorageResource>]>
+  ]> {
+  let summary = "notify the owner of an in-place container mutation";
+  let description = [{
+    Publish a change on the enclosing variable, property or ref argument
+    if this container changed since the saved epoch (9.4.2).
+  }];
+  let arguments = (ins AnyType:$reference, AnyType:$container, I64:$previous_epoch);
+  let assemblyFormat = "$reference `,` $container `since` $previous_epoch attr-dict `:` "
+                       "type($reference) `,` type($container)";
+  let hasVerifier = 1;
+}
+
 def SimContainerDeleteOp : SimOp<"container.delete", [
     MemoryEffects<[MemRead<SimHeapResource>, MemWrite<SimHeapResource>]>
   ]> {
@@ -5591,6 +5616,20 @@ def SimContextEventOp : SimOp<"context.event", [Pure]> {
   let results = (outs SimEventType:$result);
   let assemblyFormat = "$execution_context `[` $id `]` attr-dict `:` qualified(type($result))";
   let hasVerifier = 1;
+}
+
+def SimRefNullOp : SimOp<"ref.null", [Pure, ConstantLike]> {
+  let summary = "null variable reference";
+  let results = (outs SimRefType:$result);
+  let assemblyFormat = "prop-dict attr-dict `:` qualified(type($result))";
+  let hasFolder = 1;
+}
+
+def SimNetNullOp : SimOp<"net.null", [Pure, ConstantLike]> {
+  let summary = "null resolved-net handle";
+  let results = (outs SimNetType:$result);
+  let assemblyFormat = "prop-dict attr-dict `:` qualified(type($result))";
+  let hasFolder = 1;
 }
 
 //===----------------------------------------------------------------------===//

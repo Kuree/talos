@@ -1500,13 +1500,14 @@ UnitLowering::outlineForkBranch(
     nested.observedDependencies = &branchDependencies;
     nested.implicitEventDependencies = &branchDependencies;
     nested.implicitEventActivationLocals = &branchLocals;
+    nested.implicitStatement = root;
   }
   if (failed(nested.lower({root}))) {
     outlined.erase();
     return failure();
   }
   if (collectsImplicitEvent &&
-      failed(addBranchDependencies(outlined, captures, branchDependencies,
+      failed(addBranchDependencies(nested, captures, branchDependencies,
                                    branchLocals, location))) {
     outlined.erase();
     return failure();
@@ -1798,10 +1799,26 @@ UnitLowering::outlineAsyncPla(semantic::SVCallExpressionOp call,
 }
 
 LogicalResult UnitLowering::addBranchDependencies(
-    sim::SimFuncOp branch, ArrayRef<Value> captures,
+    UnitLowering &nested, ArrayRef<Value> captures,
     const llvm::SetVector<Value> &dependencies,
     const llvm::DenseSet<Value> &branchLocals, Location location) {
-  Block &entry = branch.getBody().front();
+  Block &entry = nested.function.getBody().front();
+  // Do not clone loads into the fork's parent. The enclosing wait uses
+  // the same guarded loads and selection rules as a non-forked read.
+  for (auto [arg, capture] : llvm::zip(entry.getArguments(), captures))
+    branchInputs[arg] = capture;
+  branchInputs.insert(nested.branchInputs.begin(), nested.branchInputs.end());
+  interfaceReads.insert(nested.interfaceReads.begin(),
+                        nested.interfaceReads.end());
+  conditionalSelections.insert(nested.conditionalSelections.begin(),
+                               nested.conditionalSelections.end());
+  storedElements.insert(nested.storedElements.begin(),
+                        nested.storedElements.end());
+  materializedContainerSources.insert(
+      nested.materializedContainerSources.begin(),
+      nested.materializedContainerSources.end());
+  implicitEventActivationLocals->insert(branchLocals.begin(),
+                                        branchLocals.end());
   // The variable a view selects from: @* waits on the variables a statement
   // reads, not on the parts it selects (9.4.2.2).
   auto variable = [](Value value) {
@@ -1813,41 +1830,19 @@ LogicalResult UnitLowering::addBranchDependencies(
     }
     return value;
   };
-  // A value of the branch, made again in this process from what it passes
-  // the branch. Only the loads and selects a watch is made from are made.
-  std::function<FailureOr<Value>(Value)> inParent =
-      [&](Value value) -> FailureOr<Value> {
-    if (auto argument = dyn_cast<BlockArgument>(value)) {
-      if (argument.getOwner() != &entry ||
-          argument.getArgNumber() >= captures.size())
-        return failure();
-      return captures[argument.getArgNumber()];
-    }
-    Operation *definition = value.getDefiningOp();
-    // A variable a virtual interface can select is named in this process
-    // the way the branch names it.
-    if (auto storage =
-            dyn_cast_if_present<sim::SimContextStorageOp>(definition))
+  auto inParent = [&](Value value) -> FailureOr<Value> {
+    if (Value capture = branchInputs.lookup(value))
+      return capture;
+    if (auto storage = value.getDefiningOp<sim::SimContextStorageOp>())
       return getVirtualInterfaceHandle(storage.getId(), storage.getType(),
                                        storage.getLoc());
-    if (auto net = dyn_cast_if_present<sim::SimContextNetOp>(definition))
+    if (auto net = value.getDefiningOp<sim::SimContextNetOp>())
       return getVirtualInterfaceHandle(net.getId(), net.getType(),
                                        net.getLoc());
-    if (!isa<arith::ConstantOp, sim::SimRefLoadOp, sim::SimRefSubelementOp,
-             sim::SimRefArrayElementOp, sim::SimRefExtractOp,
-             sim::SimAggregateExtractOp, sim::SimUnionExtractOp,
-             sim::SimClassFieldRefOp, sim::SimClassBuiltinUpcastOp,
-             sim::SimClassCastOp, sim::SimManagedWatchOp>(definition) ||
-        definition->getNumResults() != 1)
-      return failure();
-    IRMapping mapping;
-    for (Value operand : definition->getOperands()) {
-      FailureOr<Value> mapped = inParent(operand);
-      if (failed(mapped))
-        return failure();
-      mapping.map(operand, *mapped);
-    }
-    return builder.clone(*definition, mapping)->getResult(0);
+    if (value.getDefiningOp<sim::SimManagedWatchOp>() ||
+        interfaceReads.contains(value))
+      return value;
+    return failure();
   };
   for (Value dependency : dependencies) {
     Value read = dependency;

@@ -4169,6 +4169,24 @@ FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
   // writes is known where the select of it is stored (implicit sensitivity).
   bool writesSelection = lvalue && !passedByReference &&
                          isa<sim::RefType>(selectedType) && !clockedRead;
+  // A loop can select different instances at each iteration. Keep the
+  // complete set for such a read, and for sampled clocking inputs (9.4.2.2).
+  bool selectAtWait = observesImplicitEvent() && !clockedRead &&
+                      (!lvalue || passedByReference) && !targets->empty();
+  if (selectAtWait)
+    for (Operation *node = op; node; node = node->getParentOp()) {
+      if (isa<semantic::SVForLoopStatementOp,
+              semantic::SVForeachLoopStatementOp,
+              semantic::SVWhileLoopStatementOp,
+              semantic::SVDoWhileLoopStatementOp,
+              semantic::SVRepeatLoopStatementOp,
+              semantic::SVForeverLoopStatementOp>(node)) {
+        selectAtWait = false;
+        break;
+      }
+      if (node == implicitStatement)
+        break;
+    }
   // Preparation gives a clocking input whose changes are observed a private
   // storage in each instance that mirrors its published sample (IEEE 1800-2023
   // 14.13, 14.15); sensitivity to the input is sensitivity to that storage.
@@ -4182,12 +4200,7 @@ FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
       if (!selectionRecordsReadWindow)
         sensitivityReadWindows[selected].push_back({0, UINT64_MAX});
     }
-    // An implicit event list waits on the variables its statement reads
-    // (IEEE 1800-2023 9.4.2.2), here every one the handle can select. The wait
-    // comes before the statement selects one, so it also watches the dynamic
-    // arrays of every one.
-    if (implicitEventDependencies &&
-        observedDependencies == implicitEventDependencies) {
+    if (observesImplicitEvent() && !selectAtWait) {
       recordSensitivity(selected);
       if (succeeded(recorded))
         recorded = recordContainerContentsRead(selected, "reads", location);
@@ -4424,22 +4437,39 @@ FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
       builder, location, builder.getI64Type(), interface);
   Block *merge = addBlock();
   merge->addArgument(clockedRead ? elementType : selectedType, location);
-  for (auto [index, target] : llvm::enumerate(*targets)) {
-    auto [scopeID, descriptorID] = target;
-    (void)descriptorID;
-    Block *matched = addBlock();
-    Block *next = addBlock();
-    Value expected =
-        arith::ConstantOp::create(builder, location, builder.getI64Type(),
-                                  builder.getI64IntegerAttr(scopeID));
-    Value equal = arith::CmpIOp::create(
-        builder, location, arith::CmpIPredicate::eq, scope, expected);
-    cf::CondBranchOp::create(builder, location, equal, matched, ValueRange{},
-                             next, ValueRange{});
-    setCurrent(matched);
-    Value selected = clockedRead ? clockedSamples[index] : staticTargets[index];
-    cf::BranchOp::create(builder, location, merge, ValueRange{selected});
-    setCurrent(next);
+  // Keep the short comparisons recognized by SpecializeWaits. Beyond its
+  // eight choices, pass each address directly to the common successor.
+  if (selectAtWait && targets->size() > 8) {
+    Block *invalid = addBlock();
+    SmallVector<APInt> cases;
+    SmallVector<Block *> destinations(targets->size(), merge);
+    SmallVector<ValueRange> operands;
+    for (auto [index, target] : llvm::enumerate(*targets)) {
+      cases.emplace_back(64, target.first);
+      operands.push_back(ValueRange(staticTargets).slice(index, 1));
+    }
+    cf::SwitchOp::create(builder, location, scope, invalid, ValueRange{}, cases,
+                         destinations, operands);
+    setCurrent(invalid);
+  } else {
+    for (auto [index, target] : llvm::enumerate(*targets)) {
+      auto [scopeID, descriptorID] = target;
+      (void)descriptorID;
+      Block *matched = addBlock();
+      Block *next = addBlock();
+      Value expected =
+          arith::ConstantOp::create(builder, location, builder.getI64Type(),
+                                    builder.getI64IntegerAttr(scopeID));
+      Value equal = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::eq, scope, expected);
+      cf::CondBranchOp::create(builder, location, equal, matched, ValueRange{},
+                               next, ValueRange{});
+      setCurrent(matched);
+      Value selected =
+          clockedRead ? clockedSamples[index] : staticTargets[index];
+      cf::BranchOp::create(builder, location, merge, ValueRange{selected});
+      setCurrent(next);
+    }
   }
   if (failed(emitRuntimeFatal(
           location,
@@ -4447,6 +4477,10 @@ FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
     return failure();
   setCurrent(merge);
   Value selected = merge->getArgument(0);
+  if (selectAtWait) {
+    interfaceReads.try_emplace(selected, InterfaceRead{interface, *targets});
+    implicitEventDependencies->insert(selected);
+  }
   if (clockedRead)
     return selected;
   if (lvalue) {
@@ -5071,8 +5105,8 @@ UnitLowering::lowerMember(semantic::SVMemberAccessExpressionOp op,
     }
     // A member or element read through a ref argument reads the actual
     // (IEEE 1800-2023 13.5.2), which an event control's observer watches.
-    if (!lvalue && isa<sim::ArgumentRefType>((*input).getType()))
-      recordSensitivity(*input);
+    if (!lvalue)
+      recordArgumentRead(*input);
     FailureOr<Value> path =
         createAggregateMemberPath(*input, aggregate, ordinal, location);
     if (failed(path))
@@ -6787,8 +6821,8 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
       isa<sim::ManagedRefType, sim::ArgumentRefType, sim::ReferencePathType>(
           (*input).getType())) {
     if (auto array = dyn_cast<sim::UnpackedArrayType>(sourceValueType)) {
-      if (!lvalue && isa<sim::ArgumentRefType>((*input).getType()))
-        recordSensitivity(*input);
+      if (!lvalue)
+        recordArgumentRead(*input);
       auto owner = toArgumentReference(*input, sourceValueType, location);
       auto descriptor =
           describeContainerElement(array.getElementType(), location);

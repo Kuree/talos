@@ -531,7 +531,9 @@ bool collectGeneratedOwners(const NativePipelineAnalysis &plan,
     auto frame = plan.analyses.find(actor);
     auto fragments = fanout.fragments.find({row.actor_slot, row.continuation});
     if (!actor || plan.aotActorSlotFor(actor) != row.actor_slot ||
-        !row.continuation || (row.reserved & TALOS_RT_FANOUT_RANKED_WAIT) ||
+        !row.continuation ||
+        (row.reserved &
+         (TALOS_RT_FANOUT_RANKED_WAIT | TALOS_RT_FANOUT_DYNAMIC_WATCH)) ||
         fragments == fanout.fragments.end() || fragments->second.empty() ||
         frame == plan.analyses.end() ||
         frame->second->getSuspensions().size() != 1 ||
@@ -1027,8 +1029,7 @@ void collectWatchedRanges(NativeStaticFanoutPlan &fanout,
   auto add = [&](uint32_t state, uint32_t event, uint64_t low, uint64_t width) {
     if (event != TALOS_RT_WAIT_EDGE_NONE &&
         fanout.runtimeTransitionStates.contains(state))
-      ranges.push_back(
-          {state, event, low, event == TALOS_RT_WAIT_EDGE_CHANGE ? width : 1});
+      ranges.push_back({state, event, low, width});
   };
   for (const auto &[state, watches] : fanout.runtimeWatches)
     for (const NativeStaticFanoutPlan::Watch &watch : watches)
@@ -4124,7 +4125,8 @@ LogicalResult NativePipelineAnalysis::planOwnership() {
         // The shared calendar executes this specific ranked continuation.
         // Its wake uses a static row; no generated body may consume it.
         if (actor && actor.getCodeUnitIdAttr() &&
-            (entry.reserved & TALOS_RT_FANOUT_RANKED_WAIT) &&
+            (entry.reserved &
+             (TALOS_RT_FANOUT_RANKED_WAIT | TALOS_RT_FANOUT_DYNAMIC_WATCH)) &&
             schedule::has<schedule::Field::EvalRuntimeCalendar>(module) &&
             runtimeCheckpointContinuations.contains(
                 {actor.getCodeUnitIdAttr().getUInt(), entry.continuation}))

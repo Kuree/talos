@@ -1178,7 +1178,12 @@ static bool canShareCalendar(sim::SimDesignOp design,
       watches = true;
       if (!slotted && isRuntimeWakeup(effect))
         continue;
-      if (!isExactWatch(effect))
+      if (!isExactWatch(effect) &&
+          !(slotted && effect.getDynamic() &&
+            (effect.getResource() == schedule::ComputeResourceKind::Storage ||
+             effect.getResource() == schedule::ComputeResourceKind::Net) &&
+            effect.getTarget() == schedule::ComputeTargetKind::Descriptor &&
+            !effect.getDeferred() && effect.getWidth() != 0))
         return false;
     }
     if (!watches || runtimeFanout)
@@ -2485,8 +2490,7 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
           ++watchCount;
           fixed &=
               effect.getTarget() == schedule::ComputeTargetKind::Descriptor &&
-              !effect.getDynamic() && !effect.getDeferred() &&
-              effect.getWidth() != 0 &&
+              !effect.getDeferred() && effect.getWidth() != 0 &&
               (effect.getResource() == schedule::ComputeResourceKind::Storage ||
                effect.getResource() == schedule::ComputeResourceKind::Net) &&
               effect.getTrigger() != schedule::ComputeTriggerKind::None &&

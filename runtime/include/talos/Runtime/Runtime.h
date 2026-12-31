@@ -1619,6 +1619,8 @@ enum {
   TALOS_RT_INTRINSIC_V1_RANDOM_SOURCE_ENTER = UINT32_C(0x0001048c),
   TALOS_RT_INTRINSIC_V1_RANDOM_SOURCE_LEAVE = UINT32_C(0x0001048d),
   TALOS_RT_INTRINSIC_V1_ARRAY_UNIQUE_KEY = UINT32_C(0x0001048e),
+  TALOS_RT_INTRINSIC_V1_CONTAINER_EPOCH = UINT32_C(0x00010494),
+  TALOS_RT_INTRINSIC_V1_CONTAINER_NOTIFY_OWNER = UINT32_C(0x00010495),
   TALOS_RT_INTRINSIC_V1_VPI_ROOT = UINT32_C(0x00011000),
   TALOS_RT_INTRINSIC_V1_VPI_CHILD = UINT32_C(0x00011001),
   TALOS_RT_INTRINSIC_V1_VPI_SIBLING = UINT32_C(0x00011002),
@@ -3494,6 +3496,10 @@ talos_rt_status talos_rt_v1_container_clone_changed(
     uint64_t plan_byte_count, talos_rt_object_v1 **out_container);
 talos_rt_status talos_rt_v1_container_swap(talos_rt_object_v1 *container,
                                            int64_t left, int64_t right);
+uint64_t talos_rt_v1_container_epoch(talos_rt_object_v1 *container);
+talos_rt_status talos_rt_v1_container_notify_owner(
+    talos_rt_context *context, talos_rt_object_v1 *container, uint64_t previous_epoch,
+    talos_rt_object_v1 *owner, uint64_t payload, uint32_t managed);
 talos_rt_status talos_rt_v1_container_import_fixed(
     talos_rt_gc_lane_v1 *lane, talos_rt_object_v1 *container, const void *value,
     const void *unknown, uint64_t plane_size, uint64_t bit_width,
@@ -4221,6 +4227,10 @@ typedef struct talos_rt_native_ordered_nba_bridge {
 // The wait also watches bits that its process never reads, which have no row.
 // Only a plan for --debug-check-wakeups says so.
 #define TALOS_RT_FANOUT_LIVE_INPUTS (UINT32_C(1) << 4)
+// The fanout row covers a candidate static root or dynamic element range whose
+// membership in the armed wait record is decided at runtime (IEEE 1800-2023
+// 9.4.2.2, 25.9). Publication checks `currentWait(process)` before waking.
+#define TALOS_RT_FANOUT_DYNAMIC_WATCH (UINT32_C(1) << 5)
 
 typedef struct talos_rt_static_fanout_entry {
   uint32_t static_state;

@@ -125,7 +125,8 @@ private:
                      kind != sim::EntryKind::PortOutput &&
                      kind != sim::EntryKind::Continuous))
       return;
-    std::optional<std::pair<Root, Bits>> source;
+    std::optional<Root> staticSource;
+    llvm::MapVector<Root, Bits> sources;
     bool unknownSource = false, unknownDestination = false;
     llvm::SmallSetVector<Root, 2> destinations;
     for (auto effect : summary.getAsRange<schedule::ComputeEffectAttr>()) {
@@ -139,21 +140,27 @@ private:
         (writes ? unknownDestination : unknownSource) = true;
       else if (writes)
         destinations.insert(place->first);
-      else if (!source)
-        source = place;
-      else if (source->first != place->first)
-        return;
-      else
-        source->second = join(source->second, place->second);
+      else {
+        if (!effect.getDynamic()) {
+          if (staticSource && *staticSource != place->first)
+            return;
+          staticSource = place->first;
+        }
+        auto [it, inserted] = sources.try_emplace(place->first, place->second);
+        if (!inserted)
+          it->second = join(it->second, place->second);
+      }
     }
-    if (!source && !unknownSource)
+    if (sources.empty() && !unknownSource)
       return;
     unknownCopy |= unknownDestination;
-    for (Root destination : destinations)
+    for (Root destination : destinations) {
       if (unknownSource)
         unknownSources.insert(destination);
       else
-        copies[destination].push_back(*source);
+        for (const auto &source : sources)
+          copies[destination].push_back(source);
+    }
   }
 
   /// Adds `root` and what it is a copy of, of that all bits that are copied.

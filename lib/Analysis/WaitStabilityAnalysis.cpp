@@ -382,7 +382,8 @@ private:
         continue;
       for (OpOperand &use : current.getUses()) {
         Operation *op = use.getOwner();
-        if (isa<sim::SimManagedWatchOp, sim::SimManagedLoadOp>(op))
+        if (isa<sim::SimManagedWatchOp, sim::SimManagedLoadOp,
+                sim::SimContainerNotifyOwnerOp>(op))
           continue;
         if (isa<sim::SimRefStoreOp, sim::SimManagedStoreOp,
                 sim::SimArgumentRefStoreOp>(op) &&

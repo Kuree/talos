@@ -426,6 +426,12 @@ private:
   /// Capture the target of a plain write, which writes it without reading it.
   ::mlir::FailureOr<CapturedLValue>
   captureWriteTarget(::mlir::Operation *destination, ::mlir::Location location);
+  /// Captures the target of the compound assignment, increment or decrement
+  /// `update` and reads its value into `oldValue`.
+  ::mlir::FailureOr<CapturedLValue>
+  captureUpdateTarget(::mlir::Operation *update,
+                      ::mlir::Operation *destination, ::mlir::Value &oldValue,
+                      ::mlir::Location location);
   /// Lower the reference a plain write stores through, such as an output
   /// actual or a system task destination: it is written without being read.
   ::mlir::FailureOr<::mlir::Value>
@@ -1109,7 +1115,7 @@ private:
   /// Adds what an outlined fork branch reads to the implicit event list being
   /// collected, named in this process (IEEE 1800-2023 9.4.2.2).
   ::mlir::LogicalResult
-  addBranchDependencies(sim::SimFuncOp branch,
+  addBranchDependencies(UnitLowering &nested,
                         ::mlir::ArrayRef<::mlir::Value> captures,
                         const ::llvm::SetVector<::mlir::Value> &dependencies,
                         const ::llvm::DenseSet<::mlir::Value> &branchLocals,
@@ -1398,6 +1404,16 @@ private:
   ::mlir::LogicalResult
   reportSelectableWatches(sim::SimManagedWatchOp watch,
                           const ::llvm::DenseSet<::mlir::Value> &locals);
+  // Values of a conditional expression before they are threaded through
+  // the branches that implement short-circuit evaluation (11.4.11).
+  struct ConditionalSelection {
+    ::mlir::Value predicate, whenTrue, whenFalse;
+  };
+  ::llvm::DenseMap<::mlir::Value, ConditionalSelection> conditionalSelections;
+  // Outlined branches keep the original expression operands. Resolve their
+  // entry arguments through captures at the enclosing wait.
+  ::llvm::DenseMap<::mlir::Value, ::mlir::Value> branchInputs;
+  bool isSafeSelectorCall(::mlir::Operation *source) const;
   /// What rematerializeManagedInput takes for a value of the statement: one
   /// that is available at the wait, or another value of the statement.
   ::llvm::DenseMap<::mlir::Value, ::mlir::Value> availableAtWait;
@@ -1434,7 +1450,13 @@ private:
   /// Wait for a change of any of `dependencies` or of what the process has
   /// reported to read (reportManagedWatchWhereMade).
   void emitReportedReadsWait(::mlir::ValueRange dependencies,
-                             ::mlir::Block *continuation);
+                             ::mlir::Block *continuation,
+                             ::llvm::ArrayRef<::mlir::Value> observers = {},
+                             ::llvm::ArrayRef<::mlir::Value> initials = {});
+  bool isReferenceFormal(::mlir::Value reference);
+  void recordArgumentRead(::mlir::Value reference);
+  ::mlir::FailureOr<std::pair<::mlir::Value, ::mlir::Value>>
+  observeArgument(::mlir::Value reference, ::mlir::Location location);
   /// Whether `value` is available in the block being lowered.
   bool dominatesCurrent(::mlir::Value value);
   /// Facts about the statement that hold while its wait is made, which adds
@@ -1448,6 +1470,11 @@ private:
     /// Whether the statement writes a variable, an object or a container of
     /// some type (selectsSameObject).
     ::llvm::DenseMap<const void *, bool> written;
+    ::mlir::Block *start = nullptr;
+    ::llvm::DenseSet<::mlir::Value> varyingIndices;
+    ::llvm::DenseMap<::mlir::Value, ::mlir::Value> validMember;
+    ::llvm::DenseMap<::mlir::Value, ::llvm::SmallVector<::mlir::Value>>
+        candidateMembers;
   };
   std::optional<WaitFacts> waitFacts;
   void recordManagedRead(::mlir::Value reference, ::mlir::Location location);
@@ -1481,6 +1508,10 @@ private:
   /// of `@*` (IEEE 1800-2023 9.4.2.2), as distinct from `always_comb` and
   /// `always_latch` (9.2.2.2.1) or an explicit event or wait expression.
   bool observesImplicitEvent() const;
+  /// Whether `@*` waits for what is lowered now: anything but what appears only
+  /// as the target of an assignment (IEEE 1800-2023 9.4.2.2). A subroutine call
+  /// that writes a variable is no assignment.
+  bool implicitEventReadsTarget() const;
   /// Records a reference that a subroutine call writes (for example a scope
   /// randomize() target) for `@*` sensitivity (IEEE 1800-2023 9.4.2.2).
   ::mlir::LogicalResult
@@ -1896,6 +1927,8 @@ private:
   bool recordUnionPartWrite(const CapturedLValue &target, bool nonblocking);
   /// Records a variable, or a part of it, that holds a dynamic array and that
   /// the process replaces whole or changes with a built-in method.
+  ::mlir::Value containerEpoch(::mlir::Value reference, ::mlir::Value container,
+                                 ::mlir::Location location);
   void recordWholeContainerWrite(::mlir::Value reference, bool nonblocking);
   /// Record that a called function writes a part of `value` not known here.
   void recordCalleePartWrite(::mlir::Value value, bool nonblocking);
@@ -2117,6 +2150,15 @@ private:
   bool virtualInterfaceInventoryReady = false;
   using VirtualMemberTargets =
       ::mlir::SmallVector<std::pair<uint64_t, uint64_t>>;
+  struct InterfaceRead {
+    ::mlir::Value receiver;
+    VirtualMemberTargets targets;
+  };
+  ::llvm::DenseMap<::mlir::Value, InterfaceRead> interfaceReads;
+  ::mlir::Operation *implicitStatement = nullptr;
+  void addInterfaceWatch(::mlir::Value member, const InterfaceRead &read,
+                         const ::llvm::DenseSet<::mlir::Value> &locals,
+                         ::llvm::SmallVectorImpl<::mlir::Value> &waited);
   ::llvm::StringMap<VirtualMemberTargets> virtualInterfaceInstanceMembers;
   /// Interface identities with at least one elaborated instance.
   ::llvm::StringSet<> virtualInterfaceInstanceTypes;
@@ -2256,6 +2298,7 @@ private:
   /// Whether the target of a plain assignment, which only writes it, is
   /// being captured.
   bool capturingWriteTarget = false;
+  bool capturingUpdateTarget = false;
   /// Whether an lvalue of a subroutine call is being lowered under `@*`, so
   /// variables appearing in the call join its implicit event expression
   /// (IEEE 1800-2023 9.4.2.2) without changing `always_comb` (9.2.2.2.1).

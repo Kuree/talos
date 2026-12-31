@@ -379,10 +379,10 @@ LogicalResult verifyPostponedReadOnly(SimFuncOp root) {
       if ((function != root && isTypedSuspensionOp(operation)) ||
           isa<SimManagedStoreOp, SimManagedNBAEnqueueOp,
               SimManagedNBAEnqueueMaskedOp, SimReferencePathNBAEnqueueOp,
-              SimArgumentRefStoreOp, SimRefStoreOp, SimRefCopyOp,
-              SimContinuousUpdateOp, SimDriverDriveOp, SimDriverDriveInertialOp,
-              SimDriverDriveInertialPathOp, SimRefStoreInertialPathOp,
-              SimDriverDriveInertialStrengthPairOp,
+              SimArgumentRefStoreOp, SimContainerNotifyOwnerOp, SimRefStoreOp,
+              SimRefCopyOp, SimContinuousUpdateOp, SimDriverDriveOp,
+              SimDriverDriveInertialOp, SimDriverDriveInertialPathOp,
+              SimRefStoreInertialPathOp, SimDriverDriveInertialStrengthPairOp,
               SimDriverDriveInertialPathStrengthPairOp,
               SimDriverDriveDelayedNetOp, SimDriverDriveChangedOp,
               SimMosDriveDelayedOp, SimNBAEnqueueOp, SimSpawnOp,
@@ -1332,6 +1332,10 @@ Operation *TalosSimulationDialect::materializeConstant(OpBuilder &builder,
       return SimManagedNullOp::create(builder, location, type);
     if (isa<EventType>(type))
       return SimEventNullOp::create(builder, location, type);
+    if (isa<RefType>(type))
+      return SimRefNullOp::create(builder, location, type);
+    if (isa<NetType>(type))
+      return SimNetNullOp::create(builder, location, type);
     if (isa<ManagedWatchType>(type))
       return SimManagedWatchNullOp::create(builder, location);
     if (isa<ProcessType>(type))
@@ -1392,6 +1396,8 @@ TALOS_NULL_FOLD(SimChandleNullOp)
 TALOS_NULL_FOLD(SimClassNullOp)
 TALOS_NULL_FOLD(SimManagedNullOp)
 TALOS_NULL_FOLD(SimEventNullOp)
+TALOS_NULL_FOLD(SimRefNullOp)
+TALOS_NULL_FOLD(SimNetNullOp)
 TALOS_NULL_FOLD(SimManagedWatchNullOp)
 TALOS_NULL_FOLD(SimProcessNullOp)
 

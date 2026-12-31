@@ -2003,6 +2003,21 @@ LogicalResult SimContainerSwapOp::verify() {
   return success();
 }
 
+LogicalResult SimContainerEpochOp::verify() {
+  if (!getContainerElement(getContainer().getType()))
+    return emitOpError("expected a container");
+  return success();
+}
+
+LogicalResult SimContainerNotifyOwnerOp::verify() {
+  if (!getContainerElement(getContainer().getType()))
+    return emitOpError("expected a container");
+  if (!isa<RefType, ManagedRefType, ArgumentRefType>(getReference().getType()))
+    return emitOpError(
+        "reference must be a storage, managed-field, or argument reference");
+  return success();
+}
+
 LogicalResult SimContainerDeleteOp::verify() {
   if (!getContainerElement(getContainer().getType()))
     return emitOpError(

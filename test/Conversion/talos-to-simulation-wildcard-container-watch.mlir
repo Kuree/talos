@@ -1,9 +1,8 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2023 9.4.2.2: @* waits on what its statement reads. An element of
-// a queue changes in place, so the wait also watches the queue. The statement
-// reads it after the wait, so the watch is made again at the wait, on the
-// queue current there; the one the statement made does not dominate the wait.
+// IEEE 1800-2023 9.4.2.2: @* waits on what its statement reads. In-place
+// queue mutations notify the owning variable, so @* waits directly on the
+// queue variable without emitting a separate container_size watch.
 //
 //   module top;
 //     int q[$]; int y;
@@ -50,10 +49,9 @@ module {
 
 
 // CHECK: simulation.func private @{{unit_[0-9]+}}(%arg0: !simulation.context {{[^,]*}}, %[[Q:arg[0-9]+]]: !simulation.ref<!simulation.queue<i32, 0>>
+// CHECK-NOT: simulation.managed.watch container_size
 // CHECK: ^[[WAIT:bb[0-9]+]]:
-// CHECK-NEXT: %[[LOADED:[0-9]+]] = simulation.ref.load %[[Q]]
-// CHECK-NEXT: %[[WATCH:[0-9]+]] = simulation.managed.watch container_size %[[LOADED]]
-// CHECK-NEXT: simulation.suspend.any %[[Q]], %[[WATCH]] edges [0, 0] to ^[[BODY:bb[0-9]+]]
+// CHECK-NEXT: simulation.suspend.change %[[Q]] to ^[[BODY:bb[0-9]+]]
 // CHECK: ^[[BODY]]:
 // CHECK-NEXT: simulation.ref.load %[[Q]]
 // CHECK: simulation.container.read

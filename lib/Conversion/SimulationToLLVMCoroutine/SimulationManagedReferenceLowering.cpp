@@ -5,6 +5,7 @@
 #include "SimulationToLLVMCoroutinePrivate.h"
 
 #include "talos/Analysis/SimulationStorageAnalysis.h"
+#include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Runtime/RuntimeOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Runtime/Runtime.h"
@@ -1257,6 +1258,93 @@ private:
   const llvm::DataLayout &dataLayout;
 };
 
+class ContainerEpochConversion final
+    : public OpConversionPattern<sim::SimContainerEpochOp> {
+public:
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(sim::SimContainerEpochOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (op.use_empty()) {
+      rewriter.eraseOp(op);
+      return success();
+    }
+    Location location = op.getLoc();
+    Value container = managedObjectPointer(rewriter, location,
+                                           adaptor.getContainer().front());
+    Value epoch =
+        LLVM::CallOp::create(
+            rewriter, location, TypeRange{rewriter.getI64Type()},
+            getNativeRuntimeCallee(rewriter.getContext(),
+                                   NativeRuntimeEntry::ContainerEpoch),
+            ValueRange{container})
+            .getResult();
+    rewriter.replaceOp(op, epoch);
+    return success();
+  }
+};
+
+class ContainerNotifyOwnerConversion final
+    : public OpConversionPattern<sim::SimContainerNotifyOwnerOp> {
+public:
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(sim::SimContainerNotifyOwnerOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (native::has<native::PrivateQueue>(op)) {
+      rewriter.eraseOp(op);
+      return success();
+    }
+    if (adaptor.getPreviousEpoch().size() != 1)
+      return failure();
+    Location location = op.getLoc();
+    Type pointer = LLVM::LLVMPointerType::get(rewriter.getContext());
+    Type i32 = rewriter.getI32Type();
+    Value owner;
+    Value payload;
+    Value managed;
+    if (isa<sim::RefType>(op.getReference().getType())) {
+      if (adaptor.getReference().size() != 1)
+        return failure();
+      owner = LLVM::ZeroOp::create(rewriter, location, pointer);
+      payload = adaptor.getReference().front();
+      managed = llvmConstant(rewriter, location, i32, 0);
+    } else if (isa<sim::ManagedRefType>(op.getReference().getType())) {
+      if (adaptor.getReference().size() != 2)
+        return failure();
+      owner =
+          managedObjectPointer(rewriter, location, adaptor.getReference()[0]);
+      payload = adaptor.getReference()[1];
+      managed = llvmConstant(rewriter, location, i32, 1);
+    } else if (isa<sim::ArgumentRefType>(op.getReference().getType())) {
+      if (adaptor.getReference().size() != 1)
+        return failure();
+      UnpackedArgumentReference unpacked = unpackArgumentReference(
+          rewriter, location, adaptor.getReference().front());
+      owner = managedObjectPointer(rewriter, location, unpacked.owner);
+      payload = unpacked.payload;
+      managed = unpacked.managed;
+    } else {
+      return failure();
+    }
+    Value context = managedContext(rewriter, location);
+    Value status =
+        LLVM::CallOp::create(
+            rewriter, location, TypeRange{i32},
+            getNativeRuntimeCallee(rewriter.getContext(),
+                                   NativeRuntimeEntry::ContainerNotifyOwner),
+            ValueRange{context,
+                       managedObjectPointer(rewriter, location,
+                                            adaptor.getContainer().front()),
+                       adaptor.getPreviousEpoch().front(), owner, payload,
+                       managed})
+            .getResult();
+    reportManagedStatus(rewriter, location, context, status);
+    rewriter.eraseOp(op);
+    return success();
+  }
+};
+
 } // namespace
 
 void populateManagedReferenceToLLVMConversionPatterns(
@@ -1288,6 +1376,8 @@ void populateManagedReferenceToLLVMConversionPatterns(
       converter, context);
   patterns.add<ArgumentRefLoadConversion, ArgumentRefStoreConversion>(
       converter, context, dataLayout, stateBitCount);
+  patterns.add<ContainerEpochConversion, ContainerNotifyOwnerConversion>(
+      converter, context);
   patterns.add<ManagedBitsDynStoreConversion>(converter, context);
   patterns.add<ManagedLoadConversion>(converter, context, dataLayout, locals);
   populateManagedElementAccessPatterns(patterns, converter, dataLayout, locals);

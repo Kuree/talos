@@ -1005,7 +1005,8 @@ void indexFanoutOwnedWaitsUnlocked(talos_rt_context *context,
     const talos_rt_static_fanout_entry &entry = entries[index];
     if (entry.actor_slot < plan->actor_capacity &&
         (!calendar || fanoutRoute(entry) == TALOS_RT_FANOUT_DIRECT ||
-         (entry.reserved & TALOS_RT_FANOUT_RANKED_WAIT)))
+         (entry.reserved &
+          (TALOS_RT_FANOUT_RANKED_WAIT | TALOS_RT_FANOUT_DYNAMIC_WATCH))))
       owned.emplace_back(entry.actor_slot, entry.continuation);
   }
   std::sort(owned.begin(), owned.end());
@@ -2323,7 +2324,9 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
             talos_rt_is_clock_occurrence_wait_flags(wait->flags)
                 ? talos_rt_same_clock_occurrence_wait_unlocked(
                       context, wait, scheduled.token, false)
-                : hasSameDirectSignalWait(scheduled, wait);
+                // Events that a loop has reported belong to this new wait alone.
+                : !context->armingManaged &&
+                      hasSameDirectSignalWait(scheduled, wait);
         if (!sameSignalWait &&
             !talos_rt_register_signal_wait_unlocked(
                 context, wait, scheduled.signalSubscriptions,

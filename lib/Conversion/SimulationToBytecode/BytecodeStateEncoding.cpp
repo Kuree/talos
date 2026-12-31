@@ -57,6 +57,22 @@ Encoder::encodeStateOperation(FunctionPlan &plan, Operation *operation) {
     emit({Constant, 0, destination, 0, 0, 0, 0, addRawConstant(bytes)});
     return success();
   }
+  if (isa<sim::SimRefNullOp, sim::SimNetNullOp>(operation)) {
+    uint32_t destination = reg(plan, operation->getResult(0));
+    const Layout &layout = plan.layouts[destination];
+    if (layout.kind != Handle || layout.size != 32)
+      return operation->emitOpError(
+          "null signal requires the canonical handle layout");
+    SmallVector<uint8_t, 32> bytes(layout.size, 0);
+    write32(bytes, 0,
+            isa<sim::SimNetNullOp>(operation) ? TALOS_RT_DESCRIPTOR_NET
+                                              : TALOS_RT_DESCRIPTOR_STORAGE);
+    write64(bytes, 8, 0);
+    write64(bytes, 16, static_cast<uint64_t>(INT64_MIN));
+    write64(bytes, 24, 0);
+    emit({Constant, 0, destination, 0, 0, 0, 0, addRawConstant(bytes)});
+    return success();
+  }
   if (auto op = dyn_cast<sim::SimContextStorageOp>(operation))
     return encodeHandle(plan, op.getResult(), op.getId(), state.storage,
                         TALOS_RT_DESCRIPTOR_STORAGE);

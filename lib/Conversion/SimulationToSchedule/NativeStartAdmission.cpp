@@ -261,7 +261,8 @@ LogicalResult NativePipelineAnalysis::admitStartedOwners() {
     if (actor.getHomeRegion() != sim::EventRegion::Active ||
         (rootSlotZero && slot == 0))
       return reject("region");
-    if (schedule::has<schedule::Field::PrimeOnSpawn>(actor) ||
+    if (sim::has<sim::metadata::PowerMonitor>(actor) ||
+        schedule::has<schedule::Field::PrimeOnSpawn>(actor) ||
         schedule::has<schedule::Field::DetachedControls>(actor) ||
         schedule::get<schedule::Field::ProgramOwnerId>(actor) ||
         schedule::has<schedule::Field::PrioritySignalResume>(actor) ||

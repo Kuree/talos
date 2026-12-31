@@ -409,6 +409,8 @@ struct FunctionInfo : Summary {
 
   sim::SimFuncOp function;
   DenseMap<Value, HandleFact> provenance;
+  DenseSet<Value> nullHandles;
+  DenseMap<Value, SmallVector<HandleFact, 4>> candidates;
   SmallVector<ComputeEffect> baseEffects;
   SmallVector<FunctionCall> calls;
   bool inExportClosure = false;
@@ -457,6 +459,17 @@ void appendEffect(
     SmallVectorImpl<ComputeEffect> &effects,
     schedule::ComputeTriggerKind trigger = schedule::ComputeTriggerKind::None,
     bool deferred = false) {
+  if (handle && kind != schedule::ComputeEffectKind::NBA) {
+    if (info.nullHandles.contains(handle))
+      return;
+    if (auto cands = info.candidates.find(handle);
+        cands != info.candidates.end()) {
+      for (const HandleFact &cand : cands->second)
+        if (accessesDesignState(kind, cand))
+          effects.push_back({kind, cand, trigger, deferred});
+      return;
+    }
+  }
   // An effect of an opaque operation, such as a class method call, names no
   // handle. Its target is unknown.
   auto provenance =
@@ -493,6 +506,11 @@ SmallVector<ComputeEffect> collectDirectEffects(const FunctionInfo &info,
         .Case<sim::SimArgumentRefStoreOp>([&](auto op) {
           appendEffect(info, schedule::ComputeEffectKind::Write,
                        op.getReference(), effects);
+        })
+        .Case<sim::SimContainerNotifyOwnerOp>([&](auto op) {
+          if (!isa<sim::ManagedRefType>(op.getReference().getType()))
+            appendEffect(info, schedule::ComputeEffectKind::Write,
+                         op.getReference(), effects);
         })
         .Case<sim::SimContinuousUpdateOp>([&](auto op) {
           for (Value target : op.getTargets())
@@ -796,6 +814,28 @@ void appendCallEffects(ArrayRef<ComputeEffect> summary,
                        const FunctionCall &call, const FunctionInfo &caller,
                        SmallVectorImpl<ComputeEffect> &effects) {
   for (const ComputeEffect &effect : summary) {
+    if (effect.target.formal &&
+        effect.kind != schedule::ComputeEffectKind::NBA &&
+        !(effect.kind == schedule::ComputeEffectKind::Trigger &&
+          effect.deferred)) {
+      unsigned formal = *effect.target.formal;
+      if (formal >= call.firstFormal &&
+          formal - call.firstFormal < call.actuals.size()) {
+        Value actualVal = call.actuals[formal - call.firstFormal];
+        if (caller.nullHandles.contains(actualVal))
+          continue;
+        if (auto cands = caller.candidates.find(actualVal);
+            cands != caller.candidates.end()) {
+          for (const HandleFact &cand : cands->second) {
+            HandleFact target = widenDynamic(cand);
+            if (accessesDesignState(effect.kind, target))
+              effects.push_back(
+                  {effect.kind, target, effect.trigger, effect.deferred});
+          }
+          continue;
+        }
+      }
+    }
     ComputeEffect actual = substituteEffect(effect, call, caller);
     if (accessesDesignState(actual.kind, actual.target))
       effects.push_back(actual);
@@ -1027,7 +1067,17 @@ struct ProgramAnalysis {
             spawner == indexForFunction.end())
           return std::nullopt;
         const FunctionInfo &info = functions[spawner->second];
-        auto known = info.provenance.find(spawn.getOperand(formal));
+        Value operand = spawn.getOperand(formal);
+        if (info.nullHandles.contains(operand))
+          continue;
+        if (auto cands = info.candidates.find(operand);
+            cands != info.candidates.end()) {
+          for (const HandleFact &cand : cands->second)
+            if (cand.resource != schedule::ComputeResourceKind::Local)
+              targets.push_back(cand);
+          continue;
+        }
+        auto known = info.provenance.find(operand);
         if (known == info.provenance.end())
           return std::nullopt;
         HandleFact actual = known->second;
@@ -1518,7 +1568,10 @@ ProgramAnalysis analyzeProgram(sim::SimDesignOp design,
       info.baseEffects = {{schedule::ComputeEffectKind::Read},
                           {schedule::ComputeEffectKind::Write}};
     } else {
-      info.provenance = analysis.descriptorProvenance.derive(function);
+      auto solved = analysis.descriptorProvenance.analyze(function);
+      info.provenance = std::move(solved.facts);
+      info.nullHandles = std::move(solved.nullHandles);
+      info.candidates = std::move(solved.candidates);
       info.baseEffects = collectDirectEffects(info, nullptr, includeForces);
       analysis.expandConnectivity(info.baseEffects);
     }

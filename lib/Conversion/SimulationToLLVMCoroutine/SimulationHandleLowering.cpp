@@ -113,6 +113,22 @@ public:
 };
 
 template <typename Op>
+class NullHandleConversion final : public OpConversionPattern<Op> {
+public:
+  using OpConversionPattern<Op>::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(Op op, typename OpConversionPattern<Op>::OneToNOpAdaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    Value value = arith::ConstantOp::create(
+        rewriter, op.getLoc(), rewriter.getI64Type(),
+        rewriter.getI64IntegerAttr(static_cast<int64_t>(UINT64_MAX)));
+    rewriter.replaceOp(op, value);
+    return success();
+  }
+};
+
+template <typename Op>
 class HandleViewConversion : public OpConversionPattern<Op> {
 public:
   HandleViewConversion(const TypeConverter &converter, MLIRContext *context,
@@ -407,7 +423,8 @@ void populateNativeHandleConversionPatterns(
       converter, context, netHandles);
   patterns.add<ContextHandleConversion<sim::SimContextDriverOp>>(
       converter, context, driverHandles);
-  patterns.add<EventHandleConversion>(converter, context);
+  patterns.add<EventHandleConversion, NullHandleConversion<sim::SimRefNullOp>,
+               NullHandleConversion<sim::SimNetNullOp>>(converter, context);
   patterns.add<StaticHandleExtractConversion<sim::SimRefExtractOp>,
                StaticHandleExtractConversion<sim::SimNetExtractOp>,
                StaticHandleExtractConversion<sim::SimDriverExtractOp>,

@@ -62,8 +62,10 @@ bool copiesFormal(sim::SimFuncOp callee, unsigned position) {
   return llvm::all_of(formal.getUses(), [&](OpOperand &use) {
     if (isa<sim::SimArgumentRefLoadOp>(use.getOwner()))
       return true;
-    auto store = dyn_cast<sim::SimArgumentRefStoreOp>(use.getOwner());
-    return store && store.getReference() == formal;
+    if (auto store = dyn_cast<sim::SimArgumentRefStoreOp>(use.getOwner()))
+      return store.getReference() == formal;
+    auto notify = dyn_cast<sim::SimContainerNotifyOwnerOp>(use.getOwner());
+    return notify && notify.getReference() == formal;
   });
 }
 
@@ -116,6 +118,11 @@ private:
         continue;
       if (auto store = dyn_cast<sim::SimRefStoreOp>(user)) {
         if (store.getReference() != cell)
+          return;
+        continue;
+      }
+      if (auto notify = dyn_cast<sim::SimContainerNotifyOwnerOp>(user)) {
+        if (notify.getReference() != cell)
           return;
         continue;
       }
@@ -271,11 +278,14 @@ private:
         if (auto load = dyn_cast<sim::SimArgumentRefLoadOp>(user)) {
           load.getResult().replaceAllUsesWith(
               sim::SimRefLoadOp::create(local, load.getLoc(), element, cell));
-        } else {
-          auto store = cast<sim::SimArgumentRefStoreOp>(user);
+        } else if (auto store = dyn_cast<sim::SimArgumentRefStoreOp>(user)) {
           sim::SimRefStoreOp::create(local, store.getLoc(), store.getValue(),
                                      cell);
           writes = true;
+        } else {
+          // The clone's private automatic cell is never watched by any
+          // process, so container owner notifications on it are no-ops.
+          (void)cast<sim::SimContainerNotifyOwnerOp>(user);
         }
         user->erase();
       }

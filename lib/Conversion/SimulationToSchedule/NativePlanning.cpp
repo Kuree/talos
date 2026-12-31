@@ -1339,17 +1339,24 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
                  });
         }))
       liveLanes = nullptr;
+    bool hasDynamicWatch =
+        llvm::any_of(watches, [](schedule::ComputeEffectAttr effect) {
+          return effect.getDynamic();
+        });
+    if (hasDynamicWatch)
+      liveLanes = nullptr;
     std::map<std::pair<uint32_t, uint64_t>, uint64_t> narrowed;
     uint32_t narrowedFlags = 0;
     for (schedule::ComputeEffectAttr effect : watches) {
       if (effect.getTarget() != schedule::ComputeTargetKind::Descriptor ||
-          effect.getDynamic() || effect.getDeferred() ||
+          effect.getDeferred() ||
           (effect.getResource() != schedule::ComputeResourceKind::Storage &&
            effect.getResource() != schedule::ComputeResourceKind::Net)) {
         disableExactFanout("watch has dynamic descriptor provenance", function,
                            block->getTerminator(), "dynamic-wait");
         continue;
       }
+      const bool dynamicWatch = effect.getDynamic();
       const auto &handles =
           effect.getResource() == schedule::ComputeResourceKind::Storage
               ? stateLayout.storage
@@ -1371,10 +1378,11 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
         return terminator->emitError("static fanout range is out of bounds"),
                failure();
       // IEEE 1800-2023 4.5, 9.4.2: preserve the static actor/continuation
-      // entry, but publish through the runtime for Reactive consumers.
-      // Their owner is outside the generated Active closure, so a generated
-      // ready bit alone cannot deliver the event in its proper region.
-      if (function.getHomeRegion() == sim::EventRegion::Reactive)
+      // entry, but publish through the runtime for Reactive consumers and for
+      // waits with dynamic watch selection (25.9) so runtime publication can
+      // check the armed wait record.
+      if (function.getHomeRegion() == sim::EventRegion::Reactive ||
+          hasDynamicWatch)
         plan.runtimeTransitionStates.insert(decoded.id);
       uint32_t edge;
       switch (effect.getTrigger()) {
@@ -1395,12 +1403,14 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
                            block->getTerminator(), "unsupported-wait");
         continue;
       }
-      // IEEE 1800-2017 9.4.2 defines a vector edge event in terms of the
+      // IEEE 1800-2023 9.4.2 defines a vector edge event in terms of the
       // expression's least significant bit. Keep the full watched range for
-      // ordinary change sensitivity, but encode edge-sensitive fanout as its
-      // single LSB so every static publication path shares that semantic.
-      uint64_t fanoutWidth =
-          edge == TALOS_RT_WAIT_EDGE_CHANGE ? effect.getWidth() : 1;
+      // change sensitivity and for dynamic watches (whose LSB offset is
+      // chosen at runtime inside the candidate range), and encode statically
+      // addressed edge fanout as its single LSB.
+      uint64_t fanoutWidth = (edge == TALOS_RT_WAIT_EDGE_CHANGE || dynamicWatch)
+                                 ? effect.getWidth()
+                                 : 1;
       if (liveLanes && edge == TALOS_RT_WAIT_EDGE_CHANGE) {
         auto root = analysis::ActivationMemoryAnalysis::getRoot(
             effect.getResource(), effect.getDescriptor());
@@ -1427,9 +1437,11 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
           narrowedFlags |= TALOS_RT_FANOUT_LIVE_INPUTS;
         continue;
       }
+      const uint32_t rowFlags =
+          flags | (dynamicWatch ? TALOS_RT_FANOUT_DYNAMIC_WATCH : 0);
       plan.entries.push_back({decoded.id, actor->second, site.getId(), edge,
-                              UINT32_MAX, flags, effect.getLow(), fanoutWidth,
-                              0, 0});
+                              UINT32_MAX, rowFlags, effect.getLow(),
+                              fanoutWidth, 0, 0});
     }
     // One wake per maximal live range: watches can overlap and lanes can abut.
     for (auto current = narrowed.begin(); current != narrowed.end();) {
@@ -1477,14 +1489,28 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
   };
   // Edge watches of different widths with the same low bit, such as
   // `posedge v or posedge v[0]`, are one event (IEEE 1800-2023 9.4.2).
-  plan.entries.erase(std::unique(plan.entries.begin(), plan.entries.end(),
-                                 [&](const auto &lhs, const auto &rhs) {
-                                   return lhs.edge !=
-                                              TALOS_RT_WAIT_EDGE_CHANGE &&
-                                          lhs.reserved == rhs.reserved &&
-                                          sameWake(lhs, rhs);
-                                 }),
-                     plan.entries.end());
+  // Likewise, a static watch on the same root and range subsumes a dynamic
+  // candidate watch for the same continuation.
+  SmallVector<talos_rt_static_fanout_entry> mergedEntries;
+  mergedEntries.reserve(plan.entries.size());
+  for (const talos_rt_static_fanout_entry &entry : plan.entries) {
+    if (!mergedEntries.empty() && sameWake(mergedEntries.back(), entry)) {
+      talos_rt_static_fanout_entry &prev = mergedEntries.back();
+      const uint32_t nonDynamicMask = ~TALOS_RT_FANOUT_DYNAMIC_WATCH;
+      if ((prev.reserved & nonDynamicMask) ==
+              (entry.reserved & nonDynamicMask) &&
+          (entry.edge != TALOS_RT_WAIT_EDGE_CHANGE ||
+           ((prev.reserved | entry.reserved) &
+            TALOS_RT_FANOUT_DYNAMIC_WATCH))) {
+        if (!((prev.reserved & TALOS_RT_FANOUT_DYNAMIC_WATCH) &&
+              (entry.reserved & TALOS_RT_FANOUT_DYNAMIC_WATCH)))
+          prev.reserved &= nonDynamicMask;
+        continue;
+      }
+    }
+    mergedEntries.push_back(entry);
+  }
+  plan.entries.assign(mergedEntries.begin(), mergedEntries.end());
   if (std::adjacent_find(plan.entries.begin(), plan.entries.end(), sameWake) !=
       plan.entries.end())
     return module.emitError("static fanout entry is duplicated"), failure();
@@ -1662,8 +1688,14 @@ buildNativeEvalOwnershipPlan(ModuleOp module,
   for (const auto &alias : periodicAliases)
     projectedContinuations.insert(
         {alias.getForwardingActorSlot(), alias.getForwardingContinuation()});
+  DenseSet<std::pair<uint32_t, uint32_t>> dynamicContinuations;
+  for (const talos_rt_static_fanout_entry &entry : fanoutPlan.entries)
+    if (entry.reserved & TALOS_RT_FANOUT_DYNAMIC_WATCH)
+      dynamicContinuations.insert({entry.actor_slot, entry.continuation});
   for (const talos_rt_static_fanout_entry &entry : fanoutPlan.entries) {
-    if (entry.reserved & TALOS_RT_FANOUT_RANKED_WAIT) {
+    if ((entry.reserved &
+         (TALOS_RT_FANOUT_RANKED_WAIT | TALOS_RT_FANOUT_DYNAMIC_WATCH)) ||
+        dynamicContinuations.contains({entry.actor_slot, entry.continuation})) {
       result.fanoutOwners.emplace_back();
       result.periodicFanoutOwners.emplace_back();
       continue;

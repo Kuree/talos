@@ -2541,6 +2541,11 @@ ABI_FUNCTION(talos_rt_v1_container_equal,
                           uint32_t));
 ABI_FUNCTION(talos_rt_v1_container_swap,
              talos_rt_status (*)(talos_rt_object_v1 *, int64_t, int64_t));
+ABI_FUNCTION(talos_rt_v1_container_epoch, uint64_t (*)(talos_rt_object_v1 *));
+ABI_FUNCTION(talos_rt_v1_container_notify_owner,
+             talos_rt_status (*)(talos_rt_context *, talos_rt_object_v1 *,
+                                 uint64_t, talos_rt_object_v1 *, uint64_t,
+                                 uint32_t));
 ABI_FUNCTION(talos_rt_v1_container_import_fixed,
              talos_rt_status (*)(talos_rt_gc_lane_v1 *, talos_rt_object_v1 *,
                                  const void *, const void *, uint64_t, uint64_t,

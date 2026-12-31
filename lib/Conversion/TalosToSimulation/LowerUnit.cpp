@@ -1923,18 +1923,28 @@ InFlightDiagnostic UnitLowering::unsupported(Operation *op) {
 void UnitLowering::recordSensitivity(Value value) {
   if (sensitivityExcluded)
     return;
-  // A ref argument of a method reaches its actual through an argument
-  // reference (IEEE 1800-2023 13.5.2), which an observer watches.
-  if (isa<sim::EventType, sim::ManagedWatchType, sim::ArgumentRefType>(
-          value.getType())) {
-    if (observedDependencies)
-      observedDependencies->insert(value);
+  if (!isa<sim::EventType, sim::ManagedWatchType, sim::ArgumentRefType,
+           sim::RefType, sim::NetType>(value.getType()))
     return;
+  // `@*` waits for the variable, also where the statement selects from it (IEEE
+  // 1800-2023 9.4.2.2). The wait can't name what the statement selects.
+  if (observesImplicitEvent() &&
+      isa<sim::RefType, sim::NetType>(value.getType()) &&
+      value.getParentBlock() != &function.getBody().front()) {
+    if (isa<sim::RefType>(value.getType()))
+      value = getReferenceWindow(value).root;
+    else
+      while (auto ext = value.getDefiningOp<sim::SimNetExtractOp>())
+        value = ext.getInput();
+    // The virtual member access records its own dependencies (25.9).
+    if (auto arg = dyn_cast<BlockArgument>(value);
+        arg && arg.getOwner() != &function.getBody().front())
+      return;
   }
-  if (!isa<sim::RefType, sim::NetType>(value.getType()))
-    return;
   if (observedDependencies)
     observedDependencies->insert(value);
+  if (!isa<sim::RefType, sim::NetType>(value.getType()))
+    return;
   if (auto argument = dyn_cast<BlockArgument>(value);
       argument && argument.getOwner() == &function.getBody().front()) {
     sensitivity.insert(value);
@@ -2043,7 +2053,17 @@ FailureOr<Value> UnitLowering::rematerializeManagedInput(Value value) {
   return made;
 }
 
+bool UnitLowering::isSafeSelectorCall(Operation *source) const {
+  auto call = dyn_cast<sim::SimCallOp>(source);
+  if (!call || !waitFacts || !waitFacts->start)
+    return false;
+  const auto *callee = snapshot.getCallable(call.getCalleeAttr());
+  return callee && callee->safeSelector;
+}
+
 FailureOr<Value> UnitLowering::makeManagedInput(Value value) {
+  if (Value capture = branchInputs.lookup(value))
+    return rematerializeManagedInput(capture);
   if (Value available = availableAtWait.lookup(value))
     return available;
   if (Value source = selectedSources.lookup(value))
@@ -2056,6 +2076,28 @@ FailureOr<Value> UnitLowering::makeManagedInput(Value value) {
     return available;
   if (Value source = selectedSources.lookup(value))
     return rematerializeManagedInput(source);
+  if (auto found = conditionalSelections.find(value);
+      selectsElementsAgain && found != conditionalSelections.end()) {
+    auto [predicate, lhs, rhs] = found->second;
+    auto condition = rematerializeManagedInput(predicate);
+    auto whenTrue = rematerializeManagedInput(lhs);
+    auto whenFalse = rematerializeManagedInput(rhs);
+    if (failed(condition) || failed(whenTrue) || failed(whenFalse))
+      return failure();
+    Type type = value.getType();
+    Location loc = value.getLoc();
+    auto ambiguous =
+        mergeConditionalValues(*condition, *whenTrue, *whenFalse, type, loc);
+    if (failed(ambiguous) || sim::getPackedScalarType(type))
+      return ambiguous;
+    Value known = splitKnownBits(*condition, loc).second;
+    Value test = sim::SimLogicIsTrueOp::create(builder, loc,
+                                               builder.getI1Type(), *condition);
+    Value selected =
+        arith::SelectOp::create(builder, loc, test, *whenTrue, *whenFalse);
+    return arith::SelectOp::create(builder, loc, known, selected, *ambiguous)
+        .getResult();
+  }
   if (auto extract = value.getDefiningOp<sim::SimAggregateExtractOp>()) {
     FailureOr<Value> input = rematerializeManagedInput(extract.getInput());
     if (failed(input))
@@ -2129,21 +2171,53 @@ FailureOr<Value> UnitLowering::makeManagedInput(Value value) {
                                          load.getResult().getType(), *reference)
         .getResult();
   }
+  auto loadSelectedMember = [&](Value member,
+                                Location loc) -> FailureOr<Value> {
+    Type type = getReferenceElementType(member);
+    if (auto net = dyn_cast<sim::NetType>(member.getType()))
+      type = net.getElementType();
+    auto read = [&]() -> Value {
+      if (isa<sim::NetType>(member.getType()))
+        return sim::SimNetReadOp::create(builder, loc, type, member);
+      return sim::SimRefLoadOp::create(builder, loc, type, member);
+    };
+    Value valid;
+    if (waitFacts && !waitFacts->validMember.empty()) {
+      Value root = member;
+      if (isa<sim::RefType>(member.getType()))
+        root = getReferenceWindow(member).root;
+      else
+        while (auto part = root.getDefiningOp<sim::SimNetExtractOp>())
+          root = part.getInput();
+      valid = waitFacts->validMember.lookup(root);
+    }
+    if (!valid)
+      return read();
+    Value missing = createDefaultValue(builder, loc, type);
+    if (!missing)
+      return failure();
+    Block *present = addBlock();
+    Block *ready = addBlock();
+    ready->addArgument(type, loc);
+    cf::CondBranchOp::create(builder, loc, valid, present, ValueRange{}, ready,
+                             ValueRange{missing});
+    setCurrent(present);
+    Value result = read();
+    cf::BranchOp::create(builder, loc, ready, ValueRange{result});
+    setCurrent(ready);
+    return ready->getArgument(0);
+  };
   if (auto load = value.getDefiningOp<sim::SimRefLoadOp>()) {
     FailureOr<Value> input = rematerializeManagedInput(load.getReference());
     if (failed(input))
       return failure();
-    return sim::SimRefLoadOp::create(builder, load.getLoc(),
-                                     load.getResult().getType(), *input)
-        .getResult();
+    return loadSelectedMember(*input, load.getLoc());
   }
   if (auto read = value.getDefiningOp<sim::SimNetReadOp>()) {
     FailureOr<Value> net = rematerializeManagedInput(read.getNet());
     if (failed(net))
       return failure();
-    return sim::SimNetReadOp::create(builder, read.getLoc(),
-                                     read.getResult().getType(), *net)
-        .getResult();
+    return loadSelectedMember(*net, read.getLoc());
   }
   if (auto load = value.getDefiningOp<sim::SimArgumentRefLoadOp>()) {
     FailureOr<Value> input = rematerializeManagedInput(load.getReference());
@@ -2209,7 +2283,7 @@ FailureOr<Value> UnitLowering::makeManagedInput(Value value) {
     return Value(ready->getArgument(0));
   }
   if (source->getNumRegions() || source->getNumResults() != 1 ||
-      !(isMemoryEffectFree(source) ||
+      !(isMemoryEffectFree(source) || isSafeSelectorCall(source) ||
         isa<sim::SimContainerReadOp, sim::SimContainerSizeOp,
             sim::SimStringLiteralOp>(source)))
     return failure();
@@ -2225,6 +2299,8 @@ FailureOr<Value> UnitLowering::makeManagedInput(Value value) {
 
 bool UnitLowering::dominatesCurrent(Value value) {
   Block *definition = value.getParentBlock();
+  if (definition->getParent() != current->getParent())
+    return false;
   if (definition == current)
     return true;
   if (waitFacts) {
@@ -2267,6 +2343,9 @@ std::optional<SmallVector<Value>>
 UnitLowering::getStatementValues(Value value,
                                  const llvm::DenseSet<Value> &locals) {
   SmallVector<Value> assigned;
+  if (auto it = waitFacts->candidateMembers.find(value);
+      it != waitFacts->candidateMembers.end())
+    return it->second;
   if (auto argument = dyn_cast<BlockArgument>(value)) {
     // One of the values that the branches of the statement pass on.
     Block *merge = argument.getOwner();
@@ -2314,8 +2393,12 @@ UnitLowering::countSelectableValues(Value selected,
   // has none.
   llvm::DenseMap<Value, uint64_t> counts;
   auto count = [&](auto &&self, Value value) -> uint64_t {
+    if (Value capture = branchInputs.lookup(value))
+      return self(self, capture);
     if (availableAtWait.contains(value))
       return 1;
+    if (waitFacts->varyingIndices.contains(value))
+      return 0;
     value = getStoredElement(value);
     if (Value container = materializedContainerSources.lookup(value))
       value = container;
@@ -2339,7 +2422,7 @@ UnitLowering::countSelectableValues(Value selected,
                 !isa<sim::SimAssocTryReadOp>(source)) ||
                (isa<sim::SimRefLoadOp>(source) &&
                 locals.contains(source->getOperand(0))) ||
-               !(isMemoryEffectFree(source) ||
+               !(isMemoryEffectFree(source) || isSafeSelectorCall(source) ||
                  isa<sim::SimRefLoadOp, sim::SimManagedLoadOp,
                      sim::SimNetReadOp, sim::SimArgumentRefLoadOp,
                      sim::SimContainerReadOp, sim::SimContainerSizeOp,
@@ -2513,6 +2596,36 @@ bool UnitLowering::selectsSameObject(Value watched, Block *header,
     } else if (!header) {
       written = occurs();
     }
+    if (!header && waitFacts && waitFacts->start) {
+      // Search only paths from the start of the statement to this read.
+      // An assignment after it cannot change the chosen object (9.4.2.2).
+      Block *block = read->getBlock();
+      if (block->getParent() != &function.getBody())
+        return written || block->getParent()
+                              ->walk([&](Operation *op) {
+                                return writes(op) ? WalkResult::interrupt()
+                                                  : WalkResult::advance();
+                              })
+                              .wasInterrupted();
+      if (!written)
+        return false;
+      for (Operation *op = read->getPrevNode(); op; op = op->getPrevNode())
+        if (writes(op))
+          return true;
+      SmallVector<Block *> pending(block->getPredecessors());
+      llvm::SmallPtrSet<Block *, 16> visited;
+      while (!pending.empty()) {
+        Block *before = pending.pop_back_val();
+        if (!visited.insert(before).second)
+          continue;
+        for (Operation &op : *before)
+          if (writes(&op))
+            return true;
+        if (before != waitFacts->start)
+          llvm::append_range(pending, before->getPredecessors());
+      }
+      return false;
+    }
     if (!header || !written)
       return written;
     for (Operation *next = read->getNextNode(); next;
@@ -2567,6 +2680,30 @@ bool UnitLowering::selectsSameObject(Value watched, Block *header,
       source = container;
     if (!visited.insert(source).second)
       continue;
+    if (locals) {
+      if (availableAtWait.contains(source))
+        continue;
+      if (Value capture = branchInputs.lookup(source)) {
+        pending.push_back(capture);
+        continue;
+      }
+      if (auto found = conditionalSelections.find(source);
+          found != conditionalSelections.end()) {
+        auto [condition, lhs, rhs] = found->second;
+        pending.append({condition, lhs, rhs});
+        continue;
+      }
+    }
+    // A preceding write to an index invalidates the selection, not the
+    // array. The existing candidate walk can watch every element of it.
+    Operation *selection = source.getDefiningOp();
+    if (followsLocals && selection && selectsByIndex(selection)) {
+      Value index = selection->getOperand(1);
+      if (!selectsSameObject(index, nullptr, locals, /*followsLocals=*/true))
+        waitFacts->varyingIndices.insert(index);
+      pending.push_back(selection->getOperand(0));
+      continue;
+    }
     if (followsLocals)
       if (auto assigned = getStatementValues(source, *locals)) {
         llvm::append_range(pending, *assigned);
@@ -2580,28 +2717,55 @@ bool UnitLowering::selectsSameObject(Value watched, Block *header,
     }
     if (auto load = dyn_cast<sim::SimRefLoadOp>(operation)) {
       Value root = getReferenceWindow(load.getReference()).root;
+      while (Value capture = branchInputs.lookup(root))
+        root = getReferenceWindow(capture).root;
+      if (locals && locals->contains(root))
+        same = false;
       bool calleesWrite = calleeWrittenVariables.contains(root);
       same &= !followed(load, root.getAsOpaquePointer(), [&](Operation *next) {
+        if (locals && (sim::isTypedSuspensionOp(next) ||
+                       isa<sim::SimSpawnOp, sim::SimObserverBindOp>(next)))
+          return false;
         return (calleesWrite && calls(next)) ||
                (!isa<sim::SimRefLoadOp>(next) && !isMemoryEffectFree(next) &&
                 llvm::any_of(next->getOperands(), [&](Value to) {
-                  return isa<sim::RefType>(to.getType()) &&
-                         getReferenceWindow(to).root == root;
+                  if (!isa<sim::RefType>(to.getType()))
+                    return false;
+                  Value target = getReferenceWindow(to).root;
+                  while (Value capture = branchInputs.lookup(target))
+                    target = getReferenceWindow(capture).root;
+                  return target == root;
                 }));
       });
+    } else if (locals && isa<sim::SimArgumentRefLoadOp>(operation)) {
+      static const char argument = 0;
+      same &= !followed(operation, &argument, [&](Operation *next) {
+        return isa<sim::SimArgumentRefStoreOp>(next) ||
+               (calls(next) &&
+                llvm::any_of(next->getOperandTypes(),
+                             llvm::IsaPred<sim::ArgumentRefType>));
+      });
     } else if (auto load = dyn_cast<sim::SimManagedLoadOp>(operation)) {
-      // Another handle may name the object, so any store to an object counts,
-      // and any call that may write the property of some object.
+      // Another handle can name the same object, but a different declared
+      // property cannot alias this field (8.4).
       bool calleesWrite = calleesWriteField(load.getReference());
       static const char object = 0, objectOrCall = 0;
       const void *what = calleesWrite ? &objectOrCall : &object;
+      auto field = load.getReference().getDefiningOp<sim::SimClassFieldRefOp>();
+      if (locals && field)
+        what = field.getFieldAttr().getAsOpaquePointer();
       same &= !followed(operation, what, [&](Operation *next) {
         if (calleesWrite && calls(next))
           return true;
         return !isa<sim::SimManagedLoadOp, sim::SimManagedWatchOp>(next) &&
                !isMemoryEffectFree(next) &&
-               llvm::any_of(next->getOperandTypes(),
-                            llvm::IsaPred<sim::ManagedRefType>);
+               llvm::any_of(next->getOperands(), [&](Value to) {
+                 if (!isa<sim::ManagedRefType>(to.getType()))
+                   return false;
+                 auto target = to.getDefiningOp<sim::SimClassFieldRefOp>();
+                 return !locals || !field || !target ||
+                        target.getFieldAttr() == field.getFieldAttr();
+               });
       });
     } else if (isa<sim::SimContainerReadOp, sim::SimContainerSizeOp,
                    sim::SimAssocReadOp, sim::SimAssocTryReadOp>(operation)) {
@@ -2626,11 +2790,13 @@ bool UnitLowering::selectsSameObject(Value watched, Block *header,
     throughObject |= isa<sim::SimClassFieldRefOp>(operation);
     llvm::append_range(pending, operation->getOperands());
   }
-  return same || (!throughObject && !followsLocals);
+  return same || (!locals && !throughObject && !followsLocals);
 }
 
 void UnitLowering::emitReportedReadsWait(ValueRange dependencies,
-                                         Block *continuation) {
+                                         Block *continuation,
+                                         ArrayRef<Value> observers,
+                                         ArrayRef<Value> initials) {
   Location location = function.getLoc();
   SmallVector<Value> watched(dependencies);
   watched.push_back(sim::SimManagedWatchNullOp::create(builder, location));
@@ -2648,9 +2814,12 @@ void UnitLowering::emitReportedReadsWait(ValueRange dependencies,
   SmallVector<Value> waited{sim::SimObserverBindOp::create(
       builder, location, sim::ObserverType::get(function.getContext(), changed),
       evaluator.getSymName(), watched, 0)};
+  llvm::append_range(waited, observers);
   waited.push_back(arith::ConstantIntOp::create(builder, location, 0, 1));
-  SmallVector<int32_t> edges{static_cast<int32_t>(sim::EdgeKind::Change)};
-  SmallVector<int32_t> conditions{-1};
+  llvm::append_range(waited, initials);
+  SmallVector<int32_t> edges(1 + observers.size(),
+                             static_cast<int32_t>(sim::EdgeKind::Change));
+  SmallVector<int32_t> conditions(edges.size(), -1);
   auto wait = sim::SimSuspendObserveOp::create(
       builder, location, waited, 0, edges, conditions,
       schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, continuation);
@@ -2697,6 +2866,11 @@ void UnitLowering::recordImplicitEventActivationLocal(Value reference) {
 
 void UnitLowering::recordManagedRead(Value reference, Location location) {
   if (!observedDependencies || !isa<sim::ManagedRefType>(reference.getType()))
+    return;
+  // Rebuilding an aggregate after a store loads its current contents.
+  // That implementation load does not add a read to @* (9.4.2.2).
+  if (observesImplicitEvent() &&
+      (writingCapturedLValue || !implicitEventReadsTarget()))
     return;
   Value watch = sim::SimManagedWatchOp::create(
       builder, location, sim::ManagedWatchType::get(function.getContext()),
@@ -2751,6 +2925,11 @@ void UnitLowering::recordContainerSizeRead(Value container, Location location) {
   if (!observedDependencies ||
       !isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType,
            sim::MailboxType, sim::SemaphoreType>(container.getType()))
+    return;
+  // In-place changes of arrays and queues notify their owning variable.
+  // A mailbox or semaphore is itself an object, distinct from its handle.
+  if (observesImplicitEvent() &&
+      !isa<sim::MailboxType, sim::SemaphoreType>(container.getType()))
     return;
   // ensureSequentialContainer/ensureAssocArray introduce a branch-local merge
   // value for the empty-container fallback. That value is right for the read,
@@ -2867,6 +3046,40 @@ static uint64_t countContainers(Type type, uint64_t limit) {
   return std::min(count, limit + 1);
 }
 
+/// The variable or ref argument that `reference` selects a member or an element
+/// of a fixed array from.
+static Value getSelectedVariable(Value reference) {
+  while (Operation *view = reference.getDefiningOp()) {
+    if (auto element = dyn_cast<sim::SimReferencePathAggregateElementOp>(view))
+      reference = element.getOwnerReference();
+    else if (auto slice = dyn_cast<sim::SimReferencePathAggregateSliceOp>(view))
+      reference = slice.getOwnerReference();
+    else if (isa<sim::SimArgumentRefFromPathOp, sim::SimArgumentRefRetypeOp,
+                 sim::SimArgumentRefFromRefOp, sim::SimRefSubelementOp,
+                 sim::SimRefArrayElementOp>(view))
+      reference = view->getOperand(0);
+    else
+      break;
+  }
+  return reference;
+}
+
+bool UnitLowering::isReferenceFormal(Value reference) {
+  auto argument = dyn_cast<BlockArgument>(reference);
+  return argument && isa<sim::ArgumentRefType>(reference.getType()) &&
+         argument.getOwner() == &function.getBody().front();
+}
+
+void UnitLowering::recordArgumentRead(Value reference) {
+  if (observesImplicitEvent() &&
+      isa<sim::ArgumentRefType, sim::ReferencePathType>(reference.getType()))
+    if (Value formal = getSelectedVariable(reference);
+        isReferenceFormal(formal))
+      reference = formal;
+  if (isa<sim::ArgumentRefType>(reference.getType()))
+    recordSensitivity(reference);
+}
+
 bool UnitLowering::observesImplicitSensitivity() const {
   return observedDependencies &&
          (observedDependencies == implicitProcessDependencySet ||
@@ -2878,35 +3091,22 @@ bool UnitLowering::observesImplicitEvent() const {
          observedDependencies == implicitEventDependencies;
 }
 
+bool UnitLowering::implicitEventReadsTarget() const {
+  return sensitiveImplicitEventWriteTarget ||
+         (!capturingWriteTarget && !capturingUpdateTarget);
+}
+
 LogicalResult UnitLowering::recordImplicitEventCallTarget(Value reference,
                                                           Location location) {
   if (!observesImplicitEvent() || !reference)
     return success();
-  if (auto managed = dyn_cast<sim::ManagedRefType>(reference.getType())) {
+  if (isa<sim::ManagedRefType>(reference.getType()))
     recordManagedRead(reference, location);
-    if (!holdsContainer(managed.getElementType()))
-      return success();
-    Value held = sim::SimManagedLoadOp::create(
-        builder, location, managed.getElementType(), reference);
-    return recordHeldContainersRead(held, location);
-  }
-  if (!isa<sim::RefType, sim::ArgumentRefType, sim::NetType, sim::EventType>(
-          reference.getType()))
-    return success();
-  ReferenceWindow window = getReferenceWindow(reference);
-  recordSensitivity(isa<sim::RefType>(window.root.getType()) ? window.root
-                                                             : reference);
-  auto type = dyn_cast<sim::RefType>(reference.getType());
-  if (!type || !holdsContainer(type.getElementType()) ||
-      isVirtualInterfaceSelection(window.root) ||
-      !isProcessStorage(window.root, function, /*locals=*/false))
-    return success();
-  bool exact = window.width == sim::getElementStorageSpan(type);
-  bool many = countContainers(
-                  cast<sim::RefType>(window.root.getType()).getElementType(),
-                  maxSensitivityViews) > maxSensitivityViews;
-  return recordContainerContentsRead(exact || many ? reference : window.root,
-                                     "passes to a subroutine", location);
+  else if (isa<sim::ArgumentRefType>(reference.getType()))
+    recordArgumentRead(reference);
+  else
+    recordSensitivity(reference);
+  return success();
 }
 
 /// The load a value comes from, the reference it loads, and the constant path
@@ -2997,7 +3197,8 @@ Value UnitLowering::getHoldingReference(Value container) {
 FailureOr<Value> UnitLowering::watchWholeContainerRead(Operation *op,
                                                        FailureOr<Value> value,
                                                        bool lvalue) {
-  if (failed(value) || !observedDependencies || sensitivityExcluded)
+  if (failed(value) || !observedDependencies || sensitivityExcluded ||
+      observesImplicitEvent())
     return value;
   // A select of the value reads only what it selects, and watches that.
   auto isSelect = [](Operation *operation) {
@@ -3008,37 +3209,7 @@ FailureOr<Value> UnitLowering::watchWholeContainerRead(Operation *op,
   Operation *parent = op->getParentOp();
   if (isSelect(parent) && &parent->getRegion(0).front().front() == op)
     return value;
-  if (lvalue) {
-    if (!sensitiveImplicitEventWriteTarget || !observesImplicitEvent())
-      return value;
-    Location location = getSemanticLocation(op);
-    if (auto managed = dyn_cast<sim::ManagedRefType>((*value).getType())) {
-      if (!holdsContainer(managed.getElementType()))
-        return value;
-      Value held = sim::SimManagedLoadOp::create(
-          builder, location, managed.getElementType(), *value);
-      if (failed(recordHeldContainersRead(held, location)))
-        return failure();
-      return value;
-    }
-    auto type = dyn_cast<sim::RefType>((*value).getType());
-    if (!type || !holdsContainer(type.getElementType()))
-      return value;
-    ReferenceWindow window = getReferenceWindow(*value);
-    if (isVirtualInterfaceSelection(window.root) ||
-        !isProcessStorage(window.root, function, /*locals=*/false))
-      return value;
-    bool exact = window.width == sim::getElementStorageSpan(type);
-    bool many = countContainers(
-                    cast<sim::RefType>(window.root.getType()).getElementType(),
-                    maxSensitivityViews) > maxSensitivityViews;
-    if (failed(recordContainerContentsRead(
-            exact || many ? *value : window.root, "passes to a subroutine",
-            location)))
-      return failure();
-    return value;
-  }
-  if (!holdsContainer((*value).getType()))
+  if (lvalue || !holdsContainer((*value).getType()))
     return value;
   auto captured = [&](Value reference) {
     return isProcessStorage(reference, function,
@@ -3147,6 +3318,8 @@ UnitLowering::recordContainerContentsRead(Value reference, StringRef reader,
   auto type = dyn_cast<sim::RefType>(reference.getType());
   if (!observedDependencies || !type || !holdsContainer(type.getElementType()))
     return success();
+  if (observesImplicitEvent())
+    return success();
   StringRef watcher = observesImplicitSensitivity()
                           ? "a process with implicit sensitivity "
                           : "an expression watched for changes ";
@@ -3209,6 +3382,8 @@ LogicalResult UnitLowering::recordHeldContainersRead(Value value,
                                                      Location location) {
   if (!observedDependencies || sensitivityExcluded ||
       !holdsContainer(value.getType()))
+    return success();
+  if (observesImplicitEvent())
     return success();
   StringRef watcher = observesImplicitSensitivity()
                           ? "a process with implicit sensitivity "
@@ -3425,6 +3600,30 @@ bool UnitLowering::recordUnionPartWrite(const CapturedLValue &target,
   return true;
 }
 
+// Only a variable that an implicit event control can name needs a second
+// notification for an in-place mutation. Keep unknown owners (9.4.2.2).
+Value UnitLowering::containerEpoch(Value reference, Value container,
+                                   Location location) {
+  if (!loweringInputs.hasImplicitEvent || !reference)
+    return {};
+  if (!loweringInputs.waitsThroughArgument &&
+      isa<sim::RefType>(reference.getType())) {
+    Value root = getReferenceWindow(reference).root;
+    std::optional<uint64_t> id;
+    if (auto storage = root.getDefiningOp<sim::SimContextStorageOp>())
+      id = storage.getId();
+    else if (auto arg = dyn_cast<BlockArgument>(root);
+             arg && arg.getOwner() == &function.getBody().front())
+      if (auto descriptor = function.getArgAttrOfType<IntegerAttr>(
+              arg.getArgNumber(), sim::metadata::DescriptorId::getNameStr()))
+        id = descriptor.getUInt();
+    if (id && !loweringInputs.implicitEventStorage.contains(*id) &&
+        !snapshot.interfaceStorage.contains(*id))
+      return {};
+  }
+  return sim::SimContainerEpochOp::create(builder, location, container);
+}
+
 void UnitLowering::recordWholeContainerWrite(Value reference,
                                              bool nonblocking) {
   if (!observedWrites || !reference ||
@@ -3566,7 +3765,8 @@ LogicalResult UnitLowering::recordReferenceRead(Value reference,
     if (sensitivityExcluded || !observedDependencies)
       return success();
     recordManagedRead(reference, location);
-    if (reportingCall || !holdsContainer(getReferenceElementType(part)))
+    if (reportingCall || observesImplicitEvent() ||
+        !holdsContainer(getReferenceElementType(part)))
       return success();
     // Select from the value of the property: a wait can evaluate that again.
     Value held = sim::SimManagedLoadOp::create(
@@ -3583,6 +3783,11 @@ LogicalResult UnitLowering::recordReferenceRead(Value reference,
             builder, location, select.result, held, select.ordinal);
     }
     return recordHeldContainersRead(held, location);
+  }
+  // The actual of a ref argument that is passed on is not known here.
+  if (observesImplicitEvent() && isReferenceFormal(reference)) {
+    recordSensitivity(reference);
+    return success();
   }
   // A wait watches the captured declaration: a view made to pass a reference
   // need not dominate it.
@@ -5512,6 +5717,8 @@ FailureOr<Value> UnitLowering::lowerExpression(Operation *op, bool lvalue) {
   // index, reads: only the target's own selection chain is written.
   llvm::SaveAndRestore<bool> writeTarget(capturingWriteTarget,
                                          capturingWriteTarget && lvalue);
+  llvm::SaveAndRestore<bool> updateTarget(capturingUpdateTarget,
+                                          capturingUpdateTarget && lvalue);
   llvm::SaveAndRestore<bool> sensitiveWriteTarget(
       sensitiveImplicitEventWriteTarget,
       sensitiveImplicitEventWriteTarget && lvalue);

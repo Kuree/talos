@@ -48,6 +48,22 @@ public:
             llvm::errs() << " low=" << fact.low << " width=" << fact.width
                          << " dynamic=" << fact.dynamic;
           }
+          if (handles.nullHandles.contains(value))
+            llvm::errs() << " null";
+          if (auto cands = handles.candidates.find(value);
+              cands != handles.candidates.end()) {
+            llvm::errs() << " candidates=[";
+            for (auto [ci, cand] : llvm::enumerate(cands->second)) {
+              if (ci)
+                llvm::errs() << ", ";
+              llvm::errs() << "resource=" << unsigned(cand.resource);
+              if (cand.descriptor)
+                llvm::errs() << " descriptor=" << *cand.descriptor;
+              llvm::errs() << " low=" << cand.low << " width=" << cand.width
+                           << " dynamic=" << cand.dynamic;
+            }
+            llvm::errs() << "]";
+          }
           llvm::errs() << '\n';
         };
         for (auto [index, block] : llvm::enumerate(function.getBody())) {

@@ -79,15 +79,12 @@ FailureOr<Value> UnitLowering::lowerUnary(semantic::SVUnaryExpressionOp op) {
     // A capture also covers the destinations that have no interior reference
     // of their own -- a queue element's member, part of a class property --
     // which a plain lvalue reference cannot name.
+    Value oldValue;
     FailureOr<CapturedLValue> destination =
-        captureLValue(children.front(), location);
+        captureUpdateTarget(op, children.front(), oldValue, location);
     if (failed(destination))
       return failure();
     Type destinationType = destination->type;
-    FailureOr<Value> loaded = loadCapturedLValue(*destination, location);
-    if (failed(loaded))
-      return failure();
-    Value oldValue = *loaded;
     bool isSigned = !isa<FloatType>(oldValue.getType()) &&
                     isSignedNode(children.front());
     FailureOr<Value> newValue = incrementOrDecrement(
@@ -2318,6 +2315,7 @@ UnitLowering::lowerConditionalExpression(semantic::SVConditionalExpressionOp op,
     return failure();
   Value notAmbiguous = arith::ConstantOp::create(builder, location, i1Type,
                                                  builder.getBoolAttr(false));
+  Value selectorPredicate;
   size_t childIndex = 0;
   for (size_t conditionIndex = 0; conditionIndex < op.getConditionCount();
        ++conditionIndex) {
@@ -2340,6 +2338,7 @@ UnitLowering::lowerConditionalExpression(semantic::SVConditionalExpressionOp op,
     if (failed(predicate))
       return failure();
 
+    selectorPredicate = *predicate;
     Value known = splitKnownBits(*predicate, location).second;
     Value isTrue =
         sim::SimLogicIsTrueOp::create(builder, getSemanticLocation(expression),
@@ -2420,6 +2419,12 @@ UnitLowering::lowerConditionalExpression(semantic::SVConditionalExpressionOp op,
   cf::BranchOp::create(builder, location, mergeBlock, ValueRange{*merged});
 
   setCurrent(mergeBlock);
+  if (observesImplicitEvent() && conditionChildren == 1 &&
+      (sim::getPackedScalarType(resultType) ||
+       isa<sim::ClassHandleType, sim::VirtualInterfaceType, sim::MailboxType>(
+           resultType)))
+    conditionalSelections[mergeBlock->getArgument(0)] = {
+        selectorPredicate, *trueResult, *falseResult};
   return mergeBlock->getArgument(0);
 }
 

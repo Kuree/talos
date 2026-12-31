@@ -6964,7 +6964,7 @@ static talos_rt_status writeSequentialSlot(ContainerHeader &header,
       });
   if (status == TALOS_RT_OK) {
     header.size += append;
-    ++header.epoch;
+    header.epoch += changed;
   }
   return status;
 }
@@ -7176,6 +7176,7 @@ talos_rt_v1_container_swap(talos_rt_object_v1 *container, int64_t left,
     talos_rt_object_v1 *container;
     uint64_t left;
     uint64_t right;
+    bool changed = false;
   } swap{container, static_cast<uint64_t>(left), static_cast<uint64_t>(right)};
   talos_rt_status status = talos_rt_managed_object_access(
       container, TALOS_RT_MANAGED_CONTAINER,
@@ -7203,19 +7204,22 @@ talos_rt_v1_container_swap(talos_rt_object_v1 *container, int64_t left,
               if (leftOffset > size || stride > size - leftOffset ||
                   rightOffset > size || stride > size - rightOffset)
                 return TALOS_RT_INVALID_HANDLE;
+              swap->changed = std::memcmp(data + leftOffset, data + rightOffset,
+                                          static_cast<size_t>(stride)) != 0;
               std::swap_ranges(data + leftOffset, data + leftOffset + stride,
                                data + rightOffset);
               return TALOS_RT_OK;
             });
-        if (status == TALOS_RT_OK)
+        if (status == TALOS_RT_OK && swap->changed)
           ++header->epoch;
         return status;
       },
       &swap);
-  if (status == TALOS_RT_OK)
-    talos_rt_notify_managed_watch(container,
-                                  TALOS_RT_MANAGED_WATCH_CONTAINER_SIZE, 0);
-  return status;
+  if (status != TALOS_RT_OK)
+    return status;
+  talos_rt_notify_managed_watch(container,
+                                TALOS_RT_MANAGED_WATCH_CONTAINER_SIZE, 0);
+  return TALOS_RT_OK;
 }
 
 static talos_rt_status materializeReferenceAssocKey(
@@ -7319,9 +7323,10 @@ talos_rt_v1_container_delete(talos_rt_object_v1 *container) {
   talos_rt_status status = snapshotHeader(container, snapshot);
   if (status != TALOS_RT_OK)
     return status;
+  bool hadElements = false;
   status = talos_rt_managed_object_access(
       container, TALOS_RT_MANAGED_CONTAINER,
-      [](void *, uint8_t *object, uint64_t extent) -> talos_rt_status {
+      [](void *opaque, uint8_t *object, uint64_t extent) -> talos_rt_status {
         if (extent != sizeof(ContainerHeader))
           return TALOS_RT_INVALID_HANDLE;
         auto *header = reinterpret_cast<ContainerHeader *>(object);
@@ -7334,6 +7339,8 @@ talos_rt_v1_container_delete(talos_rt_object_v1 *container) {
                       SequentialReferenceMutation::Clear, 0);
         if (references != TALOS_RT_OK)
           return references;
+        bool changed = header->size != 0;
+        *static_cast<bool *>(opaque) = changed;
         // IEEE 1800-2023 7.9.2 and 7.9.11: delete() removes every element,
         // but an associative array's default is not an element and keeps
         // supplying nonexistent-element reads.
@@ -7342,11 +7349,14 @@ talos_rt_v1_container_delete(talos_rt_object_v1 *container) {
         header->size = 0;
         header->capacity = 0;
         header->head = 0;
-        ++header->epoch;
+        if (changed)
+          ++header->epoch;
         return TALOS_RT_OK;
       },
-      nullptr);
-  return finishQueueMutation(container, snapshot.isMailbox, status);
+      &hadElements);
+  return hadElements
+             ? finishQueueMutation(container, snapshot.isMailbox, status)
+             : status;
 }
 
 /// Whether a put has to wait: an earlier one does, or the messages not kept for
@@ -8591,7 +8601,7 @@ static talos_rt_status writeAssocElement(talos_rt_gc_lane_v1 *lane,
         if (status == TALOS_RT_OK) {
           if (write->inserted)
             header->ordered = nullptr;
-          ++header->epoch;
+          header->epoch += write->changed;
         }
         return status;
       },
@@ -11518,41 +11528,150 @@ talos_rt_v1_reference_path_load(talos_rt_object_v1 *path, void *outValue,
                                     outUnknown);
 }
 
+// Climb AggregateElement wrappers from `path` to find the enclosing storage
+// slot, class property (at its base field offset), or container element to
+// notify.
+static bool referenceOwnerToSignal(const ReferencePathHeader &path,
+                                   talos_rt_object_v1 *&owner,
+                                   uint64_t &payload, uint32_t &managed) {
+  owner = path.watchOwner;
+  payload = path.ownerPayload;
+  managed = path.ownerManaged;
+  uint64_t bitOffset = 0;
+  if (path.selector == ReferenceSelector::AggregateElement &&
+      !aggregateReferenceOffset(path, bitOffset))
+    return false;
+  while (managed == 2) {
+    ReferencePathHeader parent;
+    if (snapshotReferencePath(owner, parent) != TALOS_RT_OK)
+      return false;
+    if (parent.selector != ReferenceSelector::AggregateElement)
+      break;
+    uint64_t offset = 0;
+    if (!aggregateReferenceOffset(parent, offset) ||
+        offset > UINT64_MAX - bitOffset)
+      return false;
+    bitOffset += offset;
+    owner = parent.watchOwner;
+    payload = parent.ownerPayload;
+    managed = parent.ownerManaged;
+  }
+  if (managed == 0) {
+    if (payload == UINT64_MAX || bitOffset > INT64_MAX)
+      return false;
+    payload = talos_rt_v1_native_handle_offset(payload,
+                                               static_cast<int64_t>(bitOffset));
+  }
+  // A class property watch subscribes to the base field offset (`payload`),
+  // even when the mutated container lives inside an aggregate property.
+  return true;
+}
+
 // A store through `path` changed an element of the dynamic array it
-// selects in. That array is held, through member selects, by a variable or by
-// an element of an enclosing array; that one changes with it, and so on up to
-// a variable: wake their watchers (IEEE 1800-2023 9.4.2). A top-level element
-// signals its variable only when it was there before. An enclosing element
-// that was removed or replaced no longer holds the array (13.5.2): nothing
-// above it changed.
-static void signalReferenceOwners(talos_rt_gc_lane_v1 *lane,
+// selects in. That array is held, through member selects, by a variable, a
+// class property, or an element of an enclosing array; that one changes with
+// it, and so on up to a variable or property: wake their watchers (IEEE
+// 1800-2023 9.4.2). A top-level element signals its variable only when it was
+// there before. An enclosing element that was removed or replaced no longer
+// holds the array (13.5.2): signal only watchers of the detached element.
+static void signalReferenceOwners(talos_rt_context *context,
                                   ReferencePathHeader path, bool present) {
+  if (!context)
+    return;
   for (unsigned depth = 0; depth != maxStoredValueDepth; ++depth) {
-    ReferenceBinding binding;
-    if (path.ownerManaged == 0)
-      binding = {nullptr, path.ownerPayload, 0};
-    else if (!referenceBinding(path, binding) || binding.payload == UINT64_MAX)
+    talos_rt_object_v1 *owner = nullptr;
+    uint64_t payload = UINT64_MAX;
+    uint32_t managed = 0;
+    if (!referenceOwnerToSignal(path, owner, payload, managed))
       return;
-    if (binding.managed == 0) {
-      if (present)
-        talos_rt_v1_scheduler_signal(talos_rt_managed_lane_context(lane),
-                                     binding.payload,
+    if (managed == 0) {
+      if (present && payload != UINT64_MAX)
+        talos_rt_v1_scheduler_signal(context, payload,
                                      sizeof(talos_rt_managed_word_v1) * 8,
                                      TALOS_RT_SIGNAL_CHANGE);
       return;
     }
+    if (managed == 1) {
+      if (present && owner)
+        talos_rt_notify_managed_watch(owner, TALOS_RT_MANAGED_WATCH_FIELD,
+                                      payload, 0);
+      return;
+    }
     ReferencePathHeader parent;
-    if (binding.managed != 2 ||
-        snapshotReferencePath(binding.owner, parent) != TALOS_RT_OK ||
+    if (managed != 2 || !owner ||
+        snapshotReferencePath(owner, parent) != TALOS_RT_OK ||
         (parent.selector != ReferenceSelector::Index &&
          parent.selector != ReferenceSelector::Associative) ||
-        ensureReferencePathCurrent(binding.owner, parent) != TALOS_RT_OK ||
-        parent.detached)
+        ensureReferencePathCurrent(owner, parent) != TALOS_RT_OK)
       return;
+    if (parent.detached) {
+      signalDetachedElement(owner, parent);
+      return;
+    }
     finishContainerMutation(parent.owner, TALOS_RT_OK);
     path = parent;
     present = true;
   }
+}
+
+static void signalReferenceOwners(talos_rt_gc_lane_v1 *lane,
+                                  ReferencePathHeader path, bool present) {
+  signalReferenceOwners(talos_rt_managed_lane_context(lane), path, present);
+}
+
+extern "C" uint64_t talos_rt_v1_container_epoch(talos_rt_object_v1 *container) {
+  uint64_t epoch = 0;
+  if (container)
+    withContainerHeader(container, [&](ContainerHeader &header) {
+      epoch = header.epoch;
+      return TALOS_RT_OK;
+    });
+  return epoch;
+}
+
+extern "C" talos_rt_status talos_rt_v1_container_notify_owner(
+    talos_rt_context *context, talos_rt_object_v1 *container,
+    uint64_t previousEpoch, talos_rt_object_v1 *owner, uint64_t payload,
+    uint32_t managed) {
+  if (!context || talos_rt_v1_container_epoch(container) == previousEpoch)
+    return TALOS_RT_OK;
+  if (managed == 0) {
+    if (payload != UINT64_MAX)
+      talos_rt_v1_scheduler_signal(context, payload,
+                                   sizeof(talos_rt_managed_word_v1) * 8,
+                                   TALOS_RT_SIGNAL_CHANGE);
+    return TALOS_RT_OK;
+  }
+  if (managed == 1) {
+    if (owner)
+      talos_rt_notify_managed_watch(owner, TALOS_RT_MANAGED_WATCH_FIELD,
+                                    payload, 0);
+    return TALOS_RT_OK;
+  }
+  if (managed != 2 || !owner)
+    return TALOS_RT_OK;
+  ReferencePathHeader path;
+  talos_rt_status status = snapshotReferencePath(owner, path);
+  if (status != TALOS_RT_OK)
+    return status;
+  status = ensureReferencePathCurrent(owner, path);
+  if (status != TALOS_RT_OK)
+    return status;
+  if (path.detached) {
+    signalDetachedElement(owner, path);
+    return TALOS_RT_OK;
+  }
+  if (path.selector == ReferenceSelector::Index ||
+      path.selector == ReferenceSelector::Associative) {
+    if (path.owner)
+      finishContainerMutation(path.owner, TALOS_RT_OK);
+    signalReferenceOwners(context, path, /*present=*/true);
+    return TALOS_RT_OK;
+  }
+  if (path.selector == ReferenceSelector::AggregateElement &&
+      aggregateAncestorsPresent(path))
+    signalReferenceOwners(context, path, /*present=*/true);
+  return TALOS_RT_OK;
 }
 
 extern "C" talos_rt_status

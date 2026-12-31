@@ -12,8 +12,11 @@
 // CHECK-SAME: %[[W:arg1]]: !simulation.ref<!simulation.virtual_interface
 // CHECK: simulation.context.storage %arg0[0] : !simulation.ref<i32>
 // CHECK: ^bb1(%[[VB:.+]]: !simulation.ref<i32>):
-// CHECK-NOT: simulation.suspend.change
-// CHECK: simulation.suspend.any %[[W]], %[[VB]], %[[VB]] edges [0, 0]
+// CHECK: %[[SCOPE:.+]] = simulation.virtual_interface.scope
+// CHECK: %[[CHOSEN:.+]] = arith.cmpi eq, %[[SCOPE]]
+// CHECK: %[[NULL:.+]] = simulation.ref.null
+// CHECK: %[[SELECTED:.+]] = arith.select %[[CHOSEN]], %[[VB]], %[[NULL]]
+// CHECK: simulation.suspend.any %[[W]], %[[SELECTED]], %[[VB]] edges [0, 0]
 // CHECK-SAME: schedule.top_level_wildcard_wait
 
 !int = !talos.integral<32, true, false, 31 : 0, int>

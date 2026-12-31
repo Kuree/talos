@@ -67,6 +67,9 @@ std::optional<Value> publicationTarget(Operation *operation) {
     return copy.getDestination();
   if (auto store = dyn_cast<sim::SimArgumentRefStoreOp>(operation))
     return store.getReference();
+  if (auto notify = dyn_cast<sim::SimContainerNotifyOwnerOp>(operation))
+    if (!isa<sim::ManagedRefType>(notify.getReference().getType()))
+      return notify.getReference();
   if (auto store = dyn_cast<sim::SimRefStoreInertialPathOp>(operation))
     return store.getNonblocking() ? std::nullopt
                                   : std::optional<Value>(store.getReference());

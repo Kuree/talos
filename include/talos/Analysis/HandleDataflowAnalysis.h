@@ -84,6 +84,14 @@ struct HandleCertificate {
 struct HandleDataflowResult {
   HandleFacts facts;
   llvm::DenseMap<mlir::Value, HandleCertificate> certificates;
+  /// Values proved to be exact null handles (`simulation.ref.null` or
+  /// `simulation.net.null`) on every reachable path.
+  llvm::DenseSet<mlir::Value> nullHandles;
+  /// Finite candidate sets for handles produced by joining distinct concrete
+  /// descriptors (or a concrete descriptor with a null handle) across control
+  /// flow or `arith.select`. Their single-descriptor `facts` entry stays
+  /// `Unknown` so lowering passes never assume a single fixed address.
+  llvm::DenseMap<mlir::Value, llvm::SmallVector<HandleFact, 4>> candidates;
   /// Scalar proofs collected with selector analysis. These values have a
   /// zero unknown plane on every execution, including all admitted calls.
   /// Consumers may elide the internal plane without weakening the ABI.

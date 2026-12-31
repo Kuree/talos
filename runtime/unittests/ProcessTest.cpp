@@ -29324,4 +29324,147 @@ TEST(Scheduler, CoordinatorRoundsAreCountedForTheOwnerThatRuns) {
   talos_rt_v1_context_destroy(context);
 }
 
+TEST(Scheduler, DynamicWatchStaticFanoutFiltersByCurrentWait) {
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.state_bit_count = 128;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  alignas(uint64_t) uint8_t value[16]{}, unknown[16]{};
+  ASSERT_EQ(talos_rt_v1_native_state_bind_shared(context, value, unknown, 128),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 32),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 2, 32, 32),
+            TALOS_RT_OK);
+
+  constexpr uint32_t dynRow =
+      TALOS_RT_FANOUT_RUNTIME | TALOS_RT_FANOUT_DYNAMIC_WATCH;
+  const talos_rt_static_fanout_entry rows[] = {
+      {1, 0, 1, TALOS_RT_WAIT_EDGE_CHANGE, 0, dynRow, 0, 32, 0, 0},
+      {1, 0, 1, TALOS_RT_WAIT_EDGE_POSEDGE, 0, dynRow, 0, 32, 0, 0},
+      {2, 0, 1, TALOS_RT_WAIT_EDGE_CHANGE, 0, dynRow, 0, 32, 0, 0}};
+  AOTTestState state{};
+  talos_rt_native_schedule_plan plan = makeAOTPlan(state, 1);
+  plan.flags = TALOS_RT_NATIVE_SCHEDULE_FULLY_STATIC |
+               TALOS_RT_NATIVE_SCHEDULE_STATIC_FANOUT;
+  plan.state_value = value;
+  plan.state_unknown = unknown;
+  plan.state_bit_count = 128;
+
+  // Reject a dynamic-watch row routed DIRECT during plan installation.
+  const talos_rt_static_fanout_entry invalidRow = {
+      1, 0,
+      1, TALOS_RT_WAIT_EDGE_CHANGE,
+      0, TALOS_RT_FANOUT_DIRECT | TALOS_RT_FANOUT_DYNAMIC_WATCH,
+      0, 32,
+      0, 0};
+  plan.fanout_entries = &invalidRow;
+  plan.fanout_entry_count = 1;
+  EXPECT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan),
+            TALOS_RT_INVALID_ARGUMENT);
+
+  plan.fanout_entries = rows;
+  plan.fanout_entry_count = std::size(rows);
+  ASSERT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan), TALOS_RT_OK);
+  context->nativeScheduleNodes = {{0, 1, UINT32_MAX}};
+  context->nativeScheduleReadyNodes.resize(1);
+
+  struct Frame {
+    talos_rt_wait_record_v1 wait;
+    talos_rt_wait_entry_v1 entry;
+  } frame{{TALOS_RT_VERSION, TALOS_RT_SUSPEND_CHANGE, 0, 1, 0, 0},
+          {talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_STATIC, 1, 0),
+           TALOS_RT_WAIT_EDGE_CHANGE, 32}};
+  talos_rt_frame_field_v1 waitField{TALOS_RT_FRAME_WAIT, 0, 0, sizeof(Frame),
+                                    alignof(Frame),      0};
+  talos_rt_frame_layout_v1 layout{};
+  layout.version = TALOS_RT_VERSION;
+  layout.frame_size = sizeof(Frame);
+  layout.frame_alignment = alignof(Frame);
+  layout.fields = &waitField;
+  layout.field_count = 1;
+  talos_rt_process_descriptor_v1 descriptor{};
+  descriptor.version = TALOS_RT_VERSION;
+  descriptor.frame_layout = &layout;
+  talos_rt_process_instance_v1 actor{};
+  actor.descriptor = &descriptor;
+  actor.frame = &frame;
+  actor.frame_size = sizeof(Frame);
+  actor.continuation = 1;
+  context->nativeScheduleActors[0] = &actor;
+  context->nativeScheduleActorTokens[0] = 1;
+  context->nativeScheduleActorIndices[0] = 0;
+  auto &process = context->scheduledProcesses.emplace_back();
+  process.instance = &actor;
+  process.started = true;
+  process.token = 1;
+  process.aotActorSlot = 0;
+  process.suspendKind = TALOS_RT_SUSPEND_CHANGE;
+  process.waitOffset = 0;
+  process.waitSize = sizeof(Frame);
+  process.waitFieldIndex = 0;
+  context->scheduledProcessIndices[1] = 0;
+  EXPECT_TRUE(talos_rt_static_fanout_owns_wait_unlocked(context, process));
+
+  // Unselected candidate root 2 changes: must not wake the process.
+  {
+    NativeAOTContextScope executing(context);
+    NativeAOTMutexScope locked(context);
+    talos_rt_v1_scheduler_static_transition(context, 2, 0, 32, 0, 0, 1, 0);
+    EXPECT_FALSE(process.signalTriggered);
+    EXPECT_EQ(context->nativeScheduleReadyNodes.findFirst(), UINT32_MAX);
+
+    // Selected candidate root 1 changes: must wake the process.
+    talos_rt_v1_scheduler_static_transition(context, 1, 0, 32, 0, 0, 1, 0);
+    EXPECT_TRUE(process.signalTriggered);
+    EXPECT_EQ(context->nativeScheduleReadyNodes.findFirst(), 0u);
+  }
+
+  // Ordinary signal-transition path (`wakeStaticFanoutUnlocked`) filters by the
+  // armed wait record as well.
+  process.signalTriggered = false;
+  context->nativeScheduleReadyNodes.clear();
+  uint32_t oldVal = 0, newVal = 1;
+  talos_rt_v1_scheduler_signal_transition(
+      context,
+      talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_STATIC, 2, 0), 32,
+      reinterpret_cast<const uint8_t *>(&oldVal), nullptr,
+      reinterpret_cast<const uint8_t *>(&newVal), nullptr);
+  EXPECT_FALSE(process.signalTriggered);
+  talos_rt_v1_scheduler_signal_transition(
+      context,
+      talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_STATIC, 1, 0), 32,
+      reinterpret_cast<const uint8_t *>(&oldVal), nullptr,
+      reinterpret_cast<const uint8_t *>(&newVal), nullptr);
+  EXPECT_TRUE(process.signalTriggered);
+
+  // The same row can cover different bits on successive waits. Only a
+  // rising edge on the current bit is an event (9.4.2).
+  {
+    NativeAOTContextScope executing(context);
+    NativeAOTMutexScope locked(context);
+    process.suspendKind = TALOS_RT_SUSPEND_EDGE;
+    frame.wait.kind = TALOS_RT_SUSPEND_EDGE;
+    for (unsigned bit : {5u, 11u}) {
+      frame.entry = {
+          talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_STATIC, 1, bit),
+          TALOS_RT_WAIT_EDGE_POSEDGE, 1};
+      process.signalTriggered = false;
+      context->nativeScheduleReadyNodes.clear();
+      uint64_t mask = uint64_t{1} << bit;
+      talos_rt_v1_scheduler_static_transition(context, 1, 0, 32, mask, 0, 1, 0);
+      EXPECT_FALSE(process.signalTriggered);
+      talos_rt_v1_scheduler_static_transition(context, 1, 0, 32, 0, 0, mask, 0);
+      EXPECT_TRUE(process.signalTriggered);
+    }
+  }
+
+  context->nativeScheduleActors.clear();
+  context->nativeScheduleActorIndices.clear();
+  context->scheduledProcesses.clear();
+  talos_rt_v1_context_destroy(context);
+}
+
 } // namespace

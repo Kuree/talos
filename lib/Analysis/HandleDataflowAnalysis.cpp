@@ -5,6 +5,7 @@
 #include "mlir/Analysis/DataFlow/DeadCodeAnalysis.h"
 #include "mlir/Analysis/DataFlow/IntegerRangeAnalysis.h"
 #include "mlir/Analysis/DataFlow/SparseAnalysis.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "talos/Analysis/LogicBitAnalysis.h"
 #include "talos/Analysis/NetConnectivityAnalysis.h"
 #include "talos/Analysis/ParallelWalk.h"
@@ -38,26 +39,145 @@ schedule::ComputeResourceKind resourceKind(Type type) {
 /// Known-conditional bounds proofs name at most this many selectors; more
 /// forget the proof rather than grow every reference fact.
 constexpr size_t maximumKnownSelectors = 4;
+/// Finite candidate sets across virtual-interface or conditional handle joins
+/// are capped so dataflow stays bounded; larger joins fall back to unknown.
+constexpr size_t maximumCandidateHandles = 256;
+
+bool isCandidateEligible(const HandleFact &fact) {
+  if (fact.formal.has_value())
+    return false;
+  return (fact.resource == schedule::ComputeResourceKind::Storage ||
+          fact.resource == schedule::ComputeResourceKind::Net) &&
+         fact.descriptor.has_value() && fact.rootWidth != 0;
+}
+
+HandleFact asDynamicCandidate(HandleFact fact) {
+  fact.dynamic = true;
+  if (fact.low > fact.rootWidth || fact.width > fact.rootWidth - fact.low) {
+    fact.low = 0;
+    fact.width = fact.rootWidth;
+  }
+  return fact;
+}
+
+bool candidateKeyLess(const HandleFact &lhs, const HandleFact &rhs) {
+  return std::tuple{unsigned(lhs.resource), lhs.descriptor.has_value(),
+                    lhs.descriptor.value_or(0), lhs.rootWidth} <
+         std::tuple{unsigned(rhs.resource), rhs.descriptor.has_value(),
+                    rhs.descriptor.value_or(0), rhs.rootWidth};
+}
+
+bool sameCandidateKey(const HandleFact &lhs, const HandleFact &rhs) {
+  return lhs.resource == rhs.resource && lhs.descriptor == rhs.descriptor &&
+         lhs.rootWidth == rhs.rootWidth;
+}
+
+bool mergeCandidateLists(ArrayRef<HandleFact> lhs, ArrayRef<HandleFact> rhs,
+                         SmallVectorImpl<HandleFact> &out) {
+  out.clear();
+  out.reserve(std::min(lhs.size() + rhs.size(), maximumCandidateHandles));
+  auto push = [&](HandleFact cand) -> bool {
+    cand = asDynamicCandidate(cand);
+    if (!out.empty() && sameCandidateKey(out.back(), cand)) {
+      HandleFact &prev = out.back();
+      bool inBounds = prev.low <= prev.rootWidth &&
+                      prev.width <= prev.rootWidth - prev.low &&
+                      cand.low <= cand.rootWidth &&
+                      cand.width <= cand.rootWidth - cand.low;
+      uint64_t low = inBounds ? std::min(prev.low, cand.low) : 0;
+      uint64_t end =
+          inBounds ? std::max(prev.low + prev.width, cand.low + cand.width)
+                   : prev.rootWidth;
+      prev.low = low;
+      prev.width = end - low;
+      prev.dynamic = true;
+      return true;
+    }
+    if (out.size() == maximumCandidateHandles)
+      return false;
+    out.push_back(cand);
+    return true;
+  };
+  size_t i = 0, j = 0;
+  while (i < lhs.size() && j < rhs.size()) {
+    if (candidateKeyLess(lhs[i], rhs[j])) {
+      if (!push(lhs[i++]))
+        return false;
+    } else {
+      if (!push(rhs[j++]))
+        return false;
+    }
+  }
+  while (i < lhs.size())
+    if (!push(lhs[i++]))
+      return false;
+  while (j < rhs.size())
+    if (!push(rhs[j++]))
+      return false;
+  return !out.empty();
+}
+
 struct ReferenceValue {
   bool initialized = false;
+  bool isNull = false;
   HandleFact target;
+  SmallVector<HandleFact, 0> candidates;
   HandleCertificate proof;
   bool operator==(const ReferenceValue &rhs) const {
-    return initialized == rhs.initialized && target == rhs.target &&
+    return initialized == rhs.initialized && isNull == rhs.isNull &&
+           target == rhs.target && candidates == rhs.candidates &&
            proof == rhs.proof;
   }
-  static ReferenceValue unknown() { return {true, {}, {}}; }
+  static ReferenceValue unknown() { return {true, false, {}, {}, {}}; }
+  static ReferenceValue null() { return {true, true, {}, {}, {}}; }
+  static ReferenceValue fromCandidates(SmallVector<HandleFact, 0> list) {
+    ReferenceValue value{true, false, {}, std::move(list), {}};
+    return value;
+  }
   static ReferenceValue join(ReferenceValue lhs, ReferenceValue rhs) {
     if (!lhs.initialized)
       return rhs;
     if (!rhs.initialized || lhs == rhs)
       return lhs;
+    if (lhs.isNull && rhs.isNull)
+      return lhs;
+    if (lhs.isNull) {
+      if (!rhs.candidates.empty())
+        return rhs;
+      if (isCandidateEligible(rhs.target))
+        return fromCandidates({asDynamicCandidate(rhs.target)});
+      return unknown();
+    }
+    if (rhs.isNull) {
+      if (!lhs.candidates.empty())
+        return lhs;
+      if (isCandidateEligible(lhs.target))
+        return fromCandidates({asDynamicCandidate(lhs.target)});
+      return unknown();
+    }
     auto &a = lhs.target;
     const auto &b = rhs.target;
     if (a.resource == schedule::ComputeResourceKind::Unknown ||
         a.resource != b.resource || a.descriptor != b.descriptor ||
-        a.formal != b.formal || a.rootWidth != b.rootWidth)
-      return unknown();
+        a.formal != b.formal || a.rootWidth != b.rootWidth) {
+      SmallVector<HandleFact, 2> leftList, rightList;
+      if (!lhs.candidates.empty())
+        leftList.assign(lhs.candidates.begin(), lhs.candidates.end());
+      else if (isCandidateEligible(lhs.target))
+        leftList.push_back(asDynamicCandidate(lhs.target));
+      else
+        return unknown();
+      if (!rhs.candidates.empty())
+        rightList.assign(rhs.candidates.begin(), rhs.candidates.end());
+      else if (isCandidateEligible(rhs.target))
+        rightList.push_back(asDynamicCandidate(rhs.target));
+      else
+        return unknown();
+      SmallVector<HandleFact, 0> merged;
+      if (!mergeCandidateLists(leftList, rightList, merged))
+        return unknown();
+      return fromCandidates(std::move(merged));
+    }
     bool exact =
         a.low == b.low && a.width == b.width && !a.dynamic && !b.dynamic;
     bool inBounds = a.low <= a.rootWidth && a.width <= a.rootWidth - a.low &&
@@ -100,6 +220,10 @@ struct ReferenceValue {
   void print(raw_ostream &os) const {
     if (!initialized)
       os << "bottom";
+    else if (isNull)
+      os << "null";
+    else if (!candidates.empty())
+      os << "candidates=" << candidates.size();
     else
       os << "resource=" << unsigned(target.resource) << " low=" << target.low
          << " width=" << target.width << " dynamic=" << target.dynamic;
@@ -128,7 +252,7 @@ public:
       if (!width || resource == schedule::ComputeResourceKind::Unknown)
         return put(ReferenceValue::unknown());
       ReferenceValue value{
-          true, {resource, descriptor, {}, 0, *width, *width}, {}};
+          true, false, {resource, descriptor, {}, 0, *width, *width}, {}, {}};
       value.proof = {resource == schedule::ComputeResourceKind::Storage &&
                          bool(descriptor),
                      true,
@@ -146,6 +270,17 @@ public:
       ReferenceValue value = operands.front()->getValue();
       if (!value.initialized)
         return;
+      if (value.isNull)
+        return put(value);
+      if (!value.candidates.empty()) {
+        for (HandleFact &cand : value.candidates) {
+          cand.low = 0;
+          cand.width = cand.rootWidth;
+          cand.dynamic = true;
+        }
+        value.proof = {};
+        return put(value);
+      }
       bool rooted = value.proof.projectedRoot;
       value.target.low = 0;
       value.target.width = value.target.rootWidth;
@@ -160,6 +295,30 @@ public:
       auto width = sim::getElementStorageSpan(result.getType());
       if (!value.initialized)
         return;
+      if (value.isNull)
+        return put(ReferenceValue::null());
+      if (!value.candidates.empty()) {
+        if (!width)
+          return put(ReferenceValue::unknown());
+        auto parentWidth =
+            sim::getElementStorageSpan(op->getOperand(0).getType());
+        for (HandleFact &cand : value.candidates) {
+          if (offset && parentWidth && *offset <= *parentWidth &&
+              *width <= *parentWidth - *offset && cand.low <= cand.rootWidth &&
+              *offset <= cand.rootWidth - cand.low &&
+              *width <= cand.rootWidth - cand.low - *offset &&
+              cand.width == *parentWidth) {
+            cand.low += *offset;
+            cand.width = *width;
+          } else {
+            cand.low = 0;
+            cand.width = cand.rootWidth;
+          }
+          cand.dynamic = true;
+        }
+        value.proof = {};
+        return put(value);
+      }
       if (value.target.resource == schedule::ComputeResourceKind::Unknown ||
           !width)
         return put(ReferenceValue::unknown());
@@ -354,6 +513,15 @@ public:
         .Case<sim::SimRefAllocOp>([&](auto x) {
           declare(x.getResult(), schedule::ComputeResourceKind::Local, {});
         })
+        .Case<sim::SimRefNullOp, sim::SimNetNullOp>(
+            [&](auto) { put(ReferenceValue::null()); })
+        .Case<arith::SelectOp>([&](auto x) {
+          if (resourceKind(x.getType()) ==
+              schedule::ComputeResourceKind::Unknown)
+            return put(ReferenceValue::unknown());
+          put(ReferenceValue::join(operands[1]->getValue(),
+                                   operands[2]->getValue()));
+        })
         .Case<sim::SimRefExtractOp, sim::SimNetExtractOp,
               sim::SimDriverExtractOp>(
             [&](auto x) { select(x.getResult(), x.getLowBit(), false); })
@@ -410,7 +578,19 @@ public:
           ReferenceValue value = held->getValue();
           if (!value.initialized)
             return;
+          if (value.isNull)
+            return put(ReferenceValue::null());
           value.proof = {};
+          if (!value.candidates.empty()) {
+            for (HandleFact &cand : value.candidates) {
+              if (cand.rootWidth) {
+                cand.low = 0;
+                cand.width = cand.rootWidth;
+                cand.dynamic = true;
+              }
+            }
+            return put(value);
+          }
           // Object and unknown targets have no range.
           if (value.target.rootWidth) {
             value.target.low = 0;
@@ -629,6 +809,11 @@ solveHandles(sim::SimFuncOp function,
       return;
     result.facts.try_emplace(value, state->getValue().target);
     result.certificates.try_emplace(value, state->getValue().proof);
+    if (state->getValue().isNull)
+      result.nullHandles.insert(value);
+    if (!state->getValue().candidates.empty())
+      result.candidates.try_emplace(value, state->getValue().candidates.begin(),
+                                    state->getValue().candidates.end());
   };
   function.walk([&](Operation *op) {
     for (Value value : op->getResults())

@@ -3503,13 +3503,16 @@ talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
     uint32_t unknownFlags =
         entry.reserved &
         ~(TALOS_RT_FANOUT_ROUTE_MASK | TALOS_RT_FANOUT_SUPPRESS_ACTIVE_SELF |
-          TALOS_RT_FANOUT_RANKED_WAIT | TALOS_RT_FANOUT_LIVE_INPUTS);
+          TALOS_RT_FANOUT_RANKED_WAIT | TALOS_RT_FANOUT_LIVE_INPUTS |
+          TALOS_RT_FANOUT_DYNAMIC_WATCH);
     if (entry.static_state == 0 || entry.actor_slot >= plan->actor_capacity ||
         entry.continuation == 0 || entry.bit_width == 0 ||
         entry.compute_node == UINT32_MAX || unknownFlags != 0 ||
         ((entry.reserved & TALOS_RT_FANOUT_RANKED_WAIT) &&
          (route != TALOS_RT_FANOUT_RUNTIME ||
           entry.edge != TALOS_RT_WAIT_EDGE_CHANGE)) ||
+        ((entry.reserved & TALOS_RT_FANOUT_DYNAMIC_WATCH) &&
+         route != TALOS_RT_FANOUT_RUNTIME) ||
         (route != TALOS_RT_FANOUT_RUNTIME &&
          (((plan->flags & TALOS_RT_NATIVE_SCHEDULE_EVAL) == 0) ||
           route > TALOS_RT_FANOUT_PERIODIC_ALIAS)) ||
@@ -4016,7 +4019,9 @@ talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
     bool metadataOnly = plan->merged_fragment_count != 0 &&
                         !context->nativeScheduleExecutableFragments;
     context->nativeScheduleIngressMask =
-        metadataOnly ? TALOS_RT_FANOUT_RANKED_WAIT : TALOS_RT_FANOUT_ROUTE_MASK;
+        metadataOnly
+            ? (TALOS_RT_FANOUT_RANKED_WAIT | TALOS_RT_FANOUT_DYNAMIC_WATCH)
+            : TALOS_RT_FANOUT_ROUTE_MASK;
     if (plan->specialization_fast)
       *plan->specialization_fast = 0;
     context->nativeScheduleNBARoots = nbaRoots;
@@ -5928,7 +5933,8 @@ adoptScheduledSuspendUnlocked(talos_rt_context *context,
       wait && talos_rt_is_clock_occurrence_wait_flags(wait->flags)
           ? talos_rt_same_clock_occurrence_wait_unlocked(context, wait,
                                                          scheduled.token, false)
-          : hasSameDirectSignalWait(scheduled, wait);
+          // Events that a loop has reported belong to this new wait alone.
+          : !context->armingManaged && hasSameDirectSignalWait(scheduled, wait);
   // Also when the plan has been given up since the change.
   if (directSignalSuspend)
     scheduled.signalTriggered =

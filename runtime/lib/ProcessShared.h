@@ -616,6 +616,10 @@ hasSameDirectSignalWait(const ScheduledProcess &scheduled,
   const talos_rt_wait_entry_v1 *entries = talos::process::waitEntries(wait);
   bool suppressActiveSelf =
       (wait->flags & TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF) != 0;
+  bool suppressOwnUpdates =
+      (wait->flags & TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES) != 0;
+  if (scheduled.signalLatch->suppressOwnUpdates != suppressOwnUpdates)
+    return false;
   // The second entry of an `iff` wait is its condition.
   if (scheduled.signalLatch->conditionWidth !=
           (conditional ? entries[1].reserved : 0) ||
@@ -626,6 +630,23 @@ hasSameDirectSignalWait(const ScheduledProcess &scheduled,
   for (uint32_t index = 0; index != events; ++index) {
     const SignalSubscription *subscription =
         scheduled.signalSubscriptions[index].get();
+    if (entries[index].reserved == TALOS_RT_WAIT_WIDTH_MANAGED) {
+      if (entries[index].stable_id == 0) {
+        if (subscription)
+          return false;
+        continue;
+      }
+      if ((entries[index].stable_id &
+           (kRecursiveWatchGroupBit | kClassWatchGroupBit)) != 0)
+        return false;
+      if (!subscription || subscription->stableID != entries[index].stable_id ||
+          subscription->bitWidth != TALOS_RT_WAIT_WIDTH_MANAGED ||
+          subscription->edge != entries[index].edge ||
+          subscription->suppressActiveSelf != suppressActiveSelf ||
+          subscription->target != SignalSubscription::NativeManagedWait)
+        return false;
+      continue;
+    }
     if (entries[index].stable_id == UINT64_MAX) {
       if (subscription)
         return false;

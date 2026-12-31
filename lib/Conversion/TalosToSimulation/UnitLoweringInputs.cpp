@@ -6,6 +6,7 @@
 #include "talos/Conversion/TalosToSimulation.h"
 #include "talos/Dialect/DPI/DPIDialect.h"
 #include "talos/Dialect/Talos/TalosOps.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/Support/MathExtras.h"
 
 #include "mlir/IR/BuiltinOps.h"
@@ -63,8 +64,10 @@ UnitLoweringInputs::Design::Design(sim::SimDesignOp design)
                                            "dpi_precision_femtoseconds")});
     } else if (auto storage = dyn_cast<sim::SimStorageDeclOp>(op)) {
       storageTypes.try_emplace(storage.getId(), storage.getType());
-      if (sim::has<sim::metadata::VirtualInterfaceMember>(storage))
+      if (sim::has<sim::metadata::VirtualInterfaceMember>(storage)) {
         addInterfaceMember(op);
+        interfaceStorage.insert(storage.getId());
+      }
     } else if (isa<sim::SimNetDeclOp, sim::SimVPINetIdentityDeclOp,
                    sim::SimDriverDeclOp>(op)) {
       if (sim::has<sim::metadata::VirtualInterfaceMember>(&op))
@@ -140,12 +143,113 @@ UnitLoweringInputs::getVPIStatement(sim::SimDesignOp design,
   return found == owner->second.end() ? nullptr : &found->second;
 }
 
+// A selector call at an implicit wait must be total even when its source
+// expression would have been skipped (9.4.2.2). Admit only functions of
+// value arguments with private storage, no dereference, no loops and no
+// observable operations. In particular a qualified if can issue a report.
+static bool
+safeSelectorFunction(sim::SimFuncOp function,
+                     function_ref<bool(FlatSymbolRefAttr)> safeCall) {
+  if (function.getEntryKind() != sim::EntryKind::Function ||
+      function.getBody().empty() ||
+      function.getFunctionType().getNumResults() != 1 ||
+      sim::has<sim::metadata::ThisArgument>(function))
+    return false;
+  for (Type type : function.getArgumentTypes())
+    if (!isa<sim::ContextType, sim::ClassHandleType, sim::VirtualInterfaceType>(
+            type) &&
+        !sim::getPackedScalarType(type))
+      return false;
+  auto bindings = sim::get<sim::metadata::Bindings>(function);
+  if (!bindings)
+    return false;
+  llvm::StringSet<> locals;
+  for (Attribute attr : bindings) {
+    if (auto arg = dyn_cast<sim::ArgumentBindingAttr>(attr)) {
+      if (arg.getCopyOut() ||
+          arg.getKind() != sim::UnitArgumentKind::FormalLocal)
+        return false;
+      locals.insert(arg.getPath().getValue());
+    } else if (auto local = dyn_cast<sim::LocalBindingAttr>(attr)) {
+      locals.insert(local.getPath().getValue());
+    } else {
+      // A descriptor can back even a formal of a static function.
+      return false;
+    }
+  }
+  auto safe = [&](Operation *op) {
+    if (auto call = dyn_cast<ir::SVCallExpressionOp>(op)) {
+      auto callee = sim::get<sim::metadata::Callee>(op);
+      return !call.getIsSystemCall() && !call.getHasThisClass() &&
+             !call.getHasOutputArguments() && callee && safeCall(callee);
+    }
+    if (auto named = dyn_cast<ir::SVNamedValueExpressionOp>(op))
+      return locals.contains(named.getReferencedPath()) &&
+             !sim::has<sim::metadata::ClassField>(op);
+    if (auto block = dyn_cast<ir::SVBlockStatementOp>(op))
+      return block.getBlockKind() == ir::SVStatementBlockKind::Sequential;
+    if (auto decl = dyn_cast<ir::SVVariableDeclStatementOp>(op))
+      return locals.contains(decl.getReferencedPath());
+    if (auto branch = dyn_cast<ir::SVConditionalStatementOp>(op))
+      return branch.getCheckKind() == ir::SVUniquePriorityCheck::None;
+    if (auto assign = dyn_cast<ir::SVAssignmentExpressionOp>(op)) {
+      auto children = getChildren(assign);
+      return assign.getAssignmentKind() == ir::SVAssignmentKind::Blocking &&
+             !children.empty() &&
+             isa<ir::SVNamedValueExpressionOp>(children[0]);
+    }
+    if (auto unary = dyn_cast<ir::SVUnaryExpressionOp>(op))
+      return !isIncrementOrDecrement(unary.getOperatorKind());
+    if (auto select = dyn_cast<ir::SVElementSelectExpressionOp>(op)) {
+      auto children = getChildren(select);
+      if (children.empty())
+        return false;
+      auto type = queryNormalizedSemanticType(children.front());
+      return succeeded(type) && sim::getPackedWidth(*type).has_value();
+    }
+    return isa<sim::SimReturnOp, UnrealizedConversionCastOp,
+               ir::SVStatementListOp, ir::SVReturnStatementOp,
+               ir::SVExpressionStatementOp, ir::SVIntegerLiteralOp,
+               ir::SVUnbasedUnsizedIntegerLiteralOp, ir::SVNullLiteralOp,
+               ir::SVBinaryExpressionOp, ir::SVConversionExpressionOp,
+               ir::SVConditionalExpressionOp, ir::SVConcatenationExpressionOp,
+               ir::SVRangeSelectExpressionOp>(op);
+  };
+  return !function.getBody()
+              .walk([&](Operation *op) {
+                return safe(op) ? WalkResult::advance()
+                                : WalkResult::interrupt();
+              })
+              .wasInterrupted();
+}
+
 UnitLoweringInputs::UnitLoweringInputs(Operation *module)
     : semanticTypes(module), powerIntent(hasPowerIntent(module)),
       lockedSymbols(symbols) {
   ScopedSemanticTypeIndex semanticTypeScope(semanticTypes);
   symbols.getSymbolTable(module);
   module->walk<WalkOrder::PreOrder>([&](Operation *operation) {
+    // A wait can refer to any storage captured by its enclosing unit.
+    // A ref argument may name a part of any variable (13.5.2).
+    if (isa<ir::SVImplicitEventControlOp>(operation)) {
+      hasImplicitEvent = true;
+      if (auto fn = operation->getParentOfType<sim::SimFuncOp>()) {
+        if (auto bindings = sim::get<sim::metadata::Bindings>(fn))
+          for (Attribute attr : bindings)
+            if (auto desc = dyn_cast<sim::DescriptorBindingAttr>(attr))
+              implicitEventStorage.insert(desc.getDescriptor());
+        for (auto arg : fn.getArguments()) {
+          if (isa<sim::ArgumentRefType>(arg.getType()))
+            waitsThroughArgument = true;
+          if (auto id = fn.getArgAttrOfType<IntegerAttr>(
+                  arg.getArgNumber(),
+                  sim::metadata::DescriptorId::getNameStr()))
+            implicitEventStorage.insert(id.getUInt());
+          else if (isa<sim::RefType>(arg.getType()))
+            waitsThroughArgument = true;
+        }
+      }
+    }
     if (auto call = dyn_cast<ir::SVCallExpressionOp>(operation))
       suspendsProcesses |= call.getCalleeName() == "suspend";
     if (auto design = dyn_cast<sim::SimDesignOp>(operation)) {
@@ -218,6 +322,28 @@ UnitLoweringInputs::UnitLoweringInputs(Operation *module)
     }
     return WalkResult::advance();
   });
+  if (!hasImplicitEvent)
+    return;
+  for (auto &entry : designs) {
+    Design &design = *entry.second;
+    // A recursive call encounters its own unproved entry and stays out.
+    llvm::DenseSet<StringAttr> checked;
+    auto prove = [&](auto &&self, StringAttr name) -> bool {
+      auto it = design.callables.find(name);
+      if (it == design.callables.end())
+        return false;
+      Callable &callable = it->second;
+      if (checked.insert(name).second)
+        callable.safeSelector = safeSelectorFunction(
+            design.functions[callable.ordinal], [&](FlatSymbolRefAttr callee) {
+              return self(self, callee.getAttr());
+            });
+      return callable.safeSelector;
+    };
+    for (sim::SimFuncOp fn : design.functions)
+      if (fn.getEntryKind() == sim::EntryKind::Function)
+        prove(prove, fn.getSymNameAttr());
+  }
 }
 
 const UnitLoweringInputs::AggregateMembers *

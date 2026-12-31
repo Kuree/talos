@@ -47,6 +47,10 @@ std::optional<ReceiverUses> inspectReceiver(Value receiver,
         if (auto store = dyn_cast<sim::SimManagedStoreOp>(user)) {
           if (store.getReference() != field.getResult())
             return std::nullopt;
+        } else if (auto notify =
+                       dyn_cast<sim::SimContainerNotifyOwnerOp>(user)) {
+          if (notify.getReference() != field.getResult())
+            return std::nullopt;
         } else if (!isa<sim::SimManagedLoadOp>(user)) {
           return std::nullopt;
         }
@@ -214,7 +218,8 @@ void specializeDesign(sim::SimDesignOp design, unsigned &allocations,
 void specializePrivateClassFields(ModuleOp module) {
   module.walk([](Operation *op) {
     if (isa<sim::SimContainerSizeOp, sim::SimContainerReadOp,
-            sim::SimQueuePopOp, sim::SimQueuePushBackOp, LLVM::LLVMFuncOp>(op))
+            sim::SimQueuePopOp, sim::SimQueuePushBackOp,
+            sim::SimContainerNotifyOwnerOp, LLVM::LLVMFuncOp>(op))
       native::remove<native::PrivateQueue>(op);
     if (isa<sim::SimManagedLoadOp, sim::SimManagedStoreOp>(op))
       native::remove<native::PrivateClassField>(op);
