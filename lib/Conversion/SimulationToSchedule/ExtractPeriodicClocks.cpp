@@ -1075,6 +1075,7 @@ void TalosSimExtractPeriodicClocksPass::extractClocks(sim::SimDesignOp design,
       sim::EdgeKind edge = sim::EdgeKind::Change;
       Value bareCondRef;
       sim::SimObserverBindOp condBind;
+      SmallVector<FlatSymbolRefAttr, 2> evaluators;
       if (auto edgeOp = dyn_cast<sim::SimSuspendEdgeOp>(suspendOp)) {
         clkRef = edgeOp.getWatched();
         edge = edgeOp.getEdge();
@@ -1115,6 +1116,7 @@ void TalosSimExtractPeriodicClocksPass::extractClocks(sim::SimDesignOp design,
         if (!clkElem.isInteger(1) && !(clkLogic && clkLogic.getWidth() == 1))
           continue;
         clkRef = primaryBind.getCaptures()[0];
+        evaluators.push_back(primaryBind.getEvaluatorAttr());
         edge = static_cast<sim::EdgeKind>(obs.getEdges()[0]);
         if (obs.getConditionCount() == 1) {
           condBind =
@@ -1124,6 +1126,7 @@ void TalosSimExtractPeriodicClocksPass::extractClocks(sim::SimDesignOp design,
           auto condFn = symbols.lookup<sim::SimFuncOp>(condBind.getEvaluator());
           if (!isInlineablePureObserver(isInlineablePureObserver, condFn, 0))
             continue;
+          evaluators.push_back(condBind.getEvaluatorAttr());
         }
       } else {
         continue;
@@ -1136,6 +1139,25 @@ void TalosSimExtractPeriodicClocksPass::extractClocks(sim::SimDesignOp design,
       auto clkBit = analysis::getPhysicalBit(sampler, clkRef, *layout);
       if (!clkBit ||
           inference.lookup(*clkBit).kind != analysis::ClockFact::Kind::Periodic)
+        continue;
+
+      // The rewrite replaces the wait and reads its gate behind it. So the
+      // block of the wait may hold only what belongs to the wait: any other
+      // read or write there would run in another region (4.4.2), and a value
+      // that the wait passes on would be lost.
+      auto belongsToWait = [&](Operation &op) {
+        if (isa<sim::SimObserverBindOp>(op) || isMemoryEffectFree(&op))
+          return true;
+        auto call = dyn_cast<sim::SimCallOp>(op);
+        return call && llvm::is_contained(evaluators, call.getCalleeAttr()) &&
+               llvm::all_of(call->getUsers(),
+                            [&](Operation *user) { return user == suspendOp; });
+      };
+      if (sampleBlock->getNumArguments() != 0 ||
+          !llvm::all_of(waitBlock->without_terminator(), belongsToWait) ||
+          llvm::any_of(updates, [&](sim::SimClockedSampleUpdateOp update) {
+            return update->getBlock() != sampleBlock;
+          }))
         continue;
 
       // Verify sampleBlock only contains pure/view ops, sampled_read,
