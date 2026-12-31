@@ -90,6 +90,8 @@ enum class Role { Read, Target, Update, Receiver, Address, Trigger };
 struct Plan : NameSummary {
   Operation *owner = nullptr;
   bool star = false, callsTask = false;
+  // Whether some of the code runs after the rest has suspended.
+  bool startsLater = false;
   llvm::SmallDenseSet<StringAttr> modified;
   SmallVector<Operation *, 0> omissions;
 };
@@ -101,6 +103,8 @@ struct WaitNames {
   const ClassFields &fields;
   ArrayRef<std::pair<Operation *, Operation *>> overrides;
   const RandomizeHooks &hooks;
+  const CallEdges &callEdges;
+  const llvm::DenseSet<Operation *> &runsForeignCode;
   llvm::MapVector<Operation *, std::unique_ptr<Plan>> plans;
   // A function shared by an implicit control and an assign has different
   // summaries. Only the latter follows receivers and keeps written inputs.
@@ -132,6 +136,9 @@ struct WaitNames {
     (deferred ? plan->defersUnnamed : plan->writesUnnamed) = true;
   }
   void writeMember(Role role);
+  void addOverrides(NameSummary::Dispatch &dispatch,
+                    llvm::function_ref<void(Operation *)> add);
+  void addHiddenCalls(ArrayRef<Operation *> exports);
   LogicalResult solve(sim::SimDesignOp design);
   void visit(Operation *op, Role role = Role::Read);
   void call(SVCallExpressionOp op);
@@ -960,18 +967,64 @@ void WaitNames::call(SVCallExpressionOp op) {
   if (targets.empty()) {
     add(direct);
     if (instance && !op.getIsSuperClass())
-      for (unsigned i = 0; i < dispatch.size(); ++i)
-        for (const auto &edge : overrides)
-          if (edge.second == dispatch[i].callee->source &&
-              llvm::none_of(dispatch, [&](const auto &c) {
-                return c.callee->source == edge.first;
-              }))
-            add(edge.first);
+      addOverrides(dispatch, add);
   } else
     for (const auto *target : targets)
       add(target->source, getInterfaceMemberOwner(target->dispatchSource));
   if (!procedural && !instance && !silent)
     plan->omissions.push_back(direct);
+}
+
+// Add each method that overrides one in the dispatch.
+void WaitNames::addOverrides(NameSummary::Dispatch &dispatch,
+                             llvm::function_ref<void(Operation *)> add) {
+  for (unsigned i = 0; i < dispatch.size(); ++i)
+    for (const auto &edge : overrides)
+      if (edge.second == dispatch[i].callee->source &&
+          llvm::none_of(dispatch, [&](const auto &c) {
+            return c.callee->source == edge.first;
+          }))
+        add(edge.first);
+}
+
+// Some code runs without a call in the source: the hooks of a random member
+// (18.6.2), an implicit constructor and the initializers of properties (8.7),
+// what a covergroup evaluates (19.5), and the subroutines that foreign code
+// calls (35.5.3). The block can write there what it also reads (9.2.2.2.1).
+// Whether that code runs is not known here, so no such write is certain.
+void WaitNames::addHiddenCalls(ArrayRef<Operation *> exports) {
+  llvm::SmallPtrSet<Operation *, 8> known;
+  for (const auto &dispatch : plan->calls)
+    for (const auto &call : dispatch)
+      known.insert(call.callee->source);
+  SmallVector<Operation *> targets = callEdges.lookup(plan->source);
+  if (runsForeignCode.contains(plan->source)) {
+    plan->writesUnnamed = true;
+    llvm::append_range(targets, exports);
+  }
+  for (Operation *target : targets) {
+    // The body of a task is outside of the list, and an import has none.
+    if (auto fn = dyn_cast<SVSubroutineSymbolOp>(target);
+        fn && (fn.getIsDpiImport().value_or(false) ||
+               fn.getSubroutineKind() == SVSubroutineKind::Task))
+      continue;
+    if (!known.insert(target).second)
+      continue;
+    for (bool later : {false, true}) {
+      if (later && !plan->startsLater)
+        continue;
+      auto &dispatch = plan->calls.emplace_back();
+      dispatch.mayDoNothing = true;
+      auto add = [&](Operation *callee) {
+        auto &call = dispatch.emplace_back();
+        call.callee = get(callee);
+        call.method = true;
+        call.deferred = later;
+      };
+      add(target);
+      addOverrides(dispatch, add);
+    }
+  }
 }
 
 void WaitNames::visit(Operation *op, Role role) {
@@ -989,6 +1042,7 @@ void WaitNames::visit(Operation *op, Role role) {
     // Statements inside fork...join_none run after the enclosing procedure has
     // suspended (9.3.2, 13.4.4), so their writes are deferred like NBAs.
     llvm::SaveAndRestore deferredScope(deferred, true);
+    plan->startsLater = true;
     for (Operation *child : getChildren(op))
       visit(child);
     return;
@@ -1694,6 +1748,10 @@ ArrayAttr WaitNames::finish(Plan &control, PreparedCaptures &captures) {
 
 LogicalResult WaitNames::solve(sim::SimDesignOp design) {
   SmallVector<NameSummary *> summaries;
+  SmallVector<Operation *> exports;
+  for (const auto &unit : units.units)
+    if (unit.source->hasAttr("dpi_export_c_identifier"))
+      exports.push_back(unit.source);
   for (unsigned i = 0; i < plans.size(); ++i) {
     plan = plans.begin()[i].second.get();
     plan->complete = true;
@@ -1711,6 +1769,8 @@ LogicalResult WaitNames::solve(sim::SimDesignOp design) {
               dispatch.push_back({get(hook), {}, {}, true, index != 0});
           }
         }
+      if (!procedural)
+        addHiddenCalls(exports);
     }
   }
   if (!summaries.empty() &&
@@ -1726,8 +1786,12 @@ prepareWaitNames(sim::SimDesignOp design, const PreparedUnits &units,
                  const llvm::StringMap<Operation *> &symbols,
                  const ClassFields &fields,
                  ArrayRef<std::pair<Operation *, Operation *>> overrides,
-                 const RandomizeHooks &hooks, PreparedCaptures &captures) {
-  WaitNames analysis{units, descriptors, symbols, fields, overrides, hooks, {}};
+                 const RandomizeHooks &hooks, const CallEdges &callEdges,
+                 PreparedCaptures &captures) {
+  WaitNames analysis{
+      units,     descriptors, symbols,   fields,
+      overrides, hooks,       callEdges, captures.mayRunForeignCode,
+      {}};
   SmallVector<Operation *> assignments;
   for (const auto &unit : units.units) {
     if (unit.entryKind == sim::EntryKind::AlwaysComb ||
@@ -1818,6 +1882,7 @@ ArrayAttr analyzeIsolatedWait(sim::SimFuncOp function) {
   PreparedUnits units;
   ClassFields fields;
   RandomizeHooks hooks;
+  CallEdges callEdges;
   PreparedCaptures captures;
   llvm::StringMap<DescriptorInfo> descriptors;
   llvm::StringMap<Operation *> symbols;
@@ -1830,7 +1895,9 @@ ArrayAttr analyzeIsolatedWait(sim::SimFuncOp function) {
               DescriptorInfo::Kind::Storage, arg.getArgument(), 0,
               ref.getElementType()};
       }
-  WaitNames names{units, descriptors, symbols, fields, {}, hooks, {}};
+  WaitNames names{units, descriptors, symbols,   fields,
+                  {},    hooks,       callEdges, captures.mayRunForeignCode,
+                  {}};
   names.plan = names.get(function, function);
   names.visit(function);
   ArrayAttr result = names.finish(*names.plan, captures);

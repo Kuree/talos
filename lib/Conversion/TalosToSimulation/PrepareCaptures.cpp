@@ -2482,7 +2482,7 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
   };
   // The calls that pass a variable to a ref argument.
   SmallVector<semantic::SVCallExpressionOp> referenceCalls;
-  llvm::DenseMap<Operation *, SmallVector<Operation *>> callEdges;
+  CallEdges callEdges;
   // For each randomize() call of a unit, the own hooks of each class that the
   // object may have. What each class's hooks write, the call writes.
   RandomizeHooks randomizeHooks;
@@ -3062,7 +3062,7 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
 
   if (failed(prepareWaitNames(design, units, descriptors, semanticSymbols,
                               fields, virtualOverrideEdges, randomizeHooks,
-                              result)))
+                              callEdges, result)))
     return failure();
 
   result.unknownBitReferences =

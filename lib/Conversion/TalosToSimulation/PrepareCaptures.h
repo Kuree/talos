@@ -140,13 +140,18 @@ using ClassFields = llvm::DenseMap<mlir::Operation *, mlir::FlatSymbolRefAttr>;
 using RandomizeHooks = llvm::DenseMap<
     mlir::Operation *,
     mlir::SmallVector<mlir::SmallVector<mlir::SmallVector<mlir::Operation *>>>>;
+/// The subroutines and initializers that each unit can run directly, also
+/// where the source shows no call.
+using CallEdges =
+    llvm::DenseMap<mlir::Operation *, mlir::SmallVector<mlir::Operation *>>;
 mlir::LogicalResult prepareWaitNames(
     sim::SimDesignOp design, const PreparedUnits &units,
     const llvm::StringMap<DescriptorInfo> &descriptors,
     const llvm::StringMap<mlir::Operation *> &symbols,
     const ClassFields &fields,
     mlir::ArrayRef<std::pair<mlir::Operation *, mlir::Operation *>> overrides,
-    const RandomizeHooks &hooks, PreparedCaptures &captures);
+    const RandomizeHooks &hooks, const CallEdges &callEdges,
+    PreparedCaptures &captures);
 
 /// Analyze explicit unit captures and close descriptor captures over direct
 /// calls and virtual method families. `design` holds the constraint templates
