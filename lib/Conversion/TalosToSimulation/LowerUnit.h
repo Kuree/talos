@@ -548,6 +548,11 @@ private:
   ::mlir::FailureOr<::mlir::Value>
   conditionalEqual(::mlir::Value lhs, ::mlir::Value rhs, ::mlir::Type type,
                    ::mlir::Location location, bool caseEquality = false);
+  enum class ArrayEquality { Case, Logical, Conditional };
+  ::mlir::FailureOr<::mlir::Value> compareFixedArrays(::mlir::Value lhs,
+                                                      ::mlir::Value rhs,
+                                                      ::mlir::Location location,
+                                                      ArrayEquality kind);
   ::mlir::FailureOr<::mlir::Value> logicalEqual(::mlir::Value lhs,
                                                 ::mlir::Value rhs,
                                                 ::mlir::Type type,

@@ -164,8 +164,9 @@ enum class ObserverResult : uint32_t {
   Flips,
 };
 
-/// The longest fixed array that such an evaluator compares without a loop.
-inline constexpr unsigned maxInlineComparedElements = 8;
+/// Whether a fixed array is compared without a loop: it is short, or all of its
+/// elements together have few members.
+bool comparesInline(sim::UnpackedArrayType type);
 
 /// The path that binds the displayed value in such an evaluator.
 inline constexpr ::llvm::StringLiteral displayedValuePath = "$displayed";

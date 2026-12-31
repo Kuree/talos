@@ -626,12 +626,16 @@ FailureOr<Value> UnitLowering::lowerBinary(semantic::SVBinaryExpressionOp op) {
         unsupported(op) << " (unpacked-aggregate operator)";
         return failure();
       }
-      FailureOr<Value> converted =
-          convert(right, leftArray, isSignedNode(children[1]), location,
-                  isSignedNode(children[0]));
-      if (failed(converted))
-        return failure();
-      right = *converted;
+      // The comparison loop indexes each array in its own declared range.
+      if (leftArray.getElementType() != rightArray.getElementType() ||
+          comparesInline(leftArray)) {
+        FailureOr<Value> converted =
+            convert(right, leftArray, isSignedNode(children[1]), location,
+                    isSignedNode(children[0]));
+        if (failed(converted))
+          return failure();
+        right = *converted;
+      }
     }
     bool caseEquality =
         kind == Binary::CaseEquality || kind == Binary::CaseInequality;
@@ -1373,6 +1377,116 @@ FailureOr<Value> UnitLowering::conditionalPredicate(Value value,
       .getResult();
 }
 
+/// IEEE 1800-2023 7.4.6, 11.4.5. Evaluate both arrays once, comparing
+/// corresponding elements in declaration order. Logical equality carries X
+/// until a definite mismatch. Case equality always gives a known bit.
+/// Takes the members that `type` has in all from `budget`, and gives whether
+/// they were not more than that.
+static bool takeComparedMembers(Type type, unsigned &budget) {
+  if (!isa<sim::UnpackedArrayType, sim::UnpackedStructType>(type)) {
+    if (budget == 0)
+      return false;
+    --budget;
+    return true;
+  }
+  for (unsigned index = 0, count = sim::getAggregateNumElements(type);
+       index != count; ++index)
+    if (!takeComparedMembers(sim::getAggregateElementType(type, index), budget))
+      return false;
+  return true;
+}
+
+bool comparesInline(sim::UnpackedArrayType type) {
+  constexpr unsigned maxElements = 8;
+  unsigned members = 64;
+  return sim::getAggregateNumElements(type) <= maxElements ||
+         takeComparedMembers(type, members);
+}
+
+FailureOr<Value> UnitLowering::compareFixedArrays(Value lhs, Value rhs,
+                                                  Location location,
+                                                  ArrayEquality kind) {
+  // A shift of the whole array for each index would cost quadratic work.
+  // Read through the original reference when no intervening operation can
+  // change its storage. Otherwise the operand must retain its snapshot.
+  auto stableReference = [&](Value value) -> Value {
+    auto load = value.getDefiningOp<sim::SimRefLoadOp>();
+    if (!load || load->getBlock() != builder.getInsertionBlock())
+      return {};
+    for (auto it = std::next(load->getIterator());
+         it != builder.getInsertionPoint(); ++it)
+      if (it == load->getBlock()->end() ||
+          (!isa<sim::SimRefLoadOp>(*it) && !isMemoryEffectFree(&*it)))
+        return {};
+    return load.getReference();
+  };
+  Value leftRef = stableReference(lhs);
+  Value rightRef = stableReference(rhs);
+  bool logical = kind == ArrayEquality::Logical;
+  Type element = cast<sim::UnpackedArrayType>(lhs.getType()).getElementType();
+  Value zero = arith::ConstantIntOp::create(builder, location, 0, 64);
+  Value one = arith::ConstantIntOp::create(builder, location, 1, 64);
+  Value count = arith::ConstantIntOp::create(
+      builder, location, sim::getAggregateNumElements(lhs.getType()), 64);
+  Value initial = arith::ConstantIntOp::create(builder, location, 1, 1);
+  if (logical)
+    initial = sim::SimLogicFromBitsOp::create(
+        builder, location, sim::LogicType::get(function.getContext(), 1),
+        initial);
+  Block *loop = addBlock();
+  Block *result = addBlock();
+  Value ordinal = loop->addArgument(builder.getI64Type(), location);
+  Value accumulated;
+  if (logical)
+    accumulated = loop->addArgument(initial.getType(), location);
+  result->addArgument(initial.getType(), location);
+  SmallVector<Value> entry{zero};
+  if (logical)
+    entry.push_back(initial);
+  cf::BranchOp::create(builder, location, loop, entry);
+  setCurrent(loop);
+  auto read = [&](Value array, Value reference) -> Value {
+    auto type = cast<sim::UnpackedArrayType>(array.getType());
+    Value first =
+        arith::ConstantIntOp::create(builder, location, type.getLeft(), 64);
+    Value index =
+        type.getLeft() < type.getRight()
+            ? Value(arith::AddIOp::create(builder, location, first, ordinal))
+            : Value(arith::SubIOp::create(builder, location, first, ordinal));
+    if (!reference)
+      return sim::SimArrayDynExtractOp::create(builder, location, element,
+                                               array, index);
+    auto refType = sim::RefType::get(function.getContext(), element);
+    Value slot = sim::SimRefArrayElementOp::create(builder, location, refType,
+                                                   reference, index);
+    return sim::SimRefLoadOp::create(builder, location, element, slot);
+  };
+  Value left = read(lhs, leftRef);
+  Value right = read(rhs, rightRef);
+  auto compared = logical ? logicalEqual(left, right, element, location)
+                          : conditionalEqual(left, right, element, location,
+                                             kind == ArrayEquality::Case);
+  if (failed(compared))
+    return failure();
+  Value next = arith::AddIOp::create(builder, location, ordinal, one);
+  Value more = arith::CmpIOp::create(builder, location,
+                                     arith::CmpIPredicate::ult, next, count);
+  Value equal = *compared;
+  SmallVector<Value> back{next};
+  if (logical) {
+    equal =
+        sim::SimLogicBinaryOp::create(builder, location, initial.getType(),
+                                      sim::BinaryKind::And, accumulated, equal);
+    back.push_back(equal);
+  } else {
+    more = arith::AndIOp::create(builder, location, more, equal);
+  }
+  cf::CondBranchOp::create(builder, location, more, loop, back, result,
+                           ValueRange{equal});
+  setCurrent(result);
+  return result->getArgument(0);
+}
+
 FailureOr<Value> UnitLowering::conditionalEqual(Value lhs, Value rhs, Type type,
                                                 Location location,
                                                 bool caseEquality) {
@@ -1671,43 +1785,10 @@ FailureOr<Value> UnitLowering::conditionalEqual(Value lhs, Value rhs, Type type,
 
   unsigned count = sim::getAggregateNumElements(type);
   if (auto array = dyn_cast<sim::UnpackedArrayType>(type);
-      array && comparesForChange && count > maxInlineComparedElements) {
-    Type elementType = array.getElementType();
-    Type indexType = builder.getI64Type();
-    Block *loop = addBlock();
-    Block *body = addBlock();
-    Block *result = addBlock();
-    loop->addArgument(indexType, location);
-    result->addArgument(builder.getI1Type(), location);
-    Value first = arith::ConstantIntOp::create(
-        builder, location, std::min(array.getLeft(), array.getRight()), 64);
-    Value last = arith::ConstantIntOp::create(
-        builder, location, std::max(array.getLeft(), array.getRight()), 64);
-    Value one = arith::ConstantIntOp::create(builder, location, 1, 64);
-    Value trueValue = arith::ConstantIntOp::create(builder, location, 1, 1);
-    cf::BranchOp::create(builder, location, loop, ValueRange{first});
-    setCurrent(loop);
-    Value index = loop->getArgument(0);
-    Value more = arith::CmpIOp::create(builder, location,
-                                       arith::CmpIPredicate::sle, index, last);
-    cf::CondBranchOp::create(builder, location, more, body, ValueRange{},
-                             result, ValueRange{trueValue});
-    setCurrent(body);
-    Value left = sim::SimArrayDynExtractOp::create(builder, location,
-                                                   elementType, lhs, index);
-    Value right = sim::SimArrayDynExtractOp::create(builder, location,
-                                                    elementType, rhs, index);
-    FailureOr<Value> elementEqual =
-        conditionalEqual(left, right, elementType, location, caseEquality);
-    if (failed(elementEqual))
-      return failure();
-    Value next = arith::AddIOp::create(builder, location, index, one);
-    cf::CondBranchOp::create(builder, location, *elementEqual, loop,
-                             ValueRange{next}, result,
-                             ValueRange{*elementEqual});
-    setCurrent(result);
-    return result->getArgument(0);
-  }
+      array && !comparesInline(array))
+    return compareFixedArrays(lhs, rhs, location,
+                              caseEquality ? ArrayEquality::Case
+                                           : ArrayEquality::Conditional);
 
   Value equal = arith::ConstantOp::create(
       builder, location, builder.getI1Type(), builder.getBoolAttr(true));
@@ -1922,6 +2003,9 @@ FailureOr<Value> UnitLowering::logicalEqual(Value lhs, Value rhs, Type type,
     setCurrent(resultBlock);
     return resultBlock->getArgument(0);
   }
+  if (auto array = dyn_cast<sim::UnpackedArrayType>(type);
+      array && !comparesInline(array))
+    return compareFixedArrays(lhs, rhs, location, ArrayEquality::Logical);
   if (isa<sim::UnpackedArrayType, sim::UnpackedStructType>(type)) {
     Value equal = known(true);
     unsigned count = sim::getAggregateNumElements(type);

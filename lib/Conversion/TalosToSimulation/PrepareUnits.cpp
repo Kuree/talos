@@ -451,7 +451,8 @@ static bool comparesWithDisplayed(Type type, unsigned &budget) {
     return false;
   unsigned count = sim::getAggregateNumElements(type);
   // A longer array is compared in a loop.
-  if (isa<sim::UnpackedArrayType>(type) && count > maxInlineComparedElements)
+  if (auto array = dyn_cast<sim::UnpackedArrayType>(type);
+      array && !comparesInline(array))
     count = 1;
   for (unsigned index = 0; index != count; ++index)
     if (!comparesWithDisplayed(sim::getAggregateElementType(type, index),
