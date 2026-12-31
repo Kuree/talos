@@ -1,6 +1,7 @@
 //===- PrivateArgumentCopies.cpp - Calls that must not write --------------===//
 
 #include "talos/Analysis/ClassDispatchAnalysis.h"
+#include "talos/Analysis/EvaluationStorageAnalysis.h"
 #include "talos/Analysis/PostponedChangeAnalysis.h"
 #include "talos/Analysis/ReferenceWriteAnalysis.h"
 #include "talos/Dialect/DPI/DPIDialect.h"
@@ -14,6 +15,7 @@
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Transforms/Passes.h"
+#include "llvm/ADT/SetVector.h"
 
 #include <algorithm>
 #include <map>
@@ -61,13 +63,9 @@ void reportOriginalContainers(OpBuilder &builder, Location location,
 /// The code that a function can run before it returns.
 class CallGraph {
 public:
-  CallGraph(sim::SimDesignOp design, SymbolTable &table,
+  CallGraph(SymbolTable &table,
             llvm::function_ref<analysis::ClassDispatchAnalysis &()> dispatch)
-      : table(table), dispatch(dispatch) {
-    for (auto function : design.getOps<sim::SimFuncOp>())
-      if (dpi::has<dpi::Export>(function))
-        exports.push_back(function);
-  }
+      : table(table), dispatch(dispatch) {}
 
   sim::SimFuncOp getDirectCallee(Operation *op) {
     if (!isa<sim::SimCallOp, sim::SimTaskCallOp, sim::SimClassDirectCallOp>(op))
@@ -80,73 +78,24 @@ public:
   analysis::ClassDispatchAnalysis &getDispatch() { return dispatch(); }
 
   template <typename VirtualCallOp>
-  SmallVector<sim::SimFuncOp> getTargets(VirtualCallOp call,
-                                         bool *incomplete = nullptr) {
+  SmallVector<sim::SimFuncOp> getTargets(VirtualCallOp call) {
     analysis::ClassDispatchAnalysis &classes = dispatch();
     auto type = cast<sim::ClassHandleType>(call.getReceiver().getType());
     constexpr bool isTask =
         std::is_same_v<VirtualCallOp, sim::SimClassVirtualTaskCallOp>;
     SmallVector<sim::SimFuncOp> targets;
-    for (auto method : classes.compatibleImplementations(
-             classes.lookup(type), call.getSlot(), call.getSignatureId(),
-             isTask, incomplete))
+    for (auto method :
+         classes.compatibleImplementations(classes.lookup(type), call.getSlot(),
+                                           call.getSignatureId(), isTask))
       if (auto target =
               table.lookup<sim::SimFuncOp>(*method.getImplementation()))
         targets.push_back(target);
-      else if (incomplete)
-        *incomplete = true;
     return targets;
-  }
-
-  /// Calls `visit` for each function or task that `op` can run.
-  void forEachCallee(Operation *op,
-                     llvm::function_ref<void(sim::SimFuncOp)> visit) {
-    if (sim::SimFuncOp callee = getDirectCallee(op))
-      return visit(callee);
-    if (auto call = dyn_cast<sim::SimClassVirtualCallOp>(op)) {
-      for (sim::SimFuncOp target : getTargets(call))
-        visit(target);
-    } else if (auto call = dyn_cast<sim::SimClassVirtualTaskCallOp>(op)) {
-      for (sim::SimFuncOp target : getTargets(call))
-        visit(target);
-    } else if (auto call = dyn_cast<sim::SimDPICallOp>(op)) {
-      // Foreign code can call each exported function (35.5.3).
-      if (!call.getIsPure())
-        for (sim::SimFuncOp function : exports)
-          visit(function);
-    } else if (auto binding = dyn_cast<sim::SimObserverBindOp>(op)) {
-      // The event of a covergroup runs its evaluators later.
-      if (!llvm::all_of(binding->getUsers(), [](Operation *user) {
-            return isa<sim::SimCovergroupBlockEventRegisterOp,
-                       sim::SimCovergroupClockEventRegisterOp,
-                       sim::SimProceduralPathRegisterOp>(user);
-          }))
-        if (auto evaluator =
-                table.lookup<sim::SimFuncOp>(binding.getEvaluator()))
-          visit(evaluator);
-    }
-  }
-
-  /// Calls `visit` for each indirect target of `op` (virtual or impure DPI).
-  void forEachIndirectTarget(Operation *op,
-                             llvm::function_ref<void(sim::SimFuncOp)> visit) {
-    if (auto call = dyn_cast<sim::SimClassVirtualCallOp>(op)) {
-      for (sim::SimFuncOp target : getTargets(call))
-        visit(target);
-    } else if (auto call = dyn_cast<sim::SimClassVirtualTaskCallOp>(op)) {
-      for (sim::SimFuncOp target : getTargets(call))
-        visit(target);
-    } else if (auto call = dyn_cast<sim::SimDPICallOp>(op)) {
-      if (!call.getIsPure())
-        for (sim::SimFuncOp function : exports)
-          visit(function);
-    }
   }
 
 private:
   SymbolTable &table;
   llvm::function_ref<analysis::ClassDispatchAnalysis &()> dispatch;
-  SmallVector<sim::SimFuncOp> exports;
 };
 
 StringRef getFunctionName(sim::SimFuncOp function) {
@@ -421,8 +370,9 @@ SmallVector<VirtualDispatchEntry> collectVirtualDispatchEntries(
 /// Replaces `call` with a guarded closed-world dispatch chain so private
 /// storage references can be passed across virtual method boundaries while
 /// preserving IEEE 1800-2023 8.4 null-handle errors and 8.20 dynamic dispatch.
+template <typename Call>
 void rewriteVirtualCall(
-    sim::SimClassVirtualCallOp call, ArrayRef<VirtualDispatchEntry> entries,
+    Call call, ArrayRef<VirtualDispatchEntry> entries,
     const DenseMap<Operation *, SmallVector<uint64_t>> &neededSorted,
     const std::map<std::pair<Operation *, SmallVector<uint64_t>>,
                    sim::SimFuncOp> &clones,
@@ -431,14 +381,19 @@ void rewriteVirtualCall(
   Location loc = call.getLoc();
   Value receiver = call.getReceiver();
   SmallVector<Value> baseArgs(call.getArguments());
-  SmallVector<Type> resultTypes(call.getResultTypes());
+  constexpr bool task = std::is_same_v<Call, sim::SimClassVirtualTaskCallOp>;
+  SmallVector<Type> resultTypes(call->getResultTypes());
   Block *head = call->getBlock();
   Region *region = head->getParent();
 
   rewriter.setInsertionPoint(call);
   Value isNull = sim::SimManagedIsNullOp::create(
       rewriter, loc, rewriter.getI1Type(), receiver);
-  Block *continuation = rewriter.splitBlock(head, call->getIterator());
+  Block *continuation;
+  if constexpr (task)
+    continuation = call.getContinuation();
+  else
+    continuation = rewriter.splitBlock(head, call->getIterator());
   SmallVector<BlockArgument> mergedResults;
   for (Type type : resultTypes)
     mergedResults.push_back(continuation->addArgument(type, loc));
@@ -447,11 +402,19 @@ void rewriteVirtualCall(
   rewriter.setInsertionPointToEnd(nullBlock);
   Value nullReceiver =
       sim::SimClassNullOp::create(rewriter, loc, receiver.getType());
-  auto fallback = sim::SimClassVirtualCallOp::create(
-      rewriter, loc, resultTypes, nullReceiver, call.getMethodAttr(),
-      call.getSlotAttr(), call.getSignatureIdAttr(), baseArgs);
-  cf::BranchOp::create(rewriter, loc, continuation, fallback.getResults());
-
+  if constexpr (task) {
+    SmallVector<Value> values(baseArgs);
+    llvm::append_range(values, call.getContinuationOperands());
+    sim::SimClassVirtualTaskCallOp::create(
+        rewriter, loc, nullReceiver, call.getMethodAttr(), call.getSlotAttr(),
+        call.getSignatureIdAttr(), values, call.getArgumentCountAttr(),
+        call.getSiteAttr(), continuation);
+  } else {
+    auto fallback = sim::SimClassVirtualCallOp::create(
+        rewriter, loc, resultTypes, nullReceiver, call.getMethodAttr(),
+        call.getSlotAttr(), call.getSignatureIdAttr(), baseArgs);
+    cf::BranchOp::create(rewriter, loc, continuation, fallback.getResults());
+  }
   DenseMap<Operation *, Block *> targetBlocks;
   for (VirtualDispatchEntry entry : entries) {
     Operation *targetOp = entry.target.getOperation();
@@ -464,9 +427,9 @@ void rewriteVirtualCall(
     rewriter.setInsertionPointToEnd(targetBlock);
 
     const SmallVector<uint64_t> &targetNeeded = neededSorted.lookup(targetOp);
-    sim::SimFuncOp callee =
-        targetNeeded.empty() ? entry.target
-                             : clones.at({targetOp, targetNeeded});
+    sim::SimFuncOp callee = !neededSorted.contains(targetOp)
+                                ? entry.target
+                                : clones.at({targetOp, targetNeeded});
     Type expectedReceiver = callee.getFunctionType().getInput(1);
     Value adjustedReceiver = receiver;
     if (adjustedReceiver.getType() != expectedReceiver)
@@ -475,158 +438,59 @@ void rewriteVirtualCall(
     SmallVector<Value> callArgs(baseArgs);
     for (uint64_t id : targetNeeded)
       callArgs.push_back(lookupPrivateRef(id));
-    auto direct = sim::SimClassDirectCallOp::create(
-        rewriter, loc, callee.getFunctionType().getResults(),
-        FlatSymbolRefAttr::get(callee), adjustedReceiver, callArgs);
-    SmallVector<Value> branchValues;
-    branchValues.reserve(resultTypes.size());
-    for (auto [res, expectedType] :
-         llvm::zip_equal(direct.getResults(), resultTypes)) {
-      if (res.getType() != expectedType)
-        branchValues.push_back(
-            sim::SimClassCastOp::create(rewriter, loc, expectedType, res));
-      else
-        branchValues.push_back(res);
-    }
-    cf::BranchOp::create(rewriter, loc, continuation, branchValues);
-  }
-
-  auto tailTarget = [&](size_t start) -> Block * {
-    Operation *first = entries[start].target;
-    for (size_t i = start + 1; i != entries.size(); ++i)
-      if (Operation *other = entries[i].target; other != first)
-        return nullptr;
-    return targetBlocks.lookup(first);
-  };
-
-  Block *dispatchEntry = tailTarget(0);
-  if (!dispatchEntry) {
-    dispatchEntry = rewriter.createBlock(region, continuation->getIterator());
-    Block *curCheck = dispatchEntry;
-    for (size_t i = 0; i != entries.size(); ++i) {
-      rewriter.setInsertionPointToEnd(curCheck);
-      Block *matchBlock = targetBlocks.lookup(entries[i].target);
-      Block *nextBlock =
-          i + 1 < entries.size() ? tailTarget(i + 1) : nullptr;
-      if (!nextBlock)
-        nextBlock = rewriter.createBlock(region, continuation->getIterator());
-      Value isInst = sim::SimClassIsInstanceOp::create(
-          rewriter, loc, rewriter.getI1Type(), receiver,
-          FlatSymbolRefAttr::get(entries[i].concreteClass));
-      cf::CondBranchOp::create(rewriter, loc, isInst, matchBlock, ValueRange{},
-                               nextBlock, ValueRange{});
-      if (i + 1 < entries.size() && tailTarget(i + 1))
-        break;
-      curCheck = nextBlock;
+    if constexpr (task) {
+      auto caller = call->template getParentOfType<sim::SimFuncOp>();
+      SmallVector<Value> operands{caller.getArgument(0), adjustedReceiver};
+      llvm::append_range(operands, callArgs);
+      auto count = rewriter.getI64IntegerAttr(operands.size());
+      llvm::append_range(operands, call.getContinuationOperands());
+      sim::SimTaskCallOp::create(rewriter, loc, FlatSymbolRefAttr::get(callee),
+                                 operands, count, call.getSiteAttr(),
+                                 continuation);
+    } else {
+      auto direct = sim::SimClassDirectCallOp::create(
+          rewriter, loc, callee.getFunctionType().getResults(),
+          FlatSymbolRefAttr::get(callee), adjustedReceiver, callArgs);
+      SmallVector<Value> branchValues;
+      branchValues.reserve(resultTypes.size());
+      for (auto [res, expectedType] :
+           llvm::zip_equal(direct.getResults(), resultTypes)) {
+        if (res.getType() != expectedType)
+          branchValues.push_back(
+              sim::SimClassCastOp::create(rewriter, loc, expectedType, res));
+        else
+          branchValues.push_back(res);
+      }
+      cf::BranchOp::create(rewriter, loc, continuation, branchValues);
     }
   }
 
-  rewriter.setInsertionPointToEnd(head);
+  // Build the chain from the default case backwards. Classes that
+  // inherit the same implementation can share a destination (8.20).
+  Block *dispatchEntry = targetBlocks.lookup(entries.back().target);
+  for (VirtualDispatchEntry entry : llvm::reverse(entries.drop_back())) {
+    Block *match = targetBlocks.lookup(entry.target);
+    if (match == dispatchEntry)
+      continue;
+    Block *test = rewriter.createBlock(region, continuation->getIterator());
+    Value isInst = sim::SimClassIsInstanceOp::create(
+        rewriter, loc, rewriter.getI1Type(), receiver,
+        FlatSymbolRefAttr::get(entry.concreteClass));
+    cf::CondBranchOp::create(rewriter, loc, isInst, match, ValueRange{},
+                             dispatchEntry, ValueRange{});
+    dispatchEntry = test;
+  }
+
+  if constexpr (task)
+    rewriter.setInsertionPoint(call);
+  else
+    rewriter.setInsertionPointToEnd(head);
   cf::CondBranchOp::create(rewriter, loc, isNull, nullBlock, ValueRange{},
                            dispatchEntry, ValueRange{});
 
   for (auto [result, merged] :
-       llvm::zip_equal(call.getResults(), mergedResults))
+       llvm::zip_equal(call->getResults(), mergedResults))
     result.replaceAllUsesWith(merged);
-  rewriter.eraseOp(call);
-}
-
-void rewriteVirtualTaskCall(
-    sim::SimClassVirtualTaskCallOp call, ArrayRef<VirtualDispatchEntry> entries,
-    const DenseMap<Operation *, SmallVector<uint64_t>> &neededSorted,
-    const std::map<std::pair<Operation *, SmallVector<uint64_t>>,
-                   sim::SimFuncOp> &clones,
-    llvm::function_ref<Value(uint64_t)> lookupPrivateRef) {
-  IRRewriter rewriter(call.getContext());
-  Location loc = call.getLoc();
-  auto caller = call->getParentOfType<sim::SimFuncOp>();
-  Value callerContext = caller.getBody().front().getArgument(0);
-  Value receiver = call.getReceiver();
-  SmallVector<Value> baseArgs(call.getArguments());
-  SmallVector<Value> contOperands(call.getContinuationOperands());
-  Block *continuation = call.getContinuation();
-  Block *head = call->getBlock();
-  Region *region = head->getParent();
-
-  rewriter.setInsertionPoint(call);
-  Value isNull = sim::SimManagedIsNullOp::create(
-      rewriter, loc, rewriter.getI1Type(), receiver);
-
-  Block *nullBlock = rewriter.createBlock(region, continuation->getIterator());
-  rewriter.setInsertionPointToEnd(nullBlock);
-  Value nullReceiver =
-      sim::SimClassNullOp::create(rewriter, loc, receiver.getType());
-  SmallVector<Value> fallbackValues(baseArgs);
-  llvm::append_range(fallbackValues, contOperands);
-  sim::SimClassVirtualTaskCallOp::create(
-      rewriter, loc, nullReceiver, call.getMethodAttr(), call.getSlotAttr(),
-      call.getSignatureIdAttr(), fallbackValues, call.getArgumentCountAttr(),
-      call.getSiteAttr(), continuation);
-
-  DenseMap<Operation *, Block *> targetBlocks;
-  for (VirtualDispatchEntry entry : entries) {
-    Operation *targetOp = entry.target.getOperation();
-    auto [it, inserted] = targetBlocks.try_emplace(targetOp, nullptr);
-    if (!inserted)
-      continue;
-    Block *targetBlock =
-        rewriter.createBlock(region, continuation->getIterator());
-    it->second = targetBlock;
-    rewriter.setInsertionPointToEnd(targetBlock);
-
-    const SmallVector<uint64_t> &targetNeeded = neededSorted.lookup(targetOp);
-    sim::SimFuncOp callee =
-        targetNeeded.empty() ? entry.target
-                             : clones.at({targetOp, targetNeeded});
-    Type expectedReceiver = callee.getFunctionType().getInput(1);
-    Value adjustedReceiver = receiver;
-    if (adjustedReceiver.getType() != expectedReceiver)
-      adjustedReceiver = sim::SimClassCastOp::create(
-          rewriter, loc, expectedReceiver, adjustedReceiver);
-    SmallVector<Value> operands{callerContext, adjustedReceiver};
-    llvm::append_range(operands, baseArgs);
-    for (uint64_t id : targetNeeded)
-      operands.push_back(lookupPrivateRef(id));
-    uint64_t argCount = operands.size();
-    llvm::append_range(operands, contOperands);
-    sim::SimTaskCallOp::create(rewriter, loc, FlatSymbolRefAttr::get(callee),
-                               operands, rewriter.getI64IntegerAttr(argCount),
-                               call.getSiteAttr(), continuation);
-  }
-
-  auto tailTarget = [&](size_t start) -> Block * {
-    Operation *first = entries[start].target;
-    for (size_t i = start + 1; i != entries.size(); ++i)
-      if (Operation *other = entries[i].target; other != first)
-        return nullptr;
-    return targetBlocks.lookup(first);
-  };
-
-  Block *dispatchEntry = tailTarget(0);
-  if (!dispatchEntry) {
-    dispatchEntry = rewriter.createBlock(region, continuation->getIterator());
-    Block *curCheck = dispatchEntry;
-    for (size_t i = 0; i != entries.size(); ++i) {
-      rewriter.setInsertionPointToEnd(curCheck);
-      Block *matchBlock = targetBlocks.lookup(entries[i].target);
-      Block *nextBlock =
-          i + 1 < entries.size() ? tailTarget(i + 1) : nullptr;
-      if (!nextBlock)
-        nextBlock = rewriter.createBlock(region, continuation->getIterator());
-      Value isInst = sim::SimClassIsInstanceOp::create(
-          rewriter, loc, rewriter.getI1Type(), receiver,
-          FlatSymbolRefAttr::get(entries[i].concreteClass));
-      cf::CondBranchOp::create(rewriter, loc, isInst, matchBlock, ValueRange{},
-                               nextBlock, ValueRange{});
-      if (i + 1 < entries.size() && tailTarget(i + 1))
-        break;
-      curCheck = nextBlock;
-    }
-  }
-
-  rewriter.setInsertionPoint(call);
-  cf::CondBranchOp::create(rewriter, loc, isNull, nullBlock, ValueRange{},
-                           dispatchEntry, ValueRange{});
   rewriter.eraseOp(call);
 }
 
@@ -653,6 +517,7 @@ void rewriteDirectCall(Operation *op, sim::SimFuncOp newCallee,
 }
 
 struct FunctionSummary {
+  bool needsChecks = false;
   DenseSet<uint64_t> ownStaticArgs;
   DenseSet<uint64_t> writtenStaticArgs;
   DenseSet<uint64_t> nonOwnMutated;
@@ -678,54 +543,20 @@ class TalosSimPrivateArgumentCopiesPass final
           })
           .wasInterrupted();
     });
-    if (!makesElements && llvm::none_of(functions, [](sim::SimFuncOp function) {
-          return sim::has<sim::metadata::StaticArguments>(function);
-        })) {
-      if (failed(refuseWrites()))
-        signalPassFailure();
-      return;
-    }
-    // Only analyze designs that actually have a read-only postponed, monitor,
-    // or net-delay evaluation root.
-    bool hasReadOnlyRoot = false;
-    for (sim::SimFuncOp function : functions) {
-      sim::EntryKind kind = function.getEntryKind();
-      bool subroutine =
-          kind == sim::EntryKind::Function || kind == sim::EntryKind::Task;
-      if ((!subroutine &&
-           function.getHomeRegion() == sim::EventRegion::Postponed) ||
-          sim::has<sim::metadata::CovergroupStrobeSampleEvaluator>(function)) {
-        hasReadOnlyRoot = true;
-        break;
-      }
-      if (!subroutine &&
-          function
-              .walk([](Operation *op) {
-                return isa<sim::SimMonitorCurrentOp>(op)
-                           ? WalkResult::interrupt()
-                           : WalkResult::advance();
-              })
-              .wasInterrupted()) {
-        hasReadOnlyRoot = true;
-        break;
-      }
-    }
-    if (hasReadOnlyRoot) {
+    auto readOnlyRoots = analysis::postponedRoots(getOperation());
+    if (!readOnlyRoots.empty()) {
       SymbolTable table(getOperation());
       auto dispatch = [&]() -> analysis::ClassDispatchAnalysis & {
         return getAnalysis<analysis::ClassDispatchAnalysis>();
       };
-      CallGraph calls(getOperation(), table, dispatch);
-      DenseSet<Operation *> readOnlyRoots = getReadOnlyRoots();
-      if (!readOnlyRoots.empty() &&
-          failed(createCopies(calls, table, readOnlyRoots, makesElements)))
+      CallGraph calls(table, dispatch);
+      if (failed(createCopies(calls, table, readOnlyRoots, makesElements)))
         return signalPassFailure();
-    }
+    } else if (failed(checkWrites()))
+      return signalPassFailure();
     // From here on each store is one like any other.
     for (sim::SimFuncOp function : functions)
       sim::remove<sim::metadata::StaticArguments>(function);
-    if (failed(refuseWrites()))
-      return signalPassFailure();
     if (!makesElements)
       return;
     for (sim::SimFuncOp function : functions)
@@ -738,51 +569,16 @@ class TalosSimPrivateArgumentCopiesPass final
   /// (IEEE 1800-2023 4.4.2.9). This is the only place where an evaluation still
   /// has all its writes and already has its private copies: optimizations
   /// remove a write to what nothing reads.
-  LogicalResult refuseWrites() {
+  LogicalResult checkWrites() {
     if (failed(analysis::verifyPostponedChanges(getOperation())))
       return failure();
     sim::mark<sim::metadata::PostponedChecked>(getOperation());
     return success();
   }
 
-  /// The functions that must not write: what runs in the Postponed region and
-  /// strobe covergroup samplers. Net delay evaluators write the real static
-  /// variables of the functions they call (IEEE 1800-2023 13.4.1, 13.4.2,
-  /// 28.16).
-  DenseSet<Operation *> getReadOnlyRoots() {
-    DenseSet<Operation *> roots;
-    for (auto function : getOperation().getOps<sim::SimFuncOp>()) {
-      sim::EntryKind kind = function.getEntryKind();
-      bool subroutine =
-          kind == sim::EntryKind::Function || kind == sim::EntryKind::Task;
-      if (!subroutine &&
-          function.getHomeRegion() == sim::EventRegion::Postponed)
-        roots.insert(function);
-      if (sim::has<sim::metadata::CovergroupStrobeSampleEvaluator>(function))
-        roots.insert(function);
-      // A $monitor displays at the end of a time slot, whenever it computes
-      // what it displays (IEEE 1800-2023 21.2.3).
-      bool monitor = false;
-      function.walk([&](Operation *op) {
-        monitor |= isa<sim::SimMonitorCurrentOp>(op);
-      });
-      if (monitor)
-        roots.insert(function);
-    }
-    return roots;
-  }
-
   LogicalResult createCopies(CallGraph &calls, SymbolTable &table,
-                             const DenseSet<Operation *> &readOnlyRoots,
+                             MutableArrayRef<sim::SimFuncOp> roots,
                              bool makesElements) {
-    // Collect roots in deterministic design order.
-    SmallVector<sim::SimFuncOp> roots;
-    for (auto function : getOperation().getOps<sim::SimFuncOp>())
-      if (readOnlyRoots.contains(function))
-        roots.push_back(function);
-    if (roots.empty())
-      return success();
-
     // Summarize only functions reached from a read-only root.
     analysis::ReferenceWriteAnalysis refWrites(table);
     DenseMap<Operation *, FunctionSummary> summaries;
@@ -791,6 +587,7 @@ class TalosSimPrivateArgumentCopiesPass final
       if (!inserted)
         return it->second;
       FunctionSummary &summary = it->second;
+      summary.needsChecks = analysis::needsPostponedChecks(function);
       if (auto args = sim::get<sim::metadata::StaticArguments>(function))
         for (int64_t id : args.asArrayRef())
           summary.ownStaticArgs.insert(static_cast<uint64_t>(id));
@@ -921,58 +718,90 @@ class TalosSimPrivateArgumentCopiesPass final
       return copy;
     };
 
+    // A block sampler can also run in Active, where calls use their
+    // ordinary static arguments. Register the Postponed copy on a distinct
+    // boundary so it and its callees can take private copies (4.4.2.9).
+    analysis::DesignOrigins origins(getOperation());
+    DenseMap<Operation *, sim::SimFuncOp> samplers;
+    for (sim::SimFuncOp root : roots)
+      if (sim::has<sim::metadata::CovergroupBlockEventSampleEvaluator>(root))
+        samplers[root] = root;
+    DenseMap<uint64_t, int64_t> boundaries;
+    if (!samplers.empty()) {
+      bool writes = false;
+      for (auto [function, sampler] : samplers) {
+        analysis::EvaluationStorageAnalysis graph(sampler, origins);
+        for (auto &[callee, edges] : graph.getCallers())
+          writes |= getSummary(cast<sim::SimFuncOp>(callee)).needsChecks;
+      }
+      if (writes) {
+        ensureDeclarationsIndexed();
+        for (auto &root : roots)
+          if (samplers.contains(root)) {
+            auto copy =
+                allocateCopy(root, {}, DenseMap<uint64_t, sim::RefType>());
+            samplers[root] = copy;
+            root = copy;
+          }
+        DenseSet<int64_t> used;
+        getOperation().walk([&](sim::SimCovergroupBlockEventFireOp fire) {
+          used.insert(fire.getTargetId());
+        });
+        SmallVector<sim::SimCovergroupBlockEventRegisterOp> registrations;
+        getOperation().walk([&](sim::SimCovergroupBlockEventRegisterOp op) {
+          used.insert_range(op.getTargetIds());
+          registrations.push_back(op);
+        });
+        int64_t next = 1;
+        for (auto op : registrations) {
+          auto bind = op.getSampler().getDefiningOp<sim::SimObserverBindOp>();
+          auto sampler = samplers.lookup(table.lookup(bind.getEvaluator()));
+          if (!sampler)
+            continue;
+          SmallVector<int64_t> ids;
+          for (int64_t id : op.getTargetIds()) {
+            auto &copy = boundaries[id];
+            if (!copy) {
+              while (used.contains(next))
+                ++next;
+              copy = next++;
+            }
+            ids.push_back(copy);
+          }
+          OpBuilder builder(op);
+          auto binding = cast<sim::SimObserverBindOp>(builder.clone(*bind));
+          binding.setEvaluatorAttr(FlatSymbolRefAttr::get(sampler));
+          sim::SimCovergroupBlockEventRegisterOp::create(
+              builder, op.getLoc(), op.getExecutionContext(), op.getHandle(),
+              op.getReceiver(), binding.getResult(),
+              builder.getDenseI64ArrayAttr(ids), op.getEventKindsAttr());
+        }
+      }
+    }
+
+    auto usesPrivateBoundary = [&](sim::SimFuncOp function) {
+      return !boundaries.empty() &&
+             llvm::any_of(function.getBody()
+                              .getOps<sim::SimCovergroupBlockEventFireOp>(),
+                          [&](auto fire) {
+                            return boundaries.contains(fire.getTargetId());
+                          });
+    };
     bool invalid = false;
     for (sim::SimFuncOp root : roots) {
-      // Discover all direct and virtual-method callees reachable from `root`,
-      // plus impure DPI calls that cannot cross private-copy parameters.
+      // An impure import is checked before entry. Follow direct calls
+      // and all compatible virtual methods, including recursive calls.
       SmallVector<sim::SimFuncOp> directList;
-      DenseSet<Operation *> directVisited;
-      DenseMap<Operation *, SmallVector<sim::SimFuncOp>> directEdges;
+      DenseMap<Operation *, SmallVector<sim::SimFuncOp>> callers;
       DenseMap<Operation *, Operation *> callSiteFor;
-      SmallVector<Operation *> impureDPICalls;
-      SmallVector<Operation *> incompleteVirtualCalls;
-      SmallVector<sim::SimFuncOp> bfs{root};
-      directVisited.insert(root);
-      auto recordEdge = [&](sim::SimFuncOp caller, sim::SimFuncOp callee,
-                            Operation *site) {
-        directEdges[caller].push_back(callee);
-        callSiteFor.try_emplace(callee, site);
-        if (directVisited.insert(callee).second) {
-          directList.push_back(callee);
-          bfs.push_back(callee);
-        }
-      };
-      while (!bfs.empty()) {
-        sim::SimFuncOp current = bfs.pop_back_val();
-        current.walk([&](Operation *op) {
-          if (sim::SimFuncOp callee = calls.getDirectCallee(op)) {
-            recordEdge(current, callee, op);
-            return;
-          }
-          if (auto call = dyn_cast<sim::SimClassVirtualCallOp>(op)) {
-            if (call.getReceiver().getDefiningOp<sim::SimClassNullOp>())
-              return;
-            bool incomplete = false;
-            for (sim::SimFuncOp target : calls.getTargets(call, &incomplete))
-              recordEdge(current, target, op);
-            if (incomplete)
-              incompleteVirtualCalls.push_back(op);
-            return;
-          }
-          if (auto call = dyn_cast<sim::SimClassVirtualTaskCallOp>(op)) {
-            if (call.getReceiver().getDefiningOp<sim::SimClassNullOp>())
-              return;
-            bool incomplete = false;
-            for (sim::SimFuncOp target : calls.getTargets(call, &incomplete))
-              recordEdge(current, target, op);
-            if (incomplete)
-              incompleteVirtualCalls.push_back(op);
-            return;
-          }
-          if (auto dpi = dyn_cast<sim::SimDPICallOp>(op);
-              dpi && !dpi.getIsPure())
-            impureDPICalls.push_back(op);
-        });
+      analysis::EvaluationStorageAnalysis graph(root, origins);
+      for (auto &[callee, sites] : graph.getCallers()) {
+        if (callee == root)
+          continue;
+        directList.push_back(cast<sim::SimFuncOp>(callee));
+        callSiteFor[callee] = sites.front();
+        for (auto *site : sites)
+          callers[callee].push_back(site->getParentOfType<sim::SimFuncOp>());
       }
 
       // Compute the set of static descriptors written by direct or virtual
@@ -1020,52 +849,18 @@ class TalosSimPrivateArgumentCopiesPass final
           privSet.insert(id);
       }
 
-      // Impure DPI calls cannot receive private copy parameters across the
-      // foreign C ABI, so refuse if they reach static writes or privatized
-      // variables of this evaluation.
-      for (Operation *dpiOp : impureDPICalls) {
-        SmallVector<sim::SimFuncOp> work;
-        DenseSet<Operation *> seen;
-        calls.forEachIndirectTarget(dpiOp, [&](sim::SimFuncOp target) {
-          if (seen.insert(target).second)
-            work.push_back(target);
-        });
-        bool reported = false;
-        while (!work.empty() && !reported) {
-          sim::SimFuncOp target = work.pop_back_val();
-          const FunctionSummary &summary = getSummary(target);
-          if (!summary.writtenStaticArgs.empty()) {
-            dpiOp->emitError(
-                "a DPI import called where nothing may be written can't call the static subroutine '")
-                << getFunctionName(target) << "'";
-            invalid = true;
-            reported = true;
-            break;
-          }
-          for (uint64_t id : privSet) {
-            if (summary.storageTypes.contains(id) ||
-                summary.capturedDescriptors.contains(id)) {
-              dpiOp->emitError(
-                  "a DPI import called where nothing may be written can't use the static variable '")
-                  << getVariableName(id) << "'";
-              invalid = true;
-              reported = true;
-              break;
-            }
-          }
-          if (reported)
-            break;
-          target.walk([&](Operation *nested) {
-            calls.forEachCallee(nested, [&](sim::SimFuncOp next) {
-              if (seen.insert(next).second)
-                work.push_back(next);
-            });
-          });
-        }
-      }
-
-      if (privSet.empty())
+      // Isolate the checks from ordinary calls, including virtual calls on
+      // the same receiver. A copy with no extra arguments carries only checks.
+      llvm::SetVector<Operation *> checked;
+      for (sim::SimFuncOp callee : directList)
+        if (summaries[callee].needsChecks || usesPrivateBoundary(callee))
+          checked.insert(callee);
+      if (privSet.empty() && checked.empty())
         continue;
+      for (size_t i = 0; i < checked.size(); ++i)
+        for (sim::SimFuncOp caller : callers[checked[i]])
+          if (caller != root)
+            checked.insert(caller);
 
       ensureOverridesScanned();
       ensureDeclarationsIndexed();
@@ -1166,60 +961,47 @@ class TalosSimPrivateArgumentCopiesPass final
                !summary.nonOwnMutated.contains(id)))
             needed.insert(id);
       }
-      bool changed = true;
-      while (changed) {
-        changed = false;
-        for (sim::SimFuncOp callee : directList) {
-          auto &callerNeeded = neededSets[callee];
-          for (sim::SimFuncOp target : directEdges.lookup(callee))
-            for (uint64_t id : neededSets[target])
-              if (callerNeeded.insert(id).second)
-                changed = true;
-        }
+      for (uint64_t id : privDescriptors) {
+        SmallVector<Operation *> work;
+        for (sim::SimFuncOp callee : directList)
+          if (neededSets[callee].contains(id))
+            work.push_back(callee);
+        while (!work.empty())
+          for (sim::SimFuncOp caller : callers[work.pop_back_val()])
+            if (caller != root && neededSets[caller].insert(id).second)
+              work.push_back(caller);
       }
       DenseMap<Operation *, SmallVector<uint64_t>> neededSorted;
       for (sim::SimFuncOp callee : directList) {
+        if (!checked.contains(callee) && neededSets[callee].empty())
+          continue;
         auto &vec = neededSorted[callee];
         vec.assign(neededSets[callee].begin(), neededSets[callee].end());
         llvm::sort(vec);
       }
 
-      auto virtualCallNeedsRewrite = [&](Operation *op) -> bool {
-        if (auto call = dyn_cast<sim::SimClassVirtualCallOp>(op)) {
-          if (call.getReceiver().getDefiningOp<sim::SimClassNullOp>())
-            return false;
-          for (sim::SimFuncOp target : calls.getTargets(call))
-            if (!neededSorted.lookup(target).empty())
-              return true;
-          return false;
-        }
-        if (auto call = dyn_cast<sim::SimClassVirtualTaskCallOp>(op)) {
-          if (call.getReceiver().getDefiningOp<sim::SimClassNullOp>())
-            return false;
-          for (sim::SimFuncOp target : calls.getTargets(call))
-            if (!neededSorted.lookup(target).empty())
-              return true;
-          return false;
-        }
+      auto virtualCallNeedsRewrite = [&](Operation *op) {
+        auto needsCopy = [&](auto call) {
+          return !call.getReceiver()
+                      .template getDefiningOp<sim::SimClassNullOp>() &&
+                 llvm::any_of(calls.getTargets(call),
+                              [&](sim::SimFuncOp target) {
+                                return neededSorted.contains(target);
+                              });
+        };
+        if (auto call = dyn_cast<sim::SimClassVirtualCallOp>(op))
+          return needsCopy(call);
+        if (auto call = dyn_cast<sim::SimClassVirtualTaskCallOp>(op))
+          return needsCopy(call);
         return false;
       };
-
-      for (Operation *vop : incompleteVirtualCalls) {
-        if (virtualCallNeedsRewrite(vop)) {
-          vop->emitError("can't tell which method this virtual call runs");
-          invalid = true;
-          rootInvalid = true;
-        }
-      }
-      if (rootInvalid)
-        continue;
 
       // Create any clones not already cached for `(callee, needed)`.
       SmallVector<std::pair<sim::SimFuncOp, sim::SimFuncOp>> newlyCreated;
       for (sim::SimFuncOp callee : directList) {
-        const SmallVector<uint64_t> &needed = neededSorted[callee];
-        if (needed.empty())
+        if (!neededSorted.contains(callee))
           continue;
+        const SmallVector<uint64_t> &needed = neededSorted[callee];
         CloneKey key{callee.getOperation(), needed};
         auto [it, inserted] = clones.try_emplace(key);
         if (inserted) {
@@ -1228,6 +1010,32 @@ class TalosSimPrivateArgumentCopiesPass final
           newlyCreated.emplace_back(callee, copy);
         }
       }
+
+      auto redirectCalls = [&](ArrayRef<Operation *> direct,
+                               ArrayRef<Operation *> indirect,
+                               const DenseMap<uint64_t, Value> &locals) {
+        for (Operation *op : direct) {
+          sim::SimFuncOp callee = calls.getDirectCallee(op);
+          const auto &needed = neededSorted[callee];
+          SmallVector<Value> args;
+          for (uint64_t id : needed)
+            args.push_back(locals.lookup(id));
+          rewriteDirectCall(op, clones.at({callee, needed}), args);
+        }
+        auto rewrite = [&](auto call) {
+          bool incomplete = false;
+          auto entries = collectVirtualDispatchEntries(
+              call, calls.getDispatch(), table, incomplete);
+          if (!incomplete && !entries.empty())
+            rewriteVirtualCall(call, entries, neededSorted, clones,
+                               [&](uint64_t id) { return locals.lookup(id); });
+        };
+        for (Operation *op : indirect)
+          if (auto call = dyn_cast<sim::SimClassVirtualCallOp>(op))
+            rewrite(call);
+          else
+            rewrite(cast<sim::SimClassVirtualTaskCallOp>(op));
+      };
 
       // Rewrite newly created clones: bind their privatized descriptors to the
       // appended parameters and forward those parameters to direct and virtual
@@ -1251,7 +1059,7 @@ class TalosSimPrivateArgumentCopiesPass final
                  !summary.nonOwnMutated.contains(id)))
               storagesToReplace.push_back(storage);
           } else if (sim::SimFuncOp callee = calls.getDirectCallee(op)) {
-            if (!neededSorted[callee].empty())
+            if (neededSorted.contains(callee))
               callsToRewrite.push_back(op);
           } else if (virtualCallNeedsRewrite(op)) {
             virtualCallsToRewrite.push_back(op);
@@ -1266,35 +1074,7 @@ class TalosSimPrivateArgumentCopiesPass final
         for (auto &[id, parameter] : paramOf)
           copies.insert(parameter);
         makeElementsInCopies(copy, copies);
-        for (Operation *callOp : callsToRewrite) {
-          sim::SimFuncOp callee = calls.getDirectCallee(callOp);
-          const SmallVector<uint64_t> &calleeNeeded = neededSorted[callee];
-          SmallVector<Value> extraArgs;
-          extraArgs.reserve(calleeNeeded.size());
-          for (uint64_t id : calleeNeeded)
-            extraArgs.push_back(paramOf.lookup(id));
-          sim::SimFuncOp targetCopy =
-              clones.at(CloneKey{callee.getOperation(), calleeNeeded});
-          rewriteDirectCall(callOp, targetCopy, extraArgs);
-        }
-        for (Operation *vop : virtualCallsToRewrite) {
-          bool incomplete = false;
-          if (auto vcall = dyn_cast<sim::SimClassVirtualCallOp>(vop)) {
-            auto entries = collectVirtualDispatchEntries(
-                vcall, calls.getDispatch(), table, incomplete);
-            if (!incomplete && !entries.empty())
-              rewriteVirtualCall(vcall, entries, neededSorted, clones,
-                                 [&](uint64_t id) { return paramOf.lookup(id); });
-          } else if (auto vtask =
-                         dyn_cast<sim::SimClassVirtualTaskCallOp>(vop)) {
-            auto entries = collectVirtualDispatchEntries(
-                vtask, calls.getDispatch(), table, incomplete);
-            if (!incomplete && !entries.empty())
-              rewriteVirtualTaskCall(
-                  vtask, entries, neededSorted, clones,
-                  [&](uint64_t id) { return paramOf.lookup(id); });
-          }
-        }
+        redirectCalls(callsToRewrite, virtualCallsToRewrite, paramOf);
       }
 
       // Allocate one private copy per privatized descriptor for each evaluation
@@ -1309,7 +1089,7 @@ class TalosSimPrivateArgumentCopiesPass final
       bool evalDominatesAll = true;
       root.walk([&](Operation *op) {
         if (sim::SimFuncOp callee = calls.getDirectCallee(op)) {
-          if (!neededSorted[callee].empty()) {
+          if (neededSorted.contains(callee)) {
             rootCalls.push_back(op);
             if (!dominance.dominates(evalBlock, op->getBlock()))
               evalDominatesAll = false;
@@ -1410,39 +1190,26 @@ class TalosSimPrivateArgumentCopiesPass final
         copies.insert(local);
       makeElementsInCopies(root, copies);
 
-      for (Operation *callOp : rootCalls) {
-        sim::SimFuncOp callee = calls.getDirectCallee(callOp);
-        const SmallVector<uint64_t> &calleeNeeded = neededSorted[callee];
-        SmallVector<Value> extraArgs;
-        extraArgs.reserve(calleeNeeded.size());
-        for (uint64_t id : calleeNeeded)
-          extraArgs.push_back(rootLocals.lookup(id));
-        sim::SimFuncOp targetCopy =
-            clones.at(CloneKey{callee.getOperation(), calleeNeeded});
-        rewriteDirectCall(callOp, targetCopy, extraArgs);
-      }
+      redirectCalls(rootCalls, rootVirtualCalls, rootLocals);
+    }
 
-      for (Operation *vop : rootVirtualCalls) {
-        bool incomplete = false;
-        if (auto vcall = dyn_cast<sim::SimClassVirtualCallOp>(vop)) {
-          auto entries = collectVirtualDispatchEntries(
-              vcall, calls.getDispatch(), table, incomplete);
-          if (!incomplete && !entries.empty())
-            rewriteVirtualCall(
-                vcall, entries, neededSorted, clones,
-                [&](uint64_t id) { return rootLocals.lookup(id); });
-        } else if (auto vtask = dyn_cast<sim::SimClassVirtualTaskCallOp>(vop)) {
-          auto entries = collectVirtualDispatchEntries(
-              vtask, calls.getDispatch(), table, incomplete);
-          if (!incomplete && !entries.empty())
-            rewriteVirtualTaskCall(
-                vtask, entries, neededSorted, clones,
-                [&](uint64_t id) { return rootLocals.lookup(id); });
-        }
-      }
+    if (!boundaries.empty()) {
+      auto redirect = [&](sim::SimFuncOp function) {
+        function.walk([&](sim::SimCovergroupBlockEventFireOp fire) {
+          if (auto id = boundaries.lookup(fire.getTargetId()))
+            fire.setTargetId(id);
+        });
+      };
+      for (auto root : roots)
+        redirect(root);
+      for (auto copy : created)
+        redirect(copy);
     }
 
     if (invalid)
+      return failure();
+
+    if (failed(checkWrites()))
       return failure();
 
     // Clean up newly cloned private callees.

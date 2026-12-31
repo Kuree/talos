@@ -1,6 +1,7 @@
 //===- LowerUnitCovergroups.cpp - Lower covergroup semantics -------------===//
 
 #include "CoverageOrdering.h"
+#include "CovergroupSampling.h"
 #include "LowerUnit.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
@@ -21,6 +22,42 @@
 using namespace mlir;
 
 namespace talos::simlowering {
+
+FailureOr<bool> samplesAtEndOfSlot(semantic::SVCovergroupTypeOp covergroup) {
+  bool strobe = false;
+  for (Operation *child : getChildren(covergroup)) {
+    auto body = dyn_cast<semantic::SVCovergroupBodySymbolOp>(child);
+    if (!body)
+      continue;
+    for (Operation *member : getChildren(body)) {
+      auto option = dyn_cast<semantic::SVCoverageOptionOp>(member);
+      if (!option ||
+          option.getOwnerKind() !=
+              semantic::SVCoverageOptionOwnerKind::Covergroup ||
+          option.getScopeKind() != semantic::SVCoverageOptionScopeKind::Type ||
+          option.getOptionKind() != semantic::SVCoverageOptionKind::Strobe)
+        continue;
+      SmallVector<Operation *> expressions = getChildren(option);
+      std::optional<StringRef> spelling =
+          expressions.size() == 1 ? getConstantSpelling(expressions.front())
+                                  : std::nullopt;
+      if (!spelling) {
+        option.emitError(
+            "type_option.strobe must have a known elaboration-time value");
+        return failure();
+      }
+      FailureOr<ParsedConstant> parsed =
+          parseSVInteger(*spelling, 1, getSemanticLocation(option));
+      if (failed(parsed) || !parsed->unknown.isZero()) {
+        option.emitError(
+            "type_option.strobe must have a known elaboration-time value");
+        return failure();
+      }
+      strobe = !parsed->value.isZero();
+    }
+  }
+  return strobe;
+}
 
 namespace {
 llvm::StringMap<SmallVector<semantic::SVTransparentMemberSymbolOp>>
@@ -1849,39 +1886,10 @@ LogicalResult materializeCovergroupClockingSamplers(
       return failure();
     }
     semantic::SVCovergroupTypeOp covergroup = found->second;
-    bool strobe = false;
-    for (Operation *child : getChildren(covergroup)) {
-      auto body = dyn_cast<semantic::SVCovergroupBodySymbolOp>(child);
-      if (!body)
-        continue;
-      for (Operation *member : getChildren(body)) {
-        auto option = dyn_cast<semantic::SVCoverageOptionOp>(member);
-        if (!option ||
-            option.getOwnerKind() !=
-                semantic::SVCoverageOptionOwnerKind::Covergroup ||
-            option.getScopeKind() !=
-                semantic::SVCoverageOptionScopeKind::Type ||
-            option.getOptionKind() != semantic::SVCoverageOptionKind::Strobe)
-          continue;
-        SmallVector<Operation *> expressions = getChildren(option);
-        std::optional<StringRef> spelling =
-            expressions.size() == 1 ? getConstantSpelling(expressions.front())
-                                    : std::nullopt;
-        if (!spelling) {
-          option.emitError(
-              "type_option.strobe must have a known elaboration-time value");
-          return failure();
-        }
-        FailureOr<ParsedConstant> parsed =
-            parseSVInteger(*spelling, 1, getSemanticLocation(option));
-        if (failed(parsed) || !parsed->unknown.isZero()) {
-          option.emitError(
-              "type_option.strobe must have a known elaboration-time value");
-          return failure();
-        }
-        strobe = !parsed->value.isZero();
-      }
-    }
+    auto sampleTime = samplesAtEndOfSlot(covergroup);
+    if (failed(sampleTime))
+      return failure();
+    bool strobe = *sampleTime;
     Operation *control = nullptr;
     for (Operation *child : getChildren(covergroup))
       if (isa<semantic::SVSignalEventControlOp, semantic::SVEventListControlOp>(

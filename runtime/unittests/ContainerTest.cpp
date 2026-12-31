@@ -3519,6 +3519,7 @@ TEST_F(ManagedValueTest, PostponedStoreReachesAPropertyOfAnOwnObject) {
             TALOS_RT_OK);
   const uint32_t region = context->activeExecRegion;
   context->activeExecRegion = TALOS_RT_REGION_POSTPONED;
+  ManagedReadFrame report(context);
   ASSERT_EQ(talos_rt_v1_object_allocate(lane, &descriptor, &objects[1]),
             TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &roots[1], &objects[1]),
@@ -3528,14 +3529,36 @@ TEST_F(ManagedValueTest, PostponedStoreReachesAPropertyOfAnOwnObject) {
             TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &roots[2], &objects[2]),
             TALOS_RT_OK);
-  EXPECT_TRUE(talos_rt_refers_to_design(context, objects[0], 8, 1));
-  EXPECT_FALSE(talos_rt_refers_to_design(context, objects[1], 8, 1));
-  EXPECT_FALSE(talos_rt_refers_to_design(context, objects[2], 8, 1));
-  // No evaluation of a later time step made them.
-  ++context->schedulerTime;
-  EXPECT_TRUE(talos_rt_refers_to_design(context, objects[1], 8, 1));
-  --context->schedulerTime;
+  constexpr const char *message = "function 'f' changes object property 'x' "
+                                  "of the design during $strobe";
+  auto check = [&](unsigned i) {
+    return talos_rt_v1_check_postponed(context, objects[i], 8, 1, message);
+  };
+  // A null reference marks an unselected owner at a join.
+  EXPECT_EQ(
+      talos_rt_v1_check_postponed(context, nullptr, UINT64_MAX, 0, message),
+      TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_check_postponed(context, nullptr, 0, 0, message),
+            TALOS_RT_INVALID_LIFECYCLE);
+  context->schedulerStatus = TALOS_RT_OK;
+  EXPECT_EQ(check(1), TALOS_RT_OK);
+  EXPECT_EQ(check(2), TALOS_RT_OK);
+  {
+    ManagedReadFrame nested(context);
+    EXPECT_EQ(check(1), TALOS_RT_INVALID_LIFECYCLE);
+    context->schedulerStatus = TALOS_RT_OK;
+    EXPECT_TRUE(talos_rt_refers_to_design(context, objects[2], 8, 1));
+  }
+  EXPECT_EQ(check(1), TALOS_RT_OK);
+  EXPECT_EQ(check(0), TALOS_RT_INVALID_LIFECYCLE);
+  talos_rt_buffer_v1 error{};
+  ASSERT_EQ(talos_rt_v1_last_error(context, &error), TALOS_RT_OK);
+  EXPECT_EQ(std::string(reinterpret_cast<const char *>(error.data), error.size),
+            message);
+  talos_rt_v1_buffer_release(&error);
+  context->schedulerStatus = TALOS_RT_OK;
   context->activeExecRegion = region;
+  EXPECT_EQ(check(0), TALOS_RT_OK);
   for (int index = 2; index >= 0; --index)
     EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &roots[index]), TALOS_RT_OK);
 }
@@ -3587,8 +3610,7 @@ TEST(PostponedChangeTest, PathStoreLeavesAStaticArray) {
     ASSERT_EQ(talos_rt_v1_last_error(context, &message), TALOS_RT_OK);
     EXPECT_EQ(
         std::string(reinterpret_cast<const char *>(message.data), message.size),
-        "this changes an array of the design, which is not allowed in "
-        "the Postponed region");
+        "Postponed evaluation changes an array of the design");
     talos_rt_v1_buffer_release(&message);
     context->schedulerStatus = TALOS_RT_OK;
     context->activeExecRegion = region;

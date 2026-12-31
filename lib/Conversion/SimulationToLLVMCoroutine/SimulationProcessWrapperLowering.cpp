@@ -387,7 +387,7 @@ FailureOr<LLVM::LLVMFuncOp> makeDirectFragmentWrapper(
           operation->getDialect());
       mayTerminate |= isa<
           sim::SimFinishOp, sim::SimStopOp, sim::SimFatalOp,
-          sim::SimProgramExitOp, sim::SimErrorOp,
+          sim::SimProgramExitOp, sim::SimErrorOp, sim::SimCheckPostponedOp,
           sim::SimArgumentRefFrameRetainOp, sim::SimArgumentRefFrameReleaseOp,
           sim::SimPublicationBatchBeginOp, sim::SimPublicationBatchEndOp,
           sim::SimTerminationRequestedOp, sim::SimProgramOwnedOp,

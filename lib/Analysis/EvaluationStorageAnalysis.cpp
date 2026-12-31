@@ -8,7 +8,6 @@
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "llvm/ADT/DenseSet.h"
-#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/TypeSwitch.h"
 
@@ -122,67 +121,6 @@ struct DesignOrigins::Index {
     return *dispatch;
   }
 
-  /// The parts that only the search for the class of an object needs.
-  struct Whole {
-    /// The calls of each function, and those with each virtual signature.
-    llvm::DenseMap<Operation *, SmallVector<Operation *>> calls;
-    llvm::DenseMap<uint64_t, SmallVector<Operation *>> virtualCalls;
-    /// The virtual signatures that each function implements.
-    llvm::DenseMap<Operation *, SmallVector<uint64_t, 1>> signatures;
-    /// Functions that something else can call.
-    llvm::DenseSet<Operation *> open;
-    /// The references to each variable.
-    llvm::DenseMap<uint64_t, SmallVector<Value>> variables;
-    EvaluationStorageAnalysis::Accesses accesses;
-  };
-
-  Whole &getWhole() {
-    if (whole)
-      return *whole;
-    whole.emplace();
-    design.getBody().walk([&](Operation *operation) {
-      if (auto function = dyn_cast<sim::SimFuncOp>(operation)) {
-        for (BlockArgument argument : function.isExternal()
-                                          ? ArrayRef<BlockArgument>()
-                                          : function.getBody().getArguments())
-          if (auto id =
-                  sim::getCapturedDescriptor(function, argument.getArgNumber());
-              id && isa<sim::RefType>(argument.getType()))
-            whole->variables[*id].push_back(argument);
-        return;
-      }
-      if (auto storage = dyn_cast<sim::SimContextStorageOp>(operation)) {
-        whole->variables[storage.getId()].push_back(storage.getResult());
-        return;
-      }
-      if (auto method = dyn_cast<sim::SimClassMethodDeclOp>(operation)) {
-        if (method.getImplementation() && method.getSignatureId())
-          if (Operation *function = symbols.lookup(*method.getImplementation()))
-            whole->signatures[function].push_back(*method.getSignatureId());
-        return;
-      }
-      if (isa<sim::SimCallOp, sim::SimTaskCallOp, sim::SimClassDirectCallOp>(
-              operation)) {
-        whole->calls[getCallee(operation)].push_back(operation);
-        return;
-      }
-      llvm::TypeSwitch<Operation *>(operation)
-          .Case<sim::SimClassVirtualCallOp, sim::SimClassVirtualTaskCallOp>(
-              [&](auto call) {
-                whole->virtualCalls[call.getSignatureId()].push_back(call);
-              })
-          .Default([&](Operation *) { whole->accesses.add(operation); });
-    });
-    if (std::optional<SymbolTable::UseRange> uses =
-            SymbolTable::getSymbolUses(&design.getBody()))
-      for (SymbolTable::SymbolUse use : *uses)
-        if (!isCall(use.getUser()) &&
-            !isa<sim::SimClassMethodDeclOp>(use.getUser()))
-          whole->open.insert(
-              symbols.lookup(use.getSymbolRef().getLeafReference()));
-    return *whole;
-  }
-
   /// The function that a call that names it runs, or null.
   sim::SimFuncOp getCallee(Operation *call) {
     return symbols.lookup<sim::SimFuncOp>(
@@ -195,7 +133,6 @@ struct DesignOrigins::Index {
 
 private:
   std::optional<ClassDispatchAnalysis> dispatch;
-  std::optional<Whole> whole;
 };
 
 DesignOrigins::DesignOrigins(sim::SimDesignOp design) : design(design) {}
@@ -207,9 +144,7 @@ DesignOrigins::Index &DesignOrigins::getIndex() {
   return *index;
 }
 
-/// Follows values back to where they come from. One walk answers either of two
-/// questions: whether only the evaluation can have made what the value holds or
-/// refers to, or which classes the objects have.
+/// Follow the handles in a sampled expression back to their origins.
 struct EvaluationStorageAnalysis::Walk {
   /// What to find out about a value.
   enum class Kind : uint8_t {
@@ -217,32 +152,26 @@ struct EvaluationStorageAnalysis::Walk {
     Handles,
     /// Where the class handles come from in what it refers to.
     Contents,
-    /// Which storage it refers to.
-    Storage,
   };
   struct Item {
     Value value;
     Kind kind;
-    /// Whether the value is one of a run of the evaluation. Other code can call
-    /// the same functions.
-    bool inside;
   };
 
-  Walk(EvaluationStorageAnalysis &analysis, bool findClasses)
-      : analysis(analysis), index(analysis.design.getIndex()),
-        findClasses(findClasses) {}
+  explicit Walk(EvaluationStorageAnalysis &analysis)
+      : analysis(analysis), index(analysis.design.getIndex()) {}
 
-  void push(Value value, Kind kind, bool inside) {
+  void push(Value value, Kind kind) {
     if (kind == Kind::Handles && !holdsHandle(value.getType()))
       return;
-    if (seen.insert({value, 2 * unsigned(kind) + inside}).second)
-      pending.push_back({value, kind, inside});
+    if (seen.insert({value, unsigned(kind)}).second)
+      pending.push_back({value, kind});
   }
 
   /// Returns false if the answer is not known, or if what is found is not of
   /// the evaluation.
   bool run(Value value, Kind kind) {
-    push(value, kind, true);
+    push(value, kind);
     while (!pending.empty())
       if (!visit(pending.pop_back_val()))
         return false;
@@ -257,18 +186,13 @@ struct EvaluationStorageAnalysis::Walk {
       return visitArgument(argument, item);
     Operation *source = storage.getDefiningOp();
     if (auto allocation = dyn_cast<sim::SimRefAllocOp>(source)) {
-      if (item.kind == Kind::Storage)
-        return true;
-      push(allocation.getInitialValue(), Kind::Handles, item.inside);
-      return pushStored(storage, item.inside);
+      push(allocation.getInitialValue(), Kind::Handles);
+      return pushStored(storage);
     }
     if (auto field = dyn_cast<sim::SimClassFieldRefOp>(source)) {
-      if (!findClasses)
-        push(field.getObject(), Kind::Handles, item.inside);
-      return item.kind == Kind::Storage || pushProperty(field.getField());
+      push(field.getObject(), Kind::Handles);
+      return pushProperty(field.getField());
     }
-    if (auto variable = dyn_cast<sim::SimContextStorageOp>(source))
-      return findClasses && pushVariable(variable.getId());
     return false;
   }
 
@@ -284,35 +208,24 @@ struct EvaluationStorageAnalysis::Walk {
                    : Value{};
         if (!incoming)
           return false;
-        push(incoming, item.kind, item.inside);
+        push(incoming, item.kind);
       }
       return true;
     }
     auto function = dyn_cast<sim::SimFuncOp>(block->getParentOp());
     if (!function)
       return false;
-    if (std::optional<uint64_t> id =
-            sim::getCapturedDescriptor(function, number))
-      return findClasses && item.kind == Kind::Contents && pushVariable(*id);
+    if (sim::getCapturedDescriptor(function, number))
+      return false;
     auto pushActual = [&](Operation *call) {
       Value actual = getActual(call, number);
       if (actual)
-        push(actual, item.kind, item.inside);
+        push(actual, item.kind);
       return actual != nullptr;
     };
-    if (item.inside) {
-      ArrayRef<Operation *> calls =
-          analysis.callers.find(function.getOperation())->second;
-      return !calls.empty() && llvm::all_of(calls, pushActual);
-    }
-    DesignOrigins::Index::Whole &whole = index.getWhole();
-    if (whole.open.contains(function) ||
-        !llvm::all_of(whole.calls.lookup(function), pushActual))
-      return false;
-    for (uint64_t signature : whole.signatures.lookup(function))
-      if (!llvm::all_of(whole.virtualCalls.lookup(signature), pushActual))
-        return false;
-    return true;
+    ArrayRef<Operation *> calls =
+        analysis.callers.find(function.getOperation())->second;
+    return !calls.empty() && llvm::all_of(calls, pushActual);
   }
 
   bool visitHandles(Item item) {
@@ -320,115 +233,84 @@ struct EvaluationStorageAnalysis::Walk {
       return visitArgument(argument, item);
     Operation *source = item.value.getDefiningOp();
     if (isCall(source)) {
-      Targets found = item.inside ? analysis.targets.lookup(source)
-                                  : analysis.resolve(source, false);
+      Targets found = analysis.targets.lookup(source);
       if (found.incomplete)
         return false;
       unsigned number = cast<OpResult>(item.value).getResultNumber();
       for (sim::SimFuncOp function : found.functions)
         for (Block &block : function.getBody())
           if (auto result = dyn_cast<sim::SimReturnOp>(block.getTerminator()))
-            push(result->getOperand(number), Kind::Handles, item.inside);
+            push(result->getOperand(number), Kind::Handles);
       return true;
     }
-    if (isa<sim::SimClassAllocOp>(source)) {
-      if (!findClasses)
-        return true;
-      sim::SimClassDeclOp made = index.getDispatch().lookup(
-          cast<sim::ClassHandleType>(item.value.getType()));
-      if (made)
-        classes.insert(made);
-      return made != nullptr;
-    }
-    if (auto copy = dyn_cast<sim::SimClassCopyOp>(source)) {
-      // A copy has the class of its source (8.12).
-      if (findClasses)
-        push(copy.getSource(), Kind::Handles, item.inside);
-      return true;
-    }
-    if (isa<sim::SimContainerCreateOp, sim::SimContainerCreateLikeOp,
+    if (isa<sim::SimClassAllocOp, sim::SimClassCopyOp,
+            sim::SimContainerCreateOp, sim::SimContainerCreateLikeOp,
             sim::SimAssocCreateOp>(source))
       return true;
     if (isa<sim::SimRefLoadOp, sim::SimArgumentRefLoadOp, sim::SimManagedLoadOp,
             sim::SimManagedElementLoadOp>(source)) {
-      push(source->getOperand(0), Kind::Contents, item.inside);
+      push(source->getOperand(0), Kind::Contents);
       return true;
     }
     if (isa<sim::SimContainerReadOp, sim::SimAssocReadOp,
             sim::SimAssocTryReadOp, sim::SimQueuePopOp>(source)) {
-      push(source->getOperand(0), Kind::Handles, item.inside);
-      // Methods and writes change an array in place. An array of the design
-      // counts only in the search for classes, and any code can change it.
-      for (Value element : getAccesses(!findClasses).elements)
-        push(element, Kind::Handles, !findClasses);
+      push(source->getOperand(0), Kind::Handles);
+      for (Value element : analysis.accesses->elements)
+        push(element, Kind::Handles);
       return true;
     }
     if (!isPure(source) &&
         !isa<sim::SimClassCastOp, sim::SimContainerCloneOp>(source))
       return false;
     for (Value operand : source->getOperands())
-      push(operand, Kind::Handles, item.inside);
+      push(operand, Kind::Handles);
     return true;
-  }
-
-  Accesses &getAccesses(bool inside) {
-    return inside ? *analysis.accesses : index.getWhole().accesses;
-  }
-
-  /// Pushes what is stored into any variable with the identity `id`.
-  bool pushVariable(uint64_t id) {
-    return llvm::all_of(
-        index.getWhole().variables.lookup(id),
-        [&](Value reference) { return pushStored(reference, false); });
   }
 
   /// Pushes what is stored into the property `name` of any object. Nothing but
   /// the evaluation stores into the objects that it makes.
   bool pushProperty(StringRef name) {
-    if (!findClasses)
-      for (Value object : analysis.accesses->copied)
-        push(object, Kind::Handles, true);
-    Accesses &used = getAccesses(!findClasses);
-    auto found = used.fields.find(name);
-    return found == used.fields.end() ||
-           llvm::all_of(found->second, [&](Value reference) {
-             return pushStored(reference, !findClasses);
+    for (Value object : analysis.accesses->copied)
+      push(object, Kind::Handles);
+    auto &fields = analysis.accesses->fields;
+    auto found = fields.find(name);
+    return found == fields.end() || llvm::all_of(found->second, [&](Value ref) {
+             return pushStored(ref);
            });
   }
 
   /// Pushes what is stored through `reference` and the references made from it.
   /// Returns false if something else can write there.
-  bool pushStored(Value reference, bool inside) {
+  bool pushStored(Value reference) {
     SmallVector<Value> references;
     auto follow = [&](Value next) {
       if (!ReferenceWriteAnalysis::isBoundFormal(next) &&
-          followed.insert({next, unsigned(inside)}).second)
+          followed.insert(next).second)
         references.push_back(next);
     };
-    if (followed.insert({reference, unsigned(inside)}).second)
+    if (followed.insert(reference).second)
       references.push_back(reference);
     while (!references.empty()) {
       Value next = references.pop_back_val();
       for (OpOperand &use : next.getUses())
-        if (!visitUse(use, inside, follow))
+        if (!visitUse(use, follow))
           return false;
     }
     return true;
   }
 
-  bool visitUse(OpOperand &use, bool inside,
-                llvm::function_ref<void(Value)> follow) {
+  bool visitUse(OpOperand &use, llvm::function_ref<void(Value)> follow) {
     Operation *user = use.getOwner();
     if (isa<sim::SimRefStoreOp, sim::SimArgumentRefStoreOp,
             sim::SimManagedStoreOp, sim::SimManagedElementStoreOp,
             sim::SimNBAEnqueueOp, sim::SimManagedNBAEnqueueOp,
             sim::SimManagedNBAEnqueueMaskedOp,
             sim::SimReferencePathNBAEnqueueOp>(user)) {
-      push(user->getOperand(0), Kind::Handles, inside);
+      push(user->getOperand(0), Kind::Handles);
       return true;
     }
     if (auto copy = dyn_cast<sim::SimRefCopyOp>(user)) {
-      push(copy.getSource(), Kind::Contents, inside);
+      push(copy.getSource(), Kind::Contents);
       return true;
     }
     if (isa<sim::SimRefLoadOp, sim::SimManagedLoadOp,
@@ -444,8 +326,7 @@ struct EvaluationStorageAnalysis::Walk {
       return true;
     }
     if (std::optional<unsigned> formal = getFormal(use)) {
-      Targets found = inside ? analysis.targets.lookup(user)
-                             : analysis.resolve(user, false);
+      Targets found = analysis.targets.lookup(user);
       for (sim::SimFuncOp function : found.functions)
         follow(function.getArgument(*formal));
       return !found.incomplete;
@@ -455,10 +336,9 @@ struct EvaluationStorageAnalysis::Walk {
 
   EvaluationStorageAnalysis &analysis;
   DesignOrigins::Index &index;
-  bool findClasses;
   SmallVector<Item> pending;
-  llvm::DenseSet<std::pair<Value, unsigned>> seen, followed;
-  llvm::SetVector<sim::SimClassDeclOp> classes;
+  llvm::DenseSet<std::pair<Value, unsigned>> seen;
+  llvm::DenseSet<Value> followed;
 };
 
 Value EvaluationStorageAnalysis::getActual(Operation *call, unsigned index) {
@@ -469,7 +349,7 @@ Value EvaluationStorageAnalysis::getActual(Operation *call, unsigned index) {
 }
 
 EvaluationStorageAnalysis::Targets
-EvaluationStorageAnalysis::resolve(Operation *operation, bool narrow) {
+EvaluationStorageAnalysis::resolve(Operation *operation) {
   DesignOrigins::Index &index = design.getIndex();
   Targets result;
   auto add = [&](sim::SimFuncOp function) {
@@ -492,13 +372,6 @@ EvaluationStorageAnalysis::resolve(Operation *operation, bool narrow) {
       else
         add(index.symbols.lookup<sim::SimFuncOp>(*method.getImplementation()));
     };
-    if (narrow)
-      if (auto classes = getClasses(call.getReceiver())) {
-        for (sim::SimClassDeclOp made : *classes)
-          addMethod(index.getDispatch().resolve(made, call.getSlot(),
-                                                call.getSignatureId()));
-        return;
-      }
     for (sim::SimClassMethodDeclOp method :
          index.getDispatch().compatibleImplementations(
              index.getDispatch().lookup(call.getReceiver().getType()),
@@ -512,10 +385,9 @@ EvaluationStorageAnalysis::resolve(Operation *operation, bool narrow) {
   return result;
 }
 
-void EvaluationStorageAnalysis::findCallees(bool narrow) {
-  Callers foundCallers;
-  llvm::DenseMap<Operation *, Targets> foundTargets;
-  auto foundAccesses = std::make_shared<Accesses>();
+EvaluationStorageAnalysis::EvaluationStorageAnalysis(sim::SimFuncOp root,
+                                                     DesignOrigins &design)
+    : design(design) {
   SmallVector<Operation *> calls;
   auto addFunction = [&](sim::SimFuncOp function) {
     function.getBody().walk([&](Operation *operation) {
@@ -523,77 +395,33 @@ void EvaluationStorageAnalysis::findCallees(bool narrow) {
         return WalkResult::skip();
       if (isCall(operation))
         calls.push_back(operation);
-      else
-        foundAccesses->add(operation);
       return WalkResult::advance();
     });
   };
-  foundCallers.insert({root.getOperation(), {}});
+  callers.insert({root.getOperation(), {}});
   addFunction(root);
   for (size_t next = 0; next != calls.size(); ++next) {
     Operation *call = calls[next];
-    Targets found = resolve(call, narrow);
+    Targets found = resolve(call);
     for (sim::SimFuncOp function : found.functions) {
-      auto [entry, inserted] =
-          foundCallers.insert({function.getOperation(), {}});
+      auto [entry, inserted] = callers.insert({function.getOperation(), {}});
       entry->second.push_back(call);
       if (inserted)
         addFunction(function);
     }
-    foundTargets.try_emplace(call, std::move(found));
+    targets.try_emplace(call, std::move(found));
   }
-  callers = std::move(foundCallers);
-  targets = std::move(foundTargets);
-  accesses = std::move(foundAccesses);
-}
-
-EvaluationStorageAnalysis::EvaluationStorageAnalysis(sim::SimFuncOp root,
-                                                     DesignOrigins &design)
-    : root(root), design(design) {
-  findCallees(/*narrow=*/false);
-  // With fewer callers more objects have a known class, and with those there
-  // are fewer callees. Each round starts from callers that cannot be too few.
-  auto countVirtualTargets = [&]() {
-    size_t count = 0;
-    for (const auto &[call, found] : targets)
-      if (isa<sim::SimClassVirtualCallOp, sim::SimClassVirtualTaskCallOp>(call))
-        count += found.functions.size() + found.incomplete;
-    return count;
-  };
-  for (size_t count = countVirtualTargets(), before = 0;
-       count != 0 && count != before;) {
-    before = count;
-    findCallees(/*narrow=*/true);
-    count = countVirtualTargets();
-  }
-}
-
-std::optional<SmallVector<sim::SimClassDeclOp>>
-EvaluationStorageAnalysis::getClasses(Value handle) {
-  Walk walk(*this, /*findClasses=*/true);
-  if (!walk.run(handle, Walk::Kind::Handles))
-    return std::nullopt;
-  return walk.classes.takeVector();
 }
 
 bool EvaluationStorageAnalysis::isPrivateObject(Value handle) {
   assert(isa<sim::ClassHandleType>(handle.getType()));
-  Walk walk(*this, /*findClasses=*/false);
+  if (!accesses) {
+    accesses = std::make_shared<Accesses>();
+    for (auto &[function, calls] : callers)
+      function->walk([&](Operation *op) { accesses->add(op); });
+  }
+  Walk walk(*this);
   return walk.run(handle, Walk::Kind::Handles);
-}
-
-bool EvaluationStorageAnalysis::isPrivate(Value reference) {
-  Value storage = getReferenceRoot(reference);
-  if (storage.getDefiningOp<sim::SimRefAllocOp>())
-    return true;
-  if (storage.getDefiningOp<sim::SimContextStorageOp>())
-    return false;
-  if (auto known = knownPrivate.find(storage); known != knownPrivate.end())
-    return known->second;
-  Walk walk(*this, /*findClasses=*/false);
-  bool result = walk.run(storage, Walk::Kind::Storage);
-  knownPrivate.try_emplace(storage, result);
-  return result;
 }
 
 } // namespace talos::analysis

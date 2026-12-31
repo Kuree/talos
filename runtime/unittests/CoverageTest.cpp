@@ -834,6 +834,23 @@ TEST_F(CoverageRuntimeDesignTest, OptionNBAsKeepCapturedPathsAndStringsRooted) {
   uint64_t bits = 16;
   ASSERT_EQ(capture(0, TALOS_RT_COVERGROUP_OPTION_WEIGHT, UINT32_MAX, 0, false),
             TALOS_RT_OK);
+  // The same option is an int when passed by reference (19.10).
+  talos_rt_object_v1 *member = nullptr;
+  ASSERT_EQ(talos_rt_v1_reference_path_aggregate_element_create(
+                lane, path, 0, 2, nullptr, nullptr, 0, 0, 0, 63, 1, 64, 8, 0,
+                9321, TALOS_RT_ELEMENT_BITS, 0, 4, 4, 32, nullptr, 0, &member),
+            TALOS_RT_OK);
+  talos_rt_gc_root_v1 memberRoot{};
+  ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &memberRoot, &member), TALOS_RT_OK);
+  uint32_t replacement = 23, current = 0, present = 0;
+  EXPECT_EQ(
+      talos_rt_v1_reference_path_store(lane, member, &replacement, nullptr),
+      TALOS_RT_OK);
+  EXPECT_EQ(
+      talos_rt_v1_reference_path_load(member, &current, nullptr, &present),
+      TALOS_RT_OK);
+  EXPECT_EQ(current, replacement);
+  ASSERT_EQ(talos_rt_v1_gc_root_pop(lane, &memberRoot), TALOS_RT_OK);
   ASSERT_EQ(enqueue(&bits, sizeof(bits)), TALOS_RT_OK);
   bits = 3;
   ASSERT_EQ(capture(0, TALOS_RT_COVERGROUP_OPTION_WEIGHT, 15, 0, false),
@@ -887,7 +904,7 @@ TEST_F(CoverageRuntimeDesignTest, OptionNBAsKeepCapturedPathsAndStringsRooted) {
   ASSERT_EQ(talos_rt_v1_covergroup_get_integer_option(
                 context, handle, 0, TALOS_RT_COVERGROUP_OPTION_WEIGHT, &weight),
             TALOS_RT_OK);
-  EXPECT_EQ(weight, 1);
+  EXPECT_EQ(weight, replacement);
   EXPECT_EQ(storage[0], 50);
   ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_covergroup_get_integer_option(
@@ -1633,14 +1650,22 @@ TEST_F(CoverageRuntimeDesignTest, PostponedStopsOnlyItsOwnCovergroup) {
   ASSERT_EQ(talos_rt_v1_last_error(context, &message), TALOS_RT_OK);
   EXPECT_EQ(
       std::string(reinterpret_cast<const char *>(message.data), message.size),
-      "this stops a covergroup of the design, which is not allowed in the "
-      "Postponed region");
+      "Postponed evaluation stops a covergroup of the design");
   talos_rt_v1_buffer_release(&message);
   context->schedulerStatus = TALOS_RT_OK;
-  ASSERT_EQ(createFunctional(context, 10, &own), TALOS_RT_OK);
-  EXPECT_EQ(talos_rt_v1_covergroup_set_enabled(context, own, 0, 0),
-            TALOS_RT_OK);
-  EXPECT_EQ(context->schedulerStatus, TALOS_RT_OK);
+  {
+    ManagedReadFrame report(context);
+    ASSERT_EQ(createFunctional(context, 10, &own), TALOS_RT_OK);
+    EXPECT_EQ(talos_rt_v1_covergroup_set_enabled(context, own, 0, 0),
+              TALOS_RT_OK);
+    EXPECT_EQ(context->schedulerStatus, TALOS_RT_OK);
+  }
+  {
+    ManagedReadFrame next(context);
+    EXPECT_EQ(talos_rt_v1_covergroup_set_enabled(context, own, 0, 1),
+              TALOS_RT_INVALID_LIFECYCLE);
+    context->schedulerStatus = TALOS_RT_OK;
+  }
   context->activeExecRegion = region;
   ASSERT_EQ(sampleFunctional(context, handle, 0, 2), TALOS_RT_OK);
   double percentage = 0.0;

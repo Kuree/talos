@@ -138,7 +138,7 @@ public:
             return;
         }
         if (isa<sim::SimRefLoadOp, sim::SimNetReadOp, sim::SimRefAllocOp,
-                sim::SimStatusCheckOp>(op)) {
+                sim::SimStatusCheckOp, sim::SimCheckPostponedOp>(op)) {
           summary.effects |= Terminate;
           return;
         }

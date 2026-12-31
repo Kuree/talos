@@ -253,14 +253,13 @@ module {
       %argument = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       simulation.ref.store %b to %argument : i8, !simulation.ref<i8>
       %v = simulation.context.storage %ctx[1] : !simulation.ref<i8>
-      // expected-note @below {{it happens here}}
+      // expected-error @below {{changes 'top.v' during $strobe}}
       simulation.ref.store %b to %v : i8, !simulation.ref<i8>
       simulation.return
     }
     simulation.func @strobe(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
         <{code_unit_id = 2 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
       %one = arith.constant 1 : i8
-      // expected-error @below {{this changes 'top.v', which is not allowed in the Postponed region}}
       simulation.call @f(%ctx, %one) : (!simulation.context, i8) -> ()
       simulation.return
     }
@@ -547,7 +546,7 @@ module {
     simulation.func private @mutate(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %v: !simulation.argument_ref<i32> {simulation.capture_kind = 1 : i32})
         <{code_unit_id = 2 : i64, entry_kind = 8 : i32}> {
       %c9 = arith.constant 9 : i32
-      // expected-note @below {{it happens here}}
+      // expected-error @below {{changes 'top.f.k' during $strobe}}
       simulation.argument_ref.store %c9 to %v : i32, !simulation.argument_ref<i32>
       simulation.return
     }
@@ -561,7 +560,6 @@ module {
     }
     simulation.func @strobe(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
         <{code_unit_id = 4 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
-      // expected-error @below {{this changes 'top.f.k', which is not allowed in the Postponed region}}
       simulation.call @bad(%ctx) : (!simulation.context) -> ()
       simulation.return
     }
@@ -726,7 +724,7 @@ module {
     // CHECK: %[[CLONE:.+]] = simulation.container.clone %[[VALUE]]
     // CHECK: %[[COPY:.+]] = simulation.ref.alloc %[[CLONE]]
     // CHECK: %[[OWNER:.+]] = simulation.argument_ref.from_ref %[[COPY]]
-    // CHECK: simulation.call @get(%{{.+}}, %[[OWNER]], %{{.+}})
+    // CHECK: simulation.call @get.__private(%{{.+}}, %[[OWNER]], %{{.+}})
     simulation.func @strobe(%ctx: !ctx {simulation.capture_kind = 0 : i32})
         <{code_unit_id = 2 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
       %key = arith.constant 3 : i32

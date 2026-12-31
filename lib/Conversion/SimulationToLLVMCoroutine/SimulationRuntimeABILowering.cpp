@@ -145,6 +145,7 @@ void declareNativeRuntimeABI(ModuleOp module) {
                                  Entry::NativeOverride,
                                  Entry::NativeDynamicOverride,
                                  Entry::NativeReleaseOverride,
+                                 Entry::CheckPostponed,
                                  Entry::ArgumentRefLoad,
                                  Entry::ArgumentRefStore,
                                  Entry::ArgumentRefStoreMasked,

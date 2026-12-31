@@ -4302,6 +4302,20 @@ def SimContextRuntimeOp : SimOp<"context.runtime", [Pure]> {
   let assemblyFormat = "$execution_context attr-dict `:` type($execution_context)";
 }
 
+def SimCheckPostponedOp : SimOp<"check_postponed", [
+  MemoryEffects<[MemRead<SimHeapResource>, MemWrite<SimProcessResource>]>
+]> {
+  let summary = "stop a Postponed evaluation before it changes the design";
+  let description = [{
+    An absent reference denotes an effect on the design. Otherwise the
+    reference names the actual variable, object property or element to
+    be written. Only the running evaluation may write its own storage
+    (IEEE 1800-2023 4.4.2.9).
+  }];
+  let arguments = (ins StrAttr:$message, Optional<SimArgumentRefType>:$reference);
+  let assemblyFormat = "$message ($reference^ `:` qualified(type($reference)))? attr-dict";
+}
+
 def SimStatusCheckOp : SimOp<"status.check", [
   MemoryEffects<[MemWrite<SimProcessResource>]>
 ]> {

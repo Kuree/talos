@@ -153,6 +153,16 @@ Encoder::encodeManagedReferenceOperation(FunctionPlan &plan,
                                    emitU64Constant(plan, flags)},
                                   {reg(plan, op.getResult())});
   }
+  if (auto op = dyn_cast<sim::SimCheckPostponedOp>(operation)) {
+    std::string message = op.getMessage().str();
+    message.push_back('\0');
+    SmallVector<uint32_t> inputs{
+        emitBytesConstant(plan, llvm::arrayRefFromStringRef(message))};
+    if (Value reference = op.getReference())
+      inputs.push_back(reg(plan, reference));
+    return emitIntrinsicRegisters(plan, TALOS_RT_INTRINSIC_V1_CHECK_POSTPONED,
+                                  inputs, {});
+  }
   if (auto op = dyn_cast<sim::SimArgumentRefStoreOp>(operation)) {
     FailureOr<ManagedValueStorage> storage =
         getManagedValueStorage(op.getValue().getType(), dataLayout);

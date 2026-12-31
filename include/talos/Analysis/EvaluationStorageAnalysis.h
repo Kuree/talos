@@ -53,18 +53,8 @@ public:
       llvm::MapVector<mlir::Operation *, llvm::SmallVector<mlir::Operation *>>;
   const Callers &getCallers() const { return callers; }
 
-  /// Whether `operation` is a call that can run a subroutine without a body.
-  bool callsUnknown(mlir::Operation *operation) const {
-    auto found = targets.find(operation);
-    return found != targets.end() && found->second.incomplete;
-  }
-
   /// The operand of `call` that the callee gets as argument `index`.
   static mlir::Value getActual(mlir::Operation *call, unsigned index);
-
-  /// Whether `reference` refers only to a variable of the evaluation or to a
-  /// property of an object that it made, at every call.
-  bool isPrivate(mlir::Value reference);
 
   /// Whether every object that `handle` can name is made by this evaluation.
   bool isPrivateObject(mlir::Value handle);
@@ -77,18 +67,10 @@ private:
   };
   struct Walk;
 
-  Targets resolve(mlir::Operation *call, bool narrow);
-  void findCallees(bool narrow);
-  /// The classes of the objects that `handle` can hold, or nothing if they are
-  /// not known.
-  std::optional<llvm::SmallVector<sim::SimClassDeclOp>>
-  getClasses(mlir::Value handle);
-
-  sim::SimFuncOp root;
+  Targets resolve(mlir::Operation *call);
   DesignOrigins &design;
   Callers callers;
   llvm::DenseMap<mlir::Operation *, Targets> targets;
-  llvm::DenseMap<mlir::Value, bool> knownPrivate;
   /// The property references and the operations that put values into arrays, in
   /// the functions of the evaluation.
   struct Accesses;

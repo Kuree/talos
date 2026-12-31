@@ -3340,8 +3340,6 @@ struct FunctionalCoverageInstanceState {
   bool generatedName = false;
   bool enabled = true;
   bool strobe = false;
-  // Made in the Postponed region, by the only evaluation that can reach it.
-  bool madePostponed = false;
   uint32_t instanceGoal = 100;
   uint32_t instanceWeight = 1;
   uint64_t groupAtLeast = 1;
@@ -4427,13 +4425,6 @@ struct talos_rt_context {
   // The last end-of-slot evaluation woke a monitor inside a generated loop. The
   // loop then hands the slot to the runtime once to run it.
   bool postponedObserversPending = false;
-  // The identities of the class objects, mailboxes, semaphores and weak
-  // references that were made in the Postponed region of the time step
-  // postponedObjectsTime. The evaluation that made one can change it (IEEE
-  // 1800-2023 4.4.2.9), and no other can reach it: an evaluation leaves its
-  // objects nowhere.
-  std::unordered_set<uint64_t> postponedObjects;
-  uint64_t postponedObjectsTime = 0;
   // Observer results of evaluateNativeComputedWaiters, reused across calls;
   // a nested evaluation uses its own buffers.
   std::vector<uint64_t> observerValueScratch;
@@ -5296,6 +5287,19 @@ struct ManagedReadFrame {
     size_t tokenBegin = 0;
     size_t tokenEnd = 0;
   };
+
+  // The frame also delimits one Postponed evaluation (4.4.2.9). A nested
+  // sample has its own frame even when it runs in the same time slot.
+  // Covergroup handles and heap identities have separate number spaces.
+  struct Objects {
+    std::unordered_set<uint64_t> heap, groups;
+  };
+  std::unique_ptr<Objects> objects;
+  Objects &made() {
+    if (!objects)
+      objects = std::make_unique<Objects>();
+    return *objects;
+  }
 
   explicit ManagedReadFrame(talos_rt_context *context,
                             Reads *observer = nullptr, bool priming = false)

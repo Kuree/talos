@@ -1,7 +1,7 @@
 // RUN: talos-opt %s -talos-sim-private-argument-copies -split-input-file -verify-diagnostics -o /dev/null
 
 // What a $strobe calls cannot write a variable (IEEE 1800-2023 4.4.2.9). The
-// error is at the call and names the variable that the reference refers to.
+// error is at the write and names the variable that the reference refers to.
 
 !ctx = !simulation.context
 module {
@@ -14,7 +14,7 @@ module {
     simulation.func private @add(%ctx: !ctx {simulation.capture_kind = 0 : i32}, %v: !simulation.argument_ref<i32> {simulation.capture_kind = 1 : i32})
         <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
       %one = arith.constant 1 : i32
-      // expected-note @below {{it happens here}}
+      // expected-error @below {{changes 'top.v' during $strobe}}
       simulation.argument_ref.store %one to %v : i32, !simulation.argument_ref<i32>
       simulation.return
     }
@@ -27,7 +27,6 @@ module {
     }
     simulation.func @strobe(%ctx: !ctx {simulation.capture_kind = 0 : i32})
         <{code_unit_id = 3 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
-      // expected-error @below {{this changes 'top.v', which is not allowed in the Postponed region}}
       simulation.call @get(%ctx) : (!ctx) -> ()
       simulation.return
     }
@@ -92,7 +91,7 @@ module {
       %size = arith.constant 0 : i64
       %one = arith.constant 1 : i32
       %v = simulation.context.storage %ctx[1] : !simulation.ref<i32>
-      // expected-error @below {{this changes 'top.v', which is not allowed in the Postponed region}}
+      // expected-error @below {{changes 'top.v' during $strobe}}
       simulation.ref.store %one to %v {simulation.makes_referenced_element} : i32, !simulation.ref<i32>
       %q = simulation.context.storage %ctx[0] : !simulation.ref<!queue>
       %empty = simulation.container.create %size <{
@@ -102,7 +101,7 @@ module {
         element_kind = #simulation.element_kind<bits>,
         trace_kinds = array<i32>, trace_offsets = array<i64>,
         type_id = 1 : i64, value_size = 4 : i64}> : (i64) -> !queue
-      // expected-error @below {{this changes 'top.q', which is not allowed in the Postponed region}}
+      // expected-error @below {{changes 'top.q' during $strobe}}
       simulation.ref.store %empty to %q {simulation.makes_referenced_element} : !queue, !simulation.ref<!queue>
       simulation.return
     }
@@ -127,7 +126,7 @@ module {
           home_region = 16 : i32
         }> {
       %one = arith.constant 1 : i8
-      // expected-error @+1 {{this changes 'top.value', which is not allowed in the Postponed region}}
+      // expected-error @+1 {{changes 'top.value' during $strobe}}
       simulation.ref.store %one to %value : i8, !simulation.ref<i8>
       simulation.return
     }
@@ -150,7 +149,7 @@ module {
           simulation.covergroup_strobe_sample_evaluator
         } {
       %false = arith.constant false
-      // expected-error @below {{this changes a variable or net, which is not allowed in the Postponed region}}
+      // expected-error @below {{changes a variable or net of the design during covergroup sampling}}
       simulation.ref.store %false to %clock : i1, !simulation.ref<i1>
       simulation.return %false : i1
     }
@@ -182,7 +181,7 @@ module {
         <{code_unit_id = 1 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
       %slot = simulation.context.storage %ctx[0] : !simulation.ref<!queue>
       %list = simulation.ref.load %slot : !simulation.ref<!queue> -> !queue
-      // expected-error @below {{this changes 'top.list', which is not allowed in the Postponed region}}
+      // expected-error @below {{changes 'top.list' during $strobe}}
       simulation.container.delete %list : (!queue) -> ()
       simulation.return
     }
@@ -191,7 +190,7 @@ module {
       %key = arith.constant 1 : i32
       %slot = simulation.context.storage %ctx[1] : !simulation.ref<!assoc>
       %map = simulation.ref.load %slot : !simulation.ref<!assoc> -> !assoc
-      // expected-error @below {{this changes 'top.map', which is not allowed in the Postponed region}}
+      // expected-error @below {{changes 'top.map' during $strobe}}
       simulation.assoc.delete %map, %key : (!assoc, i32) -> ()
       simulation.return
     }
@@ -215,7 +214,6 @@ module {
       %one = arith.constant 1 : i32
       %slot = simulation.context.storage %ctx[3] : !simulation.ref<!simulation.semaphore>
       %keys = simulation.ref.load %slot : !simulation.ref<!simulation.semaphore> -> !simulation.semaphore
-      // expected-error @below {{this changes 'top.keys', which is not allowed in the Postponed region}}
       %got = simulation.semaphore.try_get %keys, %one : (!simulation.semaphore, i32) -> i1
       simulation.return
     }
@@ -274,16 +272,14 @@ module {
       %one = arith.constant 1 : i32
       %x = simulation.context.storage %ctx[0] : !simulation.ref<i32>
       %y = simulation.context.storage %ctx[1] : !simulation.ref<i32>
-      // expected-note @below {{it happens here}}
+      // expected-error @below {{changes 'top.x' during $strobe}}
       simulation.ref.store %one to %x : i32, !simulation.ref<i32>
-      // expected-note @below {{it happens here}}
+      // expected-error @below {{changes 'top.y' during $strobe}}
       simulation.ref.store %one to %y : i32, !simulation.ref<i32>
       simulation.return
     }
     simulation.func @strobe(%ctx: !ctx {simulation.capture_kind = 0 : i32})
         <{code_unit_id = 2 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
-      // expected-error @below {{this changes 'top.x', which is not allowed in the Postponed region}}
-      // expected-error @below {{this changes 'top.y', which is not allowed in the Postponed region}}
       simulation.call @set(%ctx) : (!ctx) -> ()
       simulation.call @set(%ctx) : (!ctx) -> ()
       simulation.return
@@ -295,7 +291,7 @@ module {
 
 // The evaluation can write the properties of the class objects that it makes,
 // also in a constructor and through a list. A subroutine that gets both kinds
-// of object is refused, and so is an object of the design in the list.
+// of object needs the actual handle at each write.
 
 !ctx = !simulation.context
 !a = !simulation.class_handle<@A>
@@ -337,14 +333,12 @@ module {
         <{code_unit_id = 2 : i64, entry_kind = 8 : i32}> {
       %one = arith.constant 1 : i32
       %x = simulation.class.field_ref %object[@A_x] : !a -> !x
-      // expected-note @below {{it happens here}}
       simulation.managed.store %one to %x : i32, !x
       simulation.return
     }
     simulation.func @both(%ctx: !ctx {simulation.capture_kind = 0 : i32})
         <{code_unit_id = 4 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
       %own = simulation.class.alloc %ctx : !ctx -> !a
-      // expected-error @below {{this changes 'x', which is not allowed in the Postponed region}}
       simulation.call @set(%ctx, %own) : (!ctx, !a) -> ()
       %a = simulation.context.storage %ctx[0] : !simulation.ref<!a>
       %shared = simulation.ref.load %a : !simulation.ref<!a> -> !a
@@ -361,7 +355,6 @@ module {
       simulation.managed.store %shared to %next : !a, !next
       %loaded = simulation.managed.load %next : !next -> !a
       %x = simulation.class.field_ref %loaded[@A_x] : !a -> !x
-      // expected-error @below {{this changes 'x', which is not allowed in the Postponed region}}
       simulation.managed.store %one to %x : i32, !x
       simulation.return
     }
@@ -370,8 +363,8 @@ module {
 
 // -----
 
-// A virtual call on objects of a known class runs only the methods of that
-// class. A variable that can hold an extended class runs also its methods
+// A virtual call checks the selected implementation when it runs,
+// including a call on an element of a queue
 // (IEEE 1800-2023 8.20).
 
 !ctx = !simulation.context
@@ -401,7 +394,6 @@ module {
         <{code_unit_id = 2 : i64, entry_kind = 8 : i32}> {
       %one = arith.constant 1 : i32
       %x = simulation.class.field_ref %this[@A_x] : !b -> !simulation.managed_ref<i32, @B>
-      // expected-note @below {{it happens here}}
       simulation.managed.store %one to %x : i32, !simulation.managed_ref<i32, @B>
       simulation.return
     }
@@ -433,7 +425,6 @@ module {
         <{code_unit_id = 5 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
       %variable = simulation.context.storage %ctx[1] : !simulation.ref<!a>
       %object = simulation.ref.load %variable : !simulation.ref<!a> -> !a
-      // expected-error @below {{this changes 'x', which is not allowed in the Postponed region}}
       simulation.class.virtual_call %object[@A_get] slot 0 signature_id 7() : (!a) -> ()
       simulation.return
     }
@@ -443,7 +434,6 @@ module {
       %slot = simulation.context.storage %ctx[2] : !simulation.ref<!list>
       %list = simulation.ref.load %slot : !simulation.ref<!list> -> !list
       %object = simulation.container.read %list, %first : (!list, i64) -> !a
-      // expected-error @below {{this changes 'x', which is not allowed in the Postponed region}}
       simulation.class.virtual_call %object[@A_get] slot 0 signature_id 7() : (!a) -> ()
       simulation.return
     }
@@ -452,8 +442,8 @@ module {
 
 // -----
 
-// Each variable that a call passes on gets an error, also if one call passes
-// several.
+// The recursive call changes which actual the formal names. Check the
+// reference when the write runs.
 
 !ctx = !simulation.context
 !ref = !simulation.argument_ref<i32>
@@ -470,7 +460,6 @@ module {
       cf.cond_br %last, ^write, ^again
     ^write:
       %one = arith.constant 1 : i32
-      // expected-note @below {{it happens here}}
       simulation.argument_ref.store %one to %a : i32, !ref
       simulation.return
     ^again:
@@ -484,8 +473,6 @@ module {
       %y = simulation.context.storage %ctx[1] : !simulation.ref<i32>
       %a = simulation.argument_ref.from_ref %x : !simulation.ref<i32> -> !ref
       %b = simulation.argument_ref.from_ref %y : !simulation.ref<i32> -> !ref
-      // expected-error @below {{this changes 'top.x', which is not allowed in the Postponed region}}
-      // expected-error @below {{this changes 'top.y', which is not allowed in the Postponed region}}
       simulation.call @rotate(%ctx, %a, %b, %false) : (!ctx, !ref, !ref, i1) -> ()
       simulation.return
     }
@@ -522,28 +509,23 @@ module {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<!a>
       %object = simulation.ref.load %a : !simulation.ref<!a> -> !a
       %rand = simulation.class.field_ref %object[@A_rand] : !a -> !mode
-      // expected-error @below {{this changes a rand_mode, which is not allowed in the Postponed region}}
       simulation.managed.store %zero to %rand : i64, !mode
       %constraint = simulation.class.field_ref %object[@A_constraint] : !a -> !mode
-      // expected-error @below {{this changes a constraint_mode, which is not allowed in the Postponed region}}
       simulation.managed.store %zero to %constraint : i64, !mode
       %state = simulation.class.field_ref %object[@A_state] : !a -> !mode
-      // expected-error @below {{this changes the state of a random number generator, which is not allowed in the Postponed region}}
       simulation.managed.store %zero to %state : i64, !mode
       %type = simulation.context.storage %ctx[1] : !simulation.ref<i32>
-      // expected-error @below {{this changes 'top.G::type_option', which is not allowed in the Postponed region}}
+      // expected-error @below {{changes 'top.G::type_option' during $strobe}}
       simulation.ref.store %one to %type : i32, !simulation.ref<i32>
       %item = simulation.context.storage %ctx[2] : !simulation.ref<i32>
-      // expected-error @below {{this changes 'top.G::cp::type_option', which is not allowed in the Postponed region}}
+      // expected-error @below {{changes 'top.G::cp::type_option' during $strobe}}
       simulation.ref.store %one to %item : i32, !simulation.ref<i32>
       %g = simulation.context.storage %ctx[3] : !simulation.ref<!group>
       %handle = simulation.ref.load %g : !simulation.ref<!group> -> !group
-      // expected-error @below {{this stops 'top.g', which is not allowed in the Postponed region}}
       simulation.covergroup.stop %ctx, %handle item 0 : !ctx, !group
-      // expected-error @below {{this starts 'top.g', which is not allowed in the Postponed region}}
       simulation.covergroup.start %ctx, %handle item 0 : !ctx, !group
       %shadow = simulation.context.storage %ctx[4] : !simulation.ref<i32>
-      // expected-error @below {{this changes 'top.f.x', which is not allowed in the Postponed region}}
+      // expected-error @below {{changes 'top.f.x' during $strobe}}
       simulation.ref.store %one to %shadow : i32, !simulation.ref<i32>
       simulation.return
     }

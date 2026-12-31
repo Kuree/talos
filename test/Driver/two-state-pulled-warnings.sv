@@ -82,9 +82,9 @@ module top;
   // 10. Task output copy-out and ref argument -> tri1 (1 warning each).
   logic tx = 0, ty = 0;
   tri1 t_out, t_ref;
-  // CHECK: two-state-pulled-warnings.sv":[[#@LINE+1]]:{{[0-9]+}}): warning: with --two-state, a z from 'top.tx' drives this pulled net to 0
+  // CHECK: two-state-pulled-warnings.sv:[[#@LINE+1]]:{{[0-9]+}}: warning: with --two-state, a z from 'top.tx' drives this pulled net to 0
   assign t_out = tx;
-  // CHECK: two-state-pulled-warnings.sv":[[#@LINE+1]]:{{[0-9]+}}): warning: with --two-state, a z from 'top.ty' drives this pulled net to 0
+  // CHECK: two-state-pulled-warnings.sv:[[#@LINE+1]]:{{[0-9]+}}: warning: with --two-state, a z from 'top.ty' drives this pulled net to 0
   assign t_ref = ty;
   task automatic put_out(output logic q); q = 1'bz; endtask
   task automatic put_ref(ref logic q); q = 1'bz; endtask
@@ -93,7 +93,7 @@ module top;
   logic q[$];
   logic qtmp = 0;
   tri1 t_q;
-  // CHECK: two-state-pulled-warnings.sv":[[#@LINE+1]]:{{[0-9]+}}): warning: with --two-state, a z from 'top.qtmp' drives this pulled net to 0
+  // CHECK: two-state-pulled-warnings.sv:[[#@LINE+1]]:{{[0-9]+}}: warning: with --two-state, a z from 'top.qtmp' drives this pulled net to 0
   assign t_q = qtmp;
 
   // 12. User-defined nettype resolution function returning z -> tri1 (1 warning).
@@ -104,7 +104,7 @@ module top;
   custom_z s_user;
   assign s_user = e;
   tri1 t_user;
-  // CHECK: two-state-pulled-warnings.sv":[[#@LINE+1]]:{{[0-9]+}}): warning: with --two-state, a z from 'top.s_user' drives this pulled net to 0
+  // CHECK: two-state-pulled-warnings.sv:[[#@LINE+1]]:{{[0-9]+}}: warning: with --two-state, a z from 'top.s_user' drives this pulled net to 0
   assign t_user = s_user;
 
   // 2-state and non-z operator drivers stay warning-free.

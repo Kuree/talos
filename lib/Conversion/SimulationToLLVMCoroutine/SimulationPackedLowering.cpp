@@ -1241,6 +1241,13 @@ LogicalResult lowerPackedSimulationOperations(
       return inserted ? reserve(entry->second.getValue(), table.getValue())
                       : WalkResult::advance();
     }
+    if (auto check = dyn_cast<sim::SimCheckPostponedOp>(operation)) {
+      StringAttr name = allocateGlobalName("__talos_postponed.", stringOrdinal);
+      native::set<native::StringGlobal>(operation, name);
+      std::string message = check.getMessage().str();
+      message.push_back('\0');
+      return reserve(name.getValue(), message);
+    }
     if (auto literal = dyn_cast<sim::SimStringLiteralOp>(operation)) {
       if (literal.getValue().empty())
         return WalkResult::advance();
@@ -1920,11 +1927,11 @@ LogicalResult lowerPackedSimulationOperations(
         sim::SimCovergroupTypeOptionReferenceOp,
         sim::SimReferencePathAggregateElementOp,
         sim::SimReferencePathAggregateSliceOp, sim::SimArgumentRefFromPathOp,
-        sim::SimArgumentRefLoadOp, sim::SimArgumentRefStoreOp,
-        sim::SimArgumentRefFrameRetainOp, sim::SimArgumentRefFrameReleaseOp,
-        sim::SimClassDirectCallOp, sim::SimClassVirtualCallOp,
-        sim::SimWeakCreateOp, sim::SimWeakGetOp, sim::SimWeakClearOp,
-        sim::SimGCSafepointOp>();
+        sim::SimCheckPostponedOp, sim::SimArgumentRefLoadOp,
+        sim::SimArgumentRefStoreOp, sim::SimArgumentRefFrameRetainOp,
+        sim::SimArgumentRefFrameReleaseOp, sim::SimClassDirectCallOp,
+        sim::SimClassVirtualCallOp, sim::SimWeakCreateOp, sim::SimWeakGetOp,
+        sim::SimWeakClearOp, sim::SimGCSafepointOp>();
     target.addIllegalOp<sim::SimAggregateDefaultOp,
                         sim::SimAggregateConstructOp, sim::SimAggregateSplatOp,
                         sim::SimArrayCompareOp, sim::SimAggregateExtractOp,

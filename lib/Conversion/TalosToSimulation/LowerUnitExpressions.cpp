@@ -5611,6 +5611,47 @@ UnitLowering::lowerMember(semantic::SVMemberAccessExpressionOp op,
     if (*option)
       return **option;
   }
+  // An instance option is a member of an unpacked struct (19.10).
+  // A ref formal must see each update through the live handle (13.5.2).
+  if (lvalue) {
+    auto children = getChildren(op);
+    auto base = children.size() == 1
+                    ? children.front()->getAttrOfType<StringAttr>("member_name")
+                    : StringAttr{};
+    if (base && base.getValue() == "option") {
+      auto captured = captureCovergroupOption(op, location);
+      if (failed(captured))
+        return failure();
+      if (*captured) {
+        auto &field = **captured;
+        auto *ctx = function.getContext();
+        Value context = function.getArgument(0);
+        Value mask = arith::ConstantIntOp::create(builder, location, -1, 64);
+        Value zero = arith::ConstantIntOp::create(builder, location, 0, 64);
+        bool string = isa<sim::StringType>(field.type);
+        Type storage = string ? field.type : builder.getI64Type();
+        Value path = sim::SimCovergroupOptionReferenceOp::create(
+            builder, location, sim::ReferencePathType::get(ctx, storage),
+            context, field.container, field.coverageItemID,
+            field.coverageOption, mask, zero, false);
+        if (string)
+          return path;
+        // An integer option path carries a 64-bit patch. The formal
+        // designates the low 32 bits, the declared int member.
+        auto bits = sim::PackedArrayType::get(ctx, builder.getI1Type(), 63, 0);
+        auto owner = toArgumentReference(path, bits, location);
+        auto desc = describeContainerElement(field.type, location);
+        if (failed(owner) || failed(desc))
+          return failure();
+        return Value(sim::SimReferencePathAggregateSliceOp::create(
+            builder, location, sim::ReferencePathType::get(ctx, field.type),
+            context, *owner, 0, 64, 8, false, desc->typeID, desc->kind,
+            desc->flags, desc->valueSize, desc->alignment, desc->bitWidth,
+            builder.getDenseI64ArrayAttr(desc->traceOffsets),
+            builder.getDenseI32ArrayAttr(desc->traceKinds)));
+      }
+    }
+  }
   if (sim::has<sim::metadata::ClassField>(op) ||
       sim::has<sim::metadata::StaticClassProperty>(op)) {
     if (auto path = matchVirtualInterfaceObject(op)) {

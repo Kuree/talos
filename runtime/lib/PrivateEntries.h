@@ -19,6 +19,11 @@
 extern "C" {
 #endif
 
+talos_rt_status talos_rt_v1_check_postponed(talos_rt_context *context,
+                                            talos_rt_object_v1 *owner,
+                                            uint64_t payload, uint32_t managed,
+                                            const char *message);
+
 // Sorted (key, low, width) triples of 64-bit words. For string keys
 // the first word gives the byte count and the bytes follow the triple,
 // padded to whole words. Flag 1 denotes four states, flag 2 string keys.

@@ -12230,11 +12230,20 @@ static talos_rt_status accessReferenceWindow(
   auto status = snapshotReferencePath(owner, path);
   if (status != TALOS_RT_OK)
     return status;
-  // A part of a covergroup option.
-  if (path.selector == ReferenceSelector::CovergroupOption && store &&
-      path.coverage.fieldWidth == ownerWidth && ownerWidth <= 32 &&
-      !ownerFourState) {
+  // A ref to an int option selects its declared bits in the 64-bit
+  // update path. Read the current value on every access (13.5.2, 19.10).
+  if (path.selector == ReferenceSelector::CovergroupOption &&
+      path.coverage.fieldWidth <= 32 && !ownerFourState &&
+      (ownerWidth == path.coverage.fieldWidth || ownerWidth == 64) &&
+      offset + width <= path.coverage.fieldWidth) {
     uint64_t bits = 0;
+    if (!store) {
+      uint32_t present;
+      status = talos_rt_v1_reference_path_load(owner, &bits, nullptr, &present);
+      return status == TALOS_RT_OK
+                 ? accessPlanes(reinterpret_cast<uint8_t *>(&bits), nullptr)
+                 : status;
+    }
     copyBitRange(reinterpret_cast<uint8_t *>(&bits), offset, value, 0, width);
     path.coverage.mask &= ((uint64_t{1} << width) - 1) << offset;
     return storeCoverageOptionReference(lane, path, &bits);
@@ -13001,8 +13010,11 @@ bool talos_rt_refers_to_design(talos_rt_context *context,
     // No other code sees a change of an element that left its array (13.5.2).
     if (path.detached)
       return false;
-    if (isCovergroupReference(path.selector))
-      return true;
+    if (isCovergroupReference(path.selector)) {
+      auto *frame = context->readFrame;
+      return !frame || !frame->objects ||
+             !frame->objects->groups.count(path.coverage.handle);
+    }
     // A path need not name the variable that holds the array.
     if (!path.watchOwner && path.ownerManaged == 0 &&
         path.ownerPayload == UINT64_MAX)

@@ -77,6 +77,44 @@ UnpackedArgumentReference unpackArgumentReference(OpBuilder &builder,
   return {owner, payload, managed};
 }
 
+class CheckPostponedConversion final
+    : public OpConversionPattern<sim::SimCheckPostponedOp> {
+public:
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(sim::SimCheckPostponedOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto name = native::get<native::StringGlobal>(op);
+    if (!name)
+      return failure();
+    Location loc = op.getLoc();
+    Type ptr = LLVM::LLVMPointerType::get(rewriter.getContext());
+    Value message =
+        LLVM::AddressOfOp::create(rewriter, loc, ptr, name.getValue());
+    Value context = managedContext(rewriter, loc);
+    UnpackedArgumentReference target;
+    if (op.getReference()) {
+      target = unpackArgumentReference(rewriter, loc,
+                                       adaptor.getReference().front());
+    } else {
+      target.owner = llvmConstant(rewriter, loc, rewriter.getI64Type(), 0);
+      target.payload = target.owner;
+      target.managed = llvmConstant(rewriter, loc, rewriter.getI32Type(), 0);
+    }
+    Value owner = managedObjectPointer(rewriter, loc, target.owner);
+    Value status =
+        LLVM::CallOp::create(
+            rewriter, loc, TypeRange{rewriter.getI32Type()},
+            getNativeRuntimeCallee(rewriter.getContext(),
+                                   NativeRuntimeEntry::CheckPostponed),
+            ValueRange{context, owner, target.payload, target.managed, message})
+            .getResult();
+    reportManagedStatus(rewriter, loc, context, status);
+    rewriter.eraseOp(op);
+    return success();
+  }
+};
+
 class VPIFrameBindConversion final
     : public OpConversionPattern<sim::SimVPIFrameBindOp> {
 public:
@@ -1293,7 +1331,8 @@ void populateManagedReferenceToLLVMConversionPatterns(
     const llvm::DataLayout &dataLayout, uint64_t stateBitCount,
     const LocalStorageLowering *locals) {
   MLIRContext *context = patterns.getContext();
-  patterns.add<VPIFrameBindConversion>(converter, context);
+  patterns.add<CheckPostponedConversion, VPIFrameBindConversion>(converter,
+                                                                 context);
   patterns.add<ArgumentRefFromRefConversion, ArgumentRefFromManagedConversion,
                ArgumentRefRetypeConversion, ArgumentRefFromPathConversion>(
       converter, context);

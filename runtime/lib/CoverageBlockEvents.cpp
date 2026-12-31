@@ -162,6 +162,7 @@ evaluateSamplerUnlocked(talos_rt_context *context,
   if (context->nativeStateSpecializationFast)
     *context->nativeStateSpecializationFast = 0;
   {
+    ManagedReadFrame sample(context);
     ContextCallbackUnlock unlock(context);
     TALOS_RT_TRY {
       if (registration.native) {

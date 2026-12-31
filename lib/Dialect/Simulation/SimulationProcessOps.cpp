@@ -2701,10 +2701,26 @@ static bool isNewArray(Value array, Value replaced) {
   llvm::SmallPtrSet<Value, 4> seen;
   while (!pending.empty()) {
     Value value = pending.pop_back_val();
-    if (value == replaced || !seen.insert(value).second ||
-        value.getDefiningOp<SimContainerCreateOp>() ||
-        value.getDefiningOp<SimContainerCreateLikeOp>() ||
-        value.getDefiningOp<SimAssocCreateOp>())
+    if (value == replaced || !seen.insert(value).second)
+      continue;
+    // Only an empty, unmodified container can stand for the null value.
+    // A method can change the contents without changing the SSA value.
+    for (Operation *user : value.getUsers())
+      if (!isa<SimContainerCloneOp, BranchOpInterface>(user) &&
+          !(value == array &&
+            isa<SimRefStoreOp, SimManagedStoreOp, SimArgumentRefStoreOp>(user)))
+        return false;
+    if (auto create = value.getDefiningOp<SimContainerCreateOp>()) {
+      if (!matchPattern(create.getSize(), m_Zero()))
+        return false;
+      continue;
+    }
+    if (auto create = value.getDefiningOp<SimContainerCreateLikeOp>()) {
+      if (!matchPattern(create.getSize(), m_Zero()))
+        return false;
+      continue;
+    }
+    if (value.getDefiningOp<SimAssocCreateOp>())
       continue;
     if (auto copy = value.getDefiningOp<SimContainerCloneOp>()) {
       pending.push_back(copy->getOperand(0));

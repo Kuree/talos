@@ -16,7 +16,7 @@ module {
       cf.br ^next(%cell : !simulation.ref<i1>)
     ^next(%index: !simulation.ref<i1>):
       simulation.ref.store %bit to %index : i1, !simulation.ref<i1>
-      // expected-error @below {{this changes a variable or net, which is not allowed in the Postponed region}}
+      // expected-error @below {{changes a variable or net of the design during $monitor}}
       simulation.ref.store %bit to %external : i1, !simulation.ref<i1>
       simulation.return
     }

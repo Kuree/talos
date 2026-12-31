@@ -3246,6 +3246,19 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
                ? TALOS_RT_OK
                : TALOS_RT_INVALID_HANDLE;
   }
+  case TALOS_RT_INTRINSIC_V1_CHECK_POSTPONED: {
+    talos_rt_object_v1 *owner = nullptr;
+    uint64_t payload = 0;
+    uint32_t managed = 0;
+    auto message = bytes(0);
+    if (!message || !message->size || message->data[message->size - 1] ||
+        (site.inputCount == 2 &&
+         !readArgumentRef(inputRegister(1), owner, payload, managed)))
+      return TALOS_RT_INVALID_BYTECODE;
+    return talos_rt_v1_check_postponed(
+        context, owner, payload, managed,
+        reinterpret_cast<const char *>(message->data));
+  }
   case TALOS_RT_INTRINSIC_V1_ARGUMENT_REF_STORE: {
     talos_rt_object_v1 *owner = nullptr;
     uint64_t payload = 0;

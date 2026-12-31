@@ -434,6 +434,8 @@ TALOS_NATIVE_RUNTIME(
 TALOS_NATIVE_RUNTIME(
     AggregateImportBitstream, talos_rt_v1_aggregate_import_bitstream,
     SIG(I32, Ptr, Ptr, I64, I64, I32, Ptr, Ptr, I64, I64, I32, Ptr, I64), None)
+TALOS_NATIVE_RUNTIME(CheckPostponed, talos_rt_v1_check_postponed,
+                     SIG(I32, Ptr, Ptr, I64, I32, Ptr), None)
 TALOS_NATIVE_RUNTIME(ArgumentRefLoad, talos_rt_v1_argument_ref_load,
                      SIG(I32, Ptr, Ptr, Ptr, I64, Ptr, I64, I32, I64, I64, I32,
                          I32, Ptr, Ptr),

@@ -15,9 +15,9 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
         <{code_unit_id = 1 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
       %one = arith.constant 1 : i8
       %value = simulation.context.storage %ctx[0] : !simulation.ref<i8>
-      // expected-error @below {{this changes 'top.value', which is not allowed in the Postponed region}}
+      // expected-error @below {{changes 'top.value' during $strobe}}
       simulation.ref.store %one to %value : i8, !simulation.ref<i8>
-      // expected-error @below {{this changes 'top.value', which is not allowed in the Postponed region}}
+      // expected-error @below {{changes 'top.value' during $strobe}}
       simulation.ref.store %one to %value {simulation.makes_referenced_element} : i8, !simulation.ref<i8>
       simulation.return
     }

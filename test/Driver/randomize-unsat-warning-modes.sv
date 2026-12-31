@@ -302,53 +302,53 @@ module top;
     $display("de=%0d sz=%0d", ok, de.q.size());
 
     // Unconditionally unsatisfiable cases: every one of these must warn once.
-    // WARN: [[@LINE+1]]:{{[0-9]+}}): warning: these constraints cannot all hold
+    // WARN: [[@LINE+1]]:{{[0-9]+}}: warning: these constraints cannot all hold
     ok = psn.randomize();
     $display("psn=%0d", ok);
 
     ud.u.constraint_mode(0);
-    // WARN: [[@LINE+1]]:{{[0-9]+}}): warning: these constraints cannot all hold
+    // WARN: [[@LINE+1]]:{{[0-9]+}}: warning: these constraints cannot all hold
     ok = ud.randomize();
     $display("ud=%0d", ok);
 
     ib.constraint_mode(0);
-    // WARN: [[@LINE+1]]:{{[0-9]+}}): warning: these constraints cannot all hold
+    // WARN: [[@LINE+1]]:{{[0-9]+}}: warning: these constraints cannot all hold
     ok = ib.randomize() with { x == 1 && x == 2; };
     $display("ib=%0d", ok);
 
     piro.x.rand_mode(0);
-    // WARN: [[@LINE+1]]:{{[0-9]+}}): warning: these constraints cannot all hold
+    // WARN: [[@LINE+1]]:{{[0-9]+}}: warning: these constraints cannot all hold
     ok = piro.randomize();
     $display("piro=%0d", ok);
 
-    // WARN: [[@LINE+1]]:{{[0-9]+}}): warning: these constraints cannot all hold
+    // WARN: [[@LINE+1]]:{{[0-9]+}}: warning: these constraints cannot all hold
     ok = pe.randomize();
     $display("pe=%0d", ok);
 
     esb.e.rand_mode(0);
-    // WARN: [[@LINE+1]]:{{[0-9]+}}): warning: these constraints cannot all hold
+    // WARN: [[@LINE+1]]:{{[0-9]+}}: warning: these constraints cannot all hold
     ok = esb.randomize();
     $display("esb=%0d", ok);
 
     qm = qo.a.constraint_mode();
-    // WARN: [[@LINE+1]]:{{[0-9]+}}): warning: these constraints cannot all hold
+    // WARN: [[@LINE+1]]:{{[0-9]+}}: warning: these constraints cannot all hold
     ok = qo.randomize();
     $display("qo=%0d qm=%0d", ok, qm);
 
     qr = eqo.e.rand_mode();
-    // WARN: [[@LINE+1]]:{{[0-9]+}}): warning: these constraints cannot all hold
+    // WARN: [[@LINE+1]]:{{[0-9]+}}: warning: these constraints cannot all hold
     ok = eqo.randomize();
     $display("eqo=%0d qr=%0d", ok, qr);
 
-    // WARN: [[@LINE+1]]:{{[0-9]+}}): warning: these constraints cannot all hold
+    // WARN: [[@LINE+1]]:{{[0-9]+}}: warning: these constraints cannot all hold
     ok = bab.randomize();
     $display("bab=%0d", ok);
 
-    // WARN: [[@LINE+1]]:{{[0-9]+}}): warning: these constraints cannot all hold
+    // WARN: [[@LINE+1]]:{{[0-9]+}}: warning: these constraints cannot all hold
     ok = pob.randomize();
     $display("pob=%0d", ok);
 
-    // WARN: [[@LINE+1]]:{{[0-9]+}}): warning: these constraints cannot all hold
+    // WARN: [[@LINE+1]]:{{[0-9]+}}: warning: these constraints cannot all hold
     ok = csb.randomize(null);
     $display("csb=%0d", ok);
   end

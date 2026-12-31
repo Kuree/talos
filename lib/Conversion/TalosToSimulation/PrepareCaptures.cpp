@@ -2,6 +2,7 @@
 
 #include "PrepareCaptures.h"
 
+#include "CovergroupSampling.h"
 #include "Detail.h"
 #include "LoopWindows.h"
 #include "PrepareTopology.h"
@@ -3082,9 +3083,9 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
                                semanticSymbols, virtualOverrideEdges);
 
   // What the expressions of covergroups can run (IEEE 1800-2023 19.5), each
-  // with the call in a covergroup that leads to it. A sample runs at any point
-  // of other code, so it neither names the argument of a static function nor
-  // calls a function whose argument other code names.
+  // with the call in a covergroup that leads to it. A block event runs
+  // synchronously and a strobe sample uses private arguments (4.4.2.9).
+  // Other clock expressions can interrupt the caller of a static function.
   llvm::DenseMap<Operation *, Operation *> sampledBy;
   if (!sampledCalls.empty() || !sampledConstructions.empty() ||
       sampledForeignCall) {
@@ -3215,6 +3216,26 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       continue;
     } else if (auto call = sampledBy.find(subroutine);
                call != sampledBy.end()) {
+      auto group =
+          call->second->getParentOfType<semantic::SVCovergroupTypeOp>();
+      if (group &&
+          !call->second->getParentOfType<semantic::SVSignalEventControlOp>()) {
+        bool synchronous = group.getCoverageEventKind() ==
+                           semantic::SVCoverageEventKind::Block;
+        if (group.getCoverageEventKind() ==
+            semantic::SVCoverageEventKind::Clocking) {
+          auto strobe = samplesAtEndOfSlot(group);
+          if (failed(strobe))
+            return failure();
+          synchronous = *strobe;
+        }
+        if (synchronous) {
+          result.sharedFormals.insert(use.formal);
+          if (use.observed)
+            observedFormals.insert(use.formal);
+          continue;
+        }
+      }
       if (refusedFormals.insert(use.formal).second) {
         InFlightDiagnostic diagnostic =
             emitError(getSemanticLocation(call->second))

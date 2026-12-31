@@ -14,7 +14,7 @@ module {
           talos.sv.statement.list <{node_id = 6 : i64}> {
             talos.sv.statement.variable_declaration <{node_id = 7 : i64, referenced_path = "top.f.n", referenced_symbol = @s1.$root::@s3.top::@s4.top::@s5.f::@s7.n}> {}
             talos.sv.statement.expression_statement <{node_id = 8 : i64}> {
-              // expected-note @below {{it happens here}}
+              // expected-error @below {{changes 'top.f.n' during $strobe}}
               talos.sv.expression.assignment <{assignment_kind = 0 : i32, node_id = 9 : i64, semantic_type = !talos.integral<32, true, false, 31 : 0, int>}> attributes {is_signed = true} {
                 talos.sv.expression.named_value <{node_id = 10 : i64, referenced_path = "top.f.n", referenced_symbol = @s1.$root::@s3.top::@s4.top::@s5.f::@s7.n, semantic_type = !talos.integral<32, true, false, 31 : 0, int>}> attributes {is_signed = true} {}
                 talos.sv.expression.integer_literal <{constant_value = "1", is_declared_unsized = true, node_id = 11 : i64, semantic_type = !talos.integral<32, true, false, 31 : 0, int>}> attributes {is_signed = true} {}
@@ -32,7 +32,6 @@ module {
             talos.sv.statement.expression_statement <{node_id = 18 : i64}> {
               talos.sv.expression.call <{argument_count = 2 : i64, callee_name = "$strobe", constraint_restrictions = [], defaulted_arguments = array<i64: 0, 0>, has_inline_constraints = false, has_iterator_expression = false, has_output_arguments = false, has_this_class = false, is_super_class = false, is_system_call = true, node_id = 19 : i64, semantic_type = !talos.void, subroutine_kind = 1 : i32, system_scope_path = "top", system_scope_symbol = @s1.$root::@s3.top::@s4.top}> {
                 talos.sv.expression.string_literal <{constant_value = "%0d", node_id = 20 : i64, semantic_type = !talos.ranged_packed_array<23 : 0 x !talos.integral<1, false, false, 0 : 0, bit>>}> {}
-                // expected-error @below {{this changes 'top.f.n', which is not allowed in the Postponed region}}
                 talos.sv.expression.call <{argument_count = 0 : i64, callee_name = "f", constraint_restrictions = [], defaulted_arguments = array<i64>, has_inline_constraints = false, has_iterator_expression = false, has_output_arguments = false, has_this_class = false, is_super_class = false, is_system_call = false, node_id = 21 : i64, referenced_path = "top.f", referenced_symbol = @s1.$root::@s3.top::@s4.top::@s5.f, semantic_type = !talos.integral<32, true, false, 31 : 0, int>, subroutine_kind = 0 : i32}> attributes {is_signed = true} {}
               }
             }
@@ -57,7 +56,7 @@ module {
           talos.sv.statement.list <{node_id = 6 : i64}> {
             talos.sv.statement.variable_declaration <{node_id = 7 : i64, referenced_path = "top.fa.sa", referenced_symbol = @s1.$root::@s3.top::@s4.top::@s5.fa::@s7.sa}> {}
             talos.sv.statement.expression_statement <{node_id = 8 : i64}> {
-              // expected-note @below {{it happens here}}
+              // expected-error @below {{changes 'top.fa.sa' during $strobe}}
               talos.sv.expression.assignment <{assignment_kind = 0 : i32, node_id = 9 : i64, semantic_type = !talos.integral<32, true, false, 31 : 0, int>}> attributes {is_signed = true} {
                 talos.sv.expression.named_value <{node_id = 10 : i64, referenced_path = "top.fa.sa", referenced_symbol = @s1.$root::@s3.top::@s4.top::@s5.fa::@s7.sa, semantic_type = !talos.integral<32, true, false, 31 : 0, int>}> attributes {is_signed = true} {}
                 talos.sv.expression.integer_literal <{constant_value = "1", is_declared_unsized = true, node_id = 11 : i64, semantic_type = !talos.integral<32, true, false, 31 : 0, int>}> attributes {is_signed = true} {}
@@ -75,7 +74,6 @@ module {
             talos.sv.statement.expression_statement <{node_id = 18 : i64}> {
               talos.sv.expression.call <{argument_count = 2 : i64, callee_name = "$strobe", constraint_restrictions = [], defaulted_arguments = array<i64: 0, 0>, has_inline_constraints = false, has_iterator_expression = false, has_output_arguments = false, has_this_class = false, is_super_class = false, is_system_call = true, node_id = 19 : i64, semantic_type = !talos.void, subroutine_kind = 1 : i32, system_scope_path = "top", system_scope_symbol = @s1.$root::@s3.top::@s4.top}> {
                 talos.sv.expression.string_literal <{constant_value = "%0d", node_id = 20 : i64, semantic_type = !talos.ranged_packed_array<23 : 0 x !talos.integral<1, false, false, 0 : 0, bit>>}> {}
-                // expected-error @below {{this changes 'top.fa.sa', which is not allowed in the Postponed region}}
                 talos.sv.expression.call <{argument_count = 0 : i64, callee_name = "fa", constraint_restrictions = [], defaulted_arguments = array<i64>, has_inline_constraints = false, has_iterator_expression = false, has_output_arguments = false, has_this_class = false, is_super_class = false, is_system_call = false, node_id = 21 : i64, referenced_path = "top.fa", referenced_symbol = @s1.$root::@s3.top::@s4.top::@s5.fa, semantic_type = !talos.integral<32, true, false, 31 : 0, int>, subroutine_kind = 0 : i32}> attributes {is_signed = true} {}
               }
             }

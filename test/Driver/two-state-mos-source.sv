@@ -17,7 +17,7 @@ module top;
   assign (weak0, weak1) a = 1'b1;
   bufif1 (strong0, highz1) g(b, d, en);
   assign (weak0, weak1) b = 1'b1;
-  // WARN: :[[#@LINE+1]]:{{[0-9]+}}): warning: with --two-state, a z from 'top.u' drives this pulled net to 0
+  // WARN: :[[#@LINE+1]]:{{[0-9]+}}: warning: with --two-state, a z from 'top.u' drives this pulled net to 0
   nmos n(c, u, 1'b1);
   pullup(c);
   nmos h(t, en ? 1'b0 : 1'bz, 1'b1);

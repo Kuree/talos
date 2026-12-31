@@ -1,11 +1,11 @@
 // RUN: not talos -O3 -DSTROBE %s -o %t 2>&1 | FileCheck %s --check-prefix=STROBE --implicit-check-not=simulation.
 // RUN: not talos -O0 -DMONITOR %s -o %t 2>&1 | FileCheck %s --check-prefix=MONITOR --implicit-check-not=simulation.
-// RUN: not talos -O3 -DPROPERTY %s -o %t 2>&1 | FileCheck %s --check-prefix=PROPERTY --implicit-check-not=simulation.
+// RUN: talos -O3 -DPROPERTY %s -o %t && not %t 2>&1 | FileCheck %s --check-prefix=PROPERTY --implicit-check-not=simulation.
 // RUN: not talos -O3 -DIMPORT %s -o %t 2>&1 | FileCheck %s --check-prefix=IMPORT --implicit-check-not=simulation.
 
 // No variable can be written in the Postponed region, where $strobe and
 // $monitor call their functions (IEEE 1800-2023 4.4.2.9, 21.2.2, 21.2.3). The
-// error is at the call and names the variable.
+// error is at the write and names the variable.
 module top;
   int total;
   class C;
@@ -16,7 +16,9 @@ module top;
     endfunction
   endclass
   C c = new;
+`ifdef IMPORT
   import "DPI-C" function int probe();
+`endif
   function int step();
     static int k = 10;
     return k;
@@ -34,21 +36,19 @@ module top;
   endfunction
   initial begin
 `ifdef STROBE
-    // STROBE: postponed-changes-variable.sv:[[@LINE+2]]:{{[0-9]+}}: error: this changes 'top.step.k', which is not allowed in the Postponed region
-    // STROBE-NEXT: postponed-changes-variable.sv:25:{{[0-9]+}}: note: it happens here
+    // STROBE: error: {{.*}}function 'add' changes 'top.step.k' during $strobe
     $strobe("%0d", get());
 `endif
 `ifdef MONITOR
-    // MONITOR: postponed-changes-variable.sv:[[@LINE+2]]:{{[0-9]+}}: error: this changes 'top.total', which is not allowed in the Postponed region
-    // MONITOR-NEXT: postponed-changes-variable.sv:32:{{[0-9]+}}: note: it happens here
+    // MONITOR: error: {{.*}}function 'sum' changes 'top.total' during $monitor
     $monitor("%0d", sum());
 `endif
 `ifdef PROPERTY
-    // PROPERTY: postponed-changes-variable.sv:[[@LINE+1]]:{{[0-9]+}}: error: this changes 'count', which is not allowed in the Postponed region
+    // PROPERTY: error: {{.*}}function 'next' changes object property 'count' of the design during $strobe
     $strobe("%0d", c.next());
 `endif
 `ifdef IMPORT
-    // IMPORT: postponed-changes-variable.sv:[[@LINE+1]]:{{[0-9]+}}: error: this calls 'probe', an import that is not pure, which is not allowed in the Postponed region
+    // IMPORT: error: {{.*}}calls impure DPI import 'probe' during $strobe
     $strobe("%0d", probe());
 `endif
   end

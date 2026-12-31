@@ -1658,6 +1658,11 @@ bool validIntrinsic(const Image &image, const Function &function,
            site.outputCount == 1 && argumentRef(input(0)) &&
            twoStateBits(input(1), 64) && twoStateBits(input(2), 64) &&
            twoStateBits(input(3), 64) && managedValue(output(0));
+  case TALOS_RT_INTRINSIC_V1_CHECK_POSTPONED:
+    return signature.flags == 0 && site.outputCount == 0 &&
+           (site.inputCount == 1 ||
+            (site.inputCount == 2 && argumentRef(input(1)))) &&
+           bytes(input(0));
   case TALOS_RT_INTRINSIC_V1_ARGUMENT_REF_STORE:
     return signature.flags == 0 &&
            (site.inputCount == 5 ||

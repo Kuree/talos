@@ -10,19 +10,19 @@
 // What $strobe calls can reach an object of the design through a handle. The
 // change ends the simulation before it is made (IEEE 1800-2023 4.4.2.9).
 // MAILBOX-NOT: after
-// MAILBOX: error: {{.*}}this changes a mailbox of the design, which is not allowed in the Postponed region
+// MAILBOX: error: {{.*}}Postponed evaluation changes a mailbox of the design
 // MAILBOX-NOT: after
 // SEMAPHORE-NOT: after
-// SEMAPHORE: error: {{.*}}this changes a semaphore of the design, which is not allowed in the Postponed region
+// SEMAPHORE: error: {{.*}}Postponed evaluation changes a semaphore of the design
 // SEMAPHORE-NOT: after
 // WEAK-NOT: after
-// WEAK: error: {{.*}}this changes a weak reference of the design, which is not allowed in the Postponed region
+// WEAK: error: {{.*}}Postponed evaluation changes a weak reference of the design
 // WEAK-NOT: after
 // PROCESS-NOT: after
-// PROCESS: error: {{.*}}this controls a process, which is not allowed in the Postponed region
+// PROCESS: error: {{.*}}Postponed evaluation controls a process
 // PROCESS-NOT: after
 // ENTRY-NOT: after
-// ENTRY: error: {{.*}}this changes an array of the design, which is not allowed in the Postponed region
+// ENTRY: error: {{.*}}changes object property 'map' of the design during $strobe
 // ENTRY-NOT: after
 module top;
   class C;

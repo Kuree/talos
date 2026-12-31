@@ -2,14 +2,14 @@
 // RUN: not talos -O0 -DIMPLICIT_STATIC %s -o %t 2>&1 | FileCheck %s --check-prefix=IMPLICIT_STATIC
 // RUN: not talos -O3 -DAUTO_STATIC %s -o %t 2>&1 | FileCheck %s --check-prefix=AUTO_STATIC
 // RUN: not talos -O3 -DPACKAGE %s -o %t 2>&1 | FileCheck %s --check-prefix=PACKAGE
-// RUN: not talos -O3 -DCLASS_STATIC %s -o %t 2>&1 | FileCheck %s --check-prefix=CLASS_STATIC
+// RUN: talos -O3 -DCLASS_STATIC %s -o %t && not %t 2>&1 | FileCheck %s --check-prefix=CLASS_STATIC && not %t +METHOD 2>&1 | FileCheck %s --check-prefix=METHOD
 // RUN: not talos -O3 -DMONITOR_STATIC %s -o %t 2>&1 | FileCheck %s --check-prefix=MONITOR_STATIC
 // RUN: talos -O3 -DALLOWED %s -o %t.o3 && %t.o3 | FileCheck %s --check-prefix=ALLOWED
 // RUN: talos -O3 --execution-tier=bytecode -DALLOWED %s -o %t.bc && %t.bc | FileCheck %s --check-prefix=ALLOWED
 
 // IEEE 1800-2023 4.4.2.9, 6.21, 13.4.1, 13.4.2: writes to static variables of
-// functions, static class properties, and package variables are refused at
-// compile time in the Postponed region, while automatic locals, formal
+// functions, static class properties, and package variables are refused in
+// the Postponed region, while automatic locals, formal
 // arguments, and implicit return variables stay allowed.
 
 package P;
@@ -105,42 +105,33 @@ module top;
 
   initial begin
 `ifdef STATIC_LOCAL
-    // STATIC_LOCAL: [[@LINE+2]]:{{[0-9]+}}): error: this changes 'top.f_static_local.n', which is not allowed in the Postponed region
-    // STATIC_LOCAL-NEXT: note: it happens here
+    // STATIC_LOCAL: error: {{.*}}changes 'top.f_static_local.n' during $strobe
     $strobe("%0d", f_static_local());
-    // STATIC_LOCAL: [[@LINE+2]]:{{[0-9]+}}): error: this changes 'top.f_shadow.x', which is not allowed in the Postponed region
-    // STATIC_LOCAL-NEXT: note: it happens here
+    // STATIC_LOCAL: error: {{.*}}changes 'top.f_shadow.x' during $strobe
     $strobe("%0d", f_shadow(1));
 `endif
 `ifdef IMPLICIT_STATIC
-    // IMPLICIT_STATIC: [[@LINE+2]]:{{[0-9]+}}): error: this changes 'top.f_implicit_static.k', which is not allowed in the Postponed region
-    // IMPLICIT_STATIC-NEXT: note: it happens here
+    // IMPLICIT_STATIC: error: {{.*}}changes 'top.f_implicit_static.k' during $strobe
     $strobe("%0d", f_implicit_static(3));
 `endif
 `ifdef AUTO_STATIC
-    // AUTO_STATIC: [[@LINE+2]]:{{[0-9]+}}): error: this changes 'top.f_auto_static.sa', which is not allowed in the Postponed region
-    // AUTO_STATIC-NEXT: note: it happens here
+    // AUTO_STATIC: error: {{.*}}changes 'top.f_auto_static.sa' during $strobe
     $strobe("%0d", f_auto_static());
 `endif
 `ifdef PACKAGE
-    // PACKAGE: [[@LINE+2]]:{{[0-9]+}}): error: this changes 'P::pv', which is not allowed in the Postponed region
-    // PACKAGE-NEXT: note: it happens here
+    // PACKAGE: error: {{.*}}changes 'P::pv' during $strobe
     $strobe("%0d", P::bump_pkg());
-    // PACKAGE: [[@LINE+2]]:{{[0-9]+}}): error: this changes 'P::bump_local.pn', which is not allowed in the Postponed region
-    // PACKAGE-NEXT: note: it happens here
+    // PACKAGE: error: {{.*}}changes 'P::bump_local.pn' during $strobe
     $strobe("%0d", P::bump_local());
 `endif
 `ifdef CLASS_STATIC
-    // CLASS_STATIC: [[@LINE+2]]:{{[0-9]+}}): error: this changes 'C::cs', which is not allowed in the Postponed region
-    // CLASS_STATIC-NEXT: note: it happens here
-    $strobe("%0d", f_class_static());
-    // CLASS_STATIC: [[@LINE+2]]:{{[0-9]+}}): error: this changes 'C::bump_method_local.m', which is not allowed in the Postponed region
-    // CLASS_STATIC-NEXT: note: it happens here
-    $strobe("%0d", f_class_method_local());
+    // CLASS_STATIC: error: {{.*}}changes 'C::cs' during $strobe
+    if (!$test$plusargs("METHOD")) $strobe("%0d", f_class_static());
+    // METHOD: error: {{.*}}changes 'C::bump_method_local.m' during $strobe
+    else $strobe("%0d", f_class_method_local());
 `endif
 `ifdef MONITOR_STATIC
-    // MONITOR_STATIC: [[@LINE+2]]:{{[0-9]+}}): error: this changes 'top.f_static_local.n', which is not allowed in the Postponed region
-    // MONITOR_STATIC-NEXT: note: it happens here
+    // MONITOR_STATIC: error: {{.*}}changes 'top.f_static_local.n' during $monitor
     $monitor("%0d", f_static_local());
 `endif
 `ifdef ALLOWED
