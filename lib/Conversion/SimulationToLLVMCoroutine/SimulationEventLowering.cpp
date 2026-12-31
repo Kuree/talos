@@ -395,7 +395,8 @@ public:
     if (entry != NativeRuntimeEntry::CoverageWatch)
       arguments.push_back(input.front());
     if (entry == NativeRuntimeEntry::ElementWatch) {
-      for (int64_t value : *op.getElement())
+      ArrayRef<int64_t> watched = *op.getElement();
+      for (int64_t value : watched)
         arguments.push_back(LLVM::ConstantOp::create(
             rewriter, op.getLoc(), rewriter.getI64Type(),
             rewriter.getI64IntegerAttr(value)));
