@@ -1,3 +1,4 @@
+// REQUIRES: native-elf
 // RUN: %target_clang -fPIC -shared -nostdlib %S/Inputs/vpi-put-module-path-net.c -I%resource_dir/include -o %t.so
 // RUN: talos --vpi=full -O1 %s %t.so -o %t.native
 // RUN: %t.native | FileCheck %s --match-full-lines

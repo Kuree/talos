@@ -1,3 +1,4 @@
+// REQUIRES: native-elf
 // RUN: %target_clang -fPIC -shared -nostdlib %S/Inputs/vpi-put-unrelated-switch-path.c -I%resource_dir/include -o %t.so
 // RUN: talos --vpi=full -O0 %s %t.so -o %t.o0
 // RUN: %t.o0 | FileCheck %s --match-full-lines
