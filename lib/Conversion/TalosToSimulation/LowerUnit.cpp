@@ -5811,6 +5811,10 @@ FailureOr<Value> UnitLowering::lowerExpression(Operation *op, bool lvalue) {
         << "empty expression placeholder has no resolved value";
     return failure();
   }
+  if (auto value = dyn_cast<semantic::SVHighZValueExpressionOp>(op))
+    return lowerHighZValue(value);
+  if (auto read = dyn_cast<semantic::SVHighZReferenceExpressionOp>(op))
+    return lowerHighZReference(read);
   if (isa<semantic::SVUnboundedLiteralOp>(op)) {
     if (unboundedPlaceholder)
       return unboundedPlaceholder;
@@ -7127,372 +7131,28 @@ UnitLowering::lowerPrimitive(StringRef name, ArrayRef<Operation *> operations,
     if (strengthDriverLvalues.empty())
       return emitError(location)
              << "conditional primitive has no polarity-specific drivers";
-    auto selectStrengthBank = [&](unsigned bank) {
-      for (auto &entry : strengthDriverLvalues) {
-        if (!entry.second[bank])
-          return false;
-        lvalues[entry.first()] = entry.second[bank];
-      }
-      for (auto &entry : strengthNodeLvalues) {
-        if (!entry.second[bank])
-          return false;
-        nodeLvalues[entry.first] = entry.second[bank];
-      }
-      return true;
-    };
-    auto delays = sim::get<sim::metadata::PropagationDelays>(function);
-    bool hasMaskedStrengthPaths =
-        timingPathMaskedPlan || !timingPathMaskedPlans.empty();
-    if (hasMaskedStrengthPaths) {
-      auto codeUnitID = function->getAttrOfType<IntegerAttr>("code_unit_id");
-      if (!codeUnitID)
-        return function.emitError(
-            "strength-pair path has no stable code unit identity");
-      for (Operation *output : outputs) {
-        Operation *driverNode = output;
-        while (
-            isa_and_nonnull<semantic::SVElementSelectExpressionOp,
-                            semantic::SVRangeSelectExpressionOp,
-                            semantic::SVMemberAccessExpressionOp>(driverNode)) {
-          SmallVector<Operation *> children = getChildren(driverNode);
-          if (children.empty())
-            break;
-          driverNode = children.front();
-        }
-        TimingPathMaskedPlan *plan = nullptr;
-        if (auto nodeID =
-                driverNode ? driverNode->getAttrOfType<IntegerAttr>("node_id")
-                           : IntegerAttr{}) {
-          uint64_t id = nodeID.getValue().getZExtValue();
-          if (auto found = timingPathMaskedPlans.find(id);
-              found != timingPathMaskedPlans.end()) {
-            plan = &found->second;
-            usedTimingPathMaskedPlans.insert(id);
-          }
-        }
-        if (!plan && timingPathMaskedPlan)
-          plan = &*timingPathMaskedPlan;
-        if (!plan)
-          return emitError(getSemanticLocation(output))
-                 << "conditional primitive output has no masked path plan";
-        if (plan->groups.empty() || plan->groups.size() > UINT32_MAX ||
-            nextInertialDriveComponent > UINT32_MAX)
-          return function.emitError("invalid strength-pair path group batch");
-        if (!selectStrengthBank(0))
-          return emitError(location)
-                 << "conditional primitive has an incomplete driver bank";
-        FailureOr<CapturedLValue> low = captureLValue(output, location);
-        if (!selectStrengthBank(1))
-          return emitError(location)
-                 << "conditional primitive has an incomplete driver bank";
-        FailureOr<CapturedLValue> high = captureLValue(output, location);
-        if (failed(low) || failed(high) ||
-            low->kind != CapturedLValue::Kind::Reference ||
-            high->kind != CapturedLValue::Kind::Reference ||
-            !isa<sim::DriverType>(low->reference.getType()) ||
-            !isa<sim::DriverType>(high->reference.getType()))
-          return emitError(getSemanticLocation(output))
-                 << "conditional primitive path output is not a paired "
-                    "first-class driver";
-        FailureOr<Value> lowValue =
-            convert((*strengthResults)[0], low->type, false, location,
-                    isSignedNode(low->semanticNode));
-        FailureOr<Value> highValue =
-            convert((*strengthResults)[1], high->type, false, location,
-                    isSignedNode(high->semanticNode));
-        if (failed(lowValue) || failed(highValue))
+    if (schedulesDrives()) {
+      std::optional<std::array<Value, 3>> driveDelays;
+      if (!timingPathMaskedPlan && timingPathMaskedPlans.empty()) {
+        FailureOr<std::array<Value, 3>> lowered = lowerDriveDelays(location);
+        if (failed(lowered))
           return failure();
-        std::optional<unsigned> width = sim::getPackedWidth(low->type);
-        auto maskType = dyn_cast<IntegerType>(plan->coverageMask.getType());
-        if (!width || !maskType || maskType.getWidth() != *width)
-          return function.emitError("invalid strength-pair path mask width");
-        auto logicType = sim::LogicType::get(function.getContext(), *width);
-        auto toLogic = [&](Value value) -> FailureOr<Value> {
-          if (!isa<IntegerType, sim::LogicType>(value.getType())) {
-            FailureOr<Value> scalar = toPackedScalar(value, location);
-            if (failed(scalar))
-              return failure();
-            value = *scalar;
-          }
-          if (isa<sim::LogicType>(value.getType()))
-            return value;
-          return Value(sim::SimLogicFromBitsOp::create(builder, location,
-                                                       logicType, value));
-        };
-        FailureOr<Value> previousLow = toLogic(sim::SimDriverReadOp::create(
-            builder, location, low->type, low->reference));
-        FailureOr<Value> previousHigh = toLogic(sim::SimDriverReadOp::create(
-            builder, location, high->type, high->reference));
-        Value nextLogic = result;
-        if (failed(previousLow) || failed(previousHigh))
-          return function.emitError(
-              "strength-pair path values are not packed logic");
-        APInt zeroBits = APInt::getZero(*width);
-        APInt oneBits = APInt::getAllOnes(*width);
-        auto logicConstant = [&](const APInt &value, const APInt &unknown) {
-          return Value(sim::SimLogicConstantOp::create(
-              builder, location, logicType,
-              builder.getIntegerAttr(maskType, value),
-              builder.getIntegerAttr(maskType, unknown)));
-        };
-        Value zeroLogic = logicConstant(zeroBits, zeroBits);
-        Value oneLogic = logicConstant(oneBits, zeroBits);
-        Value xLogic = logicConstant(zeroBits, oneBits);
-        Value zLogic = logicConstant(oneBits, oneBits);
-        Value onesMask = arith::ConstantOp::create(
-            builder, location, maskType,
-            builder.getIntegerAttr(maskType, oneBits));
-        Value zeroMask = arith::ConstantOp::create(
-            builder, location, maskType,
-            builder.getIntegerAttr(maskType, zeroBits));
-        auto packPulseTransitions = [&](const std::array<Value, 12> &masks) {
-          IntegerType packedType = builder.getIntegerType(*width * 12);
-          if (llvm::all_equal(masks)) {
-            APInt replicate = APInt::getZero(packedType.getWidth());
-            for (unsigned transition = 0; transition != 12; ++transition)
-              replicate.setBit(transition * *width);
-            Value extended = arith::ExtUIOp::create(builder, location,
-                                                    packedType, masks.front());
-            Value factor = arith::ConstantOp::create(
-                builder, location, packedType,
-                builder.getIntegerAttr(packedType, replicate));
-            return Value(
-                arith::MulIOp::create(builder, location, extended, factor));
-          }
-          Value packed =
-              arith::ConstantOp::create(builder, location, packedType,
-                                        builder.getIntegerAttr(packedType, 0));
-          for (auto [transition, mask] : llvm::enumerate(masks)) {
-            Value extended =
-                arith::ExtUIOp::create(builder, location, packedType, mask);
-            if (transition != 0) {
-              Value shift = arith::ConstantOp::create(
-                  builder, location, packedType,
-                  builder.getIntegerAttr(packedType, transition * *width));
-              extended =
-                  arith::ShLIOp::create(builder, location, extended, shift);
-            }
-            packed = arith::OrIOp::create(builder, location, packed, extended);
-          }
-          return packed;
-        };
-        auto equalMask = [&](Value value, Value constant) {
-          Value difference = sim::SimLogicCaseDifferenceMaskOp::create(
-              builder, location, maskType, value, constant);
-          return Value(
-              arith::XOrIOp::create(builder, location, difference, onesMask));
-        };
-        Value lowOff = integerBanks ? oneLogic : zLogic;
-        Value highOff = integerBanks ? zeroLogic : zLogic;
-        Value previousZero = arith::AndIOp::create(
-            builder, location, equalMask(*previousLow, zeroLogic),
-            equalMask(*previousHigh, highOff));
-        Value previousOne = arith::AndIOp::create(
-            builder, location, equalMask(*previousLow, lowOff),
-            equalMask(*previousHigh, oneLogic));
-        Value previousZ = arith::AndIOp::create(
-            builder, location, equalMask(*previousLow, lowOff),
-            equalMask(*previousHigh, highOff));
-        // IEEE 1800-2017 28.12.2 defines the L/H strength-pair encoding, and
-        // 30.5.1/30.5.2 select module-path delays from the complete 0/1/X/Z
-        // transition. Reconstruct Z explicitly; treating a released driver as
-        // X would select the wrong member of a 6- or 12-delay declaration.
-        Value previousLogical = sim::SimLogicMuxOp::create(
-            builder, location, logicType,
-            sim::SimLogicFromBitsOp::create(builder, location, logicType,
-                                            previousOne),
-            oneLogic, xLogic);
-        previousLogical = sim::SimLogicMuxOp::create(
-            builder, location, logicType,
-            sim::SimLogicFromBitsOp::create(builder, location, logicType,
-                                            previousZ),
-            zLogic, previousLogical);
-        previousLogical = sim::SimLogicMuxOp::create(
-            builder, location, logicType,
-            sim::SimLogicFromBitsOp::create(builder, location, logicType,
-                                            previousZero),
-            zeroLogic, previousLogical);
-
-        std::array<Value, 12> transitions;
-        Value consumed = zeroMask;
-        if (plan->transitionIndependent) {
-          Value difference = sim::SimLogicCaseDifferenceMaskOp::create(
-              builder, location, maskType, previousLogical, nextLogic);
-          consumed = difference;
-          transitions.fill(difference);
-        } else {
-          std::array<Value, 4> oldSymbols;
-          std::array<Value, 4> newSymbols;
-          for (unsigned symbol = 0; symbol != 4; ++symbol) {
-            Value constant = symbol == 0   ? zeroLogic
-                             : symbol == 1 ? oneLogic
-                             : symbol == 2 ? xLogic
-                                           : zLogic;
-            oldSymbols[symbol] = equalMask(previousLogical, constant);
-            newSymbols[symbol] = equalMask(nextLogic, constant);
-          }
-          constexpr std::array<unsigned, 12> from = {0, 1, 0, 3, 1, 3,
-                                                     0, 2, 1, 2, 2, 3};
-          constexpr std::array<unsigned, 12> to = {1, 0, 3, 1, 3, 0,
-                                                   2, 1, 2, 0, 3, 2};
-          for (unsigned index = 0; index != transitions.size(); ++index) {
-            transitions[index] = arith::AndIOp::create(builder, location,
-                                                       oldSymbols[from[index]],
-                                                       newSymbols[to[index]]);
-            consumed = arith::OrIOp::create(builder, location, consumed,
-                                            transitions[index]);
-          }
-        }
-        if (!plan->edgePending.empty()) {
-          // IEEE 1800-2017 28.12.2 permits the L/H range to change while the
-          // resolved primitive value remains X. Under 30.4.3 that destination
-          // evaluation still consumes its sampled source-edge qualification;
-          // retain it only where the two-bank contribution did not change.
-          auto lowBits = toLogic(*lowValue);
-          auto highBits = toLogic(*highValue);
-          if (failed(lowBits) || failed(highBits))
+        driveDelays = *lowered;
+      }
+      for (Operation *output : outputs) {
+        std::array<CapturedLValue, 2> targets;
+        for (unsigned bank = 0; bank != 2; ++bank) {
+          if (!selectStrengthBank(bank))
+            return emitError(location)
+                   << "conditional primitive has an incomplete driver bank";
+          FailureOr<CapturedLValue> target = captureLValue(output, location);
+          if (failed(target))
             return failure();
-          Value bankDifference = arith::OrIOp::create(
-              builder, location,
-              sim::SimLogicCaseDifferenceMaskOp::create(
-                  builder, location, maskType, *previousLow, *lowBits),
-              sim::SimLogicCaseDifferenceMaskOp::create(
-                  builder, location, maskType, *previousHigh, *highBits));
-          bankDifference = arith::AndIOp::create(
-              builder, location, bankDifference, plan->coverageMask);
-          consumed =
-              arith::OrIOp::create(builder, location, consumed, bankDifference);
-          Value retained =
-              arith::XOrIOp::create(builder, location, consumed, onesMask);
-          for (Value pendingRef : plan->edgePending) {
-            Value pending = sim::SimRefLoadOp::create(builder, location,
-                                                      maskType, pendingRef);
-            pending =
-                arith::AndIOp::create(builder, location, pending, retained);
-            sim::SimRefStoreOp::create(builder, location, pending, pendingRef);
-          }
+          targets[bank] = std::move(*target);
         }
-        uint32_t component =
-            static_cast<uint32_t>(nextInertialDriveComponent++);
-        uint32_t groupCount = static_cast<uint32_t>(plan->groups.size());
-        recordImplicitWrite(low->reference);
-        recordImplicitWrite(high->reference);
-        for (auto [groupIndex, group] : llvm::enumerate(plan->groups)) {
-          std::array<Value, 3> runtimeMasks{zeroMask, zeroMask, zeroMask};
-          auto add = [&, &group = group](unsigned bank, unsigned transition) {
-            Value selected = arith::AndIOp::create(builder, location,
-                                                   group.masks[transition],
-                                                   transitions[transition]);
-            runtimeMasks[bank] = arith::OrIOp::create(
-                builder, location, runtimeMasks[bank], selected);
-          };
-          for (unsigned transition : {0u, 3u, 7u})
-            add(0, transition);
-          for (unsigned transition : {1u, 5u, 9u})
-            add(1, transition);
-          for (unsigned transition : {2u, 4u, 10u})
-            add(2, transition);
-          for (unsigned transition : {6u, 8u, 11u})
-            add(0, transition);
-          Value pulseTransitions = group.pulseControlled
-                                       ? packPulseTransitions(group.masks)
-                                       : Value{};
-          sim::SimDriverDriveInertialPathStrengthPairOp::create(
-              builder, location, low->reference, *lowValue, high->reference,
-              *highValue, nextLogic, plan->coverageMask, runtimeMasks[0],
-              runtimeMasks[1], runtimeMasks[2], pulseTransitions, group.delay,
-              group.delay, group.delay, codeUnitID,
-              builder.getI32IntegerAttr(component),
-              builder.getI32IntegerAttr(static_cast<uint32_t>(groupIndex)),
-              builder.getI32IntegerAttr(groupCount),
-              builder.getI64IntegerAttr(
-                  group.pulseControlled ? group.pulseReject : -1),
-              builder.getI64IntegerAttr(group.pulseControlled ? group.pulseError
-                                                              : -1),
-              builder.getBoolAttr(group.pulseControlled && group.pulseOnDetect),
-              builder.getBoolAttr(group.pulseControlled &&
-                                  group.pulseShowCancelled));
-        }
-      }
-      return success();
-    }
-    if (delays || timingPathDelays || runtimePropagationControl) {
-      if (delays && (delays.empty() || delays.size() > 3))
-        return function.emitError("invalid frozen propagation delays");
-      auto timeConstant = [&](int64_t ticks) {
-        return sim::SimTimeConstantOp::create(
-            builder, location, sim::TimeType::get(function.getContext()),
-            builder.getI64IntegerAttr(ticks));
-      };
-      auto codeUnitID = function->getAttrOfType<IntegerAttr>("code_unit_id");
-      if (!codeUnitID)
-        return function.emitError(
-            "delayed drive has no stable code unit identity");
-      Value riseDelay;
-      Value fallDelay;
-      Value turnoffDelay;
-      auto delayCells = sim::get<sim::metadata::VpiDelayCells>(function);
-      if (!delayCells)
-        delayCells = sim::get<sim::metadata::SdfDelayCells>(function);
-      if (timingPathDelays) {
-        riseDelay = (*timingPathDelays)[0];
-        fallDelay = (*timingPathDelays)[1];
-        turnoffDelay = (*timingPathDelays)[2];
-      } else if (runtimePropagationControl) {
-        auto dynamic = lowerRuntimePropagationDelays();
-        if (failed(dynamic))
+        if (failed(driveStrengthPair(targets, *strengthResults, result,
+                                     driveDelays, location)))
           return failure();
-        std::tie(riseDelay, fallDelay, turnoffDelay) =
-            std::tuple((*dynamic)[0], (*dynamic)[1], (*dynamic)[2]);
-      } else if (delayCells) {
-        // Load the delays that runtime SDF or VPI can replace.
-        auto loaded = loadPropagationDelayCells(delayCells, location);
-        if (failed(loaded))
-          return failure();
-        std::tie(riseDelay, fallDelay, turnoffDelay) =
-            std::tuple((*loaded)[0], (*loaded)[1], (*loaded)[2]);
-      } else {
-        auto [rise, fall, turnoff] = timing::expandGateDelays(
-            delays.asArrayRef().data(), delays.size());
-        riseDelay = timeConstant(rise);
-        fallDelay = timeConstant(fall);
-        turnoffDelay = timeConstant(turnoff);
-      }
-      for (Operation *output : outputs) {
-        if (!selectStrengthBank(0))
-          return emitError(location)
-                 << "conditional primitive has an incomplete driver bank";
-        FailureOr<CapturedLValue> low = captureLValue(output, location);
-        if (!selectStrengthBank(1))
-          return emitError(location)
-                 << "conditional primitive has an incomplete driver bank";
-        FailureOr<CapturedLValue> high = captureLValue(output, location);
-        if (failed(low) || failed(high))
-          return failure();
-        if (low->kind != CapturedLValue::Kind::Reference ||
-            high->kind != CapturedLValue::Kind::Reference ||
-            !isa<sim::DriverType>(low->reference.getType()) ||
-            !isa<sim::DriverType>(high->reference.getType()))
-          return emitError(getSemanticLocation(output))
-                 << "delayed conditional primitive output is not a "
-                    "first-class net driver";
-        FailureOr<Value> lowValue =
-            convert((*strengthResults)[0], low->type, false, location,
-                    isSignedNode(low->semanticNode));
-        FailureOr<Value> highValue =
-            convert((*strengthResults)[1], high->type, false, location,
-                    isSignedNode(high->semanticNode));
-        if (failed(lowValue) || failed(highValue))
-          return failure();
-        if (nextInertialDriveComponent > UINT32_MAX)
-          return function.emitError("too many delayed drive sites");
-        recordImplicitWrite(low->reference);
-        recordImplicitWrite(high->reference);
-        sim::SimDriverDriveInertialStrengthPairOp::create(
-            builder, location, low->reference, *lowValue, high->reference,
-            *highValue, result, riseDelay, fallDelay, turnoffDelay, codeUnitID,
-            builder.getI32IntegerAttr(
-                static_cast<uint32_t>(nextInertialDriveComponent++)));
       }
       return success();
     }
@@ -7524,6 +7184,522 @@ UnitLowering::lowerPrimitive(StringRef name, ArrayRef<Operation *> operations,
     if (failed(writeGateOutput(output, *converted, std::nullopt)))
       return failure();
   return success();
+}
+
+bool UnitLowering::selectStrengthBank(unsigned bank) {
+  for (auto &entry : strengthDriverLvalues) {
+    if (!entry.second[bank])
+      return false;
+    lvalues[entry.first()] = entry.second[bank];
+  }
+  for (auto &entry : strengthNodeLvalues) {
+    if (!entry.second[bank])
+      return false;
+    nodeLvalues[entry.first] = entry.second[bank];
+  }
+  return !strengthDriverLvalues.empty();
+}
+
+bool UnitLowering::schedulesDrives() {
+  return timingPathMaskedPlan || !timingPathMaskedPlans.empty() ||
+         timingPathDelays || runtimePropagationControl ||
+         sim::has<sim::metadata::PropagationDelays>(function);
+}
+
+FailureOr<std::array<Value, 3>>
+UnitLowering::lowerDriveDelays(Location location) {
+  auto delays = sim::get<sim::metadata::PropagationDelays>(function);
+  if (delays && (delays.empty() || delays.size() > 3))
+    return function.emitError("invalid frozen propagation delays");
+  auto timeConstant = [&](int64_t ticks) {
+    return sim::SimTimeConstantOp::create(
+        builder, location, sim::TimeType::get(function.getContext()),
+        builder.getI64IntegerAttr(ticks));
+  };
+  auto codeUnitID = function->getAttrOfType<IntegerAttr>("code_unit_id");
+  if (!codeUnitID)
+    return function.emitError("delayed drive has no stable code unit identity");
+  Value riseDelay;
+  Value fallDelay;
+  Value turnoffDelay;
+  auto delayCells = sim::get<sim::metadata::VpiDelayCells>(function);
+  if (!delayCells)
+    delayCells = sim::get<sim::metadata::SdfDelayCells>(function);
+  if (timingPathDelays) {
+    riseDelay = (*timingPathDelays)[0];
+    fallDelay = (*timingPathDelays)[1];
+    turnoffDelay = (*timingPathDelays)[2];
+  } else if (runtimePropagationControl) {
+    auto dynamic = lowerRuntimePropagationDelays();
+    if (failed(dynamic))
+      return failure();
+    std::tie(riseDelay, fallDelay, turnoffDelay) =
+        std::tuple((*dynamic)[0], (*dynamic)[1], (*dynamic)[2]);
+  } else if (delayCells) {
+    // Load the delays that runtime SDF or VPI can replace.
+    auto loaded = loadPropagationDelayCells(delayCells, location);
+    if (failed(loaded))
+      return failure();
+    std::tie(riseDelay, fallDelay, turnoffDelay) =
+        std::tuple((*loaded)[0], (*loaded)[1], (*loaded)[2]);
+  } else {
+    auto [rise, fall, turnoff] =
+        timing::expandGateDelays(delays.asArrayRef().data(), delays.size());
+    riseDelay = timeConstant(rise);
+    fallDelay = timeConstant(fall);
+    turnoffDelay = timeConstant(turnoff);
+  }
+  return std::array<Value, 3>{riseDelay, fallDelay, turnoffDelay};
+}
+
+LogicalResult UnitLowering::driveStrengthPair(
+    std::array<CapturedLValue, 2> &targets, std::array<Value, 2> values,
+    Value transition, const std::optional<std::array<Value, 3>> &delays,
+    Location location) {
+  CapturedLValue &low = targets[0], &high = targets[1];
+  if (low.kind != CapturedLValue::Kind::Reference ||
+      high.kind != CapturedLValue::Kind::Reference || !low.reference ||
+      !high.reference || !isa<sim::DriverType>(low.reference.getType()) ||
+      !isa<sim::DriverType>(high.reference.getType()))
+    return emitError(location)
+           << "delayed conditional primitive output is not a first-class net "
+              "driver";
+  // An integer low bank releases with 1 (its one strength is highz).
+  // An integer high bank releases with 0 (its zero strength is highz).
+  bool integerBanks = isa<IntegerType>(values[0].getType());
+  FailureOr<Value> lowValue = convert(values[0], low.type, false, location,
+                                      isSignedNode(low.semanticNode));
+  FailureOr<Value> highValue = convert(values[1], high.type, false, location,
+                                       isSignedNode(high.semanticNode));
+  if (failed(lowValue) || failed(highValue))
+    return failure();
+  auto codeUnitID = function->getAttrOfType<IntegerAttr>("code_unit_id");
+  if (!codeUnitID)
+    return function.emitError("delayed drive has no stable code unit identity");
+  if (nextInertialDriveComponent > UINT32_MAX)
+    return function.emitError("too many delayed drive sites");
+  if (delays) {
+    recordImplicitWrite(low.reference);
+    recordImplicitWrite(high.reference);
+    sim::SimDriverDriveInertialStrengthPairOp::create(
+        builder, location, low.reference, *lowValue, high.reference, *highValue,
+        transition, (*delays)[0], (*delays)[1], (*delays)[2], codeUnitID,
+        builder.getI32IntegerAttr(
+            static_cast<uint32_t>(nextInertialDriveComponent++)));
+    return success();
+  }
+
+  Operation *driverNode = low.semanticNode;
+  while (isa_and_nonnull<semantic::SVElementSelectExpressionOp,
+                         semantic::SVRangeSelectExpressionOp,
+                         semantic::SVMemberAccessExpressionOp>(driverNode)) {
+    SmallVector<Operation *> children = getChildren(driverNode);
+    if (children.empty())
+      break;
+    driverNode = children.front();
+  }
+  TimingPathMaskedPlan *plan = nullptr;
+  if (auto nodeID = driverNode
+                        ? driverNode->getAttrOfType<IntegerAttr>("node_id")
+                        : IntegerAttr{}) {
+    uint64_t id = nodeID.getValue().getZExtValue();
+    if (auto found = timingPathMaskedPlans.find(id);
+        found != timingPathMaskedPlans.end()) {
+      plan = &found->second;
+      usedTimingPathMaskedPlans.insert(id);
+    }
+  }
+  if (!plan && timingPathMaskedPlan)
+    plan = &*timingPathMaskedPlan;
+  if (!plan)
+    return emitError(location)
+           << "conditional primitive output has no masked path plan";
+  if (plan->groups.empty() || plan->groups.size() > UINT32_MAX)
+    return function.emitError("invalid strength-pair path group batch");
+  std::optional<unsigned> width = sim::getPackedWidth(low.type);
+  auto maskType = dyn_cast<IntegerType>(plan->coverageMask.getType());
+  if (!width || !maskType || maskType.getWidth() != *width)
+    return function.emitError("invalid strength-pair path mask width");
+  auto logicType = sim::LogicType::get(function.getContext(), *width);
+  auto toLogic = [&](Value value) -> FailureOr<Value> {
+    if (!isa<IntegerType, sim::LogicType>(value.getType())) {
+      FailureOr<Value> scalar = toPackedScalar(value, location);
+      if (failed(scalar))
+        return failure();
+      value = *scalar;
+    }
+    if (isa<sim::LogicType>(value.getType()))
+      return value;
+    return Value(
+        sim::SimLogicFromBitsOp::create(builder, location, logicType, value));
+  };
+  FailureOr<Value> previousLow = toLogic(
+      sim::SimDriverReadOp::create(builder, location, low.type, low.reference));
+  FailureOr<Value> previousHigh = toLogic(sim::SimDriverReadOp::create(
+      builder, location, high.type, high.reference));
+  Value nextLogic = transition;
+  if (failed(previousLow) || failed(previousHigh))
+    return function.emitError("strength-pair path values are not packed logic");
+  APInt zeroBits = APInt::getZero(*width);
+  APInt oneBits = APInt::getAllOnes(*width);
+  auto logicConstant = [&](const APInt &value, const APInt &unknown) {
+    return Value(sim::SimLogicConstantOp::create(
+        builder, location, logicType, builder.getIntegerAttr(maskType, value),
+        builder.getIntegerAttr(maskType, unknown)));
+  };
+  Value zeroLogic = logicConstant(zeroBits, zeroBits);
+  Value oneLogic = logicConstant(oneBits, zeroBits);
+  Value xLogic = logicConstant(zeroBits, oneBits);
+  Value zLogic = logicConstant(oneBits, oneBits);
+  Value onesMask = arith::ConstantOp::create(
+      builder, location, maskType, builder.getIntegerAttr(maskType, oneBits));
+  Value zeroMask = arith::ConstantOp::create(
+      builder, location, maskType, builder.getIntegerAttr(maskType, zeroBits));
+  auto packPulseTransitions = [&](const std::array<Value, 12> &masks) {
+    IntegerType packedType = builder.getIntegerType(*width * 12);
+    if (llvm::all_equal(masks)) {
+      APInt replicate = APInt::getZero(packedType.getWidth());
+      for (unsigned transition = 0; transition != 12; ++transition)
+        replicate.setBit(transition * *width);
+      Value extended =
+          arith::ExtUIOp::create(builder, location, packedType, masks.front());
+      Value factor = arith::ConstantOp::create(
+          builder, location, packedType,
+          builder.getIntegerAttr(packedType, replicate));
+      return Value(arith::MulIOp::create(builder, location, extended, factor));
+    }
+    Value packed = arith::ConstantOp::create(
+        builder, location, packedType, builder.getIntegerAttr(packedType, 0));
+    for (auto [transition, mask] : llvm::enumerate(masks)) {
+      Value extended =
+          arith::ExtUIOp::create(builder, location, packedType, mask);
+      if (transition != 0) {
+        Value shift = arith::ConstantOp::create(
+            builder, location, packedType,
+            builder.getIntegerAttr(packedType, transition * *width));
+        extended = arith::ShLIOp::create(builder, location, extended, shift);
+      }
+      packed = arith::OrIOp::create(builder, location, packed, extended);
+    }
+    return packed;
+  };
+  auto equalMask = [&](Value value, Value constant) {
+    Value difference = sim::SimLogicCaseDifferenceMaskOp::create(
+        builder, location, maskType, value, constant);
+    return Value(
+        arith::XOrIOp::create(builder, location, difference, onesMask));
+  };
+  Value lowOff = integerBanks ? oneLogic : zLogic;
+  Value highOff = integerBanks ? zeroLogic : zLogic;
+  Value previousZero = arith::AndIOp::create(builder, location,
+                                             equalMask(*previousLow, zeroLogic),
+                                             equalMask(*previousHigh, highOff));
+  Value previousOne =
+      arith::AndIOp::create(builder, location, equalMask(*previousLow, lowOff),
+                            equalMask(*previousHigh, oneLogic));
+  Value previousZ =
+      arith::AndIOp::create(builder, location, equalMask(*previousLow, lowOff),
+                            equalMask(*previousHigh, highOff));
+  // IEEE 1800-2017 28.12.2 defines the L/H strength-pair encoding, and
+  // 30.5.1/30.5.2 select module-path delays from the complete 0/1/X/Z
+  // transition. Reconstruct Z explicitly; treating a released driver as
+  // X would select the wrong member of a 6- or 12-delay declaration.
+  Value previousLogical =
+      sim::SimLogicMuxOp::create(builder, location, logicType,
+                                 sim::SimLogicFromBitsOp::create(
+                                     builder, location, logicType, previousOne),
+                                 oneLogic, xLogic);
+  previousLogical = sim::SimLogicMuxOp::create(
+      builder, location, logicType,
+      sim::SimLogicFromBitsOp::create(builder, location, logicType, previousZ),
+      zLogic, previousLogical);
+  previousLogical = sim::SimLogicMuxOp::create(
+      builder, location, logicType,
+      sim::SimLogicFromBitsOp::create(builder, location, logicType,
+                                      previousZero),
+      zeroLogic, previousLogical);
+
+  std::array<Value, 12> transitions;
+  Value consumed = zeroMask;
+  if (plan->transitionIndependent) {
+    Value difference = sim::SimLogicCaseDifferenceMaskOp::create(
+        builder, location, maskType, previousLogical, nextLogic);
+    consumed = difference;
+    transitions.fill(difference);
+  } else {
+    std::array<Value, 4> oldSymbols;
+    std::array<Value, 4> newSymbols;
+    for (unsigned symbol = 0; symbol != 4; ++symbol) {
+      Value constant = symbol == 0   ? zeroLogic
+                       : symbol == 1 ? oneLogic
+                       : symbol == 2 ? xLogic
+                                     : zLogic;
+      oldSymbols[symbol] = equalMask(previousLogical, constant);
+      newSymbols[symbol] = equalMask(nextLogic, constant);
+    }
+    constexpr std::array<unsigned, 12> from = {0, 1, 0, 3, 1, 3,
+                                               0, 2, 1, 2, 2, 3};
+    constexpr std::array<unsigned, 12> to = {1, 0, 3, 1, 3, 0,
+                                             2, 1, 2, 0, 3, 2};
+    for (unsigned index = 0; index != transitions.size(); ++index) {
+      transitions[index] = arith::AndIOp::create(
+          builder, location, oldSymbols[from[index]], newSymbols[to[index]]);
+      consumed =
+          arith::OrIOp::create(builder, location, consumed, transitions[index]);
+    }
+  }
+  if (!plan->edgePending.empty()) {
+    // IEEE 1800-2017 28.12.2 permits the L/H range to change while the
+    // resolved primitive value remains X. Under 30.4.3 that destination
+    // evaluation still consumes its sampled source-edge qualification;
+    // retain it only where the two-bank contribution did not change.
+    auto lowBits = toLogic(*lowValue);
+    auto highBits = toLogic(*highValue);
+    if (failed(lowBits) || failed(highBits))
+      return failure();
+    Value bankDifference = arith::OrIOp::create(
+        builder, location,
+        sim::SimLogicCaseDifferenceMaskOp::create(builder, location, maskType,
+                                                  *previousLow, *lowBits),
+        sim::SimLogicCaseDifferenceMaskOp::create(builder, location, maskType,
+                                                  *previousHigh, *highBits));
+    bankDifference = arith::AndIOp::create(builder, location, bankDifference,
+                                           plan->coverageMask);
+    consumed =
+        arith::OrIOp::create(builder, location, consumed, bankDifference);
+    Value retained =
+        arith::XOrIOp::create(builder, location, consumed, onesMask);
+    for (Value pendingRef : plan->edgePending) {
+      Value pending =
+          sim::SimRefLoadOp::create(builder, location, maskType, pendingRef);
+      pending = arith::AndIOp::create(builder, location, pending, retained);
+      sim::SimRefStoreOp::create(builder, location, pending, pendingRef);
+    }
+  }
+  uint32_t component = static_cast<uint32_t>(nextInertialDriveComponent++);
+  uint32_t groupCount = static_cast<uint32_t>(plan->groups.size());
+  recordImplicitWrite(low.reference);
+  recordImplicitWrite(high.reference);
+  for (auto [groupIndex, group] : llvm::enumerate(plan->groups)) {
+    std::array<Value, 3> runtimeMasks{zeroMask, zeroMask, zeroMask};
+    auto add = [&, &group = group](unsigned bank, unsigned transition) {
+      Value selected = arith::AndIOp::create(
+          builder, location, group.masks[transition], transitions[transition]);
+      runtimeMasks[bank] =
+          arith::OrIOp::create(builder, location, runtimeMasks[bank], selected);
+    };
+    for (unsigned transition : {0u, 3u, 7u})
+      add(0, transition);
+    for (unsigned transition : {1u, 5u, 9u})
+      add(1, transition);
+    for (unsigned transition : {2u, 4u, 10u})
+      add(2, transition);
+    for (unsigned transition : {6u, 8u, 11u})
+      add(0, transition);
+    Value pulseTransitions =
+        group.pulseControlled ? packPulseTransitions(group.masks) : Value{};
+    sim::SimDriverDriveInertialPathStrengthPairOp::create(
+        builder, location, low.reference, *lowValue, high.reference, *highValue,
+        nextLogic, plan->coverageMask, runtimeMasks[0], runtimeMasks[1],
+        runtimeMasks[2], pulseTransitions, group.delay, group.delay,
+        group.delay, codeUnitID, builder.getI32IntegerAttr(component),
+        builder.getI32IntegerAttr(static_cast<uint32_t>(groupIndex)),
+        builder.getI32IntegerAttr(groupCount),
+        builder.getI64IntegerAttr(group.pulseControlled ? group.pulseReject
+                                                        : -1),
+        builder.getI64IntegerAttr(group.pulseControlled ? group.pulseError
+                                                        : -1),
+        builder.getBoolAttr(group.pulseControlled && group.pulseOnDetect),
+        builder.getBoolAttr(group.pulseControlled && group.pulseShowCancelled));
+  }
+  return success();
+}
+
+FailureOr<Value>
+UnitLowering::lowerHighZValue(semantic::SVHighZValueExpressionOp op) {
+  SmallVector<Operation *> children = getChildren(op);
+  Location location = getSemanticLocation(op);
+  FailureOr<Value> value = lowerExpression(children[0]);
+  if (failed(value))
+    return failure();
+  bool shared = !strengthDriverLvalues.empty();
+  std::optional<uint64_t> storage = op.getMaskStorage();
+  if (!shared && !storage)
+    return value;
+  // The value has the operands of the mask, so the unit waits for them already.
+  llvm::SaveAndRestore excluded(sensitivityExcluded, true);
+  FailureOr<Value> mask = lowerExpression(children[1]);
+  if (succeeded(mask))
+    mask = toPackedScalar(*mask, location);
+  if (failed(mask))
+    return failure();
+  if (storage)
+    sim::SimRefStoreOp::create(builder, location, *mask,
+                               getContextStorage(*storage, mask->getType()));
+  if (shared)
+    highZMask = *mask;
+  return value;
+}
+
+FailureOr<Value>
+UnitLowering::lowerHighZReference(semantic::SVHighZReferenceExpressionOp op) {
+  Location location = getSemanticLocation(op);
+  FailureOr<Type> type = getNormalizedSemanticType(op);
+  if (failed(type))
+    return failure();
+  Type bits = builder.getIntegerType(*sim::getPackedWidth(*type));
+  Value result;
+  for (int64_t storage : op.getMasks()) {
+    highZReads.insert({static_cast<uint64_t>(storage), bits});
+    Value mask = sim::SimRefLoadOp::create(builder, location, bits,
+                                           getContextStorage(storage, bits));
+    result = result
+                 ? Value(arith::AndIOp::create(builder, location, result, mask))
+                 : mask;
+  }
+  return convert(result, *type, false, location);
+}
+
+bool UnitLowering::namesDriver(const CapturedLValue &target) {
+  return (target.reference &&
+          isa<sim::DriverType>(target.reference.getType())) ||
+         llvm::any_of(target.children, namesDriver);
+}
+
+LogicalResult UnitLowering::scheduleHighZDriver(
+    std::array<CapturedLValue, 2> &targets, std::array<Value, 2> values,
+    Value transition, const std::optional<std::array<Value, 3>> &delays,
+    Location location) {
+  auto extract = [&](uint64_t low, unsigned width) {
+    return std::pair(
+        std::array<Value, 2>{
+            extractScalarBits(values[0], low, width, location),
+            extractScalarBits(values[1], low, width, location)},
+        extractScalarBits(transition, low, width, location));
+  };
+  if (targets[1].kind == CapturedLValue::Kind::Concatenation) {
+    uint64_t low = *sim::getPackedWidth(transition.getType());
+    for (size_t index = 0; index != targets[1].children.size(); ++index) {
+      std::array<CapturedLValue, 2> parts{targets[0].children[index],
+                                          targets[1].children[index]};
+      unsigned width = *sim::getPackedWidth(parts[1].type);
+      low -= width;
+      auto [partValues, partTransition] = extract(low, width);
+      if (failed(scheduleHighZDriver(parts, partValues, partTransition, delays,
+                                     location)))
+        return failure();
+    }
+    return success();
+  }
+  if (isClippedDriver(targets[1])) {
+    // Only the bits that the net has are driven (11.5.1).
+    if (!targets[1].reference)
+      return success();
+    uint64_t low = targets[1].sourceLow;
+    for (CapturedLValue &target : targets) {
+      target.type =
+          cast<sim::DriverType>(target.reference.getType()).getElementType();
+      target.sourceLow = 0;
+    }
+    std::tie(values, transition) =
+        extract(low, *sim::getPackedWidth(targets[1].type));
+  }
+  for (CapturedLValue &target : targets) {
+    Type scalar = values[0].getType();
+    if (target.type == scalar || !target.reference ||
+        !isa<sim::DriverType>(target.reference.getType()))
+      continue;
+    target.reference = sim::SimDriverExtractOp::create(
+        builder, location, sim::DriverType::get(function.getContext(), scalar),
+        target.reference, 0);
+    target.type = scalar;
+  }
+  if (!delays)
+    return driveStrengthPair(targets, values, transition, delays, location);
+  // One delay for the whole vector: the turn-off delay if all bits become z,
+  // the fall delay if all become 0, else the rise delay (10.3.3).
+  auto [rise, fall, turnoff] = *delays;
+  auto type = cast<IntegerType>(values[0].getType());
+  Value ones = arith::ConstantOp::create(
+      builder, location,
+      builder.getIntegerAttr(type, APInt::getAllOnes(type.getWidth())));
+  Value zero = arith::ConstantOp::create(builder, location,
+                                         builder.getIntegerAttr(type, 0));
+  auto equal = [&](Value left, Value right) -> Value {
+    return arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                                 left, right);
+  };
+  Value noHigh = equal(values[1], zero);
+  Value isHighZ =
+      arith::AndIOp::create(builder, location, noHigh, equal(values[0], ones));
+  // A low bank of 0 drives every bit to 0.
+  Value isZero = equal(values[0], zero);
+  Value delay = arith::SelectOp::create(builder, location, isZero, fall, rise);
+  delay = arith::SelectOp::create(builder, location, isHighZ, turnoff, delay);
+  return driveStrengthPair(targets, values, transition,
+                           std::array<Value, 3>{delay, delay, delay}, location);
+}
+
+LogicalResult UnitLowering::writeHighZDriver(
+    function_ref<FailureOr<CapturedLValue>()> capture, Value value,
+    Location location) {
+  Value mask = std::exchange(highZMask, {});
+  std::array<CapturedLValue, 2> targets;
+  for (unsigned bank = 0; bank != 2; ++bank) {
+    if (!selectStrengthBank(bank))
+      return function.emitError("shared net driver has no strength banks");
+    FailureOr<CapturedLValue> target = capture();
+    if (failed(target))
+      return failure();
+    targets[bank] = std::move(*target);
+  }
+  FailureOr<Value> converted = convert(value, targets[1].type, false, location);
+  FailureOr<Value> scalar = succeeded(converted)
+                                ? toPackedScalar(*converted, location)
+                                : FailureOr<Value>(failure());
+  if (failed(scalar))
+    return failure();
+  auto type = dyn_cast<IntegerType>(scalar->getType());
+  if (!type || type != mask.getType())
+    return function.emitError("z mask does not match the driven value");
+  // The low bank can only drive 0 and the high bank only 1, so 1 releases a bit
+  // of the low bank and 0 one of the high bank.
+  Value ones = arith::ConstantOp::create(
+      builder, location,
+      builder.getIntegerAttr(type, APInt::getAllOnes(type.getWidth())));
+  Value driven = arith::XOrIOp::create(builder, location, mask, ones);
+  std::array<Value, 2> values{
+      arith::OrIOp::create(builder, location, *scalar, mask),
+      arith::AndIOp::create(builder, location, *scalar, driven)};
+  if (continuousProjection || !schedulesDrives()) {
+    // The net is resolved once, after both banks are written.
+    for (unsigned bank = 0; bank != 2; ++bank) {
+      llvm::SaveAndRestore defer(deferDriverResolution, bank == 0);
+      llvm::SaveAndRestore low(writesLowBank, bank == 0);
+      if (failed(writeCapturedLValue(targets[bank], values[bank], false, false,
+                                     location)))
+        return failure();
+    }
+    return success();
+  }
+  std::optional<std::array<Value, 3>> delays;
+  if (!timingPathMaskedPlan && timingPathMaskedPlans.empty()) {
+    FailureOr<std::array<Value, 3>> lowered = lowerDriveDelays(location);
+    if (failed(lowered))
+      return failure();
+    delays = *lowered;
+  }
+  auto logicType = sim::LogicType::get(function.getContext(), type.getWidth());
+  auto toLogic = [&](Value bits) {
+    return sim::SimLogicFromBitsOp::create(builder, location, logicType, bits);
+  };
+  auto planes =
+      builder.getIntegerAttr(type, APInt::getAllOnes(type.getWidth()));
+  Value highZ = sim::SimLogicConstantOp::create(builder, location, logicType,
+                                                planes, planes);
+  Value transition = sim::SimLogicBitwiseMuxOp::create(
+      builder, location, logicType, toLogic(mask), highZ, toLogic(*scalar));
+  return scheduleHighZDriver(targets, values, transition, delays, location);
 }
 
 LogicalResult UnitLowering::writeGateOutput(Operation *output, Value value,
@@ -7736,11 +7912,17 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
     FailureOr<Value> value = lowerExpression(op);
     if (failed(value))
       return failure();
-    CapturedLValue captured;
-    captured.semanticNode = op;
-    captured.type = driverType.getElementType();
-    captured.reference = destination;
-    return writeCapturedLValue(captured, *value, isSignedNode(op), false,
+    auto capture = [&]() -> FailureOr<CapturedLValue> {
+      CapturedLValue captured;
+      captured.semanticNode = op;
+      captured.type = driverType.getElementType();
+      captured.reference = lvalues.lookup(path.getValue());
+      return captured;
+    };
+    if (highZMask)
+      return writeHighZDriver(capture, *value, location);
+    FailureOr<CapturedLValue> captured = capture();
+    return writeCapturedLValue(*captured, *value, isSignedNode(op), false,
                                location);
   }
   if (auto field = sim::get<sim::metadata::InitializeField>(op)) {
@@ -10663,6 +10845,8 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
     }
     sensitivity = std::move(watched);
   }
+  for (auto [storage, type] : highZReads)
+    sensitivity.insert(getContextStorage(storage, type));
   // IEEE 1800-2023 10.6.2: a release of the variable evaluates it again.
   for (Operation *root : roots)
     if (auto epochs = sim::get<sim::metadata::ReleaseEpochStorage>(root))

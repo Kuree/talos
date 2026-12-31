@@ -184,6 +184,8 @@ struct Image {
   // instructionCount u32 offsets, then codeSize - 4 * instructionCount bytes
   // of encoded instructions.
   bool compactCode = false;
+  /// Whether the design was compiled with two states.
+  bool twoState = false;
   uint64_t codeSize = 0;
 };
 

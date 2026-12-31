@@ -12,6 +12,8 @@
 #include "talos/Analysis/NetConnectivityAnalysis.h"
 
 #include "llvm/ADT/APInt.h"
+#include "llvm/ADT/EquivalenceClasses.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
 
 #include <functional>
@@ -167,15 +169,92 @@ static Operation *peelClockingOutputSelects(Operation *destination) {
   return destination;
 }
 
-FailureOr<ContinuousDriverMap>
-materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
-                       const PreparedPortAliases &ports,
-                       ArrayRef<semantic::SVSystemTimingCheckSymbolOp>
-                           delayedSignalCopies,
-                       const llvm::StringMap<Operation *> &semanticSymbols,
-                       llvm::StringMap<DescriptorInfo> &descriptors,
-                       const PreparedScopeDeclarations &scopes,
-                       OpBuilder &builder) {
+namespace {
+/// The nets of the design in groups. Nets that a connection or a switch joins
+/// are in one group.
+struct NetGroups {
+  explicit NetGroups(Block &inventory) {
+    SmallVector<uint64_t> held;
+    auto join = [&](uint64_t lhs, uint64_t rhs) {
+      groups.unionSets(lhs, rhs);
+      joined.insert(lhs);
+      joined.insert(rhs);
+    };
+    for (Operation &declaration : inventory) {
+      if (auto net = dyn_cast<sim::SimNetDeclOp>(declaration)) {
+        groups.insert(net.getId());
+        if (net.getResolutionKind() == sim::NetResolutionKind::Tri1 ||
+            net.getResolutionKind() == sim::NetResolutionKind::TriReg)
+          held.push_back(net.getId());
+        if (sim::has<sim::metadata::ResolutionFunctionSymbol>(net) ||
+            sim::has<sim::metadata::ResolutionFunctionPath>(net))
+          userNets.insert(net.getId());
+      } else if (auto connect =
+                     dyn_cast<sim::SimNetConnectDeclOp>(declaration)) {
+        join(connect.getLhsNetId(), connect.getRhsNetId());
+      } else if (auto pass = dyn_cast<sim::SimPassSwitchDeclOp>(declaration)) {
+        join(pass.getLhsNetId(), pass.getRhsNetId());
+      }
+    }
+    for (uint64_t net : held)
+      heldGroups.insert(getGroup(net));
+  }
+
+  uint64_t getGroup(uint64_t net) const { return groups.getLeaderValue(net); }
+
+  llvm::EquivalenceClasses<uint64_t> groups;
+  /// The nets that are joined with another one.
+  llvm::DenseSet<uint64_t> joined;
+  /// The nets that a function resolves (6.6.7).
+  llvm::DenseSet<uint64_t> userNets;
+  /// The groups in which a pull or a charge gives a 1 to a bit that no driver
+  /// drives.
+  llvm::DenseSet<uint64_t> heldGroups;
+};
+} // namespace
+
+/// A clocking output gives z until it is driven, and where it is driven with z
+/// (IEEE 1800-2023 14.16). With two states its driver holds 0 instead. Warns
+/// about each one whose net has another driver or a pull.
+static void warnAboutSharedClockingOutputs(Block &inventory) {
+  SmallVector<sim::SimDriverDeclOp> outputs;
+  for (auto driver : inventory.getOps<sim::SimDriverDeclOp>())
+    if (driver.getDebugName().value_or("").ends_with("clocking output"))
+      outputs.push_back(driver);
+  if (outputs.empty())
+    return;
+  NetGroups nets(inventory);
+  llvm::DenseMap<uint64_t, SmallVector<sim::SimDriverDeclOp, 2>> drivers;
+  for (auto driver : inventory.getOps<sim::SimDriverDeclOp>())
+    drivers[nets.getGroup(driver.getNetId())].push_back(driver);
+  for (sim::SimDriverDeclOp output : outputs) {
+    uint64_t group = nets.getGroup(output.getNetId());
+    bool shares =
+        llvm::any_of(drivers.lookup(group), [&](sim::SimDriverDeclOp driver) {
+          if (driver == output)
+            return false;
+          auto low = driver.getDrivenLow(), width = driver.getDrivenWidth();
+          auto from = output.getDrivenLow(), count = output.getDrivenWidth();
+          // Bits of joined nets have different numbers.
+          if (driver.getNetId() != output.getNetId() || !low || !width ||
+              !from || !count)
+            return true;
+          return *low < *from + *count && *from < *low + *width;
+        });
+    if (shares || nets.heldGroups.contains(group))
+      emitWarning(output.getLoc())
+          << "with --two-state, this clocking output drives its shared net to "
+             "0 where it gives z and before its first drive";
+  }
+}
+
+FailureOr<ContinuousDriverMap> materializeNetTopology(
+    SmallVectorImpl<Operation *> &sourceUnits, const PreparedPortAliases &ports,
+    ArrayRef<semantic::SVSystemTimingCheckSymbolOp> delayedSignalCopies,
+    const llvm::StringMap<Operation *> &semanticSymbols,
+    llvm::StringMap<DescriptorInfo> &descriptors,
+    const PreparedScopeDeclarations &scopes, HighZMasks &highZMasks,
+    OpBuilder &builder) {
   struct NetRun {
     DescriptorInfo descriptor;
     uint64_t offset;
@@ -1295,19 +1374,17 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
       return;
     }
   };
-  for (Operation *unit : sourceUnits) {
-    if (isControlledPassSwitch(unit) ||
-        sim::has<sim::metadata::MosTopologyIds>(unit))
-      continue;
-    bool continuous =
-        isa<semantic::SVContinuousAssignSymbolOp,
-            semantic::SVPrimitiveInstanceSymbolOp, semantic::SVNetSymbolOp>(
-            unit);
+  // The driver units, and the runs of net bits that each drives. Returns false
+  // after an error.
+  auto isDriverUnit = [&](Operation *unit) {
+    return !isControlledPassSwitch(unit) &&
+           !sim::has<sim::metadata::MosTopologyIds>(unit) &&
+           isa<semantic::SVContinuousAssignSymbolOp,
+               semantic::SVPrimitiveInstanceSymbolOp, semantic::SVNetSymbolOp,
+               semantic::SVPortConnectionOp>(unit);
+  };
+  auto collectSinks = [&](Operation *unit, SmallVectorImpl<NetRun> &sinks) {
     auto connection = dyn_cast<semantic::SVPortConnectionOp>(unit);
-    if (!continuous && !connection)
-      continue;
-    auto [strength0, strength1] = getDriverStrengths(unit);
-    SmallVector<NetRun> sinks;
     if (connection &&
         connection.getDirection() == semantic::SVArgumentDirection::In) {
       Operation *internal = getSingleRegionRoot(connection.getInternal());
@@ -1319,15 +1396,13 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
         if (target == descriptors.end()) {
           emitError(getSemanticLocation(unit))
               << "connection target is not a flattened design object: " << path;
-          invalid = true;
-          continue;
+          return false;
         }
         if (target->second.kind == DescriptorInfo::Kind::Net &&
             !appendNetRun(target->second, path, std::nullopt, sinks)) {
           emitError(getSemanticLocation(unit))
               << "net connection target has no fixed storage width";
-          invalid = true;
-          continue;
+          return false;
         }
       }
     } else if (auto net = dyn_cast<semantic::SVNetSymbolOp>(unit)) {
@@ -1336,16 +1411,14 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
           target->second.kind != DescriptorInfo::Kind::Net) {
         emitError(getSemanticLocation(unit))
             << "net initializer target has no flattened net descriptor";
-        invalid = true;
-        continue;
+        return false;
       }
       std::optional<unsigned> width =
           analysis::getSimulationStorageBitWidth(target->second.type);
       if (!width) {
         emitError(getSemanticLocation(unit))
             << "net initializer target has no fixed storage width";
-        invalid = true;
-        continue;
+        return false;
       }
       sinks.push_back({target->second, 0, *width, getHierarchyName(net).str(),
                        std::nullopt});
@@ -1358,16 +1431,13 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
         if (children.empty()) {
           emitError(getSemanticLocation(unit))
               << "primitive output has no resolved assignment lvalue";
-          invalid = true;
-          break;
+          return false;
         }
         size_t first = sinks.size();
         collectDriverRuns(children.front(), sinks);
         for (NetRun &sink : MutableArrayRef<NetRun>(sinks).drop_front(first))
           sink.primitiveTerminalSource = root;
       }
-      if (invalid)
-        continue;
     } else {
       Operation *assignmentRoot = nullptr;
       if (connection) {
@@ -1384,16 +1454,133 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
       if (!assignment || children.size() != 2) {
         emitError(getSemanticLocation(unit))
             << "connection source has no resolved assignment lvalue";
-        invalid = true;
-        continue;
+        return false;
       }
       collectDriverRuns(children.front(), sinks);
+    }
+    return true;
+  };
+
+  // The drivers with z bits that share a bit of a net with another driver, a
+  // pull, a charge or a clocking output. Nets that are joined, or that a
+  // switch can join, count as one.
+  llvm::DenseSet<Operation *> highZDrivers;
+  if (highZMasks.isNeeded()) {
+    NetGroups nets(*builder.getInsertionBlock());
+    highZMasks.setJoinedNets(nets.joined);
+    // The nets that a clocking block drives.
+    llvm::DenseSet<uint64_t> clocked;
+    for (const auto &symbol : semanticSymbols)
+      if (auto variable = dyn_cast<semantic::SVClockVarSymbolOp>(symbol.second);
+          variable &&
+          variable.getDirection() != semantic::SVArgumentDirection::In)
+        variable.walk([&](Operation *op) {
+          auto path = op->getAttrOfType<StringAttr>("referenced_path");
+          auto target =
+              path ? descriptors.find(path.getValue()) : descriptors.end();
+          if (target != descriptors.end() &&
+              target->second.kind == DescriptorInfo::Kind::Net)
+            clocked.insert(target->second.id);
+        });
+
+    struct NetUse {
+      SmallVector<Operation *, 2> drivers;
+      bool shared = false;
+    };
+    llvm::MapVector<uint64_t, NetUse> uses;
+    auto group = [&](uint64_t net) { return nets.getGroup(net); };
+    llvm::MapVector<Operation *, SmallVector<NetRun>> driverSinks;
+    for (Operation *unit : sourceUnits) {
+      if (!isDriverUnit(unit))
+        continue;
+      SmallVector<NetRun> &sinks = driverSinks[unit];
+      if (!collectSinks(unit, sinks))
+        return failure();
+      llvm::SmallDenseSet<uint64_t, 2> groups;
+      for (const NetRun &sink : sinks)
+        if (sink.width && groups.insert(group(sink.descriptor.id)).second)
+          uses[group(sink.descriptor.id)].drivers.push_back(unit);
+    }
+    for (uint64_t held : nets.heldGroups)
+      uses[held].shared = true;
+    for (uint64_t net : clocked)
+      uses[group(net)].shared = true;
+
+    // Which bits have several drivers matters only for few nets.
+    std::optional<analysis::NetConnectivityAnalysis> connectivity;
+    llvm::DenseMap<uint64_t, llvm::DenseSet<Operation *>> bitSharers;
+    auto getSharers = [&](uint64_t net) -> llvm::DenseSet<Operation *> & {
+      auto [entry, inserted] = bitSharers.try_emplace(net);
+      if (!inserted)
+        return entry->second;
+      if (!connectivity)
+        connectivity.emplace(
+            cast<sim::SimDesignOp>(builder.getInsertionBlock()->getParentOp()),
+            /*includeSwitches=*/true);
+      llvm::DenseMap<std::pair<uint64_t, uint64_t>, Operation *> first;
+      for (Operation *unit : uses[net].drivers)
+        for (const NetRun &sink : driverSinks[unit]) {
+          if (group(sink.descriptor.id) != net)
+            continue;
+          for (uint64_t bit = 0; bit != sink.width; ++bit) {
+            analysis::NetBit root = connectivity->getCanonical(
+                {sink.descriptor.id, sink.offset + bit});
+            auto [driver, isFirst] =
+                first.try_emplace({root.net, root.offset}, unit);
+            if (!isFirst) {
+              entry->second.insert(driver->second);
+              entry->second.insert(unit);
+            }
+          }
+        }
+      return entry->second;
+    };
+    for (auto &[unit, sinks] : driverSinks) {
+      if (isa<semantic::SVPrimitiveInstanceSymbolOp>(unit))
+        continue;
+      bool shares = llvm::any_of(sinks, [&](const NetRun &sink) {
+        const NetUse &use = uses[group(sink.descriptor.id)];
+        return use.shared || use.drivers.size() > 1;
+      });
+      bool user = llvm::any_of(sinks, [&](const NetRun &sink) {
+        return nets.userNets.contains(sink.descriptor.id);
+      });
+      if ((!shares && !user) || !highZMasks.canBeHighZ(unit))
+        continue;
+      // The function of a net type resolves whole values, not bits (6.6.7).
+      if (user) {
+        emitWarning(getSemanticLocation(unit))
+            << "with --two-state, the resolution function of this net gets 0 "
+               "for z";
+        continue;
+      }
+      shares = llvm::any_of(sinks, [&](const NetRun &sink) {
+        uint64_t net = group(sink.descriptor.id);
+        return sink.width &&
+               (uses[net].shared || getSharers(net).contains(unit));
+      });
+      if (shares && highZMasks.useMask(unit))
+        highZDrivers.insert(unit);
+    }
+    highZMasks.finish();
+  }
+
+  for (Operation *unit : sourceUnits) {
+    if (!isDriverUnit(unit))
+      continue;
+    auto connection = dyn_cast<semantic::SVPortConnectionOp>(unit);
+    auto [strength0, strength1] = getDriverStrengths(unit);
+    SmallVector<NetRun> sinks;
+    if (!collectSinks(unit, sinks)) {
+      invalid = true;
+      continue;
     }
 
     // Static-source MOS devices were converted to topology edges above. The
     // remaining MOS devices need the same asymmetric banks as conditional
-    // gates to represent source-or-Z strength ranges exactly.
-    bool strengthBanks = usesStrengthBanks(unit);
+    // gates to represent source-or-Z strength ranges exactly. So does a driver
+    // that releases bits of a shared net with two states.
+    bool strengthBanks = usesStrengthBanks(unit) || highZDrivers.contains(unit);
     for (const NetRun &sink : sinks) {
       unsigned bankCount = strengthBanks ? 2 : 1;
       uint64_t strengthGroup = nextDriverId;
@@ -1814,6 +2001,8 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
   }
   if (invalid)
     return failure();
+  if (highZMasks.hasTwoStates())
+    warnAboutSharedClockingOutputs(*builder.getInsertionBlock());
   return continuousDrivers;
 }
 

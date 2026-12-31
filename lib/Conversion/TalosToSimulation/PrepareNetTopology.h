@@ -8,6 +8,7 @@
 #ifndef TALOS_LIB_CONVERSION_TALOSTOSIMULATION_PREPARENETTOPOLOGY_H
 #define TALOS_LIB_CONVERSION_TALOSTOSIMULATION_PREPARENETTOPOLOGY_H
 
+#include "HighZMasks.h"
 #include "PrepareTopology.h"
 
 #include "mlir/IR/Builders.h"
@@ -24,7 +25,8 @@ struct DriverInfo {
   std::optional<uint64_t> nodeId;
   uint64_t drivenLow;
   uint64_t drivenWidth;
-  /// For conditional gates, identifies the polarity-specific low/high driver.
+  /// For conditional gates and drivers with z bits, identifies the
+  /// polarity-specific low/high driver.
   std::optional<unsigned> strengthBank{};
   /// Exact primitive output assignment occurrence, independent of net aliasing.
   mlir::Operation *primitiveTerminalSource = nullptr;
@@ -43,7 +45,8 @@ mlir::FailureOr<ContinuousDriverMap> materializeNetTopology(
     mlir::ArrayRef<ir::SVSystemTimingCheckSymbolOp> delayedSignalCopies,
     const llvm::StringMap<mlir::Operation *> &semanticSymbols,
     llvm::StringMap<DescriptorInfo> &descriptors,
-    const PreparedScopeDeclarations &scopes, mlir::OpBuilder &builder);
+    const PreparedScopeDeclarations &scopes, HighZMasks &highZMasks,
+    mlir::OpBuilder &builder);
 
 } // namespace talos::simlowering
 

@@ -172,6 +172,7 @@ bool parseImage(const talos_rt_design_bytecode_entry_v1 &entry, Image &image,
           imageChecksum(data, execution->bytecode_size))
     return rejectImage(__LINE__,
                        "invalid bytecode header identity, size, or checksum");
+  image.twoState = (execution->flags & TALOS_RT_EXECUTION_TWO_STATE) != 0;
   uint32_t headerFlags = read32(data + offsetof(BytecodeHeader, flags));
   image.compactCode =
       (headerFlags & TALOS_RT_DESIGN_BYTECODE_COMPACT_CODE) != 0;
@@ -3555,7 +3556,8 @@ bool validateImage(const Image &image, bool validateCode) {
         capacity > 251 ||
         (capacity != 0 && decodeNetResolution(net.argument) != 9) ||
         decodeNetResolution(net.argument) > 9 || net.planeSize == 0 ||
-        (decodeNetResolution(net.argument) == 9 && (net.argument & 1) == 0) ||
+        (decodeNetResolution(net.argument) == 9 && (net.argument & 1) == 0 &&
+         !image.twoState) ||
         (decodeNetResolution(net.argument) != 9 && chargeStrength != 0) ||
         net.valueOffset < previousNetEnd || (bitwiseDelay && !delayed) ||
         delayed != (net.unknownOffset != UINT64_MAX) ||

@@ -51,24 +51,56 @@ static std::optional<StringRef> getVariablePath(Operation *op) {
 
 } // namespace
 
+bool canWaitForRead(Operation *reference, Operation *declaration,
+                    const llvm::StringMap<DescriptorInfo> &descriptors) {
+  // A call may write the variables of another subroutine. The place of an
+  // object that a handle selects, and the contents of a container, are not
+  // known here.
+  if (declaration->getParentOfType<semantic::SVSubroutineSymbolOp>())
+    return false;
+  std::optional<StringRef> path = getVariablePath(reference);
+  StringRef resolvedPath = path ? *path : getHierarchyName(declaration);
+  if (resolvedPath.empty())
+    return false;
+  auto found = descriptors.find(resolvedPath);
+  if (found == descriptors.end() ||
+      (found->second.kind != DescriptorInfo::Kind::Storage &&
+       found->second.kind != DescriptorInfo::Kind::Net) ||
+      !sim::getSampledValueWidth(found->second.type).has_value())
+    return false;
+  SmallVector<sim::ManagedHandleSlot> managedSlots;
+  if (!sim::getManagedHandleSlots(found->second.type, managedSlots))
+    return false;
+  return llvm::all_of(managedSlots, [](const sim::ManagedHandleSlot &slot) {
+    return slot.kindMask ==
+           static_cast<uint32_t>(sim::ManagedHandleKind::String);
+  });
+}
+
+uint64_t DesignPreparation::declareInternalStorage(std::string path,
+                                                   StringRef label, Type type,
+                                                   Operation *source) {
+  while (descriptors.count(path))
+    path += '$';
+  DescriptorInfo storage{DescriptorInfo::Kind::Storage, nextStorageId++,
+                         getScopeId(source), type,
+                         sim::NetResolutionKind::Wire};
+  storage.rootType = type;
+  descriptors[path] = storage;
+  auto declaration = sim::SimStorageDeclOp::create(
+      builder, getSemanticLocation(source), storage.id, storage.scopeId, type,
+      sim::Lifetime::Design, builder.getStringAttr(path),
+      builder.getStringAttr(label), schedule::ComputeObservabilityKindAttr{},
+      sim::VPITypeSemanticsAttr{});
+  sim::mark<sim::metadata::InternalState>(declaration);
+  return storage.id;
+}
+
 void DesignPreparation::prepareReleases() {
   Type i64 = builder.getI64Type();
   auto declareStorage = [&](std::string path, StringRef label,
-                            Operation *source) -> uint64_t {
-    while (descriptors.count(path))
-      path += '$';
-    DescriptorInfo storage{DescriptorInfo::Kind::Storage, nextStorageId++,
-                           getScopeId(source), i64,
-                           sim::NetResolutionKind::Wire};
-    storage.rootType = i64;
-    descriptors[path] = storage;
-    auto declaration = sim::SimStorageDeclOp::create(
-        builder, getSemanticLocation(source), storage.id, storage.scopeId, i64,
-        sim::Lifetime::Design, builder.getStringAttr(path),
-        builder.getStringAttr(label), schedule::ComputeObservabilityKindAttr{},
-        sim::VPITypeSemanticsAttr{});
-    sim::mark<sim::metadata::InternalState>(declaration);
-    return storage.id;
+                            Operation *source) {
+    return declareInternalStorage(std::move(path), label, i64, source);
   };
   auto addEpoch = [&](Operation *op, uint64_t epoch) {
     SmallVector<int64_t> epochs;
@@ -176,29 +208,8 @@ void DesignPreparation::prepareReleases() {
   auto allowExternalRead = [&](bool waitsForCallees) {
     return [&, waitsForCallees](Operation *reference, Operation *declaration,
                                 bool inCallee) {
-      // A call may write the variables of another subroutine. The place of an
-      // object that a handle selects, and the contents of a container, are not
-      // known here.
-      if ((inCallee && !waitsForCallees) ||
-          declaration->getParentOfType<semantic::SVSubroutineSymbolOp>())
-        return false;
-      std::optional<StringRef> path = getVariablePath(reference);
-      StringRef resolvedPath = path ? *path : getHierarchyName(declaration);
-      if (resolvedPath.empty())
-        return false;
-      auto found = descriptors.find(resolvedPath);
-      if (found == descriptors.end() ||
-          (found->second.kind != DescriptorInfo::Kind::Storage &&
-           found->second.kind != DescriptorInfo::Kind::Net) ||
-          !sim::getSampledValueWidth(found->second.type).has_value())
-        return false;
-      SmallVector<sim::ManagedHandleSlot> managedSlots;
-      if (!sim::getManagedHandleSlots(found->second.type, managedSlots))
-        return false;
-      return llvm::all_of(managedSlots, [](const sim::ManagedHandleSlot &slot) {
-        return slot.kindMask ==
-               static_cast<uint32_t>(sim::ManagedHandleKind::String);
-      });
+      return (!inCallee || waitsForCallees) &&
+             canWaitForRead(reference, declaration, descriptors);
     };
   };
   auto mayDiffer = [&](Operation *expression, bool waitsForCallees) {

@@ -1507,8 +1507,8 @@ public:
           }
           if (!memberNet->fourState) {
             publishValue =
-                arith::SelectOp::create(rewriter, op.getLoc(), resolvedUnknown,
-                                        boolean(false), resolvedValue);
+                arith::SelectOp::create(rewriter, op.getLoc(), publishUnknown,
+                                        boolean(false), publishValue);
             publishUnknown = boolean(false);
           }
           publications.push_back(

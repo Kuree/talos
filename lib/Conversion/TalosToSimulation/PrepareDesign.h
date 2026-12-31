@@ -171,6 +171,11 @@ private:
   /// epochs.
   void buildDesignShell();
 
+  /// Declares storage of the design that no source name denotes, and returns
+  /// its id.
+  uint64_t declareInternalStorage(std::string path, mlir::StringRef label,
+                                  mlir::Type type, mlir::Operation *source);
+
   /// Declares the storage through which the release of a variable has the
   /// assignment that drives it evaluated again, and records it on the
   /// assignments, the releases and the variables (IEEE 1800-2023 10.6.2). Part

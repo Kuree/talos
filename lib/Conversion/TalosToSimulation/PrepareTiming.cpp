@@ -390,9 +390,14 @@ void DesignPreparation::prepareNetTopologyAndTiming() {
   if (invalid)
     return abort();
 
-  FailureOr<ContinuousDriverMap> preparedNetTopology =
-      materializeNetTopology(sourceUnits, portAliases, delayedSignalCopies,
-                             semanticSymbols, descriptors, scopes, builder);
+  HighZMasks highZMasks(semanticRoot, sourceUnits, semanticSymbols, descriptors,
+                        portAliases, [&](Operation *driver, Type type) {
+                          return declareInternalStorage(
+                              "$high_z", "__talos_high_z", type, driver);
+                        });
+  FailureOr<ContinuousDriverMap> preparedNetTopology = materializeNetTopology(
+      sourceUnits, portAliases, delayedSignalCopies, semanticSymbols,
+      descriptors, scopes, highZMasks, builder);
   if (failed(preparedNetTopology))
     return abort();
   continuousDrivers = std::move(*preparedNetTopology);

@@ -1,6 +1,6 @@
 // RUN: talos -O3 %s -o %t && %t | FileCheck %s
 // RUN: talos -O3 --execution-tier=bytecode %s -o %t.bc && %t.bc | FileCheck %s
-// RUN: talos -O3 --two-state %s -o %t.two && %t.two | FileCheck %s --check-prefix=TWO
+// RUN: talos -O3 --two-state %s -o %t.two && %t.two | FileCheck %s
 
 // The strength can change without the selector changing, and the selector
 // can change without the strength changing (IEEE 1800-2023 21.2.1.4, 21.2.3).
@@ -35,15 +35,3 @@ endmodule
 // CHECK-NEXT: pick 1
 // CHECK-NEXT: 5 1 We1
 // CHECK-NOT: pick
-
-// TWO: pick 0
-// TWO-NEXT: 0 0 We1
-// TWO-NEXT: pick 1
-// TWO-NEXT: 2 0 St0
-// TWO-NEXT: pick 1
-// TWO-NEXT: 3 0 St1
-// TWO-NEXT: pick 1
-// TWO-NEXT: 4 1 St1
-// TWO-NEXT: pick 1
-// TWO-NEXT: 5 1 St0
-// TWO-NOT: pick

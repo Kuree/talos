@@ -1136,6 +1136,40 @@ private:
   /// Whether this driver belongs to a net declared with a delay
   /// (IEEE 1800-2023 28.16).
   bool drivesDelayedNet(::mlir::Value driver);
+  /// Binds the targets to the drivers of the low (0) or high (1) strength bank.
+  /// Returns false if this unit has none.
+  bool selectStrengthBank(unsigned bank);
+  /// Whether this unit schedules its drives, for a delay or a module path.
+  bool schedulesDrives();
+  /// The rise, fall and turn-off delays of this unit.
+  ::mlir::FailureOr<std::array<::mlir::Value, 3>>
+  lowerDriveDelays(::mlir::Location location);
+  /// Schedules the drives of both banks of one net driver as one. `transition`
+  /// is their logical value. Without `delays`, a module path gives them.
+  ::mlir::LogicalResult
+  driveStrengthPair(std::array<CapturedLValue, 2> &targets,
+                    std::array<::mlir::Value, 2> values,
+                    ::mlir::Value transition,
+                    const std::optional<std::array<::mlir::Value, 3>> &delays,
+                    ::mlir::Location location);
+  /// Evaluates the value of a driver, and its mask if it is needed.
+  ::mlir::FailureOr<::mlir::Value>
+  lowerHighZValue(semantic::SVHighZValueExpressionOp op);
+  ::mlir::FailureOr<::mlir::Value>
+  lowerHighZReference(semantic::SVHighZReferenceExpressionOp op);
+  /// Writes `value` to the target that `capture` captures. Its drivers have two
+  /// banks, and the bits in `highZMask` are released (6.6.1).
+  ::mlir::LogicalResult writeHighZDriver(
+      ::llvm::function_ref<::mlir::FailureOr<CapturedLValue>()> capture,
+      ::mlir::Value value, ::mlir::Location location);
+  static bool namesDriver(const CapturedLValue &target);
+  /// Schedules the drives of the nets that the targets name.
+  ::mlir::LogicalResult
+  scheduleHighZDriver(std::array<CapturedLValue, 2> &targets,
+                      std::array<::mlir::Value, 2> values,
+                      ::mlir::Value transition,
+                      const std::optional<std::array<::mlir::Value, 3>> &delays,
+                      ::mlir::Location location);
   /// Drive one primitive output terminal, marking the drive of a VPI-writable
   /// gate without delays with its inertial site.
   ::mlir::LogicalResult writeGateOutput(::mlir::Operation *output,
@@ -2212,6 +2246,13 @@ private:
   ::llvm::StringMap<uint64_t> descriptorIDs;
   ::llvm::DenseMap<uint64_t, ::mlir::Value> nodeLvalues;
   bool deferDriverResolution = false;
+  /// The bits of the value about to be written that its driver releases.
+  ::mlir::Value highZMask;
+  /// While the low bank is written: variables take their value with the high
+  /// one.
+  bool writesLowBank = false;
+  /// The storages of the masks that this unit read, which it waits for.
+  ::llvm::SetVector<std::pair<uint64_t, ::mlir::Type>> highZReads;
   uint64_t nextInertialDriveComponent = 0;
   // While lowering an output of a VPI-writable gate without delays: the mark
   // of its plain driver writes, and their count.

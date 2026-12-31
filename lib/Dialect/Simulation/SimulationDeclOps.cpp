@@ -8,6 +8,7 @@
 
 #include "SimulationVerifiers.h"
 #include "talos/Coverage/CoverageLimits.h"
+#include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
@@ -2852,8 +2853,11 @@ LogicalResult SimNetDeclOp::verify() {
   if (failed(verifyNonnegative(*this, getIdAttr(), "net ID")) ||
       failed(verifyNonnegative(*this, getScopeIdAttr(), "scope ID")))
     return failure();
+  // With two states the net holds a charge of 0 or 1.
   if (getResolutionKind() == NetResolutionKind::TriReg &&
-      !isEntirelyFourState(getType()))
+      !isEntirelyFourState(getType()) &&
+      !native::has<native::TwoState>(
+          getOperation()->getParentOfType<ModuleOp>()))
     return emitOpError("trireg nets require an entirely four-state type");
   if (getResolutionKind() == NetResolutionKind::TriReg) {
     if (getChargeStrength() && *getChargeStrength() != Strength::Small &&

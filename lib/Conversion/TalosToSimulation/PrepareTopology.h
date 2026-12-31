@@ -40,6 +40,12 @@ struct DescriptorInfo {
   bool runtimeNetDelay = false;
 };
 
+/// Whether a process that depends on the variable or net behind `reference` can
+/// wait for all its changes, so that a value read from it holds until then.
+bool canWaitForRead(::mlir::Operation *reference,
+                    ::mlir::Operation *declaration,
+                    const ::llvm::StringMap<DescriptorInfo> &descriptors);
+
 struct StaticStorageView {
   std::string path;
   mlir::Type rootType;

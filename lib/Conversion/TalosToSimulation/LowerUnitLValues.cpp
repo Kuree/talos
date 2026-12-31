@@ -3054,6 +3054,8 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
                                                 bool nonblocking,
                                                 Location location, Value delay,
                                                 StoredValue stored) {
+  if (writesLowBank && !namesDriver(destination))
+    return success();
   if (const CapturedLValue *level = findOperandIndex(destination))
     return writeIndexedOperand(destination, *level, value, sourceSigned,
                                nonblocking, location, delay, stored);
@@ -5291,6 +5293,10 @@ LogicalResult UnitLowering::writeLValue(Operation *destination, Value value,
                                         bool sourceSigned, bool nonblocking,
                                         Location location, Value delay,
                                         StoredValue stored) {
+  if (highZMask)
+    return writeHighZDriver(
+        [&] { return captureWriteTarget(destination, location); }, value,
+        location);
   FailureOr<CapturedLValue> captured = captureWriteTarget(destination, location);
   if (failed(captured))
     return failure();
@@ -8893,6 +8899,17 @@ UnitLowering::lowerPortConnection(semantic::SVPortConnectionOp op) {
   };
   auto write = [&](Value destination, Value source,
                    bool sourceSigned) -> LogicalResult {
+    if (highZMask)
+      return writeHighZDriver(
+          [&]() -> FailureOr<CapturedLValue> {
+            CapturedLValue captured;
+            captured.reference =
+                lvalues.lookup(op.getInternalPath().value_or(StringRef{}));
+            captured.type = cast<sim::DriverType>(captured.reference.getType())
+                                .getElementType();
+            return captured;
+          },
+          source, location);
     Type elementType;
     if (auto reference = dyn_cast<sim::RefType>(destination.getType()))
       elementType = reference.getElementType();
