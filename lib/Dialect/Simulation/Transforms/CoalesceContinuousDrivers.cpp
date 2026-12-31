@@ -53,8 +53,9 @@
 //
 // A disable condition is the exception: it disables an attempt when it is true
 // "at anytime" during it (16.12), so also between the updates of two members
-// that the condition reads. Keep the members separate unless an order of
-// the updates leaves every such condition a witness at an endpoint.
+// that the condition reads. A single publication needs an order in which
+// each true condition holds at an endpoint. Otherwise independent bit
+// assignments can share the evaluation and publish the changes one by one.
 //
 // Code-unit, statement and VPI declarations are kept: they describe the
 // source, and VPI derives driver relations from them rather than from the
@@ -1239,19 +1240,25 @@ unsigned exclusiveCone(Value v, unsigned limit) {
   return count;
 }
 
-/// Bits that a disable condition reads. With `oneBit` it is a single bit
-/// somewhere in the slice, read once per evaluation.
-struct DisableRead {
+/// A disable condition, or an event expression paired with its iff (9.4.2.3).
+struct Observation {
+  Operation *wait;
+  Value primary;
+  Value qualifier;
+};
+
+/// With `oneBit` the evaluator reads a single bit somewhere in the slice.
+struct PublicationRead {
   unsigned condition;
   Slice slice;
   bool oneBit = false;
+  bool qualifier = false;
 };
 
-/// The bits that each disable condition of the design reads (16.12; the abort
-/// conditions of 16.12.14 read sampled values and see no such state), by the
-/// variable or net they belong to: (is a net, ID) to the reads.
-using DisableReads =
-    std::map<std::pair<bool, uint64_t>, SmallVector<DisableRead>>;
+/// Reads by (is a net, ID). A disable condition reads current values
+/// (16.12), while an abort condition reads sampled values (16.12.14).
+using PublicationReads =
+    std::map<std::pair<bool, uint64_t>, SmallVector<PublicationRead>>;
 
 /// A one-bit selection observes just one member, even if the evaluator
 /// loads the entire vector first (11.5.1). The index is a separate operand:
@@ -1685,18 +1692,19 @@ bool hasEndpointWitness(sim::SimFuncOp evaluator,
   return false;
 }
 
-std::optional<DisableReads>
-collectDisableReads(ArrayRef<sim::SimSuspendObserveOp> waits,
-                    const analysis::HandleDataflowAnalysis &handles,
-                    SymbolTable &symbols, CheckDrivers drivers) {
-  DisableReads reads;
+std::optional<PublicationReads>
+collectPublicationReads(ArrayRef<Observation> waits,
+                        const analysis::HandleDataflowAnalysis &handles,
+                        SymbolTable &symbols, CheckDrivers drivers) {
+  PublicationReads reads;
   // All guards of a root must allow the same order (4.7, 4.9.1, 16.12).
   // For increasing guards publish decreases first, then increases. A true
   // intermediate result was true before the first group or stays true to
   // the end of the second. Decreasing guards need the reverse order.
   Directions orders;
   for (unsigned condition = 0; condition < waits.size(); ++condition) {
-    sim::SimSuspendObserveOp wait = waits[condition];
+    auto [wait, primary, qualifier] = waits[condition];
+    bool inQualifier = false;
     analysis::HandleFacts waitFacts =
         handles.derive(wait->getParentOfType<sim::SimFuncOp>());
     // `read` is the value that a load of `handle` returned, if there is one,
@@ -1722,7 +1730,7 @@ collectDisableReads(ArrayRef<sim::SimSuspendObserveOp> waits,
           Slice{net, *fact->second.descriptor, 0, UINT64_MAX / 2});
       auto &parts = reads[{net, slice.id}];
       if (once && (width == 1 || (read && selectsOneBit(read)))) {
-        parts.push_back({condition, slice, true});
+        parts.push_back({condition, slice, true, inQualifier});
       } else if (fixed && mask && width == slice.width &&
                  mask->getBitWidth() == slice.width) {
         // The solver unions demand over all uses, including CFG joins.
@@ -1734,16 +1742,27 @@ collectDisableReads(ArrayRef<sim::SimSuspendObserveOp> waits,
           unsigned end = low + 1;
           while (end < slice.width && (*mask)[end])
             ++end;
-          parts.push_back(
-              {condition, {net, slice.id, slice.low + low, end - low}});
+          parts.push_back({condition,
+                           {net, slice.id, slice.low + low, end - low},
+                           false,
+                           inQualifier});
           low = end;
         }
       } else
-        parts.push_back({condition, slice});
+        parts.push_back({condition, slice, false, inQualifier});
       return true;
     };
-    for (Value primary : wait.getPrimaries()) {
-      auto binding = primary.getDefiningOp<sim::SimObserverBindOp>();
+    for (bool isQualifier : {false, true}) {
+      inQualifier = isQualifier;
+      Value expression = isQualifier ? qualifier : primary;
+      if (!expression)
+        continue;
+      if (!isa<sim::ObserverType>(expression.getType())) {
+        if (!add(waitFacts, expression))
+          return std::nullopt;
+        continue;
+      }
+      auto binding = expression.getDefiningOp<sim::SimObserverBindOp>();
       if (!binding)
         return std::nullopt;
       // The evaluator's own reads, or every bit the condition depends on when
@@ -1760,9 +1779,12 @@ collectDisableReads(ArrayRef<sim::SimSuspendObserveOp> waits,
             once = false;
             break;
           }
-        bool endpoint = once && hasEndpointWitness(evaluator, facts, drivers);
+        // An iff is sampled at the particular edge, even if some other
+        // ordering puts its true value at an endpoint (9.4.2.3).
+        bool endpoint =
+            !qualifier && once && hasEndpointWitness(evaluator, facts, drivers);
         Directions ordered;
-        if (once && !endpoint)
+        if (!qualifier && once && !endpoint)
           for (auto [key, increasing] : monotoneInputs(evaluator, facts)) {
             if (!drivers(key.first, key.second).independent)
               continue;
@@ -1809,7 +1831,7 @@ collectDisableReads(ArrayRef<sim::SimSuspendObserveOp> waits,
 /// interval, not an entry per writer and condition.
 void excludeVisibleUpdates(ArrayRef<Member> members,
                            const analysis::HandleDataflowAnalysis &handles,
-                           const DisableReads &reads,
+                           const PublicationReads &reads,
                            SmallVectorImpl<bool> &excluded) {
   struct Contribution {
     uint64_t low, end;
@@ -1822,6 +1844,7 @@ void excludeVisibleUpdates(ArrayRef<Member> members,
     size_t end;
     bool multiple;
     bool oneBit;
+    bool qualifier;
   };
   std::map<std::pair<bool, uint64_t>, SmallVector<Contribution>> roots;
   for (unsigned index = 0; index < members.size(); ++index) {
@@ -1854,7 +1877,7 @@ void excludeVisibleUpdates(ArrayRef<Member> members,
       if (writer.member == writers[i + 1].member)
         writer.runEnd = writers[i + 1].runEnd;
     }
-    for (const DisableRead &read : reads.at(key)) {
+    for (const PublicationRead &read : reads.at(key)) {
       auto first =
           llvm::upper_bound(writers, read.slice.low,
                             [](uint64_t bit, auto w) { return bit < w.end; });
@@ -1865,10 +1888,14 @@ void excludeVisibleUpdates(ArrayRef<Member> members,
         continue;
       size_t end = last - writers.begin();
       conditions[read.condition].push_back(
-          {&*first, end, first->runEnd < end, read.oneBit});
+          {&*first, end, first->runEnd < end, read.oneBit, read.qualifier});
     }
   }
   for (const auto &parts : llvm::make_second_range(conditions)) {
+    // Updating only the qualifier cannot cause an event (9.4.2.3).
+    if (llvm::all_of(parts,
+                     [](const Interval &part) { return part.qualifier; }))
+      continue;
     // A single dynamic bit can move between evaluations, but its selector
     // cannot move between these updates unless it too reads a member.
     if (parts.size() == 1 && parts.front().oneBit)
@@ -1904,7 +1931,7 @@ private:
                               std::string &why);
   void merge(sim::SimDesignOp design, ArrayRef<Member *> run,
              const DenseMap<Operation *, analysis::HandleFacts> &facts,
-             bool forwarding, SymbolTable &symbols);
+             bool forwarding, SymbolTable &symbols, bool publishBits);
   void compactDriverIds(sim::SimDesignOp design);
 
   DenseMap<uint64_t, sim::SimDriverDeclOp> driverDecls;
@@ -2237,7 +2264,7 @@ bool hasFrozenSchedule(sim::SimDesignOp design) {
 void TalosSimCoalesceContinuousDriversPass::merge(
     sim::SimDesignOp design, ArrayRef<Member *> run,
     const DenseMap<Operation *, analysis::HandleFacts> &facts,
-    bool forwarding, SymbolTable &symbols) {
+    bool forwarding, SymbolTable &symbols, bool publishBits) {
   MLIRContext *context = design.getContext();
   Member &first = *run.front();
   sim::SimFuncOp head = first.function;
@@ -2625,25 +2652,65 @@ void TalosSimCoalesceContinuousDriversPass::merge(
                                     : Type(bodyBuilder.getIntegerType(width));
       value = sim::adaptPackedValue(bodyBuilder, loc, value, scalar);
     }
+    Value view = target;
+    Type type = value.getType();
+    if (low != targetLow || type != targetElement) {
+      if (first.variable)
+        view = sim::SimRefExtractOp::create(bodyBuilder, loc,
+                                            sim::RefType::get(context, type),
+                                            target, low - targetLow);
+      else
+        view = sim::SimDriverExtractOp::create(
+            bodyBuilder, loc, sim::DriverType::get(context, type), target,
+            low - targetLow);
+    }
+    Block *loop = nullptr;
+    Value more;
+    // All operands are already captured (10.3.2). These bits have one
+    // writer each and no override. Each iteration updates the lowest
+    // differing bit and therefore removes exactly one difference (4.7,
+    // 4.9.1, 16.12). With zero or one difference this is one store.
+    if (publishBits && sim::getPackedWidth(type) != 1) {
+      auto &b = bodyBuilder;
+      loop = new Block();
+      merged.getBody().push_back(loop);
+      cf::BranchOp::create(b, loc, loop);
+      b.setInsertionPointToEnd(loop);
+      Value old;
+      if (first.variable)
+        old = sim::SimRefLoadOp::create(b, loc, type, view);
+      else
+        old = sim::SimDriverReadOp::create(b, loc, type, view);
+      auto bits = b.getIntegerType(*sim::getPackedWidth(type));
+      Value changed;
+      if (targetFourState)
+        changed =
+            sim::SimLogicCaseDifferenceMaskOp::create(b, loc, bits, old, value);
+      else
+        changed = arith::XOrIOp::create(b, loc, old, value);
+      Value zero = arith::ConstantIntOp::create(b, loc, bits, 0);
+      Value minus = arith::SubIOp::create(b, loc, zero, changed);
+      Value firstBit = arith::AndIOp::create(b, loc, minus, changed);
+      more = arith::CmpIOp::create(b, loc, arith::CmpIPredicate::ne, firstBit,
+                                   changed);
+      if (targetFourState) {
+        Value mask = sim::SimLogicFromBitsOp::create(b, loc, type, firstBit);
+        value =
+            sim::SimLogicBitwiseMuxOp::create(b, loc, type, mask, value, old);
+      } else
+        value = arith::XOrIOp::create(b, loc, old, firstBit);
+    }
     if (first.variable) {
-      // One continuous store of the run (6.5: each written bit has one
-      // continuous writer).
-      Value view = target;
-      if (low != targetLow || value.getType() != targetElement)
-        view = sim::SimRefExtractOp::create(
-            bodyBuilder, loc, sim::RefType::get(context, value.getType()),
-            target, low - targetLow);
       auto store = sim::SimRefStoreOp::create(bodyBuilder, loc, value, view);
       sim::mark<sim::metadata::ContinuousStore>(store);
-      return;
+    } else
+      sim::SimDriverDriveOp::create(bodyBuilder, loc, view, value);
+    if (loop) {
+      auto *done = new Block();
+      merged.getBody().push_back(done);
+      cf::CondBranchOp::create(bodyBuilder, loc, more, loop, done);
+      bodyBuilder.setInsertionPointToEnd(done);
     }
-    Value view = target;
-    if (low != targetLow || value.getType() != targetElement)
-      view = sim::SimDriverExtractOp::create(
-          bodyBuilder, loc,
-          sim::DriverType::get(context, value.getType()), target,
-          low - targetLow);
-    sim::SimDriverDriveOp::create(bodyBuilder, loc, view, value);
   };
   LaneVectorizer vectorizer(bodyBuilder, loc, leaves, argumentLows);
   auto flatten = [&](Value v) -> Value {
@@ -2839,7 +2906,15 @@ void TalosSimCoalesceContinuousDriversPass::runOnOperation() {
   freedDrivers.clear();
   examinedLaneSets = 0;
   bool dumpPorts = false, overrides = false;
-  SmallVector<sim::SimSuspendObserveOp> disableWaits;
+  SmallVector<Observation> disableWaits, qualifiedWaits;
+  auto collectQualified = [&](auto wait) {
+    if (wait.getConditions().empty())
+      return;
+    for (auto [primary, index] :
+         llvm::zip_equal(wait.getPrimaries(), wait.getConditionIndices()))
+      if (index >= 0)
+        qualifiedWaits.push_back({wait, primary, wait.getConditions()[index]});
+  };
   DenseMap<uint64_t, sim::SimNetDeclOp> nets;
   DenseMap<uint64_t, sim::SimStorageDeclOp> storages;
   for (Operation &op : designBlock) {
@@ -2870,9 +2945,19 @@ void TalosSimCoalesceContinuousDriversPass::runOnOperation() {
     else if (isa<sim::SimOverrideOp, sim::SimDynamicOverrideOp,
                  sim::SimReleaseOverrideOp>(op))
       overrides = true;
-    else if (auto wait = dyn_cast<sim::SimSuspendObserveOp>(op))
+    else if (auto wait = dyn_cast<sim::SimSuspendObserveOp>(op)) {
       if (schedule::has<schedule::Field::ConcurrentCancelLevelTrue>(op))
-        disableWaits.push_back(wait);
+        disableWaits.push_back({op, wait.getPrimaries().front(), {}});
+      else
+        collectQualified(wait);
+    } else if (auto wait = dyn_cast<sim::SimSuspendEdgeIffOp>(op))
+      qualifiedWaits.push_back({op, wait.getWatched(), wait.getCondition()});
+    else if (auto wait = dyn_cast<sim::SimSuspendClockSetOp>(op))
+      collectQualified(wait);
+    else if (auto reg = dyn_cast<sim::SimCovergroupClockEventRegisterOp>(op))
+      collectQualified(reg);
+    else if (auto reg = dyn_cast<sim::SimEventSnapshotRegisterOp>(op))
+      collectQualified(reg);
   });
   if (dumpPorts) {
     markAllAnalysesPreserved();
@@ -2950,6 +3035,12 @@ void TalosSimCoalesceContinuousDriversPass::runOnOperation() {
     byNet[{false, member->net}].push_back(std::move(*member));
   }
 
+  if (llvm::none_of(byNet, [](const auto &entry) {
+        return entry.second.size() > 1;
+      })) {
+    markAllAnalysesPreserved();
+    return;
+  }
   SymbolTable symbols(design);
   std::optional<analysis::StorageCopySources> sources;
   std::map<std::pair<bool, uint64_t>, DriverFacts> driverFacts;
@@ -2995,8 +3086,10 @@ void TalosSimCoalesceContinuousDriversPass::runOnOperation() {
     return result;
   };
   auto disableReads =
-      collectDisableReads(disableWaits, handles, symbols, checkDrivers);
-  if (!disableReads) {
+      collectPublicationReads(disableWaits, handles, symbols, checkDrivers);
+  auto qualifiedReads =
+      collectPublicationReads(qualifiedWaits, handles, symbols, checkDrivers);
+  if (!disableReads || !qualifiedReads) {
     markAllAnalysesPreserved();
     return;
   }
@@ -3010,6 +3103,20 @@ void TalosSimCoalesceContinuousDriversPass::runOnOperation() {
     SmallVector<bool> excluded(members.size(), false);
     if (!disableReads->empty())
       excludeVisibleUpdates(members, handles, *disableReads, excluded);
+    // Only independent one-bit writers can use the publication loop.
+    // When they all compute the same bit they would usually change
+    // together, so keep their separate processes.
+    bool publishBits = false;
+    if (llvm::is_contained(excluded, true)) {
+      DriverFacts drivers = checkDrivers(!variable, net);
+      publishBits = drivers.independent && drivers.values != Agreement::Bits;
+      if (publishBits)
+        std::fill(excluded.begin(), excluded.end(), false);
+    }
+    // A qualified listener may read a sibling at this very edge. Keep
+    // its writers separate even when a disable condition admits a merge.
+    if (!qualifiedReads->empty())
+      excludeVisibleUpdates(members, handles, *qualifiedReads, excluded);
     // Members of maximal contiguous runs; a member reading bits of its run
     // must read within one member, and without forwarding not at all.
     bool changed = true;
@@ -3132,7 +3239,7 @@ void TalosSimCoalesceContinuousDriversPass::runOnOperation() {
         auto part = ArrayRef<Member *>(run).slice(first, end - first);
         first = end;
         if (part.size() >= 2) {
-          merge(design, part, facts, forwarding, symbols);
+          merge(design, part, facts, forwarding, symbols, publishBits);
           merged += part.size();
           ++runs;
         }

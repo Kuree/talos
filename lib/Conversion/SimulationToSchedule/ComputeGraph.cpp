@@ -220,19 +220,18 @@ void normalizeEffects(SmallVectorImpl<ComputeEffect> &effects) {
            rhs.low <= std::numeric_limits<uint64_t>::max() - rhs.width &&
            rhs.low <= lhs.low + lhs.width;
   };
-  SmallVector<ComputeEffect> coalesced;
-  coalesced.reserve(effects.size());
+  size_t count = 0;
   for (const ComputeEffect &effect : effects) {
-    if (!coalesced.empty() && compatible(coalesced.back(), effect)) {
-      HandleFact &range = coalesced.back().target;
+    if (count && compatible(effects[count - 1], effect)) {
+      HandleFact &range = effects[count - 1].target;
       uint64_t end = std::max(range.low + range.width,
                               effect.target.low + effect.target.width);
       range.width = end - range.low;
       continue;
     }
-    coalesced.push_back(effect);
+    effects[count++] = effect;
   }
-  effects.assign(coalesced.begin(), coalesced.end());
+  effects.truncate(count);
 }
 
 /// Effects that publish a new value in the active region. NBA staging and
@@ -643,6 +642,14 @@ struct NetPublications {
   DenseMap<uint64_t, SmallVector<HandleFact>> switches;
 
   explicit NetPublications(sim::SimDesignOp design) {
+    for (auto net : design.getOps<sim::SimNetDeclOp>())
+      if (auto delays = net.getPropagationDelays())
+        if (llvm::any_of(*delays, [](int64_t d) { return d != -1; }))
+          delayedNets.insert(net.getId());
+
+    if (design.getOps<sim::SimNetConnectDeclOp>().empty() &&
+        design.getOps<sim::SimPassSwitchDeclOp>().empty())
+      return;
     analysis::NetConnectivityAnalysis connectivity(design,
                                                    /*includeSwitches=*/true);
     DenseMap<std::pair<uint64_t, uint64_t>, unsigned> indices;
@@ -673,10 +680,6 @@ struct NetPublications {
     };
     for (auto bit : connectivity.getConnectedBits())
       index(bit);
-    for (auto net : design.getOps<sim::SimNetDeclOp>())
-      if (auto delays = net.getPropagationDelays())
-        if (llvm::any_of(*delays, [](int64_t d) { return d != -1; }))
-          delayedNets.insert(net.getId());
 
     // One control may operate several runs. Its left terminal is the
     // destination or, for a pass switch, represents both terminals.
@@ -1881,6 +1884,8 @@ struct ProgramAnalysis {
   /// update keeps its formal too: its site has one stable commit identity.
   void substituteCaptures(unsigned function,
                           SmallVectorImpl<ComputeEffect> &effects) const {
+    if (captureTargets.empty())
+      return;
     SmallVector<ComputeEffect> substituted;
     for (const ComputeEffect &effect : effects) {
       auto found = effect.target.formal && isImmediateWrite(effect)
@@ -2448,11 +2453,12 @@ collectFragmentEffects(const ProgramAnalysis &analysis,
   SmallVector<ComputeEffect> effects =
       collectDirectEffects(info, analysis.bindings, calls, &block);
   SmallVector<sim::SimObserverBindOp> bindings;
-  block.walk([&](Operation *operation) {
-    if (std::optional<FunctionCall> call = getFunctionCall(operation))
-      calls.push_back(*call);
-    collectEventBindings(operation, bindings);
-  });
+  if (!info.calls.empty() || !info.observerBindings.empty())
+    block.walk([&](Operation *operation) {
+      if (std::optional<FunctionCall> call = getFunctionCall(operation))
+        calls.push_back(*call);
+      collectEventBindings(operation, bindings);
+    });
   if (!analysis.bindings.allDelays.empty()) {
     analysis.bindings.nets.expand(effects, info.getFunction());
     analysis.bindings.addDelayCalls(info.getFunction(), effects, calls);

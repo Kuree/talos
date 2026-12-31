@@ -8,8 +8,8 @@
 // Each bank admits one order for all its guards. The two guards of pair
 // need opposite orders. Going from 01 to 10 must cancel exactly one of
 // their attempts, even if neither endpoint disables it (4.7, 4.9.1, 16.12).
-// MERGE: talos coalesce-drivers: candidates=18 merged=16
-// FULL: talos coalesce-drivers: candidates=18 merged=12
+// MERGE: talos coalesce-drivers: candidates=18 merged=18
+// FULL: talos coalesce-drivers: candidates=18 merged=14
 // CHECK: 0 0 0 0 1 0
 module top;
   bit clk, request, ok = 1, armed = 1;

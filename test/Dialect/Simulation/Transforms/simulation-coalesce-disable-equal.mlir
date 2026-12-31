@@ -98,8 +98,15 @@ simulation.design @equal {
 // CHECK: simulation.spawn @lo.coalesced(
 // CHECK-NOT: simulation.spawn @hi(
 // OPPOSED-LABEL: simulation.design @different
-// OPPOSED: simulation.spawn @lo(
-// OPPOSED: simulation.spawn @hi(
+// OPPOSED: simulation.spawn @lo.coalesced(
+// OPPOSED: simulation.func private @lo.coalesced(
+// OPPOSED: [[CHANGED:%.*]] = arith.xori {{.*}} : i2
+// OPPOSED: [[NEG:%.*]] = arith.subi {{.*}}, [[CHANGED]] : i2
+// OPPOSED: [[BIT:%.*]] = arith.andi [[NEG]], [[CHANGED]] : i2
+// OPPOSED: [[MORE:%.*]] = arith.cmpi ne, [[BIT]], [[CHANGED]] : i2
+// OPPOSED: [[NEXT:%.*]] = arith.xori {{.*}}, [[BIT]] : i2
+// OPPOSED: simulation.ref.store [[NEXT]]
+// OPPOSED: cf.cond_br [[MORE]]
 !ctx = !simulation.context
 !src = !simulation.ref<i4>
 !pair = !simulation.ref<i2>
