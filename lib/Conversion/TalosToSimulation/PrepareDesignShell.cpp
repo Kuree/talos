@@ -645,6 +645,7 @@ void DesignPreparation::buildDesignShell() {
                    : nullptr;
       },
       caseCannotReport);
+  llvm::DenseMap<uint64_t, Operation *> initializedStorage;
   auto ensureSampleDefaultSnapshot = [&](Operation *source) {
     if (!source || sampleDefaultSnapshots.count(source))
       return;
@@ -655,14 +656,41 @@ void DesignPreparation::buildDesignShell() {
         (!property ||
          property.getLifetime() != semantic::SVVariableLifetime::Static))
       return;
-    auto initializer = getChildren(source);
     auto found = descriptors.find(getHierarchyName(source));
     if (found == descriptors.end() ||
         found->second.kind != DescriptorInfo::Kind::Storage)
       return;
+    // A whole-variable ref port has the declaration default of its
+    // actual, including for a read in a called function (16.5.1).
+    Operation *named = source;
+    const auto &desc = found->second;
+    if (portAliases.refViews.count(getHierarchyName(source)) &&
+        desc.type == desc.rootType && !desc.viewOffset &&
+        desc.viewIndices.empty()) {
+      if (initializedStorage.empty())
+        semanticRoot.walk([&](semantic::SVVariableSymbolOp var) {
+          if (getChildren(var).empty())
+            return;
+          auto storage = descriptors.find(getHierarchyName(var));
+          if (storage != descriptors.end() &&
+              storage->second.kind == DescriptorInfo::Kind::Storage)
+            initializedStorage.try_emplace(storage->second.id, var);
+        });
+      source = initializedStorage.lookup(desc.id);
+      if (!source)
+        return;
+      if (auto snapshot = sampleDefaultSnapshots.find(source);
+          snapshot != sampleDefaultSnapshots.end()) {
+        uint64_t id = snapshot->second;
+        sampleDefaultSnapshots[named] = id;
+        return;
+      }
+      found = descriptors.find(getHierarchyName(source));
+    }
+    auto initializer = getChildren(source);
     if (initializer.empty() ||
-        (sim::getPackedWidth(found->second.type) && initializer.size() == 1 &&
-         getConstantSpelling(initializer.front())))
+        (source == named && sim::getPackedWidth(found->second.type) &&
+         initializer.size() == 1 && getConstantSpelling(initializer.front())))
       return;
     DescriptorInfo snapshot = found->second;
     if (nextStorageId == UINT64_MAX) {
@@ -682,6 +710,7 @@ void DesignPreparation::buildDesignShell() {
     snapshot.vpiType = {};
     descriptors[path] = snapshot;
     sampleDefaultSnapshots[source] = snapshot.id;
+    sampleDefaultSnapshots[named] = snapshot.id;
     sim::SimStorageDeclOp::create(
         builder, getSemanticLocation(source), snapshot.id, snapshot.scopeId,
         snapshot.type, sim::Lifetime::Design, builder.getStringAttr(path),

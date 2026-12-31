@@ -7,6 +7,7 @@
 #include "talos/Conversion/TalosToSimulation.h"
 #include "talos/Dialect/DPI/DPIDialect.h"
 #include "talos/Dialect/Talos/TalosOps.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/Support/MathExtras.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -618,13 +619,13 @@ public:
   }
 };
 
-static void materializeSampledCallStubs(sim::SimDesignOp design) {
+static LogicalResult materializeSampledCallStubs(sim::SimDesignOp design) {
   SmallVector<sim::SimFuncOp> stubs;
   for (auto fn : design.getOps<sim::SimFuncOp>())
     if (sim::has<sim::metadata::SampledCallTarget>(fn))
       stubs.push_back(fn);
   if (stubs.empty())
-    return;
+    return success();
 
   SymbolTable symTable(design);
   llvm::DenseMap<std::pair<StringAttr, ArrayAttr>, FlatSymbolRefAttr>
@@ -637,41 +638,50 @@ static void materializeSampledCallStubs(sim::SimDesignOp design) {
                                FlatSymbolRefAttr::get(stub.getSymNameAttr()));
   }
 
-  auto usesBoundDescriptor = [&](sim::SimFuncOp fn,
-                                 const llvm::DenseMap<uint64_t, Value> &storages,
-                                 const llvm::DenseMap<uint64_t, Value> &nets) {
+  // Variables and nets have independent numbering. Keep the kind even
+  // when a projection needs private storage in the sampled function.
+  using Key = std::pair<uint64_t, unsigned>;
+  struct Binding {
+    Value value;
+    StringRef name;
+  };
+  using Bindings = llvm::DenseMap<Key, Binding>;
+  auto captureKey = [](sim::SimFuncOp fn,
+                       unsigned index) -> std::optional<Key> {
+    auto attrs = fn.getArgAttrDict(index);
+    if (!attrs)
+      return std::nullopt;
+    auto kind = attrs.getAs<sim::CaptureKindAttr>(
+        sim::metadata::CaptureKind::getNameStr());
+    auto id =
+        attrs.getAs<IntegerAttr>(sim::metadata::DescriptorId::getNameStr());
+    if (!kind || !id ||
+        (kind.getValue() != sim::CaptureKind::Storage &&
+         kind.getValue() != sim::CaptureKind::Net))
+      return std::nullopt;
+    return Key{id.getValue().getZExtValue(),
+               kind.getValue() == sim::CaptureKind::Net};
+  };
+  auto contextKey = [](Operation *op) -> std::optional<Key> {
+    if (auto storage = dyn_cast<sim::SimContextStorageOp>(op))
+      return Key{storage.getId(), false};
+    if (auto net = dyn_cast<sim::SimContextNetOp>(op))
+      return Key{net.getId(), true};
+    return std::nullopt;
+  };
+  auto usesBoundDescriptor = [&](sim::SimFuncOp fn, const Bindings &bindings) {
     llvm::DenseSet<Operation *> visited;
     SmallVector<sim::SimFuncOp> worklist{fn};
     while (!worklist.empty()) {
       sim::SimFuncOp cur = worklist.pop_back_val();
       if (!visited.insert(cur).second || cur.getBody().empty())
         continue;
-      for (BlockArgument arg : cur.getBody().front().getArguments()) {
-        DictionaryAttr attrs = cur.getArgAttrDict(arg.getArgNumber());
-        if (!attrs)
-          continue;
-        auto kind = dyn_cast_or_null<sim::CaptureKindAttr>(
-            attrs.get(sim::metadata::CaptureKind::getNameStr()));
-        auto id = attrs.getAs<IntegerAttr>(
-            sim::metadata::DescriptorId::getNameStr());
-        if (!kind || !id)
-          continue;
-        uint64_t descID = id.getValue().getZExtValue();
-        if (kind.getValue() == sim::CaptureKind::Storage &&
-            storages.contains(descID))
+      for (unsigned i = 0; i < cur.getNumArguments(); ++i)
+        if (auto key = captureKey(cur, i); key && bindings.contains(*key))
           return true;
-        if (kind.getValue() == sim::CaptureKind::Net && nets.contains(descID))
-          return true;
-      }
       bool found = false;
       cur.walk([&](Operation *op) {
-        if (auto st = dyn_cast<sim::SimContextStorageOp>(op);
-            st && storages.contains(st.getId())) {
-          found = true;
-          return WalkResult::interrupt();
-        }
-        if (auto net = dyn_cast<sim::SimContextNetOp>(op);
-            net && nets.contains(net.getId())) {
+        if (auto key = contextKey(op); key && bindings.contains(*key)) {
           found = true;
           return WalkResult::interrupt();
         }
@@ -688,179 +698,170 @@ static void materializeSampledCallStubs(sim::SimDesignOp design) {
   };
 
   auto rewriteBody = [&](auto &&self, sim::SimFuncOp stub,
-                         sim::SimFuncOp target, ArrayAttr reads) -> void {
+                         sim::SimFuncOp target,
+                         ArrayAttr reads) -> LogicalResult {
     IRMapping mapping;
     target.getBody().cloneInto(&stub.getBody(), mapping);
     Block &entry = stub.getBody().front();
     Location loc = stub.getLoc();
 
-    llvm::DenseMap<uint64_t, Value> boundStorages;
-    llvm::DenseMap<uint64_t, Value> boundNets;
+    Bindings bindings;
     SmallVector<Value> extraArgs;
-    llvm::DenseMap<uint64_t, Value> selected;
     OpBuilder setup = OpBuilder::atBlockBegin(&entry);
-    for (Attribute entryAttr : reads) {
-      auto dict = cast<DictionaryAttr>(entryAttr);
-      uint64_t id = dict.getAs<IntegerAttr>("id").getValue().getZExtValue();
-      bool isNet = dict.getAs<BoolAttr>("is_net").getValue();
-      Type elemType = cast<TypeAttr>(dict.get("type")).getValue();
-      BlockArgument arg = entry.addArgument(elemType, loc);
+    auto local = [&](Type type, Value initial) -> Value {
+      return sim::SimRefAllocOp::create(
+          setup, loc, sim::RefType::get(setup.getContext(), type), initial);
+    };
+    for (DictionaryAttr read : reads.getAsRange<DictionaryAttr>()) {
+      Key key{read.getAs<IntegerAttr>("id").getValue().getZExtValue(),
+              read.getAs<BoolAttr>("is_net").getValue()};
+      Type type = read.getAs<TypeAttr>("type").getValue();
+      Value arg = entry.addArgument(type, loc);
       extraArgs.push_back(arg);
-      // The call only uses these constant projections. Give it a private
-      // variable with the selected elements populated from their histories.
-      if (auto indices = dict.getAs<DenseI64ArrayAttr>("indices")) {
-        auto [it, fresh] = selected.try_emplace(id);
-        if (fresh) {
-          Type type = dict.getAs<TypeAttr>("root_type").getValue();
-          Value initial = simlowering::createDefaultValue(setup, loc, type);
-          it->second = sim::SimRefAllocOp::create(
-              setup, loc, sim::RefType::get(setup.getContext(), type), initial);
-          boundStorages.try_emplace(id, it->second);
-        }
-        Value part = sim::SimRefSubelementOp::create(
-            setup, loc, sim::RefType::get(setup.getContext(), elemType),
-            it->second, indices);
-        sim::SimRefStoreOp::create(setup, loc, arg, part);
+      auto &binding = bindings[key];
+      binding.name = read.getAs<StringAttr>("name").getValue();
+      auto indices = read.getAs<DenseI64ArrayAttr>("indices");
+      if (!indices) {
+        binding.value = arg;
         continue;
       }
-      if (isNet)
-        boundNets[id] = arg;
-      else
-        boundStorages[id] = arg;
+      if (!binding.value) {
+        Type root = read.getAs<TypeAttr>("root_type").getValue();
+        Value initial = simlowering::createDefaultValue(setup, loc, root);
+        binding.value = local(root, initial);
+      }
+      Value part = sim::SimRefSubelementOp::create(
+          setup, loc, sim::RefType::get(setup.getContext(), type),
+          binding.value, indices);
+      sim::SimRefStoreOp::create(setup, loc, arg, part);
     }
 
-    llvm::DenseMap<uint64_t, Value> localRefs;
-    auto getLocalRef = [&](uint64_t id, Type refType, Value initialVal) -> Value {
-      auto [it, inserted] = localRefs.try_emplace(id, Value{});
-      if (inserted) {
-        OpBuilder entryBuilder = OpBuilder::atBlockBegin(&entry);
-        it->second =
-            sim::SimRefAllocOp::create(entryBuilder, loc, refType, initialVal)
-                .getResult();
+    // Insert late copies before the cloned instructions. A rewrite may
+    // erase the former first instruction, so reset the insertion point.
+    auto asReference = [&](Value &value) {
+      if (!isa<sim::RefType>(value.getType())) {
+        setup.setInsertionPointToStart(&entry);
+        value = local(value.getType(), value);
       }
-      return it->second;
     };
 
-    auto replaceStorageHandle = [&](uint64_t id, Value handle,
-                                    Value replacementVal, bool eraseHandle) {
-      bool loadsOnly = llvm::all_of(handle.getUsers(), [](Operation *user) {
-        return isa<sim::SimRefLoadOp>(user);
-      });
-      if (isa<sim::RefType>(replacementVal.getType())) {
-        handle.replaceAllUsesWith(replacementVal);
-      } else if (loadsOnly) {
-        for (Operation *user : llvm::make_early_inc_range(handle.getUsers())) {
-          user->getResult(0).replaceAllUsesWith(replacementVal);
+    // Apply exactly the same binding to a captured or context-derived
+    // handle. A net can be passed on to a specialized callee, but all its
+    // reads, including reads through views, must use the sampled copy.
+    auto bind = [&](auto &&self, Value handle,
+                    Binding &binding) -> LogicalResult {
+      Value &sample = binding.value;
+      llvm::SmallSetVector<Operation *, 8> users;
+      users.insert(handle.user_begin(), handle.user_end());
+      for (Operation *user : users) {
+        // Sampling changes the source of a read. A function still writes
+        // through the original destination, including through a view.
+        if (isa<sim::SimRefStoreOp, sim::SimRefStoreProceduralPathOp>(user))
+          continue;
+        OpBuilder b(user);
+        Location here = user->getLoc();
+        if (isa<sim::SimRefLoadOp, sim::SimNetReadOp>(user)) {
+          Value value = sample;
+          if (isa<sim::RefType>(sample.getType()))
+            value = sim::SimRefLoadOp::create(
+                b, here, user->getResult(0).getType(), sample);
+          user->getResult(0).replaceAllUsesWith(value);
           user->erase();
+          continue;
         }
-      } else {
-        Value localRef = getLocalRef(id, handle.getType(), replacementVal);
-        handle.replaceAllUsesWith(localRef);
-      }
-      if (eraseHandle && handle.use_empty())
-        if (Operation *def = handle.getDefiningOp())
-          def->erase();
-    };
-
-    auto replaceNetHandle = [&](Value handle, Value replacementVal,
-                                bool eraseHandle) {
-      for (Operation *user : llvm::make_early_inc_range(handle.getUsers())) {
-        if (auto read = dyn_cast<sim::SimNetReadOp>(user)) {
-          read.replaceAllUsesWith(replacementVal);
-          read.erase();
-        } else if (auto extract = dyn_cast<sim::SimNetExtractOp>(user)) {
-          uint64_t lowBit = extract.getLowBit();
-          for (Operation *subUser :
-               llvm::make_early_inc_range(extract.getResult().getUsers())) {
-            auto subRead = dyn_cast<sim::SimNetReadOp>(subUser);
-            if (!subRead)
-              continue;
-            OpBuilder b(subRead);
-            Value extracted;
-            if (isa<sim::LogicType>(replacementVal.getType())) {
-              extracted = sim::SimLogicExtractOp::create(
-                  b, subRead.getLoc(), subRead.getType(), replacementVal,
-                  lowBit);
-            } else if (auto intType =
-                           dyn_cast<IntegerType>(replacementVal.getType())) {
-              Value shifted = replacementVal;
-              if (lowBit != 0) {
-                Value shiftAmt = arith::ConstantOp::create(
-                    b, subRead.getLoc(), intType,
-                    b.getIntegerAttr(intType, lowBit));
-                shifted = arith::ShRUIOp::create(b, subRead.getLoc(),
-                                                 replacementVal, shiftAmt);
-              }
-              extracted = shifted.getType() == subRead.getType()
-                              ? shifted
-                              : Value(arith::TruncIOp::create(
-                                    b, subRead.getLoc(), subRead.getType(),
-                                    shifted));
-            }
-            if (extracted) {
-              subRead.replaceAllUsesWith(extracted);
-              subRead.erase();
+        if (auto call = dyn_cast<sim::SimCallOp>(user)) {
+          // Captures are rebound when specializing the callee below.
+          auto fn =
+              symTable.lookup<sim::SimFuncOp>(call.getCalleeAttr().getAttr());
+          if (fn && isa<sim::RefType>(handle.getType())) {
+            for (OpOperand &arg : call->getOpOperands()) {
+              if (arg.get() != handle || captureKey(fn, arg.getOperandNumber()))
+                continue;
+              asReference(sample);
+              arg.set(sample);
             }
           }
-          if (extract.use_empty())
-            extract.erase();
+          continue;
         }
+        if (isa<sim::RefType>(handle.getType())) {
+          asReference(sample);
+          if (isa<sim::SimRefSubelementOp, sim::SimRefArrayElementOp,
+                  sim::SimRefExtractOp, sim::SimRefDynExtractOp>(user)) {
+            IRMapping mapping;
+            mapping.map(handle, sample);
+            Operation *copy = b.clone(*user, mapping);
+            Binding part{copy->getResult(0), binding.name};
+            if (failed(self(self, user->getResult(0), part)))
+              return failure();
+            if (user->use_empty())
+              user->erase();
+            if (copy->use_empty())
+              copy->erase();
+          } else {
+            user->replaceUsesOfWith(handle, sample);
+          }
+          continue;
+        }
+        auto view = dyn_cast<sim::SimNetExtractOp>(user);
+        auto cannotSample = [&]() -> LogicalResult {
+          return emitError(here) << "cannot sample '" << binding.name << "'";
+        };
+        if (!view)
+          return cannotSample();
+        Type parent = cast<sim::NetType>(handle.getType()).getElementType();
+        Type type = view.getType().getElementType();
+        asReference(sample);
+        auto ref = sim::RefType::get(b.getContext(), type);
+        Binding part{{}, binding.name};
+        if (sim::getPackedWidth(parent)) {
+          part.value = sim::SimRefExtractOp::create(b, here, ref, sample,
+                                                    view.getLowBitAttr());
+        } else {
+          for (unsigned i = 0, n = sim::getAggregateNumElements(parent); i < n;
+               ++i) {
+            auto span = sim::getAggregateProvenanceSubelement(parent, i);
+            if (span && span->first == view.getLowBit() &&
+                sim::getAggregateElementType(parent, i) == type) {
+              part.value = sim::SimRefSubelementOp::create(
+                  b, here, ref, sample, b.getDenseI64ArrayAttr({i}));
+              break;
+            }
+          }
+          if (!part.value)
+            return cannotSample();
+        }
+        if (failed(self(self, view.getResult(), part)))
+          return failure();
+        if (view.use_empty())
+          view.erase();
       }
-      if (eraseHandle && handle.use_empty())
-        if (Operation *def = handle.getDefiningOp())
-          def->erase();
+      return success();
     };
 
-    // Replace captured original arguments that refer to bound descriptors.
-    unsigned originalArgCount = target.getNumArguments();
-    for (unsigned idx = 0; idx < originalArgCount; ++idx) {
-      DictionaryAttr attrs = target.getArgAttrDict(idx);
-      if (!attrs)
-        continue;
-      auto kind = dyn_cast_or_null<sim::CaptureKindAttr>(
-          attrs.get(sim::metadata::CaptureKind::getNameStr()));
-      auto id = attrs.getAs<IntegerAttr>(
-          sim::metadata::DescriptorId::getNameStr());
-      if (!kind || !id)
-        continue;
-      uint64_t descID = id.getValue().getZExtValue();
-      if (kind.getValue() == sim::CaptureKind::Storage) {
-        if (Value val = boundStorages.lookup(descID))
-          replaceStorageHandle(descID, entry.getArgument(idx), val,
-                               /*eraseHandle=*/false);
-      } else if (kind.getValue() == sim::CaptureKind::Net) {
-        if (Value val = boundNets.lookup(descID))
-          replaceNetHandle(entry.getArgument(idx), val, /*eraseHandle=*/false);
-      }
-    }
-
-    SmallVector<sim::SimContextStorageOp> ctxStorages;
-    SmallVector<sim::SimContextNetOp> ctxNets;
+    SmallVector<std::pair<Key, Value>> handles;
+    for (unsigned i = 0; i < target.getNumArguments(); ++i)
+      if (auto key = captureKey(target, i); key && bindings.contains(*key))
+        handles.emplace_back(*key, entry.getArgument(i));
     SmallVector<sim::SimCallOp> nestedCalls;
     stub.walk([&](Operation *op) {
-      if (auto st = dyn_cast<sim::SimContextStorageOp>(op);
-          st && boundStorages.contains(st.getId()))
-        ctxStorages.push_back(st);
-      else if (auto net = dyn_cast<sim::SimContextNetOp>(op);
-               net && boundNets.contains(net.getId()))
-        ctxNets.push_back(net);
+      if (auto key = contextKey(op); key && bindings.contains(*key))
+        handles.emplace_back(*key, op->getResult(0));
       else if (auto call = dyn_cast<sim::SimCallOp>(op))
         nestedCalls.push_back(call);
     });
-    for (sim::SimContextStorageOp st : ctxStorages)
-      replaceStorageHandle(st.getId(), st.getResult(),
-                           boundStorages.lookup(st.getId()),
-                           /*eraseHandle=*/true);
-    for (sim::SimContextNetOp net : ctxNets)
-      replaceNetHandle(net.getResult(), boundNets.lookup(net.getId()),
-                       /*eraseHandle=*/true);
+    for (auto [key, handle] : handles) {
+      if (failed(bind(bind, handle, bindings[key])))
+        return failure();
+      if (handle.use_empty() && handle.getDefiningOp())
+        handle.getDefiningOp()->erase();
+    }
 
     // Specialize any transitive direct callees that also read bound descriptors.
     for (sim::SimCallOp call : nestedCalls) {
       auto calleeFn =
           symTable.lookup<sim::SimFuncOp>(call.getCalleeAttr().getAttr());
       if (!calleeFn || calleeFn.getBody().empty() ||
-          !usesBoundDescriptor(calleeFn, boundStorages, boundNets))
+          !usesBoundDescriptor(calleeFn, bindings))
         continue;
       auto key = std::make_pair(calleeFn.getSymNameAttr(), reads);
       FlatSymbolRefAttr specializedSym = materialized.lookup(key);
@@ -919,7 +920,8 @@ static void materializeSampledCallStubs(sim::SimDesignOp design) {
         symTable.insert(child);
         specializedSym = FlatSymbolRefAttr::get(child.getSymNameAttr());
         materialized[key] = specializedSym;
-        self(self, child, calleeFn, reads);
+        if (failed(self(self, child, calleeFn, reads)))
+          return failure();
       }
       SmallVector<Value> newOperands(call.getOperands());
       llvm::append_range(newOperands, extraArgs);
@@ -933,6 +935,7 @@ static void materializeSampledCallStubs(sim::SimDesignOp design) {
 
     sim::remove<sim::metadata::SampledCallTarget>(stub);
     sim::remove<sim::metadata::SampledCallReads>(stub);
+    return success();
   };
 
   for (sim::SimFuncOp stub : stubs) {
@@ -943,8 +946,10 @@ static void materializeSampledCallStubs(sim::SimDesignOp design) {
     auto targetFn = symTable.lookup<sim::SimFuncOp>(targetSym.getAttr());
     if (!targetFn || targetFn.getBody().empty())
       continue;
-    rewriteBody(rewriteBody, stub, targetFn, reads);
+    if (failed(rewriteBody(rewriteBody, stub, targetFn, reads)))
+      return failure();
   }
+  return success();
 }
 
 class TalosSimMergeUnitOutlinesPass
@@ -960,7 +965,8 @@ public:
     }
     inputs->get().mergeOutlines(getOperation());
     sim::remove<sim::metadata::UnknownBitReferences>(getOperation());
-    materializeSampledCallStubs(getOperation());
+    if (failed(materializeSampledCallStubs(getOperation())))
+      return signalPassFailure();
   }
 };
 

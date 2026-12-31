@@ -14,8 +14,13 @@ inline bool isManagedHistoryType(mlir::Type type) {
 }
 
 /// Fixed aggregates have a separate history for each scalar leaf.
-inline bool countClockedSampleLeaves(mlir::Type type, unsigned &remaining) {
-  if (getPackedWidth(type) || mlir::isa<mlir::FloatType>(type)) {
+inline bool countClockedSampleLeaves(mlir::Type type, unsigned &remaining,
+                                     bool *managed = nullptr) {
+  // A static source can supply the initial value of a managed leaf.
+  bool handle = managed && isManagedHistoryType(type);
+  if (handle)
+    *managed = true;
+  if (handle || getPackedWidth(type) || mlir::isa<mlir::FloatType>(type)) {
     if (remaining == 0)
       return false;
     --remaining;
@@ -28,7 +33,7 @@ inline bool countClockedSampleLeaves(mlir::Type type, unsigned &remaining) {
     return false;
   for (uint64_t ordinal = 0; ordinal != count; ++ordinal)
     if (!countClockedSampleLeaves(getAggregateElementType(type, ordinal),
-                                  remaining))
+                                  remaining, managed))
       return false;
   return true;
 }

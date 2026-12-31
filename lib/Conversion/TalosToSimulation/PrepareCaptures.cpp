@@ -211,6 +211,10 @@ static bool isStorageBaseUse(Operation *lvalue, Operation *reference) {
   if (getVirtualInterfaceMemberKey(lvalue))
     return false;
   SmallVector<Operation *> children = getChildren(lvalue);
+  // The first operand selects the interface instance. The expanded
+  // expression is the destination of the write (25.5.4).
+  if (isModportAccess(lvalue))
+    return !children.empty() && isStorageBaseUse(children.back(), reference);
   if (isa<semantic::SVMemberAccessExpressionOp,
           semantic::SVElementSelectExpressionOp,
           semantic::SVRangeSelectExpressionOp>(lvalue))
@@ -232,10 +236,11 @@ static bool isStorageBaseUse(Operation *lvalue, Operation *reference) {
     }
     return false;
   }
-  if (isa<semantic::SVConcatenationExpressionOp>(lvalue))
+  if (isa<semantic::SVConcatenationExpressionOp,
+          semantic::SVSimpleAssignmentPatternExpressionOp>(lvalue))
     return llvm::any_of(children, [&](Operation *child) {
       return containsNestedOperation(child, reference) &&
-             isStorageBaseUse(child, reference);
+             isStorageBaseUse(getPatternOperand(child), reference);
     });
   return false;
 }

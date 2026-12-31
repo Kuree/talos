@@ -3,6 +3,7 @@
 #include "Detail.h"
 #include "PrepareTopology.h"
 #include "talos/Analysis/NativeStorageLayout.h"
+#include "talos/Analysis/SourcePurityAnalysis.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 
 #include "talos/Runtime/StableHash.h"
@@ -337,7 +338,7 @@ bool isConstantString(Operation *expression) {
          llvm::all_of(getChildren(expression), isConstantString);
 }
 
-bool readsDynamicContainerValue(Operation *expression) {
+static bool readsContainer(Operation *expression, bool sampling) {
   auto getType = [](Operation *operation) -> Type {
     if (!operation->hasAttr("semantic_type"))
       return {};
@@ -347,18 +348,20 @@ bool readsDynamicContainerValue(Operation *expression) {
   Type type = getType(expression);
   if (!type || (!sim::getPackedWidth(type) && !isa<FloatType>(type)))
     return false;
-  // IEEE 1800-2023 16.5.1: a user function call in a sampled expression is
-  // called at evaluation time on the sampled values of its arguments. Do not
-  // pre-evaluate the call in Preponed for string arguments (which already have
-  // Preponed string snapshots or are constant); only queue/dynamic/associative
-  // container arguments need an enclosing observer.
-  auto userCall = dyn_cast<semantic::SVCallExpressionOp>(expression);
-  bool isUserCall = userCall && !userCall.getIsSystemCall();
+  // Evaluate a user function once on the sampled arguments (16.5.1).
+  // Watching its result would also call it on changes to live containers.
+  auto call = dyn_cast<semantic::SVCallExpressionOp>(expression);
+  if (sampling && call && !call.getIsSystemCall() && !call.getIsBuiltinMethod())
+    return false;
   std::function<bool(Operation *)> reaches = [&](Operation *operation) {
     for (Operation *child : getChildren(operation)) {
       Type childType = getType(child);
+      // An associative lookup can warn on a missing key. Perform it only
+      // when the expression is evaluated, on the sampled copy (7.8.6).
+      if (sampling && isa_and_nonnull<sim::AssocArrayType>(childType))
+        continue;
       if (isa_and_nonnull<sim::StringType>(childType) &&
-          (isConstantString(child) || isUserCall))
+          isConstantString(child))
         continue;
       if (isa_and_nonnull<sim::QueueType, sim::DynamicArrayType,
                           sim::AssocArrayType, sim::StringType>(childType))
@@ -373,11 +376,16 @@ bool readsDynamicContainerValue(Operation *expression) {
   return reaches(expression);
 }
 
+bool readsDynamicContainerValue(Operation *expression) {
+  return readsContainer(expression, /*sampling=*/true);
+}
+
 bool readsDynamicContainerValueWithin(Operation *expression) {
   return expression
       ->walk([](Operation *nested) {
-        return readsDynamicContainerValue(nested) ? WalkResult::interrupt()
-                                                  : WalkResult::advance();
+        return readsContainer(nested, /*sampling=*/false)
+                   ? WalkResult::interrupt()
+                   : WalkResult::advance();
       })
       .wasInterrupted();
 }
@@ -1359,11 +1367,10 @@ bool resolvesBits(ArrayRef<BitPiece> pieces, Operation *expression) {
 
 Operation *getMutatedReceiver(Operation *operation) {
   auto call = dyn_cast<semantic::SVCallExpressionOp>(operation);
-  if (!call || !call.getIsBuiltinMethod() ||
-      !llvm::is_contained({"delete", "insert", "pop_back", "pop_front",
-                           "push_back", "push_front", "reverse", "rsort",
-                           "shuffle", "sort"},
-                          call.getCalleeName()))
+  // Array and string methods are system calls. The explicit built-in
+  // marker is optional on a system call (7.12, 6.16).
+  if (!call || (!call.getIsBuiltinMethod() && !call.getIsSystemCall()) ||
+      !analysis::SourcePurityAnalysis::mutatesReceiver(call.getCalleeName()))
     return nullptr;
   SmallVector<Operation *> children = getChildren(call);
   if (children.empty())

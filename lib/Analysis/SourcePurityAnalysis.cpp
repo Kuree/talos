@@ -91,16 +91,13 @@ bool inspectMethod(ir::SVCallExpressionOp call,
   if (isArrayOrContainerType(type)) {
     if (name == "shuffle" || name == "randomize")
       return false;
-    if (llvm::is_contained({"delete", "insert", "pop_back", "pop_front",
-                            "push_back", "push_front", "reverse", "rsort",
-                            "sort"},
-                           name))
+    if (SourcePurityAnalysis::mutatesReceiver(name))
       return privateTarget(receiver);
     // Locators return a new queue. The walk also visits the with expression.
     return true;
   }
   if (isa_and_nonnull<ir::StringType>(type)) {
-    if (name == "putc" || name.ends_with("toa"))
+    if (SourcePurityAnalysis::mutatesReceiver(name))
       return privateTarget(receiver);
     return true;
   }
@@ -108,6 +105,14 @@ bool inspectMethod(ir::SVCallExpressionOp call,
 }
 
 } // namespace
+
+bool SourcePurityAnalysis::mutatesReceiver(StringRef name) {
+  return name == "putc" || name.ends_with("toa") ||
+         llvm::is_contained({"delete", "insert", "pop_back", "pop_front",
+                             "push_back", "push_front", "reverse", "rsort",
+                             "shuffle", "sort"},
+                            name);
+}
 
 bool SourcePurityAnalysis::isPureSystemFunction(StringRef name) {
   return llvm::StringSwitch<bool>(name)

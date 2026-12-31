@@ -1642,32 +1642,17 @@ FailureOr<Value> UnitLowering::loadRandomObject(Value owner,
 }
 
 FailureOr<Value> UnitLowering::loadStorage(Value reference, Location location) {
-  if (auto type = dyn_cast<sim::RefType>(reference.getType())) {
-    if (sampleAssertionValues && isSampledReference(reference) &&
-        sim::getSampledValueWidth(type.getElementType())) {
-      // Clocked samplers record whole variables. canLowerClockedHistory
-      // admits only operands that read one before any selection.
-      if (clockedHistoryRead)
-        return emitError(location)
-                   << "past sampled value requires whole packed variables",
-               failure();
-      return emitPreponedSampleRead(builder, location,
-                                    function.getBody().front().getArgument(0),
-                                    reference, type.getElementType());
-    }
+  if (sampleAssertionValues && isSampledReference(reference) &&
+      isa<sim::RefType, sim::NetType>(reference.getType()))
+    return lowerSampledRead(nullptr, location, reference);
+  if (auto type = dyn_cast<sim::RefType>(reference.getType()))
     return sim::SimRefLoadOp::create(builder, location, type.getElementType(),
                                      reference)
         .getResult();
-  }
-  if (auto type = dyn_cast<sim::NetType>(reference.getType())) {
-    if (sampleAssertionValues && isSampledReference(reference))
-      return emitPreponedSampleRead(builder, location,
-                                    function.getBody().front().getArgument(0),
-                                    reference, type.getElementType());
+  if (auto type = dyn_cast<sim::NetType>(reference.getType()))
     return sim::SimNetReadOp::create(builder, location, type.getElementType(),
                                      reference)
         .getResult();
-  }
   if (auto type = dyn_cast<sim::ManagedRefType>(reference.getType())) {
     recordManagedRead(reference, location);
     return sim::SimManagedLoadOp::create(builder, location,
@@ -6276,11 +6261,8 @@ FailureOr<Value> UnitLowering::lowerExpression(Operation *op, bool lvalue) {
       return current;
     }
     if (sampleAssertionValues && sim::get<sim::metadata::Observer>(op) &&
-        readsDynamicContainerValue(op) && canBindStaticObserver(op)) {
-      if (clockedHistoryRead)
-        return lowerClockedHistoryOperand(op, getSemanticLocation(op));
-      return lowerSampledDynamicValue(op);
-    }
+        readsDynamicContainerValue(op) && canBindStaticObserver(op))
+      return lowerSampledRead(op, getSemanticLocation(op));
     if (sim::has<sim::metadata::RandomArithmeticOperand>(op)) {
       emitError(op->getLoc())
           << "random arithmetic formal operand was not bound before lowering";
@@ -6447,7 +6429,7 @@ FailureOr<Value> UnitLowering::lowerExpression(Operation *op, bool lvalue) {
   if (auto hierarchical =
           dyn_cast<semantic::SVHierarchicalValueExpressionOp>(op)) {
     if (sampleAssertionDefaults && !lvalue && !getConstantSpelling(op))
-      return lowerSampleDefault(op);
+      return lowerSampledRead(op, getSemanticLocation(op));
     return watchWholeContainerRead(
         op, lowerReferencedValue(op, hierarchical.getReferencedPath(), lvalue),
         lvalue);

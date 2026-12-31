@@ -1336,6 +1336,10 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
           nested->hasAttr("virtual_interface_clocking_source_expression");
       if (staticClockingVariableIff || virtualClockingVariableIff ||
           staticClockingSource || virtualClockingSource) {
+        // A query of a fixed dimension uses only the declared type
+        // (20.7). It never needs the clocking block to evaluate its input.
+        if (isConstantSizeQueryCall(nested->getParentOp()))
+          return;
         SmallVector<Operation *> children = getChildren(nested);
         bool virtualClocking =
             virtualClockingVariableIff || virtualClockingSource;
@@ -1454,8 +1458,10 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
             if ((!isGlobalSampledFunction(name) ||
                  (postponedProperty && isGlobalPastSampledFunction(name))) &&
                 needsTickEvaluation(args.front())) {
+              auto type = queryNormalizedSemanticType(args.front());
               if (readsOnlyStatics(args.front()) &&
-                  (!isAssertionPredicate(call) || postponedProperty)) {
+                  (!isAssertionPredicate(call) || postponedProperty) &&
+                  succeeded(type) && !isa<sim::StringType>(*type)) {
                 observerCandidates.push_back(
                     {args.front(), ObserverResult::Value, "sampled_expression",
                      unit.id, unit.hierarchy, /*sampled=*/true});

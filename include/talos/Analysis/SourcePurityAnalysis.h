@@ -37,6 +37,8 @@ public:
   /// Whether a system function computes its result from the values of its
   /// arguments and does nothing else.
   static bool isPureSystemFunction(llvm::StringRef name);
+  /// Built-in string and array methods that write their receiver.
+  static bool mutatesReceiver(llvm::StringRef name);
   const FunctionSummary &analyzeFunction(ir::SVSubroutineSymbolOp function);
   /// Returns null if the call can have effects other than reading its inputs.
   const FunctionSummary *getCallee(ir::SVCallExpressionOp call);

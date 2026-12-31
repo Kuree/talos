@@ -1,10 +1,9 @@
 //===- PrepareReleases.cpp - What the release of a variable evaluates -----===//
 //
 // The release of a variable reestablishes the assignment that drives it and
-// evaluates that assignment again (IEEE 1800-2023 10.6.2). A second evaluation
-// shows only if it may give another value than the last one. For each
-// assignment of which that is so, this declares the storage through which a
-// release makes its process run.
+// evaluates that assignment again (IEEE 1800-2023 10.6.2). A call can have
+// observable effects even when its result stays the same. A ref port and
+// its actual share the same storage (23.3.3.2).
 //
 //===----------------------------------------------------------------------===//
 
@@ -23,6 +22,7 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/StringMap.h"
 
 #include <optional>
@@ -117,36 +117,38 @@ void DesignPreparation::prepareReleases() {
     SmallVector<Operation *> releases;
     // The epochs that a release advances.
     SmallVector<uint64_t> epochs;
+    // Names which set or clear the active procedural assignment.
+    SmallVector<Operation *> assigns;
+    bool repeatAssign = false;
     // Holds the epoch of the procedural assign that is active, or 0.
     std::optional<uint64_t> owner;
     // The offset and width of each part that is evaluated without a delay.
     SmallVector<int64_t> reevaluatedBits;
   };
-  llvm::StringMap<ReleasedVariable> released;
+  llvm::MapVector<uint64_t, ReleasedVariable> released;
+  auto findReleased = [&](StringRef path,
+                          bool create = false) -> ReleasedVariable * {
+    auto storage = descriptors.find(path);
+    if (storage == descriptors.end() ||
+        storage->second.kind != DescriptorInfo::Kind::Storage)
+      return nullptr;
+    // A VPI release can reach any variable.
+    uint64_t id = storage->second.id;
+    if (create || enableVPITimingWrites)
+      return &released[id];
+    auto found = released.find(id);
+    return found == released.end() ? nullptr : &found->second;
+  };
   semanticRoot.walk([&](semantic::SVProceduralDeassignStatementOp release) {
     if (release.getIsRelease())
       release.walk([&](Operation *value) {
-        std::optional<StringRef> path = getVariablePath(value);
-        if (!path)
-          return;
-        auto variable = descriptors.find(*path);
-        if (variable != descriptors.end() &&
-            variable->second.kind == DescriptorInfo::Kind::Storage)
-          released[*path].releases.push_back(value);
+        if (auto path = getVariablePath(value))
+          if (auto *variable = findReleased(*path, /*create=*/true))
+            variable->releases.push_back(value);
       });
   });
   if (released.empty() && !enableVPITimingWrites)
     return;
-  auto findReleased = [&](StringRef path) -> ReleasedVariable * {
-    // vpi_put_value may release any variable (IEEE 1800-2023 38.34).
-    if (enableVPITimingWrites)
-      if (auto storage = descriptors.find(path);
-          storage != descriptors.end() &&
-          storage->second.kind == DescriptorInfo::Kind::Storage)
-        released.try_emplace(path);
-    auto found = released.find(path);
-    return found == released.end() ? nullptr : &found->second;
-  };
 
   // `bits` is empty for a part whose place is not known here.
   using BitWindow = std::optional<std::pair<uint64_t, uint64_t>>;
@@ -196,25 +198,50 @@ void DesignPreparation::prepareReleases() {
     });
   };
 
-  // A process that evaluates a continuous assignment or a port connection
-  // waits only for the operands of its expression, that of a procedural assign
-  // also for what the called functions read.
-  analysis::SourcePurityAnalysis purity(
-      [&](SymbolRefAttr ref) -> Operation * {
-        return ref ? semanticSymbols.lookup(ref.getLeafReference().getValue())
-                   : nullptr;
-      },
-      caseCannotReport);
-  auto allowExternalRead = [&](bool waitsForCallees) {
-    return [&, waitsForCallees](Operation *reference, Operation *declaration,
-                                bool inCallee) {
-      return (!inCallee || waitsForCallees) &&
-             canWaitForRead(reference, declaration, descriptors);
-    };
-  };
-  auto mayDiffer = [&](Operation *expression, bool waitsForCallees) {
-    return !purity.isPureExpression(expression,
-                                    allowExternalRead(waitsForCallees));
+  // The driver already waits for its variable and net operands, including
+  // whole handles and containers. Following a handle can read something
+  // else. Always repeat calls, including built-in methods (10.6.2).
+  auto needsEvaluation = [&](Operation *expression) {
+    return expression
+        ->walk([&](Operation *op) {
+          if (isa<semantic::SVCallExpressionOp,
+                  semantic::SVNewClassExpressionOp,
+                  semantic::SVCopyClassExpressionOp,
+                  semantic::SVAssignmentExpressionOp>(op) ||
+              sim::has<sim::metadata::ClassField>(op))
+            return WalkResult::interrupt();
+          if (auto unary = dyn_cast<semantic::SVUnaryExpressionOp>(op);
+              unary && isIncrementOrDecrement(unary.getOperatorKind()))
+            return WalkResult::interrupt();
+          // A missing associative key can warn on a read (7.8.6).
+          if (isa<semantic::SVMemberAccessExpressionOp,
+                  semantic::SVElementSelectExpressionOp>(op)) {
+            auto children = getChildren(op);
+            if (children.empty())
+              return WalkResult::interrupt();
+            auto type =
+                children.front()->getAttrOfType<TypeAttr>("semantic_type");
+            if (!type ||
+                isa<semantic::ClassHandleType, semantic::VirtualInterfaceType,
+                    semantic::AssocArrayType>(type.getValue()))
+              return WalkResult::interrupt();
+          }
+          if (auto ref = getReferencedVariable(op)) {
+            auto path = getVariablePath(op);
+            auto found = path ? descriptors.find(*path) : descriptors.end();
+            if (found != descriptors.end() &&
+                (found->second.kind == DescriptorInfo::Kind::Storage ||
+                 found->second.kind == DescriptorInfo::Kind::Net))
+              return WalkResult::advance();
+            if (!isa_and_nonnull<semantic::SVParameterSymbolOp,
+                                 semantic::SVEnumValueSymbolOp,
+                                 semantic::SVSpecparamSymbolOp>(
+                    semanticSymbols.lookup(ref.getLeafReference().getValue())))
+              return WalkResult::interrupt();
+          }
+          return WalkResult::advance();
+        })
+        .wasInterrupted();
   };
 
   semanticRoot.walk([&](semantic::SVContinuousAssignSymbolOp driver) {
@@ -226,7 +253,7 @@ void DesignPreparation::prepareReleases() {
     driver.walk([&](semantic::SVAssignmentExpressionOp assignment) {
       SmallVector<Operation *> sides = getChildren(assignment);
       if (assignment->getParentOp() == driver && sides.size() == 2 &&
-          mayDiffer(sides[1], /*waitsForCallees=*/false))
+          needsEvaluation(sides[1]))
         addTargets(sides[0], assignment, delayed);
     });
   });
@@ -240,7 +267,7 @@ void DesignPreparation::prepareReleases() {
     Region &target = input ? connection.getInternal() : connection.getActual();
     if (source.empty() ||
         llvm::none_of(source.front(), [&](Operation &expression) {
-          return mayDiffer(&expression, /*waitsForCallees=*/false);
+          return needsEvaluation(&expression);
         }))
       continue;
     if (!target.empty() && !target.front().empty()) {
@@ -254,12 +281,6 @@ void DesignPreparation::prepareReleases() {
   // Of the procedural assigns of a variable, only the active one may run again
   // (10.6.1). Each has its own epoch, and the variable's owner storage tells
   // which one a release advances.
-  struct AssignedVariable {
-    // Each place where a procedural assign or a deassign names the variable.
-    SmallVector<Operation *> names;
-    bool evaluatedAgain = false;
-  };
-  llvm::MapVector<StringRef, AssignedVariable> assigned;
   semanticRoot.walk([&](semantic::SVProceduralAssignStatementOp assign) {
     SmallVector<Operation *> children = getChildren(assign);
     if (assign.getIsForce() || children.size() != 1 ||
@@ -268,18 +289,17 @@ void DesignPreparation::prepareReleases() {
     SmallVector<Operation *> sides = getChildren(children.front());
     if (sides.size() != 2)
       return;
-    const bool evaluatedAgain = mayDiffer(sides[1], /*waitsForCallees=*/true);
+    const bool evaluatedAgain = needsEvaluation(sides[1]);
     std::optional<uint64_t> epoch;
     sides[0]->walk([&](Operation *value) {
       std::optional<StringRef> path = getVariablePath(value);
       ReleasedVariable *variable = path ? findReleased(*path) : nullptr;
       if (!variable)
         return;
-      AssignedVariable &names = assigned[*path];
-      names.names.push_back(value);
+      variable->assigns.push_back(value);
       if (!evaluatedAgain)
         return;
-      names.evaluatedAgain = true;
+      variable->repeatAssign = true;
       if (!epoch) {
         epoch = declareStorage((*path + ".$release_epoch").str(),
                                "__talos_release_epoch", assign);
@@ -292,23 +312,11 @@ void DesignPreparation::prepareReleases() {
     if (!deassign.getIsRelease())
       deassign.walk([&](Operation *value) {
         if (std::optional<StringRef> path = getVariablePath(value))
-          if (auto found = assigned.find(*path); found != assigned.end())
-            found->second.names.push_back(value);
+          if (auto *variable = findReleased(*path))
+            variable->assigns.push_back(value);
       });
   });
-  for (auto &[path, variable] : assigned) {
-    if (!variable.evaluatedAgain)
-      continue;
-    uint64_t owner =
-        declareStorage((path + ".$release_owner").str(),
-                       "__talos_release_owner", variable.names.front());
-    released.find(path)->second.owner = owner;
-    for (Operation *name : variable.names)
-      sim::set<sim::metadata::ReleaseOwnerStorage>(
-          name, builder.getI64IntegerAttr(owner));
-  }
 
-  llvm::DenseMap<uint64_t, const ReleasedVariable *> storages;
   auto describeRelease = [&](Operation *op, const ReleasedVariable &variable) {
     for (uint64_t epoch : variable.epochs)
       addEpoch(op, epoch);
@@ -319,18 +327,23 @@ void DesignPreparation::prepareReleases() {
       sim::set<sim::metadata::ReleaseReevaluatedBits>(
           op, builder.getDenseI64ArrayAttr(variable.reevaluatedBits));
   };
-  for (auto &[path, variable] : released) {
-    if (variable.epochs.empty())
-      continue;
+  for (auto &[id, variable] : released) {
+    if (variable.repeatAssign) {
+      Operation *first = variable.assigns.front();
+      variable.owner =
+          declareStorage((*getVariablePath(first) + ".$release_owner").str(),
+                         "__talos_release_owner", first);
+      for (Operation *name : variable.assigns)
+        sim::set<sim::metadata::ReleaseOwnerStorage>(
+            name, builder.getI64IntegerAttr(*variable.owner));
+    }
     for (Operation *release : variable.releases)
       describeRelease(release, variable);
-    if (enableVPITimingWrites)
-      storages[descriptors.find(path)->second.id] = &variable;
   }
-  if (!storages.empty())
+  if (enableVPITimingWrites)
     for (auto storage : design.getOps<sim::SimStorageDeclOp>())
-      if (const ReleasedVariable *variable = storages.lookup(storage.getId()))
-        describeRelease(storage, *variable);
+      if (auto found = released.find(storage.getId()); found != released.end())
+        describeRelease(storage, found->second);
 }
 
 // The part of an unpacked variable that this read can inspect. A dynamic
@@ -502,6 +515,12 @@ void DesignPreparation::markRepeatableCalls() {
       if (getInterfaceMemberOwner(variable))
         record(getHierarchyName(variable));
     });
+  // A ref port can have a view even when it denotes the whole variable.
+  auto isWholeStorage = [](const DescriptorInfo &desc) {
+    return desc.kind == DescriptorInfo::Kind::Storage &&
+           (!desc.rootType || desc.rootType == desc.type) && !desc.viewOffset &&
+           !desc.packedViewOffset && desc.viewIndices.empty();
+  };
   auto mayWrite = [&](uint64_t id) {
     return unknown || enableVPITimingWrites || written.contains(id);
   };
@@ -520,80 +539,155 @@ void DesignPreparation::markRepeatableCalls() {
     if (arguments.empty())
       continue;
 
-    // Mark pure-read user calls in the sampled operand.
+    // Only histories bind the external reads of a called function.
+    // In $sampled and bare assertions only its arguments are sampled
+    // (16.5.1).
     arguments.front()->walk([&](semantic::SVCallExpressionOp call) {
-      if (call.getIsSystemCall() || call.getIsBuiltinMethod())
+      if (invalid || call.getIsSystemCall() || call.getIsBuiltinMethod())
         return;
-      auto *summary = purity.getCallee(call);
-      if (!summary)
-        return;
+      // A nested history handles its own operand. Its clock and gate,
+      // like const casts, are evaluated at their current values.
+      for (Operation *parent = call->getParentOp(); parent != history;
+           parent = parent->getParentOp()) {
+        if (isConstCast(parent) || isConstantSizeQueryCall(parent))
+          return;
+        auto outer = dyn_cast<semantic::SVCallExpressionOp>(parent);
+        if (outer && outer.getIsSystemCall() &&
+            outer.getCalleeName() != "$sampled" &&
+            (isSampledValueFunction(outer.getCalleeName()) ||
+             isGlobalSampledFunction(outer.getCalleeName())))
+          return;
+      }
+      const auto *summary = purity.getCallee(call);
+      SmallVector<analysis::SourcePurityAnalysis::Read> reads;
+      if (summary) {
+        llvm::append_range(reads, summary->externalReads);
+      } else {
+        // A call that cannot be repeated can still run once per tick.
+        // Collect the reads of its callees too (16.9.3).
+        llvm::SmallSetVector<Operation *, 8> functions;
+        if (auto *fn = preparedUnits.resolveDirectCallee(call, semanticSymbols))
+          functions.insert(fn);
+        for (size_t i = 0; i < functions.size(); ++i) {
+          Operation *fn = functions[i];
+          fn->walk([&](Operation *op) {
+            if (auto nested = dyn_cast<semantic::SVCallExpressionOp>(op)) {
+              if (!nested.getIsSystemCall() && !nested.getIsBuiltinMethod())
+                if (auto *callee = preparedUnits.resolveDirectCallee(
+                        nested, semanticSymbols))
+                  functions.insert(callee);
+              return;
+            }
+            auto symbol = op->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+            if (!symbol)
+              return;
+            auto *decl = semanticSymbols.lookup(symbol.getLeafReference());
+            if (!isa_and_nonnull<semantic::SVVariableSymbolOp,
+                                 semantic::SVNetSymbolOp,
+                                 semantic::SVClassPropertySymbolOp>(decl) ||
+                fn->isProperAncestor(decl))
+              return;
+            auto property = dyn_cast<semantic::SVClassPropertySymbolOp>(decl);
+            if ((property && property.getLifetime() !=
+                                 semantic::SVVariableLifetime::Static) ||
+                preparedCaptures.reads(fn, getHierarchyName(decl)))
+              reads.push_back({op, decl});
+          });
+        }
+      }
+      bool repeatable = summary != nullptr;
       SmallVector<Attribute, 4> writableEntries;
-      llvm::DenseMap<uint64_t, unsigned> budgets;
-      for (auto [reference, decl] : summary->externalReads) {
-        if (!decl || decl->getParentOfType<semantic::SVSubroutineSymbolOp>())
-          return;
-        auto variable = dyn_cast<semantic::SVVariableSymbolOp>(decl);
-        auto property = dyn_cast<semantic::SVClassPropertySymbolOp>(decl);
-        auto net = dyn_cast<semantic::SVNetSymbolOp>(decl);
-        if (!net &&
-            (!variable ||
-             variable.getLifetime() != semantic::SVVariableLifetime::Static) &&
-            (!property ||
-             property.getLifetime() != semantic::SVVariableLifetime::Static))
-          return;
+      // A read of an array also supplies all reads below it. Charge the
+      // budget only after merging both orders of overlapping reads.
+      struct Projection {
+        Operation *decl;
+        Type type;
+        SmallVector<int64_t> indices;
+      };
+      llvm::MapVector<std::pair<uint64_t, unsigned>, SmallVector<Projection, 2>>
+          projections;
+      for (auto [reference, decl] : reads) {
         StringRef path = getHierarchyName(decl);
+        auto unsupported = [&] {
+          // Report the read once, before the tick evaluator and the
+          // default-value expression each get a copy of this call.
+          emitError(getSemanticLocation(reference))
+              << "cannot sample '" << path << "'";
+          invalid = true;
+        };
         auto found = descriptors.find(path);
         if (found == descriptors.end())
-          return;
+          return unsupported();
         const DescriptorInfo &desc = found->second;
         bool isNet = desc.kind == DescriptorInfo::Kind::Net;
-        if (!isNet && !isContextResolvableStorage(desc))
-          return;
+        if (!isNet && !isWholeStorage(desc))
+          return unsupported();
+        // An unwritten variable still has its declaration value at every
+        // tick. An unwritten net may have a different time-zero default.
         if (!isNet && !mayWrite(desc.id))
           continue;
         Type type = desc.type;
         auto indices = selectSample(reference, type);
-        if (isNet && !sim::getPackedWidth(type) && !isa<FloatType>(type))
-          return;
-        SmallVector<NamedAttribute, 6> fields;
-        if (!indices.empty()) {
+        if (!sim::getSampledValueWidth(type))
+          return unsupported();
+        auto &parts = projections[{desc.id, isNet}];
+        ArrayRef<int64_t> pathIndices(indices);
+        if (llvm::any_of(parts, [&](const Projection &part) {
+              return pathIndices.take_front(part.indices.size()) ==
+                     ArrayRef<int64_t>(part.indices);
+            }))
+          continue;
+        llvm::erase_if(parts, [&](const Projection &part) {
+          return ArrayRef<int64_t>(part.indices).take_front(indices.size()) ==
+                 pathIndices;
+        });
+        parts.push_back({decl, type, std::move(indices)});
+      }
+      for (auto &[key, parts] : projections) {
+        unsigned remaining = 64;
+        for (auto &[decl, type, indices] : parts) {
+          bool managed = false;
+          if (!sim::countClockedSampleLeaves(type, remaining, &managed))
+            repeatable = false;
+          StringRef path = getHierarchyName(decl);
+          const auto &desc = descriptors.find(path)->second;
+          bool isNet = key.second;
+          SmallVector<NamedAttribute, 7> fields;
           fields.push_back(
-              builder.getNamedAttr("root_type", TypeAttr::get(desc.type)));
-          fields.push_back(builder.getNamedAttr(
-              "indices", builder.getDenseI64ArrayAttr(indices)));
-        }
-        fields.push_back(builder.getNamedAttr(
-            "id", builder.getI64IntegerAttr(desc.id)));
-        fields.push_back(
-            builder.getNamedAttr("is_net", builder.getBoolAttr(isNet)));
-        fields.push_back(builder.getNamedAttr("type", TypeAttr::get(type)));
-        if (!isNet) {
-          if (auto snap = sampleDefaultSnapshots.find(decl);
-              snap != sampleDefaultSnapshots.end()) {
+              builder.getNamedAttr("name", builder.getStringAttr(path)));
+          if (!indices.empty()) {
+            fields.push_back(
+                builder.getNamedAttr("root_type", TypeAttr::get(desc.type)));
             fields.push_back(builder.getNamedAttr(
-                "default_snapshot", builder.getI64IntegerAttr(snap->second)));
-          } else {
-            SmallVector<Operation *> init = getChildren(decl);
-            if (init.size() == 1) {
-              if (auto spelling = getConstantSpelling(init.front()))
-                fields.push_back(builder.getNamedAttr(
-                    "default_constant", builder.getStringAttr(*spelling)));
-              else
-                fields.push_back(builder.getNamedAttr(
-                    "default_dynamic", builder.getUnitAttr()));
+                "indices", builder.getDenseI64ArrayAttr(indices)));
+          }
+          fields.push_back(
+              builder.getNamedAttr("id", builder.getI64IntegerAttr(desc.id)));
+          fields.push_back(
+              builder.getNamedAttr("is_net", builder.getBoolAttr(isNet)));
+          fields.push_back(builder.getNamedAttr("type", TypeAttr::get(type)));
+          if (!isNet) {
+            if (auto snap = sampleDefaultSnapshots.find(decl);
+                snap != sampleDefaultSnapshots.end()) {
+              fields.push_back(builder.getNamedAttr(
+                  "default_snapshot", builder.getI64IntegerAttr(snap->second)));
+            } else {
+              SmallVector<Operation *> init = getChildren(decl);
+              if (init.size() == 1) {
+                if (auto spelling = getConstantSpelling(init.front()))
+                  fields.push_back(builder.getNamedAttr(
+                      "default_constant", builder.getStringAttr(*spelling)));
+                else
+                  fields.push_back(builder.getNamedAttr("default_dynamic",
+                                                        builder.getUnitAttr()));
+              }
             }
           }
+          writableEntries.push_back(DictionaryAttr::get(context, fields));
         }
-        auto entry = DictionaryAttr::get(context, fields);
-        if (llvm::is_contained(writableEntries, entry))
-          continue;
-        auto &remaining = budgets.try_emplace(desc.id, 64).first->second;
-        if (!sim::isManagedHistoryType(type) &&
-            !sim::countClockedSampleLeaves(type, remaining))
-          return;
-        writableEntries.push_back(entry);
       }
-      sim::mark<sim::metadata::RepeatableCall>(call);
+      if (repeatable)
+        sim::mark<sim::metadata::RepeatableCall>(call);
       if (!writableEntries.empty())
         sim::set<sim::metadata::SampledExternalReads>(
             call, builder.getArrayAttr(writableEntries));
@@ -604,6 +698,16 @@ void DesignPreparation::markRepeatableCalls() {
         arguments.size() >= 3 &&
         !isa<semantic::SVEmptyArgumentExpressionOp>(arguments[2])) {
       Operation *gate = arguments[2];
+      // Preserve the identity of a whole variable through ref ports
+      // before lowering the two gates in their respective scopes.
+      gate->walk([&](Operation *op) {
+        if (auto path = getVariablePath(op)) {
+          auto found = descriptors.find(*path);
+          if (found != descriptors.end() && isWholeStorage(found->second))
+            sim::set<sim::metadata::DescriptorId>(
+                op, builder.getI64IntegerAttr(found->second.id));
+        }
+      });
       // An iff condition is evaluated at the edge. Equal calls can share
       // that evaluation only when they have no effects of their own.
       if (gate->walk([](semantic::SVCallExpressionOp) {
@@ -634,8 +738,7 @@ void DesignPreparation::markRepeatableCalls() {
           if (isStaticVar) {
             auto found = descriptors.find(getHierarchyName(decl));
             SmallVector<Operation *> init = getChildren(decl);
-            if (found != descriptors.end() &&
-                isContextResolvableStorage(found->second) &&
+            if (found != descriptors.end() && isWholeStorage(found->second) &&
                 !written.contains(found->second.id) && init.size() == 1 &&
                 isConstantTrueExpression(init.front())) {
               if (!mayWrite(found->second.id))

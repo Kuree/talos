@@ -459,12 +459,7 @@ FailureOr<Value> UnitLowering::lowerArrayMethod(semantic::SVCallExpressionOp op,
   Operation *clause = withClause ? children.front() : nullptr;
   StringRef methodName = op.getCalleeName();
   ArrayMethod method = classifyArrayMethod(methodName);
-  bool mutatesReceiver =
-      method == ArrayMethod::Delete || method == ArrayMethod::Reverse ||
-      method == ArrayMethod::Shuffle || method == ArrayMethod::Sort ||
-      method == ArrayMethod::RSort || method == ArrayMethod::PushBack ||
-      method == ArrayMethod::PushFront || method == ArrayMethod::PopFront ||
-      method == ArrayMethod::PopBack || method == ArrayMethod::Insert;
+  bool mutatesReceiver = getMutatedReceiver(op) != nullptr;
   FailureOr<Type> semanticReceiverType =
       getNormalizedSemanticType(receiverNode);
   if (failed(semanticReceiverType))

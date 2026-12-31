@@ -525,22 +525,48 @@ static LogicalResult materializeManagedHistories(sim::SimDesignOp design,
   uint64_t nextID = 0;
   for (auto storage : design.getOps<sim::SimStorageDeclOp>())
     nextID = std::max(nextID, storage.getId() + 1);
+  // A chain of gated histories has the declaration default of its
+  // innermost input (16.5.1). Resolve it independently of function order.
+  llvm::DenseMap<uint64_t, Value> inputs;
+  for (auto update : updates)
+    inputs[update.getId()] = update.getCurrent();
   llvm::DenseMap<uint64_t, SmallVector<uint64_t>> stages;
   for (auto update : updates) {
     Type type = update.getCurrent().getType();
     auto refType = sim::RefType::get(design.getContext(), type);
     Location loc = update.getLoc();
-    auto input = update.getCurrent().getDefiningOp<sim::SimSampledReadOp>();
+    Value origin = update.getCurrent();
+    for (size_t left = inputs.size(); origin && left; --left) {
+      auto previous = origin.getDefiningOp<sim::SimClockedSampleReadOp>();
+      if (!previous)
+        break;
+      origin = inputs.lookup(previous.getId());
+    }
+    SmallVector<int64_t> indices;
+    while (origin) {
+      auto part = origin.getDefiningOp<sim::SimAggregateExtractOp>();
+      if (!part)
+        break;
+      indices.push_back(part.getIndex());
+      origin = part.getInput();
+    }
+    auto input = origin ? origin.getDefiningOp<sim::SimSampledReadOp>()
+                        : sim::SimSampledReadOp{};
     auto src = input ? resolveSampledReadSource(input.getSource(), init)
                      : std::nullopt;
     if (!src || src->dynamicProjection)
-      return update.emitError("sample history requires a static source");
+      return emitError(loc) << "$past needs a static string or array";
     Value ctx = root.getArgument(0);
     FailureOr<Value> base = simlowering::bindSignalCapture(
         init, loc, src->rootType, src->rootAttrs, ctx);
     if (failed(base))
       return failure();
     Value source = replayProjection(init, loc, *base, src->projections);
+    if (!indices.empty()) {
+      std::reverse(indices.begin(), indices.end());
+      source = sim::SimRefSubelementOp::create(
+          init, loc, refType, source, init.getDenseI64ArrayAttr(indices));
+    }
     Value initial = sim::SimRefLoadOp::create(init, loc, type, source);
     // The original container can change in place before the first tick.
     if (!isa<sim::StringType>(type))

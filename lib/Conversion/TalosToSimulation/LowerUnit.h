@@ -316,7 +316,6 @@ private:
   lowerContextDeterminedExpression(::mlir::Operation *op);
   ::mlir::FailureOr<::mlir::Value> lowerNestedObjectValue(::mlir::Operation *op,
                                                           bool lvalue);
-  mlir::FailureOr<mlir::Value> lowerSampleDefault(mlir::Operation *op);
   ::mlir::FailureOr<::mlir::Value>
   lowerNamedValue(semantic::SVNamedValueExpressionOp op, bool lvalue);
   ::mlir::FailureOr<::mlir::Value>
@@ -1054,20 +1053,21 @@ private:
   combineConditionObservers(sim::SimObserverBindOp first,
                             sim::SimObserverBindOp second,
                             ::mlir::Location location);
+  struct HistoryFailure {
+    bool differentGates = false;
+    ::llvm::StringRef variable;
+  };
   bool canLowerClockedHistory(::mlir::Operation *expression,
                               ::mlir::Operation *gateExpression,
-                              ::mlir::Operation *clock);
+                              ::mlir::Operation *clock, HistoryFailure &reason);
   ::mlir::FailureOr<::mlir::Value>
   lowerClockedHistory(::mlir::Operation *expression,
                       ::mlir::Operation *gateExpression,
                       ::mlir::Operation *clock, uint64_t depth, uint64_t age,
                       ::mlir::Location location);
   ::mlir::FailureOr<::mlir::Value>
-  lowerClockedHistoryOperand(::mlir::Operation *operand,
-                             ::mlir::Location location);
-  ::mlir::FailureOr<::mlir::Value>
-  lowerSampledExternalRead(::mlir::DictionaryAttr read,
-                           ::mlir::Location location);
+  lowerSampledRead(::mlir::Operation *operand, ::mlir::Location location,
+                   ::mlir::Value source = {}, ::mlir::DictionaryAttr read = {});
   ::mlir::FailureOr<::mlir::Value>
   emitSampleExternalDefault(::mlir::OpBuilder &targetBuilder,
                             ::mlir::Value context,

@@ -433,6 +433,8 @@ void DesignPreparation::inventoryCodeUnits() {
 
 void DesignPreparation::materializeCodeUnits() {
   markRepeatableCalls();
+  if (invalid)
+    return abort();
 
   // Freeze virtual dispatch before materializing code units can erase their
   // semantic source operations.  The complete candidate set, ABI, and capture
@@ -1878,7 +1880,9 @@ void DesignPreparation::materializeCodeUnits() {
             named, builder.getI64IntegerAttr(snapshot->second));
       // A loop iterator denotes the current iteration, even inside a
       // reference to an earlier clock tick (16.5.1).
-      if (isa<semantic::SVIteratorSymbolOp>(symbol))
+      if (isa<semantic::SVIteratorSymbolOp>(symbol) ||
+          (isa<semantic::SVFormalArgumentSymbolOp>(symbol) &&
+           !isStaticFormal(symbol)))
         sim::mark<sim::metadata::SampleDefaultCurrent>(named);
       auto sampledVariable = dyn_cast<semantic::SVVariableSymbolOp>(symbol);
       auto sampledProperty =

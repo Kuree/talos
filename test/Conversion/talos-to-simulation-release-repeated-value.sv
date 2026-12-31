@@ -6,14 +6,11 @@
 // RUN: FileCheck %s --check-prefix=REUSE < %t.full
 
 // REUSE: simulation.design
-// REUSE-NOT: hierarchy "top.same{{[A-Z]}}.$release_
+// REUSE-NOT: hierarchy "top.copy{{[A-Za-z]+}}.$release_
 
 
-// IEEE 1800-2023 10.6.2: a release evaluates an assignment again only if that
-// may give another value than the last evaluation. It may if the expression
-// reads the time, has a side effect or reads what its process does not wait
-// for. The process of a procedural assign waits for what a called function
-// reads, that of a continuous assignment does not.
+// Calls run again on release, even if they always return the same value.
+// Whole variable copies already wait for their inputs (10.6.2).
 module top;
   int data, global_data, calls;
 
@@ -115,17 +112,25 @@ module top;
   endfunction
   import "DPI-C" function int foreign(input int value);
 
-  int sameA, sameB, sameC, sameD, sameE, sameF, sameG,
+  int sameA, sameB, sameC, copyData, sameE, sameF, sameG,
       sameH, sameI, sameJ, sameK, sameL, sameM, sameN, sameO, sameP, sameQ;
   assign sameA = nested(data);
   assign sameB = assigned_first(data);
   assign sameC = foreign_pure(data) + pure_sum(data);
-  assign sameD = data;
+  assign copyData = data;
   assign sameH = fixed_rows(data);
   assign sameJ = streamed(data);
   assign sameL = reduced(data);
 
-  int extQueue[$];
+  class box; endclass
+  box src, copyHandle;
+  int extQueue[$], copyQueue[$];
+  assign copyQueue = extQueue;
+  initial begin
+    assign copyHandle = src;
+    release copyHandle;
+    release copyQueue;
+  end
   function automatic int reads_ext_queue(input int value);
     return value + extQueue.size();
   endfunction
@@ -159,7 +164,7 @@ module top;
     assign sameQ = covered(data[0]);
     assign procWrite = writes_global(data);
     assign procExtQueue = reads_ext_queue(data);
-    release {sameA, sameB, sameC, sameD, sameE, sameF, sameG, sameH,
+    release {sameA, sameB, sameC, copyData, sameE, sameF, sameG, sameH,
              sameI, sameJ, sameK, sameL, sameM, sameN, sameO, sameP, sameQ};
     release {contGlobal, contState, contResult, contWrite, contTime,
              contRecursive, contOther, contChecked, contForeign, contLoop,
@@ -168,6 +173,22 @@ module top;
   end
 endmodule
 
+// CHECK-DAG: hierarchy "top.sameA.$release_epoch"
+// CHECK-DAG: hierarchy "top.sameB.$release_epoch"
+// CHECK-DAG: hierarchy "top.sameC.$release_epoch"
+// CHECK-DAG: hierarchy "top.sameE.$release_epoch"
+// CHECK-DAG: hierarchy "top.sameF.$release_epoch"
+// CHECK-DAG: hierarchy "top.sameG.$release_epoch"
+// CHECK-DAG: hierarchy "top.sameH.$release_epoch"
+// CHECK-DAG: hierarchy "top.sameI.$release_epoch"
+// CHECK-DAG: hierarchy "top.sameJ.$release_epoch"
+// CHECK-DAG: hierarchy "top.sameK.$release_epoch"
+// CHECK-DAG: hierarchy "top.sameL.$release_epoch"
+// CHECK-DAG: hierarchy "top.sameM.$release_epoch"
+// CHECK-DAG: hierarchy "top.sameN.$release_epoch"
+// CHECK-DAG: hierarchy "top.sameO.$release_epoch"
+// CHECK-DAG: hierarchy "top.sameP.$release_epoch"
+// CHECK-DAG: hierarchy "top.sameQ.$release_epoch"
 // CHECK-DAG: hierarchy "top.contGlobal.$release_epoch"
 // CHECK-DAG: hierarchy "top.contState.$release_epoch"
 // CHECK-DAG: hierarchy "top.contResult.$release_epoch"

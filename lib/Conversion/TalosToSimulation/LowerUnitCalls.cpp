@@ -3234,10 +3234,9 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
     }
 
     if (direction == sim::FormalDirection::Ref) {
-      // Repeatable calls have only const ref arguments. Bind the argument
-      // to its sampled value, including the default before the first tick
-      // (16.5.1, 16.6).
-      if (sim::has<sim::metadata::RepeatableCall>(op) &&
+      // Only const ref is allowed here (16.6). Bind a copy of the
+      // sampled argument even when the body reads live data (16.5.1).
+      if (!op.getHasOutputArguments() &&
           (clockedHistoryRead || sampleAssertionDefaults ||
            sampleAssertionValues)) {
         auto value = lowerExpression(actual);
@@ -3528,16 +3527,19 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
     if (!virtualCallees) {
       FlatSymbolRefAttr targetCallee = callee;
       SmallVector<Value> callOperands(operands);
+      // Only a history has a list of external reads. A current $sampled
+      // or assertion calls the ordinary function on sampled arguments.
       if (auto sampledReads = sim::get<sim::metadata::SampledExternalReads>(op);
           sampledReads && !sampledReads.empty() &&
-          (clockedHistoryRead || sampleAssertionDefaults)) {
+          (sampleAssertionValues || clockedHistoryRead ||
+           sampleAssertionDefaults)) {
         SmallVector<Type> extraTypes;
         SmallVector<DictionaryAttr> extraArgAttrs;
         std::string stubKey = callee.getValue().str();
         for (Attribute entryAttr : sampledReads) {
           auto entry = cast<DictionaryAttr>(entryAttr);
           FailureOr<Value> sampledVal =
-              lowerSampledExternalRead(entry, location);
+              lowerSampledRead(nullptr, location, {}, entry);
           if (failed(sampledVal))
             return failure();
           callOperands.push_back(*sampledVal);
