@@ -17,6 +17,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "CaseChecks.h"
 #include "PrepareDesign.h"
 
 #include "Detail.h"
@@ -24,7 +25,7 @@
 #include "PrepareExpressions.h"
 #include "PrepareTopology.h"
 #include "PrepareValidation.h"
-#include "RepeatedValue.h"
+#include "talos/Analysis/SourcePurityAnalysis.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Simulation/SimulationVPI.h"
 #include "talos/Dialect/UPF/UPFOps.h"
@@ -808,9 +809,11 @@ void SemanticInventory::run() {
                             "talos.sv.expression.");
   };
 
-  const llvm::StringMap<DescriptorInfo> noDescriptors;
-  RepeatedValue repeated(validated.symbols, noDescriptors,
-                         /*waitsForCallees=*/false);
+  analysis::SourcePurityAnalysis repeated(
+      [&](SymbolRefAttr ref) {
+        return validated.symbols.lookup(ref.getLeafReference());
+      },
+      caseCannotReport);
   bool observabilityScanned = false;
   bool designHasDumpVars = false;
   llvm::DenseSet<Operation *> externallyNamedStaticVariables;
@@ -995,7 +998,7 @@ void SemanticInventory::run() {
           folded = value;
       if (folded) {
         callFold = isEvaluatedAtRunTime(operation) &&
-                   (!repeated.holds(operation) ||
+                   (!repeated.isPureExpression(operation) ||
                     callsObservableFunction(operation));
         operation->setAttr(callFold ? elaboratedConstantAttrName
                                     : foldedConstantAttrName,

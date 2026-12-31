@@ -38,7 +38,6 @@ add_mlir_library(TalosToSimulation
   LowerUnitRandomizeProperties.cpp
   LowerUnitRandomizeSampling.cpp
   RandomArithmetic.cpp
-  RepeatedValue.cpp
   LowerUnitRealMathSystemCalls.cpp
   LowerUnitScanSystemCalls.cpp
   LowerUnitSystemCalls.cpp

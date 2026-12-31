@@ -11,6 +11,7 @@
 #include "SimulationVerifiers.h"
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Dialect/DPI/DPIDialect.h"
+#include "talos/Dialect/Simulation/ClockedSample.h"
 #include "talos/Dialect/Simulation/SimulationArrayCompare.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
@@ -1587,8 +1588,9 @@ LogicalResult SimSampledHistoryOp::verify() {
 
 LogicalResult SimClockedSampleUpdateOp::verify() {
   if (!getPackedWidth(getCurrent().getType()) &&
-      !isa<StringType>(getCurrent().getType()))
-    return emitOpError("current value must be packed or a string");
+      !isManagedHistoryType(getCurrent().getType()))
+    return emitOpError("expected a packed value, string, queue or dynamic or "
+                       "associative array");
   if (failed(verifyPositive(*this, getIdAttr(), "clocked sample site ID")) ||
       failed(verifyPositive(*this, getDepthAttr(),
                             "clocked sample history depth")))
@@ -1598,8 +1600,9 @@ LogicalResult SimClockedSampleUpdateOp::verify() {
 
 LogicalResult SimClockedSampleReadOp::verify() {
   if (!getPackedWidth(getResult().getType()) &&
-      !isa<StringType>(getResult().getType()))
-    return emitOpError("result must be packed or a string");
+      !isManagedHistoryType(getResult().getType()))
+    return emitOpError("expected a packed value, string, queue or dynamic or "
+                       "associative array");
   if (failed(verifyPositive(*this, getIdAttr(), "clocked sample site ID")) ||
       failed(verifyPositive(*this, getDepthAttr(),
                             "clocked sample history depth")))

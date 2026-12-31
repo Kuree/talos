@@ -4,6 +4,7 @@
 #include "talos/Analysis/NativeStorageLayout.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
+#include "talos/Dialect/Simulation/ClockedSample.h"
 #include "talos/Runtime/Runtime.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -44,23 +45,6 @@ bool isSelectedFrom(Operation *op) {
 
 bool isClockedSampleAggregate(Type type) {
   return isa<sim::UnpackedArrayType, sim::UnpackedStructType>(type);
-}
-
-bool countClockedSampleLeaves(Type type, unsigned &remaining) {
-  if (sim::getPackedWidth(type) || isa<FloatType>(type)) {
-    if (remaining == 0)
-      return false;
-    --remaining;
-    return true;
-  }
-  if (!isClockedSampleAggregate(type))
-    return false;
-  for (unsigned ordinal = 0, count = sim::getAggregateNumElements(type);
-       ordinal != count; ++ordinal)
-    if (!countClockedSampleLeaves(sim::getAggregateElementType(type, ordinal),
-                                  remaining))
-      return false;
-  return true;
 }
 
 uint64_t clockedSampleLeafID(StringRef identity, uint64_t rootID,
@@ -144,14 +128,14 @@ bool UnitLowering::isClockedSampleSupportedType(Type type, unsigned maxLeaves) {
   if (!type)
     return false;
   unsigned remaining = maxLeaves;
-  return countClockedSampleLeaves(type, remaining);
+  return sim::countClockedSampleLeaves(type, remaining);
 }
 
 FailureOr<Value> UnitLowering::emitClockedSampleRead(
     OpBuilder &builder, Location location, Value context, Type type,
     StringRef identity, uint64_t rootID, uint64_t depth, uint64_t age,
     SmallVectorImpl<unsigned> &path, bool strictlyPrior) {
-  if (sim::getPackedWidth(type) || isa<sim::StringType>(type))
+  if (sim::getPackedWidth(type) || sim::isManagedHistoryType(type))
     return sim::SimClockedSampleReadOp::create(
                builder, location, type, context,
                builder.getI64IntegerAttr(
@@ -195,7 +179,7 @@ LogicalResult UnitLowering::emitClockedSampleUpdate(
     Value gate, StringRef identity, uint64_t rootID, uint64_t depth,
     SmallVectorImpl<unsigned> &path) {
   Type type = current.getType();
-  if (sim::getPackedWidth(type) || isa<sim::StringType>(type)) {
+  if (sim::getPackedWidth(type) || sim::isManagedHistoryType(type)) {
     sim::SimClockedSampleUpdateOp::create(
         builder, location, context, current, gate,
         builder.getI64IntegerAttr(clockedSampleLeafID(identity, rootID, path)),

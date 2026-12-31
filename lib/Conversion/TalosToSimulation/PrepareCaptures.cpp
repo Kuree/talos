@@ -215,6 +215,21 @@ static bool isStorageBaseUse(Operation *lvalue, Operation *reference) {
     return !children.empty() &&
            containsNestedOperation(children.front(), reference) &&
            isStorageBaseUse(children.front(), reference);
+  if (auto stream =
+          dyn_cast<semantic::SVStreamingConcatenationExpressionOp>(lvalue)) {
+    // The stream elements are destinations. Their with ranges are inputs
+    // (11.4.14.3).
+    size_t index = 0;
+    for (int64_t with : stream.getStreamWithFlags()) {
+      if (index >= children.size())
+        return false;
+      Operation *element = children[index];
+      if (containsNestedOperation(element, reference))
+        return isStorageBaseUse(element, reference);
+      index += with ? 2 : 1;
+    }
+    return false;
+  }
   if (isa<semantic::SVConcatenationExpressionOp>(lvalue))
     return llvm::any_of(children, [&](Operation *child) {
       return containsNestedOperation(child, reference) &&

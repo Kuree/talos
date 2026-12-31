@@ -8,9 +8,10 @@
 
 #include "talos/Analysis/SourcePurityAnalysis.h"
 
-#include "talos/Dialect/ForeachLoopMetadata.h"
+#include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/SymbolTable.h"
+#include "talos/Analysis/SourceAssignmentAnalysis.h"
 
-#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/StringSwitch.h"
@@ -60,15 +61,50 @@ bool isConstantDeclaration(Operation *declaration) {
                          ir::SVSpecparamSymbolOp>(declaration);
 }
 
-bool endsInReturn(ir::SVSubroutineSymbolOp function) {
-  SmallVector<Operation *> statements = getChildren(function);
-  Operation *last = statements.empty() ? nullptr : statements.front();
-  while (
-      isa_and_nonnull<ir::SVStatementListOp, ir::SVBlockStatementOp>(last)) {
-    statements = getChildren(last);
-    last = statements.empty() ? nullptr : statements.back();
+Type typeOf(Operation *op) {
+  auto type = op->getAttrOfType<TypeAttr>("semantic_type");
+  return type ? type.getValue() : Type{};
+}
+
+bool isInstanceProperty(Operation *decl) {
+  auto property = dyn_cast_or_null<ir::SVClassPropertySymbolOp>(decl);
+  return property && property.getLifetime() != ir::SVVariableLifetime::Static;
+}
+
+bool isInput(ir::SVFormalArgumentSymbolOp formal) {
+  return formal.getDirection() == ir::SVArgumentDirection::In ||
+         (formal.getDirection() == ir::SVArgumentDirection::Ref &&
+          formal.getIsConst().value_or(false));
+}
+
+/// A method on a fresh receiver may change that receiver. It must not
+/// consult the random stream or write through an argument (7.10.2, 7.12).
+bool inspectMethod(ir::SVCallExpressionOp call,
+                   llvm::function_ref<bool(Operation *)> privateTarget) {
+  auto children = getChildren(call);
+  if (children.empty() || call.getHasOutputArguments())
+    return false;
+  Operation *receiver =
+      call.getHasIteratorExpression() ? children.back() : children.front();
+  Type type = typeOf(receiver);
+  StringRef name = call.getCalleeName();
+  if (isArrayOrContainerType(type)) {
+    if (name == "shuffle" || name == "randomize")
+      return false;
+    if (llvm::is_contained({"delete", "insert", "pop_back", "pop_front",
+                            "push_back", "push_front", "reverse", "rsort",
+                            "sort"},
+                           name))
+      return privateTarget(receiver);
+    // Locators return a new queue. The walk also visits the with expression.
+    return true;
   }
-  return isa_and_nonnull<ir::SVReturnStatementOp>(last);
+  if (isa_and_nonnull<ir::StringType>(type)) {
+    if (name == "putc" || name.ends_with("toa"))
+      return privateTarget(receiver);
+    return true;
+  }
+  return isa_and_nonnull<ir::EnumType>(type);
 }
 
 } // namespace
@@ -94,411 +130,320 @@ bool SourcePurityAnalysis::isPureSystemFunction(StringRef name) {
       .Default(false);
 }
 
-bool SourcePurityAnalysis::isPureBuiltinMethod(ir::SVCallExpressionOp call) {
-  if (!call || !call.getIsBuiltinMethod() || call.getHasOutputArguments())
-    return false;
-  SmallVector<Operation *> children = getChildren(call);
-  if (children.empty())
-    return false;
-  Operation *receiver =
-      call.getHasIteratorExpression() ? children.back() : children.front();
-  auto typeAttr = receiver->getAttrOfType<TypeAttr>("semantic_type");
-  Type receiverType = typeAttr ? typeAttr.getValue() : Type{};
-  StringRef name = call.getCalleeName();
-  // Array reduction and size/existence queries (IEEE 1800-2023 7.12.3).
-  if (isArrayOrContainerType(receiverType))
-    return llvm::StringSwitch<bool>(name)
-        .Cases({"sum", "product", "and", "or", "xor", "size", "num", "exists"},
-               true)
-        .Default(false);
-  // Enum methods (IEEE 1800-2023 6.19.5).
-  if (isa_and_nonnull<ir::EnumType>(receiverType))
-    return llvm::StringSwitch<bool>(name)
-        .Cases({"first", "last", "next", "prev", "num", "name"}, true)
-        .Default(false);
-  // Read-only string methods (IEEE 1800-2023 6.16).
-  if (isa_and_nonnull<ir::StringType>(receiverType))
-    return llvm::StringSwitch<bool>(name)
-        .Cases({"len", "getc", "toupper", "tolower", "substr", "compare",
-                "icompare", "atoi", "atohex", "atooct", "atobin", "atoreal"},
-               true)
-        .Default(false);
-  return false;
-}
-
-Operation *SourcePurityAnalysis::resolveSymbol(SymbolRefAttr symbol) const {
-  return symbol ? lookup(symbol) : nullptr;
-}
-
-bool SourcePurityAnalysis::isLocal(Operation *reference,
-                                   ir::SVSubroutineSymbolOp function) const {
-  Operation *declaration = resolveSymbol(getReferencedSymbol(reference));
-  return function &&
-         isa_and_nonnull<ir::SVFormalArgumentSymbolOp, ir::SVIteratorSymbolOp,
-                         ir::SVVariableSymbolOp>(declaration) &&
-         function->isProperAncestor(declaration);
-}
-
-bool SourcePurityAnalysis::writesOnlyLocals(
-    Operation *target, ir::SVSubroutineSymbolOp function) const {
-  if (!target || !function)
-    return false;
-  if (getReferencedSymbol(target))
-    return isLocal(target, function);
-  if (auto member = dyn_cast<ir::SVMemberAccessExpressionOp>(target)) {
-    SmallVector<Operation *> children = getChildren(member);
-    if (children.size() != 1)
-      return false;
-    if (auto typeAttr =
-            children.front()->getAttrOfType<TypeAttr>("semantic_type");
-        typeAttr && isHandleSemanticType(typeAttr.getValue()))
-      return false;
-    return writesOnlyLocals(children.front(), function);
-  }
-  if (isa<ir::SVElementSelectExpressionOp, ir::SVRangeSelectExpressionOp>(
-          target)) {
-    SmallVector<Operation *> children = getChildren(target);
-    return !children.empty() && writesOnlyLocals(children.front(), function);
-  }
-  if (isa<ir::SVConcatenationExpressionOp,
-          ir::SVStreamingConcatenationExpressionOp>(target)) {
-    SmallVector<Operation *> children = getChildren(target);
-    return !children.empty() &&
-           llvm::all_of(children, [&](Operation *part) {
-             return writesOnlyLocals(part, function);
-           });
-  }
-  return false;
-}
-
-bool SourcePurityAnalysis::isAlwaysAssigned(
-    Operation *use, Operation *variable,
-    ir::SVSubroutineSymbolOp function) const {
-  auto assignment = dyn_cast<ir::SVAssignmentExpressionOp>(use->getParentOp());
-  if (!assignment || assignment.getOperatorKind() ||
-      getChildren(assignment).front() != use ||
-      !isa<ir::SVExpressionStatementOp>(assignment->getParentOp()))
-    return false;
-  WalkResult read = assignment.walk([&](Operation *op) {
-    return op != use && getReferencedSymbol(op) &&
-                   resolveSymbol(getReferencedSymbol(op)) == variable
-               ? WalkResult::interrupt()
-               : WalkResult::advance();
+// A static scratch variable is private only when no one observes the stores
+// and no path can read the value left by a previous call (13.4.2).
+bool SourcePurityAnalysis::keepsState(ir::SVSubroutineSymbolOp function) {
+  using Analysis = SourceAssignmentAnalysis;
+  SmallVector<Analysis::Variable> variables;
+  llvm::DenseMap<Operation *, unsigned> numbers;
+  Operation *result = resolve(function.getReturnVariableSymbolAttr());
+  bool isStatic =
+      function.getDefaultLifetime() == ir::SVVariableLifetime::Static;
+  function.walk([&](ir::SVVariableSymbolOp variable) {
+    if (variable.getLifetime() != ir::SVVariableLifetime::Static &&
+        !(isStatic && variable == result))
+      return;
+    numbers.try_emplace(variable, variables.size());
+    variables.emplace_back().neededAtReturn = variable == result;
   });
-  if (read.wasInterrupted())
+  if (!isStatic && variables.empty())
     return false;
-  Operation *parent = assignment->getParentOp()->getParentOp();
-  while (
-      isa_and_nonnull<ir::SVStatementListOp, ir::SVBlockStatementOp>(parent))
-    parent = parent->getParentOp();
-  return parent == function;
-}
-
-bool SourcePurityAnalysis::keepsState(ir::SVSubroutineSymbolOp function) const {
-  llvm::SmallMapVector<Operation *, Operation *, 4> firstUses;
-  Operation *result = nullptr;
-  if (SymbolRefAttr variable = function.getReturnVariableSymbolAttr())
-    result = resolveSymbol(variable);
-  function.walk<WalkOrder::PreOrder>([&](Operation *op) {
-    if (getReferencedSymbol(op) && isLocal(op, function))
-      firstUses.insert({resolveSymbol(getReferencedSymbol(op)), op});
-  });
-  auto isStatic = [](Operation *declaration) {
-    auto variable = dyn_cast_or_null<ir::SVVariableSymbolOp>(declaration);
-    return variable &&
-           variable.getLifetime() == ir::SVVariableLifetime::Static;
-  };
-  // The value of the function is that of its implicit variable, unless each
-  // call ends in a return with a value (IEEE 1800-2023 13.4.2).
-  if (isStatic(result) && !firstUses.count(result) && !endsInReturn(function))
-    return true;
-  return llvm::any_of(firstUses, [&](auto &use) {
-    return isStatic(use.first) &&
-           !isAlwaysAssigned(use.second, use.first, function);
-  });
-}
-
-bool SourcePurityAnalysis::allowsOp(
-    Operation *op, ir::SVSubroutineSymbolOp function,
-    SmallVectorImpl<std::pair<Operation *, Operation *>> *reads,
-    SmallVectorImpl<ir::SVSubroutineSymbolOp> *callees) const {
-  if (SymbolRefAttr ref = getReferencedSymbol(op)) {
-    if (isLocal(op, function))
+  if (!indexedStaticUses) {
+    auto module = function->getParentOfType<ModuleOp>();
+    if (!module)
       return true;
-    Operation *declaration = resolveSymbol(ref);
-    if (!declaration)
-      return false;
-    if (isConstantDeclaration(declaration))
-      return true;
-    if (auto property = dyn_cast<ir::SVClassPropertySymbolOp>(declaration);
-        property && property.getLifetime() != ir::SVVariableLifetime::Static)
-      return false;
-    if (reads)
-      reads->push_back({op, declaration});
-    return true;
-  }
-  if (auto member = dyn_cast<ir::SVMemberAccessExpressionOp>(op)) {
-    if (SymbolRefAttr ref = member.getReferencedSymbolAttr()) {
-      Operation *declaration = resolveSymbol(ref);
-      if (isConstantDeclaration(declaration))
-        return true;
-      if (auto property =
-              dyn_cast_or_null<ir::SVClassPropertySymbolOp>(declaration)) {
-        if (property.getLifetime() != ir::SVVariableLifetime::Static)
-          return false;
-        if (reads)
-          reads->push_back({op, declaration});
-        return true;
-      }
-    }
-    SmallVector<Operation *> children = getChildren(member);
-    if (children.size() != 1)
-      return false;
-    if (auto typeAttr =
-            children.front()->getAttrOfType<TypeAttr>("semantic_type");
-        typeAttr && isHandleSemanticType(typeAttr.getValue()))
-      return false;
-    return true;
-  }
-  if (auto call = dyn_cast<ir::SVCallExpressionOp>(op)) {
-    if (call.getIsBuiltinMethod())
-      return isPureBuiltinMethod(call);
-    if (call.getIsSystemCall())
-      return isPureSystemFunction(call.getCalleeName());
-    SymbolRefAttr reference = call.getReferencedSymbolAttr();
-    if (!reference || call.getHasThisClass() || call.getHasOutputArguments())
-      return false;
-    auto callee =
-        dyn_cast_or_null<ir::SVSubroutineSymbolOp>(resolveSymbol(reference));
-    if (!callee || callee.getSubroutineKind() != ir::SVSubroutineKind::Function)
-      return false;
-    // The earlier result of a pure DPI function can be taken (35.5.2).
-    if (callee.getIsDpiImport().value_or(false))
-      return callee.getIsPure().value_or(false);
-    SmallVector<Operation *> body = getChildren(callee);
-    if (body.empty() || isa<SymbolOpInterface>(body.front()) ||
-        (callee->getParentOfType<ir::SVClassTypeOp>() &&
-         !callee.getIsStatic().value_or(false)))
-      return false;
-    if (callees)
-      callees->push_back(callee);
-    return true;
-  }
-  if (auto unary = dyn_cast<ir::SVUnaryExpressionOp>(op)) {
-    if (!isStepOperator(unary.getOperatorKind()))
-      return true;
-    SmallVector<Operation *> children = getChildren(unary);
-    return !children.empty() && writesOnlyLocals(children.front(), function);
-  }
-  if (auto assignment = dyn_cast<ir::SVAssignmentExpressionOp>(op)) {
-    SmallVector<Operation *> children = getChildren(assignment);
-    return assignment.getAssignmentKind() == ir::SVAssignmentKind::Blocking &&
-           !assignment.getHasTimingControl() && !children.empty() &&
-           writesOnlyLocals(children.front(), function);
-  }
-  if (isa<ir::SVIntegerLiteralOp, ir::SVRealLiteralOp, ir::SVStringLiteralOp,
-          ir::SVTimeLiteralOp, ir::SVUnbasedUnsizedIntegerLiteralOp,
-          ir::SVBinaryExpressionOp, ir::SVConditionalExpressionOp,
-          ir::SVConversionExpressionOp, ir::SVConcatenationExpressionOp,
-          ir::SVReplicationExpressionOp,
-          ir::SVStreamingConcatenationExpressionOp, ir::SVInsideExpressionOp,
-          ir::SVValueRangeExpressionOp, ir::SVElementSelectExpressionOp,
-          ir::SVRangeSelectExpressionOp, ir::SVMinTypMaxExpressionOp,
-          ir::SVDataTypeExpressionOp, ir::SVLValueReferenceExpressionOp,
-          ir::SVEmptyArgumentExpressionOp,
-          ir::SVSimpleAssignmentPatternExpressionOp,
-          ir::SVStructuredAssignmentPatternExpressionOp,
-          ir::SVReplicatedAssignmentPatternExpressionOp>(op))
-    return true;
-  if (!function)
-    return false;
-  if (auto block = dyn_cast<ir::SVBlockStatementOp>(op))
-    return block.getBlockKind() == ir::SVStatementBlockKind::Sequential;
-  // A violation of unique, unique0 or priority is reported (12.4.2, 12.5.3).
-  if (auto branch = dyn_cast<ir::SVConditionalStatementOp>(op))
-    return branch.getCheckKind() == ir::SVUniquePriorityCheck::None;
-  if (auto branch = dyn_cast<ir::SVCaseStatementOp>(op))
-    return branch.getCheckKind() == ir::SVUniquePriorityCheck::None;
-  if (auto formal = dyn_cast<ir::SVFormalArgumentSymbolOp>(op))
-    return formal.getDirection() == ir::SVArgumentDirection::In;
-  // The bounds of a fixed-size array are constants (12.7.3).
-  if (auto loop = dyn_cast<ir::SVForeachLoopStatementOp>(op))
-    return llvm::all_of(loop.getLoopDimensions(), [](Attribute dimension) {
-      auto fixed = cast<DictionaryAttr>(dimension).getAs<BoolAttr>(
-          foreach_metadata::hasStaticRange);
-      return fixed && fixed.getValue();
+    module.walk([&](ir::SVHierarchicalValueExpressionOp use) {
+      Operation *target = resolve(getReferencedSymbol(use));
+      if (target)
+        if (auto owner = target->getParentOfType<ir::SVSubroutineSymbolOp>())
+          observed.insert(owner);
     });
-  return isa<ir::SVStatementListOp, ir::SVEmptyStatementOp,
-             ir::SVExpressionStatementOp, ir::SVVariableDeclStatementOp,
-             ir::SVForLoopStatementOp, ir::SVRepeatLoopStatementOp,
-             ir::SVWhileLoopStatementOp, ir::SVDoWhileLoopStatementOp,
-             ir::SVBreakStatementOp, ir::SVContinueStatementOp,
-             ir::SVReturnStatementOp, ir::SVVariableSymbolOp,
-             ir::SVIteratorSymbolOp, ir::SVStatementBlockSymbolOp,
-             ir::SVParameterSymbolOp, ir::SVSubroutineSymbolOp>(op);
+    indexedStaticUses = true;
+  }
+  if (observed.contains(function))
+    return true;
+  if (variables.empty())
+    return false;
+
+  SmallVector<Analysis::Access> accesses;
+  llvm::DenseSet<Operation *> reentries;
+  function.walk([&](Operation *op) {
+    if (auto call = dyn_cast<ir::SVCallExpressionOp>(op)) {
+      if (!call.getIsSystemCall())
+        reentries.insert(op);
+      return;
+    }
+    if (isa<ir::SVReturnStatementOp>(op)) {
+      auto found = numbers.find(result);
+      auto children = getChildren(op);
+      if (found != numbers.end() && !children.empty())
+        accesses.push_back({children.front(), found->second, true});
+      return;
+    }
+    auto ref = getReferencedSymbol(op);
+    if (!ref)
+      return;
+    auto found = numbers.find(resolve(ref));
+    if (found == numbers.end())
+      return;
+    auto assignment = dyn_cast<ir::SVAssignmentExpressionOp>(op->getParentOp());
+    if (assignment && !assignment.getOperatorKind() &&
+        getChildren(assignment).front() == op)
+      accesses.push_back({assignment, found->second, true});
+    else
+      accesses.push_back({op, found->second});
+  });
+  Analysis assigned(function, variables, accesses, {}, reentries,
+                    [](Operation *) -> std::optional<bool> { return {}; });
+  return llvm::any_of(llvm::seq<unsigned>(0, variables.size()),
+                      [&](unsigned i) { return assigned.usesEarlierValue(i); });
 }
 
-const SourcePurityAnalysis::DirectSummary &
-SourcePurityAnalysis::analyzeDirect(ir::SVSubroutineSymbolOp function) {
-  if (auto found = directSummaries.find(function);
-      found != directSummaries.end())
-    return found->second;
+SourcePurityAnalysis::DirectSummary
+SourcePurityAnalysis::inspect(Operation *root, ir::SVSubroutineSymbolOp fn) {
   DirectSummary summary;
-  if (function.getSubroutineKind() == ir::SVSubroutineKind::Function) {
-    if (function.getIsDpiImport().value_or(false)) {
-      summary.locallyReadOnly = function.getIsPure().value_or(false);
-    } else {
-      SmallVector<Operation *> body = getChildren(function);
-      bool validBody = !body.empty() && !isa<SymbolOpInterface>(body.front()) &&
-                       !(function->getParentOfType<ir::SVClassTypeOp>() &&
-                         !function.getIsStatic().value_or(false));
-      if (validBody && !keepsState(function)) {
-        bool ok =
-            !function
-                 ->walk<WalkOrder::PreOrder>([&](Operation *op) {
-                   if (op->hasAttr("folded_constant"))
-                     return WalkResult::skip();
-                   return allowsOp(op, function, &summary.externalReads,
-                                   &summary.callees)
-                              ? WalkResult::advance()
-                              : WalkResult::interrupt();
-                 })
-                 .wasInterrupted();
-        summary.locallyReadOnly = ok;
-      }
+  if (fn) {
+    if (fn.getSubroutineKind() != ir::SVSubroutineKind::Function)
+      return summary;
+    if (fn.getIsDpiImport().value_or(false)) {
+      summary.readOnly = fn.getIsPure().value_or(false);
+      return summary;
     }
+    auto body = getChildren(fn);
+    if (body.empty() || isa<SymbolOpInterface>(body.front()) || keepsState(fn))
+      return summary;
   }
-  return directSummaries.try_emplace(function, std::move(summary))
-      .first->second;
+
+  auto local = [&](Operation *decl) {
+    if (!fn || !decl)
+      return false;
+    if (isInstanceProperty(decl))
+      return fn.getThisVariableSymbolAttr() &&
+             fn->getParentOfType<ir::SVClassTypeOp>() ==
+                 decl->getParentOfType<ir::SVClassTypeOp>();
+    return fn->isProperAncestor(decl) &&
+           isa<ir::SVVariableSymbolOp, ir::SVIteratorSymbolOp,
+               ir::SVFormalArgumentSymbolOp>(decl);
+  };
+  // Every binding of a local object below must be a fresh allocation.
+  // An input handle can alias the caller's object, even when passed by value.
+  auto privateObject = [&](Operation *receiver) {
+    Operation *decl = resolve(getReferencedSymbol(receiver));
+    return local(decl) && isa<ir::SVVariableSymbolOp>(decl) &&
+           cast<ir::SVVariableSymbolOp>(decl).getLifetime() ==
+               ir::SVVariableLifetime::Automatic;
+  };
+  auto privateTarget = [&](auto &&self, Operation *target) -> bool {
+    if (auto ref = getReferencedSymbol(target)) {
+      Operation *decl = resolve(ref);
+      if (auto formal = dyn_cast_or_null<ir::SVFormalArgumentSymbolOp>(decl))
+        if (formal.getDirection() == ir::SVArgumentDirection::Ref)
+          return false;
+      return local(decl);
+    }
+    auto children = getChildren(target);
+    if (children.empty())
+      return false;
+    if (auto member = dyn_cast<ir::SVMemberAccessExpressionOp>(target)) {
+      Operation *decl = resolve(member.getReferencedSymbolAttr());
+      if (isa_and_nonnull<ir::SVClassPropertySymbolOp>(decl))
+        return isInstanceProperty(decl) && privateObject(children.front());
+      if (isHandleSemanticType(typeOf(children.front())))
+        return false;
+    }
+    if (isa<ir::SVMemberAccessExpressionOp, ir::SVElementSelectExpressionOp,
+            ir::SVRangeSelectExpressionOp>(target))
+      return self(self, children.front());
+    if (isa<ir::SVConcatenationExpressionOp,
+            ir::SVStreamingConcatenationExpressionOp>(target))
+      return llvm::all_of(children,
+                          [&](Operation *child) { return self(self, child); });
+    return false;
+  };
+  auto writesPrivate = [&](Operation *target) {
+    return privateTarget(privateTarget, target);
+  };
+  auto read = [&](Operation *op, Operation *decl) {
+    if (!decl)
+      return false;
+    if (local(decl) || isConstantDeclaration(decl))
+      return true;
+    if (isInstanceProperty(decl) || isHandleSemanticType(typeOf(decl)))
+      return false;
+    summary.externalReads.push_back({op, decl});
+    return true;
+  };
+  auto inspectOp = [&](Operation *op) {
+    if (auto ref = getReferencedSymbol(op))
+      return read(op, resolve(ref));
+    if (auto member = dyn_cast<ir::SVMemberAccessExpressionOp>(op)) {
+      Operation *decl = resolve(member.getReferencedSymbolAttr());
+      auto children = getChildren(member);
+      if (children.empty())
+        return false;
+      if (isInstanceProperty(decl))
+        return privateObject(children.front());
+      if (isa_and_nonnull<ir::SVClassPropertySymbolOp>(decl))
+        return read(member, decl);
+      return !isHandleSemanticType(typeOf(children.front()));
+    }
+    if (auto formal = dyn_cast<ir::SVFormalArgumentSymbolOp>(op))
+      return isInput(formal);
+    if (auto var = dyn_cast<ir::SVVariableSymbolOp>(op)) {
+      if (!isa_and_nonnull<ir::ClassHandleType>(typeOf(var)))
+        return true;
+      if (!fn || var == resolve(fn.getReturnVariableSymbolAttr()))
+        return false;
+      auto init = getChildren(op);
+      return init.empty() || isa<ir::SVNewClassExpressionOp>(init.front());
+    }
+    if (isa<ir::SVNewClassExpressionOp>(op)) {
+      auto type = dyn_cast_or_null<ir::ClassHandleType>(typeOf(op));
+      auto cls = type ? dyn_cast_or_null<ir::SVClassTypeOp>(
+                            resolve(type.getClassName()))
+                      : ir::SVClassTypeOp{};
+      if (!fn || !cls || cls.getBaseClass())
+        return false;
+      // A property initializer runs as part of new, even without an
+      // explicit constructor.
+      for (Operation *member : getChildren(cls)) {
+        if (!isInstanceProperty(member))
+          continue;
+        for (Operation *init : getChildren(member)) {
+          auto effects = inspect(init, {});
+          if (!effects.readOnly)
+            return false;
+          llvm::append_range(summary.externalReads, effects.externalReads);
+          llvm::append_range(summary.callees, effects.callees);
+        }
+      }
+      return true;
+    }
+    if (auto call = dyn_cast<ir::SVCallExpressionOp>(op)) {
+      if (call.getIsBuiltinMethod())
+        return inspectMethod(call, writesPrivate);
+      if (call.getIsSystemCall())
+        return !call.getIsUserSystemTask() && !call.getHasOutputArguments() &&
+               isPureSystemFunction(call.getCalleeName());
+      auto callee = dyn_cast_or_null<ir::SVSubroutineSymbolOp>(
+          resolve(call.getReferencedSymbolAttr()));
+      if (!callee || call.getHasOutputArguments())
+        return false;
+      if (callee.getThisVariableSymbolAttr()) {
+        if (callee.getIsConstructor().value_or(false)) {
+          if (!isa<ir::SVNewClassExpressionOp>(call->getParentOp()))
+            return false;
+        } else if (call.getHasThisClass()) {
+          auto children = getChildren(op);
+          if (children.empty() || !privateObject(children.front()) ||
+              callee.getIsDeclaredVirtual().value_or(false))
+            return false;
+        } else if (!fn || !fn.getThisVariableSymbolAttr())
+          return false;
+      } else if (call.getHasThisClass())
+        return false;
+      summary.callees.push_back(callee);
+      return true;
+    }
+    if (auto assignment = dyn_cast<ir::SVAssignmentExpressionOp>(op)) {
+      auto sides = getChildren(op);
+      return assignment.getAssignmentKind() == ir::SVAssignmentKind::Blocking &&
+             !assignment.getHasTimingControl() && sides.size() == 2 &&
+             (!isa_and_nonnull<ir::ClassHandleType>(typeOf(sides.front())) ||
+              isa<ir::SVNewClassExpressionOp>(sides.back())) &&
+             writesPrivate(sides.front());
+    }
+    if (auto unary = dyn_cast<ir::SVUnaryExpressionOp>(op))
+      if (isStepOperator(unary.getOperatorKind()))
+        return writesPrivate(getChildren(unary).front());
+
+    // Reports, synchronization, random choices and process creation are
+    // observable even when they do not store a value outside the call.
+    using Check = ir::SVUniquePriorityCheck;
+    if (auto block = dyn_cast<ir::SVBlockStatementOp>(op))
+      return block.getBlockKind() == ir::SVStatementBlockKind::Sequential;
+    if (auto branch = dyn_cast<ir::SVCaseStatementOp>(op)) {
+      Check check = branch.getCheckKind();
+      bool covered = check == Check::Unique0 || branch.getHasDefault();
+      bool noOverlap = check == Check::Priority || branch.getItemCount() <= 1;
+      return check == Check::None || (covered && noOverlap) ||
+             (safeCase && safeCase(branch));
+    }
+    if (auto branch = dyn_cast<ir::SVConditionalStatementOp>(op))
+      return branch.getCheckKind() == Check::None;
+    if (auto branch = dyn_cast<ir::SVPatternCaseStatementOp>(op))
+      return branch.getCheckKind() == Check::None;
+    if (!op->getName().getStringRef().starts_with("talos.sv."))
+      return false;
+    return !isa<
+        ir::SVTimedStatementOp, ir::SVWaitStatementOp,
+        ir::SVWaitForkStatementOp, ir::SVWaitOrderStatementOp,
+        ir::SVDisableStatementOp, ir::SVDisableForkStatementOp,
+        ir::SVEventTriggerStatementOp, ir::SVImmediateAssertionStatementOp,
+        ir::SVConcurrentAssertionStatementOp,
+        ir::SVProceduralCheckerStatementOp, ir::SVProceduralAssignStatementOp,
+        ir::SVProceduralDeassignStatementOp, ir::SVRandCaseStatementOp,
+        ir::SVRandSequenceStatementOp, ir::SVDistExpressionOp,
+        ir::SVNewCovergroupExpressionOp, ir::SVCopyClassExpressionOp,
+        ir::SVAssertionInstanceExpressionOp, ir::SVClockingEventExpressionOp>(
+        op);
+  };
+  summary.readOnly = !root->walk([&](Operation *op) {
+                            return inspectOp(op) ? WalkResult::advance()
+                                                 : WalkResult::interrupt();
+                          })
+                          .wasInterrupted();
+  return summary;
 }
 
 const SourcePurityAnalysis::FunctionSummary &
-SourcePurityAnalysis::analyzeFunction(ir::SVSubroutineSymbolOp function) {
-  if (auto found = summaries.find(function); found != summaries.end())
+SourcePurityAnalysis::analyzeFunction(ir::SVSubroutineSymbolOp fn) {
+  if (auto found = summaries.find(fn); found != summaries.end())
     return found->second;
   llvm::SmallSetVector<ir::SVSubroutineSymbolOp, 8> reachable;
-  llvm::SmallSetVector<Operation *, 8> externalReads;
-  reachable.insert(function);
-  bool ok = true;
-  for (size_t index = 0; index < reachable.size(); ++index) {
-    ir::SVSubroutineSymbolOp current = reachable[index];
-    if (auto cached = summaries.find(current); cached != summaries.end()) {
-      if (!cached->second.readOnly) {
-        ok = false;
-        break;
-      }
-      for (Operation *read : cached->second.externalReads)
-        externalReads.insert(read);
-      continue;
-    }
-    const DirectSummary &direct = analyzeDirect(current);
-    if (!direct.locallyReadOnly) {
-      ok = false;
-      break;
-    }
-    for (auto [ref, decl] : direct.externalReads)
-      externalReads.insert(decl);
-    for (ir::SVSubroutineSymbolOp callee : direct.callees)
+  reachable.insert(fn);
+  FunctionSummary result;
+  for (size_t i = 0; i < reachable.size(); ++i) {
+    auto current = reachable[i];
+    auto [it, fresh] = directSummaries.try_emplace(current);
+    if (fresh)
+      it->second = inspect(current, current);
+    const DirectSummary &effects = it->second;
+    if (!effects.readOnly)
+      return summaries.try_emplace(fn).first->second;
+    llvm::append_range(result.externalReads, effects.externalReads);
+    for (auto callee : effects.callees)
       reachable.insert(callee);
   }
-  FunctionSummary result;
-  result.readOnly = ok;
-  if (ok)
-    result.externalReads.assign(externalReads.begin(), externalReads.end());
-  return summaries.try_emplace(function, std::move(result)).first->second;
+  result.readOnly = true;
+  return summaries.try_emplace(fn, std::move(result)).first->second;
 }
 
-bool SourcePurityAnalysis::isPureCall(ir::SVCallExpressionOp call,
-                                      ExternalReadPredicate allowExternalRead) {
-  if (!call)
-    return false;
-  if (call.getIsBuiltinMethod())
-    return isPureBuiltinMethod(call);
-  if (call.getIsSystemCall())
-    return isPureSystemFunction(call.getCalleeName());
-  SymbolRefAttr reference = call.getReferencedSymbolAttr();
-  if (!reference || call.getHasThisClass() || call.getHasOutputArguments())
-    return false;
-  auto callee =
-      dyn_cast_or_null<ir::SVSubroutineSymbolOp>(resolveSymbol(reference));
-  if (!callee)
-    return false;
-  const FunctionSummary &summary = analyzeFunction(callee);
-  if (!summary.readOnly)
-    return false;
-  if (!allowExternalRead)
-    return summary.externalReads.empty();
-  // Check every external read reference across the reachable call graph.
-  llvm::SmallSetVector<ir::SVSubroutineSymbolOp, 8> visited;
-  visited.insert(callee);
-  for (size_t index = 0; index < visited.size(); ++index) {
-    const DirectSummary &direct = analyzeDirect(visited[index]);
-    for (auto [ref, decl] : direct.externalReads)
-      if (!allowExternalRead(ref, decl, /*inCallee=*/true))
-        return false;
-    for (ir::SVSubroutineSymbolOp next : direct.callees)
-      visited.insert(next);
-  }
-  return true;
+const SourcePurityAnalysis::FunctionSummary *
+SourcePurityAnalysis::getCallee(ir::SVCallExpressionOp call) {
+  if (call.getIsSystemCall() || call.getIsBuiltinMethod() ||
+      call.getHasThisClass() || call.getHasOutputArguments())
+    return nullptr;
+  auto fn = dyn_cast_or_null<ir::SVSubroutineSymbolOp>(
+      resolve(call.getReferencedSymbolAttr()));
+  if (!fn || fn.getThisVariableSymbolAttr())
+    return nullptr;
+  const auto &summary = analyzeFunction(fn);
+  return summary.readOnly ? &summary : nullptr;
 }
 
-bool SourcePurityAnalysis::getCallExternalReads(
-    ir::SVCallExpressionOp call, SmallVectorImpl<Operation *> &externalReads) {
-  if (!call || call.getIsBuiltinMethod() || call.getIsSystemCall())
-    return false;
-  SymbolRefAttr reference = call.getReferencedSymbolAttr();
-  if (!reference || call.getHasThisClass() || call.getHasOutputArguments())
-    return false;
-  auto callee =
-      dyn_cast_or_null<ir::SVSubroutineSymbolOp>(resolveSymbol(reference));
-  if (!callee)
-    return false;
-  const FunctionSummary &summary = analyzeFunction(callee);
-  if (!summary.readOnly)
-    return false;
-  llvm::append_range(externalReads, summary.externalReads);
-  return true;
-}
-
-bool SourcePurityAnalysis::isPureExpression(
-    Operation *root, ExternalReadPredicate allowExternalRead) {
-  if (!root)
-    return false;
-  SmallVector<std::pair<Operation *, Operation *>, 4> directReads;
-  SmallVector<ir::SVSubroutineSymbolOp, 4> directCallees;
-  bool ok = !root->walk<WalkOrder::PreOrder>([&](Operation *op) {
-                   if (op->hasAttr("folded_constant"))
-                     return WalkResult::skip();
-                   return allowsOp(op, /*function=*/{}, &directReads,
-                                   &directCallees)
-                              ? WalkResult::advance()
-                              : WalkResult::interrupt();
-                 })
-                 .wasInterrupted();
-  if (!ok)
-    return false;
-  for (auto [ref, decl] : directReads)
-    if (!allowExternalRead || !allowExternalRead(ref, decl, /*inCallee=*/false))
-      return false;
-  llvm::SmallSetVector<ir::SVSubroutineSymbolOp, 8> visited;
-  for (ir::SVSubroutineSymbolOp callee : directCallees)
-    visited.insert(callee);
-  for (size_t index = 0; index < visited.size(); ++index) {
-    const FunctionSummary &summary = analyzeFunction(visited[index]);
-    if (!summary.readOnly)
-      return false;
-    if (summary.externalReads.empty())
-      continue;
-    if (!allowExternalRead)
-      return false;
-    const DirectSummary &direct = analyzeDirect(visited[index]);
-    for (auto [ref, decl] : direct.externalReads)
-      if (!allowExternalRead(ref, decl, /*inCallee=*/true))
-        return false;
-    for (ir::SVSubroutineSymbolOp next : direct.callees)
-      visited.insert(next);
-  }
-  return true;
+bool SourcePurityAnalysis::isPureExpression(Operation *root,
+                                            ExternalReadPredicate allow) {
+  auto check = [&](const FunctionSummary &effects, bool inCallee) {
+    return effects.readOnly && llvm::all_of(effects.externalReads, [&](Read r) {
+             return allow && allow(r.reference, r.declaration, inCallee);
+           });
+  };
+  auto effects = inspect(root, {});
+  return check(effects, false) &&
+         llvm::all_of(effects.callees, [&](ir::SVSubroutineSymbolOp callee) {
+           return check(analyzeFunction(callee), true);
+         });
 }
 
 } // namespace talos::analysis

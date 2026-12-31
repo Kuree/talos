@@ -8,13 +8,16 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "CaseChecks.h"
 #include "PrepareDesign.h"
 
+#include "DesignDescriptorMaterializer.h"
 #include "Detail.h"
 #include "PrepareCaptures.h"
 #include "PrepareTopology.h"
 
 #include "talos/Analysis/SourcePurityAnalysis.h"
+#include "talos/Dialect/Simulation/ClockedSample.h"
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
@@ -164,10 +167,12 @@ void DesignPreparation::prepareReleases() {
   // A process that evaluates a continuous assignment or a port connection
   // waits only for the operands of its expression, that of a procedural assign
   // also for what the called functions read.
-  analysis::SourcePurityAnalysis purity([&](SymbolRefAttr ref) -> Operation * {
-    return ref ? semanticSymbols.lookup(ref.getLeafReference().getValue())
-               : nullptr;
-  });
+  analysis::SourcePurityAnalysis purity(
+      [&](SymbolRefAttr ref) -> Operation * {
+        return ref ? semanticSymbols.lookup(ref.getLeafReference().getValue())
+                   : nullptr;
+      },
+      caseCannotReport);
   auto allowExternalRead = [&](bool waitsForCallees) {
     return [&, waitsForCallees](Operation *reference, Operation *declaration,
                                 bool inCallee) {
@@ -196,23 +201,9 @@ void DesignPreparation::prepareReleases() {
       });
     };
   };
-  auto continuousRead = allowExternalRead(/*waitsForCallees=*/false);
-  auto proceduralRead = allowExternalRead(/*waitsForCallees=*/true);
   auto mayDiffer = [&](Operation *expression, bool waitsForCallees) {
-    const bool calls = expression
-                           ->walk([](semantic::SVCallExpressionOp) {
-                             return WalkResult::interrupt();
-                           })
-                           .wasInterrupted();
-    if (!calls)
-      return false;
-    return !purity.isPureExpression(
-        expression,
-        waitsForCallees
-            ? analysis::SourcePurityAnalysis::ExternalReadPredicate(
-                  proceduralRead)
-            : analysis::SourcePurityAnalysis::ExternalReadPredicate(
-                  continuousRead));
+    return !purity.isPureExpression(expression,
+                                    allowExternalRead(waitsForCallees));
   };
 
   semanticRoot.walk([&](semantic::SVContinuousAssignSymbolOp driver) {
@@ -331,36 +322,24 @@ void DesignPreparation::prepareReleases() {
         describeRelease(storage, *variable);
 }
 
-static bool countSampleLeaves(Type type, unsigned &remaining) {
-  if (!type)
-    return false;
-  if (sim::getPackedWidth(type) || isa<FloatType>(type)) {
-    if (remaining == 0)
-      return false;
-    --remaining;
-    return true;
+// The part of an unpacked variable that this read can inspect. A dynamic
+// index needs every element of its last constant prefix (16.5.1).
+static SmallVector<int64_t> selectSample(Operation *reference, Type &type) {
+  SmallVector<int64_t> indices;
+  while (isa<sim::UnpackedArrayType, sim::UnpackedStructType>(type)) {
+    Operation *parent = reference->getParentOp();
+    if (!isa_and_nonnull<semantic::SVMemberAccessExpressionOp,
+                         semantic::SVElementSelectExpressionOp>(parent) ||
+        getChildren(parent).front() != reference)
+      break;
+    auto view = getStaticStorageView(parent);
+    if (failed(view) || view->indices.size() != indices.size() + 1)
+      break;
+    indices.push_back(view->indices.back());
+    type = view->viewType;
+    reference = parent;
   }
-  if (!isa<sim::UnpackedArrayType, sim::UnpackedStructType>(type))
-    return false;
-  uint64_t count = sim::getAggregateNumElements(type);
-  if (count == 0 || count > remaining)
-    return false;
-  for (uint64_t ordinal = 0; ordinal != count; ++ordinal)
-    if (!countSampleLeaves(sim::getAggregateElementType(type, ordinal),
-                           remaining))
-      return false;
-  return true;
-}
-
-static bool isSupportedSampledExternalType(Type type, bool isNet) {
-  if (!type)
-    return false;
-  if (isNet)
-    return sim::getPackedWidth(type).has_value() || isa<FloatType>(type);
-  if (isa<sim::StringType>(type))
-    return true;
-  unsigned remaining = 64;
-  return countSampleLeaves(type, remaining);
+  return indices;
 }
 
 static bool isConstantTrueExpression(Operation *expression) {
@@ -393,76 +372,153 @@ static bool isConstantTrueExpression(Operation *expression) {
 }
 
 void DesignPreparation::markRepeatableCalls() {
-  // Collect all storage descriptor IDs written by any code unit other than the
-  // variable's own static declaration initializer.
-  llvm::DenseSet<uint64_t> writtenStorageIDs;
-  for (const auto &[unitSource, paths] : preparedCaptures.writtenDescriptors) {
-    bool isVarInit =
-        isa<semantic::SVVariableSymbolOp, semantic::SVClassPropertySymbolOp>(
-            unitSource);
-    StringRef initPath = isVarInit ? getHierarchyName(unitSource) : StringRef{};
-    for (const auto &entry : paths) {
-      StringRef path = entry.getKey();
-      if (isVarInit && path == initPath)
-        continue;
-      auto found = descriptors.find(path);
-      if (found != descriptors.end() &&
-          found->second.kind == DescriptorInfo::Kind::Storage)
-        writtenStorageIDs.insert(found->second.id);
-    }
+  SmallVector<semantic::SVCallExpressionOp> histories;
+  SmallVector<semantic::SVCallExpressionOp> outputs;
+  semanticRoot.walk([&](semantic::SVCallExpressionOp call) {
+    if (call.getHasOutputArguments())
+      outputs.push_back(call);
+    StringRef name = call.getCalleeName();
+    if (call.getIsSystemCall() && name != "$sampled" &&
+        (isSampledValueFunction(name) || isGlobalSampledFunction(name)))
+      histories.push_back(call);
+  });
+  if (histories.empty())
+    return;
+
+  // A gate and a variable read inside a sampled call both need their live
+  // history if anything can write the storage after initialization (16.9.3).
+  // Use the storage id so a write through a port or a view counts too.
+  llvm::DenseSet<uint64_t> written;
+  auto record = [&](StringRef path) {
+    auto found = descriptors.find(path);
+    if (found == descriptors.end())
+      return false;
+    if (found->second.kind == DescriptorInfo::Kind::Storage)
+      written.insert(found->second.id);
+    return true;
+  };
+  for (const auto &[source, paths] : preparedCaptures.writtenDescriptors) {
+    StringRef initializer;
+    if (isa<semantic::SVVariableSymbolOp, semantic::SVClassPropertySymbolOp>(
+            source))
+      initializer = getHierarchyName(source);
+    for (const auto &path : paths)
+      if (path.getKey() != initializer)
+        record(path.getKey());
   }
-  bool hasVirtualInterfaceWrites = false;
-  for (const auto &[unitSource, members] :
-       preparedCaptures.virtualInterfacePartWrittenMembers)
-    if (!members.empty())
-      hasVirtualInterfaceWrites = true;
-  for (const auto &[unitSource, members] :
-       preparedCaptures.virtualInterfaceWholeWrittenMembers)
-    if (!members.empty())
-      hasVirtualInterfaceWrites = true;
-  auto isInWrittenInterface = [&](Operation *decl) {
-    if (!hasVirtualInterfaceWrites || !decl)
-      return false;
-    auto body = decl->getParentOfType<semantic::SVInstanceBodySymbolOp>();
-    if (!body)
-      return false;
-    auto instance =
-        dyn_cast_or_null<semantic::SVInstanceSymbolOp>(body->getParentOp());
-    if (!instance)
-      return false;
-    auto ref = instance.getReferencedSymbolAttr();
-    auto def = ref ? dyn_cast_or_null<semantic::SVDefinitionSymbolOp>(
-                         semanticSymbols.lookup(
-                             ref.getLeafReference().getValue()))
-                   : semantic::SVDefinitionSymbolOp{};
-    return def &&
-           def.getDefinitionKind() == semantic::SVDefinitionKind::Interface;
+  for (auto connection : portAliases.connections)
+    if (connection.getDirection() == semantic::SVArgumentDirection::In)
+      if (auto path = connection.getInternalPath())
+        record(*path);
+
+  // Output and inout arguments have a copy-out assignment. A writable ref
+  // has none (13.5.2). Count it at each call site, including calls from
+  // tasks, methods and other functions that forward a reference.
+  bool unknown = !preparedCaptures.mayRunForeignCode.empty();
+  auto recordActual = [&](Operation *actual) {
+    std::optional<BindingReference> binding;
+    while (!(binding = getBindingReference(actual))) {
+      if (!isa<semantic::SVElementSelectExpressionOp,
+               semantic::SVRangeSelectExpressionOp,
+               semantic::SVMemberAccessExpressionOp>(actual))
+        return false;
+      SmallVector<Operation *> children = getChildren(actual);
+      if (children.empty())
+        return false;
+      actual = children.front();
+      auto type = actual->getAttrOfType<TypeAttr>("semantic_type");
+      if (!type ||
+          isa<semantic::VirtualInterfaceType, semantic::ClassHandleType>(
+              type.getValue()))
+        return false;
+    }
+    if (record(binding->path))
+      return true;
+    Operation *decl = binding->symbol
+                          ? semanticSymbols.lookup(
+                                binding->symbol.getLeafReference().getValue())
+                          : nullptr;
+    // The storage of a forwarded ref is accounted for at its callers.
+    return decl && (isa<semantic::SVFormalArgumentSymbolOp>(decl) ||
+                    isAutomaticLocalSymbol(decl));
+  };
+  for (auto call : outputs) {
+    if (call.getIsSystemCall() || call.getIsBuiltinMethod()) {
+      // System tasks can also take writable arrays without a copy-out.
+      call.walk([&](Operation *op) {
+        if (auto binding = getBindingReference(op))
+          record(binding->path);
+      });
+      continue;
+    }
+    Operation *callee =
+        preparedUnits.resolveDirectCallee(call, semanticSymbols);
+    if (!callee) {
+      auto candidates = preparedUnits.resolveVirtualInterfaceCallees(call);
+      if (!candidates.empty())
+        callee = candidates.front()->source;
+    }
+    if (!callee) {
+      unknown = true;
+      break;
+    }
+    SmallVector<semantic::SVFormalArgumentSymbolOp> formals;
+    for (Operation *op : getChildren(callee))
+      if (auto formal = dyn_cast<semantic::SVFormalArgumentSymbolOp>(op))
+        formals.push_back(formal);
+    auto actuals = getChildren(call);
+    if (actuals.size() < formals.size()) {
+      unknown = true;
+      break;
+    }
+    // A receiver precedes the actual arguments.
+    for (auto [formal, actual] :
+         llvm::zip_equal(formals, ArrayRef(actuals).take_back(formals.size())))
+      if (formal.getDirection() == semantic::SVArgumentDirection::Ref &&
+          !formal.getIsConst().value_or(false) && !recordActual(actual))
+        unknown = true;
+  }
+
+  // A virtual interface may select any instance, including one whose port
+  // aliases storage declared outside the interface (25.9).
+  auto hasWrites = [](const auto &byUnit) {
+    return llvm::any_of(
+        byUnit, [](const auto &entry) { return !entry.second.empty(); });
+  };
+  if (hasWrites(preparedCaptures.virtualInterfacePartWrittenMembers) ||
+      hasWrites(preparedCaptures.virtualInterfaceWholeWrittenMembers))
+    semanticRoot.walk([&](semantic::SVVariableSymbolOp variable) {
+      if (getInterfaceMemberOwner(variable))
+        record(getHierarchyName(variable));
+    });
+  auto mayWrite = [&](uint64_t id) {
+    return unknown || enableVPITimingWrites || written.contains(id);
   };
 
   analysis::SourcePurityAnalysis purity(
       [&](SymbolRefAttr ref) -> Operation * {
         return ref ? semanticSymbols.lookup(ref.getLeafReference().getValue())
                    : nullptr;
-      });
+      },
+      caseCannotReport);
   MLIRContext *context = builder.getContext();
 
-  semanticRoot.walk([&](semantic::SVCallExpressionOp history) {
+  for (auto history : histories) {
     StringRef name = history.getCalleeName();
     SmallVector<Operation *> arguments = getChildren(history);
-    if (!history.getIsSystemCall() || arguments.empty() ||
-        name == "$sampled" ||
-        (!isSampledValueFunction(name) && !isGlobalSampledFunction(name)))
-      return;
+    if (arguments.empty())
+      continue;
 
     // Mark pure-read user calls in the sampled operand.
     arguments.front()->walk([&](semantic::SVCallExpressionOp call) {
       if (call.getIsSystemCall() || call.getIsBuiltinMethod())
         return;
-      SmallVector<Operation *, 4> externalReads;
-      if (!purity.getCallExternalReads(call, externalReads))
+      auto *summary = purity.getCallee(call);
+      if (!summary)
         return;
       SmallVector<Attribute, 4> writableEntries;
-      for (Operation *decl : externalReads) {
+      llvm::DenseMap<uint64_t, unsigned> budgets;
+      for (auto [reference, decl] : summary->externalReads) {
         if (!decl || decl->getParentOfType<semantic::SVSubroutineSymbolOp>())
           return;
         auto variable = dyn_cast<semantic::SVVariableSymbolOp>(decl);
@@ -482,20 +538,24 @@ void DesignPreparation::markRepeatableCalls() {
         bool isNet = desc.kind == DescriptorInfo::Kind::Net;
         if (!isNet && !isContextResolvableStorage(desc))
           return;
-        if (!isSupportedSampledExternalType(desc.type, isNet))
-          return;
-        bool writable = isNet || enableVPITimingWrites ||
-                        writtenStorageIDs.contains(desc.id) ||
-                        isInWrittenInterface(decl);
-        if (!writable)
+        if (!isNet && !mayWrite(desc.id))
           continue;
+        Type type = desc.type;
+        auto indices = selectSample(reference, type);
+        if (isNet && !sim::getPackedWidth(type) && !isa<FloatType>(type))
+          return;
         SmallVector<NamedAttribute, 6> fields;
+        if (!indices.empty()) {
+          fields.push_back(
+              builder.getNamedAttr("root_type", TypeAttr::get(desc.type)));
+          fields.push_back(builder.getNamedAttr(
+              "indices", builder.getDenseI64ArrayAttr(indices)));
+        }
         fields.push_back(builder.getNamedAttr(
             "id", builder.getI64IntegerAttr(desc.id)));
         fields.push_back(
             builder.getNamedAttr("is_net", builder.getBoolAttr(isNet)));
-        fields.push_back(
-            builder.getNamedAttr("type", TypeAttr::get(desc.type)));
+        fields.push_back(builder.getNamedAttr("type", TypeAttr::get(type)));
         if (!isNet) {
           if (auto snap = sampleDefaultSnapshots.find(decl);
               snap != sampleDefaultSnapshots.end()) {
@@ -513,7 +573,14 @@ void DesignPreparation::markRepeatableCalls() {
             }
           }
         }
-        writableEntries.push_back(DictionaryAttr::get(context, fields));
+        auto entry = DictionaryAttr::get(context, fields);
+        if (llvm::is_contained(writableEntries, entry))
+          continue;
+        auto &remaining = budgets.try_emplace(desc.id, 64).first->second;
+        if (!sim::isManagedHistoryType(type) &&
+            !sim::countClockedSampleLeaves(type, remaining))
+          return;
+        writableEntries.push_back(entry);
       }
       sim::mark<sim::metadata::RepeatableCall>(call);
       if (!writableEntries.empty())
@@ -526,6 +593,17 @@ void DesignPreparation::markRepeatableCalls() {
         arguments.size() >= 3 &&
         !isa<semantic::SVEmptyArgumentExpressionOp>(arguments[2])) {
       Operation *gate = arguments[2];
+      // An iff condition is evaluated at the edge. Equal calls can share
+      // that evaluation only when they have no effects of their own.
+      if (gate->walk([](semantic::SVCallExpressionOp) {
+                return WalkResult::interrupt();
+              })
+              .wasInterrupted() &&
+          purity.isPureExpression(
+              gate, [](Operation *, Operation *, bool) { return true; }))
+        gate->walk([](semantic::SVCallExpressionOp nested) {
+          sim::mark<sim::metadata::RepeatableCall>(nested);
+        });
       if (isConstantTrueExpression(gate)) {
         sim::mark<sim::metadata::AlwaysTrueGate>(gate);
       } else if (SymbolRefAttr ref = getReferencedVariable(gate)) {
@@ -547,10 +625,9 @@ void DesignPreparation::markRepeatableCalls() {
             SmallVector<Operation *> init = getChildren(decl);
             if (found != descriptors.end() &&
                 isContextResolvableStorage(found->second) &&
-                !writtenStorageIDs.contains(found->second.id) &&
-                !isInWrittenInterface(decl) && init.size() == 1 &&
+                !written.contains(found->second.id) && init.size() == 1 &&
                 isConstantTrueExpression(init.front())) {
-              if (!enableVPITimingWrites)
+              if (!mayWrite(found->second.id))
                 sim::mark<sim::metadata::AlwaysTrueGate>(gate);
               else
                 sim::mark<sim::metadata::UnwrittenTrueGate>(gate);
@@ -559,7 +636,7 @@ void DesignPreparation::markRepeatableCalls() {
         }
       }
     }
-  });
+  }
 }
 
 } // namespace talos::simlowering

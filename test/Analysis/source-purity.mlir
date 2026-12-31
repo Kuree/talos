@@ -84,4 +84,21 @@ module {
     }
     talos.sv.symbol.formal_argument @x5 <{direction = 0 : i32, hierarchical_name = "top.writes_bias.x", name = "x", node_id = 68 : i64, semantic_type = !int}> {}
   }
+
+  // A const ref is an input. A writable ref aliases the caller (13.5.2).
+  // CHECK: {{^}}by_ref: pure{{$}}
+  talos.sv.symbol.subroutine @by_ref <{name = "by_ref", node_id = 81 : i64, subroutine_kind = 0 : i32}> {
+    talos.sv.statement.return <{node_id = 82 : i64}> {
+      talos.sv.expression.named_value <{node_id = 83 : i64, referenced_path = "by_ref.r", referenced_symbol = @r, semantic_type = !int}> {}
+    }
+    talos.sv.symbol.formal_argument @r <{direction = 3 : i32, is_const, name = "r", node_id = 84 : i64, semantic_type = !int}> {}
+  }
+
+  // CHECK: {{^}}writable: impure{{$}}
+  talos.sv.symbol.subroutine @writable <{name = "writable", node_id = 85 : i64, subroutine_kind = 0 : i32}> {
+    talos.sv.statement.return <{node_id = 86 : i64}> {
+      talos.sv.expression.named_value <{node_id = 87 : i64, referenced_path = "writable.r", referenced_symbol = @w, semantic_type = !int}> {}
+    }
+    talos.sv.symbol.formal_argument @w <{direction = 3 : i32, name = "r", node_id = 88 : i64, semantic_type = !int}> {}
+  }
 }

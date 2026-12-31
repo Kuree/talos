@@ -20,6 +20,7 @@
 #include "PrepareNetTopology.h"
 #include "PrepareTopology.h"
 #include "PrepareUnits.h"
+#include "talos/Analysis/SourcePurityAnalysis.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Simulation/SimulationVPI.h"
 
@@ -664,7 +665,8 @@ void DesignPreparation::computeCaptureSets() {
               return failed(type) || sim::containsSequentialContainer(*type);
             });
         if (!call.getIsBuiltinMethod() && !readsContainer &&
-            (isRealRandomSystemFunction(name) || isPureSystemFunction(name)))
+            (isRealRandomSystemFunction(name) ||
+             analysis::SourcePurityAnalysis::isPureSystemFunction(name)))
           return WalkResult::advance();
         mayPublish = true;
         return WalkResult::interrupt();

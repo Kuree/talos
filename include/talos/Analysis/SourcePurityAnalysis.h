@@ -1,108 +1,66 @@
-//===- SourcePurityAnalysis.h - Pure source expressions ---------*- C++ -*-===//
-//
-// Decides whether a `talos.sv` expression or function has no side effects,
-// keeps no static local state between calls, and reads only allowed external
-// declarations (IEEE 1800-2023 10.6.2, 13.4.2, 16.5.1, 16.9.3).
-//
-//===----------------------------------------------------------------------===//
-
+//===- SourcePurityAnalysis.h - Repeatable source expressions ---*- C++ -*-===//
 #ifndef TALOS_ANALYSIS_SOURCEPURITYANALYSIS_H
 #define TALOS_ANALYSIS_SOURCEPURITYANALYSIS_H
 
-#include "mlir/IR/Operation.h"
-#include "mlir/IR/SymbolTable.h"
 #include "talos/Dialect/Talos/TalosOps.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include <functional>
 
 namespace talos::analysis {
 
-/// Checks whether a `talos.sv` expression or function has no side effects,
-/// keeps no static local state, and depends only on its inputs and external
-/// reads approved by the caller.
+/// Summarize effects before simulation functions exist. A caller may reuse a
+/// value only if it accounts for every variable the expression depends on.
 class SourcePurityAnalysis {
 public:
   using SymbolLookup = std::function<mlir::Operation *(mlir::SymbolRefAttr)>;
-
-  /// Predicate invoked for each non-local, non-constant reference.
-  /// `reference` is the referencing expression, `declaration` is the resolved
-  /// declaration (non-null), and `inCallee` is true when the reference occurs
-  /// inside a called subroutine rather than directly in the root expression.
+  using CaseProof = std::function<bool(ir::SVCaseStatementOp)>;
   using ExternalReadPredicate =
       llvm::function_ref<bool(mlir::Operation *reference,
                               mlir::Operation *declaration, bool inCallee)>;
 
-  /// Summary of a user-defined function: whether it has no side effects and
-  /// keeps no static state, and the non-local, non-constant declarations that
-  /// it transitively reads.
+  struct Read {
+    mlir::Operation *reference;
+    mlir::Operation *declaration;
+  };
   struct FunctionSummary {
     bool readOnly = false;
-    llvm::SmallVector<mlir::Operation *, 4> externalReads;
+    /// Keep the uses so a caller can sample just the elements they select.
+    llvm::SmallVector<Read, 4> externalReads;
   };
 
-  explicit SourcePurityAnalysis(SymbolLookup lookup)
-      : lookup(std::move(lookup)) {}
+  explicit SourcePurityAnalysis(SymbolLookup lookup, CaseProof safeCase = {})
+      : lookup(std::move(lookup)), safeCase(std::move(safeCase)) {}
 
-  /// Whether a SystemVerilog system function has no side effects and depends
-  /// only on its arguments.
+  /// Whether a system function computes its result from the values of its
+  /// arguments and does nothing else.
   static bool isPureSystemFunction(llvm::StringRef name);
-
-  /// Whether a built-in method call has no side effects and depends only on
-  /// its receiver and arguments.
-  static bool isPureBuiltinMethod(ir::SVCallExpressionOp call);
-
-  /// Summarizes `function` (memoized across queries on this instance).
   const FunctionSummary &analyzeFunction(ir::SVSubroutineSymbolOp function);
-
-  /// Whether `call` invokes a function with no side effects and no retained
-  /// static state, and every external read of the callee is accepted by
-  /// `allowExternalRead` (if provided). Does not inspect the call's argument
-  /// expressions.
-  bool isPureCall(ir::SVCallExpressionOp call,
-                  ExternalReadPredicate allowExternalRead = {});
-
-  /// Whether `call` invokes a read-only user function (no side effects, no
-  /// retained static state), appending the external non-constant declarations
-  /// it transitively reads into `externalReads`.
-  bool getCallExternalReads(
-      ir::SVCallExpressionOp call,
-      llvm::SmallVectorImpl<mlir::Operation *> &externalReads);
-
-  /// Whether `root` (including all expressions and functions it calls) has no
-  /// side effects, keeps no static state, and makes only external reads
-  /// accepted by `allowExternalRead`.
+  /// Returns null if the call can have effects other than reading its inputs.
+  const FunctionSummary *getCallee(ir::SVCallExpressionOp call);
   bool isPureExpression(mlir::Operation *root,
-                        ExternalReadPredicate allowExternalRead);
+                        ExternalReadPredicate allowExternalRead = {});
 
 private:
-  struct DirectSummary {
-    bool locallyReadOnly = false;
-    llvm::SmallVector<std::pair<mlir::Operation *, mlir::Operation *>, 4>
-        externalReads;
+  struct DirectSummary : FunctionSummary {
     llvm::SmallVector<ir::SVSubroutineSymbolOp, 4> callees;
   };
-
-  const DirectSummary &analyzeDirect(ir::SVSubroutineSymbolOp function);
-  mlir::Operation *resolveSymbol(mlir::SymbolRefAttr symbol) const;
-  bool isLocal(mlir::Operation *reference,
-               ir::SVSubroutineSymbolOp function) const;
-  bool writesOnlyLocals(mlir::Operation *target,
-                        ir::SVSubroutineSymbolOp function) const;
-  bool keepsState(ir::SVSubroutineSymbolOp function) const;
-  bool isAlwaysAssigned(mlir::Operation *use, mlir::Operation *variable,
-                        ir::SVSubroutineSymbolOp function) const;
-  bool allowsOp(mlir::Operation *op, ir::SVSubroutineSymbolOp function,
-                llvm::SmallVectorImpl<std::pair<mlir::Operation *,
-                                                mlir::Operation *>> *reads,
-                llvm::SmallVectorImpl<ir::SVSubroutineSymbolOp> *callees) const;
+  DirectSummary inspect(mlir::Operation *root,
+                        ir::SVSubroutineSymbolOp function);
+  bool keepsState(ir::SVSubroutineSymbolOp function);
+  mlir::Operation *resolve(mlir::SymbolRefAttr ref) const {
+    return ref ? lookup(ref) : nullptr;
+  }
 
   SymbolLookup lookup;
+  CaseProof safeCase;
+  bool indexedStaticUses = false;
+  llvm::DenseSet<mlir::Operation *> observed;
   llvm::DenseMap<mlir::Operation *, DirectSummary> directSummaries;
   llvm::DenseMap<mlir::Operation *, FunctionSummary> summaries;
 };
 
 } // namespace talos::analysis
-
 #endif // TALOS_ANALYSIS_SOURCEPURITYANALYSIS_H

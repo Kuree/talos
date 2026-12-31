@@ -589,6 +589,8 @@ static void materializeSampledCallStubs(sim::SimDesignOp design) {
     llvm::DenseMap<uint64_t, Value> boundStorages;
     llvm::DenseMap<uint64_t, Value> boundNets;
     SmallVector<Value> extraArgs;
+    llvm::DenseMap<uint64_t, Value> selected;
+    OpBuilder setup = OpBuilder::atBlockBegin(&entry);
     for (Attribute entryAttr : reads) {
       auto dict = cast<DictionaryAttr>(entryAttr);
       uint64_t id = dict.getAs<IntegerAttr>("id").getValue().getZExtValue();
@@ -596,6 +598,23 @@ static void materializeSampledCallStubs(sim::SimDesignOp design) {
       Type elemType = cast<TypeAttr>(dict.get("type")).getValue();
       BlockArgument arg = entry.addArgument(elemType, loc);
       extraArgs.push_back(arg);
+      // The call only uses these constant projections. Give it a private
+      // variable with the selected elements populated from their histories.
+      if (auto indices = dict.getAs<DenseI64ArrayAttr>("indices")) {
+        auto [it, fresh] = selected.try_emplace(id);
+        if (fresh) {
+          Type type = dict.getAs<TypeAttr>("root_type").getValue();
+          Value initial = simlowering::createDefaultValue(setup, loc, type);
+          it->second = sim::SimRefAllocOp::create(
+              setup, loc, sim::RefType::get(setup.getContext(), type), initial);
+          boundStorages.try_emplace(id, it->second);
+        }
+        Value part = sim::SimRefSubelementOp::create(
+            setup, loc, sim::RefType::get(setup.getContext(), elemType),
+            it->second, indices);
+        sim::SimRefStoreOp::create(setup, loc, arg, part);
+        continue;
+      }
       if (isNet)
         boundNets[id] = arg;
       else
@@ -619,7 +638,9 @@ static void materializeSampledCallStubs(sim::SimDesignOp design) {
       bool loadsOnly = llvm::all_of(handle.getUsers(), [](Operation *user) {
         return isa<sim::SimRefLoadOp>(user);
       });
-      if (loadsOnly) {
+      if (isa<sim::RefType>(replacementVal.getType())) {
+        handle.replaceAllUsesWith(replacementVal);
+      } else if (loadsOnly) {
         for (Operation *user : llvm::make_early_inc_range(handle.getUsers())) {
           user->getResult(0).replaceAllUsesWith(replacementVal);
           user->erase();

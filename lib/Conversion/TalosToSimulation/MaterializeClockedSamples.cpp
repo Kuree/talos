@@ -6,6 +6,7 @@
 #include "talos/Analysis/ReferenceWriteAnalysis.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
+#include "talos/Dialect/Simulation/ClockedSample.h"
 
 #include "talos/Conversion/TalosToSimulation.h"
 
@@ -494,28 +495,28 @@ template <> struct DenseMapInfo<talos::ClockedPubKey> {
 namespace talos {
 namespace {
 
-/// A string history must keep its handles reachable by the collector.
+/// A managed history must keep its handles reachable by the collector.
 /// Use ordinary managed storage for each stage. Initialize from the
 /// declaration and shift from Preponed values, so even repeated edges in
 /// one step advance only once. Readers take the Preponed value of the
 /// selected stage (16.5.1, 16.9.3).
-static LogicalResult materializeStringHistories(sim::SimDesignOp design,
-                                                sim::SimFuncOp root) {
+static LogicalResult materializeManagedHistories(sim::SimDesignOp design,
+                                                 sim::SimFuncOp root) {
   SmallVector<sim::SimClockedSampleUpdateOp> updates;
   SmallVector<sim::SimClockedSampleReadOp> reads;
   design.walk([&](Operation *op) {
     if (auto update = dyn_cast<sim::SimClockedSampleUpdateOp>(op)) {
-      if (isa<sim::StringType>(update.getCurrent().getType()))
+      if (sim::isManagedHistoryType(update.getCurrent().getType()))
         updates.push_back(update);
     } else if (auto read = dyn_cast<sim::SimClockedSampleReadOp>(op)) {
-      if (isa<sim::StringType>(read.getResult().getType()))
+      if (sim::isManagedHistoryType(read.getResult().getType()))
         reads.push_back(read);
     }
   });
   if (updates.empty() && reads.empty())
     return success();
   if (!root || root.getBody().empty())
-    return design.emitError("string history requires a root initializer");
+    return design.emitError("sample history requires a root initializer");
   OpBuilder decl(&design.getBody().front(), design.getBody().front().begin());
   OpBuilder init(root.getBody().front().getTerminator());
   auto spawns = root.getBody().front().getOps<sim::SimSpawnOp>();
@@ -525,15 +526,15 @@ static LogicalResult materializeStringHistories(sim::SimDesignOp design,
   for (auto storage : design.getOps<sim::SimStorageDeclOp>())
     nextID = std::max(nextID, storage.getId() + 1);
   llvm::DenseMap<uint64_t, SmallVector<uint64_t>> stages;
-  auto type = sim::StringType::get(design.getContext());
-  auto refType = sim::RefType::get(design.getContext(), type);
   for (auto update : updates) {
+    Type type = update.getCurrent().getType();
+    auto refType = sim::RefType::get(design.getContext(), type);
     Location loc = update.getLoc();
     auto input = update.getCurrent().getDefiningOp<sim::SimSampledReadOp>();
     auto src = input ? resolveSampledReadSource(input.getSource(), init)
                      : std::nullopt;
     if (!src || src->dynamicProjection)
-      return update.emitError("string history requires a static source");
+      return update.emitError("sample history requires a static source");
     Value ctx = root.getArgument(0);
     FailureOr<Value> base = simlowering::bindSignalCapture(
         init, loc, src->rootType, src->rootAttrs, ctx);
@@ -541,6 +542,9 @@ static LogicalResult materializeStringHistories(sim::SimDesignOp design,
       return failure();
     Value source = replayProjection(init, loc, *base, src->projections);
     Value initial = sim::SimRefLoadOp::create(init, loc, type, source);
+    // The original container can change in place before the first tick.
+    if (!isa<sim::StringType>(type))
+      initial = sim::SimContainerCloneOp::create(init, loc, type, initial);
     OpBuilder b(update);
     Value sample = update.getCurrent();
     for (uint64_t age = 0; age < update.getDepth(); ++age) {
@@ -570,7 +574,9 @@ static LogicalResult materializeStringHistories(sim::SimDesignOp design,
     auto found = stages.find(read.getId());
     if (found == stages.end() || read.getAge() >= found->second.size() ||
         !read.getStrictlyPrior())
-      return read.emitError("invalid string history read");
+      return read.emitError("invalid sample history read");
+    Type type = read.getResult().getType();
+    auto refType = sim::RefType::get(design.getContext(), type);
     OpBuilder b(read);
     Value ctx = read.getExecutionContext();
     Value ref = sim::SimContextStorageOp::create(
@@ -2332,7 +2338,7 @@ public:
         }
       }
     }
-    if (!invalid && failed(materializeStringHistories(design, root)))
+    if (!invalid && failed(materializeManagedHistories(design, root)))
       return signalPassFailure();
     if (!invalid)
       materializeSampledWakeups(design, root, codeUnitIDs, invalid);

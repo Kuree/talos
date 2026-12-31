@@ -1121,10 +1121,10 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
           sim::has<sim::metadata::PersistentMonitor>(function) &&
           ::talos::schedule::has<
               ::talos::schedule::Field::EvalPostponedObservers>(module);
-      // An internal clocked-sample actor with a Postponed observe wait only
-      // samples at the end of a time slot; its primary and condition inputs
-      // stay on the transition bridge below without needing conditional Active
-      // scheduling (IEEE 1800-2023 16.5.1, 16.9.3).
+      // A Postponed sampler with fixed inputs needs only the transition
+      // bridge (16.5.1). A managed watch discovers its dependencies on
+      // each evaluation. Keep conditional scheduling for those samplers
+      // so the clock loop need not hand control back on each change.
       bool postponedClockedSampler =
           function->hasAttr("internal") &&
           function.getEntryKind() == sim::EntryKind::Always &&
@@ -1142,8 +1142,18 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
             if (postponedMonitor)
               return;
             if (postponedClockedSampler &&
-                observe.getResumeRegion() == sim::EventRegion::Postponed)
-              return;
+                observe.getResumeRegion() == sim::EventRegion::Postponed) {
+              auto watchesDynamicValue = [](Value condition) {
+                auto bind = condition.getDefiningOp<sim::SimObserverBindOp>();
+                return bind &&
+                       llvm::any_of(bind.getDependencies(), [](Value read) {
+                         return isa<sim::ManagedWatchType>(read.getType());
+                       });
+              };
+              if (!llvm::any_of(observe.getPrimaries(), watchesDynamicValue) &&
+                  !llvm::any_of(observe.getConditions(), watchesDynamicValue))
+                return;
+            }
           }
           // A repeat event control has no condition and resumes in the
           // caller's region (SimSuspendClockSetOp::verify). The runtime

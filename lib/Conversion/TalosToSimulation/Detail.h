@@ -629,9 +629,6 @@ bool isFourStateSemanticType(::mlir::Type type);
 /// bitstreams have no type-only width and return std::nullopt.
 std::optional<uint64_t> getSemanticBitstreamWidth(::mlir::Type type);
 
-/// Whether a system function computes its result from the values of its
-/// arguments and does nothing else.
-bool isPureSystemFunction(::llvm::StringRef name);
 /// Whether `op` is a fixed-size `$bits` call or a constant-folded array query
 /// system function whose result depends only on the operand's elaborated type
 /// without evaluating its operand (IEEE 1800-2023 20.6.2, 20.7).

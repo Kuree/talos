@@ -8,6 +8,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "CaseChecks.h"
 #include "PrepareDesign.h"
 
 #include "Detail.h"
@@ -647,7 +648,8 @@ void DesignPreparation::buildDesignShell() {
       [&](SymbolRefAttr ref) -> Operation * {
         return ref ? semanticSymbols.lookup(ref.getLeafReference().getValue())
                    : nullptr;
-      });
+      },
+      caseCannotReport);
   auto ensureSampleDefaultSnapshot = [&](Operation *source) {
     if (!source || sampleDefaultSnapshots.count(source))
       return;
@@ -707,10 +709,9 @@ void DesignPreparation::buildDesignShell() {
       if (auto nestedCall = dyn_cast<semantic::SVCallExpressionOp>(operand);
           nestedCall && !nestedCall.getIsSystemCall() &&
           !nestedCall.getIsBuiltinMethod()) {
-        SmallVector<Operation *, 4> externalReads;
-        if (purity.getCallExternalReads(nestedCall, externalReads))
-          for (Operation *decl : externalReads)
-            ensureSampleDefaultSnapshot(decl);
+        if (auto *summary = purity.getCallee(nestedCall))
+          for (auto read : summary->externalReads)
+            ensureSampleDefaultSnapshot(read.declaration);
         return;
       }
       SymbolRefAttr reference;

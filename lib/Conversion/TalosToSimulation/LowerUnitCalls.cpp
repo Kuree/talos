@@ -3166,6 +3166,26 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
     }
 
     if (direction == sim::FormalDirection::Ref) {
+      // Repeatable calls have only const ref arguments. Bind the argument
+      // to its sampled value, including the default before the first tick
+      // (16.5.1, 16.6).
+      if (sim::has<sim::metadata::RepeatableCall>(op) &&
+          (clockedHistoryRead || sampleAssertionDefaults ||
+           sampleAssertionValues)) {
+        auto value = lowerExpression(actual);
+        if (failed(value))
+          return failure();
+        auto refType =
+            sim::RefType::get(builder.getContext(), value->getType());
+        Value copy =
+            sim::SimRefAllocOp::create(builder, location, refType, *value);
+        auto argument =
+            bindReferenceArgument(copy, formalType, location, reportingCall);
+        if (failed(argument))
+          return failure();
+        operands.push_back(*argument);
+        continue;
+      }
       FailureOr<Value> destination = [&] {
         llvm::SaveAndRestore passed(referenceActual, actual);
         return lowerExpression(actual, true);

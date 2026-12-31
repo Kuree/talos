@@ -1,5 +1,13 @@
-// RUN: talos -emit-sim %s | FileCheck %s --implicit-check-not='$release_'
-// RUN: talos -emit-sim --vpi=full %s | FileCheck %s --check-prefix=VPI --implicit-check-not='.same{{[A-Za-z]*}}.$release_'
+// RUN: talos -emit-sim %s > %t
+// RUN: FileCheck %s < %t
+// RUN: FileCheck %s --check-prefix=REUSE < %t
+// RUN: talos -emit-sim --vpi=full %s > %t.full
+// RUN: FileCheck %s --check-prefix=VPI < %t.full
+// RUN: FileCheck %s --check-prefix=REUSE < %t.full
+
+// REUSE: simulation.design
+// REUSE-NOT: hierarchy "top.same{{[A-Z]}}.$release_
+
 
 // IEEE 1800-2023 10.6.2: a release evaluates an assignment again only if that
 // may give another value than the last evaluation. It may if the expression
@@ -66,6 +74,31 @@ module top;
     foreach (rows[i]) value += rows[i];
     return value;
   endfunction
+  function automatic int locate(input int value);
+    int a[2];
+    a[0] = value;
+    a[1] = 0;
+    return a.find() with (item > 0).size();
+  endfunction
+  function automatic int dynamic_sum(const ref int value);
+    int a[];
+    a = new[1];
+    a[0] = value;
+    return a.sum();
+  endfunction
+  function automatic int covered(input bit value);
+    priority case (value)
+      0: return 1;
+      1: return 2;
+    endcase
+  endfunction
+  function automatic int overlap(input int value);
+    unique case (value)
+      0: return 1;
+      0: return 2;
+      default: return 3;
+    endcase
+  endfunction
   function automatic int reads_time(input int value);
     return value + $time;
   endfunction
@@ -83,7 +116,7 @@ module top;
   import "DPI-C" function int foreign(input int value);
 
   int sameA, sameB, sameC, sameD, sameE, sameF, sameG,
-      sameH, sameI, sameJ, sameK, sameL, sameM;
+      sameH, sameI, sameJ, sameK, sameL, sameM, sameN, sameO, sameP, sameQ;
   assign sameA = nested(data);
   assign sameB = assigned_first(data);
   assign sameC = foreign_pure(data) + pure_sum(data);
@@ -98,7 +131,7 @@ module top;
   endfunction
 
   int contGlobal, contState, contResult, contWrite, contTime, contRecursive,
-      contOther, contChecked, contForeign, contLoop, contQueue, contExtQueue;
+      contOther, contChecked, contForeign, contLoop, contOverlap, contExtQueue;
   assign contGlobal = reads_global(data);
   assign contState = keeps_state(data);
   assign contResult = keeps_result(data);
@@ -109,7 +142,8 @@ module top;
   assign contChecked = checked(data);
   assign contForeign = foreign(data);
   assign contLoop = writes_in_loop(data);
-  assign contQueue = queue_rows(data);
+  assign contOverlap = overlap(data);
+  assign sameN = queue_rows(data);
   assign contExtQueue = reads_ext_queue(data);
 
   int procWrite, procExtQueue;
@@ -120,13 +154,16 @@ module top;
     assign sameI = fixed_rows(data);
     assign sameK = streamed(data);
     assign sameM = reduced(data);
+    assign sameO = locate(data);
+    assign sameP = dynamic_sum(data);
+    assign sameQ = covered(data[0]);
     assign procWrite = writes_global(data);
     assign procExtQueue = reads_ext_queue(data);
     release {sameA, sameB, sameC, sameD, sameE, sameF, sameG, sameH,
-             sameI, sameJ, sameK, sameL, sameM};
+             sameI, sameJ, sameK, sameL, sameM, sameN, sameO, sameP, sameQ};
     release {contGlobal, contState, contResult, contWrite, contTime,
              contRecursive, contOther, contChecked, contForeign, contLoop,
-             contQueue, contExtQueue};
+             contOverlap, contExtQueue};
     release {procWrite, procExtQueue};
   end
 endmodule
@@ -141,7 +178,7 @@ endmodule
 // CHECK-DAG: hierarchy "top.contChecked.$release_epoch"
 // CHECK-DAG: hierarchy "top.contForeign.$release_epoch"
 // CHECK-DAG: hierarchy "top.contLoop.$release_epoch"
-// CHECK-DAG: hierarchy "top.contQueue.$release_epoch"
+// CHECK-DAG: hierarchy "top.contOverlap.$release_epoch"
 // CHECK-DAG: hierarchy "top.contExtQueue.$release_epoch"
 // CHECK-DAG: hierarchy "top.procWrite.$release_epoch"
 // CHECK-DAG: hierarchy "top.procWrite.$release_owner"

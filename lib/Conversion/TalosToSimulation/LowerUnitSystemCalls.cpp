@@ -3,6 +3,7 @@
 #include "LowerUnit.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
+#include "talos/Dialect/Simulation/ClockedSample.h"
 #include "talos/Dialect/UPF/UPFAttrs.h"
 #include "talos/Dialect/UPF/UPFOps.h"
 
@@ -412,25 +413,43 @@ Operation *normalizeHistoryGate(Operation *gate) {
   return gate;
 }
 
-/// Whether two normalized gates denote the same static condition (or both are
-/// ungated).
+// The source location, node number and evaluator of each occurrence differ.
+// Compare the actual operations, their types, operators and symbol identities.
+// A call that can change state can give two answers even on the same tick.
+static bool sameGateExpression(Operation *lhs, Operation *rhs) {
+  if (lhs->getName() != rhs->getName())
+    return false;
+  if (auto call = dyn_cast<semantic::SVCallExpressionOp>(lhs))
+    if (!sim::has<sim::metadata::RepeatableCall>(call) ||
+        !sim::has<sim::metadata::RepeatableCall>(rhs))
+      return false;
+  if (auto unary = dyn_cast<semantic::SVUnaryExpressionOp>(lhs))
+    if (isIncrementOrDecrement(unary.getOperatorKind()))
+      return false;
+  if (isa<semantic::SVAssignmentExpressionOp>(lhs) ||
+      sim::has<sim::metadata::ClassField>(lhs) ||
+      lhs->hasAttr(clockingAccessDirectionAttrName) ||
+      lhs->hasAttr("talos.current_sampled_value"))
+    return false;
+  auto semanticAttribute = [](NamedAttribute attr) {
+    StringRef name = attr.getName().getValue();
+    return name != "node_id" && !name.starts_with("source_") &&
+           name != "original_source_range" && !name.starts_with("simulation.");
+  };
+  if (!llvm::equal(llvm::make_filter_range(lhs->getAttrs(), semanticAttribute),
+                   llvm::make_filter_range(rhs->getAttrs(), semanticAttribute)))
+    return false;
+  auto left = getChildren(lhs);
+  auto right = getChildren(rhs);
+  return left.size() == right.size() &&
+         std::equal(left.begin(), left.end(), right.begin(),
+                    sameGateExpression);
+}
+
 bool isSameHistoryGate(Operation *lhs, Operation *rhs) {
   lhs = normalizeHistoryGate(lhs);
   rhs = normalizeHistoryGate(rhs);
-  if (lhs == rhs)
-    return true;
-  if (!lhs || !rhs)
-    return false;
-  if (sim::has<sim::metadata::ClassField>(lhs) ||
-      sim::has<sim::metadata::ClassField>(rhs) ||
-      lhs->hasAttr(clockingAccessDirectionAttrName) ||
-      rhs->hasAttr(clockingAccessDirectionAttrName) ||
-      lhs->hasAttr("talos.current_sampled_value") ||
-      rhs->hasAttr("talos.current_sampled_value"))
-    return false;
-  std::optional<StringRef> lhsPath = getStaticNamedPath(lhs);
-  std::optional<StringRef> rhsPath = getStaticNamedPath(rhs);
-  return lhsPath && rhsPath && *lhsPath == *rhsPath;
+  return lhs == rhs || (lhs && rhs && sameGateExpression(lhs, rhs));
 }
 
 /// Whether two clocks are the same edge of the same static signal, or the same
@@ -833,6 +852,23 @@ UnitLowering::combineConditionObservers(sim::SimObserverBindOp first,
       builder.getI32IntegerAttr(combinedCaptures.size()));
 }
 
+static Type externalRootType(DictionaryAttr read) {
+  if (auto type = read.getAs<TypeAttr>("root_type"))
+    return type.getValue();
+  return read.getAs<TypeAttr>("type").getValue();
+}
+
+static Value selectExternal(OpBuilder &builder, Location location,
+                            DictionaryAttr read, Value root) {
+  auto indices = read.getAs<DenseI64ArrayAttr>("indices");
+  if (!indices)
+    return root;
+  auto type = read.getAs<TypeAttr>("type").getValue();
+  return sim::SimRefSubelementOp::create(
+      builder, location, sim::RefType::get(builder.getContext(), type), root,
+      indices);
+}
+
 FailureOr<Value> UnitLowering::emitSampleExternalDefault(
     OpBuilder &targetBuilder, Value context, DictionaryAttr read,
     Location location) {
@@ -840,8 +876,9 @@ FailureOr<Value> UnitLowering::emitSampleExternalDefault(
   if (auto snapshotID = read.getAs<IntegerAttr>("default_snapshot")) {
     Value snapshot = sim::SimContextStorageOp::create(
         targetBuilder, location,
-        sim::RefType::get(targetBuilder.getContext(), type), context,
-        snapshotID);
+        sim::RefType::get(targetBuilder.getContext(), externalRootType(read)),
+        context, snapshotID);
+    snapshot = selectExternal(targetBuilder, location, read, snapshot);
     return sim::SimRefLoadOp::create(targetBuilder, location, type, snapshot)
         .getResult();
   }
@@ -1011,8 +1048,11 @@ UnitLowering::prepareAlternateClockSample(
       Value processContext = function.getBody().front().getArgument(0);
       auto id = externalDescriptor.getAs<IntegerAttr>("id");
       bool isNet = externalDescriptor.getAs<BoolAttr>("is_net").getValue();
-      Type elemType =
-          cast<TypeAttr>(externalDescriptor.get("type")).getValue();
+      Type elemType = externalRootType(externalDescriptor);
+      if (auto indices = externalDescriptor.getAs<DenseI64ArrayAttr>("indices"))
+        subelement = StaticClockedSubelement{
+            nullptr, SmallVector<int64_t, 4>(indices.asArrayRef()),
+            externalDescriptor.getAs<TypeAttr>("type").getValue()};
       if (isNet) {
         auto net = sim::SimContextNetOp::create(
             builder, location, sim::NetType::get(builder.getContext(), elemType),
@@ -1062,12 +1102,13 @@ UnitLowering::prepareAlternateClockSample(
       gateExpression && !needsObserver ? elementType(*gate) : Type{};
   Type clockConditionType =
       clockCondition && !needsObserver ? elementType(*clockQualifier) : Type{};
-  bool stringHistory = isa_and_nonnull<sim::StringType>(sourceType);
-  if (stringHistory && depth > 1024)
-    return emitError(location) << "$past of a string can go back at most 1024 ticks",
+  bool managedHistory = sim::isManagedHistoryType(sourceType);
+  if (managedHistory && depth > 1024)
+    return emitError(location) << "$past of a string or container can go back "
+                                  "at most 1024 ticks",
            failure();
   if (!sourceType ||
-      (!stringHistory && !isClockedSampleSupportedType(sourceType)) ||
+      (!managedHistory && !isClockedSampleSupportedType(sourceType)) ||
       (gateExpression && !needsObserver && !isPackedCondition(gateType)) ||
       (clockCondition && !needsObserver &&
        !isPackedCondition(clockConditionType))) {
@@ -1219,14 +1260,13 @@ UnitLowering::prepareAlternateClockSample(
        "|" + Twine(depth))
           .str();
   const bool needsDefault =
-      !stringHistory &&
-      (chainedSource
-           ? chainedSource->needsDefault
-           : externalDescriptor
-                 ? (externalDescriptor.contains("default_snapshot") ||
-                    externalDescriptor.contains("default_constant") ||
-                    externalDescriptor.contains("default_dynamic"))
-                 : needsExpressionHistoryDefault(expression));
+      !managedHistory &&
+      (chainedSource ? chainedSource->needsDefault
+       : externalDescriptor
+           ? (externalDescriptor.contains("default_snapshot") ||
+              externalDescriptor.contains("default_constant") ||
+              externalDescriptor.contains("default_dynamic"))
+           : needsExpressionHistoryDefault(expression));
   auto existing = alternateClockSamplePlans.find(key);
   uint64_t siteID = 0;
   if (existing != alternateClockSamplePlans.end()) {
@@ -1420,9 +1460,9 @@ UnitLowering::prepareAlternateClockSample(
     // invisible during concurrent assertion evaluation in Observed and across
     // repeated edges in the same slot, while the sampled read below still
     // observes this slot's Preponed snapshot.
-    // String registers take all their inputs from the Preponed snapshot,
+    // Managed registers take all their inputs from the Preponed snapshot,
     // including the previous register contents (16.5.1).
-    if (!stringHistory)
+    if (!managedHistory)
       suspend->setAttr(
           "resume_region",
           sim::EventRegionAttr::get(context, sim::EventRegion::Postponed));
@@ -1434,7 +1474,7 @@ UnitLowering::prepareAlternateClockSample(
           sampleBuilder, location, entry.getArgument(0), sourceType,
           chainedSource->key, chainedSource->siteID, chainedSource->depth,
           chainedSource->age, chainPath, /*strictlyPrior=*/true);
-      if (succeeded(currentSample) && !stringHistory &&
+      if (succeeded(currentSample) && !managedHistory &&
           chainedSource->needsDefault) {
         Value valid = sim::SimClockedSampleReadOp::create(
             sampleBuilder, location, sampleBuilder.getI1Type(),
@@ -1579,7 +1619,7 @@ UnitLowering::prepareAlternateClockSample(
     sim::mark<sim::metadata::Lowered>(sampler);
   }
   return PreparedClockedSample{siteID, std::move(key), sourceType, needsDefault,
-                               stringHistory};
+                               managedHistory};
 }
 
 FailureOr<Value> UnitLowering::lowerClockedHistoryStages(
@@ -1702,11 +1742,13 @@ FailureOr<Value> UnitLowering::lowerSampledExternalRead(DictionaryAttr read,
                  processContext, id)
                  .getResult();
   else
-    handle = sim::SimContextStorageOp::create(
-                 builder, location,
-                 sim::RefType::get(builder.getContext(), elemType),
-                 processContext, id)
-                 .getResult();
+    handle =
+        sim::SimContextStorageOp::create(
+            builder, location,
+            sim::RefType::get(builder.getContext(), externalRootType(read)),
+            processContext, id)
+            .getResult();
+  handle = selectExternal(builder, location, read, handle);
   return emitPreponedSampleRead(builder, location, processContext, handle,
                                 elemType);
 }

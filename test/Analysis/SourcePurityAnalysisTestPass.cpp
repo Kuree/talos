@@ -44,8 +44,8 @@ public:
         return;
       }
       llvm::errs() << "reads";
-      for (Operation *decl : summary.externalReads) {
-        if (auto sym = dyn_cast<SymbolOpInterface>(decl))
+      for (auto read : summary.externalReads) {
+        if (auto sym = dyn_cast<SymbolOpInterface>(read.declaration))
           llvm::errs() << ' ' << sym.getName();
       }
       llvm::errs() << '\n';

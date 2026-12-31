@@ -1,6 +1,7 @@
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 //===- LowerUnitConditionals.cpp - Lower assertions and conditionals ---===//
 
+#include "CaseChecks.h"
 #include "ContainerElementDescriptor.h"
 #include "LowerUnit.h"
 #include "talos/Runtime/OutputItemFlags.h"
@@ -1651,6 +1652,107 @@ UnitLowering::lowerCaseLabel(Value selector, Type selectorType,
   return truthValue(result, location);
 }
 
+struct CaseLabels {
+  bool disjoint = false;
+  bool exhaustive = false;
+};
+
+static CaseLabels inspectCaseLabels(semantic::SVCaseStatementOp op, Type type) {
+  auto layout = op.getLayout();
+  if (!layout)
+    return {};
+  Type selectorScalar = sim::getPackedScalarType(type);
+  bool twoStateWildcard =
+      selectorScalar && isa<IntegerType>(selectorScalar) &&
+      (op.getConditionKind() == semantic::SVCaseCondition::WildcardXOrZ ||
+       op.getConditionKind() == semantic::SVCaseCondition::WildcardJustZ);
+  if (op.getConditionKind() != semantic::SVCaseCondition::Normal &&
+      !twoStateWildcard)
+    return {};
+  // IEEE 1800-2023 12.5.3 counts matching items, not labels within one item.
+  // Exact equal-width constant labels from different items cannot both match
+  // the same selector, including X/Z (12.5: case equality compares every bit
+  // after both sides are sized to the common width). A label the importer
+  // wrapped in an implicit conversion to that width, such as `2'd1` against a
+  // `logic [1:0]` selector, carries its folded constant in the converted type
+  // and is as exact as a literal. For a two-state selector, casez/casex also
+  // compare exactly when every label has only 0/1 bits (12.5.1). Retain the
+  // general checked path for a four-state wildcard selector: its Z bits can
+  // match distinct 0/1 labels. Unknown label bits, dynamic, real, string, and
+  // width-changing cases also retain the general path, and so does a label
+  // whose unknown bits two-state execution spells as 0. This proves a report
+  // unreachable; a unique qualifier never authorizes assuming it cannot fail.
+  auto selectorWidth = sim::getPackedWidth(type);
+  DenseMap<std::pair<APInt, APInt>, size_t> constantItems;
+  bool disjoint = true;
+  for (size_t item = 0; item < op.getItemCount(); ++item)
+    for (Operation *label : layout->labels(item)) {
+      auto labelType = queryNormalizedSemanticType(label);
+      auto spelling = getConstantSpelling(label);
+      if (failed(labelType) || !spelling || !selectorWidth ||
+          sim::getPackedWidth(*labelType) != selectorWidth) {
+        return {};
+      }
+      auto value =
+          parseSVInteger(*spelling, *selectorWidth, getSemanticLocation(label));
+      auto pattern = getTwoStatePattern(label, *selectorWidth);
+      if (failed(value) || failed(pattern) ||
+          (*pattern && value->unknown.isZero()) ||
+          (!value->unknown.isZero() &&
+           (isa<IntegerType>(sim::getPackedScalarType(*labelType)) ||
+            isa<IntegerType>(selectorScalar)))) {
+        return {};
+      }
+      auto [found, inserted] = constantItems.try_emplace(
+          std::make_pair(value->value, value->unknown), item);
+      if (!inserted && found->second != item)
+        disjoint = false;
+    }
+
+  // Unsized labels may widen the selector. Only the values that the
+  // extension can produce need a label (12.5).
+  if (!selectorWidth || !isa_and_nonnull<IntegerType>(selectorScalar))
+    return {disjoint, false};
+  unsigned bits = *selectorWidth;
+  bool signExtend = false;
+  Operation *selector = layout->selector();
+  if (auto conversion =
+          dyn_cast<semantic::SVConversionExpressionOp>(selector)) {
+    auto implicit = conversion->getAttrOfType<BoolAttr>("is_implicit");
+    auto operands = getChildren(conversion);
+    if (implicit && implicit.getValue() && operands.size() == 1) {
+      auto original = queryNormalizedSemanticType(operands.front());
+      if (succeeded(original))
+        if (auto width = sim::getPackedWidth(*original);
+            width && *width < bits) {
+          bits = *width;
+          signExtend = extendsSign(conversion);
+        }
+    }
+  }
+  if (!bits || bits >= 64 || constantItems.size() < (uint64_t{1} << bits))
+    return {disjoint, false};
+  uint64_t reachable = llvm::count_if(constantItems, [&](const auto &entry) {
+    const APInt &value = entry.first.first;
+    return signExtend ? value.isSignedIntN(bits) : value.isIntN(bits);
+  });
+  return {disjoint, reachable == (uint64_t{1} << bits)};
+}
+
+bool caseCannotReport(semantic::SVCaseStatementOp op) {
+  auto layout = op.getLayout();
+  if (!layout)
+    return false;
+  auto type = queryNormalizedSemanticType(layout->selector());
+  if (failed(type))
+    return false;
+  auto [disjoint, exhaustive] = inspectCaseLabels(op, *type);
+  using Check = semantic::SVUniquePriorityCheck;
+  return (disjoint || op.getCheckKind() == Check::Priority) &&
+         (op.getHasDefault() || exhaustive ||
+          op.getCheckKind() == Check::Unique0);
+}
+
 LogicalResult UnitLowering::lowerCase(semantic::SVCaseStatementOp op) {
   Location location = getSemanticLocation(op);
   size_t itemCount = op.getItemCount();
@@ -1706,58 +1808,8 @@ LogicalResult UnitLowering::lowerCase(semantic::SVCaseStatementOp op) {
   bool inspectAll =
       op.getCheckKind() == semantic::SVUniquePriorityCheck::Unique ||
       op.getCheckKind() == semantic::SVUniquePriorityCheck::Unique0;
-  Type selectorScalar = sim::getPackedScalarType((*selector).getType());
-  bool twoStateWildcard =
-      selectorScalar && isa<IntegerType>(selectorScalar) &&
-      (op.getConditionKind() == semantic::SVCaseCondition::WildcardXOrZ ||
-       op.getConditionKind() == semantic::SVCaseCondition::WildcardJustZ);
   bool disjointConstants =
-      inspectAll &&
-      (op.getConditionKind() == semantic::SVCaseCondition::Normal ||
-       twoStateWildcard);
-  // IEEE 1800-2023 12.5.3 counts matching items, not labels within one item.
-  // Exact equal-width constant labels from different items cannot both match
-  // the same selector, including X/Z (12.5: case equality compares every bit
-  // after both sides are sized to the common width). A label the importer
-  // wrapped in an implicit conversion to that width, such as `2'd1` against a
-  // `logic [1:0]` selector, carries its folded constant in the converted type
-  // and is as exact as a literal. For a two-state selector, casez/casex also
-  // compare exactly when every label has only 0/1 bits (12.5.1). Retain the
-  // general checked path for a four-state wildcard selector: its Z bits can
-  // match distinct 0/1 labels. Unknown label bits, dynamic, real, string, and
-  // width-changing cases also retain the general path, and so does a label
-  // whose unknown bits two-state execution spells as 0. This proves a report
-  // unreachable; a unique qualifier never authorizes assuming it cannot fail.
-  auto selectorWidth = sim::getPackedWidth((*selector).getType());
-  DenseMap<std::pair<APInt, APInt>, size_t> constantItems;
-  for (size_t item = 0; disjointConstants && item < itemCount; ++item)
-    for (Operation *label : layout->labels(item)) {
-      auto labelType = queryNormalizedSemanticType(label);
-      auto spelling = getConstantSpelling(label);
-      if (failed(labelType) || !spelling || !selectorWidth ||
-          sim::getPackedWidth(*labelType) != selectorWidth) {
-        disjointConstants = false;
-        break;
-      }
-      auto value =
-          parseSVInteger(*spelling, *selectorWidth, getSemanticLocation(label));
-      auto pattern = getTwoStatePattern(label, *selectorWidth);
-      if (failed(value) || failed(pattern) ||
-          (*pattern && value->unknown.isZero()) ||
-          (!value->unknown.isZero() &&
-           (isa<IntegerType>(sim::getPackedScalarType(*labelType)) ||
-            isa<IntegerType>(
-                sim::getPackedScalarType((*selector).getType()))))) {
-        disjointConstants = false;
-        break;
-      }
-      auto [found, inserted] = constantItems.try_emplace(
-          std::make_pair(value->value, value->unknown), item);
-      if (!inserted && found->second != item) {
-        disjointConstants = false;
-        break;
-      }
-    }
+      inspectAll && inspectCaseLabels(op, (*selector).getType()).disjoint;
   inspectAll &= !disjointConstants;
   if (!inspectAll) {
     for (size_t item = 0; item < itemCount; ++item) {
