@@ -3807,8 +3807,10 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       continue;
     SmallVector<std::pair<std::string, DescriptorInfo>> missing;
     llvm::StringSet<> bound;
-    for (const auto &capture : result.descriptors[owner])
-      bound.insert(capture.first);
+    if (auto owned = result.descriptors.find(owner);
+        owned != result.descriptors.end())
+      for (const auto &capture : owned->second)
+        bound.insert(capture.first);
     const bool subroutine = result.contextStorageSources.contains(owner);
     for (const auto &capture : observed->second)
       if ((!subroutine || isContextResolvableStorage(capture.second)) &&
