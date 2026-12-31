@@ -10,6 +10,7 @@
 
 #include "Detail.h"
 #include "talos/Analysis/NetConnectivityAnalysis.h"
+#include "talos/Runtime/TimingPathDelays.h"
 
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/EquivalenceClasses.h"
@@ -206,7 +207,7 @@ static bool isPullPrimitive(Operation *unit, StringRef kind) {
 
 namespace {
 /// Net kind and topology flags aggregated per electrically connected group.
-enum NetGroupFlag : uint8_t {
+enum NetGroupFlag : uint16_t {
   GroupTri1 = 1 << 0,
   GroupTriReg = 1 << 1,
   GroupWAnd = 1 << 2,
@@ -214,9 +215,12 @@ enum NetGroupFlag : uint8_t {
   GroupSupply = 1 << 4,
   GroupSwitch = 1 << 5,
   GroupUser = 1 << 6,
+  GroupConnected = 1 << 7,
+  GroupTimingPath = 1 << 8,
+  GroupTurnoffNet = 1 << 9,
 };
 
-static uint8_t netKindFlag(sim::NetResolutionKind kind) {
+static uint16_t netKindFlag(sim::NetResolutionKind kind) {
   switch (kind) {
   case sim::NetResolutionKind::Tri1:
     return GroupTri1;
@@ -235,23 +239,36 @@ static uint8_t netKindFlag(sim::NetResolutionKind kind) {
 }
 
 struct NetGroups {
-  explicit NetGroups(Block &inventory) {
-    SmallVector<std::pair<uint64_t, uint8_t>> tagged;
+  explicit NetGroups(
+      Block &inventory,
+      const llvm::DenseSet<uint64_t> *timingPathOutputNets = nullptr,
+      const llvm::DenseSet<uint64_t> *runtimeDelays = nullptr) {
+    SmallVector<std::pair<uint64_t, uint16_t>> tagged;
     for (Operation &decl : inventory) {
       if (auto net = dyn_cast<sim::SimNetDeclOp>(decl)) {
         uint64_t id = net.getId();
         groups.insert(id);
         netKinds[id] = net.getResolutionKind();
-        uint8_t flags = netKindFlag(net.getResolutionKind());
+        uint16_t flags = netKindFlag(net.getResolutionKind());
         if (sim::has<sim::metadata::ResolutionFunctionSymbol>(net) ||
             sim::has<sim::metadata::ResolutionFunctionPath>(net)) {
           userNets.insert(id);
           flags |= GroupUser;
         }
+        if (timingPathOutputNets && timingPathOutputNets->contains(id))
+          flags |= GroupTimingPath;
+        if (net.getResolutionKind() != sim::NetResolutionKind::TriReg) {
+          if (runtimeDelays && runtimeDelays->contains(id))
+            flags |= GroupTurnoffNet;
+          else if (auto d = net.getPropagationDelays();
+                   d && d->size() == 3 && (*d)[2] != (*d)[1])
+            flags |= GroupTurnoffNet;
+        }
         if (flags)
           tagged.push_back({id, flags});
       } else if (auto conn = dyn_cast<sim::SimNetConnectDeclOp>(decl)) {
         groups.unionSets(conn.getLhsNetId(), conn.getRhsNetId());
+        tagged.push_back({conn.getLhsNetId(), GroupConnected});
       } else if (auto pass = dyn_cast<sim::SimPassSwitchDeclOp>(decl)) {
         groups.unionSets(pass.getLhsNetId(), pass.getRhsNetId());
         tagged.push_back({pass.getLhsNetId(), GroupSwitch});
@@ -262,14 +279,205 @@ struct NetGroups {
   }
 
   uint64_t getGroup(uint64_t net) const { return groups.getLeaderValue(net); }
-  bool has(uint64_t group, uint8_t flag) const {
+  bool has(uint64_t group, uint16_t flag) const {
     return (groupFlags.lookup(group) & flag) != 0;
   }
 
   llvm::EquivalenceClasses<uint64_t> groups;
   llvm::DenseMap<uint64_t, sim::NetResolutionKind> netKinds;
-  llvm::DenseMap<uint64_t, uint8_t> groupFlags;
+  llvm::DenseMap<uint64_t, uint16_t> groupFlags;
   llvm::DenseSet<uint64_t> userNets;
+};
+
+using BitRun = std::tuple<uint64_t, uint64_t, uint64_t>;
+
+/// Per-bit electrical connected components over static port connections and,
+/// when requested, all pass and MOS switches (including directed MOS edges).
+/// Only nets participating in connections or switches are indexed.
+struct BitComponents {
+  BitComponents(Block &inventory, bool includeSwitches,
+                const llvm::DenseMap<uint64_t, sim::NetResolutionKind>
+                    *netKinds = nullptr) {
+    llvm::DenseSet<uint64_t> relevant;
+    auto recordEndpoints = [&](auto op) {
+      relevant.insert(op.getLhsNetId());
+      relevant.insert(op.getRhsNetId());
+    };
+    for (Operation &decl : inventory) {
+      if (auto conn = dyn_cast<sim::SimNetConnectDeclOp>(decl))
+        recordEndpoints(conn);
+      else if (includeSwitches)
+        if (auto pass = dyn_cast<sim::SimPassSwitchDeclOp>(decl))
+          recordEndpoints(pass);
+    }
+    uint64_t total = 0;
+    for (auto net : inventory.getOps<sim::SimNetDeclOp>()) {
+      if (!relevant.contains(net.getId()))
+        continue;
+      std::optional<unsigned> w =
+          analysis::getSimulationStorageBitWidth(net.getType());
+      if (!w || total > UINT64_MAX - *w)
+        continue;
+      netBases[net.getId()] = total;
+      netWidths[net.getId()] = *w;
+      total += *w;
+    }
+    auto find = [&](uint64_t v) {
+      parents.try_emplace(v, v);
+      uint64_t root = v;
+      while (parents.lookup(root) != root)
+        root = parents.lookup(root);
+      while (parents.lookup(v) != v) {
+        uint64_t next = parents.lookup(v);
+        parents[v] = root;
+        v = next;
+      }
+      return root;
+    };
+    llvm::DenseSet<uint64_t> indexedFlat;
+    auto connectOp = [&](auto op) {
+      auto lhsBase = netBases.find(op.getLhsNetId());
+      auto rhsBase = netBases.find(op.getRhsNetId());
+      if (lhsBase == netBases.end() || rhsBase == netBases.end())
+        return;
+      uint64_t lhsW = netWidths.lookup(op.getLhsNetId());
+      uint64_t rhsW = netWidths.lookup(op.getRhsNetId());
+      for (uint64_t i = 0; i != op.getWidth(); ++i) {
+        uint64_t lo = op.getLhsOffset() + i;
+        uint64_t ro =
+            op.getRhsReversed() ? op.getRhsOffset() - i : op.getRhsOffset() + i;
+        if (lo >= lhsW || ro >= rhsW)
+          continue;
+        uint64_t lf = lhsBase->second + lo;
+        uint64_t rf = rhsBase->second + ro;
+        if (indexedFlat.insert(lf).second)
+          connectedBits.push_back({op.getLhsNetId(), lo});
+        if (indexedFlat.insert(rf).second)
+          connectedBits.push_back({op.getRhsNetId(), ro});
+        uint64_t lr = find(lf), rr = find(rf);
+        if (lr != rr)
+          parents[std::max(lr, rr)] = std::min(lr, rr);
+      }
+    };
+    for (Operation &decl : inventory) {
+      if (auto conn = dyn_cast<sim::SimNetConnectDeclOp>(decl))
+        connectOp(conn);
+      else if (includeSwitches)
+        if (auto pass = dyn_cast<sim::SimPassSwitchDeclOp>(decl))
+          connectOp(pass);
+    }
+    llvm::sort(connectedBits);
+    if (netKinds) {
+      for (auto [netId, offset] : connectedBits) {
+        auto kind = netKinds->lookup(netId);
+        if (kind == sim::NetResolutionKind::Supply0 ||
+            kind == sim::NetResolutionKind::Supply1)
+          if (auto root = getRoot(netId, offset))
+            supplyRoots.insert(*root);
+      }
+    }
+  }
+
+  /// True iff every bit in `runs` is statically connected to a supply0/supply1
+  /// net (or belongs directly to one).
+  bool allBitsSupplyDominated(
+      ArrayRef<BitRun> runs,
+      const llvm::DenseMap<uint64_t, sim::NetResolutionKind> &netKinds) const {
+    for (auto [netId, offset, width] : runs) {
+      auto kind = netKinds.lookup(netId);
+      if (kind == sim::NetResolutionKind::Supply0 ||
+          kind == sim::NetResolutionKind::Supply1)
+        continue;
+      if (!netBases.contains(netId))
+        return false;
+      for (uint64_t i = 0; i != width; ++i) {
+        auto root = getRoot(netId, offset + i);
+        if (!root || !supplyRoots.contains(*root))
+          return false;
+      }
+    }
+    return true;
+  }
+
+  std::optional<uint64_t> getRoot(uint64_t netId, uint64_t offset) const {
+    auto base = netBases.find(netId);
+    if (base == netBases.end() || offset >= netWidths.lookup(netId))
+      return std::nullopt;
+    uint64_t v = base->second + offset;
+    auto it = parents.find(v);
+    if (it == parents.end())
+      return std::nullopt;
+    while (it->second != v) {
+      v = it->second;
+      it = parents.find(v);
+    }
+    return v;
+  }
+
+  void collectRoots(BitRun run, llvm::DenseSet<uint64_t> &roots) const {
+    auto [net, offset, width] = run;
+    auto it = llvm::lower_bound(connectedBits,
+                                std::pair<uint64_t, uint64_t>(net, offset));
+    for (; it != connectedBits.end() && it->first == net &&
+           it->second < offset + width;
+         ++it)
+      if (auto root = getRoot(it->first, it->second))
+        roots.insert(*root);
+  }
+
+  /// True iff any connected component is hit more than once across `runs`
+  /// (including two bits of the same run) or by both `runs` and `other`.
+  bool hasOverlap(ArrayRef<BitRun> runs, ArrayRef<BitRun> other = {}) const {
+    llvm::DenseSet<uint64_t> seen;
+    auto visitRange = [&](BitRun run, bool insert) {
+      auto [net, offset, width] = run;
+      auto it = llvm::lower_bound(connectedBits,
+                                  std::pair<uint64_t, uint64_t>(net, offset));
+      for (; it != connectedBits.end() && it->first == net &&
+             it->second < offset + width;
+           ++it) {
+        if (auto root = getRoot(it->first, it->second)) {
+          if (insert) {
+            if (!seen.insert(*root).second)
+              return true;
+          } else if (seen.contains(*root)) {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+    for (BitRun run : runs)
+      if (visitRange(run, /*insert=*/true))
+        return true;
+    for (BitRun run : other)
+      if (visitRange(run, /*insert=*/false))
+        return true;
+    return false;
+  }
+
+  bool sharesComponent(BitRun a, BitRun b) const {
+    llvm::DenseSet<uint64_t> roots;
+    collectRoots(a, roots);
+    if (roots.empty())
+      return false;
+    auto [net, offset, width] = b;
+    auto it = llvm::lower_bound(connectedBits,
+                                std::pair<uint64_t, uint64_t>(net, offset));
+    for (; it != connectedBits.end() && it->first == net &&
+           it->second < offset + width;
+         ++it)
+      if (auto root = getRoot(it->first, it->second);
+          root && roots.contains(*root))
+        return true;
+    return false;
+  }
+
+  llvm::DenseMap<uint64_t, uint64_t> netBases;
+  llvm::DenseMap<uint64_t, uint64_t> netWidths;
+  llvm::DenseMap<uint64_t, uint64_t> parents;
+  SmallVector<std::pair<uint64_t, uint64_t>> connectedBits;
+  llvm::DenseSet<uint64_t> supplyRoots;
 };
 } // namespace
 
@@ -285,6 +493,7 @@ static void warnAboutSharedClockingOutputs(Block &inventory) {
   if (outputs.empty())
     return;
   NetGroups nets(inventory);
+  std::optional<BitComponents> bitComponents;
   llvm::DenseMap<uint64_t, SmallVector<sim::SimDriverDeclOp, 2>> drivers;
   for (auto driver : inventory.getOps<sim::SimDriverDeclOp>())
     drivers[nets.getGroup(driver.getNetId())].push_back(driver);
@@ -297,14 +506,23 @@ static void warnAboutSharedClockingOutputs(Block &inventory) {
              "for z";
       continue;
     }
-    bool overlaps = false, hasDifferentStrength = false, hasPull = false;
+    auto from = output.getDrivenLow(), count = output.getDrivenWidth();
+    bool hasTopo = nets.has(group, GroupConnected | GroupSwitch);
+    if (hasTopo && !bitComponents)
+      bitComponents.emplace(inventory, /*includeSwitches=*/true);
+    bool overlaps = hasTopo && from && count &&
+                    bitComponents->hasOverlap({BitRun{netId, *from, *count}});
+    bool hasDifferentStrength = false, hasPull = false;
     for (sim::SimDriverDeclOp driver : drivers.lookup(group)) {
       if (driver == output)
         continue;
       auto low = driver.getDrivenLow(), width = driver.getDrivenWidth();
-      auto from = output.getDrivenLow(), count = output.getDrivenWidth();
-      bool hits = driver.getNetId() != netId || !low || !width || !from ||
-                  !count || (*low < *from + *count && *from < *low + *width);
+      bool hits = !low || !width || !from || !count ||
+                  (driver.getNetId() == netId &&
+                   (*low < *from + *count && *from < *low + *width)) ||
+                  (hasTopo && bitComponents->sharesComponent(
+                                  BitRun{netId, *from, *count},
+                                  BitRun{driver.getNetId(), *low, *width}));
       if (!hits)
         continue;
       overlaps = true;
@@ -340,7 +558,8 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
     const llvm::StringMap<Operation *> &semanticSymbols,
     llvm::StringMap<DescriptorInfo> &descriptors,
     const PreparedScopeDeclarations &scopes, HighZMasks &highZMasks,
-    OpBuilder &builder, NetNameTopology *names) {
+    OpBuilder &builder, NetNameTopology *names,
+    const llvm::DenseSet<uint64_t> *timingPathOutputNets) {
   struct NetRun {
     DescriptorInfo descriptor;
     uint64_t offset;
@@ -1590,19 +1809,45 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
   llvm::MapVector<Operation *, SmallVector<NetRun>> cachedDriverSinks;
   bool hasCachedDriverSinks = false;
   if (highZMasks.hasTwoStates()) {
-    NetGroups nets(*builder.getInsertionBlock());
+    NetGroups nets(*builder.getInsertionBlock(), timingPathOutputNets,
+                   &runtimeDelays);
+    auto hasGateDelayOrVPI = [&](Operation *unit) {
+      auto prim = dyn_cast<semantic::SVPrimitiveInstanceSymbolOp>(unit);
+      if (!prim)
+        return false;
+      if (auto d = prim.getDelayFs();
+          d && llvm::any_of(*d, [](int64_t v) { return v != 0; }))
+        return true;
+      if (sim::has<sim::metadata::RuntimePropagationUnitDelay>(unit))
+        return true;
+      return highZMasks.hasVPIWrites() &&
+             unit->hasAttr("vpi_primitive_enable_delay_writes");
+    };
+    auto hasDistinctTurnoffDelay = [](Operation *unit) {
+      if (sim::has<sim::metadata::RuntimePropagationUnitDelay>(unit))
+        return true;
+      if (auto d = unit->getAttrOfType<DenseI64ArrayAttr>("delay_fs");
+          d && d.size() >= 2 && d.size() <= 3) {
+        auto [rise, fall, turnoff] =
+            timing::expandGateDelays(d.asArrayRef().data(), d.size());
+        return turnoff != fall;
+      }
+      return false;
+    };
     struct GroupSummary {
-      SmallVector<std::tuple<uint64_t, uint64_t, uint64_t>, 2> runs;
+      SmallVector<BitRun, 2> runs;
+      SmallVector<BitRun, 1> clockedRuns;
       std::optional<sim::Strength> firstStrength;
       bool hasPullup = false, hasPulldown = false;
       bool hasNonUniformStrength = false, hasMultipleStrengths = false;
       bool hasSupplyDriver = false, hasWeakForTri0 = false;
-      bool hasClocked = false;
+      bool hasUnsizedClocked = false;
     };
     llvm::DenseMap<uint64_t, GroupSummary> groupSummaries;
     llvm::DenseMap<Operation *, std::pair<sim::Strength, sim::Strength>>
         unitStrengths;
     SmallVector<HighZNetDriverSpan> allSpans;
+    bool hasAnyDelayedDriver = false;
     for (Operation *unit : sourceUnits) {
       if (!isDriverUnit(unit))
         continue;
@@ -1611,6 +1856,10 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
         return failure();
       auto [s0, s1] = getDriverStrengths(unit);
       unitStrengths[unit] = {s0, s1};
+      if ((usesStrengthBanks(unit) && hasGateDelayOrVPI(unit)) ||
+          (!isa<semantic::SVPrimitiveInstanceSymbolOp>(unit) &&
+           hasDistinctTurnoffDelay(unit)))
+        hasAnyDelayedDriver = true;
       bool isPullup = isPullPrimitive(unit, "pullup");
       bool isPulldown = isPullPrimitive(unit, "pulldown");
       bool nonUniform =
@@ -1618,8 +1867,7 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
       for (const NetRun &sink : sinks) {
         if (!sink.width)
           continue;
-        allSpans.push_back({unit, sink.descriptor.id, sink.offset, sink.width,
-                            s0, s1});
+        allSpans.push_back({sink.descriptor.id, s0, s1, sink.reachable});
         uint64_t g = nets.getGroup(sink.descriptor.id);
         GroupSummary &s = groupSummaries[g];
         s.runs.push_back({sink.descriptor.id, sink.offset, sink.width});
@@ -1642,7 +1890,6 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
     }
     hasCachedDriverSinks = true;
 
-    llvm::DenseSet<uint64_t> clocked;
     for (const auto &symbol : semanticSymbols)
       if (auto variable =
               dyn_cast<semantic::SVClockVarSymbolOp>(symbol.second);
@@ -1654,10 +1901,15 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
               path ? descriptors.find(path.getValue()) : descriptors.end();
           if (target != descriptors.end() &&
               target->second.kind == DescriptorInfo::Kind::Net) {
-            clocked.insert(target->second.id);
             if (auto it = groupSummaries.find(nets.getGroup(target->second.id));
                 it != groupSummaries.end()) {
-              it->second.hasClocked = true;
+              if (auto w = analysis::getSimulationStorageBitWidth(
+                      target->second.type);
+                  w && *w)
+                it->second.clockedRuns.push_back(
+                    {target->second.id, target->second.viewOffset, *w});
+              else
+                it->second.hasUnsizedClocked = true;
               if (it->second.firstStrength &&
                   *it->second.firstStrength != sim::Strength::Strong)
                 it->second.hasMultipleStrengths = true;
@@ -1667,23 +1919,49 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
 
     // Classify each electrically connected group under Rules 1, 2, and 3.
     // Designs with only plain shared nets exit immediately here.
+    std::optional<BitComponents> bitComponents;
+    std::optional<BitComponents> staticComponents;
     llvm::DenseMap<uint64_t, TwoStateNetRule> groupRules;
-    bool hasAnyActive = false;
+    bool hasAnyActive = hasAnyDelayedDriver;
     for (const auto &[g, s] : groupSummaries) {
-      uint8_t flags = nets.groupFlags.lookup(g);
-      if (flags & GroupUser)
+      uint16_t flags = nets.groupFlags.lookup(g);
+      if (flags & (GroupUser | GroupTimingPath | GroupTurnoffNet))
         hasAnyActive = true;
+      // A supply net dominates only the bits statically connected to it
+      // (IEEE 1800-2023 6.6.4, 23.3.3.7). Skip a group only when every driven
+      // bit is supply-dominated with no competing supply driver or switch.
       if ((flags & GroupSupply) && !s.hasSupplyDriver &&
-          !(flags & (GroupSwitch | GroupTri1 | GroupTriReg)))
-        continue;
-      bool overlaps = s.hasClocked && !s.runs.empty();
-      for (size_t i = 0; i < s.runs.size() && !overlaps; ++i)
-        for (size_t j = i + 1; j < s.runs.size() && !overlaps; ++j) {
-          auto [n1, o1, w1] = s.runs[i];
-          auto [n2, o2, w2] = s.runs[j];
-          if (n1 != n2 || (o1 < o2 + w2 && o2 < o1 + w1))
+          !(flags & GroupSwitch) && !s.hasUnsizedClocked) {
+        if (!staticComponents)
+          staticComponents.emplace(*builder.getInsertionBlock(),
+                                   /*includeSwitches=*/false, &nets.netKinds);
+        if (staticComponents->allBitsSupplyDominated(s.runs, nets.netKinds) &&
+            staticComponents->allBitsSupplyDominated(s.clockedRuns,
+                                                     nets.netKinds))
+          continue;
+      }
+      auto runsOverlap = [](BitRun a, BitRun b) {
+        auto [n1, o1, w1] = a;
+        auto [n2, o2, w2] = b;
+        return n1 == n2 && o1 < o2 + w2 && o2 < o1 + w1;
+      };
+      bool overlaps = s.hasUnsizedClocked && !s.runs.empty();
+      for (size_t i = 0; i < s.runs.size() && !overlaps; ++i) {
+        for (size_t j = i + 1; j < s.runs.size() && !overlaps; ++j)
+          if (runsOverlap(s.runs[i], s.runs[j]))
             overlaps = true;
-        }
+        for (BitRun c : s.clockedRuns)
+          if (runsOverlap(s.runs[i], c)) {
+            overlaps = true;
+            break;
+          }
+      }
+      if (!overlaps && (flags & (GroupConnected | GroupSwitch))) {
+        if (!bitComponents)
+          bitComponents.emplace(*builder.getInsertionBlock(),
+                                /*includeSwitches=*/true);
+        overlaps = bitComponents->hasOverlap(s.runs, s.clockedRuns);
+      }
       bool isSwitch = (flags & GroupSwitch) != 0;
       TwoStateNetRule rule = TwoStateNetRule::Plain;
       if ((flags & GroupTri1) || s.hasPullup)
@@ -1706,23 +1984,63 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
     }
 
     if (hasAnyActive) {
-      highZMasks.setNetTopology({design, allSpans, &clocked});
+      highZMasks.setNetTopology({design, allSpans});
       for (auto &[unit, sinks] : cachedDriverSinks) {
         bool user = false;
+        bool delayTarget = false;
         TwoStateNetRule rule = TwoStateNetRule::Plain;
         for (const NetRun &sink : sinks) {
           if (!sink.width)
             continue;
+          uint64_t g = nets.getGroup(sink.descriptor.id);
+          if (staticComponents && nets.has(g, GroupSupply) &&
+              !nets.has(g, GroupSwitch) && !groupSummaries[g].hasSupplyDriver &&
+              staticComponents->allBitsSupplyDominated(
+                  {BitRun{sink.descriptor.id, sink.offset, sink.width}},
+                  nets.netKinds))
+            continue;
           user |= nets.userNets.contains(sink.descriptor.id);
-          rule = mergeTwoStateNetRule(
-              rule, groupRules.lookup(nets.getGroup(sink.descriptor.id)));
+          delayTarget |= nets.has(g, GroupTimingPath | GroupTurnoffNet);
+          rule = mergeTwoStateNetRule(rule, groupRules.lookup(g));
         }
         if (usesStrengthBanks(unit)) {
           auto [s0, s1] = unitStrengths[unit];
           bool nonUniform = s0 != s1 || s0 == sim::Strength::HighZ ||
                             s1 == sim::Strength::HighZ;
-          if (rule != TwoStateNetRule::Plain || nonUniform)
+          // Delayed gates, VPI-delay-writable gates, and gates feeding a
+          // specify path or turn-off-delayed net keep both strength banks so
+          // propagation delay selection observes the 4-state transition
+          // (IEEE 1800-2023 28.16 Table 28-9, 30.5.1 Table 30-2, 38.32).
+          if (rule != TwoStateNetRule::Plain || nonUniform || delayTarget ||
+              hasGateDelayOrVPI(unit)) {
             twoStateBankPrimitives.insert(unit);
+            // A conducting MOS switch passes a released data source on
+            // (28.7). Attach an exact release mask when visible in the source
+            // expression, or warn once on active nets for an opaque source.
+            if (isMosSwitch(unit)) {
+              Operation *dataSource = nullptr;
+              for (Operation *child : getChildren(unit)) {
+                if (isa<semantic::SVAssignmentExpressionOp,
+                        semantic::SVDelayControlOp,
+                        semantic::SVDelay3ControlOp>(child))
+                  continue;
+                dataSource = child;
+                break;
+              }
+              if (dataSource) {
+                HighZMaskResult maskResult =
+                    highZMasks.analyzeExpression(dataSource);
+                if (maskResult.isExact()) {
+                  highZMasks.attachMaskToValue(dataSource, maskResult.mask);
+                } else if (maskResult.isUnknown() &&
+                           rule != TwoStateNetRule::Plain) {
+                  emitWarning(getSemanticLocation(unit))
+                      << "with --two-state, a z from " << maskResult.source
+                      << " drives " << describeTwoStateNet(rule) << " to 0";
+                }
+              }
+            }
+          }
           continue;
         }
         if (isa<semantic::SVPrimitiveInstanceSymbolOp>(unit))
@@ -1734,8 +2052,19 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
                    "0 for z";
           continue;
         }
-        if (rule == TwoStateNetRule::Plain)
+        if (rule == TwoStateNetRule::Plain) {
+          // A plain-wire driver with a distinct turn-off delay or driving a
+          // specify path output keeps its exact release mask for delay
+          // selection (10.3.3, 30.5.1), without warning on opaque sources.
+          if (delayTarget || hasDistinctTurnoffDelay(unit)) {
+            HighZMaskResult maskResult = highZMasks.analyzeDriver(unit);
+            if (maskResult.isExact()) {
+              highZMasks.attachMask(unit, maskResult.mask);
+              highZDrivers.insert(unit);
+            }
+          }
           continue;
+        }
         HighZMaskResult maskResult = highZMasks.analyzeDriver(unit);
         if (maskResult.isExact()) {
           highZMasks.attachMask(unit, maskResult.mask);

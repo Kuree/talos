@@ -1595,8 +1595,15 @@ public:
                        affectedComponents, seenComponents, collectedRuns);
         for (size_t i = before; i < collectedRuns.size(); ++i) {
           const BitShape &first = collectedRuns[i].first;
-          maxContributions = std::max<unsigned>(maxContributions,
-                                                first.contributions.size());
+          unsigned logicalContributions = first.contributions.size();
+          if (twoStateModule) {
+            logicalContributions = 0;
+            for (const RunContribution &c : first.contributions)
+              if (!c.driver->strengthBank || *c.driver->strengthBank == 0)
+                ++logicalContributions;
+          }
+          maxContributions =
+              std::max<unsigned>(maxContributions, logicalContributions);
           if (twoStateModule &&
               (first.resolution == sim::NetResolutionKind::Supply0 ||
                first.resolution == sim::NetResolutionKind::Supply1))
@@ -1786,7 +1793,9 @@ public:
         }
         if (!dominated) {
           StringAttr helperName;
-          if (!mirror && first.contributions.size() > maximumRunContributions &&
+          unsigned maxInline = twoStateModule ? 2 * maximumRunContributions
+                                              : maximumRunContributions;
+          if (!mirror && first.contributions.size() > maxInline &&
               sharedResolvers) {
             SharedChunkKey key =
                 makeSharedChunkKey(layout, run, delta, width, twoStateModule);
@@ -2303,12 +2312,13 @@ prepareSharedDriverResolvers(ModuleOp module, const NativeStateLayout &layout,
   table->stateIndex = std::make_shared<DriverLookupIndex>(layout);
   if (cleanLayout)
     table->cleanIndex = std::make_shared<DriverLookupIndex>(*cleanLayout);
-  if (layout.hasPassSwitch ||
-      (layout.driverLayouts.size() <= maximumRunContributions &&
-       layout.connectivityComponents.empty()))
+  bool twoState = native::has<native::TwoState>(module);
+  unsigned maxInline =
+      twoState ? 2 * maximumRunContributions : maximumRunContributions;
+  if (layout.hasPassSwitch || (layout.driverLayouts.size() <= maxInline &&
+                               layout.connectivityComponents.empty()))
     return table;
 
-  bool twoState = native::has<native::TwoState>(module);
   std::map<SharedChunkKey, unsigned> useCounts;
   SmallVector<SharedChunkKey> orderedKeys;
   auto scanDrive = [&](auto drive) {
@@ -2382,7 +2392,7 @@ prepareSharedDriverResolvers(ModuleOp module, const NativeStateLayout &layout,
                      affectedComponents, resolvedComponents, runs);
     }
     for (const BitRun &run : runs) {
-      if (run.first.contributions.size() <= maximumRunContributions)
+      if (run.first.contributions.size() <= maxInline)
         continue;
       if ((run.first.resolution == sim::NetResolutionKind::Supply0 ||
            run.first.resolution == sim::NetResolutionKind::Supply1) &&

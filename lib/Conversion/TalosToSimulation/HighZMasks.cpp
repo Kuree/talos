@@ -3,10 +3,13 @@
 #include "HighZMasks.h"
 
 #include "CaseChecks.h"
+#include "talos/Analysis/NetConnectivityAnalysis.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallString.h"
+#include "llvm/ADT/TypeSwitch.h"
 
 using namespace mlir;
 
@@ -15,16 +18,16 @@ namespace talos::simlowering {
 static constexpr uint64_t maxOperations = 1u << 16;
 
 static std::optional<StringRef> getReferencedPath(Operation *op) {
-  if (auto named = dyn_cast<semantic::SVNamedValueExpressionOp>(op))
-    return named.getReferencedPath();
-  if (auto named = dyn_cast<semantic::SVHierarchicalValueExpressionOp>(op))
-    return named.getReferencedPath();
+  if (auto n = dyn_cast<semantic::SVNamedValueExpressionOp>(op))
+    return n.getReferencedPath();
+  if (auto n = dyn_cast<semantic::SVHierarchicalValueExpressionOp>(op))
+    return n.getReferencedPath();
   return std::nullopt;
 }
 
 static Type getSemanticType(Operation *op) {
-  auto type = op->getAttrOfType<TypeAttr>("semantic_type");
-  return type ? type.getValue() : Type{};
+  auto t = op ? op->getAttrOfType<TypeAttr>("semantic_type") : TypeAttr{};
+  return t ? t.getValue() : Type{};
 }
 
 static std::optional<unsigned> getWidth(Operation *expr) {
@@ -36,61 +39,75 @@ static std::optional<unsigned> getWidth(Operation *expr) {
   return scalar ? sim::getPackedWidth(scalar) : std::nullopt;
 }
 
+static NamedAttrList copyLocationAttrs(Operation *source, Type type) {
+  NamedAttrList attrs;
+  for (StringRef k : {"node_id", "source_file", "source_line", "source_column",
+                      "source_range"})
+    if (Attribute v = source->getAttr(k))
+      attrs.set(k, v);
+  attrs.set("semantic_type", TypeAttr::get(type));
+  return attrs;
+}
+
 /// Strictly two-state SystemVerilog types (IEEE 1800-2023 6.11) cannot hold z.
 static bool isDeclaredTwoState(Type type) {
   if (!type)
     return false;
-  if (auto i = dyn_cast<semantic::IntegralType>(type)) {
-    using F = semantic::SVIntegralFlavor;
-    return llvm::is_contained(
-        {F::Bit, F::ShortInt, F::Int, F::LongInt, F::Byte}, i.getFlavor());
-  }
-  if (auto a = dyn_cast<semantic::RangedPackedArrayType>(type))
-    return isDeclaredTwoState(a.getElementType());
-  if (auto a = dyn_cast<semantic::RangedUnpackedArrayType>(type))
-    return isDeclaredTwoState(a.getElementType());
-  if (auto e = dyn_cast<semantic::EnumType>(type))
-    return isDeclaredTwoState(e.getBaseType());
-  if (auto s = dyn_cast<semantic::SourceAggregateType>(type))
-    return !s.getFields().empty() &&
-           llvm::all_of(s.getFields(), [](Attribute a) {
-             auto d = dyn_cast<DictionaryAttr>(a);
-             auto t = d ? d.getAs<TypeAttr>("type") : TypeAttr{};
-             return t && isDeclaredTwoState(t.getValue());
-           });
-  return isa<semantic::RealType, semantic::RealtimeType,
-             semantic::ShortRealType, semantic::StringType>(type);
+  return TypeSwitch<Type, bool>(type)
+      .Case<semantic::IntegralType>([](auto i) {
+        using F = semantic::SVIntegralFlavor;
+        return llvm::is_contained(
+            {F::Bit, F::ShortInt, F::Int, F::LongInt, F::Byte}, i.getFlavor());
+      })
+      .Case<semantic::RangedPackedArrayType, semantic::RangedUnpackedArrayType,
+            semantic::PackedArrayType, semantic::UnpackedArrayType,
+            semantic::DynArrayType, semantic::QueueType,
+            semantic::OpenArrayType, semantic::AssocArrayType>(
+          [](auto a) { return isDeclaredTwoState(a.getElementType()); })
+      .Case<semantic::EnumType>(
+          [](auto e) { return isDeclaredTwoState(e.getBaseType()); })
+      .Case<semantic::SourceAggregateType>([](auto s) {
+        return !s.getFields().empty() &&
+               llvm::all_of(s.getFields(), [](Attribute a) {
+                 auto d = dyn_cast<DictionaryAttr>(a);
+                 auto t = d ? d.getAs<TypeAttr>("type") : TypeAttr{};
+                 return t && isDeclaredTwoState(t.getValue());
+               });
+      })
+      .Case<semantic::PackedStructType, semantic::UnpackedStructType,
+            semantic::PackedUnionType, semantic::UnpackedUnionType>(
+          [](auto agg) {
+            DictionaryAttr f = agg.getFields();
+            return !f.empty() && llvm::all_of(f, [](NamedAttribute a) {
+              auto t = dyn_cast<TypeAttr>(a.getValue());
+              return t && isDeclaredTwoState(t.getValue());
+            });
+          })
+      .Case<semantic::RealType, semantic::RealtimeType, semantic::ShortRealType,
+            semantic::StringType, semantic::EventType, semantic::ChandleType,
+            semantic::ClassHandleType, semantic::VirtualInterfaceType,
+            semantic::CovergroupHandleType, semantic::ProcessType,
+            semantic::NullType, semantic::ObjectType, semantic::SemaphoreType,
+            semantic::VPIHandleType, semantic::RandomStreamType,
+            semantic::RandomStateType, semantic::ConstraintSetType,
+            semantic::ScanStateType>([](auto) { return true; })
+      .Default([](Type) { return false; });
 }
 
 static bool hasHighZ(StringRef s) {
   return s.find_first_of("zZ?") != StringRef::npos;
 }
 
-static StringRef getPrimitiveName(Operation *unit) {
-  auto p = dyn_cast<semantic::SVPrimitiveInstanceSymbolOp>(unit);
-  auto n = p ? p->getAttrOfType<StringAttr>("primitive_name") : StringAttr{};
-  return n ? n.getValue() : StringRef{};
-}
-
-static bool isTristateOrMos(Operation *unit) {
-  return llvm::is_contained({"bufif0", "bufif1", "notif0", "notif1", "nmos",
-                             "pmos", "cmos", "rnmos", "rpmos", "rcmos"},
-                            getPrimitiveName(unit));
-}
-
-static bool isShiftOp(semantic::SVBinaryOperator op) {
-  using B = semantic::SVBinaryOperator;
-  return llvm::is_contained({B::LogicalShiftLeft, B::LogicalShiftRight,
-                             B::ArithmeticShiftLeft, B::ArithmeticShiftRight},
-                            op);
-}
-
 static bool isSelfHeld(sim::NetResolutionKind kind) {
   using K = sim::NetResolutionKind;
-  return llvm::is_contained({K::Tri0, K::Tri1, K::Supply0, K::Supply1}, kind);
+  return llvm::is_contained(
+      {K::Tri0, K::Tri1, K::Supply0, K::Supply1, K::TriReg}, kind);
 }
 
 static std::optional<StringRef> getLiteralZ(Operation *op) {
+  if (!op || isa<semantic::SVStringLiteralOp, semantic::SVRealLiteralOp,
+                 semantic::SVTimeLiteralOp>(op))
+    return std::nullopt;
   for (StringRef attr : {StringRef("two_state_pattern"),
                          StringRef(elaboratedConstantAttrName),
                          StringRef("constant_value"),
@@ -101,34 +118,13 @@ static std::optional<StringRef> getLiteralZ(Operation *op) {
   return std::nullopt;
 }
 
-static void collectTargets(Operation *target,
-                           SmallVectorImpl<StringRef> &paths) {
-  if (!target)
-    return;
-  if (auto p = getReferencedPath(target)) {
-    paths.push_back(*p);
-    return;
+static Operation *unwrapOutputArg(Operation *arg) {
+  if (auto assign = dyn_cast_or_null<semantic::SVAssignmentExpressionOp>(arg)) {
+    SmallVector<Operation *> ch = getChildren(assign);
+    if (ch.size() == 2 && isa<semantic::SVEmptyArgumentExpressionOp>(ch[1]))
+      return ch.front();
   }
-  SmallVector<Operation *> ch = getChildren(target);
-  if (isa<semantic::SVElementSelectExpressionOp,
-          semantic::SVRangeSelectExpressionOp,
-          semantic::SVMemberAccessExpressionOp>(target)) {
-    if (!ch.empty())
-      collectTargets(ch.front(), paths);
-  } else if (isa<semantic::SVConcatenationExpressionOp,
-                 semantic::SVSimpleAssignmentPatternExpressionOp>(target)) {
-    for (Operation *c : ch)
-      collectTargets(c, paths);
-  } else if (auto st = dyn_cast<semantic::SVStreamingConcatenationExpressionOp>(
-                 target)) {
-    size_t i = 0;
-    for (int64_t r : st.getStreamWithFlags()) {
-      i += r ? 1 : 0;
-      if (i < ch.size())
-        collectTargets(ch[i], paths);
-      ++i;
-    }
-  }
+  return arg;
 }
 
 static bool isConstantOp(Operation *op,
@@ -145,18 +141,84 @@ static bool isConstantOp(Operation *op,
   return false;
 }
 
+static std::optional<bool>
+getConstantScalarBit(Operation *expr,
+                     const llvm::StringMap<Operation *> &symbols) {
+  while (expr) {
+    if (expr->hasAttr("two_state_pattern"))
+      return std::nullopt;
+    std::optional<StringRef> s = getElaboratedConstantSpelling(expr);
+    if (!s)
+      if (auto ref = expr->getAttrOfType<SymbolRefAttr>("referenced_symbol"))
+        if (auto sym = dyn_cast_or_null<semantic::SVParameterSymbolOp>(
+                symbols.lookup(ref.getLeafReference().getValue()));
+            sym && !sym->hasAttr("two_state_pattern"))
+          if (auto cv = sym->getAttrOfType<StringAttr>("constant_value"))
+            s = cv.getValue();
+    if (s) {
+      unsigned w = getWidth(expr).value_or(1);
+      auto p = w ? parseSVInteger(*s, w, getSemanticLocation(expr))
+                 : FailureOr<ParsedConstant>(failure());
+      return succeeded(p) && p->unknown.isZero()
+                 ? std::optional<bool>(p->value[0])
+                 : std::nullopt;
+    }
+    SmallVector<Operation *> ch = isa<semantic::SVConversionExpressionOp>(expr)
+                                      ? getChildren(expr)
+                                      : SmallVector<Operation *>{};
+    expr = ch.size() == 1 ? ch.front() : nullptr;
+  }
+  return std::nullopt;
+}
+
+static void
+forEachDataBitRange(Type type, uint64_t offset,
+                    function_ref<bool(uint64_t low, uint64_t width)> visit) {
+  if (auto w = sim::getPackedWidth(type)) {
+    if (*w)
+      visit(offset, *w);
+    return;
+  }
+  if (isa<sim::UnpackedArrayType, sim::UnpackedStructType>(type)) {
+    for (unsigned i = 0, n = sim::getAggregateNumElements(type); i != n; ++i)
+      if (auto sub = sim::getAggregateProvenanceSubelement(type, i))
+        forEachDataBitRange(sim::getAggregateElementType(type, i),
+                            offset + sub->first, visit);
+    return;
+  }
+  if (auto w = analysis::getSimulationStorageBitWidth(type); w && *w)
+    visit(offset, *w);
+}
+
+static std::string describeSource(Operation *expr) {
+  while (isa<semantic::SVElementSelectExpressionOp,
+             semantic::SVRangeSelectExpressionOp,
+             semantic::SVMemberAccessExpressionOp,
+             semantic::SVConversionExpressionOp>(expr)) {
+    SmallVector<Operation *> ch = getChildren(expr);
+    if (ch.empty())
+      break;
+    expr = ch.front();
+  }
+  if (auto path = getReferencedPath(expr))
+    return ("'" + Twine(*path) + "'").str();
+  if (auto call = dyn_cast<semantic::SVCallExpressionOp>(expr);
+      call && !call.getIsSystemCall())
+    return ("function '" + Twine(call.getCalleeName()) + "'").str();
+  return "this expression";
+}
+
 HighZMasks::HighZMasks(semantic::SVRootSymbolOp semanticRoot,
                        const llvm::StringMap<Operation *> &symbols,
                        const llvm::StringMap<DescriptorInfo> &descriptors,
-                       const PreparedPortAliases &ports)
+                       bool enableVPIWrites)
     : semanticRoot(semanticRoot), symbols(symbols), descriptors(descriptors),
-      ports(ports),
       purity(
           [&symbols](SymbolRefAttr ref) {
             return symbols.lookup(ref.getLeafReference().getValue());
           },
           readsRetainedStorage, caseCannotReport),
-      builder(semanticRoot.getContext()) {
+      enableVPIWrites(enableVPIWrites), builder(semanticRoot.getContext()) {
   twoStates =
       native::has<native::TwoState>(semanticRoot->getParentOfType<ModuleOp>());
   if (twoStates)
@@ -170,25 +232,6 @@ HighZMasks::HighZMasks(semantic::SVRootSymbolOp semanticRoot,
 Operation *HighZMasks::copy(Operation *op) {
   op->walk([&](Operation *) { ++created; });
   return builder.clone(*op);
-}
-
-template <typename OpTy>
-OpTy HighZMasks::create(Operation *source, Type type,
-                        ArrayRef<NamedAttribute> attrsIn,
-                        ArrayRef<Operation *> children) {
-  ++created;
-  NamedAttrList attrs(attrsIn);
-  for (StringRef k : {"node_id", "source_file", "source_line", "source_column",
-                      "source_range"})
-    if (Attribute v = source->getAttr(k))
-      attrs.set(k, v);
-  attrs.set("semantic_type", TypeAttr::get(type));
-  auto op = OpTy::create(builder, source->getLoc(), TypeRange{}, ValueRange{},
-                         attrs.getAttrs());
-  Block &body = op->getRegion(0).emplaceBlock();
-  for (Operation *c : children)
-    c->moveBefore(&body, body.end());
-  return op;
 }
 
 Operation *HighZMasks::rebuild(Operation *shape,
@@ -208,12 +251,16 @@ Operation *HighZMasks::rebuild(Operation *shape,
 
 Operation *HighZMasks::constant(Operation *source, Type type,
                                 const APInt &value) {
+  ++created;
   llvm::SmallString<64> digits;
   value.toStringUnsigned(digits, 2);
-  auto spelling =
-      builder.getStringAttr(Twine(value.getBitWidth()) + "'b" + digits.str());
-  return create<semantic::SVIntegerLiteralOp>(
-      source, type, builder.getNamedAttr("constant_value", spelling), {});
+  NamedAttrList attrs = copyLocationAttrs(source, type);
+  attrs.set("constant_value", builder.getStringAttr(Twine(value.getBitWidth()) +
+                                                    "'b" + digits.str()));
+  auto op = semantic::SVIntegerLiteralOp::create(
+      builder, source->getLoc(), TypeRange{}, ValueRange{}, attrs.getAttrs());
+  op->getRegion(0).emplaceBlock();
+  return op;
 }
 
 Operation *HighZMasks::orZero(Operation *mask, Operation *source) {
@@ -222,528 +269,415 @@ Operation *HighZMasks::orZero(Operation *mask, Operation *source) {
                          APInt::getZero(getWidth(source).value_or(1)));
 }
 
-StringRef HighZMasks::getNetName(StringRef path) const {
-  llvm::StringSet<> visited;
-  while (true) {
-    auto alias = ports.aliases.find(path);
-    if (alias == ports.aliases.end() || !visited.insert(path).second)
-      return path;
-    path = alias->second;
-  }
-}
-
-std::string HighZMasks::describeSource(Operation *expr) const {
-  while (isa<semantic::SVElementSelectExpressionOp,
-             semantic::SVRangeSelectExpressionOp,
-             semantic::SVMemberAccessExpressionOp,
-             semantic::SVConversionExpressionOp>(expr)) {
-    SmallVector<Operation *> ch = getChildren(expr);
-    if (ch.empty())
-      break;
-    expr = ch.front();
-  }
-  if (auto path = getReferencedPath(expr))
-    return ("'" + Twine(*path) + "'").str();
-  if (auto call = dyn_cast<semantic::SVCallExpressionOp>(expr);
-      call && !call.getIsSystemCall())
-    return ("function '" + Twine(call.getCalleeName()) + "'").str();
-  return "this expression";
-}
-
 //===----------------------------------------------------------------------===//
-// Conservative z-reachability
+// Design-level z-source decision (single place)
 //===----------------------------------------------------------------------===//
 
-void HighZMasks::indexSignals() {
-  if (std::exchange(indexed, true))
-    return;
-  if (topology.design) {
-    for (Operation &op : topology.design.getBody().front()) {
-      if (auto net = dyn_cast<sim::SimNetDeclOp>(op)) {
-        switchGroups.insert(net.getId());
-        netKinds[net.getId()] = net.getResolutionKind();
-      } else if (auto c = dyn_cast<sim::SimNetConnectDeclOp>(op)) {
-        switchGroups.unionSets(c.getLhsNetId(), c.getRhsNetId());
-      } else if (auto p = dyn_cast<sim::SimPassSwitchDeclOp>(op)) {
-        switchGroups.unionSets(p.getLhsNetId(), p.getRhsNetId());
-      }
-    }
-    if (topology.clockedNets)
-      for (uint64_t id : *topology.clockedNets)
-        if (netKinds.contains(id))
-          clockedGroups.insert(switchGroups.getLeaderValue(id));
-  }
-  for (const HighZNetDriverSpan &span : topology.driverSpans)
-    if (span.width != 0)
-      directNetDrivers[span.netId].push_back(&span);
-
-  auto addWrite = [&](StringRef path, Operation *rhs, bool isForce) {
-    StringRef name = getNetName(path);
-    varWriteExprs[name].push_back(rhs);
-    if (!isForce)
-      return;
-    auto it = descriptors.find(path);
-    if (it == descriptors.end())
-      it = descriptors.find(name);
-    if (it != descriptors.end() &&
-        it->second.kind == DescriptorInfo::Kind::Net &&
-        netKinds.contains(it->second.id))
-      forcedNetGroupExprs[switchGroups.getLeaderValue(it->second.id)].push_back(
-          rhs);
-  };
-  auto addLhsWrites = [&](Operation *lhs, Operation *rhs, bool isForce) {
-    if (auto src = lhs->getAttrOfType<StringAttr>(clockingSourcePathAttrName))
-      addWrite(src.getValue(), rhs, isForce);
-    SmallVector<StringRef, 2> targets;
-    collectTargets(lhs, targets);
-    for (StringRef t : targets)
-      addWrite(t, rhs, isForce);
-  };
-
-  semanticRoot->walk([&](Operation *op) {
-    if (auto var = dyn_cast<semantic::SVVariableSymbolOp>(op)) {
-      if (!var->getParentOfType<semantic::SVSubroutineSymbolOp>())
-        if (auto init = getChildren(var); init.size() == 1)
-          addWrite(getHierarchyName(var), init.front(), false);
-    } else if (auto conn = dyn_cast<semantic::SVPortConnectionOp>(op)) {
-      if (conn.getDirection() == semantic::SVArgumentDirection::In) {
-        if (Operation *actual = getSingleRegionRoot(conn.getActual())) {
-          if (Operation *in = getSingleRegionRoot(conn.getInternal()))
-            addLhsWrites(in, actual, false);
-          else if (auto p = conn.getInternalPath())
-            addWrite(*p, actual, false);
-        }
-      } else if (conn.getDirection() == semantic::SVArgumentDirection::Out) {
-        auto assign = dyn_cast_or_null<semantic::SVAssignmentExpressionOp>(
-            getSingleRegionRoot(conn.getActual()));
-        SmallVector<Operation *> ch =
-            assign ? getChildren(assign) : SmallVector<Operation *>{};
-        if (ch.empty())
-          return;
-        if (Operation *in = getSingleRegionRoot(conn.getInternal())) {
-          addLhsWrites(ch.front(), in, false);
-        } else if (auto p = conn.getInternalPath()) {
-          SmallVector<StringRef, 2> targets;
-          collectTargets(ch.front(), targets);
-          for (StringRef t : targets)
-            varWritePaths[getNetName(t)].push_back(p->str());
-        }
-      }
-    } else if (auto assign = dyn_cast<semantic::SVAssignmentExpressionOp>(op)) {
-      Operation *parent = assign->getParentOp();
-      if (isa_and_nonnull<semantic::SVPortConnectionOp,
-                          semantic::SVPrimitiveInstanceSymbolOp>(parent))
-        return;
-      SmallVector<Operation *> ch = getChildren(assign);
-      size_t lhs = assign.getHasTimingControl() ? 1 : 0;
-      if (ch.size() < lhs + 2)
-        return;
-      auto proc =
-          dyn_cast_or_null<semantic::SVProceduralAssignStatementOp>(parent);
-      addLhsWrites(ch[lhs], ch[lhs + 1], proc && proc.getIsForce());
-    } else if (auto call = dyn_cast<semantic::SVCallExpressionOp>(op);
-               call && call.getHasOutputArguments()) {
-      SmallVector<Operation *> args = getChildren(call);
-      auto markOpaque = [&] {
-        for (Operation *arg : args) {
-          SmallVector<StringRef, 2> targets;
-          collectTargets(arg, targets);
-          for (StringRef t : targets)
-            varOpaqueWrite.insert(getNetName(t));
-        }
-      };
-      if (call.getIsSystemCall()) {
-        if (llvm::is_contained({"$readmemb", "$readmemh", "$fscanf", "$sscanf",
-                                "$fread", "$value$plusargs"},
-                               call.getCalleeName()))
-          markOpaque();
-        return;
-      }
-      SymbolRefAttr ref = call.getReferencedSymbolAttr();
-      auto callee = ref ? dyn_cast_or_null<semantic::SVSubroutineSymbolOp>(
-                              symbols.lookup(ref.getLeafReference().getValue()))
-                        : semantic::SVSubroutineSymbolOp{};
-      if (!callee || callee.getIsDpiImport().value_or(false))
-        return markOpaque();
-      size_t idx = 0;
-      for (Operation *c : getChildren(callee))
-        if (auto f = dyn_cast<semantic::SVFormalArgumentSymbolOp>(c)) {
-          if (idx < args.size() &&
-              f.getDirection() != semantic::SVArgumentDirection::In)
-            addLhsWrites(args[idx], call, false);
-          ++idx;
-        }
-    }
-  });
-}
-
-bool HighZMasks::mayProduceZ(Operation *root, Operation *localScope) {
+bool HighZMasks::subtreeHasZSource(Operation *root, bool inPattern) {
   if (!root)
     return false;
-  bool found = false;
-  auto hit = [&]() {
-    found = true;
-    return WalkResult::interrupt();
-  };
-  root->walk<WalkOrder::PreOrder>([&](Operation *op) -> WalkResult {
-    if (isDeclaredTwoState(getSemanticType(op)) ||
-        isa<semantic::SVStringLiteralOp, semantic::SVNullLiteralOp,
-            semantic::SVUnaryExpressionOp, semantic::SVInsideExpressionOp>(op))
-      return WalkResult::skip();
-    if (auto bin = dyn_cast<semantic::SVBinaryExpressionOp>(op);
-        bin && !isShiftOp(bin.getOperatorKind()))
-      return WalkResult::skip();
-    if (auto assign = dyn_cast<semantic::SVAssignmentExpressionOp>(op)) {
-      SmallVector<Operation *> ch = getChildren(assign);
-      size_t rhs = assign.getHasTimingControl() ? 2 : 1;
-      return (rhs < ch.size() && mayProduceZ(ch[rhs], localScope))
-                 ? hit()
-                 : WalkResult::skip();
-    }
-    if (auto cond = dyn_cast<semantic::SVConditionalExpressionOp>(op)) {
-      SmallVector<Operation *> ch = getChildren(cond);
-      size_t c = cond.getConditionCount();
-      return (ch.size() != c + 2 || mayProduceZ(ch[c], localScope) ||
-              mayProduceZ(ch[c + 1], localScope))
-                 ? hit()
-                 : WalkResult::skip();
-    }
-    if (isa<semantic::SVElementSelectExpressionOp,
-            semantic::SVRangeSelectExpressionOp,
-            semantic::SVMemberAccessExpressionOp>(op)) {
-      SmallVector<Operation *> ch = getChildren(op);
-      return (!ch.empty() && mayProduceZ(ch.front(), localScope))
-                 ? hit()
-                 : WalkResult::skip();
-    }
-    for (StringRef attr : {StringRef("two_state_pattern"),
-                           StringRef(elaboratedConstantAttrName)})
-      if (auto s = op->getAttrOfType<StringAttr>(attr))
-        return hasHighZ(s.getValue()) ? hit() : WalkResult::skip();
-    if (getLiteralZ(op) || (isa<semantic::SVEmptyArgumentExpressionOp>(op) &&
-                            !placeholderResult.isNoZ()))
-      return hit();
-    if (auto call = dyn_cast<semantic::SVCallExpressionOp>(op)) {
-      if (call.getIsSystemCall()) {
-        StringRef n = call.getCalleeName();
-        if (llvm::is_contained({"$bits", "$clog2", "$time", "$stime",
-                                "$realtime", "$random", "$urandom",
-                                "$urandom_range", "$isunknown", "$countones",
-                                "$onehot", "$onehot0", "$countdrivers"},
-                               n))
-          return WalkResult::skip();
-        return llvm::is_contained({"$signed", "$unsigned", "$sampled", "$past"},
-                                  n)
-                   ? WalkResult::advance()
-                   : hit();
-      }
-      SymbolRefAttr ref = call.getReferencedSymbolAttr();
-      auto callee = ref ? dyn_cast_or_null<semantic::SVSubroutineSymbolOp>(
-                              symbols.lookup(ref.getLeafReference().getValue()))
-                        : semantic::SVSubroutineSymbolOp{};
-      return (!callee || subroutineMayProduceZ(callee)) ? hit()
-                                                        : WalkResult::advance();
-    }
-    if (auto path = getReferencedPath(op)) {
-      auto ref = op->getAttrOfType<SymbolRefAttr>("referenced_symbol");
-      Operation *sym =
-          ref ? symbols.lookup(ref.getLeafReference().getValue()) : nullptr;
-      if (sym && localScope && localScope->isProperAncestor(sym))
-        return WalkResult::advance();
-      if (isa_and_nonnull<semantic::SVParameterSymbolOp>(sym))
-        return getLiteralZ(sym) ? hit() : WalkResult::advance();
-      auto src = op->getAttrOfType<StringAttr>(clockingSourcePathAttrName);
-      if (signalMayHoldZ(src ? src.getValue() : *path))
-        return hit();
-    }
-    return WalkResult::advance();
-  });
-  return found;
-}
-
-bool HighZMasks::subroutineMayProduceZ(semantic::SVSubroutineSymbolOp callee) {
-  if (!callee)
-    return true;
-  if (auto it = subroutineMemo.find(callee); it != subroutineMemo.end())
-    return it->second;
-  if (callee.getIsDpiImport().value_or(false))
-    return subroutineMemo[callee] = true;
-  if (!visitingSubroutines.insert(callee).second) {
-    hitCycle = true;
+  if (auto inst = dyn_cast<semantic::SVInstanceSymbolOp>(root);
+      inst && inst.getIsUninstantiated().value_or(false))
     return false;
-  }
-  bool saved = std::exchange(hitCycle, false);
-  bool result = mayProduceZ(callee, callee);
-  visitingSubroutines.erase(callee);
-  bool cycle = hitCycle;
-  hitCycle = saved || cycle;
-  if (result || !cycle)
-    subroutineMemo[callee] = result;
-  return result;
-}
-
-bool HighZMasks::netMayHoldZ(
-    const DescriptorInfo &desc,
-    std::optional<std::pair<uint64_t, uint64_t>> slice) {
-  uint64_t netId = desc.id;
-  if (!visitingNets.insert(netId).second) {
-    hitCycle = true;
-    return true;
-  }
-  auto finish = [&](bool r) {
-    visitingNets.erase(netId);
-    return r;
-  };
-  if (netKinds.contains(netId)) {
-    uint64_t group = switchGroups.getLeaderValue(netId);
-    if (clockedGroups.contains(group))
-      return finish(true);
-    if (auto it = forcedNetGroupExprs.find(group);
-        it != forcedNetGroupExprs.end() &&
-        llvm::any_of(it->second, [&](Operation *e) { return mayProduceZ(e); }))
-      return finish(true);
-  }
-  if (isSelfHeld(desc.netKind))
-    return finish(false);
-  auto totalW = analysis::getSimulationStorageBitWidth(desc.type);
-  if (!totalW || *totalW == 0)
-    return finish(true);
-  uint64_t low = desc.viewOffset + (slice ? slice->first : 0);
-  uint64_t width = slice ? slice->second : *totalW;
-
-  auto isAlwaysOn = [&](const HighZNetDriverSpan &span) -> bool {
-    StringRef prim = getPrimitiveName(span.unit);
-    if (prim == "pullup" || prim == "pulldown")
+  if (isa<semantic::SVConstantPatternOp, semantic::SVWildcardPatternOp,
+          semantic::SVVariablePatternOp, semantic::SVTaggedPatternOp,
+          semantic::SVStructurePatternOp>(root) ||
+      root->hasTrait<OpTrait::CoverageBinNode>())
+    inPattern = true;
+  if (auto c = dyn_cast<semantic::SVCaseStatementOp>(root)) {
+    auto layout = c.getLayout();
+    if (!layout || subtreeHasZSource(layout->selector(), inPattern))
       return true;
-    if (span.strength0 == sim::Strength::HighZ ||
-        span.strength1 == sim::Strength::HighZ)
-      return false;
-    if (isa<semantic::SVPrimitiveInstanceSymbolOp>(span.unit))
-      return !isTristateOrMos(span.unit);
-    Operation *val = getDriverValue(span.unit);
-    if (!val)
-      return false;
-    HighZMaskResult saved =
-        std::exchange(placeholderResult, HighZMaskResult::noZ());
-    bool mayZ = false;
-    if (auto conn = dyn_cast<semantic::SVPortConnectionOp>(span.unit);
-        conn && conn.getDirection() == semantic::SVArgumentDirection::Out) {
-      if (Operation *in = getSingleRegionRoot(conn.getInternal()))
-        mayZ = mayProduceZ(in);
-      else if (auto p = conn.getInternalPath())
-        mayZ = signalMayHoldZ(*p);
-      if (mayZ)
-        placeholderResult = HighZMaskResult::unknown("placeholder");
+    for (uint64_t i = 0, n = layout->itemCount(); i != n; ++i)
+      if (llvm::any_of(layout->labels(i), [&](Operation *l) {
+            return subtreeHasZSource(l, true);
+          }))
+        return true;
+    return llvm::any_of(layout->statements(), [&](Operation *s) {
+      return subtreeHasZSource(s, inPattern);
+    });
+  }
+  if (auto pc = dyn_cast<semantic::SVPatternCaseStatementOp>(root)) {
+    auto layout = pc.getLayout();
+    if (!layout || subtreeHasZSource(layout->selector(), inPattern))
+      return true;
+    for (uint64_t i = 0, n = layout->itemCount(); i != n; ++i)
+      if (subtreeHasZSource(layout->pattern(i), true) ||
+          subtreeHasZSource(layout->filter(i), inPattern))
+        return true;
+    return llvm::any_of(layout->statements(), [&](Operation *s) {
+      return subtreeHasZSource(s, inPattern);
+    });
+  }
+  if (auto bin = dyn_cast<semantic::SVBinaryExpressionOp>(root);
+      bin &&
+      (bin.getOperatorKind() == semantic::SVBinaryOperator::WildcardEquality ||
+       bin.getOperatorKind() ==
+           semantic::SVBinaryOperator::WildcardInequality)) {
+    SmallVector<Operation *> ch = getChildren(bin);
+    return (!ch.empty() && subtreeHasZSource(ch[0], inPattern)) ||
+           (ch.size() > 1 && subtreeHasZSource(ch[1], true));
+  }
+  if (isa<semantic::SVInsideExpressionOp>(root)) {
+    SmallVector<Operation *> ch = getChildren(root);
+    return (!ch.empty() && subtreeHasZSource(ch[0], inPattern)) ||
+           llvm::any_of(ArrayRef(ch).drop_front(), [&](Operation *o) {
+             return subtreeHasZSource(o, true);
+           });
+  }
+  if (isa<semantic::SVHighZValueExpressionOp>(root)) {
+    SmallVector<Operation *> ch = getChildren(root);
+    return !ch.empty() && subtreeHasZSource(ch[0], inPattern);
+  }
+
+  // Form 1: z or ? literal outside case items and patterns.
+  if (!inPattern && getLiteralZ(root))
+    return true;
+  // Form 2: gate or switch primitive that can release (28.6-28.8).
+  if (auto prim = dyn_cast<semantic::SVPrimitiveInstanceSymbolOp>(root)) {
+    auto nameAttr = prim->getAttrOfType<StringAttr>("primitive_name");
+    StringRef name = nameAttr ? nameAttr.getValue() : StringRef{};
+    SmallVector<Operation *> t = getChildren(prim);
+    llvm::erase_if(t, [](Operation *op) {
+      return isa<semantic::SVDelayControlOp, semantic::SVDelay3ControlOp>(op);
+    });
+    if (llvm::is_contained(
+            {"bufif1", "notif1", "nmos", "rnmos", "tranif1", "rtranif1"},
+            name) &&
+        (t.size() < 3 || getConstantScalarBit(t.back(), symbols) != true))
+      return true;
+    if (llvm::is_contained(
+            {"bufif0", "notif0", "pmos", "rpmos", "tranif0", "rtranif0"},
+            name) &&
+        (t.size() < 3 || getConstantScalarBit(t.back(), symbols) != false))
+      return true;
+    if ((name == "cmos" || name == "rcmos") &&
+        (t.size() < 4 ||
+         (getConstantScalarBit(t[t.size() - 2], symbols) != true &&
+          getConstantScalarBit(t.back(), symbols) != false)))
+      return true;
+  }
+  // Form 5: DPI import/export or VPI write of a 4-state value.
+  if (auto sub = dyn_cast<semantic::SVSubroutineSymbolOp>(root)) {
+    if (sub.getIsDpiImport().value_or(false)) {
+      if (auto st =
+              dyn_cast_or_null<semantic::SubroutineType>(getSemanticType(sub)))
+        if (auto ft = dyn_cast<FunctionType>(st.getSignature()))
+          for (Type r : ft.getResults())
+            if (!isa<semantic::VoidType>(r) && !isDeclaredTwoState(r))
+              return true;
+      for (Operation *c : getChildren(sub))
+        if (auto f = dyn_cast<semantic::SVFormalArgumentSymbolOp>(c);
+            f && f.getDirection() != semantic::SVArgumentDirection::In &&
+            !isDeclaredTwoState(getSemanticType(f)))
+          return true;
     }
-    if (!mayZ)
-      mayZ = mayProduceZ(val);
-    placeholderResult = std::move(saved);
-    return !mayZ;
+    if (sub.getDpiExportCIdentifierAttr())
+      for (Operation *c : getChildren(sub))
+        if (auto f = dyn_cast<semantic::SVFormalArgumentSymbolOp>(c);
+            f && f.getDirection() != semantic::SVArgumentDirection::Out &&
+            !isDeclaredTwoState(getSemanticType(f)))
+          return true;
+  }
+  if (enableVPIWrites &&
+      isa<semantic::SVVariableSymbolOp, semantic::SVNetSymbolOp>(root) &&
+      !isDeclaredTwoState(getSemanticType(root)))
+    return true;
+  // Form 6: $readmem*, $fscanf, $sscanf, $fread, $value$plusargs of 4-state,
+  // or user-defined VPI system task call on a 4-state argument.
+  if (auto call = dyn_cast<semantic::SVCallExpressionOp>(root)) {
+    SmallVector<Operation *> args = getChildren(call);
+    auto is4s = [](Operation *arg) {
+      return !isDeclaredTwoState(getSemanticType(unwrapOutputArg(arg)));
+    };
+    if (call.getIsSystemCall()) {
+      StringRef n = call.getCalleeName();
+      if ((n == "$readmemb" || n == "$readmemh" || n == "$value$plusargs") &&
+          args.size() >= 2 && is4s(args[1]))
+        return true;
+      if ((n == "$sreadmemb" || n == "$sreadmemh" || n == "$fread") &&
+          !args.empty() && is4s(args[0]))
+        return true;
+      if ((n == "$fscanf" || n == "$sscanf") && args.size() > 2 &&
+          llvm::any_of(ArrayRef(args).drop_front(2), is4s))
+        return true;
+    }
+    if (sim::has<sim::metadata::VpiCallSite>(call) && llvm::any_of(args, is4s))
+      return true;
+  }
+
+  for (Region &region : root->getRegions())
+    for (Block &block : region)
+      for (Operation &child : block)
+        if (subtreeHasZSource(&child, inPattern))
+          return true;
+  return false;
+}
+
+/// Single place deciding whether the design contains any possible source of z:
+/// 1. a z or ? literal outside of case items and patterns;
+/// 2. a gate or switch that can release (including highz0/highz1 strengths);
+/// 3. an undriven or partly driven 4-state net;
+/// 4. a resolution function with z;
+/// 5. DPI or VPI writes of 4-state values;
+/// 6. $readmem*, $fscanf, $sscanf, $fread, or $value$plusargs of a 4-state
+/// value.
+bool HighZMasks::designHasZSource() {
+  if (cachedDesignHasZ)
+    return *cachedDesignHasZ;
+
+  // Forms 1, 2 (primitives), 5 (DPI & VPI), and 6 (system calls).
+  if (subtreeHasZSource(semanticRoot))
+    return *(cachedDesignHasZ = true);
+
+  // Form 2 (highz0 / highz1 drive strengths).
+  if (llvm::any_of(topology.driverSpans, [](const HighZNetDriverSpan &s) {
+        return s.strength0 == sim::Strength::HighZ ||
+               s.strength1 == sim::Strength::HighZ;
+      }))
+    return *(cachedDesignHasZ = true);
+
+  if (!topology.design)
+    return *(cachedDesignHasZ = false);
+
+  // Form 4 (resolution function with z).
+  for (auto net : topology.design.getBody().getOps<sim::SimNetDeclOp>()) {
+    auto resSym = sim::get<sim::metadata::ResolutionFunctionSymbol>(net);
+    auto resPath = sim::get<sim::metadata::ResolutionFunctionPath>(net);
+    if (!resSym && !resPath)
+      continue;
+    Operation *fn =
+        resSym ? symbols.lookup(resSym.getLeafReference().getValue()) : nullptr;
+    if (!fn || subtreeHasZSource(fn))
+      return *(cachedDesignHasZ = true);
+  }
+
+  // Form 3 (undriven or partly driven 4-state net).
+  DenseMap<uint64_t, bool> netIsTwoState;
+  auto recordNet = [&](StringRef path, Type type) {
+    if (auto it = descriptors.find(path);
+        it != descriptors.end() &&
+        it->second.kind == DescriptorInfo::Kind::Net) {
+      bool ts = isDeclaredTwoState(type);
+      auto [e, ins] = netIsTwoState.try_emplace(it->second.id, ts);
+      if (!ins)
+        e->second &= ts;
+    }
+  };
+  semanticRoot->walk([&](semantic::SVNetSymbolOp net) {
+    if (auto leaves = sim::get<sim::metadata::InterconnectLeaves>(net))
+      for (auto leaf : leaves.getAsRange<sim::InterconnectLeafAttr>())
+        recordNet(leaf.getPath().getValue(), leaf.getType());
+    else
+      recordNet(getHierarchyName(net), getSemanticType(net));
+  });
+
+  DenseMap<uint64_t, sim::NetResolutionKind> netKinds;
+  DenseMap<uint64_t, SmallVector<std::pair<uint64_t, uint64_t>, 2>> drivers;
+  for (const HighZNetDriverSpan &s : topology.driverSpans)
+    if (s.reachable && s.reachable->second != 0)
+      drivers[s.netId].push_back(*s.reachable);
+
+  SmallVector<sim::SimNetDeclOp> nets;
+  for (auto net : topology.design.getBody().getOps<sim::SimNetDeclOp>()) {
+    netKinds[net.getId()] = net.getResolutionKind();
+    auto ts = netIsTwoState.find(net.getId());
+    bool twoState =
+        ts != netIsTwoState.end()
+            ? ts->second
+            : (net.getVpiTypeAttr() && !net.getVpiTypeAttr().getIsFourState());
+    if (twoState)
+      continue;
+    if (enableVPIWrites)
+      return *(cachedDesignHasZ = true);
+    if (!isSelfHeld(net.getResolutionKind()) &&
+        !sim::has<sim::metadata::UserDefinedNet>(net))
+      nets.push_back(net);
+  }
+  if (nets.empty())
+    return *(cachedDesignHasZ = false);
+
+  std::optional<analysis::NetConnectivityAnalysis> conn;
+  auto covered = [&](analysis::NetBit b) {
+    if (auto k = netKinds.find(b.net);
+        k != netKinds.end() && isSelfHeld(k->second))
+      return true;
+    auto it = drivers.find(b.net);
+    return it != drivers.end() &&
+           llvm::any_of(it->second, [&](std::pair<uint64_t, uint64_t> r) {
+             return b.offset >= r.first && b.offset < r.first + r.second;
+           });
+  };
+  for (auto net : nets) {
+    uint64_t id = net.getId();
+    if (auto w = sim::getPackedWidth(net.getType()))
+      if (auto it = drivers.find(id);
+          it != drivers.end() &&
+          llvm::any_of(it->second, [&](std::pair<uint64_t, uint64_t> r) {
+            return r.first == 0 && r.second >= *w;
+          }))
+        continue;
+    if (!conn)
+      conn.emplace(topology.design, /*includeSwitches=*/true);
+    bool uncovered = false;
+    forEachDataBitRange(net.getType(), 0, [&](uint64_t low, uint64_t width) {
+      for (uint64_t bit = 0; bit != width && !uncovered; ++bit) {
+        analysis::NetBit self{id, low + bit};
+        if (!covered(self) && !llvm::any_of(conn->getComponent(self), covered))
+          uncovered = true;
+      }
+      return !uncovered;
+    });
+    if (uncovered)
+      return *(cachedDesignHasZ = true);
+  }
+  return *(cachedDesignHasZ = false);
+}
+
+//===----------------------------------------------------------------------===//
+// Exact mask from driver's own form
+//===----------------------------------------------------------------------===//
+
+HighZMasks::LocalMask HighZMasks::getLocalMask(Operation *expr) {
+  using K = LocalMask::Kind;
+  auto noZ = [] { return LocalMask{K::NoZ, nullptr, {}}; };
+  auto opaque = [](const Twine &s) {
+    return LocalMask{K::Opaque, nullptr, s.str()};
+  };
+  auto exact = [](Operation *m) { return LocalMask{K::Exact, m, {}}; };
+  auto fallback = [](const Twine &s) {
+    return LocalMask{K::Fallback, nullptr, s.str()};
   };
 
-  if (!staticConn && topology.design)
-    staticConn.emplace(topology.design, /*includeSwitches=*/false);
-  if (!staticConn)
-    return finish(true);
-  DenseMap<const HighZNetDriverSpan *, bool> spanOk;
-  for (uint64_t bit = 0; bit != width; ++bit) {
-    bool covered = false;
-    analysis::NetBit self{netId, low + bit};
-    ArrayRef<analysis::NetBit> members = staticConn->getComponent(self);
-    if (members.empty())
-      members = self;
-    for (analysis::NetBit m : members) {
-      if (auto k = netKinds.find(m.net);
-          k != netKinds.end() && isSelfHeld(k->second)) {
-        covered = true;
-        break;
-      }
-      if (auto it = directNetDrivers.find(m.net); it != directNetDrivers.end())
-        for (const HighZNetDriverSpan *s : it->second)
-          if (m.offset >= s->offset && m.offset < s->offset + s->width) {
-            auto [e, ins] = spanOk.try_emplace(s, false);
-            if (ins)
-              e->second = isAlwaysOn(*s);
-            if (e->second) {
-              covered = true;
-              break;
-            }
-          }
-      if (covered)
-        break;
-    }
-    if (!covered)
-      return finish(true);
-  }
-  return finish(false);
-}
-
-bool HighZMasks::signalMayHoldZ(
-    StringRef path, std::optional<std::pair<uint64_t, uint64_t>> slice) {
-  indexSignals();
-  StringRef name = getNetName(path);
-  if (!slice)
-    if (auto it = signalMemo.find(name); it != signalMemo.end())
-      return it->second;
-  auto desc = descriptors.find(path);
-  if (desc == descriptors.end())
-    desc = descriptors.find(name);
-  if (desc == descriptors.end())
-    return true;
-  if (desc->second.kind == DescriptorInfo::Kind::Net) {
-    bool saved = std::exchange(hitCycle, false);
-    bool r = netMayHoldZ(desc->second, slice);
-    bool cycle = hitCycle;
-    hitCycle = saved || cycle;
-    if (!slice && (!r || !cycle) && visitingVars.empty() &&
-        visitingNets.empty() && visitingSubroutines.empty())
-      signalMemo[name] = r;
-    return r;
-  }
-  // Uninitialized variables start at x, never z (IEEE 1800-2023 6.8).
-  if (!visitingVars.insert(name).second) {
-    hitCycle = true;
-    return false;
-  }
-  bool saved = std::exchange(hitCycle, false);
-  bool r = varOpaqueWrite.contains(name);
-  if (!r)
-    if (auto it = varWriteExprs.find(name); it != varWriteExprs.end())
-      r = llvm::any_of(it->second, [&](Operation *e) { return mayProduceZ(e); });
-  if (!r)
-    if (auto it = varWritePaths.find(name); it != varWritePaths.end())
-      r = llvm::any_of(it->second,
-                       [&](const std::string &s) { return signalMayHoldZ(s); });
-  visitingVars.erase(name);
-  bool cycle = hitCycle;
-  hitCycle = saved || cycle;
-  if (r || !cycle)
-    signalMemo[name] = r;
-  return r;
-}
-
-//===----------------------------------------------------------------------===//
-// Exact mask from driver form
-//===----------------------------------------------------------------------===//
-
-HighZMaskResult HighZMasks::getSignalMask(StringRef path) {
-  return signalMayHoldZ(path) ? HighZMaskResult::unknown("'" + Twine(path) + "'")
-                              : HighZMaskResult::noZ();
-}
-
-HighZMaskResult HighZMasks::getMask(Operation *expr) {
   if (!expr)
-    return HighZMaskResult::noZ();
+    return noZ();
   if (created > maxOperations)
-    return HighZMaskResult::unknown("this expression");
+    return fallback("this expression");
   Type type = getSemanticType(expr);
-  if (isDeclaredTwoState(type))
-    return HighZMaskResult::noZ();
-  if (isa<semantic::SVStreamingConcatenationExpressionOp>(expr))
-    return mayProduceZ(expr) ? HighZMaskResult::unknown("this expression")
-                             : HighZMaskResult::noZ();
+  if (isDeclaredTwoState(type) ||
+      isa<semantic::SVStringLiteralOp, semantic::SVNullLiteralOp,
+          semantic::SVRealLiteralOp, semantic::SVTimeLiteralOp,
+          semantic::SVUnaryExpressionOp, semantic::SVInsideExpressionOp>(expr))
+    return noZ();
 
+  if (auto st =
+          dyn_cast<semantic::SVStreamingConcatenationExpressionOp>(expr)) {
+    SmallVector<Operation *> ch = getChildren(expr);
+    size_t idx = 0;
+    bool anyOpaque = false;
+    for (int64_t hasRange : st.getStreamWithFlags()) {
+      idx += hasRange ? 1 : 0;
+      if (idx < ch.size()) {
+        LocalMask part = getLocalMask(ch[idx]);
+        if (part.kind == K::Exact || part.kind == K::Fallback)
+          return fallback("this expression");
+        anyOpaque |= part.kind == K::Opaque;
+      }
+      ++idx;
+    }
+    return anyOpaque ? opaque("this expression") : noZ();
+  }
+
+  std::optional<unsigned> width = getWidth(expr);
+  auto spelled = [&](StringRef s) -> LocalMask {
+    if (!hasHighZ(s))
+      return noZ();
+    if (!width || !*width)
+      return fallback("this expression");
+    auto p = parseSVInteger(s, *width, getSemanticLocation(expr));
+    if (failed(p))
+      return fallback("this expression");
+    APInt bits = p->unknown & p->value;
+    return bits.isZero() ? noZ() : exact(constant(expr, type, bits));
+  };
+  for (StringRef attr :
+       {StringRef("two_state_pattern"), StringRef(elaboratedConstantAttrName),
+        StringRef(foldedConstantAttrName)})
+    if (auto s = expr->getAttrOfType<StringAttr>(attr))
+      return spelled(s.getValue());
+  if (isa<semantic::SVIntegerLiteralOp,
+          semantic::SVUnbasedUnsizedIntegerLiteralOp>(expr))
+    return getLiteralZ(expr) ? spelled(*getLiteralZ(expr)) : noZ();
+
+  SmallVector<Operation *> ch = getChildren(expr);
+  auto tryRebuild = [&](ArrayRef<Operation *> ops,
+                        const Twine &fb) -> LocalMask {
+    return (width && *width) ? exact(rebuild(expr, ops)) : fallback(fb);
+  };
   if (isa<semantic::SVElementSelectExpressionOp,
           semantic::SVRangeSelectExpressionOp,
           semantic::SVMemberAccessExpressionOp>(expr)) {
-    SmallVector<Operation *> ch = getChildren(expr);
+    if (ch.empty())
+      return opaque(describeSource(expr));
+    LocalMask base = getLocalMask(ch.front());
     bool packed = !isa<semantic::SVMemberAccessExpressionOp>(expr) ||
                   expr->hasAttr("field_ordinal");
-    if (ch.empty() || !packed || !getWidth(ch.front()))
-      return mayProduceZ(expr) ? HighZMaskResult::unknown(describeSource(expr))
-                               : HighZMaskResult::noZ();
-    if (auto bp = getReferencedPath(ch.front());
-        bp && (descriptors.contains(*bp) ||
-               descriptors.contains(getNetName(*bp))))
-      if (auto win = getStaticSelectWindow(expr))
-        return signalMayHoldZ(*bp, *win)
-                   ? HighZMaskResult::unknown("'" + Twine(*bp) + "'")
-                   : HighZMaskResult::noZ();
-    HighZMaskResult base = getMask(ch.front());
-    if (!base.isExact())
+    if (!packed || !getWidth(ch.front()))
+      return base.kind == K::NoZ
+                 ? noZ()
+                 : (base.kind == K::Opaque ? opaque(describeSource(expr))
+                                           : fallback(describeSource(expr)));
+    if (base.kind != K::Exact)
       return base;
     if (!isa<semantic::SVMemberAccessExpressionOp>(expr) &&
         !getStaticSelectWindow(expr) &&
         !llvm::all_of(ArrayRef(ch).drop_front(),
                       [&](Operation *b) { return isConstantOp(b, symbols); }))
-      return HighZMaskResult::unknown("this expression");
+      return fallback("this expression");
     SmallVector<Operation *> ops{base.mask};
     for (Operation *o : ArrayRef(ch).drop_front())
       ops.push_back(copy(o));
-    return HighZMaskResult::exact(rebuild(expr, ops));
+    return tryRebuild(ops, describeSource(expr));
   }
-
-  std::optional<unsigned> width = getWidth(expr);
-  auto spelled = [&](StringRef s) -> HighZMaskResult {
-    if (!hasHighZ(s))
-      return HighZMaskResult::noZ();
-    if (!width || *width == 0)
-      return HighZMaskResult::unknown("this expression");
-    FailureOr<ParsedConstant> p =
-        parseSVInteger(s, *width, getSemanticLocation(expr));
-    if (failed(p))
-      return HighZMaskResult::unknown("this expression");
-    APInt bits = p->unknown & p->value;
-    return bits.isZero() ? HighZMaskResult::noZ()
-                         : HighZMaskResult::exact(constant(expr, type, bits));
-  };
-  for (StringRef attr : {StringRef("two_state_pattern"),
-                         StringRef(elaboratedConstantAttrName)})
-    if (auto s = expr->getAttrOfType<StringAttr>(attr))
-      return spelled(s.getValue());
-  if (isa<semantic::SVIntegerLiteralOp,
-          semantic::SVUnbasedUnsizedIntegerLiteralOp>(expr))
-    return getLiteralZ(expr) ? spelled(*getLiteralZ(expr))
-                             : HighZMaskResult::noZ();
-  if (isa<semantic::SVStringLiteralOp, semantic::SVNullLiteralOp,
-          semantic::SVUnaryExpressionOp, semantic::SVInsideExpressionOp>(expr))
-    return HighZMaskResult::noZ();
-  if (!width || *width == 0)
-    return mayProduceZ(expr) ? HighZMaskResult::unknown(describeSource(expr))
-                             : HighZMaskResult::noZ();
-
-  SmallVector<Operation *> ch = getChildren(expr);
   if (auto cond = dyn_cast<semantic::SVConditionalExpressionOp>(expr)) {
     size_t c = cond.getConditionCount();
     if (ch.size() != c + 2)
-      return mayProduceZ(expr) ? HighZMaskResult::unknown("this expression")
-                               : HighZMaskResult::noZ();
-    HighZMaskResult yes = getMask(ch[c]), no = getMask(ch[c + 1]);
-    if (yes.isUnknown())
+      return opaque("this expression");
+    LocalMask yes = getLocalMask(ch[c]), no = getLocalMask(ch[c + 1]);
+    if (yes.kind == K::Fallback)
       return yes;
-    if (no.isUnknown())
+    if (no.kind == K::Fallback)
       return no;
-    if (yes.isNoZ() && no.isNoZ())
-      return HighZMaskResult::noZ();
-    if (llvm::any_of(cond.getConditionPatternFlags(),
-                     [](int64_t f) { return f != 0; }))
-      return HighZMaskResult::unknown("this expression");
-    SmallVector<Operation *> ops;
-    for (Operation *k : ArrayRef(ch).take_front(c))
-      ops.push_back(copy(k));
-    ops.push_back(orZero(yes.mask, ch[c]));
-    ops.push_back(orZero(no.mask, ch[c + 1]));
-    return HighZMaskResult::exact(rebuild(expr, ops));
+    if (yes.kind == K::Exact || no.kind == K::Exact) {
+      if (llvm::any_of(cond.getConditionPatternFlags(),
+                       [](int64_t f) { return f != 0; }))
+        return fallback("this expression");
+      SmallVector<Operation *> ops;
+      for (Operation *k : ArrayRef(ch).take_front(c))
+        ops.push_back(copy(k));
+      ops.push_back(orZero(yes.mask, ch[c]));
+      ops.push_back(orZero(no.mask, ch[c + 1]));
+      return tryRebuild(ops, "this expression");
+    }
+    return (yes.kind == K::Opaque || no.kind == K::Opaque)
+               ? opaque("this expression")
+               : noZ();
   }
-
-  auto combine = [&](function_ref<bool(size_t)> isKey) -> HighZMaskResult {
+  auto combine = [&](function_ref<bool(size_t)> isKey) -> LocalMask {
     SmallVector<Operation *> ops;
-    bool any = false;
+    bool anyExact = false, anyOpaque = false;
     for (auto [i, e] : llvm::enumerate(ch)) {
-      if (isKey(i) || !getWidth(e)) {
-        if (!isKey(i) && mayProduceZ(e))
-          return HighZMaskResult::unknown(describeSource(e));
+      if (isKey(i)) {
         ops.push_back(copy(e));
         continue;
       }
-      HighZMaskResult part = getMask(e);
-      if (part.isUnknown())
+      LocalMask part = getLocalMask(e);
+      if (part.kind == K::Fallback)
         return part;
-      any |= part.isExact();
-      ops.push_back(orZero(part.mask, e));
+      anyExact |= part.kind == K::Exact;
+      anyOpaque |= part.kind == K::Opaque;
+      if (width && *width) {
+        if (!getWidth(e)) {
+          if (part.kind == K::Exact)
+            return fallback(describeSource(e));
+          ops.push_back(copy(e));
+        } else {
+          ops.push_back(orZero(part.mask, e));
+        }
+      }
     }
-    return any ? HighZMaskResult::exact(rebuild(expr, ops))
-               : HighZMaskResult::noZ();
+    return anyExact ? tryRebuild(ops, "this expression")
+                    : (anyOpaque ? opaque("this expression") : noZ());
   };
   if (isa<semantic::SVConcatenationExpressionOp,
           semantic::SVSimpleAssignmentPatternExpressionOp>(expr))
@@ -752,65 +686,81 @@ HighZMaskResult HighZMasks::getMask(Operation *expr) {
           expr)) {
     uint64_t lo = p.getMemberSetterCount() + p.getTypeSetterCount();
     uint64_t hi = lo + 2 * p.getIndexSetterCount();
-    return combine([&](size_t i) { return i >= lo && i < hi && !((i - lo) & 1); });
+    return combine(
+        [&](size_t i) { return i >= lo && i < hi && !((i - lo) & 1); });
   }
   if (isa<semantic::SVReplicationExpressionOp,
           semantic::SVReplicatedAssignmentPatternExpressionOp>(expr) &&
       ch.size() == 2) {
-    HighZMaskResult in = getMask(ch[1]);
-    return in.isExact()
-               ? HighZMaskResult::exact(rebuild(expr, {copy(ch[0]), in.mask}))
+    LocalMask in = getLocalMask(ch[1]);
+    return in.kind == K::Exact
+               ? tryRebuild({copy(ch[0]), in.mask}, "this expression")
                : in;
   }
   if (isa<semantic::SVConversionExpressionOp>(expr) && ch.size() == 1) {
-    if (!getWidth(ch.front()))
-      return mayProduceZ(ch.front())
-                 ? HighZMaskResult::unknown(describeSource(ch.front()))
-                 : HighZMaskResult::noZ();
-    HighZMaskResult in = getMask(ch.front());
-    return in.isExact() ? HighZMaskResult::exact(rebuild(expr, {in.mask})) : in;
+    LocalMask in = getLocalMask(ch.front());
+    if (in.kind != K::Exact)
+      return in;
+    return getWidth(ch.front())
+               ? tryRebuild({in.mask}, describeSource(ch.front()))
+               : fallback(describeSource(ch.front()));
   }
   if (auto bin = dyn_cast<semantic::SVBinaryExpressionOp>(expr)) {
-    if (!isShiftOp(bin.getOperatorKind()) || ch.size() != 2)
-      return HighZMaskResult::noZ();
-    HighZMaskResult lhs = getMask(ch[0]);
-    if (!lhs.isExact())
+    using B = semantic::SVBinaryOperator;
+    if (!llvm::is_contained({B::LogicalShiftLeft, B::LogicalShiftRight,
+                             B::ArithmeticShiftLeft, B::ArithmeticShiftRight},
+                            bin.getOperatorKind()) ||
+        ch.size() != 2)
+      return noZ();
+    LocalMask lhs = getLocalMask(ch[0]);
+    if (lhs.kind != K::Exact)
       return lhs;
     return isConstantOp(ch[1], symbols)
-               ? HighZMaskResult::exact(rebuild(expr, {lhs.mask, copy(ch[1])}))
-               : HighZMaskResult::unknown("this expression");
+               ? tryRebuild({lhs.mask, copy(ch[1])}, "this expression")
+               : fallback("this expression");
   }
   if (isa<semantic::SVEmptyArgumentExpressionOp>(expr))
-    return placeholderResult.isExact()
-               ? HighZMaskResult::exact(copy(placeholderResult.mask))
+    return placeholderResult.kind == K::Exact
+               ? exact(copy(placeholderResult.mask))
                : placeholderResult;
   if (auto call = dyn_cast<semantic::SVCallExpressionOp>(expr)) {
     if (call.getIsSystemCall() &&
         llvm::is_contained({"$signed", "$unsigned"}, call.getCalleeName()) &&
         ch.size() == 1) {
-      HighZMaskResult in = getMask(ch.front());
-      return in.isExact() ? HighZMaskResult::exact(rebuild(expr, {in.mask}))
-                          : in;
+      LocalMask in = getLocalMask(ch.front());
+      return in.kind == K::Exact ? tryRebuild({in.mask}, "this expression")
+                                 : in;
     }
-    if (!mayProduceZ(expr))
-      return HighZMaskResult::noZ();
     return call.getIsSystemCall()
-               ? HighZMaskResult::unknown("this expression")
-               : HighZMaskResult::unknown("function '" +
-                                          Twine(call.getCalleeName()) + "'");
+               ? opaque("this expression")
+               : opaque("function '" + Twine(call.getCalleeName()) + "'");
   }
   if (auto path = getReferencedPath(expr)) {
     if (auto ref = expr->getAttrOfType<SymbolRefAttr>("referenced_symbol"))
-      if (auto p = dyn_cast_or_null<semantic::SVParameterSymbolOp>(
-              symbols.lookup(ref.getLeafReference().getValue())))
-        return getLiteralZ(p) ? spelled(*getLiteralZ(p))
-                              : HighZMaskResult::noZ();
-    if (auto src = expr->getAttrOfType<StringAttr>(clockingSourcePathAttrName))
-      return getSignalMask(src.getValue());
-    return getSignalMask(*path);
+      if (auto sym = symbols.lookup(ref.getLeafReference().getValue());
+          isa_and_nonnull<semantic::SVParameterSymbolOp,
+                          semantic::SVEnumValueSymbolOp>(sym))
+        return getLiteralZ(sym) ? spelled(*getLiteralZ(sym)) : noZ();
+    return opaque("'" + Twine(*path) + "'");
   }
-  return mayProduceZ(expr) ? HighZMaskResult::unknown(describeSource(expr))
-                           : HighZMaskResult::noZ();
+  return opaque(describeSource(expr));
+}
+
+HighZMaskResult HighZMasks::finalizeLocalMask(LocalMask local) {
+  using K = LocalMask::Kind;
+  if (local.kind == K::Exact) {
+    if (purity.isPureExpression(local.mask,
+                                [&](Operation *ref, Operation *decl, bool) {
+                                  return canWaitForRead(ref, decl, descriptors);
+                                }))
+      return HighZMaskResult::exact(local.mask);
+    return HighZMaskResult::unknown("this expression");
+  }
+  if (local.kind == K::NoZ)
+    return HighZMaskResult::noZ();
+  return (local.kind == K::Fallback || designHasZSource())
+             ? HighZMaskResult::unknown(local.source)
+             : HighZMaskResult::noZ();
 }
 
 //===----------------------------------------------------------------------===//
@@ -841,35 +791,43 @@ HighZMaskResult HighZMasks::analyzeDriver(Operation *driver) {
   Operation *value = getDriverValue(driver);
   if (!value)
     return HighZMaskResult::noZ();
-  HighZMaskResult saved =
-      std::exchange(placeholderResult, HighZMaskResult::noZ());
+  LocalMask saved = std::exchange(placeholderResult, LocalMask{});
   if (auto conn = dyn_cast<semantic::SVPortConnectionOp>(driver);
       conn && conn.getDirection() == semantic::SVArgumentDirection::Out) {
     if (Operation *in = getSingleRegionRoot(conn.getInternal()))
-      placeholderResult = getMask(in);
+      placeholderResult = getLocalMask(in);
     else if (auto p = conn.getInternalPath())
-      placeholderResult = getSignalMask(*p);
+      placeholderResult = isDeclaredTwoState(conn.getFormalType())
+                              ? LocalMask{}
+                              : LocalMask{LocalMask::Kind::Opaque, nullptr,
+                                          ("'" + Twine(*p) + "'").str()};
   }
-  HighZMaskResult result = getMask(value);
+  LocalMask local = getLocalMask(value);
   placeholderResult = std::move(saved);
-  if (result.isExact() &&
-      !purity.isPureExpression(
-          result.mask, [&](Operation *ref, Operation *decl, bool) {
-            return canWaitForRead(ref, decl, descriptors);
-          }))
-    return HighZMaskResult::unknown("this expression");
-  return result;
+  return finalizeLocalMask(std::move(local));
+}
+
+HighZMaskResult HighZMasks::analyzeExpression(Operation *expression) {
+  return expression ? finalizeLocalMask(getLocalMask(expression))
+                    : HighZMaskResult::noZ();
+}
+
+void HighZMasks::attachMaskToValue(Operation *value, Operation *mask) {
+  assert(value && mask && "attachMaskToValue requires value and exact mask");
+  ++created;
+  NamedAttrList attrs = copyLocationAttrs(value, getSemanticType(value));
+  auto holder = semantic::SVHighZValueExpressionOp::create(
+      builder, value->getLoc(), TypeRange{}, ValueRange{}, attrs.getAttrs());
+  holder->moveBefore(value);
+  Block &body = holder->getRegion(0).emplaceBlock();
+  value->moveBefore(&body, body.end());
+  mask->moveBefore(&body, body.end());
 }
 
 void HighZMasks::attachMask(Operation *driver, Operation *mask) {
   Operation *value = getDriverValue(driver);
   assert(value && mask && "attachMask requires driver value and exact mask");
-  auto holder = create<semantic::SVHighZValueExpressionOp>(
-      value, getSemanticType(value), {}, {});
-  holder->moveBefore(value);
-  Block &body = holder->getRegion(0).front();
-  value->moveBefore(&body, body.end());
-  mask->moveBefore(&body, body.end());
+  attachMaskToValue(value, mask);
 }
 
 } // namespace talos::simlowering

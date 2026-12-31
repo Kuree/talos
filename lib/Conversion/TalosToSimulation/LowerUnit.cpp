@@ -6857,7 +6857,9 @@ UnitLowering::lowerPrimitive(StringRef name, ArrayRef<Operation *> operations,
       return emitError(location)
              << "primitive '" << name << "' requires data and "
              << (complementary ? "two control inputs" : "one control input");
+    Value savedHighZMask = std::exchange(highZMask, {});
     FailureOr<Value> data = lowerInput(inputs[0]);
+    Value dataHighZMask = std::exchange(highZMask, savedHighZMask);
     FailureOr<Value> control =
         lowerInput(inputs[1], sim::LogicType::get(function.getContext(), 1));
     if (failed(data) || failed(control))
@@ -6882,6 +6884,16 @@ UnitLowering::lowerPrimitive(StringRef name, ArrayRef<Operation *> operations,
     Value disabled = sim::SimLogicConstantOp::create(
         builder, location, logicType, builder.getIntegerAttr(planeType, highZ),
         builder.getIntegerAttr(planeType, highZ));
+    if (dataHighZMask) {
+      FailureOr<Value> maskBits =
+          convert(dataHighZMask, planeType, false, location);
+      if (failed(maskBits))
+        return failure();
+      Value maskLogic = sim::SimLogicFromBitsOp::create(builder, location,
+                                                        logicType, *maskBits);
+      driven = sim::SimLogicBitwiseMuxOp::create(builder, location, logicType,
+                                                 maskLogic, disabled, driven);
+    }
     Value zero = sim::SimLogicConstantOp::create(
         builder, location, logicType,
         builder.getIntegerAttr(planeType, APInt::getZero(logicType.getWidth())),

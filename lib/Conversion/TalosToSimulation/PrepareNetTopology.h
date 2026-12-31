@@ -90,7 +90,8 @@ mlir::FailureOr<ContinuousDriverMap> materializeNetTopology(
     const llvm::StringMap<mlir::Operation *> &semanticSymbols,
     llvm::StringMap<DescriptorInfo> &descriptors,
     const PreparedScopeDeclarations &scopes, HighZMasks &highZMasks,
-    mlir::OpBuilder &builder, NetNameTopology *names = nullptr);
+    mlir::OpBuilder &builder, NetNameTopology *names = nullptr,
+    const llvm::DenseSet<uint64_t> *timingPathOutputNets = nullptr);
 
 } // namespace talos::simlowering
 

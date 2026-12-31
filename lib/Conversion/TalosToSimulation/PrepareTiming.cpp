@@ -430,11 +430,36 @@ void DesignPreparation::prepareNetTopologyAndTiming() {
     return abort();
 
   HighZMasks highZMasks(semanticRoot, semanticSymbols, descriptors,
-                        portAliases);
+                        enableVPITimingWrites);
+  llvm::DenseSet<uint64_t> timingPathOutputNets;
+  if (hasTimingPaths && highZMasks.hasTwoStates()) {
+    auto recordOutput = [&](DictionaryAttr terminal) {
+      auto path = terminal ? terminal.getAs<StringAttr>("path") : StringAttr{};
+      if (!path)
+        return;
+      if (auto it = descriptors.find(path.getValue());
+          it != descriptors.end() &&
+          it->second.kind == DescriptorInfo::Kind::Net)
+        timingPathOutputNets.insert(it->second.id);
+    };
+    semanticRoot->walk([&](semantic::SVTimingPathSymbolOp path) {
+      if (!path->hasAttr("talos.simple_timing_path"))
+        return;
+      if (auto pairs = path->getAttrOfType<ArrayAttr>("timing_port_pairs")) {
+        for (Attribute pair : pairs)
+          if (auto dict = dyn_cast<DictionaryAttr>(pair))
+            recordOutput(dict.getAs<DictionaryAttr>("output"));
+      } else {
+        recordOutput(
+            path->getAttrOfType<DictionaryAttr>("timing_output_terminal"));
+      }
+    });
+  }
   FailureOr<ContinuousDriverMap> preparedNetTopology = materializeNetTopology(
       sourceUnits, portAliases, delayedSignalCopies, semanticSymbols,
       descriptors, scopes, highZMasks, builder,
-      hasTimingPaths ? &netNames : nullptr);
+      hasTimingPaths ? &netNames : nullptr,
+      timingPathOutputNets.empty() ? nullptr : &timingPathOutputNets);
   if (failed(preparedNetTopology))
     return abort();
   continuousDrivers = std::move(*preparedNetTopology);
