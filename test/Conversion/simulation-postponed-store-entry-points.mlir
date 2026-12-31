@@ -2,7 +2,8 @@
 // RUN: talos-opt %s --encode-talos-sim-to-bytecode --verify-diagnostics -o /dev/null
 
 // The passes that simulation IR can start with refuse a $strobe that changes a
-// variable (IEEE 1800-2023 4.4.2.9).
+// variable (IEEE 1800-2023 4.4.2.9). The attribute of a store that makes the
+// element for a reference does not hide one that has another shape.
 
 module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", llvm.target_triple = "x86_64-unknown-linux-gnu"} {
   simulation.design @postponed_store {
@@ -16,6 +17,8 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       %value = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       // expected-error @below {{this changes 'top.value', which is not allowed in the Postponed region}}
       simulation.ref.store %one to %value : i8, !simulation.ref<i8>
+      // expected-error @below {{this changes 'top.value', which is not allowed in the Postponed region}}
+      simulation.ref.store %one to %value {simulation.makes_referenced_element} : i8, !simulation.ref<i8>
       simulation.return
     }
   }

@@ -184,11 +184,15 @@ std::optional<uint64_t> getNamedDescriptor(::mlir::Value reference);
 /// The storage of its 2-state bits can hold X and Z bits.
 bool namesFourStateUnionPart(::mlir::BlockArgument reference);
 
-/// Reports what the functions of `design` that run in the Postponed region, or
-/// the subroutines that they call, change in the design (IEEE 1800-2023
-/// 4.4.2.9). Does nothing where talos-sim-private-argument-copies did it
-/// before: optimizations can remove a write or hide that it is private.
-::mlir::LogicalResult verifyPostponedChanges(SimDesignOp design);
+/// Whether every incoming reference is a local allocation.
+bool isLocalAllocation(::mlir::Value reference);
+
+/// Whether `operation` is a store with `makes_referenced_element` that has one
+/// of the two shapes which the lowering of a reference to an element makes:
+/// a store through the path to an entry of an associative array, or a store of
+/// a new array where the variable held a null one. No other store is one that
+/// changes no value (IEEE 1800-2023 7.8.7).
+bool makesReferencedElement(::mlir::Operation *operation);
 
 /// Reserved priority wakeups: detached internal assertion or power observers.
 bool isPrioritySignalResumeActor(SimFuncOp function);

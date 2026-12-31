@@ -621,10 +621,14 @@ def TalosSimulationDialect : Dialect {
     "::mlir::UnitAttr":$lowered,
     // On a store that makes what a reference to an element names: the empty
     // container of a variable that has none yet, or the missing entry of an
-    // associative array (7.8.7).
+    // associative array (7.8.7). It has no meaning on a store of another shape
+    // (makesReferencedElement).
     "::mlir::UnitAttr":$makes_referenced_element,
     // On a design in which nothing that the compiler can tell changes a
-    // variable, net or object in the Postponed region (4.4.2.9).
+    // variable, net or object in the Postponed region (4.4.2.9). Only
+    // talos-sim-private-argument-copies may set it, and only after its check
+    // succeeded: later passes trust it and do not check again. IR that comes
+    // from elsewhere must not have it.
     "::mlir::UnitAttr":$postponed_checked,
     "::mlir::IntegerAttr":$nba_event_code_unit_id,
     "::mlir::UnitAttr":$nba_event_action,

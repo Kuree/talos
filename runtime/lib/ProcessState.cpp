@@ -881,7 +881,7 @@ storeArgumentRef(talos_rt_context *context, uint8_t *stateValue,
   // (IEEE 1800-2023 4.4.2.9). The compiler refuses each write; what is left is
   // the entry that a reference to an element of an array makes (7.8.7).
   if (talos_rt_runs_postponed(context) &&
-      talos_rt_refers_to_design(owner, payload, managed))
+      talos_rt_refers_to_design(context, owner, payload, managed))
     return talos_rt_refuse_postponed(
         context, managed == 2 ? "changes an array of the design"
                               : "changes a variable or net");

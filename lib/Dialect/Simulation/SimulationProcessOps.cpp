@@ -2633,6 +2633,73 @@ bool isLocalAllocation(Value reference) {
   return collectRoots(reference, roots);
 }
 
+/// Whether `array` is one that was just created, a copy of one, or `replaced`.
+static bool isNewArray(Value array, Value replaced) {
+  SmallVector<Value> pending{array};
+  llvm::SmallPtrSet<Value, 4> seen;
+  while (!pending.empty()) {
+    Value value = pending.pop_back_val();
+    if (value == replaced || !seen.insert(value).second ||
+        value.getDefiningOp<SimContainerCreateOp>() ||
+        value.getDefiningOp<SimContainerCreateLikeOp>() ||
+        value.getDefiningOp<SimAssocCreateOp>())
+      continue;
+    if (auto copy = value.getDefiningOp<SimContainerCloneOp>()) {
+      pending.push_back(copy->getOperand(0));
+      continue;
+    }
+    auto argument = dyn_cast<BlockArgument>(value);
+    if (!argument || argument.getOwner()->isEntryBlock())
+      return false;
+    Block *block = argument.getOwner();
+    for (auto it = block->pred_begin(), end = block->pred_end(); it != end;
+         ++it) {
+      auto branch = dyn_cast<BranchOpInterface>((*it)->getTerminator());
+      Value incoming =
+          branch ? branch.getSuccessorOperands(
+                       it.getSuccessorIndex())[argument.getArgNumber()]
+                 : Value{};
+      if (!incoming)
+        return false;
+      pending.push_back(incoming);
+    }
+  }
+  return true;
+}
+
+bool makesReferencedElement(Operation *operation) {
+  if (!has<metadata::MakesReferencedElement>(operation) ||
+      !isa<SimRefStoreOp, SimManagedStoreOp, SimArgumentRefStoreOp>(operation))
+    return false;
+  Value stored = operation->getOperand(0), reference = operation->getOperand(1);
+  // The runtime refuses a store through a path in the Postponed region if the
+  // array is one of the design.
+  auto path = reference.getDefiningOp<SimArgumentRefFromPathOp>();
+  if (path && path.getInput().getDefiningOp<SimReferencePathAssocOp>())
+    return true;
+  if (!isa<DynamicArrayType, QueueType, AssocArrayType>(stored.getType()))
+    return false;
+  // The store runs only if the array that it replaces is null.
+  Block *block = operation->getBlock();
+  Block *before = block->getSinglePredecessor();
+  auto branch =
+      before ? dyn_cast<cf::CondBranchOp>(before->getTerminator()) : nullptr;
+  if (!branch || branch.getTrueDest() != block)
+    return false;
+  SmallVector<Value, 2> conditions{branch.getCondition()};
+  if (auto both = branch.getCondition().getDefiningOp<arith::AndIOp>())
+    conditions.assign({both.getLhs(), both.getRhs()});
+  return llvm::any_of(conditions, [&](Value value) {
+    auto isNull = value.getDefiningOp<SimManagedIsNullOp>();
+    if (!isNull || !isNewArray(stored, isNull.getInput()))
+      return false;
+    Operation *load = isNull.getInput().getDefiningOp();
+    return path || (isa_and_nonnull<SimRefLoadOp, SimManagedLoadOp,
+                                    SimArgumentRefLoadOp>(load) &&
+                    load->getOperand(0) == reference);
+  });
+}
+
 LogicalResult SimPowerNBAOp::verify() {
   if (!getPackedWidth(getValue().getType()) ||
       getBacking().getType().getElementType() != getValue().getType() ||

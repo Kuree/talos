@@ -1,6 +1,7 @@
 //===- PrivateArgumentCopies.cpp - Calls that must not write --------------===//
 
 #include "talos/Analysis/ClassDispatchAnalysis.h"
+#include "talos/Analysis/PostponedChangeAnalysis.h"
 #include "talos/Analysis/ReferenceWriteAnalysis.h"
 #include "talos/Dialect/DPI/DPIDialect.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
@@ -189,7 +190,7 @@ Value getReferencedStorage(Value reference) {
 /// The reference that a store writes through that makes a container or an entry
 /// for a reference to an element, or null for any other operation.
 Value getMadeElement(Operation *op) {
-  if (!sim::has<sim::metadata::MakesReferencedElement>(op))
+  if (!sim::makesReferencedElement(op))
     return {};
   if (auto store = dyn_cast<sim::SimRefStoreOp>(op))
     return store.getReference();
@@ -253,7 +254,7 @@ bool mutatesOrEscapesStorage(Value storage, bool checkContainerMutation,
         Operation *user = use.getOwner();
         // Making the element that a reference needs (7.8.7) is no write of the
         // source. A write through that reference is.
-        if (sim::has<sim::metadata::MakesReferencedElement>(user)) {
+        if (sim::makesReferencedElement(user)) {
           makesElement = true;
           continue;
         }
@@ -316,7 +317,7 @@ bool mutatesOrEscapesStorage(Value storage, bool checkContainerMutation,
         if (isa<sim::SimContainerCloneOp, sim::SimManagedIsNullOp,
                 sim::SimManagedWatchOp, sim::SimReturnOp, sim::SimDisplayOp>(
                 user) ||
-            sim::has<sim::metadata::MakesReferencedElement>(user))
+            sim::makesReferencedElement(user))
           continue;
         if (isa<sim::SimReferencePathIndexOp, sim::SimReferencePathAssocOp>(
                 user)) {
@@ -733,7 +734,7 @@ class TalosSimPrivateArgumentCopiesPass final
   /// has all its writes and already has its private copies: optimizations
   /// remove a write to what nothing reads.
   LogicalResult refuseWrites() {
-    if (failed(sim::verifyPostponedChanges(getOperation())))
+    if (failed(analysis::verifyPostponedChanges(getOperation())))
       return failure();
     sim::mark<sim::metadata::PostponedChecked>(getOperation());
     return success();

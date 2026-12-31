@@ -4407,10 +4407,11 @@ struct talos_rt_context {
   // The last end-of-slot evaluation woke a monitor inside a generated loop. The
   // loop then hands the slot to the runtime once to run it.
   bool postponedObserversPending = false;
-  // The identities of the mailboxes, semaphores and weak references that were
-  // made in the Postponed region of the time step postponedObjectsTime. The
-  // evaluation that made one can change it (IEEE 1800-2023 4.4.2.9), and no
-  // other can reach it: an evaluation leaves its objects nowhere.
+  // The identities of the class objects, mailboxes, semaphores and weak
+  // references that were made in the Postponed region of the time step
+  // postponedObjectsTime. The evaluation that made one can change it (IEEE
+  // 1800-2023 4.4.2.9), and no other can reach it: an evaluation leaves its
+  // objects nowhere.
   std::unordered_set<uint64_t> postponedObjects;
   uint64_t postponedObjectsTime = 0;
   // Observer results of evaluateNativeComputedWaiters, reused across calls;
@@ -5809,6 +5810,10 @@ talos_rt_refuse_postponed(talos_rt_context *context, const char *effect);
 __attribute__((cold)) void
 talos_rt_note_postponed_object(talos_rt_context *context,
                                const talos_rt_object_v1 *object);
+// Whether the running evaluation made `object`.
+__attribute__((cold)) bool
+talos_rt_made_postponed(talos_rt_context *context,
+                        const talos_rt_object_v1 *object);
 // Refuses `effect`, a change of `object`, if the running evaluation did not
 // make the object. A null handle has an error of its own.
 __attribute__((cold)) talos_rt_status talos_rt_check_postponed_object(
@@ -5817,7 +5822,8 @@ __attribute__((cold)) talos_rt_status talos_rt_check_postponed_object(
 // Whether a store through a reference changes storage of the design, not of the
 // running activation. The arguments are those of
 // talos_rt_v1_argument_ref_store.
-bool talos_rt_refers_to_design(talos_rt_object_v1 *owner, uint64_t payload,
+bool talos_rt_refers_to_design(talos_rt_context *context,
+                               talos_rt_object_v1 *owner, uint64_t payload,
                                uint32_t managed);
 
 // Classification reads only immutable metadata and never takes an object

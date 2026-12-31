@@ -1617,6 +1617,40 @@ TEST_F(CoverageRuntimeTest, LoadedSchemaMustMatchFinalizedCounterLayout) {
   std::filesystem::remove(path, ignored);
 }
 
+TEST_F(CoverageRuntimeDesignTest, PostponedStopsOnlyItsOwnCovergroup) {
+  // $strobe can't stop or start a covergroup of the design (IEEE 1800-2023
+  // 4.4.2.9, 19.8).
+  talos_rt_context *context = createContextForSchema(makeFunctionalSchema());
+  ASSERT_NE(context, nullptr);
+  ASSERT_EQ(finalizeCoverage(context, 0, 0, nullptr, nullptr), TALOS_RT_OK);
+  talos_rt_covergroup_v1 handle = 0, own = 0;
+  ASSERT_EQ(createFunctional(context, 10, &handle), TALOS_RT_OK);
+  const uint32_t region = context->activeExecRegion;
+  context->activeExecRegion = TALOS_RT_REGION_POSTPONED;
+  EXPECT_EQ(talos_rt_v1_covergroup_set_enabled(context, handle, 0, 0),
+            TALOS_RT_INVALID_LIFECYCLE);
+  talos_rt_buffer_v1 message{};
+  ASSERT_EQ(talos_rt_v1_last_error(context, &message), TALOS_RT_OK);
+  EXPECT_EQ(
+      std::string(reinterpret_cast<const char *>(message.data), message.size),
+      "this stops a covergroup of the design, which is not allowed in the "
+      "Postponed region");
+  talos_rt_v1_buffer_release(&message);
+  context->schedulerStatus = TALOS_RT_OK;
+  ASSERT_EQ(createFunctional(context, 10, &own), TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_covergroup_set_enabled(context, own, 0, 0),
+            TALOS_RT_OK);
+  EXPECT_EQ(context->schedulerStatus, TALOS_RT_OK);
+  context->activeExecRegion = region;
+  ASSERT_EQ(sampleFunctional(context, handle, 0, 2), TALOS_RT_OK);
+  double percentage = 0.0;
+  int32_t covered = 0, total = 0;
+  ASSERT_EQ(talos_rt_v1_covergroup_instance_query(
+                context, handle, 0, &percentage, &covered, &total),
+            TALOS_RT_OK);
+  EXPECT_NE(covered, 0);
+}
+
 TEST_F(CoverageRuntimeDesignTest,
        FunctionalExclusionsChangeQueriesButRetainCounters) {
   using namespace talos::coverage;

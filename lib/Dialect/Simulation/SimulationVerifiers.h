@@ -20,9 +20,6 @@ namespace talos::sim {
 /// Verify declaration-owned interface dispatch contracts across the design.
 mlir::LogicalResult verifyVPIInterfaceDispatch(SimDesignOp design);
 
-/// Whether every incoming reference is a local allocation.
-bool isLocalAllocation(mlir::Value reference);
-
 /// Collect every whole declaration root through CFG argument forwarding.
 /// Reject projected views, local allocations, opaque formals and rootless
 /// cycles. Declaration lifetimes are checked by the design's bulk verifier.

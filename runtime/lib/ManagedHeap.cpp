@@ -4075,8 +4075,13 @@ extern "C" talos_rt_status
 talos_rt_v1_object_allocate(talos_rt_gc_lane_v1 *lane,
                             const talos_rt_class_descriptor_v1 *descriptor,
                             talos_rt_object_v1 **outObject) {
-  return lane && lane->heap ? lane->heap->allocate(lane, descriptor, outObject)
-                            : TALOS_RT_INVALID_ARGUMENT;
+  if (!lane || !lane->heap)
+    return TALOS_RT_INVALID_ARGUMENT;
+  talos_rt_status status = lane->heap->allocate(lane, descriptor, outObject);
+  if (talos_rt_context *context = lane->heap->ownerContext();
+      talos_rt_runs_postponed(context) && status == TALOS_RT_OK)
+    talos_rt_note_postponed_object(context, *outObject);
+  return status;
 }
 
 /// The status of an operation that can't use `object`: a design may use a null
@@ -4110,6 +4115,9 @@ extern "C" talos_rt_status talos_rt_v1_object_shallow_copy(
     (void)lane->heap->popRoot(lane, &sourceRoot);
     return status;
   }
+  if (talos_rt_context *context = lane->heap->ownerContext();
+      talos_rt_runs_postponed(context))
+    talos_rt_note_postponed_object(context, *outObject);
   {
     ObjectLock lock(sourceMetadata);
     std::memcpy(reinterpret_cast<uint8_t *>(*outObject) + sizeof(void *),

@@ -19,6 +19,7 @@ add_mlir_library(TalosSimulationAnalysis
   CombinationalDependencyAnalysis.cpp
   DemandedBitAnalysis.cpp
   HandleDataflowAnalysis.cpp
+  EvaluationStorageAnalysis.cpp
   FormalEffectAnalysis.cpp
   LogicBitAnalysis.cpp
   LocalStorageAnalysis.cpp
@@ -42,6 +43,7 @@ add_mlir_library(TalosSimulationAnalysis
   NetConnectivityAnalysis.cpp
   DPIEffectAnalysis.cpp
   VPIGateExposureAnalysis.cpp
+  PostponedChangeAnalysis.cpp
   PrivateStorageAnalysis.cpp
   ReferenceWriteAnalysis.cpp
   SimulationCopyProcessAnalysis.cpp

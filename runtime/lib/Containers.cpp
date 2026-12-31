@@ -13142,7 +13142,8 @@ talos_rt_status talos::runtime_detail::storeReferencePath(
                                 count);
 }
 
-bool talos_rt_refers_to_design(talos_rt_object_v1 *owner, uint64_t payload,
+bool talos_rt_refers_to_design(talos_rt_context *context,
+                               talos_rt_object_v1 *owner, uint64_t payload,
                                uint32_t managed) {
   // A path to an element leads to the variable or property that holds the
   // array.
@@ -13163,9 +13164,11 @@ bool talos_rt_refers_to_design(talos_rt_object_v1 *owner, uint64_t payload,
     payload = path.ownerPayload;
     managed = path.ownerManaged;
   }
+  if (managed == 1)
+    return !talos_rt_made_postponed(context, owner);
   uint32_t id = 0;
   int64_t offset = 0;
-  return managed == 1 || !decodeNativeAutomatic(payload, id, offset);
+  return !decodeNativeAutomatic(payload, id, offset);
 }
 
 extern "C" talos_rt_status

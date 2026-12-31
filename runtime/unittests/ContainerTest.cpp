@@ -3460,6 +3460,46 @@ TEST_F(ManagedValueTest, PostponedStoreReachesAnElementOfALocalArray) {
   EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &arrayRoot), TALOS_RT_OK);
 }
 
+TEST_F(ManagedValueTest, PostponedStoreReachesAPropertyOfAnOwnObject) {
+  // An evaluation of $strobe can write the properties of the class objects
+  // that it makes, but not those of others (IEEE 1800-2023 4.4.2.9, 8.12).
+  ManagedExecutionScope scope(context);
+  talos_rt_gc_lane_v1 *lane = scope.getLane();
+  ASSERT_NE(lane, nullptr);
+  talos_rt_class_descriptor_v1 descriptor{};
+  descriptor.version = TALOS_RT_VERSION;
+  descriptor.class_id = 9101;
+  descriptor.instance_size = 2 * sizeof(void *);
+  descriptor.instance_alignment = alignof(void *);
+  talos_rt_object_v1 *objects[3] = {};
+  talos_rt_gc_root_v1 roots[3] = {};
+  ASSERT_EQ(talos_rt_v1_object_allocate(lane, &descriptor, &objects[0]),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &roots[0], &objects[0]),
+            TALOS_RT_OK);
+  const uint32_t region = context->activeExecRegion;
+  context->activeExecRegion = TALOS_RT_REGION_POSTPONED;
+  ASSERT_EQ(talos_rt_v1_object_allocate(lane, &descriptor, &objects[1]),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &roots[1], &objects[1]),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_object_shallow_copy(lane, &descriptor, objects[0],
+                                            &objects[2]),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &roots[2], &objects[2]),
+            TALOS_RT_OK);
+  EXPECT_TRUE(talos_rt_refers_to_design(context, objects[0], 8, 1));
+  EXPECT_FALSE(talos_rt_refers_to_design(context, objects[1], 8, 1));
+  EXPECT_FALSE(talos_rt_refers_to_design(context, objects[2], 8, 1));
+  // No evaluation of a later time step made them.
+  ++context->schedulerTime;
+  EXPECT_TRUE(talos_rt_refers_to_design(context, objects[1], 8, 1));
+  --context->schedulerTime;
+  context->activeExecRegion = region;
+  for (int index = 2; index >= 0; --index)
+    EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &roots[index]), TALOS_RT_OK);
+}
+
 TEST(PostponedChangeTest, PathStoreLeavesAStaticArray) {
   // The array belongs to a variable of the design, so $strobe can't change an
   // element of it (IEEE 1800-2023 4.4.2.9).

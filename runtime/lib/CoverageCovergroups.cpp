@@ -1052,6 +1052,19 @@ extern "C" talos_rt_status talos_rt_v1_covergroup_create(
                                      expressions, expressionCount, outHandle));
 }
 
+/// Refuses `effect`, a change of a covergroup, in the Postponed region unless
+/// the running evaluation made the covergroup (IEEE 1800-2023 4.4.2.9).
+static talos_rt_status checkPostponedCovergroup(talos_rt_context *context,
+                                                bool madePostponed,
+                                                const char *effect) {
+  return talos_rt_runs_postponed(context) && !madePostponed
+             ? talos_rt_refuse_postponed(context, effect)
+             : TALOS_RT_OK;
+}
+
+constexpr const char *kChangesOption =
+    "changes a covergroup option of the design";
+
 extern "C" talos_rt_status
 talos_rt_v1_covergroup_set_enabled(talos_rt_context *context,
                                    talos_rt_covergroup_v1 handle,
@@ -1068,6 +1081,12 @@ talos_rt_v1_covergroup_set_enabled(talos_rt_context *context,
     auto found = coverage->instances.find(handle);
     if (found == coverage->instances.end())
       return TALOS_RT_INVALID_HANDLE;
+    if (talos_rt_status refused = checkPostponedCovergroup(
+            context, found->second.madePostponed,
+            enabled ? "starts a covergroup of the design"
+                    : "stops a covergroup of the design");
+        refused != TALOS_RT_OK)
+      return refused;
     if (!itemID) {
       found->second.enabled = enabled != 0;
       return TALOS_RT_OK;
@@ -1095,16 +1114,6 @@ talos_rt_v1_covergroup_set_enabled(talos_rt_context *context,
   }
 }
 
-/// Refuses to set an option of a covergroup in the Postponed region unless the
-/// running evaluation made it (IEEE 1800-2023 4.4.2.9, 19.7).
-static talos_rt_status checkPostponedOption(talos_rt_context *context,
-                                            bool madePostponed) {
-  return talos_rt_runs_postponed(context) && !madePostponed
-             ? talos_rt_refuse_postponed(
-                   context, "changes a covergroup option of the design")
-             : TALOS_RT_OK;
-}
-
 extern "C" talos_rt_status
 talos_rt_v1_covergroup_set_name(talos_rt_context *context,
                                 talos_rt_covergroup_v1 handle,
@@ -1130,8 +1139,8 @@ talos_rt_v1_covergroup_set_name(talos_rt_context *context,
     auto found = coverage->instances.find(handle);
     if (found == coverage->instances.end())
       return TALOS_RT_INVALID_HANDLE;
-    if (talos_rt_status refused =
-            checkPostponedOption(context, found->second.madePostponed);
+    if (talos_rt_status refused = checkPostponedCovergroup(
+            context, found->second.madePostponed, kChangesOption);
         refused != TALOS_RT_OK)
       return refused;
     found->second.name = std::move(copied);
@@ -1214,8 +1223,8 @@ static talos_rt_status applyCovergroupSetIntegerOption(
     auto found = coverage->instances.find(handle);
     if (found == coverage->instances.end())
       return TALOS_RT_INVALID_HANDLE;
-    if (talos_rt_status refused =
-            checkPostponedOption(context, found->second.madePostponed);
+    if (talos_rt_status refused = checkPostponedCovergroup(
+            context, found->second.madePostponed, kChangesOption);
         refused != TALOS_RT_OK)
       return refused;
     FunctionalCoverageInstanceState &instance = found->second;
@@ -1449,8 +1458,8 @@ extern "C" talos_rt_status talos_rt_v1_covergroup_set_string_option(
     auto found = coverage->instances.find(handle);
     if (found == coverage->instances.end())
       return TALOS_RT_INVALID_HANDLE;
-    if (talos_rt_status refused =
-            checkPostponedOption(context, found->second.madePostponed);
+    if (talos_rt_status refused = checkPostponedCovergroup(
+            context, found->second.madePostponed, kChangesOption);
         refused != TALOS_RT_OK)
       return refused;
     if (itemID) {
@@ -1537,7 +1546,8 @@ static talos_rt_status applyCovergroupSetTypeIntegerOption(
         validateFunctionalTypeOptionOwner(*coverage, typeID, itemID);
     if (status != TALOS_RT_OK)
       return status;
-    if (talos_rt_status refused = checkPostponedOption(context, false);
+    if (talos_rt_status refused =
+            checkPostponedCovergroup(context, false, kChangesOption);
         refused != TALOS_RT_OK)
       return refused;
 
@@ -1631,7 +1641,8 @@ extern "C" talos_rt_status talos_rt_v1_covergroup_set_type_string_option(
     status = validateFunctionalTypeOptionOwner(*coverage, typeID, itemID);
     if (status != TALOS_RT_OK)
       return status;
-    if (talos_rt_status refused = checkPostponedOption(context, false);
+    if (talos_rt_status refused =
+            checkPostponedCovergroup(context, false, kChangesOption);
         refused != TALOS_RT_OK)
       return refused;
     coverage->typeOptions[typeID].comments[itemID] = std::move(copied);

@@ -12,6 +12,7 @@
 #include "BytecodeEncoder.h"
 #include "BytecodeSerialization.h"
 #include "talos/Analysis/NativeStateLayoutAnalysis.h"
+#include "talos/Analysis/PostponedChangeAnalysis.h"
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Analysis/SimulationProcessFrameAnalysis.h"
 #include "talos/Analysis/SimulationVPIAnalysis.h"
@@ -1196,7 +1197,7 @@ public:
     if (failed(verifyFunctionalCoverageSchemaBeforeBackend(module)))
       return signalPassFailure();
     // Simulation IR can enter the compiler here (IEEE 1800-2023 4.4.2.9).
-    if (failed(sim::verifyPostponedChanges(designs.front())))
+    if (failed(analysis::verifyPostponedChanges(designs.front())))
       return signalPassFailure();
     SimulationBytecodeOptions options;
     options.vpi = vpi;
