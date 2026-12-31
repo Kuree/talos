@@ -3276,6 +3276,8 @@ LogicalResult materializeVPISpecify(
     if (auto timing =
             path->getAttrOfType<sim::VPIPathTimingAttr>("vpi_path_timing"))
       pathAnchor->setAttr("vpi_path_timing", timing);
+    if (auto row = path->getAttrOfType<IntegerAttr>("sdf_row"))
+      pathAnchor->setAttr("sdf_row", row);
     auto pathName = FlatSymbolRefAttr::get(pathAnchor);
     sim::set<sim::metadata::VpiAnchor>(path, pathName);
     auto pathRef = reference(pathName);

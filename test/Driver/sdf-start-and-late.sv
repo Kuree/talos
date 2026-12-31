@@ -43,8 +43,9 @@
 // PATHPULSE for all paths of a cell (32.5).
 // CHECK-NEXT: pulse x at 28
 
-// A load without a delay keeps its strength (23.3.3.7).
-// CHECK-NEXT: strength We1 St0 We1
+// The delayed load still sees the weak 0. Its sibling sees the new weak 1
+// immediately (32.4.4).
+// CHECK-NEXT: strength We1 We0 We1
 
 //--- design.sv
 `timescale 1ns/1ps

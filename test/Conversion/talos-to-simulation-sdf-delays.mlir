@@ -8,7 +8,7 @@
 // CHECK: simulation.timing_path.procedural.register {{.*}}inputs() {{.*}}delays = array<i64: 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32>, {{.*}}output_width = 144 : i64, pulse_error = array<i64: 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22>, pulse_reject = array<i64: 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1>
 // CHECK-COUNT-2: simulation.timing_path.procedural.register {{.*}}delays = array<i64: 3, 4, 3, 3, 4, 4, 3, 3, 4, 4, 4, 3>, {{.*}}pulse_error = array<i64: 2, 4, 2, 2, 4, 4, 2, 2, 4, 4, 4, 2>, pulse_reject = array<i64: 1, 2, 1, 1, 2, 2, 1, 1, 2, 2, 2, 1>
 // CHECK-NOT: procedural.register
-// CHECK: simulation.file.sdf_annotate {{.*}}<{call = 0 : i32, table = "1 1000000 100 100 3 3:top3:top1000000 1000000 5:top.u4:leaf1000000 1000000 5:top.l4:load1000000 1000000 2 1 1:a0:1:y0:0 0 0:0 0 0 0 0 1 1 1 1:b0:1:y0:0 0 0:0 0 0 0 0 1 2 0 {{.*}}2 1:i0 1 1 1 0 0 0 0 0 1 0 0 1 0 1 1 0:1 "}>
+// CHECK: simulation.file.sdf_annotate {{.*}}<{call = 0 : i32, table = "2 1000000 100 100 3 3:top3:top1000000 1000000 5:top.u4:leaf1000000 1000000 5:top.l4:load1000000 1000000 2 1 1:a0:1:y0:0 0 0:0 0 0 0 0 1 1 1 1:b0:1:y0:0 0 0:0 0 0 0 0 1 2 0 {{.*}}2 1:i0 1 1 1 0 0 0 0 0 1 0 0 1 0 1 1 0:1 1 3 0 0 0 0 "}>
 // CHECK-NOT: sdf_
 
 module {
@@ -18,7 +18,7 @@ module {
   }
   talos.sv.symbol.definition @s2.top <{definition_kind = 0 : i32, hierarchical_name = "top", name = "top", node_id = 2 : i64}> {
   }
-  talos.sv.symbol.root @s3.$root <{hierarchical_name = "\\$root ", name = "$root", node_id = 3 : i64}> attributes {sdf_table = "1 1 100 100 3 3:top3:top1000000 1000000 5:top.u4:leaf1000000 1000000 5:top.l4:load1000000 1000000 2 1 1:a0:1:y0:0 0 0:0 0 0 0 0 0 1 1:b0:1:y0:0 0 0:0 0 0 0 0 0 0 4 1 1:a0 1 1 0 0 0 0 0 0 0 1 1:b0 1 1 0 0 0 0 0 0 0 1 1:y1 1 0 0 0 0 0 0 0 0 2 1:i0 1 1 1 0 0 0 0 0 0 0 1 0 1 1 0:1 "} {
+  talos.sv.symbol.root @s3.$root <{hierarchical_name = "\\$root ", name = "$root", node_id = 3 : i64}> attributes {sdf_table = "2 1 100 100 3 3:top3:top1000000 1000000 5:top.u4:leaf1000000 1000000 5:top.l4:load1000000 1000000 2 1 1:a0:1:y0:0 0 0:0 0 0 0 0 0 1 1:b0:1:y0:0 0 0:0 0 0 0 0 0 0 4 1 1:a0 1 1 0 0 0 0 0 0 0 1 1:b0 1 1 0 0 0 0 0 0 0 1 1:y1 1 0 0 0 0 0 0 0 0 2 1:i0 1 1 1 0 0 0 0 0 0 0 1 0 1 1 0:1 1 3 0 0 0 0 "} {
     talos.sv.symbol.compilation_unit @s4 <{hierarchical_name = "$unit", node_id = 4 : i64}> attributes {simulation.vpi_definition_name = "$unit", time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
     }
     talos.sv.symbol.instance @s5.top <{hierarchical_name = "top", is_uninstantiated = false, name = "top", node_id = 5 : i64, referenced_path = "top", referenced_symbol = @s2.top}> {

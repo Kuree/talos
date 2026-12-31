@@ -153,6 +153,15 @@ TEST(SDFLabelTest, LabelRoundsAnIntegerOnce) {
             LabelValue::makeReal(double(0.1f), true).encode());
 }
 
+TEST(SDFLabelTest, WideConstantAndSignedHalfIncrement) {
+  EXPECT_EQ(encoded("i65537,u,3"), "i65537,u,3");
+  auto large = integer(1, 65537, true);
+  EXPECT_EQ(applyLabel(large, -500, 1000, true), large);
+  EXPECT_EQ(applyLabel(large, -1500, 1000, true), integer(-1, 65537, true));
+  EXPECT_EQ(applyLabel(large, INT64_MIN, 1, false),
+            integer(INT64_MIN, 65537, true));
+}
+
 TEST(SDFLabelTest, TimesRoundToThePrecision) {
   constexpr uint64_t ns = 1'000'000, ps = 1000;
   EXPECT_EQ(labelFemtoseconds(LabelValue::makeReal(1.2346), ns, ps, true),
@@ -338,12 +347,19 @@ struct Design : Annotator::Host {
       return result;
     std::optional<Table> decoded = late ? Table::decode(table.encode()) : table;
     EXPECT_TRUE(decoded);
+    if (late)
+      for (uint32_t i = 0; i != table.ports.size(); ++i)
+        if (table.ports[i].separate) {
+          options.call.knownFile = true;
+          options.call.ports.push_back(i);
+        }
     options.late = late;
     options.file = "dir/x.sdf";
     if (options.call.corner == 0 && options.call.sourceCorner == 0)
       options.call.corner = options.call.sourceCorner = 1;
     options.log = &result.log;
-    Annotator annotator(*decoded, result.state, *this, {});
+    AnnotationIndex index(*decoded);
+    Annotator annotator(index, result.state, *this, {});
     result.good = annotator.annotate(*file, options);
     result.ports = annotator.namedPorts;
     return result;
@@ -401,7 +417,7 @@ TEST(SDFTableTest, TextKeepsEachField) {
   uint32_t port = design.port(inner, "a");
   design.table.ports[port].sources = {{port, true}};
   design.table.loads = {{port, Table::none, "f:1:2"}};
-  design.table.calls = {{inner, 2, 0, "1.5", true}};
+  design.table.calls = {{inner, 2, 0, "1.5", true, {port}}};
   const std::string text = design.table.encode();
   auto copy = Table::decode(text);
   ASSERT_TRUE(copy);
@@ -414,6 +430,85 @@ TEST(SDFTableTest, TextKeepsEachField) {
   EXPECT_FALSE(Table::decode(text + " "));
   design.table.paths[0].instance = 9;
   EXPECT_FALSE(Table::decode(design.table.encode()));
+}
+
+TEST(SDFAnnotatorTest, MinimumIncrementAndOmittedFields) {
+  Design design;
+  design.table.precisionFs = design.table.instances[0].precisionFs = 1;
+  design.path(0, {"a", ""}, {"y", ""}, 8);
+  // 32.3, 32.7. Each number is INT64_MIN fs. Only the empty fields
+  // keep their old value.
+  Result result =
+      design.both(cell("top", "",
+                       increment("(IOPATH a y (-9223372036854.775808)"
+                                 " (() (-9223372036854.775808)"
+                                 " (-9223372036854.775808)))")));
+  ASSERT_TRUE(result.good);
+  const auto &path = result.state.paths.at(0);
+  EXPECT_EQ(path.delays[0], 0);
+  EXPECT_EQ(path.delays[1], 8);
+  EXPECT_EQ(path.delays[10], 8);
+  EXPECT_EQ(path.reject, all(0));
+  EXPECT_EQ(path.error, all(0));
+}
+
+TEST(SDFAnnotatorTest, RejectWholeFileForInvalidCell) {
+  Design design;
+  design.path(0, {"a", ""}, {"y", ""}, 8);
+  std::string first = cell("top", "", absolute("(IOPATH a y (3))"));
+  for (const char *body :
+       {"", "(INSTANCE foo bar)", "(INSTANCE (u))", "(INSTANCE a.)",
+        "(INSTANCE a[*])", "(INSTANCE a/*x)", "(INSTANCE) (INSTANCE u)",
+        "(INSTANCE) (DELAAY)", "(INSTANCE) stray"}) {
+    SCOPED_TRACE(body);
+    Result result =
+        design.both(first + "(CELL (CELLTYPE \"top\") " + body + ")");
+    EXPECT_FALSE(result.good);
+    EXPECT_TRUE(result.state.paths.empty());
+  }
+}
+
+TEST(SDFAnnotatorTest, RetainEscapesAndTripleTokens) {
+  Design design;
+  auto row = design.instance("top.\\u(x) ", "inv");
+  design.path(row, {"a", ""}, {"y", ""}, ns);
+  auto file = [&](std::string value) {
+    return design.both(
+        cell("inv", "u\\(x\\)",
+             absolute("(IOPATH a y (RETAIN (2)) (" + value + "))")));
+  };
+  auto result = file("1 :/* typical */ 6 : 8");
+  ASSERT_TRUE(result.good);
+  EXPECT_EQ(result.state.paths.at(0).delays, all(6 * ns));
+  EXPECT_FALSE(file("::").good);
+  EXPECT_FALSE(file("1 2 : 3 : 4").good);
+}
+
+TEST(SDFAnnotatorTest, BareHeaderAndLabelTriples) {
+  Design design;
+  design.specparam(0, "D", integer(1));
+  auto result = design.both(
+      "(VOLTAGE 0.9 : 1.0 : 1.1) (TEMPERATURE -40: /* typ */ 25 :125)" +
+      cell("top", "", "(LABEL (ABSOLUTE (D 1 :/* typ */ 6 : 8)))"));
+  ASSERT_TRUE(result.good);
+  EXPECT_EQ(result.state.specparams.at(0), integer(6));
+}
+
+TEST(SDFAnnotatorTest, OverlappingPortSelections) {
+  Design design;
+  auto port = design.port(0, "a");
+  for (int i = 0; i < 3; ++i)
+    design.port(0, "");
+  design.table.selections = {
+      {port, "", 1, 3}, {port, "[1:0]", 1, 2}, {port, "[1]", 2, 2}};
+  auto result =
+      design.both(cell("top", "",
+                       absolute("(PORT a (1)) (NETDELAY a[1:0] (3))") +
+                           increment("(PORT a[1] (2))")));
+  ASSERT_TRUE(result.good);
+  EXPECT_EQ(result.state.ports.at(1).delays, all(3 * ns));
+  EXPECT_EQ(result.state.ports.at(2).delays, all(5 * ns));
+  EXPECT_EQ(result.state.ports.at(3).delays, all(ns));
 }
 
 TEST(SDFAnnotatorTest, InstancesOfACell) {
@@ -687,6 +782,39 @@ TEST(SDFAnnotatorTest, SpecparamsWithoutAKnownValue) {
   EXPECT_FALSE(design.run(file, true).good);
 }
 
+TEST(SDFAnnotatorTest, ReuseIndexWithSeparateChanges) {
+  Design design;
+  design.specparam(0, "A", integer(3));
+  design.specparam(0, "B", integer(5));
+  design.path(0, {"a", ""}, {"y", ""}, ns);
+  design.table.paths[0].delays = {"b+\np0\np1"};
+  AnnotationIndex index(design.table);
+  AnnotationState previous;
+  previous.specparams[0] = integer(7);
+  previous.specparams[1] = integer(9);
+  Annotator::Options options;
+  options.previous = &previous;
+  options.late = true;
+  options.call.sourceCorner = 1;
+  RecordFile file;
+  file.scaleFs = ns;
+  RecordCell &target = file.cells.emplace_back();
+  target.type = "top";
+  Record &label = target.records.emplace_back();
+  label.kind = Record::Kind::Label;
+  label.name = "A";
+  label.increment = true;
+  label.values.emplace_back().members[1] = parseDecimal("2");
+  for (int n = 1; n <= 2; ++n) {
+    AnnotationState changes;
+    Annotator annotator(index, changes, design, {});
+    ASSERT_TRUE(annotator.annotate(file, options));
+    EXPECT_EQ(changes.specparams.size(), 1u);
+    EXPECT_EQ(changes.paths.at(0).delays, all((16 + 2 * n) * ns));
+    previous.specparams[0] = changes.specparams.at(0);
+  }
+}
+
 TEST(SDFAnnotatorTest, LoadsByTheOutsideName) {
   Design design;
   uint32_t u = design.instance("top.g[0].u", "inv");
@@ -712,12 +840,13 @@ TEST(SDFAnnotatorTest, LoadsByTheOutsideName) {
   EXPECT_TRUE(result.state.ports.empty());
   EXPECT_EQ(result.messages.size(), 1u);
   // The file was not known.
-  design.table.ports[in].separate = false;
+  for (auto &port : design.table.ports)
+    port.separate = false;
   EXPECT_TRUE(run("(PORT g[0].u.outside (2))").good);
   result = run("(PORT g[0].u.outside (2))", true);
   EXPECT_FALSE(result.good);
   EXPECT_EQ(result.messages[0],
-            "3: error: SDF file \"dir/x.sdf\" delays port "
+            "3: error: SDF delays port "
             "'top.g[0].u.outside', but the file could not be read when the "
             "design was compiled");
   Annotator::Options collect;

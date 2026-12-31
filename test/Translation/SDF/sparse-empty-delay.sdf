@@ -14,15 +14,15 @@
         (IOPATH a z (2) () (4))
         (IOPATH a z (2) () (4) () (6) ())
         (IOPATH a z (2) () (4) () (6) () (8) () (10) () (12) ())
-        (IOPATH a z (::))))))
+        (IOPATH a z (RETAIN (5)) (1 : /* typ */ 2 :3))))))
 
-// IEEE 1800-2017 32.3 gives both forms retention behavior, but normalization
-// and textual roundtrip must preserve whether a tuple was written.
+// Empty fields keep their values (32.3). RETAIN does not contribute a
+// transition (Table 32-1).
 // CHECK: sdf.cell
 // CHECK-NEXT: sdf.path_delay absolute iopath {{.*}}delays [#sdf.delay_value<form = empty>]
 // CHECK-NEXT: sdf.path_delay absolute iopath {{.*}}delays [#sdf.delay_value<form = scalar, typ = <"2">>, #sdf.delay_value<form = empty>]
 // CHECK-NEXT: sdf.path_delay absolute iopath {{.*}}delays [#sdf.delay_value<form = scalar, typ = <"2">>, #sdf.delay_value<form = empty>, #sdf.delay_value<form = scalar, typ = <"4">>]
 // CHECK-NEXT: sdf.path_delay absolute iopath {{.*}}delays [#sdf.delay_value<form = scalar, typ = <"2">>, #sdf.delay_value<form = empty>, #sdf.delay_value<form = scalar, typ = <"4">>, #sdf.delay_value<form = empty>, #sdf.delay_value<form = scalar, typ = <"6">>, #sdf.delay_value<form = empty>]
 // CHECK-NEXT: sdf.path_delay absolute iopath {{.*}}delays [#sdf.delay_value<form = scalar, typ = <"2">>, #sdf.delay_value<form = empty>, #sdf.delay_value<form = scalar, typ = <"4">>, #sdf.delay_value<form = empty>, #sdf.delay_value<form = scalar, typ = <"6">>, #sdf.delay_value<form = empty>, #sdf.delay_value<form = scalar, typ = <"8">>, #sdf.delay_value<form = empty>, #sdf.delay_value<form = scalar, typ = <"10">>, #sdf.delay_value<form = empty>, #sdf.delay_value<form = scalar, typ = <"12">>, #sdf.delay_value<form = empty>]
-// CHECK-NEXT: sdf.path_delay absolute iopath {{.*}} to #sdf.port<name = "z", hasIndex = false, index = 0, edge = none> delays [#sdf.delay_value<form = triple>]
+// CHECK-NEXT: sdf.path_delay absolute iopath {{.*}} to #sdf.port<name = "z", hasIndex = false, index = 0, edge = none> delays [#sdf.delay_value<form = triple, min = <"1">, typ = <"2">, max = <"3">>]
 // CHECK-NEXT: }

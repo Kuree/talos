@@ -11,6 +11,8 @@
 #include "talos/Frontend/SDF.h"
 #include "talos/Runtime/SDFRecords.h"
 
+#include "llvm/ADT/StringMap.h"
+
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -52,8 +54,20 @@ struct SDFCall {
   std::array<std::string, 3> factors;
   std::string logPath;
   std::string filename;
-  /// Null for a late call if the file is not known or can't be read now.
-  std::shared_ptr<const sdf::RecordFile> file;
+};
+
+/// Keeps parsed files for reuse up to the cache limits. A cache miss never
+/// prevents the compiler from inspecting a file.
+struct SDFFileCache {
+  const SDFResourceLimits &limits;
+  const slang::SourceManager &sources;
+  llvm::StringMap<std::shared_ptr<const sdf::RecordFile>> files;
+  uint64_t bytes = 0, entries = 0;
+
+  SDFFileCache(const SDFResourceLimits &limits,
+               const slang::SourceManager &sources)
+      : limits(limits), sources(sources) {}
+  std::shared_ptr<const sdf::RecordFile> read(const SDFCall &call);
 };
 
 struct SDFCalls {
@@ -63,8 +77,7 @@ struct SDFCalls {
   std::vector<const slang::ast::InstanceSymbol *> instances;
 };
 
-/// Finds each `$sdf_annotate` call in the elaborated design and reads the files
-/// of those at the start of the simulation. Returns null after an error.
+/// Finds and orders the calls in the elaborated design.
 std::unique_ptr<SDFCalls>
 findSDFCalls(slang::ast::Compilation &compilation,
              const slang::SourceManager &sourceManager,

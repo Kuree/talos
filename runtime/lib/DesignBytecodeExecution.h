@@ -62,11 +62,21 @@ TALOS_RT_FEATURE_SERVICE talos_rt_status invokeContainerBitstreamIntrinsic(
     const Image &image, Frame &frame, talos_rt_context *context,
     IntrinsicSite site, uint32_t siteIndex, uint32_t intrinsicId);
 
+TALOS_RT_FEATURE_SERVICE talos_rt_status
+invokeSDFAnnotation(talos_rt_context *context, talos_rt_string_v1 path,
+                    talos_rt_string_v1 logPath, const char *table,
+                    uint64_t size, uint32_t call);
+
 #undef TALOS_RT_FEATURE_SERVICE
 
 // A design that encodes these intrinsics references the feature's link
 // anchor, which extracts the strong definition that replaces each fallback.
 #if defined(__APPLE__) && defined(TALOS_RT_BYTECODE_DISPATCHER)
+talos_rt_status invokeSDFAnnotation(talos_rt_context *, talos_rt_string_v1,
+                                    talos_rt_string_v1, const char *, uint64_t,
+                                    uint32_t) {
+  return TALOS_RT_INVALID_BYTECODE;
+}
 talos_rt_status invokeEventSnapshotIntrinsic(const Image &, Frame &,
                                              talos_rt_context *, IntrinsicSite,
                                              uint32_t) {

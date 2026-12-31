@@ -6,6 +6,7 @@
 #include "talos/Analysis/NativeStorageLayout.h"
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Conversion/SimulationRuntime.h"
+#include "talos/Dialect/Runtime/RuntimeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
@@ -236,6 +237,8 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
     return emitIntrinsic(plan, kIntrinsicFileErrorString, {op.getDescriptor()},
                          {op.getMessage(), op.getCode()});
   if (auto op = dyn_cast<sim::SimSDFAnnotateOp>(operation)) {
+    if (ModuleOp module = design->getParentOfType<ModuleOp>())
+      runtime::setFeatures(module, runtime::Features::SDF, true);
     uint32_t table =
         emitBytesConstant(plan, llvm::arrayRefFromStringRef(op.getTable()));
     uint32_t call = emitU64Constant(plan, op.getCall());

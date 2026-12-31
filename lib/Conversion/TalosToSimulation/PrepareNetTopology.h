@@ -56,6 +56,8 @@ struct NetNameTopology {
     uint64_t width;
     uint64_t control;
     bool drives;
+    /// The input port that receives the drive through this connection.
+    mlir::Operation *load = nullptr;
   };
   /// Bits of a net at an input port that has an interconnect delay. The port's
   /// own net has its bit `low` from there.

@@ -622,6 +622,8 @@ private:
   std::shared_ptr<SDFDesign> sdfDesign;
 
   void buildSDFTable();
+  std::optional<bool>
+  sdfOutputCoercion(const slang::ast::PortSymbol &port) const;
   void addSDFExpressions(sdf::Table &table, unsigned corner);
   /// `expression` as talos/Runtime/SDFLabel.h describes it.
   std::string encodeLabel(const slang::ast::Expression &expression,
@@ -651,6 +653,8 @@ private:
   /// The attributes for later calls: the table of the design, the row of an
   /// object in it, and the call.
   void addSDFTable(mlir::NamedAttrList &attrs);
+  void applySDFDevice(mlir::NamedAttrList &attrs,
+                      const slang::ast::PrimitiveInstanceSymbol &gate);
   void addSDFRow(mlir::NamedAttrList &attrs, const slang::ast::Symbol &symbol);
   void addSDFCall(mlir::NamedAttrList &attrs,
                   const slang::ast::CallExpression &node);

@@ -6,10 +6,11 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "DesignBytecodeExecution.h"
 #include "ProcessPacking.h"
 #include "ProcessShared.h"
 #include "RuntimeInternal.h"
-#include "talos/Runtime/SDFAnnotator.h"
+#include "SDFState.h"
 #include "talos/Runtime/SDFSyntax.h"
 
 #include <array>
@@ -18,6 +19,35 @@
 #include <optional>
 #include <string>
 #include <string_view>
+
+SDFState::SDFState(talos::sdf::Table decoded)
+    : SDFCorner(std::move(decoded)), loads(table) {
+  for (uint32_t row = 0; row != table.gates.size(); ++row)
+    if (table.gates[row].vpiObject != UINT64_MAX)
+      gateByObject.emplace(table.gates[row].vpiObject, row);
+  for (auto &corner : table.corners) {
+    talos::sdf::Table other;
+    other.instances = table.instances;
+    other.paths = table.paths;
+    other.gates = table.gates;
+    for (auto &gate : other.gates)
+      if (!gate.corners.empty()) {
+        const uint64_t *bank = gate.corners.data() + 3 * corner.phase;
+        gate.rise = bank[0];
+        gate.fall = bank[1];
+        gate.off = bank[2];
+      }
+    other.specparams = std::move(corner.specparams);
+    other.calls = std::move(corner.calls);
+    other.rejectPercent = table.rejectPercent;
+    other.errorPercent = table.errorPercent;
+    for (size_t i = 0; i != other.paths.size(); ++i) {
+      other.paths[i].delays = std::move(corner.paths[i].delays);
+      other.paths[i].pulse = std::move(corner.paths[i].pulse);
+    }
+    alternatives[corner.phase] = std::make_unique<SDFCorner>(std::move(other));
+  }
+}
 
 namespace {
 using namespace talos::sdf;
@@ -35,68 +65,82 @@ public:
 
   talos_rt_status run(talos_rt_gc_lane_v1 *lane, talos_rt_string_v1 logPath,
                       std::string_view text, uint32_t call) {
+    ContextTransaction transaction(context);
+    if (!context->proceduralSpecifyPaths)
+      context->proceduralSpecifyPaths =
+          std::make_unique<ProceduralSpecifyPathState>();
     paths = context->proceduralSpecifyPaths.get();
-    // Calls keep the state in the table: the labels and limits so far, and the
-    // ports with a delay.
-    std::shared_ptr<SDFState> state = paths ? paths->sdf : nullptr;
+    auto &state = paths->sdf;
     if (!state) {
       auto decoded = Table::decode(text);
-      if (!decoded)
+      if (!decoded || !decoded->precisionFs || !isKnownTable(*decoded))
         return invalidTable();
-      state = std::make_shared<SDFState>();
-      state->table = std::move(*decoded);
-      if (paths)
-        paths->sdf = state;
+      state = std::make_shared<SDFState>(std::move(*decoded));
     }
     table = &state->table;
-    if (call >= table->calls.size() || !table->precisionFs || !isKnownTable())
+    if (call >= table->calls.size())
       return invalidTable();
 
     std::string contents;
     if (!readFile(contents))
       return finish();
-    // A wrong file would leave wrong delays in the design, so it ends the
-    // simulation, as it ends the compilation for a call at the start.
-    auto complain = [&](Position at, std::string_view message) {
-      report(AnnotationSeverity::Error, at, std::string(message));
-    };
-    syntax::SDFParser parser(
-        contents, maxInputBytes,
-        [&](unsigned line, unsigned column, std::string_view message) {
-          complain({line, column}, message);
-        });
-    auto root = parser.parse();
-    if (!root)
-      return finish();
-    auto file = RecordReader(complain).read(*root);
-    if (!file)
-      return finish();
+    // Always reopen and compare the bytes. Reuse at most one parsed file.
+    if (!state->file || state->contents != contents) {
+      state->file.reset();
+      state->contents = std::move(contents);
+      auto complain = [&](Position at, std::string_view message) {
+        report(AnnotationSeverity::Error, at, std::string(message));
+      };
+      syntax::SDFParser parser(
+          state->contents, maxInputBytes,
+          [&](unsigned line, unsigned column, std::string_view message) {
+            complain({line, column}, message);
+          });
+      auto root = parser.parse();
+      if (!root)
+        return finish();
+      state->file = RecordReader(complain).read(*root);
+      if (!state->file)
+        return finish();
+    }
 
-    ContextTransaction transaction(context);
     AnnotationState next;
-    next.specparams = state->specparams;
     std::string log;
-    Annotator annotator(*table, next, *this, {});
+    Annotator annotator(state->index, next, *this, {});
     Annotator::Options options;
-    options.call = table->calls[call];
+    options.site = &table->calls[call];
+    options.previous = &state->committed;
     options.file = filename;
     options.late = true;
     if (logPath)
       options.log = &log;
-    if (!annotator.annotate(*file, options))
+    if (!annotator.annotate(*state->file, options))
       return finish();
-    for (const auto &[row, timing] : next.ports) {
-      table->ports[row].delayed = false;
-      for (int64_t delay : timing.delays)
-        table->ports[row].delayed |= delay != 0;
-    }
-    checkLoads(*table, next.loads,
+    auto partDelayed = [&](uint32_t row) {
+      auto change = next.ports.find(row);
+      if (change == next.ports.end())
+        return table->ports[row].delayed;
+      const auto &delays = change->second.delays;
+      return std::any_of(delays.begin(), delays.end(),
+                         [](int64_t delay) { return delay != 0; });
+    };
+    auto delayed = [&](uint32_t row) {
+      auto all = state->index.ranges.find({row, {}});
+      if (all == state->index.ranges.end())
+        return partDelayed(row);
+      for (uint32_t part = all->second->first; part <= all->second->last;
+           ++part)
+        if (partDelayed(part))
+          return true;
+      return false;
+    };
+    checkLoads(*table, state->loads, next.loads, delayed,
                [&](AnnotationSeverity severity, const std::string &position,
                    const std::string &message) {
                  if (severity == AnnotationSeverity::Warning)
                    printWarning(position + ": warning: " + message);
                  else
-                   fail(position + ": " + message);
+                   fail(position + ": error: " + message);
                });
     if (!failure.empty())
       return finish();
@@ -112,11 +156,31 @@ public:
     // Live deliveries keep their dates. Only subsequent selections see the new
     // delays and pulse limits (32.5, 32.7).
     ContextMutexLock lock(context);
-    for (const auto &[row, timing] : next.paths)
+    for (const auto &[row, timing] : next.paths) {
       setTiming(table->paths[row], timing);
-    for (const auto &[row, timing] : next.ports)
+      if (!table->corners.empty())
+        state->committed.paths[row] = timing;
+    }
+    for (const auto &[row, timing] : next.ports) {
+      table->ports[row].delayed = delayed(row);
       setTiming(table->ports[row], timing);
-    state->specparams = std::move(next.specparams);
+    }
+    for (const auto &load : next.loads)
+      table->ports[load.port].delayed = delayed(load.port);
+    for (auto &[row, times] : next.gates) {
+      auto &gate = table->gates[row];
+      gate.rise = times[0];
+      gate.fall = times[1];
+      gate.off = times[2];
+      state->gates[gate.codeUnit] = {gate.rise / table->precisionFs,
+                                     gate.fall / table->precisionFs,
+                                     gate.off / table->precisionFs};
+    }
+    for (auto &[row, value] : next.specparams)
+      state->committed.specparams[row] = std::move(value);
+    for (const Table::Corner &corner : table->corners)
+      annotateCorner(*state->alternatives[corner.phase], corner, call,
+                     *state->file);
     return TALOS_RT_OK;
   }
 
@@ -126,7 +190,7 @@ public:
                            std::to_string(at.column) + ": ";
     // A record without an effect needs a warning (32.3).
     if (severity == AnnotationSeverity::Error)
-      fail(position + message);
+      fail(position + "error: " + message);
     else
       printWarning(position + "warning: " + message);
   }
@@ -136,10 +200,59 @@ public:
   AnnotatedTiming portTiming(uint32_t row) override {
     return getTiming(table->ports[row]);
   }
+  std::optional<AnnotatedTiming::Bank> gateTiming(uint32_t row) override {
+    const auto &gate = table->gates[row];
+    if (gate.codeUnit == UINT64_MAX)
+      return std::nullopt;
+    return AnnotatedTiming::Bank{int64_t(gate.rise), int64_t(gate.fall),
+                                 int64_t(gate.off)};
+  }
+
   // Annotation during simulation changes no timing checks.
   AnnotatedCheck checkTimes(uint32_t) override { return {}; }
 
 private:
+  // For VPI, apply the same records in order, with the controls and
+  // authored expressions of this corner. An unavailable alternative never
+  // changes the running simulation or emits a second diagnostic.
+  void annotateCorner(SDFCorner &other, const Table::Corner &corner,
+                      uint32_t call, const RecordFile &file) {
+    struct CornerHost final : Annotator::Host {
+      const Table::Corner &corner;
+      const Table &table;
+      CornerHost(const Table::Corner &corner, const Table &table)
+          : corner(corner), table(table) {}
+      std::optional<AnnotatedTiming::Bank> gateTiming(uint32_t row) override {
+        const auto &gate = table.gates[row];
+        if (gate.codeUnit == UINT64_MAX)
+          return std::nullopt;
+        return AnnotatedTiming::Bank{int64_t(gate.rise), int64_t(gate.fall),
+                                     int64_t(gate.off)};
+      }
+      void report(AnnotationSeverity, Position, const std::string &) override {}
+      AnnotatedTiming pathTiming(uint32_t row) override {
+        const auto &banks = corner.paths[row].banks;
+        size_t count = banks.size() / 3;
+        AnnotatedTiming timing;
+        size_t offset = 0;
+        for (auto *bank : {&timing.delays, &timing.reject, &timing.error}) {
+          std::array<int64_t, 12> values;
+          std::copy_n(banks.begin() + offset, count, values.begin());
+          *bank = talos::timing::expandPathDelays(values.data(), count);
+          offset += count;
+        }
+        return timing;
+      }
+      AnnotatedTiming portTiming(uint32_t) override { return {}; }
+      AnnotatedCheck checkTimes(uint32_t) override { return {}; }
+    } host(corner, other.table);
+    Annotator annotator(other.index, other.committed, host, {});
+    Annotator::Options options;
+    options.site = &other.table.calls[call];
+    options.partial = options.late = true;
+    annotator.annotate(file, options);
+  }
+
   talos_rt_status invalidTable() {
     setLastError(context,
                  filename + ": the SDF data of this program is damaged");
@@ -155,11 +268,11 @@ private:
   talos_rt_status finish() {
     if (failure.empty())
       return TALOS_RT_OK;
-    setLastError(context, failure);
+    setLastDiagnostic(context, failure);
     return TALOS_RT_INVALID_DESIGN;
   }
 
-  bool isKnownTable() const {
+  bool isKnownTable(const Table &decoded) const {
     auto known = [&](const auto &rows) {
       for (const auto &row : rows)
         for (uint32_t registration : row.registrations)
@@ -167,7 +280,7 @@ private:
             return false;
       return true;
     };
-    return known(table->paths) && known(table->ports);
+    return known(decoded.paths) && known(decoded.ports);
   }
 
   ProceduralSpecifyPathRule &rule(uint32_t registration) const {
@@ -216,7 +329,8 @@ private:
     std::unique_ptr<FILE, decltype(&std::fclose)> stream(
         std::fopen(filename.c_str(), "rb"), &std::fclose);
     if (!stream) {
-      printWarning(filename + ": warning: could not open SDF annotation input");
+      report(AnnotationSeverity::Warning, {},
+             "could not open SDF annotation input");
       return false;
     }
     talos_rt_close_on_exec(stream.get());
@@ -224,13 +338,15 @@ private:
     while (size_t count =
                std::fread(chunk.data(), 1, chunk.size(), stream.get())) {
       if (count > maxInputBytes - contents.size()) {
-        fail(filename + ": SDF file exceeds the 64 MiB limit");
+        report(AnnotationSeverity::Error, {},
+               "SDF file exceeds the 64 MiB limit");
         return false;
       }
       contents.append(chunk.data(), count);
     }
     if (std::ferror(stream.get())) {
-      fail(filename + ": could not read SDF annotation input");
+      report(AnnotationSeverity::Error, {},
+             "could not read SDF annotation input");
       return false;
     }
     return true;
@@ -268,3 +384,17 @@ extern "C" TALOS_RT_FEATURE_TEXT talos_rt_status talos_rt_v1_sdf_annotate(
         .run(lane, logPath, {table, size_t(tableBytes)}, call);
   });
 }
+
+// The bytecode dispatcher references this object weakly. Only an image
+// containing an annotation needs its parser and matching code.
+extern "C" void talos_rt_v1_sdf_link_anchor() {}
+
+namespace talos::designbytecode {
+TALOS_RT_FEATURE_TEXT talos_rt_status
+invokeSDFAnnotation(talos_rt_context *context, talos_rt_string_v1 path,
+                    talos_rt_string_v1 logPath, const char *table,
+                    uint64_t size, uint32_t call) {
+  return talos_rt_v1_sdf_annotate(context, talos_rt_v1_gc_current_lane(context),
+                                  path, logPath, table, size, call);
+}
+} // namespace talos::designbytecode

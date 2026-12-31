@@ -8,7 +8,7 @@
 // simulation reads delays a port nevertheless, the simulation stops.
 // NOW-NOT: sdf_interconnect
 // CHECK: 23 1
-// CHANGED: error: delays.sdf:3:{{[0-9]+}}: SDF file "delays.sdf" delays port 'top.u.a', but the file had other contents when the design was compiled
+// CHANGED: delays.sdf:3:{{[0-9]+}}: error: SDF delays port 'top.u.a', but the file had other contents when the design was compiled
 
 //--- design.sv
 `timescale 1ns/1ns

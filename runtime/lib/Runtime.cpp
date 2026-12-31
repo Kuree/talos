@@ -44,6 +44,7 @@ TalosContextMutex hostErrorMutex;
 struct ThreadError {
   std::weak_ptr<const uint8_t> contextLifetime;
   std::string message;
+  bool diagnostic = false;
 };
 
 thread_local std::unordered_map<const talos_rt_context *, ThreadError>
@@ -617,6 +618,12 @@ void setLastError(talos_rt_context *context, std::string message) {
     setLastErrorUnlocked(context, std::move(message));
   }
   TALOS_RT_CATCH_ALL {}
+}
+
+void setLastDiagnostic(talos_rt_context *context, std::string message) {
+  std::lock_guard<TalosContextMutex> lock(context->mutex);
+  setLastErrorUnlocked(context, std::move(message));
+  threadErrors.at(context).diagnostic = true;
 }
 
 void talos_rt_retain_controls_unlocked(talos_rt_context *context,
@@ -1804,7 +1811,9 @@ extern "C" void talos_rt_v1_scheduler_report_status(talos_rt_context *context,
         error != threadErrors.end() &&
         error->second.contextLifetime.lock() == context->errorLifetime &&
         !error->second.message.empty();
-    if (described)
+    if (described && error->second.diagnostic)
+      std::fprintf(stderr, "%s\n", error->second.message.c_str());
+    else if (described)
       std::fprintf(stderr, "error: %s (status %d)\n",
                    error->second.message.c_str(), status);
     else

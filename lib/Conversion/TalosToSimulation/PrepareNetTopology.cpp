@@ -963,6 +963,7 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
     runs.assign(split.begin(), split.end());
   };
 
+  uint64_t nextPassSwitchId = 0;
   for (auto connection : ports.connections) {
     StringRef internalPath = connection.getInternalPath().value_or(StringRef{});
     // The port is the variable it connects to.
@@ -1055,6 +1056,33 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
             {connection, low, {run.path, run.offset}, run.width});
         low += run.width;
       }
+    }
+    // A connection between nets carries the resolved strength, including
+    // changes of strength alone. Put a directed edge inside the load's path
+    // so its delay can change without adding a strong driver (32.3, 32.4.4).
+    if (interconnect && names && internalNet && actualNet && !isolated &&
+        lhs.size() == 1 && totalWidth(lhs) == totalWidth(rhs) &&
+        sim::getPackedWidth(lhs.front().descriptor.type) &&
+        llvm::all_of(rhs, [&](const NetRun &run) {
+          Type source = sim::getPackedScalarType(run.descriptor.type);
+          Type target = sim::getPackedScalarType(lhs.front().descriptor.type);
+          return source && target &&
+                 isa<sim::LogicType>(source) == isa<sim::LogicType>(target);
+        })) {
+      const NetRun &load = lhs.front();
+      uint64_t offset = load.offset;
+      for (const NetRun &run : rhs) {
+        uint64_t id = nextPassSwitchId++;
+        auto pass = sim::SimPassSwitchDeclOp::create(
+            builder, getSemanticLocation(connection), id,
+            scopes.lookup(connection), load.descriptor.id, offset,
+            run.descriptor.id, run.offset, run.width, false);
+        pass->setAttr("directed", builder.getBoolAttr(true));
+        names->terminals.push_back(
+            {{load.path, offset}, run.width, id + 1, true, connection});
+        offset += run.width;
+      }
+      continue;
     }
     if (internalNet && actualNet && !isolated && !interconnect) {
       if (totalWidth(lhs) != totalWidth(rhs)) {
@@ -1157,7 +1185,6 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
   // electrical topology, not two continuously evaluated feedback processes.
   // Preserve the terminal nets as distinct nodes so terminal-local strength
   // and driver introspection remain observable.
-  uint64_t nextPassSwitchId = 0;
   llvm::DenseMap<Operation *, SmallVector<Operation *>> passArrayMembers;
   for (Operation *unit : sourceUnits)
     if (isPassSwitch(unit))
@@ -1355,6 +1382,12 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
       if (invalidTerminal)
         continue;
     }
+    // A switch that cannot conduct contributes no competing source to
+    // an INTERCONNECT (28.8, 32.4.4). Its runtime control is unchanged.
+    bool canConduct = true;
+    if (names && controlled && !topologyMos && arrayMembers.empty())
+      if (auto enable = getConstantIndex(roots.back()))
+        canConduct = (*enable)[0] == name.getValue().ends_with("1");
     std::optional<uint64_t> controlGroup;
     if (sharedArrayControl)
       if (auto group = sharedArrayControlGroups.find(arrayParent);
@@ -1407,12 +1440,12 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
         names->terminals.push_back({{lhs.path, lhs.offset + lhsConsumed},
                                     width,
                                     control,
-                                    /*drives=*/true});
+                                    /*drives=*/canConduct});
         // A MOS switch has its output on the left.
         names->terminals.push_back({{rhs.path, rhs.offset + rhsConsumed},
                                     width,
                                     control,
-                                    /*drives=*/!topologyMos});
+                                    /*drives=*/canConduct && !topologyMos});
       }
       lhsConsumed += width;
       rhsConsumed += width;

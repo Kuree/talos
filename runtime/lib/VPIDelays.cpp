@@ -11,6 +11,7 @@
 #include "VPIShared.h"
 
 #include "ProcessShared.h"
+#include "SDFState.h"
 #include "VPIGateDelays.h"
 #include "VPIHandleToken.h"
 #include "VPITimingCheckAccess.h"
@@ -217,9 +218,21 @@ static void getModulePathDelays(__vpiHandle *path, p_vpi_delay destination) {
     return;
   }
   uint32_t flags = value.kindAndFlags;
+  // Only rows changed by a successful call supersede the frozen banks.
+  // A single authored path represents its first terminal pair, as at startup.
+  ContextTransaction transaction(state->context);
+  const auto &paths = state->context->proceduralSpecifyPaths;
+  const SDFState *sdf = paths ? paths->sdf.get() : nullptr;
+  uint64_t end = value.payloadSize;
+  uint32_t row = 0;
+  if (flags & pathTimingSDF) {
+    end -= 8;
+    row = detail::readU64LE(value.payload + end);
+  } else {
+    sdf = nullptr;
+  }
   bool hasMap = destination->mtm_flag && (flags & pathTimingCornerMap);
-  uint64_t map =
-      hasMap ? detail::readU64LE(value.payload + value.payloadSize - 8) : 0;
+  uint64_t map = hasMap ? detail::readU64LE(value.payload + end - 8) : 0;
 
   // IEEE 1800-2023 38.10: "For path delay objects, the no_of_delays value
   // shall be 1, 2, 3, 6, or 12", whatever count describes the path; only a
@@ -228,14 +241,38 @@ static void getModulePathDelays(__vpiHandle *path, p_vpi_delay destination) {
   // Table 30-2 order, the ones a description with that many values names, in
   // its order: a path described with that count reads back exactly, and any
   // other path reports those transitions rather than an error.
-  std::array<std::array<int64_t, 12>, 12> banks;
-  std::array<unsigned, 9> requested{};
-  unsigned loaded = 0;
+  using Bank = talos::sdf::AnnotatedTiming::Bank;
+  std::array<Bank, 9> banks;
   size_t storedCount = value.bitWidth / 64;
-  for (unsigned bank = 0; bank != bankCount; ++bank) {
-    bool invariant =
-        flags & (bank ? pathTimingPulseInvariant : pathTimingDelayInvariant);
-    for (unsigned phase = 0; phase != phaseCount; ++phase) {
+  for (unsigned phase = 0; phase != phaseCount; ++phase) {
+    const talos::sdf::AnnotatedTiming *live = nullptr;
+    if (sdf) {
+      const SDFCorner *corner = sdf;
+      if (destination->mtm_flag && sdf->alternatives[phase])
+        corner = sdf->alternatives[phase].get();
+      const auto &changes = corner->committed.paths;
+      if (auto found = changes.find(row); found != changes.end())
+        live = &found->second;
+    }
+    for (unsigned bank = 0; bank != bankCount; ++bank) {
+      Bank &transitions = banks[bank * phaseCount + phase];
+      if (live) {
+        const Bank &times = bank == 0   ? live->delays
+                            : bank == 1 ? live->reject
+                                        : live->error;
+        for (size_t i = 0; i != count; ++i) {
+          if (times[i] < 0) {
+            setError(state,
+                     "VPI module-path timing alternatives are unavailable",
+                     vpiNotice);
+            return;
+          }
+          transitions[i] = times[i] / sdf->table.precisionFs;
+        }
+        continue;
+      }
+      bool invariant =
+          flags & (bank ? pathTimingPulseInvariant : pathTimingDelayInvariant);
       unsigned index = pathTimingBankIndex(flags, bank);
       if (hasMap)
         index = pathTimingCornerIndex(map, bank, phase);
@@ -246,16 +283,11 @@ static void getModulePathDelays(__vpiHandle *path, p_vpi_delay destination) {
                  vpiNotice);
         return;
       }
-      requested[bank * phaseCount + phase] = index;
-      if (loaded & (1u << index))
-        continue;
       const uint8_t *encoded = value.payload + (storedCount * 8) * index;
-      std::array<int64_t, 12> ticks{};
+      Bank ticks{};
       for (size_t transition = 0; transition != storedCount; ++transition)
         ticks[transition] = detail::readU64LE(encoded + transition * 8);
-      auto &transitions = banks[index];
       transitions = talos::timing::expandPathDelays(ticks.data(), storedCount);
-      loaded |= 1u << index;
     }
   }
 
@@ -279,7 +311,7 @@ static void getModulePathDelays(__vpiHandle *path, p_vpi_delay destination) {
   s_vpi_time *result = destination->da;
   for (size_t transition = 0; transition != count; ++transition)
     for (size_t slot = 0; slot != bankCount * phaseCount; ++slot) {
-      uint64_t ticks = banks[requested[slot]][transition];
+      uint64_t ticks = banks[slot][transition];
       s_vpi_time time{};
       time.type = destination->time_type;
       if (time.type == vpiScaledRealTime)
@@ -416,6 +448,49 @@ boundDelayCells(const talos_rt_context *context, uint64_t kind,
   return std::make_pair(owner[2], owner[3]);
 }
 
+// A DEVICE record updates a gate's inertial driver. Read the same active
+// delays and their SDF alternatives through the gate handle (38.10).
+static SDFState *deviceState(talos_rt_context *context) {
+  const auto &paths = context->proceduralSpecifyPaths;
+  return paths && paths->sdf && !paths->sdf->gateByObject.empty()
+             ? paths->sdf.get()
+             : nullptr;
+}
+
+static std::optional<uint32_t> readDeviceDelays(__vpiHandle *handle,
+                                                VPITimingLimitBanks &limits) {
+  auto *sdf = deviceState(handle->owner->context);
+  if (!sdf)
+    return std::nullopt;
+  talos_rt_design_info_v1 info{};
+  if (!infoFor(handle, info))
+    return std::nullopt;
+  auto found = sdf->gateByObject.find(info.handle.id);
+  if (found == sdf->gateByObject.end())
+    return std::nullopt;
+  uint32_t row = found->second;
+  auto active = sdf->gates.find(sdf->table.gates[row].codeUnit);
+  if (active == sdf->gates.end())
+    return std::nullopt;
+  limits.available = 0;
+  for (unsigned phase = 0; phase != 3; ++phase) {
+    if (const auto &other = sdf->alternatives[phase]) {
+      const auto &gates = other->committed.gates;
+      auto change = gates.find(row);
+      if (change == gates.end())
+        continue;
+      for (unsigned slot = 0; slot != 3; ++slot)
+        limits.ticks[phase][slot] =
+            change->second[slot] / sdf->table.precisionFs;
+    } else {
+      limits.active = phase;
+      std::copy_n(active->second.begin(), 3, limits.ticks[phase].begin());
+    }
+    limits.available |= 1u << phase;
+  }
+  return row;
+}
+
 static void getBankedDelays(__vpiHandle *check, p_vpi_delay destination,
                             bool primitive) {
   using namespace talos::reflection;
@@ -450,9 +525,10 @@ static void getBankedDelays(__vpiHandle *check, p_vpi_delay destination,
     setError(state, "VPI delay metadata is unavailable", vpiNotice);
     return;
   }
+  ContextTransaction transaction(state->context);
   VPITimingLimitBanks changed;
-  bool overridden = false;
-  if (value.kindAndFlags & timingCheckWritePhaseMask) {
+  bool overridden = primitive && readDeviceDelays(check, changed).has_value();
+  if (!overridden && (value.kindAndFlags & timingCheckWritePhaseMask)) {
     if (primitive) {
       if (auto actor = talos_rt_cached_vpi_primitive_delay_actor(
               state->context, check->cursor)) {
@@ -656,6 +732,7 @@ extern "C" TALOS_VPI_EXPORT void vpi_put_delays(vpiHandle opaque,
     const bool overridden = found != overrides.end();
     auto next = overridden ? found->second
                            : originalTimingLimits(frozen, frozen.bitWidth / 64);
+    auto device = primitive ? readDeviceDelays(check, next) : std::nullopt;
     for (unsigned phase = 0; phase != phases && !error; ++phase) {
       unsigned bank = phases == 3 ? phase : next.active;
       if (source->append_flag && !(next.available & (1u << bank))) {
@@ -716,6 +793,28 @@ extern "C" TALOS_VPI_EXPORT void vpi_put_delays(vpiHandle opaque,
       // it was scheduled with. A timing check compares its next event with
       // the new limits. The context transaction serializes these stores with
       // every evaluation, so no code reads a partly published bank.
+      // A subsequent VPI write supersedes DEVICE. The next increment
+      // starts from the new banks.
+      if (device) {
+        auto &sdf = *deviceState(context);
+        auto &gate = sdf.table.gates[*device];
+        sdf.gates.erase(gate.codeUnit);
+        for (unsigned phase = 0; phase != 3; ++phase) {
+          if (!(next.available & (1u << phase)))
+            continue;
+          const auto &ticks = next.ticks[phase];
+          uint64_t fs = sdf.table.precisionFs;
+          if (auto &other = sdf.alternatives[phase]) {
+            auto &bank = other->committed.gates.at(*device);
+            for (unsigned i = 0; i != 3; ++i)
+              bank[i] = ticks[i] * fs;
+          } else {
+            gate.rise = ticks[0] * fs;
+            gate.fall = ticks[1] * fs;
+            gate.off = ticks[2] * fs;
+          }
+        }
+      }
       for (uint64_t slot = 0; cells && slot != cells->second; ++slot) {
         [[maybe_unused]] auto status = talos_rt_write_delay_cell(
             context, context->vpiDelayCellBits[cells->first + slot],

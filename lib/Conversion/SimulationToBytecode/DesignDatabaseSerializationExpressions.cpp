@@ -277,6 +277,10 @@ LogicalResult DesignDatabaseSerializer::freezeValuesAndBuildExpressions() {
           appendPlane(payload, APInt(64, uint64_t(tick)), 8);
       if (flags & pathTimingCornerMap)
         appendPlane(payload, APInt(64, cornerMap), 8);
+      if (auto row = anchor->getAttrOfType<IntegerAttr>("sdf_row")) {
+        flags |= pathTimingSDF;
+        appendPlane(payload, APInt(64, row.getUInt()), 8);
+      }
       auto value = internFrozenBytes(
           anchor, flags, timing.getDelays().size() * 64, payload, StringAttr{});
       if (!value)

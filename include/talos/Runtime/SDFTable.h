@@ -22,7 +22,7 @@
 namespace talos::sdf {
 
 struct Table {
-  static constexpr uint64_t version = 1;
+  static constexpr uint64_t version = 2;
   static constexpr uint32_t none = UINT32_MAX;
 
   struct Instance {
@@ -114,6 +114,25 @@ struct Table {
     }
   };
 
+  /// A load name, either a net in its owning module or a select of a
+  /// port. A net names load ports. A select names their timing rows.
+  struct Net {
+    uint32_t instance, port;
+    std::string name;
+    template <typename Visit> void fields(Visit &visit) {
+      visit(instance, port, name);
+    }
+  };
+  struct Selection {
+    uint32_t port;
+    std::string select;
+    /// The contiguous timing rows of this range, including both ends.
+    uint32_t first, last;
+    template <typename Visit> void fields(Visit &visit) {
+      visit(port, select, first, last);
+    }
+  };
+
   /// A record that delays a port; checkLoads looks at its source.
   struct Load {
     uint32_t port = 0;
@@ -133,8 +152,49 @@ struct Table {
     std::string factor;
     /// The compiler could read the file.
     bool knownFile = false;
+    /// Sorted rows of the loads named by this file in this scope.
+    std::vector<uint32_t> ports;
     template <typename Visit> void fields(Visit &visit) {
-      visit(scope, corner, sourceCorner, factor, knownFile);
+      visit(scope, corner, sourceCorner, factor, knownFile, ports);
+    }
+  };
+
+  /// The other two corners of a design with VPI path reads (38.10).
+  /// They share instance names, terminals and registrations with the active
+  /// corner. Only expressions and initial times may differ.
+  struct PathCorner {
+    std::vector<std::string> delays, pulse;
+    /// Delay, reject and error in fs at a common arity. UINT64_MAX is
+    /// an unavailable authored time.
+    std::vector<uint64_t> banks;
+    template <typename Visit> void fields(Visit &visit) {
+      visit(delays, pulse, banks);
+    }
+  };
+  struct Corner {
+    uint32_t phase = 0;
+    std::vector<PathCorner> paths;
+    std::vector<Specparam> specparams;
+    std::vector<Call> calls;
+    template <typename Visit> void fields(Visit &visit) {
+      visit(phase, paths, specparams, calls);
+    }
+  };
+
+  /// A primitive driving a module output. The code unit identifies its
+  /// inertial driver, if the gate already schedules its transitions.
+  struct Gate {
+    uint32_t instance;
+    std::string output;
+    bool turnOff;
+    uint64_t codeUnit = UINT64_MAX;
+    uint64_t rise = 0, fall = 0, off = 0;
+    /// Static VPI identity and the authored min:typ:max alternatives in fs.
+    uint64_t vpiObject = UINT64_MAX;
+    std::vector<uint64_t> corners;
+    template <typename Visit> void fields(Visit &visit) {
+      visit(instance, output, turnOff, codeUnit, rise, fall, off, vpiObject,
+            corners);
     }
   };
 
@@ -181,6 +241,10 @@ struct Table {
   std::vector<Load> loads;
   std::vector<Call> calls;
   std::vector<Check> checks;
+  std::vector<Gate> gates;
+  std::vector<Corner> corners;
+  std::vector<Net> nets;
+  std::vector<Selection> selections;
 
   std::string encode() const {
     Writer writer;
@@ -206,7 +270,7 @@ struct Table {
 private:
   template <typename Visit> void fields(Visit &visit) {
     visit(precisionFs, rejectPercent, errorPercent, instances, paths,
-          specparams, ports, loads, calls);
+          specparams, ports, loads, calls, corners, nets, selections, gates);
   }
 
   bool isValid() const {
@@ -235,9 +299,50 @@ private:
       if (row.port >= ports.size() ||
           (row.source != none && row.source >= ports.size()))
         return false;
-    for (const Call &row : calls)
+    for (const Call &row : calls) {
       if (!known(row.scope) || row.corner > 2 || row.sourceCorner > 2)
         return false;
+      for (uint32_t port : row.ports)
+        if (port >= ports.size())
+          return false;
+    }
+    for (const Gate &gate : gates)
+      if (!known(gate.instance) || gate.rise > INT64_MAX ||
+          gate.fall > INT64_MAX || gate.off > INT64_MAX ||
+          (!gate.corners.empty() && gate.corners.size() != 9))
+        return false;
+    for (const Net &net : nets)
+      if (!known(net.instance) || net.port >= ports.size())
+        return false;
+    for (const Selection &range : selections)
+      if (range.port >= ports.size() || range.first > range.last ||
+          range.last >= ports.size())
+        return false;
+    if (!corners.empty() &&
+        (corners.size() != 2 || corners[0].phase == corners[1].phase))
+      return false;
+    for (const Corner &corner : corners) {
+      if (corner.phase > 2 || corner.paths.size() != paths.size() ||
+          corner.specparams.size() != specparams.size() ||
+          corner.calls.size() != calls.size())
+        return false;
+      for (const PathCorner &path : corner.paths) {
+        size_t n = path.banks.size();
+        if ((n != 3 && n != 6 && n != 9 && n != 18 && n != 36) ||
+            path.delays.size() > 12 ||
+            (!path.pulse.empty() && path.pulse.size() != 2))
+          return false;
+        for (uint64_t time : path.banks)
+          if (time > INT64_MAX && time != UINT64_MAX)
+            return false;
+      }
+      for (const Call &site : corner.calls)
+        if (!known(site.scope) || site.corner > 2 || site.sourceCorner > 2)
+          return false;
+      for (const Specparam &param : corner.specparams)
+        if (!known(param.instance))
+          return false;
+    }
     return rejectPercent <= errorPercent && errorPercent <= 100;
   }
 

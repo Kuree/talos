@@ -2984,8 +2984,11 @@ LogicalResult SimPassSwitchDeclOp::verify() {
   if (auto directed = (*this)->getAttrOfType<BoolAttr>("directed");
       directed && directed.getValue()) {
     auto controlled = (*this)->getAttrOfType<BoolAttr>("controlled");
-    if (!controlled || !controlled.getValue())
-      return emitOpError("directed pass switch requires controlled = true");
+    auto resistive = (*this)->getAttrOfType<BoolAttr>("resistive");
+    if (resistive && resistive.getValue() &&
+        (!controlled || !controlled.getValue()))
+      return emitOpError(
+          "directed resistive pass switch requires controlled = true");
   }
   if (auto delayed = (*this)->getAttrOfType<BoolAttr>("delayed");
       delayed && delayed.getValue()) {

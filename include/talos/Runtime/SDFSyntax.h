@@ -168,8 +168,14 @@ private:
     }
     std::string value;
     while (peek() && !std::isspace(static_cast<unsigned char>(peek())) &&
-           peek() != '(' && peek() != ')')
+           peek() != '(' && peek() != ')') {
+      if (peek() == '/' && (peek(1) == '*' || peek(1) == '/'))
+        break;
+      // An escaped delimiter is part of the name (IEEE 1497 3.2.5).
+      if (peek() == '\\' && peek(1))
+        value.push_back(consume());
       value.push_back(consume());
+    }
     if (value.empty()) {
       error(startLine, startColumn, "expected SDF token");
       return std::nullopt;

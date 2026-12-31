@@ -14,9 +14,9 @@
 // CELLS-NEXT: 28 p=x
 // CELLS-NEXT: 32 p=0
 // CELLS-NEXT: done
-// PORT: error: port.sdf:3:{{[0-9]+}}: SDF file "port.sdf" delays port 'top.u.a', but the file could not be read when the design was compiled
+// PORT: port.sdf:3:{{[0-9]+}}: error: SDF delays port 'top.u.a', but the file could not be read when the design was compiled
 // PORT-NOT: done
-// WIRE: error: wire.sdf:3:{{[0-9]+}}: SDF file "wire.sdf" delays port 'top.v.a', but the file could not be read when the design was compiled
+// WIRE: wire.sdf:3:{{[0-9]+}}: error: SDF delays port 'top.v.a', but the file could not be read when the design was compiled
 // WIRE-NOT: done
 
 //--- design.sv

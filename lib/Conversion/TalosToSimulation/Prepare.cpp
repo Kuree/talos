@@ -410,6 +410,10 @@ void DesignPreparation::run() {
   if (hasFailed())
     return;
 
+  finishSDFTable();
+  if (hasFailed())
+    return;
+
   freezeFinalCaptures();
   if (hasFailed())
     return;

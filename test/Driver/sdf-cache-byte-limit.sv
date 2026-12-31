@@ -1,12 +1,9 @@
 // RUN: %split-file %s %t
-// RUN: cd %t && not %test-talos --test-max-sdf-cache-bytes=64 -emit-slang design.sv -o %t/design.mlir 2> %t/err
-// RUN: FileCheck %s < %t/err
-// RUN: test ! -e %t/design.mlir
+// RUN: cd %t && %test-talos --test-max-sdf-cache-bytes=64 -emit-slang design.sv -o - | FileCheck %s
 
-// Failed files remain charged to the deterministic Clause 32 static-input
-// budget, so distinct malformed files cannot evade the aggregate byte limit.
-// Two 32-byte files fill the lowered 64-byte budget.
-// CHECK-COUNT-1: error: the SDF files of the design are too large
+// The cache bounds retained files. The last file still sets the delay (32.6).
+// CHECK: slang.symbol.timing_path
+// CHECK-SAME: timing_delay_fs = array<i64: 3>
 
 //--- design.sv
 `timescale 1fs / 1fs
@@ -25,8 +22,14 @@ module sdf_aggregate_byte_resource;
   end
 endmodule
 //--- bytes-0.sdf
-)xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+(DELAYFILE (SDFVERSION "4.0") (TIMESCALE 1fs)
+  (CELL (CELLTYPE "sdf_resource_leaf") (INSTANCE)
+    (DELAY (ABSOLUTE (IOPATH source destination (1))))))
 //--- bytes-1.sdf
-)xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+(DELAYFILE (SDFVERSION "4.0") (TIMESCALE 1fs)
+  (CELL (CELLTYPE "sdf_resource_leaf") (INSTANCE)
+    (DELAY (ABSOLUTE (IOPATH source destination (2))))))
 //--- bytes-2.sdf
-)
+(DELAYFILE (SDFVERSION "4.0") (TIMESCALE 1fs)
+  (CELL (CELLTYPE "sdf_resource_leaf") (INSTANCE)
+    (DELAY (ABSOLUTE (IOPATH source destination (3))))))

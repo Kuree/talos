@@ -9,6 +9,7 @@
 #include <cctype>
 #include <charconv>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -399,7 +400,9 @@ public:
     return lines;
   }
 
-  static bool matches(Text source, const Expression &condition) {
+  template <typename Current>
+  static bool matches(Text source, const Expression &condition,
+                      Current current) {
     if (source.empty() || condition.empty())
       return false;
     for (const std::string &token : condition) {
@@ -408,11 +411,20 @@ public:
       Text line = source.substr(0, source.find('\n'));
       source.remove_prefix(std::min(line.size() + 1, source.size()));
       size_t tab = line.find('\t');
-      if (line.substr(0, tab) != token &&
-          (tab == Text::npos || line.substr(tab + 1) != token))
+      Text name = line.substr(0, tab);
+      if (name == token)
+        continue;
+      if (tab == Text::npos)
+        return false;
+      auto changed = current(name.substr(3));
+      if ((changed ? Text(*changed) : line.substr(tab + 1)) != token)
         return false;
     }
     return source.empty();
+  }
+  static bool matches(Text source, const Expression &condition) {
+    return matches(source, condition,
+                   [](Text) { return std::optional<std::string>(); });
   }
 };
 

@@ -76,7 +76,8 @@ void DesignPreparation::prepareInterconnectDelays() {
                      : sim::getPackedWidth(descriptor->second.type);
     // The delays, reject limits and error limits.
     ArrayRef<int64_t> values = timing.asArrayRef();
-    if (!width || values.size() != 36 ||
+    bool split = values.size() != 36;
+    if (!width || values.empty() || (split && values.size() % 39) ||
         llvm::any_of(values, [](int64_t value) { return value < 0; })) {
       emitError(getSemanticLocation(connection))
           << (width ? "the SDF data is damaged"
@@ -85,17 +86,45 @@ void DesignPreparation::prepareInterconnectDelays() {
       invalid = true;
       return;
     }
-    SimpleTimingPath path{connection, {}, {output->str(), *width, 0, *width, 0}};
-    llvm::append_range(path.delays, values.take_front(12));
-    llvm::append_range(path.pulseRejectLimits, values.slice(12, 12));
-    llvm::append_range(path.pulseErrorLimits, values.slice(24, 12));
-    if (auto row = connection->getAttrOfType<IntegerAttr>("sdf_row"))
-      path.sdfRow = row.getUInt();
-    if (auto global = sim::get<sim::metadata::PulseOnDetect>(module))
-      path.pulseOnDetect = global.getValue();
-    if (auto global = sim::get<sim::metadata::PulseShowCancelled>(module))
-      path.pulseShowCancelled = global.getValue();
-    simpleTimingPaths[*output].push_back(std::move(path));
+    uint64_t low = 0;
+    while (!values.empty()) {
+      uint64_t bits = *width;
+      std::optional<uint32_t> row;
+      if (split) {
+        // Each interval has its own row and the same three banks (32.4.4).
+        if (values[0] > UINT32_MAX || uint64_t(values[1]) != low ||
+            !values[2] || uint64_t(values[2]) > *width - low) {
+          emitError(getSemanticLocation(connection))
+              << "invalid SDF port range";
+          invalid = true;
+          return;
+        }
+        row = values[0];
+        bits = values[2];
+        values = values.drop_front(3);
+      } else if (auto id = connection->getAttrOfType<IntegerAttr>("sdf_row")) {
+        row = id.getUInt();
+      }
+      SimpleTimingPath path{};
+      path.declaration = connection;
+      path.output = {output->str(), *width, low, bits, low};
+      llvm::append_range(path.delays, values.take_front(12));
+      llvm::append_range(path.pulseRejectLimits, values.slice(12, 12));
+      llvm::append_range(path.pulseErrorLimits, values.slice(24, 12));
+      path.sdfRow = row;
+      if (auto global = sim::get<sim::metadata::PulseOnDetect>(module))
+        path.pulseOnDetect = global.getValue();
+      if (auto global = sim::get<sim::metadata::PulseShowCancelled>(module))
+        path.pulseShowCancelled = global.getValue();
+      simpleTimingPaths[*output].push_back(std::move(path));
+      low += bits;
+      values = values.drop_front(36);
+    }
+    if (low != *width) {
+      emitError(getSemanticLocation(connection))
+          << "incomplete SDF port ranges";
+      invalid = true;
+    }
   });
 }
 

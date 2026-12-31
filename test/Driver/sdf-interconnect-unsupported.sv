@@ -14,7 +14,7 @@
 // NESTED: error: {{(.*: )?}}SDF delays to two ports along one connection are not supported
 // NESTED-NOT: finished
 // INOUT: inout.sdf:3:{{[0-9]+}}: error: an SDF interconnect delay needs an input port of an integral type
-// LATE-INOUT: error: inout.sdf:3:{{[0-9]+}}: an SDF interconnect delay needs an input port of an integral type
+// LATE-INOUT: inout.sdf:3:{{[0-9]+}}: error: an SDF interconnect delay needs an input port of an integral type
 // LATE-INOUT-NOT: finished
 
 //--- design.sv

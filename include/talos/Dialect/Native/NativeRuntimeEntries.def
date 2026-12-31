@@ -1577,6 +1577,7 @@ TALOS_NATIVE_RUNTIME(EventSnapshotLinkAnchor,
                      talos_rt_v1_event_snapshot_link_anchor, SIG(V), None)
 TALOS_NATIVE_RUNTIME(RecursiveBitstreamLinkAnchor,
                      talos_rt_v1_recursive_bitstream_link_anchor, SIG(V), None)
+TALOS_NATIVE_RUNTIME(SDFLinkAnchor, talos_rt_v1_sdf_link_anchor, SIG(V), None)
 #endif
 
 TALOS_NATIVE_RUNTIME(MosAttachDelaySource, talos_rt_v1_mos_attach_delay_source,

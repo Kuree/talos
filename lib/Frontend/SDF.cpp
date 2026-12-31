@@ -736,6 +736,45 @@ importSDF(StringRef sourceName, StringRef contents, mlir::MLIRContext &context,
   return module;
 }
 
+std::shared_ptr<const sdf::RecordFile> SDFFileCache::read(const SDFCall &call) {
+  if (auto found = files.find(call.filename); found != files.end())
+    return found->second;
+  // Only the simulation reports errors in files of calls that run later.
+  auto fail = [&](const Twine &message) {
+    if (!call.late)
+      callDiagnostic(sources, *call.call, "error", message);
+    return std::shared_ptr<const sdf::RecordFile>();
+  };
+  auto buffer = MemoryBuffer::getFile(call.filename, /*IsText=*/true);
+  if (!buffer)
+    return fail("could not read SDF file '" + call.filename +
+                "': " + buffer.getError().message());
+  StringRef text = (*buffer)->getBuffer();
+  if (text.size() > limits.maxFileBytes)
+    return fail("SDF file exceeds the " +
+                sdf::syntax::formatByteLimit(limits.maxFileBytes) + " limit");
+  bool reported = false;
+  auto records = readRecords(text, limits.maxFileBytes,
+                             [&](sdf::Position at, std::string_view message) {
+                               if (!call.late && !reported)
+                                 printError(call.filename, at, message);
+                               reported = true;
+                             });
+  if (!records)
+    return {};
+  auto file = std::make_shared<const sdf::RecordFile>(std::move(*records));
+  if (files.size() < limits.maxCacheFiles &&
+      text.size() <= limits.maxCacheBytes - bytes) {
+    const uint64_t count = file->size();
+    if (count <= limits.maxCacheEntries - entries) {
+      files.try_emplace(call.filename, file);
+      bytes += text.size();
+      entries += count;
+    }
+  }
+  return file;
+}
+
 std::unique_ptr<SDFCalls>
 findSDFCalls(slang::ast::Compilation &compilation,
              const slang::SourceManager &sourceManager,
@@ -811,7 +850,8 @@ findSDFCalls(slang::ast::Compilation &compilation,
   // its calls at their procedural sites, including constant filenames.
   DenseSet<unsigned> runtimeGroups;
   for (auto [index, site] : llvm::enumerate(sites))
-    if (!site.startupBlock || !site.filename)
+    if (!site.startupBlock || !site.filename ||
+        unorderedCalls.contains(site.call))
       runtimeGroups.insert(scopeGroups.getLeaderValue(index));
   for (const slang::ast::InstanceSymbol *instance : inventory.instances) {
     const std::string path = instance->getHierarchicalPath();
@@ -821,59 +861,7 @@ findSDFCalls(slang::ast::Compilation &compilation,
       result->instances.push_back(instance);
   }
 
-  // Calls can name a file again. After an error it has no contents.
-  llvm::StringMap<std::shared_ptr<const sdf::RecordFile>> files;
-  uint64_t bytes = 0, entries = 0;
   bool invalid = false;
-  auto readFile = [&](const SDFCall &call) {
-    auto [found, inserted] = files.try_emplace(call.filename);
-    auto &file = found->second;
-    if (!inserted) {
-      invalid |= !file && !call.late;
-      return file;
-    }
-    // The runtime reports what is wrong with the file of a late call.
-    auto fail = [&](const Twine &message) {
-      if (call.late) {
-        files.erase(call.filename);
-      } else {
-        callDiagnostic(sourceManager, *call.call, "error", message);
-        invalid = true;
-      }
-      return std::shared_ptr<const sdf::RecordFile>();
-    };
-    if (files.size() > limits.maxCacheFiles)
-      return fail("the design has too many SDF files");
-    auto buffer = MemoryBuffer::getFile(call.filename, /*IsText=*/true);
-    if (!buffer)
-      return fail("could not read SDF file '" + call.filename +
-                  "': " + buffer.getError().message());
-    StringRef text = (*buffer)->getBuffer();
-    if (text.size() > limits.maxFileBytes)
-      return fail("SDF file exceeds the " +
-                  sdf::syntax::formatByteLimit(limits.maxFileBytes) + " limit");
-    if (text.size() > limits.maxCacheBytes - bytes)
-      return fail("the SDF files of the design are too large");
-    bytes += text.size();
-    auto records = readRecords(text, limits.maxFileBytes,
-                               [&](sdf::Position at, std::string_view message) {
-                                 if (!call.late)
-                                   printError(call.filename, at, message);
-                               });
-    if (!records) {
-      if (call.late)
-        files.erase(call.filename);
-      else
-        invalid = true;
-      return std::shared_ptr<const sdf::RecordFile>();
-    }
-    if (records->size() > limits.maxCacheEntries - entries)
-      return fail("the SDF files of the design have too many records");
-    entries += records->size();
-    file = std::make_shared<const sdf::RecordFile>(std::move(*records));
-    return file;
-  };
-
   SmallVector<const slang::ast::CallExpression *> ordered;
   for (const slang::ast::CallExpression *call : inventory.orderedStartupCalls)
     if (inventory.callOwner.contains(call))
@@ -904,20 +892,13 @@ findSDFCalls(slang::ast::Compilation &compilation,
     entry.scope = info.scope;
     entry.late =
         runtimeGroups.contains(scopeGroups.getLeaderValue(site->second));
-    if (!entry.late && unorderedCalls.contains(call)) {
-      fail("static $sdf_annotate cannot order calls across multiple initial "
-           "blocks with overlapping scopes");
-      continue;
-    }
     if (!readControls(entry, sourceManager,
                       compilation.getOptions().minTypMax)) {
       invalid = true;
       continue;
     }
-    if (info.filename) {
+    if (info.filename)
       entry.filename = *info.filename;
-      entry.file = readFile(entry);
-    }
     (entry.late ? late : result->calls).push_back(std::move(entry));
   }
   if (invalid)

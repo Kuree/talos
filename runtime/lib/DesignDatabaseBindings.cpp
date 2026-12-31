@@ -14,6 +14,11 @@ namespace {
 bool validPathTimingPayload(const uint8_t *payload, uint32_t flags,
                             uint64_t width, uint64_t size) {
   using namespace talos::reflection;
+  if (flags & pathTimingSDF) {
+    if (size < 8 || read64(payload + size - 8) > UINT32_MAX)
+      return false;
+    size -= 8;
+  }
   uint64_t count = width / 64;
   if (width % 64 || count > 12 || !talos::timing::isPathDelayCount(count))
     return false;

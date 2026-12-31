@@ -21,8 +21,6 @@
 #include "talos/Runtime/EvalNBAQueue.h"
 #include "talos/Runtime/ReadySet.h"
 #include "talos/Runtime/Runtime.h"
-#include "talos/Runtime/SDFLabel.h"
-#include "talos/Runtime/SDFTable.h"
 
 #include <algorithm>
 #include <array>
@@ -1572,13 +1570,7 @@ struct NetPathRoot {
   bool fourState = false;
 };
 
-/// What the calls of $sdf_annotate can change (IEEE 1800-2023 clause 32), with
-/// the pulse limits and ports that they have changed so far.
-struct SDFState {
-  talos::sdf::Table table;
-  /// The specparams that LABEL has changed, by row (32.4.3).
-  std::map<uint32_t, std::optional<talos::sdf::LabelValue>> specparams;
-};
+struct SDFState;
 
 struct ProceduralSpecifyPathState {
   // Null before the first call. A design has one table.
@@ -6530,6 +6522,8 @@ void latchSchedulerErrorUnlocked(talos_rt_context *context) noexcept;
 /// execute $finish themselves.
 void enterFinalPhaseUnlocked(talos_rt_context *context) noexcept;
 void setLastError(talos_rt_context *context, std::string message);
+/// A complete source diagnostic, including location and severity.
+void setLastDiagnostic(talos_rt_context *context, std::string message);
 void talos_rt_report_signal_diagnostics_unlocked(talos_rt_context *context);
 void talos_rt_release_native_schedule_plan(talos_rt_context *context) noexcept;
 void talos_rt_release_eval_nba_queues(talos_rt_context *context) noexcept;

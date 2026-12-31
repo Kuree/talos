@@ -81,7 +81,7 @@ public:
             {terminal.bits.low,
              {net->second, terminal.control, terminal.bits.low, 0,
               terminal.width},
-             /*origin=*/nullptr,
+             terminal.load,
              terminal.drives});
     }
     // The drivers come from a table without an order.
@@ -135,14 +135,14 @@ public:
     }
   }
 
-  /// Without `switches` only the drivers count.
-  void collect(StringRef output, StringRef scope, uint64_t width, bool switches,
-               SmallVectorImpl<NetPathSource> &sources) const {
+  /// For an input port, only the incoming connection precedes the delay.
+  void collect(StringRef output, StringRef scope, uint64_t width,
+               Operation *load, SmallVectorImpl<NetPathSource> &sources) const {
     SmallVector<Run> runs{{output, 0, 0, width}};
     follow(runs, scope,
            [&](const Driven &bits, uint64_t low, uint64_t outputLow,
                uint64_t width) {
-             if (bits.source.control && !switches)
+             if (load && bits.origin != load)
                return;
              NetPathSource &source = sources.emplace_back(bits.source);
              source.low = low;
@@ -233,7 +233,7 @@ void DesignPreparation::prepareDriverDelays() {
     }
   }
   if (simpleTimingPaths.empty())
-    return finishSDFTable();
+    return;
   PathSources sourcesOf(continuousDrivers, netNames, descriptors);
   SmallVector<StringRef> outputs;
   for (const auto &entry : simpleTimingPaths)
@@ -321,8 +321,8 @@ void DesignPreparation::prepareDriverDelays() {
         scope = (getHierarchyName(body) + ".").str();
       // An interconnect delay lies in front of the input port. The switches of
       // the module are behind it and read the delayed net (32.4.4).
-      bool load = isa<semantic::SVPortConnectionOp>(path.declaration);
-      sourcesOf.collect(output, scope, *width, /*switches=*/!load, sources);
+      auto load = dyn_cast<semantic::SVPortConnectionOp>(path.declaration);
+      sourcesOf.collect(output, scope, *width, load, sources);
       outputNets.push_back(destination.id);
       if (!scope.empty())
         moduleNumber = moduleNumbers.try_emplace(scope, moduleNumbers.size())
@@ -481,7 +481,6 @@ void DesignPreparation::prepareDriverDelays() {
     if (invalid)
       return abort();
   }
-  finishSDFTable();
   if (invalid)
     return;
   markDelayedNets(outputNets);
@@ -514,6 +513,25 @@ void DesignPreparation::finishSDFTable() {
     return abort();
   if (runtimeSDFCalls.empty())
     return;
+  // A delayed primitive schedules by code unit and output component.
+  // Record the unit after it has been assigned (28.16, Table 32-1).
+  if (!sdfTable->gates.empty())
+    for (const auto &unit : preparedUnits.units) {
+      if (!isa<semantic::SVPrimitiveInstanceSymbolOp>(unit.source))
+        continue;
+      auto row = unit.source->getAttrOfType<IntegerAttr>("sdf_row");
+      auto delays = unit.source->getAttrOfType<DenseI64ArrayAttr>("delay_fs");
+      if (!row || row.getUInt() >= sdfTable->gates.size() || !delays ||
+          delays.empty() || delays.size() > 3)
+        continue;
+      auto &gate = sdfTable->gates[row.getUInt()];
+      gate.codeUnit = unit.id;
+      auto [rise, fall, off] =
+          timing::expandGateDelays(delays.asArrayRef().data(), delays.size());
+      gate.rise = rise;
+      gate.fall = fall;
+      gate.off = off;
+    }
   sdfTable->loads.clear();
   sdfTable->precisionFs = designPrecisionFs;
   auto text = builder.getStringAttr(sdfTable->encode());

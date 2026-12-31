@@ -26,11 +26,11 @@ namespace talos::frontend {
 struct SDFResourceLimits {
   /// Bytes of one SDF file.
   uint64_t maxFileBytes = 64 * 1024 * 1024;
-  /// Bytes of all distinct annotation files, including ones that fail.
+  /// Bytes of input retained in the cache.
   uint64_t maxCacheBytes = 256 * 1024 * 1024;
-  /// Distinct annotation files.
+  /// Distinct cached annotation files.
   uint64_t maxCacheFiles = 256;
-  /// Parsed model entries of all distinct annotation files.
+  /// Parsed model entries in the cache.
   uint64_t maxCacheEntries = 1 << 20;
   /// Delay updates applied to matched timing paths.
   uint64_t maxMatchedUpdates = 1 << 20;

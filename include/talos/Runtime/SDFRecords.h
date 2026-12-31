@@ -197,11 +197,23 @@ inline std::optional<std::string> normalizeInstance(std::string_view path,
          ++end) {
       char value = path[end];
       if (value == '\\') {
-        if (++end == path.size())
+        if (indices != std::string_view::npos || ++end == path.size())
           return std::nullopt;
         value = path[end];
-      } else if (value == '[' && indices == std::string_view::npos) {
-        indices = end;
+      } else if (value == '[') {
+        if (indices == std::string_view::npos)
+          indices = end;
+        ++end;
+        if (end < path.size() && path[end] == '-')
+          ++end;
+        size_t first = end;
+        while (end < path.size() && path[end] >= '0' && path[end] <= '9')
+          ++end;
+        if (end == first || end == path.size() || path[end] != ']')
+          return std::nullopt;
+      } else if (indices != std::string_view::npos || value == '*' ||
+                 value == ']' || value == '/') {
+        return std::nullopt;
       }
       if (indices == std::string_view::npos)
         name.push_back(value);
@@ -337,10 +349,10 @@ private:
         return true;
       if (name == "VOLTAGE" || name == "TEMPERATURE") {
         header.value.emplace();
-        if (node.children.size() != 2)
+        if (node.children.size() < 2)
           malformed(name);
         else
-          readValue(node.children[1], *header.value, /*negative=*/true);
+          readNamedValue(node, *header.value, /*negative=*/true);
       } else if (!hasText()) {
         malformed(name);
       } else {
@@ -383,18 +395,35 @@ private:
     error(node, "malformed TIMESCALE header");
   }
 
-  bool readValue(const Node &node, RecordValue &value, bool negative) {
-    const Node *token = &node;
+  /// Header and LABEL values can follow their name without parentheses.
+  bool readNamedValue(const Node &entry, RecordValue &value, bool negative) {
+    if (entry.children.size() == 2)
+      return readValue(entry.children[1], value, negative);
+    return readValue(entry, value, negative, /*start=*/1);
+  }
+
+  bool readValue(const Node &node, RecordValue &value, bool negative,
+                 size_t start = 0) {
+    std::string joined;
+    Text text = node.text;
     if (node.kind == Node::Kind::List) {
       if (node.children.empty())
         return true;
-      token = &node.children.front();
-      if (node.children.size() > 1)
-        return error(node, "an SDF value must be one number or min:typ:max");
-    }
-    if (token->kind != Node::Kind::Atom)
+      // Whitespace and comments may separate members from colons but
+      // cannot join two numbers into one (IEEE 1497 3.2.3).
+      for (size_t i = start; i < node.children.size(); ++i) {
+        const Node &part = node.children[i];
+        if (part.kind != Node::Kind::Atom ||
+            (!joined.empty() && joined.back() != ':' && part.text[0] != ':'))
+          return error(node, "an SDF value must be one number or min:typ:max");
+        joined += part.text;
+      }
+      text = joined;
+    } else if (node.kind != Node::Kind::Atom) {
       return error(node, "an SDF value must be one number or min:typ:max");
-    Text text = token->text;
+    }
+    if (text == "::")
+      return error(node, "an SDF min:typ:max triple needs at least one value");
     std::array<Text, 3> parts{Text(), text, Text()};
     if (size_t first = text.find(':'); first != Text::npos) {
       size_t second = text.find(':', first + 1);
@@ -493,20 +522,33 @@ private:
   void readCell(const Node &node) {
     RecordCell cell;
     cell.at = {node.line, node.column};
-    for (const Node &member : node.children) {
-      if (isForm(member, "CELLTYPE") && member.children.size() == 2)
-        cell.type = member.children[1].text;
-      if (isForm(member, "INSTANCE") && member.children.size() == 2)
-        cell.instance = member.children[1].text;
-    }
-    if (cell.type.empty()) {
-      error(node, "CELL needs a CELLTYPE");
+    const auto &args = node.children;
+    if (args.size() < 2 || !isForm(args[1], "CELLTYPE") ||
+        args[1].children.size() != 2 ||
+        args[1].children[1].kind != Node::Kind::String ||
+        args[1].children[1].text.empty()) {
+      error(node, "SDF CELL needs a quoted CELLTYPE");
       return;
     }
-    cell.wildcard = cell.instance == "*";
-    if (cell.wildcard)
-      cell.instance.clear();
-    for (const Node &member : node.children) {
+    cell.type = args[1].children[1].text;
+    if (args.size() < 3 || !isForm(args[2], "INSTANCE")) {
+      error(node, "SDF CELL needs INSTANCE after CELLTYPE");
+      return;
+    }
+    const Node &instance = args[2];
+    if (instance.children.size() > 1) {
+      const Node &name = instance.children[1];
+      cell.wildcard = name.text == "*";
+      if (instance.children.size() != 2 || name.kind != Node::Kind::Atom ||
+          (!cell.wildcard && !normalizeInstance(name.text, file.separator()))) {
+        error(instance, "SDF INSTANCE needs one path, '*' or no argument");
+        return;
+      }
+      if (!cell.wildcard)
+        cell.instance = name.text;
+    }
+    for (size_t i = 3; i < args.size(); ++i) {
+      const Node &member = args[i];
       if (isForm(member, "DELAY"))
         readDelays(cell, member);
       else if (isForm(member, "TIMINGCHECK"))
@@ -514,6 +556,17 @@ private:
           readCheck(cell, member.children[i]);
       else if (isForm(member, "LABEL"))
         readLabels(cell, member);
+      else if (isForm(member, "INSTANCE") || isForm(member, "CELLTYPE"))
+        error(member,
+              "duplicate " + member.children.front().text + " in SDF CELL");
+      else if (!isForm(member, "TIMINGENV")) {
+        // TIMINGENV is unrelated to SystemVerilog timing (32.3).
+        if (member.children.empty())
+          error(member, "expected an SDF CELL section");
+        else
+          error(member, "unknown SDF CELL section '" +
+                            member.children.front().text.substr(0, 64) + "'");
+      }
     }
     file.cells.push_back(std::move(cell));
   }
@@ -623,7 +676,18 @@ private:
       }
       return;
     }
-    readDelayValues(node, args, ports + 1, record);
+    size_t first = ports + 1;
+    if (isForm(*item, "IOPATH")) {
+      // RETAIN precedes the propagation delays. Its values do not
+      // annotate a SystemVerilog path (Table 32-1).
+      while (first < args.size() && isForm(args[first], "RETAIN")) {
+        const Node &retain = args[first++];
+        Record ignored;
+        ignored.increment = increment;
+        readDelayValues(retain, retain.children, 1, ignored);
+      }
+    }
+    readDelayValues(node, args, first, record);
   }
 
   static bool isPercentage(const ExactDecimal &value) {
@@ -747,14 +811,14 @@ private:
       }
       for (size_t i = 1; i < mode.children.size(); ++i) {
         const Node &node = mode.children[i];
-        if (node.kind != Node::Kind::List || node.children.size() != 2 ||
+        if (node.kind != Node::Kind::List || node.children.size() < 2 ||
             node.children[0].kind != Node::Kind::Atom) {
           error(node, "an SDF LABEL entry needs a name and a value");
           continue;
         }
         Record &record = add(cell, node, Record::Kind::Label);
         record.increment = increment;
-        readValue(node.children[1], record.values.emplace_back(), increment);
+        readNamedValue(node, record.values.emplace_back(), increment);
       }
     }
   }

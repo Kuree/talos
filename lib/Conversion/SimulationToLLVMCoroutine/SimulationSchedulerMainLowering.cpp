@@ -669,6 +669,11 @@ makeSchedulerMain(ModuleOp module, const NativeStateLayout &stateLayout,
       needs(runtime::Features::DPIExportBytecode);
   bool requiresDPIImportBytecodeFeature =
       needs(runtime::Features::DPIImportBytecode);
+  if (needs(runtime::Features::SDF))
+    LLVM::CallOp::create(
+        builder, location, TypeRange{},
+        getNativeRuntimeCallee(context, NativeRuntimeEntry::SDFLinkAnchor),
+        ValueRange{});
   if (requiresEventSnapshotFeature)
     LLVM::CallOp::create(
         builder, location, TypeRange{},
@@ -1899,6 +1904,8 @@ makeSchedulerMain(ModuleOp module, const NativeStateLayout &stateLayout,
   if (useAOT && module.lookupSymbol<LLVM::GlobalOp>(stateSlowRootsName))
     declareNativeRuntime(module, NativeRuntimeEntry::NativeStateBindSlowRoots);
   declareNativeRuntime(module, NativeRuntimeEntry::SchedulerRunAot);
+  if (needs(runtime::Features::SDF))
+    declareNativeRuntime(module, NativeRuntimeEntry::SDFLinkAnchor);
   if (requiresEventSnapshotFeature)
     declareNativeRuntime(module, NativeRuntimeEntry::EventSnapshotLinkAnchor);
   if (needs(runtime::Features::SchedulerCohort))

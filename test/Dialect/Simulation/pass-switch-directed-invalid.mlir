@@ -45,7 +45,7 @@ module {
 
 module {
   simulation.design @uncontrolled_directed {
-    // expected-error @+1 {{directed pass switch requires controlled = true}}
-    simulation.net.pass.decl 0 in 0 0[0] to 1[0] width 1 reversed = false {directed = true}
+    // expected-error @+1 {{directed resistive pass switch requires controlled = true}}
+    simulation.net.pass.decl 0 in 0 0[0] to 1[0] width 1 reversed = false {directed = true, resistive = true}
   }
 }

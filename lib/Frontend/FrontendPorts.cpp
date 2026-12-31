@@ -341,6 +341,12 @@ bool SlangASTImporter::isPortCoercedToInOut(
   using slang::ast::ArgumentDirection;
   using slang::ast::ValueSymbol;
 
+  // The annotation table already queried the drivers of each output in
+  // scope. On a wide bus this can be a long list (23.3.3.1).
+  if (sdfDesign && port.direction == ArgumentDirection::Out)
+    if (auto coerced = sdfOutputCoercion(port))
+      return *coerced;
+
   SmallVector<const ValueSymbol *> endpoints;
   if (port.direction == ArgumentDirection::In) {
     if (port.internalSymbol &&

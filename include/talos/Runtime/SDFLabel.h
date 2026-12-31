@@ -39,7 +39,9 @@ namespace talos::sdf {
 /// A real, or an integer of `width` bits without x and z.
 class LabelValue {
 public:
-  static constexpr unsigned maxWidth = 1 << 16;
+  // The source integer type has a 24-bit width. Bound the expensive
+  // arithmetic operators separately from values and conversions.
+  static constexpr unsigned maxWidth = (1 << 24) - 1;
 
   static LabelValue makeReal(double value, bool isShort = false) {
     LabelValue result;
@@ -300,24 +302,24 @@ inline std::optional<LabelValue> applyLabel(const LabelValue &old,
     return std::isfinite(result.toReal()) ? std::optional(result)
                                           : std::nullopt;
   }
-  const unsigned width = old.width() + 128;
-  auto wide = [&](uint64_t value) {
-    return LabelValue::makeInteger({value}, width, true);
+  // Divide the increment first, then round the sum. At an exact half
+  // the sign of the sum decides which way is away from zero (6.12.1).
+  const bool negative = femtoseconds < 0;
+  const uint64_t magnitude =
+      negative ? uint64_t{0} - uint64_t(femtoseconds) : uint64_t(femtoseconds);
+  const unsigned width = std::max(66u, old.width() + 2);
+  auto signedTerm = [&](uint64_t amount) {
+    auto term = LabelValue::makeInteger({amount}, width, true);
+    return negative ? term.negate() : term;
   };
-  LabelValue sum = wide(static_cast<uint64_t>(femtoseconds));
-  if (femtoseconds < 0)
-    sum = wide(uint64_t{0} - static_cast<uint64_t>(femtoseconds)).negate();
+  auto sum = signedTerm(magnitude / unitFs);
   if (increment)
-    sum =
-        sum.add(old.resize(width, true, old.isSigned()).multiply(wide(unitFs)));
-  const bool negative = sum.isNegative();
-  auto [quotient, rest] =
-      (negative ? sum.negate() : sum).divideBits(wide(unitFs));
-  if (*rest.toUInt64() >= unitFs - unitFs / 2)
-    quotient = quotient.add(wide(1));
-  if (negative)
-    quotient = quotient.negate();
-  return quotient.resize(old.width(), old.isSigned(), false);
+    sum = sum.add(old.resize(width, true, old.isSigned()));
+  const uint64_t rest = magnitude % unitFs;
+  if (rest > unitFs - rest || (rest == unitFs - rest &&
+                               (!sum.isTrue() || sum.isNegative() == negative)))
+    sum = sum.add(signedTerm(1));
+  return sum.resize(old.width(), old.isSigned(), false);
 }
 
 class LabelExpression {
@@ -358,6 +360,9 @@ class LabelExpression {
     if (op == "<->")
       return truth(a.isTrue() == b.isTrue());
     const bool isReal = a.isReal() || b.isReal();
+    if (!isReal && (op == "**" || op == "*" || op == "/" || op == "%") &&
+        std::max(a.width(), b.width()) > (1u << 16))
+      return std::nullopt;
     if (op == "**" && !isReal)
       return power(a, b);
     if (op == "<<" || op == ">>" || op == ">>>") {

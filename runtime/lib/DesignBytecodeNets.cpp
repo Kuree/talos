@@ -2501,7 +2501,12 @@ private:
         uint8_t state = stateOf(device);
         if (state == 0 || device.source == without)
           continue;
-        uint8_t reduction = device.resistive ? 1 : 0;
+        // An unconditional directed connection is an input port (32.4.4).
+        // Even supply strength crosses it unchanged.
+        uint8_t reduction = device.directed && !device.controlled
+                                ? SwitchRoutes::sameNet
+                            : device.resistive ? 1
+                                               : 0;
         result.links.push_back({at, visit(device.source),
                                 state == 1 ? reduction : uint8_t{5},
                                 reduction});

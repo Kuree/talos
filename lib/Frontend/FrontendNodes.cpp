@@ -2170,7 +2170,7 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
         collectVPIReflection && primitive &&
         primitive->objectKind == uint32_t(reflection::VPIObjectKind::Gate);
     const slang::ast::TimingControl *delay = node.getDelay();
-    if ((delay || reflectDelay) &&
+    if ((delay || reflectDelay || sdfDesign) &&
         !addPropagationDelay(attrs, delay, node, reflectDelay) && delay) {
       slang::SourceRange range = getSourceRange(*delay);
       if (range.start().valid() && range.end().valid() &&

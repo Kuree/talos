@@ -9,17 +9,17 @@
 // A file that does not exist changes nothing and gives a warning (32.3). A
 // wrong file ends the simulation with the message of the compiler, because the
 // design would run with wrong delays.
-// MISSING: missing.sdf: warning: could not open SDF annotation input
+// MISSING: missing.sdf:1:1: warning: could not open SDF annotation input
 // MISSING-NEXT: first 14
 // MISSING-NEXT: second 22
 // MALFORMED: first 12
-// MALFORMED-NEXT: error: malformed.sdf:3:51: invalid SDF delay value (status 16)
+// MALFORMED-NEXT: malformed.sdf:3:51: error: invalid SDF delay value
 // MALFORMED-NOT: {{.}}
 // SYNTAX: first 12
-// SYNTAX-NEXT: error: syntax.sdf:1:1: unterminated SDF list (status 16)
+// SYNTAX-NEXT: syntax.sdf:1:1: error: unterminated SDF list
 // SYNTAX-NOT: {{.}}
 // LARGE: first 12
-// LARGE-NEXT: error: large.sdf:3:51: SDF INCREMENT makes the delay too large (status 16)
+// LARGE-NEXT: large.sdf:3:51: error: SDF INCREMENT makes the delay too large
 // LARGE-NOT: {{.}}
 // START: malformed.sdf:3:51: error: invalid SDF delay value
 // START-NOT: {{.}}

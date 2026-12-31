@@ -50,6 +50,7 @@ using AnnotatedCheck = std::array<std::optional<int64_t>, 4>;
 /// What annotation has changed, by the row of the table.
 struct AnnotationState {
   std::map<uint32_t, AnnotatedTiming> paths, ports;
+  std::map<uint32_t, AnnotatedTiming::Bank> gates;
   std::map<uint32_t, AnnotatedCheck> checks;
   std::map<uint32_t, std::optional<LabelValue>> specparams;
   std::vector<Table::Load> loads;
@@ -83,20 +84,108 @@ inline std::optional<int64_t> percentOfDelay(int64_t delay, unsigned percent,
                         precisionFs);
 }
 
+/// Names and dependencies depend on the design, never on the file. The
+/// table owns the strings and must outlive the index.
+struct AnnotationIndex {
+  explicit AnnotationIndex(const Table &table) : table(table) {
+    for (uint32_t i = 0; i != table.instances.size(); ++i) {
+      byPath.emplace(table.instances[i].path, i);
+      byType[table.instances[i].type].push_back(i);
+    }
+    auto list = [&](const auto &rows,
+                    std::vector<std::vector<uint32_t>> &lists) {
+      lists.resize(table.instances.size());
+      for (uint32_t i = 0; i != rows.size(); ++i)
+        lists[rows[i].instance].push_back(i);
+    };
+    list(table.paths, pathsOf);
+    list(table.specparams, specparamsOf);
+    list(table.ports, portsOf);
+    list(table.checks, checksOf);
+    if (!table.gates.empty())
+      list(table.gates, gatesOf);
+    for (const auto &net : table.nets)
+      nets[{net.instance, net.name}].push_back(net.port);
+    for (const auto &part : table.selections)
+      ranges[{part.port, part.select}] = &part;
+  }
+
+  /// The rows whose expressions name a specparam.
+  struct Users {
+    std::vector<uint32_t> specparams, paths, checks;
+  };
+
+  void findUsers() {
+    if (!users.empty())
+      return;
+    users.resize(table.specparams.size());
+    auto add = [&](const std::string &text, uint32_t row,
+                   std::vector<uint32_t> Users::*list) {
+      LabelExpression::forEachParameter(text, [&](uint32_t index) {
+        if (index >= users.size())
+          return;
+        auto &rows = users[index].*list;
+        if (rows.empty() || rows.back() != row)
+          rows.push_back(row);
+      });
+    };
+    for (uint32_t row = 0; row != table.specparams.size(); ++row)
+      add(table.specparams[row].initializer, row, &Users::specparams);
+    for (uint32_t row = 0; row != table.paths.size(); ++row) {
+      for (const std::string &text : table.paths[row].delays)
+        add(text, row, &Users::paths);
+      for (const std::string &text : table.paths[row].pulse)
+        add(text, row, &Users::paths);
+    }
+    for (uint32_t row = 0; row != table.checks.size(); ++row)
+      for (const std::string &text : table.checks[row].limits)
+        add(text, row, &Users::checks);
+  }
+
+  const Table &table;
+  std::unordered_map<std::string_view, uint32_t> byPath;
+  std::unordered_map<std::string_view, std::vector<uint32_t>> byType;
+  std::vector<std::vector<uint32_t>> pathsOf, specparamsOf, portsOf, checksOf,
+      gatesOf;
+  std::vector<Users> users;
+  using Key = std::pair<uint32_t, std::string_view>;
+  std::map<Key, std::vector<uint32_t>> nets;
+  std::map<Key, const Table::Selection *> ranges;
+};
+
+/// The reverse of Port::outer for checking only the chains touched by a call.
+struct LoadIndex {
+  explicit LoadIndex(const Table &table) {
+    for (uint32_t row = 0; row != table.ports.size(); ++row)
+      for (uint32_t outer : table.ports[row].outer)
+        inner[outer].push_back(row);
+  }
+  std::unordered_map<uint32_t, std::vector<uint32_t>> inner;
+};
+
 /// Reports loads that would get a wrong delay (32.4.4): `report` gets the
 /// severity, the position and the message.
-template <typename Report>
-void checkLoads(const Table &table, const std::vector<Table::Load> &loads,
+template <typename IsDelayed, typename Report>
+void checkLoads(const Table &table, const LoadIndex &index,
+                const std::vector<Table::Load> &loads, IsDelayed delayed,
                 Report report) {
   if (loads.empty())
     return;
   // The port and those of outer instances through which its signal comes.
-  auto chainOf = [&](uint32_t port) {
+  auto chainOf = [&](uint32_t port, bool inward = false) {
     std::vector<uint32_t> chain{port};
-    for (size_t i = 0; i != chain.size(); ++i)
-      for (uint32_t outer : table.ports[chain[i]].outer)
-        if (std::find(chain.begin(), chain.end(), outer) == chain.end())
-          chain.push_back(outer);
+    for (size_t i = 0; i != chain.size(); ++i) {
+      const auto *adjacent = &table.ports[chain[i]].outer;
+      if (inward) {
+        auto found = index.inner.find(chain[i]);
+        if (found == index.inner.end())
+          continue;
+        adjacent = &found->second;
+      }
+      for (uint32_t row : *adjacent)
+        if (std::find(chain.begin(), chain.end(), row) == chain.end())
+          chain.push_back(row);
+    }
     return chain;
   };
   for (const Table::Load &load : loads) {
@@ -121,24 +210,25 @@ void checkLoads(const Table &table, const std::vector<Table::Load> &loads,
              "load");
   }
   // Each delay counts from the source, which a chain of two delays can't do.
-  std::map<uint32_t, const Table::Load *> records;
-  for (const Table::Load &load : loads)
-    records[load.port] = &load;
-  for (uint32_t inner = 0; inner != table.ports.size(); ++inner) {
-    if (!table.ports[inner].delayed)
+  for (const Table::Load &load : loads) {
+    if (!delayed(load.port))
       continue;
-    for (uint32_t outer : chainOf(inner)) {
-      if (outer == inner || !table.ports[outer].delayed)
-        continue;
-      auto record = records.find(inner);
-      if (record == records.end())
-        record = records.find(outer);
-      if (record != records.end())
-        return report(AnnotationSeverity::Error, record->second->position,
-                      "SDF delays to two ports along one connection are not "
-                      "supported");
-    }
+    for (bool inward : {false, true})
+      for (uint32_t row : chainOf(load.port, inward))
+        if (row != load.port && delayed(row))
+          return report(AnnotationSeverity::Error, load.position,
+                        "SDF delays to two ports along one connection are not "
+                        "supported");
   }
+}
+
+template <typename Report>
+void checkLoads(const Table &table, const std::vector<Table::Load> &loads,
+                Report report) {
+  if (!loads.empty())
+    checkLoads(
+        table, LoadIndex(table), loads,
+        [&](uint32_t row) { return table.ports[row].delayed; }, report);
 }
 
 class Annotator {
@@ -153,10 +243,17 @@ public:
     virtual AnnotatedTiming pathTiming(uint32_t row) = 0;
     virtual AnnotatedTiming portTiming(uint32_t row) = 0;
     virtual AnnotatedCheck checkTimes(uint32_t row) = 0;
+    virtual std::optional<AnnotatedTiming::Bank> gateTiming(uint32_t) {
+      return std::nullopt;
+    }
   };
 
   struct Options {
     Table::Call call;
+    /// The runtime uses the site in the table without copying its ports.
+    const Table::Call *site = nullptr;
+    /// Values committed by earlier calls. This call writes only its changes.
+    const AnnotationState *previous = nullptr;
     std::string file;
     /// The call runs during simulation.
     bool late = false;
@@ -172,26 +269,13 @@ public:
     uint64_t updates = UINT64_MAX;
   };
 
-  Annotator(const Table &table, AnnotationState &state, Host &host,
+  Annotator(AnnotationIndex &index, AnnotationState &state, Host &host,
             Limits limits)
-      : table(table), state(state), host(host), limits(limits) {
-    for (uint32_t i = 0; i != table.instances.size(); ++i) {
-      byPath.emplace(table.instances[i].path, i);
-      byType[table.instances[i].type].push_back(i);
-    }
-    auto list = [&](const auto &rows,
-                    std::vector<std::vector<uint32_t>> &lists) {
-      lists.resize(table.instances.size());
-      for (uint32_t i = 0; i != rows.size(); ++i)
-        lists[rows[i].instance].push_back(i);
-    };
-    list(table.paths, pathsOf);
-    list(table.specparams, specparamsOf);
-    list(table.ports, portsOf);
-    list(table.checks, checksOf);
-  }
+      : table(index.table), index(index), state(state), host(host),
+        limits(limits) {}
 
   std::set<uint32_t> namedPorts;
+  std::map<uint32_t, std::set<std::string>> namedSelections;
 
   /// Applies the records in the order of the file (32.5). False after an
   /// error.
@@ -203,8 +287,8 @@ public:
     failed = false;
     if (!scaleFs)
       return invalid({}, "SDF annotation needs a TIMESCALE");
-    if (!options.call.factor.empty()) {
-      factor = parseDecimal(options.call.factor);
+    if (!site().factor.empty()) {
+      factor = parseDecimal(site().factor);
       if (!factor)
         return invalid({}, "invalid SDF scale factor");
     }
@@ -214,7 +298,7 @@ public:
       basename.remove_prefix(slash + 1);
     for (const RecordCell &cell : file.cells) {
       std::vector<uint32_t> instances = findCell(cell);
-      if (instances.empty() && !failed) {
+      if (instances.empty() && !failed && !cell.records.empty()) {
         logSkipped(cell.at, "CELL",
                    cell.instance.empty() ? cell.type : cell.instance);
         warn(cell.at, "this SDF CELL matches no instance");
@@ -244,6 +328,11 @@ public:
     if (auto found = state.specparams.find(row);
         found != state.specparams.end())
       return found->second;
+    if (call && call->previous) {
+      const auto &previous = call->previous->specparams;
+      if (auto found = previous.find(row); found != previous.end())
+        return found->second;
+    }
     return LabelExpression::evaluate(specparam.value, parameter);
   }
 
@@ -253,12 +342,27 @@ private:
   using Field = std::optional<int64_t>;
   using Fields = std::array<Field, 12>;
 
+  const Table::Call &site() const {
+    return call->site ? *call->site : call->call;
+  }
+
+  static std::string diagnostic(std::string text) {
+    if (text.size() > 200) {
+      text.resize(197);
+      text += "...";
+    }
+    for (char &ch : text)
+      if (ch == '\n' || ch == '\r')
+        ch = ' ';
+    return text;
+  }
+
   void warn(Position at, const std::string &message) {
-    host.report(AnnotationSeverity::Warning, at, message);
+    host.report(AnnotationSeverity::Warning, at, diagnostic(message));
   }
   bool invalid(Position at, const std::string &message) {
     failed = true;
-    host.report(AnnotationSeverity::Error, at, message);
+    host.report(AnnotationSeverity::Error, at, diagnostic(message));
     return false;
   }
 
@@ -278,7 +382,7 @@ private:
   }
 
   bool isInScope(const std::string &path) const {
-    const std::string &scope = table.instances[call->call.scope].path;
+    const std::string &scope = table.instances[site().scope].path;
     return path.compare(0, scope.size(), scope) == 0 &&
            (path.size() == scope.size() || path[scope.size()] == '.');
   }
@@ -287,7 +391,8 @@ private:
   std::vector<uint32_t> findCell(const RecordCell &cell) {
     std::vector<uint32_t> result;
     if (cell.wildcard) {
-      if (auto found = byType.find(cell.type); found != byType.end())
+      if (auto found = index.byType.find(cell.type);
+          found != index.byType.end())
         for (uint32_t instance : found->second) {
           if (!charge(cell.at))
             return {};
@@ -296,7 +401,7 @@ private:
         }
       return result;
     }
-    uint32_t instance = call->call.scope;
+    uint32_t instance = site().scope;
     if (!cell.instance.empty()) {
       auto relative = normalizeInstance(cell.instance, separator);
       if (!relative) {
@@ -304,11 +409,11 @@ private:
         return {};
       }
       auto found =
-          byPath.find(table.instances[instance].path + "." + *relative);
+          index.byPath.find(table.instances[instance].path + "." + *relative);
       // A path from the root is good if it stays inside the scope.
-      if (found == byPath.end() && isInScope(*relative))
-        found = byPath.find(*relative);
-      if (found == byPath.end())
+      if (found == index.byPath.end() && isInScope(*relative))
+        found = index.byPath.find(*relative);
+      if (found == index.byPath.end())
         return {};
       instance = found->second;
     }
@@ -354,7 +459,7 @@ private:
   /// The number of the selected corner with the scale factor of the call.
   bool select(Position at, const RecordValue &value,
               std::optional<ExactDecimal> &number) {
-    number = value.at(call->call.sourceCorner);
+    number = value.at(site().sourceCorner);
     if (!number || !factor)
       return true;
     if (!charge(at, decimalLimbCount(number->significand) *
@@ -377,6 +482,9 @@ private:
 
   void apply(const Record &record, const std::vector<uint32_t> &instances) {
     using Kind = Record::Kind;
+    // The inactive VPI corners only describe module paths (38.10).
+    if (call->late && call->partial && record.isLoad())
+      return;
     if (call->collectPorts && !record.isLoad())
       return;
     if (record.kind == Kind::Unsupported) {
@@ -398,11 +506,23 @@ private:
       for (const RecordValue &value : *source) {
         if (record.kind == Kind::PathPulsePercent)
           // The scale factor is for times.
-          target->push_back(value.at(call->call.sourceCorner));
+          target->push_back(value.at(site().sourceCorner));
         else if (!select(record.at, value, target->emplace_back()))
           return;
       }
-    bool matched = false;
+    // With no value at this corner the connection keeps its net and
+    // strength, even if a different corner specifies a delay (32.3).
+    if (record.isLoad()) {
+      auto absent = [](const auto &fields) {
+        return std::none_of(
+            fields.begin(), fields.end(),
+            [](const auto &field) { return field.has_value(); });
+      };
+      if (absent(values.values) && absent(values.reject) &&
+          absent(values.error))
+        return;
+    }
+    bool matched = false, terminalsMatched = false;
     for (uint32_t instance : instances) {
       if (record.isLoad())
         matched |= applyLoad(record, values, instance);
@@ -411,7 +531,7 @@ private:
       else if (record.kind == Kind::TimingCheck)
         matched |= applyCheck(record, values, instance);
       else
-        matched |= applyPath(record, values, instance);
+        matched |= applyPath(record, values, instance, terminalsMatched);
       if (failed)
         return;
     }
@@ -424,12 +544,14 @@ private:
       message += " '" + record.name + "' matches no specparam";
     else if (record.kind == Kind::TimingCheck)
       message = "SDF " + record.name + " matches no timing check";
+    else if (record.kind == Kind::Device)
+      message += (record.output ? " '" + spell(record.output) + "'" : "") +
+                 " matches no module path or supported primitive";
     else if (terminalsMatched && record.kind == Kind::Cond)
       message = "this SDF condition matches no module path from '" +
                 spell(record.input) + "' to '" + spell(record.output) + "'";
     else
       message += " matches no module path";
-    terminalsMatched = false;
     warn(record.at, message);
   }
 
@@ -447,25 +569,64 @@ private:
     return !port || (name == terminal.name && port->select == terminal.select);
   }
 
-  bool applyPath(const Record &record, const Values &values,
-                 uint32_t instance) {
+  // A LABEL can change a constant in the source condition between two
+  // records (32.4.3, 32.5). A name still matches its own spelling.
+  bool matchesGuard(uint32_t instance, const std::string &guard,
+                    const PathCondition::Expression &condition) {
+    return PathCondition::matches(
+        guard, condition,
+        [&](std::string_view name) -> std::optional<std::string> {
+          for (uint32_t row : index.specparamsOf[instance]) {
+            if (table.specparams[row].name != name)
+              continue;
+            auto value = specparamValue(row);
+            if (!value || value->isReal())
+              return std::nullopt;
+            std::string bits(value->width(), '0');
+            for (unsigned i = 0; i != value->width(); ++i)
+              if (value->bit(i))
+                bits[value->width() - 1 - i] = '1';
+            return PathCondition::constant(std::move(bits), value->isSigned());
+          }
+          return std::nullopt;
+        });
+  }
+
+  bool applyPath(const Record &record, const Values &values, uint32_t instance,
+                 bool &terminalsMatched) {
     using Kind = Record::Kind;
     const std::string input =
         record.input ? unescapeName(record.input->name) : std::string();
-    const std::string output =
+    std::string output =
         record.output ? unescapeName(record.output->name) : std::string();
+    bool whole = !record.output;
+    if (record.kind == Kind::Device && record.output) {
+      // DEVICE can name a submodule or one of its outputs (Table 32-1).
+      if (auto row = findPort(instance, *record.output)) {
+        instance = table.ports[*row].instance;
+        output = table.ports[*row].name;
+      } else if (auto path =
+                     normalizeInstance(record.output->name, separator)) {
+        auto child =
+            index.byPath.find(table.instances[instance].path + "." + *path);
+        if (child != index.byPath.end() && record.output->select.empty()) {
+          instance = child->second;
+          whole = true;
+        }
+      }
+    }
     const uint32_t edge = !record.input                               ? 0
                           : record.input->edge == RecordEdge::Posedge ? 1
                           : record.input->edge == RecordEdge::Negedge ? 2
                           : record.input->edge == RecordEdge::None    ? 0
                                                                       : 3;
     bool matched = false;
-    for (uint32_t row : pathsOf[instance]) {
+    for (uint32_t row : index.pathsOf[instance]) {
       if (!charge(record.at))
         return false;
       const Table::Path &path = table.paths[row];
       if (!names(record.input, input, path.input) ||
-          !names(record.output, output, path.output) ||
+          (!whole && !names(record.output, output, path.output)) ||
           (edge && edge != path.edge))
         continue;
       terminalsMatched = true;
@@ -474,7 +635,7 @@ private:
       if ((record.kind == Kind::CondElse && path.condition != 2) ||
           (record.kind == Kind::Cond &&
            (path.condition != 1 ||
-            !PathCondition::matches(path.guard, record.condition))))
+            !matchesGuard(instance, path.guard, record.condition))))
         continue;
       if (!chargeUpdate(record.at))
         return false;
@@ -489,13 +650,53 @@ private:
         return false;
       log(record, table.instances[instance].path, fields);
     }
+    if (!matched && record.kind == Kind::Device && !index.gatesOf.empty()) {
+      // Table 32-1 falls back to primitives only without a specify path.
+      for (uint32_t row : index.gatesOf[instance]) {
+        const Table::Gate &gate = table.gates[row];
+        if (!whole && (gate.output != output || !record.output->select.empty()))
+          continue;
+        matched = true;
+        if (!chargeUpdate(record.at))
+          return false;
+        auto found = state.gates.find(row);
+        if (found == state.gates.end()) {
+          auto original = host.gateTiming(row);
+          if (!original) {
+            warn(record.at, "SDF DEVICE cannot change the delay of the "
+                            "primitive driving '" +
+                                gate.output + "'");
+            continue;
+          }
+          found = state.gates.emplace(row, *original).first;
+        }
+        // Only the first three values count for a gate (28.16, 32.8).
+        Fields times;
+        const size_t count =
+            std::min<size_t>(gate.turnOff ? 3 : 2, values.values.size());
+        for (size_t i = 0; i != count; ++i)
+          if (!round(record.at, values.values[i], instance, times[i]))
+            return false;
+        if (count == 1)
+          times[1] = times[0];
+        if (gate.turnOff && count < 3 && times[0] && times[1])
+          times[2] = std::min(*times[0], *times[1]);
+        if (!update(record, found->second, times))
+          return false;
+        if (!gate.turnOff)
+          found->second[2] = std::min(found->second[0], found->second[1]);
+        std::vector<AnnotationLogField> fields;
+        addLogFields(fields, "value", times, count);
+        log(record, table.instances[instance].path + "." + gate.output, fields);
+      }
+    }
     return matched;
   }
 
   /// The twelve values of 1, 2, 3, 6 or 12. A missing value makes each one that
   /// depends on it missing, and so does an `unknown` one, unless the values are
   /// increments: -1 fs is a valid increment.
-  static Bank expand(const Fields &values, size_t count, bool increments) {
+  static Fields expand(const Fields &values, size_t count, bool increments) {
     auto pick = [increments](bool larger) {
       return [larger, increments](Field a, Field b) -> Field {
         if (!a || !b)
@@ -505,12 +706,8 @@ private:
         return larger ? std::max(*a, *b) : std::min(*a, *b);
       };
     };
-    auto fields =
-        timing::expandPathDelays(values.data(), count, pick(false), pick(true));
-    Bank bank;
-    for (size_t i = 0; i != bank.size(); ++i)
-      bank[i] = fields[i].value_or(missing);
-    return bank;
+    return timing::expandPathDelays(values.data(), count, pick(false),
+                                    pick(true));
   }
 
   /// The delays and limits of `record` in `timing` (32.5 to 32.7).
@@ -544,11 +741,10 @@ private:
                : i == 0 ? "reject"
                         : "error",
                percent ? i : 0,
-               percent
-                   ? record.values[i].spellings[record.values[i].triple
-                                                    ? call->call.sourceCorner
-                                                    : 1]
-                   : std::to_string(*ticks) + "fs"});
+               percent ? record.values[i].spellings[record.values[i].triple
+                                                        ? site().sourceCorner
+                                                        : 1]
+                       : std::to_string(*ticks) + "fs"});
       }
       return checkLimits(record, timing);
     }
@@ -596,27 +792,27 @@ private:
     return roundDelay(product, 1, precisionFs).value_or(unknown);
   }
 
-  bool update(const Record &record, Bank &bank, const Bank &values,
+  bool update(const Record &record, Bank &bank, const Fields &values,
               uint32_t *limitBits = nullptr, unsigned shift = 0) {
     for (size_t i = 0; i != bank.size(); ++i) {
-      if (values[i] == missing)
+      if (!values[i])
         continue;
       if (limitBits)
         *limitBits |= 1u << (shift + i);
       if (!record.increment) {
-        bank[i] = values[i];
+        bank[i] = *values[i];
         continue;
       }
       if (bank[i] == unknown)
         continue;
-      if (values[i] > INT64_MAX - bank[i]) {
+      if (*values[i] > INT64_MAX - bank[i]) {
         if (!call->partial)
           return invalid(record.at, "SDF INCREMENT makes the delay too large");
         bank[i] = unknown;
         continue;
       }
       // A negative delay is 0 (30.5.1).
-      bank[i] = values[i] < -bank[i] ? 0 : bank[i] + values[i];
+      bank[i] = *values[i] < -bank[i] ? 0 : bank[i] + *values[i];
     }
     return true;
   }
@@ -630,8 +826,9 @@ private:
     return true;
   }
 
-  /// A port that a load record names from the scope of the CELL (32.4.4).
-  std::optional<uint32_t> findPort(uint32_t instance, const RecordPort &name) {
+  /// Resolve hierarchy before looking up a port or net (32.4.4).
+  std::optional<std::string> localName(uint32_t &instance,
+                                       const RecordPort &name) {
     std::string_view text = name.name;
     size_t split = std::string_view::npos;
     for (size_t i = 0; i < text.size(); ++i) {
@@ -645,18 +842,22 @@ private:
       if (!relative || relative->empty())
         return std::nullopt;
       auto found =
-          byPath.find(table.instances[instance].path + "." + *relative);
-      if (found == byPath.end())
+          index.byPath.find(table.instances[instance].path + "." + *relative);
+      if (found == index.byPath.end())
         return std::nullopt;
       instance = found->second;
       text.remove_prefix(split + 1);
     }
-    const std::string port = unescapeName(text);
-    if (name.select.empty())
-      for (uint32_t row : portsOf[instance]) {
+    return unescapeName(text);
+  }
+
+  std::optional<uint32_t> findPort(uint32_t instance, const RecordPort &name) {
+    auto port = localName(instance, name);
+    if (port)
+      for (uint32_t row : index.portsOf[instance]) {
         if (!charge({}))
           return std::nullopt;
-        if (table.ports[row].name == port)
+        if (table.ports[row].name == *port)
           return row;
       }
     return std::nullopt;
@@ -665,6 +866,25 @@ private:
   bool applyLoad(const Record &record, const Values &values,
                  uint32_t instance) {
     auto row = findPort(instance, *record.output);
+    if (!row && record.kind == Record::Kind::NetDelay) {
+      auto name = localName(instance, *record.output);
+      if (name) {
+        auto loads = index.nets.find({instance, *name});
+        if (loads != index.nets.end()) {
+          for (uint32_t port : loads->second) {
+            if (failed || !charge(record.at))
+              return false;
+            applyPort(record, values, instance, port);
+          }
+          return !failed;
+        }
+      }
+    }
+    return applyPort(record, values, instance, row);
+  }
+
+  bool applyPort(const Record &record, const Values &values, uint32_t instance,
+                 std::optional<uint32_t> row) {
     if (failed)
       return false;
     auto skip = [&](const std::string &message) {
@@ -683,19 +903,34 @@ private:
     if (!port.supported)
       return invalid(record.at, "an SDF interconnect delay needs an input port "
                                 "of an integral type");
+    const std::string &select = record.output->select;
+    auto range = index.ranges.find({*row, select});
+    uint32_t first = *row, last = *row;
+    if (range != index.ranges.end()) {
+      first = range->second->first;
+      last = range->second->last;
+    }
     if (call->collectPorts) {
       namedPorts.insert(*row);
+      if (!select.empty())
+        namedSelections[*row].insert(select);
+      for (uint32_t part = first; part <= last; ++part)
+        namedPorts.insert(part);
       return true;
     }
-    if (call->late && !port.separate)
-      return invalid(record.at,
-                     "SDF file \"" + call->file + "\" delays port '" +
-                         owner.path + "." + port.name + "', but the file " +
-                         (call->call.knownFile ? "had other contents"
-                                               : "could not be read") +
-                         " when the design was compiled");
-    if (!chargeUpdate(record.at))
-      return false;
+    auto planned = [&](uint32_t part) {
+      return std::binary_search(site().ports.begin(), site().ports.end(), part);
+    };
+    if (call->late && (!site().knownFile || !port.separate || !planned(*row) ||
+                       !planned(first) || !planned(last)))
+      return invalid(record.at, "SDF delays port '" + owner.path + "." +
+                                    port.name + "', but the file " +
+                                    (site().knownFile ? "had other contents"
+                                                      : "could not be read") +
+                                    " when the design was compiled");
+    if (!select.empty() && range == index.ranges.end())
+      return skip("SDF " + record.name + " cannot apply port select '" +
+                  spell(record.output) + "'");
     Table::Load load;
     load.port = *row;
     load.position = call->file + ":" + std::to_string(record.at.line) + ":" +
@@ -712,13 +947,18 @@ private:
                             spell(record.input) + "'");
     }
     state.loads.push_back(std::move(load));
-    auto found = state.ports.find(*row);
-    if (found == state.ports.end())
-      found = state.ports.emplace(*row, host.portTiming(*row)).first;
     std::vector<AnnotationLogField> fields;
-    if (!setTiming(record, values, port.instance, found->second, fields))
-      return false;
-    log(record, owner.path + "." + port.name, fields);
+    for (uint32_t part = first; part <= last; ++part) {
+      if (!chargeUpdate(record.at))
+        return false;
+      auto found = state.ports.find(part);
+      if (found == state.ports.end())
+        found = state.ports.emplace(part, host.portTiming(part)).first;
+      fields.clear();
+      if (!setTiming(record, values, port.instance, found->second, fields))
+        return false;
+    }
+    log(record, owner.path + "." + port.name + select, fields);
     return true;
   }
 
@@ -807,7 +1047,7 @@ private:
                   uint32_t instance) {
     const RecordCheck &source = *record.check;
     bool matched = false;
-    for (uint32_t row : checksOf[instance]) {
+    for (uint32_t row : index.checksOf[instance]) {
       if (!charge(record.at))
         return false;
       const Table::Check &check = table.checks[row];
@@ -859,43 +1099,11 @@ private:
     return found->second;
   }
 
-  /// The rows whose expressions name a specparam.
-  struct Users {
-    std::vector<uint32_t> specparams, paths, checks;
-  };
-
-  void findUsers() {
-    if (!users.empty())
-      return;
-    users.resize(table.specparams.size());
-    auto add = [&](const std::string &text, uint32_t row,
-                   std::vector<uint32_t> Users::*list) {
-      LabelExpression::forEachParameter(text, [&](uint32_t index) {
-        if (index >= users.size())
-          return;
-        auto &rows = users[index].*list;
-        if (rows.empty() || rows.back() != row)
-          rows.push_back(row);
-      });
-    };
-    for (uint32_t row = 0; row != table.specparams.size(); ++row)
-      add(table.specparams[row].initializer, row, &Users::specparams);
-    for (uint32_t row = 0; row != table.paths.size(); ++row) {
-      for (const std::string &text : table.paths[row].delays)
-        add(text, row, &Users::paths);
-      for (const std::string &text : table.paths[row].pulse)
-        add(text, row, &Users::paths);
-    }
-    for (uint32_t row = 0; row != table.checks.size(); ++row)
-      for (const std::string &text : table.checks[row].limits)
-        add(text, row, &Users::checks);
-  }
-
   bool applyLabel(const Record &record, const Values &values,
                   uint32_t instance) {
     const std::string name = unescapeName(record.name);
     bool matched = false;
-    for (uint32_t row : specparamsOf[instance]) {
+    for (uint32_t row : index.specparamsOf[instance]) {
       if (!charge(record.at))
         return false;
       if (table.specparams[row].name != name)
@@ -934,7 +1142,7 @@ private:
                               record.increment);
     if (!value && !noValue("specparam '" + specparam.name + "'"))
       return false;
-    findUsers();
+    index.findUsers();
     // An initializer that names a changed specparam has a new value, also after
     // a LABEL of its own.
     std::set<uint32_t> changed;
@@ -951,21 +1159,23 @@ private:
                                       table.specparams[next].name +
                                       "' during simulation: it is used outside "
                                       "of module path delays");
-      const auto &list = users[next].specparams;
+      const auto &list = index.users[next].specparams;
       pending.insert(pending.end(), list.begin(), list.end());
     }
     stale = changed;
     stale.erase(row);
     state.specparams[row] = std::move(value);
     std::set<uint32_t> paths, checks;
-    for (uint32_t index : changed) {
+    for (uint32_t parameter : changed) {
       // At the start any part of the design can read a specparam. Later only
       // path delays do, which updatePath computes.
-      if (!specparamValue(index) && !call->late &&
-          !noValue("specparam '" + table.specparams[index].name + "'"))
+      if (!specparamValue(parameter) && !call->late &&
+          !noValue("specparam '" + table.specparams[parameter].name + "'"))
         return false;
-      paths.insert(users[index].paths.begin(), users[index].paths.end());
-      checks.insert(users[index].checks.begin(), users[index].checks.end());
+      paths.insert(index.users[parameter].paths.begin(),
+                   index.users[parameter].paths.end());
+      checks.insert(index.users[parameter].checks.begin(),
+                    index.users[parameter].checks.end());
     }
     for (uint32_t path : paths)
       if (!charge(record.at) ||
@@ -1018,19 +1228,19 @@ private:
       auto either = [](bool a, bool b) { return a || b; };
       const auto mask =
           timing::expandPathDelays(given.data(), count, either, either);
-      const Bank delays = expand(values, count, /*increments=*/false);
+      const Fields delays = expand(values, count, /*increments=*/false);
       for (size_t i = 0; i != mask.size(); ++i) {
         if (!mask[i])
           continue;
-        timing.delays[i] = delays[i];
+        timing.delays[i] = *delays[i];
         // The default limits follow the delay (30.7.2).
         if (!path.ownPulse && !(timing.limits & (1u << i)))
           timing.reject[i] =
-              percentOfDelay(delays[i], table.rejectPercent, precisionFs)
+              percentOfDelay(*delays[i], table.rejectPercent, precisionFs)
                   .value_or(unknown);
         if (!path.ownPulse && !(timing.limits & (1u << (12 + i))))
           timing.error[i] =
-              percentOfDelay(delays[i], table.errorPercent, precisionFs)
+              percentOfDelay(*delays[i], table.errorPercent, precisionFs)
                   .value_or(unknown);
       }
     }
@@ -1063,18 +1273,11 @@ private:
     return known;
   }
 
-  /// A field without a value in the file. No time has this value: each is a
-  /// multiple of 1 fs that fits the simulation time.
-  static constexpr int64_t missing = INT64_MIN;
-
   const Table &table;
+  AnnotationIndex &index;
   AnnotationState &state;
   Host &host;
   Limits limits;
-  std::unordered_map<std::string, uint32_t> byPath;
-  std::unordered_map<std::string, std::vector<uint32_t>> byType;
-  std::vector<std::vector<uint32_t>> pathsOf, specparamsOf, portsOf, checksOf;
-  std::vector<Users> users;
   /// Specparams that have to be computed from their initializers again.
   std::set<uint32_t> stale;
 
@@ -1084,7 +1287,6 @@ private:
   uint64_t scaleFs = 0;
   char separator = '/';
   bool failed = false;
-  bool terminalsMatched = false;
 };
 
 } // namespace talos::sdf

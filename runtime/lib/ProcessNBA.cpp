@@ -17,6 +17,7 @@
 #include "ProcessSignals.h"
 #include "ProcessValidation.h"
 #include "RuntimeInternal.h"
+#include "SDFState.h"
 #include "SignalSemantics.h"
 #include "WakeupCheck.h"
 #include "talos/Runtime/ClockKernelReadySet.h"
@@ -2335,6 +2336,19 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_continuous_update(
   TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_ARGUMENT; }
 }
 
+// DEVICE changes the next scheduling decision. Pending inertial events
+// retain their deadlines (28.16, 32.5).
+static void getDeviceDelays(talos_rt_context *context, uint64_t codeUnit,
+                            uint64_t &rise, uint64_t &fall, uint64_t &off) {
+  const auto &paths = context->proceduralSpecifyPaths;
+  if (!paths || !paths->sdf || context->saifReferenceModel)
+    return;
+  const auto &gates = paths->sdf->gates;
+  if (auto found = gates.find(codeUnit); found != gates.end())
+    std::tie(rise, fall, off) =
+        std::tuple(found->second[0], found->second[1], found->second[2]);
+}
+
 extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_driver(
     talos_rt_context *context, uint8_t *valuePlane, uint8_t *unknownPlane,
     uint64_t planeBitCount, uint64_t bitOffset, uint64_t bitWidth,
@@ -2355,6 +2369,7 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_driver(
     if (!validInertialStatePlanesUnlocked(context, valuePlane, unknownPlane,
                                           planeBitCount))
       return TALOS_RT_INVALID_HANDLE;
+    getDeviceDelays(context, codeUnit, riseDelay, fallDelay, turnoffDelay);
     InertialDriverSite site{codeUnit, component};
     auto cancelPending = [&] {
       context->scheduledNBAs.erase(
@@ -2781,7 +2796,10 @@ selectProceduralPath(talos_rt_context *context,
   if (dest.rules.front().inputs.empty()) {
     if (context->saifReferenceModel)
       return std::nullopt;
-    return timing(dest.rules.front(), context->schedulerTime);
+    auto first = dest.firstBitRule[bit];
+    if (first == dest.firstBitRule[bit + 1])
+      return std::nullopt;
+    return timing(dest.rules[dest.bitRules[first]], context->schedulerTime);
   }
   uint64_t latest = 0;
   bool hasFallback = false;
@@ -3386,6 +3404,7 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_driver_strength_pair(
     if (!validInertialStatePlanesUnlocked(context, valuePlane, unknownPlane,
                                           planeBitCount))
       return TALOS_RT_INVALID_HANDLE;
+    getDeviceDelays(context, codeUnit, riseDelay, fallDelay, turnoffDelay);
     InertialDriverSite site{codeUnit, component};
     auto cancelPending = [&] {
       if (context->saif && !context->saifReferenceModel)

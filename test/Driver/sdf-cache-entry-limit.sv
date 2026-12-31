@@ -1,13 +1,9 @@
 // RUN: %split-file %s %t
-// RUN: cd %t && not %test-talos --test-max-sdf-cache-entries=8 -emit-slang design.sv -o %t/design.mlir 2> %t/err
-// RUN: FileCheck %s < %t/err
-// RUN: test ! -e %t/design.mlir
+// RUN: cd %t && %test-talos --test-max-sdf-cache-entries=8 -emit-slang design.sv -o - | FileCheck %s
 
-// Parsed files are charged by compact model entries as well as source bytes;
-// IEEE 1800-2017 Clause 32 does not permit annotation text to create
-// unbounded compiler-resident state. Each file holds six entries (three
-// IOPATH records and their delay fields) against a lowered limit of eight.
-// CHECK-COUNT-1: error: the SDF files of the design have too many records
+// The cache bounds retained files. The last file still sets the delay (32.6).
+// CHECK: slang.symbol.timing_path
+// CHECK-SAME: timing_delay_fs = array<i64: 3>
 
 //--- design.sv
 `timescale 1fs / 1fs
@@ -29,7 +25,7 @@ endmodule
   (SDFVERSION "4.0")
   (TIMESCALE 1fs)
   (CELL
-    (CELLTYPE "does_not_match")
+    (CELLTYPE "sdf_resource_leaf")
     (INSTANCE)
     (DELAY (ABSOLUTE
       (IOPATH source destination (1))
@@ -41,10 +37,10 @@ endmodule
   (SDFVERSION "4.0")
   (TIMESCALE 1fs)
   (CELL
-    (CELLTYPE "does_not_match")
+    (CELLTYPE "sdf_resource_leaf")
     (INSTANCE)
     (DELAY (ABSOLUTE
       (IOPATH source destination (1))
       (IOPATH source destination (1))
-      (IOPATH source destination (1))
+      (IOPATH source destination (3))
     ))))

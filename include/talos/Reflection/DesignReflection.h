@@ -302,10 +302,12 @@ inline constexpr uint32_t pathTimingPulseInvariant = UINT32_C(1) << 11;
 // Optional additional banks are followed by a 64-bit map. Each of the nine
 // low nibbles selects a bank, in delay/reject/error then min/typ/max order.
 inline constexpr uint32_t pathTimingCornerMap = UINT32_C(1) << 12;
+// With runtime annotation, the last word is the SDF row of the path.
+inline constexpr uint32_t pathTimingSDF = UINT32_C(1) << 13;
 inline constexpr unsigned pathTimingMissingCorner = 15;
 inline constexpr uint32_t pathTimingFlags =
     pathTimingReject | pathTimingError | pathTimingDelayInvariant |
-    pathTimingPulseInvariant | pathTimingCornerMap;
+    pathTimingPulseInvariant | pathTimingCornerMap | pathTimingSDF;
 inline constexpr bool isVPIPathTiming(uint32_t kindAndFlags) {
   return (kindAndFlags & ~pathTimingFlags) == uint32_t(FrozenValueKind::PathTiming);
 }

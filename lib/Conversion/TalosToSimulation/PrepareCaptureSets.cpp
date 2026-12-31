@@ -27,6 +27,7 @@
 
 #include "talos/Reflection/VPITimingCheck.h"
 #include "talos/Runtime/Runtime.h"
+#include "talos/Runtime/TimingPathDelays.h"
 
 #include "mlir/IR/SymbolTable.h"
 
@@ -467,6 +468,22 @@ void DesignPreparation::computeCaptureSets() {
       if (exactBanks)
         sim::set<sim::metadata::VpiPrimitiveDelayCorners>(
             anchor, builder.getDenseI64ArrayAttr(corners));
+
+      // A gate has the same static-object tag as a timing check. Retain
+      // its identity for DEVICE even when VPI is read-only (38.10).
+      if (auto row = source->getAttrOfType<IntegerAttr>("sdf_row");
+          row && sdfTable && row.getUInt() < sdfTable->gates.size()) {
+        auto &device = sdfTable->gates[row.getUInt()];
+        device.vpiObject =
+            reflection::vpiTimingCheckObjectID(anchor.getInventoryId());
+        if (exactBanks)
+          for (unsigned i = 0; i != 3; ++i) {
+            auto triple = timing::expandGateDelays(banks.asArrayRef().data() +
+                                                       1 + i * delays.size(),
+                                                   delays.size());
+            llvm::append_range(device.corners, triple);
+          }
+      }
 
       auto subtype = source->getAttrOfType<StringAttr>("primitive_name");
       const auto *gate = subtype ? reflection::findVPIBuiltinPrimitive(

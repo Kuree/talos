@@ -41,6 +41,21 @@ uint64_t getFemtoseconds(slang::TimeScaleValue value) {
 std::optional<int64_t> timeFemtoseconds(const slang::ConstantValue &value,
                                         slang::TimeScale scale,
                                         bool isPathDelay) {
+  // A folded integer is already a value. Only the scaled time has to fit,
+  // irrespective of the size of the expression that produced it (30.5.1).
+  if (value.isInteger()) {
+    const slang::SVInt &integer = value.integer();
+    if (integer.hasUnknown())
+      return std::nullopt;
+    if (isPathDelay && integer.isSigned() && integer.isNegative())
+      return 0;
+    auto ticks = integer.as<int64_t>();
+    int64_t unit = getFemtoseconds(scale.base);
+    if (!ticks || (!integer.isSigned() && *ticks < 0) ||
+        *ticks > INT64_MAX / unit || *ticks < INT64_MIN / unit)
+      return std::nullopt;
+    return *ticks * unit;
+  }
   auto number = toLabelValue(value);
   return number ? sdf::labelFemtoseconds(*number, getFemtoseconds(scale.base),
                                          getFemtoseconds(scale.precision),
@@ -593,8 +608,12 @@ void SlangASTImporter::importPrimitiveDelay(
 bool SlangASTImporter::addPropagationDelay(
     NamedAttrList &attrs, const slang::ast::TimingControl *control,
     const slang::ast::Symbol &symbol, bool reflectPrimitive) {
-  if (addStaticPropagationDelay(attrs, control, symbol, reflectPrimitive))
+  if (addStaticPropagationDelay(attrs, control, symbol, reflectPrimitive)) {
+    if (sdfDesign)
+      if (auto *gate = symbol.as_if<slang::ast::PrimitiveInstanceSymbol>())
+        applySDFDevice(attrs, *gate);
     return true;
+  }
   if (!control || (!control->as_if<slang::ast::DelayControl>() &&
                    !control->as_if<slang::ast::Delay3Control>()))
     return false;

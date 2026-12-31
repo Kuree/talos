@@ -1238,7 +1238,11 @@ public:
     slang::ReportedDiagnostic line = diagnostic;
     line.notes.clear();
     output.showSourceLine(false);
+    output.showIncludeStack(false);
+    output.showMacroExpansion(false);
     output.report(line);
+    output.showMacroExpansion(driver.options.diagMacroExpansion.value_or(true));
+    output.showIncludeStack(driver.options.diagIncludeStack.value_or(true));
     output.showSourceLine(driver.options.diagSourceLine.value_or(true));
   }
 

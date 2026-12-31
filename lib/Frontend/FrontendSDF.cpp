@@ -304,6 +304,13 @@ struct SlangASTImporter::SDFDesign {
 
   sdf::Table table;
   std::vector<PathRow> paths;
+  std::vector<const PortSymbol *> ports;
+  std::vector<const PrimitiveInstanceSymbol *> gates;
+  struct Slice {
+    uint32_t row, low, width;
+  };
+  llvm::DenseMap<uint32_t, SmallVector<Slice>> slices;
+  void partition(uint32_t row, const std::set<std::string> &selects);
   std::vector<const SpecparamSymbol *> specparams;
   std::vector<const SystemTimingCheckSymbol *> checks;
   /// The first row of each symbol.
@@ -323,6 +330,54 @@ struct SlangASTImporter::SDFDesign {
     return found == rows.end() ? std::nullopt : std::optional(found->second);
   }
 };
+
+/// Partition only at the boundaries named in SDF. Overlapping selections
+/// and whole-port delays then update the same rows in file order (32.5).
+void SlangASTImporter::SDFDesign::partition(
+    uint32_t row, const std::set<std::string> &selects) {
+  const auto &type = ports[row]->getType();
+  const auto range = type.getFixedRange();
+  const uint32_t width = type.getBitWidth();
+  const uint32_t stride = width / range.width();
+  std::set<uint32_t> boundaries{0, width};
+  std::map<std::string, std::pair<uint32_t, uint32_t>> spans;
+  for (StringRef select : selects) {
+    auto [a, b] = select.drop_front().drop_back().split(':');
+    int32_t left, right;
+    if (a.getAsInteger(10, left) ||
+        (b.empty() ? a : b).getAsInteger(10, right) ||
+        !range.containsPoint(left) || !range.containsPoint(right))
+      continue;
+    uint32_t low = range.translateIndex(right) * stride;
+    uint32_t high = (range.translateIndex(left) + 1) * stride;
+    if (low >= high)
+      continue;
+    boundaries.insert(low);
+    boundaries.insert(high);
+    spans[select.str()] = {low, high};
+  }
+  if (spans.empty())
+    return;
+  spans[""] = {0, width};
+  auto &pieces = slices[row];
+  std::map<uint32_t, uint32_t> rows;
+  uint32_t low = 0;
+  for (uint32_t high : boundaries) {
+    uint32_t next = table.ports.size();
+    if (high) {
+      pieces.push_back({next, low, high - low});
+      // Only timing and registrations belong to the piece. The parent
+      // retains the external name and the connection to its sources.
+      auto &piece = table.ports.emplace_back();
+      piece.instance = table.ports[row].instance;
+      low = high;
+    }
+    rows[high] = table.ports.size();
+  }
+  for (auto &[name, span] : spans)
+    table.selections.push_back(
+        {row, name, rows.at(span.first), rows.at(span.second) - 1});
+}
 
 std::string SlangASTImporter::encodeLabel(const Expression &expression,
                                           const Symbol &owner, unsigned corner,
@@ -411,6 +466,8 @@ void SlangASTImporter::buildSDFTable() {
 
   struct Objects : ASTVisitor<Objects, VisitFlags::AllGood> {
     SmallVector<const TimingPathSymbol *> paths;
+    SmallVector<const PrimitiveInstanceSymbol *> gates;
+    void handle(const PrimitiveInstanceSymbol &gate) { gates.push_back(&gate); }
     SmallVector<const SpecparamSymbol *> specparams;
     SmallVector<const SystemTimingCheckSymbol *> checks;
     void handle(const TimingPathSymbol &path) { paths.push_back(&path); }
@@ -501,15 +558,50 @@ void SlangASTImporter::buildSDFTable() {
         entry.timecheck = conditionText(arguments[6].expr);
     }
 
+    // DEVICE without a matching specify path can set the propagation
+    // delay of a single-output gate that drives a module output (32.4.1).
+    for (const auto *gate : objects.gates) {
+      StringRef kind = gate->primitiveType.name;
+      auto pins = gate->getPortConnections();
+      bool turnOff = kind == "bufif0" || kind == "bufif1" || kind == "notif0" ||
+                     kind == "notif1";
+      if (pins.empty() ||
+          !(turnOff || ((kind == "buf" || kind == "not") && pins.size() == 2) ||
+            kind == "and" || kind == "nand" || kind == "or" || kind == "nor" ||
+            kind == "xor" || kind == "xnor"))
+        continue;
+      auto *assignment = pins.front()->as_if<AssignmentExpression>();
+      if (!assignment)
+        continue;
+      const auto *ref = assignment->left()
+                            .unwrapImplicitConversions()
+                            .as_if<NamedValueExpression>();
+      if (!ref)
+        continue;
+      for (const Symbol *symbol : instance->body.getPortList()) {
+        const auto *port = symbol->as_if<PortSymbol>();
+        if (!port || port->direction != ArgumentDirection::Out ||
+            port->internalSymbol != &ref->symbol)
+          continue;
+        design.rows[gate] = static_cast<uint32_t>(table.gates.size());
+        auto &entry = table.gates.emplace_back();
+        entry.instance = row;
+        entry.output = port->name;
+        entry.turnOff = turnOff;
+        design.gates.push_back(gate);
+        break;
+      }
+    }
+
     for (const Symbol *symbol : instance->body.getPortList()) {
       if (symbol->kind != SymbolKind::Port &&
           symbol->kind != SymbolKind::MultiPort)
         continue;
-      design.rows[symbol] = static_cast<uint32_t>(table.ports.size());
       sdf::Table::Port &entry = table.ports.emplace_back();
       entry.instance = row;
       entry.name = symbol->name;
       const auto *port = symbol->as_if<PortSymbol>();
+      design.ports.push_back(port);
       const PortConnection *connection =
           port ? instance->getPortConnection(*port) : nullptr;
       ArgumentDirection direction =
@@ -520,6 +612,7 @@ void SlangASTImporter::buildSDFTable() {
           isPortCoercedToInOut(*instance, *connection, *port,
                                drivenOnlyByInput))
         direction = ArgumentDirection::InOut;
+      design.rows[symbol] = static_cast<uint32_t>(table.ports.size() - 1);
       entry.direction =
           direction == ArgumentDirection::In    ? sdf::Table::Port::Input
           : direction == ArgumentDirection::Out ? sdf::Table::Port::Output
@@ -528,6 +621,22 @@ void SlangASTImporter::buildSDFTable() {
       entry.supported = port && port->internalSymbol &&
                         port->getType().isIntegral() &&
                         direction == ArgumentDirection::In;
+      // A NETDELAY on a named net reaches every directly connected
+      // input port (32.4.4). An expression has no such net name.
+      if (entry.supported && entry.connected) {
+        const Expression &actual =
+            connection->getExpression()->unwrapImplicitConversions();
+        auto *ref = actual.as_if<NamedValueExpression>();
+        if (ref && ref->symbol.kind == SymbolKind::Net) {
+          auto *body = ref->symbol.getParentScope()
+                           ->asSymbol()
+                           .as_if<InstanceBodySymbol>();
+          if (body && body->parentInstance)
+            if (auto source = design.rowOf(*body->parentInstance))
+              table.nets.push_back({*source, design.rows.lookup(symbol),
+                                    std::string(ref->symbol.name)});
+        }
+      }
     }
   }
 
@@ -540,8 +649,15 @@ void SlangASTImporter::buildSDFTable() {
     entry.corner = call.corner;
     entry.sourceCorner = call.sourceCorner.value_or(call.corner);
     entry.factor = call.factors[call.corner];
-    entry.knownFile = call.file != nullptr;
   }
+}
+
+std::optional<bool>
+SlangASTImporter::sdfOutputCoercion(const PortSymbol &port) const {
+  auto row = sdfDesign->rowOf(port);
+  if (!row)
+    return std::nullopt;
+  return sdfDesign->table.ports[*row].direction == sdf::Table::Port::InOut;
 }
 
 /// Fills in the values and expressions of `table` at a corner of min:typ:max.
@@ -607,6 +723,8 @@ void SlangASTImporter::addSDFExpressions(sdf::Table &table, unsigned corner) {
       entry.pulse = table.paths[row - 1].pulse;
       continue;
     }
+    if (table.specparams.empty())
+      continue;
     for (const Expression *delay : path->getDelays())
       entry.delays.push_back(encode(*delay, *path, true));
     if (pulse)
@@ -654,6 +772,22 @@ bool SlangASTImporter::annotateSDF(const SDFResourceLimits &limits) {
       return importer.authoredPathTiming(*path, pulse, corner);
     }
     sdf::AnnotatedTiming portTiming(uint32_t) override { return {}; }
+    std::optional<sdf::AnnotatedTiming::Bank>
+    gateTiming(uint32_t row) override {
+      const auto &gate = *importer.sdfDesign->gates[row];
+      NamedAttrList attrs;
+      if (!importer.addStaticPropagationDelay(attrs, gate.getDelay(), gate))
+        return std::nullopt;
+      sdf::AnnotatedTiming::Bank result{};
+      if (auto delay =
+              dyn_cast_or_null<DenseI64ArrayAttr>(attrs.get("delay_fs"))) {
+        result[0] = delay[0];
+        result[1] = delay.size() < 2 ? delay[0] : delay[1];
+        result[2] =
+            delay.size() < 3 ? std::min(result[0], result[1]) : delay[2];
+      }
+      return result;
+    }
     sdf::AnnotatedCheck checkTimes(uint32_t row) override {
       const SystemTimingCheckSymbol &check = *importer.sdfDesign->checks[row];
       const auto scale =
@@ -669,8 +803,47 @@ bool SlangASTImporter::annotateSDF(const SDFResourceLimits &limits) {
     }
   };
 
+  SDFFileCache files(limits, sourceManager);
   const unsigned active = minTypMaxPhase();
-  sdf::Table structure = design.table;
+  // Find the ranges before applying any whole-port or selected values.
+  // Files without selects need no extra matching.
+  std::map<uint32_t, std::set<std::string>> selections;
+  std::optional<sdf::AnnotationIndex> selectionIndex;
+  Host silent(*this, active);
+  for (const SDFCall &call : sdfCalls.calls) {
+    if (call.filename.empty())
+      continue;
+    auto file = files.read(call);
+    if (!file && !call.late)
+      return false;
+    if (!file || !llvm::any_of(file->cells, [](const auto &cell) {
+          return llvm::any_of(cell.records, [](const auto &record) {
+            return record.isLoad() && !record.output->select.empty();
+          });
+        }))
+      continue;
+    if (!selectionIndex)
+      selectionIndex.emplace(design.table);
+    sdf::AnnotationState unused;
+    sdf::Annotator annotator(
+        *selectionIndex, unused, silent,
+        {limits.maxApplicationWork, limits.maxMatchedUpdates});
+    sdf::Annotator::Options options;
+    options.call.scope = design.rows.lookup(call.scope);
+    options.call.sourceCorner = call.sourceCorner.value_or(call.corner);
+    options.collectPorts = true;
+    annotator.annotate(*file, options);
+    for (const auto &[row, names] : annotator.namedSelections)
+      selections[row].insert(names.begin(), names.end());
+  }
+  selectionIndex.reset();
+  for (const auto &[row, names] : selections)
+    design.partition(row, names);
+
+  sdf::Table structure;
+  if (collectVPIReflection)
+    structure = design.table;
+  std::optional<sdf::AnnotationIndex> activeIndex;
   for (unsigned offset = 0; offset != (collectVPIReflection ? 3 : 1);
        ++offset) {
     const unsigned corner = (active + offset) % 3;
@@ -683,8 +856,10 @@ bool SlangASTImporter::annotateSDF(const SDFResourceLimits &limits) {
       design.values[corner].push_back(evaluateConstant(specparam.value));
     Host host(*this, corner);
     design.states[corner].emplace();
+    std::optional<sdf::AnnotationIndex> otherIndex;
+    auto &index = (offset ? otherIndex : activeIndex).emplace(table);
     sdf::Annotator annotator(
-        table, *design.states[corner], host,
+        index, *design.states[corner], host,
         {limits.maxApplicationWork, limits.maxMatchedUpdates});
     bool good = true;
     for (const SDFCall &call : sdfCalls.calls) {
@@ -703,12 +878,39 @@ bool SlangASTImporter::annotateSDF(const SDFResourceLimits &limits) {
         if (!call.logPath.empty())
           options.log = &design.logs[call.call];
       }
-      good = annotator.annotate(*call.file, options);
+      auto file = files.read(call);
+      good = file && annotator.annotate(*file, options);
     }
     if (!good && !offset)
       return false;
     if (!good)
       design.states[corner].reset();
+    // Overlapping scopes run exclusively at their procedural sites. Their
+    // initial times at each VPI corner are therefore the authored ones.
+    if (offset && !table.calls.empty() &&
+        (!table.paths.empty() || !table.gates.empty())) {
+      auto &other = design.table.corners.emplace_back();
+      other.phase = corner;
+      other.specparams = std::move(table.specparams);
+      for (auto [row, source] : llvm::enumerate(design.paths)) {
+        auto &entry = other.paths.emplace_back();
+        entry.delays = std::move(table.paths[row].delays);
+        entry.pulse = std::move(table.paths[row].pulse);
+        auto timing = authoredPathTiming(*source.path, source.pulse, corner);
+        size_t count = compactArity({&timing});
+        for (auto *bank : {&timing.delays, &timing.reject, &timing.error})
+          llvm::append_range(entry.banks, ArrayRef(*bank).take_front(count));
+      }
+      for (const SDFCall &call : sdfCalls.calls) {
+        if (!call.late)
+          continue;
+        auto &site = other.calls.emplace_back();
+        site.scope = design.rows.lookup(call.scope);
+        site.corner = call.followsTool ? corner : call.corner;
+        site.sourceCorner = call.sourceCorner.value_or(site.corner);
+        site.factor = call.factors[site.corner];
+      }
+    }
   }
 
   // Only the ports with a delay get a net of their own. A file that can be
@@ -721,23 +923,35 @@ bool SlangASTImporter::annotateSDF(const SDFResourceLimits &limits) {
     table.ports[row].delayed =
         llvm::any_of(timing.delays, [](int64_t delay) { return delay != 0; });
   }
-  Host silent(*this, active);
   for (const SDFCall &call : sdfCalls.calls) {
-    if (!call.late || !call.file)
+    if (!call.late || call.filename.empty())
       continue;
+    auto file = files.read(call);
+    if (!file)
+      continue;
+    auto &site = table.calls[design.lateCalls.lookup(call.call)];
+    site.knownFile = true;
     sdf::AnnotationState unused;
     sdf::Annotator annotator(
-        table, unused, silent,
+        *activeIndex, unused, silent,
         {limits.maxApplicationWork, limits.maxMatchedUpdates});
     sdf::Annotator::Options options;
-    options.call = table.calls[design.lateCalls.lookup(call.call)];
+    options.site = &site;
     options.file = call.filename;
     options.collectPorts = true;
-    annotator.annotate(*call.file, options);
+    annotator.annotate(*file, options);
+    site.ports.assign(annotator.namedPorts.begin(), annotator.namedPorts.end());
     for (uint32_t row : annotator.namedPorts)
       table.ports[row].separate = true;
   }
 
+  for (const auto &entry : design.slices) {
+    auto &port = table.ports[entry.first];
+    for (const auto &part : entry.second) {
+      port.separate |= table.ports[part.row].separate;
+      port.delayed |= table.ports[part.row].delayed;
+    }
+  }
   table.loads = state.loads;
   if (table.calls.empty() && table.loads.empty())
     return true;
@@ -817,6 +1031,37 @@ SlangASTImporter::annotatedCheck(const SystemTimingCheckSymbol &node,
   return found == checks.end() ? nullptr : &found->second;
 }
 
+void SlangASTImporter::applySDFDevice(NamedAttrList &attrs,
+                                      const PrimitiveInstanceSymbol &gate) {
+  auto row = sdfDesign->rowOf(gate);
+  unsigned active = minTypMaxPhase();
+  if (!row || !sdfDesign->states[active])
+    return;
+  if (!sdfDesign->table.calls.empty() && attrs.get("delay_fs"))
+    addSDFRow(attrs, gate);
+  auto &changes = sdfDesign->states[active]->gates;
+  auto found = changes.find(*row);
+  if (found == changes.end())
+    return;
+  size_t count = sdfDesign->table.gates[*row].turnOff ? 3 : 2;
+  auto delays =
+      builder.getDenseI64ArrayAttr(ArrayRef(found->second).take_front(count));
+  attrs.set("delay_fs", delays);
+  if (!attrs.get("vpi_primitive_delay_fs"))
+    return;
+  attrs.set("vpi_primitive_delay_fs", delays);
+  attrs.erase("vpi_primitive_delay_banks_fs");
+  SmallVector<int64_t> banks{static_cast<int64_t>(active)};
+  for (const auto &state : sdfDesign->states) {
+    if (!state || !state->gates.count(*row))
+      return;
+    llvm::append_range(banks,
+                       ArrayRef(state->gates.at(*row)).take_front(count));
+  }
+  attrs.set("vpi_primitive_delay_banks_fs",
+            builder.getDenseI64ArrayAttr(banks));
+}
+
 void SlangASTImporter::addSDFTable(NamedAttrList &attrs) {
   if (sdfDesign && !sdfDesign->text.empty())
     attrs.set("sdf_table", builder.getStringAttr(sdfDesign->text));
@@ -864,12 +1109,25 @@ void SlangASTImporter::addInterconnectDelay(NamedAttrList &attrs,
     return;
   // The delays, reject limits and error limits of a path that starts at 0.
   const auto &ports = sdfDesign->states[minTypMaxPhase()]->ports;
-  auto found = ports.find(*row);
-  const sdf::AnnotatedTiming timing =
-      found == ports.end() ? sdf::AnnotatedTiming() : found->second;
   SmallVector<int64_t, 36> values;
-  for (const auto *bank : {&timing.delays, &timing.reject, &timing.error})
-    llvm::append_range(values, *bank);
+  auto append = [&](uint32_t index) {
+    auto found = ports.find(index);
+    if (found == ports.end()) {
+      values.append(36, 0);
+      return;
+    }
+    const auto &timing = found->second;
+    for (const auto *bank : {&timing.delays, &timing.reject, &timing.error})
+      llvm::append_range(values, *bank);
+  };
+  auto parts = sdfDesign->slices.find(*row);
+  if (parts == sdfDesign->slices.end())
+    append(*row);
+  else
+    for (const auto &part : parts->second) {
+      values.append({part.row, part.low, part.width});
+      append(part.row);
+    }
   attrs.set("sdf_interconnect", builder.getDenseI64ArrayAttr(values));
 }
 

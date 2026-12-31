@@ -1,12 +1,9 @@
 // RUN: %split-file %s %t
-// RUN: cd %t && not %test-talos --test-max-sdf-cache-files=2 -emit-slang design.sv -o %t/design.mlir 2> %t/err
-// RUN: FileCheck %s < %t/err
-// RUN: test ! -e %t/design.mlir
+// RUN: cd %t && %test-talos --test-max-sdf-cache-files=2 -emit-slang design.sv -o - | FileCheck %s
 
-// IEEE 1800-2017 32.3 allows many annotation files, but static compilation
-// admits a deterministic bounded cache rather than unbounded attacker-chosen
-// file, byte, or parsed-entry state. The test driver lowers the file limit.
-// CHECK-COUNT-1: error: the design has too many SDF files
+// The cache bounds retained files. The last file still sets the delay (32.6).
+// CHECK: slang.symbol.timing_path
+// CHECK-SAME: timing_delay_fs = array<i64: 3>
 
 //--- design.sv
 `timescale 1fs / 1fs
@@ -41,4 +38,4 @@ endmodule
   (SDFVERSION "4.0")
   (TIMESCALE 1fs)
   (CELL (CELLTYPE "sdf_resource_leaf") (INSTANCE)
-    (DELAY (ABSOLUTE (IOPATH source destination (1))))))
+    (DELAY (ABSOLUTE (IOPATH source destination (3))))))

@@ -404,11 +404,14 @@ def RTFeatureEventSnapshots :
     I32BitEnumAttrCaseBit<"EventSnapshots", 7, "event_snapshots">;
 def RTFeatureSchedulerCohort :
     I32BitEnumAttrCaseBit<"SchedulerCohort", 8, "scheduler_cohort">;
+def RTFeatureSDF :
+    I32BitEnumAttrCaseBit<"SDF", 9, "sdf">;
 def RTFeatures : I32BitEnumAttr<"Features", "optional runtime libraries", [
   RTFeatureNone, RTFeatureDynamicScan, RTFeatureContainerBitstream,
   RTFeatureRecursiveBitstream, RTFeatureClassBitstream,
   RTFeatureClassBitstreamBytecode, RTFeatureDPIExportBytecode,
-  RTFeatureDPIImportBytecode, RTFeatureEventSnapshots, RTFeatureSchedulerCohort
+  RTFeatureDPIImportBytecode, RTFeatureEventSnapshots, RTFeatureSchedulerCohort,
+  RTFeatureSDF
 ]> {
   let cppNamespace = "::talos::runtime";
   let genSpecializedAttr = 0;

@@ -98,7 +98,7 @@ module {
   }
   talos.sv.symbol.definition @s3.top <{definition_kind = 0 : i32, hierarchical_name = "sdf", name = "sdf", node_id = 3 : i64}> {
   }
-  talos.sv.symbol.root @s4.$root <{hierarchical_name = "\\$root ", name = "$root", node_id = 4 : i64}> attributes {sdf_table = "1 1 100 100 6 3:top3:top1000000 1000000 10:sdf.u_free3:mid1000000 1000000 12:sdf.u_free.l4:leaf1000000 1000000 10:sdf.u_late3:mid1000000 1000000 12:sdf.u_late.l4:leaf1000000 1000000 10:sdf.u_path4:path1000000 1000000 0 0 6 1 1:p0 1 1 0 0 0 0 0 0 0 2 1:p0 1 1 0 0 0 0 0 0 0 3 1:p0 1 1 1 1 0 0 0 16777215 0 4 1:p0 1 1 0 0 0 0 0 0 0 5 1:a0 1 1 0 0 0 0 0 0 0 5 1:y1 1 0 0 0 0 0 0 0 0 1 2 4294967295 13:free.sdf:2:530 "} {
+  talos.sv.symbol.root @s4.$root <{hierarchical_name = "\\$root ", name = "$root", node_id = 4 : i64}> attributes {sdf_table = "2 1 100 100 6 3:top3:top1000000 1000000 10:sdf.u_free3:mid1000000 1000000 12:sdf.u_free.l4:leaf1000000 1000000 10:sdf.u_late3:mid1000000 1000000 12:sdf.u_late.l4:leaf1000000 1000000 10:sdf.u_path4:path1000000 1000000 0 0 6 1 1:p0 1 1 0 0 0 0 0 0 0 2 1:p0 1 1 0 0 0 0 0 0 0 3 1:p0 1 1 1 1 0 0 0 16777215 0 4 1:p0 1 1 0 0 0 0 0 0 0 5 1:a0 1 1 0 0 0 0 0 0 0 5 1:y1 1 0 0 0 0 0 0 0 0 1 2 4294967295 13:free.sdf:2:530 0 0 0 0 "} {
     talos.sv.symbol.compilation_unit @s5 <{hierarchical_name = "$unit", node_id = 5 : i64}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
     }
     talos.sv.symbol.instance @s6.top <{hierarchical_name = "sdf", is_uninstantiated = false, name = "sdf", node_id = 6 : i64, referenced_path = "sdf", referenced_symbol = @s3.top}> {
