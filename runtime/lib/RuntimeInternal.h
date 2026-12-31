@@ -883,6 +883,8 @@ struct WakeupCheck {
     uint64_t time = 0;
     std::vector<uint64_t> written, first, firstUnknown, value, unknown, changed,
         rose, fell;
+    // Allocated only when successive captures change a known one.
+    std::vector<uint64_t> convertedChanged;
   };
   // By the region that commits them and the signal.
   std::map<std::pair<uint32_t, uint32_t>, Capture> captures;

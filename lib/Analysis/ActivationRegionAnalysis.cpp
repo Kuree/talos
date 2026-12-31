@@ -228,6 +228,13 @@ ActivationRegionAnalysis::ActivationRegionAnalysis(
   auto facts = handles.derive(sourceFunction);
   watchedRanges.emplace();
   for (Value watch : watched) {
+    // For ordering whole bodies, the element and its owner name the
+    // same storage. Only the original wait tests the element (9.4.2).
+    if (mode == ActivationMemoryAnalysis::DependencyMode::OrderingAccesses)
+      if (auto element = watch.getDefiningOp<sim::SimManagedWatchOp>();
+          element && element.getKind() == sim::ManagedWatchKind::Element &&
+          llvm::is_contained(watched, element.getInput()))
+        continue;
     auto fact = facts.find(watch);
     auto span = sim::getProvenanceSpan(watch.getType());
     if (fact == facts.end() || !fact->second.descriptor ||

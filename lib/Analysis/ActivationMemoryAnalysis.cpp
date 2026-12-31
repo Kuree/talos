@@ -2110,6 +2110,16 @@ private:
       // executor and all its effects when using this ordering-only footprint
       // so procedural reports retain statement order (IEEE 1800-2023 4.6(a)).
       if (orderingOnly) {
+        // A packed queue read cannot write the heap. The load of the
+        // queue variable supplies the storage access. Its element watch
+        // remains on the original executor (9.2.2.2.1).
+        if (auto read = dyn_cast<sim::SimContainerReadOp>(op);
+            read && isa<sim::QueueType>(read.getContainer().getType()) &&
+            sim::getPackedWidth(read.getResult().getType()))
+          return success();
+        if (auto watch = dyn_cast<sim::SimManagedWatchOp>(op);
+            watch && watch.getKind() == sim::ManagedWatchKind::Element)
+          return success();
         if (isa<sim::SimTimeNowOp, sim::SimAssertionEnabledOp, sim::SimErrorOp,
                 sim::SimCoveragePointHitOp>(op))
           return success();

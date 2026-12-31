@@ -1279,9 +1279,13 @@ void DesignPreparation::materializeNetsAndTimers() {
         (preparedCaptures.mayRunForeignCode.contains(unit.source) ||
          preparedCaptures.mayPublishSchedulerState.contains(unit.source))) {
       if (mos) {
-        emitError(getSemanticLocation(unit.source))
-            << "the delay of a MOS switch can't call code that changes a "
-               "variable";
+        StringRef name =
+            preparedCaptures.mayPublishSchedulerState.lookup(unit.source);
+        auto error = emitError(getSemanticLocation(unit.source));
+        if (!name.empty())
+          error << "MOS delay function writes shared variable '" << name << "'";
+        else
+          error << "MOS delay function may change shared state";
         return abort();
       }
       if (Operation *variable =

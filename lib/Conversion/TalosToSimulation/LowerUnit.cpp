@@ -2313,7 +2313,7 @@ void UnitLowering::recordSensitivity(Value value) {
     observedDependencies->insert(value);
   if (observesImplicitEvent() && implicitEventReads &&
       !selectionRecordsReadWindow)
-    (*implicitEventReads)[value].push_back({0, UINT64_MAX});
+    (*implicitEventReads)[value].record({0, UINT64_MAX});
   if (observesImplicitEvent() ||
       !isa<sim::RefType, sim::NetType>(value.getType()))
     return;
@@ -2321,7 +2321,7 @@ void UnitLowering::recordSensitivity(Value value) {
       argument && argument.getOwner() == &function.getBody().front()) {
     sensitivity.insert(value);
     if (!selectionRecordsReadWindow)
-      sensitivityReadWindows[value].push_back({0, UINT64_MAX});
+      sensitivityReadWindows[value].record({0, UINT64_MAX});
   }
 }
 
@@ -2334,14 +2334,14 @@ void UnitLowering::recordReadWindows(Value reference,
                                      DenseI64ArrayAttr windows) {
   if (sensitivityExcluded)
     return;
-  SensitivityReads &reads = sensitivityReadWindows[reference];
+  ReadWindows &reads = sensitivityReadWindows[reference];
   if (!windows) {
-    reads.push_back({0, UINT64_MAX});
+    reads.record({0, UINT64_MAX});
     return;
   }
   ArrayRef<int64_t> parts = windows;
   for (size_t part = 0; part < parts.size(); part += 2)
-    reads.push_back(SensitivityRead::decode(parts[part], parts[part + 1]));
+    reads.record(SensitivityRead::decode(parts[part], parts[part + 1]));
 }
 
 void UnitLowering::recordNetViewSensitivity(Value view, Value net) {
@@ -3955,13 +3955,10 @@ LogicalResult UnitLowering::recordReferenceRead(Value reference,
   if (sensitivityExcluded || !isa<sim::RefType>(window.root.getType()))
     return success();
   referenceActuals.insert(window.root);
-  {
-    llvm::SaveAndRestore recordsWindow(selectionRecordsReadWindow, true);
+  if (selectionRecordsReadWindow)
     recordSensitivity(window.root);
-    if (!recordsWindow.get())
-      sensitivityReadWindows[window.root].push_back(
-          {window.offset, window.width});
-  }
+  else
+    recordReadWindow({window.root, window.offset, window.width});
   // The subroutine may read the elements of a dynamic array it gets, which
   // change in place (IEEE 1800-2023 9.2.2.2.1). Past a dynamic index, the
   // longest static prefix is the declaration's (11.5.3).
@@ -10003,9 +10000,7 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
     // Other net reads already have views (recordNetViewSensitivity).
     auto reads = sensitivityReadWindows.find(watched);
     if (!written &&
-        (reads == sensitivityReadWindows.end() ||
-         llvm::is_contained(reads->second,
-                            SensitivityRead{0, UINT64_MAX})))
+        (reads == sensitivityReadWindows.end() || reads->second.readsWhole()))
       continue;
     Type stored;
     if (auto reference = dyn_cast<sim::RefType>(watched.getType()))
@@ -10024,11 +10019,10 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
     // the read bits no write covers. A process watches only the parts it
     // reads, so processes that each pass their own element by ref do not wake
     // each other when the subroutine writes it.
-    ReferenceWindows raw, converted;
-    for (auto [offset, width, toBits] : reads->second) {
-      auto &parts = toBits && excludesWrittenSensitivity ? converted : raw;
-      parts.push_back({offset, width});
-    }
+    // The read determines the conversion (7.3.1), including in continuous
+    // assignments and port connections (4.9.1). Only the exclusion of writes
+    // depends on the kind of process (9.2.2.2.1).
+    const auto &[raw, converted] = reads->second;
     auto readSpans = merged(raw, *span);
     // Use one subscription for hierarchical reads of a packed net. Gaps
     // between disjoint selects can cause extra activations.
@@ -10247,15 +10241,6 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
       for (int64_t epoch : epochs.asArrayRef())
         sensitivity.insert(getContextStorage(epoch, builder.getI64Type()));
   SmallVector<Value> observers, initials;
-  auto observe = [&](Value reference, Location location,
-                     const ContainerElement *element, bool toBits) {
-    auto observed = observeArgument(reference, location, element, toBits);
-    if (failed(observed))
-      return failure();
-    observers.push_back(observed->first);
-    initials.push_back(observed->second);
-    return success();
-  };
   llvm::MapVector<std::pair<Value, uint64_t>, Value> arrays;
   auto getArray = [&](const ContainerElement &element) -> Value {
     Value &array = arrays[{element.reference, element.offset}];
@@ -10302,8 +10287,8 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
       continue;
     auto reads = sensitivityReadWindows.find(element.reference);
     if (reads == sensitivityReadWindows.end() ||
-        llvm::none_of(reads->second, [&](const SensitivityRead &read) {
-          return covers(read.offset, read.width);
+        llvm::none_of(reads->second.raw, [&](auto window) {
+          return covers(window.first, window.second);
         })) {
       // An element without a width is known only by its expression.
       if (element.width == 0 ||
@@ -10321,7 +10306,7 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
   }
   // The runtime compares packed elements when their array changes. An
   // evaluator compares any other element.
-  if (!waitsForReports && observers.empty() &&
+  if (!waitsForReports &&
       llvm::all_of(elements, [](const ContainerElement &element) {
         return element.width != 0;
       })) {
@@ -10347,24 +10332,21 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
     for (const ContainerElement &element : elements) {
       Location location = element.select ? getSemanticLocation(element.select)
                                          : function.getLoc();
-      if (failed(observe(element.reference, location, &element,
-                         /*toBits=*/false)))
+      auto observed = observeArgument(element.reference, location, &element);
+      if (failed(observed))
         return failure();
+      observers.push_back(observed->first);
+      initials.push_back(observed->second);
     }
   }
   warnOmission(sensitivity.empty() && convertedReads.empty() &&
                observers.empty() && !waitsForReports);
   if (waitsForReports || !observers.empty()) {
-    // Only a mixed wait that already needs a computed clause (such as a
-    // queue element) has to sample the packed reads with that clause.
-    for (Value read : convertedReads)
-      if (failed(observe(read, function.getLoc(), nullptr, /*toBits=*/true)))
-        return failure();
     if (failed(reportEventsAtWait(eventHolders, reports)))
       return failure();
-    emitReportedReadsWait(sensitivity.getArrayRef(), loopHeader, observers,
-                          initials);
-    return success();
+    return emitMixedReadsWait(sensitivity.getArrayRef(), convertedReads,
+                              loopHeader, function.getLoc(), observers,
+                              initials);
   }
   if (sensitivity.empty() && convertedReads.empty()) {
     if (entryKind == sim::EntryKind::Continuous ||

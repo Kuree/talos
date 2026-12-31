@@ -2574,6 +2574,65 @@ FailureOr<Value> UnitLowering::readElementAt(Value container, int64_t index,
   return loadAssocEntry(container, *key, element, location);
 }
 
+LogicalResult
+UnitLowering::emitMixedReadsWait(ArrayRef<Value> raw, ArrayRef<Value> converted,
+                                 Block *continuation, Location location,
+                                 SmallVectorImpl<Value> &observers,
+                                 SmallVectorImpl<Value> &initials) {
+  auto observe = [&](Value read, bool toBits) {
+    auto observed = observeArgument(read, location, nullptr, toBits);
+    if (failed(observed))
+      return failure();
+    observers.push_back(observed->first);
+    initials.push_back(observed->second);
+    return success();
+  };
+  // A change wait can compare a whole span of converted bits directly. An
+  // observer needs a packed value for each conversion (6.11.2, 7.3.1). Even
+  // one read can cover an entire unpacked array, as in a[0].b for U a[1].
+  auto observeBits = [&](auto &self, Value read, Type type) -> LogicalResult {
+    if (sim::getPackedWidth(type))
+      return observe(read, true);
+    for (unsigned i = 0, n = sim::getAggregateNumElements(type); i < n; ++i) {
+      Type child = sim::getAggregateElementType(type, i);
+      sim::StorageView view{{i}, child, 0, *sim::getProvenanceSpan(child)};
+      Value part = sim::createStorageView(builder, location, read, view);
+      if (failed(self(self, part, child)))
+        return failure();
+    }
+    return success();
+  };
+  auto netRoot = [](Value read) {
+    while (auto extract = read.getDefiningOp<sim::SimNetExtractOp>())
+      read = extract.getInput();
+    return read;
+  };
+  llvm::SmallDenseSet<Value, 4> nets;
+  for (Value read : converted) {
+    auto net = dyn_cast<sim::NetType>(read.getType());
+    if (net)
+      nets.insert(netRoot(read));
+    Type type = net ? net.getElementType() : getReferenceElementType(read);
+    if (failed(observeBits(observeBits, read, type)))
+      return failure();
+  }
+  // A net update can publish both selects together. Compare the raw
+  // select too, so a change in the converted part alone cannot count
+  // as a change of the raw part (9.4.2).
+  SmallVector<Value> dependencies;
+  for (Value read : raw) {
+    if (read.getDefiningOp<sim::SimNetExtractOp>() &&
+        nets.contains(netRoot(read))) {
+      if (failed(observe(read, false)))
+        return failure();
+    } else {
+      dependencies.push_back(read);
+    }
+  }
+  emitReportedReadsWait(dependencies, continuation, observers, initials);
+  return success();
+}
+
 FailureOr<std::pair<Value, Value>>
 UnitLowering::observeArgument(Value reference, Location location,
                               const ContainerElement *select, bool toBits) {
@@ -2765,7 +2824,7 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
       saved->insert_range(dependencies);
     if (outerReads)
       for (Value dependency : dependencies)
-        llvm::append_range((*outerReads)[dependency], reads[dependency]);
+        (*outerReads)[dependency].append(reads[dependency]);
     Operation *source = outlinedControls.lookup(control);
     snapshot.warnOmittedRead(source ? source : control, "@*",
                              dependencies.empty());
@@ -2799,27 +2858,47 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
         eventHolders.push_back(dependency);
         continue;
       }
-      // @* normally waits on the identifier. If every read of it selects
-      // a two-state member, only the converted bits can change (7.3.1,
-      // 9.4.2.2). Build the views here so they dominate the wait.
+      // We take @* to watch the whole named variable (9.4.2.2). When
+      // a member converts on read (7.3.1), take each name as in an explicit
+      // event list. A read of u.b[5] or u.raw[0] compares bit 5 after
+      // conversion and bit 0 as stored. A raw read of all of u still covers
+      // both.
       auto found = reads.find(dependency);
-      if (found != reads.end() && !found->second.empty() &&
-          llvm::all_of(found->second, [](auto part) { return part.toBits; })) {
+      if (found != reads.end() && !found->second.converted.empty() &&
+          !found->second.readsWhole()) {
         auto net = dyn_cast<sim::NetType>(dependency.getType());
         Type type =
             net ? net.getElementType() : getReferenceElementType(dependency);
-        SmallVector<sim::StorageView> parts;
-        SmallVector<std::pair<uint64_t, uint64_t>> ranges;
-        for (auto part : found->second)
-          ranges.emplace_back(part.offset, part.width);
-        llvm::sort(ranges);
-        ranges.erase(std::unique(ranges.begin(), ranges.end()), ranges.end());
-        for (auto [offset, width] : ranges)
-          if (!sim::planStorageViews(type, offset, width, UINT_MAX, parts))
-            return emitError(location) << "@* can't wait for this member";
-        for (const auto &part : parts)
-          converted.push_back(
-              sim::createStorageView(builder, location, dependency, part));
+        auto addViews = [&](ReferenceWindows &ranges,
+                            SmallVectorImpl<Value> &values) {
+          llvm::sort(ranges);
+          ranges.erase(std::unique(ranges.begin(), ranges.end()), ranges.end());
+          SmallVector<sim::StorageView> parts;
+          for (auto [offset, width] : ranges)
+            if (!sim::planStorageViews(type, offset, width, UINT_MAX, parts))
+              return failure();
+          for (const auto &part : parts)
+            values.push_back(
+                sim::createStorageView(builder, location, dependency, part));
+          return success();
+        };
+        // Every converted change also changes the raw bits (6.11.2).
+        auto &windows = found->second;
+        llvm::erase_if(windows.converted, [&](auto bits) {
+          return llvm::any_of(windows.raw, [&](auto raw) {
+            return raw.first <= bits.first && raw.second >= bits.second &&
+                   bits.first - raw.first <= raw.second - bits.second;
+          });
+        });
+        // With every converted bit also read raw, the ordinary whole-name
+        // rule applies (9.4.2.2).
+        if (windows.converted.empty()) {
+          waited.push_back(dependency);
+          continue;
+        }
+        if (failed(addViews(windows.raw, waited)) ||
+            failed(addViews(windows.converted, converted)))
+          return emitError(location) << "@* can't wait for this member";
         continue;
       }
       if (isa<sim::ArgumentRefType>(dependency.getType())) {
@@ -2854,15 +2933,9 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
           auto watch = value.getDefiningOp<sim::SimManagedWatchOp>();
           return watch && watch.getKind() == sim::ManagedWatchKind::Event;
         })) {
-      for (Value read : converted) {
-        auto observed =
-            observeArgument(read, location, nullptr, /*toBits=*/true);
-        if (failed(observed))
-          return failure();
-        observers.push_back(observed->first);
-        initials.push_back(observed->second);
-      }
-      emitReportedReadsWait(waited, continuation, observers, initials);
+      if (failed(emitMixedReadsWait(waited, converted, continuation, location,
+                                    observers, initials)))
+        return failure();
       setCurrent(statementEnd);
       return success();
     }

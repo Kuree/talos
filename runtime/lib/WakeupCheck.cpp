@@ -648,6 +648,13 @@ static void noteCapture(talos_rt_context *context, uint32_t staticState,
       const int from = edgeLevel(oldOne, oldX), to = edgeLevel(one, x);
       if (one != oldOne || x != oldX)
         capture.changed[word] |= mask;
+      // A bit member sees a pulse only if a known one appears or
+      // disappears, even between two unknown values (6.11.2, 7.3.1).
+      if ((one && !x) != (oldOne && !oldX)) {
+        if (capture.convertedChanged.empty())
+          capture.convertedChanged.resize(capture.written.size());
+        capture.convertedChanged[word] |= mask;
+      }
       if (to > from)
         capture.rose[word] |= mask;
       if (to < from)
@@ -714,7 +721,9 @@ static bool capturesImplyEvent(const talos_rt_context *context,
     const bool one = capture.first[word] & mask;
     const bool x = capture.firstUnknown[word] & mask;
     if (entry.edge == TALOS_RT_WAIT_CHANGE_TO_BITS) {
-      if (before[bit].first != (one && !x))
+      if (before[bit].first != (one && !x) ||
+          (!capture.convertedChanged.empty() &&
+           (capture.convertedChanged[word] & mask)))
         return true;
       continue;
     }

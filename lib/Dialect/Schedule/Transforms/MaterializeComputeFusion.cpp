@@ -6014,7 +6014,16 @@ void materializeRearmInterleavings(sim::SimDesignOp design, bool allowBodyCuts,
                    << '\n';
     if (!plan)
       continue;
-    if (plan->preemptions.empty()) {
+    // A queue element must keep its original wait. Only its peer can
+    // delay rearming and compare packed inputs after the whole body ran
+    // (4.7, 9.4.2). Never cut the body at a queue read.
+    auto watchesElement = [](const auto *activation) {
+      auto any = dyn_cast<sim::SimSuspendAnyOp>(activation->getSuspension());
+      return any && llvm::any_of(any.getWatched(), [](Value watch) {
+        return isa<sim::ManagedWatchType>(watch.getType());
+      });
+    };
+    if (plan->preemptions.empty() || llvm::any_of(cohort, watchesElement)) {
       // The pulse witness compares constants and single bits. A pair of
       // vector defaults and overrides can keep waking each other without
       // such a witness, even if the final values never change. A possible
@@ -6067,7 +6076,7 @@ void materializeRearmInterleavings(sim::SimDesignOp design, bool allowBodyCuts,
       });
       DenseSet<const analysis::ActivationRegionAnalysis *> paired;
       for (auto *first : candidates) {
-        if (paired.contains(first))
+        if (paired.contains(first) || watchesElement(first))
           continue;
         for (auto *second : candidates) {
           if (first == second || paired.contains(second) ||

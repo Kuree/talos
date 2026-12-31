@@ -16802,9 +16802,8 @@ struct DesignWaitFixture {
       talos_rt_wait_entry_v1 entry;
     } record{};
     record.header.version = TALOS_RT_VERSION;
-    record.header.kind = edge == TALOS_RT_WAIT_EDGE_CHANGE
-                             ? TALOS_RT_SUSPEND_CHANGE
-                             : TALOS_RT_SUSPEND_EDGE;
+    record.header.kind = talos_rt_is_change_wait(edge) ? TALOS_RT_SUSPEND_CHANGE
+                                                       : TALOS_RT_SUSPEND_EDGE;
     record.header.flags = flags;
     record.header.count = 1;
     record.entry = {talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_STATIC,
@@ -17338,6 +17337,14 @@ TEST(Scheduler, WakeupCheckKeepsItsOwnRecordOfTheCaptures) {
     context->scheduledNBAs.push_back(std::move(queued));
     EXPECT_FALSE(commit({}));
     context->scheduledNBAs.clear();
+
+    // A converted watch sees the middle 1 even when both ends read as
+    // zero. A sequence of X, Z and zero alone is invisible (6.11.2).
+    fixture.wait(task, 1, 4, TALOS_RT_WAIT_CHANGE_TO_BITS, 2);
+    EXPECT_TRUE(lost({{0, 0x20}, {0x20, 0}, {0, 0}}));
+    EXPECT_FALSE(lost({{0, 0x20}, {0x20, 0}, {0, 0}}, true));
+    if (!twoState)
+      EXPECT_FALSE(lost({{0, 0x20}, {0x20, 0x20}, {0, 0}}));
 
     // The order of the values decides about an edge.
     constexpr uint32_t rise = TALOS_RT_WAIT_EDGE_POSEDGE,

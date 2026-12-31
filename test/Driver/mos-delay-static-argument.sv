@@ -9,6 +9,6 @@ module top;
     d = d + 1;
     return d;
   endfunction
-  // CHECK: error: the delay of a MOS switch can't call code that changes a variable
+  // CHECK: error: MOS delay function writes shared variable 'd'
   nmos #(setting(lag)) sw(y, src, 1'b1);
 endmodule

@@ -937,10 +937,12 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
   for (auto &[read, windows] : sensitivityReadWindows)
     if (isInput(read)) {
       auto found = inlineWindows.find(read);
-      if (found != inlineWindows.end())
-        llvm::append_range(savedWindows[read], found->second);
-      else
+      if (found != inlineWindows.end()) {
+        for (SensitivityRead window : found->second)
+          savedWindows[read].record(window);
+      } else {
         savedWindows[read] = windows;
+      }
     }
   sensitivityReadWindows = std::move(savedWindows);
   virtualInterfaceReadSensitivity.remove_if(dropped(savedInterfaceReads));

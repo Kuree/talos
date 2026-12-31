@@ -919,6 +919,15 @@ getMergedFormalVariable(Operation *operation) {
   return {};
 }
 
+static SmallVector<semantic::SVFormalArgumentSymbolOp>
+getFormals(Operation *subroutine) {
+  SmallVector<semantic::SVFormalArgumentSymbolOp> formals;
+  for (Operation *child : getChildren(subroutine))
+    if (auto formal = dyn_cast<semantic::SVFormalArgumentSymbolOp>(child))
+      formals.push_back(formal);
+  return formals;
+}
+
 /// The names of what can refer to 2-state bits whose storage holds X or Z bits:
 /// a part of an untagged union with 4-state members (IEEE 1800-2023 6.11.2,
 /// 7.3). These are the modport ports `ports`, which name such a part (25.5.4),
@@ -929,13 +938,6 @@ static SmallVector<std::string> findUnknownBitReferences(
     ArrayRef<semantic::SVCallExpressionOp> calls, const PreparedUnits &units,
     const llvm::StringMap<Operation *> &semanticSymbols,
     ArrayRef<std::pair<Operation *, Operation *>> overrides) {
-  auto getFormals = [](Operation *subroutine) {
-    SmallVector<semantic::SVFormalArgumentSymbolOp> formals;
-    for (Operation *child : getChildren(subroutine))
-      if (auto formal = dyn_cast<semantic::SVFormalArgumentSymbolOp>(child))
-        formals.push_back(formal);
-    return formals;
-  };
   llvm::SetVector<Operation *> found(ports.begin(), ports.end());
   // The arguments that get their reference from another argument.
   llvm::DenseMap<Operation *, SmallVector<Operation *>> forwarded;
@@ -1067,6 +1069,18 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
   }
   llvm::DenseMap<Operation *, llvm::StringSet<>> subroutineLocalDescriptors;
   auto &writtenDescriptors = result.writtenDescriptors;
+  llvm::DenseSet<Operation *> writtenRefs;
+  // Preserve a name for the delay diagnostic, even when an unnamed effect
+  // reached the caller first.
+  auto recordPublication = [&](Operation *source, StringRef name = {}) {
+    auto [entry, inserted] =
+        result.mayPublishSchedulerState.try_emplace(source, name);
+    if (!inserted && entry->second.empty() && !name.empty()) {
+      entry->second = name;
+      return true;
+    }
+    return inserted;
+  };
   // Display paths omit unnamed scopes. Count source declarations before any
   // use is cloned or rewritten, so two distinct automatic symbols cannot
   // collapse into one string-keyed executable binding.
@@ -1745,7 +1759,7 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
     };
     std::function<void(Operation *)> collectBinding = [&](Operation *nested) {
       if (isa<semantic::SVEventTriggerStatementOp>(nested))
-        result.mayPublishSchedulerState.insert(unit.source);
+        recordPublication(unit.source);
       if (auto path = sim::get<sim::metadata::InterconnectLeafPath>(nested)) {
         auto descriptor = descriptors.find(path.getValue());
         if (descriptor == descriptors.end() ||
@@ -1855,8 +1869,11 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
                                       !isWriteOnly(nested) ||
                                           isProceduralContinuousUse(nested) ||
                                           selectsThroughHandle(nested)});
-          if (isWrittenReferenceUse(nested))
-            result.mayPublishSchedulerState.insert(unit.source);
+          if (isWrittenReferenceUse(nested)) {
+            auto name = member->getAttrOfType<StringAttr>("member_name");
+            recordPublication(unit.source,
+                              name ? name.getValue() : StringRef{});
+          }
         }
         return;
       }
@@ -1899,15 +1916,18 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
                               !foreignFormal});
       if (unit.entryKind == sim::EntryKind::Function && functionFormal &&
           !foreignFormal && !isRandSequenceFormal(referencedSymbol)) {
-        // An automatic input is a private copy. Writes through ref,
-        // output, and inout formals escape to the caller. Clocking-event
-        // primary and iff evaluators cannot permit those scheduler-visible
-        // publications while their dependency snapshot is being evaluated.
-        if (isWrittenReferenceUse(nested) &&
-            (staticFormal || selectsThroughHandle(nested) ||
-             functionFormal.getDirection() !=
-                 semantic::SVArgumentDirection::In))
-          result.mayPublishSchedulerState.insert(unit.source);
+        // Automatic value arguments are private copies. The assignments
+        // that copy output and inout values back are writes in the caller
+        // (13.5.1). A ref write depends on the actual at each call (13.5.2).
+        if (isWrittenReferenceUse(nested)) {
+          if (staticFormal || selectsThroughHandle(nested))
+            recordPublication(unit.source, staticFormal
+                                               ? getDebugName(functionFormal)
+                                               : StringRef{});
+          else if (functionFormal.getDirection() ==
+                   semantic::SVArgumentDirection::Ref)
+            writtenRefs.insert(functionFormal);
+        }
         return;
       }
       // Freeze the exact automatic identity before cloning. Source declaration
@@ -1923,7 +1943,10 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
            (!automaticLocal && !ownReturnVariable &&
             !(unit.entryKind == sim::EntryKind::Function &&
               isPrivateFunctionVariable(referencedSymbol, unit.source)))))
-        result.mayPublishSchedulerState.insert(unit.source);
+        recordPublication(unit.source,
+                          referencedSymbol && !selectsThroughHandle(nested)
+                              ? getDebugName(referencedSymbol)
+                              : StringRef{});
       std::string localPath;
       if (auto qualified =
               qualifiedAutomaticPath(path, reference, referencedSymbol)) {
@@ -2433,6 +2456,50 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
                     !formal.getIsConst().value_or(false);
            });
   };
+  // Keep each binding, even for repeated calls to the same function.
+  // A write can reach another ref, an automatic copy or shared storage.
+  struct RefBinding {
+    Operation *formal, *caller, *actual;
+  };
+  llvm::DenseMap<Operation *, SmallVector<RefBinding, 1>> refBindings;
+  auto bindReferences = [&](Operation *caller, Operation *target,
+                            semantic::SVCallExpressionOp call) {
+    auto formals = getFormals(target);
+    auto actuals = getChildren(call);
+    // The receiver, if present, precedes the actual arguments.
+    auto arguments =
+        ArrayRef(actuals).take_back(std::min(formals.size(), actuals.size()));
+    for (auto [index, formal] : llvm::enumerate(formals)) {
+      if (formal.getDirection() != semantic::SVArgumentDirection::Ref ||
+          formal.getIsConst().value_or(false))
+        continue;
+      Operation *base = index < arguments.size() ? arguments[index] : nullptr;
+      while (isa_and_nonnull<semantic::SVElementSelectExpressionOp,
+                             semantic::SVRangeSelectExpressionOp,
+                             semantic::SVMemberAccessExpressionOp>(base) &&
+             selectsPart(base))
+        base = getChildren(base).front();
+      auto symbol =
+          base ? base->getAttrOfType<SymbolRefAttr>("referenced_symbol")
+               : SymbolRefAttr{};
+      Operation *actual =
+          symbol ? semanticSymbols.lookup(symbol.getLeafReference()) : nullptr;
+      if (auto merged = getMergedFormalVariable(actual))
+        actual = merged;
+      if (actual && !selectsThroughHandle(base)) {
+        if (isPrivateFunctionVariable(actual, caller))
+          continue;
+        if (auto passed = dyn_cast<semantic::SVFormalArgumentSymbolOp>(actual);
+            passed && !isStaticFormal(passed) &&
+            passed.getDirection() != semantic::SVArgumentDirection::Ref &&
+            getOwningSubroutine(passed) == caller)
+          continue;
+      } else {
+        actual = nullptr;
+      }
+      refBindings[target].push_back({formal, caller, actual});
+    }
+  };
   // The calls that pass a variable to a ref argument.
   SmallVector<semantic::SVCallExpressionOp> referenceCalls;
   llvm::DenseMap<Operation *, SmallVector<Operation *>> callEdges;
@@ -2517,6 +2584,11 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
            hasWritableReference(candidates.front()->source))) {
         result.passesWritableReference.insert(caller);
         referenceCalls.push_back(call);
+        if (target)
+          bindReferences(caller, target, call);
+        for (const auto *candidate : candidates)
+          if (candidate->source != target)
+            bindReferences(caller, candidate->source, call);
       }
       // A resolved subroutine runs foreign code only through its own calls,
       // which the closure below propagates; a built-in system call or method
@@ -3317,7 +3389,7 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
           }))
         captured.push_back({path.str(), descriptor->second});
       if (observedFormals.contains(formal)) {
-        result.mayPublishSchedulerState.insert(unit.source);
+        recordPublication(unit.source, getDebugName(formal));
         result.observedVariables.try_emplace(unit.source, formal);
       }
     }
@@ -3353,7 +3425,7 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       bool observed = named.contains(variable);
       if (usedReturnVariables.contains(path)) {
         if (observed) {
-          result.mayPublishSchedulerState.insert(unit.source);
+          recordPublication(unit.source, getDebugName(variable));
           result.observedVariables.try_emplace(unit.source, variable);
         }
         continue;
@@ -3369,7 +3441,7 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       if (!values->second.empty())
         recordReturnWrite(unit.source, path);
       if (observed && !values->second.empty()) {
-        result.mayPublishSchedulerState.insert(unit.source);
+        recordPublication(unit.source, getDebugName(variable));
         result.observedVariables.try_emplace(unit.source, variable);
       }
     }
@@ -3443,6 +3515,11 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
   for (auto [method, overridden] : virtualOverrideEdges) {
     addDependency(method, overridden);
     addDependency(overridden, method);
+    if (hasWritableReference(method))
+      for (auto [formal, base] :
+           llvm::zip(getFormals(method), getFormals(overridden)))
+        if (formal.getDirection() == semantic::SVArgumentDirection::Ref)
+          refBindings[method].push_back({formal, overridden, base});
   }
   // A call of a virtual method runs one declaration of the family, so what
   // the family writes is not certain to be written.
@@ -3572,15 +3649,39 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
   SmallVector<Operation *> worklist;
   llvm::DenseSet<Operation *> queued;
   auto enqueue = [&](Operation *source) {
-    if (dependents.contains(source) && queued.insert(source).second)
+    if ((dependents.contains(source) || refBindings.contains(source)) &&
+        queued.insert(source).second)
       worklist.push_back(source);
   };
   for (const auto &entry : dependents)
     enqueue(entry.first);
 
+  for (const auto &entry : refBindings)
+    enqueue(entry.first);
   for (size_t next = 0; next < worklist.size(); ++next) {
     Operation *source = worklist[next];
     queued.erase(source);
+    // A ref forwarded by another function remains a write through that
+    // function's formal until a call binds it to storage (13.5.2).
+    if (auto bindings = refBindings.find(source); bindings != refBindings.end())
+      for (auto [formal, caller, actual] : bindings->second) {
+        if (!writtenRefs.contains(formal))
+          continue;
+        if (auto passed =
+                dyn_cast_or_null<semantic::SVFormalArgumentSymbolOp>(actual);
+            passed &&
+            passed.getDirection() == semantic::SVArgumentDirection::Ref &&
+            getOwningSubroutine(passed) == caller) {
+          if (writtenRefs.insert(passed).second)
+            enqueue(caller);
+        } else if (recordPublication(caller, actual ? getDebugName(actual)
+                                                    : StringRef{})) {
+          result.publishingSubroutines.try_emplace(caller, source);
+          enqueue(caller);
+        }
+      }
+    if (!dependents.contains(source))
+      continue;
     auto &sourceDescriptors = result.descriptors[source];
     auto &sourceReads = readPaths[source];
     auto &sourceContainerReads = containerReadPaths[source];
@@ -3704,9 +3805,9 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       if (result.writesThroughHandle.contains(source) &&
           result.writesThroughHandle.insert(destination).second)
         changed = true;
-      if (result.mayPublishSchedulerState.contains(source) &&
-          result.mayPublishSchedulerState.insert(destination).second)
-        changed = true;
+      if (auto effect = result.mayPublishSchedulerState.find(source);
+          effect != result.mayPublishSchedulerState.end())
+        changed |= recordPublication(destination, effect->second);
       if (Operation *variable = result.observedVariables.lookup(source))
         result.observedVariables.try_emplace(destination, variable);
       if (Operation *subroutine = result.publishingSubroutines.lookup(source))

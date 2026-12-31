@@ -9,6 +9,6 @@ module top;
     count++;
     return count;
   endfunction
-  // CHECK: error: the delay of a MOS switch can't call code that changes a variable
+  // CHECK: error: MOS delay function writes shared variable 'count'
   nmos #(setting()) g(y, source, 1'b1);
 endmodule

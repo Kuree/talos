@@ -4688,7 +4688,7 @@ FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
       // A select of the member with a static index has recorded the
       // part it reads (recordStaticReadWindow).
       if (!selectionRecordsReadWindow)
-        sensitivityReadWindows[selected].push_back({0, UINT64_MAX});
+        sensitivityReadWindows[selected].record({0, UINT64_MAX});
     }
   };
   if (clockedRead) {
@@ -5198,7 +5198,7 @@ bool UnitLowering::recordReadWindow(const StaticReadWindow &window) {
       return false;
     for (Value target : *targets) {
       virtualInterfaceReadSensitivity.insert(target);
-      sensitivityReadWindows[target].push_back(
+      sensitivityReadWindows[target].record(
           {window.offset, window.width, window.toBits});
     }
     return true;
@@ -5208,7 +5208,7 @@ bool UnitLowering::recordReadWindow(const StaticReadWindow &window) {
   auto &reads = observesImplicitEvent() && implicitEventReads
                     ? *implicitEventReads
                     : sensitivityReadWindows;
-  reads[window.reference].push_back(
+  reads[window.reference].record(
       {window.offset, window.width, window.toBits});
   return true;
 }
@@ -5366,11 +5366,11 @@ FailureOr<Value> UnitLowering::readBitPieces(Operation *op) {
 }
 
 /// Record a window of the bits that `op` reads. Sets `netViews` if it is a
-/// net, for which the sensitivity holds a view of these bits instead.
+/// net whose view can be used directly. An @* builds views at the wait.
 bool UnitLowering::recordOperandWindow(Operation *op,
                                        const StaticReadWindow &window,
                                        bool &netViews) {
-  if (window.toBits || !window.reference ||
+  if (window.toBits || observesImplicitEvent() || !window.reference ||
       !isa<sim::NetType>(window.reference.getType()))
     return recordReadWindow(window);
   Type stored = cast<sim::NetType>(window.reference.getType()).getElementType();
@@ -5394,10 +5394,9 @@ FailureOr<Value> UnitLowering::readOperand(Operation *op,
     return lowerExpression(op);
   }
   auto base = getStaticReadWindow(op, /*nets=*/true);
-  // @* waits for the identifier of each contributing operand, unless the
-  // operand converts on read (7.3.1, 9.4.2.2).
-  if (!base || sensitivityExcluded || selectionRecordsReadWindow ||
-      (observesImplicitEvent() && !base->toBits))
+  // A piece can carry a member conversion even when its operand is the
+  // whole variable, as in {u.b, u.raw}[7:0] (7.3.1, 9.4.2.2).
+  if (!base || sensitivityExcluded || selectionRecordsReadWindow)
     return lowerExpression(op);
   if (reads.size() == 1 && reads.front().width == base->width &&
       !reads.front().toBits)

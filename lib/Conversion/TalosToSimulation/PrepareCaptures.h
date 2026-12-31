@@ -122,7 +122,8 @@ struct PreparedCaptures {
   llvm::DenseMap<mlir::Operation *, mlir::Operation *> publishingSubroutines;
   // Transitive code-unit summary used where reentrant scheduler publication
   // is semantically observable, such as covergroup event-instant evaluation.
-  llvm::DenseSet<mlir::Operation *> mayPublishSchedulerState;
+  // The value names a shared variable that the unit writes, when known.
+  llvm::DenseMap<mlir::Operation *, llvm::StringRef> mayPublishSchedulerState;
   // Transitive summary of the units that pass an actual to a ref formal the
   // subroutine may write (IEEE 1800-2023 13.5.2).
   llvm::DenseSet<mlir::Operation *> passesWritableReference;

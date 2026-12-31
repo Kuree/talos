@@ -1711,6 +1711,12 @@ private:
   observeArgument(::mlir::Value reference, ::mlir::Location location,
                   const ContainerElement *element = nullptr,
                   bool toBits = false);
+  ::mlir::LogicalResult
+  emitMixedReadsWait(::llvm::ArrayRef<::mlir::Value> raw,
+                     ::llvm::ArrayRef<::mlir::Value> converted,
+                     ::mlir::Block *continuation, ::mlir::Location location,
+                     ::llvm::SmallVectorImpl<::mlir::Value> &observers,
+                     ::llvm::SmallVectorImpl<::mlir::Value> &initials);
   /// Whether `value` is available in the block being lowered.
   bool dominatesCurrent(::mlir::Value value);
   void recordManagedRead(::mlir::Value reference, ::mlir::Location location);
@@ -2568,9 +2574,26 @@ private:
   /// whole or changes with a built-in method. An element store also publishes
   /// its array whole, so implicit writes do not tell the two apart.
   ::llvm::DenseMap<::mlir::Value, ReferenceWindows> wholeContainerWrites;
-  ::llvm::DenseMap<::mlir::Value, SensitivityReads> sensitivityReadWindows;
+  /// A member's conversion belongs to its read (6.11.2, 7.3.1). Preserve
+  /// both views when a process reads the same storage through two names.
+  struct ReadWindows {
+    ReferenceWindows raw, converted;
+
+    void record(SensitivityRead read) {
+      (read.toBits ? converted : raw).emplace_back(read.offset, read.width);
+    }
+    bool readsWhole() const {
+      return ::llvm::is_contained(raw,
+                                  std::pair<uint64_t, uint64_t>{0, UINT64_MAX});
+    }
+    void append(const ReadWindows &other) {
+      ::llvm::append_range(raw, other.raw);
+      ::llvm::append_range(converted, other.converted);
+    }
+  };
+  using EventReads = ::llvm::DenseMap<::mlir::Value, ReadWindows>;
+  EventReads sensitivityReadWindows;
   /// An @* has its own reads, even when nested in another @* (9.4.2.2).
-  using EventReads = ::llvm::DenseMap<::mlir::Value, SensitivityReads>;
   EventReads *implicitEventReads = nullptr;
   /// Set while lowering the root of a constant selection, which records its
   /// own read window instead of the whole reference.
