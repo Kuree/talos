@@ -1634,21 +1634,20 @@ classifyPulseCycle(ArrayRef<const ActivationRegionAnalysis *> activations,
   // Ranges written repeatedly by `owner` through storage, values, or external
   // guards that exact packed-bit guard analysis cannot prove or refute.
   SmallVector<Ranges> unmodeledPulses(activations.size());
+  // Only always_comb bodies can be cut at a proved pulse. An always_latch or
+  // always @* body runs as a whole and waits again late (IEEE 1800-2023
+  // 9.2.2.3, 9.4.2.2), as for a cycle without a proof.
+  uint8_t uncut = 0;
+  bool provedUncut = false;
   for (auto [owner, activation] : llvm::enumerate(activations)) {
     const auto &memory = activation->getMemory();
     if (!isCombinationalRearmProcess(activation->getActivationFunction(),
                                      activation->getSuspension()) ||
         memory.getRepeatedWrites().empty())
       continue;
-    // `always_latch` and `always @*` settle through whole-body virtual rearms
-    // rather than packed body cuts (IEEE 1800-2023 9.2.2.3, 9.4.2.2).
     if (activation->getActivationFunction().getEntryKind() !=
-        sim::EntryKind::AlwaysComb) {
-      for (const Range &r : memory.getRepeatedWrites())
-        if (!memory.getContainerWriteRoots().contains(r.root))
-          unite(unmodeledPulses[owner], {r});
-      continue;
-    }
+        sim::EntryKind::AlwaysComb)
+      uncut |= 1u << owner;
     struct Store {
       Range range;
       Value value;
@@ -1836,14 +1835,20 @@ classifyPulseCycle(ArrayRef<const ActivationRegionAnalysis *> activations,
           auto joined = combineGuards({witness.guard}, {cube});
           if (!joined || joined->empty())
             continue;
-          if (to == root)
-            return PulseCycleKind::ProvedWitness;
+          if (to == root) {
+            if (!(witness.visited & uncut))
+              return PulseCycleKind::ProvedWitness;
+            provedUncut = true;
+            continue;
+          }
           pending.push_back({std::move(joined->front()), to,
                              uint8_t(witness.visited | (1u << to))});
         }
       }
     }
   }
+  if (provedUncut)
+    return PulseCycleKind::UnprovedCycle;
   if (!anyUnmodeledEdge)
     return PulseCycleKind::None;
   // When at least one edge uses storage, values, or external guards outside
@@ -2308,10 +2313,19 @@ getActivationRearmPlan(ArrayRef<const ActivationRegionAnalysis *> activations,
     bodies.nodes.push_back(
         {activation, activation->getActivationFunction().getOperation()});
   std::optional<unsigned> handoffs;
-  auto order = minimumHandoffOrder(
-      bodies, activations, handoffs, &result.preemptions,
-      /*wholeBodies=*/true, nullptr, &result.runs,
-      result.hasPulseWitness ? ActivationRearmPlan::CanPreempt{} : canPreempt);
+  auto search = [&](ActivationRearmPlan::CanPreempt allowed) {
+    handoffs.reset();
+    result.preemptions.clear();
+    result.runs.clear();
+    return minimumHandoffOrder(bodies, activations, handoffs,
+                               &result.preemptions, /*wholeBodies=*/true,
+                               nullptr, &result.runs, allowed);
+  };
+  // A proved cycle can also be cut inside a body, so its plan is of use even
+  // if a process outside `canPreempt` has to wait late.
+  auto order = search(canPreempt);
+  if (!order && result.hasPulseWitness && canPreempt)
+    order = search({});
   if (!order)
     return std::nullopt;
   for (const auto &step : *order)

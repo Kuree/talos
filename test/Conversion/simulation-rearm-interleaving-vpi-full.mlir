@@ -99,7 +99,7 @@ module attributes {llvm.data_layout = "e-i64:64", native.debug_timing} {
 // b writes. Under --vpi=read the closed world certifies a cut of a after its
 // evict writes; q crosses that cut. Under --vpi=full a put to q while a is
 // cut would be lost, so a runs whole and hands off after its complete body.
-// TRACE: talos Active re-arm interleaving: members=2 handoffs=2 source-ordered=1 alternatives=1
+// TRACE: talos Active re-arm interleaving: members=2 handoffs=2 source-ordered=0 alternatives=1
 // TRACE-NEXT: talos Active re-arm interleaving realized: whole-body re-arm
 // CERT: talos Active re-arm interleaving: members=2 handoffs=2 source-ordered=1 alternatives=2
 // CERT-NEXT: talos Active re-arm interleaving realized: source-ordered cut
@@ -185,7 +185,7 @@ module attributes {llvm.data_layout = "e-i64:64", native.debug_timing} {
 // The guard is a wand with two drivers. a reads it through the alias, so the
 // off/read prefix certificate must order both drivers before a. Full uses the
 // whole-body alternative and rechecks the aliased net after the handoff.
-// TRACE: talos Active re-arm interleaving: members=2 handoffs=2 source-ordered=1 alternatives=1
+// TRACE: talos Active re-arm interleaving: members=2 handoffs=2 source-ordered=0 alternatives=1
 // TRACE-NEXT: talos Active re-arm interleaving realized: whole-body re-arm
 // CERT: talos Active re-arm interleaving: members=2 handoffs=2 source-ordered=1 alternatives=2
 // CERT-NEXT: talos Active re-arm interleaving realized: source-ordered cut
@@ -297,12 +297,11 @@ module attributes {llvm.data_layout = "e-i64:64", native.debug_timing} {
 
 // -----
 
-// A virtual re-arm cannot copy an array that does not fit on the stack.
-// Closed-world mode can cut a before the dirty read and keep the original
-// event control. Full must leave both processes intact.
-// TRACE: talos Active re-arm interleaving: members=2 handoffs=2 source-ordered=1 alternatives=1
-// TRACE-NEXT: talos Active re-arm interleaving withdrawn: unsupported recheck; preserved source processes
-// TRACE-NOT: talos Active re-arm interleaving realized
+// A virtual re-arm cannot copy an array that does not fit on the stack, so a
+// cannot wait late. Closed-world mode can cut a before the dirty read and keep
+// the original event control. With full, b waits late instead.
+// TRACE: talos Active re-arm interleaving: members=2 handoffs=2 source-ordered=0 alternatives=1
+// TRACE-NEXT: talos Active re-arm interleaving realized: whole-body re-arm
 // CERT: talos Active re-arm interleaving: members=2 handoffs=2 source-ordered=1 alternatives=2
 // CERT-NEXT: talos Active re-arm interleaving realized: source-ordered cut
 // CERT: schedule @cut_only
@@ -312,7 +311,7 @@ module attributes {llvm.data_layout = "e-i64:64", native.debug_timing} {
 // LOWER-NOT: simulation.suspend.delay
 // LOWER: simulation.suspend.any {{.*}} edges [0, 0, 0, 0]
 // LOWER-LABEL: simulation.func @b(
-// LOWER-NOT: simulation.suspend.delay
+// LOWER: simulation.suspend.delay
 // LOWER: simulation.suspend.any
 !ref = !simulation.ref<i1>
 !array = !simulation.unpacked_array<0 : 16384 x i8>

@@ -5920,15 +5920,16 @@ static bool canInsertExchangeFilter(sim::SimFuncOp function, Operation *wait) {
 
 /// Let `wait` pass over a change that is gone again when its process runs,
 /// once the process has run `repeats` times in a row in one Active iteration
-/// for nothing else. An always_comb whose inputs have their old values can have
-/// waited to rearm until after the writes (IEEE 1800-2023 4.7, 9.4.2), and
-/// that order ends an exchange of default values between two packed blocks.
-/// The body must not write what it waits for.
+/// for nothing else. A block whose inputs have their old values can have waited
+/// to rearm until after the writes (IEEE 1800-2023 4.7, 9.4.2), and that order
+/// ends an exchange of default values between two blocks. The body must not
+/// write what it waits for.
 ///
 /// The inputs are compared in one activation of `period` only, so a process
-/// that takes no part in an exchange pays for a counter alone. Eval bodies do
-/// not even count (dropExchangeFilters): the generated coordinator settles an
-/// exchange among them.
+/// that takes no part in an exchange pays for a counter alone, also when it
+/// waits for a large array. Eval bodies do not even count
+/// (dropExchangeFilters): the generated coordinator settles an exchange among
+/// them.
 static bool insertExchangeFilter(sim::SimDesignOp design,
                                  CodeUnitIndex &codeUnits,
                                  sim::SimFuncOp function, Operation *wait,
@@ -6378,8 +6379,9 @@ void materializeRearmInterleavings(sim::SimDesignOp design, bool allowBodyCuts,
     }
     return storage->possibleOnes;
   };
-  for (const auto &cohort :
-       analysis::getActivationPulseComponents(activations)) {
+  auto cohorts = analysis::getActivationPulseComponents(activations);
+  for (size_t next = 0; next < cohorts.size(); ++next) {
+    const auto cohort = cohorts[next];
     if (trace) {
       llvm::errs() << "talos Active pulse component:";
       for (auto *activation : cohort)
@@ -6389,11 +6391,22 @@ void materializeRearmInterleavings(sim::SimDesignOp design, bool allowBodyCuts,
     auto canPreempt = [&](const analysis::ActivationRegionAnalysis *act) {
       return canRecheckWait(sources.lookup(act), act->getSuspension());
     };
+    // Without a plan for the whole group, leave out the processes that cannot
+    // wait late. The others can still wake each other for ever.
+    auto planRest = [&] {
+      SmallVector<const analysis::ActivationRegionAnalysis *> rest;
+      llvm::copy_if(cohort, std::back_inserter(rest), canPreempt);
+      if (rest.size() < cohort.size())
+        llvm::append_range(cohorts,
+                           analysis::getActivationPulseComponents(rest));
+    };
     auto plan = analysis::getActivationRearmPlan(cohort, {}, canPreempt);
     if (trace && (!plan || plan->preemptions.empty()))
       llvm::errs() << "talos Active re-arm candidate: members=" << cohort.size()
                    << " witness=" << (plan ? "unproved" : "unavailable")
                    << '\n';
+    if (!plan)
+      planRest();
     if (!plan || plan->preemptions.empty())
       continue;
     // Check whether the cohort contains only packed variables and packed
@@ -6514,8 +6527,7 @@ void materializeRearmInterleavings(sim::SimDesignOp design, bool allowBodyCuts,
         auto function = sources.lookup(first);
         if (!hasCycle())
           break;
-        if (function.getEntryKind() != sim::EntryKind::AlwaysComb ||
-            !canFilter(first) ||
+        if (!canFilter(first) ||
             !canInsertExchangeFilter(function, first->getSuspension()))
           continue;
         auto partner = llvm::find_if(cohort, [&](const auto *second) {
@@ -6606,13 +6618,24 @@ void materializeRearmInterleavings(sim::SimDesignOp design, bool allowBodyCuts,
         if (auto sites =
                 mapPreemptionSites(interleaving->getPreemptions(), handles)) {
           orderedSites = *sites;
-          hasOrdered = !sites->empty();
+          // A cut inside a body needs the whole inventory of writers, and a
+          // late wait must be able to compare what it watches.
+          hasOrdered = !sites->empty() && llvm::all_of(*sites, [&](auto *site) {
+            if (!sim::isSuspensionOp(site))
+              return allowBodyCuts;
+            return canRecheckWait(
+                site->template getParentOfType<sim::SimFuncOp>(), site);
+          });
         }
       // Without a proven livelock the source order settles by itself. With one
       // whose source-ordered handoff sites cannot be realized, the whole-body
       // plan below still breaks it.
       if (order && !hasOrdered && !interleaving->hasProvenLivelock())
         continue;
+      if (!hasOrdered && !llvm::all_of(plan->preemptions, canPreempt)) {
+        planRest();
+        continue;
+      }
     }
     // If an event-controlled process answers a pulse, it can change an
     // input that a suspended prefix has already consumed. Run complete

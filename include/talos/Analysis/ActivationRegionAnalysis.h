@@ -311,9 +311,10 @@ bool writesOverlapWatches(const ActivationRegionAnalysis &writer,
                           const ActivationRegionAnalysis &watcher,
                           bool repeatedOnly);
 
-/// Fast potential pulse SCCs, indexed by source watched ranges. Only original
-/// always_comb owners with repeated publications participate. A component is
-/// a candidate, not a proof of livelock or permission to change its schedule.
+/// Fast potential pulse SCCs, indexed by source watched ranges. Only
+/// always_comb, always_latch and always @* owners with repeated publications
+/// participate. A component is a candidate, not a proof of livelock or
+/// permission to change its schedule.
 llvm::SmallVector<llvm::SmallVector<const ActivationRegionAnalysis *>>
 getActivationPulseComponents(
     llvm::ArrayRef<const ActivationRegionAnalysis *> activations);

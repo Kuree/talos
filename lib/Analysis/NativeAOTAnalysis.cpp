@@ -2473,9 +2473,7 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
       // Only the runtime activation consults an exchange snapshot. Its
       // evaluator resets the count instead (dropExchangeFilters), and the
       // coordinator's snapshots live within a single Active drain (4.4.2).
-      auto actor = operation->getParentOfType<sim::SimFuncOp>();
-      if (schedule::has<schedule::Field::ExchangeState>(operation) && actor &&
-          actor.getEntryKind() == sim::EntryKind::AlwaysComb)
+      if (schedule::has<schedule::Field::ExchangeState>(operation))
         continue;
       // IEEE 1801-2018 6.50/9.7 needs actual region boundaries. The closed
       // generated clock loop can advance time and commit NBAs without

@@ -12,13 +12,13 @@
 // CHECK: simulation.suspend.delay
 !mem = !simulation.queue<i8, 0>
 !mref = !simulation.ref<!mem>
-!ref = !simulation.ref<i8>
+!ref = !simulation.ref<f64>
 module attributes {native.closed_executable, schedule.native_scheduler = 3 : i32, llvm.data_layout = "e-i64:64"} {
   simulation.design @one_reader {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !mem design
-    simulation.storage.decl 1 in 0 : i8 design
-    simulation.storage.decl 2 in 0 : i8 design
+    simulation.storage.decl 1 in 0 : f64 design
+    simulation.storage.decl 2 in 0 : f64 design
     simulation.code_unit.decl 1 in 0 always hierarchy "t.first"
     simulation.code_unit.decl 2 in 0 always hierarchy "t.second"
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
@@ -30,31 +30,32 @@ module attributes {native.closed_executable, schedule.native_scheduler = 3 : i32
       %mem = simulation.context.storage %ctx[0] : !mref
       %in = simulation.context.storage %ctx[1] : !ref
       %out = simulation.context.storage %ctx[2] : !ref
-      %none = arith.constant 0 : i8
+      %none = arith.constant 0.0 : f64
       cf.br ^wait
     ^wait:
       simulation.suspend.any %in, %mem edges [0, 0] to ^body {schedule.top_level_wildcard_wait} : !ref, !mref
     ^body:
-      simulation.ref.store %none to %out : i8, !ref
-      %i = simulation.ref.load %in : !ref -> i8
+      simulation.ref.store %none to %out : f64, !ref
+      %i = simulation.ref.load %in : !ref -> f64
       %q = simulation.ref.load %mem : !mref -> !mem
-      %index = arith.extui %i : i8 to i64
-      %value = simulation.container.read %q, %index : (!mem, i64) -> i8
-      simulation.ref.store %value to %out : i8, !ref
+      %index = arith.fptosi %i : f64 to i64
+      %byte = simulation.container.read %q, %index : (!mem, i64) -> i8
+      %value = arith.sitofp %byte : i8 to f64
+      simulation.ref.store %value to %out : f64, !ref
       cf.br ^wait
     }
     simulation.func @second(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       %in = simulation.context.storage %ctx[2] : !ref
       %out = simulation.context.storage %ctx[1] : !ref
-      %none = arith.constant 0 : i8
+      %none = arith.constant 0.0 : f64
       cf.br ^wait
     ^wait:
       simulation.suspend.any %in edges [0] to ^body {schedule.top_level_wildcard_wait} : !ref
     ^body:
-      simulation.ref.store %none to %out : i8, !ref
-      %i = simulation.ref.load %in : !ref -> i8
-      %value = arith.addi %i, %i : i8
-      simulation.ref.store %value to %out : i8, !ref
+      simulation.ref.store %none to %out : f64, !ref
+      %i = simulation.ref.load %in : !ref -> f64
+      %value = arith.addf %i, %i : f64
+      simulation.ref.store %value to %out : f64, !ref
       cf.br ^wait
     }
   }

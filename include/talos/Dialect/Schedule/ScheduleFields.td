@@ -24,8 +24,8 @@ def ActivePreemptionResume : ScheduleField<"ActivePreemptionResume", "schedule.a
 def ActivePreemptionRearm : ScheduleField<"ActivePreemptionRearm", "schedule.active_preemption_rearm",
     "::mlir::UnitAttr">;
 // The private storage and scheduler cohort query of the filter that ends
-// an exchange of defaults between two always_comb blocks. Only the source
-// process compares cohorts (materializeRearmInterleavings).
+// an exchange of defaults between two blocks. Only the source process compares
+// cohorts (materializeRearmInterleavings).
 def ExchangeState : ScheduleField<"ExchangeState", "schedule.exchange_state",
     "::mlir::UnitAttr">;
 // One of them: the activations until the filter compares, with the ID of the
