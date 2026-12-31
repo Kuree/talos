@@ -715,10 +715,14 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
       if (failed(value))
         return failure();
       safeValues.push_back(*value);
-      auto operand = consumes && !selectsWith ? FailureOr<Value>(value->errors)
-                                              : operandValid(*value);
+      bool needsKnown = !consumes || selectsWith;
+      auto operand =
+          needsKnown ? operandValid(*value) : FailureOr<Value>(value->errors);
       if (failed(operand))
         return failure();
+      // A conditional and the logical operators combine the operands again.
+      if (needsKnown)
+        safeValues.back().valid = *operand;
       valid = guardAnd(valid, *operand);
       // Nothing is read at an index with an error.
       errors = guardAnd(errors, selectsWith ? *operand : value->errors);
