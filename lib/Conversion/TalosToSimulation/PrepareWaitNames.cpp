@@ -449,6 +449,8 @@ std::optional<SourceName> WaitNames::name(Operation *op, bool &fixed) {
   } else if (auto var = dyn_cast<SVVariableSymbolOp>(symbol);
              var && var.getLifetime() != SVVariableLifetime::Static) {
     readKind = sim::WaitReadKind::Automatic;
+  } else if (isa<SVPatternVarSymbolOp>(symbol)) {
+    readKind = sim::WaitReadKind::Automatic;
   } else if (auto formal = dyn_cast<SVFormalArgumentSymbolOp>(symbol);
              formal && formal.getDirection() != Direction::Ref &&
              !isStaticFormal(formal)) {
@@ -996,6 +998,15 @@ void WaitNames::visit(Operation *op, Role role) {
         copy(op, initializer);
         visit(initializer);
       }
+    return;
+  }
+  // A pattern gives its variables values and no process writes them later, so
+  // only the value that is matched is waited for (9.2.2.2.1, 12.6).
+  if (isa<SVVariablePatternOp>(op)) {
+    if (Operation *var = resolve(op)) {
+      plan->locals.insert(var);
+      copy(op);
+    }
     return;
   }
   if (isa<SymbolOpInterface>(op) && op != plan->source) {
