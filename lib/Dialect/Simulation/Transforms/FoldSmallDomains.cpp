@@ -421,8 +421,8 @@ private:
     if (!block)
       return nullptr;
     if (auto found = edgeCache.find(block); found != edgeCache.end())
-      return found->second ? &*found->second : nullptr;
-    std::optional<Edge> edge;
+      return found->second.get();
+    std::unique_ptr<Edge> edge;
     Block *predecessor = block->getSinglePredecessor();
     auto branch = predecessor
                       ? dyn_cast<cf::CondBranchOp>(predecessor->getTerminator())
@@ -431,11 +431,10 @@ private:
       if (FailureOr<TwoStateSlice> slice = sim::buildTwoStateSlice(
               branch.getCondition(), maxDomainBits, maxSliceOps);
           succeeded(slice))
-        edge = Edge{branch.getCondition(), branch.getTrueDest() == block,
-                    std::move(slice->leaves)};
-    auto &entry = edgeCache[block];
-    entry = std::move(edge);
-    return entry ? &*entry : nullptr;
+        edge = std::make_unique<Edge>(Edge{branch.getCondition(),
+                                           branch.getTrueDest() == block,
+                                           std::move(slice->leaves)});
+    return (edgeCache[block] = std::move(edge)).get();
   }
 
   static SmallVector<uint64_t> probes(const TwoStateSlice &slice) {
@@ -463,7 +462,9 @@ private:
   }
 
   DominanceInfo dominance;
-  DenseMap<Block *, std::optional<Edge>> edgeCache;
+  /// The edges do not move when the map grows: decide() holds pointers to them
+  /// while it adds more.
+  DenseMap<Block *, std::unique_ptr<Edge>> edgeCache;
   uint64_t work = 0;
   llvm::function_ref<bool(Value)> isNeverZ;
 };

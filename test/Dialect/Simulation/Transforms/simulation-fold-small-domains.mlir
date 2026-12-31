@@ -417,3 +417,145 @@ module {
     }
   }
 }
+
+// -----
+
+// The nearest edge x < 4 decides x == 5 however many blocks lie between that
+// edge and the entry.
+
+module {
+  simulation.design @chain {
+    simulation.scope.decl 0
+    simulation.code_unit.decl 1 in 0 function hierarchy "decode"
+    // CHECK-LABEL: simulation.func @decode
+    // CHECK-NOT: arith.constant 77
+    // CHECK: simulation.return
+    simulation.func @decode(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i3 {simulation.capture_kind = 1 : i32}) -> i8 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
+      %four = arith.constant 4 : i3
+      %five = arith.constant 5 : i3
+      cf.br ^c1
+    ^use:
+      %is_five = arith.cmpi eq, %x, %five : i3
+      cf.cond_br %is_five, ^never, ^done
+    ^never:
+      %r = arith.constant 77 : i8
+      simulation.return %r : i8
+    ^done:
+      %d = arith.constant 1 : i8
+      simulation.return %d : i8
+    ^c1:
+      cf.br ^c2
+    ^c2:
+      cf.br ^c3
+    ^c3:
+      cf.br ^c4
+    ^c4:
+      cf.br ^c5
+    ^c5:
+      cf.br ^c6
+    ^c6:
+      cf.br ^c7
+    ^c7:
+      cf.br ^c8
+    ^c8:
+      cf.br ^c9
+    ^c9:
+      cf.br ^c10
+    ^c10:
+      cf.br ^c11
+    ^c11:
+      cf.br ^c12
+    ^c12:
+      cf.br ^c13
+    ^c13:
+      cf.br ^c14
+    ^c14:
+      cf.br ^c15
+    ^c15:
+      cf.br ^c16
+    ^c16:
+      cf.br ^c17
+    ^c17:
+      cf.br ^c18
+    ^c18:
+      cf.br ^c19
+    ^c19:
+      cf.br ^c20
+    ^c20:
+      cf.br ^c21
+    ^c21:
+      cf.br ^c22
+    ^c22:
+      cf.br ^c23
+    ^c23:
+      cf.br ^c24
+    ^c24:
+      cf.br ^c25
+    ^c25:
+      cf.br ^c26
+    ^c26:
+      cf.br ^c27
+    ^c27:
+      cf.br ^c28
+    ^c28:
+      cf.br ^c29
+    ^c29:
+      cf.br ^c30
+    ^c30:
+      cf.br ^c31
+    ^c31:
+      cf.br ^c32
+    ^c32:
+      cf.br ^c33
+    ^c33:
+      cf.br ^c34
+    ^c34:
+      cf.br ^c35
+    ^c35:
+      cf.br ^c36
+    ^c36:
+      cf.br ^c37
+    ^c37:
+      cf.br ^c38
+    ^c38:
+      cf.br ^c39
+    ^c39:
+      cf.br ^c40
+    ^c40:
+      cf.br ^c41
+    ^c41:
+      cf.br ^c42
+    ^c42:
+      cf.br ^c43
+    ^c43:
+      cf.br ^c44
+    ^c44:
+      cf.br ^c45
+    ^c45:
+      cf.br ^c46
+    ^c46:
+      cf.br ^c47
+    ^c47:
+      cf.br ^c48
+    ^c48:
+      cf.br ^c49
+    ^c49:
+      cf.br ^c50
+    ^c50:
+      cf.br ^c51
+    ^c51:
+      cf.br ^c52
+    ^c52:
+      cf.br ^c53
+    ^c53:
+      cf.br ^c54
+    ^c54:
+      cf.br ^c55
+    ^c55:
+      cf.br ^c56
+    ^c56:
+      %small = arith.cmpi ult, %x, %four : i3
+      cf.cond_br %small, ^use, ^done
+    }
+  }
+}
