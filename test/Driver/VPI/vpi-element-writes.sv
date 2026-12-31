@@ -17,7 +17,7 @@
 // vpiReturnEvent without a delay still writes
 // and returns NULL. A bit put on a driven net holds while its driver is
 // re-evaluated to the same value (vec & f0 stays 00 when vec becomes 06) and
-// gives way when the driver changes (38.34).
+// when another bit of the driver changes (38.34).
 module top;
   typedef struct packed { logic [3:0] hi, lo; } packed_t;
   typedef struct { int a; byte b; } unpacked_t;
@@ -95,4 +95,4 @@ endmodule
 // CHECK-NEXT: tagged_u is still none
 // CHECK-NEXT: wide=xxxxxxxxxx,8000000001,xxxxxxxxxx mixed=1,0101 mixed_p=01001111 whole_int=2
 // CHECK-NEXT: names=xy,cd name=gh driven=08
-// CHECK-NEXT: driver changed: driven=10
+// CHECK-NEXT: driver changed: driven=18

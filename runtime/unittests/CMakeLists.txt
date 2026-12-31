@@ -106,6 +106,7 @@ set_target_properties(TalosRuntimeTests PROPERTIES
 add_executable(TalosProcessRuntimeTests
   DPIExportReentryTest.cpp
   ProcessTest.cpp
+  SwitchPathNetworkTest.cpp
   TableProcessTest.cpp
 )
 target_link_libraries(TalosProcessRuntimeTests PRIVATE

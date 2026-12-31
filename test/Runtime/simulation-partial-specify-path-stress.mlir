@@ -44,7 +44,7 @@ module attributes {
         input_widths = array<i64: 1>, output_low = 0 : i64,
         output_root_width = 512 : i64, output_width = 512 : i64,
         pulse_error = array<i64: 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000>,
-        modules = array<i64: 0>,
+        module = 0 : i64,
         pulse_reject = array<i64: 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000>,
         source_runs = array<i64: 0, 0, 0, 512>
       }> : !simulation.net<!simulation.logic<512>>, !simulation.ref<!simulation.logic<64>>

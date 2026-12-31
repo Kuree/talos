@@ -46,6 +46,8 @@ public:
     NetPathSource source;
     /// The construct that a driver belongs to; null for a switch.
     Operation *origin = nullptr;
+    /// False for the input of a MOS switch.
+    bool drives = true;
   };
 
 private:
@@ -77,7 +79,9 @@ public:
         driven[terminal.bits.path].push_back(
             {terminal.bits.low,
              {net->second, terminal.control, terminal.bits.low, 0,
-              terminal.width}});
+              terminal.width},
+             /*origin=*/nullptr,
+             terminal.drives});
     }
     // The drivers come from a table without an order.
     for (auto &entry : driven)
@@ -130,12 +134,15 @@ public:
     }
   }
 
-  void collect(StringRef output, StringRef scope, uint64_t width,
+  /// Without `switches` only the drivers count.
+  void collect(StringRef output, StringRef scope, uint64_t width, bool switches,
                SmallVectorImpl<NetPathSource> &sources) const {
     SmallVector<Run> runs{{output, 0, 0, width}};
     follow(runs, scope,
            [&](const Driven &bits, uint64_t low, uint64_t outputLow,
                uint64_t width) {
+             if (bits.source.control && !switches)
+               return;
              NetPathSource &source = sources.emplace_back(bits.source);
              source.low = low;
              source.outputLow = outputLow;
@@ -175,9 +182,12 @@ LoadSources findLoadSources(
                bits.origin};
   };
   llvm::SetVector<Key> all;
-  sources.follow(runs, "",
-                 [&](const PathSources::Driven &bits, uint64_t, uint64_t,
-                     uint64_t) { all.insert(keyOf(bits)); });
+  sources.follow(
+      runs, "",
+      [&](const PathSources::Driven &bits, uint64_t, uint64_t, uint64_t) {
+        if (bits.drives)
+          all.insert(keyOf(bits));
+      });
   for (const PathSources::Run &run : runs) {
     if (sourcePorts.contains(run.path))
       result.ports.insert({run.path, false});
@@ -226,9 +236,7 @@ void DesignPreparation::prepareDriverDelays() {
     auto depth = [](StringRef output) { return output.count('.'); };
     return depth(a) != depth(b) ? depth(a) > depth(b) : a < b;
   });
-  // The nets of outputs, and of those that a switch in their module drives.
   SmallVector<uint64_t> outputNets;
-  SmallVector<std::pair<uint64_t, Location>> switchedNets;
   llvm::StringMap<int64_t> moduleNumbers;
   llvm::StringMap<semantic::SVPortConnectionOp> sourcePorts;
   if (!netNames.loads.empty())
@@ -294,25 +302,20 @@ void DesignPreparation::prepareDriverDelays() {
     }
     uint64_t site = destination.id;
     SmallVector<NetPathSource, 1> sources;
-    SmallVector<int64_t, 2> modules;
+    int64_t moduleNumber = -1;
     if (destination.kind == DescriptorInfo::Kind::Net) {
       site = preparedTimingPaths.size();
       std::string scope;
       if (auto body = moduleOf(path.declaration, output))
         scope = (getHierarchyName(body) + ".").str();
-      sourcesOf.collect(output, scope, *width, sources);
+      // An interconnect delay lies in front of the input port. The switches of
+      // the module are behind it and read the delayed net (32.4.4).
+      bool load = isa<semantic::SVPortConnectionOp>(path.declaration);
+      sourcesOf.collect(output, scope, *width, /*switches=*/!load, sources);
       outputNets.push_back(destination.id);
-      if (llvm::any_of(sources, [](const auto &source) {
-            return source.control != 0;
-          }))
-        switchedNets.emplace_back(destination.id,
-                                  getSemanticLocation(path.declaration));
-      for (StringRef module = StringRef(scope).drop_back(); !module.empty();
-           module = module.contains('.') ? module.rsplit('.').first
-                                         : StringRef())
-        modules.push_back(
-            moduleNumbers.try_emplace(module, moduleNumbers.size())
-                .first->second);
+      if (!scope.empty())
+        moduleNumber = moduleNumbers.try_emplace(scope, moduleNumbers.size())
+                           .first->second;
     } else {
       bool hasDelayedContinuousAssign = false;
       for (Operation *source : sourceUnits) {
@@ -398,7 +401,7 @@ void DesignPreparation::prepareDriverDelays() {
       rule.destination = destination;
       rule.site = site;
       rule.sources.swap(sources);
-      rule.modules = modules;
+      rule.module = moduleNumber;
       rule.outputLow = candidate.output.low;
       rule.outputWidth = candidate.output.width;
       rule.outputRootWidth = candidate.output.rootWidth;
@@ -635,67 +638,35 @@ void DesignPreparation::prepareDriverDelays() {
     if (invalid)
       return abort();
   }
-  markDelayedNets(outputNets, switchedNets);
+  markDelayedNets(outputNets);
 }
 
-// The drivers of every net joined to an output resolve again when a path
-// publishes a change, including drivers outside of the module (6.6, 28.12).
-void DesignPreparation::markDelayedNets(
-    ArrayRef<uint64_t> outputs,
-    ArrayRef<std::pair<uint64_t, Location>> switched) {
+// The drivers of every net joined to an output, also by switches, resolve again
+// when a path publishes a change, including drivers outside of the module (6.6,
+// 28.8, 28.12).
+void DesignPreparation::markDelayedNets(ArrayRef<uint64_t> outputs) {
   if (outputs.empty())
     return;
-  llvm::DenseMap<uint64_t, SmallVector<uint64_t>> joined, conducting;
-  llvm::DenseSet<uint64_t> withDelay;
+  llvm::DenseMap<uint64_t, SmallVector<uint64_t>> joined;
   llvm::DenseMap<uint64_t, uint64_t> netOfDriver;
   for (Operation &op : design.getBody().front()) {
     if (auto join = dyn_cast<sim::SimNetConnectDeclOp>(op)) {
       joined[join.getLhsNetId()].push_back(join.getRhsNetId());
       joined[join.getRhsNetId()].push_back(join.getLhsNetId());
     } else if (auto pass = dyn_cast<sim::SimPassSwitchDeclOp>(op)) {
-      conducting[pass.getLhsNetId()].push_back(pass.getRhsNetId());
-      conducting[pass.getRhsNetId()].push_back(pass.getLhsNetId());
-    } else if (auto net = dyn_cast<sim::SimNetDeclOp>(op)) {
-      if (net.getPropagationDelays())
-        withDelay.insert(net.getId());
+      joined[pass.getLhsNetId()].push_back(pass.getRhsNetId());
+      joined[pass.getRhsNetId()].push_back(pass.getLhsNetId());
     } else if (auto driver = dyn_cast<sim::SimDriverDeclOp>(op)) {
       netOfDriver[driver.getId()] = driver.getNetId();
     }
   }
-  auto reach = [&](SmallVector<uint64_t> stack, bool throughSwitches) {
-    llvm::DenseSet<uint64_t> seen(stack.begin(), stack.end());
-    while (!stack.empty()) {
-      uint64_t net = stack.pop_back_val();
-      auto add = [&](const auto &neighbors) {
-        if (auto found = neighbors.find(net); found != neighbors.end())
-          for (uint64_t next : found->second)
-            if (seen.insert(next).second)
-              stack.push_back(next);
-      };
-      add(joined);
-      if (throughSwitches)
-        add(conducting);
-    }
-    return seen;
-  };
-  llvm::DenseSet<uint64_t> checked;
-  if (!withDelay.empty())
-    for (auto [net, location] : switched) {
-      if (checked.contains(net))
-        continue;
-      llvm::DenseSet<uint64_t> network = reach({net}, /*throughSwitches=*/true);
-      if (llvm::any_of(network,
-                       [&](uint64_t id) { return withDelay.contains(id); })) {
-        emitError(location) << "specify path output can't share a network of "
-                               "switches with a delayed net";
-        invalid = true;
-      }
-      checked.insert(network.begin(), network.end());
-    }
-  if (invalid)
-    return abort();
-  llvm::DenseSet<uint64_t> delayed =
-      reach(SmallVector<uint64_t>(outputs), /*throughSwitches=*/false);
+  SmallVector<uint64_t> pending(outputs);
+  llvm::DenseSet<uint64_t> delayed(outputs.begin(), outputs.end());
+  while (!pending.empty())
+    if (auto found = joined.find(pending.pop_back_val()); found != joined.end())
+      for (uint64_t next : found->second)
+        if (delayed.insert(next).second)
+          pending.push_back(next);
   for (auto &entry : descriptors)
     if (entry.second.kind == DescriptorInfo::Kind::Net &&
         delayed.contains(entry.second.id))

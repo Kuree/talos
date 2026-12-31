@@ -1291,6 +1291,14 @@ struct ProceduralPathBit {
   bool empty() const { return !first.id; }
   Event &last() { return more ? more->back() : first; }
   const Event &last() const { return more ? more->back() : first; }
+  template <class Visit> void forEach(Visit visit) const {
+    if (empty())
+      return;
+    visit(first);
+    if (more)
+      for (const Event &event : *more)
+        visit(event);
+  }
   uint8_t target(uint8_t visible) const {
     return empty() ? visible : last().symbol;
   }
@@ -1389,6 +1397,106 @@ public:
   operator uint64_t() const { return number; }
 };
 
+/// The sources that reach a net in a network of switches, with the nets on
+/// their way (IEEE 1800-2023 28.8, 28.12). A module path and a net with a delay
+/// pass on such a record from the time when they took their value.
+struct SwitchRoutes {
+  /// The reduction of a link between two sides of one net. Others are those of
+  /// NetPassComponent::ReachableSource.
+  static constexpr uint8_t sameNet = 6;
+  struct Drive {
+    uint32_t node;
+    uint16_t strengths;
+    bool operator==(const Drive &other) const {
+      return node == other.node && strengths == other.strengths;
+    }
+  };
+  struct Charge {
+    uint32_t node;
+    uint16_t strengths;
+    uint8_t level;
+    uint8_t capacity;
+    bool operator==(const Charge &other) const {
+      return node == other.node && strengths == other.strengths &&
+             level == other.level && capacity == other.capacity;
+    }
+  };
+  /// Conducts from `source` to `node`.
+  struct Link {
+    uint32_t node;
+    uint32_t source;
+    uint8_t definiteReduction;
+    uint8_t possibleReduction;
+    bool operator==(const Link &other) const {
+      return node == other.node && source == other.source &&
+             definiteReduction == other.definiteReduction &&
+             possibleReduction == other.possibleReduction;
+    }
+  };
+  /// Places in PathSwitchNetwork::nodes. The net itself comes first. The lists
+  /// below name the nodes by their position here and are sorted by node.
+  std::vector<uint32_t> nodes;
+  std::vector<Drive> drives;
+  std::vector<Charge> charges;
+  std::vector<Link> links;
+  bool operator==(const SwitchRoutes &other) const {
+    return nodes == other.nodes && drives == other.drives &&
+           charges == other.charges && links == other.links;
+  }
+};
+using SwitchRoutesRef = std::shared_ptr<const SwitchRoutes>;
+
+/// A network of switches in which a module with a path has a switch at the
+/// output (IEEE 1800-2023 28.8, 30.6). A net with such an output has a second
+/// node, the inside of the output, with the drivers and switches of the module.
+/// The path leads from the inside to the outside. The inside sees the outside
+/// without a delay, but not what came over its own path.
+struct PathSwitchNetwork {
+  static constexpr uint32_t none = UINT32_MAX;
+  struct Device {
+    uint32_t source;
+    uint32_t passSwitchId;
+    bool controlled;
+    bool resistive;
+    bool directed;
+  };
+  struct Node {
+    uint64_t root;
+    /// The node around an inside.
+    uint32_t outer = none;
+    uint8_t resolution = 0;
+    /// Indices into the drivers of the root, and MOS switches with a delay.
+    std::vector<size_t> drivers;
+    std::vector<uint64_t> delayedDevices;
+    std::vector<Device> devices;
+    /// The outputs that lead to this node.
+    std::vector<uint32_t> outputs;
+  };
+  struct Output {
+    uint32_t node;
+    size_t dest;
+    uint64_t bit;
+    /// What the path passes on now, and what it took last.
+    SwitchRoutesRef visible;
+    SwitchRoutesRef requested;
+    /// By the number of the waiting change.
+    std::vector<std::pair<uint64_t, SwitchRoutesRef>> pending;
+  };
+  /// The roots of the component in their order, then the insides.
+  std::vector<Node> nodes;
+  /// An output comes after those that it depends on, except on a ring.
+  std::vector<Output> outputs;
+  /// By root: what a net with a delay passes on.
+  std::vector<SwitchRoutesRef> held;
+  bool hasCharge = false;
+  /// The most nets and devices in one of these records. Their number can grow
+  /// with that of all routes through a mesh, which has no useful bound.
+  size_t mostRoutes = 0;
+  /// While the network settles: for each node the first of all nodes that are
+  /// one net with it.
+  std::vector<uint32_t> joined;
+};
+
 struct ProceduralSpecifyPathDest {
   uint32_t staticID = 0;
   uint64_t rootHandle = UINT64_MAX;
@@ -1409,11 +1517,13 @@ struct ProceduralSpecifyPathDest {
     uint64_t root = UINT64_MAX;
     uint16_t visible = 0;
     uint16_t requested = 0;
+    // Set if the output belongs to a PathSwitchNetwork.
+    PathSwitchNetwork::Output *output = nullptr;
   };
   std::vector<NetBit> net;
   std::vector<talos_rt_path_source_v1> sources;
-  // The module of the path, then those around it that have paths too.
-  std::vector<uint64_t> modules;
+  // The number of the module of the path, or UINT64_MAX.
+  uint64_t module = UINT64_MAX;
 };
 
 std::optional<PathTiming>
@@ -1421,14 +1531,13 @@ selectProceduralPath(talos_rt_context *context,
                      ProceduralSpecifyPathDest &dest, uint64_t bit,
                      uint8_t from, uint8_t target);
 
+struct NetDriverBit;
 struct NetPathRoot {
-  // Each raw driver, switch or nested output contributes once to a resolution.
-  // `devices` are indices into NetAliasCache::passNeighbors, `delayedDevices`
-  // are keys of NetAliasCache::delayedMosEdges.
+  // Each raw driver or nested output contributes once to a resolution.
+  // `delayedDevices` are keys of NetAliasCache::delayedMosEdges.
   struct Inputs {
     std::vector<size_t> drivers;
     std::vector<size_t> children;
-    std::vector<size_t> devices;
     std::vector<uint64_t> delayedDevices;
   };
   struct Stage {
@@ -1439,9 +1548,13 @@ struct NetPathRoot {
   // Nested stages come before those that contain them.
   std::vector<Stage> stages;
   Inputs outside;
-  // The stages that contain the terminal of a switch directly, by the control
-  // number and the net bit of the terminal.
-  std::map<std::pair<uint32_t, uint64_t>, std::vector<size_t>> terminals;
+  // The drivers of the root, and how drives of equal strength resolve.
+  const NetDriverBit *drivers = nullptr;
+  uint8_t resolution = 0;
+  // What a wire takes over from the only drive that it has, if no force, put or
+  // delay of its own can change that.
+  const uint16_t *onlyDrive = nullptr;
+  bool fourState = false;
 };
 
 /// The specparams that LABEL has changed (32.4.3), by hierarchical name.
@@ -1458,12 +1571,8 @@ struct ProceduralSpecifyPathState {
   std::vector<std::pair<size_t, size_t>> registrations;
   std::unordered_map<uint64_t, size_t> netSites;
   std::unordered_map<uint64_t, NetPathRoot> netRoots;
-  // The components (NetAliasCache::passComponents) in which a switch of a
-  // module drives an output with a path.
-  std::unordered_set<uint64_t> switchedComponents;
-  // Those that also have the input of a path. The input takes its new value
-  // before the path selects a delay.
-  std::unordered_set<uint64_t> inputComponents;
+  // Whether some NetPassComponent has a PathSwitchNetwork.
+  bool hasSwitchNetworks = false;
   bool boundNets = false;
   struct SourceRef {
     size_t destIndex = 0;
@@ -1497,6 +1606,8 @@ struct InertialNetPending {
   // a view if it lies on a loop of switches and as its strengths if not.
   SwitchNetView switchView;
   uint16_t switchStrengths = 0;
+  // The same for a root of a PathSwitchNetwork.
+  SwitchRoutesRef routes;
 };
 
 struct NativeStaticState {
@@ -1680,6 +1791,9 @@ ScheduledNBA *allocatePathDelivery(talos_rt_context *context, uint64_t due);
 // or only those after `after`.
 bool cancelNetPathTarget(talos_rt_context *context, uint64_t start,
                          uint64_t width, std::optional<uint64_t> after);
+// A net with a delay took its value: it now passes on `routes`.
+void holdSwitchRoutes(talos_rt_context *context, uint64_t root,
+                      SwitchRoutesRef routes);
 bool deliverNetPath(talos_rt_context *context, ScheduledNBA &event,
                     bool &changed);
 
@@ -2637,6 +2751,10 @@ struct NetDelayedMosEdge {
   uint64_t destinationRoot = 0;
   bool resistive = false;
   uint64_t destinationBit = 0;
+  uint64_t sourceBit = 0;
+  // If a module has its input at an output with a path: the stage of
+  // NetPathRoot, or the node of the PathSwitchNetwork of the source.
+  uint32_t sourceInside = UINT32_MAX;
 };
 
 struct NetPassComponent {
@@ -2680,6 +2798,8 @@ struct NetPassComponent {
   // A single delayed net with its own driver can hold one strength as
   // long as no drive returning through a conducting switch affects it.
   std::optional<uint32_t> drivenBoundary;
+  // Replaces the closures above for resolution.
+  std::unique_ptr<PathSwitchNetwork> paths;
   bool needsDriveRecords() const {
     return hasDelayedLoop && !singleDelayedSource && !drivenBoundary;
   }
@@ -4313,6 +4433,11 @@ struct talos_rt_context {
   const uint32_t *processSourceNames = nullptr;
   const char *processSourceTexts = nullptr;
   uint64_t processSourceCount = 0;
+  // talos_rt_v1_context_set_net_names.
+  const uint64_t *netNameOffsets = nullptr;
+  const uint32_t *netNames = nullptr;
+  const char *netNameTexts = nullptr;
+  uint64_t netNameCount = 0;
   bool schedulerRunningFinals = false;
   // IEEE 1800-2023 4.5: finish the Reactive through Re-NBA iteration
   // before returning to Active. Retain this cursor across scheduler reentry.
@@ -4826,9 +4951,8 @@ struct talos_rt_context {
   uint64_t vcdAliasCount = 0;
   CanonicalPlane staticNBAStorage;
   // IEEE 1800-2023 38.34: a value put on a net with drivers or port aliases
-  // holds until one of the net's drivers changes value; then the whole net is
-  // resolved again. A select holds only its written roots. Its release
-  // watches every driver of the declaration (lrm-2023.txt:73592-73595).
+  // holds until a driver of a written bit changes value; then all written bits
+  // are resolved again. On a net with module paths each bit is a group.
   struct NetDepositGroup {
     std::vector<uint64_t> heldRoots;
     std::vector<std::pair<uint64_t, std::vector<uint8_t>>> contributions;

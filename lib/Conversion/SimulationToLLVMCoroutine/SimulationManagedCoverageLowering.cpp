@@ -1248,9 +1248,8 @@ public:
           byteGEP(rewriter, location, table, index * sizeof(uint64_t)),
           alignof(uint64_t));
     };
-    Value sources = null, modules = null;
+    Value sources = null;
     size_t sourceCount = op.getSources().size();
-    size_t moduleCount = op.getModules().size();
     if (sourceCount != 0) {
       constexpr size_t words =
           sizeof(talos_rt_path_source_v1) / sizeof(uint64_t);
@@ -1266,15 +1265,6 @@ public:
               static_cast<uint64_t>(op.getSourceRuns()[i * 4 + part]));
           storeWord(sources, i * words + 1 + part, word);
         }
-      }
-    }
-    if (moduleCount != 0) {
-      modules = entryAlloca(rewriter, location, i64, moduleCount,
-                            alignof(uint64_t));
-      for (auto [i, module] : llvm::enumerate(op.getModules())) {
-        Value word = llvmConstant(rewriter, location, i64,
-                                  static_cast<uint64_t>(module));
-        storeWord(modules, i, word);
       }
     }
 
@@ -1314,8 +1304,8 @@ public:
                 errorArr,
                 llvmConstant(rewriter, location, i32, sourceCount),
                 sources,
-                llvmConstant(rewriter, location, i32, moduleCount),
-                modules})
+                llvmConstant(rewriter, location, i64,
+                             static_cast<uint64_t>(op.getModule()))})
             .getResult();
     LLVM::CallOp::create(
         rewriter, location, TypeRange{},

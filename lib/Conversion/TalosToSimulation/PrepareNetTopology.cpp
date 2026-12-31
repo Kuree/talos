@@ -1406,12 +1406,13 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
         uint64_t control = (controlled ? *controlGroup : passSwitchId) + 1;
         names->terminals.push_back({{lhs.path, lhs.offset + lhsConsumed},
                                     width,
-                                    control});
+                                    control,
+                                    /*drives=*/true});
         // A MOS switch has its output on the left.
-        if (!topologyMos)
-          names->terminals.push_back({{rhs.path, rhs.offset + rhsConsumed},
-                                      width,
-                                      control});
+        names->terminals.push_back({{rhs.path, rhs.offset + rhsConsumed},
+                                    width,
+                                    control,
+                                    /*drives=*/!topologyMos});
       }
       lhsConsumed += width;
       rhsConsumed += width;
@@ -1917,6 +1918,21 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
           }
         });
 
+    // Behind a delay a switch network can still have an older value of its only
+    // driver, which must not meet a 0 where the driver gives z (28.16, 30.6).
+    bool hasDelays =
+        names ||
+        llvm::any_of(sourceUnits,
+                     [](Operation *unit) {
+                       return sim::has<sim::metadata::MosTopologyIds>(unit) &&
+                              (unit->hasAttr("delay_fs") ||
+                               getRuntimePropagationDelay(unit));
+                     }) ||
+        llvm::any_of(semanticSymbols, [](const auto &symbol) {
+          auto net = dyn_cast<semantic::SVNetSymbolOp>(symbol.second);
+          return net && (net.getDelayFs() || getRuntimeNetDelay(net));
+        });
+
     // Classify each electrically connected group under Rules 1, 2, and 3.
     // Designs with only plain shared nets exit immediately here.
     std::optional<BitComponents> bitComponents;
@@ -1975,7 +1991,7 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
                (overlaps || isSwitch || (flags & (GroupTri0 | GroupSupply))))
         rule = s.hasPulldown ? TwoStateNetRule::Pulled
                              : TwoStateNetRule::Shared;
-      else if (isSwitch && overlaps)
+      else if (isSwitch && (overlaps || hasDelays))
         rule = TwoStateNetRule::Shared;
       if (rule != TwoStateNetRule::Plain) {
         groupRules[g] = rule;

@@ -350,6 +350,7 @@ NativeStateLayoutAnalysis::compute(ModuleOp module) {
       for (Value driver : path.getSources())
         if (auto id = getNativeStaticDriverID(driver))
           initialXDrivers.insert(*id);
+      layout.hasNetPath |= isa<sim::NetType>(path.getDestination().getType());
     } else if (isa<sim::SimDriverDriveChangedOp,
                    sim::SimDriverDriveDelayedNetOp>(operation) &&
                sim::has<sim::metadata::InitialDriverX>(operation)) {

@@ -1474,6 +1474,9 @@ ABI_FUNCTION(talos_rt_v1_scheduler_report_status,
 ABI_FUNCTION(talos_rt_v1_context_set_process_sources,
              talos_rt_status (*)(talos_rt_context *, const uint64_t *,
                                  const uint32_t *, const char *, uint64_t));
+ABI_FUNCTION(talos_rt_v1_context_set_net_names,
+             talos_rt_status (*)(talos_rt_context *, const uint64_t *,
+                                 const uint32_t *, const char *, uint64_t));
 ABI_FUNCTION(talos_rt_v1_scheduler_count_generated_runs,
              int64_t (*)(talos_rt_context *));
 ABI_FUNCTION(talos_rt_v1_vpi_object_model,
@@ -1959,9 +1962,8 @@ ABI_FUNCTION(talos_rt_v1_scheduler_procedural_path_register,
                                  uint32_t, uint32_t, const uint64_t *,
                                  const uint64_t *, const uint64_t *,
                                  const uint64_t *, const uint64_t *,
-                                 const uint64_t *, const uint64_t *,
-                                 uint32_t, const talos_rt_path_source_v1 *,
-                                 uint32_t, const uint64_t *));
+                                 const uint64_t *, const uint64_t *, uint32_t,
+                                 const talos_rt_path_source_v1 *, uint64_t));
 ABI_FUNCTION(talos_rt_v1_scheduler_procedural_path_store,
              talos_rt_status (*)(talos_rt_context *, uint8_t *, uint8_t *,
                                  uint64_t, uint64_t, uint64_t, uint64_t,

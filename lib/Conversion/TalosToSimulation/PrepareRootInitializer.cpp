@@ -141,7 +141,7 @@ void DesignPreparation::fillRootInitializer() {
           rootBuilder.getBoolAttr(rule.pulseOnDetect),
           rootBuilder.getBoolAttr(rule.pulseShowCancelled),
           rootBuilder.getDenseI64ArrayAttr(sourceRuns),
-          rootBuilder.getDenseI64ArrayAttr(rule.modules));
+          rootBuilder.getI64IntegerAttr(rule.module));
     }
   }
 

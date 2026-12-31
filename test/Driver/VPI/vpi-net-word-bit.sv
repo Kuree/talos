@@ -2,6 +2,8 @@
 // RUN: talos -O3 --vpi=full %s %t.o -o %t.exe
 // RUN: %t.exe | FileCheck %s --match-full-lines
 
+// A put on one bit of a net holds until a driver of this bit changes, and not
+// when another bit or another word changes (IEEE 1800-2023 38.34).
 module top;
   import "DPI-C" context function void deposit();
   wire [1:0] w[0:2];
@@ -20,4 +22,4 @@ module top;
 endmodule
 // CHECK: 01 01
 // CHECK-NEXT: 01 01
-// CHECK-NEXT: 10 10
+// CHECK-NEXT: 11 11

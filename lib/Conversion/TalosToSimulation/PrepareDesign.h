@@ -111,8 +111,8 @@ private:
     /// What drives the output net from inside the module. Only the first rule of
     /// a site lists it.
     mlir::SmallVector<NetPathSource, 1> sources;
-    /// The module of the path and the modules around it that have paths.
-    mlir::SmallVector<int64_t, 2> modules;
+    /// The number of the module of the path, or -1.
+    int64_t module = -1;
     uint64_t outputLow = 0;
     uint64_t outputWidth = 0;
     uint64_t outputRootWidth = 0;
@@ -213,9 +213,7 @@ private:
   void prepareDriverDelays();
   /// Marks the nets on which a path changes the drive later. `switched` are
   /// the outputs that a switch drives.
-  void markDelayedNets(
-      mlir::ArrayRef<uint64_t> outputs,
-      mlir::ArrayRef<std::pair<uint64_t, mlir::Location>> switched);
+  void markDelayedNets(mlir::ArrayRef<uint64_t> outputs);
 
   /// Records the nets whose sole driver is a literal, for static initializers
   /// to fold; materializes the code-unit declarations with their procedural

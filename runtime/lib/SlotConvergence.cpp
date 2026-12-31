@@ -343,6 +343,19 @@ extern "C" talos_rt_status talos_rt_v1_context_set_process_sources(
   return TALOS_RT_OK;
 }
 
+extern "C" talos_rt_status talos_rt_v1_context_set_net_names(
+    talos_rt_context *context, const uint64_t *offsets, const uint32_t *names,
+    const char *texts, uint64_t count) {
+  if (!context || (count && (!offsets || !names || !texts)))
+    return TALOS_RT_INVALID_ARGUMENT;
+  ContextMutexLock lock(context);
+  context->netNameOffsets = offsets;
+  context->netNames = names;
+  context->netNameTexts = texts;
+  context->netNameCount = count;
+  return TALOS_RT_OK;
+}
+
 std::string
 talos_rt_describe_running_process_unlocked(const talos_rt_context *context) {
   uint64_t id = 0;

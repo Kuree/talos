@@ -9579,7 +9579,10 @@ talos_rt_status runScheduler(talos_rt_context *context,
                 pending->second.value == (update.inlineValue != 0) &&
                 pending->second.unknown == (update.inlineUnknown != 0) &&
                 pending->second.chargeDecay == update.inertialNetChargeDecay) {
-              if (!pending->second.switchView.empty())
+              if (pending->second.routes)
+                holdSwitchRoutes(context, update.inertialNetGroup,
+                                 std::move(pending->second.routes));
+              else if (!pending->second.switchView.empty())
                 context->switchNetViews[update.inertialNetGroup] =
                     std::move(pending->second.switchView);
               else if (pending->second.switchStrengths)

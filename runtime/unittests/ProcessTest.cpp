@@ -20548,7 +20548,7 @@ TEST(Scheduler, ProceduralPathLatestSourceBeforeEligibility) {
     ASSERT_EQ(talos_rt_v1_scheduler_procedural_path_register(
                   context, y, 1, 7 + i, 0, 1, flags, 0, 0, nullptr, 0, 0, 1,
                   &input, &zero, &one, &zero, delays.data(), delays.data(),
-                  delays.data(), 0, nullptr, 0, nullptr),
+                  delays.data(), 0, nullptr, UINT64_MAX),
               TALOS_RT_OK);
   }
   auto change = [&](unsigned i, uint64_t time, uint32_t edge) {
@@ -20665,7 +20665,7 @@ TEST(Scheduler, ProceduralPathLaterWriterSharesSource) {
   ASSERT_EQ(talos_rt_v1_scheduler_procedural_path_register(
                 context, output, 1, 1, 0, 1, 0, 0, 0, nullptr, 0, 0, 1, &input,
                 &zero, &one, &zero, delays.data(), delays.data(), delays.data(),
-                0, nullptr, 0, nullptr),
+                0, nullptr, UINT64_MAX),
             TALOS_RT_OK);
   uint8_t value = 0, unknown = 0, high = 1, low = 0;
   context->schedulerTime = 5;
@@ -20703,7 +20703,7 @@ TEST(Scheduler, ProceduralPathCancelOneBitOfSharedDelivery) {
   ASSERT_EQ(talos_rt_v1_scheduler_procedural_path_register(
                 context, dst, 4, 8, 0, 4, TALOS_RT_PROCEDURAL_PATH_FULL, 0, 0,
                 nullptr, 0, 0, 1, &src, &zero, &one, &zero, delay.data(),
-                delay.data(), delay.data(), 0, nullptr, 0, nullptr),
+                delay.data(), delay.data(), 0, nullptr, UINT64_MAX),
             TALOS_RT_OK);
   context->schedulerTime = 5;
   ASSERT_TRUE(talos_rt_notify_procedural_path_source_edges_unlocked(
@@ -20753,8 +20753,8 @@ TEST(Scheduler, ProceduralPathFutureNBAPair) {
                    (1u << TALOS_RT_PROCEDURAL_PATH_EDGE_SHIFT);
   ASSERT_EQ(talos_rt_v1_scheduler_procedural_path_register(
                 context, dstHandle, 1, 2, 0, 1, flags, 0, 0, nullptr, 0, 0, 1,
-                &srcHandle, &zero, &one, &zero, delays, delays, delays,
-                0, nullptr, 0, nullptr),
+                &srcHandle, &zero, &one, &zero, delays, delays, delays, 0,
+                nullptr, UINT64_MAX),
             TALOS_RT_OK);
 
   std::vector<uint8_t> valuePlane(32, 0), unknownPlane(32, 0);
@@ -21056,7 +21056,7 @@ TEST(Scheduler, ModulePathFiltersResolvedDriverChanges) {
                 context, output, 2, 1, 0, 2,
                 TALOS_RT_PATH_NET | TALOS_RT_PROCEDURAL_PATH_FULL, 0, 0,
                 nullptr, 0, 0, 1, &input, &zero, &one, &zero, delay.data(),
-                delay.data(), delay.data(), 1, &source, 0, nullptr),
+                delay.data(), delay.data(), 1, &source, UINT64_MAX),
             TALOS_RT_OK);
   bool changed = false;
   auto drive = [&](uint64_t time, uint64_t value) {

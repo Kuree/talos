@@ -128,6 +128,8 @@ struct NativeStateLayoutAnalysis {
   llvm::DenseMap<std::pair<uint64_t, uint64_t>, sim::NetResolutionKind>
       connectivityResolutions;
   bool hasPassSwitch = false;
+  /// A module path or an interconnect delay ends at a net.
+  bool hasNetPath = false;
   uint64_t bitCount = 0;
 };
 

@@ -10,7 +10,7 @@
 // CHECK-NEXT: variable bit-select: 10010100
 // CHECK-NEXT: holds: r=10010100 w=10111100
 // CHECK-NEXT: driver changed: w=10001000
-// CHECK-NEXT: alias driver changed: w=01001000
+// CHECK-NEXT: alias driver changed: w=11001000
 
 `timescale 1ns/1ns
 

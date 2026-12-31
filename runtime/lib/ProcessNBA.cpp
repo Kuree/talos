@@ -2931,14 +2931,13 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_procedural_path_register(
     const uint64_t *inputLsbs, const uint64_t *delays12,
     const uint64_t *pulseReject12, const uint64_t *pulseError12,
     uint32_t sourceCount, const talos_rt_path_source_v1 *sources,
-    uint32_t moduleCount, const uint64_t *modules) {
+    uint64_t module) {
   if (!context || destWidth == 0 || outputWidth == 0 || outputLow > destWidth ||
       outputWidth > destWidth - outputLow || !delays12 || !pulseReject12 ||
       !pulseError12 ||
       (inputCount &&
        (!inputHandles || !inputLows || !inputWidths || !inputLsbs)) ||
       (sourceCount && (!sources || !(flags & TALOS_RT_PATH_NET))) ||
-      (moduleCount && !modules) ||
       (conditionCaptureCount != 0 && !conditionCaptures))
     return TALOS_RT_INVALID_ARGUMENT;
   uint32_t destStaticID = 0;
@@ -2982,8 +2981,7 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_procedural_path_register(
         dest.net.resize(destWidth);
         if (sourceCount)
           dest.sources.assign(sources, sources + sourceCount);
-        if (moduleCount)
-          dest.modules.assign(modules, modules + moduleCount);
+        dest.module = module;
         state.boundNets = false;
       }
       state.dests.push_back(std::move(dest));

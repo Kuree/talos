@@ -16,7 +16,8 @@
 // value (10.6.2); releasing a net that is not forced leaves a put in place
 // (38.34: release frees "from a forced value"). A put is not a driver:
 // from_child takes c.in + 1 once the child's assignment sees the put on w (ab),
-// then holds a put on one of its bits (af). Native code and bytecode resolve
+// then holds a put on one of its bits (af), which a change of other bits does
+// not end (36). Native code and bytecode resolve
 // nets on different paths, so both run. A net with a delay is refused.
 module child(input wire [7:0] in, output wire [7:0] out);
   assign out = in + 8'd1;
@@ -80,7 +81,7 @@ endmodule
 // CHECK-NEXT: put: w=aa reader=aa c.in=aa from_child=ab masked=1x0z1x0z halves=99 wired=33
 // CHECK-NEXT: bit put: from_child=af
 // CHECK-NEXT: held: w=aa q=aa from_child=af masked=1x0z1x0z halves=99 wired=33
-// CHECK-NEXT: drivers changed: w=31 reader=31 from_child=32 masked=1x0z1x0z halves=25 wired=xx
+// CHECK-NEXT: drivers changed: w=31 reader=31 from_child=36 masked=1x0z1x0z halves=25 wired=xx
 // CHECK-NEXT: release without force: w=55
 // CHECK-NEXT: forced: w=f0
 // CHECK-NEXT: released: w=31

@@ -48,12 +48,14 @@ struct NetNameTopology {
     NamedNetBits lhs, rhs;
     uint64_t width;
   };
-  /// A terminal of a switch through which the switch can drive its net. The
-  /// control number is that of the bytecode image.
+  /// A terminal of a switch at a net. The control number is that of the
+  /// bytecode image. A MOS switch only reads its input and does not drive it
+  /// (28.7).
   struct SwitchTerminal {
     NamedNetBits bits;
     uint64_t width;
     uint64_t control;
+    bool drives;
   };
   /// Bits of a net at an input port that has an interconnect delay. The port's
   /// own net has its bit `low` from there.
@@ -68,8 +70,8 @@ struct NetNameTopology {
   llvm::SmallVector<Load> loads;
 };
 
-/// Bits of a driver, or the terminal bits of a switch at a net, that drive bits
-/// of a module path output from inside the module.
+/// Bits of a driver, or the terminal bits of a switch at a net, that are at a
+/// module path output inside the module.
 struct NetPathSource {
   DescriptorInfo descriptor;
   /// The control number of a switch, or 0.

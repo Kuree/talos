@@ -49,7 +49,7 @@ module attributes {
         condition_group = 0 : i32, condition_kind = 0 : i32, delays = array<i64: 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6>,
         edge_identifier = 0 : i32, edge_sensitive = false, full = true,
         input_lows = array<i64: 0>, input_lsbs = array<i64: 0>,
-        input_widths = array<i64: 1>, modules = array<i64: 5, 7>,
+        input_widths = array<i64: 1>, module = 5 : i64,
         output_low = 0 : i64, output_root_width = 2 : i64,
         output_width = 2 : i64, pulse_error = array<i64: 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6>, pulse_reject = array<i64: 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6>,
         source_runs = array<i64: 3, 1, 1, 1>
@@ -59,7 +59,7 @@ module attributes {
         condition_group = 0 : i32, condition_kind = 0 : i32, delays = array<i64: 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6>,
         edge_identifier = 0 : i32, edge_sensitive = false, full = false,
         input_lows = array<i64>, input_lsbs = array<i64>,
-        input_widths = array<i64>, modules = array<i64: 5>,
+        input_widths = array<i64>, module = 5 : i64,
         output_low = 0 : i64, output_root_width = 2 : i64,
         output_width = 2 : i64, pulse_error = array<i64: 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6>, pulse_reject = array<i64: 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6>,
         source_runs = array<i64: 0, 0, 0, 2>
@@ -93,18 +93,16 @@ module attributes {
 // CHECK: %[[CONTROL:.*]] = llvm.mlir.constant(3 : i64)
 // CHECK: %[[AT:.*]] = llvm.getelementptr %[[SOURCES:.*]][8]
 // CHECK: llvm.store %[[CONTROL]], %[[AT]]
-// CHECK: %[[INNER:.*]] = llvm.mlir.constant(5 : i64)
-// CHECK: %[[OUTER:.*]] = llvm.mlir.constant(7 : i64)
 // CHECK: %[[INPUTS:.*]] = llvm.mlir.constant(1 : i32)
 // CHECK-NEXT: llvm.mlir.constant(1 : i32)
 // CHECK-NEXT: %[[SOURCE_COUNT:.*]] = llvm.mlir.constant(1 : i32)
-// CHECK-NEXT: %[[MODULE_COUNT:.*]] = llvm.mlir.constant(2 : i32)
-// CHECK-NEXT: llvm.call @talos_rt_v1_scheduler_procedural_path_register({{.*}}, %[[INPUTS]], {{.*}}, %[[SOURCE_COUNT]], %[[SOURCES]], %[[MODULE_COUNT]],
+// CHECK-NEXT: %[[MODULE:.*]] = llvm.mlir.constant(5 : i64)
+// CHECK-NEXT: llvm.call @talos_rt_v1_scheduler_procedural_path_register({{.*}}, %[[INPUTS]], {{.*}}, %[[SOURCE_COUNT]], %[[SOURCES]], %[[MODULE]])
 // CHECK: llvm.mlir.constant(1024 : i32)
 // CHECK: llvm.mlir.constant(1 : i32)
 // CHECK-NEXT: %[[NO_INPUTS:.*]] = llvm.mlir.constant(0 : i32)
 // CHECK-NEXT: llvm.mlir.constant(1 : i32)
-// CHECK-NEXT: llvm.mlir.constant(1 : i32)
+// CHECK-NEXT: llvm.mlir.constant(5 : i64)
 // CHECK-NEXT: llvm.call @talos_rt_v1_scheduler_procedural_path_register({{.*}}, %[[NO_INPUTS]],
 // CHECK-LABEL: llvm.func @store
 // CHECK: llvm.call @talos_rt_v1_scheduler_procedural_path_store

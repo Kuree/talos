@@ -78,7 +78,7 @@ module attributes {
         input_widths = array<i64: 1>, output_low = 0 : i64,
         output_root_width = 1 : i64, output_width = 1 : i64,
         pulse_error = array<i64: 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5>,
-        modules = array<i64: 0>,
+        module = 0 : i64,
         pulse_reject = array<i64: 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5>,
         source_runs = array<i64: 0, 0, 0, 1>
       }> : !simulation.net<!simulation.logic<1>>, !simulation.net<!simulation.logic<1>>
@@ -129,7 +129,7 @@ module attributes {
         input_widths = array<i64: 1>, output_low = 0 : i64,
         output_root_width = 1 : i64, output_width = 1 : i64,
         pulse_error = array<i64: 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5>,
-        modules = array<i64: 0>,
+        module = 0 : i64,
         pulse_reject = array<i64: 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5>,
         source_runs = array<i64: 0, 0, 0, 1, 0, 0, 0, 1>
       }> : !simulation.net<!simulation.logic<1>>, !simulation.net<!simulation.logic<1>>

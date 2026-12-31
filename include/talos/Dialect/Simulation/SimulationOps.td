@@ -6301,13 +6301,13 @@ def SimProceduralPathRegisterOp : SimOp<"timing_path.procedural.register", [
     Record input changes and edge conditions at their source. Choose a delay
     at the output update (30.5.3). For a net, the first rule for a site names
     what drives the output inside the module: drivers, including both banks of
-    a strength pair, and nets at which a switch conducts to the output. Each of
-    these `sources` has four numbers in `source_runs`: the control number of
-    the switch (0 for a driver), the low bit in the source, the low bit in the
-    output, and the width. `modules` numbers the module of the path and those
-    around it. Register nested sites from the inside out (30.6). A rule
-    without inputs is an interconnect delay: it counts from the change of the
-    sources (32.4.4).
+    a strength pair, and nets at which a switch of the module has a terminal on
+    the output. Each of these `sources` has four numbers in `source_runs`: the
+    control number of the switch (0 for a driver), the low bit in the source,
+    the low bit in the output, and the width. `module` numbers the module of the
+    path. Register nested sites from the inside out (30.6). A rule without
+    inputs is an interconnect delay: it counts from the change of the sources
+    (32.4.4).
   }];
   let arguments = (ins SimContextType:$execution_context,
                        AnyTypeOf<[SimRefType, SimNetType]>:$destination,
@@ -6332,7 +6332,7 @@ def SimProceduralPathRegisterOp : SimOp<"timing_path.procedural.register", [
                        DefaultValuedAttr<BoolAttr, "false">:$pulse_on_detect,
                        DefaultValuedAttr<BoolAttr, "false">:$pulse_show_cancelled,
                        DefaultValuedAttr<DenseI64ArrayAttr, "{}">:$source_runs,
-                       DefaultValuedAttr<DenseI64ArrayAttr, "{}">:$modules);
+                       DefaultValuedAttr<I64Attr, "-1">:$module);
   let assemblyFormat = [{
     $execution_context `,` $destination (`cond` $condition^ `:` qualified(type($condition)))?
     `inputs` `(` $inputs `)`

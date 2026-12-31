@@ -45,8 +45,28 @@ module switch_passes_resolved_strength;
   assign w = 0;
   tran (v, w);
 
+  // A strong 0 on a wand meets an x that can be a supply 1, so the wand is x.
+  // Behind the switch both sides are strong. The 0 is not certain there either
+  // and does not win against another strong 1.
+  wand mixed;
+  wire behind;
+  assign mixed = 0;
+  assign (weak0, supply1) mixed = x;
+  assign behind = 1;
+  nmos (behind, mixed, 1'b1);
+
+  // A small trireg shares the large charge of another one while a switch joins
+  // them, and has it at its own strength afterwards (6.6.4.1, Figure 6-3).
+  reg on = 1, join_ = 1;
+  trireg (large) large_cap;
+  trireg (small) small_cap;
+  wire source = x === 1'bx;
+  tranif1 (source, large_cap, on);
+  tranif1 (large_cap, small_cap, join_);
+
   initial begin
     #1 $display("%v %v %v %v %v %v", n, a, b, c, d, e);
+    $display("%b %b", mixed, behind);
     $display("%v %v %v", near, gnd, far);
     $display("%v %v", maybe, v);
     $display("%v %v %b", side, front, back);
@@ -55,12 +75,21 @@ module switch_passes_resolved_strength;
     force n = 1;
     g = 1;
     #1 $display("%v %v %v", a, c, d);
+    $display("%v %v", large_cap, small_cap);
+    on = 0;
+    #1 $display("%v %v", large_cap, small_cap);
+    join_ = 0;
+    #1 $display("%v %v", large_cap, small_cap);
   end
 endmodule
 
 // CHECK: Su0 St0 St0 St0 Pu0 Pu0
-// CHECK: StX Su0 St0
+// CHECK-NEXT: x x
+// CHECK-NEXT: StX Su0 St0
 // CHECK: StL St0
 // CHECK: St0 St0 0
 // CHECK: HiZ St0 HiZ HiZ
 // CHECK: St1 St1 Pu1
+// CHECK-NEXT: St1 St1
+// CHECK-NEXT: La1 La1
+// CHECK-NEXT: La1 Sm1

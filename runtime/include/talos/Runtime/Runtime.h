@@ -5287,7 +5287,8 @@ enum {
   TALOS_RT_PATH_NET = UINT32_C(1) << 10,
 };
 // What drives output bits of a module path from inside the module: `width` bits
-// from `low` of a driver, or a switch with this control number at a net.
+// from `low` of a driver, or the terminal of the switch with this control
+// number at a net.
 typedef struct talos_rt_path_source_v1 {
   uint64_t handle;
   uint64_t control;
@@ -5309,7 +5310,7 @@ talos_rt_status talos_rt_v1_scheduler_procedural_path_register(
     const uint64_t *input_lsbs, const uint64_t *delays_12,
     const uint64_t *pulse_reject_12, const uint64_t *pulse_error_12,
     uint32_t source_count, const talos_rt_path_source_v1 *sources,
-    uint32_t module_count, const uint64_t *modules);
+    uint64_t module);
 // Write packed bits to a procedural specify-path destination variable, choosing
 // the active module path at write time and scheduling an inertial/pulse update.
 talos_rt_status talos_rt_v1_scheduler_procedural_path_store(
@@ -7113,6 +7114,14 @@ void talos_rt_v1_scheduler_report_status(talos_rt_context *context,
 talos_rt_status talos_rt_v1_context_set_process_sources(
     talos_rt_context *context, const uint64_t *ids, const uint32_t *names,
     const char *texts, uint64_t count);
+// What a report calls the nets of a design with switches and module paths:
+// `offsets` are the first state bits of the nets, in any order, and `names` one
+// offset into `texts` for each of them. All must outlive the context.
+talos_rt_status talos_rt_v1_context_set_net_names(talos_rt_context *context,
+                                                  const uint64_t *offsets,
+                                                  const uint32_t *names,
+                                                  const char *texts,
+                                                  uint64_t count);
 // The generated coordinator has gone through its ready set very many times in
 // one call, thus in one time slot, and does so again. Counts the next rounds
 // for the first ready owner and returns their number, after which it is to be

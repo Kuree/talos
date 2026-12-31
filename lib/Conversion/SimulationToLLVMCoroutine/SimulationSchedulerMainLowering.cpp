@@ -70,6 +70,51 @@ static StringRef enclosingScope(StringRef name) {
   return name.take_front(end);
 }
 
+/// Give the runtime the names of things: their keys, one or more offsets into
+/// `texts` for each of them, and the texts.
+static void bindNames(ModuleOp module, OpBuilder &builder, Value runtimeContext,
+                      NativeRuntimeEntry entry, StringRef prefix,
+                      ArrayRef<uint64_t> keys, ArrayRef<uint64_t> names,
+                      StringRef texts) {
+  if (keys.empty() || texts.size() > UINT32_MAX)
+    return;
+  Location location = module.getLoc();
+  MLIRContext *context = module.getContext();
+  Type pointer = LLVM::LLVMPointerType::get(context);
+  Type i32 = builder.getI32Type();
+  Type i64 = builder.getI64Type();
+  std::string idsName = (prefix + "_ids_v1").str();
+  std::string namesName = (prefix + "_names_v1").str();
+  std::string textsName = (prefix + "_texts_v1").str();
+  makeConstantGlobal(module, location,
+                     LLVM::LLVMArrayType::get(i64, keys.size()), idsName,
+                     LLVM::Linkage::Internal, 8,
+                     integerArrayAttr(cast<IntegerType>(i64), keys));
+  makeConstantGlobal(module, location,
+                     LLVM::LLVMArrayType::get(i32, names.size()), namesName,
+                     LLVM::Linkage::Internal, 4,
+                     integerArrayAttr(cast<IntegerType>(i32), names));
+  makeByteArrayGlobal(module, location, textsName, texts);
+  declareNativeRuntime(module, entry);
+  Value idsAddress =
+      LLVM::AddressOfOp::create(builder, location, pointer, idsName);
+  Value namesAddress =
+      LLVM::AddressOfOp::create(builder, location, pointer, namesName);
+  Value textsAddress =
+      LLVM::AddressOfOp::create(builder, location, pointer, textsName);
+  Value count = llvmConstant(builder, location, i64, keys.size());
+  Value status =
+      LLVM::CallOp::create(builder, location, TypeRange{i32},
+                           getNativeRuntimeCallee(context, entry),
+                           ValueRange{runtimeContext, idsAddress, namesAddress,
+                                      textsAddress, count})
+          .getResult();
+  LLVM::CallOp::create(
+      builder, location, TypeRange{},
+      getNativeRuntimeCallee(context, NativeRuntimeEntry::SchedulerFail),
+      ValueRange{runtimeContext, status});
+}
+
 /// Tell the runtime what to call each process when it reports the ones that
 /// keep a time slot from ending (--converge-limit).
 static void emitProcessSources(ModuleOp module, OpBuilder &builder,
@@ -126,44 +171,32 @@ static void emitProcessSources(ModuleOp module, OpBuilder &builder,
     names.push_back(
         offsetOf(scope.empty() ? scopes.lookup(unit.getScopeId()) : scope));
   });
-  if (ids.empty() || texts.size() > UINT32_MAX)
+  bindNames(module, builder, runtimeContext,
+            NativeRuntimeEntry::ContextSetProcessSources,
+            "__talos_process_source", ids, names, texts);
+}
+
+/// Tell the runtime what to call the nets when module paths and switches meet
+/// in a design. Its report of a network that is too large names one of them.
+static void emitNetNames(ModuleOp module, OpBuilder &builder,
+                         const NativeStateLayout &layout,
+                         Value runtimeContext) {
+  if (!layout.hasPassSwitch || !layout.hasNetPath)
     return;
-  Location location = module.getLoc();
-  MLIRContext *context = module.getContext();
-  Type pointer = LLVM::LLVMPointerType::get(context);
-  Type i32 = builder.getI32Type();
-  Type i64 = builder.getI64Type();
-  constexpr StringLiteral idsName = "__talos_process_source_ids_v1";
-  constexpr StringLiteral namesName = "__talos_process_source_names_v1";
-  constexpr StringLiteral textsName = "__talos_process_source_texts_v1";
-  makeConstantGlobal(module, location,
-                     LLVM::LLVMArrayType::get(i64, ids.size()), idsName,
-                     LLVM::Linkage::Internal, 8,
-                     integerArrayAttr(cast<IntegerType>(i64), ids));
-  makeConstantGlobal(module, location,
-                     LLVM::LLVMArrayType::get(i32, names.size()), namesName,
-                     LLVM::Linkage::Internal, 4,
-                     integerArrayAttr(cast<IntegerType>(i32), names));
-  makeByteArrayGlobal(module, location, textsName, texts);
-  declareNativeRuntime(module, NativeRuntimeEntry::ContextSetProcessSources);
-  Value idsAddress =
-      LLVM::AddressOfOp::create(builder, location, pointer, idsName);
-  Value namesAddress =
-      LLVM::AddressOfOp::create(builder, location, pointer, namesName);
-  Value textsAddress =
-      LLVM::AddressOfOp::create(builder, location, pointer, textsName);
-  Value count = llvmConstant(builder, location, i64, ids.size());
-  Value status = LLVM::CallOp::create(
-                     builder, location, TypeRange{i32},
-                     getNativeRuntimeCallee(
-                         context, NativeRuntimeEntry::ContextSetProcessSources),
-                     ValueRange{runtimeContext, idsAddress, namesAddress,
-                                textsAddress, count})
-                     .getResult();
-  LLVM::CallOp::create(
-      builder, location, TypeRange{},
-      getNativeRuntimeCallee(context, NativeRuntimeEntry::SchedulerFail),
-      ValueRange{runtimeContext, status});
+  DenseMap<uint64_t, StringRef> nameOf;
+  sim::forEachDesignOp(module, [&](sim::SimNetDeclOp net) {
+    nameOf[net.getId()] = net.getHierarchicalName().value_or("");
+  });
+  SmallVector<uint64_t> offsets, names;
+  std::string texts;
+  for (const auto &net : layout.netLayouts) {
+    offsets.push_back(net.offset);
+    names.push_back(texts.size());
+    (texts += nameOf.lookup(net.id)) += '\0';
+  }
+  bindNames(module, builder, runtimeContext,
+            NativeRuntimeEntry::ContextSetNetNames, "__talos_net", offsets,
+            names, texts);
 }
 
 static LogicalResult bindWaveformAliases(ModuleOp module, OpBuilder &builder,
@@ -705,6 +738,7 @@ makeSchedulerMain(ModuleOp module, const NativeStateLayout &stateLayout,
       getNativeRuntimeCallee(context, NativeRuntimeEntry::SchedulerFail),
       ValueRange{runtimeContext, configureStatus});
   emitProcessSources(module, builder, runtimeContext);
+  emitNetNames(module, builder, stateLayout, runtimeContext);
   if (native::has<native::CheckWakeups>(module)) {
     declareNativeRuntime(module, NativeRuntimeEntry::ContextCheckWakeups);
     Value status = LLVM::CallOp::create(

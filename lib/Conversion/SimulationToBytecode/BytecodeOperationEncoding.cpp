@@ -575,8 +575,8 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
         for (int64_t part : op.getSourceRuns().slice(index * 4, 4))
           inputs.push_back(emitU64Constant(plan, static_cast<uint64_t>(part)));
       }
-      for (int64_t module : op.getModules())
-        inputs.push_back(emitU64Constant(plan, static_cast<uint64_t>(module)));
+      inputs.push_back(
+          emitU64Constant(plan, static_cast<uint64_t>(op.getModule())));
     }
     return emitIntrinsicRegisters(plan, kIntrinsicProceduralPathRegister,
                                   inputs, {});

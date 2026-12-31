@@ -45,3 +45,4 @@ module attributes {
 // CHECK-NEXT: %[[TEXTS:.*]] = llvm.mlir.addressof @__talos_process_source_texts_v1
 // CHECK-NEXT: %[[COUNT:.*]] = llvm.mlir.constant(1 : i64)
 // CHECK-NEXT: llvm.call @talos_rt_v1_context_set_process_sources(%{{.*}}, %[[IDS]], %[[NAMES]], %[[TEXTS]], %[[COUNT]])
+// CHECK-NOT: @talos_rt_v1_context_set_net_names
