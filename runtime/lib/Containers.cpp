@@ -7335,11 +7335,30 @@ uint32_t compareContainers(talos_rt_object_v1 *left, talos_rt_object_v1 *right,
                            bool caseEquality) {
   // A null container is empty (IEEE 1800-2023 7.5, 7.10).
   ContainerHeader leftHeader, rightHeader;
-  uint64_t size = 0, rightSize = 0;
-  if (left && snapshotHeader(left, leftHeader) == TALOS_RT_OK)
-    size = leftHeader.size;
-  if (right && snapshotHeader(right, rightHeader) == TALOS_RT_OK)
-    rightSize = rightHeader.size;
+  bool hasLeft = left && snapshotHeader(left, leftHeader) == TALOS_RT_OK;
+  bool hasRight = right && snapshotHeader(right, rightHeader) == TALOS_RT_OK;
+  if (caseEquality) {
+    auto needsStoredEquality = [](const ContainerHeader &header) {
+      if (header.kind == TALOS_RT_CONTAINER_ASSOCIATIVE_ARRAY)
+        return true;
+      return !header.element ||
+             (header.element->kind != TALOS_RT_ELEMENT_BITS &&
+              header.element->kind != TALOS_RT_ELEMENT_LOGIC &&
+              header.element->kind != TALOS_RT_ELEMENT_CONTAINER_HANDLE);
+    };
+    if ((hasLeft && needsStoredEquality(leftHeader)) ||
+        (hasRight && needsStoredEquality(rightHeader))) {
+      ValueComparison comparison;
+      comparison.skipSameContainer = true;
+      return storedContainersEqual(talos_rt_managed_word_from_object(left),
+                                   talos_rt_managed_word_from_object(right), 0,
+                                   comparison)
+                 ? ContainersEqual
+                 : ContainersDiffer;
+    }
+  }
+  uint64_t size = hasLeft ? leftHeader.size : 0;
+  uint64_t rightSize = hasRight ? rightHeader.size : 0;
   if (size != rightSize)
     return ContainersDiffer;
   if (size == 0)

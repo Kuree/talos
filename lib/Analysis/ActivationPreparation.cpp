@@ -766,11 +766,19 @@ prepareActivation(sim::SimFuncOp function,
       prepared.suspension = op;
     }
   });
-  if (returns || waits != 1 ||
-      !isa<sim::SimSuspendChangeOp, sim::SimSuspendAnyOp>(suspension))
+  if (returns || waits != 1)
+    return prepared;
+  bool supportedWait =
+      isa<sim::SimSuspendChangeOp, sim::SimSuspendAnyOp>(suspension) ||
+      (options.allowObserveWait && isa<sim::SimSuspendObserveOp>(suspension));
+  if (!supportedWait)
     return prepared;
   if (auto any = dyn_cast<sim::SimSuspendAnyOp>(suspension))
     if (!llvm::all_of(any.getEdges(), sim::isChangeWait))
+      return prepared;
+  if (auto observe = dyn_cast<sim::SimSuspendObserveOp>(suspension))
+    if (observe.getConditionCount() != 0 ||
+        !llvm::all_of(observe.getEdges(), sim::isChangeWait))
       return prepared;
   IRMapping initialMap, resumeMap;
   auto initial =
@@ -781,6 +789,52 @@ prepareActivation(sim::SimFuncOp function,
       cloneActivation(function, suspension, true, resumeMap, options.trace,
                       options.controlFlow, options.controls,
                       options.assumeArmed, options.omitReportEpochs);
+  bool initialWait =
+      options.allowInitialWait &&
+      function.getEntryKind() == sim::EntryKind::Always &&
+      !schedule::has<schedule::Field::ArmedCombinational>(function) &&
+      schedule::has<schedule::Field::TopLevelWildcardWait>(suspension);
+  if (initialWait) {
+    auto entryBranch =
+        dyn_cast<cf::BranchOp>(function.getBody().front().getTerminator());
+    if (!entryBranch || entryBranch.getDest() != suspension->getBlock() ||
+        !entryBranch.getDestOperands().empty())
+      return prepared;
+    if (!initial || !resumed) {
+      reason = FailureReason::InitialResumeEquivalence;
+      return prepared;
+    }
+    bool initialWritesDesign = false;
+    initial->walk([&](Operation *op) {
+      if (op == initial.get() ||
+          isa<cf::BranchOp, sim::SimReturnOp, sim::SimRefLoadOp,
+              sim::SimNetReadOp, sim::SimContainerReadOp, sim::SimAssocReadOp,
+              sim::SimAssocTryReadOp, sim::SimContainerSizeOp,
+              sim::SimContainerCreateOp, sim::SimAssocCreateOp,
+              sim::SimManagedWatchOp, sim::SimManagedWatchNullOp,
+              sim::SimObserverBindOp>(op) ||
+          isMemoryEffectFree(op))
+        return;
+      if (isa<sim::SimContainerWriteOp, sim::SimAssocWriteOp>(op) &&
+          isa_and_nonnull<sim::SimContainerCreateOp, sim::SimAssocCreateOp>(
+              op->getOperand(0).getDefiningOp()))
+        return;
+      initialWritesDesign = true;
+    });
+    if (initialWritesDesign) {
+      reason = FailureReason::InitialResumeEquivalence;
+      return prepared;
+    }
+    if (!hasFiniteControlFlow(resumed->getBody(), createProvenDedicatedLatches(
+                                                      resumed->getBody()))) {
+      reason = FailureReason::Termination;
+      return prepared;
+    }
+    separateTopLevelLoops(*resumed);
+    prepared.view = std::move(resumed);
+    prepared.reason = ActivationFailureReason::None;
+    return prepared;
+  }
   if (!initial || !resumed ||
       !equivalentActivations(initial.get(), resumed.get())) {
     reason = FailureReason::InitialResumeEquivalence;

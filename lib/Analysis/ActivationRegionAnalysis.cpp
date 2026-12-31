@@ -14,6 +14,7 @@
 #include "talos/Analysis/GraphAlgorithms.h"
 #include "talos/Analysis/LocalStorageAnalysis.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
+#include "talos/Dialect/Simulation/ElementWatchTable.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Runtime/ActivationOrder.h"
 #include "llvm/ADT/SCCIterator.h"
@@ -220,32 +221,134 @@ ActivationRegionAnalysis::ActivationRegionAnalysis(
     }
   }
   SmallVector<Value> watched;
-  if (auto change = dyn_cast<sim::SimSuspendChangeOp>(suspension))
+  bool validObserve = true;
+  if (auto change = dyn_cast<sim::SimSuspendChangeOp>(suspension)) {
     watched.push_back(change.getWatched());
-  else
-    llvm::append_range(watched,
-                       cast<sim::SimSuspendAnyOp>(suspension).getWatched());
+  } else if (auto any = dyn_cast<sim::SimSuspendAnyOp>(suspension)) {
+    llvm::append_range(watched, any.getWatched());
+  } else if (auto observe = dyn_cast<sim::SimSuspendObserveOp>(suspension)) {
+    if (mode != ActivationMemoryAnalysis::DependencyMode::OrderingAccesses ||
+        observe.getConditionCount() != 0 ||
+        !llvm::all_of(observe.getEdges(), sim::isChangeWait) || !symbols) {
+      validObserve = false;
+    } else {
+      auto isReadOnlyObserver = [](sim::SimFuncOp evaluator) {
+        if (!evaluator || evaluator.isExternal())
+          return false;
+        bool readOnly = true;
+        evaluator.walk([&](Operation *op) {
+          if (op == evaluator.getOperation() || isMemoryEffectFree(op) ||
+              isa<cf::BranchOp, cf::CondBranchOp, cf::SwitchOp,
+                  sim::SimReturnOp, sim::SimRefLoadOp, sim::SimNetReadOp,
+                  sim::SimContainerReadOp, sim::SimAssocReadOp,
+                  sim::SimAssocTryReadOp, sim::SimContainerSizeOp,
+                  sim::SimContainerEqualOp, sim::SimAssocExistsOp,
+                  sim::SimAssocHasDefaultOp, sim::SimContainerCreateOp,
+                  sim::SimAssocCreateOp, sim::SimManagedWatchOp,
+                  sim::SimManagedWatchNullOp, sim::SimObserverManagedReadOp>(
+                  op))
+            return;
+          readOnly = false;
+        });
+        return readOnly;
+      };
+      llvm::SmallSetVector<Value, 4> deps;
+      for (Value primary : observe.getPrimaries()) {
+        auto bind = primary.getDefiningOp<sim::SimObserverBindOp>();
+        if (!bind) {
+          validObserve = false;
+          break;
+        }
+        auto evaluator = SymbolTable::lookupNearestSymbolFrom<sim::SimFuncOp>(
+            symbols, bind.getEvaluatorAttr());
+        if (!isReadOnlyObserver(evaluator)) {
+          validObserve = false;
+          break;
+        }
+        auto bindDeps = bind.getDependencies();
+        for (Value dep : bindDeps) {
+          if (isa<sim::ManagedWatchType>(dep.getType())) {
+            if (dep.getDefiningOp<sim::SimManagedWatchNullOp>())
+              continue;
+            if (auto watch = dep.getDefiningOp<sim::SimManagedWatchOp>()) {
+              Value input = watch.getInput();
+              if (auto load = input.getDefiningOp<sim::SimRefLoadOp>())
+                input = load.getReference();
+              if (llvm::is_contained(bindDeps, input))
+                continue;
+            }
+            validObserve = false;
+            break;
+          }
+          deps.insert(dep);
+        }
+        if (!validObserve)
+          break;
+      }
+      if (validObserve)
+        llvm::append_range(watched, deps);
+    }
+  } else {
+    validObserve = false;
+  }
   auto facts = handles.derive(sourceFunction);
-  watchedRanges.emplace();
+  if (validObserve) {
+    watchedRanges.emplace();
+    watchedElements.emplace();
+  }
   for (Value watch : watched) {
-    // For ordering whole bodies, the element and its owner name the
-    // same storage. Only the original wait tests the element (9.4.2).
+    // For ordering whole bodies, record precise element keys from
+    // `managed.watch element` while the accompanying container variable
+    // operand records the root in `watchedRanges`. Only the original wait
+    // tests the element (9.4.2).
     if (mode == ActivationMemoryAnalysis::DependencyMode::OrderingAccesses)
       if (auto element = watch.getDefiningOp<sim::SimManagedWatchOp>();
           element && element.getKind() == sim::ManagedWatchKind::Element &&
-          llvm::is_contained(watched, element.getInput()))
+          llvm::is_contained(watched, element.getInput())) {
+        auto inputFact = facts.find(element.getInput());
+        auto inputSpan = sim::getProvenanceSpan(element.getInput().getType());
+        auto parsed = sim::parseElementWatchEntries(element);
+        if (inputFact != facts.end() && inputFact->second.descriptor &&
+            !inputFact->second.dynamic && inputSpan &&
+            inputFact->second.width == *inputSpan && parsed) {
+          if (auto root = ActivationMemoryAnalysis::getRoot(
+                  inputFact->second.resource, *inputFact->second.descriptor)) {
+            ActivationMemoryAnalysis::Range containerRange{
+                *root, inputFact->second.low, inputFact->second.width};
+            watchedElementRoots.insert(*root);
+            for (const sim::ElementWatchEntry &entry : *parsed) {
+              ActivationMemoryAnalysis::ElementKey key;
+              key.container = containerRange;
+              key.kind =
+                  entry.isString
+                      ? ActivationMemoryAnalysis::ElementKey::Kind::StringKey
+                      : ActivationMemoryAnalysis::ElementKey::Kind::IntKey;
+              key.intKey = entry.key;
+              key.stringKey = entry.text;
+              key.low = entry.low;
+              key.width = entry.width;
+              key.wholeElement = false;
+              watchedElements->push_back(std::move(key));
+            }
+          }
+        }
         continue;
+      }
     auto fact = facts.find(watch);
     auto span = sim::getProvenanceSpan(watch.getType());
     if (fact == facts.end() || !fact->second.descriptor ||
         fact->second.dynamic || !span || fact->second.width != *span) {
       watchedRanges.reset();
+      watchedElements.reset();
+      watchedElementRoots.clear();
       break;
     }
     auto root = ActivationMemoryAnalysis::getRoot(fact->second.resource,
                                                   *fact->second.descriptor);
     if (!root) {
       watchedRanges.reset();
+      watchedElements.reset();
+      watchedElementRoots.clear();
       break;
     }
     watchedRanges->push_back({*root, fact->second.low, fact->second.width});
@@ -806,7 +909,8 @@ std::optional<PulseGuards> combineGuards(ArrayRef<GuardCube> a,
 // without a recursive value dependency or a read of its own publications.
 class PulseGuardAnalysis {
 public:
-  using Resolve = std::function<std::optional<PulseGuards>(GuardBit, bool)>;
+  using Resolve =
+      std::function<std::optional<PulseGuards>(GuardBit, bool, bool &)>;
   PulseGuardAnalysis(const ActivationRegionAnalysis &activation,
                      const RangeSet &writes, Resolve resolve = {})
       : activation(activation), writes(writes), resolve(std::move(resolve)),
@@ -846,6 +950,17 @@ public:
   }
   bool hasAcyclicControl() const { return acyclic; }
   Value getUnprovedPredicate() const { return unprovedPredicate; }
+  bool hasUnmodeled() const { return sawUnmodeled; }
+  void clearUnprovedPredicate() {
+    unprovedPredicate = Value{};
+    sawUnmodeled = false;
+  }
+  bool saveAndClearUnmodeled() {
+    bool prev = sawUnmodeled;
+    sawUnmodeled = false;
+    return prev;
+  }
+  void restoreUnmodeled(bool prev) { sawUnmodeled = prev; }
   std::optional<PulseGuards> predicate(Value value, bool truth) {
     if (sim::getPackedWidth(value.getType()) != 1)
       return std::nullopt;
@@ -856,6 +971,8 @@ public:
     auto key = std::make_tuple(value, bit, unsigned(truth));
     auto found = cache.find(key);
     if (found != cache.end()) {
+      if (unmodeledCache.contains(key))
+        sawUnmodeled = true;
       if (!found->second && !unprovedPredicate)
         unprovedPredicate = value;
       return found->second;
@@ -863,11 +980,22 @@ public:
     if (depth == 128 || ++work > 4096)
       return std::nullopt;
     cache[key] = std::nullopt;
+    bool prevUnmodeled = sawUnmodeled;
+    sawUnmodeled = false;
     ++depth;
     auto result = solve(value, bit, truth);
     --depth;
-    if (!result && !unprovedPredicate)
-      unprovedPredicate = value;
+    bool localUnmodeled = sawUnmodeled;
+    if (!result) {
+      if (!unprovedPredicate)
+        unprovedPredicate = value;
+      Operation *op = value.getDefiningOp();
+      if (!op || !isa<sim::SimRefLoadOp, sim::SimNetReadOp>(op))
+        localUnmodeled = true;
+    }
+    if (localUnmodeled)
+      unmodeledCache.insert(key);
+    sawUnmodeled = prevUnmodeled || localUnmodeled;
     cache[key] = result;
     return result;
   }
@@ -927,13 +1055,24 @@ public:
   PulseGuards pathGuards(Block *block) {
     if (cyclicBlocks.contains(block) || pathDepth == 128 || ++work > 4096)
       return {};
-    if (auto found = blockGuards.find(block); found != blockGuards.end())
+    if (auto found = blockGuards.find(block); found != blockGuards.end()) {
+      if (unmodeledBlocks.contains(block))
+        sawUnmodeled = true;
       return found->second;
+    }
     ++pathDepth;
     llvm::scope_exit restoreDepth([&] { --pathDepth; });
     blockGuards[block] = {};
     if (block == &activation.getActivationFunction().getBody().front())
       return blockGuards[block] = {GuardCube{}};
+    bool prevUnmodeled = sawUnmodeled;
+    sawUnmodeled = false;
+    auto finish = [&](PulseGuards res) {
+      if (sawUnmodeled)
+        unmodeledBlocks.insert(block);
+      sawUnmodeled = prevUnmodeled || sawUnmodeled;
+      return blockGuards[block] = std::move(res);
+    };
     if (auto *node = dominance.getNode(block); node && node->getIDom())
       if (Block *before = node->getIDom()->getBlock();
           before && !cyclicBlocks.contains(before) &&
@@ -941,14 +1080,14 @@ public:
         // A completed finite diamond does not restrict reachability of its
         // common join. Normalize that control fact before expanding branch
         // predicates, without speculating or rereading any of their values.
-        return blockGuards[block] = pathGuards(before);
+        return finish(pathGuards(before));
     PulseGuards result;
     for (auto it = block->pred_begin(); it != block->pred_end(); ++it) {
       auto guards = edgeGuards((*it)->getTerminator(), it.getSuccessorIndex());
       if (!append(result, guards))
-        return {};
+        return finish({});
     }
-    return blockGuards[block] = result;
+    return finish(std::move(result));
   }
   static bool append(PulseGuards &into, ArrayRef<GuardCube> from) {
     for (const auto &cube : from)
@@ -1001,8 +1140,16 @@ private:
   std::optional<PulseGuards> inputBit(Range range, bool truth) {
     if (!ownWrites.intersectWith({range}).empty())
       return std::nullopt;
-    if (!writes.intersectWith({range}).empty())
-      return resolve ? resolve({range.root, range.low}, truth) : std::nullopt;
+    if (!writes.intersectWith({range}).empty()) {
+      if (!resolve)
+        return std::nullopt;
+      bool resolvedUnmodeled = false;
+      auto resolved =
+          resolve({range.root, range.low}, truth, resolvedUnmodeled);
+      if (resolvedUnmodeled)
+        sawUnmodeled = true;
+      return resolved;
+    }
     return PulseGuards{GuardCube{{{range.root, range.low}, truth}}};
   }
   std::optional<PulseGuards> referencePredicate(Value reference, uint64_t bit,
@@ -1289,9 +1436,12 @@ private:
   DenseMap<Block *, unsigned> cyclicBlocks;
   std::optional<HandleFacts> handleFacts;
   Value unprovedPredicate;
+  bool sawUnmodeled = false;
   DenseMap<std::tuple<Value, unsigned, unsigned>, std::optional<PulseGuards>>
       cache;
+  DenseSet<std::tuple<Value, unsigned, unsigned>> unmodeledCache;
   DenseMap<Block *, PulseGuards> blockGuards;
+  DenseSet<Block *> unmodeledBlocks;
 };
 
 // Final values are evaluated only on demand for bits used by another owner's
@@ -1305,14 +1455,18 @@ public:
       : activations(activations) {
     for (const auto *activation : activations)
       guards.push_back(std::make_unique<PulseGuardAnalysis>(
-          *activation, writes,
-          [&](GuardBit bit, bool truth) { return get(bit, truth); }));
+          *activation, writes, [&](GuardBit bit, bool truth, bool &unmodeled) {
+            return get(bit, truth, unmodeled);
+          }));
   }
-  std::optional<PulseGuards> get(GuardBit bit, bool truth) {
+  std::optional<PulseGuards> get(GuardBit bit, bool truth, bool &outUnmodeled) {
     auto key = std::make_pair(bit, truth);
-    if (auto found = values.find(key); found != values.end())
+    if (auto found = values.find(key); found != values.end()) {
+      outUnmodeled |= unmodeledValues[key];
       return found->second;
+    }
     values[key] = std::nullopt; // Reject recursive final-value equations.
+    unmodeledValues[key] = false;
     unsigned owner = UINT_MAX;
     Range target{bit.first, bit.second, 1};
     for (auto [index, activation] : llvm::enumerate(activations)) {
@@ -1327,6 +1481,7 @@ public:
     if (owner == UINT_MAX || values.size() > 128 ||
         !guards[owner]->hasAcyclicControl())
       return std::nullopt;
+    bool localUnmodeled = false;
     struct Summary {
       PulseGuards holds, value;
     };
@@ -1364,7 +1519,10 @@ public:
           break;
         // Use the branch predicate, not its complete incoming path: the
         // backward summary will supply that path at its predecessor.
+        bool prev = guards[owner]->saveAndClearUnmodeled();
         auto condition = guards[owner]->edgeCondition(term, index);
+        localUnmodeled |= guards[owner]->hasUnmodeled();
+        guards[owner]->restoreUnmodeled(prev);
         if (!condition)
           continue;
         auto suffix = visit(next, visit);
@@ -1395,9 +1553,12 @@ public:
           // An overlapping ambiguous write can supersede an earlier exact
           // value. It must not be skipped to invent a final-value witness.
           return Summary{};
+        bool prev = guards[owner]->saveAndClearUnmodeled();
         auto stored = guards[owner]->bitPredicate(
             ActivationMemoryAnalysis::getStoredValue(&op),
             bit.second - range.low, truth);
+        localUnmodeled |= guards[owner]->hasUnmodeled();
+        guards[owner]->restoreUnmodeled(prev);
         auto value =
             stored ? combineGuards(result.holds, *stored) : std::nullopt;
         if (value && !PulseGuardAnalysis::append(result.value, *value))
@@ -1408,6 +1569,8 @@ public:
     };
     auto result = visit(
         &activations[owner]->getActivationFunction().getBody().front(), visit);
+    unmodeledValues[key] = localUnmodeled;
+    outUnmodeled |= localUnmodeled;
     return values[key] = result.value;
   }
   PulseGuardAnalysis &getGuards(unsigned owner) { return *guards[owner]; }
@@ -1416,7 +1579,17 @@ private:
   ArrayRef<const ActivationRegionAnalysis *> activations;
   SmallVector<std::unique_ptr<PulseGuardAnalysis>> guards;
   std::map<std::pair<GuardBit, bool>, std::optional<PulseGuards>> values;
+  std::map<std::pair<GuardBit, bool>, bool> unmodeledValues;
 };
+
+bool isCombinationalRearmProcess(sim::SimFuncOp function,
+                                 Operation *suspension) {
+  sim::EntryKind kind = function.getEntryKind();
+  if (kind == sim::EntryKind::AlwaysComb || kind == sim::EntryKind::AlwaysLatch)
+    return true;
+  return kind == sim::EntryKind::Always && suspension &&
+         schedule::has<schedule::Field::TopLevelWildcardWait>(suspension);
+}
 
 bool mayHavePulseCycle(ArrayRef<const ActivationRegionAnalysis *> activations) {
   if (activations.size() < 2 || activations.size() > 8)
@@ -1426,20 +1599,19 @@ bool mayHavePulseCycle(ArrayRef<const ActivationRegionAnalysis *> activations) {
     if (!activation->isValid() || !activation->getWatchedRanges())
       return false;
     pulsing += !activation->getMemory().getRepeatedWrites().empty() &&
-               activation->getActivationFunction().getEntryKind() ==
-                   sim::EntryKind::AlwaysComb;
+               isCombinationalRearmProcess(activation->getActivationFunction(),
+                                           activation->getSuspension());
   }
   return pulsing >= 2;
 }
 
-bool hasPossiblePulseCycle(
-    ArrayRef<const ActivationRegionAnalysis *> activations,
-    ActivationRearmPlan::Trace trace = {},
-    bool *hasUnprovedExternalGuard = nullptr) {
-  if (hasUnprovedExternalGuard)
-    *hasUnprovedExternalGuard = false;
+enum class PulseCycleKind { None, ProvedWitness, UnprovedCycle };
+
+PulseCycleKind
+classifyPulseCycle(ArrayRef<const ActivationRegionAnalysis *> activations,
+                   ActivationRearmPlan::Trace trace = {}) {
   if (!mayHavePulseCycle(activations))
-    return false;
+    return PulseCycleKind::None;
   using Range = ActivationMemoryAnalysis::Range;
   struct Pulse {
     Range range;
@@ -1453,11 +1625,24 @@ bool hasPossiblePulseCycle(
   for (const auto *activation : activations)
     watched.unite(*activation->getWatchedRanges());
   PulseFinalValues finalValues(activations, cohortWrites);
+  // Ranges written repeatedly by `owner` through storage, values, or external
+  // guards that exact packed-bit guard analysis cannot prove or refute.
+  SmallVector<Ranges> unmodeledPulses(activations.size());
   for (auto [owner, activation] : llvm::enumerate(activations)) {
-    if (activation->getActivationFunction().getEntryKind() !=
-            sim::EntryKind::AlwaysComb ||
-        activation->getMemory().getRepeatedWrites().empty())
+    const auto &memory = activation->getMemory();
+    if (!isCombinationalRearmProcess(activation->getActivationFunction(),
+                                     activation->getSuspension()) ||
+        memory.getRepeatedWrites().empty())
       continue;
+    // `always_latch` and `always @*` settle through whole-body virtual rearms
+    // rather than packed body cuts (IEEE 1800-2023 9.2.2.3, 9.4.2.2).
+    if (activation->getActivationFunction().getEntryKind() !=
+        sim::EntryKind::AlwaysComb) {
+      for (const Range &r : memory.getRepeatedWrites())
+        if (!memory.getContainerWriteRoots().contains(r.root))
+          unite(unmodeledPulses[owner], {r});
+      continue;
+    }
     struct Store {
       Range range;
       Value value;
@@ -1466,17 +1651,30 @@ bool hasPossiblePulseCycle(
     };
     auto &guardAnalysis = finalValues.getGuards(owner);
     SmallVector<Store> stores;
-    activation->getActivationFunction().walk([&, activation = activation](
-                                                 sim::SimRefStoreOp store) {
-      const auto &writes = activation->getMemory().getWrites();
-      auto found = writes.find(store);
-      if (found == writes.end() || found->second.size() != 1 ||
-          watched.intersectWith(found->second).empty())
-        return;
-      Range range = found->second.front();
+    RangeSet repeated;
+    repeated.unite(memory.getRepeatedWrites());
+    for (const auto &[op, ranges] : memory.getWrites()) {
+      Ranges repeatedHere = repeated.intersectWith(ranges);
+      if (repeatedHere.empty() || watched.intersectWith(repeatedHere).empty())
+        continue;
+      if (llvm::all_of(ranges, [&](const Range &r) {
+            return memory.getContainerWriteRoots().contains(r.root);
+          }))
+        continue;
+      auto store = dyn_cast<sim::SimRefStoreOp>(op);
+      if (!store) {
+        unite(unmodeledPulses[owner], repeatedHere);
+        continue;
+      }
+      if (ranges.size() != 1) {
+        unite(unmodeledPulses[owner], repeatedHere);
+        continue;
+      }
+      Range range = ranges.front();
       if (!guardAnalysis.hasExactStoreTarget(store, range))
-        return;
+        continue;
       const auto *node = activation->getNode(store);
+      guardAnalysis.clearUnprovedPredicate();
       PulseGuards guards = node && !node->isRegion()
                                ? PulseGuards{GuardCube{}}
                                : guardAnalysis.pathGuards(store->getBlock());
@@ -1488,13 +1686,9 @@ bool hasPossiblePulseCycle(
                 "unproved predicate");
       }
       if (guards.empty()) {
-        if (hasUnprovedExternalGuard) {
-          Value unproved = guardAnalysis.getUnprovedPredicate();
-          if (Operation *def = unproved ? unproved.getDefiningOp() : nullptr;
-              def && !isa<sim::SimRefLoadOp, sim::SimNetReadOp>(def))
-            *hasUnprovedExternalGuard = true;
-        }
-        return;
+        if (guardAnalysis.hasUnmodeled())
+          unite(unmodeledPulses[owner], repeatedHere);
+        continue;
       }
       Store fact{range, store.getValue(), std::nullopt, std::nullopt,
                  std::move(guards)};
@@ -1510,7 +1704,9 @@ bool hasPossiblePulseCycle(
       }
       if (fact.bits || range.width == 1)
         stores.push_back(std::move(fact));
-    });
+      else
+        unite(unmodeledPulses[owner], repeatedHere);
+    }
     llvm::sort(stores, [](const auto &a, const auto &b) {
       return std::tie(a.range.root, a.range.low, a.range.width) <
              std::tie(b.range.root, b.range.low, b.range.width);
@@ -1520,10 +1716,10 @@ bool hasPossiblePulseCycle(
       for (unsigned j = i + 1;
            j < stores.size() && stores[j].range == stores[i].range; ++j) {
         if (++comparisons > std::max(size_t{65536}, stores.size() * 64))
-          return false;
+          return PulseCycleKind::None;
         auto guards = combineGuards(stores[i].guards, stores[j].guards);
         if (!guards)
-          return false;
+          return PulseCycleKind::None;
         APInt different(stores[i].range.width, 0);
         if (stores[i].bits && stores[j].bits)
           different = (*stores[j].bits ^ *stores[i].bits) |
@@ -1538,7 +1734,7 @@ bool hasPossiblePulseCycle(
             auto witness =
                 condition ? combineGuards(*guards, *condition) : std::nullopt;
             if (witness && !PulseGuardAnalysis::append(unequal, *witness))
-              return false;
+              return PulseCycleKind::None;
           }
           guards = std::move(unequal);
           different.setBit(0);
@@ -1553,7 +1749,7 @@ bool hasPossiblePulseCycle(
             ++bit;
           for (const auto &guard : *guards) {
             if (pulses[owner].size() == 4096)
-              return false;
+              return PulseCycleKind::None;
             pulses[owner].push_back({{stores[i].range.root,
                                       stores[i].range.low + begin, bit - begin},
                                      guard});
@@ -1564,6 +1760,9 @@ bool hasPossiblePulseCycle(
 
   SmallVector<SmallVector<PulseGuards>> edges(
       activations.size(), SmallVector<PulseGuards>(activations.size()));
+  SmallVector<SmallVector<bool>> unmodeledEdges(
+      activations.size(), SmallVector<bool>(activations.size(), false));
+  bool anyUnmodeledEdge = false;
   for (unsigned from = 0; from < activations.size(); ++from)
     for (unsigned to = 0; to < activations.size(); ++to)
       if (from != to) {
@@ -1572,7 +1771,32 @@ bool hasPossiblePulseCycle(
         for (const auto &pulse : pulses[from])
           if (!watches.intersectWith({pulse.range}).empty())
             if (!PulseGuardAnalysis::append(edges[from][to], {pulse.guard}))
-              return false;
+              return PulseCycleKind::None;
+        bool elemOverlap = false;
+        const auto &elemRepeated =
+            activations[from]->getMemory().getElementRepeatedWrites();
+        if (!elemRepeated.empty()) {
+          const auto &watchedElemRoots =
+              activations[to]->getWatchedElementRoots();
+          for (const auto &we : elemRepeated) {
+            if (watchedElemRoots.contains(we.container.root)) {
+              for (const auto &re : *activations[to]->getWatchedElements())
+                if (we.overlaps(re)) {
+                  elemOverlap = true;
+                  break;
+                }
+            } else if (!watches.intersectWith({we.container}).empty()) {
+              elemOverlap = true;
+            }
+            if (elemOverlap)
+              break;
+          }
+        }
+        if (!watches.intersectWith(unmodeledPulses[from]).empty() ||
+            elemOverlap) {
+          unmodeledEdges[from][to] = true;
+          anyUnmodeledEdge = true;
+        }
       }
   // One satisfiable directed cycle is enough. Requiring every member of
   // an observer-closed cohort to pulse would miss a loop accompanied by a
@@ -1592,20 +1816,48 @@ bool hasPossiblePulseCycle(
           continue;
         for (const auto &cube : edges[witness.last][to]) {
           if (++work > 4096)
-            return false;
+            return PulseCycleKind::None;
           auto joined = combineGuards({witness.guard}, {cube});
           if (!joined || joined->empty())
             continue;
           if (to == root)
-            return true;
+            return PulseCycleKind::ProvedWitness;
           pending.push_back({std::move(joined->front()), to,
                              uint8_t(witness.visited | (1u << to))});
         }
       }
     }
   }
+  if (!anyUnmodeledEdge)
+    return PulseCycleKind::None;
+  // When at least one edge uses storage, values, or external guards outside
+  // the packed-bit guard model, check whether the combined proved + unmodeled
+  // edges still form a directed cycle. Contradictory fully-modeled packed
+  // guards have no unmodeled edges and stay PulseCycleKind::None above.
+  for (unsigned root = 0; root < activations.size(); ++root) {
+    SmallVector<std::pair<unsigned, uint8_t>> pending{
+        {root, uint8_t(1u << root)}};
+    while (!pending.empty()) {
+      auto [last, visited] = pending.pop_back_val();
+      for (unsigned to = root; to < activations.size(); ++to) {
+        if (to != root && (visited & (1u << to)))
+          continue;
+        if (edges[last][to].empty() && !unmodeledEdges[last][to])
+          continue;
+        if (to == root)
+          return PulseCycleKind::UnprovedCycle;
+        pending.push_back({to, uint8_t(visited | (1u << to))});
+      }
+    }
+  }
+  return PulseCycleKind::None;
+}
 
-  return false;
+bool hasPossiblePulseCycle(
+    ArrayRef<const ActivationRegionAnalysis *> activations,
+    ActivationRearmPlan::Trace trace = {}) {
+  return classifyPulseCycle(activations, trace) ==
+         PulseCycleKind::ProvedWitness;
 }
 
 std::optional<ActivationSchedule> buildActivationRegionSchedule(
@@ -1778,7 +2030,8 @@ std::optional<SmallVector<ActivationRegionStep>> minimumHandoffOrder(
     SmallVectorImpl<const ActivationRegionAnalysis *> *held = nullptr,
     bool wholeBodies = false,
     SmallVectorImpl<ActivationRegionStep> *preemptions = nullptr,
-    SmallVectorImpl<const ActivationRegionAnalysis *> *runs = nullptr) {
+    SmallVectorImpl<const ActivationRegionAnalysis *> *runs = nullptr,
+    ActivationRearmPlan::CanPreempt canPreempt = {}) {
   unsigned count = activations.size(), nodes = schedule.nodes.size();
   if (count > 8)
     return std::nullopt;
@@ -1817,9 +2070,14 @@ std::optional<SmallVector<ActivationRegionStep>> minimumHandoffOrder(
               required[nodes + owner][ownerOf[id]] = std::max(
                   required[nodes + owner][ownerOf[id]], position[id] + 1);
         };
-    if (wholeBodies)
-      requirePublications(step.activation->getMemory().getMayWrites());
-    else
+    if (wholeBodies) {
+      for (unsigned owner = 0; owner < count; ++owner)
+        if (owner != ownerOf[id] &&
+            writesOverlapWatches(*step.activation, *activations[owner],
+                                 /*repeatedOnly=*/false))
+          required[nodes + owner][ownerOf[id]] =
+              std::max(required[nodes + owner][ownerOf[id]], position[id] + 1);
+    } else
       step.activation->getNode(step.operation)->walk([&](Operation *op) {
         auto found = writes.find(op);
         if (found != writes.end())
@@ -1856,7 +2114,12 @@ std::optional<SmallVector<ActivationRegionStep>> minimumHandoffOrder(
           break;
         ++next[actor];
       }
-      if (next == progress || visited.find(next) != visited.end())
+      if (next == progress)
+        continue;
+      if (wholeBodies && canPreempt && next[actor] < sequences[actor].size() &&
+          !canPreempt(activations[actor]))
+        continue;
+      if (visited.find(next) != visited.end())
         continue;
       if (states.size() == 4096)
         return std::nullopt;
@@ -1909,6 +2172,50 @@ std::optional<SmallVector<ActivationRegionStep>> minimumHandoffOrder(
 }
 } // namespace
 
+bool writesOverlapWatches(const ActivationRegionAnalysis &writer,
+                          const ActivationRegionAnalysis &watcher,
+                          bool repeatedOnly) {
+  if (!watcher.getWatchedRanges())
+    return false;
+  const auto &mem = writer.getMemory();
+  ArrayRef<ActivationMemoryAnalysis::Range> writerRanges =
+      repeatedOnly ? mem.getRepeatedWrites() : mem.getMayWrites();
+  ArrayRef<ActivationMemoryAnalysis::ElementKey> writerElems =
+      repeatedOnly ? mem.getElementRepeatedWrites() : mem.getElementMayWrites();
+  const auto &containerRoots = mem.getContainerWriteRoots();
+  const auto &watchedElemRoots = watcher.getWatchedElementRoots();
+  for (const auto &w : writerRanges) {
+    if (containerRoots.contains(w.root) || watchedElemRoots.contains(w.root))
+      continue;
+    for (const auto &r : *watcher.getWatchedRanges())
+      if (w.root == r.root && w.low < r.low + r.width &&
+          r.low < w.low + w.width)
+        return true;
+  }
+  for (const auto &we : writerElems) {
+    if (watchedElemRoots.contains(we.container.root)) {
+      for (const auto &re : *watcher.getWatchedElements())
+        if (we.overlaps(re))
+          return true;
+    } else {
+      for (const auto &r : *watcher.getWatchedRanges())
+        if (we.container.root == r.root && we.container.low < r.low + r.width &&
+            r.low < we.container.low + we.container.width)
+          return true;
+    }
+  }
+  for (const auto &w : writerRanges) {
+    if (containerRoots.contains(w.root) || !watchedElemRoots.contains(w.root))
+      continue;
+    ActivationMemoryAnalysis::ElementKey whole =
+        ActivationMemoryAnalysis::ElementKey::whole(w);
+    for (const auto &re : *watcher.getWatchedElements())
+      if (whole.overlaps(re))
+        return true;
+  }
+  return false;
+}
+
 SmallVector<SmallVector<const ActivationRegionAnalysis *>>
 getActivationPulseComponents(
     ArrayRef<const ActivationRegionAnalysis *> activations) {
@@ -1917,8 +2224,8 @@ getActivationPulseComponents(
   DenseMap<uint64_t, SmallVector<std::pair<unsigned, Range>>> watchers;
   for (auto [owner, activation] : llvm::enumerate(activations))
     if (activation->isValid() && activation->getWatchedRanges() &&
-        activation->getActivationFunction().getEntryKind() ==
-            sim::EntryKind::AlwaysComb &&
+        isCombinationalRearmProcess(activation->getActivationFunction(),
+                                    activation->getSuspension()) &&
         !activation->getMemory().getRepeatedWrites().empty()) {
       owners.push_back(owner);
       for (Range range : *activation->getWatchedRanges())
@@ -1927,6 +2234,8 @@ getActivationPulseComponents(
   DenseMap<unsigned, SmallVector<unsigned>> edges;
   size_t work = 0, budget = std::max(size_t{65536}, owners.size() * 256);
   for (unsigned owner : owners) {
+    const auto &containerRoots =
+        activations[owner]->getMemory().getContainerWriteRoots();
     for (Range write : activations[owner]->getMemory().getRepeatedWrites()) {
       auto found = watchers.find(write.root);
       if (found == watchers.end())
@@ -1934,9 +2243,17 @@ getActivationPulseComponents(
       for (auto [reader, read] : found->second) {
         if (++work > budget)
           return {};
-        if (reader != owner && write.low < read.low + read.width &&
-            read.low < write.low + write.width)
-          edges[owner].push_back(reader);
+        if (reader == owner || !(write.low < read.low + read.width &&
+                                 read.low < write.low + write.width))
+          continue;
+        if (containerRoots.contains(write.root) ||
+            activations[reader]->getWatchedElementRoots().contains(
+                write.root)) {
+          if (!writesOverlapWatches(*activations[owner], *activations[reader],
+                                    /*repeatedOnly=*/true))
+            continue;
+        }
+        edges[owner].push_back(reader);
       }
     }
     auto &targets = edges[owner];
@@ -1958,13 +2275,15 @@ getActivationPulseComponents(
 
 std::optional<ActivationRearmPlan>
 getActivationRearmPlan(ArrayRef<const ActivationRegionAnalysis *> activations,
-                       ActivationRearmPlan::Trace trace) {
+                       ActivationRearmPlan::Trace trace,
+                       ActivationRearmPlan::CanPreempt canPreempt) {
   if (activations.size() > 8)
     return std::nullopt;
   ActivationRearmPlan result;
-  if (!hasPossiblePulseCycle(activations, trace,
-                             &result.hasUnprovedExternalGuard))
+  PulseCycleKind kind = classifyPulseCycle(activations, trace);
+  if (kind == PulseCycleKind::None)
     return result;
+  result.hasPulseWitness = kind == PulseCycleKind::ProvedWitness;
   // Source execution does not require a read to see a later publication.
   // Such value edges belong to the separate settled-value fusion proof.
   // The only cross-process requirements here precede the original re-arms.
@@ -1973,9 +2292,10 @@ getActivationRearmPlan(ArrayRef<const ActivationRegionAnalysis *> activations,
     bodies.nodes.push_back(
         {activation, activation->getActivationFunction().getOperation()});
   std::optional<unsigned> handoffs;
-  auto order =
-      minimumHandoffOrder(bodies, activations, handoffs, &result.preemptions,
-                          /*wholeBodies=*/true, nullptr, &result.runs);
+  auto order = minimumHandoffOrder(
+      bodies, activations, handoffs, &result.preemptions,
+      /*wholeBodies=*/true, nullptr, &result.runs,
+      result.hasPulseWitness ? ActivationRearmPlan::CanPreempt{} : canPreempt);
   if (!order)
     return std::nullopt;
   for (const auto &step : *order)

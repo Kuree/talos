@@ -34,7 +34,121 @@ namespace talos::analysis {
 namespace {
 using Range = ActivationMemoryAnalysis::Range;
 using Ranges = ActivationMemoryAnalysis::Ranges;
+using ElementKey = ActivationMemoryAnalysis::ElementKey;
 using DependencyMode = ActivationMemoryAnalysis::DependencyMode;
+
+/// Normalized set of container element keys carried inside the forward memory
+/// lattice. Widens per container root to `Kind::Whole` if a container exceeds
+/// `maxKeysPerContainer` distinct entries so lattice height stays bounded.
+struct ElementKeySet {
+  static constexpr size_t maxKeysPerContainer = 256;
+  SmallVector<ElementKey> entries;
+
+  bool overlaps(const ElementKey &key) const {
+    return llvm::any_of(entries, [&](const ElementKey &existing) {
+      return existing.overlaps(key);
+    });
+  }
+  bool insert(const ElementKey &key) {
+    SmallVector<ElementKey> next = entries;
+    next.push_back(key);
+    normalize(next);
+    if (next == entries)
+      return false;
+    entries = std::move(next);
+    return true;
+  }
+  bool uniteWith(const ElementKeySet &other) {
+    if (other.entries.empty())
+      return false;
+    SmallVector<ElementKey> next = entries;
+    llvm::append_range(next, other.entries);
+    normalize(next);
+    if (next == entries)
+      return false;
+    entries = std::move(next);
+    return true;
+  }
+
+private:
+  static void normalize(SmallVector<ElementKey> &items) {
+    if (items.size() <= 1)
+      return;
+    llvm::sort(items);
+    items.erase(std::unique(items.begin(), items.end()), items.end());
+    // Collapse entries subsumed by Whole or wholeElement, coalesce adjacent
+    // bit ranges on the same element, and widen oversized containers.
+    SmallVector<ElementKey> out;
+    for (size_t i = 0; i < items.size();) {
+      Range container = items[i].container;
+      size_t groupEnd = i + 1;
+      while (groupEnd < items.size() && items[groupEnd].container == container)
+        ++groupEnd;
+      bool hasWhole = false;
+      for (size_t j = i; j < groupEnd; ++j)
+        if (items[j].kind == ElementKey::Kind::Whole) {
+          hasWhole = true;
+          break;
+        }
+      if (hasWhole) {
+        out.push_back(ElementKey::whole(container));
+        i = groupEnd;
+        continue;
+      }
+      size_t startOut = out.size();
+      for (size_t j = i; j < groupEnd;) {
+        const ElementKey &head = items[j];
+        size_t keyEnd = j + 1;
+        while (keyEnd < groupEnd && items[keyEnd].kind == head.kind &&
+               items[keyEnd].intKey == head.intKey &&
+               items[keyEnd].stringKey == head.stringKey)
+          ++keyEnd;
+        bool hasWholeElem = false;
+        for (size_t k = j; k < keyEnd; ++k)
+          if (items[k].wholeElement) {
+            hasWholeElem = true;
+            break;
+          }
+        if (hasWholeElem) {
+          ElementKey full = head;
+          full.low = 0;
+          full.width = 0;
+          full.wholeElement = true;
+          out.push_back(std::move(full));
+          j = keyEnd;
+          continue;
+        }
+        SmallVector<ElementKey> slices(items.begin() + j,
+                                       items.begin() + keyEnd);
+        llvm::sort(slices, [](const ElementKey &a, const ElementKey &b) {
+          return std::tie(a.low, a.width) < std::tie(b.low, b.width);
+        });
+        for (const ElementKey &slice : slices) {
+          if (out.size() > startOut &&
+              out.back().container == slice.container &&
+              out.back().kind == slice.kind &&
+              out.back().intKey == slice.intKey &&
+              out.back().stringKey == slice.stringKey &&
+              !out.back().wholeElement &&
+              slice.low <= out.back().low + out.back().width) {
+            uint64_t high = std::max(out.back().low + out.back().width,
+                                     slice.low + slice.width);
+            out.back().width = high - out.back().low;
+          } else {
+            out.push_back(slice);
+          }
+        }
+        j = keyEnd;
+      }
+      if (out.size() - startOut > maxKeysPerContainer) {
+        out.resize(startOut);
+        out.push_back(ElementKey::whole(container));
+      }
+      i = groupEnd;
+    }
+    items = std::move(out);
+  }
+};
 // Provenance spans include target ABI holes so adjacent typed views use the
 // same offsets as lowering. Those holes are not language values. Keep their
 // geometry, but exclude them from dependencies and definite-write coverage.
@@ -1284,11 +1398,58 @@ void ActivationValueGraph::pure(Operation *op,
   }
 }
 
+/// Forward may-alias fact for a container handle SSA value or allocation site.
+/// Tracks canonical design storage ranges that a handle may alias (via loads or
+/// publications) and private allocation sites from which it may originate.
+struct ContainerAlias {
+  RangeSet targets;
+  SmallVector<Operation *, 2> allocs;
+  bool unknown = false;
+
+  static ContainerAlias makeUnknown() {
+    ContainerAlias alias;
+    alias.unknown = true;
+    return alias;
+  }
+  static ContainerAlias fromAlloc(Operation *alloc) {
+    ContainerAlias alias;
+    alias.allocs.push_back(alloc);
+    return alias;
+  }
+  bool insertAlloc(Operation *alloc) {
+    if (unknown || llvm::is_contained(allocs, alloc))
+      return false;
+    allocs.push_back(alloc);
+    return true;
+  }
+  bool join(const ContainerAlias &other) {
+    if (unknown)
+      return false;
+    if (other.unknown) {
+      unknown = true;
+      targets.clear();
+      allocs.clear();
+      return true;
+    }
+    bool changed = targets.uniteWith(other.targets);
+    for (Operation *alloc : other.allocs)
+      changed |= insertAlloc(alloc);
+    return changed;
+  }
+};
+
+static bool isContainerType(Type type) {
+  return isa<sim::QueueType, sim::DynamicArrayType, sim::AssocArrayType>(type);
+}
+
 struct Memory {
   DenseMap<Value, Attribute> constants;
   HandleFacts references;
   ReachingMap reaching;
   RangeSet assigned, exposed, written, repeated;
+  ElementKeySet elementWritten, elementRepeated;
+  DenseMap<Value, ContainerAlias> containerAliases;
+  DenseMap<Operation *, ContainerAlias> publishedAllocs;
   /// Joins `other` into this state in place. Returns whether any fact
   /// changed, which is exactly when the joined state differs from the old one.
   bool join(const Memory &other) {
@@ -1316,6 +1477,22 @@ struct Memory {
     changed |= exposed.uniteWith(other.exposed);
     changed |= written.uniteWith(other.written);
     changed |= repeated.uniteWith(other.repeated);
+    changed |= elementWritten.uniteWith(other.elementWritten);
+    changed |= elementRepeated.uniteWith(other.elementRepeated);
+    for (const auto &[value, alias] : other.containerAliases) {
+      auto [it, inserted] = containerAliases.try_emplace(value, alias);
+      if (inserted)
+        changed = true;
+      else
+        changed |= it->second.join(alias);
+    }
+    for (const auto &[alloc, alias] : other.publishedAllocs) {
+      auto [it, inserted] = publishedAllocs.try_emplace(alloc, alias);
+      if (inserted)
+        changed = true;
+      else
+        changed |= it->second.join(alias);
+    }
     return changed;
   }
 };
@@ -1552,6 +1729,8 @@ public:
   }
   std::optional<Memory> exit;
   DenseMap<Operation *, Ranges> reads, writes;
+  DenseMap<Operation *, SmallVector<ElementKey>> elementWrites;
+  DenseSet<uint64_t> containerWriteRoots;
   DenseSet<Operation *> privateReads;
   unsigned partitions = 0;
   unsigned blockVisits = 0;
@@ -1744,18 +1923,25 @@ private:
                          Value condition = {}) {
     SmallVector<Attribute> constants;
     SmallVector<std::optional<HandleFact>> references;
+    SmallVector<std::optional<ContainerAlias>> aliases;
     for (Value value : values) {
       constants.push_back(state.constants.lookup(value));
       references.push_back(reference(value, state));
+      if (orderingOnly && isContainerType(value.getType()))
+        aliases.push_back(lookupContainerAlias(value, state));
+      else
+        aliases.push_back(std::nullopt);
     }
-    for (auto [argument, constant, fact] :
-         llvm::zip_equal(target->getArguments(), constants, references)) {
+    for (auto [index, argument] : llvm::enumerate(target->getArguments())) {
       state.constants.erase(argument);
       state.references.erase(argument);
-      if (constant)
-        state.constants[argument] = constant;
-      if (fact)
-        state.references[argument] = *fact;
+      state.containerAliases.erase(argument);
+      if (constants[index])
+        state.constants[argument] = constants[index];
+      if (references[index])
+        state.references[argument] = *references[index];
+      if (aliases[index])
+        state.containerAliases[argument] = *aliases[index];
     }
     // Context-specific facts only need to cross edges where their SSA value
     // is live. Carrying every earlier loop's constants and projected handles
@@ -1783,6 +1969,9 @@ private:
       return !needed(entry.first) ||
              (known != handles.end() && known->second == entry.second);
     });
+    if (orderingOnly)
+      state.containerAliases.remove_if(
+          [&](const auto &entry) { return !needed(entry.first); });
     return propagate(target, std::move(state), values, condition);
   }
   void foldConstants(Operation *op, Memory &state) {
@@ -2111,97 +2300,80 @@ private:
       // executor and all its effects when using this ordering-only footprint
       // so procedural reports retain statement order (IEEE 1800-2023 4.6(a)).
       if (orderingOnly) {
-        // A packed or real container read cannot write the heap. The load of
-        // the container variable supplies the storage access. Its element
-        // watch remains on the original executor (9.2.2.2.1).
-        if (auto read = dyn_cast<sim::SimContainerReadOp>(op);
-            read &&
-            isa<sim::QueueType, sim::DynamicArrayType>(
-                read.getContainer().getType()) &&
-            sim::getElementWatchWidth(read.getResult().getType()))
+        // Container reads, queries, and notification helpers do not write
+        // element values; the load of the container variable supplies the
+        // storage access (IEEE 1800-2023 9.2.2.2.1).
+        if (isa<sim::SimContainerReadOp, sim::SimAssocReadOp,
+                sim::SimAssocTryReadOp, sim::SimContainerSizeOp,
+                sim::SimContainerEqualOp, sim::SimAssocExistsOp,
+                sim::SimAssocHasDefaultOp, sim::SimAssocTraverseOp,
+                sim::SimContainerExportFixedOp,
+                sim::SimContainerExportBitstreamOp, sim::SimContainerEpochOp,
+                sim::SimContainerNotifyOwnerOp>(op)) {
+          for (Value res : op->getResults())
+            if (isContainerType(res.getType()))
+              state.containerAliases[res] = ContainerAlias::makeUnknown();
           return success();
-        if (isa<sim::SimAssocReadOp, sim::SimAssocTryReadOp>(op) &&
-            sim::getElementWatchWidth(op->getResult(0).getType()))
+        }
+        if (isa<sim::SimContainerCreateOp, sim::SimContainerCreateLikeOp,
+                sim::SimAssocCreateOp>(op)) {
+          state.containerAliases[op->getResult(0)] =
+              ContainerAlias::fromAlloc(op);
           return success();
-        if (isa<sim::SimContainerCreateOp, sim::SimAssocCreateOp,
-                sim::SimStringLiteralOp>(op))
+        }
+        if (auto clone = dyn_cast<sim::SimContainerCloneOp>(op)) {
+          ContainerAlias alias = ContainerAlias::fromAlloc(op);
+          if (clone.getCurrent())
+            alias.join(lookupContainerAlias(clone.getCurrent(), state));
+          if (clone.getOwned())
+            alias.join(lookupContainerAlias(clone.getInput(), state));
+          state.containerAliases[clone.getResult()] = std::move(alias);
           return success();
-        if (isa<sim::SimContainerWriteOp, sim::SimAssocWriteOp>(op)) {
-          Value container = op->getOperand(0);
-          SmallVector<Value> worklist{container};
-          DenseSet<Value> seen;
-          std::optional<Range> target;
-          bool validTarget = true;
-          while (!worklist.empty() && validTarget) {
-            Value current = worklist.pop_back_val();
-            if (!seen.insert(current).second)
-              continue;
-            if (Operation *def = current.getDefiningOp()) {
-              if (isa<sim::SimContainerCreateOp, sim::SimAssocCreateOp>(def))
-                continue;
-              auto loadOp = dyn_cast<sim::SimRefLoadOp>(def);
-              if (!loadOp) {
-                validTarget = false;
-                break;
-              }
-              auto loadedFact = reference(loadOp.getReference(), state);
-              auto span =
-                  sim::getProvenanceSpan(loadOp.getReference().getType());
-              auto loadedRoot =
-                  loadedFact && loadedFact->descriptor
-                      ? ActivationMemoryAnalysis::getRoot(
-                            loadedFact->resource, *loadedFact->descriptor)
-                      : std::nullopt;
-              if (!loadedRoot || loadedFact->dynamic || !span ||
-                  loadedFact->width != *span ||
-                  loadedFact->low > loadedFact->rootWidth ||
-                  loadedFact->width > loadedFact->rootWidth - loadedFact->low) {
-                validTarget = false;
-                break;
-              }
-              Range range{*loadedRoot, loadedFact->low, loadedFact->width};
-              if (!target)
-                target = range;
-              else if (!(*target == range)) {
-                validTarget = false;
-                break;
-              }
-              continue;
-            }
-            auto arg = dyn_cast<BlockArgument>(current);
-            if (!arg || arg.getOwner()->isEntryBlock()) {
-              validTarget = false;
-              break;
-            }
-            for (auto it = arg.getOwner()->pred_begin();
-                 it != arg.getOwner()->pred_end(); ++it) {
-              auto term = dyn_cast<BranchOpInterface>((*it)->getTerminator());
-              if (!term) {
-                validTarget = false;
-                break;
-              }
-              auto incoming = term.getSuccessorOperands(it.getSuccessorIndex());
-              if (incoming.isOperandProduced(arg.getArgNumber())) {
-                validTarget = false;
-                break;
-              }
-              worklist.push_back(incoming[arg.getArgNumber()]);
-            }
-          }
-          if (!validTarget)
+        }
+        if (isa<sim::SimStringLiteralOp, sim::SimManagedWatchOp,
+                sim::SimManagedWatchNullOp, sim::SimObserverBindOp>(op))
+          return success();
+        if (isa<sim::SimContainerWriteOp, sim::SimAssocWriteOp,
+                sim::SimAssocSetDefaultOp, sim::SimContainerDeleteOp,
+                sim::SimContainerSwapOp, sim::SimContainerImportFixedOp,
+                sim::SimQueueDeleteOp, sim::SimQueuePopOp,
+                sim::SimQueueInsertOp, sim::SimQueuePushBackOp,
+                sim::SimAssocDeleteOp>(op)) {
+          auto resolved = resolveContainerRanges(op->getOperand(0), state);
+          if (!resolved)
             return failure();
-          if (target) {
-            Ranges access{*target};
+          for (Range target : *resolved) {
+            ElementKey key =
+                isa<sim::SimContainerWriteOp, sim::SimAssocWriteOp>(op)
+                    ? extractContainerWriteKey(op, target, state)
+                    : ElementKey::whole(target);
+            containerWriteRoots.insert(target.root);
+            auto &opKeys = elementWrites[op];
+            if (!llvm::is_contained(opKeys, key))
+              opKeys.push_back(key);
+            Ranges access{target};
             unite(writes[op], access);
-            state.repeated.unite(state.written.intersectWith(access));
+            if (state.elementWritten.overlaps(key)) {
+              state.elementRepeated.insert(key);
+              state.repeated.unite(access);
+            }
+            state.elementWritten.insert(key);
             state.written.unite(access);
             state.assigned.unite(access);
           }
+          // Storing a container handle inside another container may transfer
+          // ownership to that outer container; mark its allocation published
+          // conservatively when the outer container aliases design storage or
+          // takes ownership.
+          for (unsigned i = 1; i < op->getNumOperands(); ++i)
+            if (isContainerType(op->getOperand(i).getType()) &&
+                (!resolved->empty() || op->hasAttr("owned")))
+              publishContainer(op->getOperand(i), std::nullopt, state);
+          for (Value res : op->getResults())
+            if (isContainerType(res.getType()))
+              state.containerAliases[res] = ContainerAlias::makeUnknown();
           return success();
         }
-        if (auto watch = dyn_cast<sim::SimManagedWatchOp>(op);
-            watch && watch.getKind() == sim::ManagedWatchKind::Element)
-          return success();
         if (isa<sim::SimTimeNowOp, sim::SimAssertionEnabledOp, sim::SimErrorOp,
                 sim::SimCoveragePointHitOp>(op))
           return success();
@@ -2231,14 +2403,40 @@ private:
       }
       if (values)
         values->pure(op, state.constants);
-      return success(isMemoryEffectFree(op));
+      if (!isMemoryEffectFree(op))
+        return failure();
+      if (orderingOnly) {
+        if (auto select = dyn_cast<SelectLikeOpInterface>(op);
+            select && isContainerType(op->getResult(0).getType())) {
+          ContainerAlias alias =
+              lookupContainerAlias(select.getTrueValue(), state);
+          alias.join(lookupContainerAlias(select.getFalseValue(), state));
+          state.containerAliases[op->getResult(0)] = std::move(alias);
+        } else if (isa<sim::SimManagedNullOp>(op) &&
+                   isContainerType(op->getResult(0).getType())) {
+          state.containerAliases[op->getResult(0)] = ContainerAlias{};
+        } else {
+          for (Value res : op->getResults())
+            if (isContainerType(res.getType()))
+              state.containerAliases[res] = ContainerAlias::makeUnknown();
+        }
+      }
+      return success();
     }
     Value value = store ? ActivationMemoryAnalysis::getWriteHandle(store)
                         : load->getOperand(0);
     auto fact = reference(value, state);
     if (fact && fact->resource == schedule::ComputeResourceKind::Local) {
-      if (load)
+      if (load) {
         privateReads.insert(load);
+        if (orderingOnly && isContainerType(load->getResult(0).getType()))
+          state.containerAliases[load->getResult(0)] =
+              ContainerAlias::makeUnknown();
+      } else if (orderingOnly) {
+        if (auto refStore = dyn_cast<sim::SimRefStoreOp>(op);
+            refStore && isContainerType(refStore.getValue().getType()))
+          publishContainer(refStore.getValue(), std::nullopt, state);
+      }
       if (!values)
         return success();
       auto slot = localRoots.find(getLocalSlot(value));
@@ -2335,12 +2533,42 @@ private:
         if (!access.empty())
           unite(reads[op], access);
         state.exposed.unite(state.assigned.subtractFrom(access));
+        if (orderingOnly && isContainerType(load->getResult(0).getType())) {
+          if (hasPrivateCandidate || access.empty()) {
+            state.containerAliases[load->getResult(0)] =
+                ContainerAlias::makeUnknown();
+          } else {
+            ContainerAlias alias;
+            alias.targets.unite(access);
+            state.containerAliases[load->getResult(0)] = std::move(alias);
+          }
+        }
       } else {
         // An empty canonical range is a private-only access, not a design
         // publication. Slicing uses inventory membership to retain its local
         // definitions; an empty entry would let it erase a selected store.
         if (!access.empty())
           unite(writes[op], access);
+        if (orderingOnly) {
+          if (auto refStore = dyn_cast<sim::SimRefStoreOp>(op);
+              refStore && isContainerType(refStore.getValue().getType())) {
+            publishContainer(
+                refStore.getValue(),
+                hasPrivateCandidate ? std::optional<Ranges>{} : access, state);
+            for (Range r : access) {
+              containerWriteRoots.insert(r.root);
+              ElementKey whole = ElementKey::whole(r);
+              auto &opKeys = elementWrites[op];
+              if (!llvm::is_contained(opKeys, whole))
+                opKeys.push_back(whole);
+              if (state.elementWritten.overlaps(whole)) {
+                state.elementRepeated.insert(whole);
+                state.repeated.unite({r});
+              }
+              state.elementWritten.insert(whole);
+            }
+          }
+        }
         state.repeated.unite(state.written.intersectWith(access));
         state.written.unite(access);
       }
@@ -2424,45 +2652,303 @@ private:
     if (load) {
       unite(reads[op], access);
       state.exposed.unite(state.assigned.subtractFrom(access));
+      if (orderingOnly && isContainerType(load->getResult(0).getType())) {
+        ContainerAlias alias;
+        alias.targets.unite(access);
+        state.containerAliases[load->getResult(0)] = std::move(alias);
+      }
     } else {
       // Storing a lazily allocated container back to its variable right after
       // the element write that allocated it is the same statement, not a
-      // second publication of the variable.
+      // second publication of the variable. Canonicalization may replace the
+      // commit block's argument with the predecessor's container handle.
+      bool isContainerStore = false;
       bool lazyContainerCommit = false;
+      SmallVector<Operation *, 2> assocLazyWrites;
       if (orderingOnly) {
         if (auto refStore = dyn_cast<sim::SimRefStoreOp>(op);
-            refStore &&
-            isa<sim::QueueType, sim::DynamicArrayType, sim::AssocArrayType>(
-                refStore.getValue().getType())) {
-          if (auto arg = dyn_cast<BlockArgument>(refStore.getValue());
-              arg && arg.getOwner() == op->getBlock()) {
-            if (Block *pred = op->getBlock()->getSinglePredecessor()) {
-              if (auto cond = dyn_cast<cf::CondBranchOp>(pred->getTerminator());
-                  cond && cond.getTrueDest() == op->getBlock() &&
-                  cond.getCondition()
-                      .getDefiningOp<sim::SimManagedIsNullOp>()) {
-                Value incoming = cond.getTrueDestOperands()[arg.getArgNumber()];
-                lazyContainerCommit =
-                    llvm::any_of(incoming.getUsers(), [&](Operation *user) {
-                      return user->getBlock() == pred &&
-                             isa<sim::SimContainerWriteOp,
-                                 sim::SimAssocWriteOp>(user) &&
-                             user->getOperand(0) == incoming;
-                    });
+            refStore && isContainerType(refStore.getValue().getType())) {
+          isContainerStore = true;
+          if (Block *pred = op->getBlock()->getSinglePredecessor()) {
+            if (auto cond = dyn_cast<cf::CondBranchOp>(pred->getTerminator());
+                cond && cond.getTrueDest() == op->getBlock()) {
+              if (auto isNull = cond.getCondition()
+                                    .getDefiningOp<sim::SimManagedIsNullOp>()) {
+                auto nullSource =
+                    resolveContainerLoadRange(isNull.getInput(), state);
+                bool sameTarget =
+                    nullSource && llvm::is_contained(access, *nullSource);
+                if (sameTarget) {
+                  Value committed = refStore.getValue();
+                  if (auto arg = dyn_cast<BlockArgument>(committed);
+                      arg && arg.getOwner() == op->getBlock())
+                    committed = cond.getTrueDestOperands()[arg.getArgNumber()];
+                  bool writtenInPred =
+                      llvm::any_of(committed.getUsers(), [&](Operation *user) {
+                        return user->getBlock() == pred &&
+                               isa<sim::SimContainerWriteOp,
+                                   sim::SimAssocWriteOp>(user) &&
+                               user->getOperand(0) == committed;
+                      });
+                  bool assocLazyInBlock = false;
+                  if (!writtenInPred &&
+                      isa_and_nonnull<sim::SimAssocCreateOp>(
+                          committed.getDefiningOp()) &&
+                      committed.getDefiningOp()->getBlock() == op->getBlock()) {
+                    for (Operation *user : committed.getUsers())
+                      if (user->getBlock() == op->getBlock() &&
+                          isa<sim::SimAssocWriteOp>(user) &&
+                          user->getOperand(0) == committed)
+                        assocLazyWrites.push_back(user);
+                    assocLazyInBlock = !assocLazyWrites.empty();
+                  }
+                  lazyContainerCommit = writtenInPred || assocLazyInBlock;
+                }
               }
             }
           }
+          // Record that this container handle (and any allocation sites it may
+          // originate from) is now published at `access`, so later mutations
+          // through the same handle are recorded as design writes.
+          publishContainer(refStore.getValue(), access, state);
         }
       }
       unite(writes[op], access);
-      if (!lazyContainerCommit)
+      if (isContainerStore) {
+        if (!lazyContainerCommit) {
+          for (Range r : access) {
+            containerWriteRoots.insert(r.root);
+            ElementKey whole = ElementKey::whole(r);
+            auto &opKeys = elementWrites[op];
+            if (!llvm::is_contained(opKeys, whole))
+              opKeys.push_back(whole);
+            if (state.elementWritten.overlaps(whole)) {
+              state.elementRepeated.insert(whole);
+              state.repeated.unite({r});
+            }
+            state.elementWritten.insert(whole);
+          }
+        } else if (!assocLazyWrites.empty()) {
+          for (Range r : access) {
+            containerWriteRoots.insert(r.root);
+            for (Operation *writeOp : assocLazyWrites) {
+              ElementKey key = extractContainerWriteKey(writeOp, r, state);
+              auto &opKeys = elementWrites[op];
+              if (!llvm::is_contained(opKeys, key))
+                opKeys.push_back(key);
+              if (state.elementWritten.overlaps(key)) {
+                state.elementRepeated.insert(key);
+                state.repeated.unite({r});
+              }
+              state.elementWritten.insert(key);
+            }
+          }
+        }
+      } else {
         state.repeated.unite(state.written.intersectWith(access));
+      }
       state.written.unite(access);
       auto span = sim::getProvenanceSpan(value.getType());
       if (!fact->dynamic && span && fact->width == *span)
         state.assigned.unite(access);
     }
     return success();
+  }
+  ContainerAlias lookupContainerAlias(Value container,
+                                      const Memory &state) const {
+    auto found = state.containerAliases.find(container);
+    if (found != state.containerAliases.end())
+      return found->second;
+    if (auto loadRange = resolveContainerLoadRange(container, state)) {
+      ContainerAlias alias;
+      alias.targets.unite({*loadRange});
+      return alias;
+    }
+    return ContainerAlias::makeUnknown();
+  }
+  /// Resolves a direct `simulation.ref.load` of a container variable even when
+  /// the loaded SSA value is no longer live across intermediate blocks.
+  std::optional<Range> resolveContainerLoadRange(Value container,
+                                                 const Memory &state) const {
+    auto loadOp = container.getDefiningOp<sim::SimRefLoadOp>();
+    if (!loadOp)
+      return std::nullopt;
+    auto loadedFact = reference(loadOp.getReference(), state);
+    auto span = sim::getProvenanceSpan(loadOp.getReference().getType());
+    auto loadedRoot = loadedFact && loadedFact->descriptor
+                          ? ActivationMemoryAnalysis::getRoot(
+                                loadedFact->resource, *loadedFact->descriptor)
+                          : std::nullopt;
+    if (!loadedRoot || loadedFact->dynamic || !span ||
+        loadedFact->width != *span || loadedFact->low > loadedFact->rootWidth ||
+        loadedFact->width > loadedFact->rootWidth - loadedFact->low)
+      return std::nullopt;
+    return Range{*loadedRoot, loadedFact->low, loadedFact->width};
+  }
+  /// Records that `container` (and every allocation site it may originate from)
+  /// has been published to `targets` (or to an unknown target when nullopt).
+  void publishContainer(Value container, std::optional<Ranges> targets,
+                        Memory &state) const {
+    ContainerAlias pub;
+    if (targets)
+      pub.targets.unite(*targets);
+    else
+      pub.unknown = true;
+    auto it = state.containerAliases.find(container);
+    if (it != state.containerAliases.end()) {
+      for (Operation *alloc : it->second.allocs)
+        state.publishedAllocs[alloc].join(pub);
+      it->second.join(pub);
+    } else if (Operation *def = container.getDefiningOp(); isa_and_nonnull<
+                   sim::SimContainerCreateOp, sim::SimContainerCreateLikeOp,
+                   sim::SimAssocCreateOp, sim::SimContainerCloneOp>(def)) {
+      state.publishedAllocs[def].join(pub);
+    }
+  }
+  /// Resolves a container handle SSA value to all canonical design storage
+  /// ranges it may alias according to the forward dataflow state. Returns an
+  /// empty list when proven private; returns nullopt when the handle may alias
+  /// an unresolvable or non-canonical container.
+  std::optional<Ranges> resolveContainerRanges(Value container,
+                                               const Memory &state) const {
+    ContainerAlias alias = lookupContainerAlias(container, state);
+    if (alias.unknown)
+      return std::nullopt;
+    RangeSet combined = alias.targets;
+    for (Operation *alloc : alias.allocs) {
+      auto pub = state.publishedAllocs.find(alloc);
+      if (pub != state.publishedAllocs.end()) {
+        if (pub->second.unknown)
+          return std::nullopt;
+        combined.uniteWith(pub->second.targets);
+      }
+    }
+    return combined.toRanges();
+  }
+  /// Extracts constant integer/string key (or Whole) from a container or
+  /// associative-array access operand.
+  ElementKey extractAccessKey(Range target, Type containerType,
+                              Value indexOrKey, const Memory &state) const {
+    ElementKey key;
+    key.container = target;
+    key.kind = ElementKey::Kind::Whole;
+    if (auto assoc = dyn_cast<sim::AssocArrayType>(containerType)) {
+      Type keyType = assoc.getKeyType();
+      if (isa<sim::StringType>(keyType)) {
+        if (auto lit = indexOrKey.getDefiningOp<sim::SimStringLiteralOp>()) {
+          key.kind = ElementKey::Kind::StringKey;
+          key.stringKey = lit.getValue().str();
+        }
+      } else if (auto kw = sim::getPackedWidth(keyType); kw && *kw <= 64) {
+        if (auto idx = knownIndex(indexOrKey, state.constants);
+            idx && idx.getValue().getBitWidth() <= 64) {
+          key.kind = ElementKey::Kind::IntKey;
+          key.intKey = idx.getValue().getZExtValue();
+        }
+      }
+    } else {
+      if (auto idx = knownIndex(indexOrKey, state.constants);
+          idx && !idx.getValue().isNegative() &&
+          idx.getValue().getActiveBits() <= 64) {
+        key.kind = ElementKey::Kind::IntKey;
+        key.intKey = idx.getValue().getZExtValue();
+      }
+    }
+    return key;
+  }
+  /// Extracts a precise ElementKey for a container/assoc write, narrowing to
+  /// a constant bit range or non-union aggregate field when the stored value
+  /// is a read-modify-write chain rooted at the same `(target, key)`.
+  ElementKey extractContainerWriteKey(Operation *op, Range target,
+                                      const Memory &state) const {
+    Value container = op->getOperand(0);
+    Value indexOrKey = op->getOperand(1);
+    Value stored = op->getOperand(2);
+    ElementKey key =
+        extractAccessKey(target, container.getType(), indexOrKey, state);
+    if (key.kind == ElementKey::Kind::Whole)
+      return key;
+    bool hasSlice = false;
+    uint64_t sliceLow = 0, sliceHigh = 0;
+    auto mergeSlice = [&](uint64_t low, uint64_t width) {
+      if (!width)
+        return false;
+      if (!hasSlice) {
+        sliceLow = low;
+        sliceHigh = low + width;
+        hasSlice = true;
+      } else {
+        sliceLow = std::min(sliceLow, low);
+        sliceHigh = std::max(sliceHigh, low + width);
+      }
+      return true;
+    };
+    Value cur = stored;
+    for (unsigned steps = 0; steps < 32; ++steps) {
+      Operation *def = cur.getDefiningOp();
+      if (!def)
+        break;
+      if (isa<sim::SimPackedUnflattenOp, sim::SimPackedFlattenOp>(def)) {
+        cur = def->getOperand(0);
+        continue;
+      }
+      if (auto insert = dyn_cast<sim::SimLogicInsertOp>(def)) {
+        auto width = sim::getPackedWidth(insert.getReplacement().getType());
+        if (!width || !mergeSlice(insert.getLowBit(), *width))
+          break;
+        cur = insert.getInput();
+        continue;
+      }
+      if (auto insert = dyn_cast<sim::SimBitsDynInsertOp>(def)) {
+        auto low = knownIndex(insert.getLowBit(), state.constants);
+        auto width = sim::getPackedWidth(insert.getReplacement().getType());
+        if (!low || low.getValue().isNegative() ||
+            low.getValue().getActiveBits() > 64 || !width ||
+            !mergeSlice(low.getValue().getZExtValue(), *width))
+          break;
+        cur = insert.getInput();
+        continue;
+      }
+      if (auto insert = dyn_cast<sim::SimLogicDynInsertOp>(def)) {
+        auto low = knownIndex(insert.getLowBit(), state.constants);
+        auto width = sim::getPackedWidth(insert.getReplacement().getType());
+        if (!low || low.getValue().isNegative() ||
+            low.getValue().getActiveBits() > 64 || !width ||
+            !mergeSlice(low.getValue().getZExtValue(), *width))
+          break;
+        cur = insert.getInput();
+        continue;
+      }
+      if (auto insert = dyn_cast<sim::SimAggregateInsertOp>(def)) {
+        Type aggType = insert.getInput().getType();
+        if (isa<sim::UnpackedUnionType, sim::PackedUnionType>(aggType))
+          break;
+        int64_t idx = insert.getIndex();
+        if (idx < 0 || uint64_t(idx) > UINT_MAX)
+          break;
+        auto sub = sim::getAggregateProvenanceSubelement(aggType, idx);
+        if (!sub || !mergeSlice(sub->first, sub->second))
+          break;
+        cur = insert.getInput();
+        continue;
+      }
+      if (hasSlice && isa<sim::SimContainerReadOp, sim::SimAssocReadOp>(def)) {
+        auto readResolved = resolveContainerRanges(def->getOperand(0), state);
+        if (readResolved && readResolved->size() == 1 &&
+            readResolved->front() == target) {
+          ElementKey readKey = extractAccessKey(
+              target, def->getOperand(0).getType(), def->getOperand(1), state);
+          if (readKey.kind == key.kind && readKey.intKey == key.intKey &&
+              readKey.stringKey == key.stringKey) {
+            key.wholeElement = false;
+            key.low = sliceLow;
+            key.width = sliceHigh - sliceLow;
+          }
+        }
+      }
+      break;
+    }
+    return key;
   }
   /// The tracked cell of `root`, created as its incoming value if absent.
   const ReachingDefinitions &trackedCell(Memory &state, uint64_t root,
@@ -2618,6 +3104,10 @@ ActivationMemoryAnalysis::ActivationMemoryAnalysis(
   mayWrites = analysis->exit->written.toRanges();
   mustWrites = analysis->exit->assigned.toRanges();
   repeatedWrites = analysis->exit->repeated.toRanges();
+  elementMayWrites = std::move(analysis->exit->elementWritten.entries);
+  elementRepeatedWrites = std::move(analysis->exit->elementRepeated.entries);
+  elementWrites = std::move(analysis->elementWrites);
+  containerWriteRoots = std::move(analysis->containerWriteRoots);
   reads = std::move(analysis->reads);
   privateReads = std::move(analysis->privateReads);
   mixedPrivateWrites = analysis->mixedPrivateWrites;

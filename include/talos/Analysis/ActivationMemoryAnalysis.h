@@ -7,6 +7,8 @@
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "llvm/ADT/DenseSet.h"
 #include <optional>
+#include <string>
+#include <tuple>
 
 namespace talos::analysis {
 
@@ -45,6 +47,60 @@ public:
   }
   using Range = analysis::Range;
   using Ranges = analysis::Ranges;
+  /// Precise sub-location inside a container variable (queue, dynamic array,
+  /// or associative array). `Whole` conservatively covers the entire container;
+  /// `IntKey` / `StringKey` identify a constant index or key, and
+  /// `[low, low + width)` narrows to a constant bit range or aggregate field
+  /// when `wholeElement` is false.
+  struct ElementKey {
+    enum class Kind : uint8_t { Whole, IntKey, StringKey };
+    Range container{};
+    Kind kind = Kind::Whole;
+    uint64_t intKey = 0;
+    std::string stringKey;
+    uint64_t low = 0;
+    uint64_t width = 0;
+    bool wholeElement = true;
+
+    static ElementKey whole(Range container) {
+      ElementKey key;
+      key.container = container;
+      key.kind = Kind::Whole;
+      return key;
+    }
+
+    bool overlaps(const ElementKey &other) const {
+      if (container.root != other.container.root ||
+          !(container.low < other.container.low + other.container.width &&
+            other.container.low < container.low + container.width))
+        return false;
+      if (kind == Kind::Whole || other.kind == Kind::Whole)
+        return true;
+      if (kind != other.kind)
+        return false;
+      if (kind == Kind::IntKey && intKey != other.intKey)
+        return false;
+      if (kind == Kind::StringKey && stringKey != other.stringKey)
+        return false;
+      if (wholeElement || other.wholeElement)
+        return true;
+      return low < other.low + other.width && other.low < low + width;
+    }
+    bool operator==(const ElementKey &other) const {
+      return container == other.container && kind == other.kind &&
+             intKey == other.intKey && stringKey == other.stringKey &&
+             low == other.low && width == other.width &&
+             wholeElement == other.wholeElement;
+    }
+    bool operator<(const ElementKey &other) const {
+      return std::tie(container.root, container.low, container.width, kind,
+                      intKey, stringKey, wholeElement, low, width) <
+             std::tie(other.container.root, other.container.low,
+                      other.container.width, other.kind, other.intKey,
+                      other.stringKey, other.wholeElement, other.low,
+                      other.width);
+    }
+  };
   /// Values and handles of admitted immediate publications.
   static mlir::Value getStoredValue(mlir::Operation *operation) {
     if (auto store = mlir::dyn_cast<sim::SimRefStoreOp>(operation))
@@ -114,6 +170,20 @@ public:
   llvm::ArrayRef<Range> getMustWrites() const { return mustWrites; }
   /// Ranges which may receive more than one write during this activation.
   llvm::ArrayRef<Range> getRepeatedWrites() const { return repeatedWrites; }
+  /// Precise container element writes (populated in OrderingAccesses mode).
+  llvm::ArrayRef<ElementKey> getElementMayWrites() const {
+    return elementMayWrites;
+  }
+  llvm::ArrayRef<ElementKey> getElementRepeatedWrites() const {
+    return elementRepeatedWrites;
+  }
+  const llvm::DenseMap<mlir::Operation *, llvm::SmallVector<ElementKey>> &
+  getElementWrites() const {
+    return elementWrites;
+  }
+  const llvm::DenseSet<uint64_t> &getContainerWriteRoots() const {
+    return containerWriteRoots;
+  }
   const llvm::DenseMap<mlir::Operation *, Ranges> &getReads() const {
     return reads;
   }
@@ -146,6 +216,10 @@ private:
   llvm::StringRef dependencyFailure = "not requested";
   Ranges liveIns, valueInputs, finalInputs, finalStateInputs, mayWrites,
       mustWrites, repeatedWrites;
+  llvm::SmallVector<ElementKey> elementMayWrites, elementRepeatedWrites;
+  llvm::DenseMap<mlir::Operation *, llvm::SmallVector<ElementKey>>
+      elementWrites;
+  llvm::DenseSet<uint64_t> containerWriteRoots;
   llvm::DenseMap<mlir::Operation *, Ranges> reads, writes;
   llvm::DenseSet<mlir::Operation *> privateReads;
   llvm::DenseMap<mlir::Operation *, llvm::SmallVector<Publication>>

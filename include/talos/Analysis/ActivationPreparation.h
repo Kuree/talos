@@ -43,6 +43,14 @@ struct ActivationPreparationOptions {
   /// report evaluators read the epoch, so the view still orders every design
   /// access; only a consumer that keeps the original executor may use it.
   bool omitReportEpochs = false;
+  /// Admit a top-level `always @*` (`EntryKind::Always` with
+  /// `schedule.top_level_wildcard_wait`) whose initial path to the wait writes
+  /// no design state, using the resumed body as the activation view (IEEE
+  /// 1800-2023 9.4.2.2).
+  bool allowInitialWait = false;
+  /// Admit a change-only `simulation.suspend.observe` with no `iff`
+  /// conditions (IEEE 1800-2023 9.4.2).
+  bool allowObserveWait = false;
 };
 using ActivationFrontierTrace =
     llvm::function_ref<void(llvm::StringRef, mlir::Value)>;

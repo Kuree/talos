@@ -65,6 +65,15 @@ public:
   const std::optional<Ranges> &getWatchedRanges() const {
     return watchedRanges;
   }
+  /// Precise container element watches, parallel to getWatchedRanges().
+  const std::optional<llvm::SmallVector<ActivationMemoryAnalysis::ElementKey>> &
+  getWatchedElements() const {
+    return watchedElements;
+  }
+  /// Storage roots covered by element-level container watches.
+  const llvm::DenseSet<uint64_t> &getWatchedElementRoots() const {
+    return watchedElementRoots;
+  }
   const ActivationRegionAnalysis *getSourceActivation() const {
     return sourceActivation ? sourceActivation : this;
   }
@@ -77,6 +86,9 @@ private:
   llvm::DenseMap<mlir::Block *, unsigned> argumentNodes;
   mlir::Operation *suspension = nullptr;
   std::optional<Ranges> watchedRanges;
+  std::optional<llvm::SmallVector<ActivationMemoryAnalysis::ElementKey>>
+      watchedElements;
+  llvm::DenseSet<uint64_t> watchedElementRoots;
   sim::SimFuncOp sourceFunction;
   mlir::Operation *symbols = nullptr;
   const ActivationRegionAnalysis *sourceActivation = nullptr;
@@ -277,6 +289,7 @@ private:
 struct ActivationRearmPlan {
   using Trace = llvm::function_ref<void(const ActivationRegionAnalysis *,
                                         mlir::Value, llvm::StringRef)>;
+  using CanPreempt = llvm::function_ref<bool(const ActivationRegionAnalysis *)>;
   llvm::SmallVector<const ActivationRegionAnalysis *> preemptions;
   /// Whole-body run order selected by the exact search, before virtual re-arms.
   llvm::SmallVector<const ActivationRegionAnalysis *> bodyOrder;
@@ -286,10 +299,18 @@ struct ActivationRearmPlan {
   /// re-arms, counting only handoffs within this cohort. This is not an
   /// optimum over arbitrary source-statement interleavings or outside work.
   unsigned minimumHandoffs = 0;
-  /// True when a candidate pulse store had a guard stopped by an unmodeled
-  /// external operation rather than by contradictory guards or cohort writes.
-  bool hasUnprovedExternalGuard = false;
+  /// True when exact guard analysis proved a concrete pulse-cycle witness
+  /// (eligible for closed-world source-ordered body cuts as well as whole-body
+  /// re-arms). False when the cycle relies on storage, values, or external
+  /// guards outside that guard model (whole-body re-arms only).
+  bool hasPulseWitness = false;
 };
+/// Whether `writer`'s writes overlap `watcher`'s watched ranges or container
+/// elements. When `repeatedOnly` is true, considers only repeated writes.
+bool writesOverlapWatches(const ActivationRegionAnalysis &writer,
+                          const ActivationRegionAnalysis &watcher,
+                          bool repeatedOnly);
+
 /// Fast potential pulse SCCs, indexed by source watched ranges. Only original
 /// always_comb owners with repeated publications participate. A component is
 /// a candidate, not a proof of livelock or permission to change its schedule.
@@ -301,7 +322,8 @@ getActivationPulseComponents(
 /// eight owners and 4096 search states; neither query mutates source IR.
 std::optional<ActivationRearmPlan> getActivationRearmPlan(
     llvm::ArrayRef<const ActivationRegionAnalysis *> activations,
-    ActivationRearmPlan::Trace trace = {});
+    ActivationRearmPlan::Trace trace = {},
+    ActivationRearmPlan::CanPreempt canPreempt = {});
 
 std::optional<ActivationSchedule> getActivationRegionSchedule(
     llvm::ArrayRef<const ActivationRegionAnalysis *> activations);

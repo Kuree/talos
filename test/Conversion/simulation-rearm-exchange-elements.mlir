@@ -1,11 +1,23 @@
 // RUN: talos-opt %s -split-input-file --pass-pipeline='builtin.module(simulation.design(talos-sim-build-compute-graph,talos-sim-materialize-compute-fusion{interleave-rearms=true materialize-eval-bodies=false},talos-sim-build-compute-graph,talos-sim-materialize-compute-fusion,talos-sim-build-compute-graph))' | FileCheck %s
+// RUN: talos-opt %s -split-input-file --pass-pipeline='builtin.module(simulation.design(talos-sim-build-compute-graph,talos-sim-materialize-compute-fusion{interleave-rearms=true materialize-eval-bodies=false},simulation.func(talos-sim-thread-suspension{active-preemptions-only=true}),talos-sim-build-compute-graph,talos-sim-verify-compute-graph))' -o /dev/null
 
 // 1-bit 2-state scalar exchange whose guard uses an unmodeled external
-// comparison gets an exchange filter (IEEE 1800-2023 4.4.2, 4.7, 9.4.2).
+// comparison uses the general Active re-arm plan with value recheck
+// (IEEE 1800-2023 4.4.2, 4.7, 9.4.2).
 // CHECK-LABEL: simulation.design @scalar_cmp
-// CHECK: simulation.storage.decl {{[0-9]+}} in 0 : i32 {{.*}}schedule.exchange_countdown
+// CHECK-NOT: schedule.exchange_countdown
+// CHECK-NOT: simulation.scheduler.cohort
+// CHECK-LABEL: simulation.func @a(
+// CHECK-NOT: schedule.eval.body
+// CHECK: simulation.suspend.delay %{{.*}} to ^[[RECHECK:bb[0-9]+]] <{resume_region = 2 : i32, {{.*}}}> {schedule.active_preemption_after = [@b], schedule.active_preemption_rearm}
+// CHECK-NEXT: ^[[RECHECK]]:
+// CHECK: arith.cmpi ne
+// CHECK: cf.cond_br %{{.*}}, ^bb1, ^[[REARM:bb[0-9]+]]
+// CHECK-NEXT: ^[[REARM]]:
+// CHECK-NEXT: simulation.suspend.any
 // CHECK-LABEL: simulation.func @b(
-// CHECK: simulation.scheduler.cohort
+// CHECK-NOT: simulation.suspend.delay
+// CHECK: simulation.suspend.any
 !ref1 = !simulation.ref<i1>
 !ref32 = !simulation.ref<i32>
 module attributes {native.closed_executable, schedule.native_scheduler = 3 : i32, llvm.data_layout = "e-i64:64"} {
@@ -69,14 +81,11 @@ module attributes {native.closed_executable, schedule.native_scheduler = 3 : i32
 
 // Both peers watch container elements (4-state queue bit-slice, real/shortreal
 // dynamic arrays, string/int associative arrays) alongside wide (>64, >128)
-// packed struct/union values. The filter reads each watched element quietly
-// and compares bits; native actor planning keeps both runtime-owned.
+// packed struct/union values. The general re-arm snapshots and rechecks every
+// watched element quietly and rebuilds managed watches after the delay.
 // CHECK-LABEL: simulation.design @both_element_watches
-// CHECK: simulation.storage.decl {{[0-9]+}} in 0 : !simulation.logic<3> {{.*}}schedule.exchange_state
-// CHECK: simulation.storage.decl {{[0-9]+}} in 0 : i64 {{.*}}schedule.exchange_state
-// CHECK: simulation.storage.decl {{[0-9]+}} in 0 : i32 {{.*}}schedule.exchange_state
-// CHECK: simulation.storage.decl {{[0-9]+}} in 0 : i72 {{.*}}schedule.exchange_state
-// CHECK: simulation.storage.decl {{[0-9]+}} in 0 : !simulation.logic<160> {{.*}}schedule.exchange_state
+// CHECK-NOT: schedule.exchange_countdown
+// CHECK-NOT: simulation.scheduler.cohort
 // CHECK-LABEL: simulation.func @b(
 // CHECK: simulation.container.read
 // CHECK: simulation.logic.extract {{.*}} from 1 : !simulation.logic<8> -> !simulation.logic<3>
@@ -89,8 +98,12 @@ module attributes {native.closed_executable, schedule.native_scheduler = 3 : i32
 // CHECK: simulation.assoc.read {{.*}}<{quiet}>
 // CHECK: simulation.managed.is_null
 // CHECK: simulation.assoc.read {{.*}}<{quiet}>
-// CHECK: simulation.scheduler.cohort
+// CHECK: simulation.suspend.delay %{{.*}} to ^[[RECHECK:bb[0-9]+]] <{resume_region = 2 : i32, {{.*}}}> {schedule.active_preemption_after = [@a], schedule.active_preemption_rearm}
+// CHECK: simulation.logic.compare case_ne
 // CHECK: simulation.managed.watch element
+// CHECK: simulation.suspend.any
+// CHECK-LABEL: simulation.func @a(
+// CHECK-NOT: simulation.suspend.delay
 // CHECK: simulation.suspend.any
 !l1 = !simulation.logic<1>
 !l8 = !simulation.logic<8>
@@ -114,50 +127,14 @@ module attributes {native.closed_executable, schedule.native_scheduler = 3 : i32
     simulation.storage.decl 6 in 0 : !un design
     simulation.storage.decl 7 in 0 : !q8 design
     simulation.storage.decl 8 in 0 : !daf design
-    simulation.storage.decl 9 in 0 : i8 design
-    simulation.storage.decl 10 in 0 : i8 design
-    simulation.storage.decl 11 in 0 : i8 design
-    simulation.storage.decl 12 in 0 : i8 design
-    simulation.storage.decl 13 in 0 : i8 design
-    simulation.storage.decl 14 in 0 : i8 design
-    simulation.code_unit.decl 1 in 0 always_comb hierarchy "t.a"
-    simulation.code_unit.decl 2 in 0 always_comb hierarchy "t.b"
+    simulation.code_unit.decl 1 in 0 always_comb hierarchy "t.b"
+    simulation.code_unit.decl 2 in 0 always_comb hierarchy "t.a"
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
-      %a = simulation.spawn @a(%ctx) : !simulation.context -> !simulation.process
       %b = simulation.spawn @b(%ctx) : !simulation.context -> !simulation.process
+      %a = simulation.spawn @a(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @a(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
-      %x = simulation.context.storage %ctx[0] : !simulation.ref<!st>
-      %y = simulation.context.storage %ctx[1] : !simulation.ref<!l1>
-      %qa = simulation.context.storage %ctx[7] : !simulation.ref<!q8>
-      %e = simulation.context.storage %ctx[6] : !simulation.ref<!un>
-      %d0 = simulation.context.storage %ctx[9] : !simulation.ref<i8>
-      %d1 = simulation.context.storage %ctx[10] : !simulation.ref<i8>
-      %d2 = simulation.context.storage %ctx[11] : !simulation.ref<i8>
-      %d3 = simulation.context.storage %ctx[12] : !simulation.ref<i8>
-      %d4 = simulation.context.storage %ctx[13] : !simulation.ref<i8>
-      %d5 = simulation.context.storage %ctx[14] : !simulation.ref<i8>
-      %c0 = arith.constant 0 : i64
-      %v0 = arith.constant 2 : i72
-      %v1 = arith.constant 11 : i72
-      %s0 = simulation.packed.unflatten %v0 : (i72) -> !st
-      %s1 = simulation.packed.unflatten %v1 : (i72) -> !st
-      cf.br ^body
-    ^body:
-      simulation.ref.store %s0 to %x : !st, !simulation.ref<!st>
-      %qv = simulation.ref.load %qa : !simulation.ref<!q8> -> !q8
-      %el = simulation.container.read %qv, %c0 : (!q8, i64) -> !l8
-      %ok = simulation.logic.is_true %el : !l8
-      cf.cond_br %ok, ^set, ^join
-    ^set:
-      simulation.ref.store %s1 to %x : !st, !simulation.ref<!st>
-      cf.br ^join
-    ^join:
-      %w = simulation.managed.watch element %qa element [0, 0, 8] : !simulation.ref<!q8>
-      simulation.suspend.any %y, %w, %qa, %e, %d0, %d1, %d2, %d3, %d4, %d5 edges [0, 0, 0, 4, 0, 0, 0, 0, 0, 0] to ^body : !simulation.ref<!l1>, !simulation.managed_watch, !simulation.ref<!q8>, !simulation.ref<!un>, !simulation.ref<i8>, !simulation.ref<i8>, !simulation.ref<i8>, !simulation.ref<i8>, !simulation.ref<i8>, !simulation.ref<i8>
-    }
-    simulation.func @b(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
+    simulation.func @b(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %x = simulation.context.storage %ctx[0] : !simulation.ref<!st>
       %y = simulation.context.storage %ctx[1] : !simulation.ref<!l1>
       %qb = simulation.context.storage %ctx[2] : !simulation.ref<!q8>
@@ -168,7 +145,6 @@ module attributes {native.closed_executable, schedule.native_scheduler = 3 : i32
       %daf = simulation.context.storage %ctx[8] : !simulation.ref<!daf>
       %zero = simulation.logic.constant false, false : !l1
       %one = simulation.logic.constant true, false : !l1
-      %c0 = arith.constant 0 : i64
       cf.br ^body
     ^body:
       simulation.ref.store %zero to %y : !l1, !simulation.ref<!l1>
@@ -188,6 +164,30 @@ module attributes {native.closed_executable, schedule.native_scheduler = 3 : i32
       %wi = simulation.managed.watch element %ai element [3, 0, 160] : !simulation.ref<!ai>
       simulation.suspend.any %x, %un, %wq, %qb, %wd, %da, %wf, %daf, %ws, %as, %wi, %ai edges [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] to ^body : !simulation.ref<!st>, !simulation.ref<!un>, !simulation.managed_watch, !simulation.ref<!q8>, !simulation.managed_watch, !simulation.ref<!da>, !simulation.managed_watch, !simulation.ref<!daf>, !simulation.managed_watch, !simulation.ref<!as>, !simulation.managed_watch, !simulation.ref<!ai>
     }
+    simulation.func @a(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
+      %x = simulation.context.storage %ctx[0] : !simulation.ref<!st>
+      %y = simulation.context.storage %ctx[1] : !simulation.ref<!l1>
+      %qa = simulation.context.storage %ctx[7] : !simulation.ref<!q8>
+      %e = simulation.context.storage %ctx[6] : !simulation.ref<!un>
+      %c0 = arith.constant 0 : i64
+      %v0 = arith.constant 2 : i72
+      %v1 = arith.constant 11 : i72
+      %s0 = simulation.packed.unflatten %v0 : (i72) -> !st
+      %s1 = simulation.packed.unflatten %v1 : (i72) -> !st
+      cf.br ^body
+    ^body:
+      simulation.ref.store %s0 to %x : !st, !simulation.ref<!st>
+      %qv = simulation.ref.load %qa : !simulation.ref<!q8> -> !q8
+      %el = simulation.container.read %qv, %c0 : (!q8, i64) -> !l8
+      %ok = simulation.logic.is_true %el : !l8
+      cf.cond_br %ok, ^set, ^join
+    ^set:
+      simulation.ref.store %s1 to %x : !st, !simulation.ref<!st>
+      cf.br ^join
+    ^join:
+      %w = simulation.managed.watch element %qa element [0, 0, 8] : !simulation.ref<!q8>
+      simulation.suspend.any %y, %w, %qa, %e edges [0, 0, 0, 4] to ^body : !simulation.ref<!l1>, !simulation.managed_watch, !simulation.ref<!q8>, !simulation.ref<!un>
+    }
   }
 }
 
@@ -195,8 +195,21 @@ module attributes {native.closed_executable, schedule.native_scheduler = 3 : i32
 
 // Direct queue-to-queue default-and-override exchange (4.4.2, 4.7, 9.2.2.2.1).
 // CHECK-LABEL: simulation.design @queue_to_queue
-// CHECK: simulation.storage.decl {{[0-9]+}} in 0 : i32 {{.*}}schedule.exchange_countdown
-// CHECK: simulation.scheduler.cohort
+// CHECK-NOT: schedule.exchange_countdown
+// CHECK-NOT: simulation.scheduler.cohort
+// CHECK-LABEL: simulation.func @a(
+// CHECK: simulation.container.read
+// CHECK: simulation.suspend.delay %{{.*}} to ^[[RECHECK:bb[0-9]+]] <{resume_region = 2 : i32, {{.*}}}> {schedule.active_preemption_after = [@b], schedule.active_preemption_rearm}
+// CHECK-NEXT: ^[[RECHECK]]:
+// CHECK: simulation.container.read
+// CHECK: arith.cmpi ne
+// CHECK: cf.cond_br %{{.*}}, ^bb1, ^[[REARM:bb[0-9]+]]
+// CHECK-NEXT: ^[[REARM]]:
+// CHECK: simulation.managed.watch element
+// CHECK: simulation.suspend.any
+// CHECK-LABEL: simulation.func @b(
+// CHECK-NOT: simulation.suspend.delay
+// CHECK: simulation.suspend.any
 !q = !simulation.queue<i8, 0>
 !qref = !simulation.ref<!q>
 module attributes {native.closed_executable, schedule.native_scheduler = 3 : i32, llvm.data_layout = "e-i64:64"} {
@@ -261,67 +274,204 @@ module attributes {native.closed_executable, schedule.native_scheduler = 3 : i32
 
 // -----
 
-// A filtered process whose sensitivity peer has no eval body drops its eval
-// body instead of stripping the source filter (IEEE 1800-2023 4.4.2, 4.7).
-// CHECK-LABEL: simulation.design @mixed_eval_runtime_peer
+// Three-process ring of queues: @a waits to re-arm after @b and @c complete
+// (IEEE 1800-2023 4.4.2, 4.7, 9.4.2).
+// CHECK-LABEL: simulation.design @ring_three
+// CHECK-NOT: schedule.exchange_countdown
+// CHECK-LABEL: simulation.func @a(
+// CHECK: simulation.suspend.delay %{{.*}} to ^[[RECHECK:bb[0-9]+]] <{resume_region = 2 : i32, {{.*}}}> {schedule.active_preemption_after = [@b, @c], schedule.active_preemption_rearm}
+// CHECK-NEXT: ^[[RECHECK]]:
+// CHECK: simulation.container.read
+// CHECK: simulation.managed.watch element
+// CHECK: simulation.suspend.any
 // CHECK-LABEL: simulation.func @b(
-// CHECK-NOT: schedule.eval.body
-// CHECK: simulation.scheduler.cohort
-// CHECK-NOT: simulation.func private @b.__talos_eval_body_0
-!r8 = !simulation.ref<i8>
-!r32 = !simulation.ref<i32>
+// CHECK-NOT: simulation.suspend.delay
+// CHECK: simulation.suspend.any
+// CHECK-LABEL: simulation.func @c(
+// CHECK-NOT: simulation.suspend.delay
+// CHECK: simulation.suspend.any
+!q = !simulation.queue<i8, 0>
+!qref = !simulation.ref<!q>
 module attributes {native.closed_executable, schedule.native_scheduler = 3 : i32, llvm.data_layout = "e-i64:64"} {
-  simulation.design @mixed_eval_runtime_peer {
+  simulation.design @ring_three {
     simulation.scope.decl 0
-    simulation.storage.decl 0 in 0 : i8 design
-    simulation.storage.decl 1 in 0 : i8 design
-    simulation.storage.decl 2 in 0 : i32 design {schedule.exchange_countdown = 3 : i64}
-    simulation.storage.decl 3 in 0 : i32 design
+    simulation.storage.decl 0 in 0 : !q design
+    simulation.storage.decl 1 in 0 : !q design
+    simulation.storage.decl 2 in 0 : !q design
+    simulation.storage.decl 3 in 0 : i1 design
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "t.a"
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "t.b"
+    simulation.code_unit.decl 3 in 0 always_comb hierarchy "t.c"
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %a = simulation.spawn @a(%ctx) : !simulation.context -> !simulation.process
       %b = simulation.spawn @b(%ctx) : !simulation.context -> !simulation.process
+      %c = simulation.spawn @c(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
     simulation.func @a(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
-      %x = simulation.context.storage %ctx[0] : !r8
-      %y = simulation.context.storage %ctx[1] : !r8
-      %z8 = arith.constant 0 : i8
-      %v1 = arith.constant 1 : i8
+      %qa = simulation.context.storage %ctx[0] : !qref
+      %qc = simulation.context.storage %ctx[2] : !qref
+      %en = simulation.context.storage %ctx[3] : !simulation.ref<i1>
+      %c0 = arith.constant 0 : i64
+      %v2 = arith.constant 2 : i8
+      %v11 = arith.constant 11 : i8
       cf.br ^body
     ^body:
-      %yv = simulation.ref.load %y : !r8 -> i8
-      simulation.ref.store %v1 to %x : i8, !r8
-      %nz = arith.cmpi ne, %yv, %z8 : i8
-      cf.cond_br %nz, ^wait1, ^wait2
-    ^wait1:
-      simulation.suspend.any %y edges [0] to ^body : !r8
-    ^wait2:
-      simulation.suspend.any %y edges [0] to ^body : !r8
+      %h0 = simulation.ref.load %qa : !qref -> !q
+      simulation.container.write %h0, %c0, %v2 : (!q, i64, i8) -> ()
+      %e = simulation.ref.load %en : !simulation.ref<i1> -> i1
+      cf.cond_br %e, ^set, ^join
+    ^set:
+      %h1 = simulation.ref.load %qa : !qref -> !q
+      simulation.container.write %h1, %c0, %v11 : (!q, i64, i8) -> ()
+      cf.br ^join
+    ^join:
+      %wc = simulation.managed.watch element %qc element [0, 0, 8] : !qref
+      simulation.suspend.any %en, %wc, %qc edges [0, 0, 0] to ^body : !simulation.ref<i1>, !simulation.managed_watch, !qref
     }
     simulation.func @b(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
-      %x = simulation.context.storage %ctx[0] : !r8
-      %y = simulation.context.storage %ctx[1] : !r8
-      %cd = simulation.context.storage %ctx[2] : !r32
-      %rep = simulation.context.storage %ctx[3] : !r32
-      %c0 = arith.constant 0 : i32
-      %v1 = arith.constant 1 : i8
+      %qa = simulation.context.storage %ctx[0] : !qref
+      %qb = simulation.context.storage %ctx[1] : !qref
+      %en = simulation.context.storage %ctx[3] : !simulation.ref<i1>
+      %c0 = arith.constant 0 : i64
+      %v4 = arith.constant 4 : i8
+      %v13 = arith.constant 13 : i8
       cf.br ^body
-    ^check:
-      %cv = simulation.ref.load %cd : !r32 -> i32
-      %z = arith.cmpi eq, %cv, %c0 : i32
-      cf.cond_br %z, ^cohort, ^body
-    ^cohort:
-      %coh = simulation.scheduler.cohort %ctx
-      simulation.ref.store %c0 to %rep : i32, !r32
-      cf.br ^wait
     ^body:
-      %xv = simulation.ref.load %x : !r8 -> i8
-      simulation.ref.store %v1 to %y : i8, !r8
-      cf.br ^wait
-    ^wait:
-      simulation.suspend.any %x edges [0] to ^check : !r8
+      %h0 = simulation.ref.load %qb : !qref -> !q
+      simulation.container.write %h0, %c0, %v4 : (!q, i64, i8) -> ()
+      %e = simulation.ref.load %en : !simulation.ref<i1> -> i1
+      cf.cond_br %e, ^set, ^join
+    ^set:
+      %h1 = simulation.ref.load %qb : !qref -> !q
+      simulation.container.write %h1, %c0, %v13 : (!q, i64, i8) -> ()
+      cf.br ^join
+    ^join:
+      %wa = simulation.managed.watch element %qa element [0, 0, 8] : !qref
+      simulation.suspend.any %en, %wa, %qa edges [0, 0, 0] to ^body : !simulation.ref<i1>, !simulation.managed_watch, !qref
+    }
+    simulation.func @c(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
+      %qb = simulation.context.storage %ctx[1] : !qref
+      %qc = simulation.context.storage %ctx[2] : !qref
+      %en = simulation.context.storage %ctx[3] : !simulation.ref<i1>
+      %c0 = arith.constant 0 : i64
+      %v6 = arith.constant 6 : i8
+      %v15 = arith.constant 15 : i8
+      cf.br ^body
+    ^body:
+      %h0 = simulation.ref.load %qc : !qref -> !q
+      simulation.container.write %h0, %c0, %v6 : (!q, i64, i8) -> ()
+      %e = simulation.ref.load %en : !simulation.ref<i1> -> i1
+      cf.cond_br %e, ^set, ^join
+    ^set:
+      %h1 = simulation.ref.load %qc : !qref -> !q
+      simulation.container.write %h1, %c0, %v15 : (!q, i64, i8) -> ()
+      cf.br ^join
+    ^join:
+      %wb = simulation.managed.watch element %qb element [0, 0, 8] : !qref
+      simulation.suspend.any %en, %wb, %qb edges [0, 0, 0] to ^body : !simulation.ref<i1>, !simulation.managed_watch, !qref
+    }
+  }
+}
+
+// -----
+
+// Overlapping pairs sharing a central hub process (@hub <-> @left, @hub <-> @right)
+// form one three-process SCC broken by a single re-arm handoff on @hub.
+// CHECK-LABEL: simulation.design @hub_overlapping
+// CHECK-NOT: schedule.exchange_countdown
+// CHECK-LABEL: simulation.func @hub(
+// CHECK: simulation.suspend.delay %{{.*}} to ^[[RECHECK:bb[0-9]+]] <{resume_region = 2 : i32, {{.*}}}> {schedule.active_preemption_after = [@left, @right], schedule.active_preemption_rearm}
+// CHECK: simulation.managed.watch element
+// CHECK: simulation.suspend.any
+// CHECK-LABEL: simulation.func @left(
+// CHECK-NOT: simulation.suspend.delay
+// CHECK: simulation.suspend.any
+// CHECK-LABEL: simulation.func @right(
+// CHECK-NOT: simulation.suspend.delay
+// CHECK: simulation.suspend.any
+!q = !simulation.queue<f64, 0>
+!qref = !simulation.ref<!q>
+module attributes {native.closed_executable, schedule.native_scheduler = 3 : i32, llvm.data_layout = "e-i64:64"} {
+  simulation.design @hub_overlapping {
+    simulation.scope.decl 0
+    simulation.storage.decl 0 in 0 : !q design
+    simulation.storage.decl 1 in 0 : !q design
+    simulation.storage.decl 2 in 0 : !q design
+    simulation.storage.decl 3 in 0 : i1 design
+    simulation.code_unit.decl 1 in 0 always_comb hierarchy "t.hub"
+    simulation.code_unit.decl 2 in 0 always_comb hierarchy "t.left"
+    simulation.code_unit.decl 3 in 0 always_comb hierarchy "t.right"
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
+      %h = simulation.spawn @hub(%ctx) : !simulation.context -> !simulation.process
+      %l = simulation.spawn @left(%ctx) : !simulation.context -> !simulation.process
+      %r = simulation.spawn @right(%ctx) : !simulation.context -> !simulation.process
+      simulation.return
+    }
+    simulation.func @hub(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
+      %qh = simulation.context.storage %ctx[0] : !qref
+      %ql = simulation.context.storage %ctx[1] : !qref
+      %qr = simulation.context.storage %ctx[2] : !qref
+      %en = simulation.context.storage %ctx[3] : !simulation.ref<i1>
+      %c0 = arith.constant 0 : i64
+      %v0 = arith.constant 1.0 : f64
+      %v1 = arith.constant 2.0 : f64
+      cf.br ^body
+    ^body:
+      %h0 = simulation.ref.load %qh : !qref -> !q
+      simulation.container.write %h0, %c0, %v0 : (!q, i64, f64) -> ()
+      %e = simulation.ref.load %en : !simulation.ref<i1> -> i1
+      cf.cond_br %e, ^set, ^join
+    ^set:
+      %h1 = simulation.ref.load %qh : !qref -> !q
+      simulation.container.write %h1, %c0, %v1 : (!q, i64, f64) -> ()
+      cf.br ^join
+    ^join:
+      %wl = simulation.managed.watch element %ql element [0, 0, 64] : !qref
+      %wr = simulation.managed.watch element %qr element [0, 0, 64] : !qref
+      simulation.suspend.any %en, %wl, %ql, %wr, %qr edges [0, 0, 0, 0, 0] to ^body : !simulation.ref<i1>, !simulation.managed_watch, !qref, !simulation.managed_watch, !qref
+    }
+    simulation.func @left(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
+      %qh = simulation.context.storage %ctx[0] : !qref
+      %ql = simulation.context.storage %ctx[1] : !qref
+      %en = simulation.context.storage %ctx[3] : !simulation.ref<i1>
+      %c0 = arith.constant 0 : i64
+      %v0 = arith.constant 3.0 : f64
+      %v1 = arith.constant 4.0 : f64
+      cf.br ^body
+    ^body:
+      %h0 = simulation.ref.load %ql : !qref -> !q
+      simulation.container.write %h0, %c0, %v0 : (!q, i64, f64) -> ()
+      %e = simulation.ref.load %en : !simulation.ref<i1> -> i1
+      cf.cond_br %e, ^set, ^join
+    ^set:
+      %h1 = simulation.ref.load %ql : !qref -> !q
+      simulation.container.write %h1, %c0, %v1 : (!q, i64, f64) -> ()
+      cf.br ^join
+    ^join:
+      %wh = simulation.managed.watch element %qh element [0, 0, 64] : !qref
+      simulation.suspend.any %en, %wh, %qh edges [0, 0, 0] to ^body : !simulation.ref<i1>, !simulation.managed_watch, !qref
+    }
+    simulation.func @right(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
+      %qh = simulation.context.storage %ctx[0] : !qref
+      %qr = simulation.context.storage %ctx[2] : !qref
+      %en = simulation.context.storage %ctx[3] : !simulation.ref<i1>
+      %c0 = arith.constant 0 : i64
+      %v0 = arith.constant 5.0 : f64
+      %v1 = arith.constant 6.0 : f64
+      cf.br ^body
+    ^body:
+      %h0 = simulation.ref.load %qr : !qref -> !q
+      simulation.container.write %h0, %c0, %v0 : (!q, i64, f64) -> ()
+      %e = simulation.ref.load %en : !simulation.ref<i1> -> i1
+      cf.cond_br %e, ^set, ^join
+    ^set:
+      %h1 = simulation.ref.load %qr : !qref -> !q
+      simulation.container.write %h1, %c0, %v1 : (!q, i64, f64) -> ()
+      cf.br ^join
+    ^join:
+      %wh = simulation.managed.watch element %qh element [0, 0, 64] : !qref
+      simulation.suspend.any %en, %wh, %qh edges [0, 0, 0] to ^body : !simulation.ref<i1>, !simulation.managed_watch, !qref
     }
   }
 }

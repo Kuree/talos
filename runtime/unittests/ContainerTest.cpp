@@ -6592,4 +6592,112 @@ TEST_F(ElementGroupTest, StringBytesDefaultsAndUnknownBits) {
   ASSERT_EQ(talos_rt_v1_gc_root_pop(lane, &root), TALOS_RT_OK);
 }
 
+TEST_F(ElementGroupTest, CaseEqualityCoversAssocRealAndAggregateContainers) {
+  // Associative arrays: null vs empty, defaults, and entries.
+  talos_rt_object_v1 *a = nullptr, *b = nullptr;
+  ASSERT_EQ(talos_rt_v1_assoc_create(lane, &logicElement,
+                                     TALOS_RT_ASSOC_KEY_SIGNED, 32, &a),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_assoc_create(lane, &logicElement,
+                                     TALOS_RT_ASSOC_KEY_SIGNED, 32, &b),
+            TALOS_RT_OK);
+  talos_rt_gc_root_v1 roots[2]{};
+  ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &roots[0], &a), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &roots[1], &b), TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_container_equal(nullptr, a, 1), 1u);
+  EXPECT_EQ(talos_rt_v1_container_equal(a, b, 1), 1u);
+  uint8_t defVal = 2, defUnk = 0;
+  ASSERT_EQ(talos_rt_v1_assoc_set_default(lane, a, &defVal, &defUnk),
+            TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_container_equal(nullptr, a, 1), 0u);
+  EXPECT_EQ(talos_rt_v1_container_equal(a, b, 1), 0u);
+  ASSERT_EQ(talos_rt_v1_assoc_set_default(lane, b, &defVal, &defUnk),
+            TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_container_equal(a, b, 1), 1u);
+  talos_rt_assoc_key_v1 key{};
+  key.kind = TALOS_RT_ASSOC_KEY_SIGNED;
+  key.width = 32;
+  key.value = 7;
+  uint8_t val = 11, unk = 0;
+  ASSERT_EQ(
+      talos_rt_v1_container_write_element(lane, a, 0, &key, &val, &unk, 0, 0),
+      TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_container_equal(a, b, 1), 0u);
+  ASSERT_EQ(
+      talos_rt_v1_container_write_element(lane, b, 0, &key, &val, &unk, 0, 0),
+      TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_container_equal(a, b, 1), 1u);
+  ASSERT_EQ(talos_rt_v1_gc_root_pop(lane, &roots[1]), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_gc_root_pop(lane, &roots[0]), TALOS_RT_OK);
+
+  // Real dynamic arrays: signed zero and NaN payloads compare bit-exact.
+  const talos_rt_element_type_v1 realElem{
+      TALOS_RT_VERSION, TALOS_RT_ELEMENT_REAL, 902, 0,       0,
+      sizeof(double),   alignof(double),       64,  nullptr, nullptr};
+  talos_rt_object_v1 *ra = nullptr, *rb = nullptr;
+  ASSERT_EQ(talos_rt_v1_dynamic_array_create(lane, &realElem, 1, &ra),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_dynamic_array_create(lane, &realElem, 1, &rb),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &roots[0], &ra), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &roots[1], &rb), TALOS_RT_OK);
+  uint64_t posZero = 0, negZero = uint64_t{1} << 63;
+  uint64_t nan1 = 0x7ff8000000000001ULL, nan2 = 0x7ff8000000000002ULL;
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, ra, 0, nullptr, &posZero,
+                                                nullptr, 0, 0),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, rb, 0, nullptr, &negZero,
+                                                nullptr, 0, 0),
+            TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_container_equal(ra, rb, 1), 0u);
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, ra, 0, nullptr, &nan1,
+                                                nullptr, 0, 0),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, rb, 0, nullptr, &nan1,
+                                                nullptr, 0, 0),
+            TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_container_equal(ra, rb, 1), 1u);
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, rb, 0, nullptr, &nan2,
+                                                nullptr, 0, 0),
+            TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_container_equal(ra, rb, 1), 0u);
+  ASSERT_EQ(talos_rt_v1_gc_root_pop(lane, &roots[1]), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_gc_root_pop(lane, &roots[0]), TALOS_RT_OK);
+
+  // Unpacked 160-bit aggregate queues compare stored value bytes.
+  const talos_rt_element_type_v1 aggElem{TALOS_RT_VERSION,
+                                         TALOS_RT_ELEMENT_AGGREGATE,
+                                         903,
+                                         0,
+                                         0,
+                                         20,
+                                         4,
+                                         160,
+                                         nullptr,
+                                         nullptr};
+  talos_rt_object_v1 *qa = nullptr, *qb = nullptr;
+  ASSERT_EQ(talos_rt_v1_queue_create(lane, &aggElem, 0, &qa), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_queue_create(lane, &aggElem, 0, &qb), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &roots[0], &qa), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &roots[1], &qb), TALOS_RT_OK);
+  std::array<uint8_t, 20> bytesA{}, bytesB{};
+  bytesA[0] = 11;
+  bytesA[19] = 7;
+  bytesB = bytesA;
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, qa, 0, nullptr,
+                                                bytesA.data(), nullptr, 0, 0),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, qb, 0, nullptr,
+                                                bytesB.data(), nullptr, 0, 0),
+            TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_container_equal(qa, qb, 1), 1u);
+  bytesB[19] = 8;
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, qb, 0, nullptr,
+                                                bytesB.data(), nullptr, 0, 0),
+            TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_container_equal(qa, qb, 1), 0u);
+  ASSERT_EQ(talos_rt_v1_gc_root_pop(lane, &roots[1]), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_gc_root_pop(lane, &roots[0]), TALOS_RT_OK);
+}
+
 } // namespace

@@ -1,9 +1,13 @@
-// RUN: not talos-opt %s --pass-pipeline='builtin.module(simulation.design(talos-sim-build-compute-graph,talos-sim-materialize-compute-fusion{interleave-rearms=true materialize-eval-bodies=false},talos-sim-build-compute-graph,talos-sim-materialize-compute-fusion,talos-sim-build-compute-graph),prepare-native-schedule-inputs,schedule-plan-native-state,prepare-native-process-frames,schedule-plan-native-actors)' 2>&1 | FileCheck %s
+// RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(talos-sim-build-compute-graph,talos-sim-materialize-compute-fusion{interleave-rearms=true materialize-eval-bodies=false},talos-sim-build-compute-graph,talos-sim-materialize-compute-fusion,talos-sim-build-compute-graph),test-talos-native-aot-analysis)' -o /dev/null 2>&1 | FileCheck %s
+// RUN: not talos-opt %s --pass-pipeline='builtin.module(simulation.design(talos-sim-build-compute-graph,talos-sim-materialize-compute-fusion{interleave-rearms=true materialize-eval-bodies=false},talos-sim-build-compute-graph,talos-sim-materialize-compute-fusion,talos-sim-build-compute-graph),prepare-native-schedule-inputs,schedule-plan-native-state,prepare-native-process-frames,schedule-plan-native-actors)' 2>&1 | FileCheck %s --check-prefix=ERR
 
-// Native analysis rejects @a for its element watch, so its exchange-filtered
-// peer @b must stay runtime-owned instead of running in the eval coordinator
-// without its filter (IEEE 1800-2023 4.4.2, 4.7).
-// CHECK: design is ineligible for native AOT scheduling: {{.*}}exchange peer is runtime-owned
+// The general Active re-arm plan inserts a virtual re-arm on @a after @b, so
+// NativeAOTAnalysis keeps both @a and @b as active-preemption runtime
+// checkpoints without a separate exchange-peer rejection rule (4.4.2, 4.7).
+// CHECK: checkpoint @a cause=active-preemption
+// CHECK: checkpoint @b cause=active-preemption
+// ERR-NOT: exchange peer is runtime-owned
+// ERR: design is ineligible for native AOT scheduling:
 !q1 = !simulation.queue<i1, 0>
 !q1ref = !simulation.ref<!q1>
 !r8 = !simulation.ref<i8>

@@ -190,6 +190,7 @@ public:
   Option<bool> values{*this, "values", llvm::cl::init(false)};
   Option<bool> visits{*this, "visits", llvm::cl::init(false)};
   Option<bool> ordering{*this, "ordering", llvm::cl::init(false)};
+  Option<bool> elements{*this, "elements", llvm::cl::init(false)};
   void runOnOperation() final {
     using Mode = talos::analysis::ActivationMemoryAnalysis::DependencyMode;
     Mode mode = ordering ? Mode::OrderingAccesses
@@ -217,6 +218,28 @@ public:
         print("must-write", memory.getMustWrites());
         print("may-write", memory.getMayWrites());
         print("repeated", memory.getRepeatedWrites());
+        if (elements) {
+          auto printElements = [&](StringRef name, auto keys) {
+            llvm::errs() << "  " << name;
+            for (const auto &k : keys) {
+              llvm::errs() << " s" << k.container.root << '[' << k.container.low
+                           << ',' << k.container.low + k.container.width << ')';
+              if (k.kind == talos::analysis::ActivationMemoryAnalysis::
+                                ElementKey::Kind::Whole)
+                llvm::errs() << ":*";
+              else if (k.kind == talos::analysis::ActivationMemoryAnalysis::
+                                     ElementKey::Kind::IntKey)
+                llvm::errs() << ':' << k.intKey;
+              else
+                llvm::errs() << ":\"" << k.stringKey << '"';
+              if (!k.wholeElement)
+                llvm::errs() << '[' << k.low << ',' << k.low + k.width << ')';
+            }
+            llvm::errs() << '\n';
+          };
+          printElements("element-may", memory.getElementMayWrites());
+          printElements("element-repeated", memory.getElementRepeatedWrites());
+        }
         if (values) {
           llvm::errs() << "  values valid=" << memory.hasValueDependencies()
                        << '\n';
@@ -276,6 +299,7 @@ public:
                                          llvm::cl::init("")};
   Option<bool> cycleRegions{*this, "cycle-regions", llvm::cl::init(false)};
   Option<bool> reachingValues{*this, "reaching-values", llvm::cl::init(false)};
+  Option<bool> ordering{*this, "ordering", llvm::cl::init(false)};
   Option<bool> inputDependencies{*this, "input-dependencies",
                                  llvm::cl::init(false)};
   Option<bool> inputs{*this, "inputs", llvm::cl::init(false)};
@@ -329,18 +353,25 @@ public:
           preparation.controlFlow = talos::analysis::
               ActivationPreparationOptions::ControlFlow::ThreadDispatch;
         preparation.controls = controls ? &*controls : nullptr;
+        if (ordering) {
+          preparation.allowInitialWait = true;
+          preparation.allowObserveWait = true;
+        }
         auto prepared =
             talos::analysis::prepareActivation(function, preparation);
         std::string preparedText = snapshot(prepared.getFunction());
         auto proof =
             std::make_unique<talos::analysis::ActivationRegionAnalysis>(
                 std::move(prepared), handles,
-                inputDependencies ? talos::analysis::ActivationMemoryAnalysis::
-                                        DependencyMode::Inputs
-                : reachingValues  ? talos::analysis::ActivationMemoryAnalysis::
-                                        DependencyMode::ReachingValues
-                                  : talos::analysis::ActivationMemoryAnalysis::
-                                        DependencyMode::Accesses);
+                ordering ? talos::analysis::ActivationMemoryAnalysis::
+                               DependencyMode::OrderingAccesses
+                : inputDependencies
+                    ? talos::analysis::ActivationMemoryAnalysis::
+                          DependencyMode::Inputs
+                : reachingValues ? talos::analysis::ActivationMemoryAnalysis::
+                                       DependencyMode::ReachingValues
+                                 : talos::analysis::ActivationMemoryAnalysis::
+                                       DependencyMode::Accesses);
         verifySnapshot(proof->getActivationFunction(), preparedText);
         if (publicationFrontiers) {
           auto frontierTrace = [&](StringRef reason, Value value) {

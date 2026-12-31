@@ -1782,10 +1782,13 @@ bool isPackedContainerPair(Type left, Type right) {
 }
 
 LogicalResult SimContainerEqualOp::verify() {
-  if (!isPackedContainerPair(getLeft().getType(), getRight().getType()))
-    return emitOpError("operands must be dynamic arrays or queues with the "
-                       "same packed elements");
-  return success();
+  Type left = getLeft().getType(), right = getRight().getType();
+  if (isPackedContainerPair(left, right))
+    return success();
+  if (getCaseEquality() && left == right && getContainerElement(left))
+    return success();
+  return emitOpError("operands must be dynamic arrays or queues with the "
+                     "same packed elements");
 }
 
 LogicalResult SimRandomCycleNextOp::verify() {
