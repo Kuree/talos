@@ -3824,6 +3824,7 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
     };
     if (isConcatenationSelection(destination) &&
         (nonblocking || !destination.index ||
+         getConstantIndex(destination.index) ||
          losesUnknownBits(destination.children.front()))) {
       // The other bits keep the value that they have when a nonblocking update
       // is made (IEEE 1800-2023 10.4.2), and always_comb still waits for them
