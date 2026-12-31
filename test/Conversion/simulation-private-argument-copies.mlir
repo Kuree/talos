@@ -17,7 +17,11 @@ module {
     // CHECK: simulation.ref.store %{{.+}} to %{{.+}} : i8, !simulation.ref<i8>
     // CHECK-LABEL: simulation.func private @f.__private(
     // CHECK-SAME: %[[B:[^ :]+]]: i8
-    // CHECK-NEXT: %[[SUM:.+]] = arith.addi %[[B]], %[[B]]
+    // CHECK-SAME: %[[PRIV:[^ :]+]]: !simulation.ref<i8>
+    // CHECK-NOT: simulation.context.storage
+    // CHECK: simulation.ref.store %[[B]] to %[[PRIV]] : i8, !simulation.ref<i8>
+    // CHECK-NEXT: %[[FIRST:.+]] = simulation.ref.load %[[PRIV]]
+    // CHECK-NEXT: %[[SUM:.+]] = arith.addi %[[FIRST]], %[[FIRST]]
     // CHECK-NEXT: simulation.return %[[SUM]]
     simulation.func private @f(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %b: i8 {simulation.capture_kind = 1 : i32}) -> i8
         <{code_unit_id = 1 : i64, entry_kind = 8 : i32}>
@@ -38,7 +42,10 @@ module {
       simulation.return %value : i8
     }
     // CHECK-LABEL: simulation.func @strobe(
-    // CHECK: simulation.call @g.__private(
+    // CHECK: %[[ORIG:.+]] = simulation.context.storage %{{.+}}[0]
+    // CHECK: %[[INIT:.+]] = simulation.ref.load %[[ORIG]]
+    // CHECK: %[[ALLOC:.+]] = simulation.ref.alloc %[[INIT]]
+    // CHECK: simulation.call @g.__private(%{{.+}}, %{{.+}}, %[[ALLOC]])
     simulation.func @strobe(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
         <{code_unit_id = 3 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
       %one = arith.constant 1 : i8
@@ -58,8 +65,9 @@ module {
 
 // -----
 
-// The function calls another one that names the variable, so that a private
-// argument would show.
+// The function calls another one that names the variable: both share the
+// evaluation's single private copy so the callee reads what the caller wrote
+// without modifying design state (IEEE 1800-2023 4.4.2.9, 13.4.2).
 
 module {
   simulation.design @callee_reads {
@@ -68,12 +76,22 @@ module {
     simulation.code_unit.decl 1 in 0 function hierarchy "top.f"
     simulation.code_unit.decl 2 in 0 function hierarchy "top.peek"
     simulation.code_unit.decl 3 in 0 initial hierarchy "top.strobe"
+    // CHECK-LABEL: simulation.func private @peek.__private(
+    // CHECK-SAME: %[[PPRIV:[^ :]+]]: !simulation.ref<i8>
+    // CHECK-NOT: simulation.context.storage
+    // CHECK: %[[PVAL:.+]] = simulation.ref.load %[[PPRIV]]
+    // CHECK-NEXT: simulation.return %[[PVAL]]
     simulation.func private @peek(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i8
         <{code_unit_id = 2 : i64, entry_kind = 8 : i32}> {
       %variable = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %value = simulation.ref.load %variable : !simulation.ref<i8> -> i8
       simulation.return %value : i8
     }
+    // CHECK-LABEL: simulation.func private @f.__private(
+    // CHECK-SAME: %[[FB:[^ :]+]]: i8
+    // CHECK-SAME: %[[FPRIV:[^ :]+]]: !simulation.ref<i8>
+    // CHECK: simulation.ref.store %[[FB]] to %[[FPRIV]]
+    // CHECK-NEXT: simulation.call @peek.__private(%{{.+}}, %[[FPRIV]])
     simulation.func private @f(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %b: i8 {simulation.capture_kind = 1 : i32}) -> i8
         <{code_unit_id = 1 : i64, entry_kind = 8 : i32}>
         attributes {simulation.static_arguments = array<i64: 0>} {
@@ -85,7 +103,6 @@ module {
     simulation.func @strobe(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
         <{code_unit_id = 3 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
       %one = arith.constant 1 : i8
-      // expected-error @below {{the static function 'f' can't be called where nothing may be written, because code that it calls uses its argument 'top.f.b'}}
       %value = simulation.call @f(%ctx, %one) : (!simulation.context, i8) -> i8
       simulation.return
     }
@@ -145,10 +162,11 @@ module {
     // CHECK-LABEL: simulation.func private @f.__private(
     // CHECK-SAME: %[[CTX:[^ :]+]]: !simulation.context
     // CHECK-SAME: %[[B:[^ :]+]]: i1
-    // CHECK: %[[C:.+]] = simulation.context.storage %[[CTX]][1]
-    // CHECK: %[[RETAINED:.+]] = simulation.ref.load %[[C]]
-    // CHECK: %[[RESULT:.+]] = arith.select %[[B]], %{{.+}}, %[[RETAINED]]
-    // CHECK-NEXT: simulation.return %[[RESULT]]
+    // CHECK-SAME: %[[C:[^ :]+]]: !simulation.ref<i8>
+    // CHECK-NOT: simulation.context.storage
+    // CHECK: simulation.ref.store %{{.+}} to %[[C]]
+    // CHECK: %[[VAL:.+]] = simulation.ref.load %[[C]]
+    // CHECK-NEXT: simulation.return %[[VAL]]
     simulation.func private @f(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %b: i1 {simulation.capture_kind = 1 : i32}) -> i8
         <{code_unit_id = 1 : i64, entry_kind = 8 : i32}>
         attributes {simulation.static_arguments = array<i64: 0, 1>} {
@@ -162,10 +180,17 @@ module {
       %value = simulation.ref.load %c : !simulation.ref<i8> -> i8
       simulation.return %value : i8
     }
+    // CHECK-LABEL: simulation.func @strobe(
+    // CHECK: %[[STOR:.+]] = simulation.context.storage %{{.+}}[1]
+    // CHECK: %[[RETAINED:.+]] = simulation.ref.load %[[STOR]]
+    // CHECK: %[[LOCAL:.+]] = simulation.ref.alloc %[[RETAINED]]
+    // CHECK: simulation.call @f.__private(%{{.+}}, %{{.+}}, %[[LOCAL]])
+    // CHECK: simulation.call @f.__private(%{{.+}}, %{{.+}}, %[[LOCAL]])
     simulation.func @strobe(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %b: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64})
         <{code_unit_id = 2 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
       %which = simulation.ref.load %b : !simulation.ref<i1> -> i1
-      %value = simulation.call @f(%ctx, %which) : (!simulation.context, i1) -> i8
+      %v1 = simulation.call @f(%ctx, %which) : (!simulation.context, i1) -> i8
+      %v2 = simulation.call @f(%ctx, %which) : (!simulation.context, i1) -> i8
       simulation.return
     }
   }
@@ -182,10 +207,9 @@ module {
     simulation.code_unit.decl 1 in 0 function hierarchy "top.f"
     simulation.code_unit.decl 2 in 0 initial hierarchy "top.strobe"
     // CHECK-LABEL: simulation.func private @f.__private(
-    // CHECK: %[[Q:.+]] = simulation.context.storage %arg0[0]
-    // CHECK: %[[RETAINED:.+]] = simulation.ref.load %[[Q]]
-    // CHECK: %[[COPY:.+]] = simulation.container.clone %[[RETAINED]]
-    // CHECK: arith.select %{{.+}}, %{{.+}}, %[[COPY]]
+    // CHECK-SAME: %[[QP:[^ :]+]]: !simulation.ref<!simulation.queue<i32, 0>>
+    // CHECK-NOT: simulation.context.storage
+    // CHECK: simulation.ref.store %{{.+}} to %[[QP]]
     simulation.func private @f(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %b: i1 {simulation.capture_kind = 1 : i32}, %in: !simulation.queue<i32, 0> {simulation.capture_kind = 1 : i32}) -> !simulation.queue<i32, 0>
         <{code_unit_id = 1 : i64, entry_kind = 8 : i32}>
         attributes {simulation.static_arguments = array<i64: 0>} {
@@ -198,6 +222,12 @@ module {
       %value = simulation.ref.load %q : !simulation.ref<!simulation.queue<i32, 0>> -> !simulation.queue<i32, 0>
       simulation.return %value : !simulation.queue<i32, 0>
     }
+    // CHECK-LABEL: simulation.func @strobe(
+    // CHECK: %[[Q:.+]] = simulation.context.storage %arg0[0]
+    // CHECK: %[[RETAINED:.+]] = simulation.ref.load %[[Q]]
+    // CHECK: %[[COPY:.+]] = simulation.container.clone %[[RETAINED]]
+    // CHECK: %[[QLOCAL:.+]] = simulation.ref.alloc %[[COPY]]
+    // CHECK: simulation.call @f.__private(%arg0, %{{.+}}, %{{.+}}, %[[QLOCAL]])
     simulation.func @strobe(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %b: i1 {simulation.capture_kind = 1 : i32}, %in: !simulation.queue<i32, 0> {simulation.capture_kind = 1 : i32})
         <{code_unit_id = 2 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
       %value = simulation.call @f(%ctx, %b, %in) : (!simulation.context, i1, !simulation.queue<i32, 0>) -> !simulation.queue<i32, 0>
@@ -252,7 +282,9 @@ module {
     // CHECK-LABEL: simulation.func private @t(
     // CHECK: simulation.ref.store %{{.+}} to %{{.+}} : i32, !simulation.ref<i32>
     // CHECK-LABEL: simulation.func private @t.__private(
-    // CHECK-NOT: simulation.ref.store
+    // CHECK-SAME: %[[TPRIV:[^ :]+]]: !simulation.ref<i32>
+    // CHECK-NOT: simulation.context.storage
+    // CHECK: simulation.ref.store %{{.+}} to %[[TPRIV]]
     // CHECK: simulation.return
     simulation.func private @t(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: i32 {simulation.capture_kind = 1 : i32})
         <{code_unit_id = 1 : i64, entry_kind = 12 : i32}>
@@ -264,7 +296,8 @@ module {
       simulation.return
     }
     // CHECK-LABEL: simulation.func @report(
-    // CHECK: simulation.task.call @t.__private(
+    // CHECK: %[[TALLOC:.+]] = simulation.ref.alloc
+    // CHECK: simulation.task.call @t.__private(%{{.+}}, %{{.+}}, %[[TALLOC]]) arguments 3 to ^bb1
     simulation.func @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
         <{code_unit_id = 2 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
       %one = arith.constant 1 : i32
@@ -286,8 +319,8 @@ module {
 
 // -----
 
-// A static task called in the Postponed region is refused if a subroutine it
-// calls reads its static formal argument.
+// A static task called in the Postponed region shares its evaluation's private
+// copy with a direct callee that reads its static formal argument.
 
 module {
   simulation.design @task_callee_reads {
@@ -296,12 +329,19 @@ module {
     simulation.code_unit.decl 1 in 0 task hierarchy "top.t"
     simulation.code_unit.decl 2 in 0 function hierarchy "top.peek"
     simulation.code_unit.decl 3 in 0 initial hierarchy "top.report"
+    // CHECK-LABEL: simulation.func private @peek.__private(
+    // CHECK-SAME: %[[TPPRIV:[^ :]+]]: !simulation.ref<i32>
+    // CHECK-NOT: simulation.context.storage
+    // CHECK: simulation.ref.load %[[TPPRIV]]
     simulation.func private @peek(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32
         <{code_unit_id = 2 : i64, entry_kind = 8 : i32}> {
       %arg = simulation.context.storage %ctx[0] : !simulation.ref<i32>
       %v = simulation.ref.load %arg : !simulation.ref<i32> -> i32
       simulation.return %v : i32
     }
+    // CHECK-LABEL: simulation.func private @t.__private(
+    // CHECK-SAME: %[[TTPRIV:[^ :]+]]: !simulation.ref<i32>
+    // CHECK: simulation.call @peek.__private(%{{.+}}, %[[TTPRIV]])
     simulation.func private @t(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: i32 {simulation.capture_kind = 1 : i32})
         <{code_unit_id = 1 : i64, entry_kind = 12 : i32}>
         attributes {simulation.static_arguments = array<i64: 0>} {
@@ -313,9 +353,296 @@ module {
     simulation.func @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
         <{code_unit_id = 3 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
       %one = arith.constant 1 : i32
-      // expected-error @below {{the static task 't' can't be called where nothing may be written, because code that it calls uses its argument 'top.t.a'}}
       simulation.task.call @t(%ctx, %one) arguments 2 to ^done : !simulation.context, i32
     ^done:
+      simulation.return
+    }
+  }
+}
+
+// -----
+
+// A persistent $monitor allocates a fresh private copy at the start of each
+// evaluation iteration (after monitor.current), not once at process entry.
+
+module {
+  simulation.design @monitor_loop {
+    simulation.scope.decl 0
+    simulation.storage.decl 0 in 0 : i32 static hierarchy "top.next.n" {simulation.subroutine_storage}
+    simulation.code_unit.decl 1 in 0 function hierarchy "top.next"
+    simulation.code_unit.decl 2 in 0 fork hierarchy "top.monitor"
+    simulation.func private @next(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}>
+        attributes {simulation.static_arguments = array<i64: 0>} {
+      %c1 = arith.constant 1 : i32
+      %n = simulation.context.storage %ctx[0] : !simulation.ref<i32>
+      %v = simulation.ref.load %n : !simulation.ref<i32> -> i32
+      %inc = arith.addi %v, %c1 : i32
+      simulation.ref.store %inc to %n : i32, !simulation.ref<i32>
+      simulation.return %inc : i32
+    }
+    // CHECK-LABEL: simulation.func @monitor(
+    // CHECK-NEXT: cf.br ^bb1
+    // CHECK: ^bb1:
+    // CHECK-NEXT: %[[CUR:.+]] = simulation.monitor.current
+    // CHECK-NEXT: cf.cond_br %[[CUR]], ^bb2, ^bb3
+    // CHECK: ^bb2:
+    // CHECK: %[[MSTOR:.+]] = simulation.context.storage %{{.+}}[0]
+    // CHECK: %[[MINIT:.+]] = simulation.ref.load %[[MSTOR]]
+    // CHECK: %[[MPRIV:.+]] = simulation.ref.alloc %[[MINIT]]
+    // CHECK: simulation.call @next.__private(%{{.+}}, %[[MPRIV]])
+    // CHECK: simulation.call @next.__private(%{{.+}}, %[[MPRIV]])
+    simulation.func @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
+        <{code_unit_id = 2 : i64, entry_kind = 13 : i32, home_region = 16 : i32}> {
+      cf.br ^dispatch
+    ^dispatch:
+      %cur = simulation.monitor.current
+      cf.cond_br %cur, ^body, ^done
+    ^body:
+      %a = simulation.call @next(%ctx) : (!simulation.context) -> i32
+      %b = simulation.call @next(%ctx) : (!simulation.context) -> i32
+      simulation.suspend.forever to ^dispatch <{resume_region = 16 : i32}>
+    ^done:
+      simulation.return
+    }
+  }
+}
+
+// -----
+
+// A $monitor observer whose evaluator privatizes static storage still depends
+// on the original storage, and snapshots container reads after
+// `observer.reads_begin` so external updates wake the monitor (IEEE 1800-2023
+// 4.4.2.9, 21.2.3).
+
+module {
+  simulation.design @monitor_observer_dependencies {
+    simulation.scope.decl 0
+    simulation.storage.decl 0 in 0 : i32 static hierarchy "top.inc.v" {simulation.subroutine_storage}
+    simulation.storage.decl 1 in 0 : !simulation.queue<i32, 0> static hierarchy "top.inc.q" {simulation.subroutine_storage}
+    simulation.code_unit.decl 1 in 0 function hierarchy "top.inc"
+    simulation.code_unit.decl 2 in 0 fork hierarchy "top.monitor"
+    simulation.code_unit.decl 3 in 0 observer hierarchy "top.monitor.obs"
+    simulation.func private @inc(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}>
+        attributes {simulation.static_arguments = array<i64: 0, 1>} {
+      %c1 = arith.constant 1 : i32
+      %v = simulation.context.storage %ctx[0] : !simulation.ref<i32>
+      %cur = simulation.ref.load %v : !simulation.ref<i32> -> i32
+      %next = arith.addi %cur, %c1 : i32
+      simulation.ref.store %next to %v : i32, !simulation.ref<i32>
+      %q = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.queue<i32, 0>>
+      %qv = simulation.ref.load %q : !simulation.ref<!simulation.queue<i32, 0>> -> !simulation.queue<i32, 0>
+      simulation.ref.store %qv to %q : !simulation.queue<i32, 0>, !simulation.ref<!simulation.queue<i32, 0>>
+      simulation.return %next : i32
+    }
+    // CHECK-LABEL: simulation.func private @obs(
+    // CHECK: %[[OQ:.+]] = simulation.context.storage %{{.+}}[1]
+    // CHECK: %[[OQV:.+]] = simulation.ref.load %[[OQ]]
+    // CHECK: %[[OW:.+]] = simulation.managed.watch container_size %[[OQV]]
+    // CHECK: simulation.observer.managed_read %{{.+}}, %[[OW]]
+    // CHECK: simulation.container.clone %[[OQV]]
+    simulation.func private @obs(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32
+        <{code_unit_id = 3 : i64, entry_kind = 14 : i32}> {
+      %r = simulation.call @inc(%ctx) : (!simulation.context) -> i32
+      simulation.return %r : i32
+    }
+    // CHECK-LABEL: simulation.func @monitor(
+    // CHECK: simulation.observer.reads_begin
+    // CHECK: %[[MQ:.+]] = simulation.context.storage %{{.+}}[1]
+    // CHECK: %[[MQV:.+]] = simulation.ref.load %[[MQ]]
+    // CHECK: %[[MW:.+]] = simulation.managed.watch container_size %[[MQV]]
+    // CHECK: simulation.observer.managed_read %{{.+}}, %[[MW]]
+    // CHECK: simulation.container.clone %[[MQV]]
+    // CHECK: %[[NULL:.+]] = simulation.managed.watch.null
+    // CHECK: %[[DEP0:.+]] = simulation.context.storage %{{.+}}[0]
+    // CHECK: %[[DEP1:.+]] = simulation.context.storage %{{.+}}[1]
+    // CHECK: simulation.observer.bind @obs values(%[[NULL]], %[[DEP0]], %[[DEP1]] : !simulation.managed_watch, !simulation.ref<i32>, !simulation.ref<!simulation.queue<i32, 0>>) captures 0 : !simulation.observer<i32>
+    simulation.func @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
+        <{code_unit_id = 2 : i64, entry_kind = 13 : i32, home_region = 16 : i32}>
+        attributes {simulation.persistent_monitor} {
+      cf.br ^dispatch
+    ^dispatch:
+      %cur = simulation.monitor.current
+      cf.cond_br %cur, ^body, ^done
+    ^body:
+      simulation.observer.reads_begin %ctx
+      %val = simulation.call @inc(%ctx) : (!simulation.context) -> i32
+      %null = simulation.managed.watch.null
+      %obs = simulation.observer.bind @obs values(%null : !simulation.managed_watch) captures 0 : !simulation.observer<i32>
+      simulation.suspend.observe %obs, %val conditions 0 edges [0] indices [-1] to ^dispatch <{resume_region = 16 : i32}> : !simulation.observer<i32>, i32
+    ^done:
+      simulation.return
+    }
+  }
+}
+
+// -----
+
+// A non-owner function that passes a privatized static variable to a read-only
+// ref / const ref callee forwards the evaluation's private copy so the alias
+// reads the updated private value without touching design state
+// (IEEE 1800-2023 4.4.2.9, 13.5.2, 21.2.2).
+
+module {
+  simulation.design @const_ref_alias {
+    simulation.scope.decl 0
+    simulation.storage.decl 0 in 0 : i32 static hierarchy "top.f.k" {simulation.subroutine_storage}
+    simulation.code_unit.decl 1 in 0 function hierarchy "top.f"
+    simulation.code_unit.decl 2 in 0 function hierarchy "top.inspect"
+    simulation.code_unit.decl 3 in 0 function hierarchy "top.read"
+    simulation.code_unit.decl 4 in 0 initial hierarchy "top.strobe"
+    simulation.func private @f(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}>
+        attributes {simulation.static_arguments = array<i64: 0>} {
+      %c2 = arith.constant 2 : i32
+      %k = simulation.context.storage %ctx[0] : !simulation.ref<i32>
+      %cur = simulation.ref.load %k : !simulation.ref<i32> -> i32
+      %next = arith.addi %cur, %c2 : i32
+      simulation.ref.store %next to %k : i32, !simulation.ref<i32>
+      simulation.return %next : i32
+    }
+    simulation.func private @inspect(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %v: !simulation.argument_ref<i32> {simulation.capture_kind = 1 : i32}) -> i32
+        <{code_unit_id = 2 : i64, entry_kind = 8 : i32}> {
+      %val = simulation.argument_ref.load %v : !simulation.argument_ref<i32> -> i32
+      simulation.return %val : i32
+    }
+    // CHECK-LABEL: simulation.func private @read.__private(
+    // CHECK-SAME: %[[RPRIV:[^ :]+]]: !simulation.ref<i32>
+    // CHECK-NOT: simulation.context.storage
+    // CHECK: simulation.call @f.__private(%{{.+}}, %[[RPRIV]])
+    // CHECK: %[[REF:.+]] = simulation.argument_ref.from_ref %[[RPRIV]]
+    // CHECK: simulation.call @inspect(%{{.+}}, %[[REF]])
+    simulation.func private @read(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32
+        <{code_unit_id = 3 : i64, entry_kind = 8 : i32}> {
+      %k = simulation.context.storage %ctx[0] : !simulation.ref<i32>
+      %unused = simulation.call @f(%ctx) : (!simulation.context) -> i32
+      %ref = simulation.argument_ref.from_ref %k : !simulation.ref<i32> -> !simulation.argument_ref<i32>
+      %val = simulation.call @inspect(%ctx, %ref) : (!simulation.context, !simulation.argument_ref<i32>) -> i32
+      simulation.return %val : i32
+    }
+    simulation.func @strobe(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
+        <{code_unit_id = 4 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
+      %val = simulation.call @read(%ctx) : (!simulation.context) -> i32
+      simulation.return
+    }
+  }
+}
+
+// -----
+
+// A non-owner function that passes another function's static variable to a
+// mutating ref callee must keep the original design storage reference so the
+// postponed read-only verifier rejects the write (IEEE 1800-2023 4.4.2.9).
+
+module {
+  simulation.design @mutating_ref_alias {
+    simulation.scope.decl 0
+    simulation.storage.decl 0 in 0 : i32 static hierarchy "top.f.k" {simulation.subroutine_storage}
+    simulation.code_unit.decl 1 in 0 function hierarchy "top.f"
+    simulation.code_unit.decl 2 in 0 function hierarchy "top.mutate"
+    simulation.code_unit.decl 3 in 0 function hierarchy "top.bad"
+    simulation.code_unit.decl 4 in 0 initial hierarchy "top.strobe"
+    simulation.func private @f(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}>
+        attributes {simulation.static_arguments = array<i64: 0>} {
+      %c2 = arith.constant 2 : i32
+      %k = simulation.context.storage %ctx[0] : !simulation.ref<i32>
+      %cur = simulation.ref.load %k : !simulation.ref<i32> -> i32
+      %next = arith.addi %cur, %c2 : i32
+      simulation.ref.store %next to %k : i32, !simulation.ref<i32>
+      simulation.return %next : i32
+    }
+    simulation.func private @mutate(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %v: !simulation.argument_ref<i32> {simulation.capture_kind = 1 : i32})
+        <{code_unit_id = 2 : i64, entry_kind = 8 : i32}> {
+      %c9 = arith.constant 9 : i32
+      // expected-error @below {{'simulation.argument_ref.store' op is not permitted in a read-only postponed code unit}}
+      simulation.argument_ref.store %c9 to %v : i32, !simulation.argument_ref<i32>
+      simulation.return
+    }
+    simulation.func private @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
+        <{code_unit_id = 3 : i64, entry_kind = 8 : i32}> {
+      %k = simulation.context.storage %ctx[0] : !simulation.ref<i32>
+      %unused = simulation.call @f(%ctx) : (!simulation.context) -> i32
+      %ref = simulation.argument_ref.from_ref %k : !simulation.ref<i32> -> !simulation.argument_ref<i32>
+      simulation.call @mutate(%ctx, %ref) : (!simulation.context, !simulation.argument_ref<i32>) -> ()
+      simulation.return
+    }
+    simulation.func @strobe(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
+        <{code_unit_id = 4 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
+      simulation.call @bad(%ctx) : (!simulation.context) -> ()
+      simulation.return
+    }
+  }
+}
+
+// -----
+
+// A virtual method call in a read-only postponed evaluation dispatches through
+// guarded concrete-class checks so private storage references reach overrides
+// that call static helpers while preserving null-handle failure (IEEE
+// 1800-2023 4.4.2.9, 8.4, 8.20, 13.4.2).
+
+module {
+  simulation.design @virtual_dispatch_private_copies {
+    simulation.scope.decl 0
+    simulation.storage.decl 0 in 0 : i32 static hierarchy "top.step.k" {simulation.subroutine_storage}
+    simulation.storage.decl 1 in 0 : !simulation.class_handle<@Base> design hierarchy "top.obj"
+    simulation.class.decl @Base id 1 <{is_abstract = false, is_final = false, is_interface = false}>
+    simulation.class.decl @Derived id 2 extends @Base <{is_abstract = false, is_final = false, is_interface = false}>
+    simulation.code_unit.decl 1 in 0 function hierarchy "top.step"
+    simulation.code_unit.decl 2 in 0 function hierarchy "Base.get"
+    simulation.code_unit.decl 3 in 0 function hierarchy "Derived.get"
+    simulation.code_unit.decl 4 in 0 initial hierarchy "top.strobe"
+    simulation.class.method @Base_get of @Base slot 0 signature_id 11 implemented_by @base_get : (!simulation.context, !simulation.class_handle<@Base>) -> i32 <{is_final = false, is_pure = false, is_static = false, is_task = false, is_virtual = true}>
+    simulation.class.method @Derived_get of @Derived slot 0 signature_id 11 implemented_by @derived_get : (!simulation.context, !simulation.class_handle<@Derived>) -> i32 <{is_final = false, is_pure = false, is_static = false, is_task = false, is_virtual = true}>
+
+    // CHECK-LABEL: simulation.func private @step.__private(
+    // CHECK-SAME: %[[SPRIV:[^ :]+]]: !simulation.ref<i32>
+    // CHECK-NOT: simulation.context.storage
+    // CHECK: simulation.ref.store %{{.+}} to %[[SPRIV]]
+    simulation.func private @step(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}>
+        attributes {simulation.static_arguments = array<i64: 0>} {
+      %c1 = arith.constant 1 : i32
+      %k = simulation.context.storage %ctx[0] : !simulation.ref<i32>
+      %cur = simulation.ref.load %k : !simulation.ref<i32> -> i32
+      %next = arith.addi %cur, %c1 : i32
+      simulation.ref.store %next to %k : i32, !simulation.ref<i32>
+      simulation.return %next : i32
+    }
+
+    simulation.func private @base_get(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %this: !simulation.class_handle<@Base> {simulation.capture_kind = 1 : i32}) -> i32
+        <{code_unit_id = 2 : i64, entry_kind = 8 : i32}> {
+      %c10 = arith.constant 10 : i32
+      simulation.return %c10 : i32
+    }
+
+    // CHECK-LABEL: simulation.func private @derived_get.__private(
+    // CHECK-SAME: %[[DPRIV:[^ :]+]]: !simulation.ref<i32>
+    // CHECK: simulation.call @step.__private(%{{.+}}, %[[DPRIV]])
+    simulation.func private @derived_get(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %this: !simulation.class_handle<@Derived> {simulation.capture_kind = 1 : i32}) -> i32
+        <{code_unit_id = 3 : i64, entry_kind = 8 : i32}> {
+      %v = simulation.call @step(%ctx) : (!simulation.context) -> i32
+      simulation.return %v : i32
+    }
+
+    // CHECK-LABEL: simulation.func @strobe(
+    // CHECK: %[[VALLOC:.+]] = simulation.ref.alloc
+    // CHECK: %[[OBJ:.+]] = simulation.ref.load
+    // CHECK: %[[ISNULL:.+]] = simulation.managed.is_null %[[OBJ]]
+    // CHECK: cf.cond_br %[[ISNULL]]
+    // CHECK: %[[NULL:.+]] = simulation.class.null : !simulation.class_handle<@Base>
+    // CHECK: simulation.class.virtual_call %[[NULL]][@Base_get]
+    // CHECK: %[[CAST:.+]] = simulation.class.cast %[[OBJ]] : !simulation.class_handle<@Base> to !simulation.class_handle<@Derived>
+    // CHECK: simulation.class.direct_call @derived_get.__private %[[CAST]](%[[VALLOC]])
+    // CHECK: simulation.class.direct_call @base_get %[[OBJ]]()
+    // CHECK: simulation.class.is_instance %[[OBJ]] is @Derived
+    simulation.func @strobe(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
+        <{code_unit_id = 4 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
+      %slot = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.class_handle<@Base>>
+      %obj = simulation.ref.load %slot : !simulation.ref<!simulation.class_handle<@Base>> -> !simulation.class_handle<@Base>
+      %v = simulation.class.virtual_call %obj[@Base_get] slot 0 signature_id 11() : (!simulation.class_handle<@Base>) -> i32
       simulation.return
     }
   }

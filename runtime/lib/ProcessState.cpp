@@ -801,7 +801,9 @@ extern "C" talos_rt_status talos_rt_v1_argument_ref_store(
       (valueKind != TALOS_RT_ARGUMENT_VALUE_BITS && fourState) ||
       (!managed && (!stateValue || (fourState && !stateUnknown))))
     return TALOS_RT_INVALID_ARGUMENT;
-  {
+  uint32_t autoID = 0;
+  int64_t autoOffset = 0;
+  if (managed != 0 || !decodeNativeAutomatic(payload, autoID, autoOffset)) {
     ContextMutexLock lock(context);
     if (context->activeExecRegion == TALOS_RT_REGION_POSTPONED) {
       context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;

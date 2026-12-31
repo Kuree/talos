@@ -198,7 +198,10 @@ def TalosSimPrivateArgumentCopiesPass
     leaves no function marked, so that the verifier refuses any that remains where
     nothing may be written.
   }];
-  let dependentDialects = ["talos::sim::TalosSimulationDialect"];
+  let dependentDialects = [
+    "talos::sim::TalosSimulationDialect",
+    "mlir::cf::ControlFlowDialect"
+  ];
 }
 
 def TalosSimResolveCallerRegionsPass

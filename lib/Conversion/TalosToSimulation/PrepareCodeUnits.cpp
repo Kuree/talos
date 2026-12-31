@@ -827,13 +827,20 @@ void DesignPreparation::materializeCodeUnits() {
               copyOut, IntegerAttr{}, copyIn,
               isRef ? FlatSymbolRefAttr{}
                     : sim::get<sim::metadata::VpiLocal>(formal)));
+          bool alreadyCaptured =
+              llvm::any_of(captures, [&](const auto &capture) {
+                return capture.first == getHierarchyName(formal) &&
+                       usesContextStorage(unit.source, capture);
+              });
           bool shared = !directTask &&
                         preparedCaptures.sharedFormals.contains(formal) &&
-                        llvm::none_of(captures, [&](const auto &capture) {
-                          return capture.first == getHierarchyName(formal) &&
-                                 usesContextStorage(unit.source, capture);
-                        });
-          if ((reflectsFormals || shared) && isStaticFormal(formal)) {
+                        !alreadyCaptured;
+          bool retainedOutput =
+              !directTask &&
+              preparedCaptures.retainedOutputFormals.contains(formal) &&
+              !alreadyCaptured;
+          if ((reflectsFormals || shared || retainedOutput) &&
+              isStaticFormal(formal)) {
             auto storage = descriptors.find(getHierarchyName(formal));
             if (storage != descriptors.end() &&
                 isContextResolvableStorage(storage->second)) {

@@ -353,8 +353,19 @@ UnitLowering::UnitLowering(sim::SimFuncOp function,
     if (auto local = dyn_cast<sim::LocalBindingAttr>(attr))
       if (local.getVpiLocal())
         vpiLocalDeclarations[local.getPath().getValue()] = local.getVpiLocal();
+  llvm::StringSet<> subroutineLocals;
+  const bool isSubroutineUnit =
+      function.getEntryKind() == sim::EntryKind::Function ||
+      function.getEntryKind() == sim::EntryKind::Task;
+  const bool trackSubroutineLocals =
+      isSubroutineUnit &&
+      llvm::any_of(bindings, [](Attribute attr) {
+        return isa<sim::DescriptorBindingAttr>(attr);
+      });
   llvm::StringMap<semantic::SVVariableDeclStatementOp> initializedLocals;
   function.walk([&](semantic::SVVariableDeclStatementOp declaration) {
+    if (trackSubroutineLocals)
+      subroutineLocals.insert(declaration.getReferencedPath());
     if (!getChildren(declaration).empty())
       initializedLocals.try_emplace(declaration.getReferencedPath(),
                                     declaration);
@@ -363,7 +374,9 @@ UnitLowering::UnitLowering(sim::SimFuncOp function,
   // already holds. The formal-local binding is seen before the descriptor
   // binding that names that location, so record the decision on the way past.
   llvm::StringSet<> withoutCopyIn;
-  // The variables that hold the arguments of this function.
+  // IEEE 1800-2023 4.4.2.9, 13.3.1, 13.4.2: a read-only postponed evaluation
+  // needs private copies of a static subroutine's formals, locals, and return
+  // variable, never of design variables outside the subroutine.
   SmallVector<int64_t> staticArguments;
   for (Attribute attr : bindings) {
     if (auto descriptor = dyn_cast<sim::DescriptorBindingAttr>(attr)) {
@@ -372,13 +385,11 @@ UnitLowering::UnitLowering(sim::SimFuncOp function,
           builder, function.getLoc(), descriptor.getType(),
           function.getBody().front().getArgument(0),
           descriptor.getDescriptor());
-      const bool isSubroutine =
-          function.getEntryKind() == sim::EntryKind::Function ||
-          function.getEntryKind() == sim::EntryKind::Task;
-      Value local = isSubroutine ? values.lookup(path) : Value{};
+      Value local = isSubroutineUnit ? values.lookup(path) : Value{};
       if (local && local != storage && isa<sim::RefType>(local.getType()) &&
           local.getType() == storage.getType()) {
-        staticArguments.push_back(descriptor.getDescriptor());
+        if (!llvm::is_contained(staticArguments, descriptor.getDescriptor()))
+          staticArguments.push_back(descriptor.getDescriptor());
         if (!withoutCopyIn.contains(path)) {
           Value initial = sim::SimRefLoadOp::create(
               builder, function.getLoc(),
@@ -386,6 +397,10 @@ UnitLowering::UnitLowering(sim::SimFuncOp function,
           sim::SimRefStoreOp::create(builder, function.getLoc(), initial,
                                      storage);
         }
+      } else if (isSubroutineUnit &&
+                 (subroutineLocals.contains(path) || path == returnPath)) {
+        if (!llvm::is_contained(staticArguments, descriptor.getDescriptor()))
+          staticArguments.push_back(descriptor.getDescriptor());
       }
       values[path] = storage;
       lvalues[path] = storage;

@@ -2899,25 +2899,31 @@ extern "C" void talos_rt_v1_scheduler_signal(talos_rt_context *context,
     ContextMutexLock lock(context);
     if (context->schedulerStatus != TALOS_RT_OK)
       return;
-    if (context->activeExecRegion == TALOS_RT_REGION_POSTPONED) {
-      context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
-      return;
-    }
     uint32_t objectID = 0;
     int64_t offset = 0;
     uint64_t objectWidth = 0;
     if (decodeNativeAutomatic(bitOffset, objectID, offset)) {
+      // Writes to activation-local automatic storage in the Postponed region
+      // (IEEE 1800-2023 4.4.2.9) do not modify design state or wake processes.
+      if (context->activeExecRegion == TALOS_RT_REGION_POSTPONED)
+        return;
       auto found = context->nativeAutomaticStates.find(objectID);
       if (found == context->nativeAutomaticStates.end())
         return;
       objectWidth = found->second.bitWidth;
-    } else if (decodeNativeStatic(bitOffset, objectID, offset)) {
-      auto found = context->nativeStaticStates.find(objectID);
-      if (found == context->nativeStaticStates.end())
+    } else {
+      if (context->activeExecRegion == TALOS_RT_REGION_POSTPONED) {
+        context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
         return;
-      objectWidth = found->second.bitWidth;
-    } else if (!decodeNativeGlobal(bitOffset, offset)) {
-      return;
+      }
+      if (decodeNativeStatic(bitOffset, objectID, offset)) {
+        auto found = context->nativeStaticStates.find(objectID);
+        if (found == context->nativeStaticStates.end())
+          return;
+        objectWidth = found->second.bitWidth;
+      } else if (!decodeNativeGlobal(bitOffset, offset)) {
+        return;
+      }
     }
     if (objectWidth != 0 && (offset >= static_cast<__int128>(objectWidth) ||
                              static_cast<__int128>(offset) + bitWidth <= 0))

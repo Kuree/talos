@@ -4550,7 +4550,9 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
         if (instruction.opcode == TALOS_RT_DB_LOAD_STATE)
           std::memcpy(frame.data + valueLayout.offset, &managed,
                       sizeof(managed));
-        else if (previous != managed) {
+        else if (previous != managed &&
+                 !(automatic &&
+                   context->activeExecRegion == TALOS_RT_REGION_POSTPONED)) {
           uint64_t changedHandle =
               automatic       ? (automaticBase & ~uint64_t{UINT32_MAX}) |
                                     static_cast<uint32_t>(start)
@@ -5099,7 +5101,9 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
             changed =
                 storesReal && (oldValue != newValue || std::isnan(newValue));
           }
-          if (changed) {
+          if (changed &&
+              !(automatic &&
+                context->activeExecRegion == TALOS_RT_REGION_POSTPONED)) {
             uint64_t realHandle =
                 automatic       ? (automaticBase & ~uint64_t{UINT32_MAX}) |
                                       static_cast<uint32_t>(start)
@@ -5121,7 +5125,9 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
         // A blocking assignment publishes its complete packed value before
         // any observer samples it. Preserve per-bit edges in one range batch
         // instead of repeating the subscription lookup for every packed bit.
-        if (packedTransition) {
+        if (packedTransition &&
+            !(automatic &&
+              context->activeExecRegion == TALOS_RT_REGION_POSTPONED)) {
           uint64_t handle =
               automatic       ? (automaticBase & ~uint64_t{UINT32_MAX}) |
                                     static_cast<uint32_t>(start)
@@ -5139,7 +5145,9 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
                                                         value.width))
             return context->schedulerStatus;
         }
-        if (!transitions.empty()) {
+        if (!transitions.empty() &&
+            !(automatic &&
+              context->activeExecRegion == TALOS_RT_REGION_POSTPONED)) {
           uint64_t firstBit = transitions.front().bitIndex;
           uint64_t publicationWidth =
               transitions.back().bitIndex - firstBit + 1;

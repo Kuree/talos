@@ -25,6 +25,7 @@
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Transforms/InliningUtils.h"
 
+#include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallPtrSet.h"
@@ -354,8 +355,50 @@ bool writesStaticArgument(Operation *operation) {
          llvm::is_contained(arguments.asArrayRef(), static_cast<int64_t>(*id));
 }
 
+static bool isLocalPostponedReference(Value reference,
+                                      const llvm::BitVector &localArgs) {
+  while (Operation *source = reference.getDefiningOp()) {
+    if (isa<SimRefAllocOp>(source))
+      return true;
+    if (auto fromRef = dyn_cast<SimArgumentRefFromRefOp>(source)) {
+      reference = fromRef.getInput();
+      continue;
+    }
+    if (auto retype = dyn_cast<SimArgumentRefRetypeOp>(source)) {
+      reference = retype.getInput();
+      continue;
+    }
+    if (!isPure(source) || source->getNumOperands() == 0 ||
+        !isa<RefType, ArgumentRefType>(source->getOperand(0).getType()))
+      return false;
+    reference = source->getOperand(0);
+  }
+  auto argument = cast<BlockArgument>(reference);
+  return argument.getOwner()->isEntryBlock() &&
+         argument.getArgNumber() < localArgs.size() &&
+         localArgs.test(argument.getArgNumber());
+}
+
+static bool writesLocalPostponedReference(Operation *operation,
+                                          const llvm::BitVector &localArgs) {
+  Value target;
+  if (auto store = dyn_cast<SimRefStoreOp>(operation))
+    target = store.getReference();
+  else if (auto copy = dyn_cast<SimRefCopyOp>(operation))
+    target = copy.getDestination();
+  else if (auto store = dyn_cast<SimArgumentRefStoreOp>(operation))
+    target = store.getReference();
+  return target && isLocalPostponedReference(target, localArgs);
+}
+
 LogicalResult verifyPostponedReadOnly(SimFuncOp root) {
   SmallVector<SimFuncOp> pending{root};
+  // Track, per reachable function, which entry arguments are guaranteed to
+  // refer only to activation-local storage across all call sites reached from
+  // `root` (IEEE 1800-2023 4.4.2.9).
+  llvm::DenseMap<Operation *, llvm::BitVector> analyzedLocalArgs;
+  analyzedLocalArgs.try_emplace(root.getOperation(),
+                                llvm::BitVector(root.getNumArguments(), false));
   // The methods a virtual call may select have its signature.
   std::optional<llvm::DenseMap<uint64_t, SmallVector<SimClassMethodDeclOp>>>
       families;
@@ -373,11 +416,24 @@ LogicalResult verifyPostponedReadOnly(SimFuncOp root) {
     }
     return false;
   };
-  llvm::SmallPtrSet<Operation *, 16> visited;
+  auto enqueueCallee = [&](SimFuncOp callee,
+                           const llvm::BitVector &incomingLocal) {
+    auto [it, inserted] =
+        analyzedLocalArgs.try_emplace(callee.getOperation(), incomingLocal);
+    if (inserted) {
+      pending.push_back(callee);
+      return;
+    }
+    llvm::BitVector intersected = it->second;
+    intersected &= incomingLocal;
+    if (intersected != it->second) {
+      it->second = std::move(intersected);
+      pending.push_back(callee);
+    }
+  };
   while (!pending.empty()) {
     SimFuncOp function = pending.pop_back_val();
-    if (!visited.insert(function.getOperation()).second)
-      continue;
+    llvm::BitVector localArgs = analyzedLocalArgs.lookup(function.getOperation());
     WalkResult readOnly = function.getBody().walk([&](Operation *operation) {
       if (isa<SimFuncOp>(operation))
         return WalkResult::skip();
@@ -396,8 +452,10 @@ LogicalResult verifyPostponedReadOnly(SimFuncOp root) {
               SimMosDriveDelayedOp, SimNBAEnqueueOp, SimSpawnOp,
               SimEventTriggerOp, SimSuspendDelayOp, SimProcessControlOp,
               SimProcessSetRandomStateOp, SimRandomSetStateOp>(operation)) {
-        // talos-sim-private-argument-copies replaces these.
-        if (writesStaticArgument(operation))
+        // Stores to activation-local storage (including per-evaluation private
+        // copies of static subroutine variables) do not modify design state.
+        if (writesLocalPostponedReference(operation, localArgs) ||
+            writesStaticArgument(operation))
           return WalkResult::advance();
         // A monitor can save its selector in private storage without
         // changing any design variable (4.4.2.9, 21.2.3).
@@ -419,10 +477,38 @@ LogicalResult verifyPostponedReadOnly(SimFuncOp root) {
               "unit");
           return WalkResult::interrupt();
         }
-        pending.push_back(callee);
+        llvm::BitVector incoming(callee.getNumArguments(), false);
+        if constexpr (std::is_same_v<decltype(call), SimCallOp>) {
+          for (auto [index, operand] : llvm::enumerate(call.getOperands()))
+            if (index < incoming.size() &&
+                isa<RefType, ArgumentRefType>(operand.getType()) &&
+                isLocalPostponedReference(operand, localArgs))
+              incoming.set(index);
+        } else if constexpr (std::is_same_v<decltype(call), SimTaskCallOp>) {
+          for (auto [index, operand] : llvm::enumerate(call.getArguments()))
+            if (index < incoming.size() &&
+                isa<RefType, ArgumentRefType>(operand.getType()) &&
+                isLocalPostponedReference(operand, localArgs))
+              incoming.set(index);
+        } else if constexpr (std::is_same_v<decltype(call),
+                                            SimClassDirectCallOp>) {
+          // Callee arguments are (%ctx, %receiver, arguments...).
+          for (auto [index, operand] : llvm::enumerate(call.getArguments())) {
+            unsigned argIndex = index + 2;
+            if (argIndex < incoming.size() &&
+                isa<RefType, ArgumentRefType>(operand.getType()) &&
+                isLocalPostponedReference(operand, localArgs))
+              incoming.set(argIndex);
+          }
+        }
+        enqueueCallee(callee, incoming);
         return WalkResult::advance();
       };
       auto checkVirtual = [&](auto call) {
+        // A provably null receiver always fails before invoking any method body
+        // (IEEE 1800-2023 8.4).
+        if (call.getReceiver().template getDefiningOp<SimClassNullOp>())
+          return WalkResult::advance();
         if (!families) {
           families.emplace();
           if (auto design = root->getParentOfType<SimDesignOp>())
@@ -451,7 +537,8 @@ LogicalResult verifyPostponedReadOnly(SimFuncOp root) {
                 "unit");
             return WalkResult::interrupt();
           }
-          pending.push_back(callee);
+          enqueueCallee(callee,
+                        llvm::BitVector(callee.getNumArguments(), false));
         }
         return WalkResult::advance();
       };
