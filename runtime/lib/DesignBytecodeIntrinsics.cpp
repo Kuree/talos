@@ -5616,7 +5616,12 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     return sentinel(0, talos_rt_v1_monitor_changed(context));
   case TALOS_RT_INTRINSIC_V1_MONITOR_READ: {
     uint64_t source = UINT64_MAX, width = 0;
-    if (site.inputCount != 0) {
+    if (site.inputCount == 1) {
+      auto id = scalar(0);
+      if (!id)
+        return TALOS_RT_INVALID_BYTECODE;
+      source = *id;
+    } else if (site.inputCount == 2) {
       auto bits = scalar(1);
       if (!bits)
         return TALOS_RT_INVALID_BYTECODE;

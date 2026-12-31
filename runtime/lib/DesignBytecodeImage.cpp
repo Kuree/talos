@@ -970,8 +970,10 @@ bool validIntrinsic(const Image &image, const Function &function,
            site.outputCount == 0 &&
            (signature.flags == TALOS_RT_MONITOR_READ_TIME
                 ? site.inputCount == 0
-                : site.inputCount == 2 && handle(input(0)) &&
-                      twoStateBits(input(1), 64));
+                : (signature.flags == TALOS_RT_MONITOR_READ_SAMPLED &&
+                   site.inputCount == 1 && twoStateBits(input(0), 64)) ||
+                      (site.inputCount == 2 && handle(input(0)) &&
+                       twoStateBits(input(1), 64)));
   case TALOS_RT_INTRINSIC_V1_IMPORT:
     if (signature.flags == 0)
       return false;

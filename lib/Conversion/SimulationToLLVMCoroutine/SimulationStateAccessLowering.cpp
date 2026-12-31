@@ -18,7 +18,10 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/Interfaces/ControlFlowInterfaces.h"
+#include "mlir/Interfaces/ViewLikeInterface.h"
 #include "mlir/Transforms/DialectConversion.h"
+#include "llvm/ADT/SetVector.h"
 
 #include <limits>
 #include <map>
@@ -883,11 +886,13 @@ public:
       bool experimentalTwoState,
       const DenseMap<Operation *, NativeStateAccessInfo> &stateAccesses,
       const LocalStorageLowering *, const NativeStateLayout *,
-      const DenseSet<uint64_t> *combinationalCodeUnits)
+      const DenseSet<uint64_t> *combinationalCodeUnits,
+      const DenseSet<Operation *> *unwatchedPrivateStores)
       : OpConversionPattern(converter, context), stateBitCount(stateBitCount),
         directLayout(directLayout), experimentalTwoState(experimentalTwoState),
         stateAccesses(stateAccesses),
-        combinationalCodeUnits(combinationalCodeUnits) {
+        combinationalCodeUnits(combinationalCodeUnits),
+        unwatchedPrivateStores(unwatchedPrivateStores) {
     setHasBoundedRewriteRecursion();
   }
 
@@ -960,7 +965,10 @@ public:
     // so the slow clone below publishes each change a callback can observe
     // (IEEE 1800-2023 38.36.1, lrm-2023.txt:74046). Full VPI lowers the same
     // stores this way.
-    if (!assumeClean && !nbaEquivalent && ownSource && !guardedSplit &&
+    bool unwatchedPrivate =
+        unwatchedPrivateStores && unwatchedPrivateStores->contains(op);
+    if (!unwatchedPrivate && !assumeClean && !nbaEquivalent && ownSource &&
+        !guardedSplit &&
         (entryKind != sim::EntryKind::Function || fileWord) &&
         !schedule::has<schedule::Field::EvalContinuation>(function) &&
         native::has<native::ReadableEvalState>(
@@ -1007,15 +1015,16 @@ public:
       rewriter.eraseOp(op);
       return success();
     }
-    bool needsNotification = true;
+    bool needsNotification = !unwatchedPrivate;
     // Exact fanout proves that an absent root has no language-level waiter.
     // Direct roots are also immune to external writes (VPI-off/read), while a
     // guarded VPI-full root may elide observers only in its clean fast body.
-    if (directLayout && directLayout->transitionHandlesExact)
+    if (needsNotification && directLayout &&
+        directLayout->transitionHandlesExact)
       if (directRange && (assumeClean || !directRange->guarded))
         needsNotification =
             directLayout->transitionHandles.contains(directRange->staticID);
-    if (!needsNotification && !directRange->guarded)
+    if (!needsNotification && directRange && !directRange->guarded)
       noteUnreportedStore(op->getBlock(), directRange->staticID);
     if (needsNotification && directRange &&
         (assumeClean || !directRange->guarded))
@@ -1355,6 +1364,7 @@ private:
   bool experimentalTwoState;
   const DenseMap<Operation *, NativeStateAccessInfo> &stateAccesses;
   const DenseSet<uint64_t> *combinationalCodeUnits;
+  const DenseSet<Operation *> *unwatchedPrivateStores;
 };
 
 class NetReadConversion final : public OpConversionPattern<sim::SimNetReadOp> {
@@ -1716,6 +1726,105 @@ void populateKnownRootsToLLVMConversionPatterns(
       converter, patterns.getContext(), layout);
 }
 
+DenseSet<Operation *>
+collectUnwatchedPrivateStores(ArrayRef<Operation *> functions) {
+  DenseSet<Operation *> unwatched;
+  for (Operation *operation : functions) {
+    auto function = dyn_cast<sim::SimFuncOp>(operation);
+    if (!function || function.isExternal())
+      continue;
+    function.walk([&](sim::SimRefAllocOp allocation) {
+      llvm::SetVector<Value> family;
+      family.insert(allocation.getResult());
+      SmallVector<Operation *> stores;
+      bool escapes = false;
+      for (size_t index = 0; index != family.size() && !escapes; ++index) {
+        Value reference = family[index];
+        for (OpOperand &use : reference.getUses()) {
+          Operation *user = use.getOwner();
+          if (user->getParentOfType<sim::SimFuncOp>() != function) {
+            escapes = true;
+            break;
+          }
+          if (auto load = dyn_cast<sim::SimRefLoadOp>(user)) {
+            if (load.getReference() != reference)
+              escapes = true;
+          } else if (auto store = dyn_cast<sim::SimRefStoreOp>(user)) {
+            if (store.getReference() == reference)
+              stores.push_back(store);
+            else
+              escapes = true;
+          } else if (auto release = dyn_cast<sim::SimRefReleaseOwnerOp>(user)) {
+            if (release.getReference() != reference)
+              escapes = true;
+          } else if (isa<sim::SimRefExtractOp, sim::SimRefDynExtractOp,
+                         schedule::NativeWordViewOp, sim::SimRefSubelementOp,
+                         sim::SimRefArrayElementOp>(user)) {
+            auto view = cast<ViewLikeOpInterface>(user);
+            if (view.getViewSource() != reference)
+              escapes = true;
+            else
+              family.insert(user->getResult(0));
+          } else if (auto branch = dyn_cast<BranchOpInterface>(user)) {
+            std::optional<BlockArgument> argument =
+                branch.getSuccessorBlockArgument(use.getOperandNumber());
+            if (!argument)
+              escapes = true;
+            else
+              family.insert(*argument);
+          } else {
+            escapes = true;
+          }
+          if (escapes)
+            break;
+        }
+      }
+      // Every block argument in the family must only receive values from the
+      // same allocation so no external handle can flow into the store target.
+      if (!escapes) {
+        for (Value value : family) {
+          auto argument = dyn_cast<BlockArgument>(value);
+          if (!argument)
+            continue;
+          Block *owner = argument.getOwner();
+          if (owner == &function.getBody().front()) {
+            escapes = true;
+            break;
+          }
+          for (Block *predecessor : owner->getPredecessors()) {
+            auto branch =
+                dyn_cast<BranchOpInterface>(predecessor->getTerminator());
+            if (!branch) {
+              escapes = true;
+              break;
+            }
+            for (unsigned edge = 0,
+                          edgeCount = branch->getNumSuccessors();
+                 edge != edgeCount; ++edge) {
+              if (branch->getSuccessor(edge) != owner)
+                continue;
+              SuccessorOperands operands = branch.getSuccessorOperands(edge);
+              unsigned ordinal = argument.getArgNumber();
+              if (operands.isOperandProduced(ordinal) ||
+                  !family.contains(operands[ordinal])) {
+                escapes = true;
+                break;
+              }
+            }
+            if (escapes)
+              break;
+          }
+          if (escapes)
+            break;
+        }
+      }
+      if (!escapes)
+        unwatched.insert(stores.begin(), stores.end());
+    });
+  }
+  return unwatched;
+}
+
 void populateStateReadWriteToLLVMConversionPatterns(
     RewritePatternSet &patterns, TypeConverter &converter,
     uint64_t stateBitCount, const NativeStateLayout *directLayout,
@@ -1723,7 +1832,8 @@ void populateStateReadWriteToLLVMConversionPatterns(
     const DenseMap<Operation *, NativeStateAccessInfo> &stateAccesses,
     const LocalStorageLowering *locals, const NativeStateLayout *layout,
     const NativeActivationReads *activationReads,
-    const DenseSet<uint64_t> *combinationalCodeUnits) {
+    const DenseSet<uint64_t> *combinationalCodeUnits,
+    const DenseSet<Operation *> *unwatchedPrivateStores) {
   patterns.add<KnownValueConversion>(converter, patterns.getContext());
   patterns.add<BulkRefCopyConversion>(converter, patterns.getContext(),
                                       stateBitCount, directLayout,
@@ -1734,7 +1844,7 @@ void populateStateReadWriteToLLVMConversionPatterns(
   patterns.add<RefStoreConversion>(
       converter, patterns.getContext(), stateBitCount, directLayout,
       experimentalTwoState, stateAccesses, locals, layout,
-      combinationalCodeUnits);
+      combinationalCodeUnits, unwatchedPrivateStores);
   patterns.add<NetReadConversion>(converter, patterns.getContext(),
                                   stateBitCount, directLayout,
                                   experimentalTwoState, activationReads);

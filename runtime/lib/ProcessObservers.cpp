@@ -900,8 +900,19 @@ extern "C" uint64_t talos_rt_v1_process_watch(talos_rt_context *context,
   TALOS_RT_TRY {
     auto [watch, inserted] =
         context->processStateWatches.try_emplace(logicalProcess);
-    if (!inserted)
-      return watch->second.token;
+    if (!inserted) {
+      const uint64_t token = watch->second.token;
+      talos_rt_process_state state = TALOS_RT_PROCESS_FINISHED;
+      if (talos_rt_v1_process_status(context, logicalProcess, &state) ==
+              TALOS_RT_OK &&
+          state != watch->second.state) {
+        watch->second.state = state;
+        if (!talos_rt_notify_managed_waiters_unlocked(context, token) ||
+            !talos_rt_notify_observer_managed_unlocked(context, token))
+          return 0;
+      }
+      return token;
+    }
     if (context->nextManagedWatchToken == 0 ||
         context->nextManagedWatchToken >= kClassWatchGroupBit) {
       context->processStateWatches.erase(watch);

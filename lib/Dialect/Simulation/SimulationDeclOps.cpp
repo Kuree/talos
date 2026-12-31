@@ -4244,8 +4244,11 @@ LogicalResult SimMonitorReadOp::verify() {
   Value source = getSource();
   if ((getKind() == MonitorReadKind::Time) != !source)
     return emitOpError("reads either a signal or the time");
-  if (source && !isa<RefType, NetType>(source.getType()))
-    return emitOpError("source must be a variable or net");
+  if (source &&
+      !(isa<RefType, NetType>(source.getType()) ||
+        (getKind() == MonitorReadKind::Sampled &&
+         source.getType().isSignlessInteger(64))))
+    return emitOpError("source must be a variable, net, or sampled site ID");
   if (getKind() == MonitorReadKind::Strength && !isa<NetType>(source.getType()))
     return emitOpError("only a net has a strength");
   return success();

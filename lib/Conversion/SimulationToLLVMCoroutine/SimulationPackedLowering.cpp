@@ -1711,12 +1711,11 @@ LogicalResult lowerPackedSimulationOperations(
                                       : NativeNBAHoldConditions{};
   auto sharedDriverResolvers =
       prepareSharedDriverResolvers(module, stateLayout, &cleanEvalLayout);
-  auto populatePackedPatterns = [&](SimulationToStandardTypeConverter &c,
-                                    RewritePatternSet &patterns,
-                                    SmallVectorImpl<Value> &zeroUnknownPlanes,
-                                    bool cleanEval = false,
-                                    const LocalStorageLowering *locals =
-                                        nullptr) {
+  auto populatePackedPatterns =
+      [&](SimulationToStandardTypeConverter &c, RewritePatternSet &patterns,
+          SmallVectorImpl<Value> &zeroUnknownPlanes, bool cleanEval = false,
+          const LocalStorageLowering *locals = nullptr,
+          const DenseSet<Operation *> *unwatchedPrivateStores = nullptr) {
     const NativeStateLayout &selectedLayout =
         cleanEval ? cleanEvalLayout : stateLayout;
     populateSimulationToStandardPatterns(c, patterns, nativeTwoStateOperations);
@@ -1742,7 +1741,8 @@ LogicalResult lowerPackedSimulationOperations(
         patterns, c, stateLayout.bitCount,
         enableDirectStaticState ? &selectedLayout : nullptr,
         experimentalTwoState, stateAccesses, locals, &stateLayout,
-        cleanEval ? nullptr : &activationReads, &combinationalCodeUnits);
+        cleanEval ? nullptr : &activationReads, &combinationalCodeUnits,
+        unwatchedPrivateStores);
     populateKnownRootsToLLVMConversionPatterns(patterns, c, stateLayout);
     populateOverrideToLLVMConversionPatterns(patterns, c, stateLayout.bitCount,
                                              dataLayout);
@@ -2048,6 +2048,8 @@ LogicalResult lowerPackedSimulationOperations(
               if (failed(locals.verifyIntegerAggregates(function)))
                 return failure();
             auto storageDone = std::chrono::steady_clock::now();
+            DenseSet<Operation *> unwatchedPrivateStores =
+                collectUnwatchedPrivateStores(functions);
             SimulationToStandardTypeConverter workerConverter;
             configurePackedConverter(workerConverter);
             locals.addValueConversions(workerConverter);
@@ -2055,7 +2057,7 @@ LogicalResult lowerPackedSimulationOperations(
             populatePackedPatterns(
                 workerConverter, workerPatterns, chunkZeroUnknownPlanes[index],
                 ::talos::schedule::has<cleanEvalBodyAttr>(functions.front()),
-                &locals);
+                &locals, &unwatchedPrivateStores);
             FrozenRewritePatternSet workerFrozen(std::move(workerPatterns));
             ConversionTarget workerTarget(*context);
             configurePackedTarget(workerTarget, workerConverter);

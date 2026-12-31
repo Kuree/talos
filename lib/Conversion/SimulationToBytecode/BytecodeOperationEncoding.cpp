@@ -1337,13 +1337,17 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
   if (auto op = dyn_cast<sim::SimMonitorReadOp>(operation)) {
     SmallVector<uint32_t> inputs;
     if (Value source = op.getSource()) {
-      auto reference = dyn_cast<sim::RefType>(source.getType());
-      std::optional<uint32_t> width = simulationWidth(
-          reference ? reference.getElementType()
-                    : cast<sim::NetType>(source.getType()).getElementType());
-      if (!width)
-        return op.emitOpError("source has no simulation storage width");
-      inputs = {reg(plan, source), emitU64Constant(plan, *width)};
+      if (source.getType().isSignlessInteger(64)) {
+        inputs = {reg(plan, source)};
+      } else {
+        auto reference = dyn_cast<sim::RefType>(source.getType());
+        std::optional<uint32_t> width = simulationWidth(
+            reference ? reference.getElementType()
+                      : cast<sim::NetType>(source.getType()).getElementType());
+        if (!width)
+          return op.emitOpError("source has no simulation storage width");
+        inputs = {reg(plan, source), emitU64Constant(plan, *width)};
+      }
     }
     return emitIntrinsicRegisters(plan, TALOS_RT_INTRINSIC_V1_MONITOR_READ,
                                   inputs, {},

@@ -1,6 +1,7 @@
 //===- Sampled.cpp - Preponed sampled-value history ---------------------===//
 
 #include "ProcessContext.h"
+#include "MonitorWaits.h"
 #include "RuntimeInternal.h"
 
 #include "talos/Runtime/StableHandle.h"
@@ -638,6 +639,8 @@ extern "C" talos_rt_status talos_rt_v1_clocked_sample_update(
     if (history.count < capacity)
       ++history.count;
     history.updateTime = context->schedulerTime;
+    if (!context->monitorWaiters.empty())
+      talos_rt_notify_clocked_sample_monitors_unlocked(context, siteID);
     return TALOS_RT_OK;
   }
   TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }

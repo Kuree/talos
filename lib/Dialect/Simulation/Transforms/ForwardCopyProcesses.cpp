@@ -772,9 +772,29 @@ summarize(sim::SimFuncOp function,
     if (auto display = dyn_cast<sim::SimDisplayOp>(op)) {
       bool strength = false;
       for (Value item : display.getItems())
-        if (auto literal = item.getDefiningOp<sim::SimBytesConstantOp>())
-          strength |= literal.getValue().contains("%v") ||
-                      literal.getValue().contains("%V");
+        if (auto literal = item.getDefiningOp<sim::SimBytesConstantOp>()) {
+          StringRef fmt = literal.getValue();
+          for (size_t pos = 0; (pos = fmt.find('%', pos)) != StringRef::npos;) {
+            ++pos;
+            if (pos == fmt.size())
+              break;
+            if (fmt[pos] == '%') {
+              ++pos;
+              continue;
+            }
+            for (; pos != fmt.size(); ++pos) {
+              if (fmt[pos] == 'v' || fmt[pos] == 'V') {
+                strength = true;
+                ++pos;
+                break;
+              }
+              if (llvm::isAlpha(fmt[pos])) {
+                ++pos;
+                break;
+              }
+            }
+          }
+        }
       // The last operand of a net item is its handle.
       ArrayRef<int32_t> flags = display.getItemFlags();
       unsigned operand = 2; // after context and descriptor

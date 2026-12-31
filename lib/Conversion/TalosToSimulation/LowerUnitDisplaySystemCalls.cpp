@@ -1007,9 +1007,12 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
     // The net that %v of the operand shows the strength of, or null. A value
     // derived from a net, as by arithmetic, is no net (21.2.1.4).
     auto findNet = [&](Value scalar) -> FailureOr<Value> {
+      if ((consumingSpecifier != 'v' && consumingSpecifier != '?') ||
+          sim::getPackedWidth(scalar.getType()) != 1u)
+        return Value{};
       if (auto read = (*value).getDefiningOp<sim::SimNetReadOp>())
         return read.getNet();
-      if (!captured && (consumingSpecifier == 'v' || consumingSpecifier == '?'))
+      if (!captured)
         return lowerScalarNet(child, scalar);
       return Value{};
     };

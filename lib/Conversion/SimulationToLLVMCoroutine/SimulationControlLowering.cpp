@@ -958,12 +958,18 @@ public:
     ValueRange source = adaptor.getSource();
     std::optional<uint64_t> width = 0;
     if (Value reported = operation.getSource()) {
-      auto reference = dyn_cast<sim::RefType>(reported.getType());
-      width = nativeStateWidth(
-          reference ? reference.getElementType()
-                    : cast<sim::NetType>(reported.getType()).getElementType());
-      if (!width || source.size() != 1)
-        return rewriter.notifyMatchFailure(operation, "source is no signal");
+      if (reported.getType().isSignlessInteger(64)) {
+        if (source.size() != 1)
+          return rewriter.notifyMatchFailure(operation,
+                                             "sampled site ID must be scalar");
+      } else {
+        auto reference = dyn_cast<sim::RefType>(reported.getType());
+        width = nativeStateWidth(
+            reference ? reference.getElementType()
+                      : cast<sim::NetType>(reported.getType()).getElementType());
+        if (!width || source.size() != 1)
+          return rewriter.notifyMatchFailure(operation, "source is no signal");
+      }
     }
     Type i64 = rewriter.getI64Type();
     SmallVector<Value> arguments{

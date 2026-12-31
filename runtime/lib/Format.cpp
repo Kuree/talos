@@ -746,7 +746,8 @@ talos_rt_status formatArgument(talos_rt_context *context, std::string &output,
                                const talos_rt_arg_v1 &argument, char specifier,
                                const FormatOptions &options,
                                const talos_rt_format_env_v1 *environment,
-                               const TimeOverride &timeFormat) {
+                               const TimeOverride &timeFormat,
+                               bool dynamicFormat = false) {
   if ((argument.flags & TALOS_RT_ARG_REAL_TIME) != 0 &&
       argument.kind != TALOS_RT_ARG_REAL)
     return TALOS_RT_INVALID_ARGUMENT;
@@ -843,6 +844,9 @@ talos_rt_status formatArgument(talos_rt_context *context, std::string &output,
           context, net->handle, &strengths, net->native_state != 0);
       if (status != TALOS_RT_OK)
         return status;
+      if (dynamicFormat)
+        talos_rt_v1_monitor_read(context, TALOS_RT_MONITOR_READ_STRENGTH,
+                                 net->handle, 1);
     } else if (!net && !unknownBit(view, 0)) {
       strengths = uint16_t{1} << (valueBit(view, 0) ? 7 + 6 : 7 - 6);
     } else if (!net && valueBit(view, 0)) {
@@ -1127,7 +1131,8 @@ talos_rt_status formatSequence(talos_rt_context *context, std::string &output,
                                const talos_rt_format_env_v1 *environment,
                                const TimeOverride &timeFormat,
                                std::string &error,
-                               std::vector<std::string> *warnings = nullptr) {
+                               std::vector<std::string> *warnings = nullptr,
+                               bool dynamicFormat = false) {
   for (size_t position = 0; position < format.size();) {
     if (format[position] != '%') {
       size_t next = format.find('%', position);
@@ -1251,7 +1256,7 @@ talos_rt_status formatSequence(talos_rt_context *context, std::string &output,
     }
     talos_rt_status status =
         formatArgument(context, output, arguments[argumentIndex++], specifier,
-                       options, environment, timeFormat);
+                       options, environment, timeFormat, dynamicFormat);
     if (status != TALOS_RT_OK) {
       error = status == TALOS_RT_ARGUMENT_MISMATCH
                   ? "argument type does not match format specifier"
@@ -1341,9 +1346,11 @@ talos_rt_status buildDisplay(talos_rt_context *context, std::string &output,
         error = "format-string display item is not a valid string";
         return TALOS_RT_INVALID_ARGUMENT;
       }
+      const bool dynamicFormat = item.kind == TALOS_RT_ARG_MANAGED_STRING;
       talos_rt_status status = formatSequence(
           context, output, std::string_view(bytes, static_cast<size_t>(size)),
-          items, itemCount, index, environment, timeFormat, error, &warnings);
+          items, itemCount, index, environment, timeFormat, error, &warnings,
+          dynamicFormat);
       if (status != TALOS_RT_OK) {
         // The format of $sformat and $sformatf can be a value that the source
         // text doesn't show (IEEE 1800-2023 21.3.3).

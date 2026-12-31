@@ -1197,13 +1197,16 @@ lowerToLLVM(ModuleOp module, TargetMachine &targetMachine, StringRef triple,
                   talos::sim::SimDumpPortsControlOp>(operation);
     needsNetDriverTopology |=
         mlir::isa<talos::sim::SimNetCountDriversOp>(operation);
+    if (auto read = mlir::dyn_cast<talos::sim::SimMonitorReadOp>(operation))
+      needsNetDriverTopology |=
+          read.getKind() == talos::sim::MonitorReadKind::Strength;
     if (auto display = mlir::dyn_cast<talos::sim::SimDisplayOp>(operation))
       needsNetDriverTopology |= formattedOutputMayReadNetStrength(
           display.getItems(), display.getItemFlags(), true);
     if (auto format =
             mlir::dyn_cast<talos::sim::SimStringOutputFormatOp>(operation))
       needsNetDriverTopology |= formattedOutputMayReadNetStrength(
-          format.getItems(), format.getItemFlags(), false);
+          format.getItems(), format.getItemFlags(), true);
   });
   // The query reads raw driver contributions through the runtime. Bind the
   // generated native planes even when no force/VPI feature otherwise needs

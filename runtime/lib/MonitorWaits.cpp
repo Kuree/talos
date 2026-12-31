@@ -333,8 +333,9 @@ std::vector<uint16_t> readStrengths(talos_rt_context *context,
 // their strengths: those of the net and of its drivers. What switches pass on
 // depends on more, so the strengths behind them are compared in each time step.
 // A force, which adds a drive, makes the monitor due (setForceBits).
-bool collectStrength(talos_rt_context *context, MonitorWaiter &waiter,
-                     const MonitorRead &read) {
+talos_rt_status collectStrength(talos_rt_context *context,
+                                MonitorWaiter &waiter,
+                                const MonitorRead &read) {
   std::vector<uint64_t> &bits = waiter.strengthBits;
   const size_t first = bits.size();
   if (!forEachWord(context, read.handle, read.width,
@@ -343,22 +344,29 @@ bool collectStrength(talos_rt_context *context, MonitorWaiter &waiter,
                      for (; mask; mask &= mask - 1)
                        bits.push_back(word * 64 + __builtin_ctzll(mask));
                    }))
-    return false;
+    return TALOS_RT_INVALID_HANDLE;
   std::vector<talos_rt_net_driver_bit> drivers;
   std::vector<talos_rt_net_switch> switches;
   for (size_t index = first; index != bits.size(); ++index) {
-    if (talos_rt_design_net_drivers(context, bits[index], drivers) !=
-            TALOS_RT_OK ||
-        talos_rt_design_net_switches(context, bits[index], switches) !=
-            TALOS_RT_OK)
-      return false;
+    if (talos_rt_status status =
+            talos_rt_design_net_drivers(context, bits[index], drivers);
+        status != TALOS_RT_OK) {
+      bits.resize(first);
+      return status;
+    }
+    if (talos_rt_status status =
+            talos_rt_design_net_switches(context, bits[index], switches);
+        status != TALOS_RT_OK) {
+      bits.resize(first);
+      return status;
+    }
     waiter.comparesStrengths |= !switches.empty();
     for (const talos_rt_net_driver_bit &driver : drivers)
       waiter.strengthWords.push_back({driver.readOffset / 64,
                                       uint64_t{1} << (driver.readOffset % 64),
                                       0, 0});
   }
-  return true;
+  return TALOS_RT_OK;
 }
 
 // Collects what the arguments of the wait read, as its first observer and the
@@ -390,9 +398,10 @@ void collectWords(talos_rt_context *context, MonitorWaiter &waiter) {
   for (const MonitorRead &read : waiter.reads) {
     if (read.kind == TALOS_RT_MONITOR_READ_SIGNAL)
       collect(read.handle, read.width);
-    else if (read.kind == TALOS_RT_MONITOR_READ_STRENGTH &&
-             !collectStrength(context, waiter, read))
-      context->schedulerStatus = TALOS_RT_INVALID_HANDLE;
+    else if (read.kind == TALOS_RT_MONITOR_READ_STRENGTH)
+      if (talos_rt_status status = collectStrength(context, waiter, read);
+          status != TALOS_RT_OK)
+        context->schedulerStatus = status;
     waiter.readsTime |= read.kind == TALOS_RT_MONITOR_READ_TIME;
   }
   mergeWords(waiter.words);
@@ -416,10 +425,62 @@ void collectWords(talos_rt_context *context, MonitorWaiter &waiter) {
                   });
 }
 
+// Whether a Preponed dynamic sampled expression (IEEE 1800-2023 16.5.1)
+// updated its sample ring in this time step to a different value, so that the
+// monitor sees the new value in the next time step.
+bool clockedSampleFollows(const talos_rt_context *context, uint64_t siteID) {
+  auto found = context->clockedSampleHistories.find(siteID);
+  if (found == context->clockedSampleHistories.end())
+    return false;
+  const SampledHistoryState &history = found->second;
+  if (history.count == 0 || history.depth < 2 ||
+      history.updateTime != context->schedulerTime)
+    return false;
+  const size_t bytes = static_cast<size_t>((history.bitWidth + 7) / 8);
+  const uint64_t latest = (history.next + history.depth - 1) % history.depth;
+  const uint64_t prior = (history.next + history.depth - 2) % history.depth;
+  if (std::memcmp(history.value.data() + latest * bytes,
+                  history.value.data() + prior * bytes, bytes) != 0)
+    return true;
+  if (!history.unknown.empty() &&
+      std::memcmp(history.unknown.data() + latest * bytes,
+                  history.unknown.data() + prior * bytes, bytes) != 0)
+    return true;
+  return false;
+}
+
+// Whether a Preponed container snapshot word differs in value from its live
+// container, or std::nullopt if the word is not a snapshotted container.
+std::optional<bool> sampledContainerDiffers(talos_rt_context *context,
+                                            uint64_t sampledWord,
+                                            uint64_t currentWord) {
+  if (!context->sampledCapturePlan ||
+      context->sampledCapturePlan->containerSlots.empty())
+    return std::nullopt;
+  for (const auto &slot : context->sampledCapturePlan->containerSlots) {
+    if (!slot.snapshotObject)
+      continue;
+    if (talos_rt_managed_word_from_object(slot.snapshotObject) != sampledWord)
+      continue;
+    talos_rt_managed_word_v1 candidate = talos_rt_v1_gc_candidate_root(
+        context, currentWord, TALOS_RT_MANAGED_ROOT_KIND_CONTAINER);
+    talos_rt_object_v1 *live =
+        candidate ? talos_rt_object_from_managed_word(candidate) : nullptr;
+    if (live && talos_rt_managed_object_identity(live) == slot.liveIdentity) {
+      uint64_t epoch = 0;
+      bool hasNested = false, isEmpty = false;
+      if (talos_rt_container_snapshot_info(live, epoch, hasNested, isEmpty) &&
+          epoch == slot.liveEpoch && (!hasNested || isEmpty))
+        return false;
+    }
+    return talos_rt_v1_container_equal(live, slot.snapshotObject,
+                                       /*caseEquality=*/1) == 0;
+  }
+  return std::nullopt;
+}
+
 // Whether a sampled value that the arguments read is not that of its variable
-// now. It takes this value in the next time step (16.5.1). A container keeps
-// its handle when it changes, so its sampled value may differ after each
-// change.
+// now. It takes this value in the next time step (16.5.1).
 bool sampledValuesFollow(talos_rt_context *context, const StatePlanes &planes,
                          const MonitorWaiter &waiter) {
   bool follow = false;
@@ -427,7 +488,7 @@ bool sampledValuesFollow(talos_rt_context *context, const StatePlanes &planes,
     if (read.kind != TALOS_RT_MONITOR_READ_SAMPLED)
       continue;
     if (read.width == 0) {
-      follow |= !waiter.followsUp;
+      follow |= clockedSampleFollows(context, read.handle);
       continue;
     }
     forEachWord(
@@ -444,6 +505,12 @@ bool sampledValuesFollow(talos_rt_context *context, const StatePlanes &planes,
           if (status != TALOS_RT_OK)
             context->schedulerStatus = status;
           const StateWord current = readStateWord(context, planes, word);
+          if (width == 64 && low == 0)
+            if (auto differs = sampledContainerDiffers(context, sampled.value,
+                                                       current.value)) {
+              follow |= *differs;
+              return;
+            }
           follow |= (((current.value & mask) >> low) ^ sampled.value) != 0 ||
                     (((current.unknown & mask) >> low) ^ sampled.unknown) != 0;
         });
@@ -644,6 +711,26 @@ void talos_rt_refresh_slot_watches_unlocked(talos_rt_context *context) {
   if ((context->slotWatches.pending & kMonitorPendingRead) ||
       context->slotWatchPlane != currentPlanes(context).value)
     updateSlotWatches(context);
+}
+
+void talos_rt_notify_clocked_sample_monitors_unlocked(talos_rt_context *context,
+                                                      uint64_t siteID) {
+  if (!clockedSampleFollows(context, siteID))
+    return;
+  for (MonitorWaiter &waiter : context->monitorWaiters) {
+    if (!waiter.waiting)
+      continue;
+    const bool readsSite =
+        std::any_of(waiter.reads.begin(), waiter.reads.end(),
+                    [&](const MonitorRead &read) {
+                      return read.kind == TALOS_RT_MONITOR_READ_SAMPLED &&
+                             read.width == 0 && read.handle == siteID;
+                    });
+    if (!readsSite)
+      continue;
+    waiter.dueAfter = context->schedulerTime;
+    context->slotWatches.pending |= kMonitorPendingDue;
+  }
 }
 
 bool talos_rt_monitor_due_unlocked(talos_rt_context *context) {
