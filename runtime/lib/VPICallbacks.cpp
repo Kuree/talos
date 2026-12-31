@@ -1212,11 +1212,10 @@ talos_rt_vpi_bind_static_change_target(talos_rt_context *context, void *object,
     return TALOS_RT_INVALID_ARGUMENT;
   auto backing = source.cursor;
   uint64_t selectedOffset = source.selectionBitOffset;
-  // The function works on a copy of this argument (13.4.2), so a watch would
+  // The function works on a copy of this variable (13.4.2), so a watch would
   // miss its changes.
-  if (source.info.kind == TALOS_RT_DESIGN_RECORD_STORAGE &&
-      (source.info.capabilities & TALOS_RT_DESIGN_CAP_UNSTORED_ARGUMENT)) {
-    out->unstoredArgument = true;
+  if (isUnstoredVariable(handle->owner, source.cursor)) {
+    out->unstoredVariable = true;
     return TALOS_RT_TIER_UNAVAILABLE;
   }
   bool isNet = source.info.kind == TALOS_RT_DESIGN_RECORD_NET;
@@ -1229,6 +1228,10 @@ talos_rt_vpi_bind_static_change_target(talos_rt_context *context, void *object,
       return TALOS_RT_TIER_UNAVAILABLE;
     if (span.info.capabilities & TALOS_RT_DESIGN_CAP_FRAME_LOCAL)
       return TALOS_RT_PERMISSION_DENIED;
+    if (isUnstoredVariable(handle->owner, span.cursor)) {
+      out->unstoredVariable = true;
+      return TALOS_RT_TIER_UNAVAILABLE;
+    }
     backing = span.cursor;
     selectedOffset = span.offset;
     isNet = span.info.kind == TALOS_RT_DESIGN_RECORD_NET;
@@ -1488,15 +1491,16 @@ vpiHandle registerValueChangeCallback(VPIState *state, p_cb_data data) {
   const auto status = talos_rt_vpi_bind_static_change_target(
       state->context, data->obj, data->value->format, &target);
   if (status != TALOS_RT_OK) {
-    setError(state,
-             target.unstoredArgument
-                 ? "value change callbacks on an argument of this function or "
-                   "task are not supported"
-             : status == TALOS_RT_PERMISSION_DENIED
-                 ? "value change callbacks on automatic variables or protected "
-                   "code are not supported"
-                 : "value change callbacks are not supported for this object "
-                   "and value format");
+    setError(
+        state,
+        target.unstoredVariable
+            ? "value change callbacks on an argument or return variable of "
+              "this function or task are not supported"
+        : status == TALOS_RT_PERMISSION_DENIED
+            ? "value change callbacks on automatic variables or protected "
+              "code are not supported"
+            : "value change callbacks are not supported for this object "
+              "and value format");
     return nullptr;
   }
   const auto *execution = state->context->execution;

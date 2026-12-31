@@ -313,6 +313,21 @@ DenseSet<Operation *> getClearTerminationEntries(
   }
   return clearEntries;
 }
+/// Whether the design writes a value change dump, which reads settled canonical
+/// state with no load in the IR.
+bool dumpsState(sim::SimDesignOp design) {
+  return design
+      .walk([](Operation *op) {
+        return isa<sim::SimDumpVarsOp, sim::SimDumpAllOp, sim::SimDumpControlOp,
+                   sim::SimDumpFlushOp, sim::SimDumpPortsOp,
+                   sim::SimDumpPortsControlOp>(op)
+                   ? WalkResult::interrupt()
+                   : WalkResult::advance();
+      })
+      .wasInterrupted();
+}
+/// Remove the stores to variables of subroutines that nothing reads, and mark
+/// these variables. A dump shows the variables (IEEE 1800-2023 21.7.1.2).
 void removeDeadPrivateStores(sim::SimDesignOp design, bool vpiReadable) {
   DenseSet<uint64_t> candidates;
   // A VPI application can observe the current value of a retained variable
@@ -322,7 +337,7 @@ void removeDeadPrivateStores(sim::SimDesignOp design, bool vpiReadable) {
         !(vpiReadable && storage.getVpiTypeAttr()) &&
         isa<IntegerType, sim::LogicType>(storage.getType()))
       candidates.insert(storage.getId());
-  if (candidates.empty())
+  if (candidates.empty() || dumpsState(design))
     return;
   SmallVector<std::pair<sim::SimRefStoreOp, uint64_t>> stores;
   bool foreign = false;
@@ -367,9 +382,15 @@ void removeDeadPrivateStores(sim::SimDesignOp design, bool vpiReadable) {
   }
   if (foreign)
     return;
+  DenseSet<uint64_t> unstored;
   for (auto [store, root] : stores)
-    if (candidates.contains(root))
+    if (candidates.contains(root)) {
       store.erase();
+      unstored.insert(root);
+    }
+  for (auto storage : design.getOps<sim::SimStorageDeclOp>())
+    if (unstored.contains(storage.getId()))
+      sim::mark<sim::metadata::UnstoredVariable>(storage);
 }
 /// Whether a value of `type` can hold an object, as an array of class handles
 /// does.
@@ -382,19 +403,8 @@ static bool holdsManagedHandle(Type type) {
       .wasInterrupted();
 }
 void promotePrivateReductions(sim::SimDesignOp design) {
-  // A dump reads settled canonical state with no load in the IR, so no root is
-  // write-only or private when one exists.
-  bool dumpsState =
-      design
-          .walk([](Operation *op) {
-            return isa<sim::SimDumpVarsOp, sim::SimDumpAllOp,
-                       sim::SimDumpControlOp, sim::SimDumpFlushOp,
-                       sim::SimDumpPortsOp, sim::SimDumpPortsControlOp>(op)
-                       ? WalkResult::interrupt()
-                       : WalkResult::advance();
-          })
-          .wasInterrupted();
-  if (dumpsState)
+  // No root is write-only or private when a dump exists.
+  if (dumpsState(design))
     return;
   analysis::PrivateStorageAnalysis storage(design);
   // Immutable access inventories and dense must-definition facts precede all

@@ -1895,9 +1895,10 @@ enum {
   // Marks a VPI-profile port whose lower connection is an unselected whole
   // storage or net object. Its vpiLowConn relation is mandatory.
   TALOS_RT_DESIGN_CAP_PORT_WHOLE_SOURCE = UINT32_C(1) << 6,
-  // On a storage record the same bit marks an argument of a static subroutine
-  // that keeps its value elsewhere, so that no change can be observed.
-  TALOS_RT_DESIGN_CAP_UNSTORED_ARGUMENT = UINT32_C(1) << 6,
+  // On a storage record the same bit marks an argument or the return variable
+  // of a static subroutine that keeps the value elsewhere. Such a record can be
+  // neither read nor written.
+  TALOS_RT_DESIGN_CAP_UNSTORED_VARIABLE = UINT32_C(1) << 6,
   // On a compact static object this bit identifies a sequence or property
   // local declaration. Its values belong to individual assertion attempts.
   TALOS_RT_DESIGN_CAP_ASSERTION_LOCAL = UINT32_C(1) << 6,

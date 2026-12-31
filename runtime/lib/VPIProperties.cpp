@@ -193,6 +193,26 @@ bool vpi::rejectUnavailableVariableValue(__vpiHandle *handle) {
   return false;
 }
 
+bool vpi::isUnstoredVariable(VPIState *state,
+                             talos_rt_design_cursor_v1 cursor) {
+  talos_rt_design_info_v1 info{};
+  return talos_rt_cached_design_info(state->context, cursor, &info) ==
+             TALOS_RT_OK &&
+         info.kind == TALOS_RT_DESIGN_RECORD_STORAGE &&
+         (info.capabilities & TALOS_RT_DESIGN_CAP_UNSTORED_VARIABLE) != 0;
+}
+
+void vpi::setReadError(VPIState *state, talos_rt_design_cursor_v1 cursor,
+                       const char *message) {
+  if (isUnstoredVariable(state, cursor))
+    setError(state,
+             "the value of an argument or return variable of this function or "
+             "task is not available",
+             vpiNotice);
+  else
+    setError(state, message);
+}
+
 bool vpi::isUnresolvedTypeAlias(__vpiHandle *handle) {
   if (handle->form != VPIObjectForm::Design)
     return false;

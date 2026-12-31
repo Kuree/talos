@@ -12,9 +12,9 @@
 // exported function calls (13.4.2, 35.7, 38.36.1). HDL calls `both`, `shared`
 // and `other`, which keep no value in their arguments, so a callback on one of
 // these is refused. Such calls do not refuse a callback on `answer`.
-// CHECK: top.both.n: value change callbacks on an argument of this function or task are not supported
-// CHECK-NEXT: top.shared.s: value change callbacks on an argument of this function or task are not supported
-// CHECK-NEXT: top.other.k: value change callbacks on an argument of this function or task are not supported
+// CHECK: top.both.n: value change callbacks on an argument or return variable of this function or task are not supported
+// CHECK-NEXT: top.shared.s: value change callbacks on an argument or return variable of this function or task are not supported
+// CHECK-NEXT: top.other.k: value change callbacks on an argument or return variable of this function or task are not supported
 // CHECK-NEXT: 2 top.answer 6
 // CHECK-NEXT: 7 top.ex.n 9
 // CHECK-NEXT: 7 top.plus.s 9

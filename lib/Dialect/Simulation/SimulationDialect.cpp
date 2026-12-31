@@ -1107,7 +1107,7 @@ static const llvm::StringMap<discardable::PayloadCheck> &declarations() {
       metadata::StaticClassReceiver, metadata::EmptyRandomizeHook,
       metadata::StaticInitializer, metadata::StaticNetConstant,
       metadata::StaticSiteId, metadata::SubroutineStorage,
-      metadata::UnstoredArgument, metadata::AwaitedStorage,
+      metadata::UnstoredVariable, metadata::AwaitedStorage,
       metadata::StaticArguments, metadata::ThisArgument,
       metadata::TypeOptionItemQualifier, metadata::VirtualInterfaceCallees,
       metadata::VirtualInterfaceClockEvents,

@@ -570,6 +570,9 @@ bool readExpressionSelection(__vpiHandle *handle,
     status =
         talos_rt_read_design_slice(context, parent.cursor, step.bitOffset,
                                    step.bitWidth, value.data(), unknown.data());
+  if (status != TALOS_RT_OK && !parent.owner->errorLevel &&
+      isUnstoredVariable(parent.owner, parent.cursor))
+    setReadError(parent.owner, parent.cursor, nullptr);
   return status == TALOS_RT_OK;
 }
 
@@ -1178,7 +1181,8 @@ bool vpi::readValue(__vpiHandle *handle, const VPIValueSource &source,
     if (talos_rt_read_design_slice(
             handle->owner->context, source.cursor, source.selectionBitOffset,
             info.bit_width, value.data(), unknown.data()) != TALOS_RT_OK) {
-      setError(handle->owner, "VPI indexed design read failed");
+      setReadError(handle->owner, source.cursor,
+                   "VPI indexed design read failed");
       return false;
     }
     return true;
@@ -1187,7 +1191,7 @@ bool vpi::readValue(__vpiHandle *handle, const VPIValueSource &source,
       talos_rt_v1_design_read(handle->owner->context, source.cursor,
                               value.data(), unknown.data(), info.bit_width);
   if (status != TALOS_RT_OK) {
-    setError(handle->owner, "VPI design read failed");
+    setReadError(handle->owner, source.cursor, "VPI design read failed");
     return false;
   }
   return true;
@@ -1269,7 +1273,9 @@ bool vpi::readManagedStateWord(__vpiHandle *handle,
                  : talos_rt_v1_design_read(handle->owner->context, cursor,
                                            &word, &unknown, 64);
   if (status != TALOS_RT_OK) {
-    if (!handle->owner->errorLevel)
+    if (isUnstoredVariable(handle->owner, cursor))
+      setReadError(handle->owner, cursor, nullptr);
+    else if (!handle->owner->errorLevel)
       setError(handle->owner, "managed VPI state read failed", vpiInternal);
     return false;
   }

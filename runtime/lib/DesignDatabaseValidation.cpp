@@ -312,6 +312,13 @@ bool DatabaseValidator::checkScopeTree() {
              ? !mayOmitIntrinsic
              : internal || !recordKindSupportsVPI(kind, intrinsicKind)))
       return false;
+    // An unstored variable shares its bit with a port, and is told apart from a
+    // wrong record by having no access to its value.
+    const bool unstoredVariable =
+        kind == TALOS_RT_DESIGN_RECORD_STORAGE &&
+        (caps & (TALOS_RT_DESIGN_CAP_UNSTORED_VARIABLE |
+                 TALOS_RT_DESIGN_CAP_READ | TALOS_RT_DESIGN_CAP_WRITE)) ==
+            TALOS_RT_DESIGN_CAP_UNSTORED_VARIABLE;
     uint32_t supportedCaps =
         TALOS_RT_DESIGN_CAP_READ | TALOS_RT_DESIGN_CAP_WRITE |
         TALOS_RT_DESIGN_CAP_ITERATE | TALOS_RT_DESIGN_CAP_PORT_INPUT |
@@ -494,7 +501,9 @@ bool DatabaseValidator::checkScopeTree() {
                   (offset - database.objects) / kObjectSize + 1)
             return false;
         }
-      } else if (internal || (caps & TALOS_RT_DESIGN_CAP_READ) == 0 ||
+      } else if (internal ||
+                 ((caps & TALOS_RT_DESIGN_CAP_READ) == 0 &&
+                  !unstoredVariable) ||
                  (caps &
                   ~(TALOS_RT_DESIGN_CAP_READ | TALOS_RT_DESIGN_CAP_WRITE |
                     TALOS_RT_DESIGN_CAP_PORT_INPUT |
@@ -515,14 +524,8 @@ bool DatabaseValidator::checkScopeTree() {
       bool wholePortSource =
           (caps & TALOS_RT_DESIGN_CAP_PORT_WHOLE_SOURCE) != 0;
       bool refPort = (caps & TALOS_RT_DESIGN_CAP_PORT_REF) != 0;
-      // The same bit marks an unstored argument, whose storage always has a
-      // subroutine as its lexical owner.
-      const bool unstoredArgument =
-          kind == TALOS_RT_DESIGN_RECORD_STORAGE &&
-          (caps & TALOS_RT_DESIGN_CAP_UNSTORED_ARGUMENT) != 0 &&
-          (caps & TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR) != 0;
       if (wholePortSource && kind != TALOS_RT_DESIGN_RECORD_PORT &&
-          !unstoredArgument)
+          !unstoredVariable)
         return false;
       if (kind == TALOS_RT_DESIGN_RECORD_PORT) {
         if (portCaps == 0 ||

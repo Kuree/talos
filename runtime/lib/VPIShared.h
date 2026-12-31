@@ -1358,6 +1358,14 @@ inline bool isAssertionLocal(const talos_rt_design_info_v1 &info) {
 }
 
 bool rejectUnavailableVariableValue(__vpiHandle *handle);
+/// Whether `cursor` is an argument or the return variable of a static
+/// subroutine that keeps its value where VPI cannot see it (IEEE 1800-2023
+/// 13.4.2).
+bool isUnstoredVariable(VPIState *state, talos_rt_design_cursor_v1 cursor);
+/// Report a failed read of `cursor`, by `message` unless the variable is
+/// unstored.
+void setReadError(VPIState *state, talos_rt_design_cursor_v1 cursor,
+                  const char *message);
 
 bool isUnresolvedTypeAlias(__vpiHandle *handle);
 

@@ -251,8 +251,16 @@ TEST(GeneratedDesignDatabase, FunctionReturns) {
   s_vpi_value write{};
   write.format = vpiIntVal;
   write.value.integer = 37;
+  // The function returns its value without a store to this variable, so VPI can
+  // neither write nor read it (13.4.1, 38.15, 38.34).
+  s_vpi_error_info unstored{};
   vpi_put_value(persistent, &write, nullptr, vpiNoDelay);
-  EXPECT_EQ(integer(persistent), 37);
+  EXPECT_EQ(vpi_chk_error(&unstored), vpiNotice);
+  vpi_get_value(persistent, &write);
+  EXPECT_EQ(vpi_chk_error(&unstored), vpiNotice);
+  EXPECT_STREQ(unstored.message,
+               "the value of an argument or return variable of this function "
+               "or task is not available");
   EXPECT_EQ(vpi_get(vpiSize, voidFunction), 0);
   EXPECT_EQ(vpi_handle(vpiReturn, voidFunction), nullptr);
   s_vpi_error_info error{};

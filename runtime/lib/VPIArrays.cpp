@@ -463,7 +463,8 @@ vpi_get_value_array(vpiHandle opaque, p_vpi_arrayvalue destination,
   if (talos_rt_read_design_slice(state->context, source->cursor,
                                  firstElement.selectionBitOffset, readWidth,
                                  value.data(), unknown.data()) != TALOS_RT_OK) {
-    failArrayValueQuery(state, destination, "VPI array design read failed");
+    clearArrayValuePointer(destination);
+    setReadError(state, source->cursor, "VPI array design read failed");
     return;
   }
 

@@ -357,6 +357,12 @@ void vpi::reportWriteFailure(VPIState *state,
              "writes to a net in a switch network, with a delay or with "
              "charge storage are not supported",
              vpiNotice);
+  else if (root.kind == TALOS_RT_DESIGN_RECORD_STORAGE &&
+           (root.capabilities & TALOS_RT_DESIGN_CAP_UNSTORED_VARIABLE) != 0)
+    setError(state,
+             "an argument or return variable of this function or task cannot "
+             "be written",
+             vpiNotice);
   else
     setError(state, "VPI write failed");
 }
@@ -1526,6 +1532,11 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_put_value(vpiHandle opaque,
                vpiNotice);
       return nullptr;
     }
+  }
+  if (info.capabilities & TALOS_RT_DESIGN_CAP_UNSTORED_VARIABLE &&
+      info.kind == TALOS_RT_DESIGN_RECORD_STORAGE) {
+    reportWriteFailure(handle->owner, info, TALOS_RT_PERMISSION_DENIED);
+    return nullptr;
   }
   if (writtenType == vpiStringVar) {
     if ((classMember && !member.isStatic) ||

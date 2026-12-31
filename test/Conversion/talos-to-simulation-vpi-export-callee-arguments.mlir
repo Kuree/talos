@@ -7,12 +7,14 @@
 // initial r = both(3);
 // VPI can watch the static arguments of the functions that only a call from C
 // can run: each call stores them (IEEE 1800-2023 13.4.2, 35.7, 38.36.1). HDL
-// calls the other two, so their arguments have no store and are marked.
+// calls the other two, so their arguments have no store and are marked, as is
+// each return value.
 
 // CHECK-DAG: simulation.storage.decl [[S:[0-9]+]] {{.*}} hierarchy "top.plus.s" {{.*}}simulation.subroutine_storage}
 // CHECK-DAG: simulation.storage.decl [[N:[0-9]+]] {{.*}} hierarchy "top.ex.n" {{.*}}simulation.subroutine_storage}
-// CHECK-DAG: simulation.storage.decl {{.*}} hierarchy "top.shared.k" {{.*}}simulation.unstored_argument
-// CHECK-DAG: simulation.storage.decl {{.*}} hierarchy "top.both.m" {{.*}}simulation.unstored_argument
+// CHECK-DAG: simulation.storage.decl {{.*}} hierarchy "top.shared.k" {{.*}}simulation.unstored_variable
+// CHECK-DAG: simulation.storage.decl {{.*}} hierarchy "top.both.m" {{.*}}simulation.unstored_variable
+// CHECK-DAG: simulation.storage.decl {{.*}} hierarchy "top.shared.shared" {{.*}}simulation.unstored_variable
 
 // CHECK: simulation.func private @unit_0(%{{[^ ]+}}: !simulation.context {{.*}}, %[[ARG:[^ :]+]]: i32
 // CHECK: %[[VS:.+]] = simulation.context.storage %{{.+}}{{\[}}[[S]]]

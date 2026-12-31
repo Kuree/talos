@@ -510,9 +510,10 @@ void DesignPreparation::materializeCodeUnits() {
   // can still supply default arguments to derived constructors later in this
   // loop.
   llvm::DenseMap<Operation *, unsigned> sourceUseCounts;
-  // The descriptors of the static arguments whose subroutines do not store to
-  // them. VPI refuses to watch these (38.36.1).
-  llvm::DenseSet<uint64_t> unstoredArguments;
+  // The descriptors of the static arguments and return variables that their
+  // subroutines do not store to. VPI refuses to read or watch these (38.15,
+  // 38.36.1), and dumps leave them out.
+  llvm::DenseSet<uint64_t> unstoredVariables;
   llvm::SmallPtrSet<Operation *, 32> unitSources;
   llvm::SmallPtrSet<Operation *, 32> sourcesWithNestedUnits;
   // Definition references may use the frontend's flat elaborated spelling.
@@ -905,16 +906,22 @@ void DesignPreparation::materializeCodeUnits() {
         argAttrs = std::move(reorderedAttrs);
         bindings = std::move(formalBindings);
       }
-      if (preserveVPIMethodBindings)
-        for (Operation *formal : formals) {
-          auto storage = descriptors.find(getHierarchyName(formal));
-          if (isStaticFormal(formal) && storage != descriptors.end() &&
-              llvm::none_of(bindings, [&](Attribute binding) {
-                auto stored = dyn_cast<sim::DescriptorBindingAttr>(binding);
-                return stored && stored.getDescriptor() == storage->second.id;
-              }))
-            unstoredArguments.insert(storage->second.id);
-        }
+      auto checkStored = [&](StringRef path) {
+        auto storage = descriptors.find(path);
+        if (storage != descriptors.end() &&
+            llvm::none_of(bindings, [&](Attribute binding) {
+              auto stored = dyn_cast<sim::DescriptorBindingAttr>(binding);
+              return stored && stored.getDescriptor() == storage->second.id;
+            }))
+          unstoredVariables.insert(storage->second.id);
+      };
+      for (Operation *formal : formals)
+        if (isStaticFormal(formal))
+          checkStored(getHierarchyName(formal));
+      if (subroutine.getDefaultLifetime() ==
+          semantic::SVVariableLifetime::Static)
+        if (std::optional<StringRef> path = subroutine.getReturnVariablePath())
+          checkStored(*path);
     }
 
     if (invalid)
@@ -2007,10 +2014,10 @@ void DesignPreparation::materializeCodeUnits() {
                                ValueRange{});
     }
   }
-  if (!unstoredArguments.empty())
+  if (!unstoredVariables.empty())
     for (auto storage : design.getOps<sim::SimStorageDeclOp>())
-      if (unstoredArguments.contains(storage.getId()))
-        sim::mark<sim::metadata::UnstoredArgument>(storage);
+      if (unstoredVariables.contains(storage.getId()))
+        sim::mark<sim::metadata::UnstoredVariable>(storage);
 }
 
 } // namespace talos::simlowering
