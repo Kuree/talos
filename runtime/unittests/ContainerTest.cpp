@@ -4313,4 +4313,40 @@ TEST_F(ManagedValueTest, AssocTryReadTellsWhatSuppliedTheValue) {
   EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &root), TALOS_RT_OK);
 }
 
+// IEEE 1800-2023 7.8.7, 13.5.2: storing an empty array in an element that has
+// none allocated puts it there, so that a reference inside it has an owner.
+TEST_F(ManagedValueTest, StoringAnEmptyArrayAllocatesIt) {
+  talos_rt_object_v1 *objects[3] = {};
+  auto &[empty, map, rows] = objects;
+  talos_rt_gc_root_v1 roots[3]{};
+  for (unsigned i = 0; i != 3; ++i)
+    ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &roots[i], &objects[i]),
+              TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_queue_create(lane, &wordElement, UINT64_MAX, &empty),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_assoc_create(lane, &containerElement,
+                                     TALOS_RT_ASSOC_KEY_UNSIGNED, 4, &map),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_dynamic_array_create(lane, &containerElement, 1, &rows),
+            TALOS_RT_OK);
+  talos_rt_assoc_key_v1 key{TALOS_RT_ASSOC_KEY_UNSIGNED, 0, 4, {5}, {0}, 0};
+  talos_rt_managed_word_v1 none = 0,
+                           word = talos_rt_managed_word_from_object(empty);
+  ASSERT_EQ(talos_rt_v1_assoc_write(lane, map, &key, &none, nullptr),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_assoc_write(lane, map, &key, &word, nullptr),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_container_write(lane, rows, 0, &word, nullptr),
+            TALOS_RT_OK);
+  talos_rt_managed_word_v1 entry = 0, row = 0;
+  uint32_t present = 0;
+  ASSERT_EQ(talos_rt_v1_assoc_read(map, &key, &entry, nullptr, &present),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_container_read(rows, 0, &row, nullptr), TALOS_RT_OK);
+  EXPECT_NE(entry, 0u);
+  EXPECT_NE(row, 0u);
+  for (unsigned i = 3; i-- != 0;)
+    EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &roots[i]), TALOS_RT_OK);
+}
+
 } // namespace

@@ -4698,6 +4698,38 @@ bool storedValuesEqual(const talos_rt_element_type_v1 *element,
   return !valueHasNaN(element, left, realPlan);
 }
 
+// Whether `value` allocates a container that `stored`, an equal value, has not
+// allocated. An empty array equals an unallocated one, but a reference to an
+// element inside it needs the array (IEEE 1800-2023 7.8.7, 13.5.2).
+bool allocatesContainer(const talos_rt_trace_layout_v1 *layout,
+                        const uint8_t *stored, const uint8_t *value) {
+  if (!layout)
+    return false;
+  for (uint64_t index = 0; index != layout->entry_count; ++index) {
+    const talos_rt_trace_entry_v1 &entry = layout->entries[index];
+    bool embedded = entry.kind == TALOS_RT_TRACE_EMBEDDED;
+    if (embedded ? !entry.child_layout
+                 : entry.kind != TALOS_RT_TRACE_STRONG ||
+                       entry.slot_kind != TALOS_RT_MANAGED_SLOT_CONTAINER)
+      continue;
+    for (uint64_t item = 0; item != entry.count; ++item) {
+      uint64_t offset = entry.offset + item * entry.stride;
+      if (embedded) {
+        if (allocatesContainer(entry.child_layout, stored + offset,
+                               value + offset))
+          return true;
+        continue;
+      }
+      talos_rt_managed_word_v1 storedWord, valueWord;
+      std::memcpy(&storedWord, stored + offset, sizeof(storedWord));
+      std::memcpy(&valueWord, value + offset, sizeof(valueWord));
+      if (!storedWord && valueWord)
+        return true;
+    }
+  }
+  return false;
+}
+
 talos_rt_status cloneAssocContainer(talos_rt_gc_lane_v1 *lane,
                                     talos_rt_object_v1 *container,
                                     const ContainerHeader &initial,
@@ -7052,15 +7084,19 @@ static talos_rt_status writeContainerElement(talos_rt_gc_lane_v1 *lane,
   // The element was copied with new containers and strings: compare it with
   // the one stored by value.
   std::vector<uint8_t> previous;
+  bool allocates = false;
   if (!append) {
     status = withContainerHeader(container, [&](ContainerHeader &header) {
       return readSequentialSlot(header, uint64_t(index), previous);
     });
     if (status != TALOS_RT_OK)
       return status;
-    if (!previous.empty() && !storedValuesEqual(needsPreparation,
-                                                previous.data(),
-                                                prepared.data(), 0))
+    bool equal = !previous.empty() &&
+                 storedValuesEqual(needsPreparation, previous.data(),
+                                   prepared.data(), 0);
+    allocates = equal && allocatesContainer(needsPreparation->trace,
+                                            previous.data(), prepared.data());
+    if (!equal || allocates)
       previous.clear();
   }
   bool changed = false;
@@ -7069,6 +7105,8 @@ static talos_rt_status writeContainerElement(talos_rt_gc_lane_v1 *lane,
                                prepared.data(), changed,
                                previous.empty() ? nullptr : previous.data());
   });
+  // An allocation alone leaves the value as it was.
+  changed &= !allocates;
   outChanged = status == TALOS_RT_OK && changed;
   return changed ? finishQueueMutation(container, mailbox, status) : status;
 }
@@ -8408,6 +8446,7 @@ static talos_rt_status writeAssocElement(talos_rt_gc_lane_v1 *lane,
   // The value was copied with new containers and strings: compare it with
   // the one stored at this index by value.
   std::vector<uint8_t> previous;
+  bool allocates = false;
   if (snapshot.element->trace) {
     struct Read {
       const NormalizedAssocKey *key;
@@ -8445,9 +8484,12 @@ static talos_rt_status writeAssocElement(talos_rt_gc_lane_v1 *lane,
         &read);
     if (status != TALOS_RT_OK)
       return status;
-    if (!previous.empty() && !storedValuesEqual(snapshot.element,
-                                                previous.data(),
-                                                prepared.data(), 0))
+    bool equal = !previous.empty() &&
+                 storedValuesEqual(snapshot.element, previous.data(),
+                                   prepared.data(), 0);
+    allocates = equal && allocatesContainer(snapshot.element->trace,
+                                            previous.data(), prepared.data());
+    if (!equal || allocates)
       previous.clear();
   }
   struct Write {
@@ -8555,6 +8597,8 @@ static talos_rt_status writeAssocElement(talos_rt_gc_lane_v1 *lane,
       },
       &write);
   // Storing the value an index already holds wakes no watcher (9.4.2).
+  // An allocation alone leaves the value as it was.
+  write.changed &= !allocates;
   outChanged = status == TALOS_RT_OK && write.changed;
   return write.changed ? finishContainerMutation(array, status) : status;
 }
