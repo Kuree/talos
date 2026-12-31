@@ -1,5 +1,5 @@
-// RUN: talos-opt %s --split-input-file '--lower-talos-to-sim=opt-level=0' 2>&1 | FileCheck %s --implicit-check-not=warning:
-// RUN: talos-opt %s --split-input-file '--lower-talos-to-sim=opt-level=0 vpi=full' 2>&1 | FileCheck %s --check-prefix=VPIFULL
+// RUN: talos-opt %s --split-input-file '--lower-talos-to-sim=opt-level=0' --verify-diagnostics | FileCheck %s
+// RUN: talos-opt %s --split-input-file '--lower-talos-to-sim=opt-level=0 vpi=full' -o /dev/null 2>&1 | FileCheck %s --check-prefix=VPIFULL
 
 // Design-level z-source rule (HighZMasks, IEEE 1800-2023 6.3.1, 28.7, 28.12,
 // 28.16): opaque 4-state drivers onto pulled nets warn only if the design has
@@ -10,8 +10,7 @@
 // 2-state $value$plusargs/$readmemh/$sscanf/$fread, undriven 2-state wire,
 // fully driven 4-state unpacked array -> zero warnings; warns under vpi=full.
 // CHECK-LABEL: simulation.design
-// CHECK-NOT: warning:
-// VPIFULL: warning: with --two-state, a z from 't.v' drives this pulled net to 0
+// VPIFULL: z-sources.mlir:[[#@LINE+19]]:{{[0-9]+}}: warning: with --two-state, a z from 't.v' drives this pulled net to 0
 !l1 = !talos.integral<1, false, false, 0 : 0, logic>
 !b1 = !talos.integral<1, false, false, 0 : 0, bit>
 !i32 = !talos.integral<32, true, false, 31 : 0, int>
@@ -91,7 +90,6 @@ module attributes {native.two_state} {
 // -----
 
 // 2. Form 1: ? literal outside case items/patterns -> warns.
-// CHECK: warning: with --two-state, a z from 't.v' drives this pulled net to 0
 // CHECK-LABEL: simulation.design
 !l1 = !talos.integral<1, false, false, 0 : 0, logic>
 module attributes {native.two_state} {
@@ -100,6 +98,7 @@ module attributes {native.two_state} {
       talos.sv.symbol.instance_body @b <{hierarchical_name = "t", node_id = 2 : i64}> {
         talos.sv.symbol.variable @v <{hierarchical_name = "t.v", lifetime = 1 : i32, node_id = 3 : i64, semantic_type = !l1}> {}
         talos.sv.symbol.variable @q <{hierarchical_name = "t.q", lifetime = 1 : i32, node_id = 4 : i64, semantic_type = !l1}> { talos.sv.expression.integer_literal <{constant_value = "1'b0", node_id = 5 : i64, semantic_type = !l1}> attributes {two_state_pattern = "1'b?"} {} }
+        // expected-warning @below {{with --two-state, a z from 't.v' drives this pulled net to 0}}
         talos.sv.symbol.net @t1 <{hierarchical_name = "t.t1", is_implicit = false, net_kind = 8 : i32, node_id = 6 : i64, semantic_type = !l1}> { talos.sv.expression.named_value <{node_id = 7 : i64, referenced_path = "t.v", referenced_symbol = @v, semantic_type = !l1}> {} }
       }
     }
@@ -109,7 +108,6 @@ module attributes {native.two_state} {
 // -----
 
 // 3. Form 2a: gate that can release (bufif1 with variable control) -> warns.
-// CHECK: warning: with --two-state, a z from 't.v' drives this pulled net to 0
 // CHECK-LABEL: simulation.design
 !l1 = !talos.integral<1, false, false, 0 : 0, logic>
 !b1 = !talos.integral<1, false, false, 0 : 0, bit>
@@ -120,6 +118,7 @@ module attributes {native.two_state} {
         talos.sv.symbol.variable @en <{hierarchical_name = "t.en", lifetime = 1 : i32, node_id = 3 : i64, semantic_type = !b1}> {}
         talos.sv.symbol.variable @v <{hierarchical_name = "t.v", lifetime = 1 : i32, node_id = 4 : i64, semantic_type = !l1}> {}
         talos.sv.symbol.net @w <{hierarchical_name = "t.w", is_implicit = false, net_kind = 1 : i32, node_id = 5 : i64, semantic_type = !l1}> {}
+        // expected-warning @below {{with --two-state, a z from 't.v' drives this pulled net to 0}}
         talos.sv.symbol.net @t1 <{hierarchical_name = "t.t1", is_implicit = false, net_kind = 8 : i32, node_id = 6 : i64, semantic_type = !l1}> { talos.sv.expression.named_value <{node_id = 7 : i64, referenced_path = "t.v", referenced_symbol = @v, semantic_type = !l1}> {} }
         talos.sv.symbol.primitive_instance @g <{hierarchical_name = "t.g", node_id = 8 : i64}> attributes {primitive_name = "bufif1"} {
           talos.sv.expression.assignment <{assignment_kind = 0 : i32, node_id = 9 : i64, semantic_type = !l1}> { talos.sv.expression.named_value <{node_id = 10 : i64, referenced_path = "t.w", referenced_symbol = @w, semantic_type = !l1}> {} talos.sv.expression.empty_argument <{node_id = 11 : i64, semantic_type = !l1}> {} }
@@ -134,7 +133,6 @@ module attributes {native.two_state} {
 // -----
 
 // 4. Form 2b: switch that can release (tranif1 with variable control) -> warns.
-// CHECK: warning: with --two-state, a z from 't.v' drives this pulled net to 0
 // CHECK-LABEL: simulation.design
 !l1 = !talos.integral<1, false, false, 0 : 0, logic>
 !b1 = !talos.integral<1, false, false, 0 : 0, bit>
@@ -146,6 +144,7 @@ module attributes {native.two_state} {
         talos.sv.symbol.variable @v <{hierarchical_name = "t.v", lifetime = 1 : i32, node_id = 4 : i64, semantic_type = !l1}> {}
         talos.sv.symbol.net @a <{hierarchical_name = "t.a", is_implicit = false, net_kind = 1 : i32, node_id = 5 : i64, semantic_type = !l1}> { talos.sv.expression.integer_literal <{constant_value = "1'b0", node_id = 6 : i64, semantic_type = !l1}> {} }
         talos.sv.symbol.net @bn <{hierarchical_name = "t.b", is_implicit = false, net_kind = 1 : i32, node_id = 7 : i64, semantic_type = !l1}> { talos.sv.expression.integer_literal <{constant_value = "1'b1", node_id = 8 : i64, semantic_type = !l1}> {} }
+        // expected-warning @below {{with --two-state, a z from 't.v' drives this pulled net to 0}}
         talos.sv.symbol.net @t1 <{hierarchical_name = "t.t1", is_implicit = false, net_kind = 8 : i32, node_id = 9 : i64, semantic_type = !l1}> { talos.sv.expression.named_value <{node_id = 10 : i64, referenced_path = "t.v", referenced_symbol = @v, semantic_type = !l1}> {} }
         talos.sv.symbol.primitive_instance @sw <{hierarchical_name = "t.sw", node_id = 11 : i64}> attributes {primitive_name = "tranif1"} {
           talos.sv.expression.assignment <{assignment_kind = 0 : i32, node_id = 12 : i64, semantic_type = !l1}> { talos.sv.expression.named_value <{node_id = 13 : i64, referenced_path = "t.a", referenced_symbol = @a, semantic_type = !l1}> {} talos.sv.expression.empty_argument <{node_id = 14 : i64, semantic_type = !l1}> {} }
@@ -160,7 +159,6 @@ module attributes {native.two_state} {
 // -----
 
 // 5. Form 2c: highz0 drive strength -> warns.
-// CHECK: warning: with --two-state, a z from 't.v' drives this pulled net to 0
 // CHECK-LABEL: simulation.design
 !l1 = !talos.integral<1, false, false, 0 : 0, logic>
 module attributes {native.two_state} {
@@ -169,6 +167,7 @@ module attributes {native.two_state} {
       talos.sv.symbol.instance_body @b <{hierarchical_name = "t", node_id = 2 : i64}> {
         talos.sv.symbol.variable @v <{hierarchical_name = "t.v", lifetime = 1 : i32, node_id = 3 : i64, semantic_type = !l1}> {}
         talos.sv.symbol.net @w <{drive_strength0 = 4 : i32, drive_strength1 = 1 : i32, hierarchical_name = "t.w", is_implicit = false, net_kind = 1 : i32, node_id = 4 : i64, semantic_type = !l1}> { talos.sv.expression.integer_literal <{constant_value = "1'b0", node_id = 5 : i64, semantic_type = !l1}> {} }
+        // expected-warning @below {{with --two-state, a z from 't.v' drives this pulled net to 0}}
         talos.sv.symbol.net @t1 <{hierarchical_name = "t.t1", is_implicit = false, net_kind = 8 : i32, node_id = 6 : i64, semantic_type = !l1}> { talos.sv.expression.named_value <{node_id = 7 : i64, referenced_path = "t.v", referenced_symbol = @v, semantic_type = !l1}> {} }
       }
     }
@@ -178,7 +177,6 @@ module attributes {native.two_state} {
 // -----
 
 // 6. Form 3: partly driven 4-state unpacked array net -> warns.
-// CHECK: warning: with --two-state, a z from 't.v' drives this pulled net to 0
 // CHECK-LABEL: simulation.design
 !l1 = !talos.integral<1, false, false, 0 : 0, logic>
 !i32 = !talos.integral<32, true, false, 31 : 0, int>
@@ -190,6 +188,7 @@ module attributes {native.two_state} {
       talos.sv.symbol.instance_body @b <{hierarchical_name = "t", node_id = 2 : i64}> {
         talos.sv.symbol.variable @v <{hierarchical_name = "t.v", lifetime = 1 : i32, node_id = 3 : i64, semantic_type = !l4}> {}
         talos.sv.symbol.net @ua <{hierarchical_name = "t.ua", is_implicit = false, net_kind = 1 : i32, node_id = 4 : i64, semantic_type = !u4}> {}
+        // expected-warning @below {{with --two-state, a z from 't.v' drives this pulled net to 0}}
         talos.sv.symbol.net @t1 <{hierarchical_name = "t.t1", is_implicit = false, net_kind = 8 : i32, node_id = 5 : i64, semantic_type = !l4}> { talos.sv.expression.named_value <{node_id = 6 : i64, referenced_path = "t.v", referenced_symbol = @v, semantic_type = !l4}> {} }
         talos.sv.symbol.continuous_assign @ua0 <{hierarchical_name = "t", node_id = 7 : i64}> {
           talos.sv.expression.assignment <{assignment_kind = 0 : i32, node_id = 8 : i64, semantic_type = !l4}> { talos.sv.expression.element_select <{node_id = 9 : i64, semantic_type = !l4}> { talos.sv.expression.named_value <{node_id = 10 : i64, referenced_path = "t.ua", referenced_symbol = @ua, semantic_type = !u4}> {} talos.sv.expression.integer_literal <{constant_value = "0", node_id = 11 : i64, semantic_type = !i32}> {} } talos.sv.expression.integer_literal <{constant_value = "4'b0101", node_id = 12 : i64, semantic_type = !l4}> {} }
@@ -202,7 +201,6 @@ module attributes {native.two_state} {
 // -----
 
 // 7. Form 4: resolution function with z -> warns.
-// CHECK: warning: with --two-state, a z from 't.s' drives this pulled net to 0
 // CHECK-LABEL: simulation.design
 !l1 = !talos.integral<1, false, false, 0 : 0, logic>
 !b1 = !talos.integral<1, false, false, 0 : 0, bit>
@@ -218,6 +216,7 @@ module attributes {native.two_state} {
         talos.sv.type.net_type @ntz <{data_type = !l1, hierarchical_name = "t.ntz", is_builtin = false, name = "ntz", net_kind = 14 : i32, node_id = 8 : i64, resolution_function_path = "t.resz", resolution_function_symbol = @r::@t::@b::@resz, semantic_type = !l1}> {}
         talos.sv.symbol.variable @en <{hierarchical_name = "t.en", lifetime = 1 : i32, node_id = 9 : i64, semantic_type = !b1}> {}
         talos.sv.symbol.net @s <{hierarchical_name = "t.s", is_implicit = false, net_kind = 14 : i32, nettype_path = "t.ntz", nettype_symbol = @r::@t::@b::@ntz, node_id = 10 : i64, resolution_function_path = "t.resz", resolution_function_symbol = @r::@t::@b::@resz, semantic_type = !l1}> { talos.sv.expression.conversion <{node_id = 11 : i64, semantic_type = !l1}> { talos.sv.expression.named_value <{node_id = 12 : i64, referenced_path = "t.en", referenced_symbol = @en, semantic_type = !b1}> {} } }
+        // expected-warning @below {{with --two-state, a z from 't.s' drives this pulled net to 0}}
         talos.sv.symbol.net @t1 <{hierarchical_name = "t.t1", is_implicit = false, net_kind = 8 : i32, node_id = 13 : i64, semantic_type = !l1}> { talos.sv.expression.named_value <{node_id = 14 : i64, referenced_path = "t.s", referenced_symbol = @s, semantic_type = !l1}> {} }
       }
     }
@@ -227,7 +226,6 @@ module attributes {native.two_state} {
 // -----
 
 // 8. Form 5a: DPI import returning 4-state logic -> warns.
-// CHECK: warning: with --two-state, a z from 't.v' drives this pulled net to 0
 // CHECK-LABEL: simulation.design
 !l1 = !talos.integral<1, false, false, 0 : 0, logic>
 module attributes {native.two_state} {
@@ -236,6 +234,7 @@ module attributes {native.two_state} {
       talos.sv.symbol.instance_body @b <{hierarchical_name = "t", node_id = 2 : i64}> {
         talos.sv.symbol.subroutine @dpi4 <{dpi_c_identifier = "dpi4", hierarchical_name = "t.dpi4", is_dpi_import, name = "dpi4", node_id = 3 : i64, semantic_type = !talos.subroutine<() -> !l1, false>, subroutine_kind = 0 : i32}> {}
         talos.sv.symbol.variable @v <{hierarchical_name = "t.v", lifetime = 1 : i32, node_id = 4 : i64, semantic_type = !l1}> {}
+        // expected-warning @below {{with --two-state, a z from 't.v' drives this pulled net to 0}}
         talos.sv.symbol.net @t1 <{hierarchical_name = "t.t1", is_implicit = false, net_kind = 8 : i32, node_id = 5 : i64, semantic_type = !l1}> { talos.sv.expression.named_value <{node_id = 6 : i64, referenced_path = "t.v", referenced_symbol = @v, semantic_type = !l1}> {} }
       }
     }
@@ -245,7 +244,6 @@ module attributes {native.two_state} {
 // -----
 
 // 9. Form 5b: DPI import with output 4-state argument -> warns.
-// CHECK: warning: with --two-state, a z from 't.v' drives this pulled net to 0
 // CHECK-LABEL: simulation.design
 !l1 = !talos.integral<1, false, false, 0 : 0, logic>
 module attributes {native.two_state} {
@@ -256,6 +254,7 @@ module attributes {native.two_state} {
           talos.sv.symbol.formal_argument @x <{direction = 1 : i32, node_id = 4 : i64, semantic_type = !l1}> {}
         }
         talos.sv.symbol.variable @v <{hierarchical_name = "t.v", lifetime = 1 : i32, node_id = 5 : i64, semantic_type = !l1}> {}
+        // expected-warning @below {{with --two-state, a z from 't.v' drives this pulled net to 0}}
         talos.sv.symbol.net @t1 <{hierarchical_name = "t.t1", is_implicit = false, net_kind = 8 : i32, node_id = 6 : i64, semantic_type = !l1}> { talos.sv.expression.named_value <{node_id = 7 : i64, referenced_path = "t.v", referenced_symbol = @v, semantic_type = !l1}> {} }
       }
     }
@@ -265,7 +264,6 @@ module attributes {native.two_state} {
 // -----
 
 // 10. Form 5c: DPI export with input 4-state argument -> warns.
-// CHECK: warning: with --two-state, a z from 't.v' drives this pulled net to 0
 // CHECK-LABEL: simulation.design
 !l1 = !talos.integral<1, false, false, 0 : 0, logic>
 module attributes {native.two_state} {
@@ -277,6 +275,7 @@ module attributes {native.two_state} {
           talos.sv.symbol.formal_argument @x <{direction = 0 : i32, hierarchical_name = "t.dpi_exp.x", lifetime = 1 : i32, node_id = 5 : i64, semantic_type = !l1}> {}
         }
         talos.sv.symbol.variable @v <{hierarchical_name = "t.v", lifetime = 1 : i32, node_id = 6 : i64, semantic_type = !l1}> {}
+        // expected-warning @below {{with --two-state, a z from 't.v' drives this pulled net to 0}}
         talos.sv.symbol.net @t1 <{hierarchical_name = "t.t1", is_implicit = false, net_kind = 8 : i32, node_id = 7 : i64, semantic_type = !l1}> { talos.sv.expression.named_value <{node_id = 8 : i64, referenced_path = "t.v", referenced_symbol = @v, semantic_type = !l1}> {} }
       }
     }
@@ -286,7 +285,6 @@ module attributes {native.two_state} {
 // -----
 
 // 11. Form 6a: $readmemh into 4-state array -> warns.
-// CHECK: warning: with --two-state, a z from 't.v' drives this pulled net to 0
 // CHECK-LABEL: simulation.design
 !l1 = !talos.integral<1, false, false, 0 : 0, logic>
 !b1 = !talos.integral<1, false, false, 0 : 0, bit>
@@ -299,6 +297,7 @@ module attributes {native.two_state} {
       talos.sv.symbol.instance_body @b <{hierarchical_name = "t", node_id = 2 : i64}> {
         talos.sv.symbol.variable @v <{hierarchical_name = "t.v", lifetime = 1 : i32, node_id = 3 : i64, semantic_type = !l4}> {}
         talos.sv.symbol.variable @m <{hierarchical_name = "t.m", lifetime = 1 : i32, node_id = 4 : i64, semantic_type = !u4}> {}
+        // expected-warning @below {{with --two-state, a z from 't.v' drives this pulled net to 0}}
         talos.sv.symbol.net @t1 <{hierarchical_name = "t.t1", is_implicit = false, net_kind = 8 : i32, node_id = 5 : i64, semantic_type = !l4}> { talos.sv.expression.named_value <{node_id = 6 : i64, referenced_path = "t.v", referenced_symbol = @v, semantic_type = !l4}> {} }
         talos.sv.symbol.procedural_block @init <{hierarchical_name = "t", node_id = 7 : i64, procedure_kind = 0 : i32}> {
           talos.sv.statement.expression_statement <{node_id = 8 : i64}> { talos.sv.expression.call <{argument_count = 2 : i64, callee_name = "$readmemh", constraint_restrictions = [], has_inline_constraints = false, has_iterator_expression = false, has_output_arguments = true, has_this_class = false, is_super_class = false, is_system_call = true, node_id = 9 : i64, semantic_type = !talos.void, subroutine_kind = 1 : i32}> { talos.sv.expression.string_literal <{constant_value = "f", node_id = 10 : i64, semantic_type = !s1}> {} talos.sv.expression.named_value <{node_id = 11 : i64, referenced_path = "t.m", referenced_symbol = @m, semantic_type = !u4}> {} } }
@@ -311,7 +310,6 @@ module attributes {native.two_state} {
 // -----
 
 // 12. Form 6b: $value$plusargs into 4-state logic -> warns.
-// CHECK: warning: with --two-state, a z from 't.v' drives this pulled net to 0
 // CHECK-LABEL: simulation.design
 !l1 = !talos.integral<1, false, false, 0 : 0, logic>
 !b1 = !talos.integral<1, false, false, 0 : 0, bit>
@@ -322,6 +320,7 @@ module attributes {native.two_state} {
     talos.sv.symbol.instance @t <{node_id = 1 : i64}> {
       talos.sv.symbol.instance_body @b <{hierarchical_name = "t", node_id = 2 : i64}> {
         talos.sv.symbol.variable @v <{hierarchical_name = "t.v", lifetime = 1 : i32, node_id = 3 : i64, semantic_type = !l1}> {}
+        // expected-warning @below {{with --two-state, a z from 't.v' drives this pulled net to 0}}
         talos.sv.symbol.net @t1 <{hierarchical_name = "t.t1", is_implicit = false, net_kind = 8 : i32, node_id = 4 : i64, semantic_type = !l1}> { talos.sv.expression.named_value <{node_id = 5 : i64, referenced_path = "t.v", referenced_symbol = @v, semantic_type = !l1}> {} }
         talos.sv.symbol.procedural_block @init <{hierarchical_name = "t", node_id = 6 : i64, procedure_kind = 0 : i32}> {
           talos.sv.statement.expression_statement <{node_id = 7 : i64}> { talos.sv.expression.call <{argument_count = 2 : i64, callee_name = "$value$plusargs", constraint_restrictions = [], has_inline_constraints = false, has_iterator_expression = false, has_output_arguments = true, has_this_class = false, is_super_class = false, is_system_call = true, is_void_casted, node_id = 8 : i64, semantic_type = !i32, subroutine_kind = 0 : i32}> { talos.sv.expression.string_literal <{constant_value = "v=%b", node_id = 9 : i64, semantic_type = !s4}> {} talos.sv.expression.named_value <{node_id = 10 : i64, referenced_path = "t.v", referenced_symbol = @v, semantic_type = !l1}> {} } }
@@ -334,7 +333,6 @@ module attributes {native.two_state} {
 // -----
 
 // 13. Form 6c: $sscanf into 4-state logic -> warns.
-// CHECK: warning: with --two-state, a z from 't.v' drives this pulled net to 0
 // CHECK-LABEL: simulation.design
 !l1 = !talos.integral<1, false, false, 0 : 0, logic>
 !b1 = !talos.integral<1, false, false, 0 : 0, bit>
@@ -345,6 +343,7 @@ module attributes {native.two_state} {
     talos.sv.symbol.instance @t <{node_id = 1 : i64}> {
       talos.sv.symbol.instance_body @b <{hierarchical_name = "t", node_id = 2 : i64}> {
         talos.sv.symbol.variable @v <{hierarchical_name = "t.v", lifetime = 1 : i32, node_id = 3 : i64, semantic_type = !l1}> {}
+        // expected-warning @below {{with --two-state, a z from 't.v' drives this pulled net to 0}}
         talos.sv.symbol.net @t1 <{hierarchical_name = "t.t1", is_implicit = false, net_kind = 8 : i32, node_id = 4 : i64, semantic_type = !l1}> { talos.sv.expression.named_value <{node_id = 5 : i64, referenced_path = "t.v", referenced_symbol = @v, semantic_type = !l1}> {} }
         talos.sv.symbol.procedural_block @init <{hierarchical_name = "t", node_id = 6 : i64, procedure_kind = 0 : i32}> {
           talos.sv.statement.expression_statement <{node_id = 7 : i64}> { talos.sv.expression.call <{argument_count = 3 : i64, callee_name = "$sscanf", constraint_restrictions = [], has_inline_constraints = false, has_iterator_expression = false, has_output_arguments = true, has_this_class = false, is_super_class = false, is_system_call = true, is_void_casted, node_id = 8 : i64, semantic_type = !i32, subroutine_kind = 0 : i32}> { talos.sv.expression.string_literal <{constant_value = "1z", node_id = 9 : i64, semantic_type = !s2}> {} talos.sv.expression.string_literal <{constant_value = "%b", node_id = 10 : i64, semantic_type = !s2}> {} talos.sv.expression.named_value <{node_id = 11 : i64, referenced_path = "t.v", referenced_symbol = @v, semantic_type = !l1}> {} } }
@@ -357,7 +356,6 @@ module attributes {native.two_state} {
 // -----
 
 // 14. Form 6d: $fscanf into 4-state logic -> warns.
-// CHECK: warning: with --two-state, a z from 't.v' drives this pulled net to 0
 // CHECK-LABEL: simulation.design
 !l1 = !talos.integral<1, false, false, 0 : 0, logic>
 !b1 = !talos.integral<1, false, false, 0 : 0, bit>
@@ -369,6 +367,7 @@ module attributes {native.two_state} {
       talos.sv.symbol.instance_body @b <{hierarchical_name = "t", node_id = 2 : i64}> {
         talos.sv.symbol.variable @v <{hierarchical_name = "t.v", lifetime = 1 : i32, node_id = 3 : i64, semantic_type = !l1}> {}
         talos.sv.symbol.variable @fd <{hierarchical_name = "t.fd", lifetime = 1 : i32, node_id = 4 : i64, semantic_type = !i32}> {}
+        // expected-warning @below {{with --two-state, a z from 't.v' drives this pulled net to 0}}
         talos.sv.symbol.net @t1 <{hierarchical_name = "t.t1", is_implicit = false, net_kind = 8 : i32, node_id = 5 : i64, semantic_type = !l1}> { talos.sv.expression.named_value <{node_id = 6 : i64, referenced_path = "t.v", referenced_symbol = @v, semantic_type = !l1}> {} }
         talos.sv.symbol.procedural_block @init <{hierarchical_name = "t", node_id = 7 : i64, procedure_kind = 0 : i32}> {
           talos.sv.statement.expression_statement <{node_id = 8 : i64}> { talos.sv.expression.call <{argument_count = 3 : i64, callee_name = "$fscanf", constraint_restrictions = [], has_inline_constraints = false, has_iterator_expression = false, has_output_arguments = true, has_this_class = false, is_super_class = false, is_system_call = true, is_void_casted, node_id = 9 : i64, semantic_type = !i32, subroutine_kind = 0 : i32}> { talos.sv.expression.named_value <{node_id = 10 : i64, referenced_path = "t.fd", referenced_symbol = @fd, semantic_type = !i32}> {} talos.sv.expression.string_literal <{constant_value = "%b", node_id = 11 : i64, semantic_type = !s2}> {} talos.sv.expression.named_value <{node_id = 12 : i64, referenced_path = "t.v", referenced_symbol = @v, semantic_type = !l1}> {} } }
@@ -381,7 +380,6 @@ module attributes {native.two_state} {
 // -----
 
 // 15. Form 6e: $fread into 4-state logic -> warns.
-// CHECK: warning: with --two-state, a z from 't.v' drives this pulled net to 0
 // CHECK-LABEL: simulation.design
 !l1 = !talos.integral<1, false, false, 0 : 0, logic>
 !i32 = !talos.integral<32, true, false, 31 : 0, int>
@@ -391,6 +389,7 @@ module attributes {native.two_state} {
       talos.sv.symbol.instance_body @b <{hierarchical_name = "t", node_id = 2 : i64}> {
         talos.sv.symbol.variable @v <{hierarchical_name = "t.v", lifetime = 1 : i32, node_id = 3 : i64, semantic_type = !l1}> {}
         talos.sv.symbol.variable @fd <{hierarchical_name = "t.fd", lifetime = 1 : i32, node_id = 4 : i64, semantic_type = !i32}> {}
+        // expected-warning @below {{with --two-state, a z from 't.v' drives this pulled net to 0}}
         talos.sv.symbol.net @t1 <{hierarchical_name = "t.t1", is_implicit = false, net_kind = 8 : i32, node_id = 5 : i64, semantic_type = !l1}> { talos.sv.expression.named_value <{node_id = 6 : i64, referenced_path = "t.v", referenced_symbol = @v, semantic_type = !l1}> {} }
         talos.sv.symbol.procedural_block @init <{hierarchical_name = "t", node_id = 7 : i64, procedure_kind = 0 : i32}> {
           talos.sv.statement.expression_statement <{node_id = 8 : i64}> { talos.sv.expression.call <{argument_count = 2 : i64, callee_name = "$fread", constraint_restrictions = [], has_inline_constraints = false, has_iterator_expression = false, has_output_arguments = true, has_this_class = false, is_super_class = false, is_system_call = true, is_void_casted, node_id = 9 : i64, semantic_type = !i32, subroutine_kind = 0 : i32}> { talos.sv.expression.named_value <{node_id = 10 : i64, referenced_path = "t.v", referenced_symbol = @v, semantic_type = !l1}> {} talos.sv.expression.named_value <{node_id = 11 : i64, referenced_path = "t.fd", referenced_symbol = @fd, semantic_type = !i32}> {} } }
@@ -405,13 +404,6 @@ module attributes {native.two_state} {
 // 16. Type coverage in a design with a z source: 2-state drivers emit zero
 // warnings; 4-state opaque drivers (>64b, >128b, packed/unpacked struct/union,
 // unpacked array) each warn once; wide ?: 'z gets 2 strength banks.
-// CHECK: warning: with --two-state, a z from 't.v80' drives this pulled net to 0
-// CHECK: warning: with --two-state, a z from 't.v144' drives this pulled net to 0
-// CHECK: warning: with --two-state, a z from 't.ps4' drives this pulled net to 0
-// CHECK: warning: with --two-state, a z from 't.pu4' drives this pulled net to 0
-// CHECK: warning: with --two-state, a z from 't.ua4' drives this pulled net to 0
-// CHECK: warning: with --two-state, a z from 't.us4' drives this pulled net to 0
-// CHECK: warning: with --two-state, a z from 't.uu4' drives this pulled net to 0
 // CHECK-LABEL: simulation.design
 // CHECK: simulation.driver.decl {{.*}} hierarchy "t.e80" {{.*}}simulation.strength_bank = 0
 // CHECK: simulation.driver.decl {{.*}} hierarchy "t.e80" {{.*}}simulation.strength_bank = 1
@@ -469,12 +461,19 @@ module attributes {native.two_state} {
         talos.sv.symbol.net @t_us2 <{hierarchical_name = "t.tus2", is_implicit = false, net_kind = 8 : i32, node_id = 35 : i64, semantic_type = !l4}> { talos.sv.expression.conversion <{node_id = 62 : i64, semantic_type = !l4}> { talos.sv.expression.member_access <{node_id = 63 : i64, referenced_path = "t.x", referenced_symbol = @fx0, semantic_type = !b4}> attributes {field_ordinal = 0 : i64, member_name = "x", packed_offset = 0 : i64} { talos.sv.expression.named_value <{node_id = 64 : i64, referenced_path = "t.us2", referenced_symbol = @us2, semantic_type = !us2}> {} } } }
         talos.sv.symbol.net @t_uu2 <{hierarchical_name = "t.tuu2", is_implicit = false, net_kind = 8 : i32, node_id = 36 : i64, semantic_type = !l4}> { talos.sv.expression.conversion <{node_id = 65 : i64, semantic_type = !l4}> { talos.sv.expression.member_access <{node_id = 66 : i64, referenced_path = "t.x", referenced_symbol = @fx2, semantic_type = !b4}> attributes {field_ordinal = 0 : i64, member_name = "x", packed_offset = 0 : i64} { talos.sv.expression.named_value <{node_id = 67 : i64, referenced_path = "t.uu2", referenced_symbol = @uu2, semantic_type = !uu2}> {} } } }
         // 4-state opaque drivers: one warning each.
+        // expected-warning @below {{with --two-state, a z from 't.v80' drives this pulled net to 0}}
         talos.sv.symbol.net @t_v80 <{hierarchical_name = "t.tv80", is_implicit = false, net_kind = 8 : i32, node_id = 40 : i64, semantic_type = !l80}> { talos.sv.expression.named_value <{node_id = 70 : i64, referenced_path = "t.v80", referenced_symbol = @v80, semantic_type = !l80}> {} }
+        // expected-warning @below {{with --two-state, a z from 't.v144' drives this pulled net to 0}}
         talos.sv.symbol.net @t_v144 <{hierarchical_name = "t.tv144", is_implicit = false, net_kind = 8 : i32, node_id = 41 : i64, semantic_type = !l144}> { talos.sv.expression.named_value <{node_id = 71 : i64, referenced_path = "t.v144", referenced_symbol = @v144, semantic_type = !l144}> {} }
+        // expected-warning @below {{with --two-state, a z from 't.ps4' drives this pulled net to 0}}
         talos.sv.symbol.net @t_ps4 <{hierarchical_name = "t.tps4", is_implicit = false, net_kind = 8 : i32, node_id = 42 : i64, semantic_type = !ps4}> { talos.sv.expression.named_value <{node_id = 72 : i64, referenced_path = "t.ps4", referenced_symbol = @ps4, semantic_type = !ps4}> {} }
+        // expected-warning @below {{with --two-state, a z from 't.pu4' drives this pulled net to 0}}
         talos.sv.symbol.net @t_pu4 <{hierarchical_name = "t.tpu4", is_implicit = false, net_kind = 8 : i32, node_id = 43 : i64, semantic_type = !l4}> { talos.sv.expression.conversion <{node_id = 73 : i64, semantic_type = !l4}> { talos.sv.expression.named_value <{node_id = 74 : i64, referenced_path = "t.pu4", referenced_symbol = @pu4, semantic_type = !pu4}> {} } }
+        // expected-warning @below {{with --two-state, a z from 't.ua4' drives this pulled net to 0}}
         talos.sv.symbol.net @t_ua4 <{hierarchical_name = "t.tua4", is_implicit = false, net_kind = 8 : i32, node_id = 44 : i64, semantic_type = !l4}> { talos.sv.expression.element_select <{node_id = 75 : i64, semantic_type = !l4}> { talos.sv.expression.named_value <{node_id = 76 : i64, referenced_path = "t.ua4", referenced_symbol = @ua4, semantic_type = !ua4}> {} talos.sv.expression.integer_literal <{constant_value = "0", node_id = 77 : i64, semantic_type = !i32}> {} } }
+        // expected-warning @below {{with --two-state, a z from 't.us4' drives this pulled net to 0}}
         talos.sv.symbol.net @t_us4 <{hierarchical_name = "t.tus4", is_implicit = false, net_kind = 8 : i32, node_id = 45 : i64, semantic_type = !l4}> { talos.sv.expression.member_access <{node_id = 78 : i64, referenced_path = "t.x", referenced_symbol = @fx1, semantic_type = !l4}> attributes {field_ordinal = 0 : i64, member_name = "x", packed_offset = 0 : i64} { talos.sv.expression.named_value <{node_id = 79 : i64, referenced_path = "t.us4", referenced_symbol = @us4, semantic_type = !us4}> {} } }
+        // expected-warning @below {{with --two-state, a z from 't.uu4' drives this pulled net to 0}}
         talos.sv.symbol.net @t_uu4 <{hierarchical_name = "t.tuu4", is_implicit = false, net_kind = 8 : i32, node_id = 46 : i64, semantic_type = !l4}> { talos.sv.expression.member_access <{node_id = 80 : i64, referenced_path = "t.x", referenced_symbol = @fx3, semantic_type = !l4}> attributes {field_ordinal = 0 : i64, member_name = "x", packed_offset = 0 : i64} { talos.sv.expression.named_value <{node_id = 81 : i64, referenced_path = "t.uu4", referenced_symbol = @uu4, semantic_type = !uu4}> {} } }
         // Wide exact masks (>64b and >128b): 2 banks, no warning.
         talos.sv.symbol.net @e80 <{hierarchical_name = "t.e80", is_implicit = false, net_kind = 8 : i32, node_id = 47 : i64, semantic_type = !l80}> { talos.sv.expression.conditional_op <{condition_count = 1 : i64, condition_pattern_flags = array<i64: 0>, node_id = 82 : i64, semantic_type = !l80}> { talos.sv.expression.named_value <{node_id = 83 : i64, referenced_path = "t.e", referenced_symbol = @e, semantic_type = !b1}> {} talos.sv.expression.named_value <{node_id = 84 : i64, referenced_path = "t.v80", referenced_symbol = @v80, semantic_type = !l80}> {} talos.sv.expression.unbased_unsized_integer_literal <{constant_value = "80'b0", node_id = 85 : i64, semantic_type = !l80}> attributes {two_state_pattern = "80'hzzzzzzzzzzzzzzzzzzzz", unbased_literal_spelling = "'z"} {} } }
