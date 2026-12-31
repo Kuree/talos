@@ -69,7 +69,7 @@ reviewed = {
     "SimDeferredEnqueueOp", "SimDeferredFlushOp", "SimDeferredMatureOp", "SimDeferredOnceOp",
     "SimDisableChildrenOp", "SimErrorOp", "SimEventCreateOp", "SimFatalOp", "SimFinishOp",
     "SimGCSafepointOp", "SimManagedNBAEnqueueOp", "SimManagedWatchOp", "SimMonitorCurrentOp",
-    "SimMonitorRegisterOp", "SimMonitorSampleOp", "SimProceduralPathMarkActivationOp",
+    "SimMonitorEnabledOp", "SimMonitorRegisterOp", "SimMonitorSampleOp", "SimProceduralPathMarkActivationOp",
     "SimNoChangeUpdateOp", "SimObserverBindOp", "SimObserverManagedReadOp",
     "SimObserverReadsBeginOp", "SimPowerCancelNBAOp", "SimProcessControlOp", "SimProcessCurrentOp",
     "SimProcessRandomStateOp", "SimProcessSetRandomStateOp", "SimProcessStatusOp",
