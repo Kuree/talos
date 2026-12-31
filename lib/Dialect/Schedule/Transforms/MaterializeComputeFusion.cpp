@@ -13,6 +13,7 @@
 #include "talos/Analysis/DPIEffectAnalysis.h"
 #include "talos/Analysis/LocalStorageAnalysis.h"
 #include "talos/Analysis/NBAInfluenceAnalysis.h"
+#include "talos/Analysis/NativeStorageLayout.h"
 #include "talos/Analysis/ObserverWriteAnalysis.h"
 #include "talos/Analysis/SSAValueAnalysis.h"
 #include "talos/Analysis/SimulationScheduleAnalysis.h"
@@ -31,6 +32,7 @@
 #include "talos/Analysis/SimulationVPIAnalysis.h"
 #include "talos/Dialect/Schedule/Transforms/Passes.h"
 #include "talos/Dialect/Simulation/ElementWatchTable.h"
+#include "talos/Dialect/Simulation/SimulationArrayCompare.h"
 #include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
@@ -5710,6 +5712,35 @@ static Type watchedContainerType(Value handle) {
   return {};
 }
 
+/// The fixed array of packed elements held by a watched storage reference, or
+/// null. An activation must be able to keep a copy of it on its stack.
+static Type watchedArrayType(Value handle) {
+  auto ref = dyn_cast<sim::RefType>(handle.getType());
+  if (!ref)
+    return {};
+  auto layout = sim::getArrayCompareLayout(ref.getElementType());
+  if (!layout ||
+      !analysis::fitsStackBuffer(llvm::divideCeil(layout->totalBits, 8u)))
+    return {};
+  return ref.getElementType();
+}
+
+/// The type of a watched variable that a late rearm must copy as a whole, or
+/// null.
+static Type watchedCopiedType(Value handle) {
+  if (Type container = watchedContainerType(handle))
+    return container;
+  return watchedArrayType(handle);
+}
+
+/// Whether the copy of a watched variable can cost more than its process: a
+/// container has any size, but an array of a few words costs no more than some
+/// other watched variables.
+static bool isLargeCopy(Type type) {
+  auto layout = sim::getArrayCompareLayout(type);
+  return !layout || layout->totalBits > 512;
+}
+
 /// Unique watched storage/net dependencies of a condition-free change
 /// `suspend.observe`.
 static std::optional<SmallVector<Value>>
@@ -5849,7 +5880,7 @@ static bool canRecheckWait(sim::SimFuncOp function, Operation *wait) {
     if (!handles)
       return false;
     return llvm::all_of(*handles, [&](Value handle) {
-      return (watchedScalar(handle) || watchedContainerType(handle)) &&
+      return (watchedScalar(handle) || watchedCopiedType(handle)) &&
              canRebuildHandle(entry, handle);
     });
   }
@@ -5867,7 +5898,7 @@ static bool canRecheckWait(sim::SimFuncOp function, Operation *wait) {
     }
     if (watchedScalar(handle))
       continue;
-    if (watchedContainerType(handle) && canRebuildHandle(entry, handle))
+    if (watchedCopiedType(handle) && canRebuildHandle(entry, handle))
       continue;
     return false;
   }
@@ -6515,15 +6546,17 @@ void materializeRearmInterleavings(sim::SimDesignOp design, bool allowBodyCuts,
         }
         continue;
       }
-      // A late rearm copies each container that it watches in every run. Prefer
-      // a process that watches none. A container that the group does not write
-      // takes no part in the exchange and can be large: do not copy it for an
+      // A late rearm copies each container and each whole array that it watches
+      // in every run. Prefer a process that copies nothing, then one that
+      // copies only small arrays. A variable that the group does not write
+      // takes no part in the exchange: if it is large, do not copy it for an
       // exchange that may never happen.
+      enum class Copied { Anything, Large, LargeForeign };
       DenseSet<uint64_t> written;
       for (const auto *activation : cohort)
         for (analysis::Range range : activation->getMemory().getMayWrites())
           written.insert(range.root);
-      auto copies = [&](const auto *activation, bool foreignOnly) {
+      auto copies = [&](const auto *activation, Copied kind) {
         Operation *wait = activation->getSuspension();
         auto observe = dyn_cast<sim::SimSuspendObserveOp>(wait);
         auto handles =
@@ -6531,28 +6564,30 @@ void materializeRearmInterleavings(sim::SimDesignOp design, bool allowBodyCuts,
         if (!handles)
           return true;
         for (auto [index, handle] : llvm::enumerate(*handles)) {
-          if (!watchedContainerType(handle) ||
+          Type copied = watchedCopiedType(handle);
+          if (!copied || (kind != Copied::Anything && !isLargeCopy(copied)) ||
               (!observe &&
                sim::SimManagedWatchOp::coversVariable(*handles, index)))
             continue;
           auto root = resolveStorageRoot(handle);
-          if (!foreignOnly || !root || !written.contains(*root))
+          if (kind != Copied::LargeForeign || !root || !written.contains(*root))
             return true;
         }
         return false;
       };
-      for (bool foreignOnly : {false, true}) {
+      for (Copied kind :
+           {Copied::Anything, Copied::Large, Copied::LargeForeign}) {
         if (llvm::none_of(plan->preemptions, [&](const auto *activation) {
-              return copies(activation, foreignOnly);
+              return copies(activation, kind);
             }))
           break;
         auto other = analysis::getActivationRearmPlan(
             cohort, {}, [&](const analysis::ActivationRegionAnalysis *act) {
-              return canPreempt(act) && !copies(act, foreignOnly);
+              return canPreempt(act) && !copies(act, kind);
             });
         if (other && !other->preemptions.empty())
           plan = std::move(other);
-        else if (foreignOnly)
+        else if (kind == Copied::LargeForeign)
           plan->preemptions.clear();
       }
       if (plan->preemptions.empty())
@@ -6828,7 +6863,7 @@ void materializeRearmInterleavings(sim::SimDesignOp design, bool allowBodyCuts,
     };
     SmallVector<std::optional<WatchedElementSpec>> elementSpecs(
         handles->size());
-    SmallVector<Type> containerTypes(handles->size());
+    SmallVector<Type> copiedTypes(handles->size());
     bool hasAssocWatch = false;
     for (auto [index, handle] : llvm::enumerate(*handles)) {
       if (!observe && sim::SimManagedWatchOp::coversVariable(*handles, index))
@@ -6846,9 +6881,9 @@ void materializeRearmInterleavings(sim::SimDesignOp design, bool allowBodyCuts,
         }
       if (watchedScalar(handle))
         continue;
-      if (Type containerType = watchedContainerType(handle);
-          containerType && canRebuildHandle(entry, handle)) {
-        containerTypes[index] = containerType;
+      if (Type copiedType = watchedCopiedType(handle);
+          copiedType && canRebuildHandle(entry, handle)) {
+        copiedTypes[index] = copiedType;
         continue;
       }
       return false;
@@ -6931,13 +6966,14 @@ void materializeRearmInterleavings(sim::SimDesignOp design, bool allowBodyCuts,
                                                 elemEntry));
         continue;
       }
-      if (Type containerType = containerTypes[index]) {
-        Value containerRef = rebuildHandle(builder, entry, handle);
-        Value current = sim::SimRefLoadOp::create(builder, loc, containerType,
-                                                  containerRef);
-        Value copy = sim::SimContainerCloneOp::create(builder, loc,
-                                                      containerType, current);
-        snapshot.push_back(copy);
+      if (Type copiedType = copiedTypes[index]) {
+        Value ref = rebuildHandle(builder, entry, handle);
+        Value current =
+            sim::SimRefLoadOp::create(builder, loc, copiedType, ref);
+        if (sim::getContainerElement(copiedType))
+          current = sim::SimContainerCloneOp::create(builder, loc, copiedType,
+                                                     current);
+        snapshot.push_back(current);
         continue;
       }
       Value resolved = resolveHandle(builder, handle);
@@ -6974,11 +7010,19 @@ void materializeRearmInterleavings(sim::SimDesignOp design, bool allowBodyCuts,
         }
         continue;
       }
-      if (Type containerType = containerTypes[index]) {
-        Value containerRef = rebuildHandle(builder, entry, handle);
-        Value now = sim::SimRefLoadOp::create(builder, loc, containerType,
-                                              containerRef);
+      if (Type copiedType = copiedTypes[index]) {
+        Value ref = rebuildHandle(builder, entry, handle);
+        Value now = sim::SimRefLoadOp::create(builder, loc, copiedType, ref);
         Value before = snapshot[snapIndex++];
+        if (!sim::getContainerElement(copiedType)) {
+          Value same = sim::SimArrayCompareOp::create(
+              builder, loc, builder.getI1Type(), sim::CompareKind::CaseEq, now,
+              before);
+          Value one = arith::ConstantIntOp::create(builder, loc, 1, 1);
+          Value ne = arith::XOrIOp::create(builder, loc, same, one);
+          changed = arith::OrIOp::create(builder, loc, changed, ne);
+          continue;
+        }
         Value eq = sim::SimContainerEqualOp::create(
             builder, loc, builder.getI32Type(), now, before,
             /*caseEquality=*/true);

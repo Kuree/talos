@@ -297,7 +297,7 @@ module attributes {llvm.data_layout = "e-i64:64", native.debug_timing} {
 
 // -----
 
-// A virtual re-arm cannot reproduce a whole unpacked array in this IR.
+// A virtual re-arm cannot copy an array that does not fit on the stack.
 // Closed-world mode can cut a before the dirty read and keep the original
 // event control. Full must leave both processes intact.
 // TRACE: talos Active re-arm interleaving: members=2 handoffs=2 source-ordered=1 alternatives=1
@@ -315,7 +315,7 @@ module attributes {llvm.data_layout = "e-i64:64", native.debug_timing} {
 // LOWER-NOT: simulation.suspend.delay
 // LOWER: simulation.suspend.any
 !ref = !simulation.ref<i1>
-!array = !simulation.unpacked_array<0 : 1 x i8>
+!array = !simulation.unpacked_array<0 : 16384 x i8>
 !arrayref = !simulation.ref<!array>
 module attributes {llvm.data_layout = "e-i64:64", native.debug_timing} {
   simulation.design @cut_only {
