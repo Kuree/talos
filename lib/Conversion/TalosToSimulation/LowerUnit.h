@@ -1731,8 +1731,8 @@ private:
   recordContainerContentsRead(::mlir::Value reference, ::llvm::StringRef reader,
                               ::mlir::Location location,
                               ::mlir::DenseI64ArrayAttr windows = {});
-  /// Watches the dynamic arrays in a value read through a ref argument,
-  /// whose elements change in place.
+  /// Watches the dynamic arrays in a value read from a class property or
+  /// through a ref argument, whose elements change in place.
   ::mlir::LogicalResult recordHeldContainersRead(::mlir::Value value,
                                                  ::mlir::Location location);
 

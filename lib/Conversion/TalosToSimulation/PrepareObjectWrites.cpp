@@ -195,34 +195,135 @@ void HandleDataflow::replaceOrigin(Operation *unit, unsigned origin,
   pending.push_back({actual});
 }
 
-/// Adds the origins of all `pending` values. Each variable counts with every
-/// assignment to it, whatever their order.
+static bool isOwnAutomaticVariable(Operation *symbol, Operation *unit) {
+  auto var = dyn_cast_or_null<semantic::SVVariableSymbolOp>(symbol);
+  return var && var.getLifetime() == semantic::SVVariableLifetime::Automatic &&
+         !isStaticReturnVariable(var) && unit->isAncestor(var);
+}
+
+static bool isSequentialBlock(Operation *op) {
+  if (isa<semantic::SVStatementListOp>(op))
+    return true;
+  auto block = dyn_cast<semantic::SVBlockStatementOp>(op);
+  return block &&
+         block.getBlockKind() == semantic::SVStatementBlockKind::Sequential;
+}
+
+/// Whether a definition at `defSite` (or `unit` for a formal's entry value)
+/// reaches `useSite` without an unconditional direct assignment in between.
+static bool reachesUse(Operation *defSite, Operation *useSite, Operation *unit,
+                       llvm::function_ref<bool(Operation *)> isKill) {
+  if (!defSite || !useSite || !unit->isAncestor(useSite) ||
+      (defSite != unit && !unit->isAncestor(defSite)))
+    return true;
+  Operation *outerLoop = nullptr;
+  for (Operation *p = useSite->getParentOp(); p && p != unit;
+       p = p->getParentOp())
+    if (isa<semantic::SVForLoopStatementOp, semantic::SVWhileLoopStatementOp,
+            semantic::SVDoWhileLoopStatementOp,
+            semantic::SVRepeatLoopStatementOp,
+            semantic::SVForeachLoopStatementOp,
+            semantic::SVForeverLoopStatementOp>(p))
+      outerLoop = p;
+  for (Operation *cur = useSite, *parent = cur->getParentOp();
+       parent && cur != unit; cur = parent, parent = parent->getParentOp()) {
+    if (!isSequentialBlock(parent))
+      continue;
+    Operation *kill = nullptr;
+    for (Operation *p = cur->getPrevNode(); p; p = p->getPrevNode())
+      if (isKill(p)) {
+        kill = p;
+        break;
+      }
+    bool inLoop =
+        outerLoop && (parent == outerLoop || outerLoop->isAncestor(parent));
+    if (!kill && inLoop)
+      continue;
+    if (defSite == unit || !parent->isAncestor(defSite)) {
+      if (kill)
+        return false;
+      continue;
+    }
+    Operation *d = defSite;
+    while (d->getParentOp() != parent)
+      d = d->getParentOp();
+    if (cur->isBeforeInBlock(d) || (kill && d->isBeforeInBlock(kill)))
+      return false;
+    if (kill)
+      return true;
+  }
+  return true;
+}
+
+/// Adds the origins of all `pending` values, skipping definitions of automatic
+/// locals and value formals killed before the use site.
 void HandleDataflow::follow(Operation *unit, SmallVector<Source> pending,
                             Origins &origins) {
-  llvm::SmallDenseSet<Operation *> visited;
-  auto addSymbol = [&](Operation *symbol) {
+  llvm::SmallDenseSet<std::pair<Operation *, Operation *>> visited;
+  // An automatic initializer lives on its symbol, but runs at its decl (6.21).
+  auto siteOf = [&](Operation *op) -> Operation * {
+    auto owner = op ? op->getParentOfType<semantic::SVVariableSymbolOp>()
+                    : semantic::SVVariableSymbolOp{};
+    return owner ? facts.declarations.lookup(owner) : op;
+  };
+  auto addSymbol = [&](Operation *symbol, Operation *useSite) {
     if (auto merged = getMergedFormalVariable(symbol))
       symbol = merged;
-    if (!symbol || facts.unknown.contains(symbol)) {
+    if (!symbol)
+      return;
+    if (facts.unknown.contains(symbol)) {
       origins.insert(kExternalObject);
       return;
     }
-    if (!visited.insert(symbol).second)
+    if (auto prop = dyn_cast<semantic::SVClassPropertySymbolOp>(symbol)) {
+      if (prop.getLifetime() == semantic::SVVariableLifetime::Static)
+        origins.insert(kExternalObject);
+      else
+        addOwnObject(unit, origins);
       return;
+    }
+    // Only automatic variables owned by `unit` are private to this call; design
+    // variables, static locals, and static return variables are external
+    // (6.6.7).
+    if (auto variable = dyn_cast<semantic::SVVariableSymbolOp>(symbol);
+        variable && !isOwnAutomaticVariable(variable, unit)) {
+      origins.insert(kExternalObject);
+      return;
+    }
+    Operation *site = siteOf(useSite);
+    if (!visited.insert({symbol, site}).second)
+      return;
+    auto formal = dyn_cast<semantic::SVFormalArgumentSymbolOp>(symbol);
+    bool filterFlow =
+        site &&
+        (isOwnAutomaticVariable(symbol, unit) ||
+         (formal && formal->getParentOp() == unit && !isStaticFormal(formal) &&
+          formal.getDirection() != semantic::SVArgumentDirection::Ref));
     auto found = facts.sources.find(symbol);
+    Operation *decl = facts.declarations.lookup(symbol);
+    auto isDirect = [&](Operation *stmt) {
+      return stmt == decl || (isa<semantic::SVExpressionStatementOp>(stmt) &&
+                              found != facts.sources.end() &&
+                              llvm::any_of(found->second, [&](const Source &s) {
+                                return s.site == stmt;
+                              }));
+    };
     if (found != facts.sources.end())
-      llvm::append_range(pending, found->second);
-    if (auto formal = dyn_cast<semantic::SVFormalArgumentSymbolOp>(symbol)) {
+      for (const Source &source : found->second)
+        if (!filterFlow ||
+            reachesUse(siteOf(source.site), site, unit, isDirect))
+          pending.push_back(source);
+    if (formal) {
       auto formals = getFormals(unit);
       auto position = llvm::find(formals, formal);
       if (position == formals.end())
         origins.insert(kExternalObject);
-      else if (formal.getDirection() != semantic::SVArgumentDirection::Out)
-        origins.insert(position - formals.begin() + 1);
-      else if (isStaticFormal(formal)) // It can keep an earlier value (13.3.1).
+      else if (formal.getDirection() != semantic::SVArgumentDirection::Out) {
+        if (!filterFlow || reachesUse(unit, site, unit, isDirect))
+          origins.insert(position - formals.begin() + 1);
+      } else if (isStaticFormal(
+                     formal)) // It can keep an earlier value (13.3.1).
         origins.insert(kExternalObject);
-    } else if (found == facts.sources.end()) {
-      origins.insert(kExternalObject);
     }
   };
   while (!pending.empty()) {
@@ -235,7 +336,7 @@ void HandleDataflow::follow(Operation *unit, SmallVector<Source> pending,
         continue;
       if (isa_and_nonnull<semantic::SVFormalArgumentSymbolOp,
                           semantic::SVVariableSymbolOp>(op)) {
-        addSymbol(op);
+        addSymbol(op, /*useSite=*/nullptr);
         continue;
       }
       if (isa_and_nonnull<semantic::SVConversionExpressionOp,
@@ -248,7 +349,15 @@ void HandleDataflow::follow(Operation *unit, SmallVector<Source> pending,
           continue;
         }
       }
-      if (isa_and_nonnull<semantic::SVNamedValueExpressionOp>(op)) {
+      if (auto assign =
+              dyn_cast_or_null<semantic::SVAssignmentExpressionOp>(op)) {
+        auto children = getChildren(assign);
+        if (children.size() == 2 && !isCopiedOut(children.back()))
+          pending.push_back({children.back()});
+        continue;
+      }
+      if (isa_and_nonnull<semantic::SVNamedValueExpressionOp,
+                          semantic::SVHierarchicalValueExpressionOp>(op)) {
         auto binding = getBindingReference(op);
         if (binding && hasOwnObject(unit) &&
             getOwnObjectPath(unit) == binding->path)
@@ -256,19 +365,41 @@ void HandleDataflow::follow(Operation *unit, SmallVector<Source> pending,
         else
           addSymbol(binding && binding->symbol
                         ? symbols.lookup(binding->symbol.getLeafReference())
-                        : nullptr);
+                        : nullptr,
+                    op);
         continue;
       }
-      if (!isa_and_nonnull<semantic::SVCallExpressionOp>(op)) {
-        // An element, a property or an unknown value.
-        origins.insert(kExternalObject);
+      if (auto member =
+              dyn_cast_or_null<semantic::SVMemberAccessExpressionOp>(op)) {
+        auto ref = member->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+        Operation *target =
+            ref ? symbols.lookup(ref.getLeafReference()) : nullptr;
+        auto prop = dyn_cast_or_null<semantic::SVClassPropertySymbolOp>(target);
+        if ((prop &&
+             prop.getLifetime() == semantic::SVVariableLifetime::Static) ||
+            isa_and_nonnull<semantic::SVModportPortSymbolOp>(target))
+          origins.insert(kExternalObject);
+        else if (isa_and_nonnull<semantic::SVVariableSymbolOp>(target))
+          addSymbol(target, op);
+        else if (auto children = getChildren(member); !children.empty())
+          pending.push_back({children.front()});
         continue;
       }
+      if (isa_and_nonnull<semantic::SVElementSelectExpressionOp>(op)) {
+        if (auto children = getChildren(op); !children.empty())
+          pending.push_back({children.front()});
+        continue;
+      }
+      if (!isa_and_nonnull<semantic::SVCallExpressionOp>(op))
+        continue;
       source.position = 0;
     }
     auto targets = facts.callees.find(op);
     if (targets == facts.callees.end()) {
-      origins.insert(kExternalObject);
+      if (auto call = dyn_cast_or_null<semantic::SVCallExpressionOp>(op);
+          call && call.getIsBuiltinMethod())
+        if (auto children = getChildren(call); !children.empty())
+          pending.push_back({children.front()});
       continue;
     }
     for (Operation *target : targets->second)
@@ -343,8 +474,14 @@ void ObjectWrites::addWrittenHandle(Operation *symbol, Operation *destination) {
   if (!assignment || assignment.getOperatorKind())
     return addUnknownSource(symbol);
   SmallVector<Operation *> children = getChildren(assignment);
-  if (!isCopiedOut(children.back()))
-    return addSource(symbol, children.back());
+  if (!isCopiedOut(children.back())) {
+    Operation *stmt = assignment->getParentOp();
+    bool kills = isa<semantic::SVExpressionStatementOp>(stmt) &&
+                 assignment.getAssignmentKind() ==
+                     semantic::SVAssignmentKind::Blocking &&
+                 !assignment.getHasTimingControl();
+    return addSource(symbol, children.back(), kills ? stmt : assignment);
+  }
   auto call =
       dyn_cast_or_null<semantic::SVCallExpressionOp>(assignment->getParentOp());
   if (!call)
@@ -353,10 +490,10 @@ void ObjectWrites::addWrittenHandle(Operation *symbol, Operation *destination) {
   // $cast assigns its second argument or nothing (8.16).
   if (call.getIsSystemCall() && call.getCalleeName() == "$cast" &&
       actuals.size() == 2)
-    return addSource(symbol, actuals.back());
+    return addSource(symbol, actuals.back(), call);
   size_t index = llvm::find(actuals, assignment.getOperation()) -
                  actuals.begin() - call.getHasThisClass();
-  addSource(symbol, call, index + 1);
+  addSource(symbol, call, index + 1, call);
 }
 
 bool ObjectWrites::hasCall(Operation *caller, Operation *target) const {

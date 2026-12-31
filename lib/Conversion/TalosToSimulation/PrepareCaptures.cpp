@@ -1264,13 +1264,16 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
           declaration.getReferencedSymbol().getLeafReference());
       if (symbol == semanticSymbols.end())
         return;
-      if (hasResolver && ObjectWrites::isHandle(symbol->second)) {
+      if (hasResolver) {
         auto variable = dyn_cast<semantic::SVVariableSymbolOp>(symbol->second);
         if (variable &&
             variable.getLifetime() == semantic::SVVariableLifetime::Automatic) {
-          objectWrites.addVariable(variable);
-          for (Operation *initializer : getChildren(variable))
-            objectWrites.addSource(variable, initializer);
+          objectWrites.addDeclaration(variable, declaration);
+          if (ObjectWrites::isHandle(variable)) {
+            objectWrites.addVariable(variable);
+            for (Operation *initializer : getChildren(variable))
+              objectWrites.addSource(variable, initializer, declaration);
+          }
         }
       }
       if (unit.source->isAncestor(symbol->second) ||
@@ -1823,10 +1826,12 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
           ObjectWrites::isHandle(referencedSymbol) &&
           isa<semantic::SVNamedValueExpressionOp,
               semantic::SVHierarchicalValueExpressionOp>(nested) &&
-          isWrittenReferenceUse(nested))
-        objectWrites.addWrittenHandle(
-            functionFormal ? functionFormal.getOperation() : referencedSymbol,
-            nested);
+          isWrittenReferenceUse(nested)) {
+        Operation *target =
+            functionFormal ? functionFormal.getOperation() : referencedSymbol;
+        if (functionFormal || isPrivateFunctionVariable(target, unit.source))
+          objectWrites.addWrittenHandle(target, nested);
+      }
       // An argument of a static subroutine is a variable of the design for the
       // code outside of the subroutine. A process that the subroutine forks and
       // a $strobe or $monitor of it can read it after a later call.
@@ -2458,8 +2463,10 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       if (actual && !selectsThroughHandle(base)) {
         // A ref passes the variable itself (13.5.2). Updating a property
         // through it does not change which object the variable names.
-        if (hasResolver && ObjectWrites::isHandle(formal))
-          objectWrites.addSource(actual, call, index + 1);
+        if (hasResolver && ObjectWrites::isHandle(formal) &&
+            (isa<semantic::SVFormalArgumentSymbolOp>(actual) ||
+             isPrivateFunctionVariable(actual, caller)))
+          objectWrites.addSource(actual, call, index + 1, call);
         if (isPrivateFunctionVariable(actual, caller))
           continue;
         if (auto passed = dyn_cast<semantic::SVFormalArgumentSymbolOp>(actual);

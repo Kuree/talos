@@ -23,9 +23,10 @@
 namespace talos::simlowering {
 
 /// Records every place where a handle can come from, and answers which units
-/// write objects that neither they nor their callees create. A handle from any
-/// place that was not recorded, as an element or a property, can name an
-/// external object.
+/// write objects that come from outside (a variable of the design, a static
+/// property, or an argument that brings one in). When a handle's origin cannot
+/// be told, as through an instance property or local array element, the write
+/// is accepted.
 class ObjectWrites {
 public:
   /// The object for which a callee without a call expression runs.
@@ -40,16 +41,21 @@ public:
   void addUnit(mlir::Operation *unit) { units[unit]; }
   /// Records an automatic handle, whose assignments all follow.
   void addVariable(mlir::Operation *variable) { sources[variable]; }
+  /// Records the declaration statement where an automatic variable runs.
+  void addDeclaration(mlir::Operation *variable, mlir::Operation *declaration) {
+    declarations[variable] = declaration;
+  }
   /// Records that `destination` names `symbol` as the target of a write.
   void addWrittenHandle(mlir::Operation *symbol, mlir::Operation *destination);
-  void addSource(mlir::Operation *symbol, mlir::Operation *expression) {
-    sources[symbol].push_back({expression});
+  void addSource(mlir::Operation *symbol, mlir::Operation *expression,
+                 mlir::Operation *site = nullptr) {
+    sources[symbol].push_back({expression, kExpression, site});
   }
   /// Records that the assignments to a formal of the callee of `call` reach
   /// `symbol`. Formal i has the position i + 1.
   void addSource(mlir::Operation *symbol, ir::SVCallExpressionOp call,
-                 unsigned position) {
-    sources[symbol].push_back({call, position});
+                 unsigned position, mlir::Operation *site = nullptr) {
+    sources[symbol].push_back({call, position, site});
   }
   void addUnknownSource(mlir::Operation *symbol) { unknown.insert(symbol); }
   /// Records a value that `function` can return, an expression or a variable.
@@ -85,10 +91,12 @@ public:
 private:
   friend class HandleDataflow;
   /// An expression, or what the callee of a call leaves in the formal at a
-  /// position. Position zero is the result.
+  /// position. Position zero is the result. `site` is the statement or
+  /// expression where the assignment executes.
   struct Source {
     mlir::Operation *op;
     unsigned position = kExpression;
+    mlir::Operation *site = nullptr;
   };
   struct Call {
     mlir::Operation *target;
@@ -102,6 +110,7 @@ private:
   static constexpr unsigned kExpression = ~0u;
 
   llvm::DenseMap<mlir::Operation *, mlir::SmallVector<Source, 1>> sources;
+  llvm::DenseMap<mlir::Operation *, mlir::Operation *> declarations;
   llvm::DenseMap<mlir::Operation *, mlir::SmallVector<mlir::Operation *, 1>>
       results;
   llvm::DenseSet<mlir::Operation *> unknown;

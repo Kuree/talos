@@ -3119,8 +3119,8 @@ FailureOr<Value> UnitLowering::watchWholeContainerRead(Operation *op,
   // the value is selected after the load.
   Value source = getStoredElement(*value);
   SmallVector<Operation *> selects;
-  while (isa_and_nonnull<sim::SimAggregateExtractOp, sim::SimArrayDynExtractOp>(
-      source.getDefiningOp())) {
+  while (isa_and_nonnull<sim::SimAggregateExtractOp, sim::SimArrayDynExtractOp,
+                         sim::SimUnionExtractOp>(source.getDefiningOp())) {
     selects.push_back(source.getDefiningOp());
     source = getStoredElement(selects.back()->getOperand(0));
   }
@@ -3149,7 +3149,18 @@ FailureOr<Value> UnitLowering::watchWholeContainerRead(Operation *op,
             builder, location, type, selected,
             builder.getDenseI64ArrayAttr(
                 {static_cast<int64_t>(extract.getIndex())}));
-      else
+      else if (auto extract = dyn_cast<sim::SimUnionExtractOp>(select)) {
+        auto unionType =
+            dyn_cast<sim::UnpackedUnionType>(extract.getInput().getType());
+        if (!unionType || !unionType.getIsTagged()) {
+          selected = {};
+          break;
+        }
+        selected = sim::SimRefSubelementOp::create(
+            builder, location, type, selected,
+            builder.getDenseI64ArrayAttr(
+                {static_cast<int64_t>(extract.getIndex())}));
+      } else
         selected = sim::SimRefArrayElementOp::create(
             builder, location, type, selected,
             cast<sim::SimArrayDynExtractOp>(select).getIndex());
@@ -3260,19 +3271,24 @@ LogicalResult UnitLowering::recordHeldContainersRead(Value value,
       recordContainerSizeRead(held, location);
       return success();
     }
-    if (isa<sim::UnpackedUnionType>(type))
+    // A tagged union keeps each member in storage of its own (7.3.2).
+    if (auto unionType = dyn_cast<sim::UnpackedUnionType>(type);
+        unionType && !unionType.getIsTagged())
       return emitError(location)
                  << watcher
-                 << "reads a dynamic array held in a union through a ref "
-                    "argument; it cannot be watched",
+                 << "reads a dynamic array held in a union; it cannot be "
+                    "watched",
              failure();
+    bool isUnion = isa<sim::UnpackedUnionType>(type);
     for (unsigned index = 0, count = sim::getAggregateNumElements(type);
          index < count; ++index) {
       Type element = sim::getAggregateElementType(type, index);
       if (!holdsContainer(element))
         continue;
-      Value selected = sim::SimAggregateExtractOp::create(builder, location,
-                                                          element, held, index);
+      Value selected = isUnion ? Value(sim::SimUnionExtractOp::create(
+                                     builder, location, element, held, index))
+                               : Value(sim::SimAggregateExtractOp::create(
+                                     builder, location, element, held, index));
       if (failed(watch(selected)))
         return failure();
     }
