@@ -338,7 +338,8 @@ selectPatternOperands(Operation *&pattern,
                          semantic::SVRangeSelectExpressionOp>(select))
       return;
     // A bound can name a parameter.
-    for (Operation *bound : ArrayRef(getChildren(select)).drop_front())
+    SmallVector<Operation *> operands = getChildren(select);
+    for (Operation *bound : llvm::drop_begin(operands))
       if (!getConstantSpelling(bound))
         if (Operation *symbol = findSymbol(bound);
             isa_and_nonnull<semantic::SVParameterSymbolOp,

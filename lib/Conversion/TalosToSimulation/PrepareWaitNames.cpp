@@ -1082,11 +1082,14 @@ void WaitNames::visit(Operation *op, Role role) {
         // Streaming with-range bounds and widths are run-time expressions
         // (11.4.14.4).
         Operation *range = children[i++];
-        if (isa<SVElementSelectExpressionOp, SVRangeSelectExpressionOp>(range))
-          for (Operation *bound : llvm::drop_begin(getChildren(range)))
+        if (isa<SVElementSelectExpressionOp, SVRangeSelectExpressionOp>(
+                range)) {
+          SmallVector<Operation *> operands = getChildren(range);
+          for (Operation *bound : llvm::drop_begin(operands))
             visit(bound);
-        else
+        } else {
           visit(range);
+        }
       }
     }
     return;
