@@ -55,25 +55,10 @@ namespace {
 // Not TALOS_RT_FEATURE_TEXT: one reference would keep that whole section.
 __attribute__((noinline, cold)) bool
 currentConditionalNBAUpdateUnlocked(talos_rt_context *context,
-                                    const ScheduledNBA &update) {
-  // A path event may have moved to the NBA queue before another Active
-  // write changes the pulse. Only the surviving transition can commit.
-  if (update.commitGuard == NBACommitGuard::ProceduralPath) {
-    auto &dest =
-        context->proceduralSpecifyPaths->dests[update.inertialSite.component];
-    auto &writes = dest.pending[update.inertialPathBit];
-    for (auto it = writes.begin(); it != writes.end(); ++it) {
-      if (it->sequence != update.sequence)
-        continue;
-      if (it->event.due != update.dueTime ||
-          it->event.symbol !=
-              (update.inlineValue | (update.inlineUnknown << 1)))
-        return false;
-      writes.erase(writes.begin(), it + 1);
-      return true;
-    }
-    return false;
-  }
+                                    ScheduledNBA &update) {
+  if (update.commitGuard == NBACommitGuard::ProceduralPath ||
+      update.commitGuard == NBACommitGuard::ProceduralDelivery)
+    return prepareProceduralPathUpdate(context, update);
   if (update.commitGuard != NBACommitGuard::InertialPath)
     return powerNBAAllowedUnlocked(context, update.sequence,
                                    update.powerGuardHalf());
@@ -112,7 +97,7 @@ currentConditionalNBAUpdateUnlocked(talos_rt_context *context,
 }
 
 inline bool currentNativeNBAUpdateUnlocked(talos_rt_context *context,
-                                           const ScheduledNBA &update) {
+                                           ScheduledNBA &update) {
   if (update.cancelled)
     return false;
   if (update.commitGuard == NBACommitGuard::None)
@@ -1321,8 +1306,6 @@ talos_rt_status promoteInactiveResumptionsUnlocked(talos_rt_context *context,
             context->scheduledDesignTaskIndices, context->designPollCandidates,
             &ScheduledDesignTask::id,
             [&](auto &t) { return !t.terminated && resumeClock(t); })) {
-      if (context->proceduralSpecifyPaths)
-        context->proceduralSpecifyPaths->advanceActivationEpoch();
       return TALOS_RT_OK;
     }
   }
@@ -1361,8 +1344,6 @@ talos_rt_status promoteInactiveResumptionsUnlocked(talos_rt_context *context,
         promoted = true;
       }
   if (promoted) {
-    if (context->proceduralSpecifyPaths)
-      context->proceduralSpecifyPaths->advanceActivationEpoch();
     if (context->schedulerCohortEnabled) {
       status = nextSchedulerCohortUnlocked(context, target);
       if (status != TALOS_RT_OK)
@@ -1415,8 +1396,6 @@ void talos_rt_promote_post_observed_resumptions_unlocked(
   if (promoted) {
     // IEEE 1800-2023 4.4/4.5: Post-Observed returns to a new Active
     // evaluation cycle even when no Observed actor or NBA ran in between.
-    if (context->proceduralSpecifyPaths)
-      context->proceduralSpecifyPaths->advanceActivationEpoch();
     if (context->schedulerCohortEnabled)
       nextSchedulerCohortUnlocked(context, TALOS_RT_REGION_ACTIVE);
     if (++context->schedulerSelectionGeneration == 0)
@@ -2557,9 +2536,6 @@ void talos_rt_program_complete_unlocked(talos_rt_context *context,
   if (!context || !logicalProcess)
     return;
   talos_rt_unregister_exact_events_unlocked(context, logicalProcess);
-  if (context->proceduralSpecifyPaths)
-    talos_rt_unregister_procedural_path_activation_unlocked(context,
-                                                            logicalProcess);
   if (!programOwner)
     return;
   auto owner = context->programProcesses.find(programOwner);
@@ -2922,9 +2898,6 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_add_planned(
                          : 0;
     if (process.parent != 0)
       context->logicalProcessParentsWithChildren.insert(process.parent);
-    if (context->proceduralSpecifyPaths && process.parent != 0)
-      talos_rt_inherit_procedural_path_activation_unlocked(
-          context, process.parent, kNativeLogicalProcessTag | process.token);
     process.forked = talos_rt_forks_unlocked(context);
     if (countsSlotRuns(context))
       if (talos_rt_status status = talos_rt_note_spawn_unlocked(
@@ -7617,8 +7590,6 @@ talos_rt_status runScheduler(talos_rt_context *context,
     publications.generation = cachedNativeReadyGeneration =
         context->schedulerSelectionGeneration;
     activeWaitsForStartup = false;
-    if (context->proceduralSpecifyPaths)
-      context->proceduralSpecifyPaths->advanceActivationEpoch();
     return true;
   };
   auto readmitNativeCandidate = [&](const ScheduledProcess &scheduled,
@@ -8934,10 +8905,6 @@ talos_rt_status runScheduler(talos_rt_context *context,
         }
         if (isReactiveSchedulerRegion(barrierRegion))
           setSchedulerDrainingReactive(context, true);
-        if (context->proceduralSpecifyPaths &&
-            (barrierRegion == TALOS_RT_REGION_NBA ||
-             barrierRegion == TALOS_RT_REGION_RE_NBA))
-          context->proceduralSpecifyPaths->advanceActivationEpoch();
         // What generated code has captured since belongs to this barrier too.
         if (barrierRegion == TALOS_RT_REGION_NBA &&
             options.completeNBABarrier == UINT32_MAX) {

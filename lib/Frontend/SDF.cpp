@@ -776,21 +776,37 @@ static bool conditionMatches(const slang::ast::Symbol &scope,
          cursor == 0;
 }
 
-static bool pathMatches(const slang::ast::TimingPathSymbol &path,
-                        const ParsedIOPath &annotation) {
-  auto inputs = path.getInputs();
+// Keep the matching positions, so a full connection can have distinct
+// annotations on each port pair (30.4.6, 32.4.1).
+static bool matchTerminals(const slang::ast::TimingPathSymbol &path,
+                           const ParsedIOPath::Port *input,
+                           const ParsedIOPath::Port *output,
+                           SDFAnnotationDatabase::DelayAnnotation &update) {
+  auto match = [&](auto terms, auto *port, auto &indices) {
+    if (!port || port->name.empty())
+      return true;
+    for (auto [i, term] : llvm::enumerate(terms))
+      if (terminalMatches(path, term, *port))
+        indices.push_back(i);
+    return !indices.empty();
+  };
   auto outputs = path.getOutputs();
-  if (annotation.device)
-    return annotation.output.name.empty() ||
-           (outputs.size() == 1 &&
-            terminalMatches(path, outputs.front(), annotation.output));
-  // IEEE 1800-2017 32.4.1 identifies IOPATH by its input and output port
-  // specifications. A full-connection `(a,b *> y)` is one shared path, so
-  // annotating only `a -> y` would also mutate b's delay. This first tranche
-  // therefore accepts only an exact one-input / one-output path identity.
-  if (inputs.size() != 1 || outputs.size() != 1 ||
-      !terminalMatches(path, inputs.front(), annotation.input) ||
-      !terminalMatches(path, outputs.front(), annotation.output))
+  if (outputs.empty())
+    return false;
+  auto *symbol = outputs.front()->getSymbolReference();
+  update.variablePath = symbol && symbol->kind != slang::ast::SymbolKind::Net;
+  if (!update.variablePath && (output || input) &&
+      (outputs.size() != 1 || (input && path.getInputs().size() != 1)))
+    return false;
+  return match(path.getInputs(), input, update.inputs) &&
+         match(outputs, output, update.outputs);
+}
+
+static bool pathMatches(const slang::ast::TimingPathSymbol &path,
+                        const ParsedIOPath &annotation,
+                        SDFAnnotationDatabase::DelayAnnotation &update) {
+  if (!matchTerminals(path, annotation.device ? nullptr : &annotation.input,
+                      &annotation.output, update))
     return false;
   // IEEE 1800-2017 32.4.1: an edge-qualified SDF IOPATH annotates only a
   // path with the same edge. An unqualified IOPATH can annotate conditional
@@ -2759,7 +2775,8 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
               return nullptr;
             }
             ++annotationApplicationWork;
-            if (!pathMatches(*path, annotation))
+            SDFAnnotationDatabase::DelayAnnotation update;
+            if (!pathMatches(*path, annotation, update))
               continue;
             matched = true;
             if (matchedDelayUpdates == maxMatchedDelayUpdates) {
@@ -2773,7 +2790,6 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
               return nullptr;
             }
             ++matchedDelayUpdates;
-            SDFAnnotationDatabase::DelayAnnotation update;
             update.kind = annotation.kind;
             update.filename = annotationFilename;
             update.line = annotation.line;
@@ -3111,15 +3127,11 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
           for (const slang::ast::TimingPathSymbol *path : cached->second) {
             if (!chargeWork(annotation.line, annotation.column))
               return nullptr;
-            if (annotation.input) {
-              auto inputs = path->getInputs();
-              auto outputs = path->getOutputs();
-              if (inputs.size() != 1 || outputs.size() != 1 ||
-                  !terminalMatches(*path, inputs.front(), *annotation.input) ||
-                  !terminalMatches(*path, outputs.front(), *annotation.output))
-                continue;
-            }
             SDFAnnotationDatabase::DelayAnnotation update;
+            if (!matchTerminals(
+                    *path, annotation.input ? &*annotation.input : nullptr,
+                    annotation.output ? &*annotation.output : nullptr, update))
+              continue;
             update.kind = SDFAnnotationDatabase::DelayAnnotation::Kind::Absolute;
             update.filename = annotationFilename;
             update.line = annotation.line;

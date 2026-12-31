@@ -1542,10 +1542,13 @@ nativeOverride(talos_rt_context *context, uint8_t *globalValue,
       ContextMutexLock lock(context);
       if (!staticOverrideRange(context, handle, bitWidth, absolute))
         return TALOS_RT_INVALID_HANDLE;
-      if (!dynamic || claim)
+      if (!dynamic || claim) {
         talos_rt_claim_override_range_unlocked(
             context, absolute, bitWidth, assign != 0,
             dynamic ? ownerProcess : 0, retiredOwners);
+        if (context->proceduralSpecifyPaths)
+          context->cancelProceduralTarget(absolute, bitWidth);
+      }
       size_t limbs = context->stateValue.size();
       if (assign) {
         if (context->assignMask.empty()) {

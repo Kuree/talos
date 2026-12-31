@@ -74,6 +74,15 @@ encodeSDFAnnotationTable(SimSDFAnnotateOp op,
         return op.emitOpError("invalid runtime SDF path identity");
       appendText(value.getValue());
     }
+    if (cells.size() ==
+        talos::sdf::RuntimeAnnotationTable::Path::transitionCount) {
+      auto guard = path.getAs<mlir::StringAttr>("guard");
+      appendText(guard ? guard.getValue() : llvm::StringRef());
+      for (auto name : {"reject_percent", "error_percent"}) {
+        auto percent = path.getAs<mlir::IntegerAttr>(name);
+        appendWord(percent ? percent.getUInt() : 100);
+      }
+    }
   }
   return bytes;
 }

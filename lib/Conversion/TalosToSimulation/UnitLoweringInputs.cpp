@@ -3,6 +3,7 @@
 
 #include "UnitLoweringInputs.h"
 #include "Detail.h"
+#include "talos/Analysis/HandleDataflowAnalysis.h"
 #include "talos/Conversion/TalosToSimulation.h"
 #include "talos/Dialect/DPI/DPIDialect.h"
 #include "talos/Dialect/Talos/TalosOps.h"
@@ -241,9 +242,22 @@ UnitLoweringInputs::Design::Design(sim::SimDesignOp design)
     } else if (auto function = dyn_cast<sim::SimFuncOp>(op)) {
       if (function.getEntryKind() == sim::EntryKind::RootInitializer) {
         function.walk([&](sim::SimProceduralPathRegisterOp reg) {
-          proceduralTimingPathStorages.insert(reg.getSiteId());
+          // A site groups paths. The reference identifies the storage.
+          Value ref = reg.getDestination();
+          if (auto storage = ref.getDefiningOp<sim::SimContextStorageOp>()) {
+            proceduralTimingPathStorages.insert(storage.getId());
+            return;
+          }
+          auto root = analysis::HandleDataflowAnalysis(function)
+                          .derive(function)
+                          .lookup(ref);
+          if (root.resource == schedule::ComputeResourceKind::Storage &&
+              root.descriptor)
+            proceduralTimingPathStorages.insert(*root.descriptor);
+          else
+            unknownPathDestination = true;
         });
-        if (!proceduralTimingPathStorages.empty())
+        if (hasVariablePaths())
           function.walk([&](sim::SimCallOp call) {
             rootInitializerCallees.insert(call.getCalleeAttr().getAttr());
           });

@@ -27,5 +27,5 @@ module {
 }
 
 // CHECK-NOT: checker
-// CHECK: error: IEEE 1800-2017 Clause 30 specify timing paths are not executable yet for this form
+// CHECK: error: unsupported module path terminals or delays
 // CHECK: error: IEEE 1800-2017 Clause 31 system timing checks are retained in semantic IR but are not executable yet

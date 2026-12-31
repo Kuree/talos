@@ -1791,6 +1791,8 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
   // makes writer classification linear in graph effects rather than quadratic
   // in the number of timing checks.
   DenseSet<uint64_t> runtimeObservedStorage;
+  DenseSet<uint64_t> pathOutputs;
+  bool unknownPathOutput = false;
   DenseSet<uint64_t> runtimeObservedNets;
   for (Attribute attribute : nodes) {
     auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(attribute);
@@ -1821,6 +1823,11 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
     if (function.getEntryKind() != sim::EntryKind::RootInitializer)
       continue;
     function.walk([&](sim::SimProceduralPathRegisterOp reg) {
+      if (auto root =
+              reg.getDestination().getDefiningOp<sim::SimContextStorageOp>())
+        pathOutputs.insert(root.getId());
+      else
+        unknownPathOutput = true;
       for (Value input : reg.getInputs()) {
         while (Operation *def = input.getDefiningOp()) {
           if (auto ex = dyn_cast<sim::SimNetExtractOp>(def))
@@ -1859,6 +1866,28 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
         isNegativeTimingDelayMonitor(function) ||
         function.getEntryKind() == sim::EntryKind::RootInitializer)
       continue;
+    // The fragment summary includes writes through callees and ref
+    // actuals. Such a writer can also put a delivery on the runtime
+    // calendar after the current activation (30.5.3).
+    if ((unknownPathOutput || !pathOutputs.empty()) &&
+        llvm::any_of(fragment.getEffects(), [&](Attribute attr) {
+          auto effect = cast<schedule::ComputeEffectAttr>(attr);
+          return effect.getDeferred() &&
+                 effect.getEffect() == schedule::ComputeEffectKind::Write &&
+                 (unknownPathOutput ||
+                  effect.getTarget() !=
+                      schedule::ComputeTargetKind::Descriptor ||
+                  (effect.getResource() ==
+                       schedule::ComputeResourceKind::Storage &&
+                   pathOutputs.contains(effect.getDescriptor())));
+        })) {
+      hasRuntimePathPublication = true;
+      if (Block *block = graphBlocks.lookup(function, fragment.getBlock())) {
+        requireBytecodeFragment(block->getTerminator(),
+                                "procedural path scheduling is runtime-owned");
+        excludeBytecodeActor(block->getTerminator());
+      }
+    }
     if (!llvm::any_of(fragment.getEffects(), [&](Attribute effect) {
           return overlapsRuntimeObservedSource(
               cast<schedule::ComputeEffectAttr>(effect));
@@ -2356,7 +2385,6 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
                sim::SimProcessEventPendingOp, sim::SimSchedulerCohortOp,
                sim::SimDPICallOp, sim::SimDynamicOverrideOp,
                sim::SimRefStoreInertialPathOp, sim::SimRefStoreProceduralPathOp,
-               sim::SimProceduralPathMarkActivationOp,
                sim::SimContinuousUpdateOp,
                sim::SimDriverDriveInertialOp, sim::SimDriverDriveInertialPathOp,
                sim::SimDriverDriveInertialStrengthPairOp,
@@ -2475,8 +2503,7 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
       rejectPlan("dynamic override ownership requires generic ordering",
                  operation);
     } else if (isa<sim::SimRefStoreInertialPathOp,
-                   sim::SimRefStoreProceduralPathOp,
-                   sim::SimProceduralPathMarkActivationOp>(operation)) {
+                   sim::SimRefStoreProceduralPathOp>(operation)) {
       hasRuntimePathPublication = true;
       // This operation may either publish storage immediately or insert a
       // keyed calendar transaction after per-bit path arbitration. The AOT

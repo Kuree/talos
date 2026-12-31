@@ -3290,6 +3290,18 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
       stateValue = &dummy;
     if (!stateUnknown)
       stateUnknown = &dummy;
+    if (site.inputCount == 6) {
+      Layout mask = layoutAt(image, frame.function, inputRegister(5));
+      if (event || valueKind != TALOS_RT_ARGUMENT_VALUE_BITS ||
+          mask.kind != input.kind || mask.size != input.size)
+        return TALOS_RT_INVALID_BYTECODE;
+      return talos_rt_v1_argument_ref_store_masked(
+          context, stateValue, stateUnknown, image.stateBitCount, owner,
+          payload, managed, *bitWidth, *planeSize, fourState, valueKind,
+          frame.data + input.offset,
+          fourState ? frame.data + input.offset + scratchPlaneSize : nullptr,
+          frame.data + mask.offset);
+    }
     return talos_rt_v1_argument_ref_store(
         context, stateValue, stateUnknown, image.stateBitCount, owner, payload,
         managed, *bitWidth, *planeSize, fourState, valueKind,
@@ -3754,9 +3766,6 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
       // slow-dominant scheduler shape profitable.
       talos_rt_invalidate_design_ready_cohort(context);
       task.id = id;
-      if (context->proceduralSpecifyPaths && task.parent != 0)
-        talos_rt_inherit_procedural_path_activation_unlocked(
-            context, task.parent, task.id);
       task.phase = (callee.flags & TALOS_RT_DESIGN_FUNCTION_FINAL) != 0 ? 1 : 0;
       // Detached final tasks are the assertion coordinators.
       task.finalProcedure =
@@ -4171,10 +4180,6 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
         pulseReject.data(), pulseError.data(),
         hasSDFCells ? sdfCells.data() : nullptr);
   }
-  case TALOS_RT_INTRINSIC_V1_PROCEDURAL_PATH_MARK_ACTIVATION: {
-    talos_rt_v1_scheduler_procedural_path_mark_activation(context);
-    return context ? context->schedulerStatus : TALOS_RT_INVALID_ARGUMENT;
-  }
   case TALOS_RT_INTRINSIC_V1_PROCEDURAL_PATH_STORE: {
     if (!context || !context->execution)
       return TALOS_RT_INVALID_ARGUMENT;
@@ -4239,8 +4244,8 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     }
     return talos_rt_v1_scheduler_procedural_path_store(
         context, queuedValuePlane(), queuedUnknownPlane(),
-        context->execution->state_bit_count, stable, clippedWidth, *siteID,
-        static_cast<uint32_t>(*nonblocking), *nbaDelay, packedValue.data(),
+        context->execution->state_bit_count, stable, clippedWidth, clippedWidth,
+        0, static_cast<uint32_t>(*nonblocking), *nbaDelay, packedValue.data(),
         value.fourState ? packedUnknown.data() : nullptr);
   }
   case TALOS_RT_INTRINSIC_V1_INERTIAL_DRIVER_STRENGTH_PAIR: {

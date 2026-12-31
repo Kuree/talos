@@ -199,6 +199,7 @@ static bool acceptsStatePlane(LLVM::CallOp call, unsigned index) {
   case E::NativeFrameStore:
   case E::NativeFrameStoreWide:
   case E::ArgumentRefLoad:
+  case E::ArgumentRefStoreMasked:
   case E::ArgumentRefStore:
   case E::PowerNba:
   case E::PowerNbaAfter:

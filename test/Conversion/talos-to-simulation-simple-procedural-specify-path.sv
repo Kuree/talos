@@ -13,5 +13,4 @@ module cell_t(input wire a, input wire b, output reg q);
 endmodule
 
 // CHECK-COUNT-2: simulation.timing_path.procedural.register
-// CHECK: simulation.timing_path.mark_activation
 // CHECK: simulation.ref.store_procedural_path %{{.*}} to %{{.*}} site {{[0-9]+}} nonblocking = false

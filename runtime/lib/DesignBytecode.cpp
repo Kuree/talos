@@ -4652,10 +4652,13 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
               boundedStatic
                   ? staticState->bitOffset + static_cast<uint64_t>(start)
                   : static_cast<uint64_t>(start);
-          if (!dynamicOverride || overrideClaim)
+          if (!dynamicOverride || overrideClaim) {
             talos_rt_claim_override_range_unlocked(
                 context, overrideBegin, value.width, isAssignOverride,
                 dynamicOverride ? overrideOwner : 0, retiredOverrideOwners);
+            if (!local && !automatic && context->proceduralSpecifyPaths)
+              context->cancelProceduralTarget(overrideBegin, value.width);
+          }
         }
         auto automaticBit = [](const std::vector<uint8_t> &plane,
                                uint64_t index) {
@@ -6744,9 +6747,6 @@ talos_rt_status talos_rt_execute_design_export_task(
       id = context->nextDesignTaskID++;
       talos_rt_invalidate_design_ready_cohort(context);
       task.id = id;
-      if (context->proceduralSpecifyPaths && task.parent != 0)
-        talos_rt_inherit_procedural_path_activation_unlocked(
-            context, task.parent, task.id);
       task.phase =
           context->activeDesignTaskID != 0 ? context->activeDesignTaskPhase : 0;
       task.homeRegion = talos_rt_is_process_home_region(context->activeHomeRegion)

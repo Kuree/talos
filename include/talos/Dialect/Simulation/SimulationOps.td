@@ -3878,9 +3878,15 @@ def SimArgumentRefStoreOp : SimOp<"argument_ref.store", [
     ]>
   ]> {
   let summary = "store through an exact-alias subroutine reference";
-  let arguments = (ins AnyType:$value, SimArgumentRefType:$reference);
-  let assemblyFormat =
-      "$value `to` $reference attr-dict `:` type($value) `,` qualified(type($reference))";
+  let arguments = (ins AnyType:$value, SimArgumentRefType:$reference,
+                       Optional<AnyType>:$mask);
+  let builders = [OpBuilder<(ins "::mlir::Value":$value, "::mlir::Value":$reference), [{
+    build($_builder, $_state, value, reference, ::mlir::Value{});
+  }]>];
+  let assemblyFormat = [{
+    $value `to` $reference (`mask` $mask^ `:` type($mask))?
+    attr-dict `:` type($value) `,` qualified(type($reference))
+  }];
   let hasVerifier = 1;
 }
 
@@ -6328,14 +6334,6 @@ def SimProceduralPathRegisterOp : SimOp<"timing_path.procedural.register", [
     (`,` qualified(type($inputs))^)?
   }];
   let hasVerifier = 1;
-}
-
-def SimProceduralPathMarkActivationOp : SimOp<"timing_path.mark_activation", [
-    MemoryEffects<[MemWrite<SimSchedulerResource>]>
-  ]> {
-  let summary = "record the current scheduler time as this process iteration's activation time";
-  let arguments = (ins SimContextType:$execution_context);
-  let assemblyFormat = "$execution_context attr-dict";
 }
 
 def SimRefStoreProceduralPathOp : SimOp<"ref.store_procedural_path", [

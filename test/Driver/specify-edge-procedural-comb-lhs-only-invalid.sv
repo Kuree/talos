@@ -9,5 +9,4 @@ module comb_lhs_only(input wire source, data, output logic q);
   endspecify
 endmodule
 // CHECK: simulation.timing_path.procedural.register
-// CHECK: simulation.timing_path.mark_activation
 // CHECK: simulation.ref.store_procedural_path

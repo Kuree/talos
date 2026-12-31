@@ -40,7 +40,6 @@ module specify_edge_procedural_covering_control;
 endmodule
 
 // CHECK: simulation.timing_path.procedural.register
-// CHECK: simulation.timing_path.mark_activation
 // CHECK: simulation.ref.store_procedural_path
 // RUNTIME: posedge-pending 0
 // RUNTIME-NEXT: posedge-done 1

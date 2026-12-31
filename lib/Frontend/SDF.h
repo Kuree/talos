@@ -68,6 +68,9 @@ public:
 
   struct DelayAnnotation : DelayFields {
     enum class Kind { Absolute, Increment } kind = Kind::Absolute;
+    // An empty list matches every terminal of a multiple path (30.4.6).
+    llvm::SmallVector<unsigned, 1> inputs, outputs;
+    bool variablePath = false;
     /// PATHPULSEPERCENT preserves exact decimal ratios until the current
     /// path delay is known. Each bank has the reject and error values.
     using PercentLimits = std::array<std::array<std::optional<std::string>, 2>, 3>;

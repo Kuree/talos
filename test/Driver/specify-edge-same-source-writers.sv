@@ -8,9 +8,9 @@
 // RUN: talos -O3 --debug-check-wakeups %s -o %t && %t | FileCheck %s
 
 // IEEE 1800-2023 30.4.1, 30.4.3, 30.5.3: a redundant write of the same value
-// by a second process reacting to the same edge preserves the pending path
-// transition, while an unrelated process woken in a later epoch overrides it.
-// CHECK: direct=11 fn=11 nba=11 slow=11 override=5
+// preserves the original deadline across writers, including a blocking
+// assignment after #0 followed by an NBA (4.9.4).
+// CHECK: direct=11 fn=11 nba=11 slow=11 override=11
 
 `timescale 1ns/1ns
 

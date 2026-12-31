@@ -1483,7 +1483,6 @@ enum {
   TALOS_RT_INTRINSIC_V1_MONITOR_SAMPLED = UINT32_C(0x00010265),
   TALOS_RT_INTRINSIC_V1_TIME_STEP_NOTIFY = UINT32_C(0x00010266),
   TALOS_RT_INTRINSIC_V1_PROCEDURAL_PATH_REGISTER = UINT32_C(0x00010267),
-  TALOS_RT_INTRINSIC_V1_PROCEDURAL_PATH_MARK_ACTIVATION = UINT32_C(0x00010268),
   TALOS_RT_INTRINSIC_V1_PROCEDURAL_PATH_STORE = UINT32_C(0x00010269),
   TALOS_RT_INTRINSIC_V1_MONITOR_ENABLED = UINT32_C(0x0001026A),
   TALOS_RT_INTRINSIC_V1_MOS_ATTACH_DELAY_EVALUATOR = UINT32_C(0x0001026B),
@@ -3143,6 +3142,12 @@ talos_rt_status talos_rt_v1_argument_ref_store(
     uint32_t managed, uint64_t bit_width, uint64_t plane_size,
     uint32_t four_state, uint32_t value_kind, const void *value,
     const void *unknown);
+talos_rt_status talos_rt_v1_argument_ref_store_masked(
+    talos_rt_context *context, uint8_t *state_value, uint8_t *state_unknown,
+    uint64_t state_bit_count, talos_rt_object_v1 *owner, uint64_t payload,
+    uint32_t managed, uint64_t bit_width, uint64_t plane_size,
+    uint32_t four_state, uint32_t value_kind, const void *value,
+    const void *unknown, const void *mask);
 talos_rt_status talos_rt_v1_object_field_load(talos_rt_object_v1 *object,
                                               uint64_t offset,
                                               talos_rt_object_v1 **out_value);
@@ -5337,16 +5342,12 @@ talos_rt_status talos_rt_v1_scheduler_procedural_path_register(
     const uint64_t *input_lsbs, const uint64_t *delays_12,
     const uint64_t *pulse_reject_12, const uint64_t *pulse_error_12,
     const uint64_t *sdf_delay_cell_handles);
-// Record the current scheduler time as the activation time of the executing
-// procedural process's current loop iteration.
-void talos_rt_v1_scheduler_procedural_path_mark_activation(
-    talos_rt_context *context);
 // Write packed bits to a procedural specify-path destination variable, choosing
 // the active module path at write time and scheduling an inertial/pulse update.
 talos_rt_status talos_rt_v1_scheduler_procedural_path_store(
     talos_rt_context *context, uint8_t *value_plane, uint8_t *unknown_plane,
     uint64_t plane_bit_count, uint64_t bit_offset, uint64_t bit_width,
-    uint64_t site_id, uint32_t nonblocking, uint64_t nba_delay,
+    uint64_t view_width, int64_t low, uint32_t nonblocking, uint64_t nba_delay,
     const uint8_t *value, const uint8_t *unknown);
 // Schedule the polarity-specific driver banks of one three-state primitive as
 // one inertial update. The transition planes carry the logical gate result

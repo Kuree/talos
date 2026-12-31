@@ -612,8 +612,7 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
             "procedural path condition observer has malformed bytecode metadata");
       conditionObserverID = plans[evaluator->second].stableID;
     }
-    bool pulseControlled =
-        op.getPulseOnDetect() || op.getPulseShowCancelled();
+    bool pulseControlled = false;
     for (size_t i = 0; i != 12; ++i)
       if (op.getPulseReject()[i] != op.getDelays()[i] ||
           op.getPulseError()[i] != op.getDelays()[i])
@@ -668,45 +667,6 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
       inputs.push_back(reg(plan, cell));
     return emitIntrinsicRegisters(plan, kIntrinsicProceduralPathRegister,
                                   inputs, {});
-  }
-  if (auto mark = dyn_cast<sim::SimProceduralPathMarkActivationOp>(operation)) {
-    auto fn = mark->getParentOfType<sim::SimFuncOp>();
-    if (fn && !fn.getBody().empty()) {
-      sim::EntryKind kind = fn.getEntryKind();
-      bool isProcess =
-          kind == sim::EntryKind::Always || kind == sim::EntryKind::AlwaysFF ||
-          kind == sim::EntryKind::AlwaysComb ||
-          kind == sim::EntryKind::AlwaysLatch ||
-          kind == sim::EntryKind::Continuous || kind == sim::EntryKind::Initial;
-      if (isProcess) {
-        unsigned suspendCount = 0;
-        Block *singleSuspendDest = nullptr;
-        bool hasCallOrSpawn = false;
-        fn.walk([&](Operation *op) {
-          if (isa<sim::SimCallOp, sim::SimTaskCallOp, sim::SimSpawnOp,
-                  sim::SimClassDirectCallOp, sim::SimClassVirtualCallOp,
-                  sim::SimClassVirtualTaskCallOp, sim::SimDPICallOp>(op)) {
-            hasCallOrSpawn = true;
-            return WalkResult::interrupt();
-          }
-          if (op->getName().getStringRef().starts_with("simulation.suspend.")) {
-            ++suspendCount;
-            singleSuspendDest =
-                op->getNumSuccessors() == 1 ? op->getSuccessor(0) : nullptr;
-          }
-          return WalkResult::advance();
-        });
-        bool combinational = kind == sim::EntryKind::AlwaysComb ||
-                             kind == sim::EntryKind::AlwaysLatch ||
-                             kind == sim::EntryKind::Continuous;
-        if (!hasCallOrSpawn && suspendCount <= 1 &&
-            (suspendCount == 0 || combinational ||
-             mark->getBlock() == singleSuspendDest))
-          return success();
-      }
-    }
-    return emitIntrinsicRegisters(plan, kIntrinsicProceduralPathMarkActivation,
-                                  {}, {});
   }
   if (auto op = dyn_cast<sim::SimRefStoreProceduralPathOp>(operation)) {
     uint32_t siteID = emitU64Constant(plan, op.getSiteId());

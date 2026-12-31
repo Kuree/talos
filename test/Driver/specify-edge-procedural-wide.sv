@@ -15,5 +15,4 @@ endmodule
 // One registration and one packed write operation: neither the frontend IR
 // nor runtime actor state grows per destination bit.
 // CHECK-COUNT-1: simulation.timing_path.procedural.register
-// CHECK-COUNT-1: simulation.timing_path.mark_activation
 // CHECK-COUNT-1: simulation.ref.store_procedural_path

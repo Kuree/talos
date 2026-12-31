@@ -2240,9 +2240,6 @@ private:
   /// immediately before the assignment body that consumes it.
   std::function<::mlir::LogicalResult()> prepareProceduralTimingPaths;
   std::function<::mlir::LogicalResult()> initializeProceduralTimingPaths;
-  /// When true, the first outer event control of this always/always_ff
-  /// procedure marks its iteration activation time for procedural specify paths.
-  bool markProceduralPathActivationOnFirstTiming = false;
   /// Returns the destination storage descriptor ID if `reference` writes to a
   /// procedural specify-path destination outside a declaration initializer.
   std::optional<uint64_t>

@@ -8,9 +8,7 @@
 
 `timescale 1ns/1ns
 
-// IEEE 1800-2023 30.4.3, 30.5.3: processes that cannot write any procedural
-// specify-path destination do not retain activation marks, even when they call
-// user functions.
+// The source time belongs to the input, even across calls (30.5.3).
 module path_cell(input wire c, d, output logic y = 0);
   always @(posedge c) y = d;
   specify
@@ -40,6 +38,7 @@ module top;
   end
 endmodule
 
-// SIM-COUNT-1: simulation.timing_path.mark_activation
+// SIM-NOT: simulation.timing_path.mark_activation
+// SIM-COUNT-1: simulation.ref.store_procedural_path
 // SIM-NOT: simulation.timing_path.mark_activation
 // CHECK: out 1 5 10

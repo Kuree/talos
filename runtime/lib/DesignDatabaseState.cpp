@@ -133,6 +133,8 @@ static talos_rt_status accessStateRange(
       if (overrideForce) {
         if (context->forceMask.empty())
           context->forceMask.assign(context->stateValue.size(), 0);
+        if (context->proceduralSpecifyPaths)
+          context->cancelProceduralTarget(stateOffset, width);
         for (uint64_t bit = stateOffset; bit != stateOffset + width; ++bit)
           context->setForceBits(bit / 64, uint64_t{1} << (bit % 64));
       }

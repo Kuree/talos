@@ -100,14 +100,13 @@ bool hasReferenceEffects(sim::SimFuncOp function,
             sim::SimSuspendDelayOp, sim::SimRefLoadOp, sim::SimNetReadOp,
             sim::SimDriverReadOp, sim::SimRefAllocOp, sim::SimRefStoreOp,
             sim::SimRefReleaseOwnerOp, sim::SimDriverDriveOp,
-            sim::SimDriverDriveChangedOp,
-            sim::SimDriverDriveDelayedNetOp, sim::SimDriverDriveInertialOp,
-            sim::SimDriverDriveInertialPathOp,
+            sim::SimDriverDriveChangedOp, sim::SimDriverDriveDelayedNetOp,
+            sim::SimDriverDriveInertialOp, sim::SimDriverDriveInertialPathOp,
             sim::SimDriverDriveInertialStrengthPairOp,
             sim::SimDriverDriveInertialPathStrengthPairOp,
             sim::SimRefStoreInertialPathOp, sim::SimRefStoreProceduralPathOp,
-            sim::SimProceduralPathMarkActivationOp, sim::SimContinuousUpdateOp,
-            sim::SimGCSafepointOp, sim::SimTerminationRequestedOp>(op))
+            sim::SimContinuousUpdateOp, sim::SimGCSafepointOp,
+            sim::SimTerminationRequestedOp>(op))
       return;
     pure = false;
   });
@@ -246,8 +245,6 @@ bool isSAIFReference(sim::SimFuncOp function,
     else if (auto delayed = dyn_cast<sim::SimRefStoreProceduralPathOp>(op))
       sim::SimRefStoreOp::create(builder, op->getLoc(), delayed.getValue(),
                                  delayed.getReference());
-    else if (isa<sim::SimProceduralPathMarkActivationOp>(op))
-      ;
     else
       return;
     op->erase();

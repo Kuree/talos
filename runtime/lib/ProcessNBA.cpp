@@ -369,7 +369,7 @@ void refreshStaticNBAAccumulatorsPending(talos_rt_context *context) {
 namespace {
 /// What an NBA's value holds: packed bits, or one managed word that the queued
 /// record keeps as a precise root until its commit (IEEE 1800-2023 4.5, 8.29).
-enum class NBAPayload : uint8_t { Packed, String, Object };
+enum class NBAPayload : uint8_t { Packed, Path, String, Object };
 } // namespace
 
 static talos_rt_status schedulerNBA(
@@ -380,7 +380,7 @@ static talos_rt_status schedulerNBA(
     uint64_t clockingOutput = UINT64_MAX, uint64_t sourceBitOffset = 0) {
   const bool stringValue = payload == NBAPayload::String;
   // A managed word never takes a packed fast path: those keep no root.
-  const bool managedWord = payload != NBAPayload::Packed;
+  const bool managedWord = stringValue || payload == NBAPayload::Object;
   if (context && context->saifReferenceModel)
     delay = 0;
   if (!context)
@@ -442,6 +442,8 @@ static talos_rt_status schedulerNBA(
     update.bitOffset = bitOffset;
     update.bitWidth = bitWidth;
     update.clockingOutput = clockingOutput;
+    if (payload == NBAPayload::Path)
+      update.commitGuard = NBACommitGuard::ProceduralPath;
     update.stringValue = stringValue;
     update.driver = driver;
     update.rootedString = queuedString;
@@ -1451,7 +1453,7 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_nba_if_changed(
   return TALOS_RT_OK;
 }
 
-template <typename Captured>
+template <bool path = false, typename Captured>
 static std::optional<talos_rt_status>
 enqueueGenericScalar(talos_rt_context *context, uint8_t *valuePlane,
                      uint8_t *unknownPlane, uint64_t planeBitCount,
@@ -1507,10 +1509,17 @@ enqueueGenericScalar(talos_rt_context *context, uint8_t *valuePlane,
     update.bitOffset = bitOffset;
     update.bitWidth = bitWidth;
     update.inlinePacked = true;
-    update.packedPlaneBit = state->bitOffset + uint64_t(offset);
-    if (plan && id < context->scalarNBAFanoutMasks.size() &&
-        state == &context->nativeScheduleStaticStateIndex[id])
-      update.packedStaticState = id;
+    if constexpr (path) {
+      // Retain the validated root address without enabling packed replay.
+      // A path assignment always goes through its ordered commit (4.9.4).
+      update.commitGuard = NBACommitGuard::ProceduralPath;
+      update.inertialPathBit = state->bitOffset;
+    } else {
+      update.packedPlaneBit = state->bitOffset + uint64_t(offset);
+      if (plan && id < context->scalarNBAFanoutMasks.size() &&
+          state == &context->nativeScheduleStaticStateIndex[id])
+        update.packedStaticState = id;
+    }
     update.inlineValue = value;
     update.inlineUnknown = unknown;
     context->recordNBAEnqueue();
@@ -3126,31 +3135,6 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_path_storage(
 
 namespace {
 
-inline void setRuleRangeMasks(ProceduralSpecifyPathRule &rule,
-                              uint64_t destWidth, bool activeVal) {
-  if (rule.outputWidth == 1) {
-    setByteBit(rule.activeMask.data(), rule.outputLow, activeVal);
-    setByteBit(rule.usedMask.data(), rule.outputLow, false);
-    return;
-  }
-  if (rule.outputLow == 0 && rule.outputWidth == destWidth) {
-    if (rule.activeMask.size() == 1) {
-      rule.activeMask[0] = activeVal ? 0xFF : 0x00;
-      rule.usedMask[0] = 0x00;
-    } else {
-      std::memset(rule.activeMask.data(), activeVal ? 0xFF : 0x00,
-                  rule.activeMask.size());
-      std::memset(rule.usedMask.data(), 0x00, rule.usedMask.size());
-    }
-    return;
-  }
-  for (uint64_t b = rule.outputLow; b != rule.outputLow + rule.outputWidth;
-       ++b) {
-    setByteBit(rule.activeMask.data(), b, activeVal);
-    setByteBit(rule.usedMask.data(), b, false);
-  }
-}
-
 bool evaluateProceduralPathConditionUnlocked(
     talos_rt_context *context, uint64_t observerID, bool nativeCondition,
     const talos_rt_computed_capture_v1 *captures, uint32_t captureCount,
@@ -3211,7 +3195,7 @@ bool evaluateProceduralPathConditionUnlocked(
     context->schedulerStatus = status;
     return false;
   }
-  truth = (value & 1) != 0;
+  truth = ((value | unknown) & 1) != 0;
   return true;
 }
 
@@ -3242,434 +3226,16 @@ static inline __attribute__((always_inline)) bool proceduralPathBitMatches(
          (negedge && byteBit(negedge, bitIdx));
 }
 
-[[gnu::noinline]] bool notifyConditionalProceduralPathSourcesImpl(
-    talos_rt_context *context, ProceduralSpecifyPathState *state,
-    const std::vector<ProceduralSpecifyPathState::SourceRef> &refs,
-    uint64_t stableID,
-    uint64_t bitWidth, uint64_t srcOffset, uint64_t srcEnd,
-    const uint8_t *changed, const uint8_t *posedge, const uint8_t *negedge,
-    uint64_t edgeBitOffset, uint32_t uniformEdges, const uint8_t *newValue,
-    const uint8_t *newUnknown) {
-  auto bitMatches = [&](uint64_t absBit, uint32_t edgeID) -> bool {
-    return proceduralPathBitMatches(absBit, edgeID, srcOffset, srcEnd, changed,
-                                    posedge, negedge, edgeBitOffset,
-                                    uniformEdges);
-  };
-
-  // Zero-allocation batched fast path for whole-output conditional rules
-  // without `ifnone`: collect unique matching rules on the stack, deduplicate
-  // identical pure condition evaluations, and run all condition evaluators
-  // under a single callback-unlock bracket.
-  {
-    struct FastMatch {
-      size_t destIndex;
-      size_t ruleIndex;
-      int32_t evalIndex;
-    };
-    struct FastEval {
-      const talos_rt_observer_descriptor_v1 *descriptor;
-      uint64_t observerID;
-      uint32_t captureOffset;
-      uint32_t captureCount;
-      bool nativeCondition;
-      bool truth;
-    };
-    constexpr size_t kFastMatchCap = 32;
-    constexpr size_t kFastCapPool = 64;
-    FastMatch fastMatches[kFastMatchCap];
-    FastEval fastEvals[kFastMatchCap];
-    talos_rt_computed_capture_v1 capPool[kFastCapPool];
-    size_t fastCount = 0;
-    size_t evalCount = 0;
-    size_t capUsed = 0;
-    bool fastOk = true;
-    bool allNative = true;
-    bool designInvalid = false;
-
-    for (const auto &ref : refs) {
-      const ProceduralSpecifyPathDest &dest = state->dests[ref.destIndex];
-      const ProceduralSpecifyPathRule &rule = dest.rules[ref.ruleIndex];
-      const ProceduralSpecifyPathInput &input = rule.inputs[ref.inputIndex];
-      bool edgeSensitive =
-          (rule.flags & TALOS_RT_PROCEDURAL_PATH_EDGE_SENSITIVE) != 0;
-      bool full = (rule.flags & TALOS_RT_PROCEDURAL_PATH_FULL) != 0;
-      bool whole = edgeSensitive || full || rule.outputWidth == 1;
-      uint32_t edgeID = (rule.flags & TALOS_RT_PROCEDURAL_PATH_EDGE_MASK) >>
-                        TALOS_RT_PROCEDURAL_PATH_EDGE_SHIFT;
-      bool matchedAny = false;
-      if (edgeSensitive) {
-        matchedAny = bitMatches(input.lsb, edgeID);
-      } else {
-        uint64_t lo = std::max(input.low, srcOffset);
-        uint64_t hi = std::min(input.low + input.width, srcEnd);
-        for (uint64_t b = lo; b < hi; ++b) {
-          if (bitMatches(b, 0)) {
-            matchedAny = true;
-            break;
-          }
-        }
-      }
-      if (!matchedAny)
-        continue;
-      if (!whole) {
-        fastOk = false;
-        break;
-      }
-      bool duplicate = false;
-      for (size_t k = 0; k != fastCount; ++k) {
-        if (fastMatches[k].destIndex == ref.destIndex &&
-            fastMatches[k].ruleIndex == ref.ruleIndex) {
-          duplicate = true;
-          break;
-        }
-      }
-      if (duplicate)
-        continue;
-      uint32_t condKind =
-          (rule.flags & TALOS_RT_PROCEDURAL_PATH_CONDITION_MASK) >>
-          TALOS_RT_PROCEDURAL_PATH_CONDITION_SHIFT;
-      if (condKind == 2 || fastCount == kFastMatchCap) {
-        fastOk = false;
-        break;
-      }
-      int32_t evalIdx = -1;
-      if (condKind == 1) {
-        uint32_t capCount =
-            static_cast<uint32_t>(rule.conditionCaptures.size());
-        for (size_t e = 0; e != evalCount; ++e) {
-          if (fastEvals[e].observerID == rule.conditionObserverID &&
-              fastEvals[e].nativeCondition == rule.nativeCondition &&
-              fastEvals[e].captureCount == capCount &&
-              (capCount == 0 ||
-               std::memcmp(&capPool[fastEvals[e].captureOffset],
-                           rule.conditionCaptures.data(),
-                           capCount * sizeof(talos_rt_computed_capture_v1)) ==
-                   0)) {
-            evalIdx = static_cast<int32_t>(e);
-            break;
-          }
-        }
-        if (evalIdx < 0) {
-          if (capUsed + capCount > kFastCapPool) {
-            fastOk = false;
-            break;
-          }
-          const talos_rt_observer_descriptor_v1 *descriptor =
-              findObserverDescriptor(context->execution,
-                                     rule.conditionObserverID);
-          if (!descriptor || descriptor->capture_count != capCount ||
-              descriptor->result_width != 1 || descriptor->flags != 0) {
-            designInvalid = true;
-            break;
-          }
-          if (capCount != 0)
-            std::memcpy(&capPool[capUsed], rule.conditionCaptures.data(),
-                        capCount * sizeof(talos_rt_computed_capture_v1));
-          evalIdx = static_cast<int32_t>(evalCount);
-          fastEvals[evalCount++] = {descriptor, rule.conditionObserverID,
-                                    static_cast<uint32_t>(capUsed), capCount,
-                                    rule.nativeCondition, false};
-          capUsed += capCount;
-          allNative &= rule.nativeCondition;
-        }
-      }
-      fastMatches[fastCount++] = {ref.destIndex, ref.ruleIndex, evalIdx};
-    }
-
-    if (designInvalid) {
-      context->schedulerStatus = TALOS_RT_INVALID_DESIGN;
-      return false;
-    }
-    if (fastOk) {
-      if (fastCount == 0)
-        return true;
-      const uint64_t now = context->schedulerTime;
-      const uint64_t nowEpoch = state->activationEpoch;
-      if (evalCount != 0) {
-        if (context->observerDepth >= 256) {
-          context->schedulerStatus = TALOS_RT_OUT_OF_RESOURCES;
-          return false;
-        }
-        ClockConditionPublicationView sample{stableID, bitWidth, edgeBitOffset,
-                                             newValue, newUnknown};
-        const ClockConditionPublicationView *previousPublication =
-            context->conditionPublication;
-        if (newValue)
-          context->conditionPublication = &sample;
-        bool previousCanonicalPlane = context->observerForcesCanonicalPlane;
-        context->observerForcesCanonicalPlane = true;
-        ++context->observerDepth;
-        if (context->nativeStateSpecializationFast)
-          *context->nativeStateSpecializationFast = 0;
-        talos_rt_status status = TALOS_RT_OK;
-        {
-          ContextCallbackUnlock unlock(context);
-          TALOS_RT_TRY {
-            auto runOne = [&](FastEval &ev) -> talos_rt_status {
-              uint64_t value = 0;
-              uint64_t unknown = 0;
-              const talos_rt_computed_capture_v1 *caps =
-                  ev.captureCount ? &capPool[ev.captureOffset] : nullptr;
-              talos_rt_status s = TALOS_RT_OK;
-              if (ev.nativeCondition) {
-                if (!ev.descriptor->native_evaluator)
-                  return TALOS_RT_TIER_UNAVAILABLE;
-                s = ev.descriptor->native_evaluator(
-                    context, reinterpret_cast<const uint64_t *>(caps),
-                    ev.captureCount, &value, &unknown, 1);
-              } else if (ev.descriptor->bytecode_function !=
-                         TALOS_RT_OBSERVER_NO_BYTECODE) {
-                s = talos_rt_execute_design_observer(
-                    *context->execution, context,
-                    ev.descriptor->bytecode_function, caps, ev.captureCount,
-                    &value, &unknown, 1);
-              } else {
-                return TALOS_RT_TIER_UNAVAILABLE;
-              }
-              ev.truth = (value & 1) != 0;
-              return s;
-            };
-            if (allNative) {
-              NativeWriterScope writer(context, NativeWriter::Open);
-              for (size_t e = 0; e != evalCount; ++e) {
-                status = runOne(fastEvals[e]);
-                if (status != TALOS_RT_OK)
-                  break;
-              }
-            } else {
-              for (size_t e = 0; e != evalCount; ++e) {
-                if (fastEvals[e].nativeCondition) {
-                  NativeWriterScope writer(context, NativeWriter::Open);
-                  status = runOne(fastEvals[e]);
-                } else {
-                  status = runOne(fastEvals[e]);
-                }
-                if (status != TALOS_RT_OK)
-                  break;
-              }
-            }
-          }
-          TALOS_RT_CATCH(const std::bad_alloc &) {
-            status = TALOS_RT_OUT_OF_MEMORY;
-          }
-          TALOS_RT_CATCH_ALL { status = TALOS_RT_INVALID_ARGUMENT; }
-        }
-        --context->observerDepth;
-        context->observerForcesCanonicalPlane = previousCanonicalPlane;
-        context->conditionPublication = previousPublication;
-        if (context->nativeStateSpecializationFast)
-          refreshNativeStaticSpecializationFastUnlocked(context);
-        if (status != TALOS_RT_OK) {
-          context->schedulerStatus = status;
-          return false;
-        }
-      }
-      ProceduralSpecifyPathState *liveState =
-          context->proceduralSpecifyPaths.get();
-      if (!liveState)
-        return true;
-      for (size_t k = 0; k != fastCount; ++k) {
-        if (fastMatches[k].destIndex >= liveState->dests.size())
-          continue;
-        ProceduralSpecifyPathDest &dest =
-            liveState->dests[fastMatches[k].destIndex];
-        ProceduralSpecifyPathRule &rule = dest.rules[fastMatches[k].ruleIndex];
-        bool condTrue = fastMatches[k].evalIndex < 0 ||
-                        fastEvals[fastMatches[k].evalIndex].truth;
-        if (condTrue) {
-          rule.lastEdgeTime = now;
-          rule.lastEdgeEpoch = nowEpoch;
-          rule.usedEpoch = UINT64_MAX;
-          setRuleRangeMasks(rule, dest.width, true);
-        } else {
-          setRuleRangeMasks(rule, dest.width, false);
-        }
-      }
-      return true;
-    }
-  }
-
-  struct MatchedRule {
-    size_t ruleIndex = 0;
-    bool whole = false;
-    std::vector<uint64_t> relBits;
-  };
-  struct AffectedDest {
-    size_t destIndex = 0;
-    std::vector<MatchedRule> matched;
-  };
-  std::vector<AffectedDest> affected;
-  for (const auto &ref : refs) {
-    const ProceduralSpecifyPathDest &dest = state->dests[ref.destIndex];
-    const ProceduralSpecifyPathRule &rule = dest.rules[ref.ruleIndex];
-    const ProceduralSpecifyPathInput &input = rule.inputs[ref.inputIndex];
-    bool edgeSensitive =
-        (rule.flags & TALOS_RT_PROCEDURAL_PATH_EDGE_SENSITIVE) != 0;
-    bool full = (rule.flags & TALOS_RT_PROCEDURAL_PATH_FULL) != 0;
-    uint32_t edgeID = (rule.flags & TALOS_RT_PROCEDURAL_PATH_EDGE_MASK) >>
-                      TALOS_RT_PROCEDURAL_PATH_EDGE_SHIFT;
-    bool matchedAny = false;
-    bool whole = edgeSensitive || full || rule.outputWidth == 1;
-    std::vector<uint64_t> relBits;
-    if (edgeSensitive) {
-      matchedAny = bitMatches(input.lsb, edgeID);
-    } else {
-      uint64_t lo = std::max(input.low, srcOffset);
-      uint64_t hi = std::min(input.low + input.width, srcEnd);
-      for (uint64_t b = lo; b < hi; ++b) {
-        if (!bitMatches(b, 0))
-          continue;
-        matchedAny = true;
-        if (whole)
-          break;
-        relBits.push_back(b - input.low);
-      }
-    }
-    if (!matchedAny)
-      continue;
-    auto it = std::find_if(affected.begin(), affected.end(),
-                           [&](const AffectedDest &entry) {
-                             return entry.destIndex == ref.destIndex;
-                           });
-    if (it == affected.end()) {
-      affected.push_back({ref.destIndex, {}});
-      it = std::prev(affected.end());
-    }
-    auto rit = std::find_if(it->matched.begin(), it->matched.end(),
-                            [&](const MatchedRule &m) {
-                              return m.ruleIndex == ref.ruleIndex;
-                            });
-    if (rit == it->matched.end()) {
-      it->matched.push_back({ref.ruleIndex, whole, std::move(relBits)});
-    } else if (!rit->whole) {
-      if (whole) {
-        rit->whole = true;
-        rit->relBits.clear();
-      } else {
-        rit->relBits.insert(rit->relBits.end(), relBits.begin(), relBits.end());
-      }
-    }
-  }
-  if (affected.empty())
+bool pathGuard(talos_rt_context *context, const ProceduralSpecifyPathRule &rule,
+               const ClockConditionPublicationView *sample = nullptr) {
+  if (rule.condition() != 1)
     return true;
-
-  ClockConditionPublicationView sample{stableID, bitWidth, edgeBitOffset,
-                                       newValue, newUnknown};
-  const ClockConditionPublicationView *samplePtr =
-      newValue ? &sample : nullptr;
-  const uint64_t now = context->schedulerTime;
-  const uint64_t nowEpoch = state->activationEpoch;
-
-  for (const AffectedDest &entry : affected) {
-    // Re-fetch state after any condition evaluation that may release the lock.
-    ProceduralSpecifyPathState *liveState =
-        context->proceduralSpecifyPaths.get();
-    if (!liveState || entry.destIndex >= liveState->dests.size())
-      return true;
-    size_t ruleCount = liveState->dests[entry.destIndex].rules.size();
-    std::vector<uint8_t> needEval(ruleCount, 0);
-    std::vector<int32_t> ifNoneGroups;
-    for (const MatchedRule &m : entry.matched) {
-      const auto &rule = liveState->dests[entry.destIndex].rules[m.ruleIndex];
-      uint32_t condKind =
-          (rule.flags & TALOS_RT_PROCEDURAL_PATH_CONDITION_MASK) >>
-          TALOS_RT_PROCEDURAL_PATH_CONDITION_SHIFT;
-      if (condKind == 1)
-        needEval[m.ruleIndex] = 1;
-      else if (condKind == 2)
-        ifNoneGroups.push_back(rule.conditionGroup);
-    }
-    if (!ifNoneGroups.empty()) {
-      for (size_t ri = 0; ri != ruleCount; ++ri) {
-        const auto &rule = liveState->dests[entry.destIndex].rules[ri];
-        uint32_t condKind =
-            (rule.flags & TALOS_RT_PROCEDURAL_PATH_CONDITION_MASK) >>
-            TALOS_RT_PROCEDURAL_PATH_CONDITION_SHIFT;
-        if (condKind == 1 &&
-            std::find(ifNoneGroups.begin(), ifNoneGroups.end(),
-                      rule.conditionGroup) != ifNoneGroups.end())
-          needEval[ri] = 1;
-      }
-    }
-    std::vector<uint8_t> condResult(ruleCount, 1);
-    std::unordered_map<int32_t, bool> anyConditional;
-    for (size_t ri = 0; ri != ruleCount; ++ri) {
-      if (!needEval[ri])
-        continue;
-      const ProceduralSpecifyPathRule &rule =
-          liveState->dests[entry.destIndex].rules[ri];
-      uint64_t observerID = rule.conditionObserverID;
-      bool nativeCondition = rule.nativeCondition;
-      int32_t conditionGroup = rule.conditionGroup;
-      uint32_t capCount =
-          static_cast<uint32_t>(rule.conditionCaptures.size());
-      talos_rt_computed_capture_v1 stackCaps[8];
-      std::vector<talos_rt_computed_capture_v1> heapCaps;
-      const talos_rt_computed_capture_v1 *capPtr = nullptr;
-      if (capCount != 0) {
-        if (capCount <= 8) {
-          std::memcpy(stackCaps, rule.conditionCaptures.data(),
-                      capCount * sizeof(talos_rt_computed_capture_v1));
-          capPtr = stackCaps;
-        } else {
-          heapCaps = rule.conditionCaptures;
-          capPtr = heapCaps.data();
-        }
-      }
-      bool truth = false;
-      if (!evaluateProceduralPathConditionUnlocked(
-              context, observerID, nativeCondition, capPtr, capCount,
-              samplePtr, truth))
-        return false;
-      condResult[ri] = truth ? 1 : 0;
-      anyConditional[conditionGroup] |= truth;
-      liveState = context->proceduralSpecifyPaths.get();
-      if (!liveState || entry.destIndex >= liveState->dests.size())
-        return true;
-    }
-
-    ProceduralSpecifyPathDest &dest = liveState->dests[entry.destIndex];
-    for (const MatchedRule &m : entry.matched) {
-      ProceduralSpecifyPathRule &rule = dest.rules[m.ruleIndex];
-      uint32_t condKind =
-          (rule.flags & TALOS_RT_PROCEDURAL_PATH_CONDITION_MASK) >>
-          TALOS_RT_PROCEDURAL_PATH_CONDITION_SHIFT;
-      bool condTrue = true;
-      if (condKind == 1)
-        condTrue = condResult[m.ruleIndex] != 0;
-      else if (condKind == 2)
-        condTrue = !anyConditional[rule.conditionGroup];
-      if (m.whole) {
-        if (condTrue) {
-          rule.lastEdgeTime = now;
-          rule.lastEdgeEpoch = nowEpoch;
-          rule.usedEpoch = UINT64_MAX;
-          setRuleRangeMasks(rule, dest.width, true);
-        } else {
-          setRuleRangeMasks(rule, dest.width, false);
-        }
-      } else {
-        for (uint64_t rel : m.relBits) {
-          if (rel >= rule.outputWidth)
-            continue;
-          uint64_t b = rule.outputLow + rel;
-          if (condTrue) {
-            if (rel < rule.bitEdgeTime.size()) {
-              rule.bitEdgeTime[rel] = now;
-              rule.bitEdgeEpoch[rel] = nowEpoch;
-            }
-            rule.usedEpoch = UINT64_MAX;
-            setByteBit(rule.activeMask.data(), b, true);
-            setByteBit(rule.usedMask.data(), b, false);
-          } else {
-            setByteBit(rule.activeMask.data(), b, false);
-            setByteBit(rule.usedMask.data(), b, false);
-          }
-        }
-      }
-    }
-  }
-  return true;
+  bool truth = false;
+  return evaluateProceduralPathConditionUnlocked(
+             context, rule.conditionObserverID, rule.nativeCondition,
+             rule.conditionCaptures.data(), rule.conditionCaptures.size(),
+             sample, truth) &&
+         truth;
 }
 
 bool notifyProceduralPathSourcesImpl(
@@ -3691,75 +3257,115 @@ bool notifyProceduralPathSourcesImpl(
   if (refs.empty())
     return true;
 
-  const uint64_t srcOffset = static_cast<uint64_t>(srcOffsetSigned);
-  const uint64_t srcEnd = srcOffset + bitWidth;
-  for (const auto &ref : refs)
-    if (state->dests[ref.destIndex].hasConditionalRules)
-      return notifyConditionalProceduralPathSourcesImpl(
-          context, state, refs, stableID, bitWidth, srcOffset, srcEnd, changed,
-          posedge, negedge, edgeBitOffset, uniformEdges, newValue, newUnknown);
-
-  const uint64_t now = context->schedulerTime;
-  const uint64_t nowEpoch = state->activationEpoch;
+  uint64_t begin = srcOffsetSigned, end = begin + bitWidth;
+  ClockConditionPublicationView sample{stableID, bitWidth, edgeBitOffset,
+                                       newValue, newUnknown};
   for (const auto &ref : refs) {
-    ProceduralSpecifyPathDest &dest = state->dests[ref.destIndex];
-    ProceduralSpecifyPathRule &rule = dest.rules[ref.ruleIndex];
-    const ProceduralSpecifyPathInput &input = rule.inputs[ref.inputIndex];
-    bool edgeSensitive =
-        (rule.flags & TALOS_RT_PROCEDURAL_PATH_EDGE_SENSITIVE) != 0;
-    uint32_t edgeID = (rule.flags & TALOS_RT_PROCEDURAL_PATH_EDGE_MASK) >>
-                      TALOS_RT_PROCEDURAL_PATH_EDGE_SHIFT;
-    if (edgeSensitive) {
-      if (!proceduralPathBitMatches(input.lsb, edgeID, srcOffset, srcEnd,
-                                    changed, posedge, negedge, edgeBitOffset,
-                                    uniformEdges))
+    auto &rule = state->dests[ref.destIndex].rules[ref.ruleIndex];
+    auto &input = rule.inputs[ref.inputIndex];
+    // Specified edges use the LSB. With no specified edge, any
+    // transition at the terminal counts (30.4.3).
+    uint64_t low = rule.edge() ? input.lsb : input.low;
+    auto matches = [&](uint64_t bit, unsigned edge) {
+      return proceduralPathBitMatches(bit, edge, begin, end, changed, posedge,
+                                      negedge, edgeBitOffset, uniformEdges);
+    };
+    for (uint64_t bit = std::max(low, begin);
+         bit < std::min(end, low + input.changes.size()); ++bit) {
+      if (!matches(bit, 0))
         continue;
-      rule.lastEdgeTime = now;
-      rule.lastEdgeEpoch = nowEpoch;
-      rule.usedEpoch = UINT64_MAX;
-      setRuleRangeMasks(rule, dest.width, true);
-    } else {
-      bool full = (rule.flags & TALOS_RT_PROCEDURAL_PATH_FULL) != 0;
-      bool whole = full || rule.outputWidth == 1;
-      uint64_t lo = std::max(input.low, srcOffset);
-      uint64_t hi = std::min(input.low + input.width, srcEnd);
-      if (whole) {
-        bool matchedAny = false;
-        for (uint64_t b = lo; b < hi; ++b)
-          if (proceduralPathBitMatches(b, 0, srcOffset, srcEnd, changed,
-                                       posedge, negedge, edgeBitOffset,
-                                       uniformEdges)) {
-            matchedAny = true;
-            break;
-          }
-        if (!matchedAny)
-          continue;
-        rule.lastEdgeTime = now;
-        rule.lastEdgeEpoch = nowEpoch;
-        rule.usedEpoch = UINT64_MAX;
-        setRuleRangeMasks(rule, dest.width, true);
-      } else {
-        for (uint64_t b = lo; b < hi; ++b) {
-          if (!proceduralPathBitMatches(b, 0, srcOffset, srcEnd, changed,
-                                        posedge, negedge, edgeBitOffset,
-                                        uniformEdges))
-            continue;
-          uint64_t rel = b - input.low;
-          if (rel >= rule.outputWidth)
-            continue;
-          if (rel < rule.bitEdgeTime.size()) {
-            rule.bitEdgeTime[rel] = now;
-            rule.bitEdgeEpoch[rel] = nowEpoch;
-          }
-          rule.usedEpoch = UINT64_MAX;
-          setByteBit(rule.activeMask.data(), rule.outputLow + rel, true);
-          setByteBit(rule.usedMask.data(), rule.outputLow + rel, false);
-        }
-      }
+      bool guard = !(rule.flags & TALOS_RT_PROCEDURAL_PATH_EDGE_SENSITIVE) ||
+                   pathGuard(context, rule, newValue ? &sample : nullptr);
+      input.changes[bit - low] = {context->schedulerTime, true,
+                                  matches(bit, rule.edge()), guard};
     }
   }
-  return true;
+  return context->schedulerStatus == TALOS_RT_OK;
 }
+
+// Enumerate the partners of this output bit (30.4.5), including individual
+// pairs from full connections when resolving ifnone (30.4.4.4).
+template <class Visit>
+void pathSources(const ProceduralSpecifyPathRule &rule, uint64_t bit,
+                 Visit visit) {
+  if (!rule.covers(bit))
+    return;
+  for (const auto &input : rule.inputs) {
+    if (rule.edge()) {
+      visit(input.staticID, input.lsb, input.changes.front());
+    } else if (rule.flags & TALOS_RT_PROCEDURAL_PATH_FULL) {
+      for (uint64_t i = 0; i < input.width; ++i)
+        visit(input.staticID, input.low + i, input.changes[i]);
+    } else if (bit - rule.outputLow < input.width) {
+      auto i = bit - rule.outputLow;
+      visit(input.staticID, input.low + i, input.changes[i]);
+    }
+  }
+}
+
+} // namespace
+
+std::optional<PathTiming>
+selectProceduralPath(talos_rt_context *context,
+                     const ProceduralSpecifyPathDest &dest, uint64_t bit,
+                     uint8_t from, uint8_t target) {
+  // Tables 30-2 and 30-3, indexed by 0, 1, X and Z.
+  static constexpr uint8_t transitions[4][4] = {
+      {0, 0, 6, 2}, {1, 0, 8, 4}, {9, 7, 0, 10}, {5, 3, 11, 0}};
+  unsigned transition = transitions[from][target];
+  uint64_t latest = 0;
+  for (const auto &rule : dest.rules)
+    pathSources(rule, bit, [&](auto, auto, const PathSourceChange &change) {
+      if (change.valid)
+        latest = std::max(latest, change.time);
+    });
+
+  // A newer, disabled path still rules out an older input (30.5.3).
+  // Sample simple conditions at the update and edge guards at the input
+  // transition (30.4.4.3). Equal delays retain declaration order.
+  auto enabled = [&](const auto &rule, const PathSourceChange &change) {
+    return rule.flags & TALOS_RT_PROCEDURAL_PATH_EDGE_SENSITIVE
+               ? change.guard
+               : pathGuard(context, rule);
+  };
+  const ProceduralSpecifyPathRule *best = nullptr;
+  for (const auto &rule : dest.rules) {
+    if (best && best->delays[transition] <= rule.delays[transition])
+      continue;
+    pathSources(
+        rule, bit,
+        [&](uint32_t id, uint64_t source, const PathSourceChange &change) {
+          if (!change.valid || change.time != latest || !change.edge ||
+              !enabled(rule, change))
+            return;
+          if (rule.condition() == 2) {
+            bool guarded = false;
+            for (const auto &other : dest.rules)
+              if (other.condition() == 1)
+                pathSources(
+                    other, bit,
+                    [&](auto otherID, auto otherBit, const auto &sample) {
+                      if (id == otherID && source == otherBit &&
+                          enabled(other, sample))
+                        guarded = true;
+                    });
+            if (guarded)
+              return;
+          }
+          best = &rule;
+        });
+  }
+  if (!best || context->saifReferenceModel)
+    return std::nullopt;
+  auto delay = best->delays[transition];
+  // Extend 30.6 to procedural assignments. A late update is due now.
+  auto deadline = latest + std::min(delay, UINT64_MAX - latest);
+  return PathTiming{std::max(context->schedulerTime, deadline),
+                    best->pulseReject[transition], best->pulseError[transition],
+                    best->flags};
+}
+
+namespace {
 
 [[gnu::noinline]] talos_rt_status proceduralPathFallbackBlockingStoreUnlocked(
     talos_rt_context *context, uint8_t *valuePlane, uint8_t *unknownPlane,
@@ -3830,21 +3436,6 @@ bool talos_rt_notify_procedural_path_source_edges_unlocked(
                                          nullptr);
 }
 
-void talos_rt_inherit_procedural_path_activation_unlocked(
-    talos_rt_context *context, uint64_t parentToken, uint64_t childToken) {
-  if (!context || !context->proceduralSpecifyPaths || !parentToken ||
-      !childToken)
-    return;
-  context->proceduralSpecifyPaths->inheritActivation(parentToken, childToken);
-}
-
-void talos_rt_unregister_procedural_path_activation_unlocked(
-    talos_rt_context *context, uint64_t logicalToken) {
-  if (!context || !context->proceduralSpecifyPaths || !logicalToken)
-    return;
-  context->proceduralSpecifyPaths->eraseActivation(logicalToken);
-}
-
 void talos_rt_refresh_procedural_path_sdf_delays(talos_rt_context *context) {
   if (!context || !context->execution || !context->proceduralSpecifyPaths)
     return;
@@ -3855,7 +3446,9 @@ void talos_rt_refresh_procedural_path_sdf_delays(talos_rt_context *context) {
   const uint64_t stateBits = context->execution->state_bit_count;
   for (ProceduralSpecifyPathDest &dest : state->dests) {
     for (ProceduralSpecifyPathRule &rule : dest.rules) {
-      if (rule.sdfDelayCellHandles.empty())
+      // Three-cell registrations use the compact rise/fall/turn-off
+      // layout. The annotator installs twelve-cell banks with their limits.
+      if (rule.sdfDelayCellHandles.size() != 3)
         continue;
       std::array<uint64_t, 12> ticks{};
       bool ok = true;
@@ -3945,11 +3538,9 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_procedural_path_register(
       dest.staticID = destStaticID;
       dest.rootHandle = destHandle;
       dest.width = destWidth;
-      dest.siteID = siteID;
-      dest.pending.resize(destWidth);
+      dest.transitions.resize(destWidth);
       state.dests.push_back(std::move(dest));
-    } else if (state.dests[destIndex].width != destWidth ||
-               state.dests[destIndex].siteID != siteID) {
+    } else if (state.dests[destIndex].width != destWidth) {
       return TALOS_RT_INVALID_ARGUMENT;
     }
 
@@ -3958,7 +3549,6 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_procedural_path_register(
     rule.outputLow = outputLow;
     rule.outputWidth = outputWidth;
     rule.flags = flags;
-    rule.conditionGroup = conditionGroup;
     rule.conditionObserverID = conditionObserverID;
     rule.nativeCondition = nativeCondition != 0;
     if (conditionCaptureCount != 0)
@@ -3985,18 +3575,6 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_procedural_path_register(
         rule.sdfDelayCellHandles.push_back(sdfDelayCellHandles[slot]);
       }
     }
-    if (condKind != 0)
-      dest.hasConditionalRules = true;
-    size_t maskBytes = static_cast<size_t>((destWidth + 7) / 8);
-    rule.activeMask.assign(maskBytes, 0);
-    rule.usedMask.assign(maskBytes, 0);
-    bool edgeSensitive = (flags & TALOS_RT_PROCEDURAL_PATH_EDGE_SENSITIVE) != 0;
-    bool full = (flags & TALOS_RT_PROCEDURAL_PATH_FULL) != 0;
-    if (!edgeSensitive && !full && outputWidth > 1) {
-      rule.bitEdgeTime.assign(static_cast<size_t>(outputWidth), 0);
-      rule.bitEdgeEpoch.assign(static_cast<size_t>(outputWidth), 0);
-    }
-
     size_t ruleIndex = dest.rules.size();
     rule.inputs.reserve(inputCount);
     for (uint32_t i = 0; i != inputCount; ++i) {
@@ -4011,7 +3589,10 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_procedural_path_register(
       input.low = static_cast<uint64_t>(srcOffset) + inputLows[i];
       input.width = inputWidths[i];
       input.lsb = static_cast<uint64_t>(srcOffset) + inputLsbs[i];
-      rule.inputs.push_back(input);
+      if (!input.width || input.width > UINT64_MAX - input.low)
+        return TALOS_RT_INVALID_ARGUMENT;
+      input.changes.resize(rule.edge() ? 1 : input.width);
+      rule.inputs.push_back(std::move(input));
       if (srcStaticID >= state.sourceBitmap.size()) {
         state.sourceBitmap.resize(static_cast<size_t>(srcStaticID) + 1, 0);
         state.sourceRefsByStaticID.resize(static_cast<size_t>(srcStaticID) + 1);
@@ -4038,557 +3619,275 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_procedural_path_register(
   }
 }
 
-extern "C" void talos_rt_v1_scheduler_procedural_path_mark_activation(
-    talos_rt_context *context) {
-  if (!context || !context->proceduralSpecifyPaths)
-    return;
-  ContextMutexLock lock(context);
-  ProceduralSpecifyPathState *state = context->proceduralSpecifyPaths.get();
-  if (!state)
-    return;
-  uint64_t token = context->activeLogicalProcessToken;
-  if (token == 0)
-    return;
-  if (state->cachedToken == token) {
-    state->cachedActivation = {context->schedulerTime,
-                               state->activationEpoch};
-    return;
-  }
-  TALOS_RT_TRY { state->setActivation(token, context->schedulerTime); }
-  TALOS_RT_CATCH(const std::bad_alloc &) {
-    talos_rt_v1_scheduler_fail(context, TALOS_RT_OUT_OF_MEMORY);
-  }
-  TALOS_RT_CATCH_ALL {
-    talos_rt_v1_scheduler_fail(context, TALOS_RT_INVALID_ARGUMENT);
-  }
+namespace {
+
+uint8_t *pathPlane(ScheduledNBA &update, bool unknown) {
+  if (update.inlinePacked)
+    return reinterpret_cast<uint8_t *>(unknown ? &update.inlineUnknown
+                                               : &update.inlineValue);
+  return unknown ? update.unknown.data() : update.value.data();
 }
 
-namespace {
-using PathWrite = ProceduralPathWrite;
+void setPathSymbol(ScheduledNBA &update, uint64_t bit, uint8_t symbol) {
+  setByteBit(pathPlane(update, false), bit, symbol & 1);
+  if (update.unknownPlane)
+    setByteBit(pathPlane(update, true), bit, symbol >> 1);
+}
 
-// Filter the transitions in assignment order. Only the path delay can
-// reverse two transitions and produce a negative pulse (30.7.4.2).
-struct PathTransition {
-  size_t index;
-  PathWrite::Event event;
-};
+void cancelPathEvent(talos_rt_context *context, ProceduralPathBit::Event event,
+                     uint64_t handle = UINT64_MAX, uint8_t next = 0) {
+  auto &calendar = context->scheduledInertialPathNBAs;
+  auto old = calendar.find({event.due, event.id});
+  if (old == calendar.end())
+    return;
+  if (context->saif && handle != UINT64_MAX) {
+    uint8_t value = next & 1, unknown = next >> 1;
+    talos_rt_saif_reject_pulse_unlocked(context, old->second, handle, 1, &value,
+                                        &unknown);
+  }
+  if (!--old->second.livePathBits)
+    calendar.erase(old);
+}
 
-static void filterPathWrites(const std::vector<PathWrite> &writes,
-                             uint8_t current, uint64_t now,
-                             std::vector<PathTransition> &wave) {
-  auto previous = [&] {
-    return wave.empty() ? current : wave.back().event.symbol;
-  };
-  for (size_t i = 0; i != writes.size(); ++i) {
-    const PathWrite &write = writes[i];
-    if (!write.qualified) {
-      // A write unrelated to the source overrides a path still in flight.
-      // Ordinary NBAs retain their order and have no pulse rejection.
-      while (!wave.empty() && writes[wave.back().index].qualified &&
-             wave.back().event.due >= write.maturity)
-        wave.pop_back();
-      if (write.region == TALOS_RT_REGION_NBA || previous() != write.target)
-        wave.push_back({i, {write.maturity, write.target}});
-      continue;
-    }
-    if (previous() == write.target)
-      continue;
-    const auto &timing = write.from[previous()];
-    uint64_t due = timing.due;
-    if (!wave.empty() && writes[wave.back().index].qualified) {
-      // The trailing edge supplies both pulse limits (30.7).
-      auto &leading = wave.back().event;
-      bool negative = due < leading.due;
-      uint64_t width = negative ? 0 : due - leading.due;
-      if (negative || width < timing.error) {
-        bool toX = negative ? timing.flags &
-                                  TALOS_RT_PROCEDURAL_PATH_PULSE_SHOW_CANCELLED
-                            : width >= timing.reject;
-        if (toX) {
-          uint64_t xTime =
-              timing.flags & TALOS_RT_PROCEDURAL_PATH_PULSE_ON_DETECT
-                  ? now
-                  : std::min(leading.due, due);
-          due = std::max(leading.due, due);
-          leading = {xTime, 2};
-        } else {
-          wave.pop_back();
-          if (previous() == write.target)
-            continue;
-        }
+// Group coincident bits of one store. Different stores always get distinct
+// sequence numbers, including at the same time (4.6, 30.7).
+class PathDeliveries {
+  talos_rt_context *context;
+  ScheduledNBA &store;
+  ScheduledNBA *first = nullptr;
+  std::map<std::pair<uint64_t, bool>, ScheduledNBA *> additional;
+
+public:
+  PathDeliveries(talos_rt_context *context, ScheduledNBA &store)
+      : context(context), store(store) {}
+
+  uint64_t add(uint64_t due, uint64_t bit, uint8_t symbol, bool recovery) {
+    // A zero-width on-event X and its recovery need distinct event IDs
+    // even when both are scheduled for the same date (30.7.4.1).
+    auto &group = !recovery && (!first || first->dueTime == due)
+                      ? first
+                      : additional[{due, recovery}];
+    if (!group) {
+      if (!context->nextSchedulerSequence ||
+          context->nextSchedulerSequence == UINT64_MAX) {
+        context->schedulerStatus = TALOS_RT_OUT_OF_RESOURCES;
+        return 0;
+      }
+      auto id = UpdateOrder::withoutCaptures(context);
+      auto &calendar = context->scheduledInertialPathNBAs;
+      auto &event = calendar.try_emplace(InertialKey{due, id}).first->second;
+      group = &event;
+      event.sequence = id;
+      event.dueTime = due;
+      event.execRegion = TALOS_RT_REGION_ACTIVE;
+      event.commitGuard = NBACommitGuard::ProceduralDelivery;
+      event.livePathBits = 0;
+      event.valuePlane = store.valuePlane;
+      event.unknownPlane = store.unknownPlane;
+      event.planeBitCount = store.planeBitCount;
+      event.bitOffset = store.bitOffset;
+      event.bitWidth = store.bitWidth;
+      event.inlinePacked = store.inlinePacked;
+      if (!event.inlinePacked) {
+        event.value.resize(store.value.size());
+        event.unknown.resize(store.unknown.size());
+      }
+      if (context->saif) {
+        event.saifCause = store.saifCause;
+        talos_rt_saif_event_issued_unlocked(context, event);
       }
     }
-    wave.push_back({i, {due, write.target}});
+    setPathSymbol(*group, bit, symbol);
+    ++group->livePathBits;
+    return group->sequence;
+  }
+};
+
+} // namespace
+
+// A force or procedural assign supersedes even a pending transition whose
+// value already equals the override (10.6). Modified transport removes only
+// later events (38.34). A captured NBA is still an assignment, and tests
+// the override when it matures.
+void talos_rt_context::cancelProceduralTarget(uint64_t start, uint64_t width,
+                                              std::optional<uint64_t> after) {
+  if (!proceduralSpecifyPaths || !width)
+    return;
+  for (auto &dest : proceduralSpecifyPaths->dests) {
+    auto *root = findNativeStaticState(this, dest.staticID);
+    if (!root)
+      continue;
+    uint64_t begin = std::max(start, root->bitOffset);
+    uint64_t end = std::min(start + width, root->bitOffset + dest.width);
+    for (uint64_t at = begin; at < end; ++at) {
+      auto &bit = dest.transitions[at - root->bitOffset];
+      while (!bit.empty() && (!after || bit.last().due > *after))
+        cancelPathEvent(this, bit.pop());
+    }
   }
 }
-} // namespace
+
+// Called in the write's own region, before the normal packed commit.
+// The tag on an Active delivery checks the live ID without selecting a path
+// again. The resulting packed publication includes held bits in its view.
+bool prepareProceduralPathUpdate(talos_rt_context *context,
+                                 ScheduledNBA &update) {
+  auto *state = context->proceduralSpecifyPaths.get();
+  uint32_t id;
+  int64_t offset;
+  if (!state || !decodeNativeStatic(update.bitOffset, id, offset))
+    return true;
+  auto *dest = state->findDest(id);
+  if (!dest)
+    return true;
+  uint64_t base = update.inertialPathBit;
+  if (base == UINT64_MAX) {
+    auto *root = findNativeStaticState(context, id);
+    if (!root || root->bitOffset > update.planeBitCount ||
+        dest->width > update.planeBitCount - root->bitOffset) {
+      context->schedulerStatus = TALOS_RT_INVALID_HANDLE;
+      return false;
+    }
+    base = root->bitOffset;
+  }
+  bool delivery = update.commitGuard == NBACommitGuard::ProceduralDelivery;
+  bool fourState = update.unknownPlane && !context->twoState();
+  if (!delivery && update.bitWidth == 1 && uint64_t(offset) < dest->width) {
+    uint64_t at = base + offset;
+    uint8_t visible = byteBit(update.valuePlane, at) |
+                      ((fourState && byteBit(update.unknownPlane, at)) << 1);
+    uint8_t next = update.inlineValue | (update.inlineUnknown << 1);
+    if (dest->transitions[offset].target(visible) == next)
+      return false;
+  }
+  uint64_t now = context->schedulerTime;
+  bool publish = false;
+  PathDeliveries groups(context, update);
+  for (uint64_t i = 0; i < update.bitWidth; ++i) {
+    int64_t bit;
+    if (!addHandleOffset(offset, i, bit) || bit < 0 ||
+        static_cast<uint64_t>(bit) >= dest->width)
+      continue;
+    auto &pending = dest->transitions[bit];
+    uint64_t at = base + bit;
+    uint8_t visible = byteBit(update.valuePlane, at) |
+                      ((fourState && byteBit(update.unknownPlane, at)) << 1);
+    uint8_t result = visible;
+    if (delivery) {
+      pending.deliver(update.sequence, result);
+    } else if (!context->isOverridden(false, at) &&
+               !context->isOverridden(true, at)) {
+      uint8_t next = byteBit(pathPlane(update, false), i) |
+                     ((fourState && byteBit(pathPlane(update, true), i)) << 1);
+      uint8_t from = pending.target(visible);
+      if (from != next) {
+        auto timing = selectProceduralPath(context, *dest, bit, from, next);
+        if (context->schedulerStatus != TALOS_RT_OK)
+          return false;
+        uint64_t previousDate = now;
+        pending.update(
+            now, visible, next, timing,
+            [&](auto event) {
+              cancelPathEvent(context, event,
+                              nativeHandleOffset(dest->rootHandle, bit), next);
+            },
+            [&](uint64_t due, uint8_t symbol) -> uint64_t {
+              if (due > now) {
+                bool recovery = previousDate == due;
+                previousDate = due;
+                return groups.add(due, i, symbol, recovery);
+              }
+              result = symbol;
+              return 0;
+            });
+      }
+    }
+    // X inserted by the pulse filter converts on publication (6.11.2).
+    if (!fourState && result >= 2)
+      result = 0;
+    publish |= result != visible;
+    setPathSymbol(update, i, result);
+  }
+  return publish;
+}
 
 extern "C" talos_rt_status talos_rt_v1_scheduler_procedural_path_store(
     talos_rt_context *context, uint8_t *valuePlane, uint8_t *unknownPlane,
     uint64_t planeBitCount, uint64_t bitOffset, uint64_t bitWidth,
-    uint64_t siteID, uint32_t nonblocking, uint64_t nbaDelay,
+    uint64_t viewWidth, int64_t low, uint32_t nonblocking, uint64_t nbaDelay,
     const uint8_t *value, const uint8_t *unknown) {
-  if (!context || !context->execution || !valuePlane || bitWidth == 0 ||
-      nonblocking > 1 || !value)
+  if (!context || !context->execution || !valuePlane || !bitWidth ||
+      bitWidth > UINT64_MAX - 7 || nonblocking > 1 || !value)
     return TALOS_RT_INVALID_ARGUMENT;
-  // IEEE 1800-2023 11.5.1: an out-of-range or unknown dynamic selection is a
-  // no-op.
   if (bitOffset == UINT64_MAX)
     return TALOS_RT_OK;
+  // Clip against the selected member before the root. A partial overhang
+  // below the member skips the corresponding low bits of the RHS (11.5.1).
+  uint64_t source = 0;
+  if (low < 0 || bitWidth > viewWidth || uint64_t(low) > viewWidth - bitWidth) {
+    auto begin = std::max<__int128>(0, -__int128(low));
+    auto end = std::min<__int128>(bitWidth, __int128(viewWidth) - low);
+    if (begin >= end)
+      return TALOS_RT_OK;
+    source = begin;
+    bitWidth = end - begin;
+    bitOffset = talos_rt_stable_handle_offset(bitOffset, source);
+  }
+  // Capture target and data even for an apparently redundant NBA (4.9.4).
+  // No static site, accumulator, equality shortcut or merging is valid here.
+  if (nonblocking && !nbaDelay)
+    if (auto status = enqueueGenericScalar<true>(
+            context, valuePlane, unknown ? unknownPlane : nullptr,
+            planeBitCount, bitOffset, bitWidth, [&] {
+              return std::pair{loadPackedBytes(value, source, bitWidth),
+                               unknownPlane && unknown
+                                   ? loadPackedBytes(unknown, source, bitWidth)
+                                   : 0};
+            }))
+      return *status;
+  if (nonblocking)
+    return schedulerNBA(context, valuePlane, unknown ? unknownPlane : nullptr,
+                        planeBitCount, bitOffset, bitWidth, nbaDelay, value,
+                        unknown, NBAPayload::Path, UINT64_MAX, false,
+                        UINT64_MAX, source);
   TALOS_RT_TRY {
     ContextTransaction transaction(context);
-    uint32_t staticID = 0;
-    int64_t signedOffset = 0;
-    if (!decodeNativeStatic(bitOffset, staticID, signedOffset)) {
-      if (nonblocking)
-        return talos_rt_v1_scheduler_nba(context, valuePlane, unknownPlane,
-                                         planeBitCount, bitOffset, bitWidth,
-                                         nbaDelay, value, unknown);
-      ContextMutexLock lock(context);
-      return proceduralPathFallbackBlockingStoreUnlocked(
-          context, valuePlane, unknownPlane, planeBitCount, bitOffset, bitWidth,
-          value, unknown);
+    ContextMutexLock lock(context);
+    if (!validInertialStatePlanesUnlocked(context, valuePlane, unknownPlane,
+                                          planeBitCount))
+      return TALOS_RT_INVALID_HANDLE;
+    ScheduledNBA update;
+    update.valuePlane = valuePlane;
+    update.unknownPlane = unknown ? unknownPlane : nullptr;
+    update.planeBitCount = planeBitCount;
+    update.bitOffset = bitOffset;
+    update.bitWidth = bitWidth;
+    update.inlinePacked = bitWidth <= 64;
+    if (update.inlinePacked) {
+      update.inlineValue = loadPackedBytes(value, source, bitWidth);
+      if (update.unknownPlane)
+        update.inlineUnknown = loadPackedBytes(unknown, source, bitWidth);
+    } else {
+      auto capture = [&](auto &buffer, const uint8_t *plane) {
+        buffer.resize((bitWidth + 7) / 8);
+        for (uint64_t i = 0; i < bitWidth; i += 64) {
+          auto n = std::min<uint64_t>(64, bitWidth - i);
+          storePackedBytes(buffer.data(), i, n,
+                           loadPackedBytes(plane, source + i, n));
+        }
+      };
+      capture(update.value, value);
+      if (update.unknownPlane)
+        capture(update.unknown, unknown);
     }
-
-    bool fallbackNonblocking = false;
-    {
-      ContextMutexLock lock(context);
-      ProceduralSpecifyPathState *state = context->proceduralSpecifyPaths.get();
-      ProceduralSpecifyPathDest *dest =
-          state ? state->findDest(staticID) : nullptr;
-      if (!dest) {
-        // Non-destination static storage (e.g. a task formal `ref` bound to an
-        // ordinary variable): fall back to normal store or NBA semantics.
-        if (nonblocking) {
-          fallbackNonblocking = true;
-        } else {
-          return proceduralPathFallbackBlockingStoreUnlocked(
-              context, valuePlane, unknownPlane, planeBitCount, bitOffset,
-              bitWidth, value, unknown);
-        }
-      }
-      if (!fallbackNonblocking) {
-        if (!validInertialStatePlanesUnlocked(context, valuePlane, unknownPlane,
-                                              planeBitCount))
-          return TALOS_RT_INVALID_HANDLE;
-        const NativeStaticState *nativeState =
-            findNativeStaticState(context, staticID);
-        if (!nativeState)
-          return TALOS_RT_INVALID_HANDLE;
-
-        const uint64_t destWidth = dest->width;
-        const uint64_t destRootHandle = dest->rootHandle;
-        // Clip dynamic selections to the destination root bounds (11.5.1).
-        int64_t writeBegin = signedOffset;
-        __int128 writeEnd = static_cast<__int128>(signedOffset) +
-                            static_cast<__int128>(bitWidth);
-        if (writeEnd <= 0 || writeBegin >= static_cast<int64_t>(destWidth))
-          return TALOS_RT_OK;
-        uint64_t firstBit =
-            writeBegin < 0 ? static_cast<uint64_t>(-writeBegin) : 0;
-        uint64_t endBit = writeEnd > static_cast<__int128>(destWidth)
-                              ? static_cast<uint64_t>(
-                                    static_cast<__int128>(destWidth) -
-                                    writeBegin)
-                              : bitWidth;
-
-        uint64_t activationTime = context->schedulerTime;
-        uint64_t activationEpoch = state->activationEpoch;
-        uint64_t token = context->activeLogicalProcessToken;
-        if (token != 0 && (state->cachedToken != 0 ||
-                           !state->processActivations.empty())) {
-          if (const auto *act = state->findActivation(token)) {
-            activationTime = act->time;
-            activationEpoch = act->epoch;
-          }
-        }
-
-        auto currentBit = [&](bool unknownBit, uint64_t bit) {
-          uint64_t absolute = nativeState->bitOffset + bit;
-          return absolute < planeBitCount &&
-                 byteBit(unknownBit ? unknownPlane : valuePlane, absolute);
-        };
-        auto commitImmediateStorage = [&](uint64_t bit, bool nextValue,
-                                          bool nextUnknown) {
-          uint64_t handle =
-              nativeHandleOffset(destRootHandle, static_cast<int64_t>(bit));
-          if (handle == UINT64_MAX)
-            return TALOS_RT_INVALID_HANDLE;
-          uint8_t oldValue = currentBit(false, bit) ? 1 : 0;
-          uint8_t oldUnknown = currentBit(true, bit) ? 1 : 0;
-          uint8_t storedValue = nextValue ? 1 : 0;
-          uint8_t storedUnknown = nextUnknown ? 1 : 0;
-          uint8_t changedFlag = 0;
-          talos_rt_status status = talos_rt_v1_native_state_store_plane(
-              context, valuePlane, planeBitCount, handle, 1, 0, &storedValue,
-              &changedFlag);
-          if (status != TALOS_RT_OK)
-            return status;
-          if (unknownPlane) {
-            status = talos_rt_v1_native_state_store_plane(
-                context, unknownPlane, planeBitCount, handle, 1, 1,
-                &storedUnknown, &changedFlag);
-            if (status != TALOS_RT_OK)
-              return status;
-          }
-          uint8_t finalValue = currentBit(false, bit) ? 1 : 0;
-          uint8_t finalUnknown = currentBit(true, bit) ? 1 : 0;
-          if (oldValue != finalValue || oldUnknown != finalUnknown)
-            talos_rt_v1_scheduler_signal_transition(
-                context, handle, 1, &oldValue, &oldUnknown, &finalValue,
-                &finalUnknown);
-          return context->schedulerStatus;
-        };
-
-        const uint32_t enqueueRegion =
-            nonblocking ? TALOS_RT_REGION_NBA : TALOS_RT_REGION_ACTIVE;
-        const uint64_t now = context->schedulerTime;
-        const bool reference = context->saifReferenceModel;
-        const uint64_t maturity =
-            reference || !nonblocking
-                ? now
-                : now + std::min(nbaDelay, UINT64_MAX - now);
-        UpdateOrder order;
-        bool ordered = false;
-        auto enqueueAt = [&](uint64_t bit, const PathWrite &write) {
-          ScheduledNBA update;
-          if (context->saif) {
-            update.saifCause = write.cause;
-            update.saifInputTime = write.issued;
-          }
-          update.valuePlane = valuePlane;
-          update.unknownPlane = unknownPlane;
-          update.planeBitCount = planeBitCount;
-          update.bitOffset =
-              nativeHandleOffset(destRootHandle, static_cast<int64_t>(bit));
-          if (update.bitOffset == UINT64_MAX)
-            return false;
-          update.bitWidth = 1;
-          update.execRegion = write.region;
-          update.sequence = write.sequence;
-          update.dueTime = write.event.due;
-          update.inertialSite.component = state->destIndexByStaticID[staticID];
-          update.commitGuard = NBACommitGuard::ProceduralPath;
-          update.inertialPathBit = bit;
-          update.inlinePacked = true;
-          update.inlineValue = write.event.symbol & 1;
-          update.inlineUnknown = write.event.symbol >> 1;
-          InertialKey key{update.dueTime, update.sequence};
-          if (context->saif)
-            talos_rt_saif_event_issued_unlocked(context, update);
-          return context->scheduledInertialPathNBAs
-              .emplace(key, std::move(update))
-              .second;
-        };
-
-        // Precompute eligibility once across all bits when every rule covers
-        // the whole destination with bit-independent activation state.
-        constexpr size_t kUniformBestCap = 8;
-        const ProceduralSpecifyPathRule *uniformBestRules[kUniformBestCap];
-        size_t uniformBestCount = 0;
-        bool uniformWholeDest = true;
-        bool uniformHasEligible = false;
-        uint64_t uniformBestTime = 0;
-        bool uniformNeedsMarkUsed = false;
-        for (const ProceduralSpecifyPathRule &rule : dest->rules) {
-          if (!rule.bitEdgeTime.empty() || rule.outputLow != 0 ||
-              rule.outputWidth != destWidth) {
-            uniformWholeDest = false;
-            break;
-          }
-          if ((rule.activeMask[0] & 1) == 0)
-            continue;
-          if (rule.lastEdgeTime < activationTime)
-            continue;
-          if (rule.lastEdgeTime == activationTime &&
-              rule.lastEdgeEpoch < activationEpoch &&
-              activationEpoch > rule.usedEpoch) {
-            uniformWholeDest = false;
-            break;
-          }
-          if (!uniformHasEligible || rule.lastEdgeTime > uniformBestTime) {
-            uniformHasEligible = true;
-            uniformBestTime = rule.lastEdgeTime;
-            uniformBestCount = 0;
-            uniformBestRules[uniformBestCount++] = &rule;
-          } else if (rule.lastEdgeTime == uniformBestTime) {
-            if (uniformBestCount < kUniformBestCap) {
-              uniformBestRules[uniformBestCount++] = &rule;
-            } else {
-              uniformWholeDest = false;
-              break;
-            }
-          }
-          if (rule.usedEpoch == UINT64_MAX)
-            uniformNeedsMarkUsed = true;
-        }
-        uint64_t uniformUsedBitsMask = 0;
-
-        constexpr uint8_t noTransition = UINT8_MAX;
-        constexpr uint8_t transitionTable[4][4] = {{noTransition, 0, 6, 2},
-                                                   {1, noTransition, 8, 4},
-                                                   {9, 7, noTransition, 10},
-                                                   {5, 3, 11, noTransition}};
-
-        for (uint64_t i = firstBit; i != endBit; ++i) {
-          uint64_t b =
-              static_cast<uint64_t>(writeBegin + static_cast<int64_t>(i));
-          size_t index = static_cast<size_t>(b);
-          bool targetValue = byteBit(value, i);
-          bool targetUnknown = unknownPlane && unknown && byteBit(unknown, i);
-          bool curValue = currentBit(false, b);
-          bool curUnknown = currentBit(true, b);
-
-          // IEEE 1800-2023 30.5.3: active paths to bit `b` are those whose
-          // source transitioned most recently in time (at or after this
-          // activation's wake time) and whose condition was true at that
-          // transition. Within one time step, a later evaluation epoch may
-          // consume an unused same-time edge (e.g., a derived event waking on
-          // #0), while activations from the same epoch share it and
-          // later-epoch unrelated writers override once used.
-          auto ruleEligible = [&](const ProceduralSpecifyPathRule &rule,
-                                  uint64_t &edgeTime,
-                                  uint64_t &edgeEpoch) -> bool {
-            if (b < rule.outputLow || b >= rule.outputLow + rule.outputWidth)
-              return false;
-            if (!byteBit(rule.activeMask.data(), b))
-              return false;
-            edgeTime = rule.bitEdgeTime.empty()
-                           ? rule.lastEdgeTime
-                           : rule.bitEdgeTime[b - rule.outputLow];
-            edgeEpoch = rule.bitEdgeEpoch.empty()
-                            ? rule.lastEdgeEpoch
-                            : rule.bitEdgeEpoch[b - rule.outputLow];
-            if (edgeTime < activationTime)
-              return false;
-            if (edgeTime == activationTime && edgeEpoch < activationEpoch &&
-                byteBit(rule.usedMask.data(), b) &&
-                activationEpoch > rule.usedEpoch)
-              return false;
-            return true;
-          };
-
-          bool hasEligible = false;
-          uint64_t bestTime = 0;
-          if (uniformWholeDest) {
-            hasEligible = uniformHasEligible;
-            bestTime = uniformBestTime;
-          } else {
-            for (const ProceduralSpecifyPathRule &rule : dest->rules) {
-              uint64_t edgeTime = 0;
-              uint64_t edgeEpoch = 0;
-              if (!ruleEligible(rule, edgeTime, edgeEpoch))
-                continue;
-              if (!hasEligible || edgeTime > bestTime) {
-                hasEligible = true;
-                bestTime = edgeTime;
-              }
-            }
-          }
-
-          auto &writes = dest->pending[index];
-          if (!writes.empty() && writes.back().maturity < now &&
-              std::none_of(
-                  writes.begin(), writes.end(),
-                  [](const auto &entry) { return entry.event.live(); }))
-            writes.clear();
-          const uint8_t current = curValue | (curUnknown << 1);
-          const uint8_t target = targetValue | (targetUnknown << 1);
-          if (writes.empty() && current == target && !nonblocking)
-            continue;
-          PathWrite write;
-          write.issued = now;
-          write.maturity = maturity;
-          write.region = enqueueRegion;
-          write.qualified = hasEligible;
-          write.target = target;
-          if (hasEligible) {
-            // Take a snapshot. A later edge or $sdf_annotate must not
-            // change the delays of an already issued assignment (30.5.3).
-            auto select = [&](uint8_t from) {
-              uint8_t transition = transitionTable[from][target];
-              const ProceduralSpecifyPathRule *best = nullptr;
-              auto consider = [&](const ProceduralSpecifyPathRule &rule) {
-                if (!best || rule.delays[transition] < best->delays[transition])
-                  best = &rule;
-              };
-              if (uniformWholeDest) {
-                for (size_t ri = 0; ri != uniformBestCount; ++ri)
-                  consider(*uniformBestRules[ri]);
-              } else {
-                for (const ProceduralSpecifyPathRule &rule : dest->rules) {
-                  uint64_t edgeTime, edgeEpoch;
-                  if (ruleEligible(rule, edgeTime, edgeEpoch) &&
-                      edgeTime == bestTime)
-                    consider(rule);
-                }
-              }
-              const uint64_t delay = best->delays[transition];
-              const uint64_t due =
-                  bestTime + std::min(delay, UINT64_MAX - bestTime);
-              bool controlled =
-                  best->flags & TALOS_RT_PROCEDURAL_PATH_PULSE_CONTROLLED;
-              write.from[from] =
-                  reference
-                      ? PathWrite::Timing{now, 0, 0, 0}
-                      : PathWrite::Timing{
-                            std::max(maturity, due),
-                            controlled ? best->pulseReject[transition] : delay,
-                            controlled ? best->pulseError[transition] : delay,
-                            best->flags};
-            };
-            // Nothing can be inserted ahead of a lone Active assignment.
-            if (writes.empty() && !nonblocking)
-              select(current);
-            else
-              for (uint8_t from = 0; from != 4; ++from)
-                if (from != target)
-                  select(from);
-            if (current != target || !writes.empty()) {
-              if (uniformWholeDest && destWidth <= 64) {
-                if (uniformNeedsMarkUsed)
-                  uniformUsedBitsMask |= (uint64_t{1} << b);
-              } else {
-                for (ProceduralSpecifyPathRule &rule : dest->rules) {
-                  uint64_t edgeTime = 0;
-                  uint64_t edgeEpoch = 0;
-                  if (!ruleEligible(rule, edgeTime, edgeEpoch))
-                    continue;
-                  if (!byteBit(rule.usedMask.data(), b)) {
-                    setByteBit(rule.usedMask.data(), b, true);
-                    if (rule.usedEpoch == UINT64_MAX)
-                      rule.usedEpoch = std::max(edgeEpoch, activationEpoch);
-                  }
-                }
-              }
-            }
-          }
-          if (writes.empty() && !nonblocking &&
-              (!hasEligible || write.from[current].due == now)) {
-            if (auto status =
-                    commitImmediateStorage(b, targetValue, targetUnknown);
-                status != TALOS_RT_OK)
-              return status;
-            continue;
-          }
-          if (!ordered) {
-            if (auto status =
-                    UpdateOrder::ask(context, enqueueRegion, maturity - now,
-                                     UpdateOrder::Target::Variable, order);
-                status != TALOS_RT_OK)
-              return status;
-            ordered = true;
-          }
-          if (context->nextSchedulerSequence == 0 ||
-              context->nextSchedulerSequence == UINT64_MAX)
-            return TALOS_RT_OUT_OF_RESOURCES;
-          write.sequence = order.next(context);
-          if (context->saif)
-            write.cause = talos_rt_saif_capture_cause_unlocked(context);
-
-          // The common case has no other pending writes. Even a redundant
-          // NBA stays in the queue until an earlier insertion is impossible.
-          if (writes.empty()) {
-            if (!hasEligible || current != target)
-              write.event = {hasEligible ? write.from[current].due : maturity,
-                             target};
-            if (write.event.live() && !enqueueAt(b, write))
-              return TALOS_RT_OUT_OF_RESOURCES;
-            writes.push_back(std::move(write));
-            continue;
-          }
-
-          // Equal maturities retain issue order within a region. Active is
-          // before NBA even if the NBA was issued first (4.4.2, 4.6, 4.9.4).
-          auto at =
-              std::upper_bound(writes.begin(), writes.end(), write,
-                               [](const PathWrite &lhs, const PathWrite &rhs) {
-                                 return std::tie(lhs.maturity, lhs.region) <
-                                        std::tie(rhs.maturity, rhs.region);
-                               });
-          writes.insert(at, std::move(write));
-          std::vector<PathTransition> wave;
-          filterPathWrites(writes, current, now, wave);
-
-          // Publish only the difference. An unchanged event keeps its
-          // sequence, including when it has already entered the NBA region.
-          size_t next = 0, consumed = 0;
-          PathWrite::Event immediate;
-          for (size_t j = 0; j != writes.size(); ++j) {
-            auto &entry = writes[j];
-            PathWrite::Event event;
-            if (next < wave.size() && wave[next].index == j)
-              event = wave[next++].event;
-            if (event.due == entry.event.due &&
-                event.symbol == entry.event.symbol)
-              continue;
-            if (entry.event.live()) {
-              auto &calendar = context->scheduledInertialPathNBAs;
-              auto old = calendar.find({entry.event.due, entry.sequence});
-              if (old != calendar.end()) {
-                if (context->saif && !event.live())
-                  talos_rt_saif_reject_pulse_unlocked(context, old->second,
-                                                      bitOffset, bitWidth,
-                                                      value, unknown);
-                calendar.erase(old);
-              }
-            }
-            entry.event = event;
-            if (!event.live())
-              continue;
-            if (event.due <= now && entry.region == TALOS_RT_REGION_ACTIVE) {
-              immediate = event;
-              consumed = j + 1;
-            } else if (!enqueueAt(b, entry)) {
-              return TALOS_RT_OUT_OF_RESOURCES;
-            }
-          }
-          // Discard only a finished prefix. A suppressed future assignment
-          // can become a transition again when its predecessor changes.
-          while (consumed < writes.size() && !writes[consumed].event.live() &&
-                 writes.back().maturity == now &&
-                 writes.back().region == TALOS_RT_REGION_ACTIVE)
-            ++consumed;
-          writes.erase(writes.begin(), writes.begin() + consumed);
-          if (immediate.live()) {
-            if (auto status = commitImmediateStorage(b, immediate.symbol & 1,
-                                                     immediate.symbol >> 1);
-                status != TALOS_RT_OK)
-              return status;
-          }
-        }
-
-        if (uniformUsedBitsMask != 0) {
-          for (ProceduralSpecifyPathRule &rule : dest->rules) {
-            if ((rule.activeMask[0] & 1) == 0 ||
-                rule.lastEdgeTime < activationTime)
-              continue;
-            for (size_t byteIdx = 0; byteIdx != rule.usedMask.size();
-                 ++byteIdx) {
-              uint8_t bits = static_cast<uint8_t>(
-                  (uniformUsedBitsMask >> (byteIdx * 8)) & 0xFFu);
-              if (bits)
-                rule.usedMask[byteIdx] |= bits;
-            }
-            if (rule.usedEpoch == UINT64_MAX)
-              rule.usedEpoch = std::max(rule.lastEdgeEpoch, activationEpoch);
-          }
-        }
-        return TALOS_RT_OK;
-      }
-    }
-    return talos_rt_v1_scheduler_nba(context, valuePlane, unknownPlane,
-                                     planeBitCount, bitOffset, bitWidth,
-                                     nbaDelay, value, unknown);
+    if (!prepareProceduralPathUpdate(context, update))
+      return context->schedulerStatus;
+    return proceduralPathFallbackBlockingStoreUnlocked(
+        context, valuePlane, unknownPlane, planeBitCount, bitOffset, bitWidth,
+        pathPlane(update, false), unknown ? pathPlane(update, true) : nullptr);
   }
-  TALOS_RT_CATCH(const std::bad_alloc &) {
-    talos_rt_v1_scheduler_fail(context, TALOS_RT_OUT_OF_MEMORY);
-    return TALOS_RT_OUT_OF_MEMORY;
-  }
-  TALOS_RT_CATCH_ALL {
-    talos_rt_v1_scheduler_fail(context, TALOS_RT_INVALID_ARGUMENT);
-    return TALOS_RT_INVALID_ARGUMENT;
-  }
+  TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
+  TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_ARGUMENT; }
 }
 
 extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_driver_strength_pair(

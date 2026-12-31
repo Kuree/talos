@@ -1221,9 +1221,7 @@ public:
                      : op.getPulseError() == op.getDelays()
                          ? delaysArr
                          : delayTable(op.getPulseError());
-    bool pulseControlled = op.getPulseOnDetect() ||
-                           op.getPulseShowCancelled() ||
-                           rejectArr != delaysArr || errorArr != delaysArr;
+    bool pulseControlled = rejectArr != delaysArr || errorArr != delaysArr;
 
     uint32_t flags =
         (op.getSdfDelayCells().size() == 12

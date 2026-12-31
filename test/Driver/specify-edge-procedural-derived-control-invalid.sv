@@ -39,8 +39,7 @@ module specify_edge_procedural_derived_control;
       conditional_data, conditional_q);
 
   initial begin
-    // A source edge hidden by the derived primary must not leave stale
-    // qualification for a later-time enable-caused wake.
+    // The clock fall supersedes the first rise (30.5.3).
     #1 clock = 1;
     #1 clock = 0;
     #1 data = 1;
@@ -54,12 +53,12 @@ module specify_edge_procedural_derived_control;
     data = 0;
     #1 clock = 1;
     #1 enable = 1;
-    #0 $display("later-wake-immediate %b", q);
+    #0 $display("later-wake-pending %b", q);
 
-    // IEEE 1800-2017 30.4.3 qualifies from the declared clock edge. The
-    // observer records it even though clock&enable does not change; a #0
-    // enable transition in the same scheduler epoch consumes that pending
-    // qualification and retains the module-path delay.
+    // The enable changed one tick after the declared clock edge. The
+    // remaining tick still counts (30.5.3, 30.6). Let the fall arrive
+    // before testing a same-time enable.
+    #1.001;
     clock = 0;
     enable = 0;
     data = 1;
@@ -81,11 +80,10 @@ endmodule
 
 // SIM: simulation.timing_path.procedural.register
 // SIM: simulation.suspend.observe
-// SIM: simulation.timing_path.mark_activation
 // SIM: simulation.ref.store_procedural_path
 // CHECK: qualified-pending x
 // CHECK-NEXT: qualified-done 1
-// CHECK-NEXT: later-wake-immediate 0
+// CHECK-NEXT: later-wake-pending 1
 // CHECK-NEXT: same-time-pending 0
 // CHECK-NEXT: same-time-done 1
 // CHECK-NEXT: sampled-condition-pending x

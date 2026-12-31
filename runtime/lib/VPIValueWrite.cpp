@@ -1112,7 +1112,9 @@ talos_rt_status applyScheduledPuts(VPIState *state, uint64_t before);
 static bool cancelOverlappingContinuousUpdates(VPIState *state, PLI_INT32 mode,
                                                uint64_t id) {
   auto *context = state->context;
-  if (mode == vpiPureTransportDelay || context->continuousAssignments.empty())
+  if (mode == vpiPureTransportDelay ||
+      (context->continuousAssignments.empty() &&
+       !context->proceduralSpecifyPaths))
     return true;
   const auto &put = state->scheduledPuts.at(id);
   if (put.target.namedEvent || put.info.kind != TALOS_RT_DESIGN_RECORD_STORAGE)
@@ -1123,10 +1125,10 @@ static bool cancelOverlappingContinuousUpdates(VPIState *state, PLI_INT32 mode,
     setError(state, "invalid VPI scheduled storage target", vpiInternal);
     return false;
   }
-  context->cancelContinuousTarget(start, put.target.bitWidth,
-                                  mode == vpiInertialDelay
-                                      ? std::nullopt
-                                      : std::optional<uint64_t>(put.dueTime));
+  auto after = mode == vpiInertialDelay ? std::nullopt
+                                        : std::optional<uint64_t>(put.dueTime);
+  context->cancelContinuousTarget(start, put.target.bitWidth, after);
+  context->cancelProceduralTarget(start, put.target.bitWidth, after);
   return true;
 }
 

@@ -736,36 +736,6 @@ private:
   uint64_t stateBitCount = 0;
 };
 
-class ProceduralPathMarkActivationConversion final
-    : public OpConversionPattern<sim::SimProceduralPathMarkActivationOp> {
-public:
-  ProceduralPathMarkActivationConversion(
-      const TypeConverter &converter, MLIRContext *context,
-      const DenseSet<Operation *> &redundantMarks)
-      : OpConversionPattern(converter, context),
-        redundantMarks(redundantMarks) {}
-
-  LogicalResult
-  matchAndRewrite(sim::SimProceduralPathMarkActivationOp op,
-                  OneToNOpAdaptor adaptor,
-                  ConversionPatternRewriter &rewriter) const override {
-    if (adaptor.getExecutionContext().size() != 1)
-      return failure();
-    if (!redundantMarks.contains(op))
-      LLVM::CallOp::create(
-          rewriter, op.getLoc(), TypeRange{},
-          getNativeRuntimeCallee(
-              rewriter.getContext(),
-              NativeRuntimeEntry::SchedulerProceduralPathMarkActivation),
-          ValueRange{adaptor.getExecutionContext().front()});
-    rewriter.eraseOp(op);
-    return success();
-  }
-
-private:
-  const DenseSet<Operation *> &redundantMarks;
-};
-
 class ProceduralPathStoreConversion final
     : public OpConversionPattern<sim::SimRefStoreProceduralPathOp> {
 public:
@@ -788,29 +758,42 @@ public:
     Type i64 = rewriter.getI64Type();
     Value runtimeContext = loadRuntimeContext(rewriter, location);
     Value value = spillPlane(rewriter, location, adaptor.getValue().front());
-    Value unknown = spillUnknown(rewriter, location, adaptor.getValue());
-    Value unknownPlane = detail::createStatePlaneAddress(
-        rewriter, location, schedule::StatePlane::Unknown);
+    auto [unknown, unknownPlane] = getUnknownPlanes(
+        rewriter, location, adaptor.getValue(), false,
+        [&](Value plane) { return spillPlane(rewriter, location, plane); });
     Value delayTicks = op.getDelay() ? adaptor.getDelay().front()
                                      : llvmConstant(rewriter, location, i64, 0);
+    uint64_t viewWidth = *width;
+    Value low = llvmConstant(rewriter, location, i64, 0);
+    if (auto slice =
+            op.getReference().getDefiningOp<sim::SimRefDynExtractOp>()) {
+      SmallVector<Value> index;
+      if (failed(rewriter.getRemappedValues(slice.getLowBit(), index)) ||
+          index.empty())
+        return failure();
+      // The selected handle already rejects an unknown or unrepresentable
+      // index. Keep the input view for partial overlaps (11.5.1).
+      low = resizeSignedIndexToI64(rewriter, location, index.front()).value;
+      viewWidth =
+          *sim::getProvenanceSpan(slice.getInput().getType().getElementType());
+    }
     Value status =
         LLVM::CallOp::create(
             rewriter, location, TypeRange{i32},
             getNativeRuntimeCallee(
                 rewriter.getContext(),
                 NativeRuntimeEntry::SchedulerProceduralPathStore),
-            ValueRange{
-                runtimeContext,
-                detail::createStatePlaneAddress(rewriter, location,
-                                                schedule::StatePlane::Value),
-                unknownPlane,
-                llvmConstant(rewriter, location, i64, stateBitCount),
-                adaptor.getReference().front(),
-                llvmConstant(rewriter, location, i64, *width),
-                llvmConstant(rewriter, location, i64, op.getSiteId()),
-                llvmConstant(rewriter, location, i32,
-                             op.getNonblocking() ? 1 : 0),
-                delayTicks, value, unknown})
+            ValueRange{runtimeContext,
+                       detail::createStatePlaneAddress(
+                           rewriter, location, schedule::StatePlane::Value),
+                       unknownPlane,
+                       llvmConstant(rewriter, location, i64, stateBitCount),
+                       adaptor.getReference().front(),
+                       llvmConstant(rewriter, location, i64, *width),
+                       llvmConstant(rewriter, location, i64, viewWidth), low,
+                       llvmConstant(rewriter, location, i32,
+                                    op.getNonblocking() ? 1 : 0),
+                       delayTicks, value, unknown})
             .getResult();
     LLVM::CallOp::create(
         rewriter, location, TypeRange{},
@@ -2447,8 +2430,7 @@ void populateNBAToLLVMConversionPatterns(
     const NativeStateLayout *stateLayout, bool staticSitesEnabled,
     bool guardedClaims, bool evalCeiling,
     const DenseSet<Operation *> &completePackedSliceNBAs,
-    const NativeNBAHoldConditions &holdConditions,
-    const DenseSet<Operation *> &redundantProceduralPathMarks) {
+    const NativeNBAHoldConditions &holdConditions) {
   patterns.add<PowerCancelNBAConversion>(converter, patterns.getContext());
   patterns.add<PowerNBAConversion>(converter, patterns.getContext(),
                                    stateBitCount);
@@ -2462,8 +2444,6 @@ void populateNBAToLLVMConversionPatterns(
                                              stateBitCount);
   patterns.add<InertialPathStorageConversion>(converter, patterns.getContext(),
                                               stateBitCount);
-  patterns.add<ProceduralPathMarkActivationConversion>(
-      converter, patterns.getContext(), redundantProceduralPathMarks);
   patterns.add<ProceduralPathStoreConversion>(converter, patterns.getContext(),
                                               stateBitCount);
   patterns.add<InertialStrengthPairConversion>(converter, patterns.getContext(),

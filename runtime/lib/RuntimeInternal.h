@@ -1264,7 +1264,17 @@ struct InertialPathPending {
   std::vector<std::vector<uint64_t>> liveSequences;
 };
 
+// The last transition is a property of the source, independent of the
+// number and activation times of writers to the destination (30.5.3).
+struct PathSourceChange {
+  uint64_t time = 0;
+  bool valid = false;
+  bool edge = false;
+  bool guard = false;
+};
+
 struct ProceduralSpecifyPathInput {
+  std::vector<PathSourceChange> changes;
   uint32_t staticID = 0;
   uint64_t handle = UINT64_MAX;
   uint64_t low = 0;
@@ -1277,7 +1287,6 @@ struct ProceduralSpecifyPathRule {
   uint64_t outputLow = 0;
   uint64_t outputWidth = 0;
   uint32_t flags = 0;
-  int32_t conditionGroup = 0;
   uint64_t conditionObserverID = 0;
   std::vector<talos_rt_computed_capture_v1> conditionCaptures;
   bool nativeCondition = false;
@@ -1285,13 +1294,118 @@ struct ProceduralSpecifyPathRule {
   std::array<uint64_t, 12> pulseReject{};
   std::array<uint64_t, 12> pulseError{};
   std::vector<uint64_t> sdfDelayCellHandles;
-  uint64_t lastEdgeTime = 0;
-  uint64_t lastEdgeEpoch = 0;
-  uint64_t usedEpoch = UINT64_MAX;
-  std::vector<uint64_t> bitEdgeTime;
-  std::vector<uint64_t> bitEdgeEpoch;
-  std::vector<uint8_t> activeMask;
-  std::vector<uint8_t> usedMask;
+  unsigned condition() const {
+    return (flags & TALOS_RT_PROCEDURAL_PATH_CONDITION_MASK) >>
+           TALOS_RT_PROCEDURAL_PATH_CONDITION_SHIFT;
+  }
+  unsigned edge() const {
+    return (flags & TALOS_RT_PROCEDURAL_PATH_EDGE_MASK) >>
+           TALOS_RT_PROCEDURAL_PATH_EDGE_SHIFT;
+  }
+  bool covers(uint64_t bit) const {
+    return bit >= outputLow && bit - outputLow < outputWidth;
+  }
+};
+
+struct PathTiming {
+  uint64_t due, reject, error;
+  uint32_t flags;
+};
+
+// One live event costs no allocation. Only a pulse train needs more room.
+// A calendar entry can cover several bits of the same assignment.
+struct ProceduralPathBit {
+  struct Event {
+    uint64_t due = 0, id = 0;
+    uint8_t symbol = 0;
+  };
+  Event first;
+  std::unique_ptr<std::deque<Event>> more;
+
+  bool empty() const { return !first.id; }
+  const Event &last() const { return more ? more->back() : first; }
+  uint8_t target(uint8_t visible) const {
+    return empty() ? visible : last().symbol;
+  }
+  bool deliver(uint64_t id, uint8_t &symbol) {
+    if (empty() || first.id != id)
+      return false;
+    symbol = first.symbol;
+    if (!more) {
+      first = {};
+    } else {
+      first = more->front();
+      more->pop_front();
+      if (more->empty())
+        more.reset();
+    }
+    return true;
+  }
+  Event pop() {
+    Event event = last();
+    if (!more) {
+      first = {};
+    } else {
+      more->pop_back();
+      if (more->empty())
+        more.reset();
+    }
+    return event;
+  }
+  void push(Event event) {
+    if (empty()) {
+      first = event;
+      return;
+    }
+    if (!more)
+      more = std::make_unique<std::deque<Event>>();
+    more->push_back(event);
+  }
+
+  // The trailing edge supplies both limits (30.7). Filter before publishing
+  // even when the deadline is now. A rejected excursion exposes its previous
+  // target. Keep a different endpoint and check its new neighbor too.
+  template <class Cancel, class Schedule>
+  void update(uint64_t now, uint8_t visible, uint8_t next,
+              std::optional<PathTiming> timing, Cancel cancel,
+              Schedule schedule) {
+    if (target(visible) == next)
+      return;
+    auto emit = [&](uint64_t due, uint8_t symbol) {
+      uint64_t id = schedule(due, symbol);
+      if (due > now)
+        push({due, id, symbol});
+    };
+    if (!timing) {
+      while (!empty())
+        cancel(pop());
+      emit(now, next);
+      return;
+    }
+    auto [due, reject, error, flags] = *timing;
+    while (!empty()) {
+      auto lead = last().due;
+      bool detect = flags & TALOS_RT_PROCEDURAL_PATH_PULSE_ON_DETECT;
+      bool show = flags & TALOS_RT_PROCEDURAL_PATH_PULSE_SHOW_CANCELLED;
+      // Figure 30-9 also shows an on-detect X for coincident dates.
+      bool reversed = due < lead || (due == lead && show && detect);
+      if (!reversed && due - lead >= error)
+        break;
+      cancel(pop());
+      if (reversed ? show : due - lead >= reject) {
+        uint64_t start = detect ? now : std::min(lead, due);
+        due = std::max(lead, due);
+        // An earlier X masks all pending changes inside its interval.
+        while (!empty() && last().due >= start)
+          cancel(pop());
+        emit(start, 2);
+        break;
+      }
+      if (target(visible) == next)
+        return;
+    }
+    emit(due, next);
+  }
 };
 
 /// The place of an update among all that are queued: updates take place in the
@@ -1308,38 +1422,18 @@ public:
   operator uint64_t() const { return number; }
 };
 
-// An earlier assignment can change which transition a pending NBA makes.
-// Keep the delay chosen at issue for each possible preceding value, even
-// when the NBA would currently make no transition (4.9.4, 30.5.3).
-struct ProceduralPathWrite {
-  struct Timing {
-    uint64_t due, reject, error;
-    uint32_t flags;
-  };
-  struct Event {
-    uint64_t due = 0;
-    uint8_t symbol = UINT8_MAX;
-    bool live() const { return symbol != UINT8_MAX; }
-  };
-  std::array<Timing, 4> from{};
-  uint64_t maturity, issued;
-  UpdateNumber sequence;
-  uint32_t region;
-  uint8_t target;
-  bool qualified;
-  Event event;
-  std::shared_ptr<const SAIFCause> cause;
-};
-
 struct ProceduralSpecifyPathDest {
   uint32_t staticID = 0;
   uint64_t rootHandle = UINT64_MAX;
   uint64_t width = 0;
-  uint64_t siteID = 0;
-  bool hasConditionalRules = false;
-  std::vector<std::vector<ProceduralPathWrite>> pending;
+  std::vector<ProceduralPathBit> transitions;
   std::vector<ProceduralSpecifyPathRule> rules;
 };
+
+std::optional<PathTiming>
+selectProceduralPath(talos_rt_context *context,
+                     const ProceduralSpecifyPathDest &dest, uint64_t bit,
+                     uint8_t from, uint8_t target);
 
 struct ProceduralSpecifyPathState {
   struct SourceRef {
@@ -1347,21 +1441,11 @@ struct ProceduralSpecifyPathState {
     size_t ruleIndex = 0;
     size_t inputIndex = 0;
   };
-  struct ProcessActivation {
-    uint64_t time = 0;
-    uint64_t epoch = 0;
-  };
   std::vector<ProceduralSpecifyPathDest> dests;
   std::vector<uint32_t> destIndexByStaticID;
   std::vector<uint8_t> sourceBitmap;
   std::vector<std::vector<SourceRef>> sourceRefsByStaticID;
   std::vector<uint32_t> sourceStaticIDs;
-  std::unordered_map<uint64_t, ProcessActivation> processActivations;
-  uint64_t cachedToken = 0;
-  ProcessActivation cachedActivation{};
-  uint64_t activationEpoch = 0;
-
-  void advanceActivationEpoch() { ++activationEpoch; }
   bool isSource(uint32_t staticID) const {
     return staticID < sourceBitmap.size() && sourceBitmap[staticID] != 0;
   }
@@ -1370,49 +1454,6 @@ struct ProceduralSpecifyPathState {
       return nullptr;
     uint32_t index = destIndexByStaticID[staticID];
     return index == UINT32_MAX ? nullptr : &dests[index];
-  }
-  void setActivation(uint64_t token, uint64_t time) {
-    ProcessActivation next{time, activationEpoch};
-    if (cachedToken == token) {
-      cachedActivation = next;
-      return;
-    }
-    if (cachedToken != 0)
-      processActivations[cachedToken] = cachedActivation;
-    cachedToken = token;
-    cachedActivation = next;
-  }
-  ProcessActivation getOrCreateActivation(uint64_t token) {
-    if (cachedToken == token)
-      return cachedActivation;
-    if (cachedToken != 0)
-      processActivations[cachedToken] = cachedActivation;
-    auto [it, inserted] = processActivations.try_emplace(
-        token, ProcessActivation{0, 0});
-    cachedToken = token;
-    cachedActivation = it->second;
-    return cachedActivation;
-  }
-  const ProcessActivation *findActivation(uint64_t token) const {
-    if (cachedToken == token)
-      return &cachedActivation;
-    auto it = processActivations.find(token);
-    return it == processActivations.end() ? nullptr : &it->second;
-  }
-  void inheritActivation(uint64_t parentToken, uint64_t childToken) {
-    const ProcessActivation *parent = findActivation(parentToken);
-    if (!parent)
-      return;
-    ProcessActivation copy = *parent;
-    if (cachedToken == childToken)
-      cachedActivation = copy;
-    else
-      processActivations[childToken] = copy;
-  }
-  void eraseActivation(uint64_t token) {
-    if (cachedToken == token)
-      cachedToken = 0;
-    processActivations.erase(token);
   }
 };
 
@@ -1558,6 +1599,7 @@ enum class NBACommitGuard : uint8_t {
   None,
   InertialPath,
   ProceduralPath,
+  ProceduralDelivery,
   PowerFirst,
   PowerSecond
 };
@@ -1600,7 +1642,10 @@ struct ScheduledNBA {
   bool inertialPathStrengthPair = false;
   bool inertialPathStrengthFinal = false;
   uint64_t inertialPathBit = UINT64_MAX;
-  uint64_t inertialPathGeneration = 0;
+  union {
+    uint64_t inertialPathGeneration = 0;
+    uint64_t livePathBits;
+  };
   uint64_t inertialNetBit = UINT64_MAX;
   uint64_t inertialNetGroup = UINT64_MAX;
   bool inertialNetChargeDecay = false;
@@ -1613,6 +1658,9 @@ struct ScheduledNBA {
     return commitGuard == NBACommitGuard::PowerSecond ? 2 : 0;
   }
 };
+
+bool prepareProceduralPathUpdate(talos_rt_context *context,
+                                 ScheduledNBA &update);
 
 // Path events enter through Active even when their commit is an NBA.
 struct InertialKey {
@@ -4804,6 +4852,8 @@ struct talos_rt_context {
     if (found != continuousAssignments.end() && !found->second.event)
       found->second.sample.clear();
   }
+  void cancelProceduralTarget(uint64_t start, uint64_t width,
+                              std::optional<uint64_t> after = std::nullopt);
   void cancelContinuousTarget(uint64_t start, uint64_t width,
                               std::optional<uint64_t> after);
   talos_rt_context();
@@ -6477,10 +6527,6 @@ bool talos_rt_notify_procedural_path_sources_unlocked(
 bool talos_rt_notify_procedural_path_source_edges_unlocked(
     talos_rt_context *context, uint64_t stableID, uint64_t bitWidth,
     uint32_t edges);
-void talos_rt_inherit_procedural_path_activation_unlocked(
-    talos_rt_context *context, uint64_t parentToken, uint64_t childToken);
-void talos_rt_unregister_procedural_path_activation_unlocked(
-    talos_rt_context *context, uint64_t logicalToken);
 void talos_rt_refresh_procedural_path_sdf_delays(talos_rt_context *context);
 bool talos_rt_notify_event_order_waiters_unlocked(talos_rt_context *context,
                                                   uint64_t stableID);

@@ -759,9 +759,6 @@ bool validIntrinsic(const Image &image, const Function &function,
         return false;
     return true;
   }
-  case TALOS_RT_INTRINSIC_V1_PROCEDURAL_PATH_MARK_ACTIVATION:
-    return signature.flags == 0 && site.inputCount == 0 &&
-           site.outputCount == 0;
   case TALOS_RT_INTRINSIC_V1_PROCEDURAL_PATH_STORE: {
     auto value = input(0);
     return signature.flags == 0 && site.inputCount == 5 &&
@@ -1698,7 +1695,10 @@ bool validIntrinsic(const Image &image, const Function &function,
            twoStateBits(input(1), 64) && twoStateBits(input(2), 64) &&
            twoStateBits(input(3), 64) && managedValue(output(0));
   case TALOS_RT_INTRINSIC_V1_ARGUMENT_REF_STORE:
-    return signature.flags == 0 && site.inputCount == 5 &&
+    return signature.flags == 0 &&
+           (site.inputCount == 5 ||
+            (site.inputCount == 6 && numeric(input(5)) && numeric(input(1)) &&
+             input(5)->width == input(1)->width)) &&
            site.outputCount == 0 && argumentRef(input(0)) &&
            managedValue(input(1)) && twoStateBits(input(2), 64) &&
            twoStateBits(input(3), 64) && twoStateBits(input(4), 64);

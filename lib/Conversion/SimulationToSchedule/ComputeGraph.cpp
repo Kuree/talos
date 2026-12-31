@@ -596,6 +596,9 @@ std::optional<HandleFact> runtimeNBA(const FunctionInfo &info, Operation *op) {
     return std::nullopt;
   }
   Value path;
+  if (auto store = dyn_cast<sim::SimRefStoreProceduralPathOp>(op);
+      store && store.getNonblocking())
+    path = store.getReference();
   if (auto enqueue = dyn_cast<sim::SimReferencePathNBAEnqueueOp>(op))
     path = enqueue.getDestination();
   if (auto masked = dyn_cast<sim::SimManagedNBAEnqueueMaskedOp>(op);
@@ -1160,15 +1163,20 @@ collectDirectEffects(const FunctionInfo &info, const DesignBindings &bindings,
                        effects, schedule::ComputeTriggerKind::None,
                        /*deferred=*/true);
         })
-        // A procedural module path delays qualified writes to a later time
-        // slot. The issuer compares with the current output, and a blocking
-        // write that no path delays is published now (IEEE 1800-2023 30.4.3,
-        // 30.5).
+        // Keep the ordered assignment and a possible later Active
+        // delivery separate (4.9.4, 30.5.3). The latter can wake an
+        // observer even after the writer returns.
         .Case<sim::SimRefStoreProceduralPathOp>([&](auto op) {
-          inertial(op.getReference());
-          if (!op.getNonblocking())
-            appendEffect(info, schedule::ComputeEffectKind::Write,
-                         op.getReference(), effects);
+          if (auto target = runtimeNBA(info, op))
+            effects.push_back({schedule::ComputeEffectKind::NBA, *target,
+                               schedule::ComputeTriggerKind::None,
+                               static_cast<bool>(op.getDelay())});
+          appendEffect(info, schedule::ComputeEffectKind::Read,
+                       op.getReference(), effects);
+          appendEffect(info, schedule::ComputeEffectKind::Write,
+                       op.getReference(), effects,
+                       schedule::ComputeTriggerKind::None,
+                       /*deferred=*/op.getNonblocking(), /*mayDeferPath=*/true);
         })
         .Case<sim::SimRefCopyOp>([&](auto op) {
           appendEffect(info, schedule::ComputeEffectKind::Read, op.getSource(),
@@ -1661,6 +1669,11 @@ struct ProgramAnalysis {
   /// Storage descriptors registered as procedural specify-path outputs.
   DenseSet<uint64_t> proceduralPathStorage;
   bool hasUnknownProceduralPathStorage = false;
+  struct Guard {
+    HandleFact trigger;
+    SmallVector<ComputeEffect, 2> reads;
+  };
+  SmallVector<Guard, 0> pathGuards;
 
   bool hasProceduralPaths() const {
     return !proceduralPathStorage.empty() || hasUnknownProceduralPathStorage;
@@ -1675,6 +1688,15 @@ struct ProgramAnalysis {
     bool hasPaths = hasProceduralPaths();
     SmallVector<ComputeEffect> extra;
     for (ComputeEffect &effect : effects) {
+      // Edge conditions are sampled by source publications. Simple
+      // conditions are read at the destination update (30.4.4).
+      if (!pathGuards.empty() &&
+          (effect.kind == schedule::ComputeEffectKind::Write ||
+           effect.kind == schedule::ComputeEffectKind::Drive ||
+           effect.kind == schedule::ComputeEffectKind::NBA))
+        for (const Guard &guard : pathGuards)
+          if (provenancesAlias(effect.target, guard.trigger))
+            llvm::append_range(extra, guard.reads);
       if (!effect.mayDeferPath)
         continue;
       if (!hasPaths) {
@@ -1687,9 +1709,9 @@ struct ProgramAnalysis {
           effect.target.formal.has_value() || hasUnknownProceduralPathStorage ||
           effect.target.resource == schedule::ComputeResourceKind::Unknown ||
           (effect.target.resource == schedule::ComputeResourceKind::Storage &&
-           effect.target.descriptor &&
-           proceduralPathStorage.contains(*effect.target.descriptor));
-      if (matches)
+           (!effect.target.descriptor ||
+            proceduralPathStorage.contains(*effect.target.descriptor)));
+      if (matches && !effect.deferred)
         extra.push_back({effect.kind, effect.target, effect.trigger,
                          /*deferred=*/true, /*mayDeferPath=*/false});
       effect.mayDeferPath = false;
@@ -2309,6 +2331,24 @@ ProgramAnalysis analyzeProgram(sim::SimDesignOp design,
 
   for (const FunctionInfo &info : analysis.functions)
     for (sim::SimProceduralPathRegisterOp reg : info.proceduralPathRegs) {
+      if (auto condition = reg.getCondition()) {
+        SmallVector<ComputeEffect, 2> reads;
+        auto binding = condition.getDefiningOp<sim::SimObserverBindOp>();
+        if (binding)
+          for (Value ref : binding.getCaptures())
+            appendEffect(info, schedule::ComputeEffectKind::Read, ref, reads);
+        if (reads.empty())
+          reads.push_back({schedule::ComputeEffectKind::Read});
+        auto addGuard = [&](Value trigger) {
+          analysis.pathGuards.push_back(
+              {info.provenance.lookup(trigger), reads});
+        };
+        if (reg.getEdgeSensitive())
+          for (Value input : reg.getInputs())
+            addGuard(input);
+        else
+          addGuard(reg.getDestination());
+      }
       auto found = info.provenance.find(reg.getDestination());
       if (found != info.provenance.end() &&
           found->second.resource == schedule::ComputeResourceKind::Storage &&

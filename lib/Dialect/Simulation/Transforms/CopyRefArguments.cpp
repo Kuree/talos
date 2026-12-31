@@ -63,7 +63,7 @@ bool copiesFormal(sim::SimFuncOp callee, unsigned position) {
     if (isa<sim::SimArgumentRefLoadOp>(use.getOwner()))
       return true;
     if (auto store = dyn_cast<sim::SimArgumentRefStoreOp>(use.getOwner()))
-      return store.getReference() == formal;
+      return !store.getMask() && store.getReference() == formal;
     auto notify = dyn_cast<sim::SimContainerNotifyOwnerOp>(use.getOwner());
     return notify && notify.getReference() == formal;
   });

@@ -2996,6 +2996,37 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
   if ((!nonblocking || observeNonblockingWrites) && !memberWriteRecorded)
     recordImplicitWrite(destination.reference, nonblocking);
   llvm::SaveAndRestore<bool> memberRecorded(memberWriteRecorded, false);
+  // A ref can name a variable with pending transitions. Carry the bits
+  // assigned through every enclosing packed view (11.5.1, 13.5.2). Reading
+  // the visible value around a part would request changes to its neighbors.
+  if (!nonblocking && snapshot.hasVariablePaths() &&
+      destination.children.size() == 1 &&
+      sim::getPackedWidth(destination.type)) {
+    auto *root = &destination;
+    while (root->children.size() == 1 &&
+           (root->kind == CapturedLValue::Kind::PackedValueSlice ||
+            root->kind == CapturedLValue::Kind::AggregateElement) &&
+           sim::getPackedWidth(root->children.front().type))
+      root = &root->children.front();
+    if (root != &destination && root->kind == CapturedLValue::Kind::Reference &&
+        isa<sim::ArgumentRefType, sim::ReferencePathType>(
+            root->reference.getType())) {
+      auto ref = toArgumentReference(root->reference, root->type, location);
+      auto patch = convert(value, destination.type, sourceSigned, location,
+                           isSignedNode(destination.semanticNode));
+      auto mask = createFixedBitConstant(destination.type, true, location);
+      if (failed(ref) || failed(patch) || failed(mask))
+        return failure();
+      for (auto *level = &destination; level != root;
+           level = &level->children.front())
+        if (failed(positionInParent(*level, *patch, *mask, location)))
+          return failure();
+      recordImplicitWrite(root->reference);
+      sim::SimArgumentRefStoreOp::create(builder, location, *patch, *ref,
+                                         *mask);
+      return success();
+    }
+  }
   // IEEE 1800-2023 6.11.2, 7.3: a blocking write to a part of 2-state
   // storage that shares 4-state storage leaves the X and Z bits around it. The
   // cases below read the 2-state value around the part, which has lost them.
@@ -3868,7 +3899,7 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
                           });
     };
     if (isConcatenationSelection(destination) &&
-        (nonblocking || !destination.index ||
+        (nonblocking || snapshot.hasVariablePaths() || !destination.index ||
          getConstantIndex(destination.index) ||
          losesUnknownBits(destination.children.front()))) {
       // The other bits keep the value that they have when a nonblocking update

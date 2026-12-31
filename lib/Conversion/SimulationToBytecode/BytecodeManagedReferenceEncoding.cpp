@@ -164,12 +164,13 @@ Encoder::encodeManagedReferenceOperation(FunctionPlan &plan,
                            ? TALOS_RT_ARGUMENT_VALUE_CLASS
                            : TALOS_RT_ARGUMENT_VALUE_BITS)
                       << 1);
-    return emitIntrinsicRegisters(
-        plan, kIntrinsicArgumentRefStore,
-        {reg(plan, op.getReference()), reg(plan, op.getValue()),
-         emitU64Constant(plan, storage->planeSize),
-         emitU64Constant(plan, *width), emitU64Constant(plan, flags)},
-        {});
+    SmallVector<uint32_t> inputs{
+        reg(plan, op.getReference()), reg(plan, op.getValue()),
+        emitU64Constant(plan, storage->planeSize),
+        emitU64Constant(plan, *width), emitU64Constant(plan, flags)};
+    if (op.getMask())
+      inputs.push_back(reg(plan, op.getMask()));
+    return emitIntrinsicRegisters(plan, kIntrinsicArgumentRefStore, inputs, {});
   }
   if (auto op = dyn_cast<sim::SimManagedWatchOp>(operation)) {
     std::optional<uint64_t> runtimeKind;

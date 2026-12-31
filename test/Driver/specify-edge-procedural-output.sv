@@ -14,8 +14,7 @@ module procedural_edge_cell(
     destination <= data;
     sliced[2:1] = sliced_data;
   end
-  // A distinct writer must share the destination path key. An unqualified
-  // write overrides even a same-target value that is still pending.
+  // Both writers share the pending target of each bit (30.5.3).
   always @(posedge reset) begin
     destination = data;
     if (!data)
@@ -50,11 +49,10 @@ module specify_edge_procedural_output;
     #1 clock = 1;
     #1 clock = 0;
     $display("pending %0t %b %b", $time, destination, sliced);
-    // Same target as the pending qualified write: this reset activation is
-    // unqualified and therefore publishes now and cancels the old deadline.
+    // Repeating the pending target keeps its deadline at 8.
     #1 reset = 1;
     #1 reset = 0;
-    $display("override %0t %b %b", $time, destination, sliced);
+    $strobe("override %0t %b %b", $time, destination, sliced);
     #5;
     $display("stable %0t %b %b", $time, destination, sliced);
     data = 0;
@@ -62,9 +60,8 @@ module specify_edge_procedural_output;
     #1 clock = 0;
     $display("repeat-pending %0t %b", $time, destination);
     #4 $display("repeat-done %0t %b", $time, destination);
-    // The clock writer executes in Active and stages an NBA path write. The
-    // following #0 reset wake is a later same-time Active iteration and must
-    // override/cancel it through the shared destination key.
+    // Reset in Inactive precedes the NBA. Both request the same
+    // transition for 23. The next reset cancels it (4.6, 30.7).
     data = 1;
     #1 clock = 1;
     #0 reset = 1;
@@ -79,14 +76,13 @@ module specify_edge_procedural_output;
 endmodule
 
 // SIM: simulation.timing_path.procedural.register
-// SIM-DAG: simulation.timing_path.mark_activation
 // SIM-DAG: simulation.ref.store_procedural_path{{.*}}nonblocking = true
 // SIM-DAG: simulation.ref.store_procedural_path{{.*}}nonblocking = false
 // CHECK: pending 5 0 0000
-// CHECK-NEXT: override 7 1 0111
+// CHECK-NEXT: override 7 0 0111
 // CHECK-NEXT: stable 12 1 0111
 // CHECK-NEXT: repeat-pending 14 1
 // CHECK-NEXT: repeat-done 18 0
-// CHECK-NEXT: same-time-override 19 1
+// CHECK-NEXT: same-time-override 19 0
 // CHECK-NEXT: same-time-stable 24 0
-// AOT-ERROR: design is ineligible for native AOT scheduling: procedural path scheduling is runtime-owned
+// AOT-ERROR: use automatic scheduling for module path delays on variables

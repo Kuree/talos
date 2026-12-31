@@ -29,10 +29,7 @@ module specify_edge_always_comb_output;
   end
 endmodule
 
-// Path qualification is registered once at startup and each activation marks
-// its start time in the loop header rather than duplicating path state.
 // SIM: simulation.timing_path.procedural.register
-// SIM: simulation.timing_path.mark_activation
 // SIM-COUNT-1: simulation.ref.store_procedural_path
 // CHECK: time-zero-pending 1 x
 // CHECK-NEXT: time-zero-done 3 1

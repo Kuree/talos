@@ -49,7 +49,6 @@ module attributes {
     simulation.func @store(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
         <{entry_kind = 8 : i32, code_unit_id = 17 : i64}> {
-      simulation.timing_path.mark_activation %ctx
       %reference = simulation.context.storage %ctx[0] :
           !simulation.ref<!simulation.logic<2>>
       %value = simulation.logic.constant 1 : i2, 0 : i2 :
@@ -69,13 +68,10 @@ module attributes {
 // CHECK: llvm.call @talos_rt_v1_scheduler_procedural_path_register({{.*}}, %[[DELAYS]], %[[DELAYS]], %[[DELAYS]],
 // CHECK: llvm.call @talos_rt_v1_scheduler_fail
 // CHECK-LABEL: llvm.func @store
-// CHECK: llvm.call @talos_rt_v1_scheduler_procedural_path_mark_activation
 // CHECK: llvm.call @talos_rt_v1_scheduler_procedural_path_store
 // CHECK: llvm.call @talos_rt_v1_scheduler_fail
 // CHECK-NOT: simulation.timing_path.procedural.register
-// CHECK-NOT: simulation.timing_path.mark_activation
 // CHECK-NOT: simulation.ref.store_procedural_path
 
 // BYTECODE-DAG: id=0x00010267
-// BYTECODE-DAG: id=0x00010268
 // BYTECODE-DAG: id=0x00010269

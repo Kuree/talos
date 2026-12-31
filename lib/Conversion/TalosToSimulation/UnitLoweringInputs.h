@@ -116,6 +116,10 @@ public:
     const Callable *getCallable(mlir::FlatSymbolRefAttr symbol) const;
     /// Storage descriptor IDs targeted by a procedural specify path.
     llvm::DenseSet<uint64_t> proceduralTimingPathStorages;
+    bool unknownPathDestination = false;
+    bool hasVariablePaths() const {
+      return unknownPathDestination || !proceduralTimingPathStorages.empty();
+    }
     /// Variable and static-property initializer helpers invoked directly by
     /// the root initializer (never delayed by procedural specify paths).
     llvm::DenseSet<mlir::StringAttr> rootInitializerCallees;

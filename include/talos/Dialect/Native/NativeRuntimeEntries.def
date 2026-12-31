@@ -442,6 +442,10 @@ TALOS_NATIVE_RUNTIME(ArgumentRefStore, talos_rt_v1_argument_ref_store,
                      SIG(I32, Ptr, Ptr, Ptr, I64, Ptr, I64, I32, I64, I64, I32,
                          I32, Ptr, Ptr),
                      None)
+TALOS_NATIVE_RUNTIME(ArgumentRefStoreMasked, talos_rt_v1_argument_ref_store_masked,
+                     SIG(I32, Ptr, Ptr, Ptr, I64, Ptr, I64, I32, I64, I64, I32,
+                         I32, Ptr, Ptr, Ptr),
+                     None)
 TALOS_NATIVE_RUNTIME(AssertionControl, talos_rt_v1_assertion_control,
                      SIG(I32, Ptr, I32, I64), None)
 TALOS_NATIVE_RUNTIME(AssertionKillEpoch, talos_rt_v1_assertion_kill_epoch,
@@ -1316,13 +1320,10 @@ TALOS_NATIVE_RUNTIME(SchedulerProceduralPathRegister,
                      SIG(I32, Ptr, I64, I64, I64, I64, I64, I32, I32, I64, Ptr,
                          I32, I32, I32, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr),
                      None)
-TALOS_NATIVE_RUNTIME(SchedulerProceduralPathMarkActivation,
-                     talos_rt_v1_scheduler_procedural_path_mark_activation,
-                     SIG(V, Ptr), None)
 TALOS_NATIVE_RUNTIME(SchedulerProceduralPathStore,
                      talos_rt_v1_scheduler_procedural_path_store,
-                     SIG(I32, Ptr, Ptr, Ptr, I64, I64, I64, I64, I32, I64, Ptr,
-                         Ptr),
+                     SIG(I32, Ptr, Ptr, Ptr, I64, I64, I64, I64, I64, I32, I64,
+                         Ptr, Ptr),
                      None)
 TALOS_NATIVE_RUNTIME(SchedulerInertialPathStrengthPair,
                      talos_rt_v1_scheduler_inertial_path_strength_pair,

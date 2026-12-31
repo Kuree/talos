@@ -1721,52 +1721,6 @@ LogicalResult lowerPackedSimulationOperations(
   });
   auto holdConditions = staticNBAPlan ? collectNativeNBAHoldConditions(module)
                                       : NativeNBAHoldConditions{};
-  // Single-wait processes with no calls, spawns, or tasks run every procedural
-  // path write at the exact scheduler time and epoch of their wake, so the
-  // runtime defaults directly to `(schedulerTime, activationEpoch)` without a
-  // separate mark_activation call (IEEE 1800-2023 30.4.3, 30.5.3).
-  DenseSet<Operation *> redundantProceduralPathMarks;
-  module.walk([&](sim::SimFuncOp fn) {
-    if (fn.getBody().empty())
-      return;
-    sim::EntryKind kind = fn.getEntryKind();
-    if (kind != sim::EntryKind::Always && kind != sim::EntryKind::AlwaysFF &&
-        kind != sim::EntryKind::AlwaysComb &&
-        kind != sim::EntryKind::AlwaysLatch &&
-        kind != sim::EntryKind::Continuous && kind != sim::EntryKind::Initial)
-      return;
-    SmallVector<sim::SimProceduralPathMarkActivationOp, 2> marks;
-    unsigned suspendCount = 0;
-    Block *singleSuspendDest = nullptr;
-    bool hasCallOrSpawn = false;
-    fn.walk([&](Operation *op) {
-      if (auto mark = dyn_cast<sim::SimProceduralPathMarkActivationOp>(op)) {
-        marks.push_back(mark);
-        return WalkResult::advance();
-      }
-      if (isa<sim::SimCallOp, sim::SimTaskCallOp, sim::SimSpawnOp,
-              sim::SimClassDirectCallOp, sim::SimClassVirtualCallOp,
-              sim::SimClassVirtualTaskCallOp, sim::SimDPICallOp>(op)) {
-        hasCallOrSpawn = true;
-        return WalkResult::interrupt();
-      }
-      if (op->getName().getStringRef().starts_with("simulation.suspend.")) {
-        ++suspendCount;
-        singleSuspendDest =
-            op->getNumSuccessors() == 1 ? op->getSuccessor(0) : nullptr;
-      }
-      return WalkResult::advance();
-    });
-    if (marks.empty() || hasCallOrSpawn || suspendCount > 1)
-      return;
-    bool combinational = kind == sim::EntryKind::AlwaysComb ||
-                         kind == sim::EntryKind::AlwaysLatch ||
-                         kind == sim::EntryKind::Continuous;
-    for (sim::SimProceduralPathMarkActivationOp mark : marks)
-      if (suspendCount == 0 || combinational ||
-          mark->getBlock() == singleSuspendDest)
-        redundantProceduralPathMarks.insert(mark);
-  });
   auto populatePackedPatterns = [&](SimulationToStandardTypeConverter &c,
                                     RewritePatternSet &patterns,
                                     SmallVectorImpl<Value> &zeroUnknownPlanes,
@@ -1810,8 +1764,7 @@ LogicalResult lowerPackedSimulationOperations(
     populateNBAToLLVMConversionPatterns(
         patterns, c, stateLayout.bitCount, staticNBAPlan, &selectedLayout,
         staticNBAPlan != nullptr, vpiAllowsWrite && !cleanEval,
-        experimentalTwoState, completePackedSliceNBAs, holdConditions,
-        redundantProceduralPathMarks);
+        experimentalTwoState, completePackedSliceNBAs, holdConditions);
   };
   // Each conversion collects the unknown planes it proved zero; see below.
   SmallVector<Value> moduleZeroUnknownPlanes;
@@ -1850,8 +1803,7 @@ LogicalResult lowerPackedSimulationOperations(
         sim::SimPassSwitchControlDelayedOp, sim::SimMosDriveDelayedOp,
         sim::SimDriverDriveInertialOp, sim::SimDriverDriveInertialPathOp,
         sim::SimRefStoreInertialPathOp, sim::SimRefStoreProceduralPathOp,
-        sim::SimProceduralPathRegisterOp,
-        sim::SimProceduralPathMarkActivationOp, sim::SimDriverDriveOp,
+        sim::SimProceduralPathRegisterOp, sim::SimDriverDriveOp,
         sim::SimDriverDriveInertialStrengthPairOp,
         sim::SimDriverDriveInertialPathStrengthPairOp,
         sim::SimDriverDriveDelayedNetOp, sim::SimDriverDriveChangedOp,

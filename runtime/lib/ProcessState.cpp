@@ -789,6 +789,76 @@ extern "C" talos_rt_status talos_rt_v1_argument_ref_load(
   return status;
 }
 
+// A selection through a ref retains its own write mask (11.5.1, 13.5.2).
+// Use the selected handle for ordinary storage, so no surrounding visible
+// bit becomes a request to cancel a pending transition (30.7).
+extern "C" talos_rt_status talos_rt_v1_argument_ref_store_masked(
+    talos_rt_context *context, uint8_t *stateValue, uint8_t *stateUnknown,
+    uint64_t stateBitCount, talos_rt_object_v1 *owner, uint64_t payload,
+    uint32_t managed, uint64_t bitWidth, uint64_t planeSize, uint32_t fourState,
+    uint32_t valueKind, const void *value, const void *unknown,
+    const void *writeMask) {
+  if (!context || !writeMask || !value || (fourState && !unknown) ||
+      valueKind != TALOS_RT_ARGUMENT_VALUE_BITS || !bitWidth ||
+      bitWidth > INT64_MAX || (bitWidth + 7) / 8 > planeSize)
+    return TALOS_RT_INVALID_ARGUMENT;
+  const auto *mask = static_cast<const uint8_t *>(writeMask);
+  TALOS_RT_TRY {
+    std::vector<uint8_t> data(planeSize), x(fourState ? planeSize : 0);
+    auto store = [&](uint64_t handle, uint64_t width, uint64_t bytes) {
+      return talos_rt_v1_argument_ref_store(
+          context, stateValue, stateUnknown, stateBitCount, owner, handle,
+          managed, width, bytes, fourState, valueKind, data.data(), x.data());
+    };
+    if (managed) {
+      // The same formal can bind to a class property or container element.
+      auto status = talos_rt_v1_argument_ref_load(
+          context, stateValue, stateUnknown, stateBitCount, owner, payload,
+          managed, bitWidth, planeSize, fourState, valueKind, data.data(),
+          x.data());
+      if (status != TALOS_RT_OK)
+        return status;
+      for (uint64_t i = 0; i < (bitWidth + 7) / 8; ++i) {
+        auto merge = [&](uint8_t &to, const void *from) {
+          to = (to & ~mask[i]) |
+               (static_cast<const uint8_t *>(from)[i] & mask[i]);
+        };
+        merge(data[i], value);
+        if (fourState)
+          merge(x[i], unknown);
+      }
+      return store(payload, bitWidth, planeSize);
+    }
+    for (uint64_t i = 0; i < bitWidth;) {
+      if (!(mask[i / 8] & (1u << (i % 8)))) {
+        ++i;
+        continue;
+      }
+      uint64_t low = i++;
+      while (i < bitWidth && (mask[i / 8] & (1u << (i % 8))))
+        ++i;
+      for (uint64_t j = low; j < i; j += 64) {
+        auto copy = [&](uint8_t *to, const void *from) {
+          uint64_t n = std::min<uint64_t>(64, i - j);
+          storePackedBytes(
+              to, j - low, n,
+              loadPackedBytes(static_cast<const uint8_t *>(from), j, n));
+        };
+        copy(data.data(), value);
+        if (fourState)
+          copy(x.data(), unknown);
+      }
+      auto status = store(talos_rt_stable_handle_offset(payload, low), i - low,
+                          (i - low + 7) / 8);
+      if (status != TALOS_RT_OK)
+        return status;
+    }
+    return TALOS_RT_OK;
+  }
+  TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
+  TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_ARGUMENT; }
+}
+
 extern "C" talos_rt_status talos_rt_v1_argument_ref_store(
     talos_rt_context *context, uint8_t *stateValue, uint8_t *stateUnknown,
     uint64_t stateBitCount, talos_rt_object_v1 *owner, uint64_t payload,
@@ -872,7 +942,7 @@ extern "C" talos_rt_status talos_rt_v1_argument_ref_store(
       if (dest)
         return talos_rt_v1_scheduler_procedural_path_store(
             context, stateValue, stateUnknown, stateBitCount, payload, bitWidth,
-            dest->siteID, /*nonblocking=*/0, /*nbaDelay=*/0,
+            bitWidth, 0, /*nonblocking=*/0, /*nbaDelay=*/0,
             static_cast<const uint8_t *>(value),
             fourState ? static_cast<const uint8_t *>(unknown) : nullptr);
     }

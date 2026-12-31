@@ -1257,6 +1257,11 @@ endpackage
   // expression (such as an undeclared identifier) are reported too.
   if (assertions.samplingClock)
     compilation->getRoot().visit(sampling);
+  // A pulse style must precede every path to the output (30.7.4.1).
+  driver.diagEngine.setSeverity(slang::diag::InvalidPulseStyle,
+                                slang::DiagnosticSeverity::Error);
+  driver.diagEngine.setMessage(slang::diag::InvalidPulseStyle,
+                               "declare {0} before the module path to '{1}'");
   if (sampling.locations.empty()) {
     driver.reportCompilation(*compilation, /*quiet=*/true);
   } else {

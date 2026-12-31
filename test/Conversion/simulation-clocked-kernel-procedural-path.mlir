@@ -71,7 +71,6 @@ module {
     ^wait:
       simulation.suspend.edge posedge %c to ^body : !net
     ^body:
-      simulation.timing_path.mark_activation %ctx
       %one = simulation.logic.constant true, false : !bit
       simulation.ref.store_procedural_path %one to %y site 1 nonblocking = false : !ref, !bit
       cf.br ^wait
@@ -108,7 +107,6 @@ module {
     ^wait:
       simulation.suspend.edge posedge %c to ^body : !net
     ^body:
-      simulation.timing_path.mark_activation %ctx
       %arg = simulation.argument_ref.from_ref %y : !ref -> !aref
       simulation.call @ref_callee(%ctx, %arg) : (!ctx, !aref) -> ()
       cf.br ^wait
@@ -216,7 +214,6 @@ module {
     ^wait:
       simulation.suspend.edge posedge %c to ^body : !cref
     ^body:
-      simulation.timing_path.mark_activation %ctx
       %one = simulation.logic.constant true, false : !bit
       simulation.ref.store_procedural_path %one to %y site 1 nonblocking = false : !bref, !bit
       cf.br ^wait
@@ -361,7 +358,6 @@ module {
     ^wait:
       simulation.suspend.edge posedge %c to ^body : !cref
     ^body:
-      simulation.timing_path.mark_activation %ctx
       %one = simulation.logic.constant true, false : !bit
       simulation.ref.store_procedural_path %one to %y site 1 nonblocking = false : !bref, !bit
       cf.br ^wait

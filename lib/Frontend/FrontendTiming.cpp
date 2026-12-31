@@ -161,6 +161,11 @@ applySDFPathDelays(ArrayRef<std::optional<int64_t>> source,
         continue;
       int64_t value = *prior, increment = *update;
       uint64_t decrease = increment < 0 ? uint64_t(0) - uint64_t(increment) : 0;
+      if (annotation.variablePath && increment < 0 &&
+          uint64_t(value) < decrease) {
+        prior = 0; // 30.5.1
+        continue;
+      }
       if ((increment > 0 && value > INT64_MAX - increment) ||
           (increment < 0 && (value < 0 || uint64_t(value) < decrease))) {
         if (overflow)
@@ -1378,52 +1383,62 @@ void SlangASTImporter::addTimingPathAttributes(
   SmallVector<Attribute> inputPaths;
   SmallVector<int64_t> inputWidths;
   SmallVector<Attribute> inputTerminals;
-  for (const slang::ast::Expression *input : inputs) {
-    std::optional<DirectTimingTerminal> terminal = directStaticTerminal(input);
-    if (!terminal) {
-      inputPaths.clear();
-      inputWidths.clear();
-      inputTerminals.clear();
-      break;
+  auto describe = [&](const DirectTimingTerminal &terminal,
+                      const slang::ast::Expression *expr) {
+    NamedAttrList fields;
+    fields.set("path", builder.getStringAttr(terminal.path));
+    fields.set("root_width", builder.getI64IntegerAttr(terminal.rootWidth));
+    fields.set("low", builder.getI64IntegerAttr(terminal.low));
+    fields.set("width", builder.getI64IntegerAttr(terminal.width));
+    fields.set("lsb", builder.getI64IntegerAttr(terminal.lsb));
+    if (terminal.width != terminal.rootWidth) {
+      auto range = expr->getSymbolReference()
+                       ->as<slang::ast::ValueSymbol>()
+                       .getType()
+                       .getFixedRange();
+      auto index = [&](int64_t offset) {
+        return std::to_string(range.right +
+                              (range.left >= range.right ? offset : -offset));
+      };
+      std::string select = "[";
+      if (terminal.width > 1)
+        select += index(terminal.low + terminal.width - 1) + ":";
+      select += index(terminal.low) + "]";
+      fields.set("select", builder.getStringAttr(select));
     }
+    return fields.getDictionary(builder.getContext());
+  };
+  for (auto *input : inputs) {
+    auto terminal = directStaticTerminal(input);
+    if (!terminal)
+      return;
     inputPaths.push_back(builder.getStringAttr(terminal->path));
     inputWidths.push_back(terminal->width);
-    inputTerminals.push_back(builder.getDictionaryAttr({
-        builder.getNamedAttr("path", builder.getStringAttr(terminal->path)),
-        builder.getNamedAttr("root_width",
-                             builder.getI64IntegerAttr(terminal->rootWidth)),
-        builder.getNamedAttr("low", builder.getI64IntegerAttr(terminal->low)),
-        builder.getNamedAttr("width",
-                             builder.getI64IntegerAttr(terminal->width)),
-        builder.getNamedAttr("lsb", builder.getI64IntegerAttr(terminal->lsb)),
-    }));
+    inputTerminals.push_back(describe(*terminal, input));
   }
-  if (inputPaths.size() == inputs.size()) {
-    attrs.set("timing_input_paths", builder.getArrayAttr(inputPaths));
-    attrs.set("timing_input_widths", builder.getDenseI64ArrayAttr(inputWidths));
-    attrs.set("timing_input_terminals", builder.getArrayAttr(inputTerminals));
-    if (inputs.size() == 1)
-      attrs.set("timing_input_path", cast<StringAttr>(inputPaths.front()));
+  attrs.set("timing_input_paths", builder.getArrayAttr(inputPaths));
+  attrs.set("timing_input_widths", builder.getDenseI64ArrayAttr(inputWidths));
+  attrs.set("timing_input_terminals", builder.getArrayAttr(inputTerminals));
+  if (inputs.size() == 1)
+    attrs.set("timing_input_path", inputPaths.front());
+  SmallVector<Attribute> outputTerminals;
+  bool variables = true;
+  for (auto *expr : outputs) {
+    auto terminal = directStaticTerminal(expr);
+    if (!terminal)
+      return;
+    outputTerminals.push_back(describe(*terminal, expr));
+    variables &=
+        expr->getSymbolReference()->kind != slang::ast::SymbolKind::Net;
   }
-  std::optional<DirectTimingTerminal> output;
-  if (outputs.size() == 1)
-    output = directStaticTerminal(outputs.front());
-  if (output) {
-    attrs.set("timing_output_path", builder.getStringAttr(output->path));
-    attrs.set("timing_output_width", builder.getI64IntegerAttr(output->width));
-    attrs.set(
-        "timing_output_terminal",
-        builder.getDictionaryAttr({
-            builder.getNamedAttr("path", builder.getStringAttr(output->path)),
-            builder.getNamedAttr("root_width",
-                                 builder.getI64IntegerAttr(output->rootWidth)),
-            builder.getNamedAttr("low", builder.getI64IntegerAttr(output->low)),
-            builder.getNamedAttr("width",
-                                 builder.getI64IntegerAttr(output->width)),
-            builder.getNamedAttr("lsb", builder.getI64IntegerAttr(output->lsb)),
-        }));
-  }
-
+  if (inputs.empty() || outputs.empty())
+    return;
+  auto output = directStaticTerminal(outputs.front());
+  attrs.set("timing_output_path", builder.getStringAttr(output->path));
+  attrs.set("timing_output_width", builder.getI64IntegerAttr(output->width));
+  attrs.set("timing_output_terminal", outputTerminals.front());
+  if (auto *guard = node.getConditionExpr())
+    attrs.set("timing_guard", builder.getStringAttr(getSpelling(*guard)));
   slang::TimeScale scale;
   if (const slang::ast::Scope *scope = node.getParentScope())
     scale = scope->getTimeScale().value_or(slang::TimeScale{});
@@ -1434,186 +1449,212 @@ void SlangASTImporter::addTimingPathAttributes(
                                                        authored.size());
   const auto *annotations = sdfAnnotations.getTimingPathAnnotations(node);
   const auto *pulses = sdfAnnotations.getPathPulseAnnotations(node);
-  SmallVector<PathAnnotationEvent, 4> sdfEvents;
-  if (annotations)
-    for (const auto &annotation : *annotations)
-      sdfEvents.push_back({&annotation, PathAnnotationEvent::Delay, {}});
-  if (pulses)
-    for (const auto &pulse : *pulses)
-      sdfEvents.push_back({&pulse, PathAnnotationEvent::Pulse, {}});
-  llvm::stable_sort(sdfEvents, [](const auto &left, const auto &right) {
-    return left.annotation->precedes(*right.annotation);
-  });
-  const slang::ast::SpecparamSymbol *authoredPulse = nullptr;
-  if (sdfAnnotations.hasSpecparamAnnotations() && output && !inputPaths.empty())
-    authoredPulse = findPathPulse(
-        node, cast<StringAttr>(inputPaths.front()).getValue(), output->path);
+  if (variables && pulses)
+    attrs.set("timing_variable_pulse", builder.getUnitAttr());
+  auto freeze = [&](NamedAttrList &attrs, unsigned in, unsigned out) {
+    SmallVector<PathAnnotationEvent, 4> sdfEvents;
+    auto collect = [&](const auto *updates, auto kind) {
+      if (updates)
+        for (const auto &event : *updates)
+          if ((event.inputs.empty() || llvm::is_contained(event.inputs, in)) &&
+              (event.outputs.empty() || llvm::is_contained(event.outputs, out)))
+            sdfEvents.push_back({&event, kind, {}});
+    };
+    collect(annotations, PathAnnotationEvent::Delay);
+    collect(pulses, PathAnnotationEvent::Pulse);
+    llvm::stable_sort(sdfEvents, [](const auto &left, const auto &right) {
+      return left.annotation->precedes(*right.annotation);
+    });
+    const slang::ast::SpecparamSymbol *authoredPulse = nullptr;
+    if (sdfAnnotations.hasSpecparamAnnotations() && output &&
+        !inputPaths.empty())
+      authoredPulse = findPathPulse(
+          node, cast<StringAttr>(inputPaths.front()).getValue(), output->path);
 
-  const unsigned activeCorner = minTypMaxPhase();
-  auto selected =
-      prepareOrderedPathTiming(node, expressions, authoredPulse, activeCorner,
-                               unitFs, precisionFs, sdfEvents);
-  bool hasDelayUpdates = llvm::any_of(selected.events, [](const auto &event) {
-    return event.kind == PathAnnotationEvent::Delay ||
-           (event.label && (event.label.asArrayRef().front() & 0xfff));
-  });
-  const PathAnnotation *overflow = nullptr;
-  auto active = applySDFPathDelays(selected.source, selected.events,
-                                   activeCorner, activeCorner, &overflow);
-  bool staticDelays = bool(active);
-  SmallVector<int64_t, 12> delays;
-  if (active) {
-    delays = std::move(*active);
-  } else if (hasDelayUpdates) {
-    if (overflow)
-      llvm::errs() << *overflow->filename << ':' << overflow->line << ':'
-                   << overflow->column
-                   << ": error: SDF INCREMENT produces a negative "
-                      "or overflowing path delay\n";
-    else
-      emitError(sourceLocation(node.location))
-          << "static SDF sparse or incremental delay fields require "
-             "constant current path delays";
-    sawInvalidNode = true;
-  }
-  attrs.set("timing_delay_count",
-            builder.getI64IntegerAttr(
-                hasDelayUpdates ? delays.size() : node.getDelays().size()));
-  // Only path mode and the default use the delays of module paths (see
-  // addStaticPropagationDelay). A zero path delay leaves the distributed
-  // delay in force (30.6).
-  int32_t delayMode = delayModeOf(node);
-  bool disabled = delayMode == 3 || delayMode == 4 || delayMode == 5;
-  if (staticDelays && disabled)
-    llvm::fill(delays, int64_t{0});
-  if (staticDelays)
-    attrs.set("timing_delay_fs", builder.getDenseI64ArrayAttr(delays));
-
-  bool literalDelays = llvm::all_of(expressions, [](const auto *expression) {
-    using Kind = slang::ast::ExpressionKind;
-    return expression->kind == Kind::IntegerLiteral ||
-           expression->kind == Kind::RealLiteral ||
-           expression->kind == Kind::TimeLiteral;
-  });
-  ArrayAttr plan;
-  if (staticDelays && !disabled && !selected.events.empty())
-    plan = buildSDFPulsePlan(builder, selected.source, selected.events,
-                             activeCorner, activeCorner);
-  if (staticDelays && (disabled || (literalDelays && !hasDelayUpdates)))
-    attrs.set("timing_delay_invariant", builder.getUnitAttr());
-
-  if (staticDelays && !disabled && collectVPIReflection &&
-      (plan || hasDelayUpdates || !literalDelays || authoredPulse)) {
-    std::array<SmallVector<int64_t, 12>, 3> banks;
-    std::array<ArrayAttr, 3> candidates;
-    bool exact = true, sameArity = true;
-    bool needsPlan = bool(plan);
-    banks[activeCorner] = delays;
-    for (unsigned corner = 0; corner != 3; ++corner) {
-      if (corner == activeCorner)
-        continue;
-      auto alternate =
-          prepareOrderedPathTiming(node, expressions, authoredPulse, corner,
-                                   unitFs, precisionFs, sdfEvents);
-      auto bank = applySDFPathDelays(alternate.source, alternate.events, corner,
-                                     activeCorner);
-      if (!bank) {
-        exact = false;
-        break;
-      }
-      sameArity &= bank->size() == delays.size();
-      banks[corner] = std::move(*bank);
-      needsPlan |= !alternate.events.empty();
-      candidates[corner] = buildSDFPulsePlan(
-          builder, alternate.source, alternate.events, corner, activeCorner);
+    const unsigned activeCorner = minTypMaxPhase();
+    auto selected =
+        prepareOrderedPathTiming(node, expressions, authoredPulse, activeCorner,
+                                 unitFs, precisionFs, sdfEvents);
+    bool hasDelayUpdates = llvm::any_of(selected.events, [](const auto &event) {
+      return event.kind == PathAnnotationEvent::Delay ||
+             (event.label && (event.label.asArrayRef().front() & 0xfff));
+    });
+    const PathAnnotation *overflow = nullptr;
+    auto active = applySDFPathDelays(selected.source, selected.events,
+                                     activeCorner, activeCorner, &overflow);
+    bool staticDelays = bool(active);
+    SmallVector<int64_t, 12> delays;
+    if (active) {
+      delays = std::move(*active);
+    } else if (hasDelayUpdates) {
+      if (overflow)
+        llvm::errs() << *overflow->filename << ':' << overflow->line << ':'
+                     << overflow->column
+                     << ": error: SDF INCREMENT produces a negative "
+                        "or overflowing path delay\n";
+      else
+        emitError(sourceLocation(node.location))
+            << "static SDF sparse or incremental delay fields require "
+               "constant current path delays";
+      sawInvalidNode = true;
     }
-    if (exact) {
-      if (!sameArity)
-        for (auto &bank : banks) {
-          auto expanded = timing::expandPathDelays(bank.data(), bank.size());
-          bank.assign(expanded.begin(), expanded.end());
+    attrs.set("timing_delay_count",
+              builder.getI64IntegerAttr(
+                  hasDelayUpdates ? delays.size() : node.getDelays().size()));
+    // Only path mode and the default use the delays of module paths (see
+    // addStaticPropagationDelay). A zero path delay leaves the distributed
+    // delay in force (30.6).
+    int32_t delayMode = delayModeOf(node);
+    bool disabled = delayMode == 3 || delayMode == 4 || delayMode == 5;
+    if (staticDelays && disabled)
+      llvm::fill(delays, int64_t{0});
+    if (staticDelays)
+      attrs.set("timing_delay_fs", builder.getDenseI64ArrayAttr(delays));
+
+    bool literalDelays = llvm::all_of(expressions, [](const auto *expression) {
+      using Kind = slang::ast::ExpressionKind;
+      return expression->kind == Kind::IntegerLiteral ||
+             expression->kind == Kind::RealLiteral ||
+             expression->kind == Kind::TimeLiteral;
+    });
+    ArrayAttr plan;
+    if (staticDelays && !disabled && !selected.events.empty())
+      plan = buildSDFPulsePlan(builder, selected.source, selected.events,
+                               activeCorner, activeCorner);
+    if (staticDelays && (disabled || (literalDelays && !hasDelayUpdates)))
+      attrs.set("timing_delay_invariant", builder.getUnitAttr());
+
+    if (staticDelays && !disabled && collectVPIReflection &&
+        (plan || hasDelayUpdates || !literalDelays || authoredPulse)) {
+      std::array<SmallVector<int64_t, 12>, 3> banks;
+      std::array<ArrayAttr, 3> candidates;
+      bool exact = true, sameArity = true;
+      bool needsPlan = bool(plan);
+      banks[activeCorner] = delays;
+      for (unsigned corner = 0; corner != 3; ++corner) {
+        if (corner == activeCorner)
+          continue;
+        auto alternate =
+            prepareOrderedPathTiming(node, expressions, authoredPulse, corner,
+                                     unitFs, precisionFs, sdfEvents);
+        auto bank = applySDFPathDelays(alternate.source, alternate.events,
+                                       corner, activeCorner);
+        if (!bank) {
+          exact = false;
+          break;
         }
-      if (llvm::all_of(banks, [&](const auto &bank) {
-            return bank == banks[activeCorner];
-          })) {
-        attrs.set("timing_delay_invariant", builder.getUnitAttr());
-      } else {
-        SmallVector<int64_t, 36> corners;
-        for (const auto &bank : banks)
-          llvm::append_range(corners, bank);
-        attrs.set("timing_delay_corners_fs",
-                  builder.getDenseI64ArrayAttr(corners));
+        sameArity &= bank->size() == delays.size();
+        banks[corner] = std::move(*bank);
+        needsPlan |= !alternate.events.empty();
+        candidates[corner] = buildSDFPulsePlan(
+            builder, alternate.source, alternate.events, corner, activeCorner);
       }
-      if (needsPlan) {
-        if (!plan)
-          plan = buildSDFPulsePlan(builder, selected.source, selected.events,
-                                   activeCorner, activeCorner);
-        candidates[activeCorner] = plan;
-        if (llvm::all_of(candidates,
-                         [](ArrayAttr candidate) { return bool(candidate); })) {
-          SmallVector<Attribute, 4> plans{
-              builder.getI32IntegerAttr(activeCorner)};
-          for (ArrayAttr candidate : candidates)
-            plans.push_back(candidate == plan ? Attribute(builder.getUnitAttr())
-                                              : Attribute(candidate));
-          attrs.set("sdf_pulse_corner_plans", builder.getArrayAttr(plans));
+      if (exact) {
+        if (!sameArity)
+          for (auto &bank : banks) {
+            auto expanded = timing::expandPathDelays(bank.data(), bank.size());
+            bank.assign(expanded.begin(), expanded.end());
+          }
+        if (llvm::all_of(banks, [&](const auto &bank) {
+              return bank == banks[activeCorner];
+            })) {
+          attrs.set("timing_delay_invariant", builder.getUnitAttr());
+        } else {
+          SmallVector<int64_t, 36> corners;
+          for (const auto &bank : banks)
+            llvm::append_range(corners, bank);
+          attrs.set("timing_delay_corners_fs",
+                    builder.getDenseI64ArrayAttr(corners));
+        }
+        if (needsPlan) {
+          if (!plan)
+            plan = buildSDFPulsePlan(builder, selected.source, selected.events,
+                                     activeCorner, activeCorner);
+          candidates[activeCorner] = plan;
+          if (llvm::all_of(candidates, [](ArrayAttr candidate) {
+                return bool(candidate);
+              })) {
+            SmallVector<Attribute, 4> plans{
+                builder.getI32IntegerAttr(activeCorner)};
+            for (ArrayAttr candidate : candidates)
+              plans.push_back(candidate == plan
+                                  ? Attribute(builder.getUnitAttr())
+                                  : Attribute(candidate));
+            attrs.set("sdf_pulse_corner_plans", builder.getArrayAttr(plans));
+          }
         }
       }
     }
-  }
-  if (plan) {
-    attrs.set("sdf_pulse_plan", plan);
-  } else if (pulses) {
-    // IEEE 1800-2023 30.7.3 gives SDF PATHPULSE the final precedence over
-    // the specparam and default limits; an empty SDF field keeps the
-    // value from earlier annotations.
-    std::optional<int64_t> reject, error;
-    for (const auto &pulse : *pulses) {
-      if (pulse.inactive)
-        attrs.set("sdf_unselected_pulse_limits", builder.getUnitAttr());
-      if (pulse.percentLimits) {
-        // The disabled path has zero delay at every transition.
-        if ((*pulse.percentLimits)[activeCorner][0])
-          reject = 0;
-        if ((*pulse.percentLimits)[activeCorner][1])
-          error = 0;
-        continue;
+    if (plan) {
+      attrs.set("sdf_pulse_plan", plan);
+    } else if (pulses) {
+      // IEEE 1800-2023 30.7.3 gives SDF PATHPULSE the final precedence over
+      // the specparam and default limits; an empty SDF field keeps the
+      // value from earlier annotations.
+      std::optional<int64_t> reject, error;
+      for (const auto &pulse : *pulses) {
+        if (pulse.inactive)
+          attrs.set("sdf_unselected_pulse_limits", builder.getUnitAttr());
+        if (pulse.percentLimits) {
+          // The disabled path has zero delay at every transition.
+          if ((*pulse.percentLimits)[activeCorner][0])
+            reject = 0;
+          if ((*pulse.percentLimits)[activeCorner][1])
+            error = 0;
+          continue;
+        }
+        if (pulse.delays[0])
+          reject = pulse.delays[0];
+        if (pulse.delays[1])
+          error = pulse.delays[1];
       }
-      if (pulse.delays[0])
-        reject = pulse.delays[0];
-      if (pulse.delays[1])
-        error = pulse.delays[1];
+      if (reject)
+        attrs.set("sdf_pulse_reject_fs", builder.getI64IntegerAttr(*reject));
+      if (error)
+        attrs.set("sdf_pulse_error_fs", builder.getI64IntegerAttr(*error));
     }
-    if (reject)
-      attrs.set("sdf_pulse_reject_fs", builder.getI64IntegerAttr(*reject));
-    if (error)
-      attrs.set("sdf_pulse_error_fs", builder.getI64IntegerAttr(*error));
-  }
 
-  bool shapeSupported = false;
-  if (inputTerminals.size() == inputs.size() && output) {
-    if (node.connectionKind == TimingPath::ConnectionKind::Parallel)
-      shapeSupported =
-          inputs.size() == 1 &&
-          static_cast<uint64_t>(inputWidths.front()) == output->width;
-    else
-      shapeSupported = !inputs.empty();
+    bool shapeSupported = false;
+    if (inputTerminals.size() == inputs.size() && output) {
+      if (node.connectionKind == TimingPath::ConnectionKind::Parallel)
+        shapeSupported =
+            inputs.size() == 1 &&
+            static_cast<uint64_t>(inputWidths.front()) == output->width;
+      else
+        shapeSupported = !inputs.empty();
+    }
+    // IEEE 1800-2017 30.4.7 makes path polarity a declaration of the
+    // expected relationship between source and destination transitions; it
+    // does not invert data or alter which destination transition-delay bank
+    // is selected. All three legal simple-path polarities can therefore use
+    // the same frozen driver-delay representation.
+    bool supportedCandidate =
+        shapeSupported && (outputs.size() == 1 || variables) && staticDelays &&
+        (!edgeSource || !node.isStateDependent || node.getConditionExpr()) &&
+        (edgeSource || (node.edgePolarity == TimingPath::Polarity::Unknown &&
+                        node.edgeIdentifier == slang::ast::EdgeKind::None)) &&
+        (hasDelayUpdates || delays.size() == node.getDelays().size()) &&
+        (delays.size() == 1 || delays.size() == 2 || delays.size() == 3 ||
+         delays.size() == 6 || delays.size() == 12);
+    if (supportedCandidate)
+      attrs.set("talos.simple_timing_path", builder.getUnitAttr());
+  };
+  freeze(attrs, 0, 0);
+  // Retain the authored first pair for PATHPULSE$ (30.7.1). The executable
+  // rules below have independent delay and pulse banks (30.4.6).
+  if (variables &&
+      (outputs.size() > 1 || (inputs.size() > 1 && (annotations || pulses)))) {
+    SmallVector<Attribute> pairs;
+    for (unsigned j = 0; j < outputs.size(); ++j)
+      for (unsigned i = 0; i < inputs.size(); ++i) {
+        NamedAttrList pair;
+        freeze(pair, i, j);
+        pair.set("input", inputTerminals[i]);
+        pair.set("output", outputTerminals[j]);
+        pairs.push_back(pair.getDictionary(builder.getContext()));
+      }
+    attrs.set("timing_port_pairs", builder.getArrayAttr(pairs));
   }
-  // IEEE 1800-2017 30.4.7 makes path polarity a declaration of the
-  // expected relationship between source and destination transitions; it
-  // does not invert data or alter which destination transition-delay bank
-  // is selected. All three legal simple-path polarities can therefore use
-  // the same frozen driver-delay representation.
-  bool supportedCandidate =
-      shapeSupported && outputs.size() == 1 && staticDelays &&
-      (!edgeSource || !node.isStateDependent || node.getConditionExpr()) &&
-      (edgeSource || (node.edgePolarity == TimingPath::Polarity::Unknown &&
-                      node.edgeIdentifier == slang::ast::EdgeKind::None)) &&
-      (hasDelayUpdates || delays.size() == node.getDelays().size()) &&
-      (delays.size() == 1 || delays.size() == 2 || delays.size() == 3 ||
-       delays.size() == 6 || delays.size() == 12);
-  if (supportedCandidate)
-    attrs.set("talos.simple_timing_path", builder.getUnitAttr());
 }
 
 void SlangASTImporter::addSystemTimingCheckAttributes(

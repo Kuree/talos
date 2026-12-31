@@ -26,7 +26,6 @@ void registerMonitorWatchTestPass();
 void registerWaiterLoadTestPass();
 void registerNativeSizeCensusTestPass();
 void registerNativeStateLayoutAnalysisTestPass();
-void registerProceduralPathWriterAnalysisTestPass();
 void registerRandomProgramTestPass();
 void registerSimulationProcessFrameAnalysisTestPass();
 void registerSimulationScheduleAnalysisTestPass();

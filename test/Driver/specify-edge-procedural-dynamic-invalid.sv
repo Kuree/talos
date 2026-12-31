@@ -8,6 +8,5 @@ module dynamic_select(input wire clock, data, input int index,
   endspecify
 endmodule
 // CHECK: simulation.timing_path.procedural.register
-// CHECK: simulation.timing_path.mark_activation
 // CHECK: simulation.ref.array_element
 // CHECK: simulation.ref.store_procedural_path

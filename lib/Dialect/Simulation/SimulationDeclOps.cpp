@@ -4489,6 +4489,9 @@ LogicalResult SimArgumentRefLoadOp::verify() {
 }
 
 LogicalResult SimArgumentRefStoreOp::verify() {
+  if (getMask() && (getMask().getType() != getValue().getType() ||
+                    !getPackedWidth(getValue().getType())))
+    return emitOpError("mask must have the same packed type as the value");
   if (getReference().getType().getElementType() != getValue().getType())
     return emitOpError("value type must match the referenced element");
   return success();

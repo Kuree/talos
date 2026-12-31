@@ -2145,7 +2145,7 @@ UnitLowering::getProceduralTimingPathStorageID(Value reference) const {
   std::optional<unsigned> width = sim::getPackedWidth(refType.getElementType());
   if (!width || *width == 0)
     return std::nullopt;
-  if (snapshot.proceduralTimingPathStorages.empty())
+  if (!snapshot.hasVariablePaths())
     return std::nullopt;
   sim::SimFuncOp func = function;
   if (sim::has<sim::metadata::StaticInitializer>(func) ||
@@ -2171,31 +2171,26 @@ UnitLowering::getProceduralTimingPathStorageID(Value reference) const {
     }
     break;
   }
-  uint64_t id = 0;
-  if (auto argument = dyn_cast<BlockArgument>(root)) {
+  // Block arguments and interface selections can carry several actuals.
+  // Route an uncertain root through the same run-time destination lookup.
+  uint64_t id;
+  if (auto storage = root.getDefiningOp<sim::SimContextStorageOp>()) {
+    id = storage.getId();
+  } else if (auto argument = dyn_cast<BlockArgument>(root)) {
     if (argument.getOwner() != &func.getBody().front())
-      return std::nullopt;
+      return 0;
     auto descriptor = func.getArgAttrOfType<IntegerAttr>(
         argument.getArgNumber(), sim::metadata::DescriptorId::getNameStr());
-    if (!descriptor) {
-      // IEEE 1800-2023 13.5.2, 30.5.3: a task formal `ref` or copy-out
-      // destination has no static descriptor ID, so it may alias a procedural
-      // specify-path destination at runtime.
-      auto captureKind = func.getArgAttrOfType<IntegerAttr>(
-          argument.getArgNumber(), sim::metadata::CaptureKind::getNameStr());
-      if (captureKind &&
-          captureKind.getValue().getZExtValue() ==
-              static_cast<uint64_t>(sim::CaptureKind::Formal))
-        return 0;
-      return std::nullopt;
-    }
+    if (!descriptor)
+      return 0;
     id = descriptor.getValue().getZExtValue();
-  } else if (auto storage = root.getDefiningOp<sim::SimContextStorageOp>()) {
-    id = storage.getId();
-  } else {
+  } else if (root.getDefiningOp<sim::SimRefAllocOp>()) {
     return std::nullopt;
+  } else {
+    return 0;
   }
-  if (!snapshot.proceduralTimingPathStorages.contains(id))
+  if (!snapshot.unknownPathDestination &&
+      !snapshot.proceduralTimingPathStorages.contains(id))
     return std::nullopt;
   return id;
 }
@@ -9655,33 +9650,6 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
                                                 builder.getBoolAttr(true));
       sim::SimCoveragePointHitOp::create(builder, function.getLoc(), context,
                                          enabled, functionCoveragePoint);
-    }
-  }
-  // Mark activation timestamps on procedural processes that may write a
-  // procedural specify-path storage so write-time path selection distinguishes
-  // source edges observed by the current wake from earlier edges (IEEE
-  // 1800-2023 30.4.3, 30.5.3). Unrelated processes emit no instrumentation.
-  if (!snapshot.proceduralTimingPathStorages.empty() &&
-      !sim::has<sim::metadata::StaticInitializer>(function) &&
-      !snapshot.rootInitializerCallees.contains(function.getSymNameAttr()) &&
-      (entryKind == sim::EntryKind::Always ||
-       entryKind == sim::EntryKind::AlwaysFF ||
-       entryKind == sim::EntryKind::AlwaysComb ||
-       entryKind == sim::EntryKind::AlwaysLatch ||
-       entryKind == sim::EntryKind::Continuous ||
-       entryKind == sim::EntryKind::Initial)) {
-    // Emit activation marks for processes when procedural paths exist;
-    // TalosSimPruneProceduralPathMarksPass removes marks from processes that
-    // cannot write any path output, directly or through calls, spawns, or
-    // aliases (IEEE 1800-2023 30.4.3, 30.5.3).
-    if (entryKind == sim::EntryKind::AlwaysComb ||
-        entryKind == sim::EntryKind::AlwaysLatch ||
-        entryKind == sim::EntryKind::Continuous) {
-      sim::SimProceduralPathMarkActivationOp::create(
-          builder, function.getLoc(),
-          function.getBody().front().getArgument(0));
-    } else {
-      markProceduralPathActivationOnFirstTiming = true;
     }
   }
   auto buildTimingPathPlan =

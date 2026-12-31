@@ -417,7 +417,6 @@ void DesignPreparation::prepareDriverDelays() {
   // of it reach different outputs.
   llvm::DenseMap<std::pair<Operation *, uint64_t>, llvm::StringMap<std::string>>
       driverSnapshots;
-  llvm::StringMap<int32_t> proceduralTimingGroups;
   for (auto &entry : simpleTimingPaths) {
     StringRef output = entry.getKey();
     SmallVectorImpl<SimpleTimingPath> &paths = entry.getValue();
@@ -537,8 +536,7 @@ void DesignPreparation::prepareDriverDelays() {
         // (32.4.1, 32.9). Keep one rule per pair in that case.
         SmallVector<SimpleTimingPath, 0> pairs;
         ArrayRef<SimpleTimingPath> rules = paths;
-        if (!runtimeSDFCalls.empty() &&
-            llvm::any_of(paths, [](const SimpleTimingPath &path) {
+        if (llvm::any_of(paths, [](const SimpleTimingPath &path) {
               return path.inputs.size() > 1;
             })) {
           for (const SimpleTimingPath &candidate : paths)
@@ -562,12 +560,6 @@ void DesignPreparation::prepareDriverDelays() {
           rule.pulseOnDetect = candidate.pulseOnDetect;
           rule.pulseShowCancelled = candidate.pulseShowCancelled;
 
-          std::string groupKey;
-          groupKey += Twine(output.size()).str();
-          groupKey.push_back(':');
-          groupKey += output;
-          groupKey.push_back(';');
-          groupKey += candidate.full ? "F;" : "P;";
           for (const TimingTerminal &input : candidate.inputs) {
             auto inputDesc = descriptors.find(input.path);
             std::optional<unsigned> inputWidth =
@@ -585,11 +577,6 @@ void DesignPreparation::prepareDriverDelays() {
             }
             rule.inputs.push_back({input.path, inputDesc->second, input.low,
                                    input.width, input.lsb});
-            groupKey += Twine(input.path.size()).str();
-            groupKey.push_back(':');
-            groupKey += input.path;
-            groupKey +=
-                (":" + Twine(input.low) + ":" + Twine(input.width) + ";").str();
           }
           if (invalid)
             break;
@@ -601,13 +588,8 @@ void DesignPreparation::prepareDriverDelays() {
             invalid = true;
             break;
           }
-          groupKey += ("->" + Twine(candidate.output.low) + ":" +
-                       Twine(candidate.output.width))
-                          .str();
-          auto [group, inserted] = proceduralTimingGroups.try_emplace(
-              groupKey, static_cast<int32_t>(proceduralTimingGroups.size()));
-          (void)inserted;
-          rule.conditionGroup = group->second;
+          // ifnone is resolved for the expanded bit pair (30.4.4.4).
+          rule.conditionGroup = 0;
           rule.conditionKind =
               candidate.condition ? 1 : (candidate.ifnone ? 2 : 0);
           if (candidate.condition) {
@@ -652,9 +634,44 @@ void DesignPreparation::prepareDriverDelays() {
             auto precision =
                 body ? body->getAttrOfType<IntegerAttr>("time_precision_fs")
                      : IntegerAttr{};
-            StringRef inputName =
-                sdfTerminalNames.lookup(candidate.inputs.front().path);
-            StringRef outputName = sdfTerminalNames.lookup(output);
+            auto declaration = candidate.declaration;
+            auto portName = [&](const TimingTerminal &terminal, bool input) {
+              std::string name = sdfTerminalNames.lookup(terminal.path).str();
+              auto match = [&](DictionaryAttr port) {
+                if (!port ||
+                    port.getAs<StringAttr>("path").getValue() != terminal.path)
+                  return false;
+                auto low = port.getAs<IntegerAttr>("low").getUInt();
+                if (low > terminal.low ||
+                    terminal.low - low >=
+                        port.getAs<IntegerAttr>("width").getUInt())
+                  return false;
+                if (auto select = port.getAs<StringAttr>("select"))
+                  name += select.getValue();
+                return true;
+              };
+              if (auto pairs = declaration->getAttrOfType<ArrayAttr>(
+                      "timing_port_pairs")) {
+                for (auto pair : pairs)
+                  if (match(cast<DictionaryAttr>(pair).getAs<DictionaryAttr>(
+                          input ? "input" : "output")))
+                    break;
+              } else if (input) {
+                for (auto port : declaration->getAttrOfType<ArrayAttr>(
+                         "timing_input_terminals"))
+                  if (match(cast<DictionaryAttr>(port)))
+                    break;
+              } else
+                match(declaration->getAttrOfType<DictionaryAttr>(
+                    "timing_output_terminal"));
+              return name;
+            };
+            auto inputName = portName(candidate.inputs.front(), true);
+            auto outputName = portName(candidate.output, false);
+            auto guardText =
+                declaration->getAttrOfType<StringAttr>("timing_guard");
+            auto reject = sim::get<sim::metadata::PulseRejectPercent>(module);
+            auto error = sim::get<sim::metadata::PulseErrorPercent>(module);
             SmallVector<std::pair<Operation *, StringRef>, 2> callers;
             if (!instance.empty() && cellType && precision &&
                 !inputName.empty() && !outputName.empty()) {
@@ -678,7 +695,6 @@ void DesignPreparation::prepareDriverDelays() {
               OpBuilder::InsertionGuard guard(builder);
               builder.setInsertionPointToEnd(&design.getBody().front());
               uint64_t ruleOrdinal = preparedProceduralTimingPaths.size();
-              auto declaration = candidate.declaration;
               uint64_t scope = getScopeId(declaration);
               for (auto [slot, ticks] : llvm::enumerate(rule.delays)) {
                 if (nextStorageId > INT64_MAX) {
@@ -729,6 +745,15 @@ void DesignPreparation::prepareDriverDelays() {
                                          builder.getStringAttr(inputName)),
                     builder.getNamedAttr("output",
                                          builder.getStringAttr(outputName)),
+                    builder.getNamedAttr("guard",
+                                         guardText ? guardText
+                                                   : builder.getStringAttr("")),
+                    builder.getNamedAttr(
+                        "reject_percent",
+                        reject ? reject : builder.getI64IntegerAttr(100)),
+                    builder.getNamedAttr(
+                        "error_percent",
+                        error ? error : builder.getI64IntegerAttr(100)),
                     builder.getNamedAttr("precision", precision),
                     builder.getNamedAttr("cells", ids),
                 }));

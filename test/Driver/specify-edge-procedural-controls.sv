@@ -66,5 +66,4 @@ endmodule
 
 // CHECK: PASSED
 // SIM: simulation.timing_path.procedural.register
-// SIM: simulation.timing_path.mark_activation
 // SIM: simulation.ref.store_procedural_path

@@ -159,7 +159,8 @@ struct AuthoredPulseSeed {
 static std::optional<ReplayedPathTiming>
 replaySDFPulsePlan(ArrayAttr plan, uint64_t precision,
                    std::optional<AuthoredPulseSeed> sourcePulse,
-                   uint64_t rejectPercent, uint64_t errorPercent) {
+                   uint64_t rejectPercent, uint64_t errorPercent,
+                   bool capPulse) {
   if (!plan || plan.empty() || !precision || rejectPercent > 100 ||
       errorPercent > 100)
     return std::nullopt;
@@ -192,7 +193,7 @@ replaySDFPulsePlan(ArrayAttr plan, uint64_t precision,
   }
   auto update = [](SparsePathBank &current,
                    ArrayRef<std::optional<int64_t>> raw, bool increment,
-                   bool clamp, uint16_t *annotated = nullptr) {
+                   uint16_t *annotated = nullptr) {
     SparsePathBank fields = expandSparsePathBank(raw);
     for (unsigned index = 0; index != fields.size(); ++index) {
       auto &prior = current[index], &value = fields[index];
@@ -206,8 +207,6 @@ replaySDFPulsePlan(ArrayAttr plan, uint64_t precision,
         if (*value > 0 && *prior > INT64_MAX - *value)
           return false;
         if (*value < 0 && *value < -*prior) {
-          if (!clamp)
-            return false;
           prior = 0;
         } else {
           prior = *prior + *value;
@@ -256,22 +255,25 @@ replaySDFPulsePlan(ArrayAttr plan, uint64_t precision,
                       !scale(field, errorRatio, e[index])))
           return std::nullopt;
       }
-      if (!update(delays, *fields, increment, false) ||
-          !update(reject, r, increment, true, &annotatedReject) ||
-          !update(error, e, increment, true, &annotatedError))
+      if (!update(delays, *fields, increment) ||
+          !update(reject, r, increment, &annotatedReject) ||
+          !update(error, e, increment, &annotatedError))
         return std::nullopt;
     } else if (auto limits = record.getAs<ArrayAttr>("limits")) {
       auto fields = readSDFPulseFields(limits, false);
       if (!fields || fields->size() != 2 || record.size() != 1)
         return std::nullopt;
-      if ((*fields)[0]) {
-        reject.fill((*fields)[0]);
-        annotatedReject = 0xfff;
-      }
-      if ((*fields)[1]) {
-        error.fill((*fields)[1]);
-        annotatedError = 0xfff;
-      }
+      // PATHPULSE cannot set a limit above the delay in force at the
+      // point of annotation (32.5, 32.7).
+      auto set = [&](auto &bank, auto value, uint16_t &annotated) {
+        if (!value)
+          return;
+        for (auto [limit, delay] : llvm::zip_equal(bank, delays))
+          limit = capPulse && delay ? std::min(value, delay) : value;
+        annotated = 0xfff;
+      };
+      set(reject, (*fields)[0], annotatedReject);
+      set(error, (*fields)[1], annotatedError);
     } else if (auto limits = record.getAs<ArrayAttr>("percent")) {
       if (limits.size() != 2 || record.size() != 1)
         return std::nullopt;
@@ -570,11 +572,19 @@ void DesignPreparation::prepareNetTopologyAndTiming() {
          invariant, bool(input)});
   });
 
-  semanticRoot->walk([&](semantic::SVTimingPathSymbolOp path) {
+  auto preparePath = [&](semantic::SVTimingPathSymbolOp path,
+                         DictionaryAttr pair, bool reflect) {
     if (!path->hasAttr("talos.simple_timing_path"))
       return;
     auto inputs = path->getAttrOfType<ArrayAttr>("timing_input_terminals");
     auto output = path->getAttrOfType<DictionaryAttr>("timing_output_terminal");
+    auto timing = pair ? pair : path->getAttrDictionary();
+    auto firstInput = inputs;
+    auto firstOutput = output;
+    if (pair) {
+      inputs = builder.getArrayAttr({pair.get("input")});
+      output = pair.getAs<DictionaryAttr>("output");
+    }
     auto polarity = path->getAttrOfType<IntegerAttr>("timing_polarity");
     auto edgeIdentifier =
         path->getAttrOfType<IntegerAttr>("timing_edge_identifier");
@@ -583,7 +593,7 @@ void DesignPreparation::prepareNetTopologyAndTiming() {
     bool edgeSensitive = path->hasAttr("timing_edge_sensitive");
     int64_t edgeIdentifierValue = edgeIdentifier ? edgeIdentifier.getInt() : 0;
     int64_t edgePolarityValue = edgePolarity ? edgePolarity.getInt() : 0;
-    auto delays = path->getAttrOfType<DenseI64ArrayAttr>("timing_delay_fs");
+    auto delays = timing.getAs<DenseI64ArrayAttr>("timing_delay_fs");
     if (!inputs || inputs.empty() || !output || !polarity ||
         polarity.getInt() < 0 || polarity.getInt() > 2 ||
         edgeIdentifierValue < 0 || edgeIdentifierValue > 3 ||
@@ -698,8 +708,11 @@ void DesignPreparation::prepareNetTopologyAndTiming() {
     auto ownerPulses = pathPulseLimits.find(pulseOwner(path));
     if (ownerPulses != pathPulseLimits.end())
       for (const PathPulseLimit &pulse : ownerPulses->second) {
-        StringRef source = inputPaths.front().path,
-                  destination = outputTerminal->path;
+        StringRef source = cast<DictionaryAttr>(firstInput[0])
+                               .getAs<StringAttr>("path")
+                               .getValue(),
+                  destination =
+                      firstOutput.getAs<StringAttr>("path").getValue();
         if (!pulse.exactTerminals) {
           source = leafName(source);
           destination = leafName(destination);
@@ -710,14 +723,15 @@ void DesignPreparation::prepareNetTopologyAndTiming() {
         if (matches && (!selectedPulse || !pulse.source.empty()))
           selectedPulse = &pulse;
       }
-    auto sdfPlan = path->getAttrOfType<ArrayAttr>("sdf_pulse_plan");
+    auto sdfPlan = timing.getAs<ArrayAttr>("sdf_pulse_plan");
     // Legacy semantic IR can already contain selected scalar SDF limits.
-    auto sdfReject = path->getAttrOfType<IntegerAttr>("sdf_pulse_reject_fs");
-    auto sdfError = path->getAttrOfType<IntegerAttr>("sdf_pulse_error_fs");
+    auto sdfReject = timing.getAs<IntegerAttr>("sdf_pulse_reject_fs");
+    auto sdfError = timing.getAs<IntegerAttr>("sdf_pulse_error_fs");
     auto sdfRejectPercent =
-        path->getAttrOfType<IntegerAttr>("sdf_pulse_reject_millipercent");
+        timing.getAs<IntegerAttr>("sdf_pulse_reject_millipercent");
     auto sdfErrorPercent =
-        path->getAttrOfType<IntegerAttr>("sdf_pulse_error_millipercent");
+        timing.getAs<IntegerAttr>("sdf_pulse_error_millipercent");
+    bool capPulse = path->hasAttr("timing_variable_pulse");
     std::optional<ReplayedPathTiming> sdfTiming;
     if (sdfPlan) {
       std::optional<AuthoredPulseSeed> sourcePulse;
@@ -725,7 +739,7 @@ void DesignPreparation::prepareNetTopologyAndTiming() {
         sourcePulse =
             AuthoredPulseSeed{selectedPulse->reject, selectedPulse->error};
       sdfTiming = replaySDFPulsePlan(sdfPlan, pulsePrecision, sourcePulse,
-                                     rejectPercent, errorPercent);
+                                     rejectPercent, errorPercent, capPulse);
       if (!sdfTiming || sdfTiming->delays !=
                             timing::expandPathDelays(normalizedDelays.data(),
                                                      normalizedDelays.size())) {
@@ -777,7 +791,8 @@ void DesignPreparation::prepareNetTopologyAndTiming() {
           return;
         }
     }
-    if (preserveVPIMethodBindings && path->hasAttr("timing_source_terminals")) {
+    if (reflect && preserveVPIMethodBindings &&
+        path->hasAttr("timing_source_terminals")) {
       // Freeze the effective banks on the authored path before splitting the
       // executable rules by pulse style, output bit range, or driver.
       auto ticks = [&](ArrayRef<int64_t> femtoseconds) -> DenseI64ArrayAttr {
@@ -809,7 +824,7 @@ void DesignPreparation::prepareNetTopologyAndTiming() {
         size_t arity = corners.size() / 3;
         return corners.asArrayRef().slice(corner * arity, arity);
       };
-      auto plans = path->getAttrOfType<ArrayAttr>("sdf_pulse_corner_plans");
+      auto plans = timing.getAs<ArrayAttr>("sdf_pulse_corner_plans");
       if (sdfTiming && plans && (corners || delayInvariant)) {
         auto selected =
             plans.size() == 4 ? dyn_cast<IntegerAttr>(plans[0]) : IntegerAttr{};
@@ -828,10 +843,11 @@ void DesignPreparation::prepareNetTopologyAndTiming() {
           std::optional<AuthoredPulseSeed> seed;
           if (selectedPulse)
             seed = selectedPulse->atCorner(index);
-          auto result = index == selected.getUInt()
-                            ? sdfTiming
-                            : replaySDFPulsePlan(plan, pulsePrecision, seed,
-                                                 rejectPercent, errorPercent);
+          auto result =
+              index == selected.getUInt()
+                  ? sdfTiming
+                  : replaySDFPulsePlan(plan, pulsePrecision, seed,
+                                       rejectPercent, errorPercent, capPulse);
           auto expected = delaysAt(index);
           if (!result ||
               result->delays !=
@@ -1043,6 +1059,14 @@ void DesignPreparation::prepareNetTopologyAndTiming() {
            static_cast<int32_t>(edgePolarityValue), normalizedDelays,
            rejectLimits, errorLimits, pulseOnDetect, pulseShowCancelled,
            pathOperands->condition, ifnone});
+    }
+  };
+  semanticRoot->walk([&](semantic::SVTimingPathSymbolOp path) {
+    if (auto pairs = path->getAttrOfType<ArrayAttr>("timing_port_pairs")) {
+      for (auto [index, pair] : llvm::enumerate(pairs))
+        preparePath(path, cast<DictionaryAttr>(pair), index == 0);
+    } else {
+      preparePath(path, {}, true);
     }
   });
 

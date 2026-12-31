@@ -733,13 +733,21 @@ public:
     SmallVector<Value> storeArguments(commonArguments);
     storeArguments.push_back(valueIn);
     storeArguments.push_back(unknownIn);
-    Value status =
-        LLVM::CallOp::create(
-            rewriter, location, TypeRange{i32},
-            getNativeRuntimeCallee(rewriter.getContext(),
-                                   NativeRuntimeEntry::ArgumentRefStore),
-            storeArguments)
-            .getResult();
+    auto entry = NativeRuntimeEntry::ArgumentRefStore;
+    if (op.getMask()) {
+      Value mask = adaptor.getMask().front();
+      Value address = entryAlloca(rewriter, location, mask.getType(), 1,
+                                  storage->alignment);
+      LLVM::StoreOp::create(rewriter, location, mask, address,
+                            storage->alignment);
+      storeArguments.push_back(address);
+      entry = NativeRuntimeEntry::ArgumentRefStoreMasked;
+    }
+    Value status = LLVM::CallOp::create(
+                       rewriter, location, TypeRange{i32},
+                       getNativeRuntimeCallee(rewriter.getContext(), entry),
+                       storeArguments)
+                       .getResult();
     reportManagedStatus(rewriter, location, context, status);
     rewriter.eraseOp(op);
     return success();

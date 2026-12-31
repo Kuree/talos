@@ -43,7 +43,6 @@ add_mlir_library(TalosSimulationAnalysis
   DPIEffectAnalysis.cpp
   VPIGateExposureAnalysis.cpp
   PrivateStorageAnalysis.cpp
-  ProceduralPathWriterAnalysis.cpp
   ReferenceWriteAnalysis.cpp
   SimulationCopyProcessAnalysis.cpp
   SimulationEffectAnalysis.cpp

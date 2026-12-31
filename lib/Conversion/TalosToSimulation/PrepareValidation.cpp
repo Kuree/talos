@@ -916,15 +916,7 @@ validateSemanticDesign(ModuleOp module, bool pruneUnusedCoverage) {
     if (isa<semantic::SVTimingPathSymbolOp>(op)) {
       if (!op->hasAttr("talos.simple_timing_path")) {
         emitError(getSemanticLocation(op))
-            << "IEEE 1800-2017 Clause 30 specify timing paths are not "
-               "executable yet for this form (supported subset: "
-               "whole-terminal parallel or full paths, including if/ifnone, "
-               "and edge-sensitive parallel or full paths, with unknown, "
-               "positive, or negative polarity, static "
-               "one/two/three/six/twelve transition delays, and statically "
-               "disjoint destination driver spans; "
-               "unconditional overlapping paths require one distinct whole "
-               "source per path and exact driver dependencies)";
+            << "unsupported module path terminals or delays";
         invalid = true;
       }
       return;
