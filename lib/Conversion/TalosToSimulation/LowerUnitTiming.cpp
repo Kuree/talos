@@ -3069,9 +3069,11 @@ LogicalResult UnitLowering::emitInferredWait(Operation *control,
   bool procedural = isa<semantic::SVAssignmentExpressionOp>(control);
   bool star = !procedural && control != function.getOperation();
   auto clearOwnUpdates = llvm::scope_exit([&] {
-    if (!star && !procedural)
+    if (!star && !procedural) {
       ::talos::schedule::remove<schedule::metadata::ownUpdatesIgnoredWait>(
           function);
+      sim::remove<sim::metadata::CallsTask>(function);
+    }
   });
   Location location = star ? getSemanticLocation(control) : function.getLoc();
   auto names = sim::get<sim::metadata::InferredWait>(control);
@@ -3418,13 +3420,14 @@ LogicalResult UnitLowering::emitInferredWait(Operation *control,
       Operation *suspend = current->getTerminator();
       if (reports || !events.empty())
         sim::mark<sim::metadata::ReportsManagedReads>(suspend);
-      if (!star && !procedural &&
+      bool callsTask = sim::has<sim::metadata::CallsTask>(function);
+      if (!star && !procedural && !callsTask &&
           (managed ||
            ::talos::schedule::has<schedule::metadata::ownUpdatesIgnoredWait>(
                function)))
         ::talos::schedule::set<schedule::metadata::ownUpdatesIgnoredWait>(
             suspend, builder.getUnitAttr());
-      if (star || callsSubroutine ||
+      if (star || callsSubroutine || callsTask ||
           sim::has<sim::metadata::PassesWritableReference>(function))
         ::talos::schedule::set<schedule::metadata::proceduralEventWait>(
             suspend, builder.getUnitAttr());

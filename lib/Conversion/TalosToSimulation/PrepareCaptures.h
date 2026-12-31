@@ -100,6 +100,8 @@ struct PreparedCaptures {
   // fork...join_none) writes may overlap a watched input (9.2.2.2.1, 10.4.2,
   // 13.4.4).
   llvm::DenseSet<mlir::Operation *> ignoresOwnUpdates;
+  // Combinational or latched blocks that call a task.
+  llvm::DenseSet<mlir::Operation *> callsTask;
   // The names of the ref arguments and modport ports that can refer to 2-state
   // bits whose storage holds X or Z bits (IEEE 1800-2023 6.11.2, 7.3).
   mlir::SmallVector<std::string> unknownBitReferences;

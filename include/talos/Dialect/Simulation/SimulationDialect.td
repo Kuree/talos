@@ -607,6 +607,11 @@ def TalosSimulationDialect : Dialect {
     "::talos::sim::CovergroupInstanceOptionKindAttr":$initialize_type_option_kind,
     // Connect a one-time static option initializer to its typed coverage owner.
     "::mlir::SymbolRefAttr":$initialize_type_option_owner,
+    // On an always_comb or always_latch function, until its wait is made: it
+    // calls a task. A task runs in the process of the block, but its writes are
+    // not writes of the block (IEEE 1800-2023 9.2.2.2.1), so the wait must not
+    // ignore the updates that the process scheduled.
+    "::mlir::UnitAttr":$calls_task,
     "::mlir::UnitAttr":$is_task,
     "::mlir::UnitAttr":$lowered,
     // On a store that makes what a reference to an element names: the empty

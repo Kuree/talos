@@ -761,6 +761,7 @@ using VirtualInterfaceReceiverMembers =
 using VoidFunction = TalosSimulationDialect::VoidFunctionAttrHelper;
 using UnknownBitReferences =
     TalosSimulationDialect::UnknownBitReferencesAttrHelper;
+using CallsTask = TalosSimulationDialect::CallsTaskAttrHelper;
 using PassesWritableReference =
     TalosSimulationDialect::PassesWritableReferenceAttrHelper;
 using ActivationDefaultSlot =

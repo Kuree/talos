@@ -89,7 +89,7 @@ enum class Role { Read, Target, Update, Receiver, Address, Trigger };
 
 struct Plan : NameSummary {
   Operation *owner = nullptr;
-  bool star = false;
+  bool star = false, callsTask = false;
   llvm::SmallDenseSet<StringAttr> modified;
   SmallVector<Operation *, 0> omissions;
 };
@@ -779,6 +779,8 @@ void WaitNames::call(SVCallExpressionOp op) {
   bool instance = fn && getOwningClass(fn) && !fn.getIsStatic().value_or(false);
   bool follow = !plan->star && fn && !fn.getIsDpiImport().value_or(false) &&
                 fn.getSubroutineKind() == SVSubroutineKind::Function;
+  if (!op.getIsSystemCall() && op.getSubroutineKind() == SVSubroutineKind::Task)
+    plan->callsTask = true;
   // The body of a task or an @* call is outside the inferred list.
   // Unknown builtins may inspect more than their explicit arguments.
   bool argumentsOnly = fn && !fn.getIsDpiImport().value_or(false) &&
@@ -1248,12 +1250,18 @@ ArrayAttr WaitNames::finish(Plan &control, PreparedCaptures &captures) {
                        /*writes=*/false, /*deferred=*/false, use,
                        spec.requiresSite ? name.sample : nullptr});
   };
+  // A task that a block calls writes in the same process, but not for the
+  // block (9.2.2.2.1), so the wait cannot tell the updates of the two apart.
+  // Such a block does not wait for what it may write with <= itself.
+  bool dropsTargets = control.callsTask && control.owner && !control.star;
+  if (dropsTargets)
+    captures.callsTask.insert(control.owner);
   for (auto &name : control.names) {
     if (name.part.nothing)
       continue;
-    if (name.use == NameUse::PossibleWrite)
+    if (name.use == NameUse::PossibleWrite && !(dropsTargets && name.deferred))
       continue;
-    if (name.writes()) {
+    if (name.mayWrite()) {
       entries.push_back({name.symbol, name.source, name.path, name.part,
                          /*writes=*/true, name.deferred, sim::WaitUse::Value,
                          nullptr});
@@ -1582,7 +1590,7 @@ ArrayAttr WaitNames::finish(Plan &control, PreparedCaptures &captures) {
     analysis::Ranges remaining = analysis::subtract(whole, omitted);
     if (selfWritten && !remaining.empty() && control.owner) {
       captures.passesWritableReference.insert(control.owner);
-      if (selfWrittenDeferred)
+      if (selfWrittenDeferred && !dropsTargets)
         captures.ignoresOwnUpdates.insert(control.owner);
     }
     const auto &spec = sim::waitUseSpec(read.use);
@@ -1657,7 +1665,7 @@ ArrayAttr WaitNames::finish(Plan &control, PreparedCaptures &captures) {
     }
     if (overlapsBlocking || overlapsDeferred)
       captures.passesWritableReference.insert(control.owner);
-    if (overlapsDeferred)
+    if (overlapsDeferred && !dropsTargets)
       captures.ignoresOwnUpdates.insert(control.owner);
   }
   return b.getArrayAttr(result);
@@ -1810,6 +1818,8 @@ ArrayAttr analyzeIsolatedWait(sim::SimFuncOp function) {
   ArrayAttr result = names.finish(*names.plan, captures);
   if (captures.passesWritableReference.contains(function))
     sim::mark<sim::metadata::PassesWritableReference>(function);
+  if (captures.callsTask.contains(function))
+    sim::mark<sim::metadata::CallsTask>(function);
   if (captures.ignoresOwnUpdates.contains(function))
     ::talos::schedule::set<schedule::metadata::ownUpdatesIgnoredWait>(
         function, OpBuilder(function).getUnitAttr());
