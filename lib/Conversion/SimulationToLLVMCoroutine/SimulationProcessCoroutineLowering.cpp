@@ -169,7 +169,8 @@ LogicalResult moveManagedRootPrologue(Block *block, Operation *end,
 LogicalResult storeFrameValue(OpBuilder &builder, Location location,
                               Value frame, Value value, uint64_t offset,
                               uint32_t alignment) {
-  if (!isa<IntegerType, Float64Type, LLVM::LLVMPointerType>(value.getType()))
+  if (!isa<IntegerType, Float32Type, Float64Type, LLVM::LLVMPointerType>(
+          value.getType()))
     return failure();
   storeAt(builder, location, frame, offset, value, alignment);
   return success();
