@@ -4,10 +4,11 @@
 #define TALOS_CONVERSION_SIMULATIONLOCALSTORAGELOWERING_H
 
 #include "PackedStorageLayout.h"
-#include "talos/Dialect/Simulation/SimulationTypes.h"
 #include "mlir/IR/Location.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
+#include "talos/Analysis/NativeStorageLayout.h"
+#include "talos/Dialect/Simulation/SimulationTypes.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
@@ -30,12 +31,8 @@ class SimRefLoadOp;
 } // namespace talos::sim
 namespace talos::detail {
 
-/// Whether an activation can always keep a plane buffer on its stack.
-inline bool fitsStackBuffer(uint64_t bytes) { return bytes <= 16384; }
-
-/// Whether values of `type` are unpacked aggregates with a plane wider than
-/// that bound.
-bool isWideAggregate(mlir::Type type);
+using analysis::fitsStackBuffer;
+using analysis::isWideAggregate;
 
 /// Rematerialize the wide constants of `module` where they are used, so that
 /// each one fills the storage of a single consumer.

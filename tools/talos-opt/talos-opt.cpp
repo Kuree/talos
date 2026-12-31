@@ -55,6 +55,7 @@ int main(int argc, char **argv) {
   talos::registerAccessFootprintAnalysisTestPass();
   talos::registerActivationMemoryAnalysisTestPass();
   talos::registerActivationPhaseAnalysisTestPass();
+  talos::registerActivationSupportAnalysisTestPass();
   talos::registerBytecodeImageTestPass();
   talos::registerClockInferenceAnalysisTestPass();
   talos::registerDPIEffectAnalysisTestPass();

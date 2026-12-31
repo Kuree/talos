@@ -10,6 +10,7 @@
 #include "talos/Analysis/SimulationScheduleAnalysis.h"
 #include "talos/Dialect/Native/FallbackReport.h"
 #include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/IR/DataLayout.h"
 #include <chrono>
 
@@ -151,6 +152,13 @@ struct NativePipelineAnalysis {
   NativeStaticFanoutPlan staticFanoutPlan;
   llvm::SmallVector<NativePeriodicClock> periodicClocks;
   llvm::SmallVector<NativePeriodicAlias> periodicAliases;
+  llvm::StringSet<> explainedRuntimeBodyPlaces;
+  llvm::DenseSet<mlir::Location> explainedRuntimeBodyLocs;
+  bool recordExplainedRuntimeBodyPlace(mlir::Location place) {
+    if (std::string key = native::formatFileLocation(place); !key.empty())
+      return explainedRuntimeBodyPlaces.insert(key).second;
+    return explainedRuntimeBodyLocs.insert(place).second;
+  }
   // A read watch may take a clock back before its first edge. Ordinary
   // execution and NBA proofs must still include all original copy actors.
   llvm::ArrayRef<NativePeriodicAlias> sourceCalendarAliases() const {

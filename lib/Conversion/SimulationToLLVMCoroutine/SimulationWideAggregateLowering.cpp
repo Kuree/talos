@@ -35,14 +35,6 @@ using namespace mlir;
 
 namespace talos::detail {
 
-bool isWideAggregate(Type type) {
-  if (!isa<sim::UnpackedArrayType, sim::UnpackedStructType,
-           sim::UnpackedUnionType>(type))
-    return false;
-  std::optional<unsigned> width = nativeStateWidth(type);
-  return width && *width > sim::maximumScalarAggregateBits;
-}
-
 void localizeWideAggregateConstants(ModuleOp module) {
   SmallVector<Operation *> constants;
   module.walk([&](Operation *operation) {

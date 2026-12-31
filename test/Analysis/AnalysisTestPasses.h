@@ -8,6 +8,7 @@ namespace talos {
 void registerAccessFootprintAnalysisTestPass();
 void registerActivationMemoryAnalysisTestPass();
 void registerActivationPhaseAnalysisTestPass();
+void registerActivationSupportAnalysisTestPass();
 void registerBytecodeImageTestPass();
 void registerClockInferenceAnalysisTestPass();
 void registerDPIEffectAnalysisTestPass();

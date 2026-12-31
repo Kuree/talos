@@ -2,6 +2,7 @@ add_mlir_library(TalosAnalysisTestPasses
   AccessFootprintAnalysisTestPass.cpp
   ActivationMemoryAnalysisTestPass.cpp
   ActivationPhaseAnalysisTestPass.cpp
+  ActivationSupportAnalysisTestPass.cpp
   BytecodeImageTestPass.cpp
   BytecodeBootstrapTestPass.cpp
   ClockInferenceAnalysisTestPass.cpp

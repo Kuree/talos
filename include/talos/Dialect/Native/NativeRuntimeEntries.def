@@ -1111,8 +1111,35 @@ TALOS_NATIVE_RUNTIME(QueuePush, talos_rt_v1_queue_push,
 TALOS_NATIVE_RUNTIME(QueueReadDeleteChecked,
                      talos_rt_v1_queue_read_delete_checked,
                      SIG(I32, Ptr, I64, Ptr, I64, Ptr, I64), None)
+// Process-local PCG draws ($urandom, $urandom_range, $srandom, randcase;
+// IEEE 1800-2023 18.13, 18.14). Generated activations bind either the fused
+// source process's reserved stream (RandomSource*) or the unfused actor's
+// own stream (RandomActor*). They touch only RNG state and never read or
+// mutate pending NBAs, ready sets, or runtime waiters.
+TALOS_NATIVE_RUNTIME(RandomActorBounded, talos_rt_v1_random_actor_bounded,
+                     SIG(I32, Ptr, I32, I64, Ptr),
+                     EvalInline | PendingTransparent | ReadinessTransparent |
+                         CutQuiet)
+TALOS_NATIVE_RUNTIME(RandomActorEnter, talos_rt_v1_random_actor_enter,
+                     SIG(I32, Ptr, I32),
+                     EvalInline | PendingTransparent | ReadinessTransparent |
+                         CutQuiet | HandoffQuiet)
+TALOS_NATIVE_RUNTIME(RandomActorLeave, talos_rt_v1_random_actor_leave,
+                     SIG(V, Ptr, I32),
+                     EvalInline | PendingTransparent | ReadinessTransparent |
+                         CutQuiet | HandoffQuiet)
+TALOS_NATIVE_RUNTIME(RandomActorNext, talos_rt_v1_random_actor_next,
+                     SIG(I32, Ptr, I32, Ptr),
+                     EvalInline | PendingTransparent | ReadinessTransparent |
+                         CutQuiet)
+TALOS_NATIVE_RUNTIME(RandomActorSeed, talos_rt_v1_random_actor_seed,
+                     SIG(I32, Ptr, I32, I64),
+                     EvalInline | PendingTransparent | ReadinessTransparent |
+                         CutQuiet)
 TALOS_NATIVE_RUNTIME(RandomBounded, talos_rt_v1_random_bounded,
-                     SIG(I32, Ptr, I64, Ptr), None)
+                     SIG(I32, Ptr, I64, Ptr),
+                     EvalInline | PendingTransparent | ReadinessTransparent |
+                         CutQuiet)
 TALOS_NATIVE_RUNTIME(RandomCycleNext, talos_rt_v1_random_cycle_next,
                      SIG(I32, I64, I64, I32, Ptr, Ptr), None)
 TALOS_NATIVE_RUNTIME(RandomCycleSample, talos_rt_v1_random_cycle_sample,
@@ -1135,11 +1162,28 @@ TALOS_NATIVE_RUNTIME(RandomInitializationLeave,
 TALOS_NATIVE_RUNTIME(RandomReserveSource, talos_rt_v1_random_reserve_source,
                      SIG(I32, Ptr, I64), None)
 TALOS_NATIVE_RUNTIME(RandomSourceEnter, talos_rt_v1_random_source_enter,
-                     SIG(I32, Ptr, I64, Ptr), None)
+                     SIG(I32, Ptr, I64, Ptr),
+                     EvalInline | PendingTransparent | ReadinessTransparent |
+                         CutQuiet)
 TALOS_NATIVE_RUNTIME(RandomSourceLeave, talos_rt_v1_random_source_leave,
-                     SIG(I32, Ptr, I64), None)
+                     SIG(I32, Ptr, I64),
+                     EvalInline | PendingTransparent | ReadinessTransparent |
+                         CutQuiet)
+TALOS_NATIVE_RUNTIME(RandomSourceNext, talos_rt_v1_random_source_next,
+                     SIG(I32, Ptr, I64, Ptr),
+                     EvalInline | PendingTransparent | ReadinessTransparent |
+                         CutQuiet)
+TALOS_NATIVE_RUNTIME(RandomSourceBounded, talos_rt_v1_random_source_bounded,
+                     SIG(I32, Ptr, I64, I64, Ptr),
+                     EvalInline | PendingTransparent | ReadinessTransparent |
+                         CutQuiet)
+TALOS_NATIVE_RUNTIME(RandomSourceSeed, talos_rt_v1_random_source_seed,
+                     SIG(I32, Ptr, I64, I64),
+                     EvalInline | PendingTransparent | ReadinessTransparent |
+                         CutQuiet)
 TALOS_NATIVE_RUNTIME(RandomNext, talos_rt_v1_random_next, SIG(I32, Ptr, Ptr),
-                     None)
+                     EvalInline | PendingTransparent | ReadinessTransparent |
+                         CutQuiet)
 TALOS_NATIVE_RUNTIME(RandomReal32FromRank, talos_rt_v1_random_real32_from_rank,
                      SIG(I32, Ptr, I64, Ptr), None)
 TALOS_NATIVE_RUNTIME(RandomReal32ToRank, talos_rt_v1_random_real32_to_rank,
@@ -1149,7 +1193,8 @@ TALOS_NATIVE_RUNTIME(RandomReal64FromRank, talos_rt_v1_random_real64_from_rank,
 TALOS_NATIVE_RUNTIME(RandomReal64ToRank, talos_rt_v1_random_real64_to_rank,
                      SIG(I32, F64, Ptr, I64), None)
 TALOS_NATIVE_RUNTIME(RandomSeed, talos_rt_v1_random_seed, SIG(I32, Ptr, I64),
-                     None)
+                     EvalInline | PendingTransparent | ReadinessTransparent |
+                         CutQuiet)
 TALOS_NATIVE_RUNTIME(RandomSetState, talos_rt_v1_random_set_state,
                      SIG(I32, Ptr, Ptr), None)
 TALOS_NATIVE_RUNTIME(RandomSolveModesState,

@@ -1268,6 +1268,78 @@ public:
     Location loc = op.getLoc();
     Value context = adaptor.getExecutionContext().front();
     Type i64 = rewriter.getI64Type();
+    if constexpr (Entry == NativeRuntimeEntry::RandomSourceEnter) {
+      if (op.getResult().hasOneUse()) {
+        Operation *next = op->getNextNode();
+        Operation *after = next ? next->getNextNode() : nullptr;
+        auto leave = dyn_cast_or_null<sim::SimRandomSourceLeaveOp>(after);
+        if (leave && leave.getActivation() == op.getResult() &&
+            leave.getExecutionContext() == op.getExecutionContext()) {
+          Value source = llvmConstant(rewriter, loc, i64, op.getSource());
+          if (auto draw = dyn_cast<sim::SimRandomNextOp>(next);
+              draw && draw.getExecutionContext() == op.getExecutionContext()) {
+            Value output = entryAlloca(rewriter, draw.getLoc(), i64, 1, 8);
+            Value status =
+                LLVM::CallOp::create(rewriter, draw.getLoc(),
+                                     TypeRange{rewriter.getI32Type()},
+                                     getNativeRuntimeCallee(
+                                         rewriter.getContext(),
+                                         NativeRuntimeEntry::RandomSourceNext),
+                                     ValueRange{context, source, output})
+                    .getResult();
+            reportManagedStatus(rewriter, draw.getLoc(), context, status);
+            Value loaded =
+                LLVM::LoadOp::create(rewriter, draw.getLoc(), i64, output, 8);
+            rewriter.replaceOp(draw, loaded);
+            rewriter.eraseOp(leave);
+            rewriter.eraseOp(op);
+            return success();
+          }
+          if (auto draw = dyn_cast<sim::SimRandomBoundedOp>(next);
+              draw && draw.getExecutionContext() == op.getExecutionContext()) {
+            Value bound = rewriter.getRemappedValue(draw.getBound());
+            if (!bound)
+              bound = draw.getBound();
+            Value output = entryAlloca(rewriter, draw.getLoc(), i64, 1, 8);
+            Value status =
+                LLVM::CallOp::create(
+                    rewriter, draw.getLoc(), TypeRange{rewriter.getI32Type()},
+                    getNativeRuntimeCallee(
+                        rewriter.getContext(),
+                        NativeRuntimeEntry::RandomSourceBounded),
+                    ValueRange{context, source, bound, output})
+                    .getResult();
+            reportManagedStatus(rewriter, draw.getLoc(), context, status);
+            Value loaded =
+                LLVM::LoadOp::create(rewriter, draw.getLoc(), i64, output, 8);
+            rewriter.replaceOp(draw, loaded);
+            rewriter.eraseOp(leave);
+            rewriter.eraseOp(op);
+            return success();
+          }
+          if (auto seedOp = dyn_cast<sim::SimRandomSeedOp>(next);
+              seedOp &&
+              seedOp.getExecutionContext() == op.getExecutionContext()) {
+            Value seed = rewriter.getRemappedValue(seedOp.getSeed());
+            if (!seed)
+              seed = seedOp.getSeed();
+            Value status =
+                LLVM::CallOp::create(rewriter, seedOp.getLoc(),
+                                     TypeRange{rewriter.getI32Type()},
+                                     getNativeRuntimeCallee(
+                                         rewriter.getContext(),
+                                         NativeRuntimeEntry::RandomSourceSeed),
+                                     ValueRange{context, source, seed})
+                    .getResult();
+            reportManagedStatus(rewriter, seedOp.getLoc(), context, status);
+            rewriter.eraseOp(seedOp);
+            rewriter.eraseOp(leave);
+            rewriter.eraseOp(op);
+            return success();
+          }
+        }
+      }
+    }
     SmallVector<Value, 3> operands{context};
     if constexpr (Entry == NativeRuntimeEntry::RandomSourceLeave) {
       if (adaptor.getActivation().size() != 1)

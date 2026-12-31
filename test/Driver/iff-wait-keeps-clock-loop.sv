@@ -8,6 +8,9 @@
 // nobody, whether a nonblocking assignment, a continuous assignment or a
 // force writes it. A released net has the value of its driver again (10.6.2). The
 // run enters the loop, also after the force, and never leaves the plan.
+// The continuous assignment to `level` (watched by `iff`) stays with the
+// runtime while the clock loop runs the flip-flops.
+// PLAN: iff-wait-keeps-clock-loop.sv:[[#@LINE+13]]:{{[0-9]+}}: remark: the fast clock loop leaves this block to the runtime: continuous assignment in iff_wait_keeps_clock_loop: generated code cannot access this variable or net here
 // PLAN-NOT: remark:
 // CHECK: forced at 205
 // CHECK-NEXT: forced at 315

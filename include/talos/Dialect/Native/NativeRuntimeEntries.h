@@ -104,6 +104,14 @@ constexpr llvm::StringLiteral getNativeRuntimeSymbol(NativeRuntimeEntry entry) {
 }
 /// The facts of `entry`.
 uint32_t getNativeRuntimeEffects(NativeRuntimeEntry entry);
+/// Generated activations and their cold copies have no executing process.
+/// A cold declaration by itself says nothing about this permission.
+inline bool isEvalInline(NativeRuntimeEntry entry) {
+  auto effects = getNativeRuntimeEffects(entry);
+  return (effects &
+          (native_runtime::EvalInline | native_runtime::ObservesThread)) ==
+         native_runtime::EvalInline;
+}
 /// Whether every call to `callee` has `effect`; false for another callee.
 bool hasNativeRuntimeEffect(llvm::StringRef callee,
                             native_runtime::Effect effect);

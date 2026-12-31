@@ -6,6 +6,7 @@
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
+#include "talos/Analysis/StorageWriteAnalysis.h"
 #include "talos/Dialect/Native/FallbackReport.h"
 #include "talos/Dialect/Runtime/RuntimeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleDialect.h"
@@ -58,6 +59,25 @@ LogicalResult NativePipelineAnalysis::specializeEval() {
       vpi.requiresPublicationGuards() && hasContinuousStore;
   if (cleanWritableEval)
     materializeCleanEvalBodies(metadataDesign);
+  DenseSet<Operation *> preCheckpointOnlyActors;
+  bool explainRuntimeBodies = native::isFallbackReportEnabled(module) &&
+                              evalScheduler && useAOT &&
+                              !periodicClocks.empty() && metadataDesign;
+  if (explainRuntimeBodies) {
+    SymbolTable designSymbols(metadataDesign);
+    for (sim::SimFuncOp actor :
+         metadataDesign.getBody().front().getOps<sim::SimFuncOp>()) {
+      auto bodyRef =
+          ::talos::schedule::get<::talos::schedule::Field::EvalBody>(actor);
+      if (auto body =
+              bodyRef ? designSymbols.lookup<sim::SimFuncOp>(bodyRef.getValue())
+                      : sim::SimFuncOp{};
+          body &&
+          ::talos::schedule::has<::talos::schedule::Field::EvalCheckpointOnly>(
+              body))
+        preCheckpointOnlyActors.insert(actor);
+    }
+  }
   auto evalStateLayout = cleanWritableEval
                              ? detail::makeCleanEvalStateLayout(*stateLayout)
                              : *stateLayout;
@@ -181,6 +201,57 @@ LogicalResult NativePipelineAnalysis::specializeEval() {
       cleanSuperstep = false;
       staticEvalIsland = false;
       aotBytecodeContinuations.clear();
+    }
+  }
+
+  // Activations whose cold runtime leaves (such as DPI imports) could not be
+  // isolated behind a fast-path probe became EvalCheckpointOnly above. Name
+  // each newly demoted source place once alongside the fast clock loop.
+  if (explainRuntimeBodies && evalScheduler && useAOT &&
+      !periodicClocks.empty()) {
+    SymbolTable designSymbols(metadataDesign);
+    auto findColdOp = [&](sim::SimFuncOp root) -> Operation * {
+      SmallVector<sim::SimFuncOp> worklist{root};
+      DenseSet<Operation *> seen;
+      Operation *found = nullptr;
+      while (!worklist.empty() && !found) {
+        sim::SimFuncOp fn = worklist.pop_back_val();
+        if (!fn || !seen.insert(fn.getOperation()).second)
+          continue;
+        fn.walk([&](Operation *op) {
+          if (sim::isColdRuntimeCheckpoint(op) &&
+              !analysis::isDirectOutput(op)) {
+            found = op;
+            return WalkResult::interrupt();
+          }
+          if (auto call = dyn_cast<sim::SimCallOp>(op))
+            if (auto callee =
+                    designSymbols.lookup<sim::SimFuncOp>(call.getCallee()))
+              worklist.push_back(callee);
+          return WalkResult::advance();
+        });
+      }
+      return found;
+    };
+    for (sim::SimFuncOp actor :
+         metadataDesign.getBody().front().getOps<sim::SimFuncOp>()) {
+      if (preCheckpointOnlyActors.contains(actor) ||
+          aotEligibility.getRuntimeCheckpointActors().contains(actor))
+        continue;
+      auto bodyRef =
+          ::talos::schedule::get<::talos::schedule::Field::EvalBody>(actor);
+      auto body = bodyRef
+                      ? designSymbols.lookup<sim::SimFuncOp>(bodyRef.getValue())
+                      : sim::SimFuncOp{};
+      if (!body ||
+          !::talos::schedule::has<::talos::schedule::Field::EvalCheckpointOnly>(
+              body))
+        continue;
+      Operation *cause = findColdOp(body);
+      Location place = cause ? cause->getLoc() : actor.getLoc();
+      if (recordExplainedRuntimeBodyPlace(place))
+        sim::reportProcessFallback(module, "runtime-body", "runtime-operation",
+                                   actor, place, {});
     }
   }
 

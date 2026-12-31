@@ -51,6 +51,29 @@ talos_rt_status talos_rt_v1_random_source_enter(talos_rt_context *context,
                                                  uint64_t *out_activation);
 talos_rt_status talos_rt_v1_random_source_leave(talos_rt_context *context,
                                                  uint64_t activation);
+talos_rt_status talos_rt_v1_random_source_next(talos_rt_context *context,
+                                               uint64_t source,
+                                               uint64_t *out_value);
+talos_rt_status talos_rt_v1_random_source_bounded(talos_rt_context *context,
+                                                  uint64_t source,
+                                                  uint64_t bound,
+                                                  uint64_t *out_value);
+talos_rt_status talos_rt_v1_random_source_seed(talos_rt_context *context,
+                                               uint64_t source, uint64_t seed);
+talos_rt_status talos_rt_v1_random_actor_next(talos_rt_context *context,
+                                              uint32_t actor_slot,
+                                              uint64_t *out_value);
+talos_rt_status talos_rt_v1_random_actor_bounded(talos_rt_context *context,
+                                                 uint32_t actor_slot,
+                                                 uint64_t bound,
+                                                 uint64_t *out_value);
+talos_rt_status talos_rt_v1_random_actor_seed(talos_rt_context *context,
+                                              uint32_t actor_slot,
+                                              uint64_t seed);
+uint32_t talos_rt_v1_random_actor_enter(talos_rt_context *context,
+                                        uint32_t actor_slot);
+void talos_rt_v1_random_actor_leave(talos_rt_context *context,
+                                    uint32_t previous);
 
 // A read has a number for warning once and a location for display (7.8.6).
 // A quiet read still uses talos_rt_v1_assoc_read_quiet.

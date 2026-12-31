@@ -13,6 +13,13 @@
 
 namespace talos::analysis {
 
+/// Whether an activation can always keep a plane buffer on its stack.
+inline bool fitsStackBuffer(uint64_t bytes) { return bytes <= 16384; }
+
+/// Whether values of `type` are unpacked aggregates that are too wide for one
+/// scalar value.
+bool isWideAggregate(mlir::Type type);
+
 /// One worker's LLVM type and DataLayout caches. Packed values are single iN
 /// leaves; only unpacked arrays and records introduce LLVM aggregate layout.
 class NativeStorageLayout {

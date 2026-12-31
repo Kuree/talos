@@ -12,6 +12,7 @@
 #include "mlir/Interfaces/CallInterfaces.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Transforms/RegionUtils.h"
+#include "talos/Analysis/ActivationSupportAnalysis.h"
 #include "talos/Analysis/ContributionMirrorAnalysis.h"
 #include "talos/Analysis/DPIEffectAnalysis.h"
 #include "talos/Analysis/LocalStorageAnalysis.h"
@@ -1221,29 +1222,6 @@ bool collectOverriddenNets(sim::SimDesignOp design,
   return true;
 }
 
-// A Pure operation can still call the runtime. A service is eligible only
-// with the same permission used by the lowered call verifier (4.6).
-static bool isInlineEvalOperation(Operation *op) {
-  if (isa_and_nonnull<runtime::TalosRuntimeDialect>(op->getDialect())) {
-    auto call = runtime::getRuntimeCall(op);
-    return call && isEvalInline(runtime::getRuntimeEntry(*call));
-  }
-  using Entry = NativeRuntimeEntry;
-  static const DenseMap<TypeID, bool> allowed = {
-#define TALOS_EVAL_VALUE(Op) {TypeID::get<sim::Op>(), true},
-#define TALOS_EVAL_SERVICE(Op, Name)                                           \
-  {TypeID::get<sim::Op>(), isEvalInline(Entry::Name)},
-#define TALOS_EVAL_SERVICES(Op, First, Second)                                 \
-  {TypeID::get<sim::Op>(),                                                     \
-   isEvalInline(Entry::First) && isEvalInline(Entry::Second)},
-#include "NativeEvalOps.def"
-#undef TALOS_EVAL_SERVICES
-#undef TALOS_EVAL_SERVICE
-#undef TALOS_EVAL_VALUE
-  };
-  return allowed.lookup(op->getName().getTypeID());
-}
-
 // Only the private activation can be cut. A path probe dry-runs this CFG
 // before either generated copy executes (IEEE 1800-2023 4.6). At a cut it
 // returns the checkpoint answer and the scheduler executes the intact
@@ -2279,16 +2257,8 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
     // packed integer or logic roots only), so any access to one, also to its
     // packed fields, is a runtime state access. An unknown layout counts as
     // managed, as there.
-    DenseMap<Type, bool> managedTypes;
-    auto holdsManaged = [&](Type type) {
-      auto [entry, inserted] = managedTypes.try_emplace(type, false);
-      if (inserted) {
-        SmallVector<uint64_t, 2> offsets;
-        entry->second =
-            !sim::getManagedHandleOffsets(type, offsets) || !offsets.empty();
-      }
-      return entry->second;
-    };
+    analysis::ActivationSupportAnalysis support;
+    auto holdsManaged = [&](Type type) { return support.holdsManaged(type); };
     DenseSet<uint64_t> managedRoots, stringRoots;
     for (auto storage :
          metadataDesign.getBody().front().getOps<sim::SimStorageDeclOp>()) {
@@ -2297,22 +2267,13 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
       if (isa<sim::StringType>(storage.getType()))
         stringRoots.insert(storage.getId());
     }
-    DenseMap<Operation *, std::unique_ptr<analysis::NativeHotPathReachability>>
-        hotPaths;
     // A non-context import can have foreign side effects, but cannot reenter
     // SV or access other design state (35.5.1.3). Only use the actual
     // generated activation, never a route probe. Keep task/managed frames,
     // NBA prefixes, and designs with a foreign observation boundary on the
-    // ordinary checkpoint path.
-    // Set once it is known whether the calendar is shared.
+    // ordinary checkpoint path. Set once it is known whether the calendar is
+    // shared.
     bool inlineWordImports = false;
-    auto hotFor =
-        [&](sim::SimFuncOp function) -> analysis::NativeHotPathReachability & {
-      auto &entry = hotPaths[function];
-      if (!entry)
-        entry = std::make_unique<analysis::NativeHotPathReachability>(function);
-      return *entry;
-    };
     struct ActivationNeeds {
       bool runtime = false;
       bool rejected = false;
@@ -2486,67 +2447,26 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
             auto checkpoint = [&] {
               classification->second.push_back(operation);
             };
-            // NativeEvalSpecialization uses these predicates to select
-            // inline output and to cut the path before a cold callback.
-            // The callback returns a status but has no process (16.9.3).
-            // Check every other operation even inside such a block.
-            if (isa<sim::SimDisplayOp, sim::SimStringOutputFormatOp,
-                    sim::SimStringScanFieldOp, sim::SimStopOp, sim::SimSpawnOp,
-                    sim::SimDeferredEnqueueOp, sim::SimFinishOp,
-                    sim::SimFatalOp, sim::SimClockedSampleReadOp,
-                    sim::SimMonitorRegisterOp>(operation) &&
-                (analysis::isDirectOutput(operation) ||
-                 sim::isColdRuntimeCheckpoint(operation)))
-              return;
-            if (isa<sim::SimDPICallOp>(operation) &&
-                (schedule::has<schedule::Field::EvalInlineWordImport>(
-                     operation) ||
-                 !hotFor(current).canExecute(operation)))
-              return;
-            // The descriptor epoch of a postponed display or a monitor is
-            // read at the same checkpoint as its spawn (21.3.1).
-            if (isa<sim::SimFileEpochOp>(operation) &&
-                !hotFor(current).canExecute(operation) &&
-                llvm::any_of(operation->getUsers(), [&](Operation *user) {
-                  auto spawn = dyn_cast<sim::SimSpawnOp>(user);
-                  return spawn &&
-                         (sim::isPostponedDisplaySpawn(spawn) ||
-                          sim::isMonitorSpawn(spawn)) &&
-                         user->getBlock() == operation->getBlock();
-                }))
-              return;
             // A region kernel owns the wait outside its activation.
             if (!evalBody && current == actor &&
                 sim::returnsToScheduler(operation))
               return;
-            // A wide value may need a temporary plane through its last
-            // use. Only a stack-sized buffer is independent of its users
-            // after specialization (allocatePlaneBuffer).
-            auto needsBuffer = [](Type type) {
-              return isWideAggregate(type) && !fitsStackBuffer(llvm::divideCeil(
-                                                  *nativeStateWidth(type), 8u));
-            };
-            if (llvm::any_of(operation->getResultTypes(), needsBuffer))
+            switch (support.classify(operation)) {
+            case analysis::ActivationSupport::Generated:
+              return;
+            case analysis::ActivationSupport::Runtime:
               return checkpoint();
+            case analysis::ActivationSupport::DependsOnTarget:
+              break;
+            }
             if (auto call = dyn_cast<sim::SimCallOp>(operation)) {
               auto callee = planningSymbols.lookupSymbolIn<sim::SimFuncOp>(
                   metadataDesign, call.getCalleeAttr());
-              if (!callee || callee.isExternal())
-                return checkpoint();
               // The complete callee is checked below, including recursion.
-              if (llvm::any_of(call.getResultTypes(), holdsManaged))
+              if (!callee || callee.isExternal())
                 checkpoint();
               return;
             }
-            if (isInlineEvalOperation(operation)) {
-              if (!sim::isInlineStringOperation(operation) &&
-                  llvm::any_of(operation->getResultTypes(), holdsManaged))
-                checkpoint();
-              return;
-            }
-            if (isa_and_nonnull<arith::ArithDialect, cf::ControlFlowDialect,
-                                math::MathDialect>(operation->getDialect()))
-              return;
             // Dynamic stores without a direct-lowering certificate use
             // the bounded, override-aware runtime plane API. Preserve the
             // complete source activation at a checkpoint (IEEE
@@ -2764,6 +2684,19 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
         // planActors already reported actors that have no direct entry.
         if (reportFallbacks &&
             !aotEligibility.getRuntimeCheckpointActors().contains(actor)) {
+          // One line for each place in the source: the instances of a module
+          // have the same reason.
+          Location place =
+              needs.operation ? needs.operation->getLoc() : actor.getLoc();
+          if (!periodicClocks.empty() && recordExplainedRuntimeBodyPlace(place))
+            sim::reportProcessFallback(
+                module, "runtime-body",
+                needs.observedEnd ? "process-end-observed"
+                : needs.operation && support.classify(needs.operation) ==
+                                         analysis::ActivationSupport::Runtime
+                    ? "runtime-operation"
+                    : "runtime-variable",
+                actor, place, {});
           // List every runtime-requiring operation, not only the first: one
           // is enough to demote the body, so each one is a blocker.
           SmallVector<Operation *> blockers;
@@ -2877,7 +2810,7 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
           staticFanoutPlan.runtimeAtEdges = false;
           runtimeBodies.clear();
           runtimeHelpers.clear();
-          hotPaths.clear();
+          support.clear();
         } else {
           staticFanoutPlan.runtimeAtEdges = true;
         }

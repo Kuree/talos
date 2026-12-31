@@ -258,6 +258,8 @@ module attributes {
 // -----
 
 // The same for two nets that primitives drive from one variable.
+// PLAN-NOT: second copy of the design state
+// PLAN: remark: the fast clock loop leaves this block to the runtime: continuous assignment: generated code cannot access this variable or net here
 // PLAN-NOT: remark:
 // PLAN: talos eval assertion inputs: roots=2 forwarded=1
 // CHECK-LABEL: simulation.func @root

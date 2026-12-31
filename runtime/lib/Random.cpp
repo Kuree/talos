@@ -136,9 +136,24 @@ void splitDetachedFrom(RandomStream &parent, RandomStream &child) {
   seedInternal(child, origin, number);
 }
 
+RandomStream *findActorStreamUnlocked(talos_rt_context *context,
+                                      uint32_t actorSlot) {
+  if (!context || actorSlot >= context->nativeScheduleActorIndices.size())
+    return nullptr;
+  size_t index = context->nativeScheduleActorIndices[actorSlot];
+  if (index >= context->scheduledProcesses.size())
+    return nullptr;
+  return &context->scheduledProcesses[index].random;
+}
+
 RandomStream *findActiveStream(talos_rt_context *context) {
   if (context && context->activeRandom)
     return context->activeRandom;
+  if (context && context->activeRandomActorSlot != UINT32_MAX) {
+    if (RandomStream *stream =
+            findActorStreamUnlocked(context, context->activeRandomActorSlot))
+      return stream;
+  }
   if (!context || context->activeLogicalProcessToken == 0)
     return context ? &context->random : nullptr;
   uint64_t token = context->activeLogicalProcessToken;
@@ -292,10 +307,16 @@ talos_rt_v1_random_reserve_source(talos_rt_context *context, uint64_t source) {
     if (!scopes->sourceStreams)
       scopes->sourceStreams =
           std::make_unique<InitializationRandomScopes::SourceStreams>();
-    auto [record, inserted] = scopes->sourceStreams->states.try_emplace(source);
+    auto &sources = *scopes->sourceStreams;
+    auto [record, inserted] = sources.states.try_emplace(source);
     if (!inserted)
       return TALOS_RT_INVALID_LIFECYCLE;
     auto &state = record->second;
+    if (source < (uint64_t{1} << 20)) {
+      if (source >= sources.bySource.size())
+        sources.bySource.resize(static_cast<size_t>(source) + 1, nullptr);
+      sources.bySource[static_cast<size_t>(source)] = &state.stream;
+    }
     state.spawnParent = shareNumbers(parent);
     talos_rt_random_split_initialization_unlocked(context, scopes->activeScope,
                                                    state.stream);
@@ -305,26 +326,35 @@ talos_rt_v1_random_reserve_source(talos_rt_context *context, uint64_t source) {
   TALOS_RT_CATCH_ALL { return TALOS_RT_OUT_OF_MEMORY; }
 }
 
+static RandomStream *findSourceStreamUnlocked(talos_rt_context *context,
+                                              uint64_t source) {
+  auto *scopes = context->initializationRandomScopes.get();
+  if (!scopes || !scopes->sourceStreams)
+    return nullptr;
+  auto &sources = *scopes->sourceStreams;
+  if (source < sources.bySource.size())
+    return sources.bySource[static_cast<size_t>(source)];
+  auto found = sources.states.find(source);
+  return found != sources.states.end() ? &found->second.stream : nullptr;
+}
+
 extern "C" talos_rt_status talos_rt_v1_random_source_enter(
     talos_rt_context *context, uint64_t source, uint64_t *outActivation) {
   if (!context || !outActivation)
     return TALOS_RT_INVALID_ARGUMENT;
   TALOS_RT_TRY {
     std::lock_guard<TalosContextMutex> lock(context->mutex);
-    auto *scopes = context->initializationRandomScopes.get();
-    if (!scopes || !scopes->sourceStreams)
+    RandomStream *stream = findSourceStreamUnlocked(context, source);
+    if (!stream)
       return TALOS_RT_INVALID_LIFECYCLE;
-    auto &sources = *scopes->sourceStreams;
-    auto found = sources.states.find(source);
-    if (found == sources.states.end())
-      return TALOS_RT_INVALID_LIFECYCLE;
+    auto &sources = *context->initializationRandomScopes->sourceStreams;
     if (sources.nextToken == 0)
       return TALOS_RT_OUT_OF_RESOURCES;
     uint64_t token = sources.nextToken;
     sources.bindings.push_back(
         {token, context->activeLogicalProcessToken, context->activeRandom});
     ++sources.nextToken;
-    context->activeRandom = &found->second.stream;
+    context->activeRandom = stream;
     *outActivation = token;
     return TALOS_RT_OK;
   }
@@ -422,6 +452,100 @@ extern "C" talos_rt_status talos_rt_v1_random_bounded(talos_rt_context *context,
         talos_rt_random_active_state_unlocked(context), bound, outValue);
   }
   TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_ARGUMENT; }
+}
+
+extern "C" talos_rt_status
+talos_rt_v1_random_source_next(talos_rt_context *context, uint64_t source,
+                               uint64_t *outValue) {
+  if (!context || !outValue)
+    return TALOS_RT_INVALID_ARGUMENT;
+  std::lock_guard<TalosContextMutex> lock(context->mutex);
+  RandomStream *stream = findSourceStreamUnlocked(context, source);
+  if (!stream)
+    return TALOS_RT_INVALID_LIFECYCLE;
+  *outValue = next64(*stream);
+  return TALOS_RT_OK;
+}
+
+extern "C" talos_rt_status
+talos_rt_v1_random_source_bounded(talos_rt_context *context, uint64_t source,
+                                  uint64_t bound, uint64_t *outValue) {
+  if (!context || !outValue || bound == 0)
+    return TALOS_RT_INVALID_ARGUMENT;
+  std::lock_guard<TalosContextMutex> lock(context->mutex);
+  RandomStream *stream = findSourceStreamUnlocked(context, source);
+  if (!stream)
+    return TALOS_RT_INVALID_LIFECYCLE;
+  return talos_rt_v1_random_state_bounded(stream, bound, outValue);
+}
+
+extern "C" talos_rt_status
+talos_rt_v1_random_source_seed(talos_rt_context *context, uint64_t source,
+                               uint64_t seed) {
+  if (!context)
+    return TALOS_RT_INVALID_ARGUMENT;
+  std::lock_guard<TalosContextMutex> lock(context->mutex);
+  RandomStream *stream = findSourceStreamUnlocked(context, source);
+  if (!stream)
+    return TALOS_RT_INVALID_LIFECYCLE;
+  talos_rt_v1_random_state_seed(stream, seed, kDefaultSequence);
+  return TALOS_RT_OK;
+}
+
+extern "C" talos_rt_status
+talos_rt_v1_random_actor_next(talos_rt_context *context, uint32_t actorSlot,
+                              uint64_t *outValue) {
+  if (!context || !outValue)
+    return TALOS_RT_INVALID_ARGUMENT;
+  std::lock_guard<TalosContextMutex> lock(context->mutex);
+  RandomStream *stream = findActorStreamUnlocked(context, actorSlot);
+  if (!stream)
+    return TALOS_RT_INVALID_LIFECYCLE;
+  *outValue = next64(*stream);
+  return TALOS_RT_OK;
+}
+
+extern "C" talos_rt_status
+talos_rt_v1_random_actor_bounded(talos_rt_context *context, uint32_t actorSlot,
+                                 uint64_t bound, uint64_t *outValue) {
+  if (!context || !outValue || bound == 0)
+    return TALOS_RT_INVALID_ARGUMENT;
+  std::lock_guard<TalosContextMutex> lock(context->mutex);
+  RandomStream *stream = findActorStreamUnlocked(context, actorSlot);
+  if (!stream)
+    return TALOS_RT_INVALID_LIFECYCLE;
+  return talos_rt_v1_random_state_bounded(stream, bound, outValue);
+}
+
+extern "C" talos_rt_status
+talos_rt_v1_random_actor_seed(talos_rt_context *context, uint32_t actorSlot,
+                              uint64_t seed) {
+  if (!context)
+    return TALOS_RT_INVALID_ARGUMENT;
+  std::lock_guard<TalosContextMutex> lock(context->mutex);
+  RandomStream *stream = findActorStreamUnlocked(context, actorSlot);
+  if (!stream)
+    return TALOS_RT_INVALID_LIFECYCLE;
+  talos_rt_v1_random_state_seed(stream, seed, kDefaultSequence);
+  return TALOS_RT_OK;
+}
+
+extern "C" uint32_t talos_rt_v1_random_actor_enter(talos_rt_context *context,
+                                                   uint32_t actorSlot) {
+  if (!context)
+    return UINT32_MAX;
+  std::lock_guard<TalosContextMutex> lock(context->mutex);
+  uint32_t previous = context->activeRandomActorSlot;
+  context->activeRandomActorSlot = actorSlot;
+  return previous;
+}
+
+extern "C" void talos_rt_v1_random_actor_leave(talos_rt_context *context,
+                                               uint32_t previous) {
+  if (!context)
+    return;
+  std::lock_guard<TalosContextMutex> lock(context->mutex);
+  context->activeRandomActorSlot = previous;
 }
 
 namespace {

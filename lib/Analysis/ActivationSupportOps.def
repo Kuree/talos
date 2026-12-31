@@ -1,8 +1,8 @@
-//===- NativeEvalOps.def - Admission of simulation operations ----*- C++ -*-===//
+//===- ActivationSupportOps.def - Operations of generated code ----*- C++ -*-===//
 //
 // Positive list for operations with no service or a fixed set of services.
 // All of an operation's entries must permit inline execution. Operations
-// with an operand or ownership proof are checked in admitBody. Everything
+// with an operand or ownership proof are listed in classify(). Everything
 // else, including a new simulation operation, requires a checkpoint.
 //
 //===----------------------------------------------------------------------===//
@@ -16,7 +16,12 @@ TALOS_EVAL_SERVICE(SimErrorOp, SchedulerError)
 TALOS_EVAL_SERVICE(SimFileFlushOp, FileFlush)
 TALOS_EVAL_SERVICE(SimGCSafepointOp, GcSafepoint)
 TALOS_EVAL_SERVICE(SimLegacyRandomOp, RandomLegacy)
+TALOS_EVAL_SERVICE(SimRandomBoundedOp, RandomBounded)
 TALOS_EVAL_SERVICE(SimRandomDistributionOp, RandomDistribution)
+TALOS_EVAL_SERVICE(SimRandomNextOp, RandomNext)
+TALOS_EVAL_SERVICE(SimRandomSeedOp, RandomSeed)
+TALOS_EVAL_SERVICE(SimRandomSourceEnterOp, RandomSourceEnter)
+TALOS_EVAL_SERVICE(SimRandomSourceLeaveOp, RandomSourceLeave)
 TALOS_EVAL_SERVICE(SimRealHypotOp, RealMath)
 TALOS_EVAL_SERVICE(SimSampledReadOp, SampledRead)
 TALOS_EVAL_SERVICE(SimStringCaseConvertOp, StringCaseConvert)

@@ -12,6 +12,14 @@ using namespace mlir;
 
 namespace talos::analysis {
 
+bool isWideAggregate(Type type) {
+  if (!isa<sim::UnpackedArrayType, sim::UnpackedStructType,
+           sim::UnpackedUnionType>(type))
+    return false;
+  std::optional<unsigned> width = getSimulationStorageBitWidth(type);
+  return width && *width > sim::maximumScalarAggregateBits;
+}
+
 LogicalResult verifyNativeStorageLayouts(Operation *root,
                                          const llvm::DataLayout &dataLayout) {
   NativeStorageLayout layout(dataLayout);

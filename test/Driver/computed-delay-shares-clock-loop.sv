@@ -13,13 +13,16 @@
 // time step of its own, or before the nonblocking assignments of an edge
 // (IEEE 1800-2023 4.5, 9.4.1, 10.4.2).
 
+// The queue process needs the runtime at each of the 100 edges; --explain-scheduler
+// names it once, while the clock loop still runs the rest.
+// PLAN: computed-delay-shares-clock-loop.sv:[[#@LINE+19]]:{{[0-9]+}}: remark: the fast clock loop leaves this block to the runtime: always process in top: this operation has no generated code
 // PLAN-NOT: remark:
-// The queue process needs the runtime at each of the 100 edges.
 // DIAG: talos-signal-diagnostics {{.*}}aot_fallbacks=0 {{.*}}eval_dispatches=100 {{.*}}periodic_clocks_high_water=1
 
 // In a loop the delay can be #0, for which the clock loop does not share its
-// time steps. One line names the delay and its place.
-// LOOP: computed-delay-shares-clock-loop.sv:[[#@LINE+21]]:{{[0-9]+}}: remark: the fast clock loop stops while other processes wait: initial process in top: waits for #0 or for a delay that is computed
+// time steps. One line names the delay and its place, followed by the queue block.
+// LOOP: computed-delay-shares-clock-loop.sv:[[#@LINE+22]]:{{[0-9]+}}: remark: the fast clock loop stops while other processes wait: initial process in top: waits for #0 or for a delay that is computed
+// LOOP-NEXT: computed-delay-shares-clock-loop.sv:[[#@LINE+12]]:{{[0-9]+}}: remark: the fast clock loop leaves this block to the runtime: always process in top: this operation has no generated code
 // LOOP-NOT: remark:
 
 module top;

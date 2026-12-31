@@ -33,6 +33,7 @@
 #include "ComputeFusion.h"
 #include "talos/Analysis/ActivationMemoryAnalysis.h"
 #include "talos/Analysis/ActivationPhaseAnalysis.h"
+#include "talos/Analysis/ActivationSupportAnalysis.h"
 #include "talos/Analysis/ClockInferenceAnalysis.h"
 #include "talos/Analysis/DPIEffectAnalysis.h"
 #include "talos/Analysis/HandleDataflowAnalysis.h"
@@ -1134,9 +1135,12 @@ void ClockedKernelFusion::collectMembers() {
   // variants (0..3); their low edge byte remains Change, so opposite-edge
   // exclusion is never applied to a control with independent inputs.
   DenseMap<Attribute, unsigned> multiEventGroups;
+  // The bit of a group key for members that need the runtime.
+  constexpr unsigned runtimeGroup = 1u << 31;
   rootInitializer.walk([&](sim::SimRandomReserveSourceOp reserve) {
     randomSources.insert(reserve.getSource());
   });
+  analysis::ActivationSupportAnalysis support;
   for (sim::SimFuncOp function :
        design.getBody().front().getOps<sim::SimFuncOp>()) {
     if (function.isExternal() ||
@@ -1412,13 +1416,32 @@ void ClockedKernelFusion::collectMembers() {
       groups[key].push_back(std::move(member));
       continue;
     }
+    // The clock loop runs an activation either itself or in the runtime as a
+    // whole. So the processes that need the runtime get a kernel of their own:
+    // the others do not go there with them, and one activation serves them all.
+    // Processes at one edge can run in any order (4.7), and each keeps its own
+    // random sequence (18.14).
+    auto needsRuntime = [&](Operation *op) {
+      return support.classify(op) == analysis::ActivationSupport::Runtime;
+    };
+    unsigned runtime =
+        (support.findRuntimeOperation(member.bodyBlocks,
+                                      [&](sim::SimCallOp call) {
+                                        return symbols->lookup<sim::SimFuncOp>(
+                                            call.getCallee());
+                                      }) ||
+         llvm::any_of(member.preamble, needsRuntime) ||
+         llvm::any_of(member.wait->without_terminator(),
+                      [&](Operation &op) { return needsRuntime(&op); }))
+            ? runtimeGroup
+            : 0;
     if (member.eventSignature) {
       auto group =
           multiEventGroups
               .try_emplace(member.eventSignature, multiEventGroups.size() + 16)
               .first;
-      groups[{classes.find(member.origin), group->second << 8}].push_back(
-          std::move(member));
+      groups[{classes.find(member.origin), group->second << 8 | runtime}]
+          .push_back(std::move(member));
       continue;
     }
     // Members are equivalent when their edge events coincide in every time
@@ -1446,7 +1469,7 @@ void ClockedKernelFusion::collectMembers() {
     else if (level != Initialized && edge == sim::EdgeKind::Negedge)
       variant = level == Low;
     groups[{classes.find(member.origin),
-            static_cast<unsigned>(edge) | variant << 8}]
+            static_cast<unsigned>(edge) | variant << 8 | runtime}]
         .push_back(std::move(member));
   }
 }

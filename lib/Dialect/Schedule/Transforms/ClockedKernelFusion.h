@@ -840,6 +840,11 @@ private:
   /// Builds one planned kernel. Fails if a member has no context.
   void buildKernel(Plan &plan);
 
+  /// Whether `call` may reach an operation that reads or mutates the calling
+  /// process's random stream (IEEE 1800-2023 18.14.1).
+  bool calleeUsesSourceRandom(sim::SimCallOp call);
+  llvm::DenseMap<mlir::Operation *, bool> sourceRandomCallees;
+
   // Whether a kernel was built: the compute graph is then stale.
   bool builtKernel = false;
 };

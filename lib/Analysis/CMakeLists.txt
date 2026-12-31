@@ -5,6 +5,7 @@ add_mlir_library(TalosSimulationAnalysis
   ActivationPhaseAnalysis.cpp
   ActivationPreparation.cpp
   ActivationRegionAnalysis.cpp
+  ActivationSupportAnalysis.cpp
   AccessFootprintAnalysis.cpp
   GuardedCover.cpp
   BoundedLoopAnalysis.cpp

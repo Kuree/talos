@@ -355,7 +355,7 @@ bool isEvalClosureRuntimeCall(LLVM::CallOp call, LLVM::LLVMFuncOp function,
       callee ? getNativeRuntimeEntry(*callee) : std::nullopt;
   if (!entry)
     return false;
-  if (detail::isEvalInline(*entry))
+  if (isEvalInline(*entry))
     return true;
   if (schedule::has<schedule::Field::EvalCheckpointOnly>(function) &&
       hasCheckpointABI(function) && isEvalCallbackCall(call, symbols))
@@ -1615,6 +1615,152 @@ FailureOr<SmallVector<NativeDirectFragment>> materializeDirectFragments(
   // invalidate MLIR's internal symbol/cache state once enough eval bodies are
   // present.  Materialize them in a second phase after every actor decision is
   // complete.
+  // Direct eval bodies run outside the runtime dispatcher, so activeLogical-
+  // ProcessToken is unset. Fused clocked kernels already bind each member's
+  // reserved stream via RandomSource*; unfused direct bodies bind their own
+  // actor slot's stream here so every invocation site (wrapper, ranked group,
+  // or inlined coordinator call) draws from the process's RNG (IEEE 1800-2023
+  // 18.14).
+  auto randomNextCallee =
+      getNativeRuntimeCallee(context, NativeRuntimeEntry::RandomNext);
+  auto randomBoundedCallee =
+      getNativeRuntimeCallee(context, NativeRuntimeEntry::RandomBounded);
+  auto randomSeedCallee =
+      getNativeRuntimeCallee(context, NativeRuntimeEntry::RandomSeed);
+  auto randomSourceEnterCallee =
+      getNativeRuntimeCallee(context, NativeRuntimeEntry::RandomSourceEnter);
+  auto randomSourceNextCallee =
+      getNativeRuntimeCallee(context, NativeRuntimeEntry::RandomSourceNext);
+  auto randomSourceBoundedCallee =
+      getNativeRuntimeCallee(context, NativeRuntimeEntry::RandomSourceBounded);
+  auto randomSourceSeedCallee =
+      getNativeRuntimeCallee(context, NativeRuntimeEntry::RandomSourceSeed);
+  auto randomActorNextCallee =
+      getNativeRuntimeCallee(context, NativeRuntimeEntry::RandomActorNext);
+  auto randomActorBoundedCallee =
+      getNativeRuntimeCallee(context, NativeRuntimeEntry::RandomActorBounded);
+  auto randomActorSeedCallee =
+      getNativeRuntimeCallee(context, NativeRuntimeEntry::RandomActorSeed);
+  auto randomActorEnterCallee =
+      getNativeRuntimeCallee(context, NativeRuntimeEntry::RandomActorEnter);
+  auto randomActorLeaveCallee =
+      getNativeRuntimeCallee(context, NativeRuntimeEntry::RandomActorLeave);
+  DenseMap<Operation *, bool> calleeUsesActiveRandom;
+  auto reachesActiveRandom = [&](sim::SimFuncOp root) -> bool {
+    if (!root)
+      return false;
+    if (auto found = calleeUsesActiveRandom.find(root.getOperation());
+        found != calleeUsesActiveRandom.end())
+      return found->second;
+    SmallVector<sim::SimFuncOp> worklist{root};
+    llvm::SmallPtrSet<Operation *, 8> seen;
+    bool uses = false;
+    while (!worklist.empty() && !uses) {
+      sim::SimFuncOp current = worklist.pop_back_val();
+      if (!current || !seen.insert(current.getOperation()).second)
+        continue;
+      current.walk([&](Operation *operation) {
+        if (auto call = dyn_cast<LLVM::CallOp>(operation)) {
+          FlatSymbolRefAttr callee = call.getCalleeAttr();
+          if (callee == randomNextCallee || callee == randomBoundedCallee ||
+              callee == randomSeedCallee) {
+            uses = true;
+            return WalkResult::interrupt();
+          }
+        } else if (auto call = dyn_cast<sim::SimCallOp>(operation)) {
+          if (auto nested =
+                  designSymbols.lookup<sim::SimFuncOp>(call.getCallee()))
+            worklist.push_back(nested);
+        }
+        return WalkResult::advance();
+      });
+    }
+    calleeUsesActiveRandom[root.getOperation()] = uses;
+    return uses;
+  };
+  DenseSet<Operation *> boundRandomBodies;
+  auto bindActorRandomCalls = [&](sim::SimFuncOp body, uint32_t actorSlot) {
+    if (!body || !boundRandomBodies.insert(body.getOperation()).second)
+      return;
+    bool hasSourceBinding = false;
+    SmallVector<LLVM::CallOp> directDraws;
+    SmallVector<sim::SimCallOp> randomCalls;
+    body.walk([&](Operation *operation) {
+      if (auto call = dyn_cast<LLVM::CallOp>(operation)) {
+        FlatSymbolRefAttr callee = call.getCalleeAttr();
+        if (callee == randomSourceEnterCallee ||
+            callee == randomSourceNextCallee ||
+            callee == randomSourceBoundedCallee ||
+            callee == randomSourceSeedCallee) {
+          hasSourceBinding = true;
+          return WalkResult::interrupt();
+        }
+        if (callee == randomNextCallee || callee == randomBoundedCallee ||
+            callee == randomSeedCallee)
+          directDraws.push_back(call);
+      } else if (auto call = dyn_cast<sim::SimCallOp>(operation)) {
+        if (auto callee =
+                designSymbols.lookup<sim::SimFuncOp>(call.getCallee());
+            reachesActiveRandom(callee))
+          randomCalls.push_back(call);
+      }
+      return WalkResult::advance();
+    });
+    if (hasSourceBinding || (directDraws.empty() && randomCalls.empty()))
+      return;
+    Type i32 = IntegerType::get(context, 32);
+    Type pointer = LLVM::LLVMPointerType::get(context);
+    for (LLVM::CallOp call : directDraws) {
+      OpBuilder builder(call);
+      Location loc = call.getLoc();
+      FlatSymbolRefAttr callee = call.getCalleeAttr();
+      Value slot = LLVM::ConstantOp::create(
+          builder, loc, i32, builder.getI32IntegerAttr(actorSlot));
+      FlatSymbolRefAttr replacement =
+          callee == randomNextCallee
+              ? randomActorNextCallee
+              : (callee == randomBoundedCallee ? randomActorBoundedCallee
+                                               : randomActorSeedCallee);
+      SmallVector<Value, 4> operands;
+      operands.push_back(call.getOperand(0));
+      operands.push_back(slot);
+      for (Value arg : call.getOperands().drop_front())
+        operands.push_back(arg);
+      auto replaced = LLVM::CallOp::create(builder, loc, call.getResultTypes(),
+                                           replacement, operands);
+      call.replaceAllUsesWith(replaced);
+      call.erase();
+    }
+    for (sim::SimCallOp call : randomCalls) {
+      Value rawContext;
+      if (call.getNumOperands() > 0 &&
+          isa<sim::ContextType, LLVM::LLVMPointerType>(
+              call.getOperand(0).getType()))
+        rawContext = call.getOperand(0);
+      else if (body.getNumArguments() > 0 &&
+               isa<sim::ContextType, LLVM::LLVMPointerType>(
+                   body.getArgument(0).getType()))
+        rawContext = body.getArgument(0);
+      if (!rawContext)
+        continue;
+      OpBuilder builder(call);
+      Location loc = call.getLoc();
+      Value ctxPtr = isa<LLVM::LLVMPointerType>(rawContext.getType())
+                         ? rawContext
+                         : schedule::NativeContextOp::create(
+                               builder, loc, pointer, rawContext)
+                               .getResult();
+      Value slot = LLVM::ConstantOp::create(
+          builder, loc, i32, builder.getI32IntegerAttr(actorSlot));
+      Value previous =
+          LLVM::CallOp::create(builder, loc, TypeRange{i32},
+                               randomActorEnterCallee, ValueRange{ctxPtr, slot})
+              .getResult();
+      builder.setInsertionPointAfter(call);
+      LLVM::CallOp::create(builder, loc, TypeRange{}, randomActorLeaveCallee,
+                           ValueRange{ctxPtr, previous});
+    }
+  };
   detail::DirectFragmentTerminationCache terminationCache(designSymbols);
   for (PendingEvalWrapper &pending : pendingEvalWrappers) {
     // Preserve the typed executor identity across design-to-module symbol
@@ -1625,6 +1771,8 @@ FailureOr<SmallVector<NativeDirectFragment>> materializeDirectFragments(
       Builder identityBuilder(context);
       auto directFragmentAttr =
           identityBuilder.getI32IntegerAttr(result.size());
+      bool isClockedKernel = schedule::hasEvalRoles(
+          pending.actor, schedule::EvalRole::ClockedKernel);
       for (sim::SimFuncOp body : {pending.body, pending.twoStateBody}) {
         if (!body)
           continue;
@@ -1635,6 +1783,8 @@ FailureOr<SmallVector<NativeDirectFragment>> materializeDirectFragments(
               "is shared by multiple typed direct fragments");
         ::talos::schedule::set<::talos::schedule::Field::EvalDirectFragment>(
             body, directFragmentAttr);
+        if (!isClockedKernel)
+          bindActorRandomCalls(body, pending.actorSlot);
       }
     }
     if (pending.runtimeCheckpoint

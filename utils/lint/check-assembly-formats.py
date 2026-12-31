@@ -82,7 +82,7 @@ for td in inputs:
 
 # Even a Pure op can call a runtime service. Check the planner's positive
 # policies against the expanded ODS records, including multiclass instances.
-catalog = source / "lib/Conversion/SimulationToSchedule/NativeEvalOps.def"
+catalog = source / "lib/Analysis/ActivationSupportOps.def"
 policies = re.findall(r"^TALOS_EVAL_\w+\((\w+)", catalog.read_text(), re.MULTILINE)
 for name in sorted(set(policies)):
     if name not in simulation_ops or policies.count(name) != 1:

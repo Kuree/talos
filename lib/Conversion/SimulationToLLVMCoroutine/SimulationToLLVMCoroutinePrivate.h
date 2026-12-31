@@ -201,15 +201,6 @@ struct SignedI64Index {
   mlir::Value representable;
 };
 
-// Generated activations and their cold copies have no executing process.
-// A cold declaration by itself says nothing about this permission.
-inline bool isEvalInline(NativeRuntimeEntry entry) {
-  auto effects = getNativeRuntimeEffects(entry);
-  return (effects &
-          (native_runtime::EvalInline | native_runtime::ObservesThread)) ==
-         native_runtime::EvalInline;
-}
-
 struct NativeStateLayout : analysis::NativeStateLayoutAnalysis {
   std::shared_ptr<const PackedStorageLayout> packedStorage;
   llvm::DenseSet<uint32_t> directHandles;

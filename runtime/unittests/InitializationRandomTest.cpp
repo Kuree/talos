@@ -510,4 +510,109 @@ TEST_F(InitializationRandomTest, InternalStreamHasAStateBeforeItsFirstDraw) {
   context->activeLogicalProcessToken = 0;
 }
 
+TEST_F(InitializationRandomTest, DirectSourceRandomEntriesMatchScopedStreams) {
+  uint64_t scope = enter(77);
+  ASSERT_EQ(talos_rt_v1_random_reserve_source(context, 4), TALOS_RT_OK);
+  leave(scope);
+  scope = enter(77);
+  ASSERT_EQ(talos_rt_v1_random_reserve_source(context, 9), TALOS_RT_OK);
+  leave(scope);
+
+  // Reserved streams match source_enter/leave one for one (IEEE 1800-2023
+  // 18.14).
+  uint64_t activation = 0;
+  ASSERT_EQ(talos_rt_v1_random_source_enter(context, 4, &activation),
+            TALOS_RT_OK);
+  talos_rt_random_state_v1 expected4 = *context->activeRandom;
+  ASSERT_EQ(talos_rt_v1_random_source_leave(context, activation), TALOS_RT_OK);
+
+  ASSERT_EQ(talos_rt_v1_random_source_enter(context, 9, &activation),
+            TALOS_RT_OK);
+  talos_rt_random_state_v1 expected9 = *context->activeRandom;
+  ASSERT_EQ(talos_rt_v1_random_source_leave(context, activation), TALOS_RT_OK);
+
+  uint64_t draw = 0;
+  ASSERT_EQ(talos_rt_v1_random_source_next(context, 4, &draw), TALOS_RT_OK);
+  EXPECT_EQ(draw, talos_rt_v1_random_state_next64(&expected4));
+
+  uint64_t bounded = 0;
+  uint64_t expectedBounded = 0;
+  ASSERT_EQ(talos_rt_v1_random_source_bounded(context, 9, 13, &bounded),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_random_state_bounded(&expected9, 13, &expectedBounded),
+            TALOS_RT_OK);
+  EXPECT_EQ(bounded, expectedBounded);
+
+  // Seeding one source leaves the other untouched and determines its sequence.
+  ASSERT_EQ(talos_rt_v1_random_source_seed(context, 4, 321), TALOS_RT_OK);
+  talos_rt_random_state_v1 seeded{};
+  talos_rt_v1_random_state_seed(&seeded, 321,
+                                TALOS_RT_RANDOM_DEFAULT_INCREMENT >> 1);
+  ASSERT_EQ(talos_rt_v1_random_source_next(context, 4, &draw), TALOS_RT_OK);
+  EXPECT_EQ(draw, talos_rt_v1_random_state_next64(&seeded));
+  ASSERT_EQ(talos_rt_v1_random_source_next(context, 9, &draw), TALOS_RT_OK);
+  EXPECT_EQ(draw, talos_rt_v1_random_state_next64(&expected9));
+
+  // Unreserved sources and invalid arguments fail cleanly.
+  EXPECT_EQ(talos_rt_v1_random_source_next(context, 99, &draw),
+            TALOS_RT_INVALID_LIFECYCLE);
+  EXPECT_EQ(talos_rt_v1_random_source_bounded(context, 4, 0, &draw),
+            TALOS_RT_INVALID_ARGUMENT);
+  EXPECT_EQ(talos_rt_v1_random_source_seed(context, 99, 1),
+            TALOS_RT_INVALID_LIFECYCLE);
+}
+
+TEST_F(InitializationRandomTest, DirectActorRandomEntriesUseActorSlotStream) {
+  size_t first = add();
+  size_t second = add();
+  context->nativeScheduleActorIndices = {first, second};
+  talos_rt_random_state_v1 expectedFirst =
+      context->scheduledProcesses[first].random;
+  talos_rt_random_state_v1 expectedSecond =
+      context->scheduledProcesses[second].random;
+
+  uint64_t draw = 0;
+  ASSERT_EQ(talos_rt_v1_random_actor_next(context, 0, &draw), TALOS_RT_OK);
+  EXPECT_EQ(draw, talos_rt_v1_random_state_next64(&expectedFirst));
+
+  uint64_t bounded = 0;
+  uint64_t expectedBounded = 0;
+  ASSERT_EQ(talos_rt_v1_random_actor_bounded(context, 1, 17, &bounded),
+            TALOS_RT_OK);
+  ASSERT_EQ(
+      talos_rt_v1_random_state_bounded(&expectedSecond, 17, &expectedBounded),
+      TALOS_RT_OK);
+  EXPECT_EQ(bounded, expectedBounded);
+
+  // Nested actor_enter/actor_leave binds findActiveStream without disturbing
+  // the other actor or context->random, and restores the outer binding.
+  talos_rt_random_state_v1 contextBefore = context->random;
+  uint32_t outerPrev = talos_rt_v1_random_actor_enter(context, 0);
+  EXPECT_EQ(outerPrev, UINT32_MAX);
+  EXPECT_EQ(next(), talos_rt_v1_random_state_next64(&expectedFirst));
+  uint32_t innerPrev = talos_rt_v1_random_actor_enter(context, 1);
+  EXPECT_EQ(innerPrev, 0u);
+  EXPECT_EQ(next(), talos_rt_v1_random_state_next64(&expectedSecond));
+  talos_rt_v1_random_actor_leave(context, innerPrev);
+  EXPECT_EQ(next(), talos_rt_v1_random_state_next64(&expectedFirst));
+  talos_rt_v1_random_actor_leave(context, outerPrev);
+  EXPECT_EQ(context->activeRandomActorSlot, UINT32_MAX);
+  same(context->random, contextBefore);
+
+  // Direct actor seed sets only that actor's stream.
+  ASSERT_EQ(talos_rt_v1_random_actor_seed(context, 0, 555), TALOS_RT_OK);
+  talos_rt_random_state_v1 seeded{};
+  talos_rt_v1_random_state_seed(&seeded, 555,
+                                TALOS_RT_RANDOM_DEFAULT_INCREMENT >> 1);
+  ASSERT_EQ(talos_rt_v1_random_actor_next(context, 0, &draw), TALOS_RT_OK);
+  EXPECT_EQ(draw, talos_rt_v1_random_state_next64(&seeded));
+  ASSERT_EQ(talos_rt_v1_random_actor_next(context, 1, &draw), TALOS_RT_OK);
+  EXPECT_EQ(draw, talos_rt_v1_random_state_next64(&expectedSecond));
+
+  EXPECT_EQ(talos_rt_v1_random_actor_next(context, 5, &draw),
+            TALOS_RT_INVALID_LIFECYCLE);
+  EXPECT_EQ(talos_rt_v1_random_actor_bounded(context, 0, 0, &draw),
+            TALOS_RT_INVALID_ARGUMENT);
+}
+
 } // namespace

@@ -44,7 +44,7 @@ llvm::StringSet<> &getReportLines() {
 bool isDesignWide(const FallbackRecord &record) {
   return llvm::StringSwitch<bool>(record.kind)
       .Cases({"eval-disabled", "aot-disabled", "fanout-disabled",
-              "clock-loop-disabled", "clock-loop-unshared",
+              "clock-loop-disabled", "clock-loop-unshared", "runtime-body",
               "state-image-separate"},
              true)
       .Default(false);
@@ -87,6 +87,11 @@ llvm::StringRef describeFallbackReason(llvm::StringRef reason) {
              "no process of the design has code that the clock loop can run")
       .Case("zero-or-computed-delay",
             "waits for #0 or for a delay that is computed")
+      .Case("runtime-operation", "this operation has no generated code")
+      .Case("runtime-variable",
+            "generated code cannot access this variable or net here")
+      .Case("process-end-observed",
+            "another process can wait for the end of this one")
       .Case("wait-on-an-expression", "a process waits for this expression")
       .Case("exported-dpi-subroutine",
             "C code can call an exported subroutine at any time")
@@ -124,6 +129,8 @@ void explain(llvm::raw_ostream &os, const FallbackRecord &record) {
             .Case("clock-loop-disabled", "no fast clock loop: ")
             .Case("clock-loop-unshared",
                   "the fast clock loop stops while other processes wait: ")
+            .Case("runtime-body",
+                  "the fast clock loop leaves this block to the runtime: ")
             .Case("state-image-separate",
                   "the runtime keeps a second copy of the design state, which "
                   "costs time in every time step: ")
@@ -176,6 +183,7 @@ void reportFallback(ModuleOp module, const FallbackRecord &record) {
     bool repeats = isConsequence(record) && explained;
     explained |= record.kind != "clock-loop-disabled" &&
                  record.kind != "clock-loop-unshared" &&
+                 record.kind != "runtime-body" &&
                  record.kind != "state-image-separate";
     if (!repeats && printed->insert(remark).second) {
       llvm::errs() << remark;

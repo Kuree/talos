@@ -2137,6 +2137,7 @@ struct InitializationRandomScopes {
       RandomStream *previous;
     };
     std::map<uint64_t, State> states;
+    std::vector<RandomStream *> bySource;
     std::vector<Binding> bindings;
     uint64_t nextToken = 1;
   };
@@ -4352,6 +4353,9 @@ struct talos_rt_context {
   // A bytecode design task is moved out of the scheduler vector while it
   // executes, so its lane-local stream cannot be rediscovered by token.
   RandomStream *activeRandom = nullptr;
+  // Static AOT actor slot bound while a generated eval activation executes
+  // thread-local random operations without an active runtime process token.
+  uint32_t activeRandomActorSlot = UINT32_MAX;
   uint64_t monitorLogicalProcessToken = 0;
   bool monitorEnabled = true;
   std::vector<uint64_t> activeControls;

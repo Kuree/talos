@@ -211,6 +211,45 @@ ClockedKernelFusion::completionCounter(ArrayRef<sim::SimFuncOp> readers) {
   return id;
 }
 
+bool ClockedKernelFusion::calleeUsesSourceRandom(sim::SimCallOp call) {
+  sim::SimFuncOp root = symbols->lookup<sim::SimFuncOp>(call.getCallee());
+  if (!root || root.isExternal())
+    return true;
+  if (auto cached = sourceRandomCallees.find(root);
+      cached != sourceRandomCallees.end())
+    return cached->second;
+  SmallVector<sim::SimFuncOp, 8> pending{root};
+  llvm::SmallPtrSet<Operation *, 8> visited;
+  bool uses = false;
+  while (!pending.empty() && !uses) {
+    sim::SimFuncOp current = pending.pop_back_val();
+    if (!visited.insert(current).second)
+      continue;
+    current.walk([&](Operation *operation) {
+      if (usesSourceRandom(operation) ||
+          isa<sim::SimSpawnOp, sim::SimDPICallOp, sim::SimTaskCallOp,
+              sim::SimClassVirtualCallOp, sim::SimClassVirtualTaskCallOp,
+              sim::SimProcessCurrentOp, sim::SimProcessRandomStateOp,
+              sim::SimProcessSetRandomStateOp>(operation)) {
+        uses = true;
+        return WalkResult::interrupt();
+      }
+      if (auto nested = dyn_cast<sim::SimCallOp>(operation)) {
+        sim::SimFuncOp callee =
+            symbols->lookup<sim::SimFuncOp>(nested.getCallee());
+        if (!callee || callee.isExternal()) {
+          uses = true;
+          return WalkResult::interrupt();
+        }
+        pending.push_back(callee);
+      }
+      return WalkResult::advance();
+    });
+  }
+  sourceRandomCallees[root] = uses;
+  return uses;
+}
+
 void ClockedKernelFusion::buildKernel(Plan &plan) {
   std::vector<Member> &members = *plan.members;
   size_t count = members.size();
@@ -291,14 +330,18 @@ void ClockedKernelFusion::buildKernel(Plan &plan) {
     sim::SimFuncOp member = members[index].function;
     IRMapping &mapping = mappings[index];
     auto codeUnit = member.getCodeUnitIdAttr();
+    bool needsSource = usesSourceRandom(&operation);
+    if (!needsSource)
+      if (auto call = dyn_cast<sim::SimCallOp>(&operation))
+        needsSource = calleeUsesSourceRandom(call);
     if (!codeUnit || !randomSources.contains(codeUnit.getUInt()) ||
-        (!usesSourceRandom(&operation) && !isa<sim::SimCallOp>(operation))) {
+        !needsSource) {
       builder.clone(operation, mapping);
       return;
     }
-    // A draw or synchronous call uses its source process's RNG. In
+    // A draw or a call that reaches one uses its source process's RNG. In
     // particular, a call can create and seed objects in another function
-    // (IEEE 1800-2023 18.14.1, lrm-2023.txt:36826-36840).
+    // (IEEE 1800-2023 18.14.1).
     Value context = mapping.lookup(member.getArgument(0));
     Value binding = sim::SimRandomSourceEnterOp::create(
         builder, operation.getLoc(), context, codeUnit);

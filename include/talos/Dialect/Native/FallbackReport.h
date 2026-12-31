@@ -28,7 +28,7 @@ namespace talos::native {
 struct FallbackRecord {
   /// What was demoted: "checkpoint", "tier2", "eval-disabled",
   /// "aot-disabled", "fanout-disabled", "clock-loop-disabled",
-  /// "clock-loop-unshared" or "cohort-rejected".
+  /// "clock-loop-unshared", "runtime-body" or "cohort-rejected".
   llvm::StringRef kind;
   /// Stable, machine-readable reason, e.g. "runtime-state-access".
   llvm::StringRef reason;
