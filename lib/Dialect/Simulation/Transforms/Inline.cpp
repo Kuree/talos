@@ -122,7 +122,8 @@ computeRecursiveFunctions(const llvm::StringMap<sim::SimFuncOp> &functions) {
     stack.push_back(function);
     onStack.insert(function);
 
-    for (Operation *callee : callees[function]) {
+    // A copy: the map can grow in visit().
+    for (Operation *callee : callees.lookup(function)) {
       auto found = indices.find(callee);
       if (found == indices.end()) {
         visit(callee);
