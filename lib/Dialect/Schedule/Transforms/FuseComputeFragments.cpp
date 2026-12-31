@@ -2,6 +2,7 @@
 
 #include "ComputeFusion.h"
 #include "talos/Analysis/NetConnectivityAnalysis.h"
+#include "talos/Analysis/RangeSet.h"
 #include "talos/Analysis/SimulationScheduleAnalysis.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
@@ -527,20 +528,23 @@ void TalosSimFuseComputeFragmentsPass::runOnOperation() {
     if (!design.getOps<sim::SimPassSwitchDeclOp>().empty()) {
       analysis::NetConnectivityAnalysis ports(design);
       struct Terminals {
-        DenseMap<uint64_t, SmallVector<uint64_t>> bits;
+        DenseMap<uint64_t, analysis::Ranges> ranges;
         DenseSet<std::pair<uint64_t, uint64_t>> visited;
 
         void add(const analysis::NetConnectivityAnalysis &ports, uint64_t net,
-                 uint64_t offset) {
-          auto aliases = ports.getComponent({net, offset});
-          if (aliases.empty()) {
-            bits[net].push_back(offset);
-            return;
+                 uint64_t low, uint64_t width) {
+          ranges[net].push_back({net, low, width});
+          auto bits = ports.getConnectedBits();
+          auto first = llvm::lower_bound(bits, analysis::NetBit{net, low});
+          for (auto it = first;
+               it != bits.end() && it->net == net && it->offset - low < width;
+               ++it) {
+            auto aliases = ports.getComponent(*it);
+            auto root = aliases.front();
+            if (visited.insert({root.net, root.offset}).second)
+              for (auto bit : aliases)
+                ranges[bit.net].push_back({bit.net, bit.offset, 1});
           }
-          auto root = aliases.front();
-          if (visited.insert({root.net, root.offset}).second)
-            for (auto bit : aliases)
-              bits[bit.net].push_back(bit.offset);
         }
 
         bool overlaps(schedule::ComputeEffectAttr effect) const {
@@ -550,28 +554,32 @@ void TalosSimFuseComputeFragmentsPass::runOnOperation() {
             return false;
           if (effect.getTarget() != schedule::ComputeTargetKind::Descriptor)
             return true;
-          auto found = bits.find(effect.getDescriptor());
-          if (found == bits.end())
+          auto found = ranges.find(effect.getDescriptor());
+          if (found == ranges.end())
             return false;
           if (effect.getDynamic() || !effect.getWidth())
             return true;
-          auto bit = llvm::lower_bound(found->second, effect.getLow());
-          return bit != found->second.end() &&
-                 *bit - effect.getLow() < effect.getWidth();
+          auto run = llvm::upper_bound(found->second, effect.getLow(),
+                                       [](uint64_t low, analysis::Range r) {
+                                         return low < r.low + r.width;
+                                       });
+          return run != found->second.end() &&
+                 (run->low <= effect.getLow() ||
+                  run->low - effect.getLow() < effect.getWidth());
         }
       } inputs, outputs;
       for (auto pass : design.getOps<sim::SimPassSwitchDeclOp>()) {
         auto &rhs = sim::isDirectedSwitch(pass) ? inputs : outputs;
-        for (uint64_t i = 0; i < pass.getWidth(); ++i) {
-          outputs.add(ports, pass.getLhsNetId(), pass.getLhsOffset() + i);
-          rhs.add(ports, pass.getRhsNetId(),
-                  pass.getRhsReversed() ? pass.getRhsOffset() - i
-                                        : pass.getRhsOffset() + i);
-        }
+        uint64_t low = pass.getRhsOffset();
+        if (pass.getRhsReversed())
+          low -= pass.getWidth() - 1;
+        outputs.add(ports, pass.getLhsNetId(), pass.getLhsOffset(),
+                    pass.getWidth());
+        rhs.add(ports, pass.getRhsNetId(), low, pass.getWidth());
       }
       for (auto *terminals : {&inputs, &outputs})
-        for (auto &bits : llvm::make_second_range(terminals->bits))
-          llvm::sort(bits);
+        for (auto &ranges : llvm::make_second_range(terminals->ranges))
+          analysis::normalize(ranges);
       for (Attribute attribute : nodes) {
         auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(attribute);
         if (!fragment)

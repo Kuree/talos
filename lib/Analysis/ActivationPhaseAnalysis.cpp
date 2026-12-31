@@ -456,11 +456,11 @@ void addNetsThatChangeUnwritten(sim::SimDesignOp design,
     if (!seen.insert(net).second)
       continue;
     add(net);
-    for (uint64_t bit = 0, width = connectivity.getNetWidth(net).value_or(0);
-         bit != width; ++bit) {
-      auto aliases = connectivity.getComponent({net, bit});
-      if (aliases.empty())
-        continue;
+    // The net itself is covered. Only port connections can add aliases.
+    auto bits = connectivity.getConnectedBits();
+    for (auto it = llvm::lower_bound(bits, NetBit{net, 0});
+         it != bits.end() && it->net == net; ++it) {
+      auto aliases = connectivity.getComponent(*it);
       NetBit root = aliases.front();
       if (visited.insert({root.net, root.offset}).second)
         for (NetBit member : aliases)

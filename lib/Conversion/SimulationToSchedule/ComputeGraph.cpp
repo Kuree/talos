@@ -160,6 +160,13 @@ struct ComputeEffect {
 bool effectLess(const ComputeEffect &lhs, const ComputeEffect &rhs) {
   if (lhs.kind != rhs.kind)
     return static_cast<unsigned>(lhs.kind) < static_cast<unsigned>(rhs.kind);
+  // Within a net, keep each publication phase contiguous. Interleaving
+  // immediate and deferred ranges by offset prevents either from merging.
+  if (lhs.target.resource == schedule::ComputeResourceKind::Net &&
+      rhs.target.resource == lhs.target.resource &&
+      lhs.target.descriptor == rhs.target.descriptor &&
+      lhs.deferred != rhs.deferred)
+    return lhs.deferred < rhs.deferred;
   if (!(lhs.target == rhs.target))
     return provenanceLess(lhs.target, rhs.target);
   if (lhs.trigger != rhs.trigger)
@@ -629,6 +636,7 @@ struct NetPublications {
     uint64_t low, end;
     unsigned component;
   };
+  DenseSet<uint64_t> delayedNets;
   bool hasShared = false;
   SmallVector<Component, 0> components;
   DenseMap<uint64_t, SmallVector<Run>> byNet;
@@ -667,13 +675,8 @@ struct NetPublications {
       index(bit);
     for (auto net : design.getOps<sim::SimNetDeclOp>())
       if (auto delays = net.getPropagationDelays())
-        if (llvm::any_of(*delays, [](int64_t d) { return d != -1; })) {
-          uint64_t width = connectivity.getNetWidth(net.getId()).value_or(0);
-          for (uint64_t i = 0; i < width; ++i) {
-            unsigned id = index({net.getId(), i});
-            components[id].netDelay = true;
-          }
-        }
+        if (llvm::any_of(*delays, [](int64_t d) { return d != -1; }))
+          delayedNets.insert(net.getId());
 
     // One control may operate several runs. Its left terminal is the
     // destination or, for a pass switch, represents both terminals.
@@ -709,9 +712,11 @@ struct NetPublications {
       }
     }
     for (auto [id, component] : llvm::enumerate(components))
-      for (const HandleFact &member : component.members)
+      for (const HandleFact &member : component.members) {
+        component.netDelay |= delayedNets.contains(*member.descriptor);
         byNet[*member.descriptor].push_back(
             {member.low, member.low + member.width, static_cast<unsigned>(id)});
+      }
     for (auto &runs : llvm::make_second_range(byNet))
       llvm::sort(runs, [](Run a, Run b) { return a.low < b.low; });
   }
@@ -798,7 +803,7 @@ struct NetPublications {
   void expand(SmallVectorImpl<ComputeEffect> &effects,
               sim::SimFuncOp function = {}) const {
     using Kind = schedule::ComputeEffectKind;
-    if (byNet.empty())
+    if (byNet.empty() && delayedNets.empty())
       return;
     struct Publication {
       unsigned component;
@@ -832,9 +837,26 @@ struct NetPublications {
       };
       // A continuous driver's direct target remains in its own summary.
       // sharePublications supplies the common resolution at graph construction.
-      for (Run run : overlapping(target))
+      // A delay applies to the net, even where no port or switch touches
+      // it (28.16). Describe each such gap directly on the driven slice.
+      // Only connected bits need a traversal (4.9.5).
+      bool delayed = delayedNets.contains(*target.descriptor);
+      auto gap = [&](uint64_t low, uint64_t end) {
+        if (!delayed || low >= end)
+          return;
+        auto range = narrowProvenance(target, low - target.low, end - low);
+        effects.push_back({Kind::Read, range, effect.trigger});
+        if (!effect.deferred)
+          effects.push_back({Kind::Drive, range, effect.trigger, true});
+      };
+      uint64_t next = target.low;
+      for (Run run : overlapping(target)) {
+        gap(next, run.low);
+        next = run.end;
         if (!components[run.component].shared || !canShare(function, effect))
           publish(run.component, effect.kind, effect.deferred);
+      }
+      gap(next, target.low + target.width);
 
       // A channel with delay queues its output even at zero. Net delay
       // can leave the driver visible now and publish the value later (28.16).
