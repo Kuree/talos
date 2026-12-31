@@ -111,6 +111,7 @@ struct WaitNames {
   bool procedural = false;
   Plan *plan = nullptr;
   bool silent = false, deferred = false, widen = false;
+  bool writesOnly = false;
   sim::WaitSampleContext sampleContext = sim::WaitSampleContext::Live;
   Operation *sample = nullptr;
 
@@ -172,6 +173,16 @@ static Type typeOf(Operation *op) {
 static bool object(Operation *op) {
   return isa_and_nonnull<ClassHandleType, MailboxType, SemaphoreType,
                          ProcessType>(typeOf(op));
+}
+
+// Slang wraps most actuals that a built-in subroutine writes in an assignment.
+// The seeds of random functions (20.14) and the messages that a mailbox method
+// returns (15.4) stay bare.
+static bool writesBareArgument(SVCallExpressionOp op, unsigned index) {
+  StringRef name = op.getCalleeName();
+  if (op.getIsSystemCall())
+    return index == 0 && (name == "$random" || name.starts_with("$dist_"));
+  return op.getIsBuiltinMethod() && op.getHasOutputArguments();
 }
 
 static bool handle(Operation *op) {
@@ -503,7 +514,7 @@ void WaitNames::record(SourceName value, Role role, bool fixed) {
     return;
   if (role == Role::Address || role == Role::Receiver)
     return;
-  if (role != Role::Target) {
+  if (role != Role::Target && !writesOnly) {
     if (role == Role::Trigger) {
       value.readKind = sim::WaitReadKind::Trigger;
       if (value.members)
@@ -741,17 +752,22 @@ void WaitNames::copy(Operation *target, Operation *value) {
 void WaitNames::call(SVCallExpressionOp op) {
   auto args = getChildren(op);
   StringRef method = op.getCalleeName();
-  // The actuals of std::randomize are on the call itself.
-  if (sim::has<sim::metadata::RandomizeScope>(op))
-    if (auto props = sim::get<sim::metadata::RandomProperties>(op))
-      for (auto prop : props.getAsRange<sim::RandomPropertyAttr>())
-        if (prop.getSymbol() && prop.getPath())
-          record({symbols.lookup(prop.getSymbol().getLeafReference()),
-                  op,
-                  prop.getPath(),
-                  {},
-                  NameUse::Read},
-                 plan->star ? Role::Read : Role::Target);
+  // The actuals of std::randomize are on the call itself, and so are the
+  // static properties that another randomize() call can write (18.4, 18.8).
+  bool scopeRandomize = sim::has<sim::metadata::RandomizeScope>(op);
+  if (auto props = sim::get<sim::metadata::RandomProperties>(op))
+    for (auto prop : props.getAsRange<sim::RandomPropertyAttr>())
+      if (prop.getPath() &&
+          (scopeRandomize ? bool(prop.getSymbol()) : !plan->star))
+        record({prop.getSymbol()
+                    ? symbols.lookup(prop.getSymbol().getLeafReference())
+                    : nullptr,
+                op,
+                prop.getPath(),
+                {},
+                NameUse::Read},
+               plan->star ? Role::Read : Role::Target,
+               /*fixed=*/scopeRandomize);
   if (isConstantSizeQueryCall(op)) {
     if (plan->star || procedural) {
       llvm::SaveAndRestore quiet(silent, true);
@@ -903,7 +919,9 @@ void WaitNames::call(SVCallExpressionOp op) {
         role = dir == Direction::InOut ? Role::Update : Role::Target;
       else if (mapped && ref && (procedural || !instance))
         role = Role::Address;
-      else if (arg == getMutatedReceiver(op))
+      else if (arg == getMutatedReceiver(op) ||
+               (!procedural && !formal &&
+                (assigned || writesBareArgument(op, n))))
         role = Role::Update;
       // The callee can write an actual that has no name here.
       if (ref && !mapped)
@@ -918,7 +936,7 @@ void WaitNames::call(SVCallExpressionOp op) {
   auto add = [&](Operation *callee, Operation *body = nullptr) {
     auto &call = dispatch.emplace_back();
     call.callee = get(callee);
-    call.method = instance && !procedural;
+    call.method = (instance && !procedural) || writesOnly;
     call.deferred = deferred;
     if (body)
       call.receiver = getHierarchyName(body);
@@ -1105,13 +1123,18 @@ void WaitNames::visit(Operation *op, Role role) {
       loop && !plan->star &&
       !foreach_metadata::hasRuntimeDimension(loop.getLoopDimensions()))
     return visit(children.back());
-  if (isa<SVImmediateAssertionStatementOp>(op)) {
+  if (auto assertion = dyn_cast<SVImmediateAssertionStatementOp>(op)) {
     visit(children.front());
-    if (plan->star || procedural) {
-      llvm::SaveAndRestore quiet(silent, true);
-      for (auto *child : llvm::drop_begin(children))
-        visit(child);
-    }
+    // The list leaves out what an action block reads, but the block also
+    // writes what its action blocks write (9.2.2.2.1). Those of a deferred
+    // assertion run later (16.4.1).
+    llvm::SaveAndRestore quiet(silent, true);
+    llvm::SaveAndRestore unread(writesOnly,
+                                writesOnly || !(plan->star || procedural));
+    llvm::SaveAndRestore later(deferred, deferred || assertion.getIsDeferred());
+    plan->startsLater |= deferred;
+    for (auto *child : llvm::drop_begin(children))
+      visit(child);
     return;
   }
   bool statement = isa_and_nonnull<SVExpressionStatementOp>(op->getParentOp());
@@ -1328,6 +1351,25 @@ ArrayAttr WaitNames::finish(Plan &control, PreparedCaptures &captures) {
   // block (9.2.2.2.1), so the wait cannot tell the updates of the two apart.
   // Such a block does not wait for what it may write with <= itself.
   bool dropsTargets = control.callsTask && control.owner && !control.star;
+  // The list leaves out each variable that is declared in a function that the
+  // block calls (9.2.2.2.1 a). Only a hierarchical name reaches one from here.
+  llvm::SmallPtrSet<Operation *, 8> called;
+  auto declaredInCallee = [&](Operation *symbol) {
+    auto function =
+        symbol ? symbol->getParentOfType<SVSubroutineSymbolOp>() : nullptr;
+    if (!function || control.star || procedural)
+      return false;
+    if (called.empty()) {
+      SmallVector<const NameSummary *> pending{&control};
+      called.insert(control.source);
+      while (!pending.empty())
+        for (const auto &dispatch : pending.pop_back_val()->calls)
+          for (const auto &call : dispatch)
+            if (called.insert(call.callee->source).second)
+              pending.push_back(call.callee);
+    }
+    return called.contains(function);
+  };
   if (dropsTargets)
     captures.callsTask.insert(control.owner);
   for (auto &name : control.names) {
@@ -1341,7 +1383,7 @@ ArrayAttr WaitNames::finish(Plan &control, PreparedCaptures &captures) {
                          nullptr});
       continue;
     }
-    if (control.locals.contains(name.symbol))
+    if (control.locals.contains(name.symbol) || declaredInCallee(name.symbol))
       continue;
     auto ctx = name.sampleContext;
     if (ctx == sim::WaitSampleContext::Sampled ||
