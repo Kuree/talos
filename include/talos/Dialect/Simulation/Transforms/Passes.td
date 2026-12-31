@@ -136,6 +136,30 @@ def TalosSimInsertGCPollsPass
   let dependentDialects = ["talos::sim::TalosSimulationDialect"];
 }
 
+def TalosSimPruneOwnUpdateWaitsPass
+    : Pass<"talos-sim-prune-own-update-waits", "talos::sim::SimDesignOp"> {
+  let summary = "Leave out of a wait the variables that only its process writes";
+  let description = [{
+    An always_comb or always_latch procedure does not wait for what it writes
+    itself (IEEE 1800-2023 9.2.2.2.1). If a nonblocking assignment may write
+    what such a procedure watches, `schedule.own_updates_ignored_wait` tells the
+    runtime to compare the process of each update with the one that waits,
+    which needs the runtime scheduler. This pass leaves out of the wait each
+    part of a variable that ProcessWriteAnalysis proves to be written by the
+    process alone, and removes the attribute if no own update can reach what is
+    left. A process whose wait has nothing left returns, as one without inputs
+    does.
+
+    A value that an application puts on such a part does not start the process
+    either, as the block does not wait for what it writes (9.2.2.2.1 b).
+    Run after the tasks and functions of a process are part of its body, and
+    before a copy of a variable can take the place of the variable in a wait.
+  }];
+  let statistics = [Statistic<"numStaticWaits", "static-waits",
+                              "Waits that no own update can reach any more">];
+  let dependentDialects = ["talos::sim::TalosSimulationDialect"];
+}
+
 def TalosSimRefineContinuousSensitivityPass
     : Pass<"talos-sim-refine-continuous-sensitivity", "talos::sim::SimDesignOp"> {
   let summary = "Wait only for the bits that combinational processes read";

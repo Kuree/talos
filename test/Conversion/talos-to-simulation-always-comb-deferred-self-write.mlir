@@ -1,9 +1,10 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
+// RUN: talos-opt %s '--lower-talos-to-sim=vpi=full opt-level=0' | FileCheck %s
 
-// IEEE 1800-2023 9.2.2.2.1: an unproved deferred write (NBA) overlapping a
-// watched bit marks the wait schedule.own_updates_ignored_wait (and strips
-// that marker from the function), while a plain blocking dynamic write sets
-// only schedule.procedural_event_wait.
+// IEEE 1800-2023 9.2.2.2.1: a block does not wait for what it writes. For a
+// blocking assignment nothing is needed, as the block writes before it waits.
+// A <= takes effect later: b, which only this block writes, is not part of the
+// wait, at each optimization level and also if an application may write it.
 
 !bit = !talos.integral<1, false, false, 0 : 0, bit>
 !vec2 = !talos.ranged_packed_array<1 : 0 x !bit>
@@ -61,8 +62,5 @@ module {
 // CHECK-SAME: schedule.procedural_event_wait
 
 // CHECK-LABEL: simulation.func private @unit_1(
-// CHECK-NOT: schedule.own_updates_ignored_wait
 // CHECK: simulation.nba.enqueue
-// CHECK: simulation.suspend.any
-// CHECK-SAME: schedule.own_updates_ignored_wait
-// CHECK-SAME: schedule.procedural_event_wait
+// CHECK: simulation.suspend.change %{{.*}} {schedule.procedural_event_wait} : !simulation.ref<i32>

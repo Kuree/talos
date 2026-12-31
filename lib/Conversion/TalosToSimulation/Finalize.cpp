@@ -1173,6 +1173,10 @@ static void buildTalosToSimulationPipelineImpl(
     functionManager.addPass(createCSEPass());
   }
   designManager.addPass(createTalosSimSymbolDCEPass());
+  // Here a wait still names the variables of the source. Later an alias or a
+  // forwarded copy can put a variable that the process writes in the place of
+  // another one, whose changes do wake the process.
+  designManager.addPass(createTalosSimPruneOwnUpdateWaitsPass());
 
   if (optLevel > 0 && (vpiMode == "off" || vpiMode == "read")) {
     // IEEE 1800-2023 23.3.3/4.9.6/4.7: an invisible single-driver port
