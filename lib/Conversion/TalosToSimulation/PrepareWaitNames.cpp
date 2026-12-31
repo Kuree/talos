@@ -1688,10 +1688,7 @@ LogicalResult WaitNames::solve(sim::SimDesignOp design) {
         for (auto &families : found->second) {
           auto &dispatch = plan->calls.emplace_back();
           for (auto &family : families) {
-            if (family.empty()) {
-              dispatch.clear();
-              break;
-            }
+            dispatch.mayDoNothing |= family.empty();
             for (auto [index, hook] : llvm::enumerate(family))
               dispatch.push_back({get(hook), {}, {}, true, index != 0});
           }

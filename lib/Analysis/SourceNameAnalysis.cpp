@@ -129,15 +129,14 @@ bool transfer(NameSummary &caller) {
   size_t before = caller.names.size();
   bool complete = caller.complete;
   for (auto &dispatch : caller.calls) {
-    // One class of the dispatch has no such method.
-    if (dispatch.empty())
-      continue;
     SmallVector<SourceName, 0> common;
     SmallVector<SourceName, 0> writes;
     unsigned alternative = 0;
+    // Only the first call of an alternative has no sameAlternative mark.
     bool multipleAlternatives =
-        llvm::any_of(llvm::drop_begin(dispatch),
-                     [](const auto &call) { return !call.sameAlternative; });
+        dispatch.mayDoNothing || llvm::count_if(dispatch, [](const auto &call) {
+                                   return !call.sameAlternative;
+                                 }) > 1;
     for (size_t index = 0; index < dispatch.size(); ++index) {
       auto &call = dispatch[index];
       if (index && !call.sameAlternative) {
@@ -261,6 +260,10 @@ bool transfer(NameSummary &caller) {
         emit(std::move(name));
       }
     }
+    // A class that the object may have overrides neither pre_randomize() nor
+    // post_randomize(), so the classes have no write in common (18.6.2).
+    if (dispatch.mayDoNothing)
+      continue;
     for (auto &name : writes)
       caller.add(std::move(name));
   }

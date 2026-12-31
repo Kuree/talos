@@ -106,9 +106,14 @@ struct NameSummary {
     mlir::StringAttr interfaceKey = {};
     std::unique_ptr<SourceName> interfaceHandle = {};
   };
+  /// The methods that one call can run.
+  struct Dispatch : llvm::SmallVector<Call, 1> {
+    /// The object may also have a class for which the call runs none.
+    bool mayDoNothing = false;
+  };
   mlir::Operation *source = nullptr;
   llvm::SmallVector<SourceName, 2> names;
-  llvm::SmallVector<llvm::SmallVector<Call, 1>, 0> calls;
+  llvm::SmallVector<Dispatch, 0> calls;
   llvm::SmallVector<Binding, 0> copies;
   llvm::DenseSet<mlir::Operation *> locals;
   // True only after checking the expressions and all reachable callees.
