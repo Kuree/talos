@@ -60,13 +60,13 @@ module attributes {
     // CHECK: "llvm.intr.memcpy"(%[[SNAPSHOT]],
     // CHECK: %[[THREE:.*]] = llvm.mlir.constant(3 : i64) : i64
     // CHECK: %[[REPEATED:.*]] = llvm.call @talos_rt_v1_aggregate_buffer_allocate(
-    // Each block copy doubles the elements stored so far.
-    // CHECK: llvm.store %[[THREE]], %[[REPEATED]]
-    // CHECK: %[[SECOND:.*]] = llvm.getelementptr %[[REPEATED]][8]
-    // CHECK: "llvm.intr.memcpy"(%[[SECOND]], %[[REPEATED]],
-    // CHECK: %[[LAST:.*]] = llvm.getelementptr %[[REPEATED]][131072]
-    // CHECK-NEXT: %[[REST:.*]] = llvm.mlir.constant(68928 : i64) : i64
-    // CHECK-NEXT: "llvm.intr.memcpy"(%[[LAST]], %[[REPEATED]], %[[REST]])
+    // Fill the buffer in 256-byte vector blocks plus the 64-byte remainder.
+    // CHECK: llvm.insertelement %[[THREE]],
+    // CHECK: llvm.shufflevector
+    // CHECK: llvm.shufflevector
+    // CHECK: llvm.store %{{.*}}, %{{.*}} {alignment = 8 : i64} : vector<8xi64>, !llvm.ptr
+    // CHECK: %[[LAST:.*]] = llvm.getelementptr %[[REPEATED]][199936]
+    // CHECK-NEXT: llvm.store %{{.*}}, %[[LAST]] {alignment = 8 : i64} : vector<8xi64>, !llvm.ptr
     // CHECK: "llvm.intr.memcpy"(%{{.*}}, %[[REPEATED]],
     // CHECK: llvm.call @talos_rt_v1_aggregate_buffer_release(%[[REPEATED]])
     // CHECK: "llvm.intr.memcpy"(%{{.*}}, %[[SNAPSHOT]],

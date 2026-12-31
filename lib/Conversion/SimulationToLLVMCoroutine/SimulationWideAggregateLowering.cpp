@@ -20,6 +20,7 @@
 #include "talos/Dialect/Simulation/SimulationOps.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
@@ -310,6 +311,137 @@ private:
   const LocalStorageLowering &locals;
 };
 
+/// Whether whole vectors hold elements that are `stride` bytes apart.
+bool fillsVectors(uint64_t stride) {
+  return stride <= 16 && llvm::isPowerOf2_64(stride);
+}
+
+/// Fill `totalBytes` at `plane` by repeating `element` every `stride` bytes
+/// using 128-bit vector stores whenever `stride` divides the 16-byte SIMD
+/// width. Unlike doubling `memcpy`, this performs only stores (no reads or
+/// library calls). Up to 512 bytes (8 x 64-byte stores) are emitted
+/// straight-line to avoid loop overhead; larger fills use a 256-byte/iteration
+/// loop (4 x 64-byte stores) so IR size and compile time stay O(1).
+bool tryFillVectorSplat(ConversionPatternRewriter &rewriter, Operation *op,
+                        Location location, Value plane, Value element,
+                        uint64_t stride, uint64_t totalBytes) {
+  if (!fillsVectors(stride))
+    return false;
+  if (isa<LLVM::LLVMPointerType>(element.getType()))
+    return false;
+  element = toStoragePlane(rewriter, location, element);
+  auto elementType = dyn_cast<IntegerType>(element.getType());
+  if (!elementType || elementType.getWidth() > stride * 8)
+    return false;
+
+  IntegerType strideType = rewriter.getIntegerType(stride * 8);
+  Value unit =
+      elementType == strideType
+          ? element
+          : arith::ExtUIOp::create(rewriter, location, strideType, element)
+                .getResult();
+  Type i32 = rewriter.getI32Type();
+  Type i64 = rewriter.getI64Type();
+  auto v2i64 = VectorType::get({2}, i64);
+  Value vec16;
+  if (stride == 16) {
+    vec16 = LLVM::BitcastOp::create(rewriter, location, v2i64, unit);
+  } else {
+    unsigned lanes = static_cast<unsigned>(16 / stride);
+    auto laneVecType =
+        VectorType::get({static_cast<int64_t>(lanes)}, strideType);
+    Value poison = LLVM::PoisonOp::create(rewriter, location, laneVecType);
+    Value zero32 = llvmConstant(rewriter, location, i32, 0);
+    Value inserted =
+        LLVM::InsertElementOp::create(rewriter, location, poison, unit, zero32);
+    SmallVector<int32_t, 16> mask(lanes, 0);
+    Value splat = LLVM::ShuffleVectorOp::create(rewriter, location, inserted,
+                                                poison, mask);
+    vec16 = stride == 8
+                ? splat
+                : LLVM::BitcastOp::create(rewriter, location, v2i64, splat)
+                      .getResult();
+  }
+  Value vec64;
+  if (totalBytes >= 64)
+    vec64 = LLVM::ShuffleVectorOp::create(
+        rewriter, location, vec16, vec16,
+        ArrayRef<int32_t>{0, 1, 0, 1, 0, 1, 0, 1});
+
+  constexpr uint64_t kMaxStraightLineBytes = 512;
+  constexpr uint64_t kLoopBlockBytes = 256;
+  uint64_t emitted = 0;
+  if (totalBytes > kMaxStraightLineBytes) {
+    uint64_t loopBytes = (totalBytes / kLoopBlockBytes) * kLoopBlockBytes;
+    Value zero64 = llvmConstant(rewriter, location, i64, 0);
+    Value step64 = llvmConstant(rewriter, location, i64, kLoopBlockBytes);
+    Value limit64 = llvmConstant(rewriter, location, i64, loopBytes);
+    Block *head = rewriter.getInsertionBlock();
+    Block *after = rewriter.splitBlock(head, Block::iterator(op));
+    Block *loop = rewriter.createBlock(after, {i64}, {location});
+    rewriter.setInsertionPointToEnd(head);
+    cf::BranchOp::create(rewriter, location, loop, ValueRange{zero64});
+    rewriter.setInsertionPointToStart(loop);
+    Value offset = loop->getArgument(0);
+    Value chunk = LLVM::GEPOp::create(
+        rewriter, location, LLVM::LLVMPointerType::get(rewriter.getContext()),
+        rewriter.getI8Type(), plane, ValueRange{offset});
+    for (uint64_t off = 0; off != kLoopBlockBytes; off += 64) {
+      Value target = off == 0 ? chunk : byteGEP(rewriter, location, chunk, off);
+      LLVM::StoreOp::create(rewriter, location, vec64, target, 8);
+    }
+    Value next = arith::AddIOp::create(rewriter, location, offset, step64);
+    Value more = arith::CmpIOp::create(
+        rewriter, location, arith::CmpIPredicate::ult, next, limit64);
+    cf::CondBranchOp::create(rewriter, location, more, loop, ValueRange{next},
+                             after, ValueRange{});
+    rewriter.setInsertionPointToStart(after);
+    emitted = loopBytes;
+  }
+  while (totalBytes - emitted >= 64) {
+    Value target =
+        emitted == 0 ? plane : byteGEP(rewriter, location, plane, emitted);
+    LLVM::StoreOp::create(rewriter, location, vec64, target, 8);
+    emitted += 64;
+  }
+  if (totalBytes - emitted >= 32) {
+    Value vec32 = LLVM::ShuffleVectorOp::create(
+        rewriter, location, vec16, vec16, ArrayRef<int32_t>{0, 1, 0, 1});
+    Value target =
+        emitted == 0 ? plane : byteGEP(rewriter, location, plane, emitted);
+    LLVM::StoreOp::create(rewriter, location, vec32, target, 8);
+    emitted += 32;
+  }
+  if (totalBytes - emitted >= 16) {
+    Value target =
+        emitted == 0 ? plane : byteGEP(rewriter, location, plane, emitted);
+    LLVM::StoreOp::create(rewriter, location, vec16, target, 8);
+    emitted += 16;
+  }
+  if (uint64_t tail = totalBytes - emitted) {
+    Value zero32 = llvmConstant(rewriter, location, i32, 0);
+    Value lane0 =
+        LLVM::ExtractElementOp::create(rewriter, location, vec16, zero32);
+    for (unsigned chunk : {8u, 4u, 2u, 1u}) {
+      if (tail < chunk)
+        continue;
+      Value piece =
+          chunk == 8
+              ? lane0
+              : LLVM::TruncOp::create(rewriter, location,
+                                      rewriter.getIntegerType(chunk * 8), lane0)
+                    .getResult();
+      Value target =
+          emitted == 0 ? plane : byteGEP(rewriter, location, plane, emitted);
+      LLVM::StoreOp::create(rewriter, location, piece, target,
+                            chunk == 8 ? 8 : 1);
+      emitted += chunk;
+      tail -= chunk;
+    }
+  }
+  return true;
+}
+
 class WideAggregateSplatConversion final
     : public OpConversionPattern<sim::SimAggregateSplatOp> {
 public:
@@ -328,22 +460,25 @@ public:
     if (!layout || layout->strideBits % 8)
       return failure();
     uint64_t stride = layout->strideBits / 8;
+    uint64_t totalBytes = stride * layout->count;
     uint64_t elementBytes =
         llvm::divideCeil(*nativeStateWidth(op.getInput().getType()), 8u);
     SmallVector<Value> planes = allocateAggregate(rewriter, op.getResult());
     for (auto [index, plane] : llvm::enumerate(planes)) {
       Value element = adaptor.getInput()[index];
+      if (tryFillVectorSplat(rewriter, op, location, plane, element, stride,
+                             totalBytes))
+        continue;
       if (elementBytes != stride)
         fillBytes(rewriter, location, plane, 0, stride);
-      if (isa<LLVM::LLVMPointerType>(element.getType()))
-        LLVM::MemcpyOp::create(rewriter, location, plane, element,
-                               llvmConstant(rewriter, location,
-                                            rewriter.getI64Type(),
-                                            elementBytes),
-                               false);
-      else
+      if (isa<LLVM::LLVMPointerType>(element.getType())) {
+        Value size = llvmConstant(rewriter, location, rewriter.getI64Type(),
+                                  elementBytes);
+        LLVM::MemcpyOp::create(rewriter, location, plane, element, size, false);
+      } else {
         storeAt(rewriter, location, plane, 0, element, 1);
-      repeatPrefix(rewriter, location, plane, stride, stride * layout->count);
+      }
+      repeatPrefix(rewriter, location, plane, stride, totalBytes);
     }
     rewriter.replaceOpWithMultiple(op, {ValueRange(planes)});
     return success();
@@ -457,7 +592,9 @@ Value createAggregateMembers(ConversionPatternRewriter &rewriter,
 
 Value getPlaneAddress(OpBuilder &builder, Location location, Type type,
                       Value plane, unsigned alignment) {
-  if (isWideAggregate(type) && isa<LLVM::LLVMPointerType>(plane.getType()))
+  if (isa<sim::UnpackedArrayType, sim::UnpackedStructType,
+          sim::UnpackedUnionType>(type) &&
+      isa<LLVM::LLVMPointerType>(plane.getType()))
     return plane;
   Value address = entryAlloca(builder, location, plane.getType(), 1, alignment);
   LLVM::StoreOp::create(builder, location, plane, address, alignment);
@@ -539,6 +676,36 @@ void LocalStorageLowering::planWideAggregates(
         sim::SimContainerReadOp, sim::SimQueuePopOp, sim::SimAssocReadOp,
         sim::SimAssocTryReadOp>(op);
   };
+  auto isSplatArrayCandidate = [&](Value value) {
+    auto splat = value.getDefiningOp<sim::SimAggregateSplatOp>();
+    if (!splat || value.use_empty())
+      return false;
+    // A plane up to 128 bits fits in at most two 64-bit integer registers (or
+    // one 128-bit vector register), so scalar shifts/ORs build it in register
+    // without touching memory. Wider splats exceed register width, where scalar
+    // doubling shifts fold into multi-word multiplies and dynamic wide shifts,
+    // whereas a memory buffer filled by vector stores avoids wide integer
+    // legalization altogether.
+    std::optional<unsigned> width = nativeStateWidth(value.getType());
+    auto layout = sim::getSplatLayout(splat);
+    if (!width || *width <= 128 || !layout || layout->strideBits % 8 != 0 ||
+        !fillsVectors(layout->strideBits / 8))
+      return false;
+    // Only promote non-wide splats whose users all consume memory planes
+    // directly without needing their own results promoted to memory.
+    return llvm::all_of(value.getUsers(), [&](Operation *user) {
+      if (auto store = dyn_cast<sim::SimRefStoreOp>(user))
+        return acceptsWholeReference(store.getReference());
+      if (isa<sim::SimAggregateExtractOp, sim::SimArrayDynExtractOp>(user))
+        return isMemoryPart(user);
+      return isa<sim::SimRefAllocOp, sim::SimArrayCompareOp,
+                 sim::SimManagedStoreOp, sim::SimNBAEnqueueOp,
+                 sim::SimManagedNBAEnqueueOp, sim::SimReferencePathNBAEnqueueOp,
+                 sim::SimContainerImportFixedOp, sim::SimContainerWriteOp,
+                 sim::SimQueuePushBackOp, sim::SimQueueInsertOp,
+                 sim::SimMailboxTryPutOp, sim::SimAssocWriteOp>(user);
+    });
+  };
   auto isInMemory = [&](Value value) {
     Operation *operation = value.getDefiningOp();
     if (auto load = dyn_cast_if_present<sim::SimRefLoadOp>(operation)) {
@@ -549,7 +716,8 @@ void LocalStorageLowering::planWideAggregates(
       }
     } else if (auto splat =
                    dyn_cast_if_present<sim::SimAggregateSplatOp>(operation)) {
-      if (*sim::getArrayElementStorageStride(splat.getType()) % 8 != 0)
+      auto layout = sim::getSplatLayout(splat);
+      if (!layout || layout->strideBits % 8 != 0)
         return false;
     } else if (!isa_and_present<
                    sim::SimManagedLoadOp, sim::SimManagedElementLoadOp,
@@ -596,7 +764,9 @@ void LocalStorageLowering::planWideAggregates(
   function.walk([&](Operation *operation) {
     for (Value value : operation->getResults()) {
       bool wide = isWideAggregate(value.getType());
-      if ((!wide && !isComparedArrayCandidate(value)) || isMemoryValue(value))
+      if ((!wide && !isComparedArrayCandidate(value) &&
+           !isSplatArrayCandidate(value)) ||
+          isMemoryValue(value))
         continue;
       values.push_back(value);
       groups.insert(value.getAsOpaquePointer());
