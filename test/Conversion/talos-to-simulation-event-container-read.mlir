@@ -37,12 +37,18 @@
 // CHECK-NEXT: %[[W2]] = simulation.managed.watch container_size %[[Q2]]
 
 // CHECK-LABEL: simulation.func private @unit_4(
-// CHECK-NOT: simulation.managed.watch
-// CHECK: simulation.spawn @top.$override.46(%arg0, %arg2, %arg1, %arg1)
-// CHECK-LABEL: simulation.func private @top.$override.46(
-// CHECK: %[[D:.+]] = simulation.ref.load %arg3 : !simulation.ref<!simulation.dynamic_array<i32>>
+// CHECK: simulation.observer.reads_begin %arg0
+// CHECK: %[[D:.+]] = simulation.ref.load %arg1 : !simulation.ref<!simulation.dynamic_array<i32>>
 // CHECK-NEXT: %[[W3:.+]] = simulation.managed.watch container_size %[[D]]
-// CHECK-NEXT: simulation.suspend.any %arg3, %[[W3]] edges [0, 0]
+// CHECK-NEXT: simulation.observer.managed_read %arg0, %[[W3]]
+// CHECK-NOT: simulation.managed.watch
+// CHECK: simulation.spawn @top.$override.46(%arg0, %arg2, %arg1)
+// CHECK-LABEL: simulation.func private @top.$override.46(
+// CHECK-SAME: schedule.prime_on_spawn
+// CHECK: cf.br ^[[WAIT:bb[0-9]+]]
+// CHECK: ^[[WAIT]]:
+// CHECK: %[[READS:[0-9]+]] = simulation.managed.watch.null
+// CHECK-NEXT: simulation.suspend.any %arg2, %[[READS]] edges [0, 0]
 
 !int = !talos.integral<32, true, false, 31 : 0, int>
 !long = !talos.integral<64, true, false, 63 : 0, longint>

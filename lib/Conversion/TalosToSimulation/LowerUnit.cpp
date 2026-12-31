@@ -2582,22 +2582,29 @@ void UnitLowering::emitReportedReadsWait(ValueRange dependencies,
                                          ArrayRef<Value> observers,
                                          ArrayRef<Value> initials) {
   Location location = function.getLoc();
-  SmallVector<Value> watched(dependencies);
+  // A ref dependency names its actual through a capture (13.5.2).
+  SmallVector<Value> watched;
+  for (Value dependency : dependencies)
+    if (isa<sim::ArgumentRefType>(dependency.getType()))
+      watched.push_back(dependency);
+  unsigned captureCount = watched.size();
+  llvm::append_range(watched, dependencies);
   watched.push_back(sim::SimManagedWatchNullOp::create(builder, location));
   // The runtime evaluates the observer when something it depends on changes,
   // and each such change resumes the process.
   Type changed = builder.getI1Type();
   sim::SimFuncOp evaluator =
       outlineObserver((function.getSymName() + ".$reported_reads").str(),
-                      "implicit sensitivity", TypeRange{}, changed,
-                      ObserverResult::Value, location);
+                      "implicit sensitivity",
+                      ValueRange(watched).take_front(captureCount).getTypes(),
+                      changed, ObserverResult::Value, location);
   OpBuilder body = OpBuilder::atBlockEnd(&evaluator.getBody().front());
   Value resumes = arith::ConstantIntOp::create(body, location, 1, 1);
   sim::SimReturnOp::create(body, location, ValueRange{resumes});
   sim::mark<sim::metadata::Lowered>(evaluator);
   SmallVector<Value> waited{sim::SimObserverBindOp::create(
       builder, location, sim::ObserverType::get(function.getContext(), changed),
-      evaluator.getSymName(), watched, 0)};
+      evaluator.getSymName(), watched, captureCount)};
   llvm::append_range(waited, observers);
   waited.push_back(arith::ConstantIntOp::create(builder, location, 0, 1));
   llvm::append_range(waited, initials);
@@ -8102,9 +8109,11 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
     llvm::SetVector<Value> evaluatedDependencies;
     llvm::SetVector<Value> *savedDependencies = observedDependencies;
     observedDependencies = &evaluatedDependencies;
-    Block *evaluationBlock = current;
-    Operation *evaluationStart =
-        evaluationBlock->empty() ? nullptr : &evaluationBlock->back();
+    const bool reportsManagedReads =
+        sim::has<sim::metadata::ReportsManagedReads>(rhs);
+    Value processContext = function.getBody().front().getArgument(0);
+    if (reportsManagedReads)
+      sim::SimObserverReadsBeginOp::create(builder, location, processContext);
     FailureOr<Value> value = lowerExpression(rhs);
     observedDependencies = savedDependencies;
     if (failed(value))
@@ -8120,9 +8129,18 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
     if (isAssign)
       for (Operation *node : targetNodes)
         setReleaseOwner(node, releaseEpochs.empty() ? 0 : releaseEpochs[0]);
-    bool watchOverrideResultContainer =
-        isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType>(
-            *overrideValueType);
+    // A whole array on the right can change in place. Watch the source
+    // before the assignment makes a copy (10.6).
+    auto reportResult = [&](OpBuilder &b, Value context, Value result) {
+      if (!reportsManagedReads ||
+          !isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType>(
+              result.getType()))
+        return;
+      Value watch = sim::SimManagedWatchOp::create(
+          b, location, sim::ManagedWatchType::get(b.getContext()), result,
+          sim::ManagedWatchKind::ContainerSize);
+      sim::SimObserverManagedReadOp::create(b, location, context, watch);
+    };
     auto splitOverrideValue =
         [&](OpBuilder &splitBuilder,
             Value composite) -> FailureOr<SmallVector<Value>> {
@@ -8215,15 +8233,22 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
                                    builder.getBoolAttr(isAssign));
       return success();
     }
-    // Two reads of one dynamic array each watch it: wait on it once.
+    // Report each read where it occurs. A read in one arm of a conditional
+    // need not be available at the end of the expression.
     SmallVector<Value> dynamicDependencies;
-    for (Value dependency : evaluatedDependencies)
-      if (isa<sim::EventType, sim::ManagedWatchType>(dependency.getType()) &&
-          llvm::none_of(dynamicDependencies, [&](Value earlier) {
-            return computesSameValue(earlier, dependency, evaluationBlock,
-                                     evaluationStart);
-          }))
+    for (Value dependency : evaluatedDependencies) {
+      if (!isa<sim::ManagedWatchType>(dependency.getType()))
+        continue;
+      if (!reportsManagedReads) {
         dynamicDependencies.push_back(dependency);
+        continue;
+      }
+      OpBuilder::InsertionGuard guard(builder);
+      builder.setInsertionPointAfterValue(dependency);
+      sim::SimObserverManagedReadOp::create(builder, dependency.getLoc(),
+                                            processContext, dependency);
+    }
+    reportResult(builder, processContext, *converted);
     FailureOr<Value> observed = bindObserver(rhs, dynamicDependencies);
     if (failed(observed))
       return failure();
@@ -8237,8 +8262,8 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
       hasCall = true;
       callsSubroutine |= !call.getIsSystemCall();
     });
-    if (!binding.getDependencies().empty() || callsSubroutine ||
-        !releaseEpochs.empty()) {
+    if (reportsManagedReads || !binding.getDependencies().empty() ||
+        callsSubroutine || !releaseEpochs.empty()) {
       auto nodeID = override->getAttrOfType<IntegerAttr>("node_id");
       auto parentHierarchy =
           sim::get<sim::metadata::HierarchicalName>(function);
@@ -8261,22 +8286,31 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
           declarationBuilder.getStringAttr("dynamic override evaluator"),
           declarationBuilder.getUnitAttr());
       OpBuilder outlineBuilder = getOutlineBuilder(/*after=*/true);
-      // The statement itself evaluated the expression. A second evaluation
-      // shows if the expression has a call (IEEE 1800-2023 4.9.2, 10.6). The
-      // evaluator then begins with one only if what it waits for has changed
-      // since, which the values from after the first evaluation tell.
-      const bool startsWaiting =
-          hasCall && llvm::all_of(binding.getDependencies(), [](Value value) {
+      // For packed and real inputs, a call can start its evaluator with a
+      // comparison against the values left by the call (4.9.2, 10.6).
+      // A handle can stay the same when the value behind it changes.
+      const bool prime =
+          reportsManagedReads ||
+          llvm::any_of(binding.getDependencies(), [](Value value) {
             Type type;
-            if (auto reference = dyn_cast<sim::RefType>(value.getType()))
-              type = reference.getElementType();
+            if (auto ref = dyn_cast<sim::RefType>(value.getType()))
+              type = ref.getElementType();
             else if (auto net = dyn_cast<sim::NetType>(value.getType()))
               type = net.getElementType();
-            return type &&
-                   (sim::getPackedScalarType(type) || isa<FloatType>(type));
+            return !type ||
+                   (!sim::getPackedWidth(type) && !isa<FloatType>(type));
           });
-      SmallVector<Value> earlierValues;
-      if (startsWaiting) {
+      const bool compare = !prime && hasCall;
+      // The expression and its wait usually use the same references (10.6).
+      // Keep one copy of each in the process frame.
+      SmallVector<Value> spawnOperands{processContext};
+      for (const OverrideTarget &target : targets)
+        spawnOperands.push_back(target.handle);
+      llvm::SmallDenseMap<Value, unsigned> arguments;
+      for (Value operand : binding.getValues())
+        if (arguments.try_emplace(operand, spawnOperands.size()).second)
+          spawnOperands.push_back(operand);
+      if (compare) {
         SmallVector<Value> watched(binding.getDependencies());
         for (int64_t epoch : releaseEpochs)
           watched.push_back(getContextStorage(epoch, builder.getI64Type()));
@@ -8284,27 +8318,15 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
           FailureOr<Value> earlier = loadReference(reference, location);
           if (failed(earlier))
             return failure();
-          earlierValues.push_back(*earlier);
+          spawnOperands.push_back(*earlier);
         }
       }
-      SmallVector<Type> inputs{sim::ContextType::get(context)};
+      SmallVector<Type> inputs(ValueRange(spawnOperands).getTypes());
       SmallVector<DictionaryAttr> argumentAttrs{
           captureMetadata(outlineBuilder, sim::CaptureKind::Context)};
-      for (const OverrideTarget &target : targets) {
-        inputs.push_back(target.handle.getType());
-        argumentAttrs.push_back(
-            captureMetadata(outlineBuilder, sim::CaptureKind::Formal));
-      }
-      for (Value operand : binding.getValues()) {
-        inputs.push_back(operand.getType());
-        argumentAttrs.push_back(
-            captureMetadata(outlineBuilder, sim::CaptureKind::Formal));
-      }
-      for (Value earlier : earlierValues) {
-        inputs.push_back(earlier.getType());
-        argumentAttrs.push_back(
-            captureMetadata(outlineBuilder, sim::CaptureKind::Formal));
-      }
+      argumentAttrs.append(
+          inputs.size() - 1,
+          captureMetadata(outlineBuilder, sim::CaptureKind::Formal));
       SmallVector<NamedAttribute> attributes{
           outlineBuilder.getNamedAttr(
               "code_unit_id",
@@ -8322,6 +8344,16 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
       inheritProceduralRegion(evaluator);
       SymbolTable::setSymbolVisibility(evaluator,
                                        SymbolTable::Visibility::Private);
+      if (prime) {
+        // The statement has already evaluated its right-hand side (4.9.2,
+        // 10.6). Arm the wait before the caller continues. This excludes the
+        // function's own writes but catches even a change in the next
+        // statement.
+        schedule::set<schedule::Field::DetachedControls>(evaluator,
+                                                         builder.getUnitAttr());
+        schedule::set<schedule::Field::PrimeOnSpawn>(evaluator,
+                                                     builder.getUnitAttr());
+      }
       Block &entry = evaluator.getBody().front();
       Block *update = new Block();
       evaluator.getBody().push_back(update);
@@ -8333,19 +8365,23 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
             entryBuilder, location,
             sim::RefType::get(context, builder.getI64Type()),
             entry.getArgument(0), epoch));
-      if (startsWaiting) {
+      SmallVector<Value> localDependencies;
+      for (Value dependency : binding.getDependencies())
+        localDependencies.push_back(
+            entry.getArgument(arguments.lookup(dependency)));
+      llvm::append_range(localDependencies, watchedEpochs);
+      if (compare || prime) {
         wait = new Block();
         evaluator.getBody().push_back(wait);
-        SmallVector<Value> watched(entry.getArguments().slice(
-            1 + targets.size() + binding.getCaptureCount(),
-            binding.getDependencies().size()));
-        llvm::append_range(watched, watchedEpochs);
+      }
+      if (compare) {
         OpBuilder::InsertionGuard guard(builder);
         llvm::SaveAndRestore change(comparesForChange, true);
         builder.setInsertionPointToEnd(&entry);
         Value unchanged = arith::ConstantIntOp::create(builder, location, 1, 1);
         for (auto [reference, earlier] : llvm::zip_equal(
-                 watched, entry.getArguments().take_back(watched.size()))) {
+                 localDependencies,
+                 entry.getArguments().take_back(localDependencies.size()))) {
           FailureOr<Value> now = loadReference(reference, location);
           if (failed(now))
             return failure();
@@ -8359,22 +8395,24 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
         }
         cf::CondBranchOp::create(builder, location, unchanged, wait, update);
       } else {
-        cf::BranchOp::create(entryBuilder, location, update);
+        cf::BranchOp::create(entryBuilder, location, wait);
       }
 
       OpBuilder updateBuilder = OpBuilder::atBlockEnd(update);
       SmallVector<Value> callOperands{entry.getArgument(0)};
-      for (unsigned index = 0; index != binding.getCaptureCount(); ++index)
-        callOperands.push_back(entry.getArgument(index + 1 + targets.size()));
+      for (Value capture : binding.getCaptures())
+        callOperands.push_back(entry.getArgument(arguments.lookup(capture)));
       Type observedType = cast<sim::ObserverType>(binding.getResult().getType())
                               .getResultType();
-      Value observedCurrent =
-          sim::SimCallOp::create(updateBuilder, location,
-                                 TypeRange{observedType},
-                                 binding.getEvaluatorAttr(), callOperands,
-                                 ArrayAttr{}, ArrayAttr{})
-              .getResult(0);
-      Value current = observedCurrent;
+      if (reportsManagedReads)
+        sim::SimObserverReadsBeginOp::create(updateBuilder, location,
+                                             entry.getArgument(0));
+      Value current = sim::SimCallOp::create(
+                          updateBuilder, location, TypeRange{observedType},
+                          binding.getEvaluatorAttr(), callOperands, ArrayAttr{},
+                          ArrayAttr{})
+                          .getResult(0);
+      reportResult(updateBuilder, entry.getArgument(0), current);
       if (current.getType() != *overrideValueType)
         return emitError(location)
                    << "dynamic override evaluator result type changed from "
@@ -8392,86 +8430,54 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
             updateBuilder, location, entry.getArgument(index + 1), part, owner,
             updateBuilder.getBoolAttr(isAssign),
             updateBuilder.getBoolAttr(false));
-      // The variable an array is read from may hold another array by the
-      // next evaluation: watch the elements of the one it holds then, made
-      // again from the evaluator's own arguments (IEEE 1800-2023 9.4.2,
-      // 10.6). A watch made otherwise stays the one made at the assignment.
-      IRMapping evaluatorValues;
-      for (auto [index, operand] : llvm::enumerate(binding.getValues()))
-        evaluatorValues.map(operand,
-                            entry.getArgument(index + 1 + targets.size()));
-      std::function<Value(Value)> rebuildWatchInput = [&](Value value) {
-        if (Value mapped = evaluatorValues.lookupOrNull(value))
-          return mapped;
-        Operation *operation = value.getDefiningOp();
-        auto load = dyn_cast_or_null<sim::SimManagedLoadOp>(operation);
-        if (!operation ||
-            !(operation->hasTrait<OpTrait::ConstantLike>() ||
-              isa<sim::SimRefLoadOp, sim::SimRefSubelementOp,
-                  sim::SimAggregateExtractOp, sim::SimUnionExtractOp,
-                  sim::SimClassFieldRefOp, sim::SimClassBuiltinUpcastOp,
-                  sim::SimClassCastOp>(operation) ||
-              (load &&
-               !sim::isManagedHandleType(load.getResult().getType()))))
-          return Value{};
-        for (Value operand : operation->getOperands())
-          if (!rebuildWatchInput(operand))
-            return Value{};
-        updateBuilder.clone(*operation, evaluatorValues);
-        return evaluatorValues.lookup(value);
-      };
-      SmallVector<Value> localDependencies;
-      for (unsigned index = binding.getCaptureCount();
-           index != binding.getValues().size(); ++index) {
-        Value local = entry.getArgument(index + 1 + targets.size());
-        if (auto watch = binding.getValues()[index]
-                             .getDefiningOp<sim::SimManagedWatchOp>())
-          if (Value input = rebuildWatchInput(watch.getInput()))
-            local = sim::SimManagedWatchOp::create(
-                updateBuilder, watch.getLoc(), watch.getResult().getType(),
-                input, watch.getKind());
-        localDependencies.push_back(local);
-      }
-      llvm::append_range(localDependencies, watchedEpochs);
-      if (watchOverrideResultContainer)
-        localDependencies.push_back(sim::SimManagedWatchOp::create(
-            updateBuilder, location,
-            sim::ManagedWatchType::get(function.getContext()), observedCurrent,
-            sim::ManagedWatchKind::ContainerSize));
       if (wait != update) {
         cf::BranchOp::create(updateBuilder, location, wait);
         updateBuilder.setInsertionPointToEnd(wait);
       }
-      SmallVector<int32_t> dependencyEdges(
-          localDependencies.size(),
-          static_cast<int32_t>(sim::EdgeKind::Change));
-      Operation *suspend;
-      if (localDependencies.empty())
-        suspend = sim::SimSuspendForeverOp::create(
-            updateBuilder, location, ValueRange{},
-            schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, update);
-      else if (localDependencies.size() == 1)
-        suspend = sim::SimSuspendChangeOp::create(
-            updateBuilder, location, localDependencies.front(), ValueRange{},
-            schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, update);
-      else
-        suspend = sim::SimSuspendAnyOp::create(
-            updateBuilder, location, localDependencies,
-            updateBuilder.getDenseI32ArrayAttr(dependencyEdges),
-            schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, update);
-      // The evaluator does not wait while it runs, so that a function whose
-      // variable the expression depends on may write it (IEEE 1800-2023 4.3).
-      if (callsSubroutine && !localDependencies.empty())
-        schedule::set<schedule::metadata::proceduralEventWait>(
-            suspend, builder.getUnitAttr());
+      for (Value &local : localDependencies)
+        if (isa<sim::EventType>(local.getType()))
+          local = sim::SimManagedWatchOp::create(
+              updateBuilder, location, sim::ManagedWatchType::get(context),
+              local, sim::ManagedWatchKind::Event);
+      if (llvm::any_of(localDependencies, [](Value dependency) {
+            return isa<sim::ArgumentRefType>(dependency.getType());
+          })) {
+        // A method can bind a ref static formal to different variables on
+        // different calls. Resolve the actual when arming the wait (13.5.2).
+        OpBuilder::InsertionGuard guard(builder);
+        builder.setInsertionPointToEnd(wait);
+        emitReportedReadsWait(localDependencies, update);
+      } else {
+        // A managed wait takes the reads of the evaluation that just finished,
+        // first in the caller and then in this process (10.6).
+        if (reportsManagedReads)
+          localDependencies.push_back(
+              sim::SimManagedWatchNullOp::create(updateBuilder, location));
+        SmallVector<int32_t> dependencyEdges(
+            localDependencies.size(),
+            static_cast<int32_t>(sim::EdgeKind::Change));
+        Operation *suspend;
+        if (localDependencies.empty())
+          suspend = sim::SimSuspendForeverOp::create(
+              updateBuilder, location, ValueRange{},
+              schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, update);
+        else if (localDependencies.size() == 1)
+          suspend = sim::SimSuspendChangeOp::create(
+              updateBuilder, location, localDependencies.front(), ValueRange{},
+              schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, update);
+        else
+          suspend = sim::SimSuspendAnyOp::create(
+              updateBuilder, location, localDependencies,
+              updateBuilder.getDenseI32ArrayAttr(dependencyEdges),
+              schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, update);
+        // The evaluator does not wait while it runs, so that a function whose
+        // variable the expression depends on may write it (IEEE 1800-2023 4.3).
+        if (callsSubroutine && !localDependencies.empty())
+          schedule::set<schedule::metadata::proceduralEventWait>(
+              suspend, builder.getUnitAttr());
+      }
       sim::mark<sim::metadata::Lowered>(evaluator);
 
-      SmallVector<Value> spawnOperands{
-          function.getBody().front().getArgument(0)};
-      for (const OverrideTarget &target : targets)
-        spawnOperands.push_back(target.handle);
-      llvm::append_range(spawnOperands, binding.getValues());
-      llvm::append_range(spawnOperands, earlierValues);
       Value ownerProcess =
           sim::SimSpawnOp::create(builder, location, evaluator.getSymNameAttr(),
                                   spawnOperands, ArrayAttr{}, ArrayAttr{})

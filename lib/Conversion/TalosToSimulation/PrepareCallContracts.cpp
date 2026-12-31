@@ -54,6 +54,25 @@ void DesignPreparation::freezeFinalCaptures() {
     }
     for (const PreparedLocal &value : observerValueCaptures[unit.source])
       captures.push_back(builder.getStringAttr(value.path));
+    // An assign or force must also follow changes behind a handle (10.6).
+    // Use the same read reports as a wait, including in nested calls. Numbers
+    // and strings change only through their storage.
+    if (schedule::has<schedule::Field::OverrideEvaluator>(unit.source)) {
+      auto needsReports = [](Type type) {
+        return !type || (!sim::getPackedWidth(type) &&
+                         !isa<FloatType, sim::StringType>(type));
+      };
+      if (llvm::any_of(unitCaptures[unit.source],
+                       [&](const auto &capture) {
+                         return needsReports(capture.second.type);
+                       }) ||
+          llvm::any_of(observerLocalCaptures[unit.source],
+                       [&](const PreparedLocal &local) {
+                         return needsReports(local.type);
+                       }) ||
+          !observerValueCaptures[unit.source].empty())
+        sim::mark<sim::metadata::ReportsManagedReads>(unit.source);
+    }
     sim::set<sim::metadata::ObserverCaptures>(unit.source,
                                               builder.getArrayAttr(captures));
     sim::set<sim::metadata::ObserverDependencies>(
@@ -69,6 +88,8 @@ void DesignPreparation::freezeFinalCaptures() {
       Operation *source = evaluator ? observed.lookup(evaluator) : nullptr;
       if (!source || source == expression)
         return;
+      if (sim::has<sim::metadata::ReportsManagedReads>(source))
+        sim::mark<sim::metadata::ReportsManagedReads>(expression);
       sim::set<sim::metadata::ObserverCaptures>(
           expression, sim::get<sim::metadata::ObserverCaptures>(source));
       sim::set<sim::metadata::ObserverDependencies>(
