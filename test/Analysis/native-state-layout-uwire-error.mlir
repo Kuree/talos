@@ -33,4 +33,8 @@ module {
   }
 }
 
-// CHECK: uwire connectivity component 0[0] has more than one driver
+// IEEE 1800-2023 6.6.2: the error names the net and both drivers, without a
+// dump of the module.
+// CHECK: :[[#]]:{{[0-9]+}}: error: 'uwire' net 'unsupported_overlapping_uwire.alias' cannot have multiple drivers
+// CHECK: note: also driven here
+// CHECK-NOT: see current operation

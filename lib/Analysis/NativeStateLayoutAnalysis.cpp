@@ -79,6 +79,38 @@ unsigned getSampledContainerBytes(Type type) {
   return llvm::isPowerOf2_32(bytes) ? bytes : 0;
 }
 
+/// Reports that `second` also drives a bit of a uwire net that `first` drives.
+/// The bit is one of `component`, or of the net of `second` if that is empty.
+static void reportSecondUWireDriver(sim::SimDesignOp design, uint64_t first,
+                                    uint64_t second,
+                                    ArrayRef<NetBit> component) {
+  sim::SimDriverDeclOp firstDriver, secondDriver;
+  for (auto driver : design.getOps<sim::SimDriverDeclOp>()) {
+    if (driver.getId() == first)
+      firstDriver = driver;
+    if (driver.getId() == second)
+      secondDriver = driver;
+  }
+  // Name the net of the second driver, or else the uwire net it connects to.
+  sim::SimNetDeclOp named;
+  for (auto net : design.getOps<sim::SimNetDeclOp>()) {
+    if (net.getResolutionKind() != sim::NetResolutionKind::UWire)
+      continue;
+    if (net.getId() == secondDriver.getNetId())
+      named = net;
+    else if (!named && llvm::any_of(component, [&](const NetBit &bit) {
+               return bit.net == net.getId();
+             }))
+      named = net;
+  }
+  StringRef name =
+      named ? named.getHierarchicalName().value_or("") : StringRef();
+  InFlightDiagnostic error = emitError(secondDriver.getLoc())
+                             << "'uwire' net '" << name
+                             << "' cannot have multiple drivers";
+  error.attachNote(firstDriver.getLoc()) << "also driven here";
+}
+
 FailureOr<NativeStateLayoutAnalysis>
 NativeStateLayoutAnalysis::compute(ModuleOp module) {
   NativeStateLayoutAnalysis layout;
@@ -521,6 +553,7 @@ NativeStateLayoutAnalysis::compute(ModuleOp module) {
       }
     }
 
+    // IEEE 1800-2023 6.6.2: a uwire net has one driver.
     DenseMap<std::pair<uint64_t, uint64_t>, uint64_t> uwireDrivers;
     for (const Driver &driver : layout.driverLayouts) {
       if (driver.strengthBank == 1)
@@ -539,10 +572,11 @@ NativeStateLayoutAnalysis::compute(ModuleOp module) {
           effective = resolution->second;
         if (effective != sim::NetResolutionKind::UWire)
           continue;
-        if (++uwireDrivers[{canonical.net, canonical.offset}] > 1) {
-          module.emitError()
-              << "uwire connectivity component " << canonical.net << "["
-              << canonical.offset << "] has more than one driver";
+        auto [first, inserted] = uwireDrivers.try_emplace(
+            {canonical.net, canonical.offset}, driver.id);
+        if (!inserted) {
+          reportSecondUWireDriver(designs.front(), first->second, driver.id,
+                                  component);
           return failure();
         }
       }
