@@ -37,10 +37,10 @@ constexpr unsigned maxViews = 16;
 
 /// Whether a variable of this type changes only where an operation refers to
 /// it. The elements of a container also change behind its handle. A wait for a
-/// class handle or a virtual interface watches only the handle.
+/// class handle, an event or a virtual interface watches only the handle.
 bool changesByReference(Type type) {
   if (analysis::isPlainValueType(type) ||
-      isa<FloatType, sim::StringType, sim::ClassHandleType,
+      isa<FloatType, sim::StringType, sim::ClassHandleType, sim::EventType,
           sim::VirtualInterfaceType>(type))
     return true;
   if (auto array = dyn_cast<sim::UnpackedArrayType>(type))

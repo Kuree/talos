@@ -61,6 +61,7 @@ module {
     simulation.storage.decl 10 in 0 : !simulation.string design
     simulation.storage.decl 11 in 0 : !object design
     simulation.storage.decl 12 in 0 : !bus design
+    simulation.storage.decl 13 in 0 : !simulation.event design
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "comb"
     simulation.code_unit.decl 3 in 0 always hierarchy "other"
@@ -98,7 +99,9 @@ module {
       simulation.ref.copy %x11 to %x11 : !simulation.ref<!object>
       %x12 = simulation.context.storage %ctx[12] : !simulation.ref<!bus>
       simulation.ref.copy %x12 to %x12 : !simulation.ref<!bus>
-      simulation.suspend.any %x0, %x1, %x2, %x3, %x4, %x5, %x6, %x7, %x8, %x9, %x10, %x11, %x12 edges [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] to ^body {schedule.own_updates_ignored_wait} : !simulation.ref<i8>, !simulation.ref<!wide>, !simulation.ref<!packed>, !simulation.ref<!fields>, !simulation.ref<!either>, !simulation.ref<!array>, !simulation.ref<!record>, !simulation.ref<!overlay>, !simulation.ref<!queue>, !simulation.ref<f64>, !simulation.ref<!simulation.string>, !simulation.ref<!object>, !simulation.ref<!bus>
+      %x13 = simulation.context.storage %ctx[13] : !simulation.ref<!simulation.event>
+      simulation.ref.copy %x13 to %x13 : !simulation.ref<!simulation.event>
+      simulation.suspend.any %x0, %x1, %x2, %x3, %x4, %x5, %x6, %x7, %x8, %x9, %x10, %x11, %x12, %x13 edges [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] to ^body {schedule.own_updates_ignored_wait} : !simulation.ref<i8>, !simulation.ref<!wide>, !simulation.ref<!packed>, !simulation.ref<!fields>, !simulation.ref<!either>, !simulation.ref<!array>, !simulation.ref<!record>, !simulation.ref<!overlay>, !simulation.ref<!queue>, !simulation.ref<f64>, !simulation.ref<!simulation.string>, !simulation.ref<!object>, !simulation.ref<!bus>, !simulation.ref<!simulation.event>
     }
     simulation.func private @other(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
       %x0 = simulation.context.storage %ctx[0] : !simulation.ref<i8>
