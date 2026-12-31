@@ -2774,9 +2774,8 @@ void UnitLowering::emitReportedReadsWait(ValueRange dependencies,
     sim::mark<sim::metadata::ReportsManagedReads>(wait);
   // A block's own writes do not wake always_comb or always_latch
   // (9.2.2.2.1), including writes to a container element.
-  if ((function.getEntryKind() == sim::EntryKind::AlwaysComb ||
-       function.getEntryKind() == sim::EntryKind::AlwaysLatch) &&
-      !sim::has<sim::metadata::CallsTask>(function))
+  if (function.getEntryKind() == sim::EntryKind::AlwaysComb ||
+      function.getEntryKind() == sim::EntryKind::AlwaysLatch)
     ::talos::schedule::set<schedule::metadata::ownUpdatesIgnoredWait>(
         wait, builder.getUnitAttr());
 }

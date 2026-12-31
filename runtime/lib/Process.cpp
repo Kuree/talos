@@ -2869,7 +2869,7 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_add_planned(
       context->logicalProcessParentsWithChildren.insert(process.parent);
     process.forked = talos_rt_forks_unlocked(context);
     process.originProcess =
-        process.forked ? talos_rt_active_origin_process_unlocked(context) : 0;
+        process.forked ? talos_rt_update_owner_unlocked(context) : 0;
     if (countsSlotRuns(context))
       if (talos_rt_status status = talos_rt_note_spawn_unlocked(
               context, instance->descriptor, 0, process.slotRuns);

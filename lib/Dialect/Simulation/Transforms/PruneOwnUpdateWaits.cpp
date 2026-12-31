@@ -100,18 +100,31 @@ public:
     // Every plan is made before the first wait changes, as both analyses
     // describe the design as it is now.
     llvm::DenseMap<Operation *, HandleFacts> facts;
+    llvm::DenseMap<Operation *, SmallVector<Operation *>> taskScopes;
     SmallVector<Plan> plans;
     for (Operation *wait : waits) {
       auto process = wait->getParentOfType<sim::SimFuncOp>();
       if (writes.getProcess(process) != process)
         continue;
       auto [entry, inserted] = facts.try_emplace(process);
-      if (inserted)
+      if (inserted) {
         entry->second = handles.derive(process);
-      plans.push_back(plan(wait, process, entry->second, writes));
+        process.walk([&](sim::SimProcessOwnUpdatesOp scope) {
+          taskScopes[process].push_back(scope);
+        });
+      }
+      auto scopes = taskScopes.find(process);
+      const bool callsTask = scopes != taskScopes.end();
+      plans.push_back(plan(wait, process, entry->second, writes, callsTask));
+      if (callsTask && plans.back().ignoresOwnUpdates)
+        scopes->second.clear();
     }
     for (const Plan &plan : plans)
       apply(plan);
+    // No wait asks any more whose the updates are.
+    for (auto &[process, scopes] : taskScopes)
+      for (Operation *scope : scopes)
+        scope->erase();
     variables.clear();
   }
 
@@ -131,8 +144,10 @@ private:
     bool ignoresOwnUpdates = false;
   };
 
+  /// `callsTask`: some of the writes of the process are those of a task. They
+  /// wake the block (9.2.2.2.1), so it still watches what they change.
   Plan plan(Operation *wait, sim::SimFuncOp process, const HandleFacts &facts,
-            ProcessWriteAnalysis &writes) {
+            ProcessWriteAnalysis &writes, bool callsTask) {
     Plan plan{wait, {}};
     auto keep = [&](Value value, int32_t edge, bool ownUpdates) {
       plan.watches.push_back({value, edge, {}});
@@ -158,9 +173,9 @@ private:
           writes.getUpdates(id, fact->second.low, fact->second.width, process);
       Ranges alone = analysis::subtract(updates.own, updates.others);
       Ranges rest = analysis::subtract(watched, alone);
-      if (rest == watched)
+      if (callsTask || rest == watched)
         return keep(value, edge,
-                    !analysis::intersect(rest, updates.own).empty());
+                    !analysis::intersect(watched, updates.own).empty());
       // The bits of a union belong to several members, and those of an element
       // that an index selects are not known.
       SmallVector<sim::StorageView> views;

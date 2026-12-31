@@ -174,8 +174,9 @@ bool keepsMark(Operation *operation) {
           sim::SimSampledReadOp,
           // These are about the run itself.
           sim::SimStatusCheckOp, sim::SimGCSafepointOp, sim::SimControlEnterOp,
-          sim::SimControlLeaveOp, sim::SimObserverReadsBeginOp,
-          sim::SimObserverReadsDiscardOp, sim::SimObserverManagedReadOp,
+          sim::SimControlLeaveOp, sim::SimProcessOwnUpdatesOp,
+          sim::SimObserverReadsBeginOp, sim::SimObserverReadsDiscardOp,
+          sim::SimObserverManagedReadOp,
           // Only a run without a mark reads the coverage.
           sim::SimCoveragePointHitOp>(operation))
     return true;

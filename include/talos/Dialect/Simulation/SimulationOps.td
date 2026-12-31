@@ -5076,6 +5076,22 @@ def SimProcessRandomStateOp : SimOp<"process.random_state", [
   let hasVerifier = 1;
 }
 
+def SimProcessOwnUpdatesOp : SimOp<"process.own_updates", [
+    MemoryEffects<[MemRead<SimSchedulerResource>, MemWrite<SimSchedulerResource>,
+                   MemWrite<SimProcessResource>]>
+  ]> {
+  let summary = "say whether the next updates belong to the active process";
+  let description = [{
+    A wait with `schedule.own_updates_ignored_wait` does not wake for updates
+    of its own process. What a task writes is no write of the always_comb or
+    always_latch that calls it (IEEE 1800-2023 9.2.2.2.1), so such a block
+    turns `own` off for the time of the call. This holds until the process
+    executes the operation again.
+  }];
+  let arguments = (ins I1:$own);
+  let assemblyFormat = "$own attr-dict";
+}
+
 def SimProcessSetRandomStateOp : SimOp<"process.set_random_state", [
     MemoryEffects<[MemRead<SimSchedulerResource>,
                    MemRead<SimProcessResource>, MemWrite<SimProcessResource>,

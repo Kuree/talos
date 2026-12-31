@@ -5,8 +5,8 @@
 // task put; sel <= 1; endtask
 //
 // What the task writes is not a write of the block (IEEE 1800-2023 9.2.2.2.1):
-// the block waits for sel, and it does not ignore the updates of its process.
-// The block writes c itself, so it does not wait for c.
+// the block waits for sel, and the updates of the task are not its own. It
+// ignores its own update of an element of c or d.
 
 !bit = !talos.integral<1, false, false, 0 : 0, bit>
 !vec2 = !talos.ranged_packed_array<1 : 0 x !bit>
@@ -72,11 +72,13 @@ talos.sv.symbol.root @r <{node_id = 1 : i64}> {
 
 // CHECK-LABEL: simulation.func private @unit_1(
 // CHECK-SAME: %[[C:.*]]: !simulation.ref<!simulation.packed_array{{.*}}, %[[SEL:.*]]: !simulation.ref<i32>
-// CHECK: simulation.task.call @unit_0
-// CHECK: simulation.suspend.change %[[SEL]] to {{.*}} {schedule.procedural_event_wait} : !simulation.ref<i32>
+// CHECK: simulation.process.own_updates %false
+// CHECK-NEXT: simulation.task.call @unit_0
+// CHECK: simulation.suspend.any %[[SEL]], {{.*}} {schedule.own_updates_ignored_wait, schedule.procedural_event_wait} :
 // CHECK-LABEL: simulation.func private @unit_2(
 // CHECK-SAME: %[[SEL2:[a-z0-9]+]]: !simulation.ref<i32>
 // CHECK-SAME: %[[Q:[a-z0-9]+]]: !simulation.ref<!simulation.queue
-// CHECK: simulation.task.call @unit_0
+// CHECK: simulation.process.own_updates %false
+// CHECK-NEXT: simulation.task.call @unit_0
 // CHECK: %[[WATCH:.*]] = simulation.managed.watch element %[[Q]]
-// CHECK: simulation.suspend.any %[[SEL2]], %[[WATCH]], %[[Q]] {{.*}} {schedule.procedural_event_wait} :
+// CHECK: simulation.suspend.any %[[SEL2]], %[[WATCH]], %[[Q]] {{.*}} {schedule.own_updates_ignored_wait, schedule.procedural_event_wait} :

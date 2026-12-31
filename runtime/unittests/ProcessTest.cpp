@@ -5282,6 +5282,92 @@ TEST(Scheduler, ImplicitWaitTakesChangeOfClientInItsRun) {
   }
 }
 
+// What a task of a block or a VPI client updates belongs to no process (IEEE
+// 1800-2023 9.2.2.2.1).
+TEST(Scheduler, UpdatesOfTasksAndClientsHaveNoOwner) {
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  context->activeLogicalProcessToken = 5;
+  const uint64_t owner = talos_rt_update_owner_unlocked(context);
+  EXPECT_NE(owner, 0u);
+  talos_rt_v1_process_own_updates(context, 0);
+  EXPECT_EQ(talos_rt_update_owner_unlocked(context), 0u);
+  talos_rt_v1_process_own_updates(context, 1);
+  EXPECT_EQ(talos_rt_update_owner_unlocked(context), owner);
+  context->clientCallbackProcess = 5;
+  EXPECT_EQ(talos_rt_update_owner_unlocked(context), 0u);
+  context->clientCallbackProcess = 0;
+  context->activeLogicalProcessToken = 0;
+  talos_rt_v1_context_destroy(context);
+}
+
+std::vector<std::pair<uint64_t, bool>> taskUpdateOwners;
+
+// Runs a task that waits for #5, or one that ends at once at time 3 and again
+// at time 6. Notes at each step whether an update belongs to the process.
+template <bool waits>
+talos_rt_status taskUpdatesExecute(talos_rt_process_instance_v1 *instance) {
+  instance->native_handle = instance;
+  talos_rt_context *context = instance->context;
+  auto note = [&] {
+    uint64_t owner = talos_rt_update_owner_unlocked(context);
+    if (owner != 0)
+      EXPECT_EQ(owner, context->activeLogicalProcessToken);
+    taskUpdateOwners.push_back({talos_rt_v1_scheduler_time(context), owner});
+  };
+  note();
+  if (!waits || instance->continuation == 0) {
+    talos_rt_v1_process_own_updates(context, 0);
+    note();
+  }
+  if (!waits || instance->continuation != 0) {
+    talos_rt_v1_process_own_updates(context, 1);
+    note();
+  }
+  if (instance->continuation == (waits ? 1u : 2u)) {
+    *instance->action = {
+        TALOS_RT_FRAGMENT_TERMINATE, TALOS_RT_SUSPEND_NONE, 0, 0, 0, 0};
+    return TALOS_RT_OK;
+  }
+  auto *delay = static_cast<talos_rt_wait_record_v1 *>(instance->frame);
+  *delay = {TALOS_RT_VERSION, TALOS_RT_SUSPEND_DELAY, 0, 0, waits ? 5u : 3u, 0};
+  suspendAt(instance, TALOS_RT_SUSPEND_DELAY, 0, instance->continuation + 1);
+  return TALOS_RT_OK;
+}
+
+// While a block is suspended in a task, another block can run a task. Each
+// keeps its own state (IEEE 1800-2023 9.2.2.2.1).
+TEST(Scheduler, TaskUpdatesAreOfTheSuspendedProcess) {
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  taskUpdateOwners.clear();
+  ParkingFixture suspended(1, taskUpdatesExecute<true>);
+  ParkingFixture other(2, taskUpdatesExecute<false>);
+  for (ParkingFixture *block : {&suspended, &other}) {
+    talos_rt_process_instance_v1 *instance = nullptr;
+    ASSERT_EQ(
+        talos_rt_v1_process_instance_create(&block->descriptor, &instance),
+        TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_scheduler_add(context, instance, 0), TALOS_RT_OK);
+  }
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  using Owners = std::vector<std::pair<uint64_t, bool>>;
+  EXPECT_EQ(taskUpdateOwners, (Owners{{0, true},
+                                      {0, false},
+                                      {0, true},
+                                      {0, false},
+                                      {0, true},
+                                      {3, true},
+                                      {3, false},
+                                      {3, true},
+                                      {5, false},
+                                      {5, true},
+                                      {6, true},
+                                      {6, false},
+                                      {6, true}}));
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(Scheduler, ClockOccurrenceWaitExitReclaimsFeatureState) {
   for (bool changesWait : {false, true}) {
     talos_rt_context *context = nullptr;

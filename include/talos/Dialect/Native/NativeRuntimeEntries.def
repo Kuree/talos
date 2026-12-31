@@ -414,6 +414,8 @@ TALOS_NATIVE_RUNTIME(ProcessInstanceFrame, talos_rt_v1_process_instance_frame,
                      SIG(I32, Ptr, Ptr, Ptr), ObservesThread)
 TALOS_NATIVE_RUNTIME(ProcessRandomGet, talos_rt_v1_process_random_get,
                      SIG(I32, Ptr, I64, Ptr), ObservesThread)
+TALOS_NATIVE_RUNTIME(ProcessOwnUpdates, talos_rt_v1_process_own_updates,
+                     SIG(V, Ptr, I32), ObservesThread)
 TALOS_NATIVE_RUNTIME(ProcessRandomSet, talos_rt_v1_process_random_set,
                      SIG(I32, Ptr, I64, Ptr), ObservesThread)
 TALOS_NATIVE_RUNTIME(ProcessSpawn, talos_rt_v1_process_spawn,

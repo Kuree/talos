@@ -1022,6 +1022,12 @@ struct ProcessSlotRuns {
   uint64_t version = 0;
 };
 
+/// In place of the origin of a process: what the process schedules now belongs
+/// to no process. An always_comb does not write what a task that it calls
+/// writes with <= (IEEE 1800-2023 9.2.2.2.1). The process keeps this while it
+/// is suspended in the task.
+inline constexpr uint64_t kNoUpdateOwner = UINT64_MAX;
+
 struct ScheduledProcess {
   talos_rt_process_instance_v1 *instance = nullptr;
   std::vector<talos_rt_process_instance_v1 *> callers;
@@ -1035,7 +1041,9 @@ struct ScheduledProcess {
   uint64_t readyBatchTicket = 0;
   uint64_t parent = 0;
   // Outermost user procedure that spawned this child or deferred action, or 0
-  // if this process is itself a top-level procedure (9.2.2.2.1).
+  // if this process is itself a top-level procedure (9.2.2.2.1). It is
+  // kNoUpdateOwner while this process runs a task of its always_comb or
+  // always_latch.
   uint64_t originProcess = 0;
   uint64_t programOwner = 0;
   uint64_t initializationRandomScope = 0;
@@ -4385,8 +4393,7 @@ struct talos_rt_context {
   // Preserve their logical parent so ancestor-directed process control can
   // still identify that the active activation belongs to the target tree.
   uint64_t activeLogicalProcessParent = 0;
-  // Outermost user procedure that spawned the active child or deferred action,
-  // or 0 when the active process is itself a top-level procedure.
+  // The `originProcess` of the active process.
   uint64_t activeOriginProcess = 0;
   // The logical process in whose run a VPI client's callback executes. What
   // the callback changes is no write of that process (9.2.2.2.1).
@@ -5882,8 +5889,21 @@ inline uint64_t
 talos_rt_active_origin_process_unlocked(const talos_rt_context *context) {
   if (talos_rt_client_runs_unlocked(context)) [[unlikely]]
     return 0;
-  return context->activeOriginProcess != 0 ? context->activeOriginProcess
-                                           : context->activeLogicalProcessToken;
+  const uint64_t origin = context->activeOriginProcess;
+  return origin != 0 && origin != kNoUpdateOwner
+             ? origin
+             : context->activeLogicalProcessToken;
+}
+
+// The process that an update scheduled now belongs to, or 0.
+inline uint64_t
+talos_rt_update_owner_unlocked(const talos_rt_context *context) {
+  if (talos_rt_client_runs_unlocked(context)) [[unlikely]]
+    return 0;
+  const uint64_t origin = context->activeOriginProcess;
+  if (origin == 0)
+    return context->activeLogicalProcessToken;
+  return origin == kNoUpdateOwner ? 0 : origin;
 }
 
 // Whether an update being published belongs to `logicalToken` (either directly,

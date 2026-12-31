@@ -178,6 +178,9 @@ def TalosSimPruneOwnUpdateWaitsPass
     A value that an application puts on such a part does not start the process
     either, as the block does not wait for what it writes (9.2.2.2.1 b).
 
+    A block that calls a task still waits for what the task writes. Where no
+    own update can reach its wait, `simulation.process.own_updates` goes too.
+
     With `vpi=full` the application can also write in a callback while the
     process runs. The process did not write that, so its wait gets
     `schedule.takes_client_changes` if it ignores the changes of that time.

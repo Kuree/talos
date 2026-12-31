@@ -547,6 +547,7 @@ void declareProcessSpawnRuntimeABI(ModuleOp module) {
                          NativeRuntimeEntry::ProcessEventPending,
                          NativeRuntimeEntry::ProcessRandomGet,
                          NativeRuntimeEntry::ProcessRandomSet,
+                         NativeRuntimeEntry::ProcessOwnUpdates,
                          NativeRuntimeEntry::ProcessControl,
                          NativeRuntimeEntry::SchedulerFail,
                          NativeRuntimeEntry::SchedulerDisableChildren,

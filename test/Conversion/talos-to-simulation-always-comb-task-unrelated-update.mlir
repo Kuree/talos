@@ -4,13 +4,15 @@
 // always_comb begin z = g; u(); b.f(); end   // task u: h <= 1
 // always_comb begin w = g; w = D::s; v(); b.f(); end   // task v: D::s <= 1
 //
-// One of the methods that b.f() can call has g <= 1. The tasks t and u update
-// nothing later that the blocks read. So the first two blocks wait for g and
-// ignore their own updates (IEEE 1800-2023 9.2.2.2.1). The update in v is not
-// one of the block, so the last block waits for D::s without the mark for own updates.
+// One of the methods that b.f() can call has g <= 1. So each block waits for g
+// and ignores its own updates. What a task updates is no update of the block
+// (IEEE 1800-2023 9.2.2.2.1): the last block runs again when v changes D::s.
 
 // CHECK-COUNT-2: simulation.suspend.change {{.*}} {schedule.own_updates_ignored_wait, schedule.procedural_event_wait} :
-// CHECK: simulation.suspend.change {{.*}} {schedule.procedural_event_wait} :
+// CHECK: simulation.process.own_updates %false
+// CHECK-NEXT: simulation.task.call
+// CHECK: simulation.process.own_updates %true
+// CHECK: simulation.suspend.any {{.*}} edges [0, 0] {{.*}} {schedule.own_updates_ignored_wait, schedule.procedural_event_wait} :
 
 !bit = !talos.integral<1, false, false, 0 : 0, bit>
 !int = !talos.integral<32, true, false, 31 : 0, int>

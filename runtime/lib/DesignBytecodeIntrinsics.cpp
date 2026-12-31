@@ -3872,7 +3872,7 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
         task.controls = context->activeControls;
       task.forked = talos_rt_forks_unlocked(context);
       task.originProcess =
-          task.forked ? talos_rt_active_origin_process_unlocked(context) : 0;
+          task.forked ? talos_rt_update_owner_unlocked(context) : 0;
       task.insertionSequence = context->nextProcessInsertionSequence++;
       task.observedEpoch = context->schedulerEpoch;
       for (const auto &[automaticID, count] : retainedAutomaticStates)
@@ -4494,7 +4494,7 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
         update.retainedAutomaticID = objectID;
       }
       update.sequence = order.next(context);
-      update.process = talos_rt_active_origin_process_unlocked(context);
+      update.process = talos_rt_update_owner_unlocked(context);
       update.dueTime = delay > UINT64_MAX - context->schedulerTime
                            ? UINT64_MAX
                            : context->schedulerTime + delay;
@@ -4539,7 +4539,7 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
           status != TALOS_RT_OK)
         return status;
       update.sequence = order.next(context);
-      update.process = talos_rt_active_origin_process_unlocked(context);
+      update.process = talos_rt_update_owner_unlocked(context);
       update.dueTime = delay > UINT64_MAX - context->schedulerTime
                            ? UINT64_MAX
                            : context->schedulerTime + delay;
@@ -5077,6 +5077,13 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
       return status;
     status = sentinel(0, state.state);
     return status == TALOS_RT_OK ? sentinel(1, state.increment) : status;
+  }
+  case TALOS_RT_INTRINSIC_V1_PROCESS_OWN_UPDATES: {
+    auto own = scalar(0);
+    if (!own)
+      return TALOS_RT_INVALID_BYTECODE;
+    talos_rt_v1_process_own_updates(context, *own & 1);
+    return TALOS_RT_OK;
   }
   case TALOS_RT_INTRINSIC_V1_PROCESS_RANDOM_SET: {
     auto logicalProcess = scalar(0);

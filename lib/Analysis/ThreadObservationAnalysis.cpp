@@ -17,13 +17,13 @@ bool observesExecutingThread(Operation *operation) {
   if (isa<sim::SimProcessCurrentOp, sim::SimProcessStatusOp,
           sim::SimProcessControlOp, sim::SimProcessEventPendingOp,
           sim::SimProcessRandomStateOp, sim::SimProcessSetRandomStateOp,
-          schedule::NativeProcessControlOp, sim::SimControlEnterOp,
-          sim::SimControlBoundaryOp, sim::SimControlLeaveOp,
-          sim::SimControlDisableOp, sim::SimControlDisableSelectedOp,
-          sim::SimControlLocalBoundaryOp, sim::SimControlEscapePendingOp,
-          schedule::NativeControlBoundaryOp, sim::SimSpawnOp,
-          schedule::NativeSpawnOp, sim::SimCovergroupClockingSpawnOp>(
-          operation))
+          sim::SimProcessOwnUpdatesOp, schedule::NativeProcessControlOp,
+          sim::SimControlEnterOp, sim::SimControlBoundaryOp,
+          sim::SimControlLeaveOp, sim::SimControlDisableOp,
+          sim::SimControlDisableSelectedOp, sim::SimControlLocalBoundaryOp,
+          sim::SimControlEscapePendingOp, schedule::NativeControlBoundaryOp,
+          sim::SimSpawnOp, schedule::NativeSpawnOp,
+          sim::SimCovergroupClockingSpawnOp>(operation))
     return true;
   if (mayRunForeignDesignCode(operation, /*contextOnly=*/true))
     return true;

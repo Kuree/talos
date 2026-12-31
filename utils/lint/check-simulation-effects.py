@@ -73,7 +73,7 @@ reviewed = {
     "SimMonitorEnabledOp", "SimMonitorRegisterOp",
     "SimNoChangeUpdateOp", "SimObserverBindOp", "SimObserverManagedReadOp",
     "SimObserverReadsBeginOp", "SimObserverReadsDiscardOp", "SimPowerCancelNBAOp",
-    "SimProcessControlOp", "SimProcessCurrentOp",
+    "SimProcessControlOp", "SimProcessCurrentOp", "SimProcessOwnUpdatesOp",
     "SimProcessRandomStateOp", "SimProcessSetRandomStateOp", "SimProcessStatusOp",
     "SimProgramExitOp", "SimProgramOwnedOp", "SimPublicationBatchBeginOp", "SimPublicationBatchEndOp",
     "SimSampledHistoryOp", "SimSchedulerCohortOp", "SimSemaphoreTryGetOp", "SimStochasticQueueOp",

@@ -138,6 +138,8 @@ module {
       %y = simulation.context.storage %ctx[1] : !ref
       cf.br ^body
     ^body:
+      %false = arith.constant false
+      simulation.process.own_updates %false
       simulation.task.call @store(%ctx) arguments 1 to ^wait : !simulation.context
     ^wait:
       simulation.suspend.change %y to ^body : !ref

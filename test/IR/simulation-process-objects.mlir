@@ -22,6 +22,10 @@ module {
       %rng_state, %rng_increment = simulation.process.random_state %current
       // CHECK: simulation.process.set_random_state %[[CURRENT]], %[[RNG_STATE]], %[[RNG_INCREMENT]]
       simulation.process.set_random_state %current, %rng_state, %rng_increment
+      // CHECK: %[[OWN:.*]] = arith.constant false
+      // CHECK: simulation.process.own_updates %[[OWN]]
+      %own = arith.constant false
+      simulation.process.own_updates %own
       // CHECK: simulation.process.control suspend %[[CURRENT]] to ^[[SUSPEND_CONT:bb[0-9]+]](%[[STATUS]] : i32)
       simulation.process.control suspend %current to ^after_suspend(%status : i32)
 

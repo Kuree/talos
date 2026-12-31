@@ -5412,7 +5412,7 @@ static talos_rt_status scheduleManagedNBA(talos_rt_context *context,
       return status;
     }
     update.sequence = order.next(context);
-    update.process = talos_rt_active_origin_process_unlocked(context);
+    update.process = talos_rt_update_owner_unlocked(context);
     update.dueTime = delay > UINT64_MAX - context->schedulerTime
                          ? UINT64_MAX
                          : context->schedulerTime + delay;

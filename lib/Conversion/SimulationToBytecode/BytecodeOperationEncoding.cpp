@@ -746,6 +746,8 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
   if (auto op = dyn_cast<sim::SimProcessRandomStateOp>(operation))
     return emitIntrinsic(plan, kIntrinsicProcessRandomGet, {op.getProcess()},
                          {op.getState(), op.getIncrement()});
+  if (auto op = dyn_cast<sim::SimProcessOwnUpdatesOp>(operation))
+    return emitIntrinsic(plan, kIntrinsicProcessOwnUpdates, {op.getOwn()}, {});
   if (auto op = dyn_cast<sim::SimProcessSetRandomStateOp>(operation))
     return emitIntrinsic(plan, kIntrinsicProcessRandomSet,
                          {op.getProcess(), op.getState(), op.getIncrement()},

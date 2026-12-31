@@ -141,7 +141,6 @@ struct WaitNames {
   void addOverrides(NameSummary::Dispatch &dispatch,
                     llvm::function_ref<void(Operation *)> add);
   void addHiddenCalls(ArrayRef<Operation *> exports);
-  bool taskUpdatesLater(const Plan &control);
   LogicalResult solve(sim::SimDesignOp design);
   void visit(Operation *op, Role role = Role::Read);
   void call(SVCallExpressionOp op);
@@ -1047,71 +1046,6 @@ void WaitNames::addHiddenCalls(ArrayRef<Operation *> exports) {
   }
 }
 
-// Whether a task that the block calls can update a variable that the block
-// reads after the block has suspended: with <= (10.4.2), in a process of its
-// own (9.3.2), in the action of a deferred assertion (16.4.1) or in foreign
-// code. A trigger of an event is no update, so it always starts the block
-// again.
-bool WaitNames::taskUpdatesLater(const Plan &control) {
-  llvm::SetVector<Operation *> reached;
-  for (Operation *callee : callEdges.lookup(control.owner))
-    if (auto fn = dyn_cast<SVSubroutineSymbolOp>(callee);
-        fn && fn.getSubroutineKind() == SVSubroutineKind::Task)
-      reached.insert(callee);
-  if (reached.empty())
-    return true;
-  llvm::DenseSet<uint64_t> reads;
-  for (const SourceName &name : control.names) {
-    if (name.mayWrite() || name.isTrigger() ||
-        control.locals.contains(name.symbol))
-      continue;
-    auto found = name.path ? descriptors.find(name.path) : descriptors.end();
-    if (found != descriptors.end()) {
-      reads.insert(found->second.id);
-      continue;
-    }
-    // The list has no property of an object, only the static ones.
-    auto property = dyn_cast_or_null<SVClassPropertySymbolOp>(name.symbol);
-    if (!property || property.getLifetime() == SVVariableLifetime::Static)
-      return true;
-  }
-  // Only a variable that is no part of an object has a descriptor.
-  auto mayRead = [&](Operation *target) {
-    while (isSelect(target) && !getChildren(target).empty()) {
-      target = getChildren(target).front();
-      if (handle(target))
-        return true;
-    }
-    auto path = target->getAttrOfType<StringAttr>("referenced_path");
-    auto found = path ? descriptors.find(path) : descriptors.end();
-    return found == descriptors.end() || reads.contains(found->second.id);
-  };
-  for (unsigned i = 0; i < reached.size(); ++i) {
-    Operation *unit = reached[i];
-    if (runsForeignCode.contains(unit))
-      return true;
-    auto later = unit->walk([&](Operation *op) {
-      bool found = false;
-      if (auto assign = dyn_cast<SVAssignmentExpressionOp>(op))
-        found = assign.getAssignmentKind() == SVAssignmentKind::Nonblocking &&
-                mayRead(getChildren(op).front());
-      else if (auto block = dyn_cast<SVBlockStatementOp>(op))
-        found = block.getBlockKind() != SVStatementBlockKind::Sequential;
-      else if (auto assertion = dyn_cast<SVImmediateAssertionStatementOp>(op))
-        found = assertion.getIsDeferred();
-      return found ? WalkResult::interrupt() : WalkResult::advance();
-    });
-    if (later.wasInterrupted())
-      return true;
-    for (Operation *callee : callEdges.lookup(unit))
-      reached.insert(callee);
-    for (const auto &edge : overrides)
-      if (edge.second == unit)
-        reached.insert(edge.first);
-  }
-  return false;
-}
-
 void WaitNames::visit(Operation *op, Role role) {
   if (!op || op->getName().getStringRef().starts_with("talos.sv.timing.") ||
       sim::has<sim::metadata::RandomConstraintBlock>(op))
@@ -1414,11 +1348,9 @@ ArrayAttr WaitNames::finish(Plan &control, PreparedCaptures &captures) {
                        /*writes=*/false, /*deferred=*/false, use,
                        spec.requiresSite ? name.sample : nullptr});
   };
-  // A task that a block calls writes in the same process, but not for the
-  // block (9.2.2.2.1), so the wait cannot tell the later updates of the two
-  // apart. Such a block does not wait for what it may write with <= itself.
-  bool callsTask = control.callsTask && control.owner && !control.star;
-  bool dropsTargets = callsTask && taskUpdatesLater(control);
+  // A task that a block calls writes in the same process (9.2.2.2.1).
+  if (control.callsTask && control.owner && !control.star)
+    captures.passesWritableReference.insert(control.owner);
   // The list leaves out each variable that is declared in a function that the
   // block calls (9.2.2.2.1 a). Only a hierarchical name reaches one from here.
   // A function that the block only might call takes nothing out, but may write
@@ -1461,14 +1393,10 @@ ArrayAttr WaitNames::finish(Plan &control, PreparedCaptures &captures) {
           calleeWrites.push_back(&write);
     return false;
   };
-  if (dropsTargets)
-    captures.callsTask.insert(control.owner);
-  else if (callsTask)
-    captures.passesWritableReference.insert(control.owner);
   for (auto &name : control.names) {
     if (name.part.nothing)
       continue;
-    if (name.use == NameUse::PossibleWrite && !(dropsTargets && name.deferred))
+    if (name.use == NameUse::PossibleWrite)
       continue;
     if (name.mayWrite()) {
       entries.push_back({name.symbol, name.source, name.path, name.part,
@@ -1799,7 +1727,7 @@ ArrayAttr WaitNames::finish(Plan &control, PreparedCaptures &captures) {
     analysis::Ranges remaining = analysis::subtract(whole, omitted);
     if (selfWritten && !remaining.empty() && control.owner) {
       captures.passesWritableReference.insert(control.owner);
-      if (selfWrittenDeferred && !dropsTargets)
+      if (selfWrittenDeferred)
         captures.ignoresOwnUpdates.insert(control.owner);
     }
     const auto &spec = sim::waitUseSpec(read.use);
@@ -1877,7 +1805,7 @@ ArrayAttr WaitNames::finish(Plan &control, PreparedCaptures &captures) {
     }
     if (overlapsBlocking || overlapsDeferred)
       captures.passesWritableReference.insert(control.owner);
-    if (overlapsDeferred && !dropsTargets)
+    if (overlapsDeferred)
       captures.ignoresOwnUpdates.insert(control.owner);
   }
   return b.getArrayAttr(result);
@@ -2040,8 +1968,6 @@ ArrayAttr analyzeIsolatedWait(sim::SimFuncOp function) {
   ArrayAttr result = names.finish(*names.plan, captures);
   if (captures.passesWritableReference.contains(function))
     sim::mark<sim::metadata::PassesWritableReference>(function);
-  if (captures.callsTask.contains(function))
-    sim::mark<sim::metadata::CallsTask>(function);
   if (captures.ignoresOwnUpdates.contains(function))
     ::talos::schedule::set<schedule::metadata::ownUpdatesIgnoredWait>(
         function, OpBuilder(function).getUnitAttr());

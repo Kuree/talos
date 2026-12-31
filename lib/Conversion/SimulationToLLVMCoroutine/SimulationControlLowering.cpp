@@ -289,6 +289,30 @@ public:
   }
 };
 
+class ProcessOwnUpdatesConversion final
+    : public OpConversionPattern<sim::SimProcessOwnUpdatesOp> {
+public:
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(sim::SimProcessOwnUpdatesOp operation,
+                  OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (adaptor.getOwn().size() != 1)
+      return failure();
+    Location location = operation.getLoc();
+    Value context = loadCurrentRuntimeContext(rewriter, location);
+    Value own = LLVM::ZExtOp::create(rewriter, location, rewriter.getI32Type(),
+                                     adaptor.getOwn().front());
+    rewriter.replaceOpWithNewOp<LLVM::CallOp>(
+        operation, TypeRange{},
+        getNativeRuntimeCallee(rewriter.getContext(),
+                               NativeRuntimeEntry::ProcessOwnUpdates),
+        ValueRange{context, own});
+    return success();
+  }
+};
+
 class ProcessSetRandomStateConversion final
     : public OpConversionPattern<sim::SimProcessSetRandomStateOp> {
 public:
@@ -1133,6 +1157,7 @@ void populateControlToLLVMConversionPatterns(RewritePatternSet &patterns,
       MonitorFlagConversion<sim::SimMonitorEnabledOp,
                             NativeRuntimeEntry::MonitorEnabled>,
       FileEpochConversion, FileBoundChannelsConversion>(converter, context);
+  patterns.add<ProcessOwnUpdatesConversion>(converter, context);
   patterns.add<OnceConversion<sim::SimStaticOnceOp>>(
       converter, context,
       getNativeRuntimeSymbol(NativeRuntimeEntry::StaticOnce));

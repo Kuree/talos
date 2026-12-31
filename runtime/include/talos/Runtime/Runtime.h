@@ -1418,6 +1418,7 @@ enum {
   TALOS_RT_INTRINSIC_V1_PROCESS_STATUS = UINT32_C(0x0001022d),
   TALOS_RT_INTRINSIC_V1_PROCESS_RANDOM_GET = UINT32_C(0x0001022e),
   TALOS_RT_INTRINSIC_V1_PROCESS_RANDOM_SET = UINT32_C(0x0001022f),
+  TALOS_RT_INTRINSIC_V1_PROCESS_OWN_UPDATES = UINT32_C(0x0001026f),
   // Automatic-state allocation with typed root triples following the initial
   // value: bit offset, allowed managed-kind mask, and root-slot flags.
   TALOS_RT_INTRINSIC_V1_STATE_ALLOC_TYPED = UINT32_C(0x00010230),
@@ -4956,6 +4957,10 @@ talos_rt_status talos_rt_v1_process_status(talos_rt_context *context,
 talos_rt_status talos_rt_v1_process_event_pending(talos_rt_context *context,
                                                   uint64_t logical_process,
                                                   uint32_t *out_pending);
+// Say whether what the active process schedules from now on is its own. An
+// always_comb or always_latch does not write what a task writes that it calls,
+// so such an update wakes the block (IEEE 1800-2023 9.2.2.2.1).
+void talos_rt_v1_process_own_updates(talos_rt_context *context, uint32_t own);
 // Read or restore a process's independent random stream. Context-owned
 // tombstones retain the two state words after FINISHED or KILLED.
 talos_rt_status

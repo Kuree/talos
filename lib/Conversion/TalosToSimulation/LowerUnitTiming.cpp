@@ -3060,6 +3060,50 @@ LogicalResult UnitLowering::bindMemberReads(ArrayAttr paths,
   return success();
 }
 
+// A task runs in the process of the block that calls it, but what it writes is
+// not written in the block (IEEE 1800-2023 9.2.2.2.1). So `wait`, which ignores
+// the updates of its process, must still wake for those of a task, also of one
+// that is an import (35.5).
+void UnitLowering::separateTaskUpdates(Operation *wait) {
+  SmallVector<Operation *> calls;
+  SmallVector<Block *> landings;
+  function.walk([&](Operation *op) {
+    if (isa<sim::SimTaskCallOp, sim::SimClassVirtualTaskCallOp>(op)) {
+      calls.push_back(op);
+      landings.push_back(op->getSuccessor(0));
+    } else if (auto import = dyn_cast<sim::SimDPICallOp>(op)) {
+      if (import.getIsTask())
+        calls.push_back(op);
+    } else if (auto boundary = dyn_cast<sim::SimControlBoundaryOp>(op)) {
+      // A disable in the task can leave a block of the caller (9.6.2).
+      landings.push_back(boundary.getResume());
+    }
+  });
+  if (calls.empty())
+    return;
+  OpBuilder::InsertionGuard guard(builder);
+  auto set = [&](Location location, bool own) {
+    Value value = arith::ConstantIntOp::create(builder, location, own, 1);
+    sim::SimProcessOwnUpdatesOp::create(builder, location, value);
+  };
+  for (Operation *call : calls) {
+    builder.setInsertionPoint(call);
+    set(call->getLoc(), false);
+    if (!call->hasTrait<OpTrait::IsTerminator>()) {
+      builder.setInsertionPointAfter(call);
+      set(call->getLoc(), true);
+    }
+  }
+  // The code of the block goes on at each of these places.
+  llvm::SmallPtrSet<Block *, 8> visited;
+  for (Block *landing : landings) {
+    if (!visited.insert(landing).second)
+      continue;
+    builder.setInsertionPointToStart(landing);
+    set(wait->getLoc(), true);
+  }
+}
+
 // One binding operation per inferred control. The names have already been
 // substituted and filtered in the environment of this procedure.
 LogicalResult UnitLowering::emitInferredWait(Operation *control,
@@ -3072,9 +3116,13 @@ LogicalResult UnitLowering::emitInferredWait(Operation *control,
   // block that nothing uses.
   auto clearMarks = llvm::scope_exit([&] {
     if (!star && !procedural) {
+      if (Operation *wait = current->empty() ? nullptr : &current->back();
+          wait &&
+          ::talos::schedule::has<schedule::metadata::ownUpdatesIgnoredWait>(
+              wait))
+        separateTaskUpdates(wait);
       ::talos::schedule::remove<schedule::metadata::ownUpdatesIgnoredWait>(
           function);
-      sim::remove<sim::metadata::CallsTask>(function);
       sim::remove<sim::metadata::PassesWritableReference>(function);
     }
   });
@@ -3423,14 +3471,13 @@ LogicalResult UnitLowering::emitInferredWait(Operation *control,
       Operation *suspend = current->getTerminator();
       if (reports || !events.empty())
         sim::mark<sim::metadata::ReportsManagedReads>(suspend);
-      bool callsTask = sim::has<sim::metadata::CallsTask>(function);
-      if (!star && !procedural && !callsTask &&
+      if (!star && !procedural &&
           (managed ||
            ::talos::schedule::has<schedule::metadata::ownUpdatesIgnoredWait>(
                function)))
         ::talos::schedule::set<schedule::metadata::ownUpdatesIgnoredWait>(
             suspend, builder.getUnitAttr());
-      if (star || callsSubroutine || callsTask ||
+      if (star || callsSubroutine ||
           sim::has<sim::metadata::PassesWritableReference>(function))
         ::talos::schedule::set<schedule::metadata::proceduralEventWait>(
             suspend, builder.getUnitAttr());

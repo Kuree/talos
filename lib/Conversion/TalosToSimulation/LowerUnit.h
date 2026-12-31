@@ -1660,6 +1660,7 @@ private:
     VariableRead read;
     sim::StorageView view;
   };
+  void separateTaskUpdates(::mlir::Operation *wait);
   ::mlir::LogicalResult emitInferredWait(::mlir::Operation *control,
                                          ::mlir::Block *continuation,
                                          ::mlir::Value releaseEpoch = {},

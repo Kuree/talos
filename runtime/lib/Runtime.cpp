@@ -2,6 +2,7 @@
 //------------===//
 
 #include "OwnerRevocation.h"
+#include "ProcessObservers.h"
 #include "RuntimeInternal.h"
 #include "SlotConvergence.h"
 #include "VPIGateDelays.h"
@@ -684,6 +685,28 @@ talos_rt_v1_control_bind_assertion_epoch(talos_rt_context *context,
     scope->second.proceduralAssertionEpoch = handle;
     return TALOS_RT_OK;
   });
+}
+
+extern "C" void talos_rt_v1_process_own_updates(talos_rt_context *context,
+                                                uint32_t own) {
+  if (!context)
+    return;
+  std::lock_guard<TalosContextMutex> lock(context->mutex);
+  // An always_comb is a top-level procedure, so its own origin is 0.
+  const uint64_t origin = own ? 0 : kNoUpdateOwner;
+  if (context->activeOriginProcess == origin)
+    return;
+  context->activeOriginProcess = origin;
+  // Another process can run before this one leaves the task.
+  const uint64_t logical = context->activeLogicalProcessToken;
+  if ((logical & TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG) != 0) {
+    if (ScheduledProcess *process = findScheduledProcess(
+            context, logical & ~TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG))
+      process->originProcess = origin;
+  } else if (ScheduledDesignTask *task = context->activeDesignTask;
+             task && task->id == logical) {
+    task->originProcess = origin;
+  }
 }
 
 extern "C" talos_rt_status talos_rt_v1_control_enter(talos_rt_context *context,

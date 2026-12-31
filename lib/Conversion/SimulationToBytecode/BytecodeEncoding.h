@@ -94,6 +94,8 @@ constexpr uint32_t kIntrinsicProcessStatus =
     TALOS_RT_INTRINSIC_V1_PROCESS_STATUS;
 constexpr uint32_t kIntrinsicProcessRandomGet =
     TALOS_RT_INTRINSIC_V1_PROCESS_RANDOM_GET;
+constexpr uint32_t kIntrinsicProcessOwnUpdates =
+    TALOS_RT_INTRINSIC_V1_PROCESS_OWN_UPDATES;
 constexpr uint32_t kIntrinsicProcessRandomSet =
     TALOS_RT_INTRINSIC_V1_PROCESS_RANDOM_SET;
 constexpr uint32_t kIntrinsicNBA = TALOS_RT_INTRINSIC_V1_NBA;
