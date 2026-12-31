@@ -17,9 +17,11 @@
 
 #include "talos/Analysis/SourcePurityAnalysis.h"
 #include "talos/Dialect/Simulation/ClockedSample.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/IntEqClasses.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
@@ -42,11 +44,58 @@ static SymbolRefAttr getReferencedVariable(Operation *op) {
 }
 
 static std::optional<StringRef> getVariablePath(Operation *op) {
-  if (auto named = dyn_cast<semantic::SVNamedValueExpressionOp>(op))
-    return named.getReferencedPath();
-  if (auto named = dyn_cast<semantic::SVHierarchicalValueExpressionOp>(op))
-    return named.getReferencedPath();
-  return std::nullopt;
+  if (auto connection = dyn_cast<semantic::SVPortConnectionOp>(op))
+    return connection.getInternalPath();
+  return getStaticNamedPath(op);
+}
+
+/// Bits of a variable, counted in its storage.
+struct StoragePart {
+  uint64_t id, offset, width;
+  /// Whether these are the exact bits, or the smallest known part with them.
+  bool exact;
+
+  uint64_t end() const {
+    return width > UINT64_MAX - offset ? UINT64_MAX : offset + width;
+  }
+  bool overlaps(const StoragePart &other) const {
+    return id == other.id && offset < other.end() && other.offset < end();
+  }
+};
+
+/// The part of a variable that `name` and the selects around it below `end`
+/// denote. Two names of the same storage, also through ref ports (23.3.3.2),
+/// give parts of the same variable.
+static std::optional<StoragePart>
+getStoragePart(Operation *name, Operation *end,
+               const llvm::StringMap<DescriptorInfo> &descriptors) {
+  std::optional<StringRef> path = getVariablePath(name);
+  auto found = path ? descriptors.find(*path) : descriptors.end();
+  if (found == descriptors.end() ||
+      found->second.kind != DescriptorInfo::Kind::Storage)
+    return std::nullopt;
+  const DescriptorInfo &variable = found->second;
+  auto width = sim::getElementStorageSpan(variable.type);
+  StoragePart part{variable.id, variable.viewOffset, width.value_or(UINT64_MAX),
+                   width.has_value()};
+  for (Operation *selected = name; selected != end;) {
+    Operation *select = selected->getParentOp();
+    if (!isa<semantic::SVMemberAccessExpressionOp,
+             semantic::SVElementSelectExpressionOp,
+             semantic::SVRangeSelectExpressionOp>(select))
+      break;
+    // An index is read, not driven.
+    if (getChildren(select).front() != selected)
+      return std::nullopt;
+    auto window = getStaticSelectWindow(select);
+    part.exact &= window.has_value();
+    if (!part.exact)
+      break;
+    part.offset += window->first;
+    part.width = window->second;
+    selected = select;
+  }
+  return part;
 }
 
 } // namespace
@@ -97,105 +146,58 @@ uint64_t DesignPreparation::declareInternalStorage(std::string path,
 }
 
 void DesignPreparation::prepareReleases() {
-  Type i64 = builder.getI64Type();
-  auto declareStorage = [&](std::string path, StringRef label,
-                            Operation *source) {
-    return declareInternalStorage(std::move(path), label, i64, source);
+  auto declareCounter = [&](Operation *name, StringRef suffix,
+                            StringRef label) -> int64_t {
+    return declareInternalStorage((*getVariablePath(name) + suffix).str(),
+                                  label, builder.getI64Type(), name);
   };
-  auto addEpoch = [&](Operation *op, uint64_t epoch) {
-    SmallVector<int64_t> epochs;
-    if (auto earlier = sim::get<sim::metadata::ReleaseEpochStorage>(op))
-      llvm::append_range(epochs, earlier.asArrayRef());
-    if (!llvm::is_contained(epochs, static_cast<int64_t>(epoch)))
-      epochs.push_back(epoch);
+  auto setEpoch = [&](Operation *op, int64_t epoch) {
     sim::set<sim::metadata::ReleaseEpochStorage>(
-        op, builder.getDenseI64ArrayAttr(epochs));
+        op, builder.getI64IntegerAttr(epoch));
   };
 
-  struct ReleasedVariable {
-    // The operand of each release that names the variable.
-    SmallVector<Operation *> releases;
-    // The epochs that a release advances.
-    SmallVector<uint64_t> epochs;
-    // Names which set or clear the active procedural assignment.
-    SmallVector<Operation *> assigns;
-    bool repeatAssign = false;
-    // Holds the epoch of the procedural assign that is active, or 0.
-    std::optional<uint64_t> owner;
-    // The offset and width of each part that is evaluated without a delay.
-    SmallVector<int64_t> reevaluatedBits;
+  // A name in an assignment target, a deassign or a release.
+  struct Target {
+    Operation *name;
+    StoragePart part;
   };
-  llvm::MapVector<uint64_t, ReleasedVariable> released;
-  auto findReleased = [&](StringRef path,
-                          bool create = false) -> ReleasedVariable * {
-    auto storage = descriptors.find(path);
-    if (storage == descriptors.end() ||
-        storage->second.kind != DescriptorInfo::Kind::Storage)
-      return nullptr;
-    // A VPI release can reach any variable.
-    uint64_t id = storage->second.id;
-    if (create || enableVPITimingWrites)
-      return &released[id];
-    auto found = released.find(id);
-    return found == released.end() ? nullptr : &found->second;
+  // Assignments that a release has evaluated again.
+  struct Driver {
+    StoragePart part;
+    int64_t epoch;
+    bool immediate;
+    int64_t owner = -1;
+  };
+  llvm::MapVector<uint64_t, SmallVector<Target, 1>> releases;
+  llvm::DenseMap<uint64_t, SmallVector<Driver, 1>> drivers;
+  auto collectTargets = [&](Operation *target, SmallVector<Target> &targets) {
+    target->walk([&](Operation *name) {
+      auto part = getStoragePart(name, target, descriptors);
+      // A VPI release can reach any variable.
+      if (part && (enableVPITimingWrites || releases.contains(part->id)))
+        targets.push_back({name, *part});
+    });
   };
   semanticRoot.walk([&](semantic::SVProceduralDeassignStatementOp release) {
     if (release.getIsRelease())
-      release.walk([&](Operation *value) {
-        if (auto path = getVariablePath(value))
-          if (auto *variable = findReleased(*path, /*create=*/true))
-            variable->releases.push_back(value);
+      release.walk([&](Operation *name) {
+        if (auto part = getStoragePart(name, release, descriptors))
+          releases[part->id].push_back({name, *part});
       });
   });
-  if (released.empty() && !enableVPITimingWrites)
+  if (releases.empty() && !enableVPITimingWrites)
     return;
 
-  // `bits` is empty for a part whose place is not known here.
-  using BitWindow = std::optional<std::pair<uint64_t, uint64_t>>;
-  auto addDriver = [&](StringRef path, Operation *driver, bool delayed,
-                       BitWindow bits) {
-    ReleasedVariable *variable = findReleased(path);
-    if (!variable)
+  auto addDriver = [&](Operation *driver, ArrayRef<Target> targets,
+                       bool delayed) {
+    if (targets.empty())
       return;
-    if (variable->epochs.empty())
-      variable->epochs.push_back(declareStorage(
-          (path + ".$release_epoch").str(), "__talos_release_epoch", driver));
-    addEpoch(driver, variable->epochs.front());
-    if (!delayed && bits)
-      variable->reevaluatedBits.append({static_cast<int64_t>(bits->first),
-                                        static_cast<int64_t>(bits->second)});
-  };
-  auto getWholeVariable = [&](StringRef path) -> BitWindow {
-    auto variable = descriptors.find(path);
-    if (variable == descriptors.end())
-      return std::nullopt;
-    auto width = sim::getElementStorageSpan(variable->second.type);
-    return width ? BitWindow({0, *width}) : std::nullopt;
-  };
-  // Visits each variable that the assignment target `target` names.
-  auto addTargets = [&](Operation *target, Operation *driver, bool delayed) {
-    target->walk([&](Operation *value) {
-      std::optional<StringRef> path = getVariablePath(value);
-      if (!path)
-        return;
-      BitWindow bits = getWholeVariable(*path);
-      for (Operation *selected = value; selected != target;) {
-        Operation *select = selected->getParentOp();
-        if (!isa<semantic::SVMemberAccessExpressionOp,
-                 semantic::SVElementSelectExpressionOp,
-                 semantic::SVRangeSelectExpressionOp>(select))
-          break;
-        // An index is read, not driven.
-        if (getChildren(select).front() != selected)
-          return;
-        BitWindow window = getStaticSelectWindow(select);
-        bits = bits && window
-                   ? BitWindow({bits->first + window->first, window->second})
-                   : std::nullopt;
-        selected = select;
-      }
-      addDriver(*path, driver, delayed, bits);
-    });
+    int64_t epoch = declareCounter(targets.front().name, ".$release_epoch",
+                                   "__talos_release_epoch");
+    setEpoch(driver, epoch);
+    for (const Target &target : targets)
+      drivers[target.part.id].push_back(
+          {target.part, epoch, !delayed && target.part.exact});
   };
 
   // The driver already waits for its variable and net operands, including
@@ -252,9 +254,12 @@ void DesignPreparation::prepareReleases() {
                                 [](int64_t delay) { return delay != 0; }));
     driver.walk([&](semantic::SVAssignmentExpressionOp assignment) {
       SmallVector<Operation *> sides = getChildren(assignment);
-      if (assignment->getParentOp() == driver && sides.size() == 2 &&
-          needsEvaluation(sides[1]))
-        addTargets(sides[0], assignment, delayed);
+      if (assignment->getParentOp() != driver || sides.size() != 2 ||
+          !needsEvaluation(sides[1]))
+        return;
+      SmallVector<Target> targets;
+      collectTargets(sides[0], targets);
+      addDriver(assignment, targets, delayed);
     });
   });
   for (semantic::SVPortConnectionOp connection : portAliases.connections) {
@@ -270,80 +275,96 @@ void DesignPreparation::prepareReleases() {
           return needsEvaluation(&expression);
         }))
       continue;
+    SmallVector<Target> targets;
     if (!target.empty() && !target.front().empty()) {
       for (Operation &expression : target.front())
-        addTargets(&expression, connection, /*delayed=*/false);
-    } else if (auto path = connection.getInternalPath(); path && input) {
-      addDriver(*path, connection, /*delayed=*/false, getWholeVariable(*path));
+        collectTargets(&expression, targets);
+    } else if (input) {
+      auto part = getStoragePart(connection, connection, descriptors);
+      if (part && (enableVPITimingWrites || releases.contains(part->id)))
+        targets.push_back({connection, *part});
     }
+    addDriver(connection, targets, /*delayed=*/false);
   }
 
   // Of the procedural assigns of a variable, only the active one may run again
-  // (10.6.1). Each has its own epoch, and the variable's owner storage tells
-  // which one a release advances.
-  semanticRoot.walk([&](semantic::SVProceduralAssignStatementOp assign) {
-    SmallVector<Operation *> children = getChildren(assign);
-    if (assign.getIsForce() || children.size() != 1 ||
-        !isa<semantic::SVAssignmentExpressionOp>(children.front()))
-      return;
-    SmallVector<Operation *> sides = getChildren(children.front());
-    if (sides.size() != 2)
-      return;
-    const bool evaluatedAgain = needsEvaluation(sides[1]);
-    std::optional<uint64_t> epoch;
-    sides[0]->walk([&](Operation *value) {
-      std::optional<StringRef> path = getVariablePath(value);
-      ReleasedVariable *variable = path ? findReleased(*path) : nullptr;
-      if (!variable)
-        return;
-      variable->assigns.push_back(value);
-      if (!evaluatedAgain)
-        return;
-      variable->repeatAssign = true;
-      if (!epoch) {
-        epoch = declareStorage((*path + ".$release_epoch").str(),
-                               "__talos_release_epoch", assign);
-        addEpoch(assign, *epoch);
-      }
-      variable->epochs.push_back(*epoch);
-    });
-  });
-  semanticRoot.walk([&](semantic::SVProceduralDeassignStatementOp deassign) {
-    if (!deassign.getIsRelease())
-      deassign.walk([&](Operation *value) {
-        if (std::optional<StringRef> path = getVariablePath(value))
-          if (auto *variable = findReleased(*path))
-            variable->assigns.push_back(value);
-      });
-  });
-
-  auto describeRelease = [&](Operation *op, const ReleasedVariable &variable) {
-    for (uint64_t epoch : variable.epochs)
-      addEpoch(op, epoch);
-    if (variable.owner)
-      sim::set<sim::metadata::ReleaseOwnerStorage>(
-          op, builder.getI64IntegerAttr(*variable.owner));
-    if (!variable.reevaluatedBits.empty())
-      sim::set<sim::metadata::ReleaseReevaluatedBits>(
-          op, builder.getDenseI64ArrayAttr(variable.reevaluatedBits));
+  // (10.6.1). Names of overlapping parts share the storage that tells which
+  // one is active.
+  struct Assigned {
+    Target target;
+    std::optional<int64_t> epoch;
   };
-  for (auto &[id, variable] : released) {
-    if (variable.repeatAssign) {
-      Operation *first = variable.assigns.front();
-      variable.owner =
-          declareStorage((*getVariablePath(first) + ".$release_owner").str(),
-                         "__talos_release_owner", first);
-      for (Operation *name : variable.assigns)
-        sim::set<sim::metadata::ReleaseOwnerStorage>(
-            name, builder.getI64IntegerAttr(*variable.owner));
+  llvm::MapVector<uint64_t, SmallVector<Assigned, 1>> assigned;
+  semanticRoot.walk([&](Operation *op) {
+    SmallVector<Target> targets;
+    std::optional<int64_t> epoch;
+    if (auto assign = dyn_cast<semantic::SVProceduralAssignStatementOp>(op)) {
+      SmallVector<Operation *> children = getChildren(assign);
+      if (assign.getIsForce() || children.size() != 1 ||
+          !isa<semantic::SVAssignmentExpressionOp>(children.front()))
+        return;
+      SmallVector<Operation *> sides = getChildren(children.front());
+      if (sides.size() != 2)
+        return;
+      collectTargets(sides[0], targets);
+      if (!targets.empty() && needsEvaluation(sides[1])) {
+        epoch = declareCounter(targets.front().name, ".$release_epoch",
+                               "__talos_release_epoch");
+        setEpoch(assign, *epoch);
+      }
+    } else if (auto deassign =
+                   dyn_cast<semantic::SVProceduralDeassignStatementOp>(op);
+               deassign && !deassign.getIsRelease()) {
+      collectTargets(deassign, targets);
     }
-    for (Operation *release : variable.releases)
-      describeRelease(release, variable);
+    for (const Target &target : targets)
+      assigned[target.part.id].push_back({target, epoch});
+  });
+  for (auto &[id, names] : assigned) {
+    llvm::IntEqClasses groups(names.size());
+    for (unsigned i = 0; i != names.size(); ++i)
+      for (unsigned j = 0; j != i; ++j)
+        if (names[i].target.part.overlaps(names[j].target.part))
+          groups.join(i, j);
+    groups.compress();
+    SmallVector<int64_t> owners(groups.getNumClasses(), -1);
+    for (auto [index, assign] : llvm::enumerate(names))
+      if (int64_t &owner = owners[groups[index]]; assign.epoch && owner < 0)
+        owner = declareCounter(assign.target.name, ".$release_owner",
+                               "__talos_release_owner");
+    for (auto [index, assign] : llvm::enumerate(names)) {
+      int64_t owner = owners[groups[index]];
+      if (owner < 0)
+        continue;
+      sim::set<sim::metadata::ReleaseOwnerStorage>(
+          assign.target.name, builder.getI64IntegerAttr(owner));
+      if (assign.epoch)
+        drivers[id].push_back(
+            {assign.target.part, *assign.epoch, /*immediate=*/true, owner});
+    }
   }
+
+  auto describeRelease = [&](Operation *op, const StoragePart &released) {
+    SmallVector<int64_t> parts;
+    for (const Driver &driver : drivers.lookup(released.id)) {
+      if (!released.overlaps(driver.part))
+        continue;
+      uint64_t low = std::max(released.offset, driver.part.offset);
+      uint64_t high = std::min(released.end(), driver.part.end());
+      parts.append({static_cast<int64_t>(low - released.offset),
+                    high == UINT64_MAX ? 0 : static_cast<int64_t>(high - low),
+                    driver.epoch, driver.owner, driver.immediate});
+    }
+    if (!parts.empty())
+      sim::set<sim::metadata::ReleasedParts>(
+          op, builder.getDenseI64ArrayAttr(parts));
+  };
+  for (auto &[id, targets] : releases)
+    for (const Target &target : targets)
+      describeRelease(target.name, target.part);
   if (enableVPITimingWrites)
     for (auto storage : design.getOps<sim::SimStorageDeclOp>())
-      if (auto found = released.find(storage.getId()); found != released.end())
-        describeRelease(storage, found->second);
+      describeRelease(storage, {storage.getId(), 0, UINT64_MAX, true});
 }
 
 // The part of an unpacked variable that this read can inspect. A dynamic
@@ -393,6 +414,19 @@ static bool isConstantTrueExpression(Operation *expression) {
     return !spelling->getAsDouble(value) && value != 0.0;
   }
   return false;
+}
+
+bool DesignPreparation::hasDeclaredValue(Operation *symbol) {
+  auto variable = dyn_cast<semantic::SVVariableSymbolOp>(symbol);
+  auto property = dyn_cast<semantic::SVClassPropertySymbolOp>(symbol);
+  if ((!variable ||
+       variable.getLifetime() != semantic::SVVariableLifetime::Static) &&
+      (!property ||
+       property.getLifetime() != semantic::SVVariableLifetime::Static))
+    return false;
+  // The declaration of a ref port is the one of its actual.
+  return !getChildren(symbol).empty() ||
+         portAliases.refViews.count(getHierarchyName(symbol));
 }
 
 void DesignPreparation::markRepeatableCalls() {
@@ -531,7 +565,10 @@ void DesignPreparation::markRepeatableCalls() {
                    : nullptr;
       },
       caseCannotReport);
-  MLIRContext *context = builder.getContext();
+  sim::forEachDesignOp(module, [&](sim::SimStorageDeclOp storage) {
+    if (!mayWrite(storage.getId()))
+      sim::mark<sim::metadata::NeverWritten>(storage);
+  });
 
   for (auto history : histories) {
     StringRef name = history.getCalleeName();
@@ -558,139 +595,102 @@ void DesignPreparation::markRepeatableCalls() {
              isGlobalSampledFunction(outer.getCalleeName())))
           return;
       }
-      const auto *summary = purity.getCallee(call);
-      SmallVector<analysis::SourcePurityAnalysis::Read> reads;
-      if (summary) {
-        llvm::append_range(reads, summary->externalReads);
-      } else {
-        // A call that cannot be repeated can still run once per tick.
-        // Collect the reads of its callees too (16.9.3).
-        llvm::SmallSetVector<Operation *, 8> functions;
-        if (auto *fn = preparedUnits.resolveDirectCallee(call, semanticSymbols))
-          functions.insert(fn);
-        for (size_t i = 0; i < functions.size(); ++i) {
-          Operation *fn = functions[i];
-          fn->walk([&](Operation *op) {
-            if (auto nested = dyn_cast<semantic::SVCallExpressionOp>(op)) {
-              if (!nested.getIsSystemCall() && !nested.getIsBuiltinMethod())
-                if (auto *callee = preparedUnits.resolveDirectCallee(
-                        nested, semanticSymbols))
-                  functions.insert(callee);
-              return;
-            }
-            auto symbol = op->getAttrOfType<SymbolRefAttr>("referenced_symbol");
-            if (!symbol)
-              return;
-            auto *decl = semanticSymbols.lookup(symbol.getLeafReference());
-            if (!isa_and_nonnull<semantic::SVVariableSymbolOp,
-                                 semantic::SVNetSymbolOp,
-                                 semantic::SVClassPropertySymbolOp>(decl) ||
-                fn->isProperAncestor(decl))
-              return;
-            auto property = dyn_cast<semantic::SVClassPropertySymbolOp>(decl);
-            if ((property && property.getLifetime() !=
-                                 semantic::SVVariableLifetime::Static) ||
-                preparedCaptures.reads(fn, getHierarchyName(decl)))
-              reads.push_back({op, decl});
-          });
-        }
+      sim::mark<sim::metadata::HistoryCall>(call);
+      // A call that only depends on what it reads can also be evaluated on the
+      // values of an earlier tick, if all of them can be kept.
+      auto refuse = [&](StringRef name) {
+        sim::set<sim::metadata::SampledExternalReads>(
+            call,
+            builder.getArrayAttr(builder.getDictionaryAttr(
+                builder.getNamedAttr("name", builder.getStringAttr(name)))));
+      };
+      Operation *objectRead = nullptr;
+      const auto *summary = purity.getCallee(call, &objectRead);
+      if (!summary) {
+        if (objectRead)
+          refuse(getHierarchyName(objectRead));
+        return;
       }
-      bool repeatable = summary != nullptr;
-      SmallVector<Attribute, 4> writableEntries;
-      // A read of an array also supplies all reads below it. Charge the
-      // budget only after merging both orders of overlapping reads.
-      struct Projection {
-        Operation *decl;
+      struct Part {
         Type type;
         SmallVector<int64_t> indices;
+        bool declared;
       };
-      llvm::MapVector<std::pair<uint64_t, unsigned>, SmallVector<Projection, 2>>
-          projections;
-      for (auto [reference, decl] : reads) {
+      struct Root {
+        StringRef name;
+        Type type;
+        SmallVector<Part, 2> parts;
+      };
+      llvm::MapVector<std::pair<uint64_t, unsigned>, Root> roots;
+      for (auto [reference, decl] : summary->externalReads) {
         StringRef path = getHierarchyName(decl);
-        auto unsupported = [&] {
-          // Report the read once, before the tick evaluator and the
-          // default-value expression each get a copy of this call.
-          emitError(getSemanticLocation(reference))
-              << "cannot sample '" << path << "'";
-          invalid = true;
-        };
         auto found = descriptors.find(path);
-        if (found == descriptors.end())
-          return unsupported();
+        if (found == descriptors.end() ||
+            (found->second.kind != DescriptorInfo::Kind::Storage &&
+             found->second.kind != DescriptorInfo::Kind::Net))
+          return refuse(path);
         const DescriptorInfo &desc = found->second;
         bool isNet = desc.kind == DescriptorInfo::Kind::Net;
-        if (!isNet && !isWholeStorage(desc))
-          return unsupported();
-        // An unwritten variable still has its declaration value at every
-        // tick. An unwritten net may have a different time-zero default.
         if (!isNet && !mayWrite(desc.id))
           continue;
-        Type type = desc.type;
-        auto indices = selectSample(reference, type);
-        if (!sim::getSampledValueWidth(type))
-          return unsupported();
-        auto &parts = projections[{desc.id, isNet}];
-        ArrayRef<int64_t> pathIndices(indices);
-        if (llvm::any_of(parts, [&](const Projection &part) {
-              return pathIndices.take_front(part.indices.size()) ==
-                     ArrayRef<int64_t>(part.indices);
+        Part part{desc.type, SmallVector<int64_t>(desc.viewIndices),
+                  !isNet && hasDeclaredValue(decl)};
+        if (desc.packedViewOffset || (isNet && desc.viewOffset)) {
+          // Keep the whole vector that a ref port or a net names a part of.
+          part.type = desc.rootType;
+          for (int64_t index : part.indices)
+            part.type = sim::getAggregateElementType(part.type, index);
+        } else {
+          llvm::append_range(part.indices, selectSample(reference, part.type));
+        }
+        if (!sim::getSampledValueWidth(part.type))
+          return refuse(path);
+        Root &root = roots[{desc.id, isNet}];
+        root.name = path;
+        root.type = desc.rootType ? desc.rootType : desc.type;
+        // A read of an array also supplies all reads below it. Charge the
+        // budget only after merging both orders of overlapping reads.
+        auto covers = [](const Part &outer, const Part &inner) {
+          return ArrayRef<int64_t>(inner.indices)
+                     .take_front(outer.indices.size()) ==
+                 ArrayRef<int64_t>(outer.indices);
+        };
+        if (llvm::any_of(root.parts, [&](const Part &known) {
+              return covers(known, part);
             }))
           continue;
-        llvm::erase_if(parts, [&](const Projection &part) {
-          return ArrayRef<int64_t>(part.indices).take_front(indices.size()) ==
-                 pathIndices;
-        });
-        parts.push_back({decl, type, std::move(indices)});
+        llvm::erase_if(root.parts,
+                       [&](const Part &known) { return covers(part, known); });
+        root.parts.push_back(std::move(part));
       }
-      for (auto &[key, parts] : projections) {
+      SmallVector<Attribute, 4> entries;
+      for (auto &[key, root] : roots) {
         unsigned remaining = 64;
-        for (auto &[decl, type, indices] : parts) {
+        for (Part &part : root.parts) {
           bool managed = false;
-          if (!sim::countClockedSampleLeaves(type, remaining, &managed))
-            repeatable = false;
-          StringRef path = getHierarchyName(decl);
-          const auto &desc = descriptors.find(path)->second;
-          bool isNet = key.second;
-          SmallVector<NamedAttribute, 7> fields;
-          fields.push_back(
-              builder.getNamedAttr("name", builder.getStringAttr(path)));
-          if (!indices.empty()) {
+          if (!sim::countClockedSampleLeaves(part.type, remaining, &managed))
+            return refuse(root.name);
+          SmallVector<NamedAttribute, 7> fields{
+              builder.getNamedAttr("name", builder.getStringAttr(root.name)),
+              builder.getNamedAttr("id", builder.getI64IntegerAttr(key.first)),
+              builder.getNamedAttr("is_net", builder.getBoolAttr(key.second)),
+              builder.getNamedAttr("type", TypeAttr::get(part.type))};
+          if (!part.indices.empty()) {
             fields.push_back(
-                builder.getNamedAttr("root_type", TypeAttr::get(desc.type)));
+                builder.getNamedAttr("root_type", TypeAttr::get(root.type)));
             fields.push_back(builder.getNamedAttr(
-                "indices", builder.getDenseI64ArrayAttr(indices)));
+                "indices", builder.getDenseI64ArrayAttr(part.indices)));
           }
-          fields.push_back(
-              builder.getNamedAttr("id", builder.getI64IntegerAttr(desc.id)));
-          fields.push_back(
-              builder.getNamedAttr("is_net", builder.getBoolAttr(isNet)));
-          fields.push_back(builder.getNamedAttr("type", TypeAttr::get(type)));
-          if (!isNet) {
-            if (auto snap = sampleDefaultSnapshots.find(decl);
-                snap != sampleDefaultSnapshots.end()) {
-              fields.push_back(builder.getNamedAttr(
-                  "default_snapshot", builder.getI64IntegerAttr(snap->second)));
-            } else {
-              SmallVector<Operation *> init = getChildren(decl);
-              if (init.size() == 1) {
-                if (auto spelling = getConstantSpelling(init.front()))
-                  fields.push_back(builder.getNamedAttr(
-                      "default_constant", builder.getStringAttr(*spelling)));
-                else
-                  fields.push_back(builder.getNamedAttr("default_dynamic",
-                                                        builder.getUnitAttr()));
-              }
-            }
-          }
-          writableEntries.push_back(DictionaryAttr::get(context, fields));
+          if (part.declared)
+            fields.push_back(
+                builder.getNamedAttr("declared", builder.getUnitAttr()));
+          entries.push_back(builder.getDictionaryAttr(fields));
         }
       }
-      if (repeatable)
-        sim::mark<sim::metadata::RepeatableCall>(call);
-      if (!writableEntries.empty())
+      sim::mark<sim::metadata::RepeatableCall>(call);
+      if (!entries.empty())
         sim::set<sim::metadata::SampledExternalReads>(
-            call, builder.getArrayAttr(writableEntries));
+            call, builder.getArrayAttr(entries));
     });
 
     // Mark $past gates that are provably always true (or unwritten in SV).

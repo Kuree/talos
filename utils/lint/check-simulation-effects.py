@@ -41,7 +41,7 @@ reviewed = {
     "SimPassSwitchControlDelayedOp", "SimPassSwitchControlOp", "SimPowerNBAOp",
     "SimPowerNBAViewOp", "SimProcessEventPendingOp", "SimRefCopyOp", "SimRefLoadOp",
     "SimRefStoreOp", "SimRefStoreProceduralPathOp",
-    "SimReleaseOverrideOp", "SimSampledReadOp", "SimContainerNotifyOwnerOp",
+    "SimReleaseOverrideOp", "SimSampledDefaultOp", "SimSampledReadOp", "SimContainerNotifyOwnerOp",
     "SimTimeStepNotifyOp",
     # Subscriptions, queued updates and event-time callbacks.
     "SimCovergroupClockEventRegisterOp",

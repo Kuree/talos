@@ -192,7 +192,8 @@ std::optional<unsigned> getSampledValueWidth(Type type) {
   // are stored as 64-bit managed handles. At Preponed the runtime roots every
   // sampled handle and snapshots each sampled container value (16.5.1).
   if (isa<StringType, ClassHandleType, QueueType, DynamicArrayType,
-          AssocArrayType, MailboxType, SemaphoreType>(type))
+          AssocArrayType, MailboxType, SemaphoreType, VirtualInterfaceType>(
+          type))
     return 64;
   if (auto array = dyn_cast<UnpackedArrayType>(type)) {
     if (!getSampledValueWidth(array.getElementType()))

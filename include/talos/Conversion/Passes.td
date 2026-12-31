@@ -135,6 +135,26 @@ def TalosSimMergeUnitOutlinesPass
   let summary = "Insert worker-owned outlines around their original code units";
 }
 
+def TalosSimMaterializeSampledCallsPass
+    : Pass<"talos-sim-materialize-sampled-calls",
+           "talos::sim::SimDesignOp"> {
+  let summary = "Give functions the sampled values that $past needs";
+  let description = [{
+    A function that a sampled value function other than $sampled calls reads the
+    sampled values of the variables, nets and properties outside of it (IEEE
+    1800-2023 16.5.1, 16.9.3). Each marked call gets a copy of the function that
+    reads the values from the Preponed region, from the declarations, or from
+    arguments that hold the values at an earlier tick. Reads of declared values
+    are resolved here as well. The initial value of a variable is kept only if
+    something reads it.
+  }];
+  let dependentDialects = [
+    "talos::sim::TalosSimulationDialect",
+    "mlir::arith::ArithDialect",
+    "mlir::cf::ControlFlowDialect"
+  ];
+}
+
 def TalosSimMaterializeClockedSamplesPass
     : Pass<"talos-sim-materialize-clocked-samples",
            "talos::sim::SimDesignOp"> {

@@ -2,6 +2,7 @@
 
 #include "LowerUnit.h"
 #include "PrepareTopology.h"
+#include "SampledCalls.h"
 #include "talos/Analysis/NativeStorageLayout.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
@@ -218,22 +219,13 @@ FailureOr<Value> UnitLowering::emitPreponedSampleRead(OpBuilder &builder,
   bool net = isa<sim::NetType>(source.getType());
   if (sim::getSampledValueWidth(type)) {
     Value sampled =
-        sim::SimSampledReadOp::create(builder, location, type, context, source);
+        net && samplingFunctionOperand
+            ? createSampledNetRead(builder, location, context, source, type)
+            : Value(sim::SimSampledReadOp::create(builder, location, type,
+                                                  context, source));
+    if (!sampled)
+      return failure();
     markInsensitive(sampled.getDefiningOp());
-    // At time zero a net has the sampled default of its data type (16.5.1),
-    // even though the resolved value before its first drive can be Z.
-    if (net && samplingFunctionOperand && sim::containsFourStateLeaf(type)) {
-      Value initial = createDefaultValue(builder, location, type);
-      if (!initial)
-        return failure();
-      Value now = sim::SimTimeNowOp::create(builder, location,
-                                            builder.getI64Type(), context);
-      Value zero = arith::ConstantIntOp::create(builder, location, 0, 64);
-      Value first = arith::CmpIOp::create(builder, location,
-                                          arith::CmpIPredicate::eq, now, zero);
-      return arith::SelectOp::create(builder, location, first, initial, sampled)
-          .getResult();
-    }
     return sampled;
   }
   return emitError(location) << "cannot sample this value", failure();
@@ -526,11 +518,6 @@ FailureOr<Value> UnitLowering::lowerNestedObjectValue(Operation *op,
 FailureOr<Value>
 UnitLowering::lowerNamedValue(semantic::SVNamedValueExpressionOp op,
                               bool lvalue) {
-  if (sampleAssertionDefaults && !lvalue &&
-      !sim::has<sim::metadata::SampleDefaultCurrent>(op) &&
-      !iteratorIndices.contains(op.getReferencedPath()) &&
-      !getConstantSpelling(op))
-    return lowerSampledRead(op, getSemanticLocation(op));
   if (sim::has<sim::metadata::RandomNestedStateField>(op))
     return lowerNestedObjectValue(op, lvalue);
   // Inside an inline constraint, thisObject is the randomized object. So it is
@@ -595,7 +582,7 @@ UnitLowering::lowerNamedValue(semantic::SVNamedValueExpressionOp op,
         recordManagedRead(reference, getSemanticLocation(op));
       return reference;
     }
-    auto loaded = sampleAssertionValues
+    auto loaded = sampleAssertionValues || sampleAssertionDefaults
                       ? lowerSampledRead(op, getSemanticLocation(op), reference)
                       : loadReference(reference, getSemanticLocation(op));
     if (failed(loaded))
@@ -764,8 +751,9 @@ UnitLowering::lowerReferencedValue(Operation *op, StringRef path, bool lvalue) {
   // local is an implementation detail and must remain eligible for promotion
   // instead of escaping through a suspend operation.
   if (isa<sim::RefType, sim::NetType>(value.getType())) {
-    if (sampleAssertionValues && isSampledReference(value)) {
-      if (!getSignalCapture(value))
+    if ((sampleAssertionValues || sampleAssertionDefaults) &&
+        isSampledReference(value)) {
+      if (!sampleAssertionDefaults && !getSignalCapture(value))
         recordSensitivity(value);
       return lowerSampledRead(op, location, value);
     }
@@ -4855,6 +4843,8 @@ FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
       virtualInterfaceWrittenSelections[selected] = staticTargets;
     return selected;
   }
+  if ((sampleAssertionValues || sampleAssertionDefaults) && !clockedHistoryRead)
+    return lowerSampledRead(op, location, selected);
   if (isNet)
     return sim::SimNetReadOp::create(builder, location, elementType, selected)
         .getResult();
@@ -5854,7 +5844,7 @@ UnitLowering::lowerMember(semantic::SVMemberAccessExpressionOp op,
         recordManagedRead(reference, location);
       return reference;
     }
-    auto loaded = sampleAssertionValues
+    auto loaded = sampleAssertionValues || sampleAssertionDefaults
                       ? lowerSampledRead(op, location, reference)
                       : loadReference(reference, location);
     return succeeded(loaded) ? convert(*loaded, *resultType, false, location)

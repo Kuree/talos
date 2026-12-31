@@ -119,6 +119,9 @@ Encoder::encodeClassOperation(FunctionPlan &plan, Operation *operation) {
                                   {reg(plan, op.getSource()), classRegister},
                                   {reg(plan, op.getResult())});
   }
+  if (auto op = dyn_cast<sim::SimClassSampledOp>(operation))
+    return emitIntrinsic(plan, kIntrinsicClassSampled, {op.getSource()},
+                         {op.getResult()});
   if (auto op = dyn_cast<sim::SimClassIsInstanceOp>(operation)) {
     FailureOr<uint64_t> id = classID(op.getTargetAttr(), operation);
     if (failed(id))

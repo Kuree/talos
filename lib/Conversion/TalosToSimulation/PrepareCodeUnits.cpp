@@ -1887,47 +1887,22 @@ void DesignPreparation::materializeCodeUnits() {
         isa<semantic::SVVariableSymbolOp>(unit.source) ||
         (propertyInitializer && propertyInitializer.getLifetime() ==
                                     semantic::SVVariableLifetime::Static);
-    // Freezes the default of a history operand before the semantic symbols are
-    // erased. History underflow must not use the variable's later value.
-    auto freezeSampleDefault = [&](Operation *named, Operation *symbol) {
-      if (auto snapshot = sampleDefaultSnapshots.find(symbol);
-          snapshot != sampleDefaultSnapshots.end())
-        sim::set<sim::metadata::SampleDefaultSnapshot>(
-            named, builder.getI64IntegerAttr(snapshot->second));
+    // Notes on a name what its default sampled value is before the semantic
+    // symbols are erased (IEEE 1800-2023 16.5.1).
+    auto markSampleDefault = [&](Operation *named, Operation *symbol) {
+      auto variable = dyn_cast<semantic::SVVariableSymbolOp>(symbol);
       // A loop iterator denotes the current iteration, even inside a
-      // reference to an earlier clock tick (16.5.1).
+      // reference to an earlier clock tick.
       if (isa<semantic::SVIteratorSymbolOp>(symbol) ||
           (isa<semantic::SVFormalArgumentSymbolOp>(symbol) &&
-           !isStaticFormal(symbol)))
+           !isStaticFormal(symbol)) ||
+          (variable &&
+           variable.getLifetime() == semantic::SVVariableLifetime::Automatic))
         sim::mark<sim::metadata::SampleDefaultCurrent>(named);
-      auto sampledVariable = dyn_cast<semantic::SVVariableSymbolOp>(symbol);
-      auto sampledProperty =
-          dyn_cast<semantic::SVClassPropertySymbolOp>(symbol);
-      if (sampledVariable ||
-          (sampledProperty && sampledProperty.getLifetime() ==
-                                  semantic::SVVariableLifetime::Static)) {
-        if (sampledVariable && sampledVariable.getLifetime() ==
-                                   semantic::SVVariableLifetime::Automatic) {
-          sim::mark<sim::metadata::SampleDefaultCurrent>(named);
-        } else {
-          auto initializer = getChildren(symbol);
-          if (initializer.size() == 1 &&
-              !sim::has<sim::metadata::SampleDefaultSnapshot>(named)) {
-            if (auto spelling = getConstantSpelling(initializer.front()))
-              sim::set<sim::metadata::SampleDefaultConstant>(
-                  named, builder.getStringAttr(*spelling));
-            else
-              sim::mark<sim::metadata::SampleDefaultDynamic>(named);
-          }
-        }
-      }
+      else if (hasDeclaredValue(symbol))
+        sim::mark<sim::metadata::SampleDefaultDeclared>(named);
     };
     unit.function.walk([&](Operation *nested) {
-      if (sim::has<sim::metadata::InitializeStatic>(nested))
-        if (auto snapshot = sampleDefaultSnapshots.find(unit.source);
-            snapshot != sampleDefaultSnapshots.end())
-          sim::set<sim::metadata::InitializeSampleDefault>(
-              nested, builder.getI64IntegerAttr(snapshot->second));
       if (auto call = dyn_cast<semantic::SVCallExpressionOp>(nested)) {
         freezeCallContract(call);
         return;
@@ -1937,7 +1912,7 @@ void DesignPreparation::materializeCodeUnits() {
             named.getReferencedSymbol().getLeafReference());
         if (symbol == semanticSymbols.end())
           return;
-        freezeSampleDefault(named, symbol->second);
+        markSampleDefault(named, symbol->second);
         if (staticInitializer)
           if (auto constant = staticLiteralNets.find(symbol->second);
               constant != staticLiteralNets.end())
@@ -1963,7 +1938,7 @@ void DesignPreparation::materializeCodeUnits() {
         auto symbol = semanticSymbols.find(
             hierarchical.getReferencedSymbol().getLeafReference());
         if (symbol != semanticSymbols.end()) {
-          freezeSampleDefault(hierarchical, symbol->second);
+          markSampleDefault(hierarchical, symbol->second);
           if (staticInitializer)
             if (auto constant = staticLiteralNets.find(symbol->second);
                 constant != staticLiteralNets.end())

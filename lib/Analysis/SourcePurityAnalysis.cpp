@@ -376,8 +376,10 @@ SourcePurityAnalysis::inspect(Operation *root, ir::SVSubroutineSymbolOp fn,
       return false;
     if (local(decl) || isConstantDeclaration(decl))
       return true;
-    if (isInstanceProperty(decl) || isHandleSemanticType(typeOf(decl)))
+    if (isInstanceProperty(decl) || isHandleSemanticType(typeOf(decl))) {
+      summary.objectRead = decl;
       return false;
+    }
     summary.externalReads.push_back({op, decl});
     return true;
   };
@@ -392,8 +394,12 @@ SourcePurityAnalysis::inspect(Operation *root, ir::SVSubroutineSymbolOp fn,
       auto children = getChildren(member);
       if (children.empty())
         return WalkResult::interrupt();
-      if (isInstanceProperty(decl))
-        return ok(privateObject(children.front()));
+      if (isInstanceProperty(decl)) {
+        if (privateObject(children.front()))
+          return WalkResult::advance();
+        summary.objectRead = decl;
+        return WalkResult::interrupt();
+      }
       if (isa_and_nonnull<ir::SVClassPropertySymbolOp>(decl))
         return ok(read(member, decl));
       return ok(!isHandleSemanticType(typeOf(children.front())));
@@ -550,8 +556,11 @@ SourcePurityAnalysis::analyzeFunction(ir::SVSubroutineSymbolOp fn,
     if (fresh)
       it->second = inspect(current, current, valueOnly);
     const DirectSummary &effects = it->second;
-    if (!effects.readOnly)
-      return cache.try_emplace(fn).first->second;
+    if (!effects.readOnly) {
+      FunctionSummary &failed = cache.try_emplace(fn).first->second;
+      failed.objectRead = effects.objectRead;
+      return failed;
+    }
     llvm::append_range(result.externalReads, effects.externalReads);
     for (auto callee : effects.callees)
       reachable.insert(callee);
@@ -561,7 +570,8 @@ SourcePurityAnalysis::analyzeFunction(ir::SVSubroutineSymbolOp fn,
 }
 
 const SourcePurityAnalysis::FunctionSummary *
-SourcePurityAnalysis::getCallee(ir::SVCallExpressionOp call) {
+SourcePurityAnalysis::getCallee(ir::SVCallExpressionOp call,
+                                Operation **objectRead) {
   if (call.getIsSystemCall() || call.getIsBuiltinMethod() ||
       call.getHasThisClass() || call.getHasOutputArguments())
     return nullptr;
@@ -570,6 +580,8 @@ SourcePurityAnalysis::getCallee(ir::SVCallExpressionOp call) {
   if (!fn || fn.getThisVariableSymbolAttr())
     return nullptr;
   const auto &summary = analyzeFunction(fn);
+  if (objectRead)
+    *objectRead = summary.objectRead;
   return summary.readOnly ? &summary : nullptr;
 }
 

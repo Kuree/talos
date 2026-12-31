@@ -30,6 +30,9 @@ public:
     bool readOnly = false;
     /// Keep the uses so a caller can sample just the elements they select.
     llvm::SmallVector<Read, 4> externalReads;
+    /// If not readOnly, the first read of an object or handle outside of the
+    /// function.
+    mlir::Operation *objectRead = nullptr;
   };
 
   explicit SourcePurityAnalysis(SymbolLookup lookup, CaseProof safeCase = {},
@@ -45,7 +48,9 @@ public:
   const FunctionSummary &analyzeFunction(ir::SVSubroutineSymbolOp function,
                                          bool valueOnly = false);
   /// Returns null if the call can have effects other than reading its inputs.
-  const FunctionSummary *getCallee(ir::SVCallExpressionOp call);
+  /// Sets `objectRead` if a read of an object or handle is the reason.
+  const FunctionSummary *getCallee(ir::SVCallExpressionOp call,
+                                   mlir::Operation **objectRead = nullptr);
   bool isPureExpression(mlir::Operation *root,
                         ExternalReadPredicate allowExternalRead = {});
   /// Whether `root` computes a fixed value from constant operands and its

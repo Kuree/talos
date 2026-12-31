@@ -192,6 +192,7 @@ constexpr uint32_t kIntrinsicImport = TALOS_RT_INTRINSIC_V1_IMPORT;
 constexpr uint32_t kIntrinsicDPIImport = TALOS_RT_INTRINSIC_V1_DPI_IMPORT;
 constexpr uint32_t kIntrinsicClassAlloc = TALOS_RT_INTRINSIC_V1_CLASS_ALLOC;
 constexpr uint32_t kIntrinsicClassCopy = TALOS_RT_INTRINSIC_V1_CLASS_COPY;
+constexpr uint32_t kIntrinsicClassSampled = TALOS_RT_INTRINSIC_V1_CLASS_SAMPLED;
 constexpr uint32_t kIntrinsicClassIsInstance =
     TALOS_RT_INTRINSIC_V1_CLASS_IS_INSTANCE;
 constexpr uint32_t kIntrinsicClassCast = TALOS_RT_INTRINSIC_V1_CLASS_CAST;

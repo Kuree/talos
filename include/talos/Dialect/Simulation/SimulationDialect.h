@@ -371,8 +371,7 @@ using DefaultAssertionFailure =
     TalosSimulationDialect::DefaultAssertionFailureAttrHelper;
 using AssertionEpochStorage =
     TalosSimulationDialect::AssertionEpochStorageAttrHelper;
-using ReleaseReevaluatedBits =
-    TalosSimulationDialect::ReleaseReevaluatedBitsAttrHelper;
+using ReleasedParts = TalosSimulationDialect::ReleasedPartsAttrHelper;
 using ReleaseOwnerStorage =
     TalosSimulationDialect::ReleaseOwnerStorageAttrHelper;
 using ReleaseEpochStorage =
@@ -530,14 +529,10 @@ using ProceduralAssertionEpochValue =
     TalosSimulationDialect::ProceduralAssertionEpochValueAttrHelper;
 using PropertyAbortAction =
     TalosSimulationDialect::PropertyAbortActionAttrHelper;
-using SampleDefaultConstant =
-    TalosSimulationDialect::SampleDefaultConstantAttrHelper;
 using SampleDefaultCurrent =
     TalosSimulationDialect::SampleDefaultCurrentAttrHelper;
-using SampleDefaultDynamic =
-    TalosSimulationDialect::SampleDefaultDynamicAttrHelper;
-using SampleDefaultSnapshot =
-    TalosSimulationDialect::SampleDefaultSnapshotAttrHelper;
+using SampleDefaultDeclared =
+    TalosSimulationDialect::SampleDefaultDeclaredAttrHelper;
 using SequenceEndpointDefaultClock =
     TalosSimulationDialect::SequenceEndpointDefaultClockAttrHelper;
 using SequenceEndpointEvent =
@@ -690,8 +685,6 @@ using ForeachIteratorObserverCapture =
 using ForkCodeUnitId = TalosSimulationDialect::ForkCodeUnitIdAttrHelper;
 using InitializeField = TalosSimulationDialect::InitializeFieldAttrHelper;
 using InitializeNet = TalosSimulationDialect::InitializeNetAttrHelper;
-using InitializeSampleDefault =
-    TalosSimulationDialect::InitializeSampleDefaultAttrHelper;
 using InitializeStatic = TalosSimulationDialect::InitializeStaticAttrHelper;
 using InitializeSubelement =
     TalosSimulationDialect::InitializeSubelementAttrHelper;
@@ -735,6 +728,11 @@ using ReportsManagedReads =
     TalosSimulationDialect::ReportsManagedReadsAttrHelper;
 using ReportsCalleeReads = TalosSimulationDialect::ReportsCalleeReadsAttrHelper;
 using RepeatableCall = TalosSimulationDialect::RepeatableCallAttrHelper;
+using HistoryCall = TalosSimulationDialect::HistoryCallAttrHelper;
+using ReadsSampledValues = TalosSimulationDialect::ReadsSampledValuesAttrHelper;
+using ReadsSampledDefaults =
+    TalosSimulationDialect::ReadsSampledDefaultsAttrHelper;
+using NeverWritten = TalosSimulationDialect::NeverWrittenAttrHelper;
 using SampledExternalReads =
     TalosSimulationDialect::SampledExternalReadsAttrHelper;
 using SampledCallTarget = TalosSimulationDialect::SampledCallTargetAttrHelper;
@@ -884,6 +882,24 @@ using BooleanMinimizations =
 } // namespace talos::sim::metadata
 
 namespace talos::sim {
+
+/// A part of a released variable that one assignment drives (IEEE 1800-2023
+/// 10.6.2). The release advances the counter `epoch`. If `owner` is not -1, the
+/// assignment is a procedural assign, and this happens only while the storage
+/// `owner` holds `epoch`. With `immediate`, the part keeps the forced value
+/// until the assignment is evaluated. A width of 0 stands for the whole target.
+struct ReleasedPart {
+  int64_t offset, width, epoch, owner, immediate;
+
+  static llvm::SmallVector<ReleasedPart, 1>
+  decode(mlir::DenseI64ArrayAttr attr) {
+    llvm::SmallVector<ReleasedPart, 1> parts;
+    if (attr)
+      for (auto v = attr.asArrayRef(); !v.empty(); v = v.drop_front(5))
+        parts.push_back({v[0], v[1], v[2], v[3], v[4]});
+    return parts;
+  }
+};
 
 using discardable::get;
 using discardable::has;

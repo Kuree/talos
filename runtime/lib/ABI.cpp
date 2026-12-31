@@ -2360,6 +2360,9 @@ ABI_FUNCTION(talos_rt_v1_object_shallow_copy,
              talos_rt_status (*)(talos_rt_gc_lane_v1 *,
                                  const talos_rt_class_descriptor_v1 *,
                                  talos_rt_object_v1 *, talos_rt_object_v1 **));
+ABI_FUNCTION(talos_rt_v1_object_sampled,
+             talos_rt_status (*)(talos_rt_gc_lane_v1 *, talos_rt_object_v1 *,
+                                 talos_rt_object_v1 **));
 ABI_FUNCTION(talos_rt_v1_object_read,
              talos_rt_status (*)(talos_rt_object_v1 *, uint64_t, void *,
                                  uint64_t));

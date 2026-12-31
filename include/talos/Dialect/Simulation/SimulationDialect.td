@@ -308,20 +308,15 @@ def TalosSimulationDialect : Dialect {
     // assertion and on the enqueue of its pending report.
     "::mlir::IntegerAttr":$deferred_epoch_storage,
     // On an assignment whose expression a release evaluates again (a continuous
-    // assignment, a port connection or a procedural assign): the storage of the
-    // counters for which it waits. On a variable, and where a release names it:
-    // the counters of its assignments, which a release advances (IEEE
-    // 1800-2023 10.6.2).
-    "::mlir::DenseI64ArrayAttr":$release_epoch_storage,
-    // On a variable that procedural assigns drive, and where a procedural
-    // assign, a deassign or a release names it: the storage that holds the ID
-    // of the counter of the active assign, or 0. A release advances only that
-    // counter.
+    // assignment, a port connection or a procedural assign): the storage of its
+    // own counter, for which it waits (IEEE 1800-2023 10.6.2).
+    "::mlir::IntegerAttr":$release_epoch_storage,
+    // Where a procedural assign or a deassign names a variable: the storage
+    // that holds the ID of the counter of the active assign, or 0.
     "::mlir::IntegerAttr":$release_owner_storage,
-    // On a variable and where a release names it: the offset and width of each
-    // part that a continuous assignment or port connection drives without a
-    // delay when it is evaluated again.
-    "::mlir::DenseI64ArrayAttr":$release_reevaluated_bits,
+    // On a variable and where a release names it: the parts that assignments
+    // drive, as the five fields of a ReleasedPart each.
+    "::mlir::DenseI64ArrayAttr":$released_parts,
     // On a block that a disable names and on that disable: the storage that
     // the disable advances to clear the pending procedural concurrent
     // assertions of the block (IEEE 1800-2023 16.14.6.4).
@@ -432,10 +427,12 @@ def TalosSimulationDialect : Dialect {
     "::mlir::StringAttr":$procedural_assertion_epoch_reference,
     "::mlir::StringAttr":$procedural_assertion_epoch_value,
     "::mlir::StringAttr":$property_abort_action,
-    "::mlir::StringAttr":$sample_default_constant,
+    // On a name in the argument of a sampled value function: an iterator or an
+    // automatic variable, whose sampled value is its current value, or a static
+    // variable with an initializer, whose default sampled value is the value
+    // from its declaration (IEEE 1800-2023 16.5.1).
     "::mlir::UnitAttr":$sample_default_current,
-    "::mlir::UnitAttr":$sample_default_dynamic,
-    "::mlir::IntegerAttr":$sample_default_snapshot,
+    "::mlir::UnitAttr":$sample_default_declared,
     "::mlir::UnitAttr":$sequence_endpoint_default_clock,
     "::mlir::UnitAttr":$sequence_endpoint_event,
     "::mlir::UnitAttr":$sequence_endpoint_monitor,
@@ -611,7 +608,6 @@ def TalosSimulationDialect : Dialect {
     "::mlir::IntegerAttr":$fork_code_unit_id,
     "::mlir::FlatSymbolRefAttr":$initialize_field,
     "::mlir::StringAttr":$initialize_net,
-    "::mlir::IntegerAttr":$initialize_sample_default,
     "::mlir::StringAttr":$initialize_static,
     "::mlir::IntegerAttr":$initialize_subelement,
     "::talos::sim::CovergroupInstanceOptionKindAttr":$initialize_type_option_kind,
@@ -687,12 +683,23 @@ def TalosSimulationDialect : Dialect {
     // only on its arguments and which has no other effect. It can be evaluated
     // on the past values of its arguments (IEEE 1800-2023 16.9.3).
     "::mlir::UnitAttr":$repeatable_call,
-    // External static variables or nets read by a read-only call inside a
-    // sampled value function, when they may change after initialization
-    // (IEEE 1800-2023 16.5.1, 16.9.3).
+    // A call in the argument of a sampled value function other than $sampled.
+    // Its function reads sampled values of the static variables and nets
+    // outside of it (IEEE 1800-2023 16.9.3).
+    "::mlir::UnitAttr":$history_call,
+    // The variables and nets that a repeatable history call reads, for an
+    // evaluation on their values at an earlier tick.
     "::mlir::ArrayAttr":$sampled_external_reads,
-    // Private specialized function stub for a read-only call evaluated on
-    // sampled or past external values: original callee and bound descriptors.
+    // A lowered call whose function reads the values from the Preponed region,
+    // or the default sampled values. TalosSimMaterializeSampledCalls has it call
+    // a copy of the function that does so (IEEE 1800-2023 16.5.1).
+    "::mlir::UnitAttr":$reads_sampled_values,
+    "::mlir::UnitAttr":$reads_sampled_defaults,
+    // A variable that nothing writes after its initialization, so that its
+    // sampled value is its value.
+    "::mlir::UnitAttr":$never_written,
+    // Function stub for a repeatable call evaluated on past values: original
+    // callee and bound descriptors.
     "::mlir::FlatSymbolRefAttr":$sampled_call_target,
     "::mlir::ArrayAttr":$sampled_call_reads,
     // A $past gate expression proven true at every tick (IEEE 1800-2023 16.9.3).

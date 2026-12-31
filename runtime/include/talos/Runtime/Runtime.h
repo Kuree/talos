@@ -1530,6 +1530,7 @@ enum {
   TALOS_RT_INTRINSIC_V1_VPI_FRAME_BIND = UINT32_C(0x00011016),
   TALOS_RT_INTRINSIC_V1_BOX_BIND_TYPE = UINT32_C(0x00010418),
   TALOS_RT_INTRINSIC_V1_BOX_IS_TYPE = UINT32_C(0x00010417),
+  TALOS_RT_INTRINSIC_V1_CLASS_SAMPLED = UINT32_C(0x00010419),
   TALOS_RT_INTRINSIC_V1_STRING_LITERAL = UINT32_C(0x00010420),
   TALOS_RT_INTRINSIC_V1_STRING_FROM_PACKED = UINT32_C(0x00010421),
   TALOS_RT_INTRINSIC_V1_STRING_TO_PACKED = UINT32_C(0x00010422),
@@ -3104,6 +3105,13 @@ talos_rt_status talos_rt_v1_object_shallow_copy(
     talos_rt_gc_lane_v1 *lane,
     const talos_rt_class_descriptor_v1 *static_descriptor,
     talos_rt_object_v1 *source, talos_rt_object_v1 **out_object);
+
+// The object to read the sampled properties of `source` from: `source` itself,
+// or a copy from before the first write to it in the current time step (IEEE
+// 1800-2023 16.5.1). The first call for an object starts to keep that copy.
+talos_rt_status talos_rt_v1_object_sampled(talos_rt_gc_lane_v1 *lane,
+                                           talos_rt_object_v1 *source,
+                                           talos_rt_object_v1 **out_object);
 
 // Locked field access supplies a race-free baseline for shared class objects.
 // Offsets are relative to the descriptor word at object byte zero.

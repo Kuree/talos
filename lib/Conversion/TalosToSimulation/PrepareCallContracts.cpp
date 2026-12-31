@@ -233,6 +233,11 @@ void DesignPreparation::freezeFinalCaptures() {
         if (storageReportsChanges(type) ||
             !unitReadCaptures[unit.source].contains(capture.first))
           return false;
+        // A copy of a handle reads nothing in the object (8.12).
+        if (isa_and_nonnull<sim::ClassHandleType>(type) &&
+            isa<semantic::SVNamedValueExpressionOp,
+                semantic::SVHierarchicalValueExpressionOp>(unit.source))
+          return false;
         // In a reporting copy the loads for a nested assignment also
         // report reads. They need a collection of their own (4.9.2).
         if (unit.source->getParentOfType<semantic::SVSubroutineSymbolOp>())

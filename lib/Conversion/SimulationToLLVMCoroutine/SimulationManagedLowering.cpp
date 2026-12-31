@@ -236,6 +236,36 @@ public:
   }
 };
 
+class ClassSampledConversion final
+    : public OpConversionPattern<sim::SimClassSampledOp> {
+public:
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(sim::SimClassSampledOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (adaptor.getSource().size() != 1)
+      return failure();
+    Type pointer = LLVM::LLVMPointerType::get(rewriter.getContext());
+    auto [context, lane] = managedContextAndLane(rewriter, op.getLoc());
+    Value output = entryAlloca(rewriter, op.getLoc(), pointer, 1, 8);
+    Value source = managedObjectPointer(rewriter, op.getLoc(),
+                                        adaptor.getSource().front());
+    LLVM::StoreOp::create(rewriter, op.getLoc(), source, output, 8);
+    Value status =
+        LLVM::CallOp::create(
+            rewriter, op.getLoc(), TypeRange{rewriter.getI32Type()},
+            getNativeRuntimeCallee(rewriter.getContext(),
+                                   NativeRuntimeEntry::ObjectSampled),
+            ValueRange{lane, source, output})
+            .getResult();
+    reportManagedStatus(rewriter, op.getLoc(), context, status);
+    Value object =
+        LLVM::LoadOp::create(rewriter, op.getLoc(), pointer, output, 8);
+    rewriter.replaceOp(op, managedObjectHandle(rewriter, op.getLoc(), object));
+    return success();
+  }
+};
+
 class ClassBuiltinUpcastConversion final
     : public OpConversionPattern<sim::SimClassBuiltinUpcastOp> {
 public:
@@ -1311,17 +1341,18 @@ void populateManagedToLLVMConversionPatterns(
     const DenseMap<Operation *, IntegerAttr> &covergroupSchemaTypes,
     const LocalStorageLowering *locals) {
   MLIRContext *context = patterns.getContext();
-  patterns.add<ClassNullConversion, ManagedNullConversion,
-               ManagedIdentityEqualConversion<sim::SimSemaphoreEqualOp>,
-               ManagedIdentityEqualConversion<sim::SimMailboxEqualOp>,
-               ManagedWatchNullConversion, ManagedIsNullConversion,
-               EventNullConversion, ClassAllocConversion, ClassCopyConversion,
-               ClassBuiltinUpcastConversion, ClassIsInstanceConversion,
-               ClassIdConversion, ClassCastConversion, ManagedWatchConversion,
-               ClassRootBindConversion,
-               ManagedObjectOutputConversion<sim::SimWeakCreateOp>,
-               ManagedObjectOutputConversion<sim::SimWeakGetOp>,
-               WeakClearConversion, GCSafepointConversion>(converter, context);
+  patterns
+      .add<ClassNullConversion, ManagedNullConversion,
+           ManagedIdentityEqualConversion<sim::SimSemaphoreEqualOp>,
+           ManagedIdentityEqualConversion<sim::SimMailboxEqualOp>,
+           ManagedWatchNullConversion, ManagedIsNullConversion,
+           EventNullConversion, ClassAllocConversion, ClassCopyConversion,
+           ClassSampledConversion, ClassBuiltinUpcastConversion,
+           ClassIsInstanceConversion, ClassIdConversion, ClassCastConversion,
+           ManagedWatchConversion, ClassRootBindConversion,
+           ManagedObjectOutputConversion<sim::SimWeakCreateOp>,
+           ManagedObjectOutputConversion<sim::SimWeakGetOp>,
+           WeakClearConversion, GCSafepointConversion>(converter, context);
   populateManagedContainerToLLVMConversionPatterns(
       patterns, converter, dataLayout, sampledOffsets, privateQueueAccesses,
       locals);

@@ -4100,6 +4100,13 @@ LogicalResult SimClassCopyOp::verify() {
   return success();
 }
 
+LogicalResult SimClassSampledOp::verify() {
+  if (getSource().getType() != getResult().getType())
+    return emitOpError(
+        "source and result must have the same static class type");
+  return success();
+}
+
 LogicalResult
 SimWeakCreateOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
   SimClassDeclOp wrapper =

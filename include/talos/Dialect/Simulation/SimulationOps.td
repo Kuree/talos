@@ -3374,6 +3374,28 @@ def SimClassCopyOp : SimOp<"class.copy", [
   let hasVerifier = 1;
 }
 
+def SimClassSampledOp : SimOp<"class.sampled", [
+    SimAllocatesManagedStorage,
+    MemoryEffects<[MemRead<SimHeapResource>, MemWrite<SimHeapResource>]>
+  ]> {
+  let summary = "the properties of an object as sampled in the time step";
+  let description = [{
+    Returns an object with the values that the properties of `source` had before
+    the first write in the current time step (IEEE 1800-2023 16.5.1): `source`
+    itself, or a private copy if the time step has changed it. The first use for
+    an object makes the runtime keep these values from then on. The result is
+    only for reads of properties.
+  }];
+  let arguments = (ins SimContextType:$execution_context,
+                       SimClassHandleType:$source);
+  let results = (outs SimClassHandleType:$result);
+  let assemblyFormat = [{
+    $execution_context `,` $source attr-dict `:` type($execution_context) `,`
+    qualified(type($source)) `->` qualified(type($result))
+  }];
+  let hasVerifier = 1;
+}
+
 def SimClassObjectType : AnyTypeOf<[
   SimClassHandleType, SimMailboxType, SimSemaphoreType]>;
 
@@ -3911,6 +3933,7 @@ def SimArgumentRefLoadOp : SimOp<"argument_ref.load", [
   let assemblyFormat =
       "$reference attr-dict `:` qualified(type($reference)) `->` type($result)";
   let hasVerifier = 1;
+  let hasCanonicalizeMethod = 1;
 }
 
 def SimArgumentRefStoreOp : SimOp<"argument_ref.store", [
@@ -5440,6 +5463,22 @@ def SimSampledReadOp : SimOp<"assert.sampled_read", [
   let assemblyFormat = "$execution_context `from` $source attr-dict `:` functional-type(operands, results)";
   let hasVerifier = 1;
   let hasCanonicalizer = 1;
+}
+
+def SimSampledDefaultOp : SimOp<"assert.sampled_default", [
+    MemoryEffects<[MemRead<SimStorageResource>]>
+  ]> {
+  let summary = "read the default sampled value of a variable";
+  let description = [{
+    Reads the value that the declaration of a static variable gave it, also
+    after later writes (IEEE 1800-2023 16.5.1). It exists only until
+    `talos-sim-materialize-sampled-calls`, which keeps a copy of the declared
+    value and reads that.
+  }];
+  let arguments = (ins SimContextType:$execution_context, SimRefType:$source);
+  let results = (outs AnyType:$result);
+  let assemblyFormat = "$execution_context `from` $source attr-dict `:` "
+                       "functional-type(operands, results)";
 }
 
 def SimSampledHistoryOp : SimOp<"assert.sampled_history", [

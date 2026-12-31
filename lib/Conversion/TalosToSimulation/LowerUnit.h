@@ -1038,11 +1038,6 @@ private:
   ::mlir::FailureOr<::mlir::Value>
   lowerSampledValue(::mlir::Operation *expression, ::mlir::Location location,
                     bool allowString = false, bool allowAnySampled = false);
-  ::mlir::FailureOr<::mlir::Value>
-  lowerAlternateClockSample(::mlir::Operation *expression,
-                            ::mlir::Operation *gateExpression,
-                            ::mlir::Operation *clock, uint64_t depth,
-                            uint64_t age, ::mlir::Location location);
   /// The capture attributes of `value` when it is a descriptor-bound signal
   /// argument of this unit, which a clocked sampler can also capture.
   ::mlir::DictionaryAttr getSignalCapture(::mlir::Value value);
@@ -1087,11 +1082,6 @@ private:
   ::mlir::FailureOr<::mlir::Value>
   lowerSampledRead(::mlir::Operation *operand, ::mlir::Location location,
                    ::mlir::Value source = {}, ::mlir::DictionaryAttr read = {});
-  ::mlir::FailureOr<::mlir::Value>
-  emitSampleExternalDefault(::mlir::OpBuilder &targetBuilder,
-                            ::mlir::Value context,
-                            ::mlir::DictionaryAttr read,
-                            ::mlir::Location location);
   struct SampledDynamicSource {
     uint64_t siteID;
     std::string key;
@@ -1577,7 +1567,7 @@ private:
   /// Ends the force of the bits of `target`, the variable that `node` names,
   /// that its release evaluates again without a delay. They keep the forced
   /// value until then; the release of the whole variable restores the others.
-  void releaseReevaluatedBits(::mlir::Value target, ::mlir::Operation *node);
+  void keepReleasedParts(::mlir::Value target, ::mlir::Operation *node);
   /// Has the assignments that drive the variable that `node` names evaluated
   /// again (IEEE 1800-2023 10.6.2).
   void advanceReleaseEpochs(::mlir::Operation *node);
@@ -2701,15 +2691,12 @@ private:
     uint64_t age;
     ::mlir::Type type;
     bool needsDefault = false;
-    ::mlir::Operation *defaultExpression = nullptr;
-    ::mlir::DictionaryAttr externalDescriptor = {};
   };
   struct PreparedClockedSample {
     uint64_t siteID;
     std::string key;
     ::mlir::Type type;
     bool needsDefault = false;
-    bool stringHistory = false;
   };
   ::mlir::FailureOr<PreparedClockedSample> prepareAlternateClockSample(
       ::mlir::Operation *expression, ::mlir::DictionaryAttr externalDescriptor,

@@ -5380,6 +5380,21 @@ void SimRefSubelementOp::getCanonicalizationPatterns(RewritePatternSet &results,
   results.add<PromoteLocalArrayView<SimRefSubelementOp>>(context);
 }
 
+// An inlined function reads a local variable that it gets by reference like
+// any other local variable.
+LogicalResult SimArgumentRefLoadOp::canonicalize(SimArgumentRefLoadOp op,
+                                                 PatternRewriter &rewriter) {
+  auto argument = op.getReference().getDefiningOp<SimArgumentRefFromRefOp>();
+  if (!argument || !argument.getInput().getDefiningOp<SimRefAllocOp>() ||
+      argument.getInput().getType().getElementType() !=
+          op.getResult().getType())
+    return failure();
+  auto load = SimRefLoadOp::create(rewriter, op.getLoc(), argument.getInput());
+  load->setDiscardableAttrs(op->getDiscardableAttrDictionary());
+  rewriter.replaceOp(op, load);
+  return success();
+}
+
 void SimRefAllocOp::getCanonicalizationPatterns(RewritePatternSet &results,
                                                 MLIRContext *context) {
   results.add<ExplicitReenteredLocalInitialization>(context);

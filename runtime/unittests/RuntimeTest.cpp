@@ -6599,6 +6599,55 @@ TEST_F(ManagedHeapTest, AccessesFourStatePlanesAtomicallyAcrossThreads) {
   EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &root), TALOS_RT_OK);
 }
 
+// IEEE 1800-2023 16.5.1: a sampled property has its value from before the first
+// write in the time step, however many follow.
+TEST_F(ManagedHeapTest, KeepsSampledPropertiesOfTheTimeStep) {
+  talos_rt_object_v1 *object = nullptr;
+  ASSERT_EQ(talos_rt_v1_object_allocate(lane, &nodeDescriptor, &object),
+            TALOS_RT_OK);
+  talos_rt_gc_root_v1 root{};
+  ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &root, &object), TALOS_RT_OK);
+  auto write = [&](uint64_t value) {
+    ASSERT_EQ(talos_rt_v1_object_write(object, kNodeValueOffset, &value,
+                                       sizeof(value)),
+              TALOS_RT_OK);
+  };
+  auto sampled = [&]() -> uint64_t {
+    talos_rt_object_v1 *source = nullptr;
+    EXPECT_EQ(talos_rt_v1_object_sampled(lane, object, &source), TALOS_RT_OK);
+    uint64_t value = 0;
+    EXPECT_EQ(talos_rt_v1_object_read(source, kNodeValueOffset, &value,
+                                      sizeof(value)),
+              TALOS_RT_OK);
+    return value;
+  };
+  write(1);
+  // The time step that starts to keep the values reads the present ones.
+  EXPECT_EQ(sampled(), 1u);
+  write(2);
+  EXPECT_EQ(sampled(), 2u);
+
+  context->schedulerTime = 10;
+  EXPECT_EQ(sampled(), 2u);
+  write(3);
+  write(4);
+  EXPECT_EQ(sampled(), 2u);
+  // The kept copy lives as long as its object.
+  ASSERT_EQ(talos_rt_v1_gc_collect(lane), TALOS_RT_OK);
+  EXPECT_EQ(sampled(), 2u);
+
+  context->schedulerTime = 20;
+  EXPECT_EQ(sampled(), 4u);
+  write(5);
+  EXPECT_EQ(sampled(), 4u);
+
+  EXPECT_EQ(context->sampledObjects.size(), 1u);
+  ASSERT_EQ(talos_rt_v1_gc_root_pop(lane, &root), TALOS_RT_OK);
+  object = nullptr;
+  ASSERT_EQ(talos_rt_v1_gc_collect(lane), TALOS_RT_OK);
+  EXPECT_TRUE(context->sampledObjects.empty());
+}
+
 TEST_F(ManagedHeapTest, DispatchesOverridesAndShallowCopiesDynamicType) {
   talos_rt_object_v1 *object = nullptr;
   ASSERT_EQ(talos_rt_v1_object_allocate(lane, &derivedDescriptor, &object),

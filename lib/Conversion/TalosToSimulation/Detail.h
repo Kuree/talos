@@ -286,6 +286,8 @@ struct BindingReference {
   ::llvm::StringRef path;
   ::mlir::SymbolRefAttr symbol;
 };
+/// The path of a variable or net named directly by `op`, which may be null.
+std::optional<llvm::StringRef> getStaticNamedPath(::mlir::Operation *op);
 std::optional<BindingReference> getBindingReference(::mlir::Operation *node);
 
 /// A clockvar can also name its source, clock and published sample (14.13).

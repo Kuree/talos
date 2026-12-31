@@ -2,6 +2,7 @@
 
 #include "LowerUnit.h"
 #include "PrepareRandomFunctions.h"
+#include "SampledCalls.h"
 #include "talos/Dialect/ClassPath.h"
 #include "talos/Dialect/DPI/DPIDialect.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
@@ -531,6 +532,16 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
       sim::mark<sim::metadata::ReportsCalleeReads>(lowered);
     if (isa<sim::SimCallOp>(lowered.getOperation()))
       markInsensitive(lowered);
+    // The function of a history reads sampled values too (IEEE 1800-2023
+    // 16.9.3). At an earlier tick it takes them as arguments.
+    if (!clockedHistoryRead && sim::has<sim::metadata::HistoryCall>(op) &&
+        isa<sim::SimCallOp, sim::SimClassDirectCallOp,
+            sim::SimClassVirtualCallOp>(lowered.getOperation())) {
+      if (sampleAssertionDefaults)
+        sim::mark<sim::metadata::ReadsSampledDefaults>(lowered);
+      else if (sampleAssertionValues)
+        sim::mark<sim::metadata::ReadsSampledValues>(lowered);
+    }
     if (hasVPIFrameInstrumentation() &&
         isa<sim::SimCallOp, sim::SimClassDirectCallOp,
             sim::SimClassVirtualCallOp, sim::SimDPICallOp>(
@@ -3541,12 +3552,9 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
     if (!virtualCallees) {
       FlatSymbolRefAttr targetCallee = callee;
       SmallVector<Value> callOperands(operands);
-      // Only a history has a list of external reads. A current $sampled
-      // or assertion calls the ordinary function on sampled arguments.
+      // At an earlier tick the reads of the function are arguments too.
       if (auto sampledReads = sim::get<sim::metadata::SampledExternalReads>(op);
-          sampledReads && !sampledReads.empty() &&
-          (sampleAssertionValues || clockedHistoryRead ||
-           sampleAssertionDefaults)) {
+          sampledReads && !sampledReads.empty() && clockedHistoryRead) {
         SmallVector<Type> extraTypes;
         SmallVector<DictionaryAttr> extraArgAttrs;
         std::string stubKey = callee.getValue().str();
@@ -3568,11 +3576,11 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
         if (existingStub != sampledCallStubs.end()) {
           targetCallee = existingStub->second;
         } else {
-          MLIRContext *context = function.getContext();
-          uint64_t stubID = stableCodeUnitID(
-              (Twine("$sampled_call|") + stubKey).str());
           std::string stubSym =
-              (function.getSymName() + ".$sampled_call." + Twine(stubID)).str();
+              (function.getSymName() + ".$sampled_call." +
+               Twine(
+                   stableCodeUnitID((Twine("$sampled_call|") + stubKey).str())))
+                  .str();
           SmallVector<Type> stubInputs;
           for (Value operand : operands)
             stubInputs.push_back(operand.getType());
@@ -3592,41 +3600,12 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
           }
           llvm::append_range(stubArgAttrs, extraArgAttrs);
           OpBuilder outlineBuilder = getOutlineBuilder();
-          uint64_t codeUnitID = stableCodeUnitID(
-              (Twine("$sampled_call_fn|") + stubSym).str());
-          sim::SimCodeUnitDeclOp::create(
-              outlineBuilder, location, codeUnitID, getCodeUnit().scopeID,
-              sim::EntryKind::Function, outlineBuilder.getStringAttr(stubSym),
-              outlineBuilder.getStringAttr("sampled call"),
-              outlineBuilder.getUnitAttr());
-          SmallVector<NamedAttribute> stubAttrs{
-              outlineBuilder.getNamedAttr("internal",
-                                          outlineBuilder.getUnitAttr()),
-              outlineBuilder.getNamedAttr(
-                  "code_unit_id",
-                  outlineBuilder.getI64IntegerAttr(codeUnitID)),
-              outlineBuilder.getNamedAttr(
-                  "home_region",
-                  sim::EventRegionAttr::get(context, sim::EventRegion::Active)),
-              outlineBuilder.getNamedAttr(
-                  "domain", sim::ExecutionDomainAttr::get(
-                                context, sim::ExecutionDomain::Design)),
-              sim::named<sim::metadata::HierarchicalName>(
-                  outlineBuilder.getStringAttr(stubSym)),
-              sim::named<sim::metadata::SampledCallTarget>(callee),
-              sim::named<sim::metadata::SampledCallReads>(sampledReads),
-          };
-          if (sim::has<sim::metadata::VoidFunction>(op))
-            stubAttrs.push_back(sim::named<sim::metadata::VoidFunction>(
-                outlineBuilder.getUnitAttr()));
-          sim::SimFuncOp stub = sim::SimFuncOp::create(
-              outlineBuilder, location, stubSym,
-              FunctionType::get(context, stubInputs, callResultTypes),
-              sim::EntryKind::Function, stubAttrs, stubArgAttrs);
-          SymbolTable::setSymbolVisibility(stub,
-                                           SymbolTable::Visibility::Private);
-          stub.getBody().getBlocks().clear();
-          sim::mark<sim::metadata::Lowered>(stub);
+          sim::SimFuncOp stub = createSampledFunction(
+              outlineBuilder, location, stubSym, getCodeUnit().scopeID,
+              outlineBuilder.getFunctionType(stubInputs, callResultTypes),
+              stubArgAttrs, sim::has<sim::metadata::VoidFunction>(op));
+          sim::set<sim::metadata::SampledCallTarget>(stub, callee);
+          sim::set<sim::metadata::SampledCallReads>(stub, sampledReads);
           targetCallee = FlatSymbolRefAttr::get(stub.getSymNameAttr());
           sampledCallStubs[stubKey] = targetCallee;
         }

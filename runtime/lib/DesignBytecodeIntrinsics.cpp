@@ -3473,6 +3473,17 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
                ? TALOS_RT_INVALID_BYTECODE
                : status;
   }
+  case TALOS_RT_INTRINSIC_V1_CLASS_SAMPLED: {
+    talos_rt_gc_lane_v1 *lane = talos_rt_v1_gc_current_lane(context);
+    if (!lane)
+      return TALOS_RT_INVALID_DESIGN;
+    talos_rt_object_v1 *object = nullptr;
+    talos_rt_status status = talos_rt_v1_object_sampled(
+        lane, readManaged(inputRegister(0)), &object);
+    return status == TALOS_RT_OK && !writeManaged(outputRegister(0), object)
+               ? TALOS_RT_INVALID_BYTECODE
+               : status;
+  }
   case TALOS_RT_INTRINSIC_V1_CLASS_IS_INSTANCE: {
     auto id = scalar(1);
     const talos_rt_class_descriptor_v1 *descriptor =

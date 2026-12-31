@@ -1,6 +1,7 @@
 //===- LowerUnitSystemCalls.cpp - Lower system-call semantics ----------===//
 
 #include "LowerUnit.h"
+#include "SampledCalls.h"
 #include "talos/Analysis/SourcePurityAnalysis.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
@@ -25,15 +26,6 @@ using namespace mlir;
 
 namespace talos::simlowering {
 namespace {
-std::optional<StringRef> getStaticNamedPath(Operation *op) {
-  if (auto named = dyn_cast_or_null<semantic::SVNamedValueExpressionOp>(op))
-    return named.getReferencedPath();
-  if (auto hier =
-          dyn_cast_or_null<semantic::SVHierarchicalValueExpressionOp>(op))
-    return hier.getReferencedPath();
-  return std::nullopt;
-}
-
 bool isRealConversion(StringRef name) {
   return llvm::StringSwitch<bool>(name)
       .Cases({"$itor", "$rtoi", "$bitstoreal", "$realtobits",
@@ -61,9 +53,7 @@ bool isEnumIterationMethod(StringRef name) {
 bool needsExpressionHistoryDefault(Operation *expression) {
   return !getStaticNamedPath(expression).has_value() ||
          getConstantSpelling(expression).has_value() ||
-         sim::has<sim::metadata::SampleDefaultConstant>(expression) ||
-         sim::has<sim::metadata::SampleDefaultSnapshot>(expression) ||
-         sim::has<sim::metadata::SampleDefaultDynamic>(expression) ||
+         sim::has<sim::metadata::SampleDefaultDeclared>(expression) ||
          sim::has<sim::metadata::SampleDefaultCurrent>(expression);
 }
 
@@ -896,57 +886,6 @@ static Value selectSamplePart(OpBuilder &builder, Location loc, Value root,
   return root;
 }
 
-FailureOr<Value> UnitLowering::emitSampleExternalDefault(
-    OpBuilder &targetBuilder, Value context, DictionaryAttr read,
-    Location location) {
-  Type type = cast<TypeAttr>(read.get("type")).getValue();
-  if (auto snapshotID = read.getAs<IntegerAttr>("default_snapshot")) {
-    Value snapshot = sim::SimContextStorageOp::create(
-        targetBuilder, location,
-        sim::RefType::get(targetBuilder.getContext(), externalRootType(read)),
-        context, snapshotID);
-    if (auto indices = read.getAs<DenseI64ArrayAttr>("indices"))
-      snapshot = selectSamplePart(targetBuilder, location, snapshot,
-                                  indices.asArrayRef(), type);
-    return sim::SimRefLoadOp::create(targetBuilder, location, type, snapshot)
-        .getResult();
-  }
-  if (read.contains("default_dynamic"))
-    return emitError(location)
-               << "cannot sample the initial value of '"
-               << read.getAs<StringAttr>("name").getValue() << "'",
-           failure();
-  auto spelling = read.getAs<StringAttr>("default_constant");
-  if (!spelling)
-    return createDefaultValue(targetBuilder, location, type);
-  Type scalarType = sim::getPackedScalarType(type);
-  auto width = sim::getPackedWidth(type);
-  if (!scalarType || !width)
-    return emitError(location)
-               << "cannot sample the initial value of '"
-               << read.getAs<StringAttr>("name").getValue() << "'",
-           failure();
-  auto parsed = parseSVInteger(spelling.getValue(), *width, location);
-  if (failed(parsed))
-    return failure();
-  Value value;
-  if (auto integer = dyn_cast<IntegerType>(scalarType))
-    value = arith::ConstantOp::create(
-        targetBuilder, location, integer,
-        targetBuilder.getIntegerAttr(integer, parsed->value & ~parsed->unknown));
-  else {
-    auto planeType = targetBuilder.getIntegerType(*width);
-    value = sim::SimLogicConstantOp::create(
-        targetBuilder, location, scalarType,
-        targetBuilder.getIntegerAttr(planeType, parsed->value),
-        targetBuilder.getIntegerAttr(planeType, parsed->unknown));
-  }
-  if (value.getType() == type)
-    return value;
-  return sim::SimPackedUnflattenOp::create(targetBuilder, location, type, value)
-      .getResult();
-}
-
 FailureOr<UnitLowering::PreparedClockedSample>
 UnitLowering::prepareAlternateClockSample(
     Operation *expression, DictionaryAttr externalDescriptor,
@@ -1248,9 +1187,6 @@ UnitLowering::prepareAlternateClockSample(
           ? (clockCondition ? clockConditionAttrs
                             : (gateExpression ? gateAttrs : DictionaryAttr{}))
           : DictionaryAttr{};
-  DictionaryAttr updateGateAttrs =
-      !needsObserver && clockCondition && gateExpression ? gateAttrs
-                                                         : DictionaryAttr{};
   std::string sourceKey;
   if (chainedSource) {
     sourceKey = ("chain:" + Twine(chainedSource->key) + "@" +
@@ -1291,19 +1227,14 @@ UnitLowering::prepareAlternateClockSample(
        clockKey + "|condition:" +
        (suspendConditionAttrs ? Twine(captureKey(suspendConditionAttrs))
                               : Twine("true")) +
-       "|gate:" +
-       (updateGateAttrs ? Twine(captureKey(updateGateAttrs)) : Twine("true")) +
        "|" + Twine(depth))
           .str();
   const bool needsDefault =
       !managedHistory &&
-      (chainedSource ? chainedSource->needsDefault
-       : externalDescriptor
-           ? (externalDescriptor.contains("default_snapshot") ||
-              externalDescriptor.contains("default_constant") ||
-              externalDescriptor.contains("default_dynamic"))
-           : needsExpressionHistoryDefault(subelement ? subelement->root
-                                                      : expression));
+      (chainedSource        ? chainedSource->needsDefault
+       : externalDescriptor ? externalDescriptor.contains("declared")
+                            : needsExpressionHistoryDefault(
+                                  subelement ? subelement->root : expression));
   auto existing = alternateClockSamplePlans.find(key);
   uint64_t siteID = 0;
   if (existing != alternateClockSamplePlans.end()) {
@@ -1505,15 +1436,17 @@ UnitLowering::prepareAlternateClockSample(
           sim::EventRegionAttr::get(context, sim::EventRegion::Postponed));
     OpBuilder sampleBuilder = OpBuilder::atBlockEnd(sample);
     FailureOr<Value> currentSample = failure();
+    // Whether the sample is of a tick that took place. The final read gives
+    // the default value otherwise.
+    Value valid;
     if (chainedSource) {
       SmallVector<unsigned> chainPath;
       currentSample = emitClockedSampleRead(
           sampleBuilder, location, entry.getArgument(0), sourceType,
           chainedSource->key, chainedSource->siteID, chainedSource->depth,
           chainedSource->age, chainPath, /*strictlyPrior=*/true);
-      if (succeeded(currentSample) && !managedHistory &&
-          chainedSource->needsDefault) {
-        Value valid = sim::SimClockedSampleReadOp::create(
+      if (needsDefault)
+        valid = sim::SimClockedSampleReadOp::create(
             sampleBuilder, location, sampleBuilder.getI1Type(),
             entry.getArgument(0),
             sampleBuilder.getI64IntegerAttr(
@@ -1521,60 +1454,6 @@ UnitLowering::prepareAlternateClockSample(
             sampleBuilder.getI64IntegerAttr(chainedSource->depth),
             sampleBuilder.getI64IntegerAttr(chainedSource->age),
             sampleBuilder.getUnitAttr());
-        Block *innerMissing = new Block();
-        Block *innerJoin = new Block();
-        innerJoin->addArgument(sourceType, location);
-        sampler.getBody().push_back(innerMissing);
-        sampler.getBody().push_back(innerJoin);
-        cf::CondBranchOp::create(sampleBuilder, location, valid, innerJoin,
-                                 ValueRange{*currentSample}, innerMissing,
-                                 ValueRange{});
-        OpBuilder missingBuilder = OpBuilder::atBlockEnd(innerMissing);
-        FailureOr<Value> defVal = failure();
-        if (chainedSource->externalDescriptor) {
-          defVal = emitSampleExternalDefault(missingBuilder,
-                                             entry.getArgument(0),
-                                             chainedSource->externalDescriptor,
-                                             location);
-        } else if (chainedSource->defaultExpression &&
-                   sim::get<sim::metadata::SampleDefaultSnapshot>(
-                       chainedSource->defaultExpression)) {
-          auto snapID = sim::get<sim::metadata::SampleDefaultSnapshot>(
-              chainedSource->defaultExpression);
-          Value snapRef = sim::SimContextStorageOp::create(
-              missingBuilder, location,
-              sim::RefType::get(context, sourceType), entry.getArgument(0),
-              snapID);
-          defVal = sim::SimRefLoadOp::create(missingBuilder, location,
-                                             sourceType, snapRef)
-                       .getResult();
-        } else if (chainedSource->defaultExpression &&
-                   sim::get<sim::metadata::SampleDefaultConstant>(
-                       chainedSource->defaultExpression)) {
-          auto spelling = sim::get<sim::metadata::SampleDefaultConstant>(
-              chainedSource->defaultExpression);
-          SmallVector<NamedAttribute, 3> defFields;
-          defFields.push_back(missingBuilder.getNamedAttr(
-              "name", missingBuilder.getStringAttr(
-                          getStaticNamedPath(chainedSource->defaultExpression)
-                              .value_or(""))));
-          defFields.push_back(
-              missingBuilder.getNamedAttr("type", TypeAttr::get(sourceType)));
-          defFields.push_back(
-              missingBuilder.getNamedAttr("default_constant", spelling));
-          defVal = emitSampleExternalDefault(
-              missingBuilder, entry.getArgument(0),
-              DictionaryAttr::get(context, defFields), location);
-        } else {
-          defVal = createDefaultValue(missingBuilder, location, sourceType);
-        }
-        if (failed(defVal))
-          return failure();
-        cf::BranchOp::create(missingBuilder, location, innerJoin,
-                             ValueRange{*defVal});
-        sampleBuilder.setInsertionPointToEnd(innerJoin);
-        currentSample = innerJoin->getArgument(0);
-      }
     } else if (sourceBinding) {
       SmallVector<Value> operands{entry.getArgument(0)};
       llvm::append_range(
@@ -1608,32 +1487,16 @@ UnitLowering::prepareAlternateClockSample(
     Value gateValue = arith::ConstantOp::create(
         sampleBuilder, location, sampleBuilder.getI1Type(),
         sampleBuilder.getBoolAttr(true));
-    if (!needsObserver && clockCondition && gateExpression) {
-      Value sampledGate = sim::SimSampledReadOp::create(
-          sampleBuilder, location, gateType, entry.getArgument(0),
-          entry.getArgument(*gateArgument));
-      if (isa<sim::LogicType>(gateType)) {
-        gateValue = sim::SimLogicIsTrueOp::create(
-            sampleBuilder, location, sampleBuilder.getI1Type(), sampledGate);
-      } else {
-        auto integer = cast<IntegerType>(gateType);
-        Value zero =
-            arith::ConstantOp::create(sampleBuilder, location, integer,
-                                      sampleBuilder.getIntegerAttr(integer, 0));
-        gateValue =
-            arith::CmpIOp::create(sampleBuilder, location,
-                                  arith::CmpIPredicate::ne, sampledGate, zero);
-      }
-    }
     SmallVector<unsigned> updatePath;
     if (failed(emitClockedSampleUpdate(
             sampleBuilder, location, entry.getArgument(0), *currentSample,
             gateValue, key, siteID, depth, updatePath)))
       return failure();
     if (needsDefault) {
-      Value valid = arith::ConstantOp::create(sampleBuilder, location,
-                                              sampleBuilder.getI1Type(),
-                                              sampleBuilder.getBoolAttr(true));
+      if (!valid)
+        valid = arith::ConstantOp::create(sampleBuilder, location,
+                                          sampleBuilder.getI1Type(),
+                                          sampleBuilder.getBoolAttr(true));
       sim::SimClockedSampleUpdateOp::create(
           sampleBuilder, location, entry.getArgument(0), valid, gateValue,
           sampleBuilder.getI64IntegerAttr(historyValidityID(siteID)),
@@ -1642,8 +1505,8 @@ UnitLowering::prepareAlternateClockSample(
     cf::BranchOp::create(sampleBuilder, location, wait);
     sim::mark<sim::metadata::Lowered>(sampler);
   }
-  return PreparedClockedSample{siteID, std::move(key), sourceType, needsDefault,
-                               managedHistory};
+  return PreparedClockedSample{siteID, std::move(key), sourceType,
+                               needsDefault};
 }
 
 FailureOr<Value> UnitLowering::lowerClockedHistoryStages(
@@ -1664,8 +1527,6 @@ FailureOr<Value> UnitLowering::lowerClockedHistoryStages(
       chained.age = inner.age;
       chained.type = currentPlan.type;
       chained.needsDefault = currentPlan.needsDefault;
-      chained.defaultExpression = operand;
-      chained.externalDescriptor = externalDescriptor;
       chainedPtr = &chained;
     }
     FailureOr<PreparedClockedSample> prepared = prepareAlternateClockSample(
@@ -1710,20 +1571,14 @@ FailureOr<Value> UnitLowering::lowerClockedHistoryStages(
                            missing, ValueRange{});
   setCurrent(missing);
   FailureOr<Value> initial = failure();
-  if (externalDescriptor) {
-    initial = emitSampleExternalDefault(builder, processContext,
-                                        externalDescriptor, location);
-  } else {
-    bool savedDefaults = sampleAssertionDefaults;
-    bool savedSampled = sampleAssertionValues;
-    llvm::SaveAndRestore<bool> savedSensitivityExcluded(sensitivityExcluded,
-                                                        true);
-    sampleAssertionDefaults = true;
-    sampleAssertionValues = false;
-    initial = lowerExpression(operand);
-    sampleAssertionDefaults = savedDefaults;
-    sampleAssertionValues = savedSampled;
-    if (succeeded(initial))
+  {
+    llvm::SaveAndRestore excluded(sensitivityExcluded, true);
+    llvm::SaveAndRestore defaults(sampleAssertionDefaults, true);
+    llvm::SaveAndRestore sampled(sampleAssertionValues, false);
+    initial = externalDescriptor
+                  ? lowerSampledRead(nullptr, location, {}, externalDescriptor)
+                  : lowerExpression(operand);
+    if (succeeded(initial) && operand)
       initial = convert(*initial, currentPlan.type, isSignedNode(operand),
                         location);
   }
@@ -1734,17 +1589,9 @@ FailureOr<Value> UnitLowering::lowerClockedHistoryStages(
   return join->getArgument(0);
 }
 
-FailureOr<Value> UnitLowering::lowerAlternateClockSample(
-    Operation *expression, Operation *gateExpression, Operation *clock,
-    uint64_t depth, uint64_t age, Location location) {
-  ClockedHistoryStage stage{clock, gateExpression, depth, age};
-  return lowerClockedHistoryStages(expression, DictionaryAttr{}, stage,
-                                   location);
-}
-
-// A direct operand and a read in a called function use the same three
-// sources (16.5.1, 16.9.3). The latter has a frozen description because
-// its declaration is outside the caller. Never load live storage here.
+// Every read of a sampled expression comes here: `source` is the variable, net
+// or property, and `read` names one that a function reads whose call takes the
+// values of an earlier tick (IEEE 1800-2023 16.5.1, 16.9.3).
 FailureOr<Value> UnitLowering::lowerSampledRead(Operation *operand,
                                                 Location loc, Value source,
                                                 DictionaryAttr read) {
@@ -1757,28 +1604,6 @@ FailureOr<Value> UnitLowering::lowerSampledRead(Operation *operand,
     return past;
   }
   Value context = function.getBody().front().getArgument(0);
-  if (sampleAssertionDefaults) {
-    if (!read) {
-      auto type = getNormalizedSemanticType(operand);
-      if (failed(type))
-        return failure();
-      NamedAttrList fields;
-      fields.set("type", TypeAttr::get(*type));
-      fields.set("name", builder.getStringAttr(
-                             getStaticNamedPath(operand).value_or("")));
-      if (auto id = sim::get<sim::metadata::SampleDefaultSnapshot>(operand))
-        fields.set("default_snapshot", id);
-      else if (auto value =
-                   sim::get<sim::metadata::SampleDefaultConstant>(operand))
-        fields.set("default_constant", value);
-      else if (sim::has<sim::metadata::SampleDefaultDynamic>(operand))
-        fields.set("default_dynamic", builder.getUnitAttr());
-      read = fields.getDictionary(builder.getContext());
-    }
-    return emitSampleExternalDefault(builder, context, read, loc);
-  }
-  if (!read && !source)
-    return lowerSampledDynamicValue(operand);
   if (read) {
     auto id = read.getAs<IntegerAttr>("id");
     Type root = externalRootType(read);
@@ -1792,11 +1617,25 @@ FailureOr<Value> UnitLowering::lowerSampledRead(Operation *operand,
       source = selectSamplePart(builder, loc, source, indices.asArrayRef(),
                                 read.getAs<TypeAttr>("type").getValue());
   }
-  if (source && isa<sim::RefType, sim::NetType>(source.getType())) {
+  if (!source)
+    return lowerSampledDynamicValue(operand);
+  if (isa<sim::ManagedRefType>(source.getType())) {
+    if (Value value = createSampledPropertyRead(builder, loc, context, source,
+                                                sampleAssertionDefaults))
+      return value;
+  } else if (isa<sim::RefType, sim::NetType>(source.getType())) {
     auto net = dyn_cast<sim::NetType>(source.getType());
     Type type = net ? net.getElementType() : getReferenceElementType(source);
-    if (sim::getSampledValueWidth(type))
-      return emitPreponedSampleRead(builder, loc, context, source, type);
+    if (!sampleAssertionDefaults) {
+      if (sim::getSampledValueWidth(type))
+        return emitPreponedSampleRead(builder, loc, context, source, type);
+    } else if (!net) {
+      return sim::SimSampledDefaultOp::create(builder, loc, type, context,
+                                              source)
+          .getResult();
+    } else if (Value value = createDefaultValue(builder, loc, type)) {
+      return value;
+    }
   }
   StringRef name;
   if (read)
@@ -3488,17 +3327,19 @@ UnitLowering::lowerSystemCallBody(semantic::SVCallExpressionOp op) {
       Operation *sampleClock =
           globalPastFunction ? op.getOperation() : explicitEvent.getOperation();
       if (historyName == "$past") {
-        FailureOr<Value> past =
-            lowerAlternateClockSample(children.front(), gateExpression,
-                                      sampleClock, depth, depth - 1, location);
+        FailureOr<Value> past = lowerClockedHistoryStages(
+            children.front(), {},
+            ClockedHistoryStage{sampleClock, gateExpression, depth, depth - 1},
+            location);
         return failed(past) ? FailureOr<Value>(failure())
                             : convertResult(*past);
       }
       current = lowerSampledValue(children.front(), location,
                                   /*allowString=*/historyName == "$changed" ||
                                       historyName == "$stable");
-      FailureOr<Value> prior = lowerAlternateClockSample(
-          children.front(), nullptr, sampleClock, 1, 0, location);
+      FailureOr<Value> prior = lowerClockedHistoryStages(
+          children.front(), {}, ClockedHistoryStage{sampleClock, nullptr, 1, 0},
+          location);
       if (failed(current) || failed(prior))
         return failure();
       previous = *prior;

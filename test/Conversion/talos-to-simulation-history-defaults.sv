@@ -11,11 +11,16 @@
 // SNAPSHOT-NOT: debug "__talos_sample_default"
 // The side-effecting initializer runs once and is snapshotted only for the
 // declaration whose history is read.
-// SNAPSHOT-LABEL: simulation.func private @unit_6(
-// SNAPSHOT: %[[INIT:.*]] = simulation.call @unit_5(%arg0)
-// SNAPSHOT: simulation.ref.store %[[INIT]] to
-// SNAPSHOT: %[[SNAPSHOT:.*]] = simulation.context.storage %arg0[10]
+// SNAPSHOT-LABEL: simulation.func @__talos_root(
+// SNAPSHOT: simulation.call @unit_6(%arg0)
+// SNAPSHOT-NEXT: %[[DECLARED:.*]] = simulation.context.storage %arg0[6]
+// SNAPSHOT-NEXT: %[[SNAPSHOT:.*]] = simulation.context.storage %arg0[10]
+// SNAPSHOT-NEXT: %[[INIT:.*]] = simulation.ref.load %[[DECLARED]]
 // SNAPSHOT-NEXT: simulation.ref.store %[[INIT]] to %[[SNAPSHOT]]
+// SNAPSHOT-NEXT: simulation.call @unit_7(%arg0)
+// SNAPSHOT-LABEL: simulation.func private @unit_6(
+// SNAPSHOT: %[[CALL:.*]] = simulation.call @unit_5(%arg0)
+// SNAPSHOT: simulation.ref.store %[[CALL]] to
 // SNAPSHOT-LABEL: simulation.func private @unit_7(
 // SNAPSHOT-NOT: simulation.context.storage %arg0[10]
 // SNAPSHOT: simulation.return

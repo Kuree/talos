@@ -1233,7 +1233,7 @@ collectDirectEffects(const FunctionInfo &info, const DesignBindings &bindings,
                                  schedule::ComputeTriggerKind::None, true});
           }
         })
-        .Case<sim::SimSampledReadOp>([&](auto op) {
+        .Case<sim::SimSampledReadOp, sim::SimSampledDefaultOp>([&](auto op) {
           // IEEE 1800-2023 16.5.1: a sampled value is the source's published
           // state at the start of the time slot, so the source stays a read
           // root even though the read itself consults the Preponed snapshot.

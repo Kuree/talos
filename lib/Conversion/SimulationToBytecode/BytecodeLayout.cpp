@@ -177,36 +177,35 @@ FailureOr<StateLayout> buildStateLayout(sim::SimDesignOp design) {
 
   for (auto variable :
        design.getBody().front().getOps<sim::SimStorageDeclOp>()) {
-    auto epochs = sim::get<sim::metadata::ReleaseEpochStorage>(variable);
-    if (!epochs)
+    auto parts = sim::ReleasedPart::decode(
+        sim::get<sim::metadata::ReleasedParts>(variable));
+    if (parts.empty())
       continue;
-    auto parts = sim::get<sim::metadata::ReleaseReevaluatedBits>(variable);
-    std::optional<uint64_t> width =
+    std::optional<uint64_t> whole =
         analysis::getSimulationStorageBitWidth(variable.getType());
     auto offset = result.storageOffsets.find(variable.getId());
-    auto owner = sim::get<sim::metadata::ReleaseOwnerStorage>(variable);
-    auto ownerOffset =
-        owner ? result.storageOffsets.find(owner.getInt()) : offset;
-    for (int64_t id : epochs.asArrayRef()) {
-      auto epoch = result.storageOffsets.find(id);
-      if (!width || offset == result.storageOffsets.end() ||
-          ownerOffset == result.storageOffsets.end() ||
+    for (const sim::ReleasedPart &part : parts) {
+      auto epoch = result.storageOffsets.find(part.epoch);
+      auto owner =
+          part.owner < 0 ? offset : result.storageOffsets.find(part.owner);
+      if (!whole || offset == result.storageOffsets.end() ||
+          owner == result.storageOffsets.end() ||
           epoch == result.storageOffsets.end())
         return variable.emitOpError("has no release epoch in the design state"),
                failure();
-      if (owner) {
-        result.releaseEpochs.push_back({offset->second, *width, epoch->second,
-                                        /*reevaluated=*/true,
-                                        ownerOffset->second,
-                                        static_cast<uint64_t>(id)});
-        continue;
+      StateLayout::ReleaseEpoch record{
+          offset->second + part.offset,
+          part.width ? static_cast<uint64_t>(part.width) : *whole,
+          epoch->second, /*reevaluated=*/false};
+      if (part.owner >= 0) {
+        record.owner = owner->second;
+        record.activeId = part.epoch;
       }
-      result.releaseEpochs.push_back(
-          {offset->second, *width, epoch->second, /*reevaluated=*/false});
-      for (int64_t index = 0; parts && index != parts.size(); index += 2)
-        result.releaseEpochs.push_back({offset->second + parts[index],
-                                        static_cast<uint64_t>(parts[index + 1]),
-                                        epoch->second, /*reevaluated=*/true});
+      result.releaseEpochs.push_back(record);
+      if (part.owner < 0 && part.immediate) {
+        record.reevaluated = true;
+        result.releaseEpochs.push_back(record);
+      }
     }
   }
 

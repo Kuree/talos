@@ -1064,6 +1064,7 @@ static void buildTalosToSimulationPipelineImpl(
         simlowering::createLowerUnitPass(std::move(cleanup)));
   }
   loweredDesignManager->addPass(createTalosSimMergeUnitOutlinesPass());
+  loweredDesignManager->addPass(createTalosSimMaterializeSampledCallsPass());
   // A wait's subroutines report what they read (IEEE 1800-2023 9.4.2).
   loweredDesignManager->addPass(createTalosSimReportCalleeReadsPass());
   if (enableUPF) {

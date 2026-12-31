@@ -356,6 +356,12 @@ static bool readsContainer(Operation *expression, bool sampling) {
   std::function<bool(Operation *)> reaches = [&](Operation *operation) {
     for (Operation *child : getChildren(operation)) {
       Type childType = getType(child);
+      // Nor is a selection from the result of a user function a read of a
+      // container: the function reads present values (16.5.1).
+      auto callee = dyn_cast<semantic::SVCallExpressionOp>(child);
+      if (sampling && callee && !callee.getIsSystemCall() &&
+          !callee.getIsBuiltinMethod())
+        continue;
       // An associative lookup can warn on a missing key. Perform it only
       // when the expression is evaluated, on the sampled copy (7.8.6).
       if (sampling && isa_and_nonnull<sim::AssocArrayType>(childType))
@@ -1554,6 +1560,15 @@ std::optional<bool> foldConstantTruth(Value value) {
   if (!integer)
     return std::nullopt;
   return !integer.getValue().isZero();
+}
+
+std::optional<StringRef> getStaticNamedPath(Operation *op) {
+  if (auto named = dyn_cast_or_null<semantic::SVNamedValueExpressionOp>(op))
+    return named.getReferencedPath();
+  if (auto hier =
+          dyn_cast_or_null<semantic::SVHierarchicalValueExpressionOp>(op))
+    return hier.getReferencedPath();
+  return std::nullopt;
 }
 
 std::optional<BindingReference> getBindingReference(Operation *node) {

@@ -197,6 +197,9 @@ private:
   /// reads), plus provably true $past gates (IEEE 1800-2023 16.5.1, 16.9.3).
   /// Runs after computeCaptureSets() inside materializeCodeUnits().
   void markRepeatableCalls();
+  /// Whether the declaration of a static variable can give it a value other
+  /// than the default of its type.
+  bool hasDeclaredValue(mlir::Operation *symbol);
 
   /// Materializes the continuous driver map and prepares specify-block timing:
   /// delayed timing-check signals, source terminal drivers, module paths with
@@ -473,7 +476,6 @@ private:
   llvm::DenseMap<mlir::Operation *, StaticRandCStatePaths>
       staticRandCStatePaths;
   uint64_t nextStorageId = 0;
-  llvm::DenseMap<mlir::Operation *, uint64_t> sampleDefaultSnapshots;
   mlir::SmallVector<semantic::SVCallExpressionOp> runtimeSDFCalls;
   mlir::SmallVector<NegativeTimingDelayedTerminalPlan> negativeTimingTerminals;
 

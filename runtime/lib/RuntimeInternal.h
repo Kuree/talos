@@ -4727,6 +4727,20 @@ struct talos_rt_context {
   // token without retaining the object itself.
   std::unordered_map<uint64_t, std::unordered_map<uint64_t, uint64_t>>
       managedWatchTokens;
+  // An object whose properties a sampled value function reads (IEEE 1800-2023
+  // 16.5.1). `before` holds its properties as they were before the first write
+  // in the time step `changedAt`, and `current` a copy of its present bytes,
+  // from which the next time step that writes fills `before`.
+  struct SampledObject {
+    talos_rt_object_v1 *before = nullptr;
+    std::vector<uint8_t> current;
+    uint64_t changedAt = UINT64_MAX;
+    // The time step that started to keep the values. The object is new there,
+    // so that a read in it takes the present value.
+    uint64_t keptSince = 0;
+  };
+  // By object identity. The entry goes away with its object.
+  std::unordered_map<uint64_t, SampledObject> sampledObjects;
   // Direct change waits index managed-watch tokens separately from packed
   // signal ranges. This keeps mutation wakeup O(number of interested waiters)
   // without inventing a colliding stable-signal handle namespace.
