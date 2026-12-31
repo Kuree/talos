@@ -609,10 +609,14 @@ Encoder::encodeContainerOperation(FunctionPlan &plan, Operation *operation) {
                                   {reg(plan, op.getResult())});
   }
   if (isa<sim::SimAssocReadOp, sim::SimAssocTryReadOp>(operation)) {
-    // Flags 0 and 1 mean an older read without a location and a quiet read.
-    // A constant offset needs no register or instruction at the read.
+    // Flags 0 and 1 mean an older read without a location (or with 2 outputs,
+    // an entry-only quiet read) and a quiet read. A constant offset needs no
+    // register or instruction at the read.
     uint32_t flags = 1;
-    if (!isQuietAssocRead(operation)) {
+    if (auto tryRead = dyn_cast<sim::SimAssocTryReadOp>(operation);
+        tryRead && tryRead.getEntryOnly()) {
+      flags = 0;
+    } else if (!isQuietAssocRead(operation)) {
       // A leading zero distinguishes a numbered read from an older
       // file:line:column string. Synthesized reads have no source number.
       auto number = sim::get<sim::metadata::AssocReadSite>(operation);

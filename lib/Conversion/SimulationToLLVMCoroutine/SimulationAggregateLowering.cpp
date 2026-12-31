@@ -1208,31 +1208,29 @@ public:
       unsigned tailBits = static_cast<unsigned>(regionBits % 64);
       uint64_t periodWords = wordMasks.size();
       uint64_t blockWords = (8 / periodWords) * periodWords;
-      uint64_t straightLineLimit = 2 * blockWords;
+      uint64_t straightLineLimit = 16 * blockWords;
 
       if (fullWords <= straightLineLimit) {
-        Value accDiff, accUnk;
-        if (fullWords == 2 * blockWords) {
-          auto [d0, u0] = evalWordChunk(baseDynOff, 0, blockWords, wordMasks);
-          auto [d1, u1] =
-              evalWordChunk(baseDynOff, blockWords * 8, blockWords, wordMasks);
-          Value combinedDiff = LLVM::OrOp::create(rewriter, loc, d0, d1);
-          accDiff = reduceToI64(combinedDiff);
-          if (logicalFourState) {
-            Value combinedUnk = LLVM::OrOp::create(rewriter, loc, u0, u1);
-            accUnk = reduceToI64(combinedUnk);
-          }
-        } else {
-          uint64_t posWords = 0;
-          while (posWords < fullWords) {
-            uint64_t chunk = std::min(blockWords, fullWords - posWords);
-            auto [d, u] =
-                evalWordChunk(baseDynOff, posWords * 8, chunk, wordMasks);
-            accDiff = orInto(accDiff, reduceToI64(d));
-            if (logicalFourState)
-              accUnk = orInto(accUnk, reduceToI64(u));
-            posWords += chunk;
-          }
+        Value vecDiff, vecUnk, accDiff, accUnk;
+        uint64_t posWords = 0;
+        while (posWords + blockWords <= fullWords) {
+          auto [d, u] =
+              evalWordChunk(baseDynOff, posWords * 8, blockWords, wordMasks);
+          vecDiff = orInto(vecDiff, d);
+          if (logicalFourState)
+            vecUnk = orInto(vecUnk, u);
+          posWords += blockWords;
+        }
+        if (vecDiff)
+          accDiff = reduceToI64(vecDiff);
+        if (logicalFourState && vecUnk)
+          accUnk = reduceToI64(vecUnk);
+        if (posWords < fullWords) {
+          auto [d, u] = evalWordChunk(baseDynOff, posWords * 8,
+                                      fullWords - posWords, wordMasks);
+          accDiff = orInto(accDiff, reduceToI64(d));
+          if (logicalFourState)
+            accUnk = orInto(accUnk, reduceToI64(u));
         }
         if (tailBits != 0) {
           auto [td, tu] = evalTail(baseDynOff, fullWords * 8, tailBits,

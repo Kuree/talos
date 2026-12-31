@@ -2986,9 +2986,11 @@ def SimAssocTryReadOp : SimOp<"assoc.try_read", [
     warning (IEEE 1800-2023 7.8.6), unless `quiet` tells that the source does
     not read the entry, as a write that allocates it (7.8.7). The second
     result tells whether an existing entry or installed default supplied the
-    value (7.9.11).
+    value (7.9.11), or with `entry_only` (which requires `quiet`) whether an
+    existing entry itself was found.
   }];
-  let arguments = (ins SimAssocArrayType:$array, AnyType:$key, UnitAttr:$quiet);
+  let arguments = (ins SimAssocArrayType:$array, AnyType:$key, UnitAttr:$quiet,
+                       UnitAttr:$entry_only);
   let results = (outs AnyType:$value, I1:$present);
   let hasVerifier = 1;
 }

@@ -2,13 +2,14 @@
 
 // IEEE 1800-2023 7.4.6, 11.4.5: plain-integral fixed unpacked arrays compare
 // with <N x i64> vector operations and llvm.intr.vector.reduce.or (masked for
-// element padding, and in 64-byte blocks with early exit for large arrays)
-// without creating integers wider than 128 bits.
+// element padding, straight-line up to 1024 bytes, and in 64-byte blocks with
+// early exit for larger arrays) without creating integers wider than 128 bits.
 
 !byte64 = !simulation.unpacked_array<0 : 63 x !simulation.logic<8>, #simulation.storage_layout<size = 64, alignment = 1, stride = 1, offsets = []>>
 !nib64 = !simulation.unpacked_array<0 : 63 x !simulation.logic<4>, #simulation.storage_layout<size = 64, alignment = 1, stride = 1, offsets = []>>
-!byte256 = !simulation.unpacked_array<0 : 255 x i8, #simulation.storage_layout<size = 256, alignment = 1, stride = 1, offsets = []>>
-!wide9 = !simulation.unpacked_array<0 : 8 x !simulation.logic<135>, #simulation.storage_layout<size = 216, alignment = 8, stride = 24, offsets = []>>
+!int256 = !simulation.unpacked_array<0 : 255 x i32, #simulation.storage_layout<size = 1024, alignment = 4, stride = 4, offsets = []>>
+!byte2048 = !simulation.unpacked_array<0 : 2047 x i8, #simulation.storage_layout<size = 2048, alignment = 1, stride = 1, offsets = []>>
+!wide35 = !simulation.unpacked_array<0 : 34 x !simulation.logic<135>, #simulation.storage_layout<size = 840, alignment = 8, stride = 24, offsets = []>>
 
 module attributes {
   llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128",
@@ -20,12 +21,14 @@ module attributes {
     simulation.storage.decl 1 in 0 : !byte64 design
     simulation.storage.decl 2 in 0 : !nib64 design
     simulation.storage.decl 3 in 0 : !nib64 design
-    simulation.storage.decl 4 in 0 : !byte256 design
-    simulation.storage.decl 5 in 0 : !byte256 design
-    simulation.storage.decl 6 in 0 : !wide9 design
-    simulation.storage.decl 7 in 0 : !wide9 design
-    simulation.storage.decl 8 in 0 : i1 design
-    simulation.storage.decl 9 in 0 : !simulation.logic<1> design
+    simulation.storage.decl 4 in 0 : !int256 design
+    simulation.storage.decl 5 in 0 : !int256 design
+    simulation.storage.decl 6 in 0 : !byte2048 design
+    simulation.storage.decl 7 in 0 : !byte2048 design
+    simulation.storage.decl 8 in 0 : !wide35 design
+    simulation.storage.decl 9 in 0 : !wide35 design
+    simulation.storage.decl 10 in 0 : i1 design
+    simulation.storage.decl 11 in 0 : !simulation.logic<1> design
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "top.root"
     simulation.code_unit.decl 2 in 0 initial hierarchy "top.probe"
 
@@ -51,23 +54,30 @@ module attributes {
       %bn64 = simulation.ref.load %rbn64 : !simulation.ref<!nib64> -> !nib64
       %eqn64 = simulation.array.compare eq %an64, %bn64 : (!nib64, !nib64) -> !simulation.logic<1>
 
-      %ra256 = simulation.context.storage %ctx[4] : !simulation.ref<!byte256>
-      %rb256 = simulation.context.storage %ctx[5] : !simulation.ref<!byte256>
-      %a256 = simulation.ref.load %ra256 : !simulation.ref<!byte256> -> !byte256
-      %b256 = simulation.ref.load %rb256 : !simulation.ref<!byte256> -> !byte256
-      %eq256 = simulation.array.compare case_eq %a256, %b256 : (!byte256, !byte256) -> i1
+      %rai256 = simulation.context.storage %ctx[4] : !simulation.ref<!int256>
+      %rbi256 = simulation.context.storage %ctx[5] : !simulation.ref<!int256>
+      %ai256 = simulation.ref.load %rai256 : !simulation.ref<!int256> -> !int256
+      %bi256 = simulation.ref.load %rbi256 : !simulation.ref<!int256> -> !int256
+      %eqi256 = simulation.array.compare case_eq %ai256, %bi256 : (!int256, !int256) -> i1
 
-      %raw9 = simulation.context.storage %ctx[6] : !simulation.ref<!wide9>
-      %rbw9 = simulation.context.storage %ctx[7] : !simulation.ref<!wide9>
-      %aw9 = simulation.ref.load %raw9 : !simulation.ref<!wide9> -> !wide9
-      %bw9 = simulation.ref.load %rbw9 : !simulation.ref<!wide9> -> !wide9
-      %eqw9 = simulation.array.compare case_eq %aw9, %bw9 : (!wide9, !wide9) -> i1
+      %ra2048 = simulation.context.storage %ctx[6] : !simulation.ref<!byte2048>
+      %rb2048 = simulation.context.storage %ctx[7] : !simulation.ref<!byte2048>
+      %a2048 = simulation.ref.load %ra2048 : !simulation.ref<!byte2048> -> !byte2048
+      %b2048 = simulation.ref.load %rb2048 : !simulation.ref<!byte2048> -> !byte2048
+      %eq2048 = simulation.array.compare case_eq %a2048, %b2048 : (!byte2048, !byte2048) -> i1
 
-      %both = arith.andi %eq64, %eq256 : i1
-      %all = arith.andi %both, %eqw9 : i1
-      %rout = simulation.context.storage %ctx[8] : !simulation.ref<i1>
+      %raw35 = simulation.context.storage %ctx[8] : !simulation.ref<!wide35>
+      %rbw35 = simulation.context.storage %ctx[9] : !simulation.ref<!wide35>
+      %aw35 = simulation.ref.load %raw35 : !simulation.ref<!wide35> -> !wide35
+      %bw35 = simulation.ref.load %rbw35 : !simulation.ref<!wide35> -> !wide35
+      %eqw35 = simulation.array.compare case_eq %aw35, %bw35 : (!wide35, !wide35) -> i1
+
+      %both = arith.andi %eq64, %eqi256 : i1
+      %three = arith.andi %both, %eq2048 : i1
+      %all = arith.andi %three, %eqw35 : i1
+      %rout = simulation.context.storage %ctx[10] : !simulation.ref<i1>
       simulation.ref.store %all to %rout : i1, !simulation.ref<i1>
-      %routl = simulation.context.storage %ctx[9] : !simulation.ref<!simulation.logic<1>>
+      %routl = simulation.context.storage %ctx[11] : !simulation.ref<!simulation.logic<1>>
       simulation.ref.store %eqn64 to %routl : !simulation.logic<1>, !simulation.ref<!simulation.logic<1>>
       simulation.return
     }
@@ -76,8 +86,8 @@ module attributes {
 
 // CHECK-LABEL: llvm.func @probe(
 // CHECK-NOT: i512
-// CHECK-NOT: i1728
-// CHECK-NOT: i2048
+// CHECK-NOT: i8192
+// CHECK-NOT: i16384
 // 64-byte 4-state case_eq: straight-line <8 x i64> xor/or + vector.reduce.or
 // CHECK: llvm.load {{.*}} : !llvm.ptr -> vector<8xi64>
 // CHECK: llvm.xor {{.*}} : vector<8xi64>
@@ -86,18 +96,23 @@ module attributes {
 // 64-byte padded 4-bit logical eq: repeating 0x0f0f0f0f0f0f0f0f mask
 // CHECK: dense<1085102592571150095> : vector<8xi64>
 // CHECK: "llvm.intr.vector.reduce.or"({{.*}}) : (vector<8xi64>) -> i64
-// 256-byte array: blocked <8 x i64> loop with early exit
+// 1024-byte (256-int) array: straight-line <8 x i64> accumulation with one reduction
+// CHECK-NOT: llvm.cond_br
+// CHECK: llvm.load {{.*}} : !llvm.ptr -> vector<8xi64>
+// CHECK: llvm.or {{.*}} : vector<8xi64>
+// CHECK: "llvm.intr.vector.reduce.or"({{.*}}) : (vector<8xi64>) -> i64
+// 2048-byte array: blocked <8 x i64> loop with early exit
 // CHECK: llvm.br ^[[LOOP:bb[0-9]+]](%{{.*}} : i64)
 // CHECK: ^[[LOOP]](%[[OFF:.*]]: i64):
 // CHECK: llvm.load {{.*}} : !llvm.ptr -> vector<8xi64>
 // CHECK: "llvm.intr.vector.reduce.or"({{.*}}) : (vector<8xi64>) -> i64
 // CHECK: llvm.cond_br %{{.*}}, ^[[LOOP]](%{{.*}} : i64), ^[[DONE:bb[0-9]+]](%{{.*}} : i1)
-// 9x135-bit padded array (period 3 words): <6 x i64> block loop + <3 x i64> remainder
+// 35x135-bit padded array (105 words, period 3): <6 x i64> block loop + <3 x i64> remainder
 // CHECK: dense<[-1, -1, 127, -1, -1, 127]> : vector<6xi64>
 // CHECK: "llvm.intr.vector.reduce.or"({{.*}}) : (vector<6xi64>) -> i64
 // CHECK: dense<[-1, -1, 127]> : vector<3xi64>
 // CHECK: "llvm.intr.vector.reduce.or"({{.*}}) : (vector<3xi64>) -> i64
 // CHECK-NOT: i512
-// CHECK-NOT: i1728
-// CHECK-NOT: i2048
+// CHECK-NOT: i8192
+// CHECK-NOT: i16384
 // CHECK: llvm.return

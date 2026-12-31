@@ -5728,6 +5728,109 @@ TEST(DesignBytecode, CompactWordHandlersMatchGeneralPath) {
   }
 }
 
+TEST(DesignBytecode, PaddedWordCompareMatchesGeneralPath) {
+  uint64_t seed = 0x51a7c3;
+  auto random = [&]() {
+    seed ^= seed << 13;
+    seed ^= seed >> 7;
+    seed ^= seed << 17;
+    return seed;
+  };
+  for (unsigned trial = 0; trial != 128; ++trial) {
+    SCOPED_TRACE(trial);
+    bool four = trial & 1;
+    bool caseEq = trial & 2;
+    bool logicDst = !caseEq && (trial & 4);
+    bool fusedBranch = trial & 8;
+    unsigned elemBits = (trial & 16) ? 3u : 9u;
+    unsigned strideBits = (trial & 16) ? 8u : 16u;
+    constexpr unsigned counts[] = {1, 2, 3, 4};
+    unsigned count = (trial & 16) && (trial & 64) ? 8u : counts[(trial / 32) % 4];
+    unsigned width = count * strideBits;
+    auto bytes = makeBlockCopyBytecode();
+    auto layouts = get64(bytes, 56);
+    auto code = get64(bytes, 72);
+    auto constants = get64(bytes, 104);
+    auto shape = [&](unsigned index, unsigned bits, bool logic) {
+      putLayout(bytes, layouts, 9, index,
+                logic ? TALOS_RT_DBREG_LOGIC : TALOS_RT_DBREG_BITS, bits,
+                index * 32, logic ? 16 : 8);
+    };
+    for (unsigned i = 0; i != 9; ++i)
+      shape(i, width, four);
+    shape(3, 1, logicDst);
+    shape(4, 32, false);
+    // Keep active element bits equal on half the trials while scrambling all
+    // padding bits (including unknown bits) to confirm padding is ignored.
+    uint64_t mask = 0;
+    for (unsigned e = 0; e != count; ++e)
+      mask |= ((uint64_t{1} << elemBits) - 1) << (e * strideBits);
+    uint64_t lv = random(), lu = four ? random() : 0;
+    uint64_t rv = (trial & 32) ? ((lv & mask) | (random() & ~mask)) : random();
+    uint64_t ru = four
+                      ? ((trial & 32) ? ((lu & mask) | (random() & ~mask))
+                                      : random())
+                      : 0;
+    put64(bytes, constants, lv);
+    put64(bytes, constants + 8, lu);
+    put64(bytes, constants + 16, rv);
+    put64(bytes, constants + 24, ru);
+    put64(bytes, constants + 32, 0x11111111u);
+    put64(bytes, constants + 40, 0x22222222u);
+    instruction(bytes, code, 0, TALOS_RT_DB_CONSTANT, 0, 0, 0, 0, 0, 0, 0);
+    instruction(bytes, code, 1, TALOS_RT_DB_CONSTANT, 0, 1, 0, 0, 0, 0, 16);
+    unsigned comparePc = 2;
+    if (fusedBranch) {
+      comparePc = 3;
+      instruction(bytes, code, 2, TALOS_RT_DB_CONSTANT, 0, 4, 0, 0, 0, 0, 40);
+      instruction(bytes, code, 3, TALOS_RT_DB_COMPARE,
+                  caseEq ? TALOS_RT_DB_CMP_CASE_EQ : TALOS_RT_DB_CMP_EQ, 3, 0,
+                  1, 0, elemBits, strideBits);
+      instruction(bytes, code, 4, TALOS_RT_DB_BRANCH, 0, 3, 0, 0, 0, 0, 6);
+      instruction(bytes, code, 5, TALOS_RT_DB_CONSTANT, 0, 4, 0, 0, 0, 0, 32);
+      instruction(bytes, code, 6, TALOS_RT_DB_STORE_FRAME, 0, 0, 4);
+      for (unsigned pc = 7; pc != 15; ++pc)
+        instruction(bytes, code, pc, TALOS_RT_DB_NOP);
+    } else {
+      instruction(bytes, code, 2, TALOS_RT_DB_COMPARE,
+                  caseEq ? TALOS_RT_DB_CMP_CASE_EQ : TALOS_RT_DB_CMP_EQ, 3, 0,
+                  1, 0, elemBits, strideBits);
+      instruction(bytes, code, 3, TALOS_RT_DB_STORE_FRAME, 0, 0, 3);
+      for (unsigned pc = 4; pc != 15; ++pc)
+        instruction(bytes, code, pc, TALOS_RT_DB_NOP);
+    }
+    put64(bytes, 32, imageChecksum(bytes));
+    auto copy = bytes;
+    talos_rt_execution_descriptor_v1 execution{};
+    execution.version = TALOS_RT_VERSION;
+    execution.flags = TALOS_RT_EXECUTION_HAS_BYTECODE;
+    execution.bytecode = bytes.data();
+    execution.bytecode_size = bytes.size();
+    execution.state_bit_count = 1;
+    execution.checksum = imageChecksum(bytes);
+    talos_rt_context *context = nullptr;
+    ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+              TALOS_RT_OK);
+    auto other = execution;
+    other.bytecode = copy.data();
+    std::array<uint64_t, 48> fast{}, reference{};
+    talos_rt_fragment_action_v1 action{};
+    ASSERT_EQ(talos_rt_execute_design_bytecode({&other, 0, 0}, context,
+                                               reference.data(),
+                                               sizeof(reference), 16, 368, 0, 0,
+                                               &action),
+              TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_execute_design_bytecode({&execution, 0, 0}, context,
+                                               fast.data(), sizeof(fast), 16,
+                                               368, 0, 0, &action),
+              TALOS_RT_OK);
+    EXPECT_NE(context->designBytecodePlans.front().code[comparePc].kind,
+              talos::designbytecode::FastKind{});
+    EXPECT_EQ(fast, reference);
+    talos_rt_v1_context_destroy(context);
+  }
+}
+
 TEST(DesignBytecode, ScheduledPairsMatchIndependentImage) {
   constexpr size_t canonical = 128;
   constexpr size_t scratch = 368;

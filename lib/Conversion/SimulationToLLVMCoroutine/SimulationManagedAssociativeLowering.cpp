@@ -363,6 +363,9 @@ public:
     // read has neither.
     Value location;
     uint32_t number = 0;
+    bool entryOnly = false;
+    if constexpr (returnsPresent)
+      entryOnly = op.getEntryOnly();
     if (!op.getQuiet()) {
       auto name = native::get<native::StringGlobal>(op);
       if (!name)
@@ -373,7 +376,7 @@ public:
       location = LLVM::AddressOfOp::create(rewriter, op.getLoc(), pointer,
                                            name.getValue());
       number = site.getValue().getZExtValue();
-    } else if (returnsPresent) {
+    } else if (returnsPresent && !entryOnly) {
       location = LLVM::ZeroOp::create(rewriter, op.getLoc(), pointer);
     }
     Value present;
@@ -400,7 +403,8 @@ public:
         planeSize,
         unknown,
         unknownSize};
-    auto entry = NativeRuntimeEntry::AssocTryRead;
+    auto entry = entryOnly ? NativeRuntimeEntry::AssocReadQuiet
+                           : NativeRuntimeEntry::AssocTryRead;
     if constexpr (!returnsPresent)
       entry = op.getQuiet() ? NativeRuntimeEntry::AssocReadQuiet
                             : NativeRuntimeEntry::AssocReadAt;

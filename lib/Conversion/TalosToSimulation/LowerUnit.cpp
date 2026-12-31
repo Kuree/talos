@@ -1256,19 +1256,35 @@ Value UnitLowering::chooseStoredElement(Value exists, Value stored,
 static Value getDefaultedContainer(OpBuilder &builder, Location location,
                                    Value value) {
   Type type = value.getType();
+  bool inInitializer = false;
   while (sim::isAggregateType(type)) {
     unsigned ordinal = 0;
-    if (auto record = dyn_cast<sim::UnpackedStructType>(type))
-      ordinal =
-          llvm::find_if(record.getFields(),
-                        [](Attribute attribute) {
-                          auto field = cast<sim::FieldAttr>(attribute);
-                          return field.getInitializer()
-                                     ? sim::containsSequentialContainer(
-                                           field.getType())
-                                     : holdsContainerDefault(field.getType());
-                        }) -
-          record.getFields().begin();
+    if (auto record = dyn_cast<sim::UnpackedStructType>(type)) {
+      ArrayAttr fields = record.getFields();
+      auto found =
+          inInitializer
+              ? fields.end()
+              : llvm::find_if(fields, [](Attribute attribute) {
+                  auto field = cast<sim::FieldAttr>(attribute);
+                  return field.getInitializer()
+                             ? sim::containsSequentialContainer(field.getType())
+                             : holdsContainerDefault(field.getType());
+                });
+      // An enclosing member initializer supplies all nested parts (IEEE
+      // 1800-2023 7.2.2), so its inner struct fields may have no initializer of
+      // their own.
+      if (found == fields.end()) {
+        inInitializer = true;
+        found = llvm::find_if(fields, [](Attribute attribute) {
+          return sim::containsSequentialContainer(
+              cast<sim::FieldAttr>(attribute).getType());
+        });
+      }
+      if (found == fields.end())
+        return {};
+      ordinal = found - fields.begin();
+      inInitializer |= cast<sim::FieldAttr>(*found).getInitializer() != nullptr;
+    }
     type = sim::getAggregateElementType(type, ordinal);
     value = sim::SimAggregateExtractOp::create(builder, location, type, value,
                                                ordinal);
@@ -1287,12 +1303,14 @@ Value UnitLowering::chooseStoredContainers(
                          testsContainer,
                          type,
                          SmallVector<ReadSelect>(selects)};
-  Block *checkBlock = testsContainer ? addBlock() : nullptr;
+  Value container = testsContainer
+                        ? getDefaultedContainer(builder, location, stored)
+                        : Value{};
+  Block *checkBlock = container ? addBlock() : nullptr;
   Block *missingBlock = addBlock();
   Block *mergeBlock = addBlock();
   mergeBlock->addArgument(stored.getType(), location);
-  if (testsContainer) {
-    Value container = getDefaultedContainer(builder, location, stored);
+  if (container) {
     Value isNull = sim::SimManagedIsNullOp::create(
         builder, location, builder.getI1Type(), container);
     cf::CondBranchOp::create(builder, location, isNull, checkBlock,
@@ -1465,30 +1483,41 @@ Value UnitLowering::readElementOrDefault(Value reference, Value loaded,
 
 Value UnitLowering::createMissingPart(Type type, ArrayRef<ReadSelect> selects,
                                       Location location) {
-  Value missing;
-  while (!missing && !selects.empty() &&
+  sim::FrozenConstantAttr initializer;
+  while (!selects.empty() &&
          !isa<sim::UnpackedUnionType>(selects.front().input)) {
     const ReadSelect &select = selects.front();
-    auto record = dyn_cast<sim::UnpackedStructType>(select.input);
-    auto initializer =
-        record ? dyn_cast_or_null<sim::FrozenConstantAttr>(
-                     cast<sim::FieldAttr>(record.getFields()[select.ordinal])
-                         .getInitializer())
-               : sim::FrozenConstantAttr{};
     if (initializer) {
-      FailureOr<Value> value =
-          sim::materializeFrozenConstant(builder, location, initializer);
-      if (failed(value)) {
-        emitError(location) << "cannot create default for a member";
-        return {};
-      }
-      missing = *value;
+      if (select.index)
+        break;
+      auto members = dyn_cast<ArrayAttr>(initializer.getValue());
+      auto nested = (members && select.ordinal < members.size())
+                        ? dyn_cast<sim::FrozenConstantAttr>(
+                              members[select.ordinal])
+                        : sim::FrozenConstantAttr{};
+      if (!nested)
+        break;
+      initializer = nested;
+    } else if (auto record = dyn_cast<sim::UnpackedStructType>(select.input)) {
+      initializer = dyn_cast_or_null<sim::FrozenConstantAttr>(
+          cast<sim::FieldAttr>(record.getFields()[select.ordinal])
+              .getInitializer());
     }
     type = select.result;
     selects = selects.drop_front();
   }
-  if (!missing)
+  Value missing;
+  if (initializer) {
+    FailureOr<Value> value =
+        sim::materializeFrozenConstant(builder, location, initializer);
+    if (failed(value)) {
+      emitError(location) << "cannot create default for a member";
+      return {};
+    }
+    missing = *value;
+  } else {
     missing = createMissingElement(builder, location, type);
+  }
   for (const ReadSelect &select : selects) {
     if (!missing)
       break;
@@ -1522,7 +1551,17 @@ Value UnitLowering::readChosenMember(ContainerChoice &choice,
                                      Location location) {
   Value stored = sim::SimAggregateExtractOp::create(
       builder, location, select.result, choice.stored, select.ordinal);
-  if (!hasExplicitMemberDefault(select.input, select.ordinal))
+  // An enclosing member's explicit initializer supplies every part beneath it
+  // (IEEE 1800-2023 7.2.2, 7.4.5 Table 7-1, 7.8.6).
+  bool suppliedByEnclosing =
+      llvm::any_of(choice.selects, [](const ReadSelect &step) {
+        auto record = dyn_cast<sim::UnpackedStructType>(step.input);
+        return record &&
+               cast<sim::FieldAttr>(record.getFields()[step.ordinal])
+                   .getInitializer();
+      });
+  if (!suppliedByEnclosing &&
+      !hasExplicitMemberDefault(select.input, select.ordinal))
     return stored;
   choice.selects.push_back(select);
   if (sim::containsSequentialContainer(select.result))
@@ -1754,29 +1793,119 @@ static sim::SimReferencePathAssocOp getReferencedEntry(Value reference) {
 
 FailureOr<Value> UnitLowering::loadOwningContainer(Value reference,
                                                    Location location) {
-  FailureOr<Value> loaded = loadReference(reference, location);
   sim::SimReferencePathAssocOp entry = getReferencedEntry(reference);
-  if (failed(loaded) || !entry)
-    return loaded;
-  // A missing entry reads as the array's own default, whose containers the
-  // new entry must not share (7.9.11), or else as one without containers.
-  // Where neither holds, the entry exists and needs no lookup.
-  Value incomplete = sim::SimAssocHasDefaultOp::create(
-      builder, location, builder.getI1Type(), entry.getArray());
+  if (!entry)
+    return loadReference(reference, location);
   Type entryType = getReferenceElementType(entry.getResult());
-  if (holdsEvent(entryType) || holdsContainerDefault(entryType)) {
-    Value isNull = sim::SimManagedIsNullOp::create(
-        builder, location, builder.getI1Type(), *loaded);
-    incomplete = arith::OrIOp::create(builder, location, incomplete, isNull);
-  }
-  Block *allocate = addBlock();
+  Type containerType = getReferenceElementType(reference);
+  // Look up the entry once: `entry_only` reports whether an actual entry
+  // exists (not merely a user default), so hits pay no second lookup or
+  // reload, while misses allocate and reload so the entry owns its own copy
+  // of any default (IEEE 1800-2023 7.8.7, 7.9.11, 13.5.2).
+  auto read = sim::SimAssocTryReadOp::create(
+      builder, location, entryType, builder.getI1Type(), entry.getArray(),
+      entry.getKey(), /*quiet=*/true, /*entry_only=*/true);
+  auto projectFromEntry = [&](Value entryValue) -> Value {
+    SmallVector<Operation *> steps;
+    for (Value current = reference; current != entry.getResult();) {
+      Operation *definition = current.getDefiningOp();
+      if (!definition)
+        return {};
+      if (auto view = dyn_cast<sim::SimArgumentRefFromPathOp>(definition)) {
+        current = view.getInput();
+        continue;
+      }
+      if (auto view = dyn_cast<sim::SimArgumentRefRetypeOp>(definition)) {
+        current = view.getInput();
+        continue;
+      }
+      if (auto element =
+              dyn_cast<sim::SimReferencePathAggregateElementOp>(definition)) {
+        steps.push_back(definition);
+        current = element.getOwnerReference();
+        continue;
+      }
+      if (auto slice =
+              dyn_cast<sim::SimReferencePathAggregateSliceOp>(definition)) {
+        steps.push_back(definition);
+        current = slice.getOwnerReference();
+        continue;
+      }
+      return {};
+    }
+    Value value = entryValue;
+    for (Operation *step : llvm::reverse(steps)) {
+      Type result = getReferenceElementType(step->getResult(0));
+      if (auto element =
+              dyn_cast<sim::SimReferencePathAggregateElementOp>(step)) {
+        value = sim::SimArrayDynExtractOp::create(builder, location, result,
+                                                  value, element.getIndex());
+        continue;
+      }
+      auto slice = cast<sim::SimReferencePathAggregateSliceOp>(step);
+      Type input = value.getType();
+      const auto *layout = loweringInputs.getAggregateMembers(input);
+      if (!layout)
+        return {};
+      auto ordinals = llvm::seq<unsigned>(0, layout->members.size());
+      auto ordinal = llvm::find_if(ordinals, [&](unsigned candidate) {
+        return layout->members[candidate].bitOffset == slice.getBitOffset() &&
+               sim::getAggregateElementType(input, candidate) == result;
+      });
+      if (ordinal == ordinals.end())
+        return {};
+      if (isa<sim::UnpackedUnionType>(input))
+        value = sim::SimUnionExtractOp::create(builder, location, result, value,
+                                               *ordinal);
+      else
+        value = sim::SimAggregateExtractOp::create(builder, location, result,
+                                                   value, *ordinal);
+    }
+    return value.getType() == containerType ? value : Value{};
+  };
+  Value projected = projectFromEntry(read.getValue());
+  Block *hit = projected ? nullptr : addBlock();
+  Block *missing = addBlock();
   Block *resume = addBlock();
-  resume->addArgument(loaded->getType(), location);
-  cf::CondBranchOp::create(builder, location, incomplete, allocate,
-                           ValueRange{}, resume, ValueRange{*loaded});
-  setCurrent(allocate);
+  resume->addArgument(containerType, location);
+  if (projected)
+    cf::CondBranchOp::create(builder, location, read.getPresent(), resume,
+                             ValueRange{projected}, missing, ValueRange{});
+  else
+    cf::CondBranchOp::create(builder, location, read.getPresent(), hit,
+                             ValueRange{}, missing, ValueRange{});
+  if (hit) {
+    setCurrent(hit);
+    FailureOr<Value> loaded = loadReference(reference, location);
+    if (failed(loaded))
+      return failure();
+    cf::BranchOp::create(builder, location, resume, ValueRange{*loaded});
+  }
+  setCurrent(missing);
+  Value fallback = projected;
+  if (!fallback) {
+    FailureOr<Value> loaded = loadReference(reference, location);
+    if (failed(loaded))
+      return failure();
+    fallback = *loaded;
+  }
+  // A key with x or z bits names no entry (7.8.6).
+  if (isa<sim::LogicType>(entry.getKey().getType())) {
+    Value known = splitKnownBits(entry.getKey(), location).second;
+    Block *allocate = addBlock();
+    cf::CondBranchOp::create(builder, location, known, allocate, ValueRange{},
+                             resume, ValueRange{fallback});
+    setCurrent(allocate);
+  }
   llvm::SaveAndRestore recorded(sensitivityExcluded, true);
-  if (failed(allocateReferencedEntry(reference, location)))
+  FailureOr<Value> value =
+      loadAssocEntry(entry.getArray(), entry.getKey(), entryType, location,
+                     /*knownMissing=*/true);
+  // Passing the entry is no write by the process (9.2.2.2.1).
+  llvm::SaveAndRestore<decltype(observedWrites)> unobserved(observedWrites,
+                                                            nullptr);
+  if (failed(value) ||
+      failed(storeReference(entry.getResult(), *value, location)))
     return failure();
   FailureOr<Value> allocated = loadReference(reference, location);
   if (failed(allocated))
@@ -1784,7 +1913,8 @@ FailureOr<Value> UnitLowering::loadOwningContainer(Value reference,
   cf::BranchOp::create(builder, location, resume, ValueRange{*allocated});
   setCurrent(resume);
   Value container = resume->getArgument(0);
-  recordContainerSource(container, *loaded);
+  if (projected)
+    recordContainerSource(container, projected);
   return container;
 }
 

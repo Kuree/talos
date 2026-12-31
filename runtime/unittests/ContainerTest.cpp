@@ -4349,6 +4349,94 @@ TEST_F(ManagedValueTest, StoringAnEmptyArrayAllocatesIt) {
     EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &roots[i]), TALOS_RT_OK);
 }
 
+// IEEE 1800-2023 7.8.7, 7.10.3, 9.4.2, 13.5.2: publishing a newly allocated
+// empty container into a null slot of an equal row leaves sibling container
+// handles and the outer container epoch unchanged.
+TEST_F(ManagedValueTest, PublishingEmptyContainerPreservesSiblingSlot) {
+  const talos_rt_trace_entry_v1 pairEntries[2]{
+      {0, 0, 1, TALOS_RT_TRACE_STRONG, TALOS_RT_MANAGED_SLOT_CONTAINER,
+       nullptr},
+      {sizeof(talos_rt_managed_word_v1), 0, 1, TALOS_RT_TRACE_STRONG,
+       TALOS_RT_MANAGED_SLOT_CONTAINER, nullptr}};
+  const talos_rt_trace_layout_v1 pairLayout{
+      TALOS_RT_VERSION,
+      0,
+      2 * sizeof(talos_rt_managed_word_v1),
+      alignof(talos_rt_managed_word_v1),
+      pairEntries,
+      2};
+  const talos_rt_element_type_v1 pairElement{
+      TALOS_RT_VERSION,
+      TALOS_RT_ELEMENT_AGGREGATE,
+      911,
+      0,
+      0,
+      2 * sizeof(talos_rt_managed_word_v1),
+      alignof(talos_rt_managed_word_v1),
+      0,
+      &pairLayout,
+      nullptr};
+  talos_rt_object_v1 *objects[4] = {};
+  auto &[live, empty, rows, map] = objects;
+  talos_rt_gc_root_v1 roots[4]{};
+  for (unsigned i = 0; i != 4; ++i)
+    ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &roots[i], &objects[i]),
+              TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_queue_create(lane, &wordElement, UINT64_MAX, &live),
+            TALOS_RT_OK);
+  uint64_t item = 7;
+  ASSERT_EQ(talos_rt_v1_queue_push(lane, live, 0, &item, nullptr), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_queue_create(lane, &wordElement, UINT64_MAX, &empty),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_dynamic_array_create(lane, &pairElement, 1, &rows),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_assoc_create(lane, &pairElement,
+                                     TALOS_RT_ASSOC_KEY_UNSIGNED, 4, &map),
+            TALOS_RT_OK);
+  talos_rt_assoc_key_v1 key{TALOS_RT_ASSOC_KEY_UNSIGNED, 0, 4, {1}, {0}, 0};
+  talos_rt_managed_word_v1 initial[2]{
+      talos_rt_managed_word_from_object(live), 0};
+  ASSERT_EQ(talos_rt_v1_container_write(lane, rows, 0, initial, nullptr),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_assoc_write(lane, map, &key, initial, nullptr),
+            TALOS_RT_OK);
+  talos_rt_managed_word_v1 beforeRow[2]{}, beforeEntry[2]{};
+  uint32_t present = 0;
+  ASSERT_EQ(talos_rt_v1_container_read(rows, 0, beforeRow, nullptr),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_assoc_read(map, &key, beforeEntry, nullptr, &present),
+            TALOS_RT_OK);
+  ASSERT_EQ(present, 1u);
+  ASSERT_NE(beforeRow[0], 0u);
+  ASSERT_EQ(beforeRow[1], 0u);
+  ASSERT_NE(beforeEntry[0], 0u);
+  ASSERT_EQ(beforeEntry[1], 0u);
+  uint64_t rowEpoch = talos_rt_v1_container_epoch(rows);
+  uint64_t mapEpoch = talos_rt_v1_container_epoch(map);
+
+  talos_rt_managed_word_v1 updated[2]{
+      talos_rt_managed_word_from_object(live),
+      talos_rt_managed_word_from_object(empty)};
+  ASSERT_EQ(talos_rt_v1_container_write(lane, rows, 0, updated, nullptr),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_assoc_write(lane, map, &key, updated, nullptr),
+            TALOS_RT_OK);
+
+  talos_rt_managed_word_v1 afterRow[2]{}, afterEntry[2]{};
+  ASSERT_EQ(talos_rt_v1_container_read(rows, 0, afterRow, nullptr),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_assoc_read(map, &key, afterEntry, nullptr, &present),
+            TALOS_RT_OK);
+  EXPECT_EQ(afterRow[0], beforeRow[0]);
+  EXPECT_NE(afterRow[1], 0u);
+  EXPECT_EQ(talos_rt_v1_container_epoch(rows), rowEpoch);
+  EXPECT_EQ(afterEntry[0], beforeEntry[0]);
+  EXPECT_NE(afterEntry[1], 0u);
+  EXPECT_EQ(talos_rt_v1_container_epoch(map), mapEpoch);
+  for (unsigned i = 4; i-- != 0;)
+    EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &roots[i]), TALOS_RT_OK);
+}
+
 // IEEE 1800-2023 9.4.2: the epoch of one container advances only
 // on value-changing mutations so owner notifications skip unchanged writes,
 // empty pops, empty deletes, and missing associative-array deletes.

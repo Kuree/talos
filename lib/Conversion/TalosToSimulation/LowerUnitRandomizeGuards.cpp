@@ -106,23 +106,33 @@ bool RandomizeLowering::reportsSameReads(Operation *reader,
               .wasInterrupted();
 }
 
+/// A placeholder for a constraint arm whose value is never observed, without
+/// allocating containers or events.
+static Value createUnusedValue(OpBuilder &builder, Location location,
+                               Type type) {
+  if (sim::isAggregateType(type))
+    return sim::SimAggregateDefaultOp::create(builder, location, type);
+  if (isa<sim::EventType>(type))
+    return sim::SimEventNullOp::create(builder, location, type);
+  return createDefaultValue(builder, location, type);
+}
+
 FailureOr<Value> RandomizeLowering::readIsIncluded(Operation *expression) {
-  Location location = getSemanticLocation(expression);
   llvm::SaveAndRestore arithmeticValues(preserveArithmeticSource, false);
   Value included = guardConstant(true);
-  for (auto [guard, expected] : getGuards(expression, op)) {
-    // A guard with a random variable leaves a conditional constraint, whose
-    // parts are all evaluated.
-    if (dependsOnCandidate(guard))
-      continue;
+  // Evaluate guards outer-to-inner using Figure 18-3 (IEEE 1800-2023 18.5.12):
+  // 0 && R is 0 and 1 || R is 1, while an unresolved R leaves a conditional
+  // constraint whose read is included.
+  auto guards = getGuards(expression, op);
+  for (auto [guard, expected] : llvm::reverse(guards)) {
     auto state = safeConstraintValue(guard);
     if (failed(state))
       return failure();
-    auto holds = unit.truthValue(state->value, location);
-    if (failed(holds))
+    auto eliminated = stateGuard(*state, !expected);
+    if (failed(eliminated))
       return failure();
-    included = guardAnd(
-        included, guardAnd(state->valid, expected ? *holds : guardNot(*holds)));
+    included =
+        guardAnd(included, guardAnd(state->valid, guardNot(*eliminated)));
   }
   return included;
 }
@@ -244,7 +254,9 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
     cf::CondBranchOp::create(builder, location, ready, evaluate, ValueRange{},
                              defer, ValueRange{});
     unit.setCurrent(defer);
-    Value dummy = createDefaultValue(builder, location, *resultType);
+    Value dummy = createUnusedValue(builder, location, *resultType);
+    if (!dummy)
+      return failure();
     Value valid = guardConstant(true);
     cf::BranchOp::create(builder, location, merge,
                          ValueRange{dummy, valid, valid});
@@ -1345,7 +1357,9 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
           cf::CondBranchOp::create(builder, location, evaluate, read,
                                    ValueRange{}, invalid, ValueRange{});
       unit.setCurrent(invalid);
-      Value dummy = createDefaultValue(builder, location, *resultType);
+      Value dummy = createUnusedValue(builder, location, *resultType);
+      if (!dummy)
+        return failure();
       auto skip =
           cf::BranchOp::create(builder, location, done, ValueRange{dummy});
       unit.setCurrent(read);

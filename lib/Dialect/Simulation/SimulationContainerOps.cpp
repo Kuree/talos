@@ -2238,6 +2238,8 @@ LogicalResult SimAssocTryReadOp::verify() {
     return failure();
   if (getValue().getType() != array.getElementType())
     return emitOpError("result type must match the associative element");
+  if (getEntryOnly() && !getQuiet())
+    return emitOpError("entry_only requires quiet");
   return success();
 }
 

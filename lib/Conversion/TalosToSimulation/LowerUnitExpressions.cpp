@@ -7193,6 +7193,79 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
           return failure();
         container = *loaded;
       }
+      auto site = sim::get<sim::metadata::AssocReadSite>(op);
+      if (!lvalue && speculativeReadCounts) {
+        // IEEE 1800-2023 7.8.6, 18.5.12: a read excluded by its guard neither
+        // warns nor builds default containers; an included read warns on a
+        // miss directly in one lookup.
+        bool needsDefaults = holdsContainerDefault(*resultType);
+        Block *readBlock = addBlock();
+        Block *skipBlock = addBlock();
+        Block *next = addBlock();
+        Value entry = next->addArgument(*resultType, location);
+        Value present =
+            needsDefaults
+                ? Value(next->addArgument(builder.getI1Type(), location))
+                : Value{};
+        cf::CondBranchOp::create(builder, location, speculativeReadCounts,
+                                 readBlock, ValueRange{}, skipBlock,
+                                 ValueRange{});
+        setCurrent(skipBlock);
+        Value dummy = sim::isAggregateType(*resultType)
+                          ? Value(sim::SimAggregateDefaultOp::create(
+                                builder, location, *resultType))
+                          : isa<sim::EventType>(*resultType)
+                                ? Value(sim::SimEventNullOp::create(
+                                      builder, location, *resultType))
+                                : createDefaultValue(builder, location,
+                                                     *resultType);
+        if (!dummy)
+          return failure();
+        if (needsDefaults) {
+          Value skipDefault =
+              arith::ConstantIntOp::create(builder, location, 1, 1);
+          cf::BranchOp::create(builder, location, next,
+                               ValueRange{dummy, skipDefault});
+        } else {
+          cf::BranchOp::create(builder, location, next, ValueRange{dummy});
+        }
+        setCurrent(readBlock);
+        FailureOr<Value> convertedKey =
+            lowerAssocKey(children[1], array, location);
+        FailureOr<Value> materialized =
+            succeeded(convertedKey) ? ensureAssocArray(container, location)
+                                    : FailureOr<Value>(failure());
+        if (failed(convertedKey) || failed(materialized))
+          return failure();
+        container = *materialized;
+        recordContainerSizeRead(container, location);
+        if (needsDefaults) {
+          auto read = sim::SimAssocTryReadOp::create(
+              builder, location, *resultType, builder.getI1Type(), container,
+              *convertedKey, /*quiet=*/false);
+          if (site)
+            sim::set<sim::metadata::AssocReadSite>(read, site);
+          cf::BranchOp::create(builder, location, next,
+                               ValueRange{read.getValue(), read.getPresent()});
+        } else {
+          auto read = sim::SimAssocReadOp::create(
+              builder, location, *resultType, container, *convertedKey,
+              /*quiet=*/false);
+          if (site)
+            sim::set<sim::metadata::AssocReadSite>(read, site);
+          cf::BranchOp::create(builder, location, next,
+                               ValueRange{read.getResult()});
+        }
+        setCurrent(next);
+        if (!needsDefaults)
+          return entry;
+        Value value = chooseStoredContainers(
+            entry, [present]() { return present; },
+            /*testsContainer=*/false, *resultType, {}, location);
+        if (!value)
+          return failure();
+        return value;
+      }
       FailureOr<Value> convertedKey =
           lowerAssocKey(children[1], array, location);
       FailureOr<Value> materialized =
@@ -7241,8 +7314,7 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
       }
       container = *materialized;
       recordContainerSizeRead(container, location);
-      auto site = sim::get<sim::metadata::AssocReadSite>(op);
-      if (!holdsContainerDefault(*resultType) && !speculativeReadCounts) {
+      if (!holdsContainerDefault(*resultType)) {
         auto read = sim::SimAssocReadOp::create(builder, location, *resultType,
                                                 container, *convertedKey,
                                                 /*quiet=*/readsSpeculatively);
@@ -7259,32 +7331,8 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
           *convertedKey, /*quiet=*/readsSpeculatively);
       if (site)
         sim::set<sim::metadata::AssocReadSite>(read, site);
-      Value entry = read.getValue();
-      if (speculativeReadCounts) {
-        Value missing = arith::XOrIOp::create(
-            builder, location, read.getPresent(),
-            arith::ConstantIntOp::create(builder, location, 1, 1));
-        Value warns = arith::AndIOp::create(builder, location, missing,
-                                            speculativeReadCounts);
-        Block *warn = addBlock();
-        Block *next = addBlock();
-        entry = next->addArgument(*resultType, location);
-        cf::CondBranchOp::create(builder, location, warns, warn, ValueRange{},
-                                 next, ValueRange{read.getValue()});
-        setCurrent(warn);
-        auto reported = sim::SimAssocReadOp::create(
-            builder, location, *resultType, container, *convertedKey,
-            /*quiet=*/false);
-        if (site)
-          sim::set<sim::metadata::AssocReadSite>(reported, site);
-        cf::BranchOp::create(builder, location, next,
-                             ValueRange{reported.getResult()});
-        setCurrent(next);
-      }
-      if (!holdsContainerDefault(*resultType))
-        return entry;
       Value value = chooseStoredContainers(
-          entry, [present = read.getPresent()]() { return present; },
+          read.getValue(), [present = read.getPresent()]() { return present; },
           /*testsContainer=*/false, *resultType, {}, location);
       if (!value)
         return failure();

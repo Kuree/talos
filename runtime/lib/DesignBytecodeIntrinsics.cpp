@@ -1550,9 +1550,13 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
       }
       if (site.outputCount == 2) {
         uint32_t present = 0;
-        talos_rt_status status = talos_rt_v1_assoc_try_read(
-            array, &key, value, size, unknown, unknownSize, &present,
-            signature.flags == 1 ? nullptr : location, number);
+        talos_rt_status status =
+            signature.flags == 0
+                ? talos_rt_v1_assoc_read_quiet(array, &key, value, size,
+                                               unknown, unknownSize, &present)
+                : talos_rt_v1_assoc_try_read(
+                      array, &key, value, size, unknown, unknownSize, &present,
+                      signature.flags == 1 ? nullptr : location, number);
         return status == TALOS_RT_OK ? sentinel(1, present) : status;
       }
       return talos_rt_v1_assoc_read_at(array, &key, value, size, unknown,

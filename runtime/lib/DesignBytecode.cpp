@@ -1949,10 +1949,9 @@ FastOp decodeFastOp(const Image &image, const Function &function,
     }
     break;
   case TALOS_RT_DB_COMPARE:
-    // A comparison of array elements skips the bits between them.
-    if (!scalar(dst) || i.immediate)
+    if (!scalar(dst))
       break;
-    if (managed(a) && managed(b)) {
+    if (!i.immediate && managed(a) && managed(b)) {
       if (i.flags == TALOS_RT_DB_CMP_EQ)
         words(PLANES(CmpEQ, leftFour, four), fastMask(64));
       break;
@@ -1960,9 +1959,22 @@ FastOp decodeFastOp(const Image &image, const Function &function,
     if (!numeric(a) || !numeric(b))
       break;
     if (a.width <= 64) {
+      uint64_t mask = fastMask(a.width);
+      // A comparison of padded array elements masks out the bits between them
+      // once at decode time so small arrays keep the scalar fast path.
+      if (i.immediate) {
+        if (i.flags != TALOS_RT_DB_CMP_EQ &&
+            i.flags != TALOS_RT_DB_CMP_CASE_EQ)
+          break;
+        mask = 0;
+        uint64_t lane = fastMask(i.auxiliary);
+        for (uint64_t bit = 0; bit < a.width; bit += i.immediate)
+          mask |= lane << bit;
+        mask &= fastMask(a.width);
+      }
 #define CMP(Name)                                                              \
   case TALOS_RT_DB_CMP_##Name:                                                 \
-    words(PLANES(Cmp##Name, leftFour, four), fastMask(a.width));               \
+    words(PLANES(Cmp##Name, leftFour, four), mask);                            \
     break
       switch (i.flags) {
         CMP(EQ);
@@ -1983,8 +1995,9 @@ FastOp decodeFastOp(const Image &image, const Function &function,
         CMP(CASEXZ_EQ);
       }
 #undef CMP
-    } else if (a.width <= 128 && (i.flags == TALOS_RT_DB_CMP_EQ ||
-                                  i.flags == TALOS_RT_DB_CMP_NE)) {
+    } else if (!i.immediate && a.width <= 128 &&
+               (i.flags == TALOS_RT_DB_CMP_EQ ||
+                i.flags == TALOS_RT_DB_CMP_NE)) {
       words(i.flags == TALOS_RT_DB_CMP_EQ ? PLANES(EqualPair, leftFour, four)
                                           : PLANES(UnequalPair, leftFour, four),
             finalMask(a.width));

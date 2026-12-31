@@ -48,6 +48,8 @@ module attributes {
         (!simulation.assoc_array<!simulation.logic<3>, !row, false, false>, !simulation.logic<3>) -> (!row, i1)
       %qentry, %qa_present = simulation.assoc.try_read %aa, %key <{quiet}> :
         (!simulation.assoc_array<!simulation.logic<3>, !row, false, false>, !simulation.logic<3>) -> (!row, i1)
+      %eentry, %ea_present = simulation.assoc.try_read %aa, %key <{entry_only, quiet}> :
+        (!simulation.assoc_array<!simulation.logic<3>, !row, false, false>, !simulation.logic<3>) -> (!row, i1)
       simulation.return
     }
   }
@@ -63,6 +65,8 @@ module attributes {
 // CHECK: llvm.load %[[PRESENT]] {{.*}} : !llvm.ptr -> i32
 // CHECK: llvm.mlir.zero : !llvm.ptr{{[[:space:]]+}}%[[QUIET:[0-9]+]] = llvm.mlir.zero : !llvm.ptr
 // CHECK: llvm.call @talos_rt_v1_assoc_try_read({{.*}}, %[[QUIET]], %{{.*}})
+// CHECK: llvm.call @talos_rt_v1_assoc_read_quiet({{.*}})
 //
 // BYTECODE: id=0x00010439 inputs=2 outputs=2 flags={{[2-9]|[1-9][0-9]+}}
 // BYTECODE: id=0x00010439 inputs=2 outputs=2 flags=1
+// BYTECODE: id=0x00010439 inputs=2 outputs=2 flags=0

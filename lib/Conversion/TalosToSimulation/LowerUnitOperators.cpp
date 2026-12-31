@@ -1399,7 +1399,7 @@ static bool takeComparedMembers(Type type, unsigned &budget) {
 
 bool comparesInline(sim::UnpackedArrayType type) {
   constexpr unsigned maxElements = 8;
-  unsigned members = 64;
+  unsigned members = 96;
   return sim::getAggregateNumElements(type) <= maxElements ||
          takeComparedMembers(type, members);
 }
