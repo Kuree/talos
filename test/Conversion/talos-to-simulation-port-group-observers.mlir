@@ -6,8 +6,10 @@
 // variable does not affect the ports that it is connected to, nor does a force
 // that only reads a net.
 
-// CHECK-DAG: simulation.port.decl {{.*}}net = false {{.*}}hierarchy "top.u_free.p"
-// CHECK-DAG: simulation.port.decl {{.*}}net = false {{.*}}hierarchy "top.u_free.l.p"
+// A concatenation keeps the group test independent of whole-net sharing.
+// CHECK-DAG: simulation.net.decl [[FREE:[0-9]+]] {{.*}}hierarchy "top.free"
+// CHECK-DAG: simulation.port.decl {{.*}}source [[FREE]] net = true {{.*}}hierarchy "top.u_free.p"
+// CHECK-DAG: simulation.port.decl {{.*}}source [[FREE]] net = true {{.*}}hierarchy "top.u_free.l.p"
 // CHECK-DAG: simulation.port.decl {{.*}}net = true {{.*}}hierarchy "top.u_forced.p"
 // CHECK-DAG: simulation.port.decl {{.*}}net = true {{.*}}hierarchy "top.u_inner.p"
 // CHECK-DAG: simulation.port.decl {{.*}}net = true {{.*}}hierarchy "top.u_inner.l.p"
@@ -75,7 +77,9 @@ module {
         talos.sv.symbol.instance @s19.u_forced <{hierarchical_name = "top.u_forced", is_uninstantiated = false, name = "u_forced", node_id = 23 : i64, referenced_path = "leaf", referenced_symbol = @s1.leaf}> {
           talos.sv.port.connection <{actual_is_constant = false, direction = 0 : i32, formal_name = "p", formal_ordinal = 0 : i64, formal_path = "top.u_forced.p", formal_symbol = @s5.$root::@s7.top::@s8.top::@s19.u_forced::@s20.leaf::@s21.p, formal_type = !talos.integral<1, false, true, 0 : 0, logic>, internal_path = "top.u_forced.p", internal_symbol = @s5.$root::@s7.top::@s8.top::@s19.u_forced::@s20.leaf::@s22.p, is_ansi = true, is_net = true, node_id = 24 : i64, provenance = 0 : i32}> attributes {driven_only_by_input_port} {
           } {
-            talos.sv.expression.named_value <{node_id = 25 : i64, referenced_path = "top.forced", referenced_symbol = @s5.$root::@s7.top::@s8.top::@s18.forced, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> attributes {is_signed = false} {
+            talos.sv.expression.concatenation <{node_id = 500 : i64, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> {
+              talos.sv.expression.named_value <{node_id = 25 : i64, referenced_path = "top.forced", referenced_symbol = @s5.$root::@s7.top::@s8.top::@s18.forced, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> attributes {is_signed = false} {
+              }
             }
           }
           talos.sv.symbol.instance_body @s20.leaf <{hierarchical_name = "top.u_forced", name = "leaf", node_id = 26 : i64}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
@@ -90,7 +94,9 @@ module {
         talos.sv.symbol.instance @s24.u_inner <{hierarchical_name = "top.u_inner", is_uninstantiated = false, name = "u_inner", node_id = 30 : i64, referenced_path = "mid", referenced_symbol = @s2.mid}> {
           talos.sv.port.connection <{actual_is_constant = false, direction = 0 : i32, formal_name = "p", formal_ordinal = 0 : i64, formal_path = "top.u_inner.p", formal_symbol = @s5.$root::@s7.top::@s8.top::@s24.u_inner::@s25.mid::@s26.p, formal_type = !talos.integral<1, false, true, 0 : 0, logic>, internal_path = "top.u_inner.p", internal_symbol = @s5.$root::@s7.top::@s8.top::@s24.u_inner::@s25.mid::@s27.p, is_ansi = true, is_net = true, node_id = 31 : i64, provenance = 0 : i32}> attributes {driven_only_by_input_port} {
           } {
-            talos.sv.expression.named_value <{node_id = 32 : i64, referenced_path = "top.inner", referenced_symbol = @s5.$root::@s7.top::@s8.top::@s23.inner, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> attributes {is_signed = false} {
+            talos.sv.expression.concatenation <{node_id = 501 : i64, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> {
+              talos.sv.expression.named_value <{node_id = 32 : i64, referenced_path = "top.inner", referenced_symbol = @s5.$root::@s7.top::@s8.top::@s23.inner, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> attributes {is_signed = false} {
+              }
             }
           }
           talos.sv.symbol.instance_body @s25.mid <{hierarchical_name = "top.u_inner", name = "mid", node_id = 33 : i64}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
@@ -101,7 +107,9 @@ module {
             talos.sv.symbol.instance @s28.l <{hierarchical_name = "top.u_inner.l", is_uninstantiated = false, name = "l", node_id = 36 : i64, referenced_path = "leaf", referenced_symbol = @s1.leaf}> {
               talos.sv.port.connection <{actual_is_constant = false, direction = 0 : i32, formal_name = "p", formal_ordinal = 0 : i64, formal_path = "top.u_inner.l.p", formal_symbol = @s5.$root::@s7.top::@s8.top::@s24.u_inner::@s25.mid::@s28.l::@s29.leaf::@s30.p, formal_type = !talos.integral<1, false, true, 0 : 0, logic>, internal_path = "top.u_inner.l.p", internal_symbol = @s5.$root::@s7.top::@s8.top::@s24.u_inner::@s25.mid::@s28.l::@s29.leaf::@s31.p, is_ansi = true, is_net = true, node_id = 37 : i64, provenance = 0 : i32}> attributes {driven_only_by_input_port} {
               } {
-                talos.sv.expression.named_value <{node_id = 38 : i64, referenced_path = "top.u_inner.p", referenced_symbol = @s5.$root::@s7.top::@s8.top::@s24.u_inner::@s25.mid::@s27.p, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> attributes {is_signed = false} {
+                talos.sv.expression.concatenation <{node_id = 502 : i64, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> {
+                  talos.sv.expression.named_value <{node_id = 38 : i64, referenced_path = "top.u_inner.p", referenced_symbol = @s5.$root::@s7.top::@s8.top::@s24.u_inner::@s25.mid::@s27.p, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> attributes {is_signed = false} {
+                  }
                 }
               }
               talos.sv.symbol.instance_body @s29.leaf <{hierarchical_name = "top.u_inner.l", name = "leaf", node_id = 39 : i64}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
@@ -118,7 +126,9 @@ module {
         talos.sv.symbol.instance @s33.u_released <{hierarchical_name = "top.u_released", is_uninstantiated = false, name = "u_released", node_id = 43 : i64, referenced_path = "leaf", referenced_symbol = @s1.leaf}> {
           talos.sv.port.connection <{actual_is_constant = false, direction = 0 : i32, formal_name = "p", formal_ordinal = 0 : i64, formal_path = "top.u_released.p", formal_symbol = @s5.$root::@s7.top::@s8.top::@s33.u_released::@s34.leaf::@s35.p, formal_type = !talos.integral<1, false, true, 0 : 0, logic>, internal_path = "top.u_released.p", internal_symbol = @s5.$root::@s7.top::@s8.top::@s33.u_released::@s34.leaf::@s36.p, is_ansi = true, is_net = true, node_id = 44 : i64, provenance = 0 : i32}> attributes {driven_only_by_input_port} {
           } {
-            talos.sv.expression.named_value <{node_id = 45 : i64, referenced_path = "top.released", referenced_symbol = @s5.$root::@s7.top::@s8.top::@s32.released, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> attributes {is_signed = false} {
+            talos.sv.expression.concatenation <{node_id = 503 : i64, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> {
+              talos.sv.expression.named_value <{node_id = 45 : i64, referenced_path = "top.released", referenced_symbol = @s5.$root::@s7.top::@s8.top::@s32.released, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> attributes {is_signed = false} {
+              }
             }
           }
           talos.sv.symbol.instance_body @s34.leaf <{hierarchical_name = "top.u_released", name = "leaf", node_id = 46 : i64}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
@@ -133,7 +143,9 @@ module {
         talos.sv.symbol.instance @s38.u_counted <{hierarchical_name = "top.u_counted", is_uninstantiated = false, name = "u_counted", node_id = 50 : i64, referenced_path = "leaf", referenced_symbol = @s1.leaf}> {
           talos.sv.port.connection <{actual_is_constant = false, direction = 0 : i32, formal_name = "p", formal_ordinal = 0 : i64, formal_path = "top.u_counted.p", formal_symbol = @s5.$root::@s7.top::@s8.top::@s38.u_counted::@s39.leaf::@s40.p, formal_type = !talos.integral<1, false, true, 0 : 0, logic>, internal_path = "top.u_counted.p", internal_symbol = @s5.$root::@s7.top::@s8.top::@s38.u_counted::@s39.leaf::@s41.p, is_ansi = true, is_net = true, node_id = 51 : i64, provenance = 0 : i32}> attributes {driven_only_by_input_port} {
           } {
-            talos.sv.expression.named_value <{node_id = 52 : i64, referenced_path = "top.counted", referenced_symbol = @s5.$root::@s7.top::@s8.top::@s37.counted, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> attributes {is_signed = false} {
+            talos.sv.expression.concatenation <{node_id = 504 : i64, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> {
+              talos.sv.expression.named_value <{node_id = 52 : i64, referenced_path = "top.counted", referenced_symbol = @s5.$root::@s7.top::@s8.top::@s37.counted, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> attributes {is_signed = false} {
+              }
             }
           }
           talos.sv.symbol.instance_body @s39.leaf <{hierarchical_name = "top.u_counted", name = "leaf", node_id = 53 : i64}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
@@ -148,7 +160,9 @@ module {
         talos.sv.symbol.instance @s43.u_shown <{hierarchical_name = "top.u_shown", is_uninstantiated = false, name = "u_shown", node_id = 57 : i64, referenced_path = "leaf", referenced_symbol = @s1.leaf}> {
           talos.sv.port.connection <{actual_is_constant = false, direction = 0 : i32, formal_name = "p", formal_ordinal = 0 : i64, formal_path = "top.u_shown.p", formal_symbol = @s5.$root::@s7.top::@s8.top::@s43.u_shown::@s44.leaf::@s45.p, formal_type = !talos.integral<1, false, true, 0 : 0, logic>, internal_path = "top.u_shown.p", internal_symbol = @s5.$root::@s7.top::@s8.top::@s43.u_shown::@s44.leaf::@s46.p, is_ansi = true, is_net = true, node_id = 58 : i64, provenance = 0 : i32}> attributes {driven_only_by_input_port} {
           } {
-            talos.sv.expression.named_value <{node_id = 59 : i64, referenced_path = "top.shown", referenced_symbol = @s5.$root::@s7.top::@s8.top::@s42.shown, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> attributes {is_signed = false} {
+            talos.sv.expression.concatenation <{node_id = 505 : i64, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> {
+              talos.sv.expression.named_value <{node_id = 59 : i64, referenced_path = "top.shown", referenced_symbol = @s5.$root::@s7.top::@s8.top::@s42.shown, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> attributes {is_signed = false} {
+              }
             }
           }
           talos.sv.symbol.instance_body @s44.leaf <{hierarchical_name = "top.u_shown", name = "leaf", node_id = 60 : i64}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
@@ -163,7 +177,9 @@ module {
         talos.sv.symbol.instance @s48.u_monitored <{hierarchical_name = "top.u_monitored", is_uninstantiated = false, name = "u_monitored", node_id = 64 : i64, referenced_path = "leaf", referenced_symbol = @s1.leaf}> {
           talos.sv.port.connection <{actual_is_constant = false, direction = 0 : i32, formal_name = "p", formal_ordinal = 0 : i64, formal_path = "top.u_monitored.p", formal_symbol = @s5.$root::@s7.top::@s8.top::@s48.u_monitored::@s49.leaf::@s50.p, formal_type = !talos.integral<1, false, true, 0 : 0, logic>, internal_path = "top.u_monitored.p", internal_symbol = @s5.$root::@s7.top::@s8.top::@s48.u_monitored::@s49.leaf::@s51.p, is_ansi = true, is_net = true, node_id = 65 : i64, provenance = 0 : i32}> attributes {driven_only_by_input_port} {
           } {
-            talos.sv.expression.named_value <{node_id = 66 : i64, referenced_path = "top.monitored", referenced_symbol = @s5.$root::@s7.top::@s8.top::@s47.monitored, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> attributes {is_signed = false} {
+            talos.sv.expression.concatenation <{node_id = 506 : i64, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> {
+              talos.sv.expression.named_value <{node_id = 66 : i64, referenced_path = "top.monitored", referenced_symbol = @s5.$root::@s7.top::@s8.top::@s47.monitored, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> attributes {is_signed = false} {
+              }
             }
           }
           talos.sv.symbol.instance_body @s49.leaf <{hierarchical_name = "top.u_monitored", name = "leaf", node_id = 67 : i64}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
@@ -178,7 +194,9 @@ module {
         talos.sv.symbol.instance @s53.u_formatted <{hierarchical_name = "top.u_formatted", is_uninstantiated = false, name = "u_formatted", node_id = 71 : i64, referenced_path = "leaf", referenced_symbol = @s1.leaf}> {
           talos.sv.port.connection <{actual_is_constant = false, direction = 0 : i32, formal_name = "p", formal_ordinal = 0 : i64, formal_path = "top.u_formatted.p", formal_symbol = @s5.$root::@s7.top::@s8.top::@s53.u_formatted::@s54.leaf::@s55.p, formal_type = !talos.integral<1, false, true, 0 : 0, logic>, internal_path = "top.u_formatted.p", internal_symbol = @s5.$root::@s7.top::@s8.top::@s53.u_formatted::@s54.leaf::@s56.p, is_ansi = true, is_net = true, node_id = 72 : i64, provenance = 0 : i32}> attributes {driven_only_by_input_port} {
           } {
-            talos.sv.expression.named_value <{node_id = 73 : i64, referenced_path = "top.formatted", referenced_symbol = @s5.$root::@s7.top::@s8.top::@s52.formatted, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> attributes {is_signed = false} {
+            talos.sv.expression.concatenation <{node_id = 507 : i64, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> {
+              talos.sv.expression.named_value <{node_id = 73 : i64, referenced_path = "top.formatted", referenced_symbol = @s5.$root::@s7.top::@s8.top::@s52.formatted, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> attributes {is_signed = false} {
+              }
             }
           }
           talos.sv.symbol.instance_body @s54.leaf <{hierarchical_name = "top.u_formatted", name = "leaf", node_id = 74 : i64}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
@@ -239,7 +257,9 @@ module {
         talos.sv.symbol.instance @s68.u_pa <{hierarchical_name = "top.u_pa", is_uninstantiated = false, name = "u_pa", node_id = 100 : i64, referenced_path = "leaf", referenced_symbol = @s1.leaf}> {
           talos.sv.port.connection <{actual_is_constant = false, direction = 0 : i32, formal_name = "p", formal_ordinal = 0 : i64, formal_path = "top.u_pa.p", formal_symbol = @s5.$root::@s7.top::@s8.top::@s68.u_pa::@s69.leaf::@s70.p, formal_type = !talos.integral<1, false, true, 0 : 0, logic>, internal_path = "top.u_pa.p", internal_symbol = @s5.$root::@s7.top::@s8.top::@s68.u_pa::@s69.leaf::@s71.p, is_ansi = true, is_net = true, node_id = 101 : i64, provenance = 0 : i32}> attributes {driven_only_by_input_port} {
           } {
-            talos.sv.expression.named_value <{node_id = 102 : i64, referenced_path = "top.pa", referenced_symbol = @s5.$root::@s7.top::@s8.top::@s57.pa, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> attributes {is_signed = false} {
+            talos.sv.expression.concatenation <{node_id = 508 : i64, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> {
+              talos.sv.expression.named_value <{node_id = 102 : i64, referenced_path = "top.pa", referenced_symbol = @s5.$root::@s7.top::@s8.top::@s57.pa, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> attributes {is_signed = false} {
+              }
             }
           }
           talos.sv.symbol.instance_body @s69.leaf <{hierarchical_name = "top.u_pa", name = "leaf", node_id = 103 : i64}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
@@ -252,7 +272,9 @@ module {
         talos.sv.symbol.instance @s72.u_py <{hierarchical_name = "top.u_py", is_uninstantiated = false, name = "u_py", node_id = 106 : i64, referenced_path = "leaf", referenced_symbol = @s1.leaf}> {
           talos.sv.port.connection <{actual_is_constant = false, direction = 0 : i32, formal_name = "p", formal_ordinal = 0 : i64, formal_path = "top.u_py.p", formal_symbol = @s5.$root::@s7.top::@s8.top::@s72.u_py::@s73.leaf::@s74.p, formal_type = !talos.integral<1, false, true, 0 : 0, logic>, internal_path = "top.u_py.p", internal_symbol = @s5.$root::@s7.top::@s8.top::@s72.u_py::@s73.leaf::@s75.p, is_ansi = true, is_net = true, node_id = 107 : i64, provenance = 0 : i32}> attributes {driven_only_by_input_port} {
           } {
-            talos.sv.expression.named_value <{node_id = 108 : i64, referenced_path = "top.py", referenced_symbol = @s5.$root::@s7.top::@s8.top::@s58.py, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> attributes {is_signed = false} {
+            talos.sv.expression.concatenation <{node_id = 509 : i64, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> {
+              talos.sv.expression.named_value <{node_id = 108 : i64, referenced_path = "top.py", referenced_symbol = @s5.$root::@s7.top::@s8.top::@s58.py, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> attributes {is_signed = false} {
+              }
             }
           }
           talos.sv.symbol.instance_body @s73.leaf <{hierarchical_name = "top.u_py", name = "leaf", node_id = 109 : i64}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
@@ -301,7 +323,9 @@ module {
         talos.sv.symbol.instance @s86.u_cd <{hierarchical_name = "top.u_cd", is_uninstantiated = false, name = "u_cd", node_id = 129 : i64, referenced_path = "leaf", referenced_symbol = @s1.leaf}> {
           talos.sv.port.connection <{actual_is_constant = false, direction = 0 : i32, formal_name = "p", formal_ordinal = 0 : i64, formal_path = "top.u_cd.p", formal_symbol = @s5.$root::@s7.top::@s8.top::@s86.u_cd::@s87.leaf::@s88.p, formal_type = !talos.integral<1, false, true, 0 : 0, logic>, internal_path = "top.u_cd.p", internal_symbol = @s5.$root::@s7.top::@s8.top::@s86.u_cd::@s87.leaf::@s89.p, is_ansi = true, is_net = true, node_id = 130 : i64, provenance = 0 : i32}> attributes {driven_only_by_input_port} {
           } {
-            talos.sv.expression.named_value <{node_id = 131 : i64, referenced_path = "top.cd", referenced_symbol = @s5.$root::@s7.top::@s8.top::@s76.cd, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> attributes {is_signed = false} {
+            talos.sv.expression.concatenation <{node_id = 510 : i64, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> {
+              talos.sv.expression.named_value <{node_id = 131 : i64, referenced_path = "top.cd", referenced_symbol = @s5.$root::@s7.top::@s8.top::@s76.cd, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> attributes {is_signed = false} {
+              }
             }
           }
           talos.sv.symbol.instance_body @s87.leaf <{hierarchical_name = "top.u_cd", name = "leaf", node_id = 132 : i64}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
@@ -314,7 +338,9 @@ module {
         talos.sv.symbol.instance @s90.u_ck <{hierarchical_name = "top.u_ck", is_uninstantiated = false, name = "u_ck", node_id = 135 : i64, referenced_path = "leaf", referenced_symbol = @s1.leaf}> {
           talos.sv.port.connection <{actual_is_constant = false, direction = 0 : i32, formal_name = "p", formal_ordinal = 0 : i64, formal_path = "top.u_ck.p", formal_symbol = @s5.$root::@s7.top::@s8.top::@s90.u_ck::@s91.leaf::@s92.p, formal_type = !talos.integral<1, false, true, 0 : 0, logic>, internal_path = "top.u_ck.p", internal_symbol = @s5.$root::@s7.top::@s8.top::@s90.u_ck::@s91.leaf::@s93.p, is_ansi = true, is_net = true, node_id = 136 : i64, provenance = 0 : i32}> attributes {driven_only_by_input_port} {
           } {
-            talos.sv.expression.named_value <{node_id = 137 : i64, referenced_path = "top.ck", referenced_symbol = @s5.$root::@s7.top::@s8.top::@s77.ck, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> attributes {is_signed = false} {
+            talos.sv.expression.concatenation <{node_id = 511 : i64, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> {
+              talos.sv.expression.named_value <{node_id = 137 : i64, referenced_path = "top.ck", referenced_symbol = @s5.$root::@s7.top::@s8.top::@s77.ck, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> attributes {is_signed = false} {
+              }
             }
           }
           talos.sv.symbol.instance_body @s91.leaf <{hierarchical_name = "top.u_ck", name = "leaf", node_id = 138 : i64}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {

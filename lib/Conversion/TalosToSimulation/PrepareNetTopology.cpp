@@ -570,6 +570,8 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
     /// The bits that are driven, as offset and width; null when not known.
     std::optional<std::pair<uint64_t, uint64_t>> reachable =
         std::pair(offset, width);
+    /// The expression converts these bits to two states.
+    bool toBits = false;
   };
   // The bits of a net, or of the part of one that a modport expression names
   // (IEEE 1800-2023 25.5.4), as a run of bits of the whole net.
@@ -723,6 +725,9 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
           continue;
         return false;
       }
+      if (piece.toBits)
+        for (NetRun &run : operand)
+          run.toBits = true;
       // Interconnect leaves are in declaration order, not packed bit order.
       if (operand.size() > 1 && !operand.front().nodeId) {
         if (piece.low || piece.width != totalWidth(operand))
@@ -765,6 +770,34 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
   };
 
   bool invalid = false;
+  auto design =
+      dyn_cast<sim::SimDesignOp>(builder.getInsertionBlock()->getParentOp());
+  if (!design)
+    return failure();
+  DenseMap<uint64_t, sim::SimNetDeclOp> netDeclarations;
+  for (sim::SimNetDeclOp net : design.getBody().getOps<sim::SimNetDeclOp>())
+    netDeclarations[net.getId()] = net;
+
+  // A collapsed port can leave the same pair of bits connected in both
+  // directions. Either end gives the same simulated net if its resolution,
+  // delay and charge agree (23.3.3.7, Table 23-1).
+  auto equivalentEnds = [&](uint64_t lhs, uint64_t rhs) {
+    if (lhs == rhs)
+      return true;
+    auto a = netDeclarations.lookup(lhs);
+    auto b = netDeclarations.lookup(rhs);
+    auto resolution = [](sim::SimNetDeclOp net) {
+      auto kind = net.getResolutionKind();
+      return kind == sim::NetResolutionKind::Tri ? sim::NetResolutionKind::Wire
+                                                 : kind;
+    };
+    return a && b && resolution(a) == resolution(b) &&
+           a.getNettypeAttr() == b.getNettypeAttr() &&
+           a.getChargeStrengthAttr() == b.getChargeStrengthAttr() &&
+           a.getPropagationDelaysAttr() == b.getPropagationDelaysAttr() &&
+           !sim::has<sim::metadata::RuntimePropagationUnitDelay>(a) &&
+           !sim::has<sim::metadata::RuntimePropagationUnitDelay>(b);
+  };
   // Keep the net pair ahead of offsets in the sort key. This lets a wide port
   // collapse become one run even when the same declaration connects to
   // several other declarations; sorting by the lhs bit first would interleave
@@ -895,15 +928,17 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
         StaticEdgeMetadata metadata{scopes.lookup(source), provenance.str(),
                                     getSemanticLocation(source), rhsDominates};
         auto [found, inserted] = staticEdges.try_emplace(edge, metadata);
-        if (!inserted && found->second.rhsDominates != metadata.rhsDominates) {
+        if (!inserted && found->second.rhsDominates != metadata.rhsDominates &&
+            !equivalentEnds(left.descriptor.id, right.descriptor.id)) {
           emitError(getSemanticLocation(source))
               << "static net connection has conflicting dominating sides";
           invalid = true;
           return std::nullopt;
         }
         if (!inserted &&
-            std::tie(metadata.scopeId, metadata.provenance) <
-                std::tie(found->second.scopeId, found->second.provenance))
+            std::tie(metadata.scopeId, metadata.provenance, rhsDominates) <
+                std::tie(found->second.scopeId, found->second.provenance,
+                         found->second.rhsDominates))
           found->second = std::move(metadata);
       }
       lhsConsumed += width;
@@ -961,6 +996,33 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
         split.push_back(run);
     }
     runs.assign(split.begin(), split.end());
+  };
+
+  // Static connections share the bits of the two nets. An input assignment
+  // must convert between two and four states, including an intermediate
+  // cast to bit that turns X and Z into zero (6.11.2, 23.3.3).
+  auto convertsInput = [](ArrayRef<NetRun> lhs, ArrayRef<NetRun> rhs) {
+    uint64_t leftStart = 0, rightStart = 0;
+    while (!lhs.empty() && !rhs.empty()) {
+      const auto &left = lhs.front();
+      const auto &right = rhs.front();
+      Type a = left.descriptor.rootType, b = right.descriptor.rootType;
+      if (left.toBits || right.toBits ||
+          (a != b &&
+           sim::containsFourStateLeaf(a) != sim::containsFourStateLeaf(b)))
+        return true;
+      uint64_t leftEnd = leftStart + left.width;
+      uint64_t rightEnd = rightStart + right.width;
+      if (leftEnd <= rightEnd) {
+        leftStart = leftEnd;
+        lhs = lhs.drop_front();
+      }
+      if (rightEnd <= leftEnd) {
+        rightStart = rightEnd;
+        rhs = rhs.drop_front();
+      }
+    }
+    return false;
   };
 
   uint64_t nextPassSwitchId = 0;
@@ -1057,6 +1119,15 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
         low += run.width;
       }
     }
+    if (internalNet && actualNet && !isolated) {
+      if (!interconnect && totalWidth(lhs) != totalWidth(rhs)) {
+        splitUnpackedArrayRuns(lhs);
+        splitUnpackedArrayRuns(rhs);
+      }
+      if (connection.getDirection() == semantic::SVArgumentDirection::In &&
+          convertsInput(lhs, rhs))
+        actualNet = false;
+    }
     // A connection between nets carries the resolved strength, including
     // changes of strength alone. Put a directed edge inside the load's path
     // so its delay can change without adding a strong driver (32.3, 32.4.4).
@@ -1090,10 +1161,6 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
       continue;
     }
     if (internalNet && actualNet && !isolated && !interconnect) {
-      if (totalWidth(lhs) != totalWidth(rhs)) {
-        splitUnpackedArrayRuns(lhs);
-        splitUnpackedArrayRuns(rhs);
-      }
       std::optional<bool> fullyMerged = appendStaticConnections(
           connection,
           semantic::stringifySVPortConnectionKind(connection.getProvenance()),
@@ -1547,14 +1614,7 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
   // 23.3.3.7 dominating net's delay to every declaration participating in
   // the collapsed simulated net. Mixed vector components use one encoded
   // triple per bit; an all--1 triple denotes a bit with no net delay.
-  auto design =
-      dyn_cast<sim::SimDesignOp>(builder.getInsertionBlock()->getParentOp());
-  if (!design)
-    return failure();
   analysis::NetConnectivityAnalysis connectivity(design);
-  DenseMap<uint64_t, sim::SimNetDeclOp> netDeclarations;
-  for (sim::SimNetDeclOp net : design.getBody().getOps<sim::SimNetDeclOp>())
-    netDeclarations[net.getId()] = net;
   using DelayTriple = std::array<int64_t, 3>;
   auto declaredDelay = [&](analysis::NetBit bit) -> std::optional<DelayTriple> {
     auto found = netDeclarations.find(bit.net);

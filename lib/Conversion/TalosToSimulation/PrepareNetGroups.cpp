@@ -5,6 +5,7 @@
 #include "Detail.h"
 #include "PrepareNetTopology.h"
 #include "PrepareTopology.h"
+#include "talos/Runtime/SDFTable.h"
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringSwitch.h"
@@ -69,11 +70,17 @@ void NetGroups::visitCall(semantic::SVCallExpressionOp call) {
   if (!call.getIsSystemCall() || !name.starts_with("$"))
     return;
   if (name == "$sdf_annotate") {
-    // The import marks each input port that a call can delay (32.4.4).
+    // The importer marks the ports a call can delay only if it could read
+    // the file (32.4.4). A run-time call has a row even for an unknown file.
     annotatesTiming = true;
-    if (!call.getSdfRuntimeAttr() &&
-        !call->hasAttr("talos.sdf_compile_time_applied"))
+    if (auto runtime = call.getSdfRuntimeAttr()) {
+      auto row = runtime.getAs<IntegerAttr>("call");
+      if (!sdfTable || !row || row.getUInt() >= sdfTable->calls.size() ||
+          !sdfTable->calls[row.getUInt()].knownFile)
+        requireAll(Need::Separate);
+    } else if (!call->hasAttr("talos.sdf_compile_time_applied")) {
       requireAll(Need::Separate);
+    }
     return;
   }
   switch (classifySystemCall(call)) {
@@ -99,6 +106,33 @@ void NetGroups::visitFormat(semantic::SVStringLiteralOp literal) {
   requireAll(Need::Net);
 }
 
+void NetGroups::visitMember(Operation *op, TypeAttr receiver,
+                            StringAttr member) {
+  if (!valuePorts || designNeed >= Need::Net)
+    return;
+  if (!receiver)
+    return requireAll(Need::Net);
+  auto handle = dyn_cast<semantic::VirtualInterfaceType>(receiver.getValue());
+  // The children of an expanded modport expression name its items (25.5.4).
+  if (!handle || isModportAccess(op))
+    return;
+  // A read or an event expression can select any instance of the interface
+  // (25.9). The symbol in the expression can belong to the type instance.
+  auto ref = op->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+  Operation *symbol = ref ? symbols.lookup(ref.getLeafReference()) : nullptr;
+  if (isa_and_nonnull<semantic::SVVariableSymbolOp>(symbol))
+    return;
+  if (!member || !isa_and_nonnull<semantic::SVNetSymbolOp>(symbol))
+    return requireAll(Need::Net);
+  auto body = symbol->getParentOfType<semantic::SVInstanceBodySymbolOp>();
+  if (!body ||
+      body->getAttr("virtual_interface_identity") !=
+          handle.getInterfaceName() ||
+      member.getValue() != getInstanceMemberPath(symbol))
+    return requireAll(Need::Net);
+  virtualNets[{handle.getInterfaceName(), member.getValue()}] = false;
+}
+
 void NetGroups::visit(Operation *op) {
   if (isa<semantic::SVPrimitiveInstanceSymbolOp>(op)) {
     if (isPassSwitch(op))
@@ -113,6 +147,8 @@ void NetGroups::visit(Operation *op) {
     return require(op, Need::Separate);
   if (isa<semantic::SVTimingPathSymbolOp,
           semantic::SVSystemTimingCheckSymbolOp>(op))
+    return require(op, Need::Net);
+  if (isa<semantic::SVNetAliasSymbolOp>(op))
     return require(op, Need::Net);
   if (!valuePorts)
     return;
@@ -143,7 +179,7 @@ void NetGroups::visit(Operation *op) {
       require(op, Need::Net);
     return;
   }
-  if (isa<semantic::SVNetAliasSymbolOp, semantic::SVProceduralAssignStatementOp,
+  if (isa<semantic::SVProceduralAssignStatementOp,
           semantic::SVProceduralDeassignStatementOp>(op))
     require(op, Need::Net);
 }
@@ -299,7 +335,25 @@ bool NetGroups::collectUse(Operation *op, SmallVectorImpl<unsigned> &result) {
 }
 
 void NetGroups::build(ArrayRef<semantic::SVPortConnectionOp> connections,
-                      const llvm::StringMap<std::string> &aliases) {
+                      const llvm::StringMap<std::string> &aliases,
+                      const llvm::StringMap<semantic::SVNetSymbolOp> &nets) {
+  // All targets of a virtual member must use the same kind of descriptor.
+  if (!virtualNets.empty() && designNeed < Need::Net) {
+    for (const auto &entry : nets) {
+      auto body = getInterfaceMemberOwner(entry.second);
+      if (!body)
+        continue;
+      auto found =
+          virtualNets.find({body->getAttr("virtual_interface_identity"),
+                            getInstanceMemberPath(entry.second)});
+      if (found != virtualNets.end()) {
+        found->second = true;
+        require(entry.second, Need::Net);
+      }
+    }
+    if (llvm::any_of(virtualNets, [](auto &entry) { return !entry.second; }))
+      requireAll(Need::Net);
+  }
   // A call of $sdf_annotate can come after the paths that it changes.
   if (annotatesTiming)
     for (Use &use : uses)
@@ -308,7 +362,11 @@ void NetGroups::build(ArrayRef<semantic::SVPortConnectionOp> connections,
         use.need = Need::Separate;
   // Most designs use values alone, and some have a use that affects all nets.
   const Need least = valuePorts ? designNeed : std::max(designNeed, Need::Net);
-  llvm::erase_if(uses, [&](const Use &use) { return use.need <= least; });
+  // An alias joins the physical nets of its operands, even for a single bit
+  // (10.11). A switch can reach a port through it even with value ports off.
+  llvm::erase_if(uses, [&](const Use &use) {
+    return use.need <= least && !isa<semantic::SVNetAliasSymbolOp>(use.op);
+  });
   if (uses.empty())
     return;
 
@@ -328,8 +386,12 @@ void NetGroups::build(ArrayRef<semantic::SVPortConnectionOp> connections,
   SmallVector<std::pair<unsigned, Need>> marks;
   for (const Use &use : uses) {
     group.clear();
+    bool alias = isa<semantic::SVNetAliasSymbolOp>(use.op);
     if (!collectUse(use.op, group))
-      requireAll(use.need);
+      requireAll(alias ? Need::Separate : use.need);
+    if (alias)
+      for (unsigned node : group)
+        classes.join(group.front(), node);
     for (unsigned node : group)
       marks.emplace_back(node, use.need);
   }

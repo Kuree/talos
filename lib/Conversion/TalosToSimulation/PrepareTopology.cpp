@@ -649,7 +649,8 @@ static bool supportsInputNetStorage(Type type) {
 FailureOr<PreparedPortAliases>
 analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
                    const llvm::StringMap<Operation *> &symbols,
-                   bool optimizeInputs, bool shareContainers) {
+                   const sdf::Table *sdfTable, bool optimizeInputs,
+                   bool shareContainers) {
   PreparedPortAliases result;
   bool invalid = false;
 
@@ -667,7 +668,7 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
   // Input and output ports of an aggregate type with events in it.
   SmallVector<EventInputCandidate> eventAggregateInputs, eventAggregateOutputs;
   llvm::StringMap<semantic::SVNetSymbolOp> nets;
-  NetGroups netGroups(symbols, optimizeInputs);
+  NetGroups netGroups(symbols, sdfTable, optimizeInputs);
   // Index constructor ref positions once per declaration. Repeated creates
   // must not rescan a covergroup's body or all of its formal descriptors.
   llvm::DenseMap<Type, SmallVector<unsigned>> covergroupEventRefs;
@@ -785,6 +786,7 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
           receiver.empty()
               ? TypeAttr{}
               : receiver.front()->getAttrOfType<TypeAttr>("semantic_type");
+      netGroups.visitMember(op, handle, member);
       if (type && member && handle &&
           isa<semantic::VirtualInterfaceType>(handle.getValue())) {
         virtualMembers.insert(member.getValue());
@@ -1185,41 +1187,7 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
   // IEEE 1800-2023 23.3.3.3, 23.3.3.6, 23.3.3.7: whole, identically typed
   // wire/tri/uwire port nets can use one simulated net. Variable ports and
   // conversions retain their continuous assignments under 23.3.3.2.
-  // Keep the source port kind and type in semantic IR. A passive wire in a
-  // group of nets that only passes on values needs just the value of its one
-  // continuous assignment (23.3.3). Unconnected ports keep their net
-  // descriptors.
-  netGroups.build(result.connections, result.aliases);
-  if (optimizeInputs) {
-    for (semantic::SVPortConnectionOp connection : result.connections) {
-      if (connection.getDirection() != semantic::SVArgumentDirection::In ||
-          !connection->hasAttr("driven_only_by_input_port") ||
-          !getPortActualLValue(connection))
-        continue;
-      StringRef path = connection.getInternalPath().value_or(StringRef{});
-      auto net = nets.lookup(path);
-      if (!net || !getChildren(net).empty() || netGroups.needsNets(path))
-        continue;
-      auto type = queryNormalizedSemanticType(net);
-      if (failed(type) || !supportsInputNetStorage(*type))
-        continue;
-      if (!net->hasAttr("inferred_input_net")) {
-        // A variable actual cannot collapse with the port net (23.3.3.2).
-        // In a two-state datapath the wire and its private value storage
-        // also have the same initial value.
-        auto *actual = getPortActualLValue(connection);
-        if (sim::containsFourStateLeaf(*type) ||
-            !isa<semantic::SVNamedValueExpressionOp,
-                 semantic::SVHierarchicalValueExpressionOp>(actual))
-          continue;
-        auto ref = actual->getAttrOfType<SymbolRefAttr>("referenced_symbol");
-        if (!ref || !isa_and_nonnull<semantic::SVVariableSymbolOp>(
-                        symbols.lookup(ref.getLeafReference().getValue())))
-          continue;
-      }
-      result.valueInputPorts.insert(path);
-    }
-  }
+  netGroups.build(result.connections, result.aliases, nets);
   // IEEE 1801-2018 6.45 and 9.8 (upf.txt:10021-10029,14929-14951):
   // a selected output needs an HDL-side source and a separate parent
   // publication for the isolation cell. Retain the existing directed port
@@ -1292,6 +1260,42 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
         continue;
     }
     uniteNetAliases(view->path, internal);
+  }
+
+  // Both sides of a whole-net connection need the shared net, including
+  // an input that is itself the actual of another port. Only a remaining
+  // passive input can use private storage for its assignment (23.3.3).
+  if (optimizeInputs) {
+    for (semantic::SVPortConnectionOp connection : result.connections) {
+      if (connection.getDirection() != semantic::SVArgumentDirection::In ||
+          !connection->hasAttr("driven_only_by_input_port") ||
+          !getPortActualLValue(connection))
+        continue;
+      StringRef path = connection.getInternalPath().value_or(StringRef{});
+      if (netAliasParents.contains(path))
+        continue;
+      auto net = nets.lookup(path);
+      if (!net || !getChildren(net).empty() || netGroups.needsNets(path))
+        continue;
+      auto type = queryNormalizedSemanticType(net);
+      if (failed(type) || !supportsInputNetStorage(*type))
+        continue;
+      if (!net->hasAttr("inferred_input_net")) {
+        // A variable actual cannot collapse with the port net (23.3.3.2).
+        // In a two-state datapath the wire and its private value storage
+        // also have the same initial value.
+        auto *actual = getPortActualLValue(connection);
+        if (sim::containsFourStateLeaf(*type) ||
+            !isa<semantic::SVNamedValueExpressionOp,
+                 semantic::SVHierarchicalValueExpressionOp>(actual))
+          continue;
+        auto ref = actual->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+        if (!ref || !isa_and_nonnull<semantic::SVVariableSymbolOp>(
+                        symbols.lookup(ref.getLeafReference().getValue())))
+          continue;
+      }
+      result.valueInputPorts.insert(path);
+    }
   }
 
   // A whole ref port may itself participate in a net-alias class in prepared

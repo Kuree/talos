@@ -4,8 +4,9 @@
 // Only the port that SDF delays, the ports in its group, and those of module paths
 // are separate nets (IEEE 1800-2023 32.4.4).
 
-// CHECK-DAG: simulation.port.decl {{.*}}net = false {{.*}}hierarchy "top.u_free.p"
-// CHECK-DAG: simulation.port.decl {{.*}}net = false {{.*}}hierarchy "top.u_free.l.p"
+// CHECK-DAG: simulation.net.decl [[FREE:[0-9]+]] {{.*}}hierarchy "top.free"
+// CHECK-DAG: simulation.port.decl {{.*}}source [[FREE]] net = true {{.*}}hierarchy "top.u_free.p"
+// CHECK-DAG: simulation.port.decl {{.*}}source [[FREE]] net = true {{.*}}hierarchy "top.u_free.l.p"
 // CHECK-DAG: simulation.port.decl {{.*}}net = true {{.*}}hierarchy "top.u_late.p"
 // CHECK-DAG: simulation.port.decl {{.*}}net = true {{.*}}hierarchy "top.u_late.l.p"
 // CHECK-DAG: simulation.port.decl {{.*}}net = true {{.*}}hierarchy "top.u_path.a"

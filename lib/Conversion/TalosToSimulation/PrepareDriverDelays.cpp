@@ -244,14 +244,6 @@ LoadSources findLoadSources(
 } // namespace
 
 void DesignPreparation::prepareDriverDelays() {
-  if (auto text = semanticRoot->getAttrOfType<StringAttr>("sdf_table")) {
-    sdfTable = sdf::Table::decode(text.getValue());
-    if (!sdfTable) {
-      semanticRoot.emitError("the SDF data is damaged");
-      invalid = true;
-      return abort();
-    }
-  }
   if (simpleTimingPaths.empty())
     return;
   PathSources sourcesOf(continuousDrivers, netNames, descriptors);

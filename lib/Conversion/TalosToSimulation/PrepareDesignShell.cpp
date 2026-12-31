@@ -131,8 +131,17 @@ void DesignPreparation::buildDesignShell() {
   }
   scopes = std::move(*materializedScopes);
 
+  // Port collapsing needs to know which SDF files the importer could read.
+  if (auto text = semanticRoot->getAttrOfType<StringAttr>("sdf_table")) {
+    sdfTable = sdf::Table::decode(text.getValue());
+    if (!sdfTable) {
+      semanticRoot.emitError("the SDF data is damaged");
+      invalid = true;
+      return abort();
+    }
+  }
   FailureOr<PreparedPortAliases> analyzedPortAliases = analyzePortAliases(
-      semanticRoot, semanticSymbols,
+      semanticRoot, semanticSymbols, sdfTable ? &*sdfTable : nullptr,
       optimizeInputNets && !cov::get<cov::Metrics>(module) &&
           !saif::has<saif::Output>(module),
       // The port has a variable of its own for VPI, which

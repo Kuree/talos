@@ -22,6 +22,10 @@
 
 #include <variant>
 
+namespace talos::sdf {
+struct Table;
+}
+
 namespace talos::simlowering {
 
 struct DescriptorInfo {
@@ -103,7 +107,8 @@ mlir::LogicalResult expandModportExpressions(mlir::ModuleOp module);
 mlir::FailureOr<PreparedPortAliases>
 analyzePortAliases(ir::SVRootSymbolOp semanticRoot,
                    const llvm::StringMap<mlir::Operation *> &symbols,
-                   bool optimizeInputs, bool shareContainers);
+                   const sdf::Table *sdfTable, bool optimizeInputs,
+                   bool shareContainers);
 
 /// Alias the input and output ports of a type with a container in it to the
 /// variables they connect to, where no process can tell this from a copy.

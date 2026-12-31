@@ -14,8 +14,13 @@
 
 #include "mlir/Support/LLVM.h"
 
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/IntEqClasses.h"
 #include "llvm/ADT/StringMap.h"
+
+namespace talos::sdf {
+struct Table;
+}
 
 namespace talos::simlowering {
 
@@ -29,16 +34,20 @@ public:
   /// `symbols` finds a declaration by the last part of a reference. Without
   /// `valuePorts` no port becomes a variable, and only what must keep the two
   /// sides of a port apart counts.
-  NetGroups(const llvm::StringMap<mlir::Operation *> &symbols, bool valuePorts)
-      : symbols(symbols), valuePorts(valuePorts) {}
+  NetGroups(const llvm::StringMap<mlir::Operation *> &symbols,
+            const sdf::Table *sdfTable, bool valuePorts)
+      : symbols(symbols), sdfTable(sdfTable), valuePorts(valuePorts) {}
 
   /// Records what `op` needs from the nets that it declares or names.
   void visit(mlir::Operation *op);
+  void visitMember(mlir::Operation *op, mlir::TypeAttr receiver,
+                   mlir::StringAttr member);
 
   /// Joins the groups after the last visit. `aliases` maps other names to the
   /// objects that they denote.
   void build(mlir::ArrayRef<ir::SVPortConnectionOp> connections,
-             const llvm::StringMap<std::string> &aliases);
+             const llvm::StringMap<std::string> &aliases,
+             const llvm::StringMap<ir::SVNetSymbolOp> &nets);
 
   /// Whether the ports in the group of the net `path` are nets, for their
   /// strength, their drivers, or a value from elsewhere.
@@ -77,8 +86,11 @@ private:
                         mlir::SmallVectorImpl<unsigned> &nodes);
 
   const llvm::StringMap<mlir::Operation *> &symbols;
+  const sdf::Table *sdfTable;
   const bool valuePorts;
   mlir::SmallVector<Use> uses;
+  /// Whether each virtual net member has a matching instance.
+  llvm::DenseMap<std::pair<mlir::Attribute, mlir::StringRef>, bool> virtualNets;
   /// What all nets need, for a use whose nets are not known.
   Need designNeed = Need::Value;
   /// Whether $sdf_annotate can change the delays of module paths.
