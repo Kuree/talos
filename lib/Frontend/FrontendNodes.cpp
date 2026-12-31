@@ -3825,8 +3825,8 @@ void SlangASTImporter::importNode(const Node &node,
       SET_OP_ATTR(SourceEndLine, builder.getI64IntegerAttr(static_cast<int64_t>(
                                      sourceManager.getLineNumber(end))));
       SET_OP_ATTR(SourceEndColumn,
-                  builder.getI64IntegerAttr(static_cast<int64_t>(
-                      sourceManager.getColumnNumber(end))));
+                  builder.getI64IntegerAttr(
+                      static_cast<int64_t>(getColumnNumber(end))));
     }
     if (sourceManager.isMacroLoc(range.start())) {
       std::string_view macroName = sourceManager.getMacroName(range.start());

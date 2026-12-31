@@ -53,6 +53,7 @@
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleEnums.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
+#include "talos/Dialect/Simulation/OutputFormat.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/SimulationTypes.h"
@@ -925,38 +926,22 @@ summarize(sim::SimFuncOp function,
       return;
     }
     if (auto display = dyn_cast<sim::SimDisplayOp>(op)) {
-      bool strength = false;
-      for (Value item : display.getItems())
-        if (auto literal = item.getDefiningOp<sim::SimBytesConstantOp>()) {
-          StringRef fmt = literal.getValue();
-          for (size_t pos = 0; (pos = fmt.find('%', pos)) != StringRef::npos;) {
-            ++pos;
-            if (pos == fmt.size())
-              break;
-            if (fmt[pos] == '%') {
-              ++pos;
-              continue;
-            }
-            for (; pos != fmt.size(); ++pos) {
-              if (fmt[pos] == 'v' || fmt[pos] == 'V') {
-                strength = true;
-                ++pos;
-                break;
-              }
-              if (llvm::isAlpha(fmt[pos])) {
-                ++pos;
-                break;
-              }
-            }
-          }
-        }
+      sim::OutputStrengthReads strength = sim::collectOutputStrengthReads(
+          display.getItems(), display.getItemFlags());
       // The last operand of a net item is its handle.
       ArrayRef<int32_t> flags = display.getItemFlags();
       unsigned operand = 2; // after context and descriptor
+      size_t nextStrength = 0;
       for (auto [flag, bits] : llvm::enumerate(flags)) {
         operand += talos_rt_output_item_operands(bits);
         if (!(bits & TALOS_RT_OUTPUT_ITEM_NET))
           continue;
+        while (nextStrength < strength.staticNets.size() &&
+               strength.staticNets[nextStrength].first < flag)
+          ++nextStrength;
+        bool readsStrength = strength.dynamicStrength ||
+                             (nextStrength < strength.staticNets.size() &&
+                              strength.staticNets[nextStrength].first == flag);
         unsigned handle = operand - 1;
         if (handle >= op->getNumOperands())
           break;
@@ -965,7 +950,7 @@ summarize(sim::SimFuncOp function,
           static_cast<Access &>(item) = *target;
           item.operand = handle;
           item.flag = unsigned(flag);
-          item.strength = strength;
+          item.strength = readsStrength;
           summary->displays.push_back(item);
         } else
           unresolved(op, op->getOperand(handle));

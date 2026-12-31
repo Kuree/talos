@@ -659,17 +659,38 @@ extern "C" talos_rt_status talos_rt_v1_clocked_sample_update(
     }
     if (!gate)
       return TALOS_RT_OK;
-    std::memcpy(history.value.data() + history.next * bytes, currentValue,
-                bytes);
+    const uint64_t slot = history.next;
+    std::memcpy(history.value.data() + slot * bytes, currentValue, bytes);
     if (fourState)
-      std::memcpy(history.unknown.data() + history.next * bytes, currentUnknown,
-                  bytes);
-    history.next = (history.next + 1) % capacity;
+      std::memcpy(history.unknown.data() + slot * bytes, currentUnknown, bytes);
+    history.next = (slot + 1) % capacity;
     if (history.count < capacity)
       ++history.count;
     history.updateTime = context->schedulerTime;
-    if (!context->monitorWaiters.empty())
-      talos_rt_notify_clocked_sample_monitors_unlocked(context, siteID);
+    if (!context->monitorWaiters.empty() && history.count >= 2 &&
+        capacity >= 2) {
+      const uint64_t prior = (slot + capacity - 1) % capacity;
+      auto differsPlane = [&](const std::vector<uint8_t> &plane) {
+        const uint8_t *a = plane.data() + slot * bytes;
+        const uint8_t *b = plane.data() + prior * bytes;
+        if (bytes == 4) {
+          uint32_t va, vb;
+          std::memcpy(&va, a, 4);
+          std::memcpy(&vb, b, 4);
+          return va != vb;
+        }
+        if (bytes == 8) {
+          uint64_t va, vb;
+          std::memcpy(&va, a, 8);
+          std::memcpy(&vb, b, 8);
+          return va != vb;
+        }
+        return std::memcmp(a, b, bytes) != 0;
+      };
+      if (differsPlane(history.value) ||
+          (!history.unknown.empty() && differsPlane(history.unknown)))
+        talos_rt_notify_clocked_sample_monitors_unlocked(context, siteID);
+    }
     return TALOS_RT_OK;
   }
   TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
@@ -691,13 +712,18 @@ talos_rt_v1_clocked_sample_read(talos_rt_context *context, uint64_t siteID,
   ContextTransaction transaction(context);
   TALOS_RT_TRY {
     std::lock_guard<TalosContextMutex> lock(context->mutex);
-    std::memset(outValue, 0, bytes);
-    std::memset(outUnknown, fourState ? UINT8_MAX : 0, bytes);
-    if (bitWidth % 8 != 0 && fourState)
-      outUnknown[bytes - 1] &= static_cast<uint8_t>((1u << (bitWidth % 8)) - 1);
+    auto fillMissing = [&] {
+      std::memset(outValue, 0, bytes);
+      std::memset(outUnknown, fourState ? UINT8_MAX : 0, bytes);
+      if (bitWidth % 8 != 0 && fourState)
+        outUnknown[bytes - 1] &=
+            static_cast<uint8_t>((1u << (bitWidth % 8)) - 1);
+    };
     auto found = context->clockedSampleHistories.find(siteID);
-    if (found == context->clockedSampleHistories.end())
+    if (found == context->clockedSampleHistories.end()) {
+      fillMissing();
       return TALOS_RT_OK;
+    }
     const SampledHistoryState &history = found->second;
     uint64_t capacity = depth + 1;
     if (history.bitWidth != bitWidth || history.depth != capacity)
@@ -705,18 +731,21 @@ talos_rt_v1_clocked_sample_read(talos_rt_context *context, uint64_t siteID,
     if (strictlyPrior && history.count != 0 &&
         history.updateTime == context->schedulerTime)
       ++age;
-    if (age >= history.count)
+    if (age >= history.count) {
+      fillMissing();
       return TALOS_RT_OK;
+    }
     uint64_t index = (history.next + capacity - 1 - age) % capacity;
     std::memcpy(outValue, history.value.data() + index * bytes, bytes);
     // A sampler whose operand folded to a two-state constant keeps no unknown
     // plane, and its samples are fully known to a four-state reader.
-    if (fourState) {
-      if (history.unknown.empty())
-        std::memset(outUnknown, 0, bytes);
-      else
-        std::memcpy(outUnknown, history.unknown.data() + index * bytes, bytes);
-    }
+    if (fourState && !history.unknown.empty())
+      std::memcpy(outUnknown, history.unknown.data() + index * bytes, bytes);
+    else if (bytes <= 8) {
+      uint64_t zero = 0;
+      std::memcpy(outUnknown, &zero, bytes);
+    } else
+      std::memset(outUnknown, 0, bytes);
     return TALOS_RT_OK;
   }
   TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_DESIGN; }

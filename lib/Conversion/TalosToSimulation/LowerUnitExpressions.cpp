@@ -600,12 +600,22 @@ bool UnitLowering::selectsSampledReferences(Operation *base) const {
   while (isa<semantic::SVMemberAccessExpressionOp,
              semantic::SVRangeSelectExpressionOp,
              semantic::SVElementSelectExpressionOp>(base)) {
-    // The sample of a container element is a value.
+    // The sample of a container or string element is a value, never an
+    // addressable storage view (an lvalue selection would materialize or
+    // mutate the container).
     if (readsDynamicContainerValue(base))
       return false;
     auto children = getChildren(base);
     if (children.empty())
       break;
+    if (isa<semantic::SVElementSelectExpressionOp,
+            semantic::SVRangeSelectExpressionOp>(base)) {
+      FailureOr<Type> container = queryNormalizedSemanticType(children.front());
+      if (succeeded(container) &&
+          isa<sim::QueueType, sim::DynamicArrayType, sim::AssocArrayType,
+              sim::StringType>(*container))
+        return false;
+    }
     base = children.front();
   }
   if (auto path = base->getAttrOfType<StringAttr>("referenced_path"))

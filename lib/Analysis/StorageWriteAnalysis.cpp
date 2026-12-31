@@ -12,6 +12,7 @@
 #include "talos/Analysis/PeriodicClock.h"
 #include "talos/Analysis/ReferenceWriteAnalysis.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
+#include "talos/Dialect/Simulation/OutputFormat.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Runtime/OutputItemFlags.h"
@@ -504,28 +505,14 @@ static bool isDirectOutputDisplay(sim::SimDisplayOp display) {
   for (int32_t flags : display.getItemFlags())
     if (uint32_t(flags) & ~allowed)
       return false;
+  if (sim::collectOutputStrengthReads(display.getItems(),
+                                      display.getItemFlags())
+          .mayReadStrength())
+    return false;
   for (Value item : display.getItems()) {
     if (isa<sim::BytesType>(item.getType())) {
-      auto literal = item.getDefiningOp<sim::SimBytesConstantOp>();
-      if (!literal)
+      if (!item.getDefiningOp<sim::SimBytesConstantOp>())
         return false;
-      // Over-accept format modifiers here only to reject possible strength
-      // queries conservatively. The formatter still validates the syntax.
-      // Escaped %% and literal text containing 'v' do not query strengths.
-      StringRef format = literal.getValue();
-      while (!format.empty()) {
-        size_t percent = format.find('%');
-        if (percent == StringRef::npos)
-          break;
-        format = format.drop_front(percent + 1);
-        if (format.consume_front("%"))
-          continue;
-        format = format.ltrim("0123456789-.");
-        if (format.starts_with_insensitive("v"))
-          return false;
-        if (!format.empty())
-          format = format.drop_front();
-      }
     } else if (isa<sim::StringType>(item.getType())) {
       // Only a string the activation itself holds inline: a variable's word
       // or the result of an inline string operator. A formatted string

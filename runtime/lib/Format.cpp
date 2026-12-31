@@ -19,10 +19,14 @@
 
 namespace {
 
-// Snapshot of the context's $timeformat override, taken under the context lock
-// so a concurrent $timeformat cannot tear the suffix out from under %t.
+// Snapshot of the context's $timeformat override and whether the active process
+// is a monitor, taken under the context lock so a concurrent $timeformat cannot
+// tear the suffix out from under %t and dynamic %v only reports inside
+// monitors.
 struct TimeOverride {
   bool active = false;
+  bool inMonitor = false;
+  bool reportStrength = false;
   // Decimal exponent, in seconds, of the unit %t reports in.
   int32_t units = 0;
   uint32_t fractionDigits = 0;
@@ -634,9 +638,13 @@ std::string scalarPattern(const talos_rt_arg_v1 &argument,
   return {};
 }
 
-TimeOverride snapshotTimeFormat(talos_rt_context *context) {
+TimeOverride snapshotTimeFormatUnlocked(talos_rt_context *context) {
   TimeOverride result;
-  std::lock_guard<TalosContextMutex> lock(context->mutex);
+  const uint64_t active = context->activeLogicalProcessToken;
+  result.inMonitor =
+      active != 0 && (active == context->monitorLogicalProcessToken ||
+                      (!context->fileMonitors.empty() &&
+                       context->fileMonitors.count(active) != 0));
   if (!context->timeFormat.active)
     return result;
   result.active = true;
@@ -645,6 +653,11 @@ TimeOverride snapshotTimeFormat(talos_rt_context *context) {
   result.width = context->timeFormat.width;
   result.suffix = context->timeFormat.suffix;
   return result;
+}
+
+TimeOverride snapshotTimeFormat(talos_rt_context *context) {
+  std::lock_guard<TalosContextMutex> lock(context->mutex);
+  return snapshotTimeFormatUnlocked(context);
 }
 
 void appendOverriddenTime(std::string &output, std::string rendered,
@@ -746,8 +759,7 @@ talos_rt_status formatArgument(talos_rt_context *context, std::string &output,
                                const talos_rt_arg_v1 &argument, char specifier,
                                const FormatOptions &options,
                                const talos_rt_format_env_v1 *environment,
-                               const TimeOverride &timeFormat,
-                               bool dynamicFormat = false) {
+                               const TimeOverride &timeFormat) {
   if ((argument.flags & TALOS_RT_ARG_REAL_TIME) != 0 &&
       argument.kind != TALOS_RT_ARG_REAL)
     return TALOS_RT_INVALID_ARGUMENT;
@@ -844,7 +856,7 @@ talos_rt_status formatArgument(talos_rt_context *context, std::string &output,
           context, net->handle, &strengths, net->native_state != 0);
       if (status != TALOS_RT_OK)
         return status;
-      if (dynamicFormat)
+      if (timeFormat.reportStrength) [[unlikely]]
         talos_rt_v1_monitor_read(context, TALOS_RT_MONITOR_READ_STRENGTH,
                                  net->handle, 1);
     } else if (!net && !unknownBit(view, 0)) {
@@ -1131,8 +1143,7 @@ talos_rt_status formatSequence(talos_rt_context *context, std::string &output,
                                const talos_rt_format_env_v1 *environment,
                                const TimeOverride &timeFormat,
                                std::string &error,
-                               std::vector<std::string> *warnings = nullptr,
-                               bool dynamicFormat = false) {
+                               std::vector<std::string> *warnings = nullptr) {
   for (size_t position = 0; position < format.size();) {
     if (format[position] != '%') {
       size_t next = format.find('%', position);
@@ -1256,7 +1267,7 @@ talos_rt_status formatSequence(talos_rt_context *context, std::string &output,
     }
     talos_rt_status status =
         formatArgument(context, output, arguments[argumentIndex++], specifier,
-                       options, environment, timeFormat, dynamicFormat);
+                       options, environment, timeFormat);
     if (status != TALOS_RT_OK) {
       error = status == TALOS_RT_ARGUMENT_MISMATCH
                   ? "argument type does not match format specifier"
@@ -1309,7 +1320,7 @@ talos_rt_status buildDisplay(talos_rt_context *context, std::string &output,
                              talos_rt_radix radix, const talos_rt_arg_v1 *items,
                              uint64_t itemCount,
                              const talos_rt_format_env_v1 *environment,
-                             const TimeOverride &timeFormat, std::string &error,
+                             TimeOverride &timeFormat, std::string &error,
                              std::vector<std::string> &warnings) {
   if (radix != TALOS_RT_RADIX_BINARY && radix != TALOS_RT_RADIX_OCTAL &&
       radix != TALOS_RT_RADIX_DECIMAL && radix != TALOS_RT_RADIX_HEX) {
@@ -1346,11 +1357,12 @@ talos_rt_status buildDisplay(talos_rt_context *context, std::string &output,
         error = "format-string display item is not a valid string";
         return TALOS_RT_INVALID_ARGUMENT;
       }
-      const bool dynamicFormat = item.kind == TALOS_RT_ARG_MANAGED_STRING;
+      timeFormat.reportStrength =
+          timeFormat.inMonitor && item.kind == TALOS_RT_ARG_MANAGED_STRING;
       talos_rt_status status = formatSequence(
           context, output, std::string_view(bytes, static_cast<size_t>(size)),
-          items, itemCount, index, environment, timeFormat, error, &warnings,
-          dynamicFormat);
+          items, itemCount, index, environment, timeFormat, error, &warnings);
+      timeFormat.reportStrength = false;
       if (status != TALOS_RT_OK) {
         // The format of $sformat and $sformatf can be a value that the source
         // text doesn't show (IEEE 1800-2023 21.3.3).
@@ -1610,9 +1622,10 @@ talos_rt_v1_eval_display(talos_rt_context *context, uint32_t descriptor,
   return guarded(context, [&] {
     std::string output, error;
     std::vector<std::string> warnings;
+    TimeOverride timeFormat = snapshotTimeFormat(context);
     talos_rt_status status =
         buildDisplay(context, output, defaultRadix, items, itemCount,
-                     environment, snapshotTimeFormat(context), error, warnings);
+                     environment, timeFormat, error, warnings);
     if (status != TALOS_RT_OK) {
       setLastError(context, std::move(error));
       return status;
@@ -1644,6 +1657,7 @@ talos_rt_v1_display(talos_rt_context *context, uint32_t descriptor,
   if (!context || (itemCount != 0 && !items))
     return TALOS_RT_INVALID_ARGUMENT;
   return guarded(context, [&] {
+    TimeOverride timeFormat;
     {
       std::lock_guard<TalosContextMutex> lock(context->mutex);
       // A monitor callback is the only display executed by the registered
@@ -1653,11 +1667,11 @@ talos_rt_v1_display(talos_rt_context *context, uint32_t descriptor,
           context->activeLogicalProcessToken ==
               context->monitorLogicalProcessToken)
         return TALOS_RT_OK;
+      timeFormat = snapshotTimeFormatUnlocked(context);
     }
     std::string output;
     std::string error;
     std::vector<std::string> warnings;
-    TimeOverride timeFormat = snapshotTimeFormat(context);
     talos_rt_status status =
         buildDisplay(context, output, defaultRadix, items, itemCount,
                      environment, timeFormat, error, warnings);
@@ -1673,17 +1687,12 @@ talos_rt_v1_display(talos_rt_context *context, uint32_t descriptor,
     if (descriptor == 0)
       return TALOS_RT_OK;
     std::lock_guard<TalosContextMutex> lock(context->mutex);
-    uint64_t active = context->activeLogicalProcessToken;
-    bool monitorReport =
-        active != 0 && active == context->monitorLogicalProcessToken;
-    auto fileMonitor = active != 0 ? context->fileMonitors.find(active)
-                                   : context->fileMonitors.end();
-    bool fileMonitorReport = fileMonitor != context->fileMonitors.end();
     talos_rt_status written = writeUnlocked(context, descriptor, output.data(),
                                             output.size(), nullptr);
     if (written != TALOS_RT_INVALID_HANDLE)
       return written;
-    if (monitorReport) {
+    uint64_t active = context->activeLogicalProcessToken;
+    if (active != 0 && active == context->monitorLogicalProcessToken) {
       // A $monitor whose channel is no longer open stops: unregistering it
       // leaves the monitor process nothing to resume for.
       context->monitorLogicalProcessToken = 0;
@@ -1691,9 +1700,12 @@ talos_rt_v1_display(talos_rt_context *context, uint32_t descriptor,
     }
     // IEEE 1800-2023 21.3.1: so does an $fmonitor whose descriptor was
     // closed.
-    if (fileMonitorReport) {
-      context->fileMonitors.erase(fileMonitor);
-      return TALOS_RT_OK;
+    if (active != 0 && !context->fileMonitors.empty()) {
+      auto fileMonitor = context->fileMonitors.find(active);
+      if (fileMonitor != context->fileMonitors.end()) {
+        context->fileMonitors.erase(fileMonitor);
+        return TALOS_RT_OK;
+      }
     }
     // 21.3.4 leaves an output task on a channel that is not open undefined.
     // Report it and carry on: failing the display would end the simulation

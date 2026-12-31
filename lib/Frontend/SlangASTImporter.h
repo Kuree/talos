@@ -301,6 +301,8 @@ private:
 
   bool isCompilerOwned(slang::SourceLocation location) const;
 
+  size_t getColumnNumber(slang::SourceLocation location) const;
+
   mlir::Location fileLocation(slang::SourceLocation location) const;
 
   mlir::Location sourceLocation(slang::SourceLocation location) const;
@@ -1087,9 +1089,16 @@ private:
       deferredBoundFunctions;
   llvm::SmallVector<PendingReferenceSeed, 2> currentPendingReferences;
   llvm::SmallVector<PendingReferenceArraySeed, 2> currentPendingReferenceArrays;
+  struct LineIndex {
+    std::vector<size_t> starts;
+    size_t cached = 0;
+  };
+  mutable llvm::DenseMap<uint32_t, LineIndex> bufferLineIndices;
   llvm::DenseMap<const slang::ast::Type *, int64_t> matchingTypeIdentities;
   llvm::DenseMap<const slang::ast::EnumType *, int64_t> enumTypeIdentities;
   llvm::SmallVector<const slang::ast::Type *, 4> matchingTypeRepresentatives;
+  llvm::DenseMap<std::pair<uint64_t, uint64_t>, llvm::SmallVector<int64_t, 2>>
+      matchingTypeBuckets;
   llvm::DenseMap<std::pair<uint32_t, size_t>, uint32_t> assocReadSites;
   int64_t nextNodeId = 0;
   uint64_t nextAnonymousSymbolId = 0;

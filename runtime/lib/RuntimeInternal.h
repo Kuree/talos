@@ -232,15 +232,21 @@ struct MonitorWaiter {
   bool comparesStrengths = false;
   // A change made it run (talos_rt_v1_monitor_changed).
   bool changed = false;
-  // It was due only for `dueAfter`.
-  bool followsUp = false;
+  // A dynamic sampled source changed in this step, so this step is due.
+  bool dueNow = false;
+  // A sampled read accesses a container or class object, so a managed object
+  // change also makes the next time step due.
+  bool hasSampledObject = false;
   size_t firstEntry = 0;
   // The time step that last evaluated the arguments.
   uint64_t evaluatedAt = UINT64_MAX;
-  // The time step of that evaluation, if a value differs in the next one: the
-  // state of an event ends with the step, and sampled values follow.
+  // The time step after which a follow-up evaluation is due: the state of an
+  // event ends with the step (15.5.3), and sampled values follow in the next
+  // time step (16.5.1).
   uint64_t dueAfter = UINT64_MAX;
   std::vector<MonitorWord> words;
+  // The live state words of $sampled reads (16.5.1).
+  std::vector<MonitorWord> sampledWords;
   // The bits of the nets whose strength is shown, their strengths at the last
   // evaluation, and the words that decide these.
   std::vector<uint64_t> strengthBits;

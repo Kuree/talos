@@ -60,6 +60,47 @@ module {
       %fv = simulation.bytes.constant "%0v"
       simulation.display %ctx to %stdout(%fv, %v0, %w0) newline = true radix = <decimal> flags = [0, 2048] : !simulation.bytes, !simulation.logic<1>, !net
 
+      // A literal consumed by %s is data, not a new format string.
+      // CHECK: simulation.monitor.read strength %[[W0]] :
+      // CHECK-NOT: simulation.monitor.read strength
+      // CHECK-NEXT: simulation.string.output_format
+      %fsv = simulation.bytes.constant "%s %v"
+      %foo = simulation.bytes.constant "foo"
+      %s3 = simulation.string.output_format %ctx(%fsv, %foo, %v0, %w0) radix = <decimal> flags = [0, 0, 2048] : !simulation.bytes, !simulation.bytes, !simulation.logic<1>, !net
+
+      // A consumed "%b" literal does not discard the pending %v.
+      // CHECK: simulation.monitor.read strength %[[W1]] :
+      // CHECK-NOT: simulation.monitor.read strength
+      // CHECK-NEXT: simulation.string.output_format
+      %s4 = simulation.string.output_format %ctx(%fsv, %fb, %v1, %w1) radix = <decimal> flags = [0, 0, 2048] : !simulation.bytes, !simulation.bytes, !simulation.logic<1>, !net
+
+      // A consumed "%v" literal does not turn the following %b into %v.
+      // CHECK-NOT: simulation.monitor.read strength
+      // CHECK: simulation.string.output_format
+      %fsb = simulation.bytes.constant "%s %b"
+      %s5 = simulation.string.output_format %ctx(%fsb, %fv, %v0, %w0) radix = <decimal> flags = [0, 0, 2048] : !simulation.bytes, !simulation.bytes, !simulation.logic<1>, !net
+
+      // An unconsumed literal after the first format's arguments is a new format.
+      // CHECK: simulation.monitor.read strength %[[W1]] :
+      // CHECK-NOT: simulation.monitor.read strength
+      // CHECK-NEXT: simulation.string.output_format
+      %fs = simulation.bytes.constant "%s"
+      %s6 = simulation.string.output_format %ctx(%fs, %foo, %fv, %v1, %w1) radix = <decimal> flags = [0, 0, 0, 2048] : !simulation.bytes, !simulation.bytes, !simulation.bytes, !simulation.logic<1>, !net
+
+      // Non-consuming %m, %l, and %% do not consume arguments before %v.
+      // CHECK: simulation.monitor.read strength %[[W0]] :
+      // CHECK-NOT: simulation.monitor.read strength
+      // CHECK-NEXT: simulation.display
+      %fnon = simulation.bytes.constant "%m %l %% %0v"
+      simulation.display %ctx to %stdout(%fnon, %v0, %w0) newline = true radix = <decimal> flags = [0, 2048] : !simulation.bytes, !simulation.logic<1>, !net
+
+      // Omitted item consumes %d, so %v still reads %w1's strength.
+      // CHECK: simulation.monitor.read strength %[[W1]] :
+      // CHECK-NOT: simulation.monitor.read strength
+      // CHECK-NEXT: simulation.display
+      %fdv = simulation.bytes.constant "%d %v"
+      simulation.display %ctx to %stdout(%fdv, %v1, %w1) newline = true radix = <decimal> flags = [0, 2, 2048] : !simulation.bytes, !simulation.logic<1>, !net
+
       %changed = simulation.monitor.changed
       %one = simulation.observer.bind @reads values(%w0, %w1, %fref : !net, !net, !simulation.ref<!str>) captures 0 : !run
       simulation.suspend.observe %one, %false conditions 0 edges [0] indices [-1] to ^wait <{resume_region = 16 : i32}> : !run, i1

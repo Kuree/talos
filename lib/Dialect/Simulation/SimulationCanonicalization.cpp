@@ -2823,15 +2823,13 @@ struct FourStateUnionAccess final : OpRewritePattern<Access> {
 // IEEE 1800-2023 6.21, 7.4.5, 11.5.1: a nonescaping automatic array can
 // use whole-value SSA updates. Preserve declared-range index validity and
 // rebuild enclosing selections so aliases and overlapping writes still agree.
-template <typename View>
-struct PromoteLocalArrayView final : OpRewritePattern<View> {
-  using OpRewritePattern<View>::OpRewritePattern;
+// Match the allocation rather than each subelement view so an unpromotable
+// wide local aggregate is inspected once instead of once per view.
+struct PromoteLocalArrayView final : OpRewritePattern<SimRefAllocOp> {
+  using OpRewritePattern::OpRewritePattern;
 
-  LogicalResult matchAndRewrite(View op,
+  LogicalResult matchAndRewrite(SimRefAllocOp allocation,
                                 PatternRewriter &rewriter) const override {
-    auto allocation = op.getInput().template getDefiningOp<SimRefAllocOp>();
-    if (!allocation)
-      return failure();
     Type rootType = allocation.getResult().getType().getElementType();
     // Whole-value promotion is cheap for a word with static selections.
     // Dynamic unpacked elements should retain native element storage: turning
@@ -2839,6 +2837,28 @@ struct PromoteLocalArrayView final : OpRewritePattern<View> {
     // every indexed update, even when the complete array fits in a word.
     auto width = getProvenanceSpan(rootType);
     if (!width)
+      return failure();
+    if (*width <= 64 && getPackedWidth(rootType)) {
+      // Let PackedLocalSubelement turn same-domain packed member views into
+      // SimRefExtractOp first so PromotePackedLocalView handles them uniformly.
+      for (Operation *user : allocation.getResult().getUsers())
+        if (auto field = dyn_cast<SimRefSubelementOp>(user))
+          if (getPackedMemberOffset(rootType, field.getIndices())) {
+            Type parentScalar = getPackedScalarType(rootType);
+            Type memberScalar = getPackedScalarType(
+                field.getResult().getType().getElementType());
+            if (parentScalar && memberScalar &&
+                isa<LogicType>(parentScalar) == isa<LogicType>(memberScalar))
+              return failure();
+          }
+    }
+    bool hasArrayOrSubView = false;
+    for (Operation *user : allocation.getResult().getUsers())
+      if (isa<SimRefArrayElementOp, SimRefSubelementOp>(user)) {
+        hasArrayOrSubView = true;
+        break;
+      }
+    if (!hasArrayOrSubView)
       return failure();
     bool needsClipping = false;
     bool dynamicUnpackedElement = false;
@@ -2961,7 +2981,7 @@ struct PromoteLocalArrayView final : OpRewritePattern<View> {
           Type planeChild = childScalar;
           if (isa<LogicType>(parentScalar) && isa<IntegerType>(childScalar))
             planeChild =
-                LogicType::get(op.getContext(), *getPackedWidth(child));
+                LogicType::get(allocation.getContext(), *getPackedWidth(child));
           Value low;
           if (auto fixed = dyn_cast<SimRefExtractOp>(view))
             low = arith::ConstantIntOp::create(rewriter, access->getLoc(),
@@ -3026,7 +3046,7 @@ struct PromoteLocalArrayView final : OpRewritePattern<View> {
           if (isa<LogicType>(parentScalar) && isa<IntegerType>(childScalar))
             selected = SimLogicFromBitsOp::create(
                 rewriter, store.getLoc(),
-                LogicType::get(op.getContext(),
+                LogicType::get(allocation.getContext(),
                                *getPackedWidth(selection.packedChild)),
                 selected);
           if (isa<LogicType>(parentScalar))
@@ -3068,33 +3088,24 @@ struct PromoteLocalArrayView final : OpRewritePattern<View> {
 // otherwise keeps an entire automatic allocation alive even when no reference
 // escapes the function (IEEE 1800-2023 6.21). Preserve whole-value dependencies
 // for overlapping slices and invalid indices (11.5.1); destructuring them into
-// independent slots would be unsound.
-template <typename View>
-struct PromotePackedLocalView final : OpRewritePattern<View> {
-  using OpRewritePattern<View>::OpRewritePattern;
+// independent slots would be unsound. Match the allocation once rather than
+// walking every user on every extract view.
+struct PromotePackedLocalView final : OpRewritePattern<SimRefAllocOp> {
+  using OpRewritePattern::OpRewritePattern;
 
-  LogicalResult matchAndRewrite(View op,
+  LogicalResult matchAndRewrite(SimRefAllocOp allocation,
                                 PatternRewriter &rewriter) const override {
-    auto allocation = op.getInput().template getDefiningOp<SimRefAllocOp>();
-    if (!allocation || allocation.getPromotableSlots().empty())
-      return failure();
     Type rootType = allocation.getResult().getType().getElementType();
-    Type partType = op.getResult().getType().getElementType();
     Type rootScalar = getPackedScalarType(rootType);
-    Type partScalar = getPackedScalarType(partType);
     auto rootWidth = getPackedWidth(rootType);
-    auto partWidth = getPackedWidth(partType);
-    if (!rootScalar || !partScalar || !rootWidth || !partWidth)
+    if (!rootScalar || !rootWidth)
       return failure();
-    Type planePartScalar = partScalar;
-    if (isa<LogicType>(rootScalar) && isa<IntegerType>(partScalar))
-      planePartScalar = LogicType::get(op.getContext(), *partWidth);
-    else if (isa<LogicType>(rootScalar) != isa<LogicType>(partScalar))
+    SmallVector<Operation *> directViews;
+    for (Operation *user : allocation.getResult().getUsers())
+      if (isa<SimRefExtractOp, SimRefDynExtractOp>(user))
+        directViews.push_back(user);
+    if (directViews.empty())
       return failure();
-    if constexpr (std::is_same_v<View, SimRefExtractOp>)
-      if (op.getLowBit() > *rootWidth ||
-          *partWidth > *rootWidth - op.getLowBit())
-        return failure();
     // No NBA, event control, ref argument, spawn, return, force or other
     // reference escape may observe these read/modify/write intermediates.
     SmallVector<Value> pending{allocation.getResult()};
@@ -3121,91 +3132,121 @@ struct PromotePackedLocalView final : OpRewritePattern<View> {
         return failure();
       }
     }
-    if (!llvm::all_of(op.getResult().getUsers(), [](Operation *user) {
-          return isa<SimRefLoadOp, SimRefStoreOp>(user);
-        }))
-      return failure(); // Nested views are flattened by the adjacent pattern.
-    SmallVector<Operation *> users(op.getResult().getUsers());
-    for (Operation *user : users) {
-      rewriter.setInsertionPoint(user);
-      Value current = SimRefLoadOp::create(rewriter, user->getLoc(), rootType,
-                                           allocation.getResult());
-      if (rootType != rootScalar)
-        current = SimPackedFlattenOp::create(rewriter, user->getLoc(),
-                                             rootScalar, current);
-      if (auto load = dyn_cast<SimRefLoadOp>(user)) {
-        Value part;
-        if constexpr (std::is_same_v<View, SimRefExtractOp>) {
-          // Fixed two-state views are canonicalized with bits.dyn_extract,
-          // whose normalized constant index folds to the equivalent slice.
-          if (isa<IntegerType>(rootScalar)) {
-            Value low = arith::ConstantIntOp::create(rewriter, load.getLoc(),
-                                                     op.getLowBit(), 64);
-            part = SimBitsDynExtractOp::create(rewriter, load.getLoc(),
-                                               planePartScalar, current, low);
-          } else
-            part = SimLogicExtractOp::create(rewriter, load.getLoc(),
-                                             planePartScalar, current,
-                                             op.getLowBitAttr());
-        } else {
-          if (isa<IntegerType>(rootScalar))
-            part = SimBitsDynExtractOp::create(rewriter, load.getLoc(),
-                                               planePartScalar, current,
-                                               op.getLowBit());
-          else
-            part = SimLogicDynExtractOp::create(rewriter, load.getLoc(),
-                                                planePartScalar, current,
-                                                op.getLowBit());
-        }
-        // LRM 6.11.2, 7.3.1: a mixed packed union stores four-state bits.
-        // Reading a two-state member converts X/Z to zero; writing that
-        // member inserts known bits while preserving the other union bits.
-        if (planePartScalar != partScalar)
-          part = SimLogicToBitsOp::create(rewriter, load.getLoc(), partScalar,
-                                          part);
-        if (partType != partScalar)
-          part = SimPackedUnflattenOp::create(rewriter, load.getLoc(), partType,
-                                              part);
-        rewriter.replaceOp(load, part);
-      } else {
-        auto store = cast<SimRefStoreOp>(user);
-        Value part = store.getValue();
-        if (partType != partScalar)
-          part = SimPackedFlattenOp::create(rewriter, store.getLoc(),
-                                            partScalar, part);
-        if (planePartScalar != partScalar)
-          part = SimLogicFromBitsOp::create(rewriter, store.getLoc(),
-                                            planePartScalar, part);
-        Value merged;
-        Value low;
-        if constexpr (std::is_same_v<View, SimRefExtractOp>) {
-          if (isa<LogicType>(rootScalar))
-            merged =
-                SimLogicInsertOp::create(rewriter, store.getLoc(), rootScalar,
-                                         current, part, op.getLowBitAttr());
-          else
-            low = arith::ConstantIntOp::create(rewriter, store.getLoc(),
-                                               op.getLowBit(), 64);
-        } else
-          low = op.getLowBit();
-        if (!merged) {
-          if (isa<IntegerType>(rootScalar))
-            merged = SimBitsDynInsertOp::create(rewriter, store.getLoc(),
-                                                rootScalar, current, part, low);
-          else
-            merged = SimLogicDynInsertOp::create(
-                rewriter, store.getLoc(), rootScalar, current, part, low);
-        }
-        if (rootType != rootScalar)
-          merged = SimPackedUnflattenOp::create(rewriter, store.getLoc(),
-                                                rootType, merged);
-        auto replacement = SimRefStoreOp::create(
-            rewriter, store.getLoc(), merged, allocation.getResult());
-        replacement->setAttrs(store->getAttrs());
-        rewriter.eraseOp(store);
-      }
+    SmallVector<Operation *> eligible;
+    for (Operation *view : directViews) {
+      Type partType =
+          cast<RefType>(view->getResult(0).getType()).getElementType();
+      Type partScalar = getPackedScalarType(partType);
+      auto partWidth = getPackedWidth(partType);
+      if (!partScalar || !partWidth)
+        continue;
+      if (!(isa<LogicType>(rootScalar) && isa<IntegerType>(partScalar)) &&
+          isa<LogicType>(rootScalar) != isa<LogicType>(partScalar))
+        continue;
+      if (auto fixed = dyn_cast<SimRefExtractOp>(view))
+        if (fixed.getLowBit() > *rootWidth ||
+            *partWidth > *rootWidth - fixed.getLowBit())
+          continue;
+      if (!llvm::all_of(view->getResult(0).getUsers(), [](Operation *user) {
+            return isa<SimRefLoadOp, SimRefStoreOp>(user);
+          }))
+        continue; // Nested views are flattened by the adjacent pattern.
+      eligible.push_back(view);
     }
-    rewriter.eraseOp(op);
+    if (eligible.empty() || allocation.getPromotableSlots().empty())
+      return failure();
+    for (Operation *view : eligible) {
+      Type partType =
+          cast<RefType>(view->getResult(0).getType()).getElementType();
+      Type partScalar = getPackedScalarType(partType);
+      auto partWidth = getPackedWidth(partType);
+      Type planePartScalar = partScalar;
+      if (isa<LogicType>(rootScalar) && isa<IntegerType>(partScalar))
+        planePartScalar = LogicType::get(allocation.getContext(), *partWidth);
+      auto fixed = dyn_cast<SimRefExtractOp>(view);
+      auto dynamic = dyn_cast<SimRefDynExtractOp>(view);
+      SmallVector<Operation *> users(view->getResult(0).getUsers());
+      for (Operation *user : users) {
+        rewriter.setInsertionPoint(user);
+        Value current = SimRefLoadOp::create(rewriter, user->getLoc(), rootType,
+                                             allocation.getResult());
+        if (rootType != rootScalar)
+          current = SimPackedFlattenOp::create(rewriter, user->getLoc(),
+                                               rootScalar, current);
+        if (auto load = dyn_cast<SimRefLoadOp>(user)) {
+          Value part;
+          if (fixed) {
+            // Fixed two-state views are canonicalized with bits.dyn_extract,
+            // whose normalized constant index folds to the equivalent slice.
+            if (isa<IntegerType>(rootScalar)) {
+              Value low = arith::ConstantIntOp::create(rewriter, load.getLoc(),
+                                                       fixed.getLowBit(), 64);
+              part = SimBitsDynExtractOp::create(rewriter, load.getLoc(),
+                                                 planePartScalar, current, low);
+            } else
+              part = SimLogicExtractOp::create(rewriter, load.getLoc(),
+                                               planePartScalar, current,
+                                               fixed.getLowBitAttr());
+          } else {
+            if (isa<IntegerType>(rootScalar))
+              part = SimBitsDynExtractOp::create(rewriter, load.getLoc(),
+                                                 planePartScalar, current,
+                                                 dynamic.getLowBit());
+            else
+              part = SimLogicDynExtractOp::create(rewriter, load.getLoc(),
+                                                  planePartScalar, current,
+                                                  dynamic.getLowBit());
+          }
+          // LRM 6.11.2, 7.3.1: a mixed packed union stores four-state bits.
+          // Reading a two-state member converts X/Z to zero; writing that
+          // member inserts known bits while preserving the other union bits.
+          if (planePartScalar != partScalar)
+            part = SimLogicToBitsOp::create(rewriter, load.getLoc(), partScalar,
+                                            part);
+          if (partType != partScalar)
+            part = SimPackedUnflattenOp::create(rewriter, load.getLoc(),
+                                                partType, part);
+          rewriter.replaceOp(load, part);
+        } else {
+          auto store = cast<SimRefStoreOp>(user);
+          Value part = store.getValue();
+          if (partType != partScalar)
+            part = SimPackedFlattenOp::create(rewriter, store.getLoc(),
+                                              partScalar, part);
+          if (planePartScalar != partScalar)
+            part = SimLogicFromBitsOp::create(rewriter, store.getLoc(),
+                                              planePartScalar, part);
+          Value merged;
+          Value low;
+          if (fixed) {
+            if (isa<LogicType>(rootScalar))
+              merged = SimLogicInsertOp::create(rewriter, store.getLoc(),
+                                                rootScalar, current, part,
+                                                fixed.getLowBitAttr());
+            else
+              low = arith::ConstantIntOp::create(rewriter, store.getLoc(),
+                                                 fixed.getLowBit(), 64);
+          } else
+            low = dynamic.getLowBit();
+          if (!merged) {
+            if (isa<IntegerType>(rootScalar))
+              merged = SimBitsDynInsertOp::create(
+                  rewriter, store.getLoc(), rootScalar, current, part, low);
+            else
+              merged = SimLogicDynInsertOp::create(
+                  rewriter, store.getLoc(), rootScalar, current, part, low);
+          }
+          if (rootType != rootScalar)
+            merged = SimPackedUnflattenOp::create(rewriter, store.getLoc(),
+                                                  rootType, merged);
+          auto replacement = SimRefStoreOp::create(
+              rewriter, store.getLoc(), merged, allocation.getResult());
+          replacement->setAttrs(store->getAttrs());
+          rewriter.eraseOp(store);
+        }
+      }
+      rewriter.eraseOp(view);
+    }
     return success();
   }
 };
@@ -5377,7 +5418,6 @@ void SimRefSubelementOp::getCanonicalizationPatterns(RewritePatternSet &results,
                                                      MLIRContext *context) {
   results.add<FlattenSubelementPath<SimRefSubelementOp>, PackedLocalSubelement,
               FourStatePackedMember>(context);
-  results.add<PromoteLocalArrayView<SimRefSubelementOp>>(context);
 }
 
 // An inlined function reads a local variable that it gets by reference like
@@ -5397,7 +5437,8 @@ LogicalResult SimArgumentRefLoadOp::canonicalize(SimArgumentRefLoadOp op,
 
 void SimRefAllocOp::getCanonicalizationPatterns(RewritePatternSet &results,
                                                 MLIRContext *context) {
-  results.add<ExplicitReenteredLocalInitialization>(context);
+  results.add<ExplicitReenteredLocalInitialization, PromoteLocalArrayView,
+              PromotePackedLocalView>(context);
 }
 
 void SimRefArrayElementOp::getCanonicalizationPatterns(
@@ -5405,7 +5446,6 @@ void SimRefArrayElementOp::getCanonicalizationPatterns(
   results.add<TwoStateIndex<SimRefArrayElementOp, 1>>(context);
   results.add<ConstantArrayView<SimRefArrayElementOp, SimRefSubelementOp>>(
       context);
-  results.add<PromoteLocalArrayView<SimRefArrayElementOp>>(context);
 }
 
 void SimDriverSubelementOp::getCanonicalizationPatterns(
@@ -5572,8 +5612,7 @@ void SimBitsDynInsertOp::getCanonicalizationPatterns(RewritePatternSet &results,
 
 void SimRefExtractOp::getCanonicalizationPatterns(RewritePatternSet &results,
                                                   MLIRContext *context) {
-  results.add<SimplifyStaticExtract<SimRefExtractOp>,
-              PromotePackedLocalView<SimRefExtractOp>>(context);
+  results.add<SimplifyStaticExtract<SimRefExtractOp>>(context);
 }
 
 void SimNetExtractOp::getCanonicalizationPatterns(RewritePatternSet &results,
@@ -5586,7 +5625,6 @@ void SimRefDynExtractOp::getCanonicalizationPatterns(RewritePatternSet &results,
   results.add<TwoStateIndex<SimRefDynExtractOp, 1>>(context);
   results.add<ConstantDynamicExtract<SimRefDynExtractOp, SimRefExtractOp>>(
       context);
-  results.add<PromotePackedLocalView<SimRefDynExtractOp>>(context);
 }
 
 void SimDriverExtractOp::getCanonicalizationPatterns(RewritePatternSet &results,

@@ -403,8 +403,16 @@ private:
       // callee reports any containers it loads through the argument.
       if (isa<sim::SimManagedLoadOp, sim::SimArgumentRefFromManagedOp>(read)) {
         builder.setInsertionPoint(read);
-        report(read->getLoc(), read->getOperand(0),
-               sim::ManagedWatchKind::Field);
+        Value watched = read->getOperand(0);
+        // Watch the live object's property rather than a Preponed sampled copy
+        // so writes to the live property notify the wait (16.5.1, 21.2.3).
+        if (auto field = watched.getDefiningOp<sim::SimClassFieldRefOp>())
+          if (auto sampled =
+                  field.getObject().getDefiningOp<sim::SimClassSampledOp>())
+            watched = sim::SimClassFieldRefOp::create(
+                builder, read->getLoc(), field.getType(), sampled.getSource(),
+                field.getFieldAttr());
+        report(read->getLoc(), watched, sim::ManagedWatchKind::Field);
       }
       // A container: any change to it may change what the callee reads.
       builder.setInsertionPointAfter(read);

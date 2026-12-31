@@ -2029,6 +2029,108 @@ TEST(RuntimeInternals, ReplacedMonitorsAreWokenInPostponed) {
   talos_rt_v1_context_destroy(context);
 }
 
+TEST(RuntimeInternals, ConsecutiveSampledChangesKeepBothCurrentAndNextStepDue) {
+  // IEEE 1800-2023 16.5.1, 21.2.3: a change to a sampled source makes both the
+  // current step and the next time step due without overwriting an evaluation
+  // already owed for the current step.
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.state_bit_count = 64;
+  context->execution = &execution;
+  alignas(8) uint64_t value[2] = {};
+  alignas(8) uint64_t unknown[2] = {};
+  context->stateValue.bind(reinterpret_cast<uint8_t *>(value), 1);
+  context->stateUnknown.bind(reinterpret_cast<uint8_t *>(unknown), 1);
+  struct Wait {
+    talos_rt_computed_wait_record_v1 record;
+    talos_rt_computed_observer_v1 observer;
+  } wait{};
+  wait.record.total_size = sizeof(wait);
+  wait.record.observer_count = 1;
+  wait.record.observers_offset = offsetof(Wait, observer);
+  wait.record.dependencies_offset = sizeof(wait);
+
+  ASSERT_EQ(talos_rt_v1_monitor_register(context, 31, 1), TALOS_RT_OK);
+  context->activeLogicalProcessToken = 31;
+  talos_rt_v1_monitor_read(context, TALOS_RT_MONITOR_READ_SAMPLED, 77, 0);
+  ASSERT_EQ(talos_rt_begin_monitor_wait_unlocked(context, wait.record, 31, {}),
+            MonitorWaitKind::Watched);
+  MonitorWaiter *waiter = talos_rt_monitor_waiter_unlocked(context, 31);
+  ASSERT_NE(waiter, nullptr);
+
+  auto pushSample = [&](uint64_t time, uint32_t sample) {
+    context->schedulerTime = time;
+    uint32_t zero = 0;
+    ASSERT_EQ(talos_rt_v1_clocked_sample_update(
+                  context, 77, 32, 1, 0, 1,
+                  reinterpret_cast<const uint8_t *>(&sample),
+                  reinterpret_cast<const uint8_t *>(&zero)),
+              TALOS_RT_OK);
+  };
+  // Seed time 0 with [1, 1].
+  pushSample(0, 1);
+  pushSample(0, 1);
+  EXPECT_FALSE(waiter->dueNow);
+  EXPECT_EQ(waiter->dueAfter, UINT64_MAX);
+
+  // Time 2 changes sample to 2: both step 2 (dueNow) and step 3 (dueAfter=2).
+  pushSample(2, 2);
+  EXPECT_TRUE(waiter->dueNow);
+  EXPECT_EQ(waiter->dueAfter, 2u);
+  bool triggered = false;
+  ASSERT_TRUE(
+      talos_rt_evaluate_postponed_observers_unlocked(context, triggered));
+  EXPECT_TRUE(triggered);
+  EXPECT_FALSE(waiter->dueNow);
+  EXPECT_EQ(waiter->dueAfter, 2u);
+  EXPECT_FALSE(talos_rt_end_monitor_wait_unlocked(context, 31));
+  talos_rt_v1_monitor_read(context, TALOS_RT_MONITOR_READ_SAMPLED, 77, 0);
+  ASSERT_EQ(talos_rt_begin_monitor_wait_unlocked(context, wait.record, 31, {}),
+            MonitorWaitKind::Watched);
+  waiter = talos_rt_monitor_waiter_unlocked(context, 31);
+  EXPECT_EQ(waiter->dueAfter, 2u);
+
+  // Time 3 changes sample to 3: step 3 still wakes (for 2) and step 4 is owed.
+  pushSample(3, 3);
+  EXPECT_TRUE(waiter->dueNow);
+  EXPECT_EQ(waiter->dueAfter, 3u);
+  ASSERT_TRUE(
+      talos_rt_evaluate_postponed_observers_unlocked(context, triggered));
+  EXPECT_TRUE(triggered);
+  EXPECT_FALSE(waiter->dueNow);
+  EXPECT_EQ(waiter->dueAfter, 3u);
+  EXPECT_FALSE(talos_rt_end_monitor_wait_unlocked(context, 31));
+  talos_rt_v1_monitor_read(context, TALOS_RT_MONITOR_READ_SAMPLED, 77, 0);
+  ASSERT_EQ(talos_rt_begin_monitor_wait_unlocked(context, wait.record, 31, {}),
+            MonitorWaitKind::Watched);
+  waiter = talos_rt_monitor_waiter_unlocked(context, 31);
+  EXPECT_EQ(waiter->dueAfter, 3u);
+
+  // Time 4 has no write: follow-up wakes for step 3's change and clears
+  // dueAfter.
+  context->schedulerTime = 4;
+  ASSERT_TRUE(
+      talos_rt_evaluate_postponed_observers_unlocked(context, triggered));
+  EXPECT_TRUE(triggered);
+  EXPECT_EQ(waiter->dueAfter, UINT64_MAX);
+  EXPECT_FALSE(talos_rt_end_monitor_wait_unlocked(context, 31));
+  talos_rt_v1_monitor_read(context, TALOS_RT_MONITOR_READ_SAMPLED, 77, 0);
+  ASSERT_EQ(talos_rt_begin_monitor_wait_unlocked(context, wait.record, 31, {}),
+            MonitorWaitKind::Watched);
+  waiter = talos_rt_monitor_waiter_unlocked(context, 31);
+  EXPECT_EQ(waiter->dueAfter, UINT64_MAX);
+
+  // Time 5 is idle: monitor is not due.
+  context->schedulerTime = 5;
+  EXPECT_FALSE(talos_rt_monitor_due_unlocked(context));
+
+  context->activeLogicalProcessToken = 0;
+  context->monitorWaiters.clear();
+  context->execution = nullptr;
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(Scheduler, ScheduledFramesStayRootedBeforeTheirFirstActivation) {
   // A task's caller writes the task's arguments into its frame when it
   // spawns it. Collection points can come before the task's first activation

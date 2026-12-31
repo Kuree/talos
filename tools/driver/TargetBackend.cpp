@@ -37,6 +37,7 @@
 #include "talos/Conversion/SimulationToLLVMCoroutine.h"
 #include "talos/Dialect/Runtime/RuntimeDialect.h"
 #include "talos/Dialect/SAIF/SAIFDialect.h"
+#include "talos/Dialect/Simulation/OutputFormat.h"
 #include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
@@ -45,7 +46,6 @@
 #include "talos/LLVM/ClockedKernelOutlining.h"
 #include "talos/LLVM/FunctionRoles.h"
 #include "talos/LLVM/WideIntegerVectorization.h"
-#include "talos/Runtime/OutputItemFlags.h"
 
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/IR/Builders.h"
@@ -1024,60 +1024,6 @@ LogicalResult addMinimalMain(ModuleOp module) {
   return success();
 }
 
-static bool literalFormatMayReadNetStrength(StringRef format) {
-  size_t offset = 0;
-  while ((offset = format.find('%', offset)) != StringRef::npos) {
-    ++offset;
-    if (offset == format.size())
-      return false;
-    if (format[offset] == '%') {
-      ++offset;
-      continue;
-    }
-    for (; offset != format.size(); ++offset) {
-      char character = format[offset];
-      if (character == 'v' || character == 'V')
-        return true;
-      if (llvm::isAlpha(character)) {
-        ++offset;
-        break;
-      }
-    }
-  }
-  return false;
-}
-
-static bool formattedOutputMayReadNetStrength(ValueRange items,
-                                              ArrayRef<int32_t> itemFlags,
-                                              bool literalBytesAreFormats) {
-  if (!llvm::any_of(itemFlags, [](int32_t flags) {
-        return (flags & TALOS_RT_OUTPUT_ITEM_NET) != 0;
-      }))
-    return false;
-
-  unsigned itemIndex = 0;
-  for (int32_t flags : itemFlags) {
-    unsigned operands = talos_rt_output_item_operands(flags);
-    if (operands > items.size() - itemIndex)
-      return true;
-    itemIndex += operands;
-    // An item of several operands is no format.
-    if (operands != 1)
-      continue;
-    mlir::Value item = items[itemIndex - 1];
-    bool explicitFormat = (flags & TALOS_RT_OUTPUT_ITEM_DESIGNATED_FORMAT) != 0;
-    if (isa<talos::sim::StringType>(item.getType()) && explicitFormat)
-      return true;
-    if (!isa<talos::sim::BytesType>(item.getType()) ||
-        (!literalBytesAreFormats && !explicitFormat))
-      continue;
-    auto constant = item.getDefiningOp<talos::sim::SimBytesConstantOp>();
-    if (!constant || literalFormatMayReadNetStrength(constant.getValue()))
-      return true;
-  }
-  return false;
-}
-
 LogicalResult
 lowerToLLVM(ModuleOp module, TargetMachine &targetMachine, StringRef triple,
             bool bytecode, StringRef vpi, StringRef bytecodeScope,
@@ -1201,12 +1147,14 @@ lowerToLLVM(ModuleOp module, TargetMachine &targetMachine, StringRef triple,
       needsNetDriverTopology |=
           read.getKind() == talos::sim::MonitorReadKind::Strength;
     if (auto display = mlir::dyn_cast<talos::sim::SimDisplayOp>(operation))
-      needsNetDriverTopology |= formattedOutputMayReadNetStrength(
-          display.getItems(), display.getItemFlags(), true);
+      needsNetDriverTopology |= talos::sim::collectOutputStrengthReads(
+                                    display.getItems(), display.getItemFlags())
+                                    .mayReadStrength();
     if (auto format =
             mlir::dyn_cast<talos::sim::SimStringOutputFormatOp>(operation))
-      needsNetDriverTopology |= formattedOutputMayReadNetStrength(
-          format.getItems(), format.getItemFlags(), true);
+      needsNetDriverTopology |= talos::sim::collectOutputStrengthReads(
+                                    format.getItems(), format.getItemFlags())
+                                    .mayReadStrength();
   });
   // The query reads raw driver contributions through the runtime. Bind the
   // generated native planes even when no force/VPI feature otherwise needs

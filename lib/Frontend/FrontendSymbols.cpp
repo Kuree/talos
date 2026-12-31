@@ -16,16 +16,22 @@ int64_t SlangASTImporter::matchingTypeIdentity(const slang::ast::Type &type) {
   if (auto found = matchingTypeIdentities.find(&type);
       found != matchingTypeIdentities.end())
     return found->second;
-  for (auto [index, representative] :
-       llvm::enumerate(matchingTypeRepresentatives))
-    if (type.isMatching(*representative)) {
-      int64_t identity = static_cast<int64_t>(index);
+  const slang::ast::Type &canonical = type.getCanonicalType();
+  const uint64_t flags =
+      (canonical.isSigned() ? 1u : 0u) | (canonical.isFourState() ? 2u : 0u);
+  const std::pair<uint64_t, uint64_t> bucketKey(
+      canonical.getBitWidth(),
+      (static_cast<uint64_t>(canonical.kind) << 2) | flags);
+  auto &bucket = matchingTypeBuckets[bucketKey];
+  for (int64_t identity : bucket)
+    if (type.isMatching(*matchingTypeRepresentatives[identity])) {
       matchingTypeIdentities.try_emplace(&type, identity);
       return identity;
     }
   matchingTypeRepresentatives.push_back(&type);
   int64_t identity =
       static_cast<int64_t>(matchingTypeRepresentatives.size()) - 1;
+  bucket.push_back(identity);
   matchingTypeIdentities.try_emplace(&type, identity);
   return identity;
 }
@@ -37,6 +43,39 @@ bool SlangASTImporter::isCompilerOwned(slang::SourceLocation location) const {
       compilerBuffers, sourceManager.getFullyExpandedLoc(location).buffer());
 }
 
+size_t SlangASTImporter::getColumnNumber(slang::SourceLocation location) const {
+  if (!location.valid())
+    return 0;
+  slang::BufferID buffer = location.buffer();
+  if (!buffer)
+    return 0;
+  auto [it, inserted] = bufferLineIndices.try_emplace(buffer.getId());
+  LineIndex &index = it->second;
+  if (inserted) {
+    std::string_view text = sourceManager.getSourceText(buffer);
+    if (!text.empty()) {
+      index.starts.push_back(0);
+      for (size_t pos = 0, size = text.size(); pos != size; ++pos)
+        if (text[pos] == '\n' || text[pos] == '\r')
+          index.starts.push_back(pos + 1);
+    }
+  }
+  if (index.starts.empty())
+    return sourceManager.getColumnNumber(location);
+  const size_t offset = location.offset();
+  size_t line = index.cached;
+  if (!(index.starts[line] <= offset &&
+        (line + 1 == index.starts.size() || offset < index.starts[line + 1]))) {
+    auto upper =
+        std::upper_bound(index.starts.begin(), index.starts.end(), offset);
+    line = upper == index.starts.begin()
+               ? 0
+               : static_cast<size_t>(upper - index.starts.begin() - 1);
+    index.cached = line;
+  }
+  return offset - index.starts[line] + 1;
+}
+
 Location SlangASTImporter::fileLocation(slang::SourceLocation location) const {
   if (!location.valid())
     return UnknownLoc::get(builder.getContext());
@@ -46,10 +85,9 @@ Location SlangASTImporter::fileLocation(slang::SourceLocation location) const {
   if (!fileLoc.valid() || !sourceManager.isFileLoc(fileLoc) ||
       isCompilerOwned(fileLoc))
     return UnknownLoc::get(builder.getContext());
-  return FileLineColLoc::get(builder.getContext(),
-                             sourceManager.getFileName(fileLoc),
-                             sourceManager.getLineNumber(fileLoc),
-                             sourceManager.getColumnNumber(fileLoc));
+  return FileLineColLoc::get(
+      builder.getContext(), sourceManager.getFileName(fileLoc),
+      sourceManager.getLineNumber(fileLoc), getColumnNumber(fileLoc));
 }
 
 Location
@@ -82,10 +120,10 @@ SlangASTImporter::sourceRangeAttr(slang::SourceRange range,
       builder.getContext(),
       builder.getStringAttr(sourceManager.getFileName(start)),
       static_cast<uint32_t>(sourceManager.getLineNumber(start)),
-      static_cast<uint32_t>(sourceManager.getColumnNumber(start)),
+      static_cast<uint32_t>(getColumnNumber(start)),
       builder.getStringAttr(sourceManager.getFileName(end)),
       static_cast<uint32_t>(sourceManager.getLineNumber(end)),
-      static_cast<uint32_t>(sourceManager.getColumnNumber(end)),
+      static_cast<uint32_t>(getColumnNumber(end)),
       builder.getStringAttr(sourceManager.isMacroLoc(range.start())
                                 ? sourceManager.getMacroName(range.start())
                                 : std::string_view{}));

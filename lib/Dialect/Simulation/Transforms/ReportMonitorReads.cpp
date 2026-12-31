@@ -3,22 +3,19 @@
 #include "talos/Analysis/ClassDispatchAnalysis.h"
 #include "talos/Analysis/HandleDataflowAnalysis.h"
 #include "talos/Analysis/TaskActivationAnalysis.h"
+#include "talos/Dialect/Simulation/OutputFormat.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/Transforms/Passes.h"
-#include "talos/Runtime/OutputItemFlags.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/IR/Dominance.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
-#include "talos/Dialect/Schedule/ScheduleFields.h"
-#include "talos/Dialect/Schedule/ScheduleMetadata.h"
 
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SetVector.h"
-#include "llvm/ADT/StringExtras.h"
 
 using namespace mlir;
 
@@ -59,26 +56,6 @@ SmallVector<Signal, 1> getSignals(const HandleDataflowResult &handles,
   return signals;
 }
 
-/// The formal parameter indices of the enclosing function that `handle` can
-/// name.
-SmallVector<unsigned, 1> getFormals(const HandleDataflowResult &handles,
-                                    Value handle) {
-  SmallVector<unsigned, 1> formals;
-  auto add = [&](const analysis::HandleFact &fact) {
-    if (fact.formal)
-      formals.push_back(*fact.formal);
-    return fact.formal.has_value();
-  };
-  if (auto fact = handles.facts.find(handle);
-      fact != handles.facts.end() && add(fact->second))
-    return formals;
-  if (auto candidates = handles.candidates.find(handle);
-      candidates != handles.candidates.end())
-    for (const analysis::HandleFact &fact : candidates->second)
-      add(fact);
-  return formals;
-}
-
 /// Whether `handle` selects from storage that this activation allocated.
 bool isOwnStorage(Value handle) {
   while (Operation *view = handle.getDefiningOp()) {
@@ -97,102 +74,71 @@ bool isView(Operation *op) {
          isa<sim::RefType, sim::NetType>(op->getResult(0).getType());
 }
 
-/// One direct call to a defined function and the signals or caller formals
-/// passed in each argument position.
-struct DirectCall {
-  Operation *callee = nullptr;
-  bool unconditional = false;
-  SmallVector<SmallVector<Signal, 1>> argSignals;
-  SmallVector<SmallVector<unsigned, 1>> argFormals;
-};
+/// Whether `type` is a dynamic container or an unpacked aggregate holding one.
+bool holdsContainer(Type type) {
+  if (isa<sim::QueueType, sim::DynamicArrayType, sim::AssocArrayType>(type))
+    return true;
+  if (auto array = dyn_cast<sim::UnpackedArrayType>(type))
+    return holdsContainer(array.getElementType());
+  if (auto record = dyn_cast<sim::UnpackedStructType>(type))
+    for (unsigned index = 0, count = sim::getAggregateNumElements(record);
+         index != count; ++index)
+      if (holdsContainer(sim::getAggregateElementType(record, index)))
+        return true;
+  if (auto record = dyn_cast<sim::UnpackedUnionType>(type);
+      record && record.getIsTagged())
+    for (unsigned index = 0, count = sim::getAggregateNumElements(record);
+         index != count; ++index)
+      if (holdsContainer(sim::getAggregateElementType(record, index)))
+        return true;
+  return false;
+}
 
-/// What one function reads, split between reads executed on every call and
-/// reads that depend on a branch or virtual dispatch.
-struct Reads {
-  llvm::SetVector<Signal> unconditionalSignals;
-  llvm::SetVector<Signal> conditionalSignals;
-  llvm::SetVector<unsigned> unconditionalFormals;
-  llvm::SetVector<unsigned> conditionalFormals;
-  SmallVector<DirectCall> directCalls;
-  SmallVector<Operation *> conditionalCallees;
-  bool managed = false;
-};
-
-/// A Preponed dynamic sampler (IEEE 1800-2023 16.5.1) for a `$sampled`
-/// expression over a dynamic container or string.
-struct SampledDynamicSite {
-  Operation *sampler = nullptr;
-  sim::SimFuncOp evaluator;
-  SmallVector<std::pair<Signal, Type>> captures;
-  llvm::SetVector<Signal> dependencies;
-  bool allCapturesResolved = true;
-  bool managed = false;
-};
-
-/// Appends the net operands of a formatted output operation that a static `%v`
-/// conversion reads the strength of (IEEE 1800-2023 21.2.1.4, 21.3.3). A
-/// run-time format reports strength reads during formatting only when `%v`
-/// executes.
-void collectStaticStrengthNets(ValueRange items, ArrayRef<int32_t> itemFlags,
-                               SmallVectorImpl<Value> &strengthNets) {
-  SmallVector<char, 8> pending;
-  size_t nextPending = 0;
-  bool unknownFormat = false;
-  unsigned itemIndex = 0;
-  for (int32_t flags : itemFlags) {
-    const unsigned operands = talos_rt_output_item_operands(flags);
-    if (operands > items.size() - itemIndex)
-      break;
-    if (operands == 0) {
-      if (nextPending < pending.size())
-        ++nextPending;
+/// Emits managed watches on the live containers held by `ref` so in-place
+/// mutations notify the monitor (IEEE 1800-2023 16.5.1, 21.2.3).
+void emitLiveContainerWatches(OpBuilder &builder, Location location,
+                              Value context, Value ref) {
+  auto refType = dyn_cast<sim::RefType>(ref.getType());
+  if (!refType)
+    return;
+  Type element = refType.getElementType();
+  if (isa<sim::QueueType, sim::DynamicArrayType, sim::AssocArrayType>(
+          element)) {
+    Value live = sim::SimRefLoadOp::create(builder, location, element, ref);
+    Value watch = sim::SimManagedWatchOp::create(
+        builder, location, sim::ManagedWatchType::get(builder.getContext()),
+        live, sim::ManagedWatchKind::ContainerSize);
+    sim::SimObserverManagedReadOp::create(builder, location, context, watch);
+    return;
+  }
+  if (auto record = dyn_cast<sim::UnpackedUnionType>(element);
+      record && !record.getIsTagged())
+    return;
+  if (!isa<sim::UnpackedArrayType, sim::UnpackedStructType,
+           sim::UnpackedUnionType>(element))
+    return;
+  for (unsigned index = 0, count = sim::getAggregateNumElements(element);
+       index != count; ++index) {
+    Type member = sim::getAggregateElementType(element, index);
+    if (!holdsContainer(member))
       continue;
-    }
-    Value first = items[itemIndex];
-    if (operands == 1 && isa<sim::StringType>(first.getType()) &&
-        (flags & TALOS_RT_OUTPUT_ITEM_DESIGNATED_FORMAT) != 0)
-      return;
-    if (operands == 1 && isa<sim::BytesType>(first.getType())) {
-      pending.clear();
-      nextPending = 0;
-      unknownFormat = false;
-      if (auto constant = first.getDefiningOp<sim::SimBytesConstantOp>()) {
-        StringRef format = constant.getValue();
-        for (size_t pos = 0; (pos = format.find('%', pos)) != StringRef::npos;) {
-          ++pos;
-          if (pos == format.size())
-            break;
-          if (format[pos] == '%') {
-            ++pos;
-            continue;
-          }
-          for (; pos != format.size(); ++pos) {
-            char ch = format[pos];
-            if (llvm::isAlpha(ch)) {
-              char lower = llvm::toLower(ch);
-              if (lower != 'm' && lower != 'l')
-                pending.push_back(lower);
-              ++pos;
-              break;
-            }
-          }
-        }
-      } else {
-        unknownFormat = true;
-      }
-      itemIndex += operands;
-      continue;
-    }
-    char spec = nextPending < pending.size() ? pending[nextPending++] : 0;
-    if ((flags & TALOS_RT_OUTPUT_ITEM_NET) != 0 &&
-        (spec == 'v' || unknownFormat)) {
-      Value net = items[itemIndex + operands - 1];
-      if (isa<sim::NetType>(net.getType()))
-        strengthNets.push_back(net);
-    }
-    itemIndex += operands;
+    Value sub = sim::SimRefSubelementOp::create(
+        builder, location, sim::RefType::get(builder.getContext(), member), ref,
+        builder.getDenseI64ArrayAttr({static_cast<int64_t>(index)}));
+    emitLiveContainerWatches(builder, location, context, sub);
   }
 }
+
+/// What one function reads, across all branches and callees.
+struct Reads {
+  llvm::SetVector<Signal> signals;
+  llvm::SetVector<Signal> sampledSignals;
+  llvm::SetVector<Signal> sampledContainerSignals;
+  llvm::SetVector<int64_t> sampledDynamicSites;
+  SmallVector<Operation *> callees;
+  bool managed = false;
+  bool sampledManaged = false;
+};
 
 /// Materializes a handle for `signal` in `context`.
 Value materializeSignal(OpBuilder &builder, Location location, Value context,
@@ -238,8 +184,8 @@ public:
         valueSetsStrength.insert(signal);
     }
 
-    DenseMap<int64_t, SampledDynamicSite> sampledDynamicSites =
-        collectSampledDynamicSites(design, handles, symbols);
+    const DenseSet<int64_t> sampledDynamicSites =
+        collectSampledDynamicSites(design);
 
     llvm::MapVector<Operation *, Reads> functions;
     auto getReads = [&](sim::SimFuncOp function) -> const Reads & {
@@ -249,144 +195,115 @@ public:
                                      symbols, classes, sampledDynamicSites);
       return entry->second;
     };
-    // Complete each dynamic sampler's dependency set with what its evaluator
-    // and its callees read.
-    for (auto &[siteID, site] : sampledDynamicSites) {
-      if (!site.evaluator || site.evaluator.isExternal())
-        continue;
-      llvm::SetVector<Operation *> evalReached;
-      evalReached.insert(site.evaluator);
-      for (unsigned index = 0; index != evalReached.size(); ++index) {
-        auto current = cast<sim::SimFuncOp>(evalReached[index]);
-        Reads own = collectReads(current, handles.analyze(current), symbols,
-                                 classes, sampledDynamicSites);
-        site.dependencies.insert_range(own.unconditionalSignals);
-        site.dependencies.insert_range(own.conditionalSignals);
-        for (const DirectCall &call : own.directCalls) {
-          evalReached.insert(call.callee);
-          for (const auto &sigs : call.argSignals)
-            site.dependencies.insert_range(sigs);
-        }
-        evalReached.insert_range(own.conditionalCallees);
-        site.managed |= own.managed;
-      }
-    }
-    // Per function, the signals whose reads must be reported at run time
-    // because a reaching monitor reads them through a virtual interface (25.9),
-    // a virtual method override (8.20), or a conditional branch.
+
+    // Per function, the virtual-interface target signals whose reads must be
+    // reported at run time because a reaching monitor selects among them
+    // (IEEE 1800-2023 25.9).
     DenseMap<Operation *, DenseSet<Signal>> selectedForFunction;
+    DenseSet<Operation *> directSampledReads;
+
     for (sim::SimFuncOp monitor : monitors) {
       sim::SimMonitorChangedOp compares;
       monitor.walk([&](sim::SimMonitorChangedOp op) { compares = op; });
-      if (compares && activations.has(monitor, Analysis::FollowsTime)) {
-        OpBuilder builder(compares);
-        sim::SimMonitorReadOp::create(builder, compares.getLoc(),
-                                      sim::MonitorReadKind::Time, Value{});
-      }
-      struct ReachState {
-        bool uncond = false;
-        bool cond = false;
-        DenseMap<unsigned, llvm::SetVector<Signal>> uncondArgs;
-        DenseMap<unsigned, llvm::SetVector<Signal>> condArgs;
-      };
-      llvm::MapVector<Operation *, ReachState> reach;
-      reach[monitor].uncond = true;
-      bool changed = true;
-      while (changed) {
-        changed = false;
-        for (unsigned index = 0; index != reach.size(); ++index) {
-          Operation *funcOp = reach.begin()[index].first;
-          const Reads &own = getReads(cast<sim::SimFuncOp>(funcOp));
-          const bool funcUncond = reach[funcOp].uncond;
-          const bool funcCond = reach[funcOp].cond;
-          for (Operation *callee : own.conditionalCallees) {
-            ReachState &dst = reach[callee];
-            if (!dst.cond) {
-              dst.cond = true;
-              changed = true;
-            }
-          }
-          for (const DirectCall &call : own.directCalls) {
-            const bool callUncond = funcUncond && call.unconditional;
-            ReachState &dst = reach[call.callee];
-            if (callUncond ? !dst.uncond : !dst.cond) {
-              (callUncond ? dst.uncond : dst.cond) = true;
-              changed = true;
-            }
-            for (unsigned arg = 0; arg != call.argSignals.size(); ++arg) {
-              SmallVector<Signal, 4> uncondPassed;
-              SmallVector<Signal, 4> condPassed;
-              auto &destUncond = callUncond ? uncondPassed : condPassed;
-              llvm::append_range(destUncond, call.argSignals[arg]);
-              const auto &src = reach[funcOp];
-              for (unsigned formal : call.argFormals[arg]) {
-                if (auto found = src.uncondArgs.find(formal);
-                    found != src.uncondArgs.end())
-                  llvm::append_range(destUncond, found->second);
-                if (funcCond || !call.unconditional)
-                  if (auto found = src.condArgs.find(formal);
-                      found != src.condArgs.end())
-                    llvm::append_range(condPassed, found->second);
-              }
-              for (const Signal &signal : uncondPassed)
-                if (dst.uncondArgs[arg].insert(signal))
-                  changed = true;
-              for (const Signal &signal : condPassed)
-                if (dst.condArgs[arg].insert(signal))
-                  changed = true;
-            }
-          }
-        }
-      }
-      llvm::SetVector<Signal> unconditionalReads;
-      llvm::SetVector<Signal> conditionalReads;
+      llvm::SetVector<Operation *> reached;
+      reached.insert(monitor);
+      llvm::SetVector<Signal> allSignals;
+      llvm::SetVector<Signal> sampledSignals;
+      llvm::SetVector<Signal> sampledContainerSignals;
+      llvm::SetVector<int64_t> dynamicSites;
       bool managed = false;
-      for (const auto &[funcOp, state] : reach) {
+      bool sampledManaged = false;
+      for (unsigned index = 0; index != reached.size(); ++index) {
+        Operation *funcOp = reached[index];
         const Reads &own = getReads(cast<sim::SimFuncOp>(funcOp));
+        allSignals.insert_range(own.signals);
+        sampledContainerSignals.insert_range(own.sampledContainerSignals);
+        dynamicSites.insert_range(own.sampledDynamicSites);
         managed |= own.managed;
-        conditionalReads.insert_range(own.conditionalSignals);
-        if (state.uncond) {
-          unconditionalReads.insert_range(own.unconditionalSignals);
-          for (unsigned formal : own.unconditionalFormals)
-            if (auto found = state.uncondArgs.find(formal);
-                found != state.uncondArgs.end())
-              unconditionalReads.insert_range(found->second);
-          for (unsigned formal : own.conditionalFormals)
-            if (auto found = state.uncondArgs.find(formal);
-                found != state.uncondArgs.end())
-              conditionalReads.insert_range(found->second);
-        }
-        if (state.cond)
-          conditionalReads.insert_range(own.unconditionalSignals);
-        for (unsigned formal : own.unconditionalFormals)
-          if (auto found = state.condArgs.find(formal);
-              found != state.condArgs.end())
-            conditionalReads.insert_range(found->second);
-        for (unsigned formal : own.conditionalFormals)
-          if (auto found = state.condArgs.find(formal);
-              found != state.condArgs.end())
-            conditionalReads.insert_range(found->second);
+        sampledManaged |= own.sampledManaged;
+        if (funcOp != monitor)
+          sampledSignals.insert_range(own.sampledSignals);
+        reached.insert_range(own.callees);
       }
-      // Events are not reported through monitor.read signal, so keep them in
-      // the primary observer.
-      llvm::SetVector<Signal> conditionalOnly;
-      for (const Signal &signal : conditionalReads) {
-        if (signal.first == ComputeResourceKind::Event)
-          unconditionalReads.insert(signal);
-        else if (!unconditionalReads.contains(signal))
-          conditionalOnly.insert(signal);
+
+      const HandleDataflowResult monitorHandles = handles.analyze(monitor);
+      // Sampled reads in the monitor that execute on every evaluation report
+      // their narrower source directly; reads in conditional blocks or callees
+      // report their live signal unconditionally before `compares` (16.5.1).
+      if (compares) {
+        DominanceInfo dominance(monitor);
+        monitor.walk([&](sim::SimSampledReadOp sampled) {
+          SmallVector<Signal, 1> sigs =
+              getSignals(monitorHandles, sampled.getSource());
+          bool isDynamicView = false;
+          for (Value view = sampled.getSource();
+               Operation *def = view.getDefiningOp();
+               view = def->getOperand(0)) {
+            if (isa<sim::SimRefArrayElementOp, sim::SimRefDynExtractOp>(def)) {
+              isDynamicView = true;
+              break;
+            }
+            if (!isView(def) || def->getNumOperands() == 0)
+              break;
+          }
+          if (!sigs.empty() && !isDynamicView &&
+              dominance.dominates(sampled->getBlock(), compares->getBlock()))
+            directSampledReads.insert(sampled);
+          else
+            sampledSignals.insert_range(sigs);
+        });
       }
+
       if (managed)
         ensureObserverReadsBegin(monitor, compares);
-      const HandleDataflowResult signals = handles.analyze(monitor);
       DenseSet<Signal> monitorSelected;
       monitor.walk([&](sim::SimSuspendObserveOp wait) {
-        nameReads(design, symbols, wait, signals, types, unconditionalReads,
-                  conditionalOnly, managed, monitorSelected);
+        if (managed)
+          sim::mark<sim::metadata::ReportsManagedReads>(wait);
+        nameReads(wait, monitorHandles, types, allSignals, managed,
+                  monitorSelected);
       });
       if (!monitorSelected.empty())
-        for (const auto &[funcOp, state] : reach)
+        for (Operation *funcOp : reached)
           selectedForFunction[funcOp].insert_range(monitorSelected);
+
+      if (compares) {
+        OpBuilder builder(compares);
+        Location loc = compares.getLoc();
+        Value context = monitor.getArgument(0);
+        if (activations.has(monitor, Analysis::FollowsTime))
+          sim::SimMonitorReadOp::create(builder, loc,
+                                        sim::MonitorReadKind::Time, Value{});
+        for (const Signal &signal : sampledSignals) {
+          if (monitorSelected.contains(signal))
+            continue;
+          Type type = types.lookup(signal);
+          if (!type)
+            continue;
+          Value source = materializeSignal(builder, loc, context, signal, type);
+          sim::SimMonitorReadOp::create(builder, loc,
+                                        sim::MonitorReadKind::Sampled, source);
+        }
+        for (const Signal &signal : sampledContainerSignals) {
+          if (monitorSelected.contains(signal))
+            continue;
+          Type type = types.lookup(signal);
+          if (!type)
+            continue;
+          Value source = materializeSignal(builder, loc, context, signal, type);
+          emitLiveContainerWatches(builder, loc, context, source);
+        }
+        for (int64_t siteID : dynamicSites) {
+          Value id = arith::ConstantIntOp::create(builder, loc, siteID, 64);
+          sim::SimMonitorReadOp::create(builder, loc,
+                                        sim::MonitorReadKind::Sampled, id);
+        }
+        if (sampledManaged) {
+          Value marker = arith::ConstantIntOp::create(builder, loc, 0, 64);
+          sim::SimMonitorReadOp::create(builder, loc,
+                                        sim::MonitorReadKind::Sampled, marker);
+        }
+      }
     }
 
     for (auto &[operation, reads] : functions) {
@@ -396,7 +313,6 @@ public:
       const DenseSet<Signal> *selected =
           foundSelected != selectedForFunction.end() ? &foundSelected->second
                                                      : nullptr;
-      DenseSet<std::pair<Block *, Operation *>> watchedSamplers;
       // Whether the value of `net` decides the strength that %v shows. An index
       // that selects no bit shows StX in each case.
       auto isDecided = [&](Value net) {
@@ -410,96 +326,56 @@ public:
           OpBuilder builder(read);
           sim::SimMonitorReadOp::create(builder, read->getLoc(), kind, source);
         };
-        auto reportSelected = [&](Value source) {
+        auto isSelected = [&](Value source) {
           if (!selected || selected->empty())
-            return;
+            return false;
           SmallVector<Signal, 1> signals = getSignals(handle, source);
-          if (signals.empty()
-                  ? !isOwnStorage(source)
-                  : llvm::any_of(signals, [&](const Signal &signal) {
-                      return selected->contains(signal);
-                    }))
-            report(sim::MonitorReadKind::Signal, source);
+          return signals.empty()
+                     ? !isOwnStorage(source)
+                     : llvm::any_of(signals, [&](const Signal &signal) {
+                         return selected->contains(signal);
+                       });
         };
         if (auto format = dyn_cast<sim::SimStringOutputFormatOp>(read)) {
-          SmallVector<Value, 2> nets;
-          collectStaticStrengthNets(format.getItems(), format.getItemFlags(),
-                                    nets);
-          for (Value net : nets)
+          for (auto [_, net] : sim::collectOutputStrengthReads(
+                                   format.getItems(), format.getItemFlags())
+                                   .staticNets)
             if (!isDecided(net))
               report(sim::MonitorReadKind::Strength, net);
         } else if (auto display = dyn_cast<sim::SimDisplayOp>(read)) {
-          SmallVector<Value, 2> nets;
-          collectStaticStrengthNets(display.getItems(), display.getItemFlags(),
-                                    nets);
-          for (Value net : nets)
+          for (auto [_, net] : sim::collectOutputStrengthReads(
+                                   display.getItems(), display.getItemFlags())
+                                   .staticNets)
             if (!isDecided(net))
               report(sim::MonitorReadKind::Strength, net);
         } else if (auto sampled = dyn_cast<sim::SimSampledReadOp>(read)) {
-          report(sim::MonitorReadKind::Sampled, sampled.getSource());
-          reportSelected(sampled.getSource());
-        } else if (auto clocked = dyn_cast<sim::SimClockedSampleReadOp>(read)) {
-          if (!clocked.getStrictlyPrior() || clocked.getDepth() != 1 ||
-              clocked.getAge() != 0)
-            return;
-          auto found = sampledDynamicSites.find(clocked.getId());
-          if (found == sampledDynamicSites.end())
-            return;
-          OpBuilder builder(clocked);
-          Location loc = clocked.getLoc();
-          Value siteId =
-              arith::ConstantIntOp::create(builder, loc, clocked.getId(), 64);
-          sim::SimMonitorReadOp::create(builder, loc,
-                                        sim::MonitorReadKind::Sampled, siteId);
-          const SampledDynamicSite &site = found->second;
-          if (!site.managed ||
-              !watchedSamplers.insert({clocked->getBlock(), site.sampler})
-                   .second)
-            return;
-          Value context = clocked.getExecutionContext();
-          sim::SimFuncOp evaluator = site.evaluator;
-          if (evaluator && site.allCapturesResolved &&
-              !activations.has(evaluator, Analysis::Writes)) {
-            SmallVector<Value> operands{context};
-            for (const auto &[signal, type] : site.captures)
-              operands.push_back(
-                  materializeSignal(builder, loc, context, signal, type));
-            sim::SimCallOp::create(
-                builder, loc, evaluator.getFunctionType().getResults(),
-                evaluator.getSymNameAttr(), operands, ArrayAttr{},
-                ArrayAttr{});
-          } else {
-            for (const Signal &signal : site.dependencies) {
-              auto ref = dyn_cast_or_null<sim::RefType>(types.lookup(signal));
-              if (!ref || !isa<sim::QueueType, sim::DynamicArrayType,
-                               sim::AssocArrayType>(ref.getElementType()))
-                continue;
-              Value storage =
-                  materializeSignal(builder, loc, context, signal, ref);
-              Value container = sim::SimRefLoadOp::create(
-                  builder, loc, ref.getElementType(), storage);
-              Value watch = sim::SimManagedWatchOp::create(
-                  builder, loc, sim::ManagedWatchType::get(&getContext()),
-                  container, sim::ManagedWatchKind::ContainerSize);
-              sim::SimObserverManagedReadOp::create(builder, loc, context,
-                                                    watch);
-            }
+          Value source = sampled.getSource();
+          SmallVector<Signal, 1> signals = getSignals(handle, source);
+          bool dynamicOrSelected = signals.empty() || isSelected(source);
+          if (directSampledReads.contains(read) || dynamicOrSelected)
+            report(sim::MonitorReadKind::Sampled, source);
+          if (dynamicOrSelected &&
+              holdsContainer(sampled.getResult().getType())) {
+            OpBuilder builder(read);
+            emitLiveContainerWatches(builder, read->getLoc(),
+                                     sampled.getExecutionContext(), source);
           }
         } else if (isa<sim::SimRefLoadOp, sim::SimRefCopyOp, sim::SimNetReadOp,
                        sim::SimNetCountDriversOp, sim::SimArgumentRefFromRefOp>(
                        read)) {
-          reportSelected(read->getOperand(0));
+          Value source = read->getOperand(0);
+          if (isSelected(source))
+            report(sim::MonitorReadKind::Signal, source);
         }
       });
     }
   }
 
 private:
-  static DenseMap<int64_t, SampledDynamicSite>
-  collectSampledDynamicSites(sim::SimDesignOp design,
-                             const analysis::HandleDataflowAnalysis &handles,
-                             SymbolTable &symbols) {
-    DenseMap<int64_t, SampledDynamicSite> sites;
+  /// Clocked-sample site IDs produced by a Preponed dynamic sampler
+  /// (IEEE 1800-2023 16.5.1).
+  static DenseSet<int64_t> collectSampledDynamicSites(sim::SimDesignOp design) {
+    DenseSet<int64_t> sites;
     for (sim::SimFuncOp sampler : design.getOps<sim::SimFuncOp>()) {
       if (sampler.getBody().empty())
         continue;
@@ -516,34 +392,11 @@ private:
         auto region = wait.getResumeRegion();
         if (!region || *region != sim::EventRegion::Postponed)
           return;
-        SmallVector<int64_t, 2> ids;
         for (Operation &operation : *wait.getContinuation())
           if (auto update = dyn_cast<sim::SimClockedSampleUpdateOp>(operation);
               update && update.getDepth() == 1 &&
               initialized.contains(update.getId()))
-            ids.push_back(update.getId());
-        if (ids.empty())
-          return;
-        auto binding =
-            wait.getPrimaries().front().getDefiningOp<sim::SimObserverBindOp>();
-        if (!binding)
-          return;
-        const HandleDataflowResult samplerHandles = handles.analyze(sampler);
-        SampledDynamicSite site;
-        site.sampler = sampler;
-        site.evaluator = symbols.lookup<sim::SimFuncOp>(binding.getEvaluator());
-        for (Value capture : binding.getCaptures()) {
-          SmallVector<Signal, 1> resolved = getSignals(samplerHandles, capture);
-          if (resolved.size() == 1)
-            site.captures.emplace_back(resolved.front(), capture.getType());
-          else
-            site.allCapturesResolved = false;
-        }
-        for (Value dependency : binding.getDependencies())
-          site.dependencies.insert_range(
-              getSignals(samplerHandles, dependency));
-        for (int64_t id : ids)
-          sites.try_emplace(id, site);
+            sites.insert(update.getId());
       });
     }
     return sites;
@@ -570,63 +423,46 @@ private:
                                          monitor.getArgument(0));
   }
 
-  static Reads
-  collectReads(sim::SimFuncOp function, const HandleDataflowResult &handles,
-               SymbolTable &symbols,
-               const analysis::ClassDispatchAnalysis &classes,
-               const DenseMap<int64_t, SampledDynamicSite> &sampledSites) {
+  static Reads collectReads(sim::SimFuncOp function,
+                            const HandleDataflowResult &handles,
+                            SymbolTable &symbols,
+                            const analysis::ClassDispatchAnalysis &classes,
+                            const DenseSet<int64_t> &sampledDynamicSites) {
     Reads reads;
     if (function.getBody().empty())
       return reads;
-    DominanceInfo dominance(function);
-    const bool isMonitor = sim::has<sim::metadata::PersistentMonitor>(function);
-    sim::SimMonitorChangedOp compares;
-    Block *evalBlock = nullptr;
-    SmallVector<Block *, 4> returnBlocks;
-    if (isMonitor) {
-      function.walk([&](sim::SimMonitorChangedOp op) { compares = op; });
-      function.walk([&](sim::SimMonitorCurrentOp current) {
-        for (Operation *user : current->getUsers())
-          if (auto branch = dyn_cast<cf::CondBranchOp>(user))
-            evalBlock = branch.getTrueDest();
-      });
-      if (!evalBlock && compares)
-        evalBlock = compares->getBlock();
-    } else {
-      function.walk([&](sim::SimReturnOp ret) {
-        if (dominance.isReachableFromEntry(ret->getBlock()))
-          returnBlocks.push_back(ret->getBlock());
-      });
-    }
-    auto isUnconditionalBlock = [&](Block *block) -> bool {
-      if (isMonitor)
-        return !compares || (dominance.dominates(evalBlock, block) &&
-                             dominance.dominates(block, compares->getBlock()));
-      if (block == &function.getBody().front())
-        return true;
-      return !returnBlocks.empty() &&
-             llvm::all_of(returnBlocks, [&](Block *ret) {
-               return dominance.dominates(block, ret);
-             });
-    };
-    auto lookupCallee = [&](Attribute callee) -> sim::SimFuncOp {
+    auto call = [&](Attribute callee) {
       auto symbol = dyn_cast_or_null<SymbolRefAttr>(callee);
       auto target =
           symbol ? symbols.lookup<sim::SimFuncOp>(symbol.getLeafReference())
                  : sim::SimFuncOp{};
-      return (target && !target.isExternal()) ? target : sim::SimFuncOp{};
+      if (target && !target.isExternal())
+        reads.callees.push_back(target);
     };
     function.walk([&](Operation *op) {
-      const bool unconditional = isUnconditionalBlock(op->getBlock());
       reads.managed |= isa<sim::SimObserverManagedReadOp>(op);
-      if (auto clocked = dyn_cast<sim::SimClockedSampleReadOp>(op);
-          clocked && clocked.getStrictlyPrior() && clocked.getDepth() == 1 &&
-          clocked.getAge() == 0) {
-        if (auto found = sampledSites.find(clocked.getId());
-            found != sampledSites.end()) {
-          reads.unconditionalSignals.insert_range(found->second.dependencies);
-          reads.managed |= found->second.managed;
+      if (auto sampled = dyn_cast<sim::SimSampledReadOp>(op)) {
+        SmallVector<Signal, 1> sigs = getSignals(handles, sampled.getSource());
+        reads.signals.insert_range(sigs);
+        reads.sampledSignals.insert_range(sigs);
+        if (holdsContainer(sampled.getResult().getType())) {
+          reads.managed = true;
+          reads.sampledManaged = true;
+          reads.sampledContainerSignals.insert_range(sigs);
         }
+        return;
+      }
+      if (auto clocked = dyn_cast<sim::SimClockedSampleReadOp>(op)) {
+        if (clocked.getStrictlyPrior() && clocked.getDepth() == 1 &&
+            clocked.getAge() == 0 &&
+            sampledDynamicSites.contains(clocked.getId()))
+          reads.sampledDynamicSites.insert(clocked.getId());
+        return;
+      }
+      if (isa<sim::SimClassSampledOp>(op)) {
+        reads.managed = true;
+        reads.sampledManaged = true;
+        return;
       }
       if (auto method = dyn_cast<sim::SimClassVirtualCallOp>(op)) {
         auto handle =
@@ -634,152 +470,47 @@ private:
         for (auto target : classes.compatibleImplementations(
                  classes.lookup(handle), method.getSlot(),
                  method.getSignatureId(), /*isTask=*/false))
-          if (sim::SimFuncOp impl = lookupCallee(target.getImplementationAttr()))
-            reads.conditionalCallees.push_back(impl);
-        for (Value operand : op->getOperands()) {
-          reads.conditionalSignals.insert_range(getSignals(handles, operand));
-          reads.conditionalFormals.insert_range(getFormals(handles, operand));
-        }
-        return;
-      }
-      if (auto direct = dyn_cast<CallOpInterface>(op)) {
-        if (sim::SimFuncOp target = lookupCallee(
-                dyn_cast<SymbolRefAttr>(direct.getCallableForCallee()))) {
-          DirectCall call;
-          call.callee = target;
-          call.unconditional = unconditional;
-          for (Value operand : direct.getArgOperands()) {
-            call.argSignals.push_back(getSignals(handles, operand));
-            call.argFormals.push_back(getFormals(handles, operand));
-          }
-          reads.directCalls.push_back(std::move(call));
-          return;
-        }
+          call(target.getImplementationAttr());
+      } else if (auto direct = dyn_cast<CallOpInterface>(op)) {
+        call(dyn_cast<SymbolRefAttr>(direct.getCallableForCallee()));
       }
       if (isView(op) || isa<sim::SimObserverBindOp>(op))
         return;
-      auto &signalSet = unconditional ? reads.unconditionalSignals
-                                      : reads.conditionalSignals;
-      auto &formalSet = unconditional ? reads.unconditionalFormals
-                                      : reads.conditionalFormals;
-      for (Value operand : op->getOperands()) {
-        signalSet.insert_range(getSignals(handles, operand));
-        formalSet.insert_range(getFormals(handles, operand));
-      }
+      for (Value operand : op->getOperands())
+        reads.signals.insert_range(getSignals(handles, operand));
     });
     return reads;
   }
 
-  static FlatSymbolRefAttr
-  getConditionalEvaluator(sim::SimDesignOp design, SymbolTable &symbols,
-                          sim::SimObserverBindOp firstBinding) {
-    if (firstBinding.getCaptureCount() == 0)
-      return firstBinding.getEvaluatorAttr();
-    auto monitor = firstBinding->getParentOfType<sim::SimFuncOp>();
-    std::string baseName = (monitor.getSymName() + ".$monitor_conditional").str();
-    std::string name = baseName;
-    for (unsigned suffix = 1; symbols.lookup(name); ++suffix)
-      name = baseName + "." + std::to_string(suffix);
-    uint64_t nextCodeUnitID = 1;
-    uint64_t scopeID = 0;
-    auto firstEval =
-        symbols.lookup<sim::SimFuncOp>(firstBinding.getEvaluator());
-    for (auto decl : design.getOps<sim::SimCodeUnitDeclOp>()) {
-      if (decl.getId() >= nextCodeUnitID)
-        nextCodeUnitID = decl.getId() + 1;
-      if (firstEval && firstEval.getCodeUnitId() &&
-          decl.getId() == *firstEval.getCodeUnitId())
-        scopeID = decl.getScopeId();
-    }
-    MLIRContext *context = design.getContext();
-    Location loc = monitor.getLoc();
-    OpBuilder designBuilder(monitor);
-    sim::SimCodeUnitDeclOp::create(
-        designBuilder, loc, nextCodeUnitID, scopeID, sim::EntryKind::Observer,
-        designBuilder.getStringAttr(name),
-        designBuilder.getStringAttr("sensitivity"),
-        designBuilder.getUnitAttr());
-    SmallVector<NamedAttribute> attrs{
-        designBuilder.getNamedAttr(
-            "code_unit_id", designBuilder.getI64IntegerAttr(nextCodeUnitID)),
-        designBuilder.getNamedAttr("internal", designBuilder.getUnitAttr()),
-        designBuilder.getNamedAttr("home_region", monitor.getHomeRegionAttr()),
-        designBuilder.getNamedAttr("domain", monitor.getDomainAttr()),
-        sim::named<sim::metadata::HierarchicalName>(
-            designBuilder.getStringAttr(name)),
-        sim::named<sim::metadata::ObserverResult>(
-            designBuilder.getI32IntegerAttr(1)),
-        ::talos::schedule::named<::talos::schedule::Field::ObserverWidth>(
-            designBuilder.getI32IntegerAttr(1)),
-        ::talos::schedule::named<::talos::schedule::Field::ObserverFourState>(
-            designBuilder.getBoolAttr(false))};
-    auto funcType = FunctionType::get(context, {sim::ContextType::get(context)},
-                                      {designBuilder.getI1Type()});
-    auto evaluator = sim::SimFuncOp::create(
-        designBuilder, loc, designBuilder.getStringAttr(name), funcType,
-        sim::EntryKind::Observer, attrs);
-    evaluator.setPrivate();
-    evaluator.setArgAttr(
-        0, "simulation.capture_kind",
-        designBuilder.getI32IntegerAttr(
-            static_cast<int32_t>(sim::CaptureKind::Context)));
-    Block *entry = evaluator.getBody().empty() ? evaluator.addEntryBlock()
-                                               : &evaluator.getBody().front();
-    OpBuilder body = OpBuilder::atBlockEnd(entry);
-    Value one = arith::ConstantIntOp::create(body, loc, 1, 1);
-    sim::SimReturnOp::create(body, loc, ValueRange{one});
-    sim::mark<sim::metadata::Lowered>(evaluator);
-    symbols.insert(evaluator);
-    return FlatSymbolRefAttr::get(context, name);
-  }
-
   /// Adds to the first observer of `wait` what it does not name yet of the
-  /// unconditional signals that the monitor reads, and a place for the objects
-  /// that the evaluation reports. Moves or places conditional-only signals into
-  /// a secondary observer and adds them (along with virtual-interface targets)
-  /// to `selected` so only the reads executed at run time enter the wait set.
-  static void nameReads(sim::SimDesignOp design, SymbolTable &symbols,
-                        sim::SimSuspendObserveOp wait,
+  /// signals that the monitor reads, and a place for the objects that the
+  /// evaluation reports. Adds to `selected` the virtual-interface targets of
+  /// this wait's secondary observers (IEEE 1800-2023 25.9).
+  static void nameReads(sim::SimSuspendObserveOp wait,
                         const HandleDataflowResult &handles,
                         const DenseMap<Signal, Type> &types,
-                        const llvm::SetVector<Signal> &unconditionalReads,
-                        const llvm::SetVector<Signal> &conditionalOnly,
-                        bool managed, DenseSet<Signal> &selected) {
+                        const llvm::SetVector<Signal> &reads, bool managed,
+                        DenseSet<Signal> &selected) {
     auto getBinding = [](Value observer) {
       return observer.getDefiningOp<sim::SimObserverBindOp>();
     };
     sim::SimObserverBindOp binding = getBinding(wait.getPrimaries().front());
     DenseSet<Signal> named;
-    SmallVector<Value> movedToConditional;
-    SmallVector<unsigned> eraseFromPrimary;
-    for (unsigned index = binding.getCaptureCount();
-         index != binding.getValues().size(); ++index) {
-      Value dependency = binding.getValues()[index];
+    for (Value dependency : binding.getDependencies()) {
       managed &= !isa<sim::ManagedWatchType>(dependency.getType());
-      SmallVector<Signal, 1> depSignals = getSignals(handles, dependency);
-      if (isa<sim::RefType, sim::NetType>(dependency.getType()) &&
-          !depSignals.empty() &&
-          llvm::all_of(depSignals, [&](const Signal &signal) {
-            return conditionalOnly.contains(signal);
-          })) {
-        movedToConditional.push_back(dependency);
-        eraseFromPrimary.push_back(index);
-      } else {
-        named.insert_range(depSignals);
-      }
+      named.insert_range(getSignals(handles, dependency));
     }
-    for (unsigned index : llvm::reverse(eraseFromPrimary))
-      binding->eraseOperand(index);
     DenseSet<Signal> waitSelected;
     for (Value observer : wait.getPrimaries().drop_front())
       for (Value dependency : getBinding(observer).getDependencies())
         for (const Signal &signal : getSignals(handles, dependency))
           if (!named.contains(signal))
             waitSelected.insert(signal);
+    selected.insert_range(waitSelected);
     OpBuilder builder(binding);
     Value context = wait->getParentOfType<sim::SimFuncOp>().getArgument(0);
     SmallVector<Value> added;
-    for (const Signal &signal : unconditionalReads) {
+    for (const Signal &signal : reads) {
       if (named.contains(signal) || waitSelected.contains(signal))
         continue;
       Type type = signal.first == ComputeResourceKind::Event
@@ -795,60 +526,6 @@ private:
       added.push_back(
           sim::SimManagedWatchNullOp::create(builder, binding.getLoc()));
     binding.getValuesMutable().append(added);
-
-    SmallVector<Value> conditionalDeps(movedToConditional.begin(),
-                                       movedToConditional.end());
-    DenseSet<Signal> movedSignals;
-    for (Value dep : movedToConditional)
-      movedSignals.insert_range(getSignals(handles, dep));
-    for (const Signal &signal : conditionalOnly) {
-      if (named.contains(signal) || waitSelected.contains(signal) ||
-          movedSignals.contains(signal))
-        continue;
-      Type type = types.lookup(signal);
-      if (!type)
-        continue;
-      conditionalDeps.push_back(
-          materializeSignal(builder, binding.getLoc(), context, signal, type));
-      movedSignals.insert(signal);
-    }
-    waitSelected.insert_range(movedSignals);
-    selected.insert_range(waitSelected);
-    if (conditionalDeps.empty())
-      return;
-    if (wait.getPrimaries().size() > 1) {
-      sim::SimObserverBindOp secondary = getBinding(wait.getPrimaries()[1]);
-      if (secondary->hasOneUse()) {
-        secondary->moveBefore(wait);
-        secondary.getValuesMutable().append(conditionalDeps);
-        return;
-      }
-    }
-    OpBuilder waitBuilder(wait);
-    FlatSymbolRefAttr evaluator =
-        getConditionalEvaluator(design, symbols, binding);
-    Value secondary = sim::SimObserverBindOp::create(
-        waitBuilder, wait.getLoc(),
-        sim::ObserverType::get(waitBuilder.getContext(),
-                               waitBuilder.getI1Type()),
-        evaluator, conditionalDeps, waitBuilder.getI32IntegerAttr(0));
-    Value initial = arith::ConstantIntOp::create(waitBuilder, wait.getLoc(), 0,
-                                                 1);
-    SmallVector<Value> newValues;
-    llvm::append_range(newValues, wait.getPrimaries());
-    newValues.push_back(secondary);
-    llvm::append_range(newValues, wait.getInitialValues());
-    newValues.push_back(initial);
-    llvm::append_range(newValues, wait.getConditions());
-    llvm::append_range(newValues, wait.getContinuationOperands());
-    wait.getValuesMutable().assign(newValues);
-    SmallVector<int32_t> edges(wait.getEdges().begin(), wait.getEdges().end());
-    edges.push_back(static_cast<int32_t>(sim::EdgeKind::Change));
-    wait.setEdgesAttr(waitBuilder.getDenseI32ArrayAttr(edges));
-    SmallVector<int32_t> condIndices(wait.getConditionIndices().begin(),
-                                     wait.getConditionIndices().end());
-    condIndices.push_back(-1);
-    wait.setConditionIndicesAttr(waitBuilder.getDenseI32ArrayAttr(condIndices));
   }
 };
 } // namespace

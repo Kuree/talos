@@ -3740,17 +3740,19 @@ UnitLowering::lowerMonitorComparison(ArrayRef<Operation *> arguments) {
     }
   }
 
-  // Group repeated saved-value types into one unpacked-array allocation per
-  // type on very long lists so mem2reg does not turn each element into a
-  // loop-carried block argument across the monitor wait.
+  // Group saved values on longer lists into unpacked-array allocations (for
+  // repeated types) and chunked unpacked-struct allocations (for distinct
+  // types) so mem2reg does not turn each element into a loop-carried block
+  // argument across the monitor wait.
   DenseMap<Type, unsigned> typeCounts;
-  if (items.size() > 128)
+  if (items.size() > 16)
     for (const ComparedItem &item : items)
       ++typeCounts[item.value.getType()];
 
-  auto canGroupInArray = [&](Type type, unsigned count) -> bool {
-    if (count < 2 || holdsContainerDefault(type))
-      return false;
+  auto storageSpanAndAlign =
+      [&](Type type) -> std::optional<std::pair<uint64_t, uint64_t>> {
+    if (holdsContainerDefault(type))
+      return std::nullopt;
     auto integer = dyn_cast<IntegerType>(type);
     bool supported = (integer && integer.isSignless()) ||
                      isa<FloatType, sim::LogicType, sim::EventType,
@@ -3759,16 +3761,97 @@ UnitLowering::lowerMonitorComparison(ArrayRef<Operation *> arguments) {
                      sim::isManagedHandleType(type) ||
                      sim::isAggregateType(type);
     if (!supported)
-      return false;
+      return std::nullopt;
     auto elementSpan = sim::getElementStorageSpan(type);
     auto alignment = sim::getProvenanceAlignment(type);
     if (!elementSpan || !alignment || *alignment == 0 || *elementSpan == 0)
+      return std::nullopt;
+    return std::make_pair(*elementSpan, *alignment);
+  };
+
+  auto canGroupInArray = [&](Type type, unsigned count) -> bool {
+    if (count < 2)
       return false;
-    uint64_t stride = llvm::alignTo(*elementSpan, *alignment);
+    auto layout = storageSpanAndAlign(type);
+    if (!layout)
+      return false;
+    uint64_t stride = llvm::alignTo(layout->first, layout->second);
     return stride != 0 &&
            count <= static_cast<uint64_t>(std::numeric_limits<int32_t>::max()) /
                         stride;
   };
+
+  // Partition remaining eligible items into bounded unpacked-struct chunks so
+  // each struct layout and printed type stays O(1) while preventing per-item
+  // block arguments across the monitor wait.
+  constexpr unsigned kMaxStructChunkFields = 32;
+  constexpr uint64_t kMaxStructChunkBits = 1ull << 27; // 16 MiB
+  struct StructChunk {
+    SmallVector<Type> fieldTypes;
+    Location location;
+    Value reference;
+  };
+  SmallVector<StructChunk> structChunks;
+  SmallVector<std::pair<int, int64_t>> itemStructSlot(items.size(), {-1, -1});
+  if (items.size() > 16) {
+    uint64_t currentBits = 0;
+    for (auto [index, item] : llvm::enumerate(items)) {
+      Type type = item.value.getType();
+      unsigned count = typeCounts.lookup(type);
+      if (canGroupInArray(type, count))
+        continue;
+      auto layout = storageSpanAndAlign(type);
+      if (!layout || layout->first > kMaxStructChunkBits)
+        continue;
+      auto alignedEnd = [&](uint64_t startBits) -> std::optional<uint64_t> {
+        if (startBits > std::numeric_limits<uint64_t>::max() - layout->second)
+          return std::nullopt;
+        uint64_t aligned = llvm::alignTo(startBits, layout->second);
+        if (layout->first > std::numeric_limits<uint64_t>::max() - aligned)
+          return std::nullopt;
+        return aligned + layout->first;
+      };
+      std::optional<uint64_t> nextBits = alignedEnd(currentBits);
+      if (structChunks.empty() ||
+          structChunks.back().fieldTypes.size() >= kMaxStructChunkFields ||
+          !nextBits || *nextBits > kMaxStructChunkBits) {
+        structChunks.push_back({{}, item.location, Value{}});
+        currentBits = 0;
+        nextBits = alignedEnd(0);
+      }
+      int chunkIdx = static_cast<int>(structChunks.size()) - 1;
+      int64_t fieldIdx =
+          static_cast<int64_t>(structChunks.back().fieldTypes.size());
+      structChunks.back().fieldTypes.push_back(type);
+      currentBits = *nextBits;
+      itemStructSlot[index] = {chunkIdx, fieldIdx};
+    }
+    // Avoid leaving a 1-field trailing chunk when the previous chunk can absorb
+    // it without exceeding the chunk bit budget.
+    if (structChunks.size() >= 2 &&
+        structChunks.back().fieldTypes.size() == 1) {
+      Type trailingType = structChunks.back().fieldTypes.front();
+      auto trailingLayout = storageSpanAndAlign(trailingType);
+      uint64_t prevBits = 0;
+      for (Type member : structChunks[structChunks.size() - 2].fieldTypes) {
+        auto memberLayout = storageSpanAndAlign(member);
+        prevBits =
+            llvm::alignTo(prevBits, memberLayout->second) + memberLayout->first;
+      }
+      uint64_t mergedBits = llvm::alignTo(prevBits, trailingLayout->second) +
+                            trailingLayout->first;
+      if (mergedBits <= kMaxStructChunkBits) {
+        int prevChunk = static_cast<int>(structChunks.size()) - 2;
+        int64_t newField =
+            static_cast<int64_t>(structChunks[prevChunk].fieldTypes.size());
+        structChunks[prevChunk].fieldTypes.push_back(trailingType);
+        for (auto &slot : itemStructSlot)
+          if (slot.first == prevChunk + 1)
+            slot = {prevChunk, newField};
+        structChunks.pop_back();
+      }
+    }
+  }
 
   llvm::SaveAndRestore change(comparison, Comparison::Change);
   Value changed =
@@ -3784,7 +3867,7 @@ UnitLowering::lowerMonitorComparison(ArrayRef<Operation *> arguments) {
   DenseMap<Type, ArrayBacking> arrayBackings;
   SmallVector<Value> cells;
   cells.reserve(items.size());
-  for (const ComparedItem &item : items) {
+  for (auto [index, item] : llvm::enumerate(items)) {
     Location itemLocation = item.location;
     Type type = item.value.getType();
     Value cell;
@@ -3809,6 +3892,32 @@ UnitLowering::lowerMonitorComparison(ArrayRef<Operation *> arguments) {
       cell = sim::SimRefSubelementOp::create(
           builder, itemLocation, sim::RefType::get(builder.getContext(), type),
           it->second.reference, builder.getDenseI64ArrayAttr({ordinal}));
+    } else if (auto [chunkIdx, fieldIdx] = itemStructSlot[index];
+               chunkIdx >= 0 && structChunks[chunkIdx].fieldTypes.size() >= 2) {
+      StructChunk &chunk = structChunks[chunkIdx];
+      if (!chunk.reference) {
+        SmallVector<Attribute> fields;
+        fields.reserve(chunk.fieldTypes.size());
+        for (auto [ord, fieldType] : llvm::enumerate(chunk.fieldTypes))
+          fields.push_back(sim::FieldAttr::get(
+              entry.getContext(), entry.getStringAttr("v" + Twine(ord)),
+              fieldType, static_cast<uint32_t>(ord), 0));
+        auto structType = sim::UnpackedStructType::get(
+            entry.getContext(), entry.getArrayAttr(fields));
+        Value initial = createMissingElement(entry, chunk.location, structType);
+        if (!initial)
+          return emitError(itemLocation)
+                     << "'$monitor' does not support an argument of this type",
+                 failure();
+        auto alloc = sim::SimRefAllocOp::create(
+            entry, chunk.location,
+            sim::RefType::get(entry.getContext(), structType), initial);
+        monitorWait.lastVariable = alloc;
+        chunk.reference = alloc;
+      }
+      cell = sim::SimRefSubelementOp::create(
+          builder, itemLocation, sim::RefType::get(builder.getContext(), type),
+          chunk.reference, builder.getDenseI64ArrayAttr({fieldIdx}));
     } else {
       Value initial = createDefaultValue(entry, itemLocation, type);
       if (!initial)

@@ -7,6 +7,7 @@
 
 #include "SimulationVerifiers.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
+#include "talos/Dialect/Simulation/OutputFormat.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Runtime/OutputItemFlags.h"
@@ -30,6 +31,7 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallSet.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/ADT/bit.h"
@@ -1505,6 +1507,159 @@ LogicalResult SimDisplayOp::verify() {
 LogicalResult SimStringOutputFormatOp::verify() {
   return verifyOutputItems(*this, getItems(), getItemFlags(), getDefaultRadix(),
                            getTimeMultiplierAttr(), true);
+}
+
+namespace {
+
+/// Appends the argument-consuming conversion letters of literal `format` to
+/// `pending`, matching runtime `formatSequence` (IEEE 1800-2023 21.2.1).
+/// Returns false if an invalid conversion stops formatting early.
+bool parseLiteralFormatConversions(StringRef format,
+                                   SmallVectorImpl<char> &pending) {
+  auto skipUnsigned = [&](size_t &pos) -> bool {
+    uint64_t value = 0;
+    size_t start = pos;
+    while (pos < format.size() && format[pos] >= '0' && format[pos] <= '9') {
+      value = value * 10 + static_cast<unsigned>(format[pos] - '0');
+      if (value > std::numeric_limits<uint32_t>::max())
+        return false;
+      ++pos;
+    }
+    return pos != start;
+  };
+  for (size_t pos = 0; pos < format.size();) {
+    pos = format.find('%', pos);
+    if (pos == StringRef::npos)
+      return true;
+    ++pos;
+    if (pos < format.size() && format[pos] == '%') {
+      ++pos;
+      continue;
+    }
+    bool left = false;
+    bool zero = false;
+    while (pos < format.size()) {
+      if (format[pos] == '-' && !left) {
+        left = true;
+        ++pos;
+      } else if (format[pos] == '0' && !zero) {
+        zero = true;
+        ++pos;
+      } else {
+        break;
+      }
+    }
+    bool width = false;
+    if (pos < format.size() && format[pos] >= '0' && format[pos] <= '9') {
+      if (!skipUnsigned(pos))
+        return false;
+      width = true;
+    }
+    bool precision = false;
+    if (pos < format.size() && format[pos] == '.') {
+      ++pos;
+      precision = true;
+      if (pos < format.size() && format[pos] >= '0' && format[pos] <= '9' &&
+          !skipUnsigned(pos))
+        return false;
+    }
+    if (pos == format.size())
+      return false;
+    char spec = llvm::toLower(format[pos++]);
+    bool integer =
+        spec == 'b' || spec == 'o' || spec == 'd' || spec == 'h' || spec == 'x';
+    bool floating = spec == 'e' || spec == 'f' || spec == 'g';
+    bool widthAllowed = integer || floating || spec == 's' || spec == 't';
+    bool nonConsuming = spec == 'm' || spec == 'l';
+    bool recognized = widthAllowed || nonConsuming || spec == 'c' ||
+                      spec == 'v' || spec == 'u' || spec == 'z' || spec == 'p';
+    if (!recognized || ((width || left) && !widthAllowed && spec != 'p') ||
+        (precision && !floating))
+      return false;
+    if (!nonConsuming)
+      pending.push_back(spec);
+  }
+  return true;
+}
+
+} // namespace
+
+OutputStrengthReads collectOutputStrengthReads(ValueRange items,
+                                               ArrayRef<int32_t> itemFlags) {
+  OutputStrengthReads result;
+  SmallVector<char, 8> pending;
+  size_t nextPending = 0;
+  bool stopAfterPending = false;
+  unsigned itemIndex = 0;
+  for (unsigned flagIndex = 0, flagCount = itemFlags.size();
+       flagIndex != flagCount; ++flagIndex) {
+    int32_t flags = itemFlags[flagIndex];
+    const unsigned operands = talos_rt_output_item_operands(flags);
+    if (operands > items.size() - itemIndex) {
+      result.dynamicStrength = true;
+      return result;
+    }
+    if (nextPending < pending.size()) {
+      // Consumed as data by an active conversion, never a new format string
+      // (IEEE 1800-2023 21.2.1, 21.3.3).
+      char spec = pending[nextPending++];
+      if (spec == 'v' && (flags & TALOS_RT_OUTPUT_ITEM_NET) != 0 &&
+          operands != 0) {
+        Value net = items[itemIndex + operands - 1];
+        if (isa<NetType>(net.getType()))
+          result.staticNets.emplace_back(flagIndex, net);
+      }
+      itemIndex += operands;
+      if (stopAfterPending && nextPending == pending.size())
+        break;
+      continue;
+    }
+    if (stopAfterPending)
+      break;
+    if (operands == 0)
+      continue;
+    Value first = items[itemIndex];
+    if (operands == 1 && isa<StringType>(first.getType()) &&
+        (flags & TALOS_RT_OUTPUT_ITEM_DESIGNATED_FORMAT) != 0) {
+      // Dynamic format: runtime reports strength only when `%v` executes.
+      for (unsigned rem = flagIndex + 1; rem != flagCount; ++rem)
+        if ((itemFlags[rem] & TALOS_RT_OUTPUT_ITEM_NET) != 0) {
+          result.dynamicStrength = true;
+          break;
+        }
+      return result;
+    }
+    if (operands == 1 && isa<BytesType>(first.getType())) {
+      pending.clear();
+      nextPending = 0;
+      if (auto constant = first.getDefiningOp<SimBytesConstantOp>()) {
+        stopAfterPending =
+            !parseLiteralFormatConversions(constant.getValue(), pending);
+        itemIndex += operands;
+        continue;
+      }
+      // Unknown literal format: any remaining net item may be read with `%v`.
+      itemIndex += operands;
+      for (unsigned rem = flagIndex + 1; rem != flagCount; ++rem) {
+        const unsigned remOperands =
+            talos_rt_output_item_operands(itemFlags[rem]);
+        if (remOperands > items.size() - itemIndex) {
+          result.dynamicStrength = true;
+          return result;
+        }
+        if ((itemFlags[rem] & TALOS_RT_OUTPUT_ITEM_NET) != 0 &&
+            remOperands != 0) {
+          Value net = items[itemIndex + remOperands - 1];
+          if (isa<NetType>(net.getType()))
+            result.staticNets.emplace_back(rem, net);
+        }
+        itemIndex += remOperands;
+      }
+      return result;
+    }
+    itemIndex += operands;
+  }
+  return result;
 }
 
 static LogicalResult verifyPackedFileResult(Operation *operation, Type type) {

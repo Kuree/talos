@@ -1,8 +1,10 @@
 // RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(talos-sim-report-monitor-reads))' | FileCheck %s
 
 // IEEE 1800-2023 16.5.1, 21.2.3: $sampled of a dynamic container expression
-// follows its source on a change and in the next step instead of marking the
-// monitor time-dependent, while $past still follows each time step.
+// reports its sampler site ID unconditionally in the monitor so the sampler's
+// notifications wake both this step and the next time step without re-running
+// the evaluator or marking the monitor time-dependent, while $past still
+// follows each time step.
 
 !ctx = !simulation.context
 !q = !simulation.queue<i32, 0>
@@ -61,10 +63,8 @@ module {
     }
 
     // CHECK-LABEL: simulation.func private @get_sampled
-    // CHECK: %[[SITE:.*]] = arith.constant 101 : i64
-    // CHECK: simulation.monitor.read sampled %[[SITE]] : i64
-    // CHECK: %[[Q:.*]] = simulation.context.storage %{{.*}}[0]
-    // CHECK: simulation.call @eval_q(%{{.*}}, %[[Q]])
+    // CHECK-NOT: simulation.call @eval_q
+    // CHECK-NOT: simulation.monitor.read
     // CHECK: simulation.assert.clocked_sample_read
     simulation.func private @get_sampled(%ctx: !ctx {simulation.capture_kind = 0 : i32}) -> i32
         <{entry_kind = 8 : i32, code_unit_id = 6 : i64}> {
@@ -74,13 +74,12 @@ module {
 
     // CHECK-LABEL: simulation.func private @sampled_mon
     // CHECK-NOT: simulation.monitor.read time
-    // CHECK: simulation.observer.reads_begin
+    // CHECK-NOT: simulation.observer.reads_begin
     // CHECK: simulation.call @get_sampled
-    // CHECK-NOT: simulation.monitor.read time
-    // CHECK: simulation.monitor.changed
-    // CHECK-DAG: %[[QREF:.*]] = simulation.context.storage %{{.*}}[0]
-    // CHECK-DAG: %[[NULL:.*]] = simulation.managed.watch.null
-    // CHECK: simulation.observer.bind @reads values(%[[QREF]], %[[NULL]] :
+    // CHECK: %[[SITE:.*]] = arith.constant 101 : i64
+    // CHECK-NEXT: simulation.monitor.read sampled %[[SITE]] : i64
+    // CHECK-NEXT: simulation.monitor.changed
+    // CHECK: simulation.observer.bind @reads values() captures 0
     simulation.func private @sampled_mon(%ctx: !ctx {simulation.capture_kind = 0 : i32})
         <{entry_kind = 13 : i32, code_unit_id = 1 : i64, home_region = 16 : i32, domain = 0 : i32, internal}>
         attributes {simulation.persistent_monitor} {
