@@ -1173,6 +1173,9 @@ lowerToLLVM(ModuleOp module, TargetMachine &targetMachine, StringRef triple,
   // Both tiers share the polls that bound garbage between collections, so
   // place them before bytecode is frozen.
   manager.addPass(createTalosSimInsertGCPollsPass());
+  // Both tiers also need to know which processes change only variables.
+  manager.nest<talos::sim::SimDesignOp>().addPass(
+      createTalosSimMarkStateOnlyWaitsPass());
   // The storage bits expected to hold X/Z in steady state are inferred from
   // the canonical design, which bytecode freezes next; native versioning
   // loads them as a constant X while the unknown summary confirms them.

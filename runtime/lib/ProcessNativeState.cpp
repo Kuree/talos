@@ -289,6 +289,9 @@ initializeNativePlanes(talos_rt_context *context, uint8_t *value,
     }
     fillPlane(context->stateUnknown, unknownEnd, bitCount - unknownEnd, false);
   }
+  context->generatedStateValue = value;
+  context->generatedStateUnknown = unknown;
+  context->generatedStateBytes = (bitCount + 7) / 8;
   context->nativeStateInitialized = true;
   return TALOS_RT_OK;
 }

@@ -106,13 +106,7 @@ analyzeTableProcess(sim::SimFuncOp function,
     } else {
       return std::nullopt;
     }
-    if (schedule::has<schedule::metadata::topLevelWildcardWait>(op) ||
-        schedule::has<schedule::metadata::proceduralEventWait>(op))
-      wait.flags = TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF;
-    if (schedule::has<schedule::metadata::ownUpdatesIgnoredWait>(op))
-      wait.flags |= TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES;
-    if (schedule::has<schedule::Field::ConditionWait>(op))
-      wait.flags |= TALOS_RT_WAIT_CONDITION;
+    wait.flags = getRuntimeSignalWaitFlags(op);
     for (auto [value, edge] : llvm::zip_equal(watched, edges)) {
       if (edge > TALOS_RT_WAIT_CHANGE_TO_BITS ||
           (wait.kind == TALOS_RT_SUSPEND_CHANGE &&

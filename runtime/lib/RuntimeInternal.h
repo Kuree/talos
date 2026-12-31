@@ -964,6 +964,38 @@ struct SlotRuns {
   std::vector<uint64_t> owners;
   // The ready bits that were set in the last rounds before the limit.
   std::vector<uint64_t> lastReady;
+  // The step of the scheduler that began the slot, as far as it is known. The
+  // count can start again within the slot, so only differences to it count
+  // (modulo 2^64).
+  uint64_t firstStep = 0;
+  // Rounds of the generated coordinator, and the one at which its next look
+  // begins or goes on.
+  uint64_t rounds = 0;
+  uint64_t lookRound = 0;
+  // The generated coordinator leaves the rest of the slot to the runtime.
+  bool wantsSlot = false;
+  // One look at whether the runs still change anything (SlotConvergence.h). It
+  // begins, or goes on, at step `begin` of the slot.
+  struct Look {
+    uint64_t begin = 0;
+    // `state` holds the design state, and may be compared so many times.
+    bool copied = false;
+    uint64_t compares = 0;
+    // The look is about each run, or round of the coordinator, from here on.
+    bool eachRun = false;
+    uint32_t rounds = 0;
+    // The last run: its step, its logical process, whether that resumed from a
+    // marked wait, and the hidden changes before it.
+    uint64_t step = 0;
+    uint64_t process = 0;
+    uint64_t hiddenChanges = 0;
+    bool marked = false;
+    // A process has slept on.
+    bool slept = false;
+  } look;
+  std::vector<uint8_t> state;
+  // Names the copies of all slots.
+  uint64_t version = 0;
 };
 
 /// The random number generator of a process, or one that seeds processes (IEEE
@@ -982,6 +1014,9 @@ struct ProcessSlotRuns {
   // One more than the index of its SlotRuns::Spawned, which has the count, or
   // 0.
   uint32_t spawned = 0;
+  // The copy of the design state (SlotRuns::version) with which its last run
+  // from a marked wait began, or 0.
+  uint64_t version = 0;
 };
 
 struct ScheduledProcess {
@@ -4510,13 +4545,23 @@ struct talos_rt_context {
   std::vector<uint64_t> observerUnknownScratch;
   bool observerScratchInUse = false;
   uint64_t schedulerSlotProgress = 0;
-  // From this many steps of a time slot on, the runs of each process count
-  // against the limit (SlotConvergence.h). Every slot starts with the second
-  // value.
-  uint64_t schedulerSlotWatch = 1'000'000;
-  uint64_t schedulerSlotWatchStart = 1'000'000;
+  // From this many steps of a time slot on, each run of a process is looked at
+  // (SlotConvergence.h).
+  static constexpr uint64_t kSlotWatchStart = 256;
+  uint64_t schedulerSlotWatch = kSlotWatchStart;
   uint64_t convergeLimit = 100'000'000;
   std::unique_ptr<SlotRuns> slotRuns;
+  // Counts what may have changed something other than variables and nets
+  // outside of a step of the scheduler, or may be seen from outside: code of
+  // VPI applications, wait expressions that write, output, new processes, and
+  // events that begin their triggered state (SlotConvergence.h).
+  uint64_t hiddenChanges = 0;
+  // The time step in which the generated coordinator does not run any more.
+  uint64_t runtimeAloneTime = UINT64_MAX;
+  // The planes that generated code writes, from its startup on.
+  const uint8_t *generatedStateValue = nullptr;
+  const uint8_t *generatedStateUnknown = nullptr;
+  uint64_t generatedStateBytes = 0;
   // talos_rt_v1_context_set_process_sources.
   const uint64_t *processSourceIDs = nullptr;
   const uint32_t *processSourceNames = nullptr;

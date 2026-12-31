@@ -258,11 +258,13 @@ bool evaluateNativeObserver(talos_rt_context *context, uint64_t processToken,
           : nullptr;
   if (!descriptor)
     return false;
-  // Not in a run of the waiter itself, which its caller has counted.
-  if (!outKilled && (descriptor->flags & TALOS_RT_OBSERVER_READS_ONLY) == 0 &&
-      talos_rt_count_evaluation_unlocked(context, process->slotRuns) !=
-          TALOS_RT_OK)
-    return false;
+  if ((descriptor->flags & TALOS_RT_OBSERVER_READS_ONLY) == 0) {
+    ++context->hiddenChanges;
+    // Not in a run of the waiter itself, which its caller has counted.
+    if (!outKilled && talos_rt_count_evaluation_unlocked(
+                          context, process->slotRuns) != TALOS_RT_OK)
+      return false;
+  }
   uint32_t limbs =
       static_cast<uint32_t>((uint64_t{descriptor->result_width} + 63) / 64);
   value.assign(limbs, 0);
@@ -1371,6 +1373,7 @@ bool talos_rt_evaluate_computed_waiters_unlocked(talos_rt_context *context,
 bool talos_rt_notify_observer_event_unlocked(talos_rt_context *context,
                                              uint64_t stableID,
                                              bool beginsState) {
+  context->hiddenChanges += beginsState;
   if (!talos_rt_evaluate_computed_waiters_unlocked(
           context, TALOS_RT_OBSERVER_DEPENDENCY_EVENT, stableID, 1) ||
       !talos_rt_evaluate_covergroup_event_clock_events_unlocked(context,

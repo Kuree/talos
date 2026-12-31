@@ -9224,11 +9224,19 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
         if (!acquired)
           return TALOS_RT_OK;
       }
-      if (countsSlotRuns(context))
+      if (countsSlotRuns(context)) {
+        bool asleep = false;
         if (talos_rt_status status =
-                talos_rt_count_design_task_run_unlocked(context, *found);
+                talos_rt_note_design_task_run_unlocked(context, *found, asleep);
             status != TALOS_RT_OK)
           return status;
+        if (asleep) {
+          talos_rt_sleep_on_unlocked(context, *found);
+          invalidateDesignReadyCohort(context);
+          *outProgress = true;
+          return TALOS_RT_OK;
+        }
+      }
       // Before the evaluations that it owes: what they do belongs to its
       // region, after the Observed region of this time step.
       if (!context->schedulerRunningFinals &&
@@ -9505,10 +9513,12 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
             wait->flags &
             ~(TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF |
               TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES | TALOS_RT_WAIT_TAKE_READS |
+              TALOS_RT_WAIT_STATE_ONLY |
               TALOS_RT_WAIT_CLOCK_OCCURRENCE_SLOT_FINAL |
               TALOS_RT_WAIT_CLOCK_OCCURRENCE_OBSERVERS);
         bool signalFlags = (wait->flags & (TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF |
                                            TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES |
+                                           TALOS_RT_WAIT_STATE_ONLY |
                                            TALOS_RT_WAIT_TAKE_READS)) != 0;
         bool slotFinal =
             (wait->flags & TALOS_RT_WAIT_CLOCK_OCCURRENCE_SLOT_FINAL) != 0;
@@ -9524,7 +9534,8 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
                    ~(TALOS_RT_WAIT_EDGE_IFF |
                      TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF |
                      TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES |
-                     TALOS_RT_WAIT_TAKE_READS | TALOS_RT_WAIT_CLOCK_OCCURRENCE |
+                     TALOS_RT_WAIT_STATE_ONLY | TALOS_RT_WAIT_TAKE_READS |
+                     TALOS_RT_WAIT_CLOCK_OCCURRENCE |
                      TALOS_RT_WAIT_CLOCK_OCCURRENCE_SLOT_FINAL |
                      TALOS_RT_WAIT_CLOCK_OCCURRENCE_OBSERVERS |
                      TALOS_RT_WAIT_CONDITION)) == 0 &&

@@ -1901,7 +1901,8 @@ bool talos_rt_register_signal_wait_unlocked(
       wait->flags &
       ~(TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF |
         TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES | TALOS_RT_WAIT_CONDITION |
-        TALOS_RT_WAIT_TAKE_READS | TALOS_RT_WAIT_CLOCK_OCCURRENCE_SLOT_FINAL |
+        TALOS_RT_WAIT_STATE_ONLY | TALOS_RT_WAIT_TAKE_READS |
+        TALOS_RT_WAIT_CLOCK_OCCURRENCE_SLOT_FINAL |
         TALOS_RT_WAIT_CLOCK_OCCURRENCE_OBSERVERS);
   if (behaviorFlags == TALOS_RT_WAIT_CLOCK_OCCURRENCE) {
     if (waiterToken == 0 || wait->payload == 0 || wait->count == 0 ||

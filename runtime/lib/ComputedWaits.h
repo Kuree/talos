@@ -364,17 +364,22 @@ inline void wakeToEvaluate(talos_rt_context *context, Waiter &waiter,
   wakeWaiter(context, waiter);
 }
 
-// `waiter`, which no clause of `wait` has resumed, waits on: for changes, for
-// the evaluations that it still owes, or for a block event to come.
-template <typename Waiter>
-inline void waitOn(talos_rt_context *context, Waiter &waiter,
-                   talos_rt_computed_wait_record_v1 &wait) {
+// What woke `waiter` is forgotten, and the next change wakes it again.
+template <typename Waiter> inline void forgetWake(Waiter &waiter) {
   waiter.signalTriggered = false;
   if (waiter.signalLatch) {
     waiter.signalLatch->triggered = false;
     waiter.signalLatch->affected = false;
     waiter.signalLatch->armed = true;
   }
+}
+
+// `waiter`, which no clause of `wait` has resumed, waits on: for changes, for
+// the evaluations that it still owes, or for a block event to come.
+template <typename Waiter>
+inline void waitOn(talos_rt_context *context, Waiter &waiter,
+                   talos_rt_computed_wait_record_v1 &wait) {
+  forgetWake(waiter);
   if (computedWaitOwesEvaluation(wait))
     wakeToEvaluate(context, waiter, wait);
   else if (computedWaitAwaitsBlockEvent(wait))

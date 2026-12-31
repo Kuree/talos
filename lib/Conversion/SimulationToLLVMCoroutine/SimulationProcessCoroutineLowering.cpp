@@ -848,14 +848,7 @@ FailureOr<PreparedSuspendableProcess> prepareSuspendableProcess(
       wait.actionFlags = getRuntimeResumeActionFlags(op);
       if (wait.actionFlags == UINT32_MAX)
         valid = false;
-      wait.flags = 0;
-      if (schedule::has<schedule::metadata::topLevelWildcardWait>(op) ||
-          schedule::has<schedule::metadata::proceduralEventWait>(op))
-        wait.flags = TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF;
-      if (schedule::has<schedule::metadata::ownUpdatesIgnoredWait>(op))
-        wait.flags |= TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES;
-      if (schedule::has<schedule::Field::ConditionWait>(op))
-        wait.flags |= TALOS_RT_WAIT_CONDITION;
+      wait.flags = getRuntimeSignalWaitFlags(op);
     });
     if (!valid || !llvm::all_of(seen, [](bool value) { return value; }))
       tableProcess.reset();

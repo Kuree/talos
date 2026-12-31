@@ -896,6 +896,7 @@ inline VPIState *currentState() {
 class ApplicationCallback {
 public:
   explicit ApplicationCallback(VPIState *state) : state(state) {
+    ++state->context->hiddenChanges;
     state->applicationCallbacks.store(
         state->applicationCallbacks.load(std::memory_order_relaxed) + 1,
         std::memory_order_release);

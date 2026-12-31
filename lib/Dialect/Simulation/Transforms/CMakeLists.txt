@@ -14,6 +14,7 @@ add_mlir_dialect_library(TalosSimulationTransforms
   ExpandManagedSelects.cpp
   InsertGCPolls.cpp
   MarkContributionMirrors.cpp
+  MarkStateOnlyWaits.cpp
   PrivateArgumentCopies.cpp
   PruneAssignedContainers.cpp
   PruneOwnUpdateWaits.cpp

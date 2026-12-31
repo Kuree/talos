@@ -426,6 +426,7 @@ talos_rt_status endReadyBitsUnlocked(talos_rt_context *context) {
   // two sides cannot take turns in it without end, and without a VPI client its
   // bodies need not ask for assignments in the queue.
   context->runtimeStepTime = context->schedulerTime;
+  context->runtimeAloneTime = context->schedulerTime;
   // Generated code captures nothing more in this step. What it has captured
   // comes before what the runtime assigns from here on (4.6(b), 10.4.2), so it
   // goes to the runtime's queue, whatever kind of plan this is.
@@ -1837,9 +1838,16 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
       return TALOS_RT_INVALID_LIFECYCLE;
     if (context->activeNativeProcess)
       return TALOS_RT_INVALID_LIFECYCLE;
-    if (talos_rt_status status = noteProcessRunUnlocked(context, scheduled);
+    bool asleep = false;
+    if (talos_rt_status status =
+            noteProcessRunUnlocked(context, scheduled, asleep);
         status != TALOS_RT_OK)
       return status;
+    if (asleep) {
+      talos_rt_sleep_on_unlocked(context, scheduled);
+      ++context->schedulerSlotProgress;
+      return TALOS_RT_OK;
+    }
     if (context->signalDiagnosticsEnabled && actorSlot < 64)
       ++context->signalDiagnostics.aotActorExecutions[actorSlot];
     checkpointHandoff = context->nativeScheduleCheckpointActorSlot == actorSlot;
@@ -4266,6 +4274,13 @@ talos_rt_v1_scheduler_execute_aot_actor(talos_rt_context *context,
   if (status == TALOS_RT_OK && context->vpiState &&
       context->schedulerFinishRequested.load(std::memory_order_relaxed))
     return TALOS_RT_TIER_UNAVAILABLE;
+  // The coordinator and this process can take turns without end, and then only
+  // the runtime can settle them (SlotConvergence.h).
+  if (status == TALOS_RT_OK && countsSlotRuns(context)) {
+    ContextMutexLock lock(context);
+    if (talos_rt_takes_slot_unlocked(context))
+      return TALOS_RT_TIER_UNAVAILABLE;
+  }
   return status;
 }
 
@@ -4339,8 +4354,7 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_execute_read_guarded_actor(
         context->schedulerTime < context->nativePeriodicRuntimeDeadline)
         [[likely]] {
       context->schedulerPreponedTime = context->schedulerTime;
-      context->schedulerSlotProgress = 0;
-      context->schedulerSlotWatch = context->schedulerSlotWatchStart;
+      restartSlotSteps(context);
     } else {
       talos_rt_status entered = enterSchedulerTimeSlotUnlocked(context);
       if (entered != TALOS_RT_OK)

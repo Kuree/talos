@@ -108,6 +108,31 @@ def TalosSimMarkContributionMirrorsPass
   let dependentDialects = ["talos::sim::TalosSimulationDialect"];
 }
 
+def TalosSimMarkStateOnlyWaitsPass
+    : Pass<"talos-sim-mark-state-only-waits", "talos::sim::SimDesignOp"> {
+  let summary = "Mark the waits of processes that change only variables";
+  let description = [{
+    Marks the implicit wait of a combinational process (always_comb,
+    always_latch, a whole always @*, a continuous assignment or a port), and the
+    only wait of an initial procedure that reaches it once, with
+    `schedule.state_only_wait` if the run from there to the next wait, with all
+    that it calls, changes nothing but variables and nets that hold bits, and
+    does the same each time that it begins with the same state. The runtime
+    notes output, new processes and triggered events itself, so these are
+    allowed. A write to an object, a container or a string variable, a random
+    draw, foreign code, a virtual call and every operation that the pass does
+    not know leave the wait unmarked, and so does a value that the process
+    carries over the wait.
+
+    In a time step that does not end, the runtime leaves out a run from a marked
+    wait that would change nothing (IEEE 1800-2023 4.7, 9.4.2). Run after the
+    last pass that fuses processes or changes what one does, and before bytecode
+    encoding, which records the mark.
+  }];
+  let statistics = [Statistic<"numWaits", "waits", "Waits marked">];
+  let dependentDialects = ["talos::sim::TalosSimulationDialect"];
+}
+
 def TalosSimInsertGCPollsPass
     : Pass<"talos-sim-insert-gc-polls", "mlir::ModuleOp"> {
   let summary = "Place managed-heap collection polls for polled collection";

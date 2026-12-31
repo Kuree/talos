@@ -55,7 +55,7 @@
 // ROUNDS-NEXT: %[[GO:.*]] = llvm.icmp "sgt" %[[MORE]], %[[ZERO]]
 // ROUNDS-NEXT: llvm.cond_br %[[GO]], ^[[NEXT]], ^{{bb[0-9]+}}(%[[STATUS]] : i32)
 // ROUNDS-NEXT: ^[[NEXT]]:
-// ROUNDS: %[[START:.*]] = llvm.mlir.constant(1000000 : i64)
+// ROUNDS: %[[START:.*]] = llvm.mlir.constant(1024 : i64)
 // ROUNDS-NEXT: llvm.store %[[START]], %[[LEFT]]
 // ROUNDS-NEXT: llvm.br ^[[DISPATCH]]
 

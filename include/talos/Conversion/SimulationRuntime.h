@@ -8,7 +8,10 @@
 #define TALOS_CONVERSION_SIMULATIONRUNTIME_H
 
 #include "talos/Dialect/Schedule/EvalRoles.h"
+#include "talos/Dialect/Schedule/ScheduleFields.h"
+#include "talos/Dialect/Schedule/ScheduleMetadata.h"
 #include "talos/Dialect/Simulation/SimulationAttrs.h"
+#include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationTypes.h"
 #include "talos/Runtime/Runtime.h"
 
@@ -66,6 +69,26 @@ inline uint32_t getRuntimeEventRegion(sim::EventRegion region) {
   default:
     return std::numeric_limits<uint32_t>::max();
   }
+}
+
+/// The flags of the wait record of a signal wait.
+inline uint32_t getRuntimeSignalWaitFlags(mlir::Operation *operation) {
+  namespace metadata = schedule::metadata;
+  uint32_t flags = TALOS_RT_WAIT_FLAGS_NONE;
+  if (schedule::has<metadata::ownUpdatesIgnoredWait>(operation))
+    flags |= TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES;
+  // An event control has completed before its controlled body runs (9.4.2).
+  // Repeating the enclosing always procedure does not keep that wait armed.
+  if (schedule::has<metadata::topLevelWildcardWait>(operation) ||
+      schedule::has<metadata::proceduralEventWait>(operation))
+    flags |= TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF;
+  if (schedule::has<metadata::stateOnlyWait>(operation))
+    flags |= TALOS_RT_WAIT_STATE_ONLY;
+  if (schedule::has<schedule::Field::ConditionWait>(operation))
+    flags |= TALOS_RT_WAIT_CONDITION;
+  if (sim::has<sim::metadata::ReportsManagedReads>(operation))
+    flags |= TALOS_RT_WAIT_TAKE_READS;
+  return flags;
 }
 
 inline uint32_t getRuntimeResumeActionFlags(mlir::Operation *operation) {

@@ -4149,9 +4149,11 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_direct_fragment_enter(
        scheduled.suspendKind != TALOS_RT_SUSPEND_EDGE &&
        scheduled.suspendKind != TALOS_RT_SUSPEND_OBSERVER))
     return TALOS_RT_INVALID_LIFECYCLE;
-  if (talos_rt_status status = noteProcessRunUnlocked(context, scheduled);
-      status != TALOS_RT_OK)
-    return status;
+  if (countsSlotRuns(context))
+    if (talos_rt_status status =
+            talos_rt_count_process_run_unlocked(context, scheduled);
+        status != TALOS_RT_OK)
+      return status;
   // The generated ready bit selected this activation and was consumed before
   // entering the wrapper. Keep the runtime occurrence bit clear while the
   // body runs so a transition published by the body can represent a distinct
@@ -5350,8 +5352,7 @@ enterSchedulerTimeSlotUnlocked(talos_rt_context *context,
     }
   }
   context->schedulerPreponedTime = context->schedulerTime;
-  context->schedulerSlotProgress = 0;
-  context->schedulerSlotWatch = context->schedulerSlotWatchStart;
+  restartSlotSteps(context);
   // A time step without an NBA region leaves its order behind.
   if (context->nbaOrderUsed) [[unlikely]] {
     endOrderedNBAsUnlocked(context);
@@ -6465,8 +6466,7 @@ extern "C" uint32_t talos_rt_v1_periodic_quiet_end(talos_rt_context *context) {
       !generatedActivePending(context))
     context->nativeScheduleClockIngressPending = false;
   context->schedulerPreponedTime = context->schedulerTime;
-  context->schedulerSlotProgress = 0;
-  context->schedulerSlotWatch = context->schedulerSlotWatchStart;
+  restartSlotSteps(context);
   if (context->checkQuietEdges && !checkQuietEdge(context)) {
     std::fprintf(stderr, "talos: runtime work after quiet edge at %llu\n",
                  static_cast<unsigned long long>(context->schedulerTime));
@@ -10380,10 +10380,17 @@ static talos_rt_status executeSelectedDescriptor(
     const Readmit &readmitNativeCandidate) {
   if (context->nativeScheduleForcedSlot != UINT32_MAX)
     context->nativeScheduleForcedExecuted = true;
+  bool asleep = false;
   if (talos_rt_status status = noteProcessRunUnlocked(
-          context, context->scheduledProcesses[selectedIndex]);
+          context, context->scheduledProcesses[selectedIndex], asleep);
       status != TALOS_RT_OK)
     return status;
+  if (asleep) {
+    ScheduledProcess &sleeper = context->scheduledProcesses[selectedIndex];
+    talos_rt_sleep_on_unlocked(context, sleeper);
+    readmitNativeCandidate(sleeper, selectedIndex, wasCached);
+    return recordSlotProgress(context);
+  }
   bool killedWaiting = false;
   if (selectedResuming && owesComputedWaitEvaluation(context, selectedIndex)) {
     bool waits = false;

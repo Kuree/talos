@@ -25,7 +25,8 @@ def ActivePreemptionRearm : ScheduleField<"ActivePreemptionRearm", "schedule.act
     "::mlir::UnitAttr">;
 // The private storage and scheduler cohort query of the filter that ends
 // an exchange of defaults between two blocks. Only the source process compares
-// cohorts (materializeRearmInterleavings).
+// cohorts (materializeRearmInterleavings). On a wait: the last value that it
+// carries to the next run is the countdown of the filter.
 def ExchangeState : ScheduleField<"ExchangeState", "schedule.exchange_state",
     "::mlir::UnitAttr">;
 // One of them: the activations until the filter compares, with the ID of the
@@ -402,6 +403,10 @@ def ThreeTierSchedule : ScheduleField<"ThreeTierSchedule", "schedule.three_tier_
 // An implicit wait of always_comb or always_latch: the nonblocking updates that
 // the process makes to managed storage do not wake it.
 def OwnUpdatesIgnoredWait : ScheduleField<"OwnUpdatesIgnoredWait", "schedule.own_updates_ignored_wait",
+    "::mlir::UnitAttr">;
+// A wait from which the run of its process to the next wait changes nothing but
+// variables and nets that hold bits (talos-sim-mark-state-only-waits).
+def StateOnlyWait : ScheduleField<"StateOnlyWait", "schedule.state_only_wait",
     "::mlir::UnitAttr">;
 def TopLevelWildcardWait : ScheduleField<"TopLevelWildcardWait", "schedule.top_level_wildcard_wait",
     "::mlir::UnitAttr">;

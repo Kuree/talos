@@ -64,6 +64,9 @@ inline constexpr auto staticSpecialization =
     ::talos::schedule::Field::StaticSpecialization;
 inline constexpr auto staticSuperstep =
     ::talos::schedule::Field::StaticSuperstep;
+/// Marks a wait from which the run of its process changes nothing but variables
+/// and nets that hold bits (talos-sim-mark-state-only-waits).
+inline constexpr auto stateOnlyWait = ::talos::schedule::Field::StateOnlyWait;
 /// Marks the outer implicit wait of an `always @*` process.
 inline constexpr auto topLevelWildcardWait =
     ::talos::schedule::Field::TopLevelWildcardWait;
@@ -201,6 +204,7 @@ inline bool requiresOperationScope(Field field) {
   case Field::StaticSpecialization:
   case Field::StaticSuperstep:
   case Field::ThreeTierSchedule:
+  case Field::StateOnlyWait:
   case Field::TopLevelWildcardWait:
   case Field::ProceduralEventWait:
   case Field::OwnUpdatesIgnoredWait:

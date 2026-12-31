@@ -231,11 +231,13 @@ bool evaluateObserver(talos_rt_context *context, uint64_t taskID,
       findObserverDescriptor(context->execution, binding.code_unit_id);
   if (!descriptor)
     return false;
-  // Not in a run of the waiter itself, which its caller has counted.
-  if (!outKilled && (descriptor->flags & TALOS_RT_OBSERVER_READS_ONLY) == 0 &&
-      talos_rt_count_evaluation_unlocked(context, task->slotRuns) !=
-          TALOS_RT_OK)
-    return false;
+  if ((descriptor->flags & TALOS_RT_OBSERVER_READS_ONLY) == 0) {
+    ++context->hiddenChanges;
+    // Not in a run of the waiter itself, which its caller has counted.
+    if (!outKilled && talos_rt_count_evaluation_unlocked(
+                          context, task->slotRuns) != TALOS_RT_OK)
+      return false;
+  }
   uint32_t limbs =
       static_cast<uint32_t>((uint64_t{descriptor->result_width} + 63) / 64);
   value.assign(limbs, 0);

@@ -1,5 +1,6 @@
 // RUN: talos -O3 --dump-ir-after=materialize-native-processes --dump-ir-path=%t.mlir %s
 // RUN: FileCheck %s --check-prefix=LOOP < %t.mlir
+// RUN: FileCheck %s --check-prefix=ASK < %t.mlir
 // RUN: talos -O3 %s -o %t && %t | FileCheck %s
 // RUN: talos -O0 %s -o %t.low && %t.low | FileCheck %s
 
@@ -10,6 +11,11 @@
 // LOOP: llvm.mlir.global internal @__talos_eval_settle_exchanges_v1_copies()
 // LOOP: llvm.func internal @__talos_eval_settle_exchanges_v1(
 // LOOP: schedule.state.load {{.*}} : vector<8xi64>
+// The runtime is asked after each call, since it can settle other cycles.
+// ASK: llvm.call @__talos_eval_settle_exchanges_v1(
+// ASK: cf.cond_br %{{.*}}, ^[[ASK:bb[0-9]+]], ^
+// ASK: ^[[ASK]]:
+// ASK-NEXT: llvm.call @talos_rt_v1_scheduler_count_generated_runs(
 // CHECK: 8 8
 // CHECK: 17 17
 module top;

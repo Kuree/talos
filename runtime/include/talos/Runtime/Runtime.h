@@ -2481,6 +2481,10 @@ enum {
   // nonblocking assignments of the waiting process make to the managed
   // storage it watches (IEEE 1800-2023 9.2.2.2.1).
   TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES = UINT32_C(1) << 7,
+  // The implicit wait of a combinational process. Its run to the next wait
+  // changes nothing but variables and nets that hold bits, and does the same
+  // each time that it begins with the same state (SlotConvergence.h).
+  TALOS_RT_WAIT_STATE_ONLY = UINT32_C(1) << 8,
   // The compiler paired this direct or computed wait with READS_BEGIN.
   TALOS_RT_WAIT_TAKE_READS = UINT32_C(1) << 9
 };

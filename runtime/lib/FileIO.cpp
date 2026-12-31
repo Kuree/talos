@@ -601,6 +601,7 @@ talos_rt_status writeUnlocked(talos_rt_context *context, uint32_t descriptor,
                               uint64_t *outWritten) {
   if (!validBytes(data, size) || size > std::numeric_limits<size_t>::max())
     return TALOS_RT_INVALID_ARGUMENT;
+  ++context->hiddenChanges;
   Outputs outputs;
   if (!getOutputsUnlocked(context, descriptor, outputs)) {
     setLastErrorUnlocked(context, "invalid output descriptor");

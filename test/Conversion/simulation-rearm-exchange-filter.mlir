@@ -32,6 +32,10 @@
 // CHECK: ^[[COMPARE]]:
 // CHECK: cf.cond_br %{{.*}}, ^[[SAME:bb[0-9]+]], ^{{bb[0-9]+}}
 // CHECK: ^[[SAME]]:
+// The count stops, so that the state of the design can repeat.
+// CHECK: %[[MOST:.*]] = arith.constant 5 : i32
+// CHECK: %[[COUNT:.*]] = arith.minui %{{.*}}, %[[MOST]] : i32
+// CHECK: simulation.ref.store %[[COUNT]]
 // CHECK: cf.cond_br %{{.*}}, ^[[CHECK:bb[0-9]+]], ^[[BODY]]
 // CHECK: ^[[CHECK]]:
 // CHECK: simulation.scheduler.cohort

@@ -957,20 +957,24 @@ materializeNativeEvalDispatch(ModuleOp module,
   };
   // Every loop of the coordinator passes `dispatch`, and time does not advance
   // while it runs: owners that keep waking each other would hold it here
-  // forever (IEEE 1800-2023 4.5). From this many rounds on the runtime counts
-  // them against --converge-limit, and says when it wants to be asked again.
+  // forever (IEEE 1800-2023 4.5). After some rounds, more for a design with
+  // many owners, the runtime is asked: it counts them against --converge-limit,
+  // takes the time step over if it can settle it, and says when it wants to be
+  // asked again.
   //
-  // always_comb blocks can exchange default values that way. After some rounds
-  // in one time step a function of its own settles such cycles; a global counts
-  // how often it was called in the time step.
-  constexpr int64_t uncountedRounds = 1'000'000, roundsToSettle = 1024;
+  // always_comb blocks can exchange default values that way. A function of its
+  // own first settles the cycles that are known here. A global counts how often
+  // it was called in the time step: about as often as the runtime is asked
+  // before it counts.
+  constexpr int64_t firstRounds = 1024, mostSettleCalls = 1200;
   constexpr StringLiteral settleName = "__talos_eval_settle_exchanges_v1";
   const bool settles = !plan.exchangeCycles.empty();
   Value rounds = entryAlloca(builder, location, i64, 1, 8);
   LLVM::StoreOp::create(
       builder, location,
       llvmConstant(builder, location, i64,
-                   settles ? roundsToSettle : uncountedRounds),
+                   settles ? firstRounds
+                           : std::max<int64_t>(firstRounds, 8 * ownerCount)),
       rounds, 8);
   cf::BranchOp::create(builder, location, dispatch);
   builder.setInsertionPointToStart(dispatch);
@@ -1018,8 +1022,7 @@ materializeNativeEvalDispatch(ModuleOp module,
       Value sameTime = arith::CmpIOp::create(
           builder, location, arith::CmpIPredicate::eq, now, time);
       Value calls = LLVM::LoadOp::create(builder, location, i64, callsLeft, 8);
-      Value all = llvmConstant(builder, location, i64,
-                               uncountedRounds / roundsToSettle);
+      Value all = llvmConstant(builder, location, i64, mostSettleCalls);
       calls = arith::SelectOp::create(builder, location, sameTime, calls, all);
       Value ended = arith::CmpIOp::create(
           builder, location, arith::CmpIPredicate::eq, calls, zero);
@@ -1028,9 +1031,6 @@ materializeNativeEvalDispatch(ModuleOp module,
       builder.setInsertionPointToStart(settle);
       calls = arith::SubIOp::create(builder, location, calls, one);
       LLVM::StoreOp::create(builder, location, calls, callsLeft, 8);
-      LLVM::StoreOp::create(
-          builder, location,
-          llvmConstant(builder, location, i64, roundsToSettle), rounds, 8);
       // The status, and in bit 32 whether an owner ran its four-state body.
       Value result =
           LLVM::CallOp::create(builder, location, TypeRange{i64},
@@ -1053,8 +1053,8 @@ materializeNativeEvalDispatch(ModuleOp module,
       Value ok = arith::CmpIOp::create(
           builder, location, arith::CmpIPredicate::eq, status,
           llvmConstant(builder, location, i32, TALOS_RT_OK));
-      cf::CondBranchOp::create(builder, location, ok, next, ValueRange{}, notOK,
-                               ValueRange{});
+      cf::CondBranchOp::create(builder, location, ok, limit, ValueRange{},
+                               notOK, ValueRange{});
       builder.setInsertionPointToStart(notOK);
       Value stop = arith::CmpIOp::create(
           builder, location, arith::CmpIPredicate::eq, status,

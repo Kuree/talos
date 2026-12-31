@@ -6054,6 +6054,7 @@ static bool insertExchangeFilter(sim::SimDesignOp design,
     toWait.getDestOperandsMutable().append(remaining);
     Value saved = rearm->addArgument(i32, loc);
     cast<BranchOpInterface>(wait).getSuccessorOperands(0).append(saved);
+    schedule::set<schedule::Field::ExchangeState>(wait, builder.getUnitAttr());
     left = count->addArgument(i32, loc);
     arguments.push_back(left);
   }
@@ -6110,9 +6111,13 @@ static bool insertExchangeFilter(sim::SimDesignOp design,
 
   // Avoid enabling cohort tracking for an isolated pulse. Start with
   // two consecutive equal samples, and record the cohort on the third.
+  // The count stops above the limit: the runtime settles the rest of the
+  // exchange only once no variable changes any more (SlotConvergence.h).
   builder.setInsertionPointToEnd(same);
   one = constant(1);
   Value more = arith::AddIOp::create(builder, loc, runs, one);
+  Value most = constant(repeats + 1);
+  more = arith::MinUIOp::create(builder, loc, more, most);
   store(repeated, more);
   setCountdown(one);
   Value repeatedPulse =

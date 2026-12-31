@@ -1,6 +1,7 @@
 //===- BytecodeSuspensionEncoding.cpp - Suspension instruction selection -===//
 
 #include "BytecodeEncoder.h"
+#include "talos/Conversion/SimulationRuntime.h"
 #include "talos/Dialect/Schedule/ScheduleEnums.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleMetadata.h"
@@ -8,25 +9,6 @@
 using namespace mlir;
 
 namespace talos::bytecode {
-
-static uint32_t directSignalWaitFlags(Operation *operation) {
-  bool suppressActiveSelf =
-      ::talos::schedule::has<schedule::metadata::topLevelWildcardWait>(
-          operation) ||
-      ::talos::schedule::has<schedule::metadata::proceduralEventWait>(
-          operation);
-  uint32_t flags = suppressActiveSelf ? TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF
-                                      : TALOS_RT_WAIT_FLAGS_NONE;
-  if (::talos::schedule::has<schedule::metadata::ownUpdatesIgnoredWait>(
-          operation))
-    flags |= TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES;
-  if (::talos::schedule::has<::talos::schedule::Field::ConditionWait>(
-          operation))
-    flags |= TALOS_RT_WAIT_CONDITION;
-  if (sim::has<sim::metadata::ReportsManagedReads>(operation))
-    flags |= TALOS_RT_WAIT_TAKE_READS;
-  return flags;
-}
 
 std::optional<LogicalResult>
 Encoder::encodeSuspensionOperation(FunctionPlan &plan, Operation *operation) {
@@ -117,16 +99,17 @@ Encoder::encodeSuspensionOperation(FunctionPlan &plan, Operation *operation) {
                       TALOS_RT_WAIT_FLAGS_NONE, {}, {}, suspend.getDelay());
   if (auto suspend = dyn_cast<sim::SimSuspendChangeOp>(operation)) {
     uint32_t edge = TALOS_RT_WAIT_EDGE_CHANGE;
-    return encodeWait(
-        plan, suspend.getOperation(), suspend.getContinuationOperands(),
-        TALOS_RT_SUSPEND_CHANGE, directSignalWaitFlags(suspend.getOperation()),
-        ArrayRef<uint32_t>(&edge, 1), {suspend.getWatched()});
+    return encodeWait(plan, suspend.getOperation(),
+                      suspend.getContinuationOperands(),
+                      TALOS_RT_SUSPEND_CHANGE,
+                      getRuntimeSignalWaitFlags(suspend.getOperation()),
+                      ArrayRef<uint32_t>(&edge, 1), {suspend.getWatched()});
   }
   if (auto suspend = dyn_cast<sim::SimSuspendEdgeOp>(operation)) {
     uint32_t edge = static_cast<uint32_t>(suspend.getEdge());
     return encodeWait(plan, suspend.getOperation(),
                       suspend.getContinuationOperands(), TALOS_RT_SUSPEND_EDGE,
-                      directSignalWaitFlags(suspend.getOperation()),
+                      getRuntimeSignalWaitFlags(suspend.getOperation()),
                       ArrayRef<uint32_t>(&edge, 1), {suspend.getWatched()});
   }
   if (auto suspend = dyn_cast<sim::SimSuspendEdgeIffOp>(operation)) {
@@ -136,7 +119,7 @@ Encoder::encodeSuspensionOperation(FunctionPlan &plan, Operation *operation) {
     return encodeWait(plan, suspend.getOperation(),
                       suspend.getContinuationOperands(), TALOS_RT_SUSPEND_EDGE,
                       TALOS_RT_WAIT_EDGE_IFF |
-                          directSignalWaitFlags(suspend.getOperation()),
+                          getRuntimeSignalWaitFlags(suspend.getOperation()),
                       edges, watched);
   }
   if (auto suspend = dyn_cast<sim::SimSuspendAnyOp>(operation)) {
@@ -146,7 +129,7 @@ Encoder::encodeSuspensionOperation(FunctionPlan &plan, Operation *operation) {
     SmallVector<Value> watched(suspend.getWatched());
     return encodeWait(plan, suspend.getOperation(),
                       suspend.getContinuationOperands(), TALOS_RT_SUSPEND_EDGE,
-                      directSignalWaitFlags(suspend.getOperation()), edges,
+                      getRuntimeSignalWaitFlags(suspend.getOperation()), edges,
                       watched);
   }
   if (auto suspend = dyn_cast<sim::SimSuspendClockSetOp>(operation)) {

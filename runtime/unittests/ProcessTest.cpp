@@ -31177,12 +31177,144 @@ TEST(Scheduler, SlotThatDoesNotConvergeIsAnError) {
   }
 }
 
+enum class PairForm {
+  Settles,
+  HiddenRead,
+  NotedChange,
+  ExplicitWait,
+  NewValues,
+  ZeroDelay
+};
+
+struct ExchangePair {
+  PairForm form;
+  uint8_t *state;
+  uint64_t runs[2];
+  // An object that process 2 changes and process 1 reads.
+  unsigned hidden;
+  unsigned seen;
+} exchangePair;
+
+constexpr unsigned exchangePulses = 2000;
+
+uint64_t exchangeSignal(uint32_t id) {
+  return talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_STATIC, id, 0);
+}
+
+// Process 1 and 2 are `x = 0; x = 5; read y` and the same with x and y
+// exchanged. With NewValues they are `x = 0; x = y + 1` and the reverse.
+// Process 2 waits for an explicit event with ExplicitWait and HiddenRead, where
+// it also changes the object. With NotedChange it does so from a marked wait,
+// and the runtime notes it. With ZeroDelay it is
+// `repeat (2000) begin y = 0; y = 5; #0; end`.
+talos_rt_status exchangeExecute(talos_rt_process_instance_v1 *instance) {
+  instance->native_handle = instance;
+  const uint32_t own = static_cast<uint32_t>(instance->descriptor->handle.id);
+  const PairForm form = exchangePair.form;
+  const uint64_t runs = ++exchangePair.runs[own - 1];
+  const bool ends = form == PairForm::HiddenRead || form == PairForm::ZeroDelay;
+  if (own == 2 && ends && runs > exchangePulses) {
+    *instance->action = {
+        TALOS_RT_FRAGMENT_TERMINATE, TALOS_RT_SUSPEND_NONE, 0, 0, 0, 0};
+    return TALOS_RT_OK;
+  }
+  if (own == 1)
+    exchangePair.seen = exchangePair.hidden;
+  else if (form == PairForm::HiddenRead)
+    ++exchangePair.hidden;
+  else if (form == PairForm::NotedChange && runs <= exchangePulses) {
+    ++exchangePair.hidden;
+    ++instance->context->hiddenChanges;
+  }
+  const uint8_t last =
+      form == PairForm::NewValues
+          ? static_cast<uint8_t>(exchangePair.state[8 * (2 - own)] + 1)
+          : 5;
+  for (uint8_t value : {uint8_t{0}, last}) {
+    exchangePair.state[8 * (own - 1)] = value;
+    talos_rt_v1_scheduler_signal(instance->context, exchangeSignal(own), 8,
+                                 TALOS_RT_SIGNAL_CHANGE);
+  }
+  auto *wait = reinterpret_cast<talos_rt_wait_record_v1 *>(instance->frame);
+  if (own == 2 && form == PairForm::ZeroDelay) {
+    *wait = {TALOS_RT_VERSION, TALOS_RT_SUSPEND_DELAY, 0, 0, 0, 0};
+  } else {
+    const bool isExplicit = own == 2 && (form == PairForm::HiddenRead ||
+                                         form == PairForm::ExplicitWait);
+    *wait = {TALOS_RT_VERSION,
+             TALOS_RT_SUSPEND_CHANGE,
+             isExplicit ? 0u : TALOS_RT_WAIT_STATE_ONLY,
+             1,
+             0,
+             0};
+    *reinterpret_cast<talos_rt_wait_entry_v1 *>(wait + 1) = {
+        exchangeSignal(3 - own), TALOS_RT_WAIT_EDGE_CHANGE, 8};
+  }
+  *instance->action = {TALOS_RT_FRAGMENT_SUSPEND,         wait->kind, 1,
+                       TALOS_RT_ACTION_FRAME_WAIT_RECORD, 0,          48};
+  return TALOS_RT_OK;
+}
+
+// Two combinational processes that wake each other with values that do not
+// last. In one legal order each of them reaches its wait only when the values
+// of the other are back (IEEE 1800-2023 4.7, 9.4.2), and a long time slot takes
+// that order. A run is left out only if it would change nothing: not if another
+// process may have changed an object that it reads, if a region has passed
+// (4.4.2), or if each run brings a new value. An explicit event control never
+// passes over a change.
+TEST(Scheduler, LongSlotLeavesOutRunsThatChangeNothing) {
+  for (PairForm form :
+       {PairForm::Settles, PairForm::HiddenRead, PairForm::NotedChange,
+        PairForm::ExplicitWait, PairForm::NewValues, PairForm::ZeroDelay}) {
+    SCOPED_TRACE(static_cast<int>(form));
+    talos_rt_execution_descriptor_v1 execution{};
+    execution.version = TALOS_RT_VERSION;
+    execution.state_bit_count = 128;
+    talos_rt_context *context = nullptr;
+    ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+              TALOS_RT_OK);
+    alignas(uint64_t) uint8_t value[16]{}, unknown[16]{};
+    ASSERT_EQ(
+        talos_rt_v1_native_state_bind_shared(context, value, unknown, 128),
+        TALOS_RT_OK);
+    for (uint32_t id : {1u, 2u})
+      ASSERT_EQ(talos_rt_v1_native_state_register_static(context, id,
+                                                         64 * (id - 1), 8),
+                TALOS_RT_OK);
+    const char *arguments[] = {"design", "--converge-limit=50"};
+    ASSERT_EQ(talos_rt_v1_context_configure_argv(context, 2, arguments),
+              TALOS_RT_OK);
+    exchangePair = {form, value, {0, 0}, 0, 0};
+    SchedulerFixture first(1), second(2);
+    for (SchedulerFixture *fixture : {&first, &second}) {
+      fixture->descriptor.native_execute = exchangeExecute;
+      talos_rt_process_instance_v1 *process = makeSchedulerInstance(*fixture);
+      ASSERT_NE(process, nullptr);
+      ASSERT_EQ(talos_rt_v1_scheduler_add(context, process, 0), TALOS_RT_OK);
+    }
+    const bool converges =
+        form != PairForm::ExplicitWait && form != PairForm::NewValues;
+    EXPECT_EQ(talos_rt_v1_scheduler_run(context),
+              converges ? TALOS_RT_OK : TALOS_RT_NOT_CONVERGED);
+    if (form == PairForm::Settles)
+      EXPECT_LT(exchangePair.runs[0], 1000u);
+    else if (converges)
+      EXPECT_GE(exchangePair.runs[0], exchangePulses);
+    if (converges) {
+      EXPECT_EQ(exchangePair.seen, exchangePair.hidden);
+      EXPECT_EQ(value[0], 5);
+      EXPECT_EQ(value[8], 5);
+    }
+    talos_rt_v1_context_destroy(context);
+  }
+}
+
 // The rounds of the generated coordinator are counted in samples. Owners that
 // run in turn each get their own share, also where their number divides that of
 // the rounds: here each stays below the limit. One that runs in every round
 // reaches it. A round without a ready owner only commits and is nobody's run,
 // and samples alone end nothing: an owner that only they meet ran rarely.
-// Without a limit the coordinator is not to ask again.
+// Without a limit the coordinator is not to ask again after those.
 TEST(Scheduler, CoordinatorRoundsAreCountedForTheOwnerThatRuns) {
   talos_rt_context *context = nullptr;
   ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
@@ -31202,6 +31334,14 @@ TEST(Scheduler, CoordinatorRoundsAreCountedForTheOwnerThatRuns) {
   constexpr uint64_t none = UINT64_MAX;
   auto runOwners = [&](auto ownerOf, uint64_t most) {
     int64_t last = 0;
+    // The first million rounds of a slot count for nobody. The runtime only
+    // looks at some of them.
+    ready[0] = ready[1] = 0;
+    for (uint64_t round = 1024; round < 1'000'000;) {
+      const int64_t more = talos_rt_v1_scheduler_count_generated_runs(context);
+      EXPECT_GT(more, 0);
+      round += static_cast<uint64_t>(more);
+    }
     for (uint64_t round = 0; round < most;) {
       const uint64_t owner = ownerOf(round, last);
       ready[0] = ready[1] = 0;

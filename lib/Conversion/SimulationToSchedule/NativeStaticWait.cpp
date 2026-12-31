@@ -21,23 +21,7 @@ uint32_t signalWaitFlags(Operation *operation) {
            schedule::NativeSuspendEdgeIffOp, schedule::NativeSuspendAnyOp>(
           operation))
     return 0;
-  uint32_t flags = 0;
-  if (::talos::schedule::has<schedule::metadata::ownUpdatesIgnoredWait>(
-          operation))
-    flags |= TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES;
-  // An event control has completed before its controlled body runs (9.4.2).
-  // Repeating the enclosing always procedure does not keep that wait armed.
-  if (::talos::schedule::has<schedule::metadata::topLevelWildcardWait>(
-          operation) ||
-      ::talos::schedule::has<schedule::metadata::proceduralEventWait>(
-          operation))
-    flags |= TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF;
-  if (::talos::schedule::has<::talos::schedule::Field::ConditionWait>(
-          operation))
-    flags |= TALOS_RT_WAIT_CONDITION;
-  if (sim::has<sim::metadata::ReportsManagedReads>(operation))
-    flags |= TALOS_RT_WAIT_TAKE_READS;
-  return flags;
+  return getRuntimeSignalWaitFlags(operation);
 }
 
 FailureOr<StaticRuntimeWait> getStaticRuntimeWait(Operation *operation) {
