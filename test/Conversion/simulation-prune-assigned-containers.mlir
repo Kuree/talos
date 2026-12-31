@@ -48,4 +48,29 @@ module {
       simulation.suspend.any %q, %watch edges [0, 0] to ^loop : !simulation.ref<!simulation.queue<i32, 0>>, !simulation.managed_watch
     }
   }
+
+  // The variable takes over an array that nothing else uses (`owned`).
+  // CHECK-LABEL: simulation.design @owned_no_wait
+  // CHECK: %[[NEW:.+]] = simulation.container.create
+  // CHECK-NEXT: simulation.ref.store %[[NEW]] to %arg1
+  simulation.design @owned_no_wait {
+    simulation.scope.decl 0
+    simulation.storage.decl 0 in 0 : !simulation.queue<i32, 0> design hierarchy "top.q"
+    simulation.code_unit.decl 1 in 0 initial hierarchy "top.assign"
+    simulation.func private @assign(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %q: !simulation.ref<!simulation.queue<i32, 0>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
+        <{code_unit_id = 1 : i64, entry_kind = 1 : i32}> {
+      %size = arith.constant 0 : i64
+      %new = simulation.container.create %size <{
+        type_id = 1 : i64, element_kind = #simulation.element_kind<bits>,
+        element_flags = #simulation.element_flags<none>, value_size = 4 : i64,
+        alignment = 4 : i64, bit_width = 32 : i64,
+        trace_offsets = array<i64>, trace_kinds = array<i32>,
+        container_kind = #simulation.container_kind<queue>, bound = -1 : i64
+      }> : (i64) -> !simulation.queue<i32, 0>
+      %old = simulation.ref.load %q : !simulation.ref<!simulation.queue<i32, 0>> -> !simulation.queue<i32, 0>
+      %copy = simulation.container.clone %new, %old <{owned}> : (!simulation.queue<i32, 0>, !simulation.queue<i32, 0>) -> !simulation.queue<i32, 0>
+      simulation.ref.store %copy to %q : !simulation.queue<i32, 0>, !simulation.ref<!simulation.queue<i32, 0>>
+      simulation.return
+    }
+  }
 }

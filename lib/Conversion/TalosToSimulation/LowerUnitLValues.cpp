@@ -2649,16 +2649,21 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
                 isSignedNode(destination.semanticNode));
     if (failed(converted))
       return failure();
-    Value published;
-    if (stored == StoredValue::Owned)
-      published = *converted;
-    else if (Value current = nonblocking || continuousProjection
-                                 ? Value{}
-                                 : loadAssignedContainer(destination, location))
-      // The value that the variable already has is no event (9.4.2).
+    // The value that the variable already has is no event (9.4.2). An array
+    // that holds arrays is not compared.
+    Type element = sim::getContainerElement(destination.type);
+    bool compared = stored == StoredValue::New
+                        ? element && !sim::containsSequentialContainer(element)
+                        : stored == StoredValue::Borrowed;
+    Value current;
+    if (compared && !nonblocking && !continuousProjection)
+      current = loadAssignedContainer(destination, location);
+    Value published = *converted;
+    if (current)
       published = sim::SimContainerCloneOp::create(
-          builder, location, current.getType(), *converted, current);
-    else
+          builder, location, current.getType(), *converted, current,
+          /*owned=*/stored == StoredValue::New);
+    else if (stored == StoredValue::Borrowed)
       published = cloneSequentialValue(*converted, location);
     auto pathDelays = destination.semanticNode
                           ? sim::get<sim::metadata::PropagationDelays>(
@@ -4478,14 +4483,15 @@ UnitLowering::lowerSystemCall(semantic::SVCallExpressionOp op) {
 
 LogicalResult UnitLowering::writeLValue(Operation *destination, Value value,
                                         bool sourceSigned, bool nonblocking,
-                                        Location location, Value delay) {
+                                        Location location, Value delay,
+                                        StoredValue stored) {
   FailureOr<CapturedLValue> captured = captureWriteTarget(destination, location);
   if (failed(captured))
     return failure();
   if (captured->kind == CapturedLValue::Kind::Reference)
     recordWholeContainerWrite(captured->reference, nonblocking);
   return writeCapturedLValue(*captured, value, sourceSigned, nonblocking,
-                             location, delay);
+                             location, delay, stored);
 }
 
 FailureOr<Value> UnitLowering::lowerClockingOutputTarget(
@@ -7862,10 +7868,16 @@ UnitLowering::lowerAssignment(semantic::SVAssignmentExpressionOp op) {
       return writeLValue(destination, *value, false, false, location);
     });
   if (!timed) {
+    // The variable takes over a value that is built here and that no other
+    // part of the statement reads.
+    bool built = isa<semantic::SVExpressionStatementOp>(op->getParentOp()) &&
+                 holdsOwnSequentialContainers(*value, /*holders=*/0);
     LogicalResult written =
         compound
             ? writeCapturedLValue(*captured, *value, false, false, location)
-            : writeLValue(destination, *value, false, nonblocking, location);
+            : writeLValue(destination, *value, false, nonblocking, location,
+                          Value{},
+                          built ? StoredValue::New : StoredValue::Borrowed);
     if (failed(written))
       return failure();
     return *value;

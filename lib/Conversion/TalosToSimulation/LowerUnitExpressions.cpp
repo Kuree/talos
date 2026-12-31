@@ -6058,24 +6058,44 @@ FailureOr<Value> UnitLowering::lowerNewArray(Operation *op) {
   };
   // IEEE 1800-2023 7.5.1: elements the initializer does not provide take the
   // default value of their type, which Table 6-7 makes a new event for each
-  // event an element holds. The runtime fills a new element with null events,
-  // so create them here, past the elements copied from the initializer. The
+  // event an element holds. The runtime image contains null events and
+  // containers. Give each new element its own values after the copy. The
   // created array's own size bounds the loop, which a negative size leaves
   // empty.
-  auto createEvents = [&](Value from) {
-    if (!holdsEvent(array.getElementType()))
+  auto createDefaults = [&](Value from) {
+    bool ownEvents = holdsEvent(array.getElementType());
+    if (!ownEvents && !holdsContainerDefault(array.getElementType()))
       return;
     Value created = sim::SimContainerSizeOp::create(
         builder, location, builder.getI64Type(), result);
+    // Storing an element copies its containers, so that one default does for
+    // all elements without events.
+    Value shared;
+    Block *done = nullptr;
+    if (!ownEvents) {
+      Value any = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::ult, from, created);
+      Block *fill = addBlock();
+      done = addBlock();
+      cf::CondBranchOp::create(builder, location, any, fill, ValueRange{}, done,
+                               ValueRange{});
+      setCurrent(fill);
+      shared = createDefaultValue(builder, location, array.getElementType());
+    }
     forEachIndex(from, created, [&](Value index) {
-      Value element =
-          createDefaultValue(builder, location, array.getElementType());
+      Value element = shared ? shared
+                             : createDefaultValue(builder, location,
+                                                  array.getElementType());
       sim::SimContainerWriteOp::create(builder, location, result, index,
                                        element);
     });
+    if (done) {
+      cf::BranchOp::create(builder, location, done);
+      setCurrent(done);
+    }
   };
   if (children.size() == 1) {
-    createEvents(arith::ConstantOp::create(
+    createDefaults(arith::ConstantOp::create(
         builder, location, builder.getI64Type(), builder.getI64IntegerAttr(0)));
     return result;
   }
@@ -6100,7 +6120,7 @@ FailureOr<Value> UnitLowering::lowerNewArray(Operation *op) {
         builder, location, array.getElementType(), *convertedSource, index);
     sim::SimContainerWriteOp::create(builder, location, result, index, element);
   });
-  createEvents(copySize);
+  createDefaults(copySize);
   return result;
 }
 
@@ -6994,7 +7014,18 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
                                               /*quiet=*/readsSpeculatively);
       if (auto site = sim::get<sim::metadata::AssocReadSite>(op))
         sim::set<sim::metadata::AssocReadSite>(read, site);
-      return read.getResult();
+      Value value = read.getResult();
+      if (!holdsContainerDefault(*resultType))
+        return value;
+      // Keep the read for its missing-key warning (7.8.6). An explicit
+      // associative default takes precedence over the element type's.
+      Value exists = sim::SimAssocExistsOp::create(
+          builder, location, builder.getI1Type(), container, *convertedKey);
+      Value fallback = sim::SimAssocHasDefaultOp::create(
+          builder, location, builder.getI1Type(), container);
+      Value present = arith::OrIOp::create(builder, location, exists, fallback);
+      Value missing = createMissingElement(builder, location, *resultType);
+      return chooseStoredElement(present, value, missing, location);
     }
   }
 

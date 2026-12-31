@@ -11,6 +11,7 @@
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/IR/Dominance.h"
 #include "llvm/ADT/APInt.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/StringMap.h"
@@ -843,6 +844,33 @@ LogicalResult UnitLowering::lowerRepeat(Operation *op) {
   return success();
 }
 
+Value UnitLowering::createDefaultBeforeInitializers(
+    semantic::SVVariableDeclStatementOp declaration, Type type,
+    Location location) {
+  Value initial = sim::SimAggregateDefaultOp::create(builder, location, type);
+  // An initializer of the whole variable replaces every member.
+  if (!sim::has<sim::metadata::AggregateMemberInitializers>(declaration))
+    return initial;
+  llvm::SmallDenseSet<int64_t> initialized;
+  for (Operation *child : getChildren(declaration))
+    if (auto ordinal = sim::get<sim::metadata::InitializeSubelement>(child))
+      initialized.insert(ordinal.getInt());
+  for (unsigned i = 0, count = sim::getAggregateNumElements(type); i != count;
+       ++i) {
+    Type member = sim::getAggregateElementType(type, i);
+    if (initialized.contains(i) ||
+        !(holdsEvent(member) || holdsContainerDefault(member) ||
+          analysis::holdsStringDefault(member)))
+      continue;
+    Value value = createDefaultValue(builder, location, member);
+    if (!value)
+      return {};
+    initial = sim::SimAggregateInsertOp::create(builder, location, type,
+                                                initial, value, i);
+  }
+  return initial;
+}
+
 LogicalResult
 UnitLowering::lowerVariableDeclaration(semantic::SVVariableDeclStatementOp op) {
   Location location = getSemanticLocation(op);
@@ -903,8 +931,16 @@ UnitLowering::lowerVariableDeclaration(semantic::SVVariableDeclStatementOp op) {
     // An uninitialized event denotes a fresh synchronization object each time
     // the automatic declaration executes (IEEE 1800-2023 6.17). Reusing the
     // entry-block default would alias separate loop/block activations.
-    if (children.empty() && holdsEvent(initial.getType()))
-      initial = createDefaultValue(builder, location, initial.getType());
+    // Mutable member defaults likewise belong to each activation.
+    Type localType = initial.getType();
+    if (aggregateMemberInitializers && holdsContainerDefault(localType)) {
+      initial = createDefaultBeforeInitializers(op, localType, location);
+      if (!initial)
+        return failure();
+    } else if ((children.empty() || aggregateMemberInitializers) &&
+               (holdsEvent(localType) || holdsContainerDefault(localType))) {
+      initial = createDefaultValue(builder, location, localType);
+    }
     if (!children.empty() && !aggregateMemberInitializers) {
       FailureOr<Value> lowered = lowerExpression(children.front());
       if (failed(lowered))

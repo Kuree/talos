@@ -201,9 +201,10 @@ static void placeConstant(sim::FrozenConstantAttr constant, unsigned offset,
     value.insertBits(APInt::getAllOnes(width), offset);
     return;
   }
-  // A string is a managed handle: the bits hold the empty string, and the
-  // runtime stores the string itself (see appendStringDefaults).
-  if (isa<sim::StringType>(type))
+  // Class constants are null. Strings and containers need live handles,
+  // which are created separately from this constant image.
+  if (isa<sim::StringType, sim::ClassHandleType, sim::QueueType,
+          sim::DynamicArrayType, sim::AssocArrayType>(type))
     return;
   if (isa<sim::UnpackedArrayType, sim::UnpackedStructType>(type)) {
     for (auto [index, element] :

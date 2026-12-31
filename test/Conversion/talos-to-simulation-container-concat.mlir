@@ -143,5 +143,5 @@ module {
 // CHECK: simulation.container.write %[[QUEUE]]
 // CHECK: cf.br
 // CHECK: simulation.container.write %[[QUEUE]]
-// CHECK: %[[CLONE:.*]] = simulation.container.clone %[[QUEUE]]
-// CHECK: simulation.ref.store %[[CLONE]]
+// CHECK-NOT: simulation.container.clone
+// CHECK: simulation.ref.store %[[QUEUE]]

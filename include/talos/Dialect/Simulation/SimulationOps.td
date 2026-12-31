@@ -2369,8 +2369,11 @@ def SimContainerCloneOp : SimOp<"container.clone", [
     assigned. If it has the value of `input` already and nothing refers to an
     element of it, it is the result: the assignment is then no event
     (IEEE 1800-2023 9.4.2) and outdates no reference (7.10.3).
+    `owned` tells that nothing else uses `input`, so that without `current`
+    it needs no copy.
   }];
-  let arguments = (ins AnyType:$input, Optional<AnyType>:$current);
+  let arguments = (ins AnyType:$input, Optional<AnyType>:$current,
+                        UnitAttr:$owned);
   let results = (outs AnyType:$result);
   let hasVerifier = 1;
 }

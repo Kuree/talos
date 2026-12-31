@@ -169,5 +169,5 @@ module {
 // CHECK: %[[VALUE:.*]] = simulation.container.read %[[SOURCE]]
 // CHECK: simulation.container.write %[[RESULT]]
 // CHECK: cf.br
-// CHECK: %[[CLONE:.*]] = simulation.container.clone %[[RESULT]]
-// CHECK: simulation.ref.store %[[CLONE]]
+// CHECK-NOT: simulation.container.clone
+// CHECK: simulation.ref.store %[[RESULT]]

@@ -851,6 +851,12 @@ bool hasTwoStateBits(::mlir::Type type);
 bool holdsEveryBitState(::mlir::Type type);
 /// Whether a value of `type` holds a named event.
 bool holdsEvent(::mlir::Type type);
+/// Whether the declared defaults in fixed storage require fresh containers.
+bool holdsContainerDefault(::mlir::Type type);
+/// The default of a nonexistent entry has null events (Table 7-1).
+::mlir::Value createMissingElement(::mlir::OpBuilder &builder,
+                                   ::mlir::Location location,
+                                   ::mlir::Type type);
 /// The default initial value of a normalized type (IEEE 1800-2023 Table 6-7):
 /// all-unknown or zero bits, null handles, and a new event for each event the
 /// type holds.

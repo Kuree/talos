@@ -353,10 +353,11 @@ UnitLowering::UnitLowering(sim::SimFuncOp function,
     if (auto local = dyn_cast<sim::LocalBindingAttr>(attr))
       if (local.getVpiLocal())
         vpiLocalDeclarations[local.getPath().getValue()] = local.getVpiLocal();
-  llvm::StringSet<> explicitlyInitializedLocals;
+  llvm::StringMap<semantic::SVVariableDeclStatementOp> initializedLocals;
   function.walk([&](semantic::SVVariableDeclStatementOp declaration) {
     if (!getChildren(declaration).empty())
-      explicitlyInitializedLocals.insert(declaration.getReferencedPath());
+      initializedLocals.try_emplace(declaration.getReferencedPath(),
+                                    declaration);
   });
   // A formal whose binding declines copy-in keeps whatever its shared location
   // already holds. The formal-local binding is seen before the descriptor
@@ -503,13 +504,21 @@ UnitLowering::UnitLowering(sim::SimFuncOp function,
     // declaration never denotes.
     // Automatic declarations allocate their event at the declaration on each
     // block entry. This entry-block value carries only the initial type.
-    Value initial =
-        isa<sim::EventType>(type) &&
-                (explicitlyInitializedLocals.contains(path) ||
-                 (declarationAllocated && !localBinding.getIsReturn()))
-            ? sim::SimEventNullOp::create(builder, function.getLoc(), type)
-                  .getResult()
-            : createDefaultValue(builder, function.getLoc(), type);
+    // The same holds for the containers that a type's members start with.
+    bool replaced = declarationAllocated && !localBinding.getIsReturn();
+    Value initial;
+    if (isa<sim::EventType>(type) &&
+        (initializedLocals.contains(path) || replaced))
+      initial = sim::SimEventNullOp::create(builder, function.getLoc(), type);
+    else if (replaced && holdsContainerDefault(type))
+      initial =
+          sim::SimAggregateDefaultOp::create(builder, function.getLoc(), type);
+    else if (auto declaration = initializedLocals.lookup(path);
+             declaration && holdsContainerDefault(type))
+      initial =
+          createDefaultBeforeInitializers(declaration, type, function.getLoc());
+    else
+      initial = createDefaultValue(builder, function.getLoc(), type);
     if (!initial) {
       function.emitError() << "cannot initialize local binding '" << path
                            << "' of type " << type;
@@ -963,16 +972,14 @@ Value UnitLowering::cloneSequentialValue(Value value, Location location) {
   return sim::cloneSequentialValue(builder, location, value);
 }
 
-/// Whether the queues, dynamic arrays and associative arrays in `value` are
-/// held by `holders` uses of it and nothing else: each was created or cloned
-/// here and since only filled (a container or associative-array write copies
-/// the element it stores), and an aggregate holds each such operand once.
-static bool holdsOwnSequentialContainers(Value value, unsigned holders) {
+bool UnitLowering::holdsOwnSequentialContainers(Value value, unsigned holders) {
   if (!sim::containsSequentialContainer(value.getType()))
     return true;
   unsigned uses = 0;
   for (OpOperand &use : value.getUses()) {
     Operation *user = use.getOwner();
+    if (isa<sim::SimContainerSizeOp>(user))
+      continue;
     bool fills = false;
     if (auto write = dyn_cast<sim::SimContainerWriteOp>(user))
       fills = write.getContainer() == value && write.getValue() != value;
@@ -1253,22 +1260,6 @@ static bool isTypeDefault(Value missing) {
   if (auto strings = missing.getDefiningOp<sim::SimAggregateCreateStringsOp>())
     missing = strings.getInput();
   return missing.getDefiningOp<sim::SimAggregateDefaultOp>() != nullptr;
-}
-
-/// The value of an array element of `type` that does not exist: its default
-/// with null events.
-static Value createMissingElement(OpBuilder &builder, Location location,
-                                  Type type) {
-  if (isa<sim::EventType>(type))
-    return sim::SimEventNullOp::create(builder, location, type);
-  if (sim::isAggregateType(type)) {
-    Value missing = sim::SimAggregateDefaultOp::create(builder, location, type);
-    if (!analysis::holdsStringDefault(type))
-      return missing;
-    return sim::SimAggregateCreateStringsOp::create(builder, location, type,
-                                                    missing);
-  }
-  return createDefaultValue(builder, location, type);
 }
 
 SmallVector<UnitLowering::ReadSelect>
@@ -7156,8 +7147,12 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
              sim::SimChandleNullOp, sim::SimManagedNullOp,
              sim::SimProcessNullOp, sim::SimEventCreateOp,
              sim::SimAggregateCreateEventsOp, sim::SimAggregateCreateStringsOp,
-             sim::SimAggregateInsertOp, sim::SimClassFieldRefOp,
-             sim::SimManagedStoreOp>(op)) {
+             sim::SimAggregateInsertOp, sim::SimAggregateConstructOp,
+             sim::SimContainerCreateOp, sim::SimContainerWriteOp,
+             sim::SimAssocCreateOp, sim::SimAssocWriteOp,
+             sim::SimAssocSetDefaultOp, sim::SimStringLiteralOp,
+             sim::SimPackedUnflattenOp, sim::SimEventNullOp,
+             sim::SimClassFieldRefOp, sim::SimManagedStoreOp>(op)) {
       emitError(location) << "unsupported prepared property initializer op: "
                           << op->getName();
       return failure();

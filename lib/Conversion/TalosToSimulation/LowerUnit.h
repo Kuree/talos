@@ -482,8 +482,10 @@ private:
   /// storage. Assignment copies a borrowed value, including containers nested
   /// in fixed aggregates (IEEE 1800-2023 7.6). A write-back rebuilt from the
   /// destination's own value and already copied parts is owned: storing it
-  /// keeps the identity of the containers it holds.
-  enum class StoredValue { Borrowed, Owned };
+  /// keeps the identity of the containers it holds. A value that is built for
+  /// the assignment and used nowhere else is new: it needs no copy, but it is
+  /// no event if the variable has that value already (9.4.2).
+  enum class StoredValue { Borrowed, Owned, New };
   /// Enqueues a nonblocking update of variable storage. A value holding
   /// managed handles inside a struct or fixed array is enqueued as one update
   /// per member or element.
@@ -529,7 +531,8 @@ private:
   ::mlir::LogicalResult writeLValue(::mlir::Operation *destination,
                                     ::mlir::Value value, bool sourceSigned,
                                     bool nonblocking, ::mlir::Location location,
-                                    ::mlir::Value delay = {});
+                                    ::mlir::Value delay = {},
+                                    StoredValue stored = StoredValue::Borrowed);
   ::mlir::FailureOr<::mlir::Value> lowerUnary(semantic::SVUnaryExpressionOp op);
   ::mlir::FailureOr<::mlir::Value>
   incrementOrDecrement(::mlir::Value oldValue, ::mlir::Type destinationType,
@@ -1136,6 +1139,11 @@ private:
       std::pair<sim::SimFuncOp, ::mlir::SmallVector<::mlir::Value>>>
   outlineAsyncPla(semantic::SVCallExpressionOp call,
                   ::mlir::StringRef synchronousName);
+  /// The default of a variable of `type` whose declaration has initializers,
+  /// without the containers, events and strings that they replace.
+  ::mlir::Value createDefaultBeforeInitializers(
+      semantic::SVVariableDeclStatementOp declaration, ::mlir::Type type,
+      ::mlir::Location location);
   ::mlir::LogicalResult
   lowerVariableDeclaration(semantic::SVVariableDeclStatementOp op);
   ::mlir::LogicalResult lowerTiming(::mlir::Operation *control,
@@ -1628,6 +1636,12 @@ private:
   /// A dynamic array whose one element is a copy of the value.
   ::mlir::FailureOr<::mlir::Value> boxValue(::mlir::Value value,
                                             ::mlir::Location location);
+  /// Whether the queues, dynamic arrays and associative arrays in `value` are
+  /// held by `holders` uses of it and nothing else: each was created or cloned
+  /// here and since only filled (a container or associative-array write copies
+  /// the element it stores), and an aggregate holds each such operand once.
+  static bool holdsOwnSequentialContainers(::mlir::Value value,
+                                           unsigned holders);
   ::mlir::Value copyInitialValue(::mlir::Value value,
                                  ::mlir::Location location);
   ::mlir::Value cloneSequentialValue(::mlir::Value value,

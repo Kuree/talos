@@ -317,6 +317,11 @@ public:
     for (sim::SimContainerCloneOp copy : copies) {
       Operation *load = copy.getCurrent().getDefiningOp();
       copy.getCurrentMutable().clear();
+      // The variable takes over an array that nothing else uses.
+      if (copy.getOwned() && copy.getInput().getType() == copy.getType()) {
+        copy.getResult().replaceAllUsesWith(copy.getInput());
+        copy->erase();
+      }
       if (isa_and_nonnull<sim::SimRefLoadOp, sim::SimManagedLoadOp>(load) &&
           load->use_empty())
         load->erase();

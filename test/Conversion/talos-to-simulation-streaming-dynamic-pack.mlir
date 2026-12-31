@@ -41,8 +41,8 @@
 // CHECK: arith.remui %[[STREAM_WIDTH]],
 // CHECK: arith.cmpi ne
 // CHECK: %[[PACKET:.*]] = simulation.container.create
-// CHECK: %[[PACKET_COPY:.*]] = simulation.container.clone %[[PACKET]]
-// CHECK: simulation.ref.store %[[PACKET_COPY]]
+// CHECK-NOT: simulation.container.clone
+// CHECK: simulation.ref.store %[[PACKET]]
 // A fixed-width stream assigned to a queue takes the same dynamic-target path.
 // CHECK: %[[PAD_STREAM:.*]] = simulation.container.create
 // CHECK-SAME: -> !simulation.queue<!simulation.logic<1>, 0>
@@ -51,8 +51,8 @@
 // CHECK: simulation.container.write %[[PAD_STREAM]],
 // CHECK: %[[PAD_WIDTH:.*]] = simulation.container.size %[[PAD_STREAM]]
 // CHECK: %[[PAD_PACKET:.*]] = simulation.container.create
-// CHECK: %[[PAD_COPY:.*]] = simulation.container.clone %[[PAD_PACKET]]
-// CHECK: simulation.ref.store %[[PAD_COPY]]
+// CHECK-NOT: simulation.container.clone
+// CHECK: simulation.ref.store %[[PAD_PACKET]]
 // CHECK: simulation.container.read %[[PAD_STREAM]]
 // CHECK: simulation.container.write %[[PAD_PACKET]],
 // A one-bit destination reuses the converted bit directly; an equal-width

@@ -994,22 +994,29 @@ void DesignPreparation::materializeNetsAndTimers() {
                               .getInitializer())
                     : sim::FrozenConstantAttr{};
     };
-    // The number of string members that `initializeStrings` stores.
-    std::function<uint64_t(Type)> stringSlots = [&](Type type) -> uint64_t {
-      if (!analysis::holdsStringDefault(type))
+    auto needsManagedDefault = [](Type type) {
+      return analysis::holdsStringDefault(type) || holdsContainerDefault(type);
+    };
+    auto needsStorage = [](sim::FrozenConstantAttr init) {
+      return analysis::holdsString(init) ||
+             sim::containsSequentialContainer(init.getType());
+    };
+    // The number of managed members that `initializeManaged` stores.
+    std::function<uint64_t(Type)> managedSlots = [&](Type type) -> uint64_t {
+      if (!needsManagedDefault(type))
         return 0;
       if (auto array = dyn_cast<sim::UnpackedArrayType>(type))
         return llvm::SaturatingMultiply<uint64_t>(
             sim::getAggregateNumElements(array),
-            stringSlots(array.getElementType()));
+            managedSlots(array.getElementType()));
       uint64_t total = 0;
       for (unsigned index = 0, count = getInitializedMemberCount(type);
            index != count; ++index) {
         sim::FrozenConstantAttr initializer = memberDefault(type, index);
         uint64_t slots =
             !initializer
-                ? stringSlots(sim::getAggregateElementType(type, index))
-                : uint64_t{analysis::holdsString(initializer)};
+                ? managedSlots(sim::getAggregateElementType(type, index))
+                : uint64_t{needsStorage(initializer)};
         total = llvm::SaturatingAdd<uint64_t>(total, slots);
       }
       return total;
@@ -1098,19 +1105,18 @@ void DesignPreparation::materializeNetsAndTimers() {
             indices.pop_back();
           }
         };
-    // IEEE 1800-2023 7.2.2: a string member's declared default is a string,
-    // which a managed handle holds rather than the storage's initial bits.
-    // Store each such member's default into it.
+    // IEEE 1800-2023 7.2.2: a managed member's declared default needs a
+    // live handle in addition to the storage's initial bits.
     std::function<void(Value, Type, SmallVectorImpl<int64_t> &)>
-        initializeStrings = [&](Value storage, Type type,
+        initializeManaged = [&](Value storage, Type type,
                                 SmallVectorImpl<int64_t> &indices) {
-          if (!analysis::holdsStringDefault(type))
+          if (!needsManagedDefault(type))
             return;
           if (auto array = dyn_cast<sim::UnpackedArrayType>(type);
-              array && stringSlots(array) > unrolledSlots) {
+              array && managedSlots(array) > unrolledSlots) {
             forEachElement(storage, array, indices, [&](Value element) {
               SmallVector<int64_t> inner;
-              initializeStrings(element, array.getElementType(), inner);
+              initializeManaged(element, array.getElementType(), inner);
             });
             return;
           }
@@ -1121,13 +1127,13 @@ void DesignPreparation::materializeNetsAndTimers() {
             Type member = sim::getAggregateElementType(type, index);
             sim::FrozenConstantAttr initializer = memberDefault(type, index);
             if (!initializer) {
-              initializeStrings(storage, member, indices);
-            } else if (analysis::holdsString(initializer)) {
+              initializeManaged(storage, member, indices);
+            } else if (needsStorage(initializer)) {
               FailureOr<Value> value =
                   sim::materializeFrozenConstant(rootBuilder, loc, initializer);
               if (failed(value)) {
                 emitError(loc) << "cannot materialize the declared default of "
-                                  "a string member";
+                                  "a managed member";
                 invalid = true;
               } else {
                 Value slot = sim::SimRefSubelementOp::create(
@@ -1148,14 +1154,14 @@ void DesignPreparation::materializeNetsAndTimers() {
           declaration.getLifetime() != sim::Lifetime::Static)
         continue;
       bool events = typeContainsEvent(type);
-      bool strings = analysis::holdsStringDefault(type);
+      bool managed = needsManagedDefault(type);
       // An explicit scalar initializer supplies either an alias or null. It
       // does not create a fresh synchronization object first (6.17), and the
       // marked initializer function runs below before any process is spawned.
       if (isa<sim::EventType>(type) &&
           sim::has<sim::metadata::EventExplicitInitializer>(declaration))
         events = false;
-      if (!events && !strings)
+      if (!events && !managed)
         continue;
       Location location = rootInitializer.getLoc();
       Value storageContext = simContext;
@@ -1164,7 +1170,7 @@ void DesignPreparation::materializeNetsAndTimers() {
       // but every spawn stays in the root initializer's single block. Run
       // them in a helper function that the root initializer calls instead.
       uint64_t slots = llvm::SaturatingAdd<uint64_t>(
-          events ? eventSlots(type) : 0, strings ? stringSlots(type) : 0);
+          events ? eventSlots(type) : 0, managed ? managedSlots(type) : 0);
       sim::SimFuncOp helper;
       if (slots > unrolledSlots) {
         std::string hierarchy =
@@ -1220,8 +1226,8 @@ void DesignPreparation::materializeNetsAndTimers() {
       SmallVector<int64_t> indices;
       if (events)
         initializeEvents(storage, type, indices);
-      if (strings)
-        initializeStrings(storage, type, indices);
+      if (managed)
+        initializeManaged(storage, type, indices);
       if (helper)
         sim::SimReturnOp::create(rootBuilder, location, ValueRange{});
     }

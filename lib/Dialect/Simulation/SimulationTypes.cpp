@@ -179,10 +179,23 @@ FrozenConstantAttr::verify(llvm::function_ref<InFlightDiagnostic()> emitError,
              << "string frozen constant requires a string attribute payload";
     return success();
   }
-  // The only event constant is null, a unit payload.
-  if (isa<EventType>(type)) {
+  if (isa<EventType, ClassHandleType>(type)) {
     if (!isa<UnitAttr>(value))
-      return emitError() << "event frozen constant requires a unit payload";
+      return emitError() << (isa<EventType>(type) ? "event" : "class")
+                         << " frozen constant requires a unit payload";
+    return success();
+  }
+  if (Type element = getContainerElement(type)) {
+    auto items = dyn_cast<ArrayAttr>(value);
+    if (!items)
+      return emitError() << "container constant requires an array payload";
+    auto map = dyn_cast<AssocArrayType>(type);
+    for (auto [index, item] : llvm::enumerate(items)) {
+      bool key = map && index % 2 == 0 && index + 1 < items.size();
+      auto child = dyn_cast<FrozenConstantAttr>(item);
+      if (!child || child.getType() != (key ? map.getKeyType() : element))
+        return emitError() << "container constant item has the wrong type";
+    }
     return success();
   }
   if (isa<FloatType>(type)) {
@@ -342,6 +355,60 @@ FailureOr<Value> materializeFrozenConstant(OpBuilder &builder,
       return failure();
     return SimStringLiteralOp::create(builder, location, type, value)
         .getResult();
+  }
+  if (isa<ClassHandleType>(type))
+    return SimClassNullOp::create(builder, location, type).getResult();
+  if (Type element = getContainerElement(type)) {
+    auto descriptor = getElementDescriptor(element);
+    if (!descriptor)
+      return failure();
+    auto offsets = builder.getDenseI64ArrayAttr(descriptor->traceOffsets);
+    auto kinds = builder.getDenseI32ArrayAttr(descriptor->traceKinds);
+    auto items = cast<ArrayAttr>(constant.getValue());
+    auto materialize = [&](size_t index) {
+      return materializeFrozenConstant(builder, location,
+                                       cast<FrozenConstantAttr>(items[index]));
+    };
+    if (auto map = dyn_cast<AssocArrayType>(type)) {
+      auto key = getAssocKeyLayout(map);
+      if (!key)
+        return failure();
+      Value result = SimAssocCreateOp::create(
+          builder, location, type, descriptor->typeID, descriptor->kind,
+          descriptor->flags, descriptor->valueSize, descriptor->alignment,
+          descriptor->bitWidth, offsets, kinds, key->kind, key->width);
+      for (size_t index = 0; index < items.size(); index += 2) {
+        auto first = materialize(index);
+        if (failed(first))
+          return failure();
+        if (index + 1 == items.size()) {
+          SimAssocSetDefaultOp::create(builder, location, result, *first);
+          break;
+        }
+        auto second = materialize(index + 1);
+        if (failed(second))
+          return failure();
+        SimAssocWriteOp::create(builder, location, result, *first, *second);
+      }
+      return result;
+    }
+    auto queue = dyn_cast<QueueType>(type);
+    Value size = arith::ConstantIntOp::create(builder, location,
+                                              queue ? 0 : items.size(), 64);
+    Value result = SimContainerCreateOp::create(
+        builder, location, type, size, descriptor->typeID, descriptor->kind,
+        descriptor->flags, descriptor->valueSize, descriptor->alignment,
+        descriptor->bitWidth, offsets, kinds,
+        queue ? ContainerKind::Queue : ContainerKind::DynamicArray,
+        queue ? (queue.getBound() ? queue.getBound() : UINT64_MAX) : 0);
+    for (size_t index = 0; index < items.size(); ++index) {
+      auto value = materialize(index);
+      if (failed(value))
+        return failure();
+      Value at = arith::ConstantIntOp::create(builder, location, index, 64);
+      SimContainerWriteOp::create(builder, location, result, at, *value);
+    }
+    return result;
   }
   if (isa<EventType>(type)) {
     if (!isa<UnitAttr>(constant.getValue()))

@@ -13,31 +13,21 @@ namespace talos::frontend {
 
 namespace {
 
-/// Whether a constant of `type` is plain data that a struct type's default can
-/// hold: integral, real, a string, an event (whose only constant is null), or
-/// a fixed unpacked array or unpacked struct of those.
-bool isPlainDataType(const slang::ast::Type &type) {
+/// A class handle constant can only be null. Containers can themselves
+/// hold aggregates with managed members.
+bool supportsMemberDefault(const slang::ast::Type &type) {
   const slang::ast::Type &canonical = type.getCanonicalType();
   if (canonical.isIntegral() || canonical.isFloating() || canonical.isEvent() ||
-      canonical.isString())
+      canonical.isString() || canonical.isClass())
     return true;
-  if (canonical.kind == slang::ast::SymbolKind::FixedSizeUnpackedArrayType)
-    return isPlainDataType(
-        canonical.as<slang::ast::FixedSizeUnpackedArrayType>().elementType);
+  if (canonical.isUnpackedArray())
+    return supportsMemberDefault(*canonical.getArrayElementType());
   if (canonical.kind == slang::ast::SymbolKind::UnpackedStructType)
     return llvm::all_of(canonical.as<slang::ast::UnpackedStructType>().fields,
                         [](const slang::ast::FieldSymbol *field) {
-                          return isPlainDataType(field->getType());
+                          return supportsMemberDefault(field->getType());
                         });
   return false;
-}
-
-/// Whether `value` holds a string in an unpacked aggregate.
-bool holdsNestedString(const slang::ConstantValue &value) {
-  return value.isUnpacked() &&
-         llvm::any_of(value.elements(), [](const slang::ConstantValue &item) {
-           return item.isString() || holdsNestedString(item);
-         });
 }
 
 /// The spelling of a struct member's default: formatDataConstant's, a
@@ -55,13 +45,28 @@ std::string formatMemberDefault(const slang::ConstantValue &value,
     }
     return text + '"';
   }
-  if (!holdsNestedString(value))
+  if (!value.isContainer())
     return formatDataConstant(value, twoState);
   std::string text = "[";
-  for (auto [index, item] : llvm::enumerate(value.elements())) {
-    if (index != 0)
+  auto append = [&](const slang::ConstantValue &item) {
+    if (text.size() > 1)
       text += ',';
     text += formatMemberDefault(item, twoState, /*nested=*/true);
+  };
+  if (value.isMap()) {
+    // Key/value pairs followed by the optional default (odd length).
+    for (const auto &[key, item] : *value.map()) {
+      append(key);
+      append(item);
+    }
+    if (value.map()->defaultValue)
+      append(value.map()->defaultValue);
+  } else if (value.isQueue()) {
+    for (const auto &item : *value.queue())
+      append(item);
+  } else {
+    for (const auto &item : value.elements())
+      append(item);
   }
   return text + ']';
 }
@@ -602,7 +607,7 @@ Type SlangTypeConverter::convert(const slang::ast::Type &sourceType) {
       // arises.
       if (type.kind == SK::UnpackedStructType)
         if (const slang::ast::Expression *initializer = field.getInitializer();
-            initializer && isPlainDataType(field.getType())) {
+            initializer && supportsMemberDefault(field.getType())) {
           slang::ast::EvalContext evalContext(field);
           if (slang::ConstantValue value = initializer->eval(evalContext))
             entries.push_back(NamedAttribute(

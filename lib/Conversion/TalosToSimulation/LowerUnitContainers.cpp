@@ -795,8 +795,19 @@ FailureOr<Value> UnitLowering::lowerArrayMethod(semantic::SVCallExpressionOp op,
       Value one = arith::ConstantIntOp::create(builder, location, 1, 64);
       index = arith::SubIOp::create(builder, location, size, one);
     }
+    Value present;
+    if (holdsContainerDefault(elementType)) {
+      Value size = sim::SimContainerSizeOp::create(
+          builder, location, builder.getI64Type(), *receiver);
+      present = arith::CmpIOp::create(builder, location,
+                                      arith::CmpIPredicate::ult, index, size);
+    }
     Value value = sim::SimQueuePopOp::create(builder, location, elementType,
                                              *receiver, index);
+    if (present) {
+      Value missing = createMissingElement(builder, location, elementType);
+      value = chooseStoredElement(present, value, missing, location);
+    }
     FailureOr<Type> resultType = getNormalizedSemanticType(op);
     FailureOr<Value> result =
         failed(resultType)

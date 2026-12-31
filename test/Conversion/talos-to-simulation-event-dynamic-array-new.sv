@@ -24,4 +24,5 @@ endmodule
 // CHECK-NEXT: %[[EVENT:.*]] = simulation.event.create
 // CHECK-NEXT: simulation.container.write %[[ARRAY]], %[[INDEX]], %[[EVENT]]
 // CHECK: ^[[EXIT]]:
-// CHECK-NEXT: simulation.container.clone %[[ARRAY]]
+// CHECK-NOT: simulation.container.clone
+// CHECK: simulation.container.read %[[ARRAY]]

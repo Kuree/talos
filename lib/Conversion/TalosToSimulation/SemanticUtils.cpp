@@ -3864,10 +3864,9 @@ freezeConstantSpelling(Type normalized, Type source, StringRef spelling,
   freeze = [&](Type normalizedType, Type sourceType,
                StringRef text) -> FailureOr<sim::FrozenConstantAttr> {
     Attribute payload;
-    if (isa<sim::EventType>(normalizedType)) {
-      // IEEE 1800-2023 6.17: the only event constant is null.
+    if (isa<sim::EventType, sim::ClassHandleType>(normalizedType)) {
       if (text.trim() != "null") {
-        emitError(location) << "invalid event constant '" << text << "'";
+        emitError(location) << "invalid handle constant '" << text << "'";
         return failure();
       }
       payload = builder.getUnitAttr();
@@ -3884,6 +3883,36 @@ freezeConstantSpelling(Type normalized, Type source, StringRef spelling,
         return failure();
       }
       payload = builder.getFloatAttr(normalizedType, value);
+    } else if (Type element = sim::getContainerElement(normalizedType)) {
+      Type sourceElement, sourceKey;
+      if (auto queue = dyn_cast<semantic::QueueType>(sourceType))
+        sourceElement = queue.getElementType();
+      else if (auto array = dyn_cast<semantic::DynArrayType>(sourceType))
+        sourceElement = array.getElementType();
+      else if (auto map = dyn_cast<semantic::AssocArrayType>(sourceType)) {
+        sourceElement = map.getElementType();
+        sourceKey = map.getKeyType();
+      }
+      SmallVector<StringRef> items;
+      text = text.trim();
+      if (!sourceElement || !text.consume_front("[") ||
+          !text.consume_back("]") ||
+          (!text.empty() &&
+           !splitConstantElements(text, items, escapedStrings))) {
+        emitError(location) << "malformed container constant";
+        return failure();
+      }
+      auto map = dyn_cast<sim::AssocArrayType>(normalizedType);
+      SmallVector<Attribute> values;
+      for (auto [index, item] : llvm::enumerate(items)) {
+        bool key = map && index % 2 == 0 && index + 1 < items.size();
+        auto child = freezeElement(key ? map.getKeyType() : element,
+                                   key ? sourceKey : sourceElement, item);
+        if (failed(child))
+          return failure();
+        values.push_back(*child);
+      }
+      payload = builder.getArrayAttr(values);
     } else if (auto array = dyn_cast<sim::UnpackedArrayType>(normalizedType)) {
       text = text.trim();
       Type sourceElementType;
@@ -4069,6 +4098,12 @@ void markPreparedInitializer(Value value) {
     if (!operation || sim::has<sim::metadata::PreparedInitializer>(operation))
       continue;
     sim::set<sim::metadata::PreparedInitializer>(operation, marker);
+    // The writes that populate a fresh container have no SSA results.
+    if (isa<sim::SimContainerCreateOp, sim::SimAssocCreateOp>(operation))
+      for (Operation *user : operation->getUsers())
+        if (isa<sim::SimContainerWriteOp, sim::SimAssocWriteOp,
+                sim::SimAssocSetDefaultOp>(user))
+          pending.push_back(user);
     for (Value operand : operation->getOperands())
       pending.push_back(operand.getDefiningOp());
   }
@@ -4145,6 +4180,67 @@ bool holdsEveryBitState(Type type) {
   return !shared && covered == *span;
 }
 
+bool holdsContainerDefault(Type type) {
+  if (auto array = dyn_cast<sim::UnpackedArrayType>(type))
+    return holdsContainerDefault(array.getElementType());
+  if (auto record = dyn_cast<sim::UnpackedStructType>(type))
+    return llvm::any_of(record.getFields(), [](Attribute attribute) {
+      auto field = cast<sim::FieldAttr>(attribute);
+      return field.getInitializer()
+                 ? sim::containsSequentialContainer(field.getType())
+                 : holdsContainerDefault(field.getType());
+    });
+  return false;
+}
+
+/// IEEE 1800-2023 7.2.2: unlike a string, a container is mutable. Construct
+/// each declared value separately, including the elements of a fixed array.
+/// A missing entry has null events even where a variable has fresh ones.
+static Value createContainerDefaults(OpBuilder &builder, Location location,
+                                     Type type, bool missing) {
+  auto record = dyn_cast<sim::UnpackedStructType>(type);
+  SmallVector<Value> elements;
+  for (unsigned i = 0, count = sim::getAggregateNumElements(type); i < count;
+       ++i) {
+    Type member = sim::getAggregateElementType(type, i);
+    if (record) {
+      auto field = cast<sim::FieldAttr>(record.getFields()[i]);
+      if (auto init = dyn_cast_or_null<sim::FrozenConstantAttr>(
+              field.getInitializer())) {
+        auto value = sim::materializeFrozenConstant(builder, location, init);
+        if (failed(value)) {
+          emitError(location)
+              << "cannot create default for member '" << field.getName() << "'";
+          return {};
+        }
+        elements.push_back(*value);
+        continue;
+      }
+    }
+    Value value = missing ? createMissingElement(builder, location, member)
+                          : createDefaultValue(builder, location, member);
+    if (!value)
+      return {};
+    elements.push_back(value);
+  }
+  return sim::SimAggregateConstructOp::create(builder, location, type,
+                                              elements);
+}
+
+Value createMissingElement(OpBuilder &builder, Location location, Type type) {
+  if (isa<sim::EventType>(type))
+    return sim::SimEventNullOp::create(builder, location, type);
+  if (!sim::isAggregateType(type))
+    return createDefaultValue(builder, location, type);
+  if (holdsContainerDefault(type))
+    return createContainerDefaults(builder, location, type, /*missing=*/true);
+  Value missing = sim::SimAggregateDefaultOp::create(builder, location, type);
+  if (!analysis::holdsStringDefault(type))
+    return missing;
+  return sim::SimAggregateCreateStringsOp::create(builder, location, type,
+                                                  missing);
+}
+
 Value createDefaultValue(OpBuilder &builder, Location location, Type type) {
   if (isa<sim::ProcessType>(type))
     return sim::SimProcessNullOp::create(builder, location);
@@ -4161,6 +4257,9 @@ Value createDefaultValue(OpBuilder &builder, Location location, Type type) {
   if (sim::isManagedHandleType(type))
     return sim::SimManagedNullOp::create(builder, location, type);
   if (sim::isAggregateType(type)) {
+    if (holdsContainerDefault(type))
+      return createContainerDefaults(builder, location, type,
+                                     /*missing=*/false);
     Value aggregate =
         sim::SimAggregateDefaultOp::create(builder, location, type);
     // IEEE 1800-2023 6.17: an event variable declared without an initial

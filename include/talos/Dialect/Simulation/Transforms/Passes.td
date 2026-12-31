@@ -512,7 +512,8 @@ def TalosSimPruneAssignedContainersPass
   let description = [{
     An assignment of the same value is no event (IEEE 1800-2023 9.4.2).
     Remove the comparison with the old array when no process can be waiting
-    on its storage. Keep it if the destination or a watch may alias.
+    on its storage. Keep it if the destination or a watch may alias. A copy
+    of an array that nothing else uses goes with the comparison.
   }];
   let dependentDialects = ["talos::sim::TalosSimulationDialect"];
 }
