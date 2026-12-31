@@ -4746,7 +4746,10 @@ bool UnitLowering::recordStaticReadWindow(Operation *op) {
     return false;
   // A net selected by a run-time call needs a value load as well as its
   // own sensitivity window. Constant net views record their own reads.
-  auto window = getStaticReadWindow(op, hasRuntimePrefixIndex(op));
+  auto kind = function.getEntryKind();
+  bool usePrefix =
+      kind == sim::EntryKind::AlwaysComb || kind == sim::EntryKind::AlwaysLatch;
+  auto window = getStaticReadWindow(op, usePrefix && hasRuntimePrefixIndex(op));
   return window && recordReadWindow(*window);
 }
 
@@ -4873,6 +4876,28 @@ FailureOr<Value> UnitLowering::readBitPieces(Operation *op) {
   return joinBits(inputs, *type, location);
 }
 
+/// Record a window of the bits that `op` reads. Sets `netViews` if it is a
+/// net, for which the sensitivity holds a view of these bits instead.
+bool UnitLowering::recordOperandWindow(Operation *op,
+                                       const StaticReadWindow &window,
+                                       bool &netViews) {
+  if (window.toBits || !window.reference ||
+      !isa<sim::NetType>(window.reference.getType()))
+    return recordReadWindow(window);
+  Type stored = cast<sim::NetType>(window.reference.getType()).getElementType();
+  SmallVector<sim::StorageView> views;
+  if (!sim::planStorageViews(stored, window.offset, window.width, UINT_MAX,
+                             views))
+    return false;
+  netViews = true;
+  for (const auto &view : views) {
+    Value selected = sim::createStorageView(builder, getSemanticLocation(op),
+                                            window.reference, view);
+    recordNetViewSensitivity(selected, window.reference);
+  }
+  return true;
+}
+
 FailureOr<Value> UnitLowering::readOperand(Operation *op,
                                            ArrayRef<SensitivityRead> reads) {
   if (reads.empty()) {
@@ -4893,21 +4918,7 @@ FailureOr<Value> UnitLowering::readOperand(Operation *op,
     window.offset += read.offset;
     window.width = read.width;
     window.toBits |= read.toBits;
-    if (!window.toBits && window.reference &&
-        isa<sim::NetType>(window.reference.getType())) {
-      netViews = true;
-      Type stored =
-          cast<sim::NetType>(window.reference.getType()).getElementType();
-      SmallVector<sim::StorageView> views;
-      if (!sim::planStorageViews(stored, window.offset, window.width, UINT_MAX,
-                                 views))
-        return lowerExpression(op);
-      for (const auto &view : views)
-        recordNetViewSensitivity(sim::createStorageView(builder,
-                                                        getSemanticLocation(op),
-                                                        window.reference, view),
-                                 window.reference);
-    } else if (!recordReadWindow(window))
+    if (!recordOperandWindow(op, window, netViews))
       return lowerExpression(op);
   }
   llvm::SaveAndRestore excluded(sensitivityExcluded, netViews);
@@ -7033,6 +7044,39 @@ FailureOr<Value> UnitLowering::lowerSequentialContainerIndex(
   return toContainerIndex(*lowered, isSignedNode(index), location);
 }
 
+/// The longest static prefix of a select in always_comb and always_latch takes
+/// the elaborated value of an index, also if a call in it runs with every
+/// evaluation (9.2.2.2.1, 11.5.3). Record the bits that this value selects from
+/// the operands of a concatenation. Returns false if the operands have to
+/// record their own reads.
+bool UnitLowering::recordPrefixOfRunTimeIndex(Operation *op) {
+  auto kind = function.getEntryKind();
+  if ((kind != sim::EntryKind::AlwaysComb &&
+       kind != sim::EntryKind::AlwaysLatch) ||
+      sensitivityExcluded || selectionRecordsReadWindow ||
+      sampleAssertionValues || sampleAssertionDefaults || clockedHistoryRead ||
+      !getSelectedAggregate(op) || !hasRuntimePrefixIndex(op))
+    return false;
+  SmallVector<std::pair<Operation *, StaticReadWindow>> windows;
+  for (const BitPiece &piece : mapExpressionBits(op, getPrefixIndex)) {
+    if (piece.variable || piece.operand == op)
+      return false;
+    if (!piece.operand || !piece.width || getConstantSpelling(piece.operand))
+      continue;
+    auto window = getStaticReadWindow(piece.operand, /*nets=*/true);
+    if (!window || window->virtualMember)
+      return false;
+    window->offset += piece.low;
+    window->width = piece.width;
+    window->toBits |= piece.toBits;
+    windows.emplace_back(piece.operand, *window);
+  }
+  bool netViews = false;
+  return llvm::all_of(windows, [&](const auto &entry) {
+    return recordOperandWindow(entry.first, entry.second, netViews);
+  });
+}
+
 FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
   bool recordsWindow = !lvalue && recordStaticReadWindow(op);
   if (!lvalue && !recordsWindow) {
@@ -7040,6 +7084,10 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
     if (failed(selected) || *selected)
       return selected;
   }
+  llvm::SaveAndRestore excluded(
+      sensitivityExcluded,
+      sensitivityExcluded ||
+          (!lvalue && !recordsWindow && recordPrefixOfRunTimeIndex(op)));
   llvm::SaveAndRestore recordsReadWindow(
       selectionRecordsReadWindow, selectionRecordsReadWindow || recordsWindow);
   Location location = getSemanticLocation(op);

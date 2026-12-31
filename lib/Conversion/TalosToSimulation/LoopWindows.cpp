@@ -2,11 +2,13 @@
 
 #include "LoopWindows.h"
 
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/Support/CheckedArithmetic.h"
 #include "llvm/Support/MathExtras.h"
 
 #include <algorithm>
 #include <cstdlib>
+#include <limits>
 
 using namespace mlir;
 
@@ -38,8 +40,8 @@ static std::optional<int64_t> constant(Operation *op) {
 }
 
 /// Accept only uses that consume a value. In particular an actual argument
-/// can be an alias even in the absence of an assignment (13.5.2).
-static bool isPlainRead(Operation *use) {
+/// can be an alias unless the callee's formal is input-only (13.5.1, 13.5.2).
+bool LoopWindows::isPlainRead(Operation *use) const {
   if (!isa<semantic::SVNamedValueExpressionOp>(use))
     return false;
   Operation *parent = use->getParentOp();
@@ -50,9 +52,18 @@ static bool isPlainRead(Operation *use) {
     auto sides = getChildren(parent);
     return sides.size() >= 2 && sides.back() == use;
   }
-  return isa<semantic::SVBinaryExpressionOp, semantic::SVConversionExpressionOp,
-             semantic::SVVariableSymbolOp, semantic::SVReturnStatementOp>(
-      parent);
+  if (isa<semantic::SVCallExpressionOp>(parent))
+    return isInputCallArgument(use);
+  if (auto unary = dyn_cast<semantic::SVUnaryExpressionOp>(parent)) {
+    using Unary = semantic::SVUnaryOperator;
+    auto kind = unary.getOperatorKind();
+    return kind != Unary::Preincrement && kind != Unary::Predecrement &&
+           kind != Unary::Postincrement && kind != Unary::Postdecrement;
+  }
+  return isa<semantic::SVBinaryExpressionOp,
+             semantic::SVConditionalExpressionOp,
+             semantic::SVConversionExpressionOp, semantic::SVVariableSymbolOp,
+             semantic::SVReturnStatementOp>(parent);
 }
 
 using Binary = semantic::SVBinaryOperator;
@@ -90,6 +101,13 @@ static std::optional<int64_t> getStep(Operation *step, StringAttr variable) {
   if (amount && rhs.getOperatorKind() == Binary::Subtract)
     return llvm::checkedSub<int64_t>(0, *amount);
   return rhs.getOperatorKind() == Binary::Add ? amount : std::nullopt;
+}
+
+static StringAttr getForHeaderVariable(semantic::SVForLoopStatementOp loop) {
+  Operation *decl = loop->getPrevNode();
+  if (!isa_and_nonnull<semantic::SVVariableDeclStatementOp>(decl))
+    return {};
+  return getReferencedVariable(decl);
 }
 
 std::optional<LoopWindows::Loop>
@@ -168,77 +186,391 @@ LoopWindows::analyze(semantic::SVForLoopStatementOp loop) {
   auto exit = llvm::checkedAdd(last, *step);
   if (!exit || !fits(args[0], *exit))
     return std::nullopt;
-  return Loop{variable, *start, last, uint64_t(steps)};
+  return Loop{variable, *start, last, *step, uint64_t(steps)};
 }
 
-/// Evaluate an affine index at one endpoint. Every intermediate must fit at
-/// both ends, which also rules out overflow anywhere between them.
-static std::optional<int64_t> evaluate(Operation *op, StringAttr variable,
-                                       int64_t value) {
-  if (isa<semantic::SVNamedValueExpressionOp>(op) &&
-      getReferencedVariable(op) == variable)
-    return value;
-  if (getConstantSpelling(op))
-    return constant(op);
+namespace {
+struct AffineExpr {
+  int64_t constant = 0;
+  SmallVector<int64_t, 4> coeffs;
+};
+} // namespace
+
+/// Exact minimum and maximum of an affine expression over the loop-step box
+/// `0 <= t_k <= steps_k`.
+static std::optional<std::pair<int64_t, int64_t>>
+getBounds(const AffineExpr &expr, ArrayRef<uint64_t> steps) {
+  int64_t minVal = expr.constant;
+  int64_t maxVal = expr.constant;
+  for (size_t k = 0; k != steps.size(); ++k) {
+    if (steps[k] == 0 || expr.coeffs[k] == 0)
+      continue;
+    if (steps[k] > uint64_t(std::numeric_limits<int64_t>::max()))
+      return std::nullopt;
+    auto span = llvm::checkedMul<int64_t>(expr.coeffs[k], int64_t(steps[k]));
+    if (!span)
+      return std::nullopt;
+    auto next = *span < 0 ? llvm::checkedAdd<int64_t>(minVal, *span)
+                          : llvm::checkedAdd<int64_t>(maxVal, *span);
+    if (!next)
+      return std::nullopt;
+    if (*span < 0)
+      minVal = *next;
+    else
+      maxVal = *next;
+  }
+  return std::pair{minVal, maxVal};
+}
+
+static bool fitsBounds(Operation *op, const AffineExpr &expr,
+                       ArrayRef<uint64_t> steps) {
+  auto bounds = getBounds(expr, steps);
+  return bounds && fits(op, bounds->first) && fits(op, bounds->second);
+}
+
+/// Represent an index expression as an affine form `c + sum(a_k * t_k)` over
+/// the active loop steps `0 <= t_k <= steps_k`. Every intermediate must fit
+/// at both its minimum and maximum over the box, which rules out overflow on
+/// every iteration tuple.
+static std::optional<AffineExpr>
+evaluateAffine(Operation *op, ArrayRef<StringAttr> variables,
+               ArrayRef<int64_t> firsts, ArrayRef<int64_t> loopSteps,
+               ArrayRef<uint64_t> counts) {
+  if (isa<semantic::SVNamedValueExpressionOp>(op)) {
+    StringAttr name = getReferencedVariable(op);
+    for (size_t k = 0; k != variables.size(); ++k) {
+      if (variables[k] != name)
+        continue;
+      AffineExpr result;
+      result.constant = firsts[k];
+      result.coeffs.assign(variables.size(), 0);
+      result.coeffs[k] = loopSteps[k];
+      return fitsBounds(op, result, counts) ? std::optional(result)
+                                            : std::nullopt;
+    }
+  }
+  if (getConstantSpelling(op)) {
+    auto value = constant(op);
+    if (!value)
+      return std::nullopt;
+    AffineExpr result;
+    result.constant = *value;
+    result.coeffs.assign(variables.size(), 0);
+    return result;
+  }
+  if (isa<semantic::SVConversionExpressionOp>(op)) {
+    auto args = getChildren(op);
+    if (args.size() != 1)
+      return std::nullopt;
+    auto inner =
+        evaluateAffine(args[0], variables, firsts, loopSteps, counts);
+    if (!inner || !fitsBounds(op, *inner, counts))
+      return std::nullopt;
+    return inner;
+  }
+  if (auto unary = dyn_cast<semantic::SVUnaryExpressionOp>(op)) {
+    auto args = getChildren(op);
+    if (args.size() != 1)
+      return std::nullopt;
+    auto inner =
+        evaluateAffine(args[0], variables, firsts, loopSteps, counts);
+    if (!inner)
+      return std::nullopt;
+    using Unary = semantic::SVUnaryOperator;
+    if (unary.getOperatorKind() == Unary::Plus)
+      return fitsBounds(op, *inner, counts) ? inner : std::nullopt;
+    if (unary.getOperatorKind() == Unary::Minus) {
+      auto neg = llvm::checkedSub<int64_t>(0, inner->constant);
+      if (!neg)
+        return std::nullopt;
+      inner->constant = *neg;
+      for (int64_t &coeff : inner->coeffs) {
+        auto c = llvm::checkedSub<int64_t>(0, coeff);
+        if (!c)
+          return std::nullopt;
+        coeff = *c;
+      }
+      return fitsBounds(op, *inner, counts) ? inner : std::nullopt;
+    }
+    return std::nullopt;
+  }
   auto binary = dyn_cast<semantic::SVBinaryExpressionOp>(op);
   if (!binary)
     return std::nullopt;
   auto args = getChildren(op);
   if (args.size() != 2)
     return std::nullopt;
-  auto left = evaluate(args[0], variable, value);
-  auto right = evaluate(args[1], variable, value);
+  auto left = evaluateAffine(args[0], variables, firsts, loopSteps, counts);
+  auto right = evaluateAffine(args[1], variables, firsts, loopSteps, counts);
   if (!left || !right)
     return std::nullopt;
-  std::optional<int64_t> result;
+  AffineExpr result;
+  result.coeffs.resize(variables.size(), 0);
   switch (binary.getOperatorKind()) {
-  case Binary::Add:
-    result = llvm::checkedAdd(*left, *right);
-    break;
-  case Binary::Subtract:
-    result = llvm::checkedSub(*left, *right);
-    break;
-  case Binary::Multiply:
-    if (getConstantSpelling(args[0]) || getConstantSpelling(args[1]))
-      result = llvm::checkedMul(*left, *right);
-    break;
-  default:
+  case Binary::Add: {
+    auto c = llvm::checkedAdd<int64_t>(left->constant, right->constant);
+    if (!c)
+      return std::nullopt;
+    result.constant = *c;
+    for (size_t k = 0; k != variables.size(); ++k) {
+      auto ck = llvm::checkedAdd<int64_t>(left->coeffs[k], right->coeffs[k]);
+      if (!ck)
+        return std::nullopt;
+      result.coeffs[k] = *ck;
+    }
     break;
   }
-  return result && fits(op, *result) ? result : std::nullopt;
+  case Binary::Subtract: {
+    auto c = llvm::checkedSub<int64_t>(left->constant, right->constant);
+    if (!c)
+      return std::nullopt;
+    result.constant = *c;
+    for (size_t k = 0; k != variables.size(); ++k) {
+      auto ck = llvm::checkedSub<int64_t>(left->coeffs[k], right->coeffs[k]);
+      if (!ck)
+        return std::nullopt;
+      result.coeffs[k] = *ck;
+    }
+    break;
+  }
+  case Binary::Multiply: {
+    auto isZeroCoeffs = [](const AffineExpr &e) {
+      return llvm::all_of(e.coeffs, [](int64_t c) { return c == 0; });
+    };
+    const AffineExpr *linear = nullptr;
+    int64_t factor = 0;
+    if (getConstantSpelling(args[0]) && isZeroCoeffs(*left)) {
+      factor = left->constant;
+      linear = &*right;
+    } else if (getConstantSpelling(args[1]) && isZeroCoeffs(*right)) {
+      factor = right->constant;
+      linear = &*left;
+    } else {
+      return std::nullopt;
+    }
+    auto c = llvm::checkedMul<int64_t>(linear->constant, factor);
+    if (!c)
+      return std::nullopt;
+    result.constant = *c;
+    for (size_t k = 0; k != variables.size(); ++k) {
+      auto ck = llvm::checkedMul<int64_t>(linear->coeffs[k], factor);
+      if (!ck)
+        return std::nullopt;
+      result.coeffs[k] = *ck;
+    }
+    break;
+  }
+  default:
+    return std::nullopt;
+  }
+  return fitsBounds(op, result, counts) ? std::optional(result) : std::nullopt;
+}
+
+static std::optional<int64_t> evalAffineAt(const AffineExpr &expr,
+                                           ArrayRef<uint64_t> point) {
+  int64_t value = expr.constant;
+  for (size_t k = 0; k != point.size(); ++k) {
+    if (point[k] == 0 || expr.coeffs[k] == 0)
+      continue;
+    if (point[k] > uint64_t(std::numeric_limits<int64_t>::max()))
+      return std::nullopt;
+    auto term = llvm::checkedMul<int64_t>(expr.coeffs[k], int64_t(point[k]));
+    auto sum = term ? llvm::checkedAdd<int64_t>(value, *term) : std::nullopt;
+    if (!sum)
+      return std::nullopt;
+    value = *sum;
+  }
+  return value;
 }
 
 std::optional<LoopWindows::Coverage> LoopWindows::get(
     Operation *select,
     llvm::function_ref<std::optional<BitWindow>(IndexEvaluator)> getWindow) {
-  auto loop = select->getParentOfType<semantic::SVForLoopStatementOp>();
-  if (!loop)
+  // Collect variable names referenced in the index operands of the select chain.
+  llvm::SmallDenseSet<StringAttr, 4> usedVars;
+  SmallVector<Operation *, 4> indexRoots;
+  for (Operation *cur = select;
+       isa_and_nonnull<semantic::SVMemberAccessExpressionOp,
+                       semantic::SVElementSelectExpressionOp,
+                       semantic::SVRangeSelectExpressionOp>(cur);) {
+    SmallVector<Operation *> children = getChildren(cur);
+    if (children.empty())
+      break;
+    for (Operation *index : ArrayRef<Operation *>(children).drop_front()) {
+      indexRoots.push_back(index);
+      index->walk([&](semantic::SVNamedValueExpressionOp use) {
+        if (StringAttr name = getReferencedVariable(use))
+          usedVars.insert(name);
+      });
+    }
+    cur = children.front();
+  }
+  if (usedVars.empty())
     return std::nullopt;
-  auto [entry, inserted] = loops.try_emplace(loop);
-  if (inserted)
-    entry->second = analyze(loop);
-  if (!entry->second)
+
+  // Collect the enclosing counted for-loops whose counters appear in the
+  // select indices, innermost first.
+  SmallVector<Operation *, 2> activeOps;
+  SmallVector<StringAttr, 4> variables;
+  SmallVector<int64_t, 4> firsts;
+  SmallVector<int64_t, 4> loopSteps;
+  SmallVector<uint64_t, 4> counts;
+  for (auto loop = select->getParentOfType<semantic::SVForLoopStatementOp>();
+       loop; loop = loop->getParentOfType<semantic::SVForLoopStatementOp>()) {
+    StringAttr headerVar = getForHeaderVariable(loop);
+    if (!headerVar || !usedVars.contains(headerVar))
+      continue;
+    auto [entry, inserted] = loops.try_emplace(loop);
+    if (inserted)
+      entry->second = analyze(loop);
+    if (!entry->second)
+      return std::nullopt;
+    activeOps.push_back(loop);
+    variables.push_back(entry->second->variable);
+    firsts.push_back(entry->second->first);
+    loopSteps.push_back(entry->second->step);
+    counts.push_back(entry->second->steps);
+  }
+  if (activeOps.empty())
     return std::nullopt;
-  const Loop &bounds = *entry->second;
-  auto window = [&](int64_t counter) {
+
+  // Pre-evaluate every index root to its affine form and exact box bounds.
+  llvm::DenseMap<Operation *, AffineExpr> affines;
+  llvm::DenseMap<Operation *, std::pair<int64_t, int64_t>> bounds;
+  for (Operation *index : indexRoots) {
+    auto expr = evaluateAffine(index, variables, firsts, loopSteps, counts);
+    if (!expr)
+      return std::nullopt;
+    auto range = getBounds(*expr, counts);
+    if (!range)
+      return std::nullopt;
+    affines[index] = std::move(*expr);
+    bounds[index] = *range;
+  }
+
+  auto evalWindow = [&](llvm::function_ref<std::optional<int64_t>(Operation *)>
+                            pick) {
     return getWindow([&](Operation *index) -> std::optional<APInt> {
-      auto value = evaluate(index, bounds.variable, counter);
+      auto value = pick(index);
       if (!value)
         return std::nullopt;
       return APInt(66, *value, /*isSigned=*/true);
     });
   };
-  auto first = window(bounds.first);
-  auto last = window(bounds.last);
-  if (!first || !last || first->second != last->second)
+  // Verify every select level stays in bounds across the entire iteration box
+  // by checking each index at its minimum and maximum values.
+  auto winMin = evalWindow([&](Operation *index) -> std::optional<int64_t> {
+    auto found = bounds.find(index);
+    return found == bounds.end() ? std::nullopt
+                                 : std::optional(found->second.first);
+  });
+  auto winMax = evalWindow([&](Operation *index) -> std::optional<int64_t> {
+    auto found = bounds.find(index);
+    return found == bounds.end() ? std::nullopt
+                                 : std::optional(found->second.second);
+  });
+  if (!winMin || !winMax || winMin->second != winMax->second)
     return std::nullopt;
-  // Fixed-width selects of affine indices advance by a fixed distance. They
-  // cover the entire interval exactly when there is no gap between neighbors.
-  auto [low, high] = std::minmax(first->first, last->first);
-  if (bounds.steps &&
-      llvm::divideCeil(high - low, bounds.steps) > first->second)
+
+  auto evalPoint = [&](ArrayRef<uint64_t> point) {
+    return evalWindow([&](Operation *index) -> std::optional<int64_t> {
+      auto found = affines.find(index);
+      if (found == affines.end())
+        return std::nullopt;
+      return evalAffineAt(found->second, point);
+    });
+  };
+
+  size_t depth = activeOps.size();
+  SmallVector<uint64_t, 4> point(depth, 0);
+  auto baseWin = evalPoint(point);
+  if (!baseWin || baseWin->second != winMin->second ||
+      baseWin->first > uint64_t(std::numeric_limits<int64_t>::max()))
     return std::nullopt;
-  return Coverage{loop, first->first, last->first, first->second};
+  uint64_t base = baseWin->first;
+  uint64_t width = baseWin->second;
+
+  SmallVector<int64_t, 2> deltas;
+  deltas.reserve(depth);
+  int64_t low = int64_t(base);
+  int64_t high = int64_t(base);
+  int64_t lastExpected = int64_t(base);
+  SmallVector<std::pair<uint64_t, uint64_t>, 4> strides;
+  for (size_t k = 0; k != depth; ++k) {
+    if (counts[k] == 0) {
+      deltas.push_back(0);
+      continue;
+    }
+    point[k] = 1;
+    auto unitWin = evalPoint(point);
+    point[k] = 0;
+    if (!unitWin || unitWin->second != width ||
+        unitWin->first > uint64_t(std::numeric_limits<int64_t>::max()))
+      return std::nullopt;
+    int64_t delta = int64_t(unitWin->first) - int64_t(base);
+    if (delta == std::numeric_limits<int64_t>::min())
+      return std::nullopt;
+    deltas.push_back(delta);
+
+    auto axisSpan = llvm::checkedMul<int64_t>(delta, int64_t(counts[k]));
+    if (!axisSpan)
+      return std::nullopt;
+    if (counts[k] > 1) {
+      auto endExpected = llvm::checkedAdd<int64_t>(int64_t(base), *axisSpan);
+      point[k] = counts[k];
+      auto endWin = evalPoint(point);
+      point[k] = 0;
+      if (!endExpected || *endExpected < 0 || !endWin ||
+          endWin->second != width || endWin->first != uint64_t(*endExpected))
+        return std::nullopt;
+    }
+    auto nextLast = llvm::checkedAdd<int64_t>(lastExpected, *axisSpan);
+    if (!nextLast)
+      return std::nullopt;
+    lastExpected = *nextLast;
+    if (*axisSpan < 0) {
+      auto nextLow = llvm::checkedAdd<int64_t>(low, *axisSpan);
+      if (!nextLow)
+        return std::nullopt;
+      low = *nextLow;
+    } else {
+      auto nextHigh = llvm::checkedAdd<int64_t>(high, *axisSpan);
+      if (!nextHigh)
+        return std::nullopt;
+      high = *nextHigh;
+    }
+    strides.push_back({uint64_t(std::abs(delta)), counts[k]});
+  }
+  if (low < 0 || high < 0 || lastExpected < 0)
+    return std::nullopt;
+  auto lastWin = evalPoint(counts);
+  if (!lastWin || lastWin->second != width ||
+      lastWin->first != uint64_t(lastExpected))
+    return std::nullopt;
+
+  // Multi-dimensional affine selects cover a single contiguous interval iff
+  // sorting active strides ascending yields no gap at any level.
+  llvm::sort(strides, [](const auto &a, const auto &b) {
+    return a.first < b.first;
+  });
+  uint64_t span = width;
+  for (auto [absDelta, stepCount] : strides) {
+    if (absDelta > span)
+      return std::nullopt;
+    auto grow = llvm::checkedMulUnsigned<uint64_t>(absDelta, stepCount);
+    auto next =
+        grow ? llvm::checkedAddUnsigned<uint64_t>(span, *grow) : std::nullopt;
+    if (!next)
+      return std::nullopt;
+    span = *next;
+  }
+  auto totalEnd = llvm::checkedAddUnsigned<uint64_t>(uint64_t(high), width);
+  auto spanEnd = llvm::checkedAddUnsigned<uint64_t>(uint64_t(low), span);
+  if (!totalEnd || !spanEnd || *totalEnd != *spanEnd)
+    return std::nullopt;
+
+  return Coverage{std::move(activeOps), base,          std::move(deltas),
+                  uint64_t(low),        uint64_t(high), width};
 }
 
 } // namespace talos::simlowering

@@ -25,7 +25,9 @@
 #include "PrepareExpressions.h"
 #include "PrepareTopology.h"
 #include "PrepareValidation.h"
+#include "talos/Analysis/SourceAssignmentAnalysis.h"
 #include "talos/Analysis/SourcePurityAnalysis.h"
+#include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Simulation/SimulationVPI.h"
 #include "talos/Dialect/UPF/UPFOps.h"
@@ -110,6 +112,12 @@ static bool isEvaluatedAtRunTime(Operation *expression) {
     if (isa<semantic::SVContinuousAssignSymbolOp, semantic::SVPortConnectionOp,
             semantic::SVProceduralAssignStatementOp>(parent))
       return !isTarget;
+    if (auto port = dyn_cast<semantic::SVModportPortSymbolOp>(parent)) {
+      auto direction =
+          port->getAttrOfType<semantic::SVArgumentDirectionAttr>("direction");
+      return !isTarget && direction &&
+             direction.getValue() == semantic::SVArgumentDirection::In;
+    }
     if (isa<semantic::SVProceduralDeassignStatementOp>(parent))
       return false;
     if (isa<semantic::SVVariableSymbolOp, semantic::SVClassPropertySymbolOp,
@@ -129,6 +137,481 @@ static bool isEvaluatedAtRunTime(Operation *expression) {
   }
   return false;
 }
+
+/// Whether `type` has four-state bits in the source SystemVerilog type, even
+/// after `--two-state` flattens `isFourState` on integral and aggregate types.
+static bool hasSourceFourState(Type type) {
+  if (!type)
+    return true;
+  if (isa<semantic::LogicType, semantic::TimeType>(type))
+    return true;
+  if (auto integral = dyn_cast<semantic::IntegralType>(type)) {
+    if (integral.getIsFourState())
+      return true;
+    using Flavor = semantic::SVIntegralFlavor;
+    return !llvm::is_contained({Flavor::Bit, Flavor::ShortInt, Flavor::Int,
+                                Flavor::LongInt, Flavor::Byte},
+                               integral.getFlavor());
+  }
+  if (auto enumeration = dyn_cast<semantic::EnumType>(type))
+    return hasSourceFourState(enumeration.getBaseType());
+  if (auto array = dyn_cast<semantic::RangedPackedArrayType>(type))
+    return hasSourceFourState(array.getElementType());
+  if (auto array = dyn_cast<semantic::PackedArrayType>(type))
+    return hasSourceFourState(array.getElementType());
+  if (auto array = dyn_cast<semantic::RangedUnpackedArrayType>(type))
+    return hasSourceFourState(array.getElementType());
+  if (auto array = dyn_cast<semantic::UnpackedArrayType>(type))
+    return hasSourceFourState(array.getElementType());
+  if (auto array = dyn_cast<semantic::DynArrayType>(type))
+    return hasSourceFourState(array.getElementType());
+  if (auto array = dyn_cast<semantic::OpenArrayType>(type))
+    return hasSourceFourState(array.getElementType());
+  if (auto queue = dyn_cast<semantic::QueueType>(type))
+    return hasSourceFourState(queue.getElementType());
+  if (auto assoc = dyn_cast<semantic::AssocArrayType>(type))
+    return hasSourceFourState(assoc.getElementType());
+  if (auto aggregate = dyn_cast<semantic::SourceAggregateType>(type)) {
+    if (aggregate.getIsFourState())
+      return true;
+    for (Attribute attr : aggregate.getFields()) {
+      auto field = dyn_cast<DictionaryAttr>(attr);
+      auto fieldType = field ? field.getAs<TypeAttr>("type") : TypeAttr{};
+      if (!fieldType || hasSourceFourState(fieldType.getValue()))
+        return true;
+    }
+    return false;
+  }
+  if (auto record = dyn_cast<semantic::PackedStructType>(type))
+    return llvm::any_of(record.getFields(), [](NamedAttribute attr) {
+      auto fieldType = dyn_cast<TypeAttr>(attr.getValue());
+      return !fieldType || hasSourceFourState(fieldType.getValue());
+    });
+  if (auto record = dyn_cast<semantic::UnpackedStructType>(type))
+    return llvm::any_of(record.getFields(), [](NamedAttribute attr) {
+      auto fieldType = dyn_cast<TypeAttr>(attr.getValue());
+      return !fieldType || hasSourceFourState(fieldType.getValue());
+    });
+  if (auto record = dyn_cast<semantic::PackedUnionType>(type))
+    return llvm::any_of(record.getFields(), [](NamedAttribute attr) {
+      auto fieldType = dyn_cast<TypeAttr>(attr.getValue());
+      return !fieldType || hasSourceFourState(fieldType.getValue());
+    });
+  if (auto record = dyn_cast<semantic::UnpackedUnionType>(type))
+    return llvm::any_of(record.getFields(), [](NamedAttribute attr) {
+      auto fieldType = dyn_cast<TypeAttr>(attr.getValue());
+      return !fieldType || hasSourceFourState(fieldType.getValue());
+    });
+  return isa<semantic::BoxType, semantic::UntypedType, semantic::ErrorType>(
+      type);
+}
+
+static bool hasUnknownBits(StringRef spelling) {
+  return spelling.find_first_of("xXzZ?") != StringRef::npos;
+}
+
+static SymbolRefAttr getReferencedSymbol(Operation *op) {
+  if (auto named = dyn_cast<semantic::SVNamedValueExpressionOp>(op))
+    return named.getReferencedSymbolAttr();
+  if (auto named = dyn_cast<semantic::SVHierarchicalValueExpressionOp>(op))
+    return named.getReferencedSymbolAttr();
+  return {};
+}
+
+static std::optional<APInt> getKnownTwoStateInteger(Operation *op) {
+  if (op->hasAttr("two_state_pattern"))
+    return std::nullopt;
+  auto spelling = getElaboratedConstantSpelling(op);
+  if (!spelling || hasUnknownBits(*spelling))
+    return std::nullopt;
+  auto parsed = parseConstantIndex(op, *spelling, getSemanticLocation(op));
+  if (failed(parsed))
+    return std::nullopt;
+  return *parsed;
+}
+
+/// Whether `op` appears purely as the write target of a plain assignment.
+static bool isWriteOnlyTarget(Operation *op) {
+  for (Operation *cur = op, *parent = cur->getParentOp(); parent;
+       cur = parent, parent = parent->getParentOp()) {
+    if (auto assign = dyn_cast<semantic::SVAssignmentExpressionOp>(parent)) {
+      if (assign.getOperatorKind())
+        return false;
+      SmallVector<Operation *> children = getChildren(assign);
+      unsigned lhsIndex = assign.getHasTimingControl() ? 1 : 0;
+      return children.size() > lhsIndex && children[lhsIndex] == cur;
+    }
+    if (isa<semantic::SVElementSelectExpressionOp,
+            semantic::SVRangeSelectExpressionOp,
+            semantic::SVMemberAccessExpressionOp>(parent)) {
+      SmallVector<Operation *> children = getChildren(parent);
+      if (children.empty() || children.front() != cur)
+        return false;
+      continue;
+    }
+    if (isa<semantic::SVConcatenationExpressionOp>(parent))
+      continue;
+    return false;
+  }
+  return false;
+}
+
+/// Checks whether a four-state elaborated index expression and every function
+/// it calls cannot observe an X or Z, so its elaborated value also holds under
+/// `--two-state` (IEEE 1800-2023 11.5.3, 13.4.3).
+class TwoStateElaborationChecker {
+public:
+  explicit TwoStateElaborationChecker(const llvm::StringMap<Operation *> &syms)
+      : symbols(syms) {}
+
+  bool agrees(Operation *expression) {
+    return finish(visit(expression, {}));
+  }
+
+private:
+  bool finish(bool result) {
+    if (!result)
+      for (Operation *fn : visited)
+        if (callees.lookup(fn))
+          callees.erase(fn);
+    visited.clear();
+    return result;
+  }
+
+  bool visit(Operation *root, semantic::SVSubroutineSymbolOp function) {
+    return !root->walk<WalkOrder::PreOrder>([&](Operation *op) {
+                  return checkOp(op, function);
+                })
+                .wasInterrupted();
+  }
+
+  WalkResult checkOp(Operation *op, semantic::SVSubroutineSymbolOp function) {
+    if (op->hasAttr("two_state_pattern"))
+      return WalkResult::interrupt();
+    if (std::optional<StringRef> spelling = getElaboratedConstantSpelling(op);
+        spelling && hasUnknownBits(*spelling))
+      return WalkResult::interrupt();
+
+    if (SymbolRefAttr ref = getReferencedSymbol(op))
+      return checkReference(op, ref, function) ? WalkResult::advance()
+                                               : WalkResult::interrupt();
+
+    if (auto call = dyn_cast<semantic::SVCallExpressionOp>(op))
+      return checkCall(call, function);
+
+    if (auto binary = dyn_cast<semantic::SVBinaryExpressionOp>(op)) {
+      SmallVector<Operation *> children = getChildren(binary);
+      if (children.size() != 2)
+        return WalkResult::interrupt();
+      using Binary = semantic::SVBinaryOperator;
+      Binary kind = binary.getOperatorKind();
+      if (kind == Binary::Divide || kind == Binary::Mod) {
+        auto rhs = getKnownTwoStateInteger(children[1]);
+        if (!rhs || rhs->isZero())
+          return WalkResult::interrupt();
+      } else if (kind == Binary::Power) {
+        auto lhs = getKnownTwoStateInteger(children[0]);
+        auto rhs = getKnownTwoStateInteger(children[1]);
+        bool safe = (rhs && !rhs->isNegative()) || (lhs && !lhs->isZero());
+        if (!safe)
+          return WalkResult::interrupt();
+      }
+      return WalkResult::advance();
+    }
+
+    if (isa<semantic::SVElementSelectExpressionOp,
+            semantic::SVRangeSelectExpressionOp>(op)) {
+      SmallVector<Operation *> children = getChildren(op);
+      if (children.empty())
+        return WalkResult::interrupt();
+      if (!isWriteOnlyTarget(op)) {
+        auto baseType =
+            children.front()->getAttrOfType<TypeAttr>("semantic_type");
+        if (!baseType)
+          return WalkResult::interrupt();
+        if (hasSourceFourState(baseType.getValue())) {
+          if (isa<semantic::DynArrayType, semantic::QueueType,
+                  semantic::AssocArrayType>(baseType.getValue()) ||
+              !getStaticSelectWindow(op))
+            return WalkResult::interrupt();
+        }
+      }
+      return WalkResult::advance();
+    }
+
+    if (isa<semantic::SVMemberAccessExpressionOp>(op)) {
+      SmallVector<Operation *> children = getChildren(op);
+      if (children.empty())
+        return WalkResult::interrupt();
+      if (!isWriteOnlyTarget(op)) {
+        auto baseType =
+            children.front()->getAttrOfType<TypeAttr>("semantic_type");
+        if (!baseType)
+          return WalkResult::interrupt();
+        Type type = baseType.getValue();
+        bool isFourStateUnion =
+            (isa<semantic::PackedUnionType, semantic::UnpackedUnionType>(
+                 type) ||
+             (isa<semantic::SourceAggregateType>(type) &&
+              cast<semantic::SourceAggregateType>(type).getIsUnion())) &&
+            hasSourceFourState(type);
+        if (isFourStateUnion)
+          return WalkResult::interrupt();
+      }
+      return WalkResult::advance();
+    }
+
+    if (auto formal = dyn_cast<semantic::SVFormalArgumentSymbolOp>(op))
+      return formal.getDirection() == semantic::SVArgumentDirection::In
+                 ? WalkResult::advance()
+                 : WalkResult::interrupt();
+
+    if (isa<semantic::SVIntegerLiteralOp, semantic::SVRealLiteralOp,
+            semantic::SVStringLiteralOp, semantic::SVTimeLiteralOp,
+            semantic::SVUnbasedUnsizedIntegerLiteralOp,
+            semantic::SVUnaryExpressionOp, semantic::SVAssignmentExpressionOp,
+            semantic::SVConditionalExpressionOp,
+            semantic::SVConversionExpressionOp,
+            semantic::SVConcatenationExpressionOp,
+            semantic::SVReplicationExpressionOp, semantic::SVInsideExpressionOp,
+            semantic::SVValueRangeExpressionOp,
+            semantic::SVMinTypMaxExpressionOp,
+            semantic::SVDataTypeExpressionOp,
+            semantic::SVLValueReferenceExpressionOp,
+            semantic::SVSimpleAssignmentPatternExpressionOp,
+            semantic::SVStructuredAssignmentPatternExpressionOp,
+            semantic::SVReplicatedAssignmentPatternExpressionOp>(op))
+      return WalkResult::advance();
+
+    if (!function)
+      return WalkResult::interrupt();
+
+    if (isa<semantic::SVStatementListOp, semantic::SVBlockStatementOp,
+            semantic::SVEmptyStatementOp, semantic::SVExpressionStatementOp,
+            semantic::SVVariableDeclStatementOp,
+            semantic::SVConditionalStatementOp, semantic::SVCaseStatementOp,
+            semantic::SVForLoopStatementOp, semantic::SVRepeatLoopStatementOp,
+            semantic::SVWhileLoopStatementOp,
+            semantic::SVDoWhileLoopStatementOp,
+            semantic::SVForeachLoopStatementOp, semantic::SVBreakStatementOp,
+            semantic::SVContinueStatementOp, semantic::SVReturnStatementOp,
+            semantic::SVVariableSymbolOp, semantic::SVIteratorSymbolOp,
+            semantic::SVStatementBlockSymbolOp, semantic::SVParameterSymbolOp,
+            semantic::SVSubroutineSymbolOp>(op))
+      return WalkResult::advance();
+
+    return WalkResult::interrupt();
+  }
+
+  bool checkReference(Operation *op, SymbolRefAttr ref,
+                      semantic::SVSubroutineSymbolOp function) {
+    Operation *decl = symbols.lookup(ref.getLeafReference().getValue());
+    if (!decl)
+      return false;
+    if (decl->hasAttr("two_state_pattern"))
+      return false;
+    if (auto constant = decl->getAttrOfType<StringAttr>("constant_value");
+        constant && hasUnknownBits(constant.getValue()))
+      return false;
+    if (isa<semantic::SVEnumValueSymbolOp>(decl))
+      return true;
+    if (isa<semantic::SVParameterSymbolOp, semantic::SVSpecparamSymbolOp>(
+            decl) ||
+        (isa<semantic::SVVariableSymbolOp>(decl) &&
+         sim::has<sim::metadata::StoredParameter>(decl))) {
+      auto typeAttr = decl->getAttrOfType<TypeAttr>("semantic_type");
+      if (typeAttr && !isa<semantic::IntegralType,
+                           semantic::RangedPackedArrayType,
+                           semantic::PackedArrayType>(typeAttr.getValue()) &&
+          hasSourceFourState(typeAttr.getValue())) {
+        SmallVector<Operation *> children = getChildren(decl);
+        if (children.empty())
+          return false;
+        return llvm::all_of(children, [&](Operation *init) {
+          return visit(init, {});
+        });
+      }
+      return true;
+    }
+    if (function &&
+        isa<semantic::SVFormalArgumentSymbolOp, semantic::SVIteratorSymbolOp,
+            semantic::SVVariableSymbolOp>(decl) &&
+        function->isProperAncestor(decl))
+      return true;
+    return false;
+  }
+
+  WalkResult checkCall(semantic::SVCallExpressionOp call,
+                       semantic::SVSubroutineSymbolOp function) {
+    if (call.getIsSystemCall()) {
+      if (call->hasAttr(arrayQueryDimensionsAttrName))
+        return WalkResult::interrupt();
+      StringRef name = call.getCalleeName();
+      bool isTypeQuery =
+          llvm::StringSwitch<bool>(name)
+              .Cases({"$bits", "$dimensions", "$unpacked_dimensions", "$left",
+                      "$right", "$low", "$high", "$increment", "$size"},
+                     true)
+              .Default(false);
+      if (isTypeQuery) {
+        SmallVector<Operation *> args = getChildren(call);
+        if (name != "$bits" && name != "$unpacked_dimensions" && !args.empty()) {
+          auto argType = args.front()->getAttrOfType<TypeAttr>("semantic_type");
+          if (argType) {
+            if (auto integral =
+                    dyn_cast<semantic::IntegralType>(argType.getValue());
+                integral && integral.getWidth() == 1)
+              return WalkResult::interrupt();
+          }
+        }
+        // Type queries inspect only the type of their first argument.
+        for (Operation *extra : ArrayRef<Operation *>(args).drop_front())
+          if (!visit(extra, function))
+            return WalkResult::interrupt();
+        return WalkResult::skip();
+      }
+      bool isSafeSystem =
+          isOutputCall(call) ||
+          llvm::StringSwitch<bool>(name)
+              .Cases({"$signed", "$unsigned", "$clog2", "$countones",
+                      "$countbits", "$onehot", "$onehot0", "$isunknown",
+                      "$itor", "$rtoi", "$realtobits", "$bitstoreal",
+                      "$shortrealtobits", "$bitstoshortreal", "$ln", "$log10",
+                      "$exp", "$sqrt", "$pow", "$floor", "$ceil", "$sin",
+                      "$cos", "$tan", "$asin", "$acos", "$atan", "$atan2",
+                      "$hypot", "$sinh", "$cosh", "$tanh", "$asinh", "$acosh",
+                      "$atanh"},
+                     true)
+              .Default(false);
+      return isSafeSystem ? WalkResult::advance() : WalkResult::interrupt();
+    }
+
+    if (call.getIsBuiltinMethod() || call.getHasThisClass() ||
+        call.getHasOutputArguments())
+      return WalkResult::interrupt();
+    SymbolRefAttr ref = call.getReferencedSymbolAttr();
+    if (!ref)
+      return WalkResult::interrupt();
+    auto callee = dyn_cast_or_null<semantic::SVSubroutineSymbolOp>(
+        symbols.lookup(ref.getLeafReference().getValue()));
+    if (!callee ||
+        callee.getSubroutineKind() != semantic::SVSubroutineKind::Function ||
+        callee.getIsDpiImport().value_or(false))
+      return WalkResult::interrupt();
+    SmallVector<Operation *> body = getChildren(callee);
+    if (body.empty() || isa<SymbolOpInterface>(body.front()) ||
+        (callee->getParentOfType<semantic::SVClassTypeOp>() &&
+         !callee.getIsStatic().value_or(false)))
+      return WalkResult::interrupt();
+
+    auto [entry, inserted] = callees.try_emplace(callee, true);
+    if (!inserted)
+      return entry->second ? WalkResult::advance() : WalkResult::interrupt();
+    visited.push_back(callee);
+    if (!readsUninitializedFourState(callee) && visit(callee, callee))
+      return WalkResult::advance();
+    callees[callee] = false;
+    return WalkResult::interrupt();
+  }
+
+  /// Whether `function` can read or return an uninitialized four-state local
+  /// variable (which begins as X in four states and 0 under `--two-state`).
+  bool readsUninitializedFourState(
+      semantic::SVSubroutineSymbolOp function) const {
+    using Analysis = analysis::SourceAssignmentAnalysis;
+    SmallVector<Analysis::Variable> variables;
+    llvm::DenseMap<Operation *, unsigned> numbers;
+    Operation *result = nullptr;
+    if (auto symbol = function.getReturnVariableSymbolAttr())
+      result = symbols.lookup(symbol.getLeafReference().getValue());
+
+    llvm::DenseMap<Operation *, Operation *> declStmts;
+    function.walk([&](semantic::SVVariableDeclStatementOp decl) {
+      if (auto sym = decl.getReferencedSymbolAttr())
+        if (Operation *var = symbols.lookup(sym.getLeafReference().getValue()))
+          declStmts.try_emplace(var, decl);
+    });
+
+    SmallVector<std::pair<semantic::SVVariableSymbolOp, Operation *>>
+        initialized;
+    function.walk([&](semantic::SVVariableSymbolOp variable) {
+      SmallVector<Operation *> inits = getChildren(variable);
+      if (!inits.empty())
+        initialized.push_back({variable, declStmts.lookup(variable)});
+      auto typeAttr = variable.getSemanticTypeAttr();
+      if (!typeAttr || !hasSourceFourState(typeAttr.getValue()))
+        return;
+      bool selfReferential = false;
+      for (Operation *init : inits) {
+        init->walk([&](Operation *op) {
+          if (SymbolRefAttr ref = getReferencedSymbol(op))
+            if (symbols.lookup(ref.getLeafReference().getValue()) == variable)
+              selfReferential = true;
+        });
+      }
+      bool hasCompleteInitializer =
+          !inits.empty() && !selfReferential &&
+          !variable->hasAttr("talos.aggregate_member_initializer_ordinals");
+      if (hasCompleteInitializer)
+        return;
+      numbers.try_emplace(variable, variables.size());
+      variables.emplace_back().neededAtReturn = variable == result;
+    });
+    if (variables.empty())
+      return false;
+
+    SmallVector<Analysis::Access> accesses;
+    for (auto [variable, declStmt] : initialized) {
+      Operation *site = declStmt ? declStmt : function.getOperation();
+      for (Operation *init : getChildren(variable)) {
+        init->walk([&](Operation *op) {
+          SymbolRefAttr ref = getReferencedSymbol(op);
+          if (!ref)
+            return;
+          auto found =
+              numbers.find(symbols.lookup(ref.getLeafReference().getValue()));
+          if (found != numbers.end())
+            accesses.push_back({site, found->second});
+        });
+      }
+    }
+    function.walk([&](Operation *op) {
+      if (isa<semantic::SVReturnStatementOp>(op)) {
+        auto found = numbers.find(result);
+        auto children = getChildren(op);
+        if (found != numbers.end() && !children.empty())
+          accesses.push_back({children.front(), found->second, true});
+        return;
+      }
+      SymbolRefAttr ref = getReferencedSymbol(op);
+      if (!ref)
+        return;
+      if (op->getParentOfType<semantic::SVVariableSymbolOp>())
+        return;
+      auto found =
+          numbers.find(symbols.lookup(ref.getLeafReference().getValue()));
+      if (found == numbers.end())
+        return;
+      auto assignment =
+          dyn_cast<semantic::SVAssignmentExpressionOp>(op->getParentOp());
+      if (assignment && !assignment.getOperatorKind() &&
+          getChildren(assignment).front() == op)
+        accesses.push_back({assignment, found->second, true});
+      else
+        accesses.push_back({op, found->second});
+    });
+
+    Analysis assigned(
+        function, variables, accesses, {}, {},
+        [](Operation *) -> std::optional<bool> { return std::nullopt; });
+    return llvm::any_of(llvm::seq<unsigned>(0, variables.size()),
+                        [&](unsigned i) { return assigned.usesEarlierValue(i); });
+  }
+
+  const llvm::StringMap<Operation *> &symbols;
+  llvm::DenseMap<Operation *, bool> callees;
+  SmallVector<Operation *, 4> visited;
+};
 
 // IEEE 1800-2023 8.19: an instance constant may be assigned only once, in its
 // class constructor. Count the assignments that can run along one constructor
@@ -922,6 +1405,8 @@ void SemanticInventory::run() {
         })
         .wasInterrupted();
   };
+  bool twoState = native::has<native::TwoState>(module);
+  TwoStateElaborationChecker twoStateChecker(validated.symbols);
   // Freeze call-specific frontend facts while the whole elaborated inventory
   // is still available. This walk already visits every operation for
   // `$dumpports`, so repairing an affected expression chain below adds no
@@ -987,22 +1472,28 @@ void SemanticInventory::run() {
     // with no effects or retained state also has its elaboration value at
     // every execution (13.4.2, 13.4.3). Otherwise keep the value solely for
     // the prefix and let ordinary dynamic selection evaluate the expression.
+    // Under `--two-state`, a four-state elaboration value is used only when
+    // neither the index nor any function it calls can observe an X or Z.
     if (!staleFold && (callFold || (call && !call.getIsSystemCall())) &&
         isSelectIndexOperand(operation)) {
-      auto folded =
-          operation->getAttrOfType<StringAttr>(foldedConstantAttrName);
-      if (!folded)
-        if (auto value = operation->getAttrOfType<StringAttr>(
-                elaboratedConstantAttrName);
-            value && differsOnlyThroughCalls(operation))
-          folded = value;
-      if (folded) {
-        callFold = isEvaluatedAtRunTime(operation) &&
-                   (!repeated.isPureExpression(operation) ||
-                    callsObservableFunction(operation));
-        operation->setAttr(callFold ? elaboratedConstantAttrName
-                                    : foldedConstantAttrName,
-                           folded);
+      if (twoState && !twoStateChecker.agrees(operation)) {
+        if (isEvaluatedAtRunTime(operation))
+          operation->removeAttr(elaboratedConstantAttrName);
+        callFold = true;
+      } else {
+        auto folded =
+            operation->getAttrOfType<StringAttr>(foldedConstantAttrName);
+        if (!folded && twoState)
+          folded =
+              operation->getAttrOfType<StringAttr>(elaboratedConstantAttrName);
+        if (folded) {
+          callFold = isEvaluatedAtRunTime(operation) &&
+                     (!repeated.isPureExpression(operation) ||
+                      callsObservableFunction(operation));
+          operation->setAttr(callFold ? elaboratedConstantAttrName
+                                      : foldedConstantAttrName,
+                             folded);
+        }
       }
     }
     if ((staleFold || callFold) && isSemanticExpression(operation)) {

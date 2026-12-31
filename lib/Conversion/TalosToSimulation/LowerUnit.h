@@ -216,6 +216,9 @@ private:
   ::mlir::FailureOr<::mlir::Value> readBitPieces(::mlir::Operation *op);
   ::mlir::FailureOr<::mlir::Value>
   readOperand(::mlir::Operation *op, ::llvm::ArrayRef<SensitivityRead> reads);
+  bool recordPrefixOfRunTimeIndex(::mlir::Operation *op);
+  bool recordOperandWindow(::mlir::Operation *op,
+                           const StaticReadWindow &window, bool &netViews);
   ::mlir::FailureOr<::mlir::Value> joinBits(::mlir::ValueRange inputs,
                                             ::mlir::Type resultType,
                                             ::mlir::Location location);

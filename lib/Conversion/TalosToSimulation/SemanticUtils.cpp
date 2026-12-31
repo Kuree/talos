@@ -3,6 +3,7 @@
 #include "Detail.h"
 #include "PrepareTopology.h"
 #include "talos/Analysis/NativeStorageLayout.h"
+#include "talos/Dialect/Native/NativeDialect.h"
 
 #include "talos/Runtime/StableHash.h"
 
@@ -869,9 +870,6 @@ std::optional<unsigned> arrayOrdinal(Type type,
 /// constant symbol with unknown bits and keeps its source in
 /// `two_state_pattern`.
 bool differsOnlyThroughCalls(Operation *expression) {
-  auto call = dyn_cast<semantic::SVCallExpressionOp>(expression);
-  if (call && !call.getIsSystemCall())
-    return true;
   if (expression->hasAttr("two_state_pattern"))
     return false;
   if (std::optional<StringRef> spelling =
@@ -882,14 +880,21 @@ bool differsOnlyThroughCalls(Operation *expression) {
 }
 
 static bool hasPrefixIndex(Operation *index) {
-  return index->hasAttr(elaboratedConstantAttrName) &&
-         !getConstantSpelling(index) && differsOnlyThroughCalls(index) &&
-         index
-             ->walk([](semantic::SVCallExpressionOp call) {
-               return call.getIsSystemCall() ? WalkResult::advance()
-                                             : WalkResult::interrupt();
-             })
-             .wasInterrupted();
+  if (!index->hasAttr(elaboratedConstantAttrName) || getConstantSpelling(index))
+    return false;
+  // In four-state builds the elaborated value is already computed in four
+  // states, so an X consumed by === or similar still yields a known prefix
+  // (IEEE 1800-2023 9.2.2.2.1, 11.5.3).
+  auto module = index->getParentOfType<ModuleOp>();
+  if (module && native::has<native::TwoState>(module) &&
+      !differsOnlyThroughCalls(index))
+    return false;
+  return index
+      ->walk([](semantic::SVCallExpressionOp call) {
+        return call.getIsSystemCall() ? WalkResult::advance()
+                                      : WalkResult::interrupt();
+      })
+      .wasInterrupted();
 }
 
 bool hasRuntimePrefixIndex(Operation *select) {

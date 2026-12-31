@@ -678,10 +678,11 @@ getPadding(Type type, uint64_t width) {
 /// write, and with `recursive`, for a function that can call itself, also any
 /// other argument named after that call (IEEE 1800-2023 6.21, 13.4.2).
 static void
-collectRetainedFormals(Operation *subroutine, bool recursive,
-                       llvm::function_ref<bool(Operation *)> isWriteOnly,
-                       bool optimizePartialOutputs,
-                       llvm::DenseSet<Operation *> &retained) {
+collectRetainedFormals(
+    Operation *subroutine, bool recursive,
+    llvm::function_ref<bool(Operation *)> isWriteOnly,
+    llvm::function_ref<bool(Operation *)> isInputCallArgument,
+    bool optimizePartialOutputs, llvm::DenseSet<Operation *> &retained) {
   using Analysis = analysis::SourceAssignmentAnalysis;
   SmallVector<Operation *> formals;
   SmallVector<Analysis::Variable> variables;
@@ -710,25 +711,25 @@ collectRetainedFormals(Operation *subroutine, bool recursive,
     return;
 
   SmallVector<Analysis::Access> accesses;
-  LoopWindows loopWindows(subroutine);
+  LoopWindows loopWindows(subroutine, isInputCallArgument);
   SmallVector<Analysis::LoopWrite> loopWrites;
   SmallVector<LoopWindows::Coverage> windows;
   auto addLoopWrite = [&](unsigned variable, Operation *assignment,
                           LoopWindows::Coverage coverage) {
-    auto [loop, first, last, width] = coverage;
     // Two branches may assign the same interval in opposite orders. Only
-    // assignments with the same first element and width agree on each visit.
-    auto [low, high] = std::minmax(first, last);
-    Analysis::Range range{low, high + width};
+    // assignments with the same loop nest, starting bit, per-loop strides and
+    // width agree on each iteration tuple.
+    Analysis::Range range{coverage.low, coverage.high + coverage.width};
     for (auto [write, window] : llvm::zip_equal(loopWrites, windows))
-      if (write.variable == variable && window.loop == loop &&
-          window.first == first && window.last == last &&
-          window.width == width) {
+      if (write.variable == variable && window.loops == coverage.loops &&
+          window.base == coverage.base && window.deltas == coverage.deltas &&
+          window.width == coverage.width) {
         write.ops.push_back(assignment);
         return;
       }
     windows.push_back(coverage);
-    loopWrites.push_back({variable, {assignment}, {loop}, {range}});
+    loopWrites.push_back(
+        {variable, {assignment}, std::move(coverage.loops), {range}});
   };
   llvm::DenseSet<Operation *> reentries;
   subroutine->walk<WalkOrder::PreOrder>([&](Operation *op) {
@@ -3060,13 +3061,58 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
         }))
       staticFunctions.push_back(subroutine);
   if (!staticFunctions.empty()) {
+    auto isInputCallArgument = [&](Operation *use) -> bool {
+      auto call =
+          dyn_cast_or_null<semantic::SVCallExpressionOp>(use->getParentOp());
+      if (!call || call.getIsSystemCall() || call.getIsBuiltinMethod() ||
+          call.getHasIteratorExpression() || call.getHasInlineConstraints())
+        return false;
+      SmallVector<Operation *> callees;
+      if (Operation *direct =
+              analysisUnits.resolveDirectCallee(call, semanticSymbols)) {
+        callees.push_back(direct);
+        for (auto [method, overridden] : virtualOverrideEdges)
+          if (overridden == direct)
+            callees.push_back(method);
+      } else {
+        for (const PreparedVirtualInterfaceCallee *candidate :
+             analysisUnits.resolveVirtualInterfaceCallees(call))
+          callees.push_back(candidate->source);
+      }
+      if (callees.empty())
+        return false;
+      SmallVector<Operation *> actuals = getChildren(call);
+      auto found = llvm::find(actuals, use);
+      if (found == actuals.end())
+        return false;
+      size_t index = found - actuals.begin();
+      for (Operation *callee : callees) {
+        auto subroutine =
+            dyn_cast_or_null<semantic::SVSubroutineSymbolOp>(callee);
+        if (!subroutine)
+          return false;
+        SmallVector<semantic::SVFormalArgumentSymbolOp> formals;
+        for (Operation *child : getChildren(subroutine))
+          if (auto formal = dyn_cast<semantic::SVFormalArgumentSymbolOp>(child))
+            formals.push_back(formal);
+        if (actuals.size() < formals.size())
+          return false;
+        size_t receivers = actuals.size() - formals.size();
+        if (receivers > size_t(call.getHasThisClass()) || index < receivers)
+          return false;
+        if (formals[index - receivers].getDirection() !=
+            semantic::SVArgumentDirection::In)
+          return false;
+      }
+      return true;
+    };
     llvm::DenseSet<Operation *> recursive =
         findRecursiveUnits(staticFunctions, callEdges, virtualOverrideEdges,
                            result.mayRunForeignCode, analysisUnits.units);
     for (Operation *function : staticFunctions)
       collectRetainedFormals(function, recursive.contains(function),
-                             isWriteOnly, optimizePartialOutputs,
-                             result.retainedFormals);
+                             isWriteOnly, isInputCallArgument,
+                             optimizePartialOutputs, result.retainedFormals);
   }
   // A call writes the arguments that others can use. A task has their storage
   // already if its body names them. It copies an output or inout from its

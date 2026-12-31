@@ -415,9 +415,23 @@ LogicalResult expandModportExpressions(ModuleOp module) {
         operation->getAttrOfType<SymbolRefAttr>("referenced_symbol");
     return reference ? symbols.lookup(reference.getLeafReference()) : nullptr;
   };
+  auto hasUserCall = [](Operation *op) {
+    return op->walk([](semantic::SVCallExpressionOp call) {
+               return call.getIsSystemCall() ? WalkResult::advance()
+                                             : WalkResult::interrupt();
+             })
+        .wasInterrupted();
+  };
   for (semantic::SVModportPortSymbolOp port : ports) {
     Operation *expression = getSingleRegionRoot(port.getBody());
-    bool isView = succeeded(getStaticStorageView(expression)) &&
+    auto direction =
+        port->getAttrOfType<semantic::SVArgumentDirectionAttr>("direction");
+    bool inputWithCall =
+        direction &&
+        direction.getValue() == semantic::SVArgumentDirection::In &&
+        hasUserCall(expression);
+    bool isView = !inputWithCall &&
+                  succeeded(getStaticStorageView(expression)) &&
                   !readsParameter(expression, [&](StringAttr name) {
                     return symbols.lookup(name);
                   });

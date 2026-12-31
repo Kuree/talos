@@ -7,20 +7,27 @@
 
 namespace talos::simlowering {
 
-/// Finds a contiguous range covered by a select in a counted for-loop.
+/// Finds a contiguous range covered by a select in a nest of counted for-loops.
 class LoopWindows {
 public:
   using BitWindow = std::pair<uint64_t, uint64_t>;
   struct Coverage {
-    ::mlir::Operation *loop;
-    // Offsets in execution order. Branches can count as the same write only
-    // if they select the same bits on each iteration.
-    uint64_t first, last, width;
+    // Enclosing counted loops, innermost first.
+    llvm::SmallVector<::mlir::Operation *, 2> loops;
+    // Execution-order offset at the first iteration and signed bit stride per
+    // step of each loop in `loops`. Branches can count as the same write only
+    // if they select the same bits on each iteration tuple.
+    uint64_t base;
+    llvm::SmallVector<int64_t, 2> deltas;
+    uint64_t low, high, width;
   };
 
-  explicit LoopWindows(::mlir::Operation *function) : function(function) {}
+  LoopWindows(
+      ::mlir::Operation *function,
+      llvm::function_ref<bool(::mlir::Operation *)> isInputCallArgument)
+      : function(function), isInputCallArgument(isInputCallArgument) {}
 
-  /// `getWindow` finds the offset and width selected at a given counter value.
+  /// `getWindow` finds the offset and width selected at a given counter tuple.
   std::optional<Coverage>
   get(::mlir::Operation *select,
       llvm::function_ref<std::optional<BitWindow>(IndexEvaluator)> getWindow);
@@ -28,13 +35,15 @@ public:
 private:
   struct Loop {
     ::mlir::StringAttr variable;
-    int64_t first, last;
+    int64_t first, last, step;
     uint64_t steps;
   };
 
   std::optional<Loop> analyze(ir::SVForLoopStatementOp loop);
+  bool isPlainRead(::mlir::Operation *use) const;
 
   ::mlir::Operation *function;
+  llvm::function_ref<bool(::mlir::Operation *)> isInputCallArgument;
   llvm::DenseMap<::mlir::StringAttr, llvm::SmallVector<::mlir::Operation *, 4>>
       declarationsAndWrites;
   llvm::DenseMap<::mlir::Operation *, std::optional<Loop>> loops;
