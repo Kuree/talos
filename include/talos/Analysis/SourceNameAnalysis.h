@@ -3,6 +3,8 @@
 #define TALOS_ANALYSIS_SOURCENAMEANALYSIS_H
 
 #include "mlir/IR/BuiltinAttributes.h"
+#include "talos/Dialect/Simulation/WaitReadTable.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include <memory>
@@ -50,19 +52,15 @@ struct VariableRead {
 VariableRead selectVariableRead(const VariableRead &base,
                                 const VariableRead &read);
 
-enum class NameUse {
-  Value,
-  Trigger,
-  Sample,
-  Write,
-  Nonblocking,
-  PossibleWrite
-};
+/// PossibleWrite is a write whose address is not proved. It excludes no read.
+enum class NameUse : uint8_t { Read, Write, Nonblocking, PossibleWrite };
 struct SourceName {
   mlir::Operation *symbol, *source;
   mlir::StringAttr path;
   VariableRead part;
   NameUse use;
+  sim::WaitReadKind readKind = sim::WaitReadKind::Variable;
+  sim::WaitSampleContext sampleContext = sim::WaitSampleContext::Live;
   mlir::Operation *sample = nullptr;
   /// Member accesses after the static prefix. Each receiver is read again
   /// when a procedural continuous assignment waits (4.9.2).
@@ -73,10 +71,14 @@ struct SourceName {
   bool writes() const {
     return use == NameUse::Write || use == NameUse::Nonblocking;
   }
-  bool mayWrite() const { return writes() || use == NameUse::PossibleWrite; }
+  bool mayWrite() const { return use != NameUse::Read; }
+  bool isTrigger() const {
+    return !mayWrite() && readKind == sim::WaitReadKind::Trigger;
+  }
   bool operator==(const SourceName &other) const {
     return symbol == other.symbol && path == other.path && part == other.part &&
-           use == other.use && sample == other.sample &&
+           use == other.use && readKind == other.readKind &&
+           sampleContext == other.sampleContext && sample == other.sample &&
            members == other.members;
   }
 };
@@ -94,6 +96,7 @@ struct NameSummary {
     bool method = false;
     bool sameAlternative = false;
     /// A history samples what the function reads at the clock tick (16.9.3).
+    sim::WaitSampleContext sampleContext = sim::WaitSampleContext::Live;
     mlir::Operation *history = nullptr;
     /// An interface call reads the instance selected by this handle (25.9).
     mlir::StringAttr interfaceKey = {};
@@ -104,7 +107,11 @@ struct NameSummary {
   llvm::SmallVector<llvm::SmallVector<Call, 1>, 0> calls;
   llvm::SmallVector<Binding, 0> copies;
   llvm::DenseSet<mlir::Operation *> locals;
-  bool reports = false;
+  // True only after checking the expressions and all reachable callees.
+  bool complete = false;
+  // Hash-bucketed index into `names` for O(1) deduplication in `add`.
+  llvm::DenseMap<size_t, uint32_t> nameBuckets;
+  llvm::SmallVector<uint32_t, 0> nameChain;
   void add(SourceName name);
 };
 

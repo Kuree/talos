@@ -3,8 +3,9 @@
 // RUN: talos -O3 --execution-tier=bytecode %s -o %t.bc
 // RUN: %t.bc | FileCheck %s
 
-// In a mixed read, the raw bit still sees X and Z. A raw read of the same
-// bit as a converted read sees them too (7.3.1, 9.4.2.2).
+// In @*, a variable with any ordinary read widens to the whole variable
+// (including X and Z transitions), while a variable read solely through a
+// converting member keeps its converted comparison (7.3.1, 9.4.2.2).
 module top;
   typedef union packed { logic [71:0] raw; bit [71:0] b; } U;
   U u;
@@ -32,7 +33,7 @@ module top;
     u.raw[65] = 1;
     #1 $display("%0d %0d", a, b);
   end
-  // CHECK: 3 3 5 6 3
+  // CHECK: 5 5 5 6 5
   // CHECK-NEXT: 8 8
   // CHECK-NEXT: 109 109
 endmodule

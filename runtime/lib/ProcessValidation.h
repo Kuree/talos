@@ -47,7 +47,7 @@ validateDescriptor(const talos_rt_process_descriptor_v1 &descriptor,
 /// there are entries) stops filling after kMissLimit fills in a row and then
 /// skips the lookup.
 struct ValidatedSuspension {
-  static constexpr uint64_t kMaxBytes = 96;
+  static constexpr uint64_t kMaxBytes = 256;
   static constexpr unsigned kEntries = 4;
   // Filling every entry once must not disable the cache.
   static constexpr uint8_t kMissLimit = 2 * kEntries;

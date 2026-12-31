@@ -34,10 +34,10 @@ module top;
   clocking cb @(posedge clk); input d; endclocking
   // CHECK-NEXT: always_comb {sample top.a<1+1>}
   always_comb if(0) $display($sampled(a[1]));
-  // CHECK-NEXT: always_comb {sample top.cb.d.$sampled<1+1>}
+  // CHECK-NEXT: always_comb {top.cb.d.$sampled<1+1>}
   always_comb begin automatic bit tmp=cb.d[1]; $display(tmp); end
   bit gate;
-  // CHECK-NEXT: always_comb {sample top.a<1+2>, top.a<7+1>}
+  // CHECK-NEXT: always_comb {history top.a<1+2>, top.a<7+1>}
   always_comb if(0) $display($past(a[2:1],2,gate,@(posedge clk)),
                              $sampled(const'(a[7])));
 endmodule

@@ -10,7 +10,7 @@ module top;
   initial @* begin $display(b1[6:1]); b1[4:3]=d; end
   always_comb begin $display(b[6:1]); b[4:3]=d; end
   // CHECK-NEXT: @* {top.d, top.k, top.m1}
-  // CHECK-NEXT: always_comb {top.d, top.k, top.m except [3]}
+  // CHECK-NEXT: always_comb {top.d, top.k, top.m}
   initial @* begin $display(m1[k]); m1[3]=d; end
   always_comb begin $display(m[k]); m[3]=d; end
 
@@ -40,10 +40,13 @@ module top;
   // Both arms are two-state here, so no conversion is left to compare.
   // TWO: @* {top.u}
   // TWO-NEXT: always_comb {top.u<0+1>, top.u<5+1>}
-  // CHECK-NEXT: @* {top.u bits<5+1>, top.u<0+1>}
+  // TWO-NEXT: @* {top.u}
+  // CHECK-NEXT: @* {top.u}
   // CHECK-NEXT: always_comb {top.u bits<5+1>, top.u<0+1>}
+  // CHECK-NEXT: @* {top.u bits<5+1>}
   always @* $display(u.b[5]+u.raw[0]);
   always_comb $display(u.b[5]+u.raw[0]);
+  always @* $display(u.b[5]);
   int q[$];
   // CHECK-NEXT: @* {top.d, top.m, top.q}
   // CHECK-NEXT: always_comb {top.d, top.m[-1], top.q[2]<3+3>}

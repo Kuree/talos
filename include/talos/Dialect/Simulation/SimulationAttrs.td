@@ -709,7 +709,6 @@ def SimWaitNameAttr : SimAttr<"WaitName", "wait_name"> {
   let parameters = (ins "::mlir::StringAttr":$root,
       "::talos::sim::VariableReadAttr":$part, "::mlir::StringAttr":$use,
       "::mlir::Attribute":$source,
-      OptionalParameter<"::mlir::ArrayAttr">:$except,
       OptionalParameter<"::mlir::FlatSymbolRefAttr">:$field,
       OptionalParameter<"::mlir::IntegerAttr">:$site);
   let assemblyFormat = "`<` struct(params) `>`";

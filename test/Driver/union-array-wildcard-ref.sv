@@ -3,8 +3,8 @@
 // RUN: talos -O3 --execution-tier=bytecode %s -o %t.bc
 // RUN: %t.bc | FileCheck %s
 
-// The call names u[1] as a whole. Its changes still count alongside a
-// converted read of u[0] (7.3.1, 9.4.2.2).
+// In @*, passing u[1] is an ordinary read of u, so the whole variable u
+// is watched alongside the converting read u[0].b[2] (7.3.1, 9.4.2.2).
 module top;
   typedef union packed { bit [3:0] b; logic [3:0] raw; } U;
   U u[2];
@@ -20,5 +20,5 @@ module top;
     #1 $write("%0d ", t); u[1].raw[0] = 0;
     #1 $display("%0d", t);
   end
-  // CHECK: 102 102 4
+  // CHECK: 102 103 4
 endmodule

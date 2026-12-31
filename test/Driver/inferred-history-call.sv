@@ -12,12 +12,12 @@ module top;
 
   int last, runs, dropped;
   bit old;
-  // NAMES: always_latch {sample top.a}
+  // NAMES: always_latch {history top.a}
   always_latch begin
     if (0) $display($past(read()));
     dropped = $time;
   end
-  // NAMES-NEXT: always_comb {sample top.a}
+  // NAMES-NEXT: always_comb {history top.a}
   always_comb begin
     last = $time;
     old = $past(read());

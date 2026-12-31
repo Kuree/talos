@@ -1655,7 +1655,6 @@ private:
   struct ObservedElement {
     VariableRead read;
     sim::StorageView view;
-    ::mlir::ArrayAttr except;
   };
   ::mlir::LogicalResult emitInferredWait(::mlir::Operation *control,
                                          ::mlir::Block *continuation,

@@ -1548,8 +1548,91 @@ Type getHeldContainer(Type type, uint64_t offset,
   return offset ? Type() : type;
 }
 
+/// The bit vector of a constant packed integral expression, or nullopt if the
+/// value cannot be established with certainty (IEEE 1800-2023 11.4.12).
+static std::optional<APInt> getConstantPackedBits(Operation *expression) {
+  std::optional<unsigned> width = packedSemanticWidth(expression);
+  if (!width || !*width || *width > 4096 * 8)
+    return std::nullopt;
+  if (isa<semantic::SVStringLiteralOp>(expression)) {
+    auto text = expression->getAttrOfType<StringAttr>("constant_value");
+    if (!text)
+      return std::nullopt;
+    StringRef bytes = text.getValue();
+    if (bytes.empty())
+      return APInt::getZero(*width);
+    if (bytes.size() * 8 != *width)
+      return std::nullopt;
+    APInt result(*width, 0);
+    for (unsigned char ch : bytes) {
+      result <<= 8;
+      result |= ch;
+    }
+    return result;
+  }
+  if (std::optional<StringRef> spelling = getConstantSpelling(expression)) {
+    auto value =
+        parseSVInteger(*spelling, *width, getSemanticLocation(expression));
+    if (failed(value) || !value->unknown.isZero())
+      return std::nullopt;
+    return value->value;
+  }
+  SmallVector<Operation *> children = getChildren(expression);
+  if (isa<semantic::SVConcatenationExpressionOp>(expression)) {
+    APInt result(*width, 0);
+    unsigned total = 0;
+    for (Operation *child : children) {
+      auto part = getConstantPackedBits(child);
+      if (!part || total + part->getBitWidth() > *width)
+        return std::nullopt;
+      if (total)
+        result <<= part->getBitWidth();
+      result |= part->zextOrTrunc(*width);
+      total += part->getBitWidth();
+    }
+    return total == *width ? std::optional(result) : std::nullopt;
+  }
+  if (isa<semantic::SVReplicationExpressionOp>(expression)) {
+    if (children.size() != 2)
+      return std::nullopt;
+    auto count = getConstantIndex(children.front());
+    if (!count || count->isZero() || count->ugt(4096 * 8))
+      return std::nullopt;
+    auto part = getConstantPackedBits(children.back());
+    if (!part)
+      return std::nullopt;
+    uint64_t copies = count->getZExtValue();
+    unsigned partWidth = part->getBitWidth();
+    if (copies * uint64_t(partWidth) != *width)
+      return std::nullopt;
+    APInt result(*width, 0);
+    APInt wide = part->zextOrTrunc(*width);
+    for (uint64_t i = 0; i < copies; ++i) {
+      if (i)
+        result <<= partWidth;
+      result |= wide;
+    }
+    return result;
+  }
+  if (isa<semantic::SVConversionExpressionOp>(expression) &&
+      children.size() == 1) {
+    auto inner = getConstantPackedBits(children.front());
+    if (!inner)
+      return std::nullopt;
+    if (inner->getBitWidth() >= *width)
+      return inner->trunc(*width);
+    auto signedAttr = children.front()->getAttrOfType<BoolAttr>("is_signed");
+    if (!signedAttr)
+      return std::nullopt;
+    return signedAttr.getValue() ? inner->sext(*width) : inner->zext(*width);
+  }
+  return std::nullopt;
+}
+
 /// The bytes of a constant string or of a packed value that converts to one.
-/// The conversion leaves out zero bytes (IEEE 1800-2023 5.9, 6.16).
+/// Integral concatenations and replications form their packed value before
+/// converting to bytes; the conversion leaves out zero bytes (5.9, 6.16,
+/// 11.4.12).
 static std::optional<std::string> getConstantBytes(Operation *expression) {
   auto type = expression->getAttrOfType<TypeAttr>("semantic_type");
   if (!type)
@@ -1560,48 +1643,43 @@ static std::optional<std::string> getConstantBytes(Operation *expression) {
   }
   const bool isString = isa<semantic::StringType>(type.getValue());
   SmallVector<Operation *> children = getChildren(expression);
-  if (isa<semantic::SVConcatenationExpressionOp>(expression)) {
-    std::string bytes;
-    for (Operation *child : children) {
-      auto part = getConstantBytes(child);
-      if (!part)
-        return std::nullopt;
-      bytes += *part;
-    }
-    return bytes;
-  }
-  if (isa<semantic::SVReplicationExpressionOp>(expression)) {
-    auto count = children.size() == 2 ? getConstantIndex(children.front())
-                                      : std::nullopt;
-    auto part = count ? getConstantBytes(children.back()) : std::nullopt;
-    if (!part || count->ugt(4096))
-      return std::nullopt;
-    std::string bytes;
-    for (uint64_t copy = count->getZExtValue(); copy; --copy)
-      bytes += *part;
-    return bytes;
-  }
-  auto conversion = dyn_cast<semantic::SVConversionExpressionOp>(expression);
-  if (isString && conversion)
-    return children.size() == 1 ? getConstantBytes(children.front())
-                                : std::nullopt;
   if (isString) {
+    if (isa<semantic::SVConcatenationExpressionOp>(expression)) {
+      std::string bytes;
+      for (Operation *child : children) {
+        auto part = getConstantBytes(child);
+        if (!part)
+          return std::nullopt;
+        bytes += *part;
+      }
+      return bytes;
+    }
+    if (isa<semantic::SVReplicationExpressionOp>(expression)) {
+      auto count = children.size() == 2 ? getConstantIndex(children.front())
+                                        : std::nullopt;
+      auto part = count ? getConstantBytes(children.back()) : std::nullopt;
+      if (!part || count->ugt(4096) ||
+          (!part->empty() && count->getZExtValue() > 4096 / part->size()))
+        return std::nullopt;
+      std::string bytes;
+      for (uint64_t copy = count->getZExtValue(); copy; --copy)
+        bytes += *part;
+      return bytes;
+    }
+    if (isa<semantic::SVConversionExpressionOp>(expression))
+      return children.size() == 1 ? getConstantBytes(children.front())
+                                  : std::nullopt;
     // A parameter has its text.
     auto text = sim::get<sim::metadata::ConstantValue>(expression);
     return text ? std::optional(text.str()) : std::nullopt;
   }
-  std::optional<StringRef> spelling = getConstantSpelling(expression);
-  std::optional<unsigned> width = packedSemanticWidth(expression);
-  if (!spelling || !width)
-    return std::nullopt;
-  auto value =
-      parseSVInteger(*spelling, *width, getSemanticLocation(expression));
-  if (failed(value) || !value->unknown.isZero())
+  std::optional<APInt> bits = getConstantPackedBits(expression);
+  if (!bits)
     return std::nullopt;
   std::string bytes;
-  for (unsigned byte = llvm::divideCeil(*width, 8); byte--;)
-    bytes.push_back(static_cast<char>(
-        value->value.lshr(8 * byte).zextOrTrunc(8).getZExtValue()));
+  for (unsigned byte = llvm::divideCeil(bits->getBitWidth(), 8); byte--;)
+    bytes.push_back(
+        static_cast<char>(bits->lshr(8 * byte).zextOrTrunc(8).getZExtValue()));
   return bytes;
 }
 

@@ -7,8 +7,10 @@
 #include "talos/Conversion/TalosToSimulation.h"
 #include "talos/Dialect/DPI/DPIDialect.h"
 #include "talos/Dialect/Simulation/SimulationResources.h"
+#include "talos/Dialect/Simulation/WaitReadTable.h"
 #include "talos/Dialect/Talos/TalosOps.h"
 #include "llvm/ADT/SetVector.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/Support/MathExtras.h"
 
 #include <functional>
@@ -300,16 +302,19 @@ UnitLoweringInputs::UnitLoweringInputs(Operation *module)
   symbols.getSymbolTable(module);
   module->walk<WalkOrder::PreOrder>([&](Operation *operation) {
     if (auto names = sim::get<sim::metadata::InferredWait>(operation)) {
-      for (auto name : names.getAsRange<sim::WaitNameAttr>())
-        if (name.getUse() == "history" && !histories.count(name.getSite()))
+      for (auto name : names.getAsRange<sim::WaitNameAttr>()) {
+        auto spec = sim::lookupWaitUse(name.getUse().getValue());
+        if (spec && spec->requiresSite && !histories.count(name.getSite()))
           histories[name.getSite()] = std::make_unique<HistorySite>();
+      }
       if (isa<ir::SVAssignmentExpressionOp>(operation))
         if (auto paths = sim::get<sim::metadata::CalleeReadCaptures>(operation))
           for (auto path : paths.getAsRange<ArrayAttr>())
             for (Attribute step : path)
               if (auto index = dyn_cast<ArrayAttr>(step))
-                receiverIndices.try_emplace(cast<IntegerAttr>(index[0]),
-                                            nullptr);
+                for (auto item : index)
+                  if (auto id = dyn_cast<IntegerAttr>(item))
+                    receiverIndices.try_emplace(id, nullptr);
     }
     // Only variables named at @* need owner notifications. A task ref
     // can denote any such variable, including one in another frame.
@@ -318,13 +323,12 @@ UnitLoweringInputs::UnitLoweringInputs(Operation *module)
       auto fn = operation->getParentOfType<sim::SimFuncOp>();
       if (fn && names && !names.empty()) {
         hasImplicitEvent = true;
-        if (auto bindings = sim::get<sim::metadata::Bindings>(fn))
+        if (auto bindings = sim::get<sim::metadata::Bindings>(fn)) {
+          llvm::StringSet<> watchedPaths;
+          for (auto name : names.getAsRange<sim::WaitNameAttr>())
+            watchedPaths.insert(name.getRoot().getValue());
           for (Attribute attr : bindings) {
-            auto path = sim::getUnitBindingPath(attr);
-            if (llvm::none_of(names.getAsRange<sim::WaitNameAttr>(),
-                              [&](auto name) {
-                                return name.getRoot().getValue() == path;
-                              }))
+            if (!watchedPaths.contains(sim::getUnitBindingPath(attr)))
               continue;
             if (auto desc = dyn_cast<sim::DescriptorBindingAttr>(attr))
               implicitEventStorage.insert(desc.getDescriptor());
@@ -338,6 +342,7 @@ UnitLoweringInputs::UnitLoweringInputs(Operation *module)
                 waitsThroughArgument = true;
             }
           }
+        }
       }
     }
     if (auto call = dyn_cast<ir::SVCallExpressionOp>(operation)) {
@@ -427,8 +432,8 @@ UnitLoweringInputs::UnitLoweringInputs(Operation *module)
     return WalkResult::advance();
   });
   if (!receiverIndices.empty())
-    module->walk([&](ir::SVElementSelectExpressionOp select) {
-      if (auto *index = getSelectIndex(select)) {
+    module->walk([&](Operation *index) {
+      if (index->hasTrait<OpTrait::SemanticExpressionNode>()) {
         auto id = index->getAttrOfType<IntegerAttr>("node_id");
         auto found = receiverIndices.find(id);
         if (found != receiverIndices.end() && !found->second) {

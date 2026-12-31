@@ -1663,7 +1663,15 @@ publishSignalOccurrenceUnlocked(talos_rt_context *context, uint64_t stableID,
     context->schedulerStatus = TALOS_RT_INVALID_HANDLE;
     return false;
   }
-  auto visitEntries = [&](const std::vector<SignalSubscriptionBucketEntry>
+  // The bucket key already establishes the object and handle kind.
+  // Global offsets fit in 61 bits. Other offsets are signed 32-bit values.
+  auto offset = [kind](uint64_t id) -> int64_t {
+    return kind == TALOS_RT_STABLE_HANDLE_GLOBAL ? static_cast<int64_t>(id)
+                                                 : static_cast<int32_t>(id);
+  };
+  int64_t start = offset(stableID);
+  auto visitEntries = [&, context, sequence, stableID, offset, start, bitWidth](
+                          const std::vector<SignalSubscriptionBucketEntry>
                               &bucket) {
     for (const SignalSubscriptionBucketEntry &entry : bucket) {
       SignalSubscription *subscription = entry.subscription;
@@ -1674,33 +1682,20 @@ publishSignalOccurrenceUnlocked(talos_rt_context *context, uint64_t stableID,
       subscription->lastExaminedSequence = sequence;
       if (context->signalDiagnosticsEnabled)
         ++context->signalDiagnostics.subscribersExamined;
-      // Most scalar waits name the very handle being published. Both
-      // ranges have positive width, so the shared start proves overlap.
-      bool overlaps = subscription->stableID == stableID;
-      if (overlaps) {
-        // Repeated writes to the same variable can skip edge matching
-        // once this wait has woken. Other ranges first need an overlap
-        // and a matching transition (9.4.2).
-        if (subscription->latch && subscription->latch->triggered &&
-            (subscription->target == SignalSubscription::NativeDirectWait ||
-             subscription->target == SignalSubscription::DesignDirectWait ||
-             (talos_rt_is_change_wait(subscription->edge) &&
-              subscription->latch->monitorChange == MonitorChange::Unused)))
+      if (subscription->stableID != stableID) {
+        int64_t delta = offset(subscription->stableID) - start;
+        if (delta >= 0
+                ? static_cast<uint64_t>(delta) >= bitWidth
+                : static_cast<uint64_t>(-delta) >= subscription->bitWidth)
           continue;
-      } else if (fullyStaticAOT &&
-                 subscription->target == SignalSubscription::NativeDirectWait) {
-        int64_t publishedOffset = static_cast<int32_t>(stableID);
-        int64_t subscribedOffset = static_cast<int32_t>(subscription->stableID);
-        overlaps =
-            static_cast<__int128>(publishedOffset) + bitWidth >
-                subscribedOffset &&
-            static_cast<__int128>(subscribedOffset) + subscription->bitWidth >
-                publishedOffset;
-      } else {
-        overlaps = rangesOverlap(subscription->stableID, subscription->bitWidth,
-                                 stableID, bitWidth);
       }
-      if (!overlaps)
+      // Once an overlapping store has woken a direct waiter, another
+      // store before it resumes cannot wake it again (9.4.2).
+      if (subscription->latch && subscription->latch->triggered &&
+          (subscription->target == SignalSubscription::NativeDirectWait ||
+           subscription->target == SignalSubscription::DesignDirectWait ||
+           (talos_rt_is_change_wait(subscription->edge) &&
+            subscription->latch->monitorChange == MonitorChange::Unused)))
         continue;
       if (subscription->suppressActiveSelf && subscription->waiterToken != 0) {
         uint64_t logicalToken =

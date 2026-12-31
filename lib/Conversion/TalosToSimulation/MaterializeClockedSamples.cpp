@@ -6,6 +6,7 @@
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Simulation/ClockedSample.h"
+#include "talos/Dialect/Simulation/WaitReadTable.h"
 
 #include "talos/Conversion/TalosToSimulation.h"
 
@@ -873,10 +874,13 @@ materializeSampledWakeups(sim::SimDesignOp design, sim::SimFuncOp root,
     auto bindings = sim::get<sim::metadata::Bindings>(fn);
     if (!bindings)
       return;
+    llvm::StringMap<Attribute> bindingsByPath;
+    bool builtBindings = false;
     for (auto name : plan.getAsRange<sim::WaitNameAttr>()) {
-      if (!name.getSite())
+      auto spec = sim::lookupWaitUse(name.getUse().getValue());
+      if (!spec || !spec->usesSampledPass)
         continue;
-      if (name.getUse() == "history") {
+      if (spec->use == sim::WaitUse::History) {
         auto found = inputs.histories.find(name.getSite());
         if (found != inputs.histories.end())
           for (auto &ring : found->second->rings) {
@@ -886,20 +890,21 @@ materializeSampledWakeups(sim::SimDesignOp design, sim::SimFuncOp root,
           }
         continue;
       }
+      if (!builtBindings) {
+        builtBindings = true;
+        for (auto binding : bindings)
+          bindingsByPath.try_emplace(sim::getUnitBindingPath(binding), binding);
+      }
       Value storage;
       OpBuilder builder = OpBuilder::atBlockBegin(&fn.getBody().front());
-      for (auto binding : bindings) {
-        if (sim::getUnitBindingPath(binding) != name.getRoot().getValue())
-          continue;
+      if (Attribute binding =
+              bindingsByPath.lookup(name.getRoot().getValue())) {
         if (auto arg = dyn_cast<sim::ArgumentBindingAttr>(binding)) {
           storage = fn.getArgument(arg.getArgument());
-          break;
-        }
-        if (auto desc = dyn_cast<sim::DescriptorBindingAttr>(binding)) {
+        } else if (auto desc = dyn_cast<sim::DescriptorBindingAttr>(binding)) {
           storage = sim::SimContextStorageOp::create(
               builder, fn.getLoc(), desc.getType(), fn.getArgument(0),
               desc.getDescriptor());
-          break;
         }
       }
       if (!storage)

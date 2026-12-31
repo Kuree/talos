@@ -776,6 +776,7 @@ void TalosSimInlinePass::runOnOperation() {
       ++inlined;
 
   bool residualControl = false;
+  SmallVector<sim::SimCallOp> residualCalls;
   llvm::StringSet<> observerCallees;
   design.walk([&](sim::SimCallOp call) {
     if (!controlFunctionNames.contains(call.getCallee()))
@@ -787,11 +788,7 @@ void TalosSimInlinePass::runOnOperation() {
       observerCallees.insert(call.getCallee());
       return;
     }
-    residualControl = true;
-    StringRef reason = sim::getInlineLegalityReason(legality);
-    call.emitOpError("cannot safely propagate process control through this "
-                     "zero-time call: ")
-        << (reason.empty() ? "mandatory inlining did not converge" : reason);
+    residualCalls.push_back(call);
   });
 
   SmallVector<sim::SimControlNonlocalExitOp> nonlocalExits;
@@ -954,7 +951,16 @@ void TalosSimInlinePass::runOnOperation() {
     residualControl = true;
     emitError(control.getLoc(), "cannot suspend a process from this function");
   });
-  if (failed(result) || residualControl)
+  for (auto call : residualCalls) {
+    StringRef reason = sim::getInlineLegalityReason(getLegality(call));
+    // A suspension already diagnosed above explains the surviving call.
+    if (residualControl && reason.empty())
+      continue;
+    call.emitOpError("cannot safely propagate process control through this "
+                     "zero-time call: ")
+        << (reason.empty() ? "mandatory inlining did not converge" : reason);
+  }
+  if (failed(result) || residualControl || !residualCalls.empty())
     signalPassFailure();
 }
 

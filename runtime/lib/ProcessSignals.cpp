@@ -3,6 +3,7 @@
 #include "ProcessSignals.h"
 #include "ComputedWaits.h"
 #include "MonitorWaits.h"
+#include "OverrideWords.h"
 #include "ProcessContext.h"
 #include "ProcessObservers.h"
 #include "ProcessShared.h"
@@ -2199,6 +2200,28 @@ bool talos_rt_notify_managed_waiters_unlocked(talos_rt_context *context,
     if (subscription->conditional() &&
         !talos_rt_iff_condition_true_unlocked(context, *subscription->latch))
       continue;
+    // The initial wait precedes the claim, so check ownership here.
+    // An explicit event control must never resume on expiration (15.5.3).
+    if (urgent) {
+      uint64_t id = subscription->waiterToken;
+      if (subscription->target == SignalSubscription::NativeManagedWait) {
+        if (auto *process = findScheduledProcess(context, id);
+            process && process->suspendKind == TALOS_RT_SUSPEND_OBSERVER) {
+          if (ownsOverride(context, kNativeLogicalProcessTag | id) &&
+              !talos_rt_wake_direct_native_computed_waiter_unlocked(
+                  context, id, *subscription->latch))
+            return false;
+          continue;
+        }
+      } else if (auto *task = findDesignTask(context, id);
+                 task && task->suspendKind == TALOS_RT_SUSPEND_OBSERVER) {
+        if (ownsOverride(context, id) &&
+            !talos_rt_wake_direct_design_computed_waiter_unlocked(
+                context, id, *subscription->latch))
+          return false;
+        continue;
+      }
+    }
     subscription->latch->triggered = true;
     TALOS_RT_TRY {
       if (subscription->target == SignalSubscription::NativeManagedWait) {
@@ -2321,9 +2344,38 @@ bool talos_rt_register_computed_signal_wait_unlocked(
         reinterpret_cast<const talos_rt_computed_dependency_v1 *>(
             reinterpret_cast<const uint8_t *>(wait) +
             wait->dependencies_offset);
+    // A ref argument can put a procedural continuous assignment on a
+    // computed wait. The state of a triggered event must still expire
+    // at the next time step, as in a direct wait (4.9.2, 15.5.3).
+    auto watchExpiry = [&](uint64_t token) {
+      auto event = context->eventWatchTokenEvents.find(token);
+      if (event == context->eventWatchTokenEvents.end())
+        return true;
+      auto found = context->events.find(event->second);
+      if (found == context->events.end() || !found->second.generation ||
+          found->second.lastTriggeredTime != context->schedulerTime)
+        return true;
+      return appendManagedSubscriptionUnlocked(
+          context, token,
+          designWaiter ? SignalSubscription::DesignManagedWait
+                       : SignalSubscription::NativeManagedWait,
+          waiterToken, false, latch.get(), subscriptions);
+    };
+    auto rollback = [&] {
+      talos_rt_unregister_signal_wait_unlocked(context, subscriptions,
+                                               waiterToken, designWaiter);
+      return false;
+    };
+    for (const auto &reads : extraReads)
+      for (uint64_t token : reads)
+        if (!watchExpiry(token))
+          return rollback();
     subscriptions.reserve(wait->dependency_count);
     for (uint32_t index = 0; index != wait->dependency_count; ++index) {
       const talos_rt_computed_dependency_v1 &dependency = dependencies[index];
+      if (dependency.kind == TALOS_RT_OBSERVER_DEPENDENCY_MANAGED &&
+          !watchExpiry(dependency.stable_id))
+        return rollback();
       if (dependency.kind == TALOS_RT_OBSERVER_DEPENDENCY_EVENT &&
           dependency.stable_id == TALOS_RT_STABLE_HANDLE_PREPONED_EVENT)
         context->preponedSlotHooks |= kPreponedObserverSlotHook;

@@ -2600,6 +2600,35 @@ TEST(RuntimeInternals, StaticSignalBucketIndexReachesExactlyTheMapBuckets) {
   talos_rt_v1_context_destroy(context);
 }
 
+TEST(RuntimeInternals, ComputedOverrideFollowsEventExpiry) {
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  struct {
+    talos_rt_computed_wait_record_v1 wait{};
+    talos_rt_computed_dependency_v1 dependency{};
+  } record;
+  record.wait.dependency_count = 1;
+  record.wait.dependencies_offset = sizeof(record.wait);
+  record.dependency = {41, TALOS_RT_OBSERVER_DEPENDENCY_MANAGED, 1};
+  context->eventWatchTokenEvents[41] = 12;
+  std::vector<std::unique_ptr<SignalSubscription>> subscriptions;
+  std::unique_ptr<SignalWaitLatch> latch;
+  std::vector<std::vector<uint64_t>> extra;
+  auto arm = [&] {
+    ASSERT_TRUE(talos_rt_register_computed_signal_wait_unlocked(
+        context, &record.wait, 43, true, subscriptions, latch, extra));
+  };
+  arm();
+  EXPECT_FALSE(context->events[12].expirationPending);
+  context->events[12].generation = 1;
+  context->events[12].lastTriggeredTime = context->schedulerTime;
+  arm();
+  EXPECT_TRUE(context->events[12].expirationPending);
+  EXPECT_EQ(context->managedWatchWaiters.count(41), 1u);
+  talos_rt_unregister_signal_wait_unlocked(context, subscriptions, 43, true);
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(RuntimeInternals, NestedWaitTakesOnlyItsOwnManagedReads) {
   talos_rt_context *context = nullptr;
   ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
@@ -2766,6 +2795,26 @@ TEST(RuntimeInternals, ManagedReadFrameReusesStorageAcrossActivations) {
   EXPECT_EQ(observer, (std::vector<uint64_t>{5, 10}));
   EXPECT_TRUE(context->pendingReadCollections.empty());
   EXPECT_TRUE(context->pendingReadTokens.empty());
+  talos_rt_v1_context_destroy(context);
+}
+
+TEST(RuntimeInternals, RunningOverrideRetiresAfterItsLastBit) {
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  uint64_t owner = TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG | 42;
+  context->activeLogicalProcessToken = owner;
+  std::vector<uint64_t> retired;
+  context->dynamicForceOwners.claim(0, 2, owner, retired);
+  context->dynamicForceOwners.claim(1, 1, 0, retired);
+  ASSERT_EQ(talos_rt_retire_override_owners(context, std::move(retired)),
+            TALOS_RT_OK);
+  EXPECT_FALSE(context->killedNativeProcesses.count(42));
+  retired.clear();
+  context->dynamicForceOwners.claim(0, 1, 0, retired);
+  ASSERT_EQ(talos_rt_retire_override_owners(context, std::move(retired)),
+            TALOS_RT_OK);
+  EXPECT_TRUE(context->killedNativeProcesses.count(42));
+  context->activeLogicalProcessToken = 0;
   talos_rt_v1_context_destroy(context);
 }
 

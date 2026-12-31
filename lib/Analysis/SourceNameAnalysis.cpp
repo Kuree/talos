@@ -2,6 +2,7 @@
 
 #include "talos/Analysis/SourceNameAnalysis.h"
 #include "mlir/Analysis/DataFlowFramework.h"
+#include "llvm/ADT/Hashing.h"
 #include "llvm/ADT/STLExtras.h"
 
 using namespace mlir;
@@ -22,8 +23,24 @@ VariableRead selectVariableRead(const VariableRead &base,
 }
 
 void NameSummary::add(SourceName name) {
-  if (!name.part.nothing && !llvm::is_contained(names, name))
-    names.push_back(std::move(name));
+  if (name.part.nothing)
+    return;
+  size_t h = llvm::hash_combine(
+      name.symbol, name.path.getAsOpaquePointer(), name.use, name.readKind,
+      name.sampleContext, name.sample, name.part.parts.size(),
+      name.part.keys.size(), name.members.getAsOpaquePointer());
+  for (const SensitivityRead &part : name.part.parts)
+    h = llvm::hash_combine(h, part.offset, part.width, part.toBits);
+  for (Attribute key : name.part.keys)
+    h = llvm::hash_combine(h, key.getAsOpaquePointer());
+  uint32_t &head = nameBuckets[h];
+  for (uint32_t cur = head; cur; cur = nameChain[cur - 1])
+    if (names[cur - 1] == name)
+      return;
+  uint32_t idx = static_cast<uint32_t>(names.size());
+  names.push_back(std::move(name));
+  nameChain.push_back(head);
+  head = idx + 1;
 }
 
 namespace {
@@ -35,10 +52,21 @@ SourceName substitute(NameSummary &caller, const NameSummary::Binding &binding,
   if (binding.fixed && !result.members)
     result.part = selectVariableRead(result.part, name.part);
   if (name.members) {
+    if (!binding.fixed && !result.members) {
+      caller.complete = false;
+      result.part.nothing = true;
+      return result;
+    }
+    if (binding.fixed && result.members && !name.part.isWhole()) {
+      // A select through a copied field is relative to that field.
+      caller.complete = false;
+      result.part.nothing = true;
+      return result;
+    }
     result.through = name.through;
     if (result.members) {
       if (llvm::is_contained(result.through, result.source)) {
-        caller.reports = true;
+        caller.complete = false;
         result.part.nothing = true;
         return result;
       }
@@ -51,7 +79,19 @@ SourceName substitute(NameSummary &caller, const NameSummary::Binding &binding,
   }
   result.use =
       name.writes() && !binding.fixed ? NameUse::PossibleWrite : name.use;
-  result.sample = name.sample;
+  if (name.mayWrite()) {
+    result.readKind = sim::WaitReadKind::Variable;
+    result.sampleContext = sim::WaitSampleContext::Live;
+    result.sample = nullptr;
+    return result;
+  }
+  if (name.readKind == sim::WaitReadKind::Trigger)
+    result.readKind = sim::WaitReadKind::Trigger;
+  if (name.sampleContext != sim::WaitSampleContext::Live &&
+      result.sampleContext == sim::WaitSampleContext::Live) {
+    result.sampleContext = name.sampleContext;
+    result.sample = name.sample;
+  }
   return result;
 }
 
@@ -85,37 +125,92 @@ static std::optional<SourceName> commonWrite(const SourceName &x,
 // parts of the copy are used. An event copy still denotes the same event.
 bool transfer(NameSummary &caller) {
   size_t before = caller.names.size();
-  bool reported = caller.reports;
+  bool complete = caller.complete;
   for (auto &dispatch : caller.calls) {
     SmallVector<SourceName, 0> common;
     SmallVector<SourceName, 0> writes;
     unsigned alternative = 0;
-    for (auto [index, call] : llvm::enumerate(dispatch)) {
+    for (size_t index = 0; index < dispatch.size(); ++index) {
+      auto &call = dispatch[index];
       if (index && !call.sameAlternative) {
         common = std::move(writes);
         writes.clear();
         ++alternative;
       }
       auto &target = *call.callee;
-      caller.reports |= target.reports;
+      caller.complete &= target.complete;
       for (size_t i = 0, end = target.names.size(); i != end; ++i) {
         SourceName name = target.names[i];
         if (call.method && !name.mayWrite())
           continue;
-        auto arg = llvm::find_if(call.bindings, [&](const auto &binding) {
-          return binding.formal == name.symbol;
-        });
-        if (arg != call.bindings.end()) {
-          if (!arg->byRef && name.use != NameUse::Trigger)
+        auto emit = [&](SourceName item) {
+          // An index can name a value formal even when the array is
+          // external. Carry each original name and its current binding
+          // through the call, just as for an event passed by value.
+          if (item.members && !call.bindings.empty()) {
+            SmallVector<Attribute> steps(item.members.getValue());
+            for (Attribute &step : steps)
+              if (auto index = dyn_cast<ArrayAttr>(step);
+                  index && index.size() > 1) {
+                SmallVector<Attribute> names(index.getValue());
+                for (unsigned j = 2; j < names.size(); j += 2)
+                  for (auto &binding : call.bindings)
+                    if (binding.formal && binding.actual.part.isWhole() &&
+                        !binding.actual.members &&
+                        binding.formal->getAttr("hierarchical_name") ==
+                            names[j]) {
+                      names[j] =
+                          binding.actual.path
+                              ? Attribute(binding.actual.path)
+                              : binding.actual.source->getAttr("node_id");
+                      break;
+                    }
+                step = ArrayAttr::get(step.getContext(), names);
+              }
+            item.members = ArrayAttr::get(item.path.getContext(), steps);
+          }
+          if (item.use == NameUse::PossibleWrite) {
+            caller.add(std::move(item));
+          } else if (!item.writes()) {
+            // The same helper can also have a live call in this procedure.
+            // Attach the enclosing history context after binding its ref
+            // arguments (16.9.3).
+            if (call.history) {
+              item.sampleContext = call.sampleContext;
+              item.sample = call.history;
+            }
+            caller.add(std::move(item));
+          } else if (!alternative)
+            writes.push_back(std::move(item));
+          else
+            for (auto &previous : common)
+              if (auto part = commonWrite(previous, item))
+                writes.push_back(std::move(*part));
+        };
+        bool bound = false;
+        for (const auto &binding : call.bindings) {
+          if (binding.formal != name.symbol)
             continue;
-          name = substitute(caller, *arg, name);
-        } else if (target.locals.contains(name.symbol))
+          bound = true;
+          if (!binding.actual.path ||
+              (!binding.byRef && !name.isTrigger() && !name.members))
+            continue;
+          emit(substitute(caller, binding, name));
+        }
+        if (bound)
           continue;
-        else if (!call.receiver.empty() &&
-                 name.path.getValue().starts_with(call.receiver) &&
-                 name.path.getValue()
-                     .drop_front(call.receiver.size())
-                     .starts_with(".")) {
+        if (target.locals.contains(name.symbol)) {
+          // The local itself goes away. A handle read through it may
+          // still denote a live object (13.5.1).
+          if (name.members || name.isTrigger())
+            caller.complete = false;
+          continue;
+        }
+        if (!call.receiver.empty() &&
+            name.path.getValue().starts_with(call.receiver) &&
+            name.path.getValue()
+                .drop_front(call.receiver.size())
+                .starts_with(".")) {
           if (!call.interfaceHandle)
             continue;
           auto receiver = *call.interfaceHandle;
@@ -130,46 +225,10 @@ bool transfer(NameSummary &caller) {
             llvm::append_range(steps, name.members);
           receiver.members = ArrayAttr::get(name.path.getContext(), steps);
           receiver.use = name.use;
+          receiver.readKind = name.readKind;
           name = std::move(receiver);
         }
-        // An index can name a value formal even when the array is
-        // external. Carry each original name and its current binding
-        // through the call, just as for an event passed by value.
-        if (name.members && !call.bindings.empty()) {
-          SmallVector<Attribute> steps(name.members.getValue());
-          for (Attribute &step : steps)
-            if (auto index = dyn_cast<ArrayAttr>(step);
-                index && index.size() > 1) {
-              SmallVector<Attribute> names(index.getValue());
-              for (unsigned j = 2; j < names.size(); j += 2)
-                for (auto &binding : call.bindings)
-                  if (binding.formal && binding.actual.part.isWhole() &&
-                      !binding.actual.members &&
-                      binding.formal->getAttr("hierarchical_name") ==
-                          names[j]) {
-                    names[j] = binding.actual.path;
-                    break;
-                  }
-              step = ArrayAttr::get(step.getContext(), names);
-            }
-          name.members = ArrayAttr::get(name.path.getContext(), steps);
-        }
-        if (name.use == NameUse::PossibleWrite) {
-          caller.add(std::move(name));
-        } else if (!name.writes()) {
-          // The same helper can also have a live call in this procedure.
-          // Attach the site after binding its ref arguments (16.9.3).
-          if (call.history) {
-            name.use = NameUse::Sample;
-            name.sample = call.history;
-          }
-          caller.add(std::move(name));
-        } else if (!alternative)
-          writes.push_back(std::move(name));
-        else
-          for (auto &previous : common)
-            if (auto part = commonWrite(previous, name))
-              writes.push_back(std::move(*part));
+        emit(std::move(name));
       }
     }
     for (auto &name : writes)
@@ -178,11 +237,11 @@ bool transfer(NameSummary &caller) {
   // Follow event and object copies before dropping the local names.
   if (!caller.copies.empty())
     for (size_t i = 0; i < caller.names.size(); ++i)
-      if (caller.names[i].use == NameUse::Trigger || caller.names[i].members)
+      if (caller.names[i].isTrigger() || caller.names[i].members)
         for (auto &binding : caller.copies)
           if (binding.formal == caller.names[i].symbol)
             caller.add(substitute(caller, binding, caller.names[i]));
-  return caller.names.size() != before || reported != caller.reports;
+  return caller.names.size() != before || complete != caller.complete;
 }
 
 struct Names : AnalysisState {

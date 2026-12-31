@@ -10,6 +10,7 @@
 #include "talos/Dialect/Simulation/SimulationContextCache.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
+#include "talos/Dialect/Simulation/WaitReadTable.h"
 #include "talos/Runtime/StableHash.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -985,13 +986,8 @@ static LogicalResult verifyDeclaredAttribute(Operation *operation,
         if (!read || read.getRoot().empty() ||
             !isa<LocationAttr>(read.getSource()))
           return false;
-        auto use = read.getUse().getValue();
-        return (use == "value" || use == "trigger" || use == "sample" ||
-                use == "history") &&
-               (!read.getSite() || use == "sample" || use == "history") &&
-               (!read.getExcept() ||
-                llvm::all_of(read.getExcept(),
-                             llvm::IsaPred<VariableReadAttr>));
+        auto spec = lookupWaitUse(read.getUse().getValue());
+        return spec && bool(read.getSite()) == spec->requiresSite;
       }))
     return error() << "needs a variable, event or sampled value";
   if (name == VpiDelayCells::getNameStr()) {

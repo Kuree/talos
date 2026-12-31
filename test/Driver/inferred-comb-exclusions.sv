@@ -2,8 +2,9 @@
 // RUN: talos -O3 --execution-tier=bytecode %s -o %t.bc && %t.bc | FileCheck %s
 // RUN: talos -emit-talos %s | talos-opt --talos-sim-prepare --test-talos-inferred-waits -o /dev/null | FileCheck %s --check-prefix=PLAN
 
-// The written entries are excluded even while both maps are empty
-// (9.2.2.2.1, 11.5.3). The index remains an input.
+// The written entries do not copy or allocate either map; the whole map stays
+// watched with own writes suppressed (9.2.2.2.1, 11.5.3). The index remains an
+// input.
 module top;
   int m[int], i, n, y, z;
   typedef struct { int m[string]; int other; } S;
@@ -24,5 +25,5 @@ module top;
     $finish(0);
   end
 endmodule
-// PLAN: always_comb {top.i, top.k, top.m except [3], top.s<0+64> except ["a"]}
+// PLAN: always_comb {top.i, top.k, top.m, top.s<0+64>}
 // CHECK: 3 0 0

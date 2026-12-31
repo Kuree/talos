@@ -251,6 +251,8 @@ bool UnitLowering::callsReportingSubroutine(Operation *root) {
   // expression's own reads cover.
   if (!sim::has<sim::metadata::ReportsManagedReads>(root))
     return false;
+  if (schedule::has<schedule::Field::OverrideEvaluator>(root))
+    return true;
   // An event expression still needs its own copy of a function that
   // reads sampled values (16.5.1), even if it reports no managed reads.
   if (auto event =

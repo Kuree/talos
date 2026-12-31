@@ -4,6 +4,7 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Pass/Pass.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
+#include "talos/Dialect/Simulation/WaitReadTable.h"
 #include "talos/Dialect/Talos/TalosOps.h"
 #include "llvm/ADT/StringExtras.h"
 
@@ -55,17 +56,11 @@ struct SourceNameAnalysisTestPass
       SmallVector<std::string> items;
       for (auto name : names.getAsRange<sim::WaitNameAttr>()) {
         llvm::raw_string_ostream os(items.emplace_back());
-        if (name.getUse() != "value")
-          os << (name.getUse() == "history" ? "sample"
-                                            : name.getUse().getValue())
-             << " ";
+        auto spec = sim::lookupWaitUse(name.getUse().getValue());
+        if (spec && spec->use != sim::WaitUse::Value)
+          os << spec->attrName << " ";
         os << name.getRoot().getValue();
         printPart(os, name.getPart());
-        if (auto holes = name.getExcept())
-          for (auto hole : holes.getAsRange<sim::VariableReadAttr>()) {
-            os << " except ";
-            printPart(os, hole);
-          }
       }
       llvm::sort(items);
       llvm::outs() << kind << " {" << llvm::join(items, ", ") << "}\n";

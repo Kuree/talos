@@ -1379,31 +1379,17 @@ talos_rt_retire_override_owners(talos_rt_context *context,
       continue;
     {
       ContextMutexLock lock(context);
-      if (context->dynamicForceOwners.hasOwner(owner) ||
-          context->dynamicAssignOwners.hasOwner(owner))
+      if (ownsOverride(context, owner))
         continue;
-      bool managedOwned = false;
-      for (const auto &[identity, fields] : context->managedOverrides) {
-        (void)identity;
-        for (const auto &[offset, state] : fields) {
-          (void)offset;
-          managedOwned |= state.forceActive && state.forceOwner == owner;
-          managedOwned |= state.assignActive && state.assignOwner == owner;
-          if (managedOwned)
-            break;
-        }
-        if (managedOwned)
-          break;
-      }
-      if (managedOwned)
-        continue;
-      // An RHS can replace or release its own assignment (10.6). The
-      // evaluator still uses its captures to finish this update. Let the
-      // scheduler discard its next wait and destroy the frame then.
-      if (owner == context->activeLogicalProcessToken &&
-          (owner & TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG)) {
-        context->killedNativeProcesses.insert(
-            owner & ~TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG);
+      // A call on the RHS can remove the last bit of its own assignment
+      // (4.9.2, 10.6). Keep its frame and references until it returns.
+      // The update checks ownership and the scheduler discards the wait.
+      if (owner == context->activeLogicalProcessToken) {
+        if (owner & TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG)
+          context->killedNativeProcesses.insert(
+              owner & ~TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG);
+        else
+          context->killedDesignTasks.insert(owner);
         continue;
       }
     }

@@ -5,6 +5,7 @@
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleMetadata.h"
 #include "talos/Dialect/Simulation/ElementWatchTable.h"
+#include "talos/Dialect/Simulation/WaitReadTable.h"
 #include "talos/Runtime/TimingPathDelays.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -2540,7 +2541,14 @@ FailureOr<Value> UnitLowering::readNamedElement(Value variable,
                                                 const sim::StorageView &view,
                                                 Location location) {
   Value value;
-  if (read.keys.empty()) {
+  // A skipped arm can name a null receiver. Guard the field load
+  // before extracting any part, including a nested container (4.9.2).
+  if (isa<sim::ManagedRefType>(variable.getType())) {
+    auto held = loadWatchedProperty(variable, location);
+    if (failed(held))
+      return failure();
+    value = *held;
+  } else if (read.keys.empty()) {
     auto loaded = loadReference(variable, location);
     if (failed(loaded))
       return failure();
@@ -2691,71 +2699,7 @@ UnitLowering::observeArgument(Value reference, Location location,
     if (sim::containsSequentialContainer(selected->getType()) &&
         failed(unit.recordHeldContainersRead(*selected, location)))
       return failure();
-    if (!select->except)
-      return *selected;
-    // Compare the remaining entries of the array. Only the private copy
-    // loses the keys excluded by assignments in the block.
-    Value copy = unit.cloneSequentialValue(*selected, location);
-    for (auto hole : select->except.getAsRange<sim::VariableReadAttr>()) {
-      auto path = decodeVariableRead(hole);
-      auto depth = select->read.keys.size();
-      if (depth >= path.keys.size())
-        continue;
-      Attribute index = path.keys[depth];
-      Value array = copy;
-      if (!sim::getContainerElement(array.getType())) {
-        SmallVector<int64_t> members;
-        auto offset =
-            path.parts[depth].offset - select->read.parts.back().offset;
-        if (!getHeldContainer(array.getType(), offset, members))
-          continue;
-        for (auto i : members)
-          array = sim::SimAggregateExtractOp::create(
-              unit.builder, location,
-              sim::getAggregateElementType(array.getType(), i), array, i);
-      }
-      auto map = dyn_cast<sim::AssocArrayType>(array.getType());
-      Value key;
-      if (auto text = dyn_cast<StringAttr>(index))
-        key = sim::SimStringLiteralOp::create(unit.builder, location,
-                                              map.getKeyType(), text);
-      else if (auto number = dyn_cast<IntegerAttr>(index))
-        key = arith::ConstantOp::create(unit.builder, location, number);
-      if (!key)
-        continue;
-      // The excluded element may not exist. Do not allocate an entry or
-      // append to a queue just to compare the remaining elements.
-      Block *apply = unit.addBlock();
-      Block *done = unit.addBlock();
-      if (map) {
-        Value missing = sim::SimManagedIsNullOp::create(
-            unit.builder, location, unit.builder.getI1Type(), array);
-        cf::CondBranchOp::create(unit.builder, location, missing, done,
-                                 ValueRange{}, apply, ValueRange{});
-        unit.setCurrent(apply);
-        auto converted = unit.convert(key, map.getKeyType(), false, location,
-                                      map.getSignedKey());
-        if (failed(converted))
-          return failure();
-        sim::SimAssocDeleteOp::create(unit.builder, location, array,
-                                      *converted);
-      } else {
-        Value size = sim::SimContainerSizeOp::create(
-            unit.builder, location, unit.builder.getI64Type(), array);
-        Value present = arith::CmpIOp::create(
-            unit.builder, location, arith::CmpIPredicate::ult, key, size);
-        cf::CondBranchOp::create(unit.builder, location, present, apply,
-                                 ValueRange{}, done, ValueRange{});
-        unit.setCurrent(apply);
-        Value zero = createDefaultValue(
-            unit.builder, location, sim::getContainerElement(array.getType()));
-        sim::SimContainerWriteOp::create(unit.builder, location, array, key,
-                                         zero);
-      }
-      cf::BranchOp::create(unit.builder, location, done);
-      unit.setCurrent(done);
-    }
-    return copy;
+    return *selected;
   };
   llvm::SetVector<Value> arrays;
   FailureOr<Value> latest = read(*this, reference, arrays);
@@ -2887,40 +2831,61 @@ LogicalResult UnitLowering::bindMemberReads(ArrayAttr paths,
     }
     return loadReference(ref, loc);
   };
-  for (auto path : paths.getAsRange<ArrayAttr>()) {
-    auto name = cast<sim::WaitNameAttr>(path[0]);
-    Value ref = values.lookup(name.getRoot().getValue());
-    if (!ref)
-      return emitError(loc) << "cannot find '" << name.getRoot().getValue()
-                            << "' in this block";
-    VariableRead part = decodeVariableRead(name.getPart());
-    for (auto step : path.getValue().drop_front()) {
+  auto bind = [&](auto &&self, Value ref, VariableRead part,
+                  ArrayRef<Attribute> steps, bool trigger) -> LogicalResult {
+    while (!steps.empty()) {
+      Attribute step = steps.front();
+      steps = steps.drop_front();
       if (auto select = dyn_cast<sim::VariableReadAttr>(step)) {
         part = decodeVariableRead(select);
         continue;
       }
-      // A subscript with side effects has no reusable value. Retain
-      // every candidate of this occurrence, independently of other uses.
-      if (isa<UnitAttr>(step)) {
-        for (auto member : path)
-          if (isa<StringAttr>(member))
-            forEachVirtualInterfaceInstanceMember(
-                member, loc,
-                [&](Value candidate) { waited.push_back(candidate); });
-        ref = {};
-        break;
-      }
       auto current = load(ref, part);
       if (failed(current))
-        return emitError(loc) << "cannot load the receiver";
+        return failure();
       Value receiver = *current;
+      // A storage view spanning one element can be the containing
+      // aggregate. A property needs the element's handle (8.12).
+      if (!part.isWhole() && isa<StringAttr, FlatSymbolRefAttr>(step))
+        while (isa<sim::UnpackedArrayType, sim::UnpackedStructType>(
+                   receiver.getType()) &&
+               sim::getAggregateNumElements(receiver.getType()) == 1)
+          receiver = sim::SimAggregateExtractOp::create(
+              builder, loc, sim::getAggregateElementType(receiver.getType(), 0),
+              receiver, 0);
       part = {};
+      if (isa<UnitAttr>(step)) {
+        // A changed formal or an effectful subscript cannot be replayed.
+        // Keep the possible receivers in the array and the rest of each
+        // path. The evaluator reports reads through dynamic containers.
+        if (auto array = dyn_cast<sim::UnpackedArrayType>(receiver.getType()))
+          for (unsigned i = 0, n = sim::getAggregateNumElements(array); i < n;
+               ++i) {
+            Value element = sim::SimAggregateExtractOp::create(
+                builder, loc, array.getElementType(), receiver, i);
+            if (failed(self(self, element, {}, steps, trigger)))
+              return failure();
+          }
+        return success();
+      }
       if (auto index = dyn_cast<ArrayAttr>(step)) {
         auto *source =
             loweringInputs.receiverIndices.lookup(cast<IntegerAttr>(index[0]));
-        for (unsigned i = 1; i < index.size(); i += 2)
-          values[cast<StringAttr>(index[i]).getValue()] =
-              values.lookup(cast<StringAttr>(index[i + 1]).getValue());
+        for (unsigned i = 1; i < index.size(); i += 2) {
+          auto path = cast<StringAttr>(index[i]).getValue();
+          if (auto actual = dyn_cast<StringAttr>(index[i + 1]))
+            values[path] = values.lookup(actual.getValue());
+          else {
+            auto id = cast<IntegerAttr>(index[i + 1]);
+            auto *expr = loweringInputs.receiverIndices.lookup(id);
+            if (!expr)
+              return failure();
+            auto actualValue = lowerExpression(expr);
+            if (failed(actualValue))
+              return failure();
+            values[path] = *actualValue;
+          }
+        }
         if (!source)
           return emitError(loc) << "cannot resolve the handle index";
         auto value = lowerExpression(source);
@@ -2963,6 +2928,8 @@ LogicalResult UnitLowering::bindMemberReads(ArrayAttr paths,
                             ? virtualInterfaceStorageMembers
                             : virtualInterfaceNetMembers;
         const auto &instances = members.find(key.getValue())->second;
+        if (!isa<sim::VirtualInterfaceType>(receiver.getType()))
+          return success();
         Value scope = sim::SimVirtualInterfaceScopeOp::create(
             builder, loc, builder.getI64Type(), receiver);
         Type type = candidates.front().getType();
@@ -2983,7 +2950,7 @@ LogicalResult UnitLowering::bindMemberReads(ArrayAttr paths,
         auto field =
             lookupNearestSymbolFrom<sim::SimClassFieldDeclOp>(function, symbol);
         if (!field || !isa<sim::ClassHandleType>(receiver.getType()))
-          return emitError(loc) << "cannot find the object for this property";
+          return success();
         auto owner = field.getOwnerAttr();
         auto type = sim::ClassHandleType::get(context, owner);
         if (receiver.getType() != type)
@@ -2994,18 +2961,63 @@ LogicalResult UnitLowering::bindMemberReads(ArrayAttr paths,
         watch(ref, sim::ManagedWatchKind::Field);
       }
     }
-    if (!ref)
-      continue;
     Type type = getReferenceElementType(ref);
-    if (!type || !(sim::getContainerElement(type) ||
-                   (name.getUse() == "trigger" && isa<sim::EventType>(type))))
-      continue;
+    if (!type ||
+        !(sim::containsSequentialContainer(type) ||
+          isa<sim::ProcessType, sim::MailboxType, sim::SemaphoreType>(type) ||
+          (trigger && canHoldEvents(type))))
+      return success();
     auto held = load(ref, {});
     if (failed(held))
       return failure();
-    watch(*held, isa<sim::EventType>(type)
-                     ? sim::ManagedWatchKind::Event
-                     : sim::ManagedWatchKind::ContainerSize);
+    // A field subscription covers replacement. Changes in place belong
+    // to the objects and containers held by the field (4.9.2, 15.5.3).
+    if (isa<sim::ProcessType>(type))
+      watch(*held, sim::ManagedWatchKind::ProcessState);
+    else if (isa<sim::MailboxType, sim::SemaphoreType>(type))
+      watch(*held, sim::ManagedWatchKind::ContainerSize);
+    else if (sim::containsSequentialContainer(type)) {
+      llvm::SetVector<Value> contents;
+      llvm::SaveAndRestore recording(observedDependencies, &contents);
+      if (failed(recordHeldContainersRead(*held, loc)))
+        return failure();
+      llvm::append_range(waited, contents);
+    }
+    if (trigger && canHoldEvents(type))
+      return reportHeldEvents(*held, loc);
+    return success();
+  };
+  for (auto path : paths.getAsRange<ArrayAttr>()) {
+    auto name = cast<sim::WaitNameAttr>(path[0]);
+    Value ref = values.lookup(name.getRoot().getValue());
+    auto steps = path.getValue().drop_front();
+    bool trigger = sim::lookupWaitUse(name.getUse().getValue())->use ==
+                   sim::WaitUse::Trigger;
+    if (!ref) {
+      // A value formal may have been assigned an interface instance
+      // directly. The scope names its members without a handle variable.
+      auto scope = snapshot.scopes.find(name.getRoot());
+      if (scope == snapshot.scopes.end() || steps.empty() ||
+          !isa<StringAttr>(steps.front()))
+        continue;
+      auto key = cast<StringAttr>(steps.front());
+      unsigned ordinal = 0;
+      forEachVirtualInterfaceInstanceMember(key, loc, [&](Value candidate) {
+        auto &members = isa<sim::RefType>(candidate.getType())
+                            ? virtualInterfaceStorageMembers
+                            : virtualInterfaceNetMembers;
+        if (members.find(key.getValue())->second[ordinal++].first ==
+            scope->second.id)
+          ref = candidate;
+      });
+      if (!ref)
+        continue;
+      waited.push_back(ref);
+      steps = steps.drop_front();
+    }
+    if (failed(bind(bind, ref, decodeVariableRead(name.getPart()), steps,
+                    trigger)))
+      return failure();
   }
   return success();
 }
@@ -3085,13 +3097,16 @@ LogicalResult UnitLowering::emitInferredWait(Operation *control,
     if (!root)
       return emitError(location) << "cannot find '" << name.getRoot().getValue()
                                  << "' in this block";
-    if (name.getSite()) {
+    auto spec = sim::lookupWaitUse(name.getUse().getValue());
+    if (!spec)
+      return emitError(location) << "unknown inferred wait use";
+    if (spec->usesSampledPass) {
       samples.push_back(name);
       continue;
     }
     auto part = decodeVariableRead(name.getPart());
     auto bits = part.parts.back();
-    bool triggered = name.getUse() == "trigger";
+    bool triggered = spec->use == sim::WaitUse::Trigger;
     if (isa<sim::ArgumentRefType>(root.getType())) {
       if (procedural) {
         // Resolve a ref static actual in the activation that installed
@@ -3112,8 +3127,12 @@ LogicalResult UnitLowering::emitInferredWait(Operation *control,
     } else if (isa<sim::RefType, sim::NetType>(root.getType())) {
       auto net = dyn_cast<sim::NetType>(root.getType());
       Type type = net ? net.getElementType() : getReferenceElementType(root);
-      if (procedural && !part.keys.empty() && !triggered &&
-          part.keys.size() == 1) {
+      if (procedural && triggered && !part.keys.empty()) {
+        // Wait for the event state directly, including its expiration.
+        part = {};
+        bits = part.parts.front();
+      }
+      if (procedural && !part.keys.empty() && part.keys.size() == 1) {
         // A mutation of any element changes the container (10.6).
         part.parts.resize(1);
         part.keys.clear();
@@ -3197,8 +3216,23 @@ LogicalResult UnitLowering::emitInferredWait(Operation *control,
             view = {view.path, view.type, 0,
                     *sim::getProvenanceSpan(view.type)};
         }
-        if (!part.keys.empty() || name.getExcept() || inexact) {
-          ObservedElement selected{part, view, name.getExcept()};
+        if (!part.keys.empty() && sim::containsSequentialContainer(view.type)) {
+          // Watch the enclosing container directly instead of cloning a held
+          // container on every rearm (9.2.2.2.1).
+          waited.push_back(root);
+          if (!star && !net) {
+            llvm::SetVector<Value> contents;
+            llvm::SaveAndRestore recording(observedDependencies, &contents);
+            if (failed(recordContainerContentsRead(root, "reads", location)))
+              return failure();
+            llvm::append_range(waited, contents);
+          }
+          if (triggered && failed(trigger(root)))
+            return failure();
+          continue;
+        }
+        if (!part.keys.empty() || inexact) {
+          ObservedElement selected{part, view};
           if (failed(observe(root, &selected, bits.toBits)))
             return failure();
           if (triggered) {

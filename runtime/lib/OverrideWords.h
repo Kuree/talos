@@ -8,6 +8,20 @@
 
 namespace talos::runtime {
 
+inline bool ownsOverride(const talos_rt_context *context, uint64_t owner) {
+  if (context->dynamicForceOwners.hasOwner(owner) ||
+      context->dynamicAssignOwners.hasOwner(owner))
+    return true;
+  for (const auto &object : context->managedOverrides)
+    for (const auto &field : object.second) {
+      const auto &state = field.second;
+      if ((state.forceActive && state.forceOwner == owner) ||
+          (state.assignActive && state.assignOwner == owner))
+        return true;
+    }
+  return false;
+}
+
 // One piece of a variable, wholly within a word of the state's masks.
 // Values in a transition are relative to the piece, including both planes.
 // The caller holds the context lock throughout the operation.

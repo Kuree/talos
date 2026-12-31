@@ -8019,10 +8019,23 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
     // The right-hand side executes once here. Its names, including those
     // in unexecuted branches, are bound after the evaluation (4.9.2).
     Value processContext = function.getBody().front().getArgument(0);
-    // Only a computed receiver without a stable name (such as a function
-    // result) or a recursive path needs the object from the call itself.
+    // Supplement the names of unselected arms with the actual managed
+    // reads of this evaluation, including reads outside calls (4.9.2).
     bool reports = beginCalleeReads({rhs}, location);
-    FailureOr<Value> value = lowerExpression(rhs);
+    llvm::SetVector<Value> observed;
+    FailureOr<Value> value;
+    {
+      llvm::SaveAndRestore recording(
+          observedDependencies, reports ? &observed : observedDependencies);
+      value = lowerExpression(rhs);
+    }
+    for (Value read : observed)
+      if (isa<sim::ManagedWatchType>(read.getType())) {
+        OpBuilder::InsertionGuard guard(builder);
+        builder.setInsertionPointAfterValue(read);
+        sim::SimObserverManagedReadOp::create(builder, read.getLoc(),
+                                              processContext, read);
+      }
     if (failed(value))
       return failure();
     FailureOr<Value> converted =
@@ -8127,8 +8140,8 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
            })
             .wasInterrupted();
     if (sim::has<sim::metadata::Observer>(rhs) &&
-        ((names && !names.empty()) || members || callsSubroutine || sampled ||
-         releaseEpoch)) {
+        ((names && !names.empty()) || members || reports || callsSubroutine ||
+         sampled || releaseEpoch)) {
       FailureOr<Value> observed = bindObserver(rhs, {}, false);
       if (failed(observed))
         return failure();
