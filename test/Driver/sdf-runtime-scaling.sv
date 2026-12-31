@@ -2,7 +2,7 @@
 // RUN: cd %t && talos -O1 design.sv -o %t.exe
 // RUN: %t.exe +file=%t/scaled.sdf | FileCheck %s --match-full-lines
 
-// IEEE 1800-2023 32.9 (lrm-2023.txt:61514–61538, 61555–61565): the scale
+// IEEE 1800-2023 32.9: the scale
 // factor belongs to the selected destination corner. FROM_TYPICAL and
 // FROM_MAXIMUM draw their unscaled values from the specified source corner.
 // CHECK: maximum=44,44 minimum=27,27

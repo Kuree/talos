@@ -1,0 +1,322 @@
+//===- SDFTable.h - The objects that SDF can annotate ----------*- C++ -*-===//
+//
+// The compiler lists the objects of a design here: the instances with their
+// ports, module paths, specparams and timing checks. SDFAnnotator.h finds them
+// by name. Calls of $sdf_annotate that run during simulation get the list as
+// text: numbers with a space after each, and strings as <size>:<bytes>.
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef TALOS_RUNTIME_SDFTABLE_H
+#define TALOS_RUNTIME_SDFTABLE_H
+
+#include <array>
+#include <charconv>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <vector>
+
+namespace talos::sdf {
+
+struct Table {
+  static constexpr uint64_t version = 1;
+  static constexpr uint32_t none = UINT32_MAX;
+
+  struct Instance {
+    /// The hierarchical name, with generate blocks and indices.
+    std::string path;
+    std::string type;
+    uint64_t unitFs = 0, precisionFs = 0;
+    template <typename Visit> void fields(Visit &visit) {
+      visit(path, type, unitFs, precisionFs);
+    }
+  };
+
+  struct Terminal {
+    std::string name;
+    /// "[3]" or "[7:4]" as RecordPort has it, or empty.
+    std::string select;
+    template <typename Visit> void fields(Visit &visit) { visit(name, select); }
+  };
+
+  /// One input and one output of a module path.
+  struct Path {
+    uint32_t instance = 0;
+    Terminal input, output;
+    /// 1 for posedge, 2 for negedge.
+    uint32_t edge = 0;
+    /// 1 with a condition (PathCondition::sourceText), 2 for ifnone.
+    uint32_t condition = 0;
+    std::string guard;
+    /// Expressions (SDFLabel.h) of the declared delays, and of the two limits
+    /// of a PATHPULSE$. Empty if no specparam changes them.
+    std::vector<std::string> delays, pulse;
+    /// The limits come from a PATHPULSE$ and not from the delays (30.7.1).
+    bool ownPulse = false;
+    /// The delay mode of the module leaves out path delays.
+    bool disabled = false;
+    /// The limits that SDF has set at the start (AnnotatedTiming::limits).
+    uint32_t limits = 0;
+    /// The rules of the runtime for this pair.
+    std::vector<uint32_t> registrations;
+    template <typename Visit> void fields(Visit &visit) {
+      visit(instance, input, output, edge, condition, guard, delays, pulse,
+            ownPulse, disabled, limits, registrations);
+    }
+  };
+
+  struct Specparam {
+    uint32_t instance = 0;
+    std::string name;
+    /// The value now, a value of its type, and the initializer if it names
+    /// specparams, as in SDFLabel.h.
+    std::string value, type, initializer;
+    /// It has a use that can't change during simulation.
+    bool fixed = false;
+    template <typename Visit> void fields(Visit &visit) {
+      visit(instance, name, value, type, initializer, fixed);
+    }
+  };
+
+  struct Port {
+    enum Direction : uint32_t { Input, Output, InOut };
+    struct Source {
+      uint32_t port = 0;
+      /// Nothing else drives the net.
+      bool sole = false;
+      template <typename Visit> void fields(Visit &visit) { visit(port, sole); }
+    };
+    uint32_t instance = 0;
+    /// The name outside of the module (23.2.2.1).
+    std::string name;
+    uint32_t direction = Input;
+    bool connected = false;
+    /// An input of an integral type.
+    bool supported = false;
+    /// The compiled design can delay this port.
+    bool separate = false;
+    /// The delay is not 0.
+    bool delayed = false;
+    /// The ports that can drive this one, and the ports of outer instances
+    /// through which its signal comes and that can have a delay too.
+    std::vector<Source> sources;
+    std::vector<uint32_t> outer;
+    /// The connection is an expression or a variable and not a net.
+    bool anySource = false;
+    uint32_t limits = 0;
+    std::vector<uint32_t> registrations;
+    template <typename Visit> void fields(Visit &visit) {
+      visit(instance, name, direction, connected, supported, separate, delayed,
+            sources, outer, anySource, limits, registrations);
+    }
+  };
+
+  /// A record that delays a port; checkLoads looks at its source.
+  struct Load {
+    uint32_t port = 0;
+    /// `none` for a delay from all sources.
+    uint32_t source = none;
+    /// The file, line and column.
+    std::string position;
+    template <typename Visit> void fields(Visit &visit) {
+      visit(port, source, position);
+    }
+  };
+
+  /// A call during simulation.
+  struct Call {
+    uint32_t scope = 0;
+    uint32_t corner = 0, sourceCorner = 0;
+    std::string factor;
+    /// The compiler could read the file.
+    bool knownFile = false;
+    template <typename Visit> void fields(Visit &visit) {
+      visit(scope, corner, sourceCorner, factor, knownFile);
+    }
+  };
+
+  /// A timing check. Only calls at the start change it, so the text of the
+  /// table leaves it out.
+  struct Check {
+    enum class Kind {
+      Setup,
+      Hold,
+      SetupHold,
+      Recovery,
+      Removal,
+      RecRem,
+      Skew,
+      TimeSkew,
+      FullSkew,
+      Width,
+      Period,
+      NoChange,
+      Other
+    };
+    struct Event {
+      Terminal terminal;
+      /// The transitions 01, 0x, 10, 1x, x0 and x1, a bit for each.
+      uint32_t transitions = 0;
+      std::string condition;
+    };
+    uint32_t instance = 0;
+    Kind kind = Kind::Other;
+    std::vector<Event> events;
+    std::string timestamp, timecheck;
+    /// The expressions of the limits by argument; empty without a specparam.
+    std::array<std::string, 4> limits;
+  };
+
+  /// The step of the simulation time.
+  uint64_t precisionFs = 0;
+  /// The default pulse limits in percent of a path delay (30.7.2).
+  uint32_t rejectPercent = 100, errorPercent = 100;
+  std::vector<Instance> instances;
+  std::vector<Path> paths;
+  std::vector<Specparam> specparams;
+  std::vector<Port> ports;
+  std::vector<Load> loads;
+  std::vector<Call> calls;
+  std::vector<Check> checks;
+
+  std::string encode() const {
+    Writer writer;
+    uint64_t number = version;
+    writer(number);
+    const_cast<Table *>(this)->fields(writer);
+    return std::move(writer.text);
+  }
+
+  static std::optional<Table> decode(std::string_view text) {
+    Reader reader{text};
+    uint64_t number = 0;
+    reader(number);
+    Table table;
+    if (number != version)
+      return std::nullopt;
+    table.fields(reader);
+    if (reader.failed || !reader.text.empty() || !table.isValid())
+      return std::nullopt;
+    return table;
+  }
+
+private:
+  template <typename Visit> void fields(Visit &visit) {
+    visit(precisionFs, rejectPercent, errorPercent, instances, paths,
+          specparams, ports, loads, calls);
+  }
+
+  bool isValid() const {
+    auto known = [&](uint32_t instance) { return instance < instances.size(); };
+    for (const Instance &row : instances)
+      if (!row.unitFs || !row.precisionFs || row.unitFs % row.precisionFs)
+        return false;
+    for (const Path &row : paths)
+      if (!known(row.instance) || row.delays.size() > 12 ||
+          (!row.pulse.empty() && row.pulse.size() != 2))
+        return false;
+    for (const Specparam &row : specparams)
+      if (!known(row.instance))
+        return false;
+    for (const Port &row : ports) {
+      if (!known(row.instance))
+        return false;
+      for (const Port::Source &source : row.sources)
+        if (source.port >= ports.size())
+          return false;
+      for (uint32_t outer : row.outer)
+        if (outer >= ports.size())
+          return false;
+    }
+    for (const Load &row : loads)
+      if (row.port >= ports.size() ||
+          (row.source != none && row.source >= ports.size()))
+        return false;
+    for (const Call &row : calls)
+      if (!known(row.scope) || row.corner > 2 || row.sourceCorner > 2)
+        return false;
+    return rejectPercent <= errorPercent && errorPercent <= 100;
+  }
+
+  struct Writer {
+    std::string text;
+
+    template <typename... Fields> void operator()(Fields &...fields) {
+      (write(fields), ...);
+    }
+    template <typename Field> void write(Field &field) {
+      if constexpr (std::is_integral_v<Field>)
+        text += std::to_string(field) + " ";
+      else
+        field.fields(*this);
+    }
+    void write(std::string &field) {
+      text += std::to_string(field.size()) + ":" + field;
+    }
+    template <typename Row> void write(std::vector<Row> &rows) {
+      text += std::to_string(rows.size()) + " ";
+      for (Row &row : rows)
+        write(row);
+    }
+  };
+
+  struct Reader {
+    std::string_view text;
+    bool failed = false;
+
+    template <typename... Fields> void operator()(Fields &...fields) {
+      (read(fields), ...);
+    }
+    uint64_t number(char end) {
+      uint64_t value = 0;
+      auto parsed =
+          std::from_chars(text.data(), text.data() + text.size(), value);
+      auto size = static_cast<size_t>(parsed.ptr - text.data());
+      if (parsed.ec != std::errc() || size == text.size() ||
+          text[size] != end) {
+        failed = true;
+        text = {};
+        return 0;
+      }
+      text.remove_prefix(size + 1);
+      return value;
+    }
+    template <typename Field> void read(Field &field) {
+      if constexpr (std::is_integral_v<Field>) {
+        uint64_t value = number(' ');
+        field = static_cast<Field>(value);
+        failed |= static_cast<uint64_t>(field) != value;
+      } else {
+        field.fields(*this);
+      }
+    }
+    void read(std::string &field) {
+      uint64_t size = number(':');
+      if (size > text.size()) {
+        failed = true;
+        text = {};
+        return;
+      }
+      field = text.substr(0, size);
+      text.remove_prefix(size);
+    }
+    template <typename Row> void read(std::vector<Row> &rows) {
+      uint64_t count = number(' ');
+      // Each row has at least one byte.
+      if (count > text.size()) {
+        failed = true;
+        return;
+      }
+      rows.reserve(count);
+      for (; count && !failed; --count)
+        read(rows.emplace_back());
+    }
+  };
+};
+
+} // namespace talos::sdf
+
+#endif

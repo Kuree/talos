@@ -18,10 +18,11 @@
 #include "TimedUpdateQueue.h"
 #include "talos/Coverage/CoverageDatabase.h"
 #include "talos/Reflection/DesignReflection.h"
-#include "talos/Runtime/SDFLabel.h"
 #include "talos/Runtime/EvalNBAQueue.h"
 #include "talos/Runtime/ReadySet.h"
 #include "talos/Runtime/Runtime.h"
+#include "talos/Runtime/SDFLabel.h"
+#include "talos/Runtime/SDFTable.h"
 
 #include <algorithm>
 #include <array>
@@ -1268,8 +1269,6 @@ struct ProceduralSpecifyPathInput {
 
 struct ProceduralSpecifyPathRule {
   std::vector<ProceduralSpecifyPathInput> inputs;
-  // The limits that SDF has set (RuntimeAnnotationTable::Path).
-  uint32_t annotatedLimits = 0;
   uint64_t outputLow = 0;
   uint64_t outputWidth = 0;
   uint32_t flags = 0;
@@ -1575,15 +1574,17 @@ struct NetPathRoot {
   bool fourState = false;
 };
 
-/// The specparams that LABEL has changed (32.4.3), by hierarchical name.
-struct SDFLabelState {
-  std::map<std::string, talos::sdf::LabelValue, std::less<>> values;
-  /// Those whose initializer has a new value because of another one.
-  std::set<std::string, std::less<>> dependent;
+/// What the calls of $sdf_annotate can change (IEEE 1800-2023 clause 32), with
+/// the pulse limits and ports that they have changed so far.
+struct SDFState {
+  talos::sdf::Table table;
+  /// The specparams that LABEL has changed, by row (32.4.3).
+  std::map<uint32_t, std::optional<talos::sdf::LabelValue>> specparams;
 };
 
 struct ProceduralSpecifyPathState {
-  SDFLabelState labels;
+  // Null before the first call. A design has one table.
+  std::shared_ptr<SDFState> sdf;
   // SDF references the root initializer's ordered registrations. Keep
   // indices stable even as another declaration grows a destination.
   std::vector<std::pair<size_t, size_t>> registrations;

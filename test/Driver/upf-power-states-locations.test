@@ -6,9 +6,9 @@
 // IEEE 1801-2018 6.5.3/6.5.6a: delayed errors retain the predicate's Tcl
 // library location. 5.10/6.5.2: later supply bindings cannot hide contradictory
 // state constraints that become equivalent only after topology resolution.
-// SIMSTATE: missing-simstate.tcl":2:1): error: active power states without a simstate
-// POWER: missing-power.tcl":2:1): error: supply expression must reference the set's power or ground
-// BINDING: late-binding.upf":3:1): error: contradictory supply expression
+// SIMSTATE: missing-simstate.tcl:2:1: error: active power states without a simstate
+// POWER: missing-power.tcl:2:1: error: supply expression must reference the set's power or ground
+// BINDING: late-binding.upf:3:1: error: contradictory supply expression
 
 //--- design.sv
 module top;

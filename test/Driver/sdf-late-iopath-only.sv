@@ -4,11 +4,11 @@
 // RUN: cd %t/changed && not ../sim 2>&1 | FileCheck %s --check-prefix=CHANGED
 
 // Ports keep their collapsed nets if the file of a later annotation has no
-// interconnect delay at compile time (23.3.3.7, 32.9). A file that gets one
-// afterwards is refused.
+// interconnect delay at compile time (23.3.3.7, 32.9). If the file that the
+// simulation reads delays a port nevertheless, the simulation stops.
 // NOW-NOT: sdf_interconnect
 // CHECK: 23 1
-// CHANGED: error: delays.sdf:3:{{[0-9]+}}: compile again: the SDF file had no interconnect delays at compile time
+// CHANGED: error: delays.sdf:3:{{[0-9]+}}: SDF file "delays.sdf" delays port 'top.u.a', but the file had other contents when the design was compiled
 
 //--- design.sv
 `timescale 1ns/1ns

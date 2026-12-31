@@ -6,5 +6,5 @@
   (TIMESCALE 10ps)
   (CELL (CELLTYPE "dut") (INSTANCE)))
 
-// CHECK: error: duplicate singleton timescale header
+// CHECK: error: duplicate timescale header
 // CHECK-NOT: attribute occurs more than once

@@ -7,7 +7,7 @@
 // one ordered initial block bypass the distinct-file cap but must not make the
 // Clause 32.5/.6 call-order proof quadratic without a deterministic bound.
 // Six calls need fifteen pair comparisons against a lowered limit of ten.
-// CHECK-COUNT-1: error: static SDF annotation application-work resource limit exceeded
+// CHECK-COUNT-1: error: SDF annotation exceeds the limit of its work
 
 //--- design.sv
 `timescale 1fs / 1fs

@@ -8,4 +8,4 @@
     (INSTANCE)
     (DELAY (ABSOLUTE (IOPATH a&&b z (1))))))
 
-// CHECK: error: port identifier cannot contain a condition operator
+// CHECK: error: an SDF port name can't contain an operator

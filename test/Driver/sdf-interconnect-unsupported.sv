@@ -5,6 +5,7 @@
 // RUN: cd %t && talos -DLATE -DSOURCES design.sv -o s && not ./s 2>&1 | FileCheck %s --check-prefix=SOURCES
 // RUN: cd %t && talos -DLATE -DNESTED design.sv -o n && not ./n 2>&1 | FileCheck %s --check-prefix=NESTED
 // RUN: cd %t && talos -DLATE -DINOUT design.sv -o i && not ./i 2>&1 | FileCheck %s --check-prefix=LATE-INOUT
+// RUN: cd %t && not talos -DUNPACKED design.sv -o x 2>&1 | FileCheck %s --check-prefix=INOUT
 
 // These interconnect delays are refused, at the start as well as later, and
 // never applied with wrong times (32.4.4).
@@ -12,7 +13,7 @@
 // SOURCES-NOT: finished
 // NESTED: error: {{(.*: )?}}SDF delays to two ports along one connection are not supported
 // NESTED-NOT: finished
-// INOUT: error: an SDF interconnect delay to an inout port is not supported
+// INOUT: inout.sdf:3:{{[0-9]+}}: error: an SDF interconnect delay needs an input port of an integral type
 // LATE-INOUT: error: inout.sdf:3:{{[0-9]+}}: an SDF interconnect delay needs an input port of an integral type
 // LATE-INOUT-NOT: finished
 
@@ -22,6 +23,7 @@ module source(input wire i, output wire o); assign o = i; endmodule
 module load(input wire i); endmodule
 module outer(input wire i); load x(i); endmodule
 module both(inout wire i); endmodule
+module list(input logic [99:0] i [0:1]); endmodule
 module top;
   logic a = 0;
   wire n;
@@ -37,6 +39,11 @@ module top;
 `endif
 `ifdef INOUT
   both l(n);
+  `define FILE "inout.sdf"
+`endif
+`ifdef UNPACKED
+  logic [99:0] values [0:1];
+  list l(values);
   `define FILE "inout.sdf"
 `endif
   initial begin

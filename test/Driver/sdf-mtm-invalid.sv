@@ -26,7 +26,7 @@ endmodule
 
 // CHECK-DAG: error: invalid $sdf_annotate mtm_spec; expected MINIMUM, TYPICAL, MAXIMUM, or TOOL_CONTROL
 // CHECK-DAG: error: invalid $sdf_annotate mtm_spec; expected MINIMUM, TYPICAL, MAXIMUM, or TOOL_CONTROL
-// CHECK-DAG: error: static $sdf_annotate does not support a nonempty config_file argument
+// CHECK-DAG: error: $sdf_annotate does not support a config_file
 // CHECK-DAG: error: invalid $sdf_annotate scale_factors; expected three decimals separated by colons
 // CHECK-DAG: error: invalid $sdf_annotate scale_factors; expected three decimals separated by colons
 // CHECK-DAG: error: invalid $sdf_annotate scale_factors; expected three decimals separated by colons

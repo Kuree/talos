@@ -12,11 +12,11 @@ endinterface
 
 module Drive(Bus.drv x);
 `ifdef FORCE
-  // FORCE: force-part-error.sv":[[#@LINE+1]]:{{[0-9]+}}): error: force cannot name a part of a variable or of a modport expression{{$}}
+  // FORCE: force-part-error.sv:[[#@LINE+1]]:{{[0-9]+}}: error: force cannot name a part of a variable or of a modport expression{{$}}
   initial force x.p[7:4] = 4'hf;
 `endif
 `ifdef RELEASE
-  // RELEASE: force-part-error.sv":[[#@LINE+1]]:{{[0-9]+}}): error: release cannot name a part of a variable or of a modport expression{{$}}
+  // RELEASE: force-part-error.sv:[[#@LINE+1]]:{{[0-9]+}}: error: release cannot name a part of a variable or of a modport expression{{$}}
   initial release x.p[7:4];
 `endif
 endmodule
@@ -26,7 +26,7 @@ module top;
   Drive drive(i);
   wire [7:0] n;
 `ifdef OUTSIDE
-  // OUTSIDE: force-part-error.sv":[[#@LINE+1]]:{{[0-9]+}}): error: force and release cannot select bits outside of the net{{$}}
+  // OUTSIDE: force-part-error.sv:[[#@LINE+1]]:{{[0-9]+}}: error: force and release cannot select bits outside of the net{{$}}
   initial force n[9:6] = 4'b0101;
 `endif
 endmodule

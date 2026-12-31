@@ -17,6 +17,7 @@
 #include "PrepareTopology.h"
 #include "PrepareUnits.h"
 #include "SemanticTypeIndex.h"
+#include "talos/Runtime/SDFTable.h"
 
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
@@ -99,9 +100,9 @@ private:
     bool pulseShowCancelled = false;
     mlir::Operation *condition = nullptr;
     bool ifnone = false;
-    /// The reject and error limits that SDF has set, a bit for each transition;
-    /// the error limits follow the twelve reject limits.
-    uint32_t annotatedLimits = 0;
+    /// The row of the first input and this output in the table of SDF, or of
+    /// the port for an interconnect delay.
+    std::optional<uint32_t> sdfRow;
   };
   struct PreparedTimingPath {
     mlir::Operation *declaration;
@@ -211,6 +212,7 @@ private:
   void prepareInterconnectDelays();
   /// Prepares each module path and its SDF targets for registration.
   void prepareDriverDelays();
+  void finishSDFTable();
   /// Marks the nets on which a path changes the drive later. `switched` are
   /// the outputs that a switch drives.
   void markDelayedNets(mlir::ArrayRef<uint64_t> outputs);
@@ -497,8 +499,9 @@ private:
   /// the constraints again.
   llvm::DenseSet<mlir::Location> warnedDistributionItems;
 
-  llvm::DenseMap<mlir::Operation *, mlir::SmallVector<mlir::Attribute>>
-      sdfCallTargets;
+  /// What later calls of $sdf_annotate can change, and the interconnect delays
+  /// of those at the start (IEEE 1800-2023 clause 32).
+  std::optional<sdf::Table> sdfTable;
 
   // Static initialization and the code-unit inventory.
   llvm::DenseMap<mlir::Operation *, mlir::StringAttr> staticLiteralNets;

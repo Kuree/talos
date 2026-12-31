@@ -31,31 +31,31 @@ module top;
   class C0;
     rand int k;
     virtual ifc b;
-    // CHECK-DAG: [[#@LINE+1]]:{{[0-9]+}}): error: constraint helper call requires a checked side-effect-free body
+    // CHECK-DAG: [[#@LINE+1]]:{{[0-9]+}}: error: constraint helper call requires a checked side-effect-free body
     constraint c { k == b.adds(1); }
   endclass
   class C1;
     rand int k;
     virtual ifc b;
-    // CHECK-DAG: [[#@LINE+1]]:{{[0-9]+}}): error: constraint helper call requires a checked side-effect-free body
+    // CHECK-DAG: [[#@LINE+1]]:{{[0-9]+}}: error: constraint helper call requires a checked side-effect-free body
     constraint c { k == b.some(1); }
   endclass
   class C2;
     rand int k;
     virtual ifc b;
-    // CHECK-DAG: [[#@LINE+1]]:{{[0-9]+}}): error: constraint helper call requires a checked side-effect-free body
+    // CHECK-DAG: [[#@LINE+1]]:{{[0-9]+}}: error: constraint helper call requires a checked side-effect-free body
     constraint c { k == b.compound(1); }
   endclass
   class C3;
     rand int k;
     virtual ifc b;
-    // CHECK-DAG: [[#@LINE+1]]:{{[0-9]+}}): error: constraint helper call requires a checked side-effect-free body
+    // CHECK-DAG: [[#@LINE+1]]:{{[0-9]+}}: error: constraint helper call requires a checked side-effect-free body
     constraint c { k == b.local_state(1); }
   endclass
   class C4;
     rand int k;
     virtual ifc b;
-    // CHECK-DAG: [[#@LINE+1]]:{{[0-9]+}}): error: constraint helper call requires a checked side-effect-free body
+    // CHECK-DAG: [[#@LINE+1]]:{{[0-9]+}}: error: constraint helper call requires a checked side-effect-free body
     constraint c { k == b.writes(1); }
   endclass
   C0 c0 = new;

@@ -72,4 +72,4 @@ endmodule
 // NO-SDF: module{{.*}} {
 // NO-SDF-NOT: slang.symbol.sdf
 // NO-SDF-NOT: talos.sdf.table
-// WARN: Inputs/sdf-value-counts.sdf:36:3: warning: SDF CELL did not match an elaborated instance
+// WARN: Inputs/sdf-value-counts.sdf:36:3: warning: this SDF CELL matches no instance

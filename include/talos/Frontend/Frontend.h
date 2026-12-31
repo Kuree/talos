@@ -87,6 +87,9 @@ struct FrontendOptions {
   /// 36.9.1).
   bool deferUserSystemTasks = false;
   SDFResourceLimits sdfLimits;
+  /// The default pulse limits in percent of a module path delay (IEEE
+  /// 1800-2023 30.7.2).
+  unsigned pulseRejectPercent = 100, pulseErrorPercent = 100;
 };
 
 /// Run preprocessing without parsing or elaborating the resulting token

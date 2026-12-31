@@ -31,7 +31,7 @@
 // IR-SAME: kind = negedge
 // IR-SAME: saveCondition = <
 // IR-SAME: declaration = #loc
-// INCOMPLETE: incomplete.upf":2:1
+// INCOMPLETE: incomplete.upf:2:1
 // INCOMPLETE: retention requires a save/restore signal or retention condition
 // Unobserved state may disappear before power elaboration. Strategies without
 // an effective retained register require no runtime actors or style lowering.

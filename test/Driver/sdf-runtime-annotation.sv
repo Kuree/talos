@@ -2,7 +2,7 @@
 // RUN: talos -O3 --execution-tier=native %t/design.sv -o %t.exe
 // RUN: %t.exe +first=%t/absolute.sdf +second=%t/increment.sdf | FileCheck %s
 
-// IEEE 1800-2023 32.9 (lrm-2023.txt:61498–61506): resolve the filename
+// IEEE 1800-2023 32.9: resolve the filename
 // during the call and restrict the annotation to the specified instance.
 // CHECK: before=11,11 absolute=24,21 increment=36,31
 

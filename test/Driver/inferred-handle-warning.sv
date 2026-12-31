@@ -27,7 +27,7 @@ module top;
   always_comb assert (d>=0) $display("%0d",p.y);
 endmodule
 
-// CHECK-DAG: inferred-handle-warning.sv":17:19): warning: this always_comb runs only once, because it does not react to changes of 'p.x'
-// CHECK-DAG: inferred-handle-warning.sv":15:41): warning: always_latch does not react to changes of 'p.y'
-// CHECK-DAG: inferred-handle-warning.sv":19:17): warning: @* does not react to changes of 'v.s'
-// CHECK-DAG: inferred-handle-warning.sv":20:29): warning: this block never runs, because it does not react to changes of 'get().x'
+// CHECK-DAG: inferred-handle-warning.sv:17:19: warning: this always_comb runs only once, because it does not react to changes of 'p.x'
+// CHECK-DAG: inferred-handle-warning.sv:15:41: warning: always_latch does not react to changes of 'p.y'
+// CHECK-DAG: inferred-handle-warning.sv:19:17: warning: @* does not react to changes of 'v.s'
+// CHECK-DAG: inferred-handle-warning.sv:20:29: warning: this block never runs, because it does not react to changes of 'get().x'

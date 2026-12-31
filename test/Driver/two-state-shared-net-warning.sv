@@ -22,7 +22,7 @@ module top;
 
   // Pulled net driven by variable that may hold z: one warning.
   tri1 [3:0] pulled;
-  // CHECK: two-state-shared-net-warning.sv":[[#@LINE+1]]:{{[0-9]+}}): warning: with --two-state, a z from 'top.v' drives this pulled net to 0
+  // CHECK: two-state-shared-net-warning.sv:[[#@LINE+1]]:{{[0-9]+}}: warning: with --two-state, a z from 'top.v' drives this pulled net to 0
   assign pulled = v;
 
   // The function of a net type resolves whole values (6.6.7).
@@ -32,7 +32,7 @@ module top;
   endfunction
   nettype logic [3:0] Any with any;
   Any resolved;
-  // CHECK: :[[#@LINE+1]]:{{[0-9]+}}): warning: with --two-state, the resolution function of this net gets 0 for z
+  // CHECK: :[[#@LINE+1]]:{{[0-9]+}}: warning: with --two-state, the resolution function of this net gets 0 for z
   assign resolved = e ? d : 'z;
 
   // A clocking output gives z until it is driven (14.16). Plain wire gets no
@@ -46,7 +46,7 @@ module top;
     inout pulled_pins;
   endclocking
   initial #5 cb.plain_pins <= 4'b0101;
-  // CHECK: :[[#@LINE+1]]:{{[0-9]+}}): warning: with --two-state, this clocking output drives this pulled net to 0 where it gives z
+  // CHECK: :[[#@LINE+1]]:{{[0-9]+}}: warning: with --two-state, this clocking output drives this pulled net to 0 where it gives z
   initial #5 cb.pulled_pins <= 4'b0101;
 
   initial begin

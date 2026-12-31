@@ -20,8 +20,8 @@ module top;
   always_comb if (0) z[4]=v.joined;
 endmodule
 
-// CHECK-DAG: :16:20): warning: always_comb does not react to changes of 'v.joined'
-// CHECK-DAG: :17:20): warning: always_comb does not react to changes of 'v.called'
-// CHECK-DAG: :18:21): warning: always_latch does not react to changes of 'v.named'
-// CHECK-DAG: :19:18): warning: @* does not react to changes of 'list[i].part'
-// CHECK-DAG: :20:27): warning: always_comb does not react to changes of 'v.joined'
+// CHECK-DAG: :16:20: warning: always_comb does not react to changes of 'v.joined'
+// CHECK-DAG: :17:20: warning: always_comb does not react to changes of 'v.called'
+// CHECK-DAG: :18:21: warning: always_latch does not react to changes of 'v.named'
+// CHECK-DAG: :19:18: warning: @* does not react to changes of 'list[i].part'
+// CHECK-DAG: :20:27: warning: always_comb does not react to changes of 'v.joined'

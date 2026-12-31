@@ -14,7 +14,7 @@
 // MULTIPLE: multiple sources drive one unresolved supply group
 // CYCLE: cyclic directional supply network has no supported root driver
 // SHORT: a switch must have distinct input and output supplies
-// CASCADE: cascade.upf":4:1): error: cyclic UPF power switch dependency
+// CASCADE: cascade.upf:4:1: error: cyclic UPF power switch dependency
 // SHARED: sharing a switched supply across power domains is not implemented
 // GROUND: switched primary ground is not implemented
 

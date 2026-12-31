@@ -15,4 +15,4 @@ module sdf_negative_absolute;
   initial $sdf_annotate("Inputs/sdf-negative-absolute.sdf", dut);
 endmodule
 
-// CHECK: Inputs/sdf-negative-absolute.sdf:7:22: error: invalid nonnegative SDF delay value
+// CHECK: Inputs/sdf-negative-absolute.sdf:7:49: error: a negative SDF delay needs INCREMENT

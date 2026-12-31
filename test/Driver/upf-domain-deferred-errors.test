@@ -4,7 +4,7 @@
 // RUN: talos --upf %t/missing.upf --upf %t/complete.upf -emit-slang %t/design.sv -o - | FileCheck %s --check-prefix=COMPLETE
 // IEEE 1801-2018 6.20: -elements must appear at least once, including
 // across later files. Its presence and an empty extent are separate facts.
-// CHECK: missing.upf":1:1
+// CHECK: missing.upf:1:1
 // CHECK: power domain requires -elements in its base or an update
 // COMPLETE: upf.domain @top.Missing elements []
 

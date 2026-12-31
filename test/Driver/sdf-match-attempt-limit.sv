@@ -7,7 +7,7 @@
 // the final specify path. Bound the Clause 32.4 candidate cross product even
 // though neither the parsed-entry nor successful-update limit is approached.
 // Four annotations probe four paths each against a lowered limit of eight.
-// CHECK-COUNT-1: error: static SDF annotation application-work resource limit exceeded
+// CHECK-COUNT-1: error: SDF annotation exceeds the limit of its work
 // CHECK-NOT: warning:
 
 //--- design.sv

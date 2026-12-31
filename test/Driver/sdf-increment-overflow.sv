@@ -33,5 +33,5 @@ module sdf_increment_overflow;
   end
 endmodule
 
-// CHECK: error: SDF INCREMENT makes the path delay too large
+// CHECK: error: SDF INCREMENT makes the delay too large
 // CHECK-NOT: error:

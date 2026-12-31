@@ -19,7 +19,7 @@ function compilerLog(stream, line) {
   // Automatic scheduler fallback is an internal optimization decision.
   const lines = stripAnsi(line).split('\n').filter((text) =>
     stream !== 'stderr' ||
-    !/^(?:loc\(.*\):\s*)?remark:\s*generated eval disabled:/.test(text));
+    !/^(?:.*:\d+:\d+:\s*)?remark:\s*generated eval disabled:/.test(text));
   if (lines.length) post('log', { stream, text: lines.join('\n') + '\n' });
 }
 

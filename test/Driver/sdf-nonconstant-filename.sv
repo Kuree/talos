@@ -3,7 +3,7 @@
 // RUN: talos -emit-slang %t/written.sv -o - | FileCheck %s --check-prefix=WRITTEN
 // RUN: talos -emit-sim %t/written.sv -o - | FileCheck %s --check-prefix=TARGET
 
-// IEEE 1800-2023 32.9 (lrm-2023.txt:61498–61506) accepts a string or
+// IEEE 1800-2023 32.9 accepts a string or
 // integral filename expression.
 // Annotation runs while elaborating, so a filename variable is accepted when
 // its startup value is known: a static variable that nothing writes keeps its
@@ -12,9 +12,9 @@
 // APPLIED: sdf_compile_time_applied
 
 // A filename that another process may write is resolved at execution.
-// WRITTEN: sdf_runtime = {corner = 1 : i64, factor = "", interconnect = true, log = "", scope = "sdf_written_filename", source_corner = 1 : i64}
+// WRITTEN: sdf_runtime = {call = 0 : i32, log = ""}
 // TARGET: simulation.file.sdf_annotate
-// TARGET-SAME: paths = [{{.*}}cell_type = "sdf_written_cell", {{.*}}input = "a", instance = "u", {{.*}}output = "y", precision = 1000000 : i64, registration = 1 : i64,{{.*}}}]
+// TARGET-SAME: table = "{{[^"]*}}sdf_written_cell{{[^"]*}}1:a0:1:y0:{{[^"]*"}}
 
 //--- initializer.sv
 `timescale 1ns / 1ns

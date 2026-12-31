@@ -4,7 +4,7 @@
 
 // IEEE 1497-2001 3.2.5, 3.2.7 and 3.2.8 distinguish escaped characters
 // inside identifiers from hierarchy dividers and unescaped bit indices.
-// IEEE 1800-2023 5.6.1 defines the SV spellings (lrm-2023.txt:4140–4148).
+// IEEE 1800-2023 5.6.1 defines the SV spellings.
 // CHECK: deep=13 bracket=14 indexed=15 sibling=11 port=15
 
 //--- design.sv

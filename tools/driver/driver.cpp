@@ -1354,6 +1354,8 @@ static int executeCompilation(const InputArgList &args,
   uint32_t resolvedCompilerThreads = compilerThreads.value_or(
       std::max(1u, llvm::hardware_concurrency().compute_thread_count()));
   frontendOptions.numThreads = resolvedCompilerThreads;
+  frontendOptions.pulseRejectPercent = effectivePulseReject;
+  frontendOptions.pulseErrorPercent = effectivePulseError;
   frontendOptions.collectCoverageSourceFiles =
       args.hasArg(OPT_coverage, OPT_coverage_EQ);
 
@@ -1471,7 +1473,7 @@ static int executeCompilation(const InputArgList &args,
   // MLIR only falls back to printing a diagnostic when it is an error and no
   // handler is registered, so without this every warning and remark a pass
   // emits -- and every note attached to an error -- is dropped on the floor.
-  // Print all of them, in the format the fallback uses for errors.
+  // Print all of them.
   //
   // An error also fails the compile when the pass that reported it went on and
   // succeeded. Passes may report from several threads.
@@ -1483,7 +1485,12 @@ static int executeCompilation(const InputArgList &args,
       return success();
     std::function<void(Diagnostic &)> print = [&](Diagnostic &entry) {
       llvm::raw_ostream &os = llvm::errs();
-      if (!llvm::isa<UnknownLoc>(entry.getLocation()))
+      // The same form as in the messages of the frontend.
+      if (auto place =
+              entry.getLocation()->findInstanceOf<mlir::FileLineColLoc>())
+        os << place.getFilename().getValue() << ':' << place.getLine() << ':'
+           << place.getColumn() << ": ";
+      else if (!llvm::isa<UnknownLoc>(entry.getLocation()))
         os << entry.getLocation() << ": ";
       switch (entry.getSeverity()) {
       case DiagnosticSeverity::Error:

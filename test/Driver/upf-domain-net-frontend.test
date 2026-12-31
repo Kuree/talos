@@ -14,7 +14,7 @@
 // IR-DAG: upf.supply_set @"/top/Alias"
 // IR-DAG: upf.supply_set @"/top/Late"
 // IR-DAG: upf.supply_set @"/top/Repair"
-// ERROR: bad.upf":3:1
+// ERROR: bad.upf:3:1
 // ERROR: a supply net created with -domain cannot be associated with a supply-set function
 // ERROR-SAME: IEEE 1801-2018 6.24.1
 

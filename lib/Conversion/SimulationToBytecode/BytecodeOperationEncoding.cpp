@@ -7,9 +7,9 @@
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Conversion/SimulationRuntime.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
-#include "talos/Dialect/Simulation/SimulationSDF.h"
 
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
+#include "llvm/ADT/StringExtras.h"
 
 using namespace mlir;
 
@@ -236,16 +236,12 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
     return emitIntrinsic(plan, kIntrinsicFileErrorString, {op.getDescriptor()},
                          {op.getMessage(), op.getCode()});
   if (auto op = dyn_cast<sim::SimSDFAnnotateOp>(operation)) {
-    auto table = sim::encodeSDFAnnotationTable(op);
-    if (failed(table))
-      return failure();
-    ArrayRef<uint8_t> data(reinterpret_cast<const uint8_t *>(table->data()),
-                           table->size());
-    uint32_t encodedTable = emitBytesConstant(plan, data);
+    uint32_t table =
+        emitBytesConstant(plan, llvm::arrayRefFromStringRef(op.getTable()));
+    uint32_t call = emitU64Constant(plan, op.getCall());
     return emitIntrinsicRegisters(
         plan, TALOS_RT_INTRINSIC_V1_SDF_ANNOTATE,
-        {reg(plan, op.getPath()), reg(plan, op.getLogPath()), encodedTable},
-        {});
+        {reg(plan, op.getPath()), reg(plan, op.getLogPath()), table, call}, {});
   }
   if (auto op = dyn_cast<sim::SimSDFAnnotationLogOp>(operation))
     return emitIntrinsic(plan, TALOS_RT_INTRINSIC_V1_SDF_ANNOTATION_LOG,

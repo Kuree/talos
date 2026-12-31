@@ -22,13 +22,13 @@ module top;
 `ifdef INDEX
     rand Leaf m[2];
     rand bit i;
-    // INDEX: [[# @LINE + 1]]:{{[0-9]+}}): error: the index of an array of random objects in a constraint cannot depend on a random variable
+    // INDEX: [[# @LINE + 1]]:{{[0-9]+}}: error: the index of an array of random objects in a constraint cannot depend on a random variable
     constraint c { m[i].v == 3; }
 `elsif CLASSES
-    // CLASSES: [[# @LINE + 1]]:{{[0-9]+}}): error: randomize() of an array of random objects needs a plan for each combination of the classes of its elements, which are more than 256 here
+    // CLASSES: [[# @LINE + 1]]:{{[0-9]+}}: error: randomize() of an array of random objects needs a plan for each combination of the classes of its elements, which are more than 256 here
     rand Item m[6];
 `elsif OBJECTS
-    // OBJECTS: [[# @LINE + 1]]:{{[0-9]+}}): error: randomize() supports at most 64 random objects in arrays, but this array makes them 100
+    // OBJECTS: [[# @LINE + 1]]:{{[0-9]+}}: error: randomize() supports at most 64 random objects in arrays, but this array makes them 100
     rand Leaf m[10][10];
 `endif
   endclass

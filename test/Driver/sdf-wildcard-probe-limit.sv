@@ -7,7 +7,7 @@
 // still probe the elaborated instance inventory. Charge that Clause 32.4 work
 // even though no IOPATH match or delay update occurs. Four CELLs probe four
 // instances each against a lowered limit of eight.
-// CHECK-COUNT-1: error: static SDF annotation application-work resource limit exceeded
+// CHECK-COUNT-1: error: SDF annotation exceeds the limit of its work
 // CHECK-NOT: warning:
 
 //--- design.sv

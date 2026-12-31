@@ -34,21 +34,21 @@ module top;
   endfunction
   initial begin
 `ifdef STROBE
-    // STROBE: postponed-changes-variable.sv":[[@LINE+2]]:{{[0-9]+}}): error: this changes 'top.step.k', which is not allowed in the Postponed region
-    // STROBE-NEXT: postponed-changes-variable.sv":25:{{[0-9]+}}): note: it happens here
+    // STROBE: postponed-changes-variable.sv:[[@LINE+2]]:{{[0-9]+}}: error: this changes 'top.step.k', which is not allowed in the Postponed region
+    // STROBE-NEXT: postponed-changes-variable.sv:25:{{[0-9]+}}: note: it happens here
     $strobe("%0d", get());
 `endif
 `ifdef MONITOR
-    // MONITOR: postponed-changes-variable.sv":[[@LINE+2]]:{{[0-9]+}}): error: this changes 'top.total', which is not allowed in the Postponed region
-    // MONITOR-NEXT: postponed-changes-variable.sv":32:{{[0-9]+}}): note: it happens here
+    // MONITOR: postponed-changes-variable.sv:[[@LINE+2]]:{{[0-9]+}}: error: this changes 'top.total', which is not allowed in the Postponed region
+    // MONITOR-NEXT: postponed-changes-variable.sv:32:{{[0-9]+}}: note: it happens here
     $monitor("%0d", sum());
 `endif
 `ifdef PROPERTY
-    // PROPERTY: postponed-changes-variable.sv":[[@LINE+1]]:{{[0-9]+}}): error: this changes 'count', which is not allowed in the Postponed region
+    // PROPERTY: postponed-changes-variable.sv:[[@LINE+1]]:{{[0-9]+}}: error: this changes 'count', which is not allowed in the Postponed region
     $strobe("%0d", c.next());
 `endif
 `ifdef IMPORT
-    // IMPORT: postponed-changes-variable.sv":[[@LINE+1]]:{{[0-9]+}}): error: this calls 'probe', an import that is not pure, which is not allowed in the Postponed region
+    // IMPORT: postponed-changes-variable.sv:[[@LINE+1]]:{{[0-9]+}}: error: this calls 'probe', an import that is not pure, which is not allowed in the Postponed region
     $strobe("%0d", probe());
 `endif
   end

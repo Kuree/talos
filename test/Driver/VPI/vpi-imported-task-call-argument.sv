@@ -8,7 +8,7 @@
 // queries but cannot invoke arbitrary source functions on demand. An argument
 // containing such a function call is refused at compile time.
 
-// CHECK: design.sv":4:21): error: argument 1 of user-defined system task '$probe' contains a function call, which VPI cannot evaluate when the application reads the argument (known limitation)
+// CHECK: design.sv:4:21: error: argument 1 of user-defined system task '$probe' contains a function call, which VPI cannot evaluate when the application reads the argument (known limitation)
 // CHECK-NOT: see current operation
 
 //--- design.sv

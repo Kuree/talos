@@ -472,13 +472,16 @@ public:
         LLVM::AddressOfOp::create(rewriter, loc, pointer, table.getValue());
     Value bytes =
         llvmConstant(rewriter, loc, rewriter.getI64Type(), size.getInt());
+    Value call = llvmConstant(rewriter, loc, rewriter.getI32Type(),
+                              op.getCallAttr().getInt());
     auto callee = getNativeRuntimeCallee(rewriter.getContext(),
                                          NativeRuntimeEntry::SDFAnnotate);
-    Value status = LLVM::CallOp::create(
-                       rewriter, loc, TypeRange{rewriter.getI32Type()}, callee,
-                       ValueRange{context, lane, adaptor.getPath().front(),
-                                  adaptor.getLogPath().front(), data, bytes})
-                       .getResult();
+    Value status =
+        LLVM::CallOp::create(
+            rewriter, loc, TypeRange{rewriter.getI32Type()}, callee,
+            ValueRange{context, lane, adaptor.getPath().front(),
+                       adaptor.getLogPath().front(), data, bytes, call})
+            .getResult();
     reportManagedStatus(rewriter, loc, context, status);
     rewriter.eraseOp(op);
     return success();

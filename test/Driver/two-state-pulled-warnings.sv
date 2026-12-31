@@ -23,31 +23,31 @@ module top;
     return en ? x : 'z;
   endfunction
   tri1 [3:0] t_fn;
-  // CHECK: two-state-pulled-warnings.sv":[[#@LINE+1]]:{{[0-9]+}}): warning: with --two-state, a z from function 'zfn' drives this pulled net to 0
+  // CHECK: two-state-pulled-warnings.sv:[[#@LINE+1]]:{{[0-9]+}}: warning: with --two-state, a z from function 'zfn' drives this pulled net to 0
   assign t_fn = zfn(e, d);
 
   // 2. bufif1 -> wire -> tri1 (1 warning).
   wire w_buf;
   bufif1 (w_buf, 1'b0, e);
   tri1 t_buf;
-  // CHECK: two-state-pulled-warnings.sv":[[#@LINE+1]]:{{[0-9]+}}): warning: with --two-state, a z from 'top.w_buf' drives this pulled net to 0
+  // CHECK: two-state-pulled-warnings.sv:[[#@LINE+1]]:{{[0-9]+}}: warning: with --two-state, a z from 'top.w_buf' drives this pulled net to 0
   assign t_buf = w_buf;
 
   // 3. highz0 strength -> wire -> tri1 (1 warning).
   wire w_hz;
   assign (highz0, strong1) w_hz = e;
   tri1 t_hz;
-  // CHECK: two-state-pulled-warnings.sv":[[#@LINE+1]]:{{[0-9]+}}): warning: with --two-state, a z from 'top.w_hz' drives this pulled net to 0
+  // CHECK: two-state-pulled-warnings.sv:[[#@LINE+1]]:{{[0-9]+}}: warning: with --two-state, a z from 'top.w_hz' drives this pulled net to 0
   assign t_hz = w_hz;
 
   // 4. Streaming concatenation with z -> tri1 (1 warning).
   tri1 [3:0] t_stream;
-  // CHECK: two-state-pulled-warnings.sv":[[#@LINE+1]]:{{[0-9]+}}): warning: with --two-state, a z from this expression drives this pulled net to 0
+  // CHECK: two-state-pulled-warnings.sv:[[#@LINE+1]]:{{[0-9]+}}: warning: with --two-state, a z from this expression drives this pulled net to 0
   assign t_stream = {>>{e ? d : 4'bz}};
 
   // 5. Dynamic shift of z expression -> tri1 (1 warning).
   tri1 [3:0] t_dyn;
-  // CHECK: two-state-pulled-warnings.sv":[[#@LINE+1]]:{{[0-9]+}}): warning: with --two-state, a z from this expression drives this pulled net to 0
+  // CHECK: two-state-pulled-warnings.sv:[[#@LINE+1]]:{{[0-9]+}}: warning: with --two-state, a z from this expression drives this pulled net to 0
   assign t_dyn = (e ? d : 4'bz) << idx;
 
   // 6. Switch-connected net -> tri1 (1 warning).
@@ -55,28 +55,28 @@ module top;
   assign w_sw_a = e ? 1'b0 : 1'bz;
   tran (w_sw_a, w_sw_b);
   tri1 t_sw;
-  // CHECK: two-state-pulled-warnings.sv":[[#@LINE+1]]:{{[0-9]+}}): warning: with --two-state, a z from 'top.w_sw_b' drives this pulled net to 0
+  // CHECK: two-state-pulled-warnings.sv:[[#@LINE+1]]:{{[0-9]+}}: warning: with --two-state, a z from 'top.w_sw_b' drives this pulled net to 0
   assign t_sw = w_sw_b;
 
   // 7. Forced net with z -> tri1 (1 warning).
   wire w_frc;
   assign w_frc = 1'b0;
   tri1 t_frc;
-  // CHECK: two-state-pulled-warnings.sv":[[#@LINE+1]]:{{[0-9]+}}): warning: with --two-state, a z from 'top.w_frc' drives this pulled net to 0
+  // CHECK: two-state-pulled-warnings.sv:[[#@LINE+1]]:{{[0-9]+}}: warning: with --two-state, a z from 'top.w_frc' drives this pulled net to 0
   assign t_frc = w_frc;
 
   // 8. Unpacked array element -> tri1 (1 warning).
   logic [3:0] arr [0:1];
   always_comb arr[0] = e ? d : 'z;
   tri1 [3:0] t_arr;
-  // CHECK: two-state-pulled-warnings.sv":[[#@LINE+1]]:{{[0-9]+}}): warning: with --two-state, a z from 'top.arr' drives this pulled net to 0
+  // CHECK: two-state-pulled-warnings.sv:[[#@LINE+1]]:{{[0-9]+}}: warning: with --two-state, a z from 'top.arr' drives this pulled net to 0
   assign t_arr = arr[0];
 
   // 9. Partially undriven wire -> tri1 (1 warning).
   wire [3:0] w_part;
   assign w_part[1:0] = 2'b10;
   tri1 [3:0] t_part;
-  // CHECK: two-state-pulled-warnings.sv":[[#@LINE+1]]:{{[0-9]+}}): warning: with --two-state, a z from 'top.w_part' drives this pulled net to 0
+  // CHECK: two-state-pulled-warnings.sv:[[#@LINE+1]]:{{[0-9]+}}: warning: with --two-state, a z from 'top.w_part' drives this pulled net to 0
   assign t_part = w_part;
 
   // 10. Task output copy-out and ref argument -> tri1 (1 warning each).

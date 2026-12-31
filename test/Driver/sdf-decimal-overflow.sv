@@ -20,5 +20,5 @@ endmodule
 
 // Rounding exactly half a femtosecond above INT64_MAX must be rejected before
 // the signed Clause 30 delay field is materialized.
-// CHECK-COUNT-1: error: SDF delay is incompatible with target precision
+// CHECK-COUNT-1: error: this SDF delay is too large
 // CHECK-NOT: IOPATH requires 1, 2, 3, 6, or 12 delay values

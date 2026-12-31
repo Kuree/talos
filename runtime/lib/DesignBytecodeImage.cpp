@@ -1841,9 +1841,9 @@ bool validIntrinsic(const Image &image, const Function &function,
     return site.inputCount == 2 && site.outputCount == 1 && bytes(input(0)) &&
            bytes(input(1)) && bits(output(0), 32);
   case TALOS_RT_INTRINSIC_V1_SDF_ANNOTATE:
-    return signature.flags == 0 && site.inputCount == 3 &&
+    return signature.flags == 0 && site.inputCount == 4 &&
            site.outputCount == 0 && string(input(0)) && string(input(1)) &&
-           bytes(input(2));
+           bytes(input(2)) && bits(input(3), 64);
   case TALOS_RT_INTRINSIC_V1_SDF_ANNOTATION_LOG:
     return site.inputCount == 2 && site.outputCount == 0 && string(input(0)) &&
            string(input(1));

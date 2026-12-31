@@ -49,49 +49,49 @@ module top;
   initial begin
 `ifdef ASSOC
     // ASSOC-NOT: error:
-    // ASSOC: [[@LINE+3]]:{{[0-9]+}}): error: this changes 'top.map', which is not allowed in the Postponed region
+    // ASSOC: [[@LINE+3]]:{{[0-9]+}}: error: this changes 'top.map', which is not allowed in the Postponed region
     // ASSOC-NEXT: note: it happens here
     // ASSOC-NOT: error:
     $strobe("%0d", f_assoc());
 `endif
 `ifdef MAILBOX
     // MAILBOX-NOT: error:
-    // MAILBOX: [[@LINE+3]]:{{[0-9]+}}): error: this changes 'top.box', which is not allowed in the Postponed region
+    // MAILBOX: [[@LINE+3]]:{{[0-9]+}}: error: this changes 'top.box', which is not allowed in the Postponed region
     // MAILBOX-NEXT: note: it happens here
     // MAILBOX-NOT: error:
     $strobe("%0d", f_mailbox());
 `endif
 `ifdef SEMAPHORE
     // SEMAPHORE-NOT: error:
-    // SEMAPHORE: [[@LINE+3]]:{{[0-9]+}}): error: this changes 'top.keys', which is not allowed in the Postponed region
+    // SEMAPHORE: [[@LINE+3]]:{{[0-9]+}}: error: this changes 'top.keys', which is not allowed in the Postponed region
     // SEMAPHORE-NEXT: note: it happens here
     // SEMAPHORE-NOT: error:
     $strobe("%0d", f_semaphore());
 `endif
 `ifdef QUEUE
     // QUEUE-NOT: error:
-    // QUEUE: [[@LINE+3]]:{{[0-9]+}}): error: this changes 'top.list', which is not allowed in the Postponed region
+    // QUEUE: [[@LINE+3]]:{{[0-9]+}}: error: this changes 'top.list', which is not allowed in the Postponed region
     // QUEUE-NEXT: note: it happens here
     // QUEUE-NOT: error:
     $strobe("%0d", f_queue());
 `endif
 `ifdef PROPERTY
     // PROPERTY-NOT: error:
-    // PROPERTY: [[@LINE+3]]:{{[0-9]+}}): error: this changes 'names', which is not allowed in the Postponed region
+    // PROPERTY: [[@LINE+3]]:{{[0-9]+}}: error: this changes 'names', which is not allowed in the Postponed region
     // PROPERTY-NEXT: note: it happens here
     // PROPERTY-NOT: error:
     $strobe("%0d", f_property());
 `endif
 `ifdef OUTPUT
     // OUTPUT-NOT: error:
-    // OUTPUT: [[@LINE+3]]:{{[0-9]+}}): error: this changes 'top.unread', which is not allowed in the Postponed region
+    // OUTPUT: [[@LINE+3]]:{{[0-9]+}}: error: this changes 'top.unread', which is not allowed in the Postponed region
     // OUTPUT-NEXT: note: it happens here
     // OUTPUT-NOT: error:
     $strobe("%0d", f_output());
 `endif
 `ifdef SAME
     // SAME-NOT: error:
-    // SAME: [[@LINE+3]]:{{[0-9]+}}): error: this changes 'top.value', which is not allowed in the Postponed region
+    // SAME: [[@LINE+3]]:{{[0-9]+}}: error: this changes 'top.value', which is not allowed in the Postponed region
     // SAME-NEXT: note: it happens here
     // SAME-NOT: error:
     $strobe("%0d", f_same());

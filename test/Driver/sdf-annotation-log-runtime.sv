@@ -5,7 +5,7 @@
 // RUN: FileCheck %s --check-prefix=LOG < %t/run/annotation.log
 
 // The prebuilt executable writes the log from its own working directory
-// (IEEE 1800-2023 32.9, lrm-2023.txt:61511–61512).
+// (IEEE 1800-2023 32.9).
 // SIM: first=13 second=14 load=15
 // LOG: {{^}}first.sdf:{{[0-9]+}}:{{[0-9]+}} IOPATH top.first value[0]=3000000fs value[1]=3000000fs
 // LOG-NEXT: {{^}}first.sdf:{{[0-9]+}}:{{[0-9]+}} skipped IOPATH top.first

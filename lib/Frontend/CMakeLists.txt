@@ -10,7 +10,7 @@ endif()
 add_mlir_library(TalosFrontend
   Frontend.cpp
   FrontendClocking.cpp
-  FrontendLateLabels.cpp
+  FrontendSDF.cpp
   FrontendNodes.cpp
   FrontendPorts.cpp
   FrontendSourceClasses.cpp

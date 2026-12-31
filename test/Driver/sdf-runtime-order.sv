@@ -2,7 +2,7 @@
 // RUN: talos -O3 --vpi=full --compile-threads=2 %t/design.sv -o %t.exe
 // RUN: %t.exe +abs=%t/absolute.sdf +inc=%t/increment.sdf | FileCheck %s --match-full-lines
 
-// IEEE 1800-2023 32.5–32.6 (lrm-2023.txt:61316–61319, 61372–61377):
+// IEEE 1800-2023 32.5–32.6:
 // each call updates the current bank. A drive already queued retains its
 // deadline, while a later drive uses the new bank.
 // CHECK: pending=14,14

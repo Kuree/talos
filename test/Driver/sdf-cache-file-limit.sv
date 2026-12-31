@@ -6,7 +6,7 @@
 // IEEE 1800-2017 32.3 allows many annotation files, but static compilation
 // admits a deterministic bounded cache rather than unbounded attacker-chosen
 // file, byte, or parsed-entry state. The test driver lowers the file limit.
-// CHECK-COUNT-1: error: static SDF annotation file-count resource limit exceeded
+// CHECK-COUNT-1: error: the design has too many SDF files
 
 //--- design.sv
 `timescale 1fs / 1fs

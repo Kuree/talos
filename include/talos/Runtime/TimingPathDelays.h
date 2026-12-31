@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 
 namespace talos::timing {
 
@@ -22,6 +23,36 @@ inline uint64_t realDelayTicks(double value, uint64_t scale, uint64_t quantum) {
   double rounded = std::round(steps);
   return rounded >= 0x1p64 ? UINT64_MAX
                            : scaledDelayTicks(uint64_t(rounded), quantum);
+}
+
+/// `value` units of time in femtoseconds, rounded to `precisionFs` with ties
+/// away from zero (IEEE 1800-2023 3.14.1); none if it does not fit. The product
+/// is exact, so each host gives the same result.
+inline std::optional<int64_t> realFemtoseconds(double value, uint64_t unitFs,
+                                               uint64_t precisionFs) {
+  if (!std::isfinite(value))
+    return std::nullopt;
+  const double scale = static_cast<double>(unitFs / precisionFs);
+  const double magnitude = std::fabs(value);
+  const double product = magnitude * scale;
+  if (product >= 0x1p63)
+    return std::nullopt;
+  // The exact product is `product` + `error`.
+  const double error = std::fma(magnitude, scale, -product);
+  const double whole = std::floor(product);
+  auto steps = static_cast<uint64_t>(whole);
+  if (std::fabs(error) < 0.5) {
+    steps += (product - whole) - 0.5 >= -error;
+  } else {
+    // Here `product` is an integer.
+    const double lower = std::floor(error);
+    steps += static_cast<uint64_t>(static_cast<int64_t>(lower));
+    steps += error - lower >= 0.5;
+  }
+  if (steps > uint64_t(INT64_MAX) / precisionFs)
+    return std::nullopt;
+  const auto result = static_cast<int64_t>(steps * precisionFs);
+  return value < 0 ? -result : result;
 }
 
 constexpr bool isPathDelayCount(size_t count) {

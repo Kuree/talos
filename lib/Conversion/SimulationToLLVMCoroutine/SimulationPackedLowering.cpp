@@ -15,7 +15,6 @@
 #include "talos/Dialect/Schedule/ScheduleDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleOps.h"
-#include "talos/Dialect/Simulation/SimulationSDF.h"
 
 #include "talos/Analysis/ClassBitstreamPlan.h"
 #include "talos/Analysis/IntegerRangeIPO.h"
@@ -1116,6 +1115,7 @@ LogicalResult lowerPackedSimulationOperations(
   uint32_t nextSyntheticRead = UINT32_MAX;
   uint64_t stringOrdinal = 0;
   uint64_t sdfTableOrdinal = 0;
+  llvm::DenseMap<StringAttr, StringAttr> sdfTables;
   uint64_t scanPrefixOrdinal = 0;
   uint64_t fileScanPrefixOrdinal = 0;
   llvm::StringSet<> reservedSymbols;
@@ -1229,15 +1229,17 @@ LogicalResult lowerPackedSimulationOperations(
       return WalkResult::advance();
     }
     if (auto sdf = dyn_cast<sim::SimSDFAnnotateOp>(operation)) {
-      auto data = sim::encodeSDFAnnotationTable(sdf);
-      if (failed(data))
-        return WalkResult::interrupt();
-      StringAttr name =
-          allocateGlobalName("__talos_sdf_paths.", sdfTableOrdinal);
-      native::set<native::SdfTableGlobal>(operation, name);
-      auto size = IntegerAttr::get(IntegerType::get(context, 64), data->size());
+      StringAttr table = sdf.getTableAttr();
+      auto size = IntegerAttr::get(IntegerType::get(context, 64), table.size());
       native::set<native::SdfTableBytes>(operation, size);
-      return reserve(name.getValue(), *data);
+      // The calls of a design share its table.
+      auto [entry, inserted] = sdfTables.try_emplace(table);
+      if (inserted)
+        entry->second =
+            allocateGlobalName("__talos_sdf_table.", sdfTableOrdinal);
+      native::set<native::SdfTableGlobal>(operation, entry->second);
+      return inserted ? reserve(entry->second.getValue(), table.getValue())
+                      : WalkResult::advance();
     }
     if (auto literal = dyn_cast<sim::SimStringLiteralOp>(operation)) {
       if (literal.getValue().empty())

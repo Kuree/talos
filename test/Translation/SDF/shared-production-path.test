@@ -1,8 +1,0 @@
-# RUN: FileCheck %s --check-prefix=SOURCE < %source_root/lib/Frontend/SDF.cpp
-
-# The production annotation database must consume the exact public importer
-# used by talos-translate. Keep this source invariant next to the direct
-# importer tests and the production Driver annotation tests.
-# SOURCE: auto sdfModule = importSDF(*filename, (*buffer)->getBuffer(), sdfContext,
-# SOURCE-NEXT: true, maxStaticSDFFileBytes);
-# SOURCE-NOT: parseSDFFile

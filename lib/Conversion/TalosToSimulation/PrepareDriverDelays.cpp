@@ -1,7 +1,7 @@
 //===- PrepareDriverDelays.cpp - Module path registrations ----------------===//
 //
-// Freeze the same port pairs, guards, limits and SDF targets for nets and
-// variables. The driver of a net retains its own distributed delay (30.6).
+// Freeze the same port pairs, guards and limits for nets and variables. The
+// driver of a net retains its own distributed delay (30.6).
 //
 //===----------------------------------------------------------------------===//
 
@@ -13,6 +13,7 @@
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Simulation/SimulationVPI.h"
 
+#include "talos/Runtime/SDFAnnotator.h"
 #include "talos/Runtime/TimingPathDelays.h"
 
 #include "llvm/ADT/DenseMap.h"
@@ -154,7 +155,7 @@ public:
 /// The source ports of an input port with an interconnect delay (32.4.4).
 struct LoadSources {
   /// The net or variable of each source port, and whether it alone drives the
-  /// load. A delay from one of several sources is not supported.
+  /// load.
   llvm::MapVector<StringRef, bool> ports;
   /// Other ports with interconnect delays through which the signal comes.
   SmallVector<StringRef> outer;
@@ -163,16 +164,15 @@ struct LoadSources {
 };
 
 LoadSources findLoadSources(
-    Operation *connection, const NetNameTopology &names,
-    const PathSources &sources,
+    ArrayRef<const NetNameTopology::Load *> loads, const PathSources &sources,
     const llvm::StringMap<semantic::SVPortConnectionOp> &sourcePorts,
     const llvm::StringMap<Operation *> &symbols,
     llvm::function_ref<bool(StringRef)> isLoad) {
   LoadSources result;
   SmallVector<PathSources::Run> runs;
-  for (const NetNameTopology::Load &load : names.loads)
-    if (load.connection == connection)
-      runs.push_back({load.source.path, load.source.low, load.low, load.width});
+  for (const NetNameTopology::Load *load : loads)
+    runs.push_back(
+        {load->source.path, load->source.low, load->low, load->width});
   if (runs.empty())
     return result;
   result.anyPort = false;
@@ -224,8 +224,16 @@ LoadSources findLoadSources(
 } // namespace
 
 void DesignPreparation::prepareDriverDelays() {
+  if (auto text = semanticRoot->getAttrOfType<StringAttr>("sdf_table")) {
+    sdfTable = sdf::Table::decode(text.getValue());
+    if (!sdfTable) {
+      semanticRoot.emitError("the SDF data is damaged");
+      invalid = true;
+      return abort();
+    }
+  }
   if (simpleTimingPaths.empty())
-    return;
+    return finishSDFTable();
   PathSources sourcesOf(continuousDrivers, netNames, descriptors);
   SmallVector<StringRef> outputs;
   for (const auto &entry : simpleTimingPaths)
@@ -239,28 +247,28 @@ void DesignPreparation::prepareDriverDelays() {
   SmallVector<uint64_t> outputNets;
   llvm::StringMap<int64_t> moduleNumbers;
   llvm::StringMap<semantic::SVPortConnectionOp> sourcePorts;
-  if (!netNames.loads.empty())
+  llvm::DenseMap<Operation *, SmallVector<const NetNameTopology::Load *, 1>>
+      loads;
+  if (sdfTable) {
+    for (const NetNameTopology::Load &load : netNames.loads)
+      loads[load.connection].push_back(&load);
     semanticRoot->walk([&](semantic::SVPortConnectionOp connection) {
       if (auto path = connection.getInternalPath();
           path && connection.getDirection() !=
                       semantic::SVArgumentDirection::In)
         sourcePorts.try_emplace(*path, connection);
     });
-  auto isAnnotatedLoad = [&](StringRef path) {
+  }
+  auto loadAt = [&](StringRef path) -> semantic::SVPortConnectionOp {
     auto found = simpleTimingPaths.find(path);
     if (found == simpleTimingPaths.end())
-      return false;
-    auto connection = dyn_cast<semantic::SVPortConnectionOp>(
+      return {};
+    return dyn_cast<semantic::SVPortConnectionOp>(
         found->second.front().declaration);
-    return connection &&
-           (!runtimeSDFCalls.empty() ||
-            connection->getAttrOfType<ArrayAttr>("sdf_interconnect_sources")
-                .size());
   };
   // The nets and variables by hierarchical name.
   llvm::StringMap<Operation *> terminals;
-  if (!runtimeSDFCalls.empty() || !netNames.loads.empty() ||
-      llvm::any_of(simpleTimingPaths, [](const auto &entry) {
+  if (llvm::any_of(simpleTimingPaths, [](const auto &entry) {
         return isa<semantic::SVPortConnectionOp>(
             entry.second.front().declaration);
       }))
@@ -276,9 +284,12 @@ void DesignPreparation::prepareDriverDelays() {
                ? declaration->getParentOfType<semantic::SVInstanceBodySymbolOp>()
                : semantic::SVInstanceBodySymbolOp{};
   };
-  auto terminalName = [&](StringRef path) {
-    Operation *symbol = terminals.lookup(path);
-    return symbol ? getDebugName(symbol) : StringRef();
+  // The row of a port in the table of SDF.
+  auto rowOf = [&](Operation *connection) -> std::optional<uint32_t> {
+    auto row = connection->getAttrOfType<IntegerAttr>("sdf_row");
+    if (!row || !sdfTable || row.getValue().uge(sdfTable->ports.size()))
+      return std::nullopt;
+    return static_cast<uint32_t>(row.getInt());
   };
   for (StringRef output : outputs) {
     auto &paths = simpleTimingPaths.find(output)->second;
@@ -341,44 +352,21 @@ void DesignPreparation::prepareDriverDelays() {
         continue;
       }
     }
-    LoadSources loadSources;
     if (auto connection =
-            dyn_cast<semantic::SVPortConnectionOp>(path.declaration)) {
-      loadSources = findLoadSources(connection, netNames, sourcesOf, sourcePorts,
-                                    terminals, isAnnotatedLoad);
-      auto annotated =
-          connection->getAttrOfType<ArrayAttr>("sdf_interconnect_sources");
-      auto fail = [&](const Twine &message) {
-        emitError(getSemanticLocation(connection)) << message;
-        invalid = true;
-      };
-      for (StringAttr source : annotated.getAsRange<StringAttr>()) {
-        if (source.getValue().empty() || loadSources.anyPort)
-          continue;
-        auto port = loadSources.ports.find(source.getValue());
-        if (port == loadSources.ports.end())
-          // The delay then holds for all sources (32.4.4).
-          emitWarning(getSemanticLocation(connection))
-              << "the source of this SDF INTERCONNECT is not on the net of its "
-                 "load";
-        else if (!port->second) {
-          fail("an SDF INTERCONNECT delay from one of several sources of a net "
-               "is not supported");
-          break;
-        }
+            dyn_cast<semantic::SVPortConnectionOp>(path.declaration))
+      if (auto row = rowOf(connection)) {
+        LoadSources found = findLoadSources(
+            loads.lookup(connection), sourcesOf, sourcePorts, terminals,
+            [&](StringRef path) { return bool(loadAt(path)); });
+        sdf::Table::Port &port = sdfTable->ports[*row];
+        port.anySource = found.anyPort;
+        for (auto [name, sole] : found.ports)
+          if (auto source = rowOf(sourcePorts.lookup(name)))
+            port.sources.push_back({*source, sole});
+        for (StringRef name : found.outer)
+          if (auto outer = rowOf(loadAt(name)))
+            port.outer.push_back(*outer);
       }
-      if (!annotated.empty() &&
-          llvm::any_of(loadSources.outer, [&](StringRef outer) {
-            return !simpleTimingPaths.find(outer)
-                        ->second.front()
-                        .declaration
-                        ->getAttrOfType<ArrayAttr>("sdf_interconnect_sources")
-                        .empty();
-          }))
-        fail("SDF delays to two ports along one connection are not supported");
-      if (invalid)
-        continue;
-    }
     // An IOPATH names one port pair. Each input of a full connection
     // can receive a different annotation, including on conditional paths
     // (32.4.1, 32.9). Keep one rule per pair in that case.
@@ -388,9 +376,11 @@ void DesignPreparation::prepareDriverDelays() {
           return path.inputs.size() > 1;
         })) {
       for (const SimpleTimingPath &candidate : paths)
-        for (const TimingTerminal &input : candidate.inputs) {
-          pairs.push_back(candidate);
-          pairs.back().inputs.assign(1, input);
+        for (auto [index, input] : llvm::enumerate(candidate.inputs)) {
+          SimpleTimingPath &pair = pairs.emplace_back(candidate);
+          pair.inputs.assign(1, input);
+          if (pair.sdfRow)
+            *pair.sdfRow += index;
         }
       rules = pairs;
     }
@@ -475,162 +465,15 @@ void DesignPreparation::prepareDriverDelays() {
         invalid = true;
         break;
       }
-      if (!runtimeSDFCalls.empty() && candidate.inputs.size() <= 1) {
-        auto body = moduleOf(candidate.declaration, output);
-        StringRef instance = body ? getHierarchyName(body) : StringRef{};
-        auto cellType = body ? sim::get<sim::metadata::VpiDefinitionName>(body)
-                             : StringAttr{};
-        auto precision =
-            body ? body->getAttrOfType<IntegerAttr>("time_precision_fs")
-                 : IntegerAttr{};
-        auto declaration = candidate.declaration;
-        auto portName = [&](const TimingTerminal &terminal, bool input) {
-          std::string name = terminalName(terminal.path).str();
-          auto match = [&](DictionaryAttr port) {
-            if (!port ||
-                port.getAs<StringAttr>("path").getValue() != terminal.path)
-              return false;
-            auto low = port.getAs<IntegerAttr>("low").getUInt();
-            if (low > terminal.low ||
-                terminal.low - low >=
-                    port.getAs<IntegerAttr>("width").getUInt())
-              return false;
-            if (auto select = port.getAs<StringAttr>("select"))
-              name += select.getValue();
-            return true;
-          };
-          if (auto pairs =
-                  declaration->getAttrOfType<ArrayAttr>("timing_port_pairs")) {
-            for (auto pair : pairs)
-              if (match(cast<DictionaryAttr>(pair).getAs<DictionaryAttr>(
-                      input ? "input" : "output")))
-                break;
-          } else if (input) {
-            for (auto port : declaration->getAttrOfType<ArrayAttr>(
-                     "timing_input_terminals"))
-              if (match(cast<DictionaryAttr>(port)))
-                break;
-          } else
-            match(declaration->getAttrOfType<DictionaryAttr>(
-                "timing_output_terminal"));
-          return name;
-        };
-        const bool load = candidate.inputs.empty();
-        auto inputName = load ? std::string()
-                              : portName(candidate.inputs.front(), true);
-        auto outputName = load ? terminalName(output).str()
-                               : portName(candidate.output, false);
-        auto guardText = declaration->getAttrOfType<StringAttr>("timing_guard");
-        auto reject = sim::get<sim::metadata::PulseRejectPercent>(module);
-        auto error = sim::get<sim::metadata::PulseErrorPercent>(module);
-        // The expressions of the authored delays and PATHPULSE$ limits, if a
-        // LABEL can change them (32.4.3).
-        auto labelText = [&](StringRef name) {
-          std::string text;
-          if (auto parts = declaration->getAttrOfType<ArrayAttr>(name))
-            for (StringAttr part : parts.getAsRange<StringAttr>())
-              text += (part.getValue() + "\n\n").str();
-          return builder.getStringAttr(text);
-        };
-        auto labelUnit =
-            declaration->getAttrOfType<IntegerAttr>("sdf_label_unit_fs");
-        if (!labelUnit)
-          labelUnit = builder.getI64IntegerAttr(0);
-        SmallVector<std::pair<Operation *, StringRef>, 2> callers;
-        if (!instance.empty() && cellType && precision &&
-            (load || !inputName.empty()) && !outputName.empty()) {
-          for (auto call : runtimeSDFCalls) {
-            auto scope = call.getSdfRuntimeAttr().getAs<StringAttr>("scope");
-            if (!scope) {
-              call.emitOpError("missing runtime SDF annotation root");
-              invalid = true;
-              break;
-            }
-            StringRef relative = instance;
-            if (relative.consume_front(scope.getValue()) &&
-                (relative.empty() || relative.consume_front(".")))
-              callers.emplace_back(call, relative);
-          }
-        }
-        if (invalid)
-          break;
-        if (!callers.empty()) {
-          auto registration =
-              builder.getI64IntegerAttr(preparedTimingPaths.size());
-          for (auto [call, relative] : callers) {
-            // SDFRuntimeLayout.h describes the text of a load.
-            auto scope =
-                cast<semantic::SVCallExpressionOp>(call)
-                    .getSdfRuntimeAttr()
-                    .getAs<StringAttr>("scope")
-                    .getValue();
-            auto fromScope = [&](Operation *symbol) {
-              StringRef name =
-                  getHierarchyName(symbol->getParentOfType<
-                                   semantic::SVInstanceBodySymbolOp>());
-              return name.consume_front(scope) &&
-                             (name.empty() || name.consume_front("."))
-                         ? std::optional(name)
-                         : std::nullopt;
-            };
-            auto type = cellType;
-            if (load) {
-              std::string cells, sources;
-              for (Operation *outer = body; outer;
-                   outer = outer->getParentOfType<
-                       semantic::SVInstanceBodySymbolOp>()) {
-                StringRef name = getHierarchyName(outer);
-                if (!name.consume_front(scope) ||
-                    !(name.empty() || name.consume_front(".")))
-                  break;
-                auto outerType = sim::get<sim::metadata::VpiDefinitionName>(outer);
-                cells += (name + "\t" + (outerType ? outerType.getValue() : "") +
-                          "\n")
-                             .str();
-              }
-              auto addPort = [&](char kind, StringRef port) {
-                if (Operation *symbol = terminals.lookup(port))
-                  if (auto name = fromScope(symbol))
-                    sources += (Twine(kind) + *name + "\t" +
-                                terminalName(port) + "\n")
-                                   .str();
-              };
-              if (loadSources.anyPort)
-                sources += "*\n";
-              for (auto [port, sole] : loadSources.ports)
-                addPort(sole ? '1' : '+', port);
-              for (StringRef outer : loadSources.outer)
-                addPort('^', outer);
-              type = builder.getStringAttr(cells);
-              guardText = builder.getStringAttr(sources);
-            }
-            sdfCallTargets[call].push_back(builder.getDictionaryAttr({
-                builder.getNamedAttr("instance",
-                                     builder.getStringAttr(relative)),
-                builder.getNamedAttr("cell_type", type),
-                builder.getNamedAttr("input", builder.getStringAttr(inputName)),
-                builder.getNamedAttr("output",
-                                     builder.getStringAttr(outputName)),
-                builder.getNamedAttr(
-                    "guard", guardText ? guardText : builder.getStringAttr("")),
-                builder.getNamedAttr("reject_percent",
-                                     reject ? reject
-                                            : builder.getI64IntegerAttr(100)),
-                builder.getNamedAttr("error_percent",
-                                     error ? error
-                                           : builder.getI64IntegerAttr(100)),
-                builder.getNamedAttr("precision", precision),
-                builder.getNamedAttr("registration", registration),
-                builder.getNamedAttr(
-                    "annotated_limits",
-                    builder.getI64IntegerAttr(candidate.annotatedLimits)),
-                builder.getNamedAttr("unit", labelUnit),
-                builder.getNamedAttr("label_delays",
-                                     labelText("sdf_label_delays")),
-                builder.getNamedAttr("label_pulse",
-                                     labelText("sdf_label_pulse")),
-            }));
-          }
+      if (candidate.sdfRow && sdfTable) {
+        const auto row = *candidate.sdfRow;
+        const auto registration =
+            static_cast<uint32_t>(preparedTimingPaths.size());
+        if (isa<semantic::SVPortConnectionOp>(candidate.declaration)) {
+          if (row < sdfTable->ports.size())
+            sdfTable->ports[row].registrations.push_back(registration);
+        } else if (row < sdfTable->paths.size()) {
+          sdfTable->paths[row].registrations.push_back(registration);
         }
       }
       preparedTimingPaths.push_back(std::move(rule));
@@ -638,7 +481,47 @@ void DesignPreparation::prepareDriverDelays() {
     if (invalid)
       return abort();
   }
+  finishSDFTable();
+  if (invalid)
+    return;
   markDelayedNets(outputNets);
+}
+
+// Checks the interconnect delays of the start (32.4.4), and gives the calls
+// during simulation the table that the runtime reads.
+void DesignPreparation::finishSDFTable() {
+  if (!sdfTable)
+    return;
+  sdf::checkLoads(*sdfTable, sdfTable->loads,
+                  [&](sdf::AnnotationSeverity severity, StringRef position,
+                      StringRef message) {
+                    // The position is a file, a line and a column.
+                    auto [rest, column] = position.rsplit(':');
+                    auto [file, line] = rest.rsplit(':');
+                    unsigned lineNumber = 0, columnNumber = 0;
+                    line.getAsInteger(10, lineNumber);
+                    column.getAsInteger(10, columnNumber);
+                    auto location = FileLineColLoc::get(
+                        builder.getStringAttr(file), lineNumber, columnNumber);
+                    if (severity == sdf::AnnotationSeverity::Warning) {
+                      emitWarning(location) << message;
+                      return;
+                    }
+                    emitError(location) << message;
+                    invalid = true;
+                  });
+  if (invalid)
+    return abort();
+  if (runtimeSDFCalls.empty())
+    return;
+  sdfTable->loads.clear();
+  sdfTable->precisionFs = designPrecisionFs;
+  auto text = builder.getStringAttr(sdfTable->encode());
+  for (semantic::SVCallExpressionOp call : runtimeSDFCalls) {
+    NamedAttrList attributes(call.getSdfRuntimeAttr());
+    attributes.set("table", text);
+    call.setSdfRuntimeAttr(attributes.getDictionary(context));
+  }
 }
 
 // The drivers of every net joined to an output, also by switches, resolve again

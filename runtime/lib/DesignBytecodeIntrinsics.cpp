@@ -6617,12 +6617,15 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
   case TALOS_RT_INTRINSIC_V1_SDF_ANNOTATE: {
     talos_rt_string_v1 path = 0, logPath = 0;
     auto table = bytes(2);
+    auto call = scalar(3);
     if (!readString(inputRegister(0), path) ||
-        !readString(inputRegister(1), logPath) || !table)
+        !readString(inputRegister(1), logPath) || !table || !call ||
+        *call > UINT32_MAX)
       return TALOS_RT_INVALID_BYTECODE;
     return talos_rt_v1_sdf_annotate(
         context, talos_rt_v1_gc_current_lane(context), path, logPath,
-        reinterpret_cast<const char *>(table->data), table->size);
+        reinterpret_cast<const char *>(table->data), table->size,
+        static_cast<uint32_t>(*call));
   }
   case TALOS_RT_INTRINSIC_V1_SDF_ANNOTATION_LOG: {
     talos_rt_string_v1 path = 0, entries = 0;

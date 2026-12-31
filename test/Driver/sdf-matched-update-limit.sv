@@ -7,7 +7,7 @@
 // instance. The compile-time Clause 32 update cap must stop the entire fold
 // promptly and emit one diagnostic, without per-match errors or warnings.
 // Three records over three instances exceed a lowered limit of four.
-// CHECK-COUNT-1: error: static SDF annotation-update resource limit exceeded
+// CHECK-COUNT-1: error: SDF annotation exceeds the limit of changed objects
 // CHECK-NOT: SDF delay is incompatible with target precision
 // CHECK-NOT: warning:
 

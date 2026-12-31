@@ -11,7 +11,7 @@ module top;
   endclass
   Holder h = new;
   initial begin
-    // CHECK: [[# @LINE + 1]]:{{[0-9]+}}): error: selected rand_mode requires a fixed unpacked numeric array
+    // CHECK: [[# @LINE + 1]]:{{[0-9]+}}: error: selected rand_mode requires a fixed unpacked numeric array
     h.m[1].rand_mode(0);
     void'(h.randomize());
   end

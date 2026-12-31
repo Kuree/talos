@@ -157,7 +157,7 @@ void SlangASTImporter::importPortConnections(
       const auto &port = formal.as<slang::ast::PortSymbol>();
       if (ArrayAttr layers = getVPITypedefLayers(port.getType()))
         attrs.set("vpi_typedef_layers", layers);
-      addInterconnectDelay(attrs, instance, port, direction);
+      addInterconnectDelay(attrs, port);
     }
     attrs.set("is_net", builder.getBoolAttr(isNet));
     if (drivenOnlyByInput)

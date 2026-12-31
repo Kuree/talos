@@ -8,7 +8,7 @@ module top;
   localparam int unused[] = '{1, 2};
   localparam int counted[] = '{1, 2, 3};
   localparam int count = counted.size();
-  // CHECK: parameter-dynamic-types-vpi.sv":[[#@LINE+1]]:18): error: a parameter of a dynamic array, queue or associative array type is not supported with VPI access; use --vpi=off
+  // CHECK: parameter-dynamic-types-vpi.sv:[[#@LINE+1]]:18: error: a parameter of a dynamic array, queue or associative array type is not supported with VPI access; use --vpi=off
   localparam int values[] = '{4, 5};
   // CHECK-NOT: error:
   int index;

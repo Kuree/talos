@@ -2,13 +2,13 @@
 // RUN: cd %t && talos --std=1800-2023 -emit-talos design.sv -o - | FileCheck %s --check-prefix=IR
 // RUN: test ! -e %t/annotations.log
 
-// Clause 32.9 (lrm-2023.txt:61511–61512) logs each annotation in the named file.
+// Clause 32.9 logs each annotation in the named file.
 // IR-LABEL: talos.sv.symbol.instance {{.*}}name = "logged"
 // IR: talos.sv.symbol.timing_path
-// IR-SAME: timing_delay_fs = array<i64: 3000000, 3000000>
+// IR-SAME: timing_delay_fs = array<i64: 3000000>
 // IR-LABEL: talos.sv.symbol.instance {{.*}}name = "plain"
 // IR: talos.sv.symbol.timing_path
-// IR-SAME: timing_delay_fs = array<i64: 3000000, 3000000>
+// IR-SAME: timing_delay_fs = array<i64: 3000000>
 
 //--- design.sv
 `timescale 1ns/1ns

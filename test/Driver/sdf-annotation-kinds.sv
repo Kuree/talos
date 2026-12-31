@@ -26,11 +26,12 @@ endmodule
 // LABEL (32.4.3) changes the specparam value.
 // CHECK: slang.symbol.specparam {{.*}}constant_value = "5"
 // PATHPULSE (30.7.3) reject 0.5 ns and error 1 ns replace the defaults.
-// CHECK: sdf_pulse_plan = {{\[\[}}4000000], {limits = [500000, 1000000]}]
+// CHECK: timing_error_fs = array<i64: 1000000>
+// CHECK-SAME: timing_reject_fs = array<i64: 500000>
 // SDF SETUPHOLD (Table 32-2) replaces the $setuphold limits 1 ns and 1 ns
 // with 4 ns and -2 ns; the notifier slot is unchanged.
 // CHECK: timing_check_arg_time_fs = array<i64: 0, 0, 4000000, -2000000, 0>
 // A use of the annotated specparam is marked so its fold is recomputed.
 // CHECK: sdf_annotated_specparam
 // INTERCONNECT (32.4.4) is a delay at the connection of its load.
-// CHECK: slang.port.connection {{.*}}sdf_interconnect = {{\[\[}}0], {delay = [3000000]}], sdf_interconnect_sources = ["sdf_kinds_top.dut.y"]
+// CHECK: slang.port.connection {{.*}}sdf_interconnect = array<i64: 3000000,

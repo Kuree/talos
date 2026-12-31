@@ -23,5 +23,5 @@ module sdf_malformed_cached;
   end
 endmodule
 
-// CHECK-COUNT-1: error: expected a bounded exact decimal spelling
+// CHECK-COUNT-1: error: invalid SDF delay value
 // CHECK-NOT: IOPATH requires 1, 2, 3, 6, or 12 delay values

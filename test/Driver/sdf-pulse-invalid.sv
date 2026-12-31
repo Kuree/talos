@@ -3,9 +3,9 @@
 // RUN: cd %t && not talos -DBAD_GROUP -emit-slang input.sv -o /dev/null 2>&1 | FileCheck %s --check-prefix=GROUP
 // RUN: cd %t && not talos -DBAD_EDGE -emit-slang input.sv -o /dev/null 2>&1 | FileCheck %s --check-prefix=EDGE
 
-// PERCENT: SDF pulse percentage is outside
+// PERCENT: error: an SDF pulse percentage must be 0 to 100
 // GROUP: error: an SDF path delay takes one or two pulse limits
-// EDGE: output cannot specify an edge
+// EDGE: error: only the input of an SDF path can have an edge
 
 //--- input.sv
 `timescale 1ns / 1ps

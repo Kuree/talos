@@ -15,9 +15,9 @@
     (TIMINGCHECK
       (HOLD (COND data!==1'b0 data) clk (3)))))
 
-// Operators keep their spelling and precedence; a literal is its value
+// Operators keep their spelling and precedence; a literal is its value in binary
 // (IEEE 1800-2023 32.4.1, 11.3.2, 5.7.1).
 // CHECK: when #sdf.condition<["id:a", "id:b", "binary:&&"]>
 // CHECK: when #sdf.condition<["id:a", "value:1", "binary:=="]>
-// CHECK: when #sdf.condition<["id:a", "unary:!", "id:b", "id:c", "value:2", "bit", "value:1", "binary:==", "binary:|", "binary:&"]>
+// CHECK: when #sdf.condition<["id:a", "unary:!", "id:b", "id:c", "value:10", "bit", "value:1", "binary:==", "binary:|", "binary:&"]>
 // CHECK: condition = <["id:data", "value:0", "binary:!=="]>

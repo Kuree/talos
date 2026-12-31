@@ -8,7 +8,7 @@
 
 module top;
   string from, to;
-  // CHECK: eval-scheduler-self-trigger-error.sv":[[@LINE+1]]:{{.*}} error: process cannot enter the eval schedule: it may trigger itself
+  // CHECK: eval-scheduler-self-trigger-error.sv:[[@LINE+1]]:{{.*}} error: process cannot enter the eval schedule: it may trigger itself
   always_comb to = {from, "x"};
   always @(to) from = "a";
   initial begin

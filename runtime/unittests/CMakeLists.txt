@@ -34,6 +34,7 @@ add_executable(TalosRuntimeTests
   CoverageIndexTest.cpp
   CoverageTest.cpp
   SAIFTest.cpp
+  SDFTest.cpp
   DesignBytecodeTest.cpp
   DPIOpenArrayTest.cpp
   InitializationRandomTest.cpp

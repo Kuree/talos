@@ -11,10 +11,10 @@ module top;
   class C;
     rand int n;
 `ifdef CLASS
-    // CLASS: [[# @LINE + 1]]:{{[0-9]+}}): error: constraint calls non-pure DPI function 'limit'; declare the import 'pure' if it has no side effects
+    // CLASS: [[# @LINE + 1]]:{{[0-9]+}}: error: constraint calls non-pure DPI function 'limit'; declare the import 'pure' if it has no side effects
     constraint c { n == limit(3); }
 `elsif NESTED
-    // NESTED: [[# @LINE + 1]]:{{[0-9]+}}): error: constraint calls non-pure DPI function 'relay'; declare the import 'pure' if it has no side effects
+    // NESTED: [[# @LINE + 1]]:{{[0-9]+}}: error: constraint calls non-pure DPI function 'relay'; declare the import 'pure' if it has no side effects
     function automatic int read_top(); return relay(); endfunction
     constraint c { n == read_top(); }
 `endif
@@ -23,7 +23,7 @@ module top;
   initial begin
     void'(obj.randomize());
 `ifdef SCOPE
-    // SCOPE: [[# @LINE + 1]]:{{[0-9]+}}): error: constraint calls non-pure DPI function 'limit'; declare the import 'pure' if it has no side effects
+    // SCOPE: [[# @LINE + 1]]:{{[0-9]+}}: error: constraint calls non-pure DPI function 'limit'; declare the import 'pure' if it has no side effects
     void'(std::randomize(v) with { v == limit(3); });
 `endif
   end

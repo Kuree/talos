@@ -16,6 +16,6 @@ module top;
 endmodule
 
 // CHECK-NOT: see current operation
-// CHECK: uwire-second-driver-error.sv":9:{{.*}}error: 'uwire' net 'top.u' cannot have multiple drivers
-// CHECK-NEXT: uwire-second-driver-error.sv":8:{{.*}}note: also driven here
+// CHECK: uwire-second-driver-error.sv:9:{{.*}}error: 'uwire' net 'top.u' cannot have multiple drivers
+// CHECK-NEXT: uwire-second-driver-error.sv:8:{{.*}}note: also driven here
 // CHECK-NOT: see current operation

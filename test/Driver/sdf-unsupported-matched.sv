@@ -10,5 +10,5 @@ module sdf_unsupported_matched;
   initial $sdf_annotate("Inputs/sdf-unsupported-matched.sdf");
 endmodule
 
-// CHECK: Inputs/sdf-unsupported-matched.sdf:8:22: warning: SDF interconnect source did not match an output or inout module port
+// CHECK: Inputs/sdf-unsupported-matched.sdf:8:22: warning: SDF INTERCONNECT names no output port 'source'
 // CHECK-NOT: TIMINGENV

@@ -5,7 +5,7 @@
 // The always spawns a process of dynamic multiplicity, so the runtime has to
 // run it, and no eval body is left. An eval scheduler that was asked for by
 // name is refused with the process and the reason.
-// FORCED: eval-checkpoint-actor-refused.sv":[[#@LINE+11]]:{{.*}}error: the design cannot run on the eval scheduler: this process needs the runtime, and the design keeps no generated eval body; use --native-scheduler=auto or generic
+// FORCED: eval-checkpoint-actor-refused.sv:[[#@LINE+11]]:{{.*}}error: the design cannot run on the eval scheduler: this process needs the runtime, and the design keeps no generated eval body; use --native-scheduler=auto or generic
 // FORCED: note: needs the runtime here: dynamic spawn multiplicity
 
 // By default the design runs on the generic scheduler.

@@ -19,6 +19,7 @@
 #include "talos/Dialect/Slang/SlangOps.h"
 #include "talos/Reflection/DesignReflection.h"
 #include "talos/Reflection/VPIAssertionExpressionSlots.h"
+#include "talos/Runtime/SDFAnnotator.h"
 #include "talos/Runtime/TimingPathDelays.h"
 
 #include "mlir/IR/Builders.h"
@@ -92,22 +93,6 @@ namespace talos::frontend {
 const slang::ast::Symbol *
 getDirectClockSignal(const slang::ast::Expression &expression);
 
-/// One SDF annotation of a timing path's delays or pulse limits.
-using PathAnnotation = SDFAnnotationDatabase::DelayAnnotation;
-
-/// One update to a timing path, in SDF file order: a delay annotation
-/// (Delay), a pulse-limit annotation (Pulse), or the values a LABEL entry
-/// gives (Label).
-struct PathAnnotationEvent {
-  enum Kind { Delay, Pulse, Label };
-  const PathAnnotation *annotation;
-  Kind kind;
-  // LABEL's first element is a mask of canonical transitions and authored
-  // pulse roles. Following elements give each affected value, or -1 when
-  // it could not be evaluated.
-  mlir::DenseI64ArrayAttr label;
-};
-
 // Defined in FrontendTypes.cpp.
 
 /// The type `type` names once its type aliases are followed.
@@ -158,25 +143,19 @@ convertEnum(slang::ast::SequenceRepetition::Kind kind);
 /// The time `value` (magnitude and unit) in femtoseconds.
 uint64_t getFemtoseconds(slang::TimeScaleValue value);
 
-/// The path delays `source` after the SDF `events` at `corner`, in order
-/// (an annotation's `delays` are its values at `activeCorner`; Pulse events
-/// change no delay), or nullopt when the result is incomplete or an increment
-/// overflows (then `*overflow`, if given, is that annotation).
-std::optional<llvm::SmallVector<int64_t, 12>> applySDFPathDelays(
-    llvm::ArrayRef<std::optional<int64_t>> source,
-    llvm::ArrayRef<PathAnnotationEvent> events, unsigned corner,
-    unsigned activeCorner,
-    const SDFAnnotationDatabase::DelayAnnotation **overflow = nullptr);
+/// `value` units of the module's time in femtoseconds, rounded to the precision
+/// of the module (IEEE 1800-2023 3.14.1). A negative path delay is 0 (30.5.1).
+std::optional<int64_t> timeFemtoseconds(const slang::ConstantValue &value,
+                                        slang::TimeScale scale,
+                                        bool isPathDelay);
 
-/// The plan from which Prepare sets a path's pulse limits at `corner` (see the
-/// definition): the `source` delays, then each of the SDF `updates` in order
-/// (its delay or pulse-limit fields with any explicit limits, its
-/// percentages, or a LABEL's values); null when an update has no fields at
-/// `corner`.
-mlir::ArrayAttr buildSDFPulsePlan(mlir::Builder &builder,
-                                  llvm::ArrayRef<std::optional<int64_t>> source,
-                                  llvm::ArrayRef<PathAnnotationEvent> updates,
-                                  unsigned corner, unsigned active);
+/// The number of delays (30.5.1) that give each of `timings`.
+size_t compactArity(llvm::ArrayRef<const sdf::AnnotatedTiming *> timings);
+
+// Defined in FrontendSDF.cpp.
+
+/// A number without x or z, as talos/Runtime/SDFLabel.h has it.
+std::optional<sdf::LabelValue> toLabelValue(const slang::ConstantValue &value);
 
 // Defined in FrontendNodes.cpp.
 
@@ -238,11 +217,18 @@ public:
       mlir::ModuleOp module, const slang::SourceManager &sourceManager,
       const slang::ast::Compilation &compilation,
       const slang::analysis::AnalysisManager &analysisManager,
-      const SDFAnnotationDatabase &sdfAnnotations, bool twoState,
+      const SDFCalls &sdfCalls, bool twoState,
       llvm::ArrayRef<slang::BufferID> compilerBuffers, bool enableUPF,
       bool collectVPIReflection,
       const llvm::SmallPtrSetImpl<const slang::ast::SystemSubroutine *>
           &userSystemTasks);
+
+  /// Lists what SDF can annotate and applies the calls at the start of the
+  /// simulation (IEEE 1800-2023 clause 32), before anything is imported. False
+  /// after an error.
+  bool annotateSDF(const SDFResourceLimits &limits);
+  /// The default pulse limits in percent of the path delay (30.7.2).
+  unsigned pulseRejectPercent = 100, pulseErrorPercent = 100;
 
   llvm::DenseMap<const slang::ast::ClockingEventExpression *,
                  const slang::ast::TimingControl *>
@@ -538,21 +524,6 @@ private:
                 const std::optional<slang::ast::SequenceRepetition> &repetition,
                 mlir::ArrayAttr lexicalBounds);
 
-  /// IEEE 1800-2023 32.4.3: the value of a specparam after SDF LABEL
-  /// annotation, or nullopt when the specparam is not annotated. The SDF value
-  /// is in femtoseconds and is converted to the declaring scope's time unit.
-  std::optional<slang::ConstantValue>
-  applySpecparamAnnotation(const slang::ast::SpecparamSymbol &node,
-                           const slang::ConstantValue &base, unsigned corner,
-                           const PathAnnotation &annotation);
-
-  std::optional<slang::ConstantValue>
-  annotatedSpecparamValue(const slang::ast::SpecparamSymbol &node);
-
-  llvm::DenseMap<const slang::ast::SpecparamSymbol *,
-                 std::optional<slang::ConstantValue>>
-      selectedSpecparamValues;
-
   /// The modules, tasks, functions and named blocks that IEEE 1800-2023 D.6 and
   /// D.12 list, in hierarchy order with the first top-level module first, as
   /// parent path, name and source. Named blocks come from the syntax, since
@@ -575,33 +546,9 @@ private:
   /// (IEEE 1800-2023 E.4 to E.7).
   int32_t delayModeOf(const slang::ast::Symbol &symbol) const;
 
-  /// IEEE 1800-2023 32.4.3: "Any expression containing one or more specparams
-  /// is reevaluated when annotated to from an SDF file." Slang's evaluator
-  /// reads a specparam's source value, so walk the arithmetic around one here.
-  /// Null for a form this does not reevaluate.
-  slang::ConstantValue
-  reevaluateAnnotated(const slang::ast::Expression &expression,
-                      slang::ast::EvalContext &context);
-
-  /// A statically frozen delay or limit, with any annotated specparam in it at
-  /// its annotated value.
-  slang::ConstantValue evalFrozenDelay(const slang::ast::Expression &expression,
-                                       slang::ast::EvalContext &context,
-                                       const slang::ast::Symbol &owner);
-
-  struct LabeledSpecparams {
-    using Parameter = const slang::ast::SpecparamSymbol *;
-    llvm::DenseMap<Parameter, slang::ConstantValue> overrides;
-    llvm::SmallPtrSet<Parameter, 8> reevaluated;
-  };
-
   struct DelayCornerEvaluation {
-    DelayCornerEvaluation(size_t steps, unsigned depth,
-                          const LabeledSpecparams &labels)
-        : labels(labels), remainingSteps(steps), depthLimit(depth) {}
     llvm::DenseMap<const slang::ast::Symbol *, slang::ConstantValue>
         initializers;
-    const LabeledSpecparams &labels;
     size_t remainingSteps;
     unsigned depthLimit;
   };
@@ -616,36 +563,11 @@ private:
                                      unsigned depth = 0,
                                      bool selfDetermined = false);
 
-  struct OrderedLabel {
-    const slang::ast::SpecparamSymbol *parameter;
-    const PathAnnotation *annotation;
-  };
-
-  struct LabelDependencies {
-    using Parameter = const slang::ast::SpecparamSymbol *;
-    llvm::DenseMap<Parameter, llvm::SmallVector<Parameter, 2>> dependents;
-    llvm::DenseMap<Parameter, uint16_t> fields;
-    llvm::SmallVector<OrderedLabel, 4> updates;
-  };
-
-  LabelDependencies collectLabelDependencies(
-      llvm::ArrayRef<const slang::ast::Expression *> expressions,
-      unsigned corner, const slang::ast::SpecparamSymbol *root = nullptr);
-
-  slang::ConstantValue
-  evaluateLabelParameter(const slang::ast::SpecparamSymbol &parameter,
-                         unsigned corner, const LabeledSpecparams &values,
-                         bool ignoreOverride = false);
-
-  uint16_t applyOrderedLabel(const OrderedLabel &event,
-                             const LabelDependencies &dependencies,
-                             unsigned corner, LabeledSpecparams &values);
-
-  slang::ConstantValue
-  evaluateOrderedTiming(const slang::ast::Expression &expression,
-                        const slang::ast::Symbol &owner, unsigned corner,
-                        const LabeledSpecparams &values,
-                        bool selfDetermined = false, bool original = false);
+  /// The declared value of `expression` at a corner of min:typ:max, or null.
+  slang::ConstantValue evaluateTiming(const slang::ast::Expression &expression,
+                                      const slang::ast::Symbol &owner,
+                                      unsigned corner,
+                                      bool selfDetermined = false);
 
   using PulseExpressions = std::array<const slang::ast::Expression *, 2>;
   llvm::DenseMap<std::pair<const slang::ast::SpecparamSymbol *, unsigned>,
@@ -684,51 +606,58 @@ private:
   void addAuthoredPathPulse(mlir::NamedAttrList &attrs,
                             const slang::ast::SpecparamSymbol &node);
 
-  // Defined in FrontendLateLabels.cpp.
+  /// The declared delays and pulse limits of a module path with the PATHPULSE$
+  /// `pulse` or none.
+  sdf::AnnotatedTiming
+  authoredPathTiming(const slang::ast::TimingPathSymbol &node,
+                     const slang::ast::SpecparamSymbol *pulse, unsigned corner);
 
-  /// Specparams with uses that a LABEL during simulation can't change: their
-  /// value is part of the compiled design there.
-  struct LateLabels {
-    llvm::DenseSet<const slang::ast::SpecparamSymbol *> fixed;
-  };
-  std::optional<LateLabels> lateLabels;
-  const LateLabels &getLateLabels();
-  /// Whether an annotation during simulation can reach the module of `symbol`.
-  bool isLabeledLate(const slang::ast::Symbol &symbol) const;
-  /// `expression` as talos/Runtime/SDFLabel.h describes it, or none.
-  std::optional<std::string>
-  encodeLabelExpression(const slang::ast::Expression &expression,
-                        const slang::ast::Symbol &owner);
-  std::optional<mlir::ArrayAttr> encodeLabelExpressions(
-      llvm::ArrayRef<const slang::ast::Expression *> expressions,
-      const slang::ast::Symbol &owner);
-  /// Add what a LABEL during simulation needs of a specparam, and of a module
-  /// path with the PATHPULSE$ `pulse` or none.
-  void addLateLabel(mlir::NamedAttrList &attrs,
-                    const slang::ast::SpecparamSymbol &node);
-  void addLateLabels(mlir::NamedAttrList &attrs,
-                     const slang::ast::TimingPathSymbol &node,
-                     const slang::ast::SpecparamSymbol *pulse);
+  // Defined in FrontendSDF.cpp. All are for a design with $sdf_annotate calls;
+  // sdfDesign is null in others.
 
-  struct OrderedPathTiming {
-    SDFAnnotationDatabase::DelayVector source;
-    llvm::SmallVector<PathAnnotationEvent, 4> events;
-  };
+  struct SDFDesign;
+  // Shared, as only FrontendSDF.cpp has the type.
+  std::shared_ptr<SDFDesign> sdfDesign;
 
-  OrderedPathTiming prepareOrderedPathTiming(
-      const slang::ast::TimingPathSymbol &path,
-      llvm::ArrayRef<const slang::ast::Expression *> delays,
-      const slang::ast::SpecparamSymbol *pulse, unsigned corner,
-      uint64_t unitFs, uint64_t precisionFs,
-      llvm::ArrayRef<PathAnnotationEvent> sdfEvents);
+  void buildSDFTable();
+  void addSDFExpressions(sdf::Table &table, unsigned corner);
+  /// `expression` as talos/Runtime/SDFLabel.h describes it.
+  std::string encodeLabel(const slang::ast::Expression &expression,
+                          const slang::ast::Symbol &owner, unsigned corner,
+                          bool selfDetermined = false);
+
+  /// The value of a specparam at the selected corner after SDF LABEL annotation
+  /// (32.4.3), or none if no annotation changes it.
+  std::optional<slang::ConstantValue>
+  annotatedSpecparamValue(const slang::ast::SpecparamSymbol &node) const;
+  /// The value of a delay `expression` with the annotated specparams in it, or
+  /// none if it names none of them.
+  std::optional<slang::ConstantValue>
+  annotatedDelay(const slang::ast::Expression &expression,
+                 const slang::ast::Symbol &owner, unsigned corner);
+  /// What SDF has changed at a corner, or null: the timing of a pair of
+  /// terminals of a module path, and the limits of a timing check.
+  const sdf::AnnotatedTiming *
+  annotatedPathTiming(const slang::ast::TimingPathSymbol &node, size_t pair,
+                      unsigned corner) const;
+  const sdf::AnnotatedCheck *
+  annotatedCheck(const slang::ast::SystemTimingCheckSymbol &node,
+                 unsigned corner) const;
+  /// Whether the annotated values at a corner are known.
+  bool isSDFCornerKnown(unsigned corner) const;
+
+  /// The attributes for later calls: the table of the design, the row of an
+  /// object in it, and the call.
+  void addSDFTable(mlir::NamedAttrList &attrs);
+  void addSDFRow(mlir::NamedAttrList &attrs, const slang::ast::Symbol &symbol);
+  void addSDFCall(mlir::NamedAttrList &attrs,
+                  const slang::ast::CallExpression &node);
 
   /// IEEE 1800-2023 32.4.4: mark the connection of an input port that has an
   /// interconnect delay, or can get one during simulation. The port keeps its
   /// own net, which receives the signal through the delay.
   void addInterconnectDelay(mlir::NamedAttrList &attrs,
-                            const slang::ast::InstanceSymbol &instance,
-                            const slang::ast::PortSymbol &port,
-                            slang::ast::ArgumentDirection direction);
+                            const slang::ast::PortSymbol &port);
 
   void importPrimitiveDelay(const slang::ast::TimingControl *delay,
                             const slang::ast::Symbol &symbol);
@@ -1040,7 +969,7 @@ private:
   const slang::analysis::AnalysisManager &analysisManager;
   mutable llvm::DenseMap<const slang::ast::Scope *, const slang::ast::Scope *>
       analyzedPortScopes;
-  const SDFAnnotationDatabase &sdfAnnotations;
+  const SDFCalls &sdfCalls;
   bool twoState;
   // Synthesized packages have no user-authored coverage obligations. Track
   // actual source buffers so a user's file name can never trigger exclusion.

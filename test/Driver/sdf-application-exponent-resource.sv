@@ -4,12 +4,12 @@
 
 // Production application/folding (not parser coverage): IEEE 1800-2017
 // 32.4/.5 require the typed exact exponent spelling to be converted at the
-// destination precision. Repeated enormous positive and negative orders must
-// be classified linearly; neither may allocate an exponent-sized integer or
-// power-of-ten temporary.
+// destination precision, without an integer or a power of ten of the size of
+// the exponent. The annotation stops at the first delay that is too large.
+// SDFTest.cpp has the negative exponents.
 
-// CHECK-COUNT-2: error: SDF delay is incompatible with target precision
-// CHECK-NOT: IOPATH requires 1, 2, 3, 6, or 12 delay values
+// CHECK-COUNT-1: error: this SDF delay is too large
+// CHECK-NOT: error:
 
 `timescale 1fs / 1fs
 module sdf_resource_leaf(input wire source, output wire destination);

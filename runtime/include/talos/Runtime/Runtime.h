@@ -7200,10 +7200,14 @@ talos_rt_status talos_rt_v1_file_open(talos_rt_context *context,
 talos_rt_status talos_rt_v1_file_open_string_mcd(talos_rt_context *context,
                                                  talos_rt_string_v1 path,
                                                  uint32_t *out_descriptor);
-talos_rt_status
-talos_rt_v1_sdf_annotate(talos_rt_context *context, talos_rt_gc_lane_v1 *lane,
-                         talos_rt_string_v1 path, talos_rt_string_v1 log_path,
-                         const char *table, uint64_t table_bytes);
+// Applies the SDF file `path` (IEEE 1800-2023 clause 32). `table` is the text
+// of talos/Runtime/SDFTable.h and `call` the number of the call in it.
+talos_rt_status talos_rt_v1_sdf_annotate(talos_rt_context *context,
+                                         talos_rt_gc_lane_v1 *lane,
+                                         talos_rt_string_v1 path,
+                                         talos_rt_string_v1 log_path,
+                                         const char *table,
+                                         uint64_t table_bytes, uint32_t call);
 talos_rt_status talos_rt_v1_sdf_annotation_log(talos_rt_context *context,
                                                talos_rt_string_v1 path,
                                                talos_rt_string_v1 entries);

@@ -5,7 +5,7 @@
 
 module top;
   logic clock, a, off;
-  // CHECK: initial-labelled-assertion-error.sv":[[@LINE+1]]:{{.*}} error: procedural concurrent assertion attempts currently require
+  // CHECK: initial-labelled-assertion-error.sv:[[@LINE+1]]:{{.*}} error: procedural concurrent assertion attempts currently require
   initial label: assert property (@(posedge clock) disable iff (off) a |=> a);
   initial #0 disable label;
 endmodule

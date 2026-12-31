@@ -1073,34 +1073,7 @@ void SlangASTImporter::addCallAttributes(const slang::ast::CallExpression &node,
           compilation.getSystemMethod(slang::ast::SymbolKind::ClassType,
                                       "randomize"))
     attrs.set("talos.implicit_this_randomize", builder.getUnitAttr());
-  if (const auto *runtimeSDF = sdfAnnotations.getRuntimeCall(node))
-    SET_OP_ATTR(
-        SdfRuntime,
-        builder.getDictionaryAttr({
-            builder.getNamedAttr("scope", builder.getStringAttr(getSymbolPath(
-                                              *runtimeSDF->scope))),
-            builder.getNamedAttr("corner",
-                                 builder.getI64IntegerAttr(runtimeSDF->corner)),
-            builder.getNamedAttr(
-                "source_corner",
-                builder.getI64IntegerAttr(runtimeSDF->sourceCorner)),
-            builder.getNamedAttr("factor",
-                                 builder.getStringAttr(runtimeSDF->factor)),
-            builder.getNamedAttr(
-                "log", builder.getStringAttr(
-                           runtimeSDF->logPath.value_or(std::string()))),
-            builder.getNamedAttr("interconnect",
-                                 builder.getBoolAttr(runtimeSDF->interconnect)),
-        }));
-  if (sdfAnnotations.isAppliedCall(node))
-    attrs.set("talos.sdf_compile_time_applied", builder.getUnitAttr());
-  if (const auto *log = sdfAnnotations.getLog(node))
-    SET_OP_ATTR(
-        SdfLog,
-        builder.getDictionaryAttr(
-            {builder.getNamedAttr("path", builder.getStringAttr(log->path)),
-             builder.getNamedAttr("entries",
-                                  builder.getStringAttr(log->entries))}));
+  addSDFCall(attrs, node);
   bool isSuperClass = false;
   slang::SourceRange callRange = getSourceRange(node);
   if (callRange.start().valid() && callRange.end().valid() &&
@@ -1980,7 +1953,6 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
 
   if constexpr (std::same_as<T, slang::ast::SpecparamSymbol>) {
     addAuthoredPathPulse(attrs, node);
-    addLateLabel(attrs, node);
   }
 
   if constexpr (std::same_as<T, slang::ast::RootSymbol>) {
@@ -1988,6 +1960,7 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
             getDeclaredTimePrecision(compilation))
       attrs.set(declaredTimePrecisionAttrName,
                 builder.getI64IntegerAttr(*precision));
+    addSDFTable(attrs);
   }
 
   if constexpr (std::same_as<T, slang::ast::PackageSymbol> ||

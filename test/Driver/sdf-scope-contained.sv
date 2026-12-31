@@ -23,4 +23,4 @@ endmodule
 
 // IR-COUNT-2: timing_delay_fs = array<i64: 9000000>
 // IR-NOT: timing_delay_fs = array<i64: 2000000>
-// WARN: Inputs/sdf-scope-contained.sdf:4:3: warning: SDF CELL did not match an elaborated instance
+// WARN: Inputs/sdf-scope-contained.sdf:4:3: warning: this SDF CELL matches no instance

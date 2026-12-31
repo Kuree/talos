@@ -32,8 +32,8 @@ module top;
   always_comb $display("%0d",list[f()].p);
 endmodule
 
-// CHECK-DAG: :19:31): warning: @* does not react to changes of 'p.x'
-// CHECK-DAG: :23:25): warning: @* does not react to changes of 'b.x'
-// CHECK-DAG: :28:23): warning: @* does not react to changes of 'm.num()'
-// CHECK-DAG: :31:16): warning: @* does not react to changes of '(i ? b : p).x'
-// CHECK-DAG: :32:30): warning: always_comb does not react to changes of 'list[f()].p'
+// CHECK-DAG: :19:31: warning: @* does not react to changes of 'p.x'
+// CHECK-DAG: :23:25: warning: @* does not react to changes of 'b.x'
+// CHECK-DAG: :28:23: warning: @* does not react to changes of 'm.num()'
+// CHECK-DAG: :31:16: warning: @* does not react to changes of '(i ? b : p).x'
+// CHECK-DAG: :32:30: warning: always_comb does not react to changes of 'list[f()].p'

@@ -4729,11 +4729,15 @@ def SimSDFAnnotationLogOp : SimFileOp<"file.sdf_annotation_log",
 
 def SimSDFAnnotateOp : SimFileOp<"file.sdf_annotate",
     (ins SimContextType:$execution_context, SimStringType:$path,
-         SimStringType:$log_path, DictionaryAttr:$table), (outs),
+         SimStringType:$log_path, StrAttr:$table, I32Attr:$call), (outs),
     [MemRead<SimIOResource>, MemWrite<SimIOResource>, MemRead<SimHeapResource>,
      MemRead<SimStorageResource>, MemWrite<SimStorageResource>,
      MemWrite<SimHeapResource>], [SimAllocatesManagedStorage]> {
-  let summary = "load SDF into the referenced specify path delay cells";
+  let summary = "apply an SDF file to the module paths of the design";
+  let description = [{
+    `table` is the text of the objects that SDF can annotate
+    (talos/Runtime/SDFTable.h) and `call` the number of this call in it.
+  }];
 }
 
 def SimFileCloseOp : SimFileOp<"file.close",

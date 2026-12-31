@@ -6,7 +6,7 @@
 // Failed files remain charged to the deterministic Clause 32 static-input
 // budget, so distinct malformed files cannot evade the aggregate byte limit.
 // Two 32-byte files fill the lowered 64-byte budget.
-// CHECK-COUNT-1: error: static SDF annotation aggregate byte resource limit exceeded
+// CHECK-COUNT-1: error: the SDF files of the design are too large
 
 //--- design.sv
 `timescale 1fs / 1fs

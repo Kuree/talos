@@ -400,16 +400,16 @@ SlangASTImporter::SlangASTImporter(
     ModuleOp module, const slang::SourceManager &sourceManager,
     const slang::ast::Compilation &compilation,
     const slang::analysis::AnalysisManager &analysisManager,
-    const SDFAnnotationDatabase &sdfAnnotations, bool twoState,
+    const SDFCalls &sdfCalls, bool twoState,
     ArrayRef<slang::BufferID> compilerBuffers, bool enableUPF,
     bool collectVPIReflection,
     const llvm::SmallPtrSetImpl<const slang::ast::SystemSubroutine *>
         &userSystemTasks)
     : builder(module.getContext()), moduleBody(*module.getBody()),
       sourceManager(sourceManager), compilation(compilation),
-      analysisManager(analysisManager), sdfAnnotations(sdfAnnotations),
-      twoState(twoState), compilerBuffers(compilerBuffers),
-      enableUPF(enableUPF), collectVPIReflection(collectVPIReflection),
+      analysisManager(analysisManager), sdfCalls(sdfCalls), twoState(twoState),
+      compilerBuffers(compilerBuffers), enableUPF(enableUPF),
+      collectVPIReflection(collectVPIReflection),
       userSystemTasks(userSystemTasks),
       typeConverter(
           module.getContext(),
@@ -1214,31 +1214,51 @@ preprocessSystemVerilog(ArrayRef<std::string> inputFilenames,
   return output;
 }
 
+namespace {
+
+/// Prints the diagnostics of the source with the options of the driver.
+class SourceDiagnostics final : public slang::DiagnosticClient {
+public:
+  SourceDiagnostics(const slang::driver::Driver &driver,
+                    const FrontendOptions &options)
+      : driver(driver), output(*driver.textDiagClient), options(options) {}
+
+  void report(const slang::ReportedDiagnostic &diagnostic) override {
+    // A scheduler retry has the same source diagnostics. Filter the text
+    // after severity resolution: -Wnone still permits explicit overrides
+    // such as -Wno-error=index-oob. Errors retain all their notes.
+    if (options.warningsAlreadyReported &&
+        diagnostic.severity == slang::DiagnosticSeverity::Warning)
+      return;
+    const slang::DiagCode code = diagnostic.originalDiagnostic.code;
+    if (code != slang::diag::DupTimingPath &&
+        code != slang::diag::InvalidPulseStyle)
+      return output.report(diagnostic);
+    // One line is enough to find these declarations.
+    slang::ReportedDiagnostic line = diagnostic;
+    line.notes.clear();
+    output.showSourceLine(false);
+    output.report(line);
+    output.showSourceLine(driver.options.diagSourceLine.value_or(true));
+  }
+
+private:
+  const slang::driver::Driver &driver;
+  slang::TextDiagnosticClient &output;
+  const FrontendOptions &options;
+};
+
+} // namespace
+
 FailureOr<OwningOpRef<ModuleOp>>
 importSystemVerilog(ArrayRef<std::string> inputFilenames, MLIRContext &context,
                     const FrontendOptions &options, bool verifyIR,
                     llvm::function_ref<bool(const llvm::StringSet<> &)>
                         hasVPIReader) {
   slang::driver::Driver driver;
-  // A scheduler retry has the same source diagnostics. Filter the text
-  // after severity resolution: -Wnone still permits explicit overrides
-  // such as -Wno-error=index-oob. Errors retain all their notes.
-  if (options.warningsAlreadyReported) {
-    struct RetryDiagnostics final : slang::DiagnosticClient {
-      slang::TextDiagnosticClient &output;
-
-      explicit RetryDiagnostics(slang::TextDiagnosticClient &output)
-          : output(output) {}
-
-      void report(const slang::ReportedDiagnostic &diagnostic) override {
-        if (diagnostic.severity != slang::DiagnosticSeverity::Warning)
-          output.report(diagnostic);
-      }
-    };
-    driver.diagEngine.removeClient(driver.textDiagClient);
-    driver.diagEngine.addClient(
-        std::make_shared<RetryDiagnostics>(*driver.textDiagClient));
-  }
+  driver.diagEngine.removeClient(driver.textDiagClient);
+  driver.diagEngine.addClient(
+      std::make_shared<SourceDiagnostics>(driver, options));
   driver.addStandardArgs();
   driver.diagEngine.setMessage(
       slang::diag::DPISpecDisallowed,
@@ -1471,10 +1491,9 @@ endpackage
     collectVPIReflection = hasVPIReader(imports.names);
   }
 
-  std::unique_ptr<SDFAnnotationDatabase> sdfAnnotations =
-      buildSDFAnnotationDatabase(*compilation, driver.sourceManager,
-                                 options.sdfLimits, collectVPIReflection);
-  if (!sdfAnnotations)
+  std::unique_ptr<SDFCalls> sdfCalls =
+      findSDFCalls(*compilation, driver.sourceManager, options.sdfLimits);
+  if (!sdfCalls)
     return failure();
 
   OwningOpRef<ModuleOp> module(ModuleOp::create(UnknownLoc::get(&context)));
@@ -1510,7 +1529,7 @@ endpackage
     cov::set<cov::SourceFiles>((*module), ArrayAttr::get(&context, attributes));
   }
   SlangASTImporter importer(*module, driver.sourceManager, *compilation,
-                            *analysisManager, *sdfAnnotations, options.twoState,
+                            *analysisManager, *sdfCalls, options.twoState,
                             compilerBuffers, options.enableUPF,
                             collectVPIReflection, userSystemTasks);
   importer.samplingClocks = std::move(sampling.clocks);
@@ -1523,6 +1542,10 @@ endpackage
   // interfaces, programs, and primitives remain represented even when they
   // have no elaborated instance.
   importer.collectOptionalDirectives();
+  importer.pulseRejectPercent = options.pulseRejectPercent;
+  importer.pulseErrorPercent = options.pulseErrorPercent;
+  if (!importer.annotateSDF(options.sdfLimits))
+    return failure();
   for (const slang::ast::Symbol *definition : compilation->getDefinitions())
     definition->visit(importer);
   compilation->getRoot().visit(importer);

@@ -2,7 +2,7 @@
 // RUN: cd %t && talos --execution-tier=native design.sv -o %t.exe
 // RUN: %t.exe | FileCheck %s
 
-// IEEE 1800-2023 32.9 (lrm-2023.txt:61531–61538,61555–61565).
+// IEEE 1800-2023 32.9.
 // With 1 ns precision, scaling 1.5 by 1.6 gives a two-tick delay.
 // Rounding to two before scaling would give three ticks.
 // CHECK: rounded=12 minimum=12 typical=13 mtm=14 plain=13

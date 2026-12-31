@@ -7,7 +7,7 @@
 // IEEE 1800-2017 Clause 32 does not permit annotation text to create
 // unbounded compiler-resident state. Each file holds six entries (three
 // IOPATH records and their delay fields) against a lowered limit of eight.
-// CHECK-COUNT-1: error: static SDF annotation parsed-entry resource limit exceeded
+// CHECK-COUNT-1: error: the SDF files of the design have too many records
 
 //--- design.sv
 `timescale 1fs / 1fs

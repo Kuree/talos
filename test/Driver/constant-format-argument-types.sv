@@ -16,7 +16,7 @@ module top;
   localparam string format = "%0d";
   initial $display("%s", $sformatf(format, p));
 endmodule
-// NUMBER: number.sv":5:{{[0-9]+}}): error: argument type does not match format specifier '%d'
+// NUMBER: number.sv:5:{{[0-9]+}}: error: argument type does not match format specifier '%d'
 
 //--- bytes.sv
 module top;
@@ -24,7 +24,7 @@ module top;
   localparam string format = "%0d";
   initial $display("%s", $sformatf(format, b));
 endmodule
-// BYTES: bytes.sv":4:{{[0-9]+}}): error: argument type does not match format specifier '%d'
+// BYTES: bytes.sv:4:{{[0-9]+}}: error: argument type does not match format specifier '%d'
 
 //--- valid.sv
 module top;

@@ -23,4 +23,4 @@ module sdf_rounded_negative_overflow;
   end
 endmodule
 
-// CHECK-COUNT-1: error: SDF delay is incompatible with target precision
+// CHECK-COUNT-1: error: this SDF delay is too large

@@ -44,19 +44,22 @@ module sdf_match_top;
 endmodule
 
 // The !mode SETUPHOLD matches no declaration here.
-// WARN: Inputs/sdf-matching.sdf:15:{{[0-9]+}}: warning: SDF TIMINGCHECK did not match a timing check
+// WARN: Inputs/sdf-matching.sdf:15:{{[0-9]+}}: warning: SDF SETUPHOLD matches no timing check
 
 // LABEL reevaluates the path delay T + 2 (32.4.3). DEVICE w reaches both paths
-// to w and no other. PATHPULSEPERCENT stays a percentage of each transition.
-// CHECK: slang.port.connection {{.*}}formal_name = "net_load"{{.*}}sdf_interconnect = {{\[\[}}0], {delay = [3000000]}], sdf_interconnect_sources = [""]
-// CHECK: slang.port.connection {{.*}}formal_name = "port_load"{{.*}}sdf_interconnect = {{\[\[}}0], {delay = [4000000]}], sdf_interconnect_sources = [""]
+// to w and no other. PATHPULSEPERCENT is a percentage of the
+// delay at that place of the file, here 3 ns.
+// CHECK: slang.port.connection {{.*}}formal_name = "net_load"{{.*}}sdf_interconnect = array<i64: 3000000,
+// CHECK: slang.port.connection {{.*}}formal_name = "port_load"{{.*}}sdf_interconnect = array<i64: 4000000,
 // CHECK: slang.symbol.timing_path {{.*}}delay_fs = array<i64: 5000000>
 // CHECK: slang.symbol.timing_path {{.*}}delay_fs = array<i64: 7000000>
 // CHECK: slang.symbol.timing_path {{.*}}delay_fs = array<i64: 3000000>
 // CHECK: slang.symbol.timing_path {{.*}}delay_fs = array<i64: 9000000>
 // CHECK: slang.symbol.timing_path {{.*}}delay_fs = array<i64: 6000000>
 // CHECK: slang.symbol.timing_path {{.*}}delay_fs = array<i64: 6000000>
-// CHECK: slang.symbol.timing_path {{.*}}sdf_pulse_plan = {{\[\[}}3000000], {percent = ["2e1", "5e1"]}, {label = array<i64: 4095, 10000000{{.*}}delay_fs = array<i64: 10000000>
+// CHECK: slang.symbol.timing_path {{.*}}delay_fs = array<i64: 10000000>
+// CHECK-SAME: timing_error_fs = array<i64: 1500000>
+// CHECK-SAME: timing_reject_fs = array<i64: 600000>
 // CHECK: timing_check_arg_time_fs = array<i64: 0, 0, 2000000, 3000000, 0>
 // CHECK: timing_check_arg_time_fs = array<i64: 0, 0, 1000000, 1000000, 0>
 // CHECK: timing_check_arg_time_fs = array<i64: 0, 0, 4000000, 0>

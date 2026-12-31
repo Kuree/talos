@@ -6,7 +6,7 @@
 // change the expression. Changing the grouping or the operator does (32.4.1).
 // A skipped COND warns once and leaves the next file effective (32.3, 32.6).
 // CHECK-NOT: warning:
-// CHECK: other.sdf:{{[0-9]+:[0-9]+}}: warning: SDF condition does not match a specify path from 'a' to 'y'
+// CHECK: other.sdf:{{[0-9]+:[0-9]+}}: warning: this SDF condition matches no module path from 'a' to 'y'
 // CHECK-NOT: warning:
 // CHECK: 13 y=1
 // CHECK-NEXT: 15 q=1

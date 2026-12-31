@@ -2213,9 +2213,11 @@ UnitLowering::lowerSystemCallBody(semantic::SVCallExpressionOp op) {
                                           upf::PartialOnTranslation::FullOn));
   }
 
-  if (auto table = op.getSdfRuntimeAttr()) {
-    auto log = table.getAs<StringAttr>("log");
-    if (children.empty() || !log || !table.getAs<ArrayAttr>("paths"))
+  if (auto attributes = op.getSdfRuntimeAttr()) {
+    auto log = attributes.getAs<StringAttr>("log");
+    auto table = attributes.getAs<StringAttr>("table");
+    auto call = attributes.getAs<IntegerAttr>("call");
+    if (children.empty() || !log || !table || !call)
       return emitError(location) << "invalid runtime SDF annotation metadata",
              failure();
     auto stringType = sim::StringType::get(builder.getContext());
@@ -2227,7 +2229,7 @@ UnitLowering::lowerSystemCallBody(semantic::SVCallExpressionOp op) {
     Value logPath = sim::SimStringLiteralOp::create(builder, location,
                                                     stringType, log.getValue());
     sim::SimSDFAnnotateOp::create(builder, location, context, *file, logPath,
-                                  table);
+                                  table, call);
     return dummyTaskResult();
   }
 
@@ -2235,8 +2237,7 @@ UnitLowering::lowerSystemCallBody(semantic::SVCallExpressionOp op) {
       op->hasAttr("talos.sdf_compile_time_applied")) {
     // IEEE 1800-2017 32.9 makes this task load timing data. The frontend has
     // already resolved this statically named file into the exact Clause 30
-    // attributes. The log belongs to execution of the task (1800-2023 32.9,
-    // lrm-2023.txt:61511–61512).
+    // attributes. The log belongs to execution of the task (1800-2023 32.9).
     if (auto log = op.getSdfLogAttr()) {
       auto path = log.getAs<StringAttr>("path");
       auto entries = log.getAs<StringAttr>("entries");

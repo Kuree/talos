@@ -1557,7 +1557,7 @@ ABI_FUNCTION(talos_rt_v1_file_open_string_mcd,
 ABI_FUNCTION(talos_rt_v1_sdf_annotate,
              talos_rt_status (*)(talos_rt_context *, talos_rt_gc_lane_v1 *,
                                  talos_rt_string_v1, talos_rt_string_v1,
-                                 const char *, uint64_t));
+                                 const char *, uint64_t, uint32_t));
 ABI_FUNCTION(talos_rt_v1_sdf_annotation_log,
              talos_rt_status (*)(talos_rt_context *, talos_rt_string_v1,
                                  talos_rt_string_v1));
