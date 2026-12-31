@@ -31177,6 +31177,28 @@ TEST(Scheduler, SlotThatDoesNotConvergeIsAnError) {
   }
 }
 
+// Generated code can take steps in a slot before the scheduler enters it, also
+// more of them than those that count for nobody. The runs still count.
+TEST(Scheduler, LongSlotThatGeneratedCodeBeganIsAnError) {
+  zeroDelayRunsLeft = 10'000;
+  SchedulerFixture fixture(71);
+  fixture.descriptor.native_execute = zeroDelayExecute;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  const char *arguments[] = {"design", "--converge-limit=50"};
+  ASSERT_EQ(talos_rt_v1_context_configure_argv(context, 2, arguments),
+            TALOS_RT_OK);
+  talos_rt_process_instance_v1 *process = makeSchedulerInstance(fixture);
+  ASSERT_NE(process, nullptr);
+  ASSERT_EQ(talos_rt_v1_scheduler_add(context, process, 0), TALOS_RT_OK);
+  context->slotRuns = std::make_unique<SlotRuns>();
+  context->slotRuns->generation = 1;
+  context->slotRuns->time = context->schedulerTime;
+  context->schedulerSlotProgress = 2'000'000;
+  EXPECT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_NOT_CONVERGED);
+  talos_rt_v1_context_destroy(context);
+}
+
 enum class PairForm {
   Settles,
   HiddenRead,

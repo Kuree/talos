@@ -84,6 +84,14 @@ bool countsRuns(const talos_rt_context *context, const SlotRuns &runs) {
   return context->convergeLimit && stepOfSlot(context, runs) >= kFreeSteps;
 }
 
+// Nothing counts or looks at the runs in the next `steps` steps. The number of
+// the first step of the slot can wrap (SlotRuns::firstStep), so the watch is
+// set from the current step.
+void watchAfter(talos_rt_context *context, uint64_t steps) {
+  const uint64_t now = context->schedulerSlotProgress;
+  context->schedulerSlotWatch = now + std::min(steps, UINT64_MAX - now);
+}
+
 // Generated loops can take many time slots without entering one here, which
 // is what starts the count of steps again. Then the steps so far say nothing
 // about this slot: watch it from now on.
@@ -93,11 +101,7 @@ bool beginsWatch(talos_rt_context *context) {
        context->slotRuns->time == context->schedulerTime))
     return false;
   currentRuns(context);
-  constexpr uint64_t start = talos_rt_context::kSlotWatchStart;
-  context->schedulerSlotWatch =
-      context->schedulerSlotProgress > UINT64_MAX - start
-          ? UINT64_MAX
-          : context->schedulerSlotProgress + start;
+  watchAfter(context, talos_rt_context::kSlotWatchStart);
   return true;
 }
 
@@ -348,9 +352,10 @@ template <typename Process> bool canSleepOn(Process &process) {
 // nothing looks at the runs, unless they count against the limit.
 void beginLook(talos_rt_context *context, SlotRuns &runs, uint64_t step) {
   runs.look.begin = step;
-  context->schedulerSlotWatch =
-      runs.firstStep +
-      (context->convergeLimit ? std::min(step, kFreeSteps) : step);
+  const uint64_t now = stepOfSlot(context, runs);
+  const uint64_t next =
+      context->convergeLimit ? std::min(step, kFreeSteps) : step;
+  watchAfter(context, next > now ? next - now : 0);
 }
 
 // Ends the look at step `step`. The next one is as far again into the slot, so
