@@ -1054,7 +1054,7 @@ talos_rt_status invokeUserSystemTask(VPIState &state, uint32_t slot,
   ++state.callbackDepth;
   {
     ManagedRunHoldPause pause;
-    ApplicationCallback running(&state);
+    ApplicationCallback running(&state, /*ofCall=*/true);
     // IEEE 1800-2023 37.42 detail 3: the task invoked this routine. A
     // value-change callback dispatched after it returns has no such call.
     ActiveUserTask active(state, slot);
@@ -1106,7 +1106,7 @@ talos_rt_status dispatchUnresolvedSystf(VPIState &state, std::string &name) {
     invocation.user_data = name.data();
     ManagedRunHoldPause pause;
     {
-      ApplicationCallback running(&state);
+      ApplicationCallback running(&state, /*ofCall=*/true);
       TALOS_RT_TRY { (void)invocation.cb_rtn(&invocation); }
       TALOS_RT_CATCH_ALL {
         setError(&state, "VPI callback raised an exception", vpiInternal);

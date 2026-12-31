@@ -179,6 +179,8 @@ struct SignalWaitLatch {
   bool disarmWhileRunning = false;
   // TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES of the wait.
   bool suppressOwnUpdates = false;
+  // TALOS_RT_WAIT_TAKE_CLIENT_CHANGES of the wait.
+  bool takesClientChanges = false;
   // Its subscriptions are parked through a delay of the process
   // (talos_rt_park_signal_wait_unlocked) until an identical wait re-arms them.
   bool parked = false;
@@ -4386,6 +4388,9 @@ struct talos_rt_context {
   // Outermost user procedure that spawned the active child or deferred action,
   // or 0 when the active process is itself a top-level procedure.
   uint64_t activeOriginProcess = 0;
+  // The logical process in whose run a VPI client's callback executes. What
+  // the callback changes is no write of that process (9.2.2.2.1).
+  uint64_t clientCallbackProcess = 0;
   // Process tokens are never reused. Remember live logical processes known to
   // have owned a child so the overwhelmingly common childless termination can
   // skip a full native/design task scan. Natural termination erases the mark;
@@ -5865,10 +5870,18 @@ inline bool talos_rt_forks_unlocked(const talos_rt_context *context) {
          !context->scheduledProcesses[indexed->second].rootProcess;
 }
 
+// Whether a callback of a VPI client executes in the run of the active process.
+inline bool talos_rt_client_runs_unlocked(const talos_rt_context *context) {
+  return context->clientCallbackProcess != 0 &&
+         context->clientCallbackProcess == context->activeLogicalProcessToken;
+}
+
 // Top-level logical process that originated the active execution, or 0 when no
-// user procedure is active.
+// user procedure is active or a VPI client executes.
 inline uint64_t
 talos_rt_active_origin_process_unlocked(const talos_rt_context *context) {
+  if (talos_rt_client_runs_unlocked(context)) [[unlikely]]
+    return 0;
   return context->activeOriginProcess != 0 ? context->activeOriginProcess
                                            : context->activeLogicalProcessToken;
 }
@@ -5881,6 +5894,12 @@ talos_rt_is_own_suppressed_update_unlocked(const talos_rt_context *context,
   return logicalToken != 0 &&
          (context->updatingLogicalProcessToken == logicalToken ||
           talos_rt_active_origin_process_unlocked(context) == logicalToken);
+}
+
+// Whether a change of a VPI client in the run of the process wakes it at this
+// wait.
+inline bool talos_rt_takes_client_change(const SignalWaitLatch *latch) {
+  return latch && latch->takesClientChanges && !latch->parked;
 }
 
 // Whether the logical process waits at an Active handoff.

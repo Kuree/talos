@@ -450,12 +450,14 @@ talos_rt_status validateWait(talos_rt_process_instance_v1 &instance,
       wait->flags &
       ~(TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF |
         TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES | TALOS_RT_WAIT_TAKE_READS |
-        TALOS_RT_WAIT_STATE_ONLY | TALOS_RT_WAIT_CLOCK_OCCURRENCE_SLOT_FINAL |
+        TALOS_RT_WAIT_STATE_ONLY | TALOS_RT_WAIT_TAKE_CLIENT_CHANGES |
+        TALOS_RT_WAIT_CLOCK_OCCURRENCE_SLOT_FINAL |
         TALOS_RT_WAIT_CLOCK_OCCURRENCE_OBSERVERS);
   uint32_t signalFlags =
       wait->flags &
       (TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF | TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES |
-       TALOS_RT_WAIT_STATE_ONLY | TALOS_RT_WAIT_TAKE_READS);
+       TALOS_RT_WAIT_STATE_ONLY | TALOS_RT_WAIT_TAKE_CLIENT_CHANGES |
+       TALOS_RT_WAIT_TAKE_READS);
   switch (wait->kind) {
   case TALOS_RT_SUSPEND_DELAY:
     valid = wait->flags == 0 && wait->count == 0 && wait->auxiliary == 0;

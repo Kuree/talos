@@ -63,4 +63,4 @@ module {
 
 // CHECK-LABEL: simulation.func private @unit_1(
 // CHECK: simulation.nba.enqueue
-// CHECK: simulation.suspend.change %{{.*}} {schedule.procedural_event_wait} : !simulation.ref<i32>
+// CHECK: simulation.suspend.change %{{.*}} {schedule.procedural_event_wait{{.*}}} : !simulation.ref<i32>

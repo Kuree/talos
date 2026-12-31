@@ -404,6 +404,10 @@ def ThreeTierSchedule : ScheduleField<"ThreeTierSchedule", "schedule.three_tier_
 // the process makes to managed storage do not wake it.
 def OwnUpdatesIgnoredWait : ScheduleField<"OwnUpdatesIgnoredWait", "schedule.own_updates_ignored_wait",
     "::mlir::UnitAttr">;
+// An implicit wait of always_comb or always_latch that ignores what its process
+// writes while it runs, but not what a VPI client writes in a callback then.
+def TakesClientChanges : ScheduleField<"TakesClientChanges", "schedule.takes_client_changes",
+    "::mlir::UnitAttr">;
 // A wait from which the run of its process to the next wait changes nothing but
 // variables and nets that hold bits (talos-sim-mark-state-only-waits).
 def StateOnlyWait : ScheduleField<"StateOnlyWait", "schedule.state_only_wait",

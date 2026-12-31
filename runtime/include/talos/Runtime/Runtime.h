@@ -2486,7 +2486,11 @@ enum {
   // each time that it begins with the same state (SlotConvergence.h).
   TALOS_RT_WAIT_STATE_ONLY = UINT32_C(1) << 8,
   // The compiler paired this direct or computed wait with READS_BEGIN.
-  TALOS_RT_WAIT_TAKE_READS = UINT32_C(1) << 9
+  TALOS_RT_WAIT_TAKE_READS = UINT32_C(1) << 9,
+  // With SUPPRESS_ACTIVE_SELF: the implicit wait of always_comb or
+  // always_latch. It takes what a VPI client changes in a callback while the
+  // process runs: the process did not write that (IEEE 1800-2023 9.2.2.2.1).
+  TALOS_RT_WAIT_TAKE_CLIENT_CHANGES = UINT32_C(1) << 10
 };
 typedef uint32_t talos_rt_wait_edge_kind;
 // A macro for the same reason as TALOS_RT_CLASS_BITSTREAM_NO_BYTECODE.
@@ -4314,6 +4318,8 @@ typedef struct talos_rt_native_ordered_nba_bridge {
 // membership in the armed wait record is decided at runtime (IEEE 1800-2023
 // 9.4.2.2, 25.9). Publication checks `currentWait(process)` before waking.
 #define TALOS_RT_FANOUT_DYNAMIC_WATCH (UINT32_C(1) << 5)
+// TALOS_RT_WAIT_TAKE_CLIENT_CHANGES of the wait.
+#define TALOS_RT_FANOUT_TAKE_CLIENT_CHANGES (UINT32_C(1) << 6)
 
 typedef struct talos_rt_static_fanout_entry {
   uint32_t static_state;

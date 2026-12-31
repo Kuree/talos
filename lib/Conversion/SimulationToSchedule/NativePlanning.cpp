@@ -1343,6 +1343,10 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
             terminator);
     const uint32_t flags =
         (suppressActiveSelf ? TALOS_RT_FANOUT_SUPPRESS_ACTIVE_SELF : 0) |
+        (::talos::schedule::has<schedule::metadata::takesClientChanges>(
+             terminator)
+             ? TALOS_RT_FANOUT_TAKE_CLIENT_CHANGES
+             : 0) |
         (rankedWait ? TALOS_RT_FANOUT_RANKED_WAIT : 0);
     // Waits that resume in one block share its continuation, by which alone a
     // row finds the process asleep: the rows of one arm of a branch would also

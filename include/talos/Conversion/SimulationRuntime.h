@@ -82,6 +82,8 @@ inline uint32_t getRuntimeSignalWaitFlags(mlir::Operation *operation) {
   if (schedule::has<metadata::topLevelWildcardWait>(operation) ||
       schedule::has<metadata::proceduralEventWait>(operation))
     flags |= TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF;
+  if (schedule::has<metadata::takesClientChanges>(operation))
+    flags |= TALOS_RT_WAIT_TAKE_CLIENT_CHANGES;
   if (schedule::has<metadata::stateOnlyWait>(operation))
     flags |= TALOS_RT_WAIT_STATE_ONLY;
   if (schedule::has<schedule::Field::ConditionWait>(operation))

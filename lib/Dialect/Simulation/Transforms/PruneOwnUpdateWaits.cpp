@@ -69,16 +69,30 @@ public:
   void runOnOperation() override {
     sim::SimDesignOp design = getOperation();
     SmallVector<Operation *> waits;
-    for (auto function : design.getOps<sim::SimFuncOp>())
-      if (function.getEntryKind() == sim::EntryKind::AlwaysComb ||
-          function.getEntryKind() == sim::EntryKind::AlwaysLatch)
-        for (Block &block : function.getBody())
-          if (Operation *wait = block.getTerminator();
-              isa<sim::SimSuspendChangeOp, sim::SimSuspendAnyOp>(wait) &&
-              schedule::has<schedule::metadata::ownUpdatesIgnoredWait>(wait))
-            waits.push_back(wait);
-    if (waits.empty())
-      return markAllAnalysesPreserved();
+    bool changed = false;
+    for (auto function : design.getOps<sim::SimFuncOp>()) {
+      if (function.getEntryKind() != sim::EntryKind::AlwaysComb &&
+          function.getEntryKind() != sim::EntryKind::AlwaysLatch)
+        continue;
+      for (Block &block : function.getBody()) {
+        Operation *wait = block.getTerminator();
+        if (!isa<sim::SimSuspendChangeOp, sim::SimSuspendAnyOp>(wait))
+          continue;
+        if (vpi == "full" &&
+            schedule::has<schedule::metadata::proceduralEventWait>(wait)) {
+          schedule::set<schedule::metadata::takesClientChanges>(
+              wait, UnitAttr::get(&getContext()));
+          changed = true;
+        }
+        if (schedule::has<schedule::metadata::ownUpdatesIgnoredWait>(wait))
+          waits.push_back(wait);
+      }
+    }
+    if (waits.empty()) {
+      if (!changed)
+        markAllAnalysesPreserved();
+      return;
+    }
     for (auto storage : design.getOps<sim::SimStorageDeclOp>())
       variables.try_emplace(storage.getId(), storage);
     analysis::HandleDataflowAnalysis handles(design);

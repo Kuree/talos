@@ -895,13 +895,24 @@ inline VPIState *currentState() {
 /// for the simulation (claimWaitingState).
 class ApplicationCallback {
 public:
-  explicit ApplicationCallback(VPIState *state) : state(state) {
-    ++state->context->hiddenChanges;
+  /// `ofCall`: the active process calls the routine with a system task or
+  /// function. It then writes for the process, like any function that a block
+  /// calls (IEEE 1800-2023 9.2.2.2.1, 36.8.3).
+  explicit ApplicationCallback(VPIState *state, bool ofCall = false)
+      : state(state), outerProcess(state->context->clientCallbackProcess),
+        updatingProcess(state->context->updatingLogicalProcessToken) {
+    talos_rt_context *context = state->context;
+    if (!ofCall)
+      context->clientCallbackProcess = context->activeLogicalProcessToken;
+    context->updatingLogicalProcessToken = 0;
+    ++context->hiddenChanges;
     state->applicationCallbacks.store(
         state->applicationCallbacks.load(std::memory_order_relaxed) + 1,
         std::memory_order_release);
   }
   ~ApplicationCallback() {
+    state->context->clientCallbackProcess = outerProcess;
+    state->context->updatingLogicalProcessToken = updatingProcess;
     state->applicationCallbacks.store(
         state->applicationCallbacks.load(std::memory_order_relaxed) - 1,
         std::memory_order_release);
@@ -911,6 +922,8 @@ public:
 
 private:
   VPIState *state;
+  uint64_t outerProcess;
+  uint64_t updatingProcess;
 };
 
 /// One VPI call made by a thread acting for a waiting simulation it has

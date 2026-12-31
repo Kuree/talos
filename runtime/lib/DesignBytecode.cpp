@@ -9513,12 +9513,13 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
             wait->flags &
             ~(TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF |
               TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES | TALOS_RT_WAIT_TAKE_READS |
-              TALOS_RT_WAIT_STATE_ONLY |
+              TALOS_RT_WAIT_STATE_ONLY | TALOS_RT_WAIT_TAKE_CLIENT_CHANGES |
               TALOS_RT_WAIT_CLOCK_OCCURRENCE_SLOT_FINAL |
               TALOS_RT_WAIT_CLOCK_OCCURRENCE_OBSERVERS);
         bool signalFlags = (wait->flags & (TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF |
                                            TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES |
                                            TALOS_RT_WAIT_STATE_ONLY |
+                                           TALOS_RT_WAIT_TAKE_CLIENT_CHANGES |
                                            TALOS_RT_WAIT_TAKE_READS)) != 0;
         bool slotFinal =
             (wait->flags & TALOS_RT_WAIT_CLOCK_OCCURRENCE_SLOT_FINAL) != 0;
@@ -9535,6 +9536,7 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
                      TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF |
                      TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES |
                      TALOS_RT_WAIT_STATE_ONLY | TALOS_RT_WAIT_TAKE_READS |
+                     TALOS_RT_WAIT_TAKE_CLIENT_CHANGES |
                      TALOS_RT_WAIT_CLOCK_OCCURRENCE |
                      TALOS_RT_WAIT_CLOCK_OCCURRENCE_SLOT_FINAL |
                      TALOS_RT_WAIT_CLOCK_OCCURRENCE_OBSERVERS |

@@ -1890,6 +1890,7 @@ bool talos_rt_register_signal_wait_unlocked(
     latch->disarmWhileRunning =
         (wait->flags & TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF) != 0;
     latch->suppressOwnUpdates = false;
+    latch->takesClientChanges = false;
     latch->parked = false;
     latch->conditionWidth = 0;
   }
@@ -1902,6 +1903,7 @@ bool talos_rt_register_signal_wait_unlocked(
       ~(TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF |
         TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES | TALOS_RT_WAIT_CONDITION |
         TALOS_RT_WAIT_STATE_ONLY | TALOS_RT_WAIT_TAKE_READS |
+        TALOS_RT_WAIT_TAKE_CLIENT_CHANGES |
         TALOS_RT_WAIT_CLOCK_OCCURRENCE_SLOT_FINAL |
         TALOS_RT_WAIT_CLOCK_OCCURRENCE_OBSERVERS);
   if (behaviorFlags == TALOS_RT_WAIT_CLOCK_OCCURRENCE) {
@@ -2002,6 +2004,8 @@ bool talos_rt_register_signal_wait_unlocked(
   latch->disarmWhileRunning = suppressActiveSelf;
   latch->suppressOwnUpdates =
       (wait->flags & TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES) != 0;
+  latch->takesClientChanges =
+      (wait->flags & TALOS_RT_WAIT_TAKE_CLIENT_CHANGES) != 0;
   const talos_rt_wait_entry_v1 *entries = waitEntries(wait);
   if (conditional && (wait->count != 2 || entries[1].reserved == 0)) {
     context->schedulerStatus = TALOS_RT_INVALID_FRAME;
@@ -2179,9 +2183,13 @@ bool talos_rt_notify_managed_waiters_unlocked(talos_rt_context *context,
   auto found = context->managedWatchWaiters.find(token);
   if (found == context->managedWatchWaiters.end())
     return true;
+  const bool clientRuns = talos_rt_client_runs_unlocked(context);
   for (SignalSubscription *subscription : found->second) {
-    if (!subscription || !subscription->latch ||
-        !subscription->latch->armed || subscription->latch->triggered)
+    if (!subscription || !subscription->latch || subscription->latch->triggered)
+      continue;
+    const bool ofClient =
+        clientRuns && talos_rt_takes_client_change(subscription->latch);
+    if (!subscription->latch->armed && !ofClient)
       continue;
     if ((subscription->suppressActiveSelf ||
          subscription->latch->suppressOwnUpdates) &&
@@ -2190,7 +2198,7 @@ bool talos_rt_notify_managed_waiters_unlocked(talos_rt_context *context,
           subscription->target == SignalSubscription::NativeManagedWait
               ? kNativeLogicalProcessTag | subscription->waiterToken
               : subscription->waiterToken;
-      if ((subscription->suppressActiveSelf &&
+      if ((subscription->suppressActiveSelf && !ofClient &&
            context->activeLogicalProcessToken == logicalToken) ||
           (subscription->latch->suppressOwnUpdates &&
            talos_rt_is_own_suppressed_update_unlocked(context, logicalToken)))

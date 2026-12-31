@@ -44,6 +44,16 @@
 using namespace talos::process;
 using namespace talos::runtime;
 
+// Whether a row ignores a change made while its process runs. A client's
+// callback does not write for the process (IEEE 1800-2023 9.2.2.2.1).
+static inline bool
+suppressesActiveSelf(const talos_rt_context *context,
+                     const talos_rt_static_fanout_entry &entry) {
+  return (entry.reserved & TALOS_RT_FANOUT_SUPPRESS_ACTIVE_SELF) != 0 &&
+         ((entry.reserved & TALOS_RT_FANOUT_TAKE_CLIENT_CHANGES) == 0 ||
+          !talos_rt_client_runs_unlocked(context));
+}
+
 bool talos_rt_read_signal_bit_unlocked(talos_rt_context *context,
                                        uint64_t stableID, uint64_t bit,
                                        bool &value, bool &unknown,
@@ -1505,9 +1515,8 @@ wakeStaticFanoutRows(talos_rt_context *context,
                                  (kNativeLogicalProcessTag | process.token);
         if (process.instance != actor || !process.started ||
             actor->continuation != entry.continuation ||
-            (running
-                 ? (entry.reserved & TALOS_RT_FANOUT_SUPPRESS_ACTIVE_SELF) != 0
-                 : signalWaitWoken(process)) ||
+            (running ? suppressesActiveSelf(context, entry)
+                     : signalWaitWoken(process)) ||
             (process.suspendKind != TALOS_RT_SUSPEND_CHANGE &&
              process.suspendKind != TALOS_RT_SUSPEND_EDGE) ||
             !talos_rt_static_fanout_owns_wait_unlocked(context, process))
@@ -1670,14 +1679,18 @@ publishSignalOccurrenceUnlocked(talos_rt_context *context, uint64_t stableID,
                                                  : static_cast<int32_t>(id);
   };
   int64_t start = offset(stableID);
-  auto visitEntries = [&, context, sequence, stableID, offset, start, bitWidth](
+  const bool clientRuns = talos_rt_client_runs_unlocked(context);
+  auto visitEntries = [&, context, sequence, stableID, offset, start, bitWidth,
+                       clientRuns](
                           const std::vector<SignalSubscriptionBucketEntry>
                               &bucket) {
     for (const SignalSubscriptionBucketEntry &entry : bucket) {
       SignalSubscription *subscription = entry.subscription;
       if (!subscription || subscription->lastExaminedSequence == sequence)
         continue;
-      if (subscription->latch && !subscription->latch->armed)
+      const bool ofClient =
+          clientRuns && talos_rt_takes_client_change(subscription->latch);
+      if (subscription->latch && !subscription->latch->armed && !ofClient)
         continue;
       subscription->lastExaminedSequence = sequence;
       if (context->signalDiagnosticsEnabled)
@@ -1707,7 +1720,7 @@ publishSignalOccurrenceUnlocked(talos_rt_context *context, uint64_t stableID,
              subscription->target == SignalSubscription::NativeComputedWait)
                 ? kNativeLogicalProcessTag | subscription->waiterToken
                 : subscription->waiterToken;
-        if ((subscription->suppressActiveSelf &&
+        if ((subscription->suppressActiveSelf && !ofClient &&
              context->activeLogicalProcessToken == logicalToken) ||
             (subscription->latch && subscription->latch->suppressOwnUpdates &&
              talos_rt_is_own_suppressed_update_unlocked(context, logicalToken)))
@@ -2624,8 +2637,7 @@ publishStaticFanoutRows(
     ScheduledProcess &scheduled = context->scheduledProcesses[index];
     bool activeSelf = context->activeLogicalProcessToken ==
                       (kNativeLogicalProcessTag | scheduled.token);
-    if (activeSelf &&
-        (entry->reserved & TALOS_RT_FANOUT_SUPPRESS_ACTIVE_SELF) != 0)
+    if (activeSelf && suppressesActiveSelf(context, *entry))
       return true;
     if ((actor->continuation != entry->continuation && !activeSelf) ||
         scheduled.instance != actor || !scheduled.started ||
@@ -5010,8 +5022,7 @@ schedulerStaticTransitionWalk(
         ScheduledProcess &scheduled = context->scheduledProcesses[index];
         bool activeSelf = context->activeLogicalProcessToken ==
                           (kNativeLogicalProcessTag | scheduled.token);
-        if (activeSelf &&
-            (entry->reserved & TALOS_RT_FANOUT_SUPPRESS_ACTIVE_SELF) != 0)
+        if (activeSelf && suppressesActiveSelf(context, *entry))
           return true;
         if ((actor->continuation != entry->continuation && !activeSelf) ||
             scheduled.instance != actor || !scheduled.started ||

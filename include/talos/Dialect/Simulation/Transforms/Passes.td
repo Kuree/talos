@@ -177,9 +177,15 @@ def TalosSimPruneOwnUpdateWaitsPass
 
     A value that an application puts on such a part does not start the process
     either, as the block does not wait for what it writes (9.2.2.2.1 b).
+
+    With `vpi=full` the application can also write in a callback while the
+    process runs. The process did not write that, so its wait gets
+    `schedule.takes_client_changes` if it ignores the changes of that time.
     Run after the tasks and functions of a process are part of its body, and
     before a copy of a variable can take the place of the variable in a wait.
   }];
+  let options = [Option<"vpi", "vpi", "std::string", "\"off\"",
+                        "External observation/mutation contract">];
   let statistics = [Statistic<"numStaticWaits", "static-waits",
                               "Waits that no own update can reach any more">];
   let dependentDialects = ["talos::sim::TalosSimulationDialect"];

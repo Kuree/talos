@@ -5230,6 +5230,58 @@ TEST(Scheduler, EventControlParkedThroughDelayIgnoresEdgesUntilRearmed) {
   }
 }
 
+uint32_t bodyChangeWaitFlags = 0;
+bool bodyChangeOfClient = false;
+uint32_t bodyChangeRuns = 0;
+
+// `forever begin @(bit16); ... end`. The first run of the body changes bit 16,
+// in the process or in a callback of a VPI client.
+talos_rt_status bodyChangeExecute(talos_rt_process_instance_v1 *instance) {
+  instance->native_handle = instance;
+  talos_rt_context *context = instance->context;
+  if (instance->continuation != 0 && ++bodyChangeRuns == 1) {
+    if (bodyChangeOfClient)
+      context->clientCallbackProcess = context->activeLogicalProcessToken;
+    talos_rt_v1_scheduler_signal(context, 16, 1, TALOS_RT_SIGNAL_CHANGE);
+    context->clientCallbackProcess = 0;
+  }
+  auto *wait = static_cast<talos_rt_wait_record_v1 *>(instance->frame);
+  *wait = {
+      TALOS_RT_VERSION, TALOS_RT_SUSPEND_CHANGE, bodyChangeWaitFlags, 1, 0, 0};
+  *reinterpret_cast<talos_rt_wait_entry_v1 *>(wait + 1) = {
+      16, TALOS_RT_WAIT_EDGE_CHANGE, 1};
+  suspendAt(instance, TALOS_RT_SUSPEND_CHANGE, 0, 1);
+  return TALOS_RT_OK;
+}
+
+// A block does not wake itself, but it does not make the changes of a VPI
+// client (IEEE 1800-2023 9.2.2.2.1). An event control waits for neither while
+// its body runs (9.4.2).
+TEST(Scheduler, ImplicitWaitTakesChangeOfClientInItsRun) {
+  constexpr uint32_t suppress = TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF;
+  constexpr uint32_t implicit = suppress | TALOS_RT_WAIT_TAKE_CLIENT_CHANGES;
+  for (auto [flags, ofClient, runs] :
+       {std::tuple(implicit, true, 2u), std::tuple(implicit, false, 1u),
+        std::tuple(suppress, true, 1u)}) {
+    SCOPED_TRACE(testing::Message() << flags << ' ' << ofClient);
+    talos_rt_context *context = nullptr;
+    ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+    bodyChangeWaitFlags = flags;
+    bodyChangeOfClient = ofClient;
+    bodyChangeRuns = 0;
+    ParkingFixture block(1, bodyChangeExecute);
+    talos_rt_process_instance_v1 *instance = nullptr;
+    ASSERT_EQ(talos_rt_v1_process_instance_create(&block.descriptor, &instance),
+              TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_scheduler_add(context, instance, 0), TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+    talos_rt_v1_scheduler_signal(context, 16, 1, TALOS_RT_SIGNAL_CHANGE);
+    ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+    EXPECT_EQ(bodyChangeRuns, runs);
+    talos_rt_v1_context_destroy(context);
+  }
+}
+
 TEST(Scheduler, ClockOccurrenceWaitExitReclaimsFeatureState) {
   for (bool changesWait : {false, true}) {
     talos_rt_context *context = nullptr;
