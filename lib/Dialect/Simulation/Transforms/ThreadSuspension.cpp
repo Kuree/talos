@@ -19,7 +19,10 @@
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/IR/Dominance.h"
 #include "mlir/IR/IRMapping.h"
+#include "mlir/IR/Matchers.h"
+#include "mlir/Interfaces/CallInterfaces.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
@@ -39,6 +42,131 @@ namespace talos {
 namespace {
 
 using namespace talos::simlowering;
+
+/// Return a watch that covers every visit to this read, or null if no
+/// existing watch covers it. A view made in a branch may not reach the wait.
+Value getPrimitiveInput(Value handle, OperandRange watched, Operation *wait,
+                        DominanceInfo &dominance,
+                        llvm::SmallDenseSet<Value> &narrowed) {
+  Value input = dominance.dominates(handle, wait) ? handle : Value{};
+  bool covered = false;
+  while (true) {
+    if (llvm::is_contained(watched, handle)) {
+      narrowed.insert(handle);
+      covered = true;
+      if (!input)
+        input = handle;
+    }
+    Operation *view = handle.getDefiningOp();
+    if (!view)
+      break;
+    if (!isa<sim::SimRefExtractOp, sim::SimRefDynExtractOp,
+             sim::SimRefSubelementOp, sim::SimRefArrayElementOp,
+             sim::SimNetExtractOp>(view))
+      return {};
+    // IEEE 1800-2023 11.5.1-3. A loop can select a different location on
+    // each visit. Only the last index reaches the wait, so look for a watch
+    // above the selection, even for a fixed member of the selected element.
+    if (isa<sim::SimRefDynExtractOp, sim::SimRefArrayElementOp>(view) &&
+        !matchPattern(view->getOperand(1), m_Constant())) {
+      input = {};
+      covered = false;
+    }
+    handle = view->getOperand(0);
+  }
+  if (!covered || cast<BlockArgument>(handle).getOwner() !=
+                      &wait->getParentRegion()->front())
+    return {};
+  return input;
+}
+
+/// IEEE 1800-2023 4.9.1, 4.9.6. Replace a primitive's wait only with a
+/// complete list of its inputs. If any read cannot be accounted for, keep
+/// the original wait. In particular, never add a trigger for private history.
+void narrowPrimitiveWait(sim::SimFuncOp function,
+                         ArrayRef<BlockArgument> delayCells) {
+  // Only a single, repeating change wait describes the primitive's inputs.
+  // An event control can depend on a different bit or edge (9.4.2).
+  Operation *wait = nullptr;
+  for (Block &block : function.getBody()) {
+    Operation *terminator = block.getTerminator();
+    if (!sim::isSuspensionOp(terminator))
+      continue;
+    if (wait || !isa<sim::SimSuspendChangeOp, sim::SimSuspendAnyOp>(terminator))
+      return;
+    wait = terminator;
+  }
+  if (!wait)
+    return;
+  auto any = dyn_cast<sim::SimSuspendAnyOp>(wait);
+  constexpr int32_t change = static_cast<int32_t>(sim::EdgeKind::Change);
+  if (any &&
+      llvm::any_of(any.getEdges(), [](int32_t edge) { return edge != change; }))
+    return;
+
+  DominanceInfo dominance(function);
+  auto watched =
+      wait->getOperands().take_front(any ? any.getWatched().size() : 1);
+  llvm::SmallDenseSet<Value> narrowed;
+  llvm::SetVector<Value> inputs;
+  auto collect = [&](Operation *op) {
+    // Driving an output consumes the values already computed for it.
+    if (op == wait ||
+        isa<sim::SimDriverDriveOp, sim::SimDriverDriveInertialOp,
+            sim::SimDriverDriveInertialStrengthPairOp,
+            sim::SimDriverDriveDelayedNetOp, sim::SimPassSwitchControlOp,
+            sim::SimPassSwitchControlDelayedOp>(op))
+      return WalkResult::advance();
+    Value handle;
+    if (auto load = dyn_cast<sim::SimRefLoadOp>(op))
+      handle = load.getReference();
+    else if (auto read = dyn_cast<sim::SimNetReadOp>(op))
+      handle = read.getNet();
+    else {
+      // The walk visits nested operations separately. Check the operation's
+      // own effects here, including calls and block terminators.
+      if (isa<CallOpInterface>(op))
+        return WalkResult::interrupt();
+      auto effects = dyn_cast<MemoryEffectOpInterface>(op);
+      bool noOwnEffects =
+          effects ? effects.hasNoEffect()
+                  : op->hasTrait<OpTrait::HasRecursiveMemoryEffects>();
+      return noOwnEffects ? WalkResult::advance() : WalkResult::interrupt();
+    }
+    if (llvm::is_contained(delayCells, handle))
+      return WalkResult::advance();
+    Value input = getPrimitiveInput(handle, watched, wait, dominance, narrowed);
+    if (!input)
+      return WalkResult::interrupt();
+    inputs.insert(input);
+    return WalkResult::advance();
+  };
+
+  llvm::SetVector<Block *> evaluation;
+  evaluation.insert(wait->getSuccessor(0));
+  for (size_t next = 0; next != evaluation.size(); ++next) {
+    Block *block = evaluation[next];
+    if (block->getNumSuccessors() == 0 || block->walk(collect).wasInterrupted())
+      return;
+    evaluation.insert(block->succ_begin(), block->succ_end());
+  }
+  if (!evaluation.contains(wait->getBlock()) || inputs.empty())
+    return;
+  // Nothing shows which part of the other watched values matters.
+  for (Value value : watched)
+    if (!narrowed.contains(value) && !llvm::is_contained(delayCells, value))
+      inputs.insert(value);
+
+  if (any) {
+    SmallVector<int32_t> edges(inputs.size(), change);
+    auto values = inputs.takeVector();
+    llvm::append_range(values, any.getContinuationOperands());
+    any.getValuesMutable().assign(values);
+    any.setEdgesAttr(DenseI32ArrayAttr::get(wait->getContext(), edges));
+  } else if (inputs.size() == 1) {
+    cast<sim::SimSuspendChangeOp>(wait).getWatchedMutable().set(inputs.front());
+  }
+}
 
 class TalosSimThreadSuspensionPass
     : public impl::TalosSimThreadSuspensionPassBase<
@@ -78,27 +206,6 @@ public:
     // every instance for a change to one unrelated vector bit.
     if (::talos::schedule::has<::talos::schedule::Field::PrimitiveName>(
             function)) {
-      Block &entry = function.getBody().front();
-      // The watched handles that cover a read, the narrowest first. There are
-      // none if the read is not of a watched part of the design.
-      auto getCoveringWatches = [&](Value handle, OperandRange watched) {
-        SmallVector<Value, 2> covering;
-        while (true) {
-          if (llvm::is_contained(watched, handle))
-            covering.push_back(handle);
-          Operation *view = handle.getDefiningOp();
-          if (!view)
-            break;
-          if (!isa<sim::SimRefExtractOp, sim::SimRefDynExtractOp,
-                   sim::SimRefSubelementOp, sim::SimRefArrayElementOp,
-                   sim::SimNetExtractOp>(view))
-            return SmallVector<Value, 2>{};
-          handle = view->getOperand(0);
-        }
-        if (cast<BlockArgument>(handle).getOwner() != &entry)
-          covering.clear();
-        return covering;
-      };
       // IEEE 1800-2023 28.16: a gate's delays time the propagation from its
       // inputs to its output, so the delay cells a VPI-writable gate loads
       // them from (38.32) are not inputs: a change to them does not evaluate
@@ -109,80 +216,7 @@ public:
         return signalPassFailure();
       }
 
-      DominanceInfo dominance(function);
-      for (Block &block : function.getBody()) {
-        Operation *terminator = block.getTerminator();
-        if (!isa_and_nonnull<sim::SimSuspendChangeOp, sim::SimSuspendAnyOp>(
-                terminator))
-          continue;
-        // Narrow an existing input watch. Reads of a primitive's private
-        // timing history must never add a trigger for its own writes.
-        auto any = dyn_cast<sim::SimSuspendAnyOp>(terminator);
-        auto watched = terminator->getOperands().take_front(
-            any ? any.getWatched().size() : 1);
-        // An expression on a terminal can have branches, so the reads of one
-        // evaluation are in every block that the resumed process can reach.
-        llvm::SetVector<Block *> evaluation(block.succ_begin(),
-                                            block.succ_end());
-        for (size_t next = 0; next != evaluation.size(); ++next)
-          evaluation.insert(evaluation[next]->succ_begin(),
-                            evaluation[next]->succ_end());
-        bool safe = true;
-        llvm::SmallDenseSet<Value> narrowed;
-        llvm::SetVector<Value> directSensitivity;
-        for (Block *evaluated : evaluation) {
-          for (Operation &operation : evaluated->without_terminator()) {
-            if (isa<sim::SimCallOp, sim::SimTaskCallOp,
-                    sim::SimArgumentRefLoadOp, sim::SimManagedLoadOp,
-                    sim::SimManagedWatchOp, sim::SimObserverBindOp>(
-                    operation)) {
-              safe = false;
-              break;
-            }
-            Value handle;
-            if (auto load = dyn_cast<sim::SimRefLoadOp>(operation))
-              handle = load.getReference();
-            else if (auto read = dyn_cast<sim::SimNetReadOp>(operation))
-              handle = read.getNet();
-            if (!handle || llvm::is_contained(*delayCells, handle))
-              continue;
-            auto covering = getCoveringWatches(handle, watched);
-            if (covering.empty()) {
-              safe = false;
-              break;
-            }
-            narrowed.insert(covering.begin(), covering.end());
-            // A view made in a branch does not exist at the wait.
-            directSensitivity.insert(dominance.dominates(handle, terminator)
-                                         ? handle
-                                         : covering.front());
-          }
-          if (!safe)
-            break;
-        }
-        if (!safe || directSensitivity.empty())
-          continue;
-        // Nothing shows which part of the other watched values matters.
-        for (Value value : watched)
-          if (!narrowed.contains(value) &&
-              !llvm::is_contained(*delayCells, value))
-            directSensitivity.insert(value);
-        if (any) {
-          SmallVector<Value> values(directSensitivity.getArrayRef());
-          llvm::append_range(values, any.getContinuationOperands());
-          any.getValuesMutable().assign(values);
-          SmallVector<int32_t> edges(
-              directSensitivity.size(),
-              static_cast<int32_t>(sim::EdgeKind::Change));
-          any.setEdgesAttr(
-              DenseI32ArrayAttr::get(function.getContext(), edges));
-          continue;
-        }
-        if (directSensitivity.size() == 1)
-          cast<sim::SimSuspendChangeOp>(terminator)
-              .getWatchedMutable()
-              .set(directSensitivity.front());
-      }
+      narrowPrimitiveWait(function, *delayCells);
     }
 
     // Constants need not occupy canonical-frame slots. In particular, byte
