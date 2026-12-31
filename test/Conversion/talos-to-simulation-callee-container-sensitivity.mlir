@@ -1,10 +1,8 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
 // IEEE 1800-2023 9.2.2.2.1 makes always_comb sensitive to what a called
-// function reads. An element select of a queue is a static prefix (11.5.3),
-// and the element changes in place, without a change of the queue handle:
-// the block watches the queue itself, also one held in an unpacked array, but
-// not the other queues of that array.
+// function reads. A constant queue index is a static prefix (11.5.3).
+// The first wait compares q[2]. The second reads only the second queue.
 //
 //   module top;
 //     int q [$];
@@ -95,8 +93,10 @@ module {
 
 // CHECK: simulation.func private @{{unit_[0-9]+}}(%arg0: !simulation.context {{[^,]*}}, %[[Q:arg[0-9]+]]: !simulation.ref<!simulation.queue<i32, 0>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}
 // CHECK: %[[LOADED:[0-9]+]] = simulation.ref.load %[[Q]]
-// CHECK-NEXT: %[[WATCH:[0-9]+]] = simulation.managed.watch container_size %[[LOADED]]
-// CHECK-NEXT: simulation.suspend.any %[[Q]], %[[WATCH]] edges [0, 0]
+// CHECK-NEXT: %[[INDEX:[a-z0-9_]+]] = arith.constant {{.*}}2 : i64
+// CHECK-NEXT: %[[VALUE:[0-9]+]] = simulation.container.read %[[LOADED]], %[[INDEX]]
+// CHECK: %[[OBS:[0-9]+]] = simulation.observer.bind {{.*}} values(%[[Q]], %[[Q]] :
+// CHECK: simulation.suspend.observe %{{[0-9]+}}, %[[OBS]], %{{[^,]+}}, %[[VALUE]] conditions
 
 // CHECK: simulation.func private @{{unit_[0-9]+}}(%arg0: !simulation.context {{[^,]*}}, %[[QA:arg[0-9]+]]: !simulation.ref<!simulation.unpacked_array<0 : 1 x !simulation.queue<i32, 0>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}
 // CHECK-NOT: simulation.managed.watch

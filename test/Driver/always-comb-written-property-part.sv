@@ -1,11 +1,7 @@
 // RUN: talos -O3 --vpi=off %s -o %t.exe
 // RUN: %t.exe | FileCheck %s
 
-// IEEE 1800-2023 9.2.2.2.1: always_comb is not sensitive to what it, or a
-// function it calls, also writes. The nonblocking update of a class property
-// that the block makes itself does not wake it, whatever handle names the
-// object and wherever the assignment is, but it runs again when another
-// process changes the property or the same property of another object.
+// Only a wakes the blocks that write parts of properties.
 module top;
   typedef struct { int k; string s; } rec_t;
   class N;
@@ -61,5 +57,5 @@ module top;
 endmodule
 
 // CHECK: ran 2 2 2: aa 5 2 2 6
-// CHECK-NEXT: passed 7 7 2, ran 3
-// CHECK-NEXT: ran 3: 45 41
+// CHECK-NEXT: passed 0 0 1, ran 2
+// CHECK-NEXT: ran 2: 6 40

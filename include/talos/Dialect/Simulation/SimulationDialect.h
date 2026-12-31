@@ -655,8 +655,6 @@ using CalleeVirtualInterfaceWholeWrites =
     TalosSimulationDialect::CalleeVirtualInterfaceWholeWritesAttrHelper;
 using CalleeWholeWrittenCaptures =
     TalosSimulationDialect::CalleeWholeWrittenCapturesAttrHelper;
-using CalleeWrittenFields =
-    TalosSimulationDialect::CalleeWrittenFieldsAttrHelper;
 using CalleeWrittenCaptures =
     TalosSimulationDialect::CalleeWrittenCapturesAttrHelper;
 using CaptureKind = TalosSimulationDialect::CaptureKindAttrHelper;

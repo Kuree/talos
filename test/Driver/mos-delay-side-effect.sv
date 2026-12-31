@@ -9,6 +9,6 @@ module top;
     count++;
     return count;
   endfunction
-  // CHECK: error: a MOS switch delay must be a read-only expression
+  // CHECK: error: the delay of a MOS switch can't call code that changes a variable
   nmos #(setting()) g(y, source, 1'b1);
 endmodule

@@ -5,11 +5,11 @@
 // or reduced with a method, is read with its elements, which change in place:
 // each block watches the array, not only the variable holding it. Past the
 // dynamic index i, the prefix is qa, so the third block watches both queues;
-// qb holds more than a wait can watch, so the fourth block watches the queue
-// i selects, and i. A tagged union keeps each member in storage of its own
-// (7.3): the fifth block watches its queue member through the function.
-// The sixth reads qb at k = 3 and then at k = 4, and watches both queues.
-//
+// the fourth block watches all 65 queues. A tagged union keeps each
+// member in storage of its own (7.3). The fifth block watches its queue
+// member through the function. The local k in the sixth block is also
+// a variable index. Both reads share one subscription to each queue.
+
 //   module top;
 //     typedef union tagged { int d[$]; int k; } u_t;
 //     int q[$]; int qa[2][$]; int qb[65][$]; u_t v;
@@ -273,9 +273,9 @@ module {
 // CHECK-NEXT: arith.extsi
 // CHECK-NEXT: %[[CURRENT:[0-9]+]] = simulation.ref.array_element %[[QB]][
 // CHECK: simulation.ref.store %{{[0-9]+}} to %{{arg[0-9]+}}
-// CHECK-NEXT: %[[CLOADED:[0-9]+]] = simulation.ref.load %[[CURRENT]]
-// CHECK-NEXT: %[[CWATCH:[0-9]+]] = simulation.managed.watch container_size %[[CLOADED]]
-// CHECK-NEXT: simulation.suspend.any %[[QB]], %[[J]], %[[CWATCH]] edges [0, 0, 0] to
+// CHECK-COUNT-65: simulation.managed.watch container_size
+// CHECK-NOT: simulation.managed.watch
+// CHECK: simulation.suspend.any %[[QB]], %[[J]],
 
 // CHECK: simulation.func private @{{unit_[0-9]+}}(%arg0: !simulation.context {{[^,]*}}, %[[V:arg[0-9]+]]: !simulation.ref<!simulation.unpacked_union<
 // CHECK: simulation.ref.store %{{[0-9]+}} to %{{arg[0-9]+}}
@@ -285,11 +285,6 @@ module {
 // CHECK-NEXT: simulation.suspend.any %[[V]], %[[DWATCH]] edges [0, 0] to
 
 // CHECK: simulation.func private @{{unit_[0-9]+}}(%arg0: !simulation.context {{[^,]*}}, %[[QK:arg[0-9]+]]: !simulation.ref<!simulation.unpacked_array<
-// CHECK: %[[THIRD:[0-9]+]] = simulation.ref.subelement %[[QK]]{{\[\[}}3{{\]\]}}
-// CHECK: %[[FOURTH:[0-9]+]] = simulation.ref.subelement %[[QK]]{{\[\[}}4{{\]\]}}
-// CHECK: simulation.ref.store %{{[0-9]+}} to %{{arg[0-9]+}}
-// CHECK-NEXT: %[[L3:[0-9]+]] = simulation.ref.load %[[THIRD]]
-// CHECK-NEXT: %[[W3:[0-9]+]] = simulation.managed.watch container_size %[[L3]]
-// CHECK-NEXT: %[[L4:[0-9]+]] = simulation.ref.load %[[FOURTH]]
-// CHECK-NEXT: %[[W4:[0-9]+]] = simulation.managed.watch container_size %[[L4]]
-// CHECK-NEXT: simulation.suspend.any %[[QK]], %[[W3]], %[[W4]] edges [0, 0, 0] to
+// CHECK-COUNT-65: simulation.managed.watch container_size
+// CHECK-NOT: simulation.managed.watch
+// CHECK: simulation.suspend.any %[[QK]],

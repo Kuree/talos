@@ -27,9 +27,7 @@
 
 #include <array>
 #include <functional>
-#include <map>
 #include <optional>
-#include <set>
 #include <string>
 #include <vector>
 
@@ -1476,11 +1474,9 @@ private:
       ::mlir::Attribute key, ::mlir::Location location,
       ::llvm::function_ref<void(::mlir::Value)> each);
   /// Watches the interface members a called subroutine reads through a
-  /// virtual interface handle in every instance. An implicit sensitivity
-  /// leaves out what only a method reads and may write.
+  /// virtual interface handle in every instance for explicit controls.
   ::mlir::LogicalResult
   recordCalleeVirtualInterfaceReads(::mlir::Operation *call,
-                                    bool implicitSensitivity,
                                     ::mlir::Location location);
   /// Records what a called subroutine writes as the own writes of an
   /// always_comb or always_latch process, or only those of the given captures
@@ -1522,69 +1518,19 @@ private:
   ::mlir::FailureOr<::mlir::Value>
   rematerializeImplicitWatch(::mlir::Value dependency);
   bool selectsElementsAgain = false;
-  /// The values that the statement of an implicit event control assigns to
-  /// the variable of `locals` that `value` loads, or passes to a merge of its
-  /// branches; none for any other value.
-  std::optional<::llvm::SmallVector<::mlir::Value>>
-  getStatementValues(::mlir::Value value,
-                     const ::llvm::DenseSet<::mlir::Value> &locals);
-  /// How many values `selected` can have by the assignments to `locals`; zero
-  /// where the wait can't make them all, as for the variable of a loop.
-  uint64_t countSelectableValues(::mlir::Value selected,
-                                 const ::llvm::DenseSet<::mlir::Value> &locals);
-  /// Reports, for a wait before the statement that makes `watch`, a watch on
-  /// everything that the statement may read there. The statement selects it by
-  /// `locals`, its own variables, which don't exist while the process waits,
-  /// so that 9.4.2.2 gives no exact list. The rule here is that the wait
-  /// watches the object of each value that is assigned to a handle, and each
-  /// element of an array that a loop variable selects from, as they are at the
-  /// wait, also before the first run.
-  ::mlir::LogicalResult
-  reportSelectableWatches(sim::SimManagedWatchOp watch,
-                          const ::llvm::DenseSet<::mlir::Value> &locals);
-  // Values of a conditional expression before they are threaded through
-  // the branches that implement short-circuit evaluation (11.4.11).
-  struct ConditionalSelection {
-    ::mlir::Value predicate, whenTrue, whenFalse;
-  };
-  ::llvm::DenseMap<::mlir::Value, ConditionalSelection> conditionalSelections;
-  // Outlined branches keep the original expression operands. Resolve their
-  // entry arguments through captures at the enclosing wait.
   ::llvm::DenseMap<::mlir::Value, ::mlir::Value> branchInputs;
-  bool isSafeSelectorCall(::mlir::Operation *source) const;
-  /// What rematerializeManagedInput takes for a value of the statement: one
-  /// that is available at the wait, or another value of the statement.
-  ::llvm::DenseMap<::mlir::Value, ::mlir::Value> availableAtWait;
-  ::llvm::DenseMap<::mlir::Value, ::mlir::Value> selectedSources;
-  /// Names a value of the statement with the choices made for all that it is
-  /// computed from. The watches of one wait share the loads that have the same
-  /// name, and its reports leave out such watches.
-  using SelectionKey = std::vector<const void *>;
-  SelectionKey getSelectionKey(::mlir::Value selected);
+  // Share loads along a managed path within one explicit event or wait.
   bool sharesSelections = false;
-  std::map<SelectionKey, ::mlir::Value> selectedValues;
+  ::llvm::DenseMap<::mlir::Value, ::mlir::Value> selectedValues;
   /// Lets what is selected again for one wait share the loads, so that a path
   /// of handles is followed once and not once for each of its watches.
   struct SharedSelections {
     explicit SharedSelections(UnitLowering &lowering)
         : shares(lowering.sharesSelections, true),
-          values(lowering.selectedValues, {}) {}
+          values(lowering.selectedValues, decltype(selectedValues){}) {}
     ::llvm::SaveAndRestore<bool> shares;
-    ::llvm::SaveAndRestore<std::map<SelectionKey, ::mlir::Value>> values;
+    ::llvm::SaveAndRestore<decltype(selectedValues)> values;
   };
-  std::set<std::pair<sim::ManagedWatchKind, SelectionKey>> reportedSelections;
-  /// Whether a wait finds the object that the process reads `watched` through
-  /// by selecting it again: no loop selects it, and nothing that selects it is
-  /// written in between. That is after the read for a wait after the body,
-  /// which goes back to `header`, and anywhere for one before the body, without
-  /// a header, which does not see the handles inside objects that a called
-  /// subroutine replaces.
-  /// `locals` are variables of the statement, whose containers are its own.
-  /// With `followsLocals`, what is assigned to them is examined in their place.
-  bool
-  selectsSameObject(::mlir::Value watched, ::mlir::Block *header,
-                    const ::llvm::DenseSet<::mlir::Value> *locals = nullptr,
-                    bool followsLocals = false);
   /// Wait for a change of any of `dependencies` or of what the process has
   /// reported to read (reportManagedWatchWhereMade).
   void emitReportedReadsWait(::mlir::ValueRange dependencies,
@@ -1593,29 +1539,20 @@ private:
                              ::llvm::ArrayRef<::mlir::Value> initials = {});
   bool isReferenceFormal(::mlir::Value reference);
   void recordArgumentRead(::mlir::Value reference);
+  // Constant subscripts are part of the static prefix (11.5.3). A direct
+  // select retains its typed key. Function summaries carry integral offsets.
+  struct ContainerElement {
+    ::mlir::Value reference;
+    ::mlir::Operation *index;
+    int64_t offset = 0;
+  };
+  ::llvm::SmallVector<ContainerElement, 0> containerElements;
   ::mlir::FailureOr<std::pair<::mlir::Value, ::mlir::Value>>
   observeArgument(::mlir::Value reference, ::mlir::Location location,
+                  const ContainerElement *element = nullptr,
                   bool toBits = false);
   /// Whether `value` is available in the block being lowered.
   bool dominatesCurrent(::mlir::Value value);
-  /// Facts about the statement that hold while its wait is made, which adds
-  /// blocks but doesn't write what the statement reads. Each would else take a
-  /// walk of the whole function for each object that the statement reads.
-  struct WaitFacts {
-    WaitFacts(sim::SimFuncOp function, ::mlir::Block *wait);
-    /// The blocks that existed before, and those of them that dominate the
-    /// wait.
-    ::llvm::DenseSet<::mlir::Block *> statement, dominators;
-    /// Whether the statement writes a variable, an object or a container of
-    /// some type (selectsSameObject).
-    ::llvm::DenseMap<const void *, bool> written;
-    ::mlir::Block *start = nullptr;
-    ::llvm::DenseSet<::mlir::Value> varyingIndices;
-    ::llvm::DenseMap<::mlir::Value, ::mlir::Value> validMember;
-    ::llvm::DenseMap<::mlir::Value, ::llvm::SmallVector<::mlir::Value>>
-        candidateValues;
-  };
-  std::optional<WaitFacts> waitFacts;
   void recordManagedRead(::mlir::Value reference, ::mlir::Location location);
   void recordContainerSizeRead(::mlir::Value container,
                                ::mlir::Location location);
@@ -1643,6 +1580,11 @@ private:
   /// Whether reads are being gathered for the implicit sensitivity of
   /// always_comb, always_latch or always @*.
   bool observesImplicitSensitivity() const;
+  /// Procedural inferred lists exclude reads through handles. Port and
+  /// continuous assignment observers still evaluate those reads.
+  bool infersProceduralSensitivity();
+  /// Record names without evaluating an untaken branch or a size query.
+  void recordUnevaluatedReads(::mlir::Operation *root);
   /// Whether sensitivity is being gathered for the implicit event expression
   /// of `@*` (IEEE 1800-2023 9.4.2.2), as distinct from `always_comb` and
   /// `always_latch` (9.2.2.2.1) or an explicit event or wait expression.
@@ -2056,11 +1998,6 @@ private:
 
   ::mlir::InFlightDiagnostic unsupported(::mlir::Operation *op);
   void recordImplicitWrite(::mlir::Value value, bool nonblocking = false);
-  /// Records the class properties that an assignment to `target` writes whole.
-  void recordImplicitPropertyWrite(const CapturedLValue &target);
-  /// Whether two references name the same class property by the same path from
-  /// a variable, such as `a.b.c`, wherever each was evaluated.
-  bool namesSameProperty(::mlir::Value left, ::mlir::Value right) const;
   /// Records a write of one member, by its ordinal, of what `reference`
   /// names; false when its window is not known.
   bool recordImplicitMemberWrite(::mlir::Value reference, unsigned ordinal,
@@ -2305,15 +2242,6 @@ private:
   bool virtualInterfaceInventoryReady = false;
   using VirtualMemberTargets =
       ::mlir::SmallVector<std::pair<uint64_t, uint64_t>>;
-  struct InterfaceRead {
-    ::mlir::Value receiver;
-    VirtualMemberTargets targets;
-  };
-  ::llvm::DenseMap<::mlir::Value, InterfaceRead> interfaceReads;
-  ::mlir::Operation *implicitStatement = nullptr;
-  void addInterfaceWatch(::mlir::Value member, const InterfaceRead &read,
-                         const ::llvm::DenseSet<::mlir::Value> &locals,
-                         ::llvm::SmallVectorImpl<::mlir::Value> &waited);
   ::llvm::StringMap<VirtualMemberTargets> virtualInterfaceInstanceMembers;
   /// Interface identities with at least one elaborated instance.
   ::llvm::StringSet<> virtualInterfaceInstanceTypes;
@@ -2413,9 +2341,8 @@ private:
   /// Marks the reads of sampled values and the calls that `lower` creates here
   /// if they add nothing to the implicit sensitivity.
   void markInsensitive(::mlir::Operation *operation) const;
-  /// Set while `sensitivityExcluded` is, for the handle that selects the object
-  /// of an assignment target.
-  bool selectingAssignedObject = false;
+  /// Only the receiver is excluded. Its indices remain inputs.
+  bool excludingReceiver = false;
   /// Provenance bit windows [offset, offset + width) accessed through a
   /// declaration-level reference; a whole or dynamic access records the full
   /// span as width UINT64_MAX. always_comb and always_latch compare the bits
@@ -2424,8 +2351,6 @@ private:
   using ReferenceWindows =
       ::llvm::SmallVector<std::pair<uint64_t, uint64_t>, 1>;
   ::llvm::MapVector<::mlir::Value, ReferenceWindows> *observedWrites = nullptr;
-  /// The class properties the process writes whole.
-  ::llvm::SetVector<::mlir::Value> observedPropertyWrites;
   /// The variables among them that a nonblocking assignment writes.
   ::llvm::DenseSet<::mlir::Value> observedNonblockingWrites;
   /// The variables of which the process passes a part by ref.
@@ -2439,14 +2364,6 @@ private:
   /// The variables of which a called function writes a part not known here,
   /// and whether it writes them with a nonblocking assignment.
   ::llvm::DenseMap<::mlir::Value, bool> calleePartWrites;
-  /// Calls can reach variables through their own scope, without an argument
-  /// in the caller. A missing contract leaves the writes unknown.
-  struct CallWrites {
-    ::mlir::ArrayAttr paths;
-    bool throughInterface;
-    ::llvm::SmallVector<::mlir::Value, 0> handleSources = {};
-  };
-  ::llvm::DenseMap<::mlir::Operation *, CallWrites> callWrites;
   /// The variables that a call through a virtual interface updates whole with
   /// a nonblocking assignment if the handle selects their instance.
   ::llvm::SetVector<::mlir::Value> selectedNonblockingWrites;

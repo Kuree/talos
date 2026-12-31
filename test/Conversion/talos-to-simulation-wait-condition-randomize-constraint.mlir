@@ -30,8 +30,11 @@
 // CHECK-SAME: %arg1: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}
 // CHECK: simulation.suspend.observe {{%.+}}, {{%.+}}, %arg1, %arg3 conditions 0 {{.*}} {schedule.condition_wait}
 // CHECK-LABEL: simulation.func private @unit_5(
-// CHECK-SAME: %[[A:arg[0-9]+]]: !simulation.ref<!simulation.class_handle<
-// CHECK: simulation.suspend.change %[[A]] to
+// CHECK: simulation.call @unit_2(
+// CHECK-NOT: simulation.suspend
+// CHECK: simulation.return
+// CHECK-NOT: simulation.suspend
+// CHECK: simulation.func private @observer_
 
 !int = !talos.integral<32, true, false, 31 : 0, int>
 !bit = !talos.integral<1, false, false, 0 : 0, bit>

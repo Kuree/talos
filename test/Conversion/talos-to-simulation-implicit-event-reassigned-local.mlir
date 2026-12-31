@@ -5,21 +5,14 @@
 //   automatic C l = c; y = l.f;
 //   l = d; l = d; l = d; l = d; l = d; l = d; l = d; y += l.f;
 // end
-// The value list has eight entries. Only c.f and d.f need field watches.
+// The local has no storage at the control. Both initializer and assignment
+// name a variable, irrespective of the order and number of assignments.
 
 // CHECK-LABEL: simulation.func private @unit_2(
 // CHECK-SAME: %[[C:[a-z0-9]+]]: !simulation.ref<!simulation.class_handle<{{[^>]+}}>> {{[^%]+}}%[[D:[a-z0-9]+]]: !simulation.ref<!simulation.class_handle<
-// CHECK: simulation.observer.reads_begin
-// CHECK-NEXT: %[[CV:.+]] = simulation.ref.load %[[C]]
-// CHECK-NEXT: %[[CF:.+]] = simulation.class.field_ref %[[CV]]
-// CHECK-NEXT: %[[CW:.+]] = simulation.managed.watch field %[[CF]]
-// CHECK-NEXT: simulation.observer.managed_read %{{.+}}, %[[CW]]
-// CHECK-NEXT: %[[DV:.+]] = simulation.ref.load %[[D]]
-// CHECK-NEXT: %[[DF:.+]] = simulation.class.field_ref %[[DV]]
-// CHECK-NEXT: %[[DW:.+]] = simulation.managed.watch field %[[DF]]
-// CHECK-NEXT: simulation.observer.managed_read %{{.+}}, %[[DW]]
-// CHECK-NOT: simulation.observer.managed_read
-// CHECK: simulation.suspend.observe
+// CHECK-NOT: simulation.managed.watch
+// CHECK-NOT: simulation.observer
+// CHECK: simulation.suspend.any %[[C]], %[[D]] edges [0, 0]
 
 !logic = !talos.integral<1, false, true, 0 : 0, logic>
 module {

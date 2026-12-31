@@ -97,10 +97,6 @@ struct PreparedCaptures {
   llvm::DenseMap<mlir::Operation *, mlir::SmallVector<PreparedLocal>>
       observerValues;
   llvm::DenseMap<mlir::Operation *, llvm::StringSet<>> observerReadLocals;
-  // For implicit sensitivity, the properties of objects that the unit
-  // may write through subroutine calls, including nested calls.
-  llvm::DenseMap<mlir::Operation *, llvm::SetVector<mlir::Operation *>>
-      calleeWrittenProperties;
   llvm::DenseSet<mlir::Operation *> indirectRefTasks;
   llvm::DenseSet<mlir::Operation *> contextStorageSources;
   // The arguments of static subroutines that code outside of the subroutine

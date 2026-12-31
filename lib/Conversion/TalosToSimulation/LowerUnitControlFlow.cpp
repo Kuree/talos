@@ -1499,7 +1499,6 @@ UnitLowering::outlineForkBranch(
     nested.observedDependencies = &branchDependencies;
     nested.implicitEventDependencies = &branchDependencies;
     nested.implicitEventActivationLocals = &branchLocals;
-    nested.implicitStatement = root;
   }
   if (failed(nested.lower({root}))) {
     outlined.erase();
@@ -1804,23 +1803,10 @@ LogicalResult UnitLowering::addBranchDependencies(
     const llvm::SetVector<Value> &dependencies,
     const llvm::DenseSet<Value> &branchLocals, Location location) {
   Block &entry = nested.function.getBody().front();
-  // Do not clone loads into the fork's parent. The enclosing wait uses
-  // the same guarded loads and selection rules as a non-forked read.
+  // Resolve each branch's names through its own captures (9.4.2.2).
   for (auto [arg, capture] : llvm::zip(entry.getArguments(), captures))
     branchInputs[arg] = capture;
   branchInputs.insert(nested.branchInputs.begin(), nested.branchInputs.end());
-  callWrites.insert(nested.callWrites.begin(), nested.callWrites.end());
-  for (auto &[selection, targets] : nested.virtualInterfaceWrittenSelections)
-    virtualInterfaceWrittenSelections[selection] = targets;
-  interfaceReads.insert(nested.interfaceReads.begin(),
-                        nested.interfaceReads.end());
-  conditionalSelections.insert(nested.conditionalSelections.begin(),
-                               nested.conditionalSelections.end());
-  storedElements.insert(nested.storedElements.begin(),
-                        nested.storedElements.end());
-  materializedContainerSources.insert(
-      nested.materializedContainerSources.begin(),
-      nested.materializedContainerSources.end());
   implicitEventActivationLocals->insert(branchLocals.begin(),
                                         branchLocals.end());
   // The variable a view selects from: @* waits on the variables a statement
@@ -1843,8 +1829,7 @@ LogicalResult UnitLowering::addBranchDependencies(
     if (auto net = value.getDefiningOp<sim::SimContextNetOp>())
       return getVirtualInterfaceHandle(net.getId(), net.getType(),
                                        net.getLoc());
-    if (value.getDefiningOp<sim::SimManagedWatchOp>() ||
-        interfaceReads.contains(value))
+    if (value.getDefiningOp<sim::SimManagedWatchOp>())
       return value;
     return failure();
   };

@@ -32,15 +32,15 @@ module top;
     #1 -> nested.inner.o;
     // CHECK-NEXT: {{^}}1{{$}}
     #1 $display("%0d", got);
-    // CHECK-NEXT: {{^}}5{{$}}
+    // CHECK-NEXT: {{^}}1{{$}}
     m = 5; #1 $display("%0d", got);
-    // CHECK-NEXT: {{^}}5{{$}}
+    // CHECK-NEXT: {{^}}1{{$}}
     n = 6; #1 $display("%0d", got);
-    // CHECK-NEXT: 7 7
+    // CHECK-NEXT: 7 1
     w.r = 7; #1 $display("%0d %0d", m, got);
     // CHECK-NEXT: {{^}}6{{$}}
     w = q; #1 $display("%0d", got);
-    // CHECK-NEXT: 7 7
+    // CHECK-NEXT: 7 6
     w.r++; #1 $display("%0d %0d", n, got);
     $finish(0);
   end

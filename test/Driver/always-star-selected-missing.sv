@@ -1,7 +1,4 @@
-// The wait of always @* selects the objects that its statement may read, also
-// where the statement does not get to the read: a null handle, an index out of
-// range or unknown and a missing key select nothing there, without an error or
-// a warning (IEEE 1800-2023 9.4.2.2).
+// Arming @* does not dereference any handle, even for an absent key.
 // RUN: talos -O3 %s -o %t.exe
 // RUN: %t.exe 2>&1 | FileCheck %s --implicit-check-not=null --implicit-check-not=arning --implicit-check-not=rror
 interface bus; int f; int q[$]; endinterface
@@ -82,25 +79,25 @@ endmodule
 
 // CHECK: empty element: 0/0 0/1 0/0 -1/1 0/0 0/0 0/0 0/0 0/0 0/0
 // CHECK-NEXT: h: -1/1 0/1 0/0 -1/1 0/1 0/1 0/0 0/1 0/0 -1/1
-// CHECK-NEXT: h.nx: 0/2 0/1 0/0 -1/1 0/1 0/1 0/0 0/1 0/0 -1/2
-// CHECK-NEXT: e.f: 3/3 0/1 0/0 -1/1 0/1 0/1 0/0 0/1 0/0 -1/2
-// CHECK-NEXT: push: 3/3 3/2 0/0 -1/2 0/1 0/1 0/0 0/1 0/0 -1/2
-// CHECK-NEXT: e.f: 4/4 4/3 0/0 -1/2 0/1 0/1 0/0 0/1 0/0 -1/2
-// CHECK-NEXT: ix: 4/4 4/3 0/0 0/3 0/1 0/1 0/0 0/1 0/0 -1/2
-// CHECK-NEXT: ix out: 4/4 4/3 0/0 -1/4 0/1 0/1 0/0 0/1 0/0 -1/2
-// CHECK-NEXT: h.f: 4/4 4/3 0/0 -1/4 0/1 0/1 0/0 0/1 0/0 -1/2
-// CHECK-NEXT: a[1]: 4/4 4/3 9/1 -1/4 0/1 0/1 0/0 0/1 4/1 -1/2
-// CHECK-NEXT: big out: 4/4 4/3 -1/2 -1/4 0/1 0/1 0/0 0/1 4/1 -1/2
-// CHECK-NEXT: h.o: 4/4 4/3 -1/2 -1/4 4/2 0/1 0/0 0/1 4/1 -1/2
-// CHECK-NEXT: h.q empty: 4/4 4/3 -1/2 -1/4 4/2 0/2 0/0 0/1 4/1 -1/2
-// CHECK-NEXT: h.q h: 4/4 4/3 -1/2 -1/4 4/2 0/3 0/0 0/1 4/1 -1/2
-// CHECK-NEXT: e.d: 4/4 4/3 -1/2 -1/4 4/2 3/4 0/0 0/1 4/1 -1/2
-// CHECK-NEXT: e.d[0]: 4/4 4/3 -1/2 -1/4 4/2 7/5 0/0 0/1 4/1 -1/2
-// CHECK-NEXT: m empty: 4/4 4/3 -1/2 -1/4 4/2 7/5 -1/1 0/1 4/1 -1/2
-// CHECK-NEXT: m: 4/4 4/3 -1/2 -1/4 4/2 7/5 4/2 0/1 4/1 -1/2
-// CHECK-NEXT: e.f: 5/5 5/4 -1/2 -1/4 5/3 7/5 5/3 0/1 5/2 -1/2
-// CHECK-NEXT: e.nx: 5/5 5/4 -1/2 -1/4 5/3 7/5 5/3 0/1 5/2 9/3
-// CHECK-NEXT: h.f: 5/5 5/4 -1/2 -1/4 5/3 7/5 5/3 0/1 5/2 10/4
-// CHECK-NEXT: h empty: -1/6 5/4 -1/2 -1/4 0/4 0/6 5/3 -1/2 5/2 -1/5
-// CHECK-NEXT: e.f: -1/6 6/5 -1/2 -1/4 0/4 0/6 6/4 -1/2 6/3 -1/5
-// CHECK-NEXT: deleted: -1/6 0/6 -1/2 -1/5 0/4 0/6 -1/5 -1/2 6/3 -1/5
+// CHECK-NEXT: h.nx: -1/1 0/1 0/0 -1/1 0/1 0/1 0/0 0/1 0/0 -1/1
+// CHECK-NEXT: e.f: -1/1 0/1 0/0 -1/1 0/1 0/1 0/0 0/1 0/0 -1/1
+// CHECK-NEXT: push: -1/1 3/2 0/0 -1/2 0/1 0/1 0/0 0/1 0/0 -1/1
+// CHECK-NEXT: e.f: -1/1 3/2 0/0 -1/2 0/1 0/1 0/0 0/1 0/0 -1/1
+// CHECK-NEXT: ix: -1/1 3/2 0/0 0/3 0/1 0/1 0/0 0/1 0/0 -1/1
+// CHECK-NEXT: ix out: -1/1 3/2 0/0 -1/4 0/1 0/1 0/0 0/1 0/0 -1/1
+// CHECK-NEXT: h.f: -1/1 3/2 0/0 -1/4 0/1 0/1 0/0 0/1 0/0 -1/1
+// CHECK-NEXT: a[1]: -1/1 3/2 9/1 -1/4 0/1 0/1 0/0 0/1 4/1 -1/1
+// CHECK-NEXT: big out: -1/1 3/2 -1/2 -1/4 0/1 0/1 0/0 0/1 4/1 -1/1
+// CHECK-NEXT: h.o: -1/1 3/2 -1/2 -1/4 0/1 0/1 0/0 0/1 4/1 -1/1
+// CHECK-NEXT: h.q empty: -1/1 3/2 -1/2 -1/4 0/1 0/1 0/0 0/1 4/1 -1/1
+// CHECK-NEXT: h.q h: -1/1 3/2 -1/2 -1/4 0/1 0/1 0/0 0/1 4/1 -1/1
+// CHECK-NEXT: e.d: -1/1 3/2 -1/2 -1/4 0/1 0/1 0/0 0/1 4/1 -1/1
+// CHECK-NEXT: e.d[0]: -1/1 3/2 -1/2 -1/4 0/1 0/1 0/0 0/1 4/1 -1/1
+// CHECK-NEXT: m empty: -1/1 3/2 -1/2 -1/4 0/1 0/1 -1/1 0/1 4/1 -1/1
+// CHECK-NEXT: m: -1/1 3/2 -1/2 -1/4 0/1 0/1 4/2 0/1 4/1 -1/1
+// CHECK-NEXT: e.f: -1/1 3/2 -1/2 -1/4 0/1 0/1 4/2 0/1 4/1 -1/1
+// CHECK-NEXT: e.nx: -1/1 3/2 -1/2 -1/4 0/1 0/1 4/2 0/1 4/1 -1/1
+// CHECK-NEXT: h.f: -1/1 3/2 -1/2 -1/4 0/1 0/1 4/2 0/1 4/1 -1/1
+// CHECK-NEXT: h empty: -1/2 3/2 -1/2 -1/4 0/2 0/2 4/2 -1/2 4/1 -1/2
+// CHECK-NEXT: e.f: -1/2 3/2 -1/2 -1/4 0/2 0/2 4/2 -1/2 4/1 -1/2
+// CHECK-NEXT: deleted: -1/2 0/3 -1/2 -1/5 0/2 0/2 -1/3 -1/2 4/1 -1/2

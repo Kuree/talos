@@ -508,6 +508,17 @@ void DesignPreparation::freezeCallContract(semantic::SVCallExpressionOp call) {
     };
     methodReads.remove_if(ownRead);
   }
+  // The function can also read a package or module variable independently
+  // of its virtual receiver. Exclude only reads of instance members (25.9).
+  for (const auto *record : virtualTargets) {
+    auto owner = getInterfaceMemberOwner(record->dispatchSource);
+    if (!owner)
+      continue;
+    StringRef instance = getHierarchyName(owner);
+    for (Attribute path : readCaptureAttributes(record->source))
+      if (isInstancePath(cast<StringAttr>(path).getValue(), instance))
+        methodReads.insert(path);
+  }
   if (!methodReads.empty())
     sim::set<sim::metadata::CalleeMethodReads>(
         call, builder.getArrayAttr(methodReads.getArrayRef()));

@@ -1,10 +1,7 @@
 // RUN: talos -O0 --vpi=off %s -o %t.exe
 // RUN: %t.exe | FileCheck %s
 
-// IEEE 1800-2023 9.2.2.2.1(b): always_comb is not sensitive to what it also
-// writes, so its own nonblocking update of a class property does not wake it
-// again. It still wakes for another property, for the same property of
-// another object, and when the handle changes.
+// Only a contributes to the inferred lists of these four blocks.
 
 class N;
   int v;
@@ -45,5 +42,5 @@ module top;
   end
 endmodule
 
-// CHECK: 11 11 11 3 '{0, 2}
-// CHECK-NEXT: ran 3 4 3 2
+// CHECK: 9 0 0 1 '{0, 2}
+// CHECK-NEXT: ran 2 1 1 2

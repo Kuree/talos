@@ -1,8 +1,8 @@
 // RUN: talos %s -o %t
 // RUN: %t | FileCheck %s
+// RUN: talos --execution-tier=bytecode %s -o %t.bc && %t.bc | FileCheck %s
 
-// 9.4.2.2, 13.5.2. The fork passes a reference into a property of the
-// object selected by i. The parent must be able to name that queue too.
+// Passing a property by ref adds the array and index to the parent wait.
 class C;
   int q[$] = {0, 0};
 endclass
@@ -23,4 +23,5 @@ module top;
     $finish;
   end
 endmodule
-// CHECK: counts 1 1
+// CHECK-NOT: {{.}}
+// CHECK: counts 0 1

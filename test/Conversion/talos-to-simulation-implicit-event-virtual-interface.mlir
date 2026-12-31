@@ -1,23 +1,15 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// The implicit event list of an always @* adds the variables its statement
-// reads (IEEE 1800-2023 9.4.2.2). A member read through a virtual interface
-// reads the variable the handle selects, so the process waits on that
-// variable as well as on the handle, as always_comb does:
-//
+// The wait names w. Its body resolves v when it runs (9.4.2.2, 25.9).
 //   interface I; int v; endinterface
 //   module top; I i(); virtual I w = i; int y; always @* y = w.v + 1; endmodule
 
 // CHECK-LABEL: simulation.func private @unit_1(
 // CHECK-SAME: %[[W:arg1]]: !simulation.ref<!simulation.virtual_interface
-// CHECK: simulation.context.storage %arg0[0] : !simulation.ref<i32>
-// CHECK: ^bb1(%[[VB:.+]]: !simulation.ref<i32>):
-// CHECK: %[[SCOPE:.+]] = simulation.virtual_interface.scope
-// CHECK: %[[CHOSEN:.+]] = arith.cmpi eq, %[[SCOPE]]
-// CHECK: %[[NULL:.+]] = simulation.ref.null
-// CHECK: %[[SELECTED:.+]] = arith.select %[[CHOSEN]], %[[VB]], %[[NULL]]
-// CHECK: simulation.suspend.any %[[W]], %[[SELECTED]], %[[VB]] edges [0, 0]
+// CHECK-NOT: simulation.ref.null
+// CHECK: simulation.suspend.change %[[W]] to
 // CHECK-SAME: schedule.top_level_wildcard_wait
+// CHECK: simulation.virtual_interface.scope
 
 !int = !talos.integral<32, true, false, 31 : 0, int>
 !long = !talos.integral<64, true, false, 63 : 0, longint>

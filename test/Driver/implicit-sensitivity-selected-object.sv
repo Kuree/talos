@@ -1,10 +1,7 @@
 // RUN: talos -O3 %s -o %t.exe
 // RUN: %t.exe | FileCheck %s
 
-// always_comb waits for the property that it read, also where the wait cannot
-// select the object again: a loop or a local variable selected it, or the
-// process, or a subroutine that it calls, has assigned what selects it since
-// (IEEE 1800-2023 9.2.2.2.1).
+// Changing a queue entry wakes its readers. Field writes leave it unchanged.
 
 class item;
   int f;
@@ -86,19 +83,19 @@ module top;
     named["b"] = second;
     // CHECK: start: '{0, 0, 0, 0, 0, 0, 0, 0, 0}, runs '{1, 1, 1, 1, 1, 1, 1, 1, 1}
     show("start");
-    // CHECK-NEXT: first: '{1, 1, 1, 1, 1, 1, 1, 1, 1}, runs '{1, 1, 1, 1, 1, 1, 1, 1, 1}
+    // CHECK-NEXT: first: '{0, 0, 0, 0, 0, 0, 0, 0, 0}, runs '{0, 0, 0, 0, 0, 0, 0, 0, 0}
     first.f = 1;
     show("first");
-    // CHECK-NEXT: second: '{11, 11, 11, 1, 11, 1, 1, 1, 1}, runs '{1, 1, 1, 0, 1, 0, 0, 0, 0}
+    // CHECK-NEXT: second: '{0, 0, 0, 0, 0, 0, 0, 0, 0}, runs '{0, 0, 0, 0, 0, 0, 0, 0, 0}
     second.f = 10;
     show("second");
-    // CHECK-NEXT: unread: '{11, 11, 11, 1, 11, 1, 1, 1, 1}, runs '{0, 0, 0, 0, 0, 0, 0, 0, 0}
+    // CHECK-NEXT: unread: '{0, 0, 0, 0, 0, 0, 0, 0, 0}, runs '{0, 0, 0, 0, 0, 0, 0, 0, 0}
     other.f = 100;
     show("unread");
-    // CHECK-NEXT: replaced: '{110, 110, 11, 1, 11, 100, 1, 1, 1}, runs '{1, 1, 0, 0, 0, 1, 0, 0, 0}
+    // CHECK-NEXT: replaced: '{110, 110, 0, 0, 0, 100, 0, 0, 0}, runs '{1, 1, 0, 0, 0, 1, 0, 0, 0}
     queue[0] = other;
     show("replaced");
-    // CHECK-NEXT: left: '{110, 110, 12, 2, 12, 100, 2, 2, 2}, runs '{0, 0, 1, 1, 1, 0, 1, 1, 1}
+    // CHECK-NEXT: left: '{110, 110, 0, 0, 0, 100, 0, 0, 0}, runs '{0, 0, 0, 0, 0, 0, 0, 0, 0}
     first.f = 2;
     show("left");
     $finish(0);

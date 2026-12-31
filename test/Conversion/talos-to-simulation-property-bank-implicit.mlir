@@ -1,13 +1,13 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2023 9.2.2.2.1, 13.5.2. always_comb n = f(o.q[2]) watches the
-// property and the queue it selects, not the other 64 queues.
+// The function still receives the selected queue. No property wakes always_comb.
 // CHECK-LABEL: simulation.func private @unit_1(
-// CHECK: %[[Q:.*]] = simulation.aggregate.extract %{{.*}}[2]
 // CHECK: simulation.call @unit_0(
-// CHECK: %[[FIELD:.*]] = simulation.managed.watch field
-// CHECK-NEXT: %[[QUEUE:.*]] = simulation.managed.watch container_size %[[Q]]
-// CHECK-NEXT: simulation.suspend.any %arg1, %[[FIELD]], %[[QUEUE]] edges [0, 0, 0]
+// CHECK-NOT: simulation.managed.watch
+// CHECK-NOT: simulation.suspend
+// CHECK: simulation.return
+// CHECK-NOT: simulation.managed.watch
+// CHECK-NOT: simulation.suspend
 
 !int = !talos.integral<32, true, false, 31 : 0, int>
 !q = !talos.queue<!int, 0>

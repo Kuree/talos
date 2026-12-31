@@ -1,9 +1,7 @@
 // RUN: talos -O3 %s -o %t.exe
 // RUN: %t.exe | FileCheck %s
 
-// always @* waits on the elements of an object's containers also when its
-// statement copies, fills or iterates containers of its own or of another
-// type, none of which is the one that it reads (IEEE 1800-2023 9.4.2.2, 7.9).
+// Local container operations leave the named handle unchanged.
 
 typedef int table_type[int];
 typedef int numbers[$];
@@ -57,16 +55,16 @@ module top;
     // CHECK: '{11, 11, 11, 11, 11}
     show;
     object.tables[0][7] = 1;
-    // CHECK: '{21, 21, 21, 21, 21}
+    // CHECK: '{11, 11, 11, 11, 11}
     show;
     object.lists[0].push_back(3);
-    // CHECK: '{22, 22, 22, 22, 22}
+    // CHECK: '{11, 11, 11, 11, 11}
     show;
     object.tables.push_front('{1: 1, 2: 2, 3: 3});
-    // CHECK: '{32, 32, 32, 32, 32}
+    // CHECK: '{11, 11, 11, 11, 11}
     show;
     object.tables[0].delete(1);
-    // CHECK: '{22, 22, 22, 22, 22}
+    // CHECK: '{11, 11, 11, 11, 11}
     show;
     $finish(0);
   end

@@ -1,7 +1,7 @@
 // RUN: talos -O3 %s -o %t && %t | FileCheck %s
 // RUN: talos --execution-tier=bytecode %s -o %t.bc && %t.bc | FileCheck %s
 
-// A null interface selects no net (9.4.2.2, 25.9).
+// Rebinding the virtual variable wakes the process. Net writes do not.
 interface bus;
   bit b;
   wire n = b;
@@ -27,9 +27,8 @@ module top;
     $finish;
   end
 endmodule
+// CHECK-NOT: {{.}}
 // CHECK: at 1 value 0
-// CHECK-NEXT: at 3 value 1
 // CHECK-NEXT: at 4 value 1
-// CHECK-NEXT: at 6 value 0
-// CHECK-NEXT: at 7 value 0
+// CHECK-NEXT: at 7 value 1
 // CHECK-NEXT: done

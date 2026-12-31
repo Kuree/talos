@@ -22,14 +22,13 @@
 // CHECK-SAME: %[[I:[a-z0-9]+]]: !simulation.ref<i32>
 // CHECK-SAME: %[[D:[a-z0-9]+]]: !simulation.ref<i32>
 // CHECK-NOT: simulation.managed.watch
-// CHECK: simulation.suspend.any %[[P]], %[[I]], %[[D]] edges [0, 0, 0]
+// CHECK: simulation.suspend.any %[[I]], %[[D]] edges [0, 0]
 // CHECK-NOT: simulation.managed.watch
 // CHECK-LABEL: simulation.func private @unit_2(
 // CHECK-SAME: %[[P:[a-z0-9]+]]: !simulation.ref<!simulation.class_handle<
 // CHECK-SAME: %[[I:[a-z0-9]+]]: !simulation.ref<i32>
-// CHECK: %[[FIELD:.+]] = simulation.class.field_ref
-// CHECK: %[[A:.+]] = simulation.managed.watch field %[[FIELD]]
-// CHECK: simulation.suspend.any %[[P]], %[[A]], %[[I]] edges [0, 0, 0]
+// CHECK-NOT: simulation.managed.watch
+// CHECK: simulation.suspend.any %[[P]], %[[I]] edges [0, 0]
 
 !int = !talos.integral<32, true, false, 31 : 0, int>
 !c = !talos.class_handle<@s1.$root::@s2::@s3.C>

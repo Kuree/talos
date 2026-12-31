@@ -6,7 +6,6 @@
 #include "talos/Conversion/TalosToSimulation.h"
 #include "talos/Dialect/DPI/DPIDialect.h"
 #include "talos/Dialect/Talos/TalosOps.h"
-#include "llvm/ADT/StringSet.h"
 #include "llvm/Support/MathExtras.h"
 
 #include "mlir/IR/BuiltinOps.h"
@@ -39,8 +38,170 @@ void UnitOutlines::publish(sim::SimFuncOp anchor) {
     ops.splice(std::next(anchor->getIterator()), after->getOperations());
 }
 
+bool onlyTarget(Operation *op, bool includeActuals) {
+  while (auto *parent = op->getParentOp()) {
+    auto *outer = parent->getParentOp();
+    if (auto assign = dyn_cast<ir::SVAssignmentExpressionOp>(parent)) {
+      auto children = getChildren(assign);
+      size_t target = assign.getHasTimingControl() ? 1 : 0;
+      return children.size() > target && children[target] == op &&
+             (!includeActuals ||
+              !isa_and_nonnull<ir::SVCallExpressionOp>(outer)) &&
+             (!assign.getOperatorKind() ||
+              isa_and_nonnull<ir::SVExpressionStatementOp>(outer));
+    }
+    if (auto unary = dyn_cast<ir::SVUnaryExpressionOp>(parent)) {
+      using Kind = ir::SVUnaryOperator;
+      Kind kind = unary.getOperatorKind();
+      return isa_and_nonnull<ir::SVExpressionStatementOp>(outer) &&
+             (kind == Kind::Preincrement || kind == Kind::Postincrement ||
+              kind == Kind::Predecrement || kind == Kind::Postdecrement);
+    }
+    if (!isa<ir::SVConcatenationExpressionOp>(parent) &&
+        (!isa<ir::SVMemberAccessExpressionOp, ir::SVElementSelectExpressionOp,
+              ir::SVRangeSelectExpressionOp>(parent) ||
+         getChildren(parent).front() != op))
+      break;
+    op = parent;
+  }
+  return false;
+}
+
+namespace {
+using Design = UnitLoweringInputs::Design;
+
+static std::string readName(Operation *op) {
+  auto name = op->getAttrOfType<StringAttr>("referenced_path");
+  StringRef leaf = name ? name.getValue().rsplit('.').second : StringRef{};
+  if (leaf.empty() && name)
+    leaf = name.getValue();
+  if (leaf.contains("::"))
+    leaf = leaf.rsplit("::").second;
+  auto children = getChildren(op);
+  if (auto call = dyn_cast<ir::SVCallExpressionOp>(op)) {
+    StringRef args = call.getArgumentCount() ? "(...)" : "()";
+    std::string method = (call.getCalleeName() + args).str();
+    if (call.getHasThisClass() && !children.empty())
+      return readName(children.front()) + "." + method;
+    return method;
+  }
+  if (isa<ir::SVElementSelectExpressionOp>(op) && children.size() == 2)
+    return readName(children[0]) + "[" + readName(children[1]) + "]";
+  if (isa<ir::SVMemberAccessExpressionOp>(op) && !children.empty()) {
+    if (auto member = op->getAttrOfType<StringAttr>("member_name"))
+      leaf = member.getValue();
+    std::string base = readName(children.front());
+    if (auto block = op->getAttrOfType<StringAttr>("virtual_interface_clocking_block"))
+      base += "." + block.getValue().str();
+    return base + "." + leaf.str();
+  }
+  if (isa<ir::SVConversionExpressionOp>(op) && children.size() == 1)
+    return readName(children.front());
+  if (auto spelling = getConstantSpelling(op))
+    return spelling->str();
+  return leaf.empty() ? "..." : leaf.str();
+}
+
+static bool omittedRead(Operation *op) {
+  if (isa<ir::SVNamedValueExpressionOp, ir::SVHierarchicalValueExpressionOp>(
+          op)) {
+    auto type = op->getAttrOfType<TypeAttr>("semantic_type");
+    return type && isa<ir::ChandleType>(type.getValue()) && !onlyTarget(op);
+  }
+  auto call = dyn_cast<ir::SVCallExpressionOp>(op);
+  if (call ? (!call.getHasThisClass() ||
+              sim::has<sim::metadata::StaticClassReceiver>(op))
+           : (!isa<ir::SVMemberAccessExpressionOp>(op) ||
+              sim::has<sim::metadata::StaticClassProperty>(op)))
+    return false;
+  auto children = getChildren(op);
+  if (children.empty())
+    return false;
+  Operation *base = children.front();
+  auto type = base->getAttrOfType<TypeAttr>("semantic_type");
+  if (!type || (!isa<ir::VirtualInterfaceType>(type.getValue()) &&
+                !isClassReceiver(base)))
+    return false;
+  if (auto name = dyn_cast<ir::SVNamedValueExpressionOp>(base))
+    if (name.getReferencedPath().ends_with(".this") ||
+        name.getReferencedPath().ends_with("::this"))
+      return false;
+  return !onlyTarget(op);
+}
+
+// Follow ordinary functions in source order for always_comb and always_latch.
+// Keep the source location and spelling, since the workers lower the functions
+// independently. A task and an @* contribute only their arguments (9.2.2.2.1,
+// 9.4.2.2).
+static void collectOmissions(Design &design) {
+  llvm::DenseSet<Location> warned;
+  auto check = [&](Operation *control, Operation *body, bool follow) {
+    llvm::SmallPtrSet<Operation *, 8> visited;
+    auto first = [&](auto &&self, Operation *op) -> Operation * {
+      if (op->getName().getStringRef().starts_with("talos.sv.timing.") ||
+          sim::has<sim::metadata::RandomConstraintBlock>(op) ||
+          isConstantSizeQueryCall(op))
+        return nullptr;
+      if (omittedRead(op))
+        return op;
+      auto children = getChildren(op);
+      for (auto [i, child] : llvm::enumerate(children)) {
+        if ((i && isa<ir::SVImmediateAssertionStatementOp>(op)) ||
+            (!i && isa<ir::SVWaitStatementOp>(op)))
+          continue;
+        if (Operation *read = self(self, child))
+          return read;
+      }
+      if (follow && isa<ir::SVCallExpressionOp>(op) &&
+          !sim::has<sim::metadata::ClassInstance>(op) &&
+          !sim::has<sim::metadata::IsTask>(op)) {
+        auto callee = sim::get<sim::metadata::Callee>(op);
+        if (auto *signature = callee ? design.getCallable(callee) : nullptr) {
+          auto function = design.functions[signature->ordinal];
+          if (visited.insert(function).second)
+            return self(self, function);
+        }
+      }
+      return nullptr;
+    };
+    if (Operation *read = first(first, body))
+      if (warned.insert(getSemanticLocation(control)).second)
+        design.omittedReads.try_emplace(
+            control,
+            Design::OmittedRead{getSemanticLocation(read), readName(read)});
+  };
+  for (sim::SimFuncOp fn : design.functions) {
+    if (fn.getEntryKind() == sim::EntryKind::AlwaysComb ||
+        fn.getEntryKind() == sim::EntryKind::AlwaysLatch)
+      check(fn, fn, true);
+    else
+      fn.walk([&](ir::SVImplicitEventControlOp control) {
+        if (auto *body = control->getNextNode())
+          check(control, body, false);
+      });
+  }
+}
+} // namespace
+
+void UnitLoweringInputs::Design::warnOmittedRead(Operation *control,
+                                                 StringRef kind,
+                                                 bool empty) const {
+  auto found = omittedReads.find(control);
+  if (found == omittedReads.end())
+    return;
+  auto warning = emitWarning(found->second.location);
+  if (!empty)
+    warning << kind << " does";
+  else if (kind == "@*")
+    warning << "this block never runs, because it does";
+  else
+    warning << "this " << kind << " runs only once, because it does";
+  warning << " not react to changes of '" << found->second.name << "'";
+}
+
 UnitLoweringInputs::Design::Design(sim::SimDesignOp design)
     : displayPaths(design) {
+  bool handles = false;
   auto addInterfaceMember = [this](Operation &op) {
     Operation *copy = op.clone();
     declarations.push_back(copy);
@@ -64,6 +225,9 @@ UnitLoweringInputs::Design::Design(sim::SimDesignOp design)
                                            "dpi_precision_femtoseconds")});
     } else if (auto storage = dyn_cast<sim::SimStorageDeclOp>(op)) {
       storageTypes.try_emplace(storage.getId(), storage.getType());
+      handles |=
+          isa<sim::MailboxType, sim::SemaphoreType, sim::ProcessType,
+              sim::ChandleType, sim::VirtualInterfaceType>(storage.getType());
       if (sim::has<sim::metadata::VirtualInterfaceMember>(storage)) {
         addInterfaceMember(op);
         interfaceStorage.insert(storage.getId());
@@ -94,6 +258,7 @@ UnitLoweringInputs::Design::Design(sim::SimDesignOp design)
                    sim::SimClassMethodDeclOp, sim::SimCovergroupDeclOp,
                    sim::SimRandomConstraintTemplateOp, sim::SimVPICallDeclOp,
                    sim::SimVPILocalDeclOp>(op)) {
+      handles |= isa<sim::SimClassDeclOp>(op);
       Operation *copy = op.clone();
       declarations.push_back(copy);
       symbols.try_emplace(SymbolTable::getSymbolName(copy), copy);
@@ -101,6 +266,8 @@ UnitLoweringInputs::Design::Design(sim::SimDesignOp design)
         fields.push_back(field);
     }
   }
+  if (handles || !interfaceMembers.empty() || !fields.empty())
+    collectOmissions(*this);
   outputs.resize(functions.size());
 }
 
@@ -152,134 +319,27 @@ UnitLoweringInputs::getVPIStatement(sim::SimDesignOp design,
   return found == owner->second.end() ? nullptr : &found->second;
 }
 
-// A selector call at an implicit wait must be total even when its source
-// expression would have been skipped (9.4.2.2). Admit only functions of
-// value arguments with private storage, no dereference, no loops and no
-// observable operations. In particular a qualified if can issue a report.
-static bool
-safeSelectorFunction(sim::SimFuncOp function,
-                     function_ref<bool(FlatSymbolRefAttr)> safeCall) {
-  if (function.getEntryKind() != sim::EntryKind::Function ||
-      function.getBody().empty() ||
-      function.getFunctionType().getNumResults() != 1 ||
-      sim::has<sim::metadata::ThisArgument>(function))
-    return false;
-  for (Type type : function.getArgumentTypes())
-    if (!isa<sim::ContextType, sim::ClassHandleType, sim::VirtualInterfaceType>(
-            type) &&
-        !sim::getPackedScalarType(type))
-      return false;
-  auto bindings = sim::get<sim::metadata::Bindings>(function);
-  if (!bindings)
-    return false;
-  llvm::StringSet<> locals;
-  for (Attribute attr : bindings) {
-    if (auto arg = dyn_cast<sim::ArgumentBindingAttr>(attr)) {
-      if (arg.getCopyOut() ||
-          arg.getKind() != sim::UnitArgumentKind::FormalLocal)
-        return false;
-      locals.insert(arg.getPath().getValue());
-    } else if (auto local = dyn_cast<sim::LocalBindingAttr>(attr)) {
-      locals.insert(local.getPath().getValue());
-    } else {
-      // A descriptor can back even a formal of a static function.
-      return false;
-    }
-  }
-  auto safe = [&](Operation *op) {
-    if (auto call = dyn_cast<ir::SVCallExpressionOp>(op)) {
-      auto callee = sim::get<sim::metadata::Callee>(op);
-      return !call.getIsSystemCall() && !call.getHasThisClass() &&
-             !call.getHasOutputArguments() && callee && safeCall(callee);
-    }
-    if (auto named = dyn_cast<ir::SVNamedValueExpressionOp>(op))
-      return locals.contains(named.getReferencedPath()) &&
-             !sim::has<sim::metadata::ClassField>(op);
-    if (auto block = dyn_cast<ir::SVBlockStatementOp>(op))
-      return block.getBlockKind() == ir::SVStatementBlockKind::Sequential;
-    if (auto decl = dyn_cast<ir::SVVariableDeclStatementOp>(op))
-      return locals.contains(decl.getReferencedPath());
-    if (auto branch = dyn_cast<ir::SVConditionalStatementOp>(op))
-      return branch.getCheckKind() == ir::SVUniquePriorityCheck::None;
-    if (auto assign = dyn_cast<ir::SVAssignmentExpressionOp>(op)) {
-      auto children = getChildren(assign);
-      return assign.getAssignmentKind() == ir::SVAssignmentKind::Blocking &&
-             !children.empty() &&
-             isa<ir::SVNamedValueExpressionOp>(children[0]);
-    }
-    if (auto unary = dyn_cast<ir::SVUnaryExpressionOp>(op))
-      return !isIncrementOrDecrement(unary.getOperatorKind());
-    if (auto select = dyn_cast<ir::SVElementSelectExpressionOp>(op)) {
-      auto children = getChildren(select);
-      if (children.empty())
-        return false;
-      auto type = queryNormalizedSemanticType(children.front());
-      return succeeded(type) && sim::getPackedWidth(*type).has_value();
-    }
-    return isa<sim::SimReturnOp, UnrealizedConversionCastOp,
-               ir::SVStatementListOp, ir::SVReturnStatementOp,
-               ir::SVExpressionStatementOp, ir::SVIntegerLiteralOp,
-               ir::SVUnbasedUnsizedIntegerLiteralOp, ir::SVNullLiteralOp,
-               ir::SVBinaryExpressionOp, ir::SVConversionExpressionOp,
-               ir::SVConditionalExpressionOp, ir::SVConcatenationExpressionOp,
-               ir::SVRangeSelectExpressionOp>(op);
-  };
-  return !function.getBody()
-              .walk([&](Operation *op) {
-                return safe(op) ? WalkResult::advance()
-                                : WalkResult::interrupt();
-              })
-              .wasInterrupted();
-}
-
-// A subroutine that only copies class handles among named variables can
-// select any of their incoming values. Keep the sources of all the copies,
-// including copies in different branches of a fork (8.4, 9.3.2, 9.4.2.2).
-static ArrayAttr handleCopySources(sim::SimFuncOp function) {
-  if (function.getNumArguments() != 1 || function.getBody().empty())
-    return {};
-  auto bindings = sim::get<sim::metadata::Bindings>(function);
-  if (!bindings)
-    return {};
-  llvm::SmallVector<Attribute> sources;
-  auto check = [&](Operation *op) {
-    if (isa<ir::SVStatementListOp, ir::SVBlockStatementOp,
-            ir::SVExpressionStatementOp, ir::SVNamedValueExpressionOp,
-            sim::SimReturnOp>(op))
-      return WalkResult::advance();
-    auto assign = dyn_cast<ir::SVAssignmentExpressionOp>(op);
-    if (!assign || assign.getAssignmentKind() != ir::SVAssignmentKind::Blocking)
-      return WalkResult::interrupt();
-    auto children = getChildren(op);
-    if (children.size() != 2 || !isa<ir::SVNamedValueExpressionOp>(children[0]))
-      return WalkResult::interrupt();
-    auto from = dyn_cast<ir::SVNamedValueExpressionOp>(children[1]);
-    if (!from)
-      return WalkResult::interrupt();
-    for (Attribute attr : bindings) {
-      auto binding = dyn_cast<sim::DescriptorBindingAttr>(attr);
-      if (!binding || binding.getPath().getValue() != from.getReferencedPath())
-        continue;
-      auto ref = dyn_cast<sim::RefType>(binding.getType());
-      if (!ref || !isa<sim::ClassHandleType>(ref.getElementType()))
-        return WalkResult::interrupt();
-      if (!llvm::is_contained(sources, attr))
-        sources.push_back(attr);
-      return WalkResult::advance();
-    }
-    return WalkResult::interrupt();
-  };
-  if (function.getBody().walk(check).wasInterrupted() || sources.empty())
-    return {};
-  return ArrayAttr::get(function.getContext(), sources);
-}
-
 UnitLoweringInputs::UnitLoweringInputs(Operation *module)
     : semanticTypes(module), powerIntent(hasPowerIntent(module)),
       lockedSymbols(symbols) {
   ScopedSemanticTypeIndex semanticTypeScope(semanticTypes);
   symbols.getSymbolTable(module);
   module->walk<WalkOrder::PreOrder>([&](Operation *operation) {
+    // A constant element observer stays attached to the variable across
+    // whole-array writes, including a write that leaves its element equal.
+    if (auto fn = dyn_cast<sim::SimFuncOp>(operation);
+        fn && (fn.getEntryKind() == sim::EntryKind::AlwaysComb ||
+               fn.getEntryKind() == sim::EntryKind::AlwaysLatch))
+      for (auto arg : fn.getArguments()) {
+        auto ref = dyn_cast<sim::RefType>(arg.getType());
+        if (!ref || !sim::getContainerElement(ref.getElementType()))
+          continue;
+        hasImplicitEvent = true;
+        if (auto id = sim::getCapturedDescriptor(fn, arg.getArgNumber()))
+          implicitEventStorage.insert(*id);
+        else
+          waitsThroughArgument = true;
+      }
     // A wait can refer to any storage captured by its enclosing unit.
     // A ref argument may name a part of any variable (13.5.2).
     if (isa<ir::SVImplicitEventControlOp>(operation)) {
@@ -373,34 +433,6 @@ UnitLoweringInputs::UnitLoweringInputs(Operation *module)
     }
     return WalkResult::advance();
   });
-  if (!hasImplicitEvent)
-    return;
-  for (auto &entry : designs) {
-    Design &design = *entry.second;
-    // A recursive call encounters its own unproved entry and stays out.
-    llvm::DenseSet<StringAttr> checked;
-    auto prove = [&](auto &&self, StringAttr name) -> bool {
-      auto it = design.callables.find(name);
-      if (it == design.callables.end())
-        return false;
-      Callable &callable = it->second;
-      if (checked.insert(name).second)
-        callable.safeSelector = safeSelectorFunction(
-            design.functions[callable.ordinal], [&](FlatSymbolRefAttr callee) {
-              return self(self, callee.getAttr());
-            });
-      return callable.safeSelector;
-    };
-    for (sim::SimFuncOp fn : design.functions) {
-      if (fn.getEntryKind() == sim::EntryKind::Function)
-        prove(prove, fn.getSymNameAttr());
-      if (!design.fields.empty() &&
-          (fn.getEntryKind() == sim::EntryKind::Task ||
-           fn.getEntryKind() == sim::EntryKind::Function))
-        design.callables.find(fn.getSymNameAttr())->second.handleSources =
-            handleCopySources(fn);
-    }
-  }
 }
 
 const UnitLoweringInputs::AggregateMembers *

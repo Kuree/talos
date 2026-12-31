@@ -1,8 +1,7 @@
 // RUN: talos -O3 %s -o %t && %t | FileCheck %s
 // RUN: talos --execution-tier=bytecode %s -o %t.bc && %t.bc | FileCheck %s
 
-// The method writes the property through another handle. The immediate
-// assertion reads it through an array element (9.4.2.2, 8.4).
+// The method cannot run on a write to the selected interface signal.
 interface bus;
   int x;
 endinterface
@@ -33,5 +32,5 @@ module top;
     $finish;
   end
 endmodule
-// CHECK: selected 9
-// CHECK-NEXT: done
+// CHECK-NOT: {{.}}
+// CHECK: done

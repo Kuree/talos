@@ -542,21 +542,21 @@ static bool selectsThroughHandle(Operation *reference) {
   return false;
 }
 
-/// Whether `reference` only selects the object that holds the array that a
-/// built-in method changes, as p in p[0].q.delete(). What a pop returns depends
-/// on the object. A virtual interface that selects the handle is a separate
-/// read, outside the receiver's storage (IEEE 1800-2023 9.2.2.2.1, 25.9).
-static bool selectsChangedObject(Operation *reference) {
-  Operation *target = reference;
-  while (isa_and_nonnull<semantic::SVMemberAccessExpressionOp,
-                         semantic::SVElementSelectExpressionOp>(
-             target->getParentOp()) &&
-         getChildren(target->getParentOp()).front() == target)
-    target = target->getParentOp();
-  Operation *method = target->getParentOp();
-  return method && getMutatedReceiver(method) == target &&
-         !returnsElement(cast<semantic::SVCallExpressionOp>(method)) &&
-         selectsThroughHandle(reference) && isStorageBaseUse(target, reference);
+/// Follow only the base of a select. Indices in h[i].x are independent reads.
+static bool namesClassReceiver(Operation *reference) {
+  for (Operation *base = reference;; base = base->getParentOp()) {
+    if (auto type = base->getAttrOfType<TypeAttr>("semantic_type"))
+      if (isa<semantic::VirtualInterfaceType>(type.getValue()))
+        return false;
+    if (isClassReceiver(base))
+      return true;
+    Operation *parent = base->getParentOp();
+    if (!isa_and_nonnull<semantic::SVMemberAccessExpressionOp,
+                         semantic::SVElementSelectExpressionOp,
+                         semantic::SVRangeSelectExpressionOp>(parent) ||
+        getChildren(parent).front() != base)
+      return false;
+  }
 }
 
 static bool copiesOut(Operation *formal) {
@@ -1343,7 +1343,6 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
   // The result of getSelectedOperands() for each select, by operand.
   llvm::DenseMap<Operation *, llvm::DenseMap<Operation *, SelectedOperand>>
       selectedOperands;
-  llvm::DenseSet<Operation *> implicitEvents;
   const bool hasImplicitProcess =
       llvm::any_of(analysisUnits.units, [](const PreparedUnit &unit) {
         return unit.entryKind == sim::EntryKind::AlwaysComb ||
@@ -1412,6 +1411,19 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
            select && select != source && !getChildren(select).empty() &&
            getChildren(select).front() == value;
            value = select, select = select->getParentOp()) {
+        // A variable-size array has no fixed layout. For a constant
+        // integral subscript, describe its single element by index (11.5.3).
+        if (value == reader &&
+            isa<semantic::SVElementSelectExpressionOp>(select)) {
+          auto type = value->getAttrOfType<TypeAttr>("semantic_type");
+          if (type && isa<semantic::QueueType, semantic::DynArrayType,
+                          semantic::AssocArrayType>(type.getValue())) {
+            if (auto index = getConstantIndex(getChildren(select)[1]);
+                index && index->isSignedIntN(64))
+              window = {static_cast<uint64_t>(index->getSExtValue()), 1};
+            break;
+          }
+        }
         auto selected =
             getStaticSelectWindow(select, getConstantIndex, &window.toBits);
         if (!selected)
@@ -1658,8 +1670,6 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
           .first->second;
     };
     std::function<void(Operation *)> collectBinding = [&](Operation *nested) {
-      if (isa<semantic::SVImplicitEventControlOp>(nested))
-        implicitEvents.insert(unit.source);
       if (isa<semantic::SVEventTriggerStatementOp>(nested))
         result.mayPublishSchedulerState.insert(unit.source);
       if (auto path = sim::get<sim::metadata::InterconnectLeafPath>(nested)) {
@@ -1857,7 +1867,7 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
         }
         if (!isa<semantic::SVVariableDeclStatementOp>(nested) &&
             !isWriteOnly(nested)) {
-          if (selectsChangedObject(nested))
+          if (keepsWindows && namesClassReceiver(nested))
             recordPathRead(nested, path, /*selectsTarget=*/true);
           else
             recordRead(nested, path);
@@ -2088,10 +2098,29 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       // Fixed-size $bits and constant-folded array queries do not evaluate
       // their operands (IEEE 1800-2023 20.6.2, 20.7).
       unit.source->walk<WalkOrder::PreOrder>([&](Operation *nested) {
-        if ((unit.entryKind == sim::EntryKind::Observer &&
-             sim::has<sim::metadata::ClockingIndex>(nested)) ||
-            isConstantSizeQueryCall(nested))
+        if (unit.entryKind == sim::EntryKind::Observer &&
+            sim::has<sim::metadata::ClockingIndex>(nested))
           return WalkResult::skip();
+        if (isConstantSizeQueryCall(nested)) {
+          // Even unevaluated arguments contribute their names to @*
+          // (9.4.2.2). Only collect the names, never execute the query.
+          for (Operation *parent = nested->getParentOp(); parent;
+               parent = parent->getParentOp()) {
+            if (isa<semantic::SVTimedStatementOp>(parent) &&
+                isa<semantic::SVImplicitEventControlOp>(
+                    getChildren(parent).front())) {
+              nested->walk([&](Operation *arg) {
+                if (isa<semantic::SVNamedValueExpressionOp,
+                        semantic::SVHierarchicalValueExpressionOp>(arg))
+                  collectBinding(arg);
+              });
+              break;
+            }
+            if (parent == unit.source)
+              break;
+          }
+          return WalkResult::skip();
+        }
         collectBinding(nested);
         return WalkResult::advance();
       });
@@ -2324,9 +2353,6 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
   llvm::DenseMap<Operation *,
                  SmallVector<SmallVector<SmallVector<Operation *>>>>
       randomizeHooks;
-  // The properties a unit may write itself. A property can select another
-  // variable in an implicit sensitivity list (9.2.2.2.1, 9.4.2.2).
-  llvm::DenseMap<Operation *, SmallVector<Operation *>> writtenProperties;
   // Whether a call may write the storage that its argument names.
   auto writesActual = [&](semantic::SVCallExpressionOp call) {
     if (hasWritableReference(
@@ -2343,6 +2369,9 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
   // The calls that a unit makes only to solve the constraints of a class, to
   // sample a covergroup or in the action of an immediate assertion.
   llvm::DenseSet<std::pair<Operation *, Operation *>> objectCalls;
+  // A function called both through a virtual handle and by hierarchy still
+  // contributes its instance signals through the hierarchical call (25.9).
+  llvm::DenseMap<std::pair<Operation *, Operation *>, StringRef> virtualOnly;
   // The constructed covergroups, the subroutines that their expressions call,
   // as super.f() or not, each with one of the calls, the objects that they
   // construct, and a call of theirs that runs foreign code.
@@ -2378,7 +2407,12 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       }
       SmallVector<const PreparedVirtualInterfaceCallee *> candidates =
           analysisUnits.resolveVirtualInterfaceCallees(call);
+      if (target && candidates.empty() && getInterfaceMemberOwner(target))
+        virtualOnly[{caller, target}] = {};
       for (const PreparedVirtualInterfaceCallee *candidate : candidates) {
+        if (auto owner = getInterfaceMemberOwner(candidate->dispatchSource))
+          virtualOnly.try_emplace({caller, candidate->source},
+                                  getHierarchyName(owner));
         if (addTarget(candidate->source))
           callEdges[caller].push_back(candidate->source);
         if (candidates.size() > 1)
@@ -2502,22 +2536,6 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
         }
       });
     });
-    if (hasImplicitProcess || (!implicitEvents.empty() &&
-                               isa<semantic::SVSubroutineSymbolOp>(unit.source)))
-      walkExecutedCode(unit, [&](Operation *expression) {
-        if (!isa<semantic::SVNamedValueExpressionOp,
-                 semantic::SVMemberAccessExpressionOp>(expression))
-          return;
-        auto reference =
-            expression->getAttrOfType<SymbolRefAttr>("referenced_symbol");
-        auto property = dyn_cast_or_null<semantic::SVClassPropertySymbolOp>(
-            reference ? semanticSymbols.lookup(reference.getLeafReference())
-                      : nullptr);
-        if (property &&
-            property.getLifetime() != semantic::SVVariableLifetime::Static &&
-            mayWriteProperty(expression, writesActual))
-          writtenProperties[unit.source].push_back(property);
-      });
   }
   // A member reached through a virtual interface handle is the member of
   // whichever instance the handle selects (IEEE 1800-2023 25.9). A caller of
@@ -2565,7 +2583,7 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
               *key);
       }
       if (!isWriteOnly(access))
-        recordMemberRead(*key, selectsChangedObject(access));
+        recordMemberRead(*key);
       else if (selectsThroughHandle(access))
         recordMemberRead(*key, /*selectsTarget=*/true);
     });
@@ -3403,9 +3421,12 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
           changed = true;
         }
       }
-      auto addPaths = [&](const PathSet &from, PathSet &to, size_t &cursor) {
+      auto addPaths = [&](const PathSet &from, PathSet &to, size_t &cursor,
+                          StringRef instance = {}) {
         for (; cursor < from.ordered.size(); ++cursor) {
           unsigned path = from.ordered[cursor];
+          if (isInstancePath(pathNames[path], instance))
+            continue;
           if (to.members.insert(path).second) {
             to.ordered.push_back(path);
             changed = true;
@@ -3471,7 +3492,8 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       if ((!method || !isInstanceMethod(method)) &&
           !objectCalls.contains({destination, source})) {
         addPaths(procedureReadPaths[source], procedureReadPaths[destination],
-                 dependency.procedureReadCursor);
+                 dependency.procedureReadCursor,
+                 virtualOnly.lookup({destination, source}));
         addPaths(virtualProcedureReadPaths[source],
                  virtualProcedureReadPaths[destination],
                  dependency.virtualProcedureReadCursor);
@@ -3702,26 +3724,6 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
         for (Operation *method : getCallees(caller, target))
           implicitlySensitive.insert(method);
       }
-  }
-  for (const PreparedUnit &unit : analysisUnits.units) {
-    if (unit.entryKind != sim::EntryKind::AlwaysComb &&
-        unit.entryKind != sim::EntryKind::AlwaysLatch &&
-        !implicitEvents.contains(unit.source))
-      continue;
-    llvm::SetVector<Operation *> callees;
-    auto addCallees = [&](Operation *caller) {
-      if (auto targets = callEdges.find(caller); targets != callEdges.end())
-        for (Operation *target : targets->second)
-          callees.insert_range(getCallees(caller, target));
-    };
-    addCallees(unit.source);
-    for (unsigned index = 0; index < callees.size(); ++index)
-      addCallees(callees[index]);
-    for (Operation *callee : callees)
-      if (auto written = writtenProperties.find(callee);
-          written != writtenProperties.end())
-        result.calleeWrittenProperties[unit.source].insert_range(
-            written->second);
   }
   // The paths that each of these units writes whole, whatever implementation
   // of a method runs in it.

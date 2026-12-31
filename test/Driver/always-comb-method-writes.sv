@@ -2,9 +2,7 @@
 // RUN: talos --execution-tier=native -O3 %s -o %t/native
 // RUN: %t/native | FileCheck %s
 
-// What a method, a constructor or a randomize callback writes is no input of
-// the always_comb that runs it (IEEE 1800-2023 9.2.2.2.1), but another part of
-// the variable, and the same member of another interface instance, stay inputs.
+// Keep unrelated variable parts while omitting reads through v.
 interface bus;
   logic [7:0] x = 0, y = 0;
   function void set(int value); y = value; endfunction
@@ -110,7 +108,7 @@ module top;
     #1 $display("%0d %0d %0d %0d %0d", a, b, c, d, runs);
     i1.x = 3;
     part[7:4] = 2;
-    // CHECK-NEXT: 4 3 2 2 2
+    // CHECK-NEXT: 1 3 2 2 2
     #1 $display("%0d %0d %0d %0d %0d", a, b, c, d, runs);
     // CHECK-NEXT: 2 2 22
     $display("%0d %0d %h", e, deferred, later);

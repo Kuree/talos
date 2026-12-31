@@ -1,8 +1,8 @@
 // RUN: talos %s -o %t
 // RUN: %t | FileCheck %s
+// RUN: talos --execution-tier=bytecode %s -o %t.bc && %t.bc | FileCheck %s
 
-// 9.4.2.2, 25.9. The ref actual names one instance of t. The store
-// to count cannot change which interface the other property names.
+// A virtual variable inside an object lies beyond the named handle.
 interface bus;
   int t;
 endinterface
@@ -30,4 +30,5 @@ module top;
     $finish;
   end
 endmodule
-// CHECK: calls 3 result 8
+// CHECK-NOT: {{.}}
+// CHECK: calls 0 result 7

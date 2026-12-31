@@ -31,10 +31,12 @@
 // CHECK: simulation.task.call @unit_3(%arg0, [[FORMAL]], {{.*}} to [[CONT]]
 // CHECK: virtual interface task call used a null or invalid handle.
 // CHECK-NOT: talos.sv.
-// Every possible instance capture read by a dynamically selected function is
-// conservatively included in always_comb sensitivity; a task body adds none
-// (IEEE 1800-2023 9.2.2.2.1).
-// SENS: simulation.suspend.any {{.*}} edges [0, 0]
+// The process assigns vif itself. The call still dispatches to both instances.
+// SENS-LABEL: simulation.func private @unit_4(
+// SENS: simulation.virtual_interface.scope
+// SENS-NOT: simulation.suspend
+// SENS: simulation.return
+// SENS-NOT: simulation.suspend
 // MODPORT: virtual-interface method is not imported by the selected modport
 
 interface bus_if;

@@ -977,6 +977,51 @@ UnitLowering::lowerQualifiedConditional(semantic::SVConditionalStatementOp op) {
   return success();
 }
 
+// Elaboration may discard a branch whose expressions have no executable
+// representation. Read names before dropping it, without evaluating indices,
+// dereferencing handles or calling functions (9.4.2.2, 9.2.2.2.1).
+void UnitLowering::recordUnevaluatedReads(Operation *root) {
+  bool star = observesImplicitEvent();
+  root->walk<WalkOrder::PreOrder>([&](Operation *op) {
+    if (op->getName().getStringRef().starts_with("talos.sv.timing.") ||
+        (!star && isConstantSizeQueryCall(op)))
+      return WalkResult::skip();
+    if (!isa<semantic::SVNamedValueExpressionOp,
+             semantic::SVHierarchicalValueExpressionOp>(op))
+      return WalkResult::advance();
+    auto path = op->getAttrOfType<StringAttr>("referenced_path");
+    Value ref = path ? values.lookup(path.getValue()) : Value{};
+    if (!ref)
+      return WalkResult::advance();
+    Operation *base = op;
+    while (true) {
+      if (!star && isClassReceiver(base))
+        return WalkResult::advance();
+      Operation *parent = base->getParentOp();
+      if (!isa_and_nonnull<semantic::SVMemberAccessExpressionOp,
+                           semantic::SVElementSelectExpressionOp,
+                           semantic::SVRangeSelectExpressionOp>(parent) ||
+          getChildren(parent).front() != base)
+        break;
+      base = parent;
+    }
+    for (Operation *child = base; child != root; child = child->getParentOp()) {
+      Operation *parent = child->getParentOp();
+      if ((isa<semantic::SVWaitStatementOp>(parent) &&
+           getChildren(parent).front() == child) ||
+          (!star && isa<semantic::SVImmediateAssertionStatementOp>(parent) &&
+           getChildren(parent).front() != child))
+        return WalkResult::advance();
+    }
+    if (onlyTarget(base, star))
+      return WalkResult::advance();
+    if (!star && recordStaticReadWindow(base))
+      return WalkResult::advance();
+    recordSensitivity(ref);
+    return WalkResult::advance();
+  });
+}
+
 LogicalResult
 UnitLowering::lowerConditional(semantic::SVConditionalStatementOp op) {
   if (op.getCheckKind() != semantic::SVUniquePriorityCheck::None)
@@ -1022,6 +1067,8 @@ UnitLowering::lowerConditional(semantic::SVConditionalStatementOp op) {
         if (failed(parsed))
           return failure();
         bool selected = !(parsed->value & ~parsed->unknown).isZero();
+        if (infersProceduralSensitivity() && (!selected || op.getHasElse()))
+          recordUnevaluatedReads(statements[selected ? 1 : 0]);
         if (selected)
           return lowerStatement(statements.front());
         if (op.getHasElse())

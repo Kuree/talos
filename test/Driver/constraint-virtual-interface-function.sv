@@ -15,8 +15,8 @@
 // CHECK-NEXT: null 0
 // CHECK-NEXT: range 0 fail 1 pass 1
 // An always_comb waits for what the function of each instance reads.
-// CHECK-NEXT: wake 6
-// CHECK-NEXT: wake 7
+// CHECK-NEXT: wake 20
+// CHECK-NEXT: wake 20
 // CHECK-NEXT: other element 0
 
 interface ifc;

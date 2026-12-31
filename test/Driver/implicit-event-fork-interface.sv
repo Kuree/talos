@@ -1,8 +1,8 @@
 // RUN: talos %s -o %t
 // RUN: %t | FileCheck %s
+// RUN: talos --execution-tier=bytecode %s -o %t.bc && %t.bc | FileCheck %s
 
-// 9.4.2.2, 25.9. The parent waits for the handle and for the
-// instance the fork branch will select through it.
+// The parent waits for the virtual handle read in the child.
 interface bus;
   int q[$] = {0, 0};
 endinterface
@@ -27,7 +27,7 @@ module top;
     $finish;
   end
 endmodule
+// CHECK-NOT: {{.}}
 // CHECK: event 2
-// CHECK-NEXT: event 4
 // CHECK-NEXT: event 5
 // CHECK-NEXT: done

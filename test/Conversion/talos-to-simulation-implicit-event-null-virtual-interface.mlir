@@ -10,12 +10,9 @@
 // CHECK-LABEL: simulation.func private @unit_0(
 // CHECK-SAME: %[[V:[a-z0-9]+]]: !simulation.ref<!simulation.virtual_interface<
 // CHECK-NOT: simulation.managed.watch container_size
-// CHECK: %[[HANDLE:.+]] = simulation.ref.load %[[V]]
-// CHECK: %[[SCOPE:.+]] = simulation.virtual_interface.scope %[[HANDLE]]
-// CHECK: %[[CHOSEN:.+]] = arith.cmpi eq, %[[SCOPE]]
-// CHECK: %[[NULL:.+]] = simulation.ref.null
-// CHECK: %[[SELECTED:.+]] = arith.select %[[CHOSEN]], %{{.+}}, %[[NULL]]
-// CHECK: simulation.suspend.any %[[V]], %[[SELECTED]], {{.*}} edges [0, 0]
+// CHECK-NOT: simulation.virtual_interface.scope
+// CHECK: simulation.suspend.change %[[V]] to
+// CHECK: simulation.ref.load %[[V]]
 
 !int = !talos.integral<32, true, false, 31 : 0, int>
 module {

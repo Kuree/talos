@@ -1062,7 +1062,7 @@ static const llvm::StringMap<discardable::PayloadCheck> &declarations() {
       metadata::UserNetRawDrive, metadata::AggregateMemberInitializers,
       metadata::AutomaticReferenceCapture, metadata::Bindings, metadata::Callee,
       metadata::CalleeCaptures, metadata::CalleeMethodReads,
-      metadata::CalleeWrittenFields, metadata::CalleeReadWindows,
+      metadata::CalleeReadWindows,
       metadata::CalleeContainerReadCaptures, metadata::CalleeFormals,
       metadata::CalleeNonblockingWrittenCaptures,
       metadata::CalleePartWrittenCaptures, metadata::CalleeReadCaptures,

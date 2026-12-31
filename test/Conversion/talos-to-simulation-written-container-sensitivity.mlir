@@ -3,7 +3,7 @@
 // IEEE 1800-2023 9.2.2.2.1(b): always_comb is not sensitive to what it also
 // writes. A queue the block changes with a method is written whole, so the
 // block does not watch it: the first block runs once. A block that stores
-// one element still watches the queue for its other elements. In an array of
+// r[0] still watches r[1] for a change of its value. In an array of
 // queues, only the queue the block changes leaves the sensitivity.
 //
 //   module top;
@@ -148,8 +148,10 @@ module {
 // CHECK: simulation.func private @{{unit_[0-9]+}}(%arg0: !simulation.context {{[^,]*}}, %[[R:arg[0-9]+]]: !simulation.ref<!simulation.queue<i32, 0>>
 // CHECK: simulation.ref.store %{{[0-9]+}} to %{{arg[0-9]+}} : i32
 // CHECK-NEXT: %[[RLOADED:[0-9]+]] = simulation.ref.load %[[R]]
-// CHECK-NEXT: %[[RWATCH:[0-9]+]] = simulation.managed.watch container_size %[[RLOADED]]
-// CHECK-NEXT: simulation.suspend.change %[[RWATCH]] to
+// CHECK-NEXT: %[[INDEX:[a-z0-9_]+]] = arith.constant {{.*}}1 : i64
+// CHECK-NEXT: %[[BASE:[0-9]+]] = simulation.container.read %[[RLOADED]], %[[INDEX]]
+// CHECK: %[[OBS:[0-9]+]] = simulation.observer.bind {{.*}} values(%[[R]], %[[R]] :
+// CHECK: simulation.suspend.observe %{{[0-9]+}}, %[[OBS]], %{{[^,]+}}, %[[BASE]] conditions
 
 // CHECK: simulation.func private @{{unit_[0-9]+}}(%arg0: !simulation.context {{[^,]*}}, %[[QA:arg[0-9]+]]: !simulation.ref<!simulation.unpacked_array<0 : 1 x !simulation.queue<i32, 0>>>
 // CHECK: %[[FIRST:[0-9]+]] = simulation.ref.subelement %[[QA]]{{\[\[}}0{{\]\]}}

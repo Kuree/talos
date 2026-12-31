@@ -93,7 +93,7 @@ module top;
     driven[5] = 1; show("w[5]");
     // CHECK-NEXT: m[1]: 0 0 0 0 0 0 0 0 0
     i0.m[1] = 1; show("m[1]");
-    // CHECK-NEXT: m[2]: 0 0 0 0 0 0 1 0 0
+    // CHECK-NEXT: m[2]: 0 0 0 0 0 0 0 0 0
     i0.m[2] = 1; show("m[2]");
     // CHECK-NEXT: own[3]: 0 0 0 0 0 0 0 0 0
     own[3] = 1; show("own[3]");

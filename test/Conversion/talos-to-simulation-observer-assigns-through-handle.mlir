@@ -22,7 +22,8 @@
 // CHECK-LABEL: simulation.func private @unit_4(
 // CHECK: simulation.observer.bind {{.*}} values(%arg1, %arg2, %arg3, %arg1, %arg2, %arg3, %
 // CHECK-LABEL: simulation.func private @unit_5(
-// CHECK: simulation.suspend.change %arg2 to
+// CHECK-SAME: %[[GO:arg1]]: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}
+// CHECK: simulation.suspend.change %[[GO]] to
 
 module attributes {coverage.language_version = 2023 : i32} {
   talos.sv.symbol.definition @s0.top <{definition_kind = 0 : i32, hierarchical_name = "top", name = "top", node_id = 0 : i64}> attributes {simulation.vpi_def_net_type = 1 : i32, simulation.vpi_unconn_drive = 1 : i32} {}

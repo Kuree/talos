@@ -1,8 +1,7 @@
 // RUN: talos -O3 %s -o %t && %t | FileCheck %s
 // RUN: talos --execution-tier=bytecode %s -o %t.bc && %t.bc | FileCheck %s
 
-// A write before a read makes its index unsuitable for evaluation at
-// the wait. A later write leaves the selection valid (9.4.2.2).
+// An index assignment does not make either property an input.
 class C;
   int x;
 endclass
@@ -29,7 +28,5 @@ module top;
     $finish;
   end
 endmodule
-// CHECK-DAG: queue 2 at 1
-// CHECK-DAG: fixed 4 at 3
-// CHECK-DAG: queue 4 at 3
-// CHECK: count 2
+// CHECK-NOT: {{.}}
+// CHECK: count 0

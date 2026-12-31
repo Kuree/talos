@@ -1,8 +1,8 @@
 // RUN: talos %s -o %t
 // RUN: %t | FileCheck %s
+// RUN: talos --execution-tier=bytecode %s -o %t.bc && %t.bc | FileCheck %s
 
-// IEEE 1800-2023 9.4.2.2, 11.4.2, 25.9. An increment used as an
-// operand reads the selected property, including its other elements.
+// The increment reads v and runs once when v is set.
 class C;
   int q[$] = {1, 2};
 endclass
@@ -22,4 +22,5 @@ module top;
     $finish;
   end
 endmodule
-// CHECK: previous 2 now 3
+// CHECK-NOT: {{.}}
+// CHECK: previous 1 now 2

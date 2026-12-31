@@ -4272,41 +4272,17 @@ FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
   // writes is known where the select of it is stored (implicit sensitivity).
   bool writesSelection = lvalue && !passedByReference &&
                          isa<sim::RefType>(selectedType) && !clockedRead;
-  // A loop can select different instances at each iteration. Keep the
-  // complete set for such a read, and for sampled clocking inputs (9.4.2.2).
-  bool selectAtWait = observesImplicitEvent() && !clockedRead &&
-                      (!lvalue || passedByReference) && !targets->empty();
-  if (selectAtWait)
-    for (Operation *node = op; node; node = node->getParentOp()) {
-      if (isa<semantic::SVForLoopStatementOp,
-              semantic::SVForeachLoopStatementOp,
-              semantic::SVWhileLoopStatementOp,
-              semantic::SVDoWhileLoopStatementOp,
-              semantic::SVRepeatLoopStatementOp,
-              semantic::SVForeverLoopStatementOp>(node)) {
-        selectAtWait = false;
-        break;
-      }
-      if (node == implicitStatement)
-        break;
-    }
   // Preparation gives a clocking input whose changes are observed a private
   // storage in each instance that mirrors its published sample (IEEE 1800-2023
   // 14.13, 14.15); sensitivity to the input is sensitivity to that storage.
   DenseMap<uint64_t, std::pair<Value, uint64_t>> publications;
-  LogicalResult recorded = success();
   auto recordRead = [&](Value selected) {
-    if (!sensitivityExcluded) {
+    if (!sensitivityExcluded && !infersProceduralSensitivity()) {
       virtualInterfaceReadSensitivity.insert(selected);
       // A select of the member with a static index has recorded the
       // part it reads (recordStaticReadWindow).
       if (!selectionRecordsReadWindow)
         sensitivityReadWindows[selected].push_back({0, UINT64_MAX});
-    }
-    if (observesImplicitEvent() && !selectAtWait) {
-      recordSensitivity(selected);
-      if (succeeded(recorded))
-        recorded = recordContainerContentsRead(selected, "reads", location);
     }
   };
   if (clockedRead) {
@@ -4342,8 +4318,6 @@ FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
         virtualInterfaceWrittenSensitivity.insert(selected);
     }
   }
-  if (failed(recorded))
-    return failure();
 
   SmallVector<Value> clockedSamples;
   if (clockedRead) {
@@ -4542,7 +4516,7 @@ FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
   merge->addArgument(clockedRead ? elementType : selectedType, location);
   // Keep the short comparisons recognized by SpecializeWaits. Beyond its
   // eight choices, pass each address directly to the common successor.
-  if (selectAtWait && targets->size() > 8) {
+  if (!clockedRead && targets->size() > 8) {
     Block *invalid = addBlock();
     SmallVector<APInt> cases;
     SmallVector<Block *> destinations(targets->size(), merge);
@@ -4580,10 +4554,6 @@ FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
     return failure();
   setCurrent(merge);
   Value selected = merge->getArgument(0);
-  if (selectAtWait) {
-    interfaceReads.try_emplace(selected, InterfaceRead{interface, *targets});
-    implicitEventDependencies->insert(selected);
-  }
   if (clockedRead)
     return selected;
   if (lvalue) {
@@ -4641,6 +4611,8 @@ UnitLowering::getStaticReadWindow(Operation *op, bool nets) {
                  : TypeAttr{};
       receiverType &&
       isa<semantic::VirtualInterfaceType>(receiverType.getValue())) {
+    if (infersProceduralSensitivity())
+      return std::nullopt;
     auto lookup = lookupVirtualInterfaceReadTargets(
         cast<semantic::SVMemberAccessExpressionOp>(op));
     if (failed(lookup) || !lookup->first ||
@@ -6912,11 +6884,25 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
     fixedArrayElement =
         succeeded(baseType) && isa<sim::UnpackedArrayType>(*baseType);
   }
-  // A constant rvalue select of a built-in net reads, and in a combinational
-  // process watches, only its selected window instead of the whole net;
-  // lowerStaticNetRead reads one outside a sampled value. A variable still
-  // reads the whole value; recordStaticReadWindow separately records its
-  // longest static prefix for implicit sensitivity (9.2.2.2.1).
+  // A constant element is the longest static prefix, including for a
+  // variable-size array (9.2.2.2.1, 11.5.3). Keep the key for the observer.
+  bool watchesElement = false;
+  if (element && !lvalue && observedWrites && !sensitivityExcluded &&
+      infersProceduralSensitivity() && getConstantSpelling(children[1]) &&
+      !children[1]->hasAttr(runsCallsAttrName) &&
+      isa<semantic::SVNamedValueExpressionOp,
+          semantic::SVHierarchicalValueExpressionOp>(children.front())) {
+    auto path = children.front()->getAttrOfType<StringAttr>("referenced_path");
+    Value ref = path ? values.lookup(path.getValue()) : Value{};
+    if (auto arg = dyn_cast_or_null<BlockArgument>(ref);
+        arg && arg.getOwner() == &function.getBody().front() &&
+        isa_and_nonnull<sim::QueueType, sim::AssocArrayType,
+                        sim::DynamicArrayType>(getReferenceElementType(ref))) {
+      watchesElement = true;
+      containerElements.push_back({ref, children[1]});
+    }
+  }
+  // A constant select of a built-in net watches its selected window.
   Value selectedNet;
   if (!lvalue && !clockedHistoryRead && !sampleAssertionDefaults &&
       !fixedArrayElement &&
@@ -6936,6 +6922,8 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
   if (Value captured = lvalue ? capturedSelectionBases.lookup(op) : Value{}) {
     input = captured;
   } else {
+    llvm::SaveAndRestore excludeBase(sensitivityExcluded,
+                                     sensitivityExcluded || watchesElement);
     input = selectedNet
                 ? FailureOr<Value>(selectedNet)
                 : lowerExpression(
@@ -7280,7 +7268,8 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
         if (failed(convertedKey) || failed(materialized))
           return failure();
         container = *materialized;
-        recordContainerSizeRead(container, location);
+        if (!watchesElement)
+          recordContainerSizeRead(container, location);
         if (needsDefaults) {
           auto read = sim::SimAssocTryReadOp::create(
               builder, location, *resultType, builder.getI1Type(), container,
@@ -7365,7 +7354,8 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
             .getResult();
       }
       container = *materialized;
-      recordContainerSizeRead(container, location);
+      if (!watchesElement)
+        recordContainerSizeRead(container, location);
       if (!holdsContainerDefault(*resultType)) {
         auto read = sim::SimAssocReadOp::create(builder, location, *resultType,
                                                 container, *convertedKey,
@@ -7464,7 +7454,8 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
                  *resolvedIndex, *ownerReference)
           .getResult();
     }
-    recordContainerSizeRead(container, location);
+    if (!watchesElement)
+      recordContainerSizeRead(container, location);
     return readContainerElement(container, *resolvedIndex, *resultType,
                                 location);
   }

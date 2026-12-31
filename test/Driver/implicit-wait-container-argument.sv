@@ -1,9 +1,7 @@
 // RUN: talos -O3 %s -o %t.exe
 // RUN: %t.exe | FileCheck %s
 
-// always @* waits on the elements of an object's queue also when its statement
-// passes a queue to a function, which works on a copy; a function that changes
-// the queue itself is seen at the next wait (IEEE 1800-2023 9.4.2.2, 13.5.1).
+// Only the directly named queues and handle wake the calls that copy them.
 
 typedef int numbers[$];
 
@@ -44,10 +42,10 @@ module top;
     // CHECK: 11 1
     #1 $display("%0d %0d", result, runs);
     object.items[0].push_back(5);
-    // CHECK: 12 2
+    // CHECK: 11 1
     #1 $display("%0d %0d", result, runs);
     plain.push_back(7);
-    // CHECK: 22 3 23
+    // CHECK: 22 2 23
     #1 $display("%0d %0d %0d", result, runs, moved);
     list[0].push_back(8);
     // CHECK: 24

@@ -489,7 +489,6 @@ void TalosSimInlinePass::runOnOperation() {
       sim::remove<sim::metadata::VoidFunction>(function);
       sim::remove<sim::metadata::ThisArgument>(function);
       sim::remove<sim::metadata::Constructor>(function);
-      sim::remove<sim::metadata::CalleeWrittenFields>(function);
       sim::remove<sim::metadata::PassesWritableReference>(function);
       savedClassMethod = sim::get<sim::metadata::ClassMethod>(function);
       if (savedClassMethod)

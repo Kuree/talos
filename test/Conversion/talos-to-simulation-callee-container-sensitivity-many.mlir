@@ -1,8 +1,11 @@
-// RUN: talos-opt %s --verify-diagnostics '--lower-talos-to-sim=opt-level=0'
+// RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 // always_comb is sensitive to what a called function reads (IEEE 1800-2023
 // 9.2.2.2.1), and the block watches each dynamic array a read variable holds,
-// whose elements change in place. A variable with more dynamic arrays than
-// the block can watch is refused, not missed, when the index selects any.
+// whose elements change in place. The index can select any of the 65 queues.
+
+// CHECK-LABEL: simulation.func private @unit_{{[0-9]+}}(
+// CHECK-COUNT-65: simulation.managed.watch container_size
+// CHECK: simulation.suspend.any
 
 //   int v [0:64][$]; int y, i;
 //   function int g(); return v[i][0]; endfunction
@@ -47,7 +50,6 @@ module {
             talos.sv.expression.assignment <{assignment_kind = 0 : i32, node_id = 27 : i64, semantic_type = !int}> attributes {is_signed = true} {
               talos.sv.expression.named_value <{node_id = 28 : i64, referenced_path = "top.y", referenced_symbol = @s1.$root::@s3.top::@s4.top::@s7.y, semantic_type = !int}> attributes {is_signed = true} {
               }
-              // expected-error@+1 {{a process with implicit sensitivity calls a function that may read more than 64 dynamic arrays held in one variable; they cannot all be watched}}
               talos.sv.expression.call <{argument_count = 0 : i64, callee_name = "g", constraint_restrictions = [], defaulted_arguments = array<i64>, has_inline_constraints = false, has_iterator_expression = false, has_output_arguments = false, has_this_class = false, is_super_class = false, is_system_call = false, node_id = 29 : i64, referenced_path = "top.g", referenced_symbol = @s1.$root::@s3.top::@s4.top::@s9.g, semantic_type = !int, subroutine_kind = 0 : i32}> attributes {is_signed = true} {
               }
             }

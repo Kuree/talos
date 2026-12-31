@@ -1,8 +1,8 @@
 // RUN: talos %s -o %t
 // RUN: %t | FileCheck %s
+// RUN: talos --execution-tier=bytecode %s -o %t.bc && %t.bc | FileCheck %s
 
-// 9.4.2.2, 25.9, 13.5.2. Traverse all rows of the property, but
-// only through the handle of the currently selected instance.
+// Only the virtual variable contributes when a row is passed by ref.
 class C;
   int q[$][$];
 endclass
@@ -31,6 +31,6 @@ module top;
     $finish;
   end
 endmodule
+// CHECK-NOT: {{.}}
 // CHECK: event 1
-// CHECK-NEXT: event 3
 // CHECK-NEXT: done

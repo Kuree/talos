@@ -1,10 +1,7 @@
 // RUN: talos -O3 %s -o %t.exe
 // RUN: %t.exe | FileCheck %s
 
-// A process with implicit sensitivity reads a whole queue, dynamic array or
-// associative array of an interface through a virtual interface, also when it
-// was empty before and in a function that the process calls (IEEE 1800-2023
-// 9.2.2.2.1, 9.4.2.2, 25.9).
+// Empty and populated virtual interface queues contribute only the handle.
 
 typedef int ints[$];
 typedef struct {
@@ -95,7 +92,7 @@ module top;
     first.nested[0].push_back(2);
     first.pair[1].push_back(2);
     first.held.list.push_back(2);
-    // CHECK-NEXT: 2 2 2 2 2 2 2 2 2 2 2 2
+    // CHECK-NEXT: 0 0 0 0 0 0 0 0 0 0 0 0
     show;
     void'(first.list.pop_front());
     first.sized.delete();
@@ -111,7 +108,7 @@ module top;
     first.nested[0].push_back(2);
     first.pair[1].push_back(2);
     first.held.list.push_back(2);
-    // CHECK-NEXT: 2 2 2 2 2 2 2 2 2 2 2 2
+    // CHECK-NEXT: 0 0 0 0 0 0 0 0 0 0 0 0
     show;
     first.list[0] = 7;
     first.sized[0] = 7;
@@ -119,7 +116,7 @@ module top;
     first.nested[0][0] = 7;
     first.pair[1][0] = 7;
     first.held.list[0] = 7;
-    // CHECK-NEXT: 7 7 7 7 7 7 7 7 7 7 7 7
+    // CHECK-NEXT: 0 0 0 0 0 0 0 0 0 0 0 0
     show;
     source = second;
     // CHECK-NEXT: 0 0 0 0 0 0 0 0 0 0 0 0

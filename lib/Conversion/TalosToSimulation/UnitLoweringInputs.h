@@ -70,8 +70,6 @@ public:
     unsigned ordinal;
     /// The parameters' attributes, such as the descriptor a capture binds.
     mlir::ArrayAttr argAttrs;
-    bool safeSelector = false;
-    mlir::ArrayAttr handleSources = {};
   };
 
   struct CodeUnit {
@@ -87,6 +85,15 @@ public:
 
   struct Design {
     explicit Design(sim::SimDesignOp design);
+
+    // Resolve the first omitted read before workers erase any callee body.
+    struct OmittedRead {
+      mlir::Location location;
+      std::string name;
+    };
+    llvm::DenseMap<mlir::Operation *, OmittedRead> omittedReads;
+    void warnOmittedRead(mlir::Operation *control, llvm::StringRef kind,
+                         bool empty) const;
 
     sim::DisplayPathResolver displayPaths;
     llvm::DenseMap<uint64_t, CodeUnit> codeUnits;

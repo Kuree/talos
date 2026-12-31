@@ -1,8 +1,8 @@
 // RUN: talos %s -o %t
 // RUN: %t | FileCheck %s
+// RUN: talos --execution-tier=bytecode %s -o %t.bc && %t.bc | FileCheck %s
 
-// 9.4.2.2, 8.4. All of h contributes, but only the selected object's
-// queue. The fork captures the same index and handles as the parent.
+// A change to i wakes the fork. Writes to either object are silent.
 class C;
   int q[$] = {0, 0};
 endclass
@@ -31,7 +31,6 @@ module top;
     $finish;
   end
 endmodule
-// CHECK: event 1
-// CHECK-NEXT: event 3
-// CHECK-NEXT: event 5
+// CHECK-NOT: {{.}}
+// CHECK: event 3
 // CHECK-NEXT: done

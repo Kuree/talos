@@ -1,15 +1,14 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// The watches of one wait follow a path of handles once, and not once for each
-// link of it (IEEE 1800-2023 9.4.2.2).
-//
+// The statement follows the path. The wait only names head (9.4.2.2).
 //   always @* result = head.next.next.next.value;
 
-// CHECK: simulation.func private @unit_0(
-// Four loads are those of the statement, and three those of the wait.
-// CHECK-COUNT-7: simulation.managed.load
+// CHECK-LABEL: simulation.func private @unit_0(
+// CHECK-SAME: %[[HEAD:arg[0-9]+]]: !simulation.ref<!simulation.class_handle<
+// CHECK-NOT: simulation.managed.watch
+// CHECK: simulation.suspend.change %[[HEAD]] to
+// CHECK-COUNT-4: simulation.managed.load
 // CHECK-NOT: simulation.managed.load
-// CHECK: simulation.suspend.any
 
 !logic = !talos.integral<1, false, true, 0 : 0, logic>
 module {

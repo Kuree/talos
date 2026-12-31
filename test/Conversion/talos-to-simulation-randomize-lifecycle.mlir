@@ -28,13 +28,14 @@
 // CHECK-DAG: simulation.class.field_ref {{.*}}[@__talos_class_s3_Base_field___talos_constraint_mode]
 // CHECK-NOT: simulation.random.solve
 // CHECK-NOT: simulation.managed.store
-// What only Base::pre_randomize and the constraint of the class read is no
-// input of the always_comb (IEEE 1800-2023 9.2.2.2.1); the handle is.
+// The block uses the handle for dispatch. Neither the receiver nor the
+// class constraints wake always_comb (9.2.2.2.1).
 // CHECK-LABEL: simulation.func private @unit_4(
 // CHECK-SAME: %{{arg[0-9]+}}: !simulation.context{{.*}}%{{arg[0-9]+}}: !simulation.ref<i1> {{.*}}simulation.descriptor_id = 0
 // CHECK-SAME: %[[HOOK_OBJECT:arg[0-9]+]]: !simulation.ref<!simulation.class_handle<@__talos_class_s3_Base>>
 // CHECK-SAME: entry_kind = 4 : i32
-// CHECK: simulation.suspend.change %[[HOOK_OBJECT]] to
+// CHECK: simulation.ref.load %[[HOOK_OBJECT]]
+// CHECK-NOT: simulation.suspend
 // Helper emission order is unspecified. Check lifecycle order independently
 // inside each class plan rather than requiring derived-before-base emission.
 // BASE-DAG: simulation.func private @[[PRE:unit_[0-9]+]]{{.*}}simulation.hierarchical_name = "Base::pre_randomize"

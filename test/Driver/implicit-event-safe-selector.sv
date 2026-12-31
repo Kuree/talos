@@ -1,8 +1,7 @@
 // RUN: talos -O3 %s -o %t && %t | FileCheck %s
 // RUN: talos --execution-tier=bytecode %s -o %t.bc && %t.bc | FileCheck %s
 
-// Only the selected property contributes. A function of value arguments
-// and a conditional can select it without running the body (9.4.2.2).
+// The index wakes the block once. Arming the wait never calls pick.
 class C;
   int x;
 endclass
@@ -28,7 +27,6 @@ module top;
     $finish;
   end
 endmodule
-// CHECK: at 2 values 2 2
-// CHECK-NEXT: at 3 values 3 3
-// CHECK-NEXT: at 5 values 5 5
-// CHECK-NEXT: calls 3
+// CHECK-NOT: {{.}}
+// CHECK: at 3 values 3 3
+// CHECK-NEXT: calls 1

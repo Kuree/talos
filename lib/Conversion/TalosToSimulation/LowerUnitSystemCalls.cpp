@@ -4253,24 +4253,15 @@ UnitLowering::lowerSystemCallBody(semantic::SVCallExpressionOp op) {
       return failure();
     }
     recordSensitivity(*event);
-    // IEEE 1800-2023 9.4.2, 10.3, 15.5.3: an event expression or continuous
-    // assignment reading the triggered state of an event is evaluated again
-    // when that event is triggered, which changes no variable. A continuous
-    // assignment or port connection also clears back to 0 in the next time
-    // step, so it watches even a direct named event through a managed event
-    // watch. Like a method call of a class object, it adds nothing to
-    // always_comb (9.2.2.2.1) or @* (9.4.2.2).
-    sim::EntryKind kind = function.getEntryKind();
-    bool continuousContext = kind == sim::EntryKind::Continuous ||
-                             kind == sim::EntryKind::PortInput ||
-                             kind == sim::EntryKind::PortOutput;
+    // The trigger changes no signal. Subscribe to the named event itself
+    // (15.5.3), including in an inferred list. Expiry is not a trigger.
     auto named = dyn_cast<BlockArgument>(*event);
+    bool direct = named && named.getOwner() == &function.getBody().front();
     if (observedDependencies &&
-        (continuousContext ||
-         ((!named || named.getOwner() != &function.getBody().front()) &&
-          kind != sim::EntryKind::AlwaysComb &&
-          kind != sim::EntryKind::AlwaysLatch &&
-          calleeBodyReadsAreSensitive(/*task=*/false))))
+        (infersProceduralSensitivity()
+             ? direct ||
+                   isa<sim::RefType>(getHoldingReference(*event).getType())
+             : observesImplicitSensitivity() || !direct))
       recordSensitivity(sim::SimManagedWatchOp::create(
           builder, location, sim::ManagedWatchType::get(function.getContext()),
           *event, sim::ManagedWatchKind::Event));

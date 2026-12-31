@@ -2,9 +2,7 @@
 // RUN: talos --execution-tier=native -O3 %s -o %t/native
 // RUN: %t/native | FileCheck %s
 
-// The initializer of an automatic variable runs in the process that declares
-// it (IEEE 1800-2023 6.21), so what a function called there reads belongs to
-// the sensitivity of always_comb and always_latch (9.2.2.2.1).
+// Initializer calls watch d and vb, excluding writes to the instance member.
 interface bus;
   logic [7:0] v = 1;
 endinterface
@@ -40,7 +38,7 @@ module top;
     #1 $display("%0d %0d %0d %0d %0d", direct, nested, loop, latched, member);
     d = 7;
     b.v = 8;
-    // CHECK-NEXT: 7 7 3 7 8
+    // CHECK-NEXT: 7 7 3 7 1
     #1 $display("%0d %0d %0d %0d %0d", direct, nested, loop, latched, member);
     $finish(0);
   end

@@ -1,8 +1,8 @@
 // RUN: talos %s -o %t
 // RUN: %t | FileCheck %s
+// RUN: talos --execution-tier=bytecode %s -o %t.bc && %t.bc | FileCheck %s
 
-// 9.4.2.2 example 4, 25.9. The two waits read the same handle and
-// selected member. Binding the inner observer leaves the handle unchanged.
+// Both nested waits include the same virtual variable.
 interface bus;
   int q[$] = {1, 2};
 endinterface
@@ -30,8 +30,8 @@ module top;
     $finish;
   end
 endmodule
+// CHECK-NOT: {{.}}
 // CHECK: outer 2
-// CHECK-NEXT: inner 4
-// CHECK-NEXT: outer 6
-// CHECK-NEXT: inner 7
+// CHECK-NEXT: inner 6
+// CHECK-NEXT: outer 7
 // CHECK-NEXT: done

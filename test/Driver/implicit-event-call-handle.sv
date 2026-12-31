@@ -1,8 +1,7 @@
 // RUN: talos -O3 %s -o %t && %t | FileCheck %s
 // RUN: talos --execution-tier=bytecode %s -o %t.bc && %t.bc | FileCheck %s
 
-// The task can select an object that the caller does not name directly.
-// The preceding copy changes the value that the task reads (8.4, 9.4.2.2).
+// Changing the field cannot start the task that copies the handle.
 class C;
   int x;
 endclass
@@ -24,5 +23,5 @@ module top;
     $finish;
   end
 endmodule
-// CHECK: selected 7
-// CHECK-NEXT: done
+// CHECK-NOT: {{.}}
+// CHECK: done

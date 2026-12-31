@@ -2,10 +2,7 @@
 // RUN: talos --execution-tier=native -O3 %s -o %t/native
 // RUN: %t/native | FileCheck %s
 
-// What a function that an always_comb calls writes is no input of the process,
-// also where the function is called through a virtual interface (IEEE 1800-2023
-// 9.2.2.2.1 b), 25.9). A member of an instance that the call does not select
-// stays one.
+// Keep the direct b1.m input while dropping the virtual vb.p input.
 interface sole;
   int m, n;
   function automatic void inc();
@@ -58,7 +55,7 @@ module top;
     #1 $display("%0d / %0d", y[3], count[3]);
     w = b0;
     w.p[1] = 7;
-    // CHECK: 71 7 / 3
+    // CHECK: 1 0 / 2
     #1 $display("%0d %0d / %0d", y[4], b0.p[2], count[4]);
     $finish(0);
   end

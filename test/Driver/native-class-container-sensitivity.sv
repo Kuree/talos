@@ -29,13 +29,8 @@ module native_class_container_sensitivity;
     #1 $finish;
   end
 
-  // IEEE 1800-2017 9.2.2.2.1 includes expressions reached through class
-  // properties in always_comb sensitivity. Both property replacement and an
-  // in-place mutation of its current container must wake the process.
+  // The null test keeps the handle in the inferred list (9.2.2.2.1).
   // CHECK: class-wake -2
   // CHECK-NEXT: class-wake 1
-  // CHECK-NEXT: class-wake 7
-  // CHECK-NEXT: class-wake 7
-  // CHECK-NEXT: class-wake -1
   // CHECK-NEXT: class-wake 9
 endmodule

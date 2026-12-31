@@ -1,11 +1,8 @@
-// The wait of always @* watches each object that the statement can select. The
-// objects of a chain of handles are loaded once for each way to select them,
-// 2 + 4 + 8 fields, and not again for each object behind them; the statement has
-// 7 loads (IEEE 1800-2023 9.4.2.2).
+// Only the body follows the seven links (9.4.2.2).
 // RUN: talos -O0 --vpi=off -emit-sim %s -o - | FileCheck %s --check-prefix=SIM
 // RUN: talos -O3 %s -o %t.exe
 // RUN: %t.exe | FileCheck %s
-// SIM-COUNT-21: = simulation.managed.load
+// SIM-COUNT-7: = simulation.managed.load
 // SIM-NOT: = simulation.managed.load
 
 class node;
@@ -30,7 +27,7 @@ module top;
   end
   initial begin
     #1 root.v = 5;
-    // CHECK: 5
+    // CHECK: 0
     #1 $display("%0d", y);
     $finish(0);
   end

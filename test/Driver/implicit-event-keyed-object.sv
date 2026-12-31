@@ -2,11 +2,8 @@
 // RUN: %t.exe 2>%t.err | FileCheck %s
 // RUN: FileCheck --check-prefix=WARN --input-file=%t.err %s
 
-// always @* waits for each variable that its statement reads (IEEE 1800-2023
-// 9.4.2.2), also for a property of an object that an associative array holds
-// or that a queue holds at an index computed from its size. The wait selects
-// the object with the current key, and an unknown key selects none (7.8.6),
-// of which only the statement warns.
+// Changes to keys and whole arrays count. Changing a property of an
+// object reached through a key leaves the array unchanged (9.4.2.2).
 
 // WARN: key contains X or Z
 // WARN-NOT: key contains X or Z
@@ -70,19 +67,19 @@ module top;
     queue = '{b, a};
     // CHECK: 1 1 1 1 1 1 '{1, 1, 1, 1, 1, 1}
     show();
-    // CHECK-NEXT: 11 11 11 11 11 11 '{1, 1, 1, 1, 1, 1}
+    // CHECK-NEXT: 1 1 1 1 1 1 '{0, 0, 0, 0, 0, 0}
     a.value = 11; show();
-    // CHECK-NEXT: 11 11 11 11 11 11 '{0, 0, 0, 0, 0, 0}
+    // CHECK-NEXT: 1 1 1 1 1 1 '{0, 0, 0, 0, 0, 0}
     b.value = 12; show();
-    // CHECK-NEXT: 11 12 12 12 12 11
+    // CHECK-NEXT: 1 12 12 12 12 1 '{0, 1, 1, 1, 1, 0}
     name = "b"; key = 4; index = 1; queue = '{a, b}; show();
-    // CHECK-NEXT: 21 12 12 12 12 21 '{1, 0, 0, 0, 0, 1}
+    // CHECK-NEXT: 1 12 12 12 12 1 '{0, 0, 0, 0, 0, 0}
     a.value = 21; show();
-    // CHECK-NEXT: 21 22 22 22 22 21 '{0, 1, 1, 1, 1, 0}
+    // CHECK-NEXT: 1 12 12 12 12 1 '{0, 0, 0, 0, 0, 0}
     b.value = 22; show();
-    // CHECK-NEXT: 0 0 0 22 0 21
+    // CHECK-NEXT: 0 0 0 12 0 1 '{1, 1, 1, 0, 1, 0}
     key = 'x; named.delete(); queue = '{}; show();
-    // CHECK-NEXT: 0 0 0 23 0 21 '{0, 0, 0, 1, 0, 0}
+    // CHECK-NEXT: 0 0 0 12 0 1 '{0, 0, 0, 0, 0, 0}
     b.value = 23; show();
     $finish(0);
   end

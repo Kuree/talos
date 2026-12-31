@@ -310,35 +310,18 @@ void UnitLowering::forEachVirtualInterfaceInstanceMember(
     }
 }
 
-LogicalResult UnitLowering::recordCalleeVirtualInterfaceReads(
-    Operation *call, bool implicitSensitivity, Location location) {
+LogicalResult
+UnitLowering::recordCalleeVirtualInterfaceReads(Operation *call,
+                                                Location location) {
   auto reads = sim::get<sim::metadata::CalleeVirtualInterfaceReads>(call);
   if (!reads)
     return success();
-  auto methodWrites =
-      sim::get<sim::metadata::CalleeVirtualInterfaceMethodWrites>(call);
-  // What the subroutine also writes is no input (9.2.2.2.1(b)), whichever
-  // instance its handle selects.
-  auto wholeWrites =
-      sim::get<sim::metadata::CalleeVirtualInterfaceWholeWrites>(call);
-  auto methodReads = sim::get<sim::metadata::CalleeMethodReads>(call);
-  auto windows = sim::get<sim::metadata::CalleeReadWindows>(call);
-  auto writes = [](ArrayAttr keys, Attribute key) {
-    return keys && llvm::is_contained(keys, key);
-  };
   for (Attribute key : reads) {
-    if (implicitSensitivity &&
-        (writes(methodWrites, key) || writes(wholeWrites, key) ||
-         writes(methodReads, key)))
-      continue;
-    StringRef name = cast<StringAttr>(key).getValue();
     LogicalResult recorded = success();
     forEachVirtualInterfaceInstanceMember(key, location, [&](Value member) {
       recordSensitivity(member);
       virtualInterfaceReadSensitivity.insert(member);
-      recordReadWindows(member, implicitSensitivity && windows
-                                    ? windows.getAs<DenseI64ArrayAttr>(name)
-                                    : DenseI64ArrayAttr{});
+      recordReadWindows(member, {});
       // A dynamic array changes in place, which its variable does not show.
       if (succeeded(recorded))
         recorded = recordContainerContentsRead(
@@ -456,39 +439,10 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
   if (nestedObjectCall != op &&
       sim::has<sim::metadata::RandomNestedStateField>(op))
     return lowerNestedObjectValue(op, /*lvalue=*/false);
+  if (observesImplicitEvent() && isConstantSizeQueryCall(op))
+    recordUnevaluatedReads(op);
   const bool reportingCall = reportsCalleeReads(op);
   auto retainCallSite = [&](auto lowered) {
-    if (observesImplicitSensitivity())
-      if (auto written = sim::get<sim::metadata::CalleeWrittenCaptures>(op))
-        callWrites[lowered.getOperation()] = {
-            written,
-            sim::has<sim::metadata::CalleeVirtualInterfacePartWrites>(op) ||
-                sim::has<sim::metadata::CalleeVirtualInterfaceWholeWrites>(
-                    op) ||
-                sim::has<sim::metadata::CalleeVirtualInterfaceMethodWrites>(
-                    op)};
-    if constexpr (std::is_same_v<decltype(lowered), sim::SimCallOp> ||
-                  std::is_same_v<decltype(lowered), sim::SimTaskCallOp>) {
-      if (observesImplicitEvent()) {
-        const UnitLoweringInputs::Callable *callee =
-            snapshot.getCallable(lowered.getCalleeAttr());
-        if (callee && callee->handleSources &&
-            callWrites.contains(lowered.getOperation())) {
-          // Check a source at the call, so a preceding assignment to the
-          // source contributes its candidates too. The wait keeps the
-          // selected objects without invoking the subroutine (9.4.2.2).
-          OpBuilder before(lowered);
-          for (auto binding :
-               callee->handleSources.getAsRange<sim::DescriptorBindingAttr>()) {
-            Value ref = getVirtualInterfaceHandle(
-                binding.getDescriptor(), binding.getType(), op.getLoc());
-            Value value = sim::SimRefLoadOp::create(
-                before, op.getLoc(), getReferenceElementType(ref), ref);
-            callWrites[lowered.getOperation()].handleSources.push_back(value);
-          }
-        }
-      }
-    }
     if (auto site = sim::get<sim::metadata::VpiCallSite>(op))
       sim::set<sim::metadata::VpiCallSite>(lowered, site);
     if (reportingCall &&
@@ -676,12 +630,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
         emitError(location) << "mailbox::num accepts no arguments";
         return failure();
       }
-      // Reading the message count also depends on the selected mailbox
-      // itself (15.4.2, 9.4.2.2).
-      if (observesImplicitEvent())
-        recordContainerSizeRead(*receiver, location);
-      else
-        recordBuiltinStateRead(*receiver);
+      recordBuiltinStateRead(*receiver);
       Value count = sim::SimMailboxNumOp::create(builder, location, *receiver);
       FailureOr<Type> resultType = getNormalizedSemanticType(op);
       return failed(resultType)
@@ -2524,8 +2473,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
                                                  /*windows=*/{}, location)))
             return failure();
         }
-      if (failed(recordCalleeVirtualInterfaceReads(
-              op, /*implicitSensitivity=*/false, location)))
+      if (failed(recordCalleeVirtualInterfaceReads(op, location)))
         return failure();
     }
     struct ClassCopyOut {
@@ -3394,8 +3342,8 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
   // What the function reaches through a virtual interface handle is read and
   // written as a variable it captures is.
   if (includeCalleeReadSensitivity) {
-    if (failed(recordCalleeVirtualInterfaceReads(op, excludeWrittenSensitivity,
-                                                 location)))
+    if (!excludeWrittenSensitivity &&
+        failed(recordCalleeVirtualInterfaceReads(op, location)))
       return failure();
     recordCalleeWrites(op, CalleeKind::Function, location);
   }
@@ -3564,6 +3512,8 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
                !partWrittenCaptures.contains(path)))
             continue;
           Value capture = values.lookup(path);
+          if (excludeWrittenSensitivity && methodReads.contains(path))
+            continue;
           if (capture && failed(recordCalleeRead(capture, /*containers=*/false,
                                                  readWindow(path), location)))
             return failure();
@@ -3610,6 +3560,8 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
                !partWrittenCaptures.contains(path)))
             continue;
           Value capture = values.lookup(path);
+          if (excludeWrittenSensitivity && methodReads.contains(path))
+            continue;
           if (capture && failed(recordCalleeRead(capture, /*containers=*/false,
                                                  readWindow(path), location)))
             return failure();

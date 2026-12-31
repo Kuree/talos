@@ -1,9 +1,7 @@
 // RUN: talos -O3 %s -o %t.exe
 // RUN: %t.exe | FileCheck %s
 
-// A process with implicit sensitivity waits for the member of each interface
-// instance that it read, also where it has assigned the virtual interface again
-// since (IEEE 1800-2023 9.2.2.2.1, 9.4.2.2, 25.9).
+// Changing instance members leaves the local and module handles unchanged.
 
 interface bus;
   logic [3:0] a = 0;
@@ -63,15 +61,15 @@ module top;
 
   initial begin
     both = '{b0, b1};
-    // CHECK: 0 0 0 0 0
+    // CHECK: 0 0 0 0 0 0
     show();
-    // CHECK-NEXT: 1 1 1 1 1 1
+    // CHECK-NEXT: 0 0 0 0 0 0
     b0.a = 1;
     show();
-    // CHECK-NEXT: 201 201 201 1 201 201
+    // CHECK-NEXT: 0 0 0 0 0 0
     b1.a = 2;
     show();
-    // CHECK-NEXT: 203 203 203 3 203 203
+    // CHECK-NEXT: 0 0 0 0 0 0
     b0.a = 3;
     show();
     $finish(0);

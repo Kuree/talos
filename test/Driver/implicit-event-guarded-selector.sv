@@ -1,8 +1,7 @@
 // RUN: talos -O3 %s -o %t && %t 2>&1 | FileCheck %s --implicit-check-not=violation
 // RUN: talos --execution-tier=bytecode %s -o %t.bc && %t.bc 2>&1 | FileCheck %s --implicit-check-not=violation
 
-// A wait reads the receiver of v.x. It cannot execute the store, the
-// qualified case or the call behind the null check (9.4.2.2).
+// Only the guard and handle writes call the selector.
 interface bus;
   int x, k;
 endinterface
@@ -37,11 +36,11 @@ module top;
     #1 p = new;
     #1 a.x = 5;
     #1 $display("final %0d calls %0d", a.k, calls);
-    $finish;
+    $finish(0);
   end
 endmodule
+// CHECK-NOT: {{.}}
 // CHECK: initial 0
 // CHECK-NEXT: at 2 value 0
 // CHECK-NEXT: at 4 value 0
-// CHECK-NEXT: at 5 value 5
-// CHECK-NEXT: final 7 calls 2
+// CHECK-NEXT: final 7 calls 1

@@ -1,9 +1,7 @@
 // RUN: talos -O3 %s -o %t.exe
 // RUN: %t.exe | FileCheck %s
 
-// always_comb waits for each virtual interface of an array or structure that
-// it reads a member through, also where it reads another element by itself
-// (IEEE 1800-2023 9.2.2.2.1, 11.5.3, 25.9), and for an index of the array.
+// Array and index changes count. Changes to either instance alone are silent.
 
 interface bus;
   int data;
@@ -65,7 +63,7 @@ module top;
     two.data = 5;
     two.bits = 8'h55;
     void'(two.list.pop_front());
-    // CHECK-NEXT: 5 5 1 1 5 1 5 5
+    // CHECK-NEXT: 2 2 1 1 2 2 2 2
     show;
     $finish(0);
   end

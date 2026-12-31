@@ -4,10 +4,11 @@
 
 // The nested branch shares the enclosing invocation's handle cell (6.21).
 // A change of that cell retries the wait on the replacement's field (9.4.3).
-// The implicit event list also includes the cell (9.4.2.2).
+// The implicit event list contains only the handle cell (9.4.2.2).
 // PLAN-NOT: no fast clock loop
 // CHECK: change=2 ready=0
 // CHECK-NEXT: wake=12 count=1
+// CHECK-NEXT: change=13 ready=1
 class box;
   bit ready;
 endclass
@@ -29,7 +30,7 @@ module automatic_fork_wait;
             $display("wake=%0d count=%0d", $time, r[0]);
           end
           begin
-            @* $display("change=%0d ready=%0d", $time, b.ready);
+            repeat (2) @* $display("change=%0d ready=%0d", $time, b.ready);
           end
         join
       end
@@ -37,6 +38,7 @@ module automatic_fork_wait;
         #2 b = second;
         #1 first.ready = 1;
         #9 second.ready = 1;
+        #1 b = first;
       end
     join
   endtask

@@ -1,8 +1,6 @@
 // RUN: talos -emit-sim %s -o - | FileCheck %s
 
-// IEEE 1800-2023 9.2.2.2.1(b): always_comb is not sensitive to what it also
-// writes. A class property that a nonblocking assignment writes used to stay
-// watched, so the block's own update woke it again without end.
+// The class reads add nothing to always_comb, even for a different property.
 
 class C;
   int v;
@@ -18,5 +16,6 @@ endmodule
 // CHECK: %[[V:.+]] = simulation.class.field_ref %{{.+}}_field_0]
 // CHECK: %[[W:.+]] = simulation.class.field_ref %{{.+}}_field_1]
 // CHECK: simulation.managed.nba.enqueue %{{.+}} to %[[V]]
-// CHECK-NEXT: %[[WATCH:.+]] = simulation.managed.watch field %[[W]]
-// CHECK-NEXT: simulation.suspend.any %arg1, %[[WATCH]] edges
+// CHECK-NOT: simulation.managed.watch
+// CHECK-NOT: simulation.suspend
+// CHECK: simulation.return

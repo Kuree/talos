@@ -53,12 +53,12 @@ module top;
     v.r = 6; $display("%h", table_[1][1]);
     // CHECK-NEXT: 7001
     $display("%0d", sum);
-    // CHECK-NEXT: 7004
+    // CHECK-NEXT: 7001
     whole = 4; #1 $display("%0d", sum);
-    // CHECK-NEXT: 8004 1
+    // CHECK-NEXT: 7001 0
     clear();
     array[1] = 8; #1 $display("%0d %0d", sum, runs);
-    // CHECK-NEXT: 8004 0
+    // CHECK-NEXT: 7001 0
     clear();
     array[0] = 9; #1 $display("%0d %0d", sum, runs);
     t = t1;

@@ -3,10 +3,10 @@
 // RUN: talos -O3 --debug-check-wakeups %s -o %t.chk && %t.chk | FileCheck %s
 
 // IEEE 1800-2023 7.10, 9.4.2, 9.4.2.2, 13.5.2: in-place container mutations
-// notify their owning variable or class property only when the value changes,
+// notify their owning variable only when the value changes,
 // waking @* on the enclosing aggregate while ignoring unchanged writes.
+// CHECK-NOT: W
 // CHECK: W1
-// CHECK-NEXT: W3
 // CHECK-NEXT: W4
 // CHECK-NEXT: W6
 // CHECK-NEXT: END

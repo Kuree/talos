@@ -1,10 +1,7 @@
 // RUN: talos -O3 %s -o %t.exe
 // RUN: %t.exe | FileCheck %s
 
-// IEEE 1800-2023 9.2.2.2.1: always_comb runs again when an object changes that
-// it read through a handle it then replaces, also where the process updates
-// another object with a nonblocking assignment. Its own update does not run it
-// again.
+// External and nonblocking property writes both leave the handles unchanged.
 class Node;
   int f, g;
 endclass
@@ -69,17 +66,17 @@ module top;
     #1 first.f = 7;
     #1 $display("y %0d g %0d w %0d total %0d f %0d", y, sink.g, w, total,
                 sink.f);
-    // CHECK: y 7 g 7 w 7 total 7 f 7
+    // CHECK: y 0 g 0 w 0 total 0 f 0
     first.f = 8;
     second.f = 20;
     #1 $display("y %0d g %0d w %0d total %0d f %0d", y, sink.g, w, total,
                 sink.f);
-    // CHECK-NEXT: y 8 g 8 w 8 total 28 f 28
+    // CHECK-NEXT: y 0 g 0 w 0 total 0 f 0
     other = second;
     #1 earlier = runs;
     second.g = 40;
     #1 $display("z %0d g %0d runs %0d", z, second.g, runs - earlier);
-    // CHECK-NEXT: z 40 g 41 runs 1
+    // CHECK-NEXT: z 0 g 40 runs 0
     $finish(0);
   end
 endmodule

@@ -6,7 +6,9 @@
 // IEEE 1800-2023 6.12, 9.4.2, 11.4.5: assigning the same NaN to a real or
 // shortreal container element, or to a struct holding one, still wakes real
 // observers and @* / always_comb, while preserving the sign bit of zero for
-// bit observers and keeping equal finite values silent.
+// bit observers and keeping equal finite values silent. The whole queue
+// changes representation twice for signed zero. The static prefix q[0]
+// has real equality, so its four NaN events and one finite event give 41.
 module top;
   typedef struct { real v; int id; } rec_t;
   real q[$] = {0.0};
@@ -67,4 +69,4 @@ module top;
   end
 endmodule
 
-// CHECK: q=5/4/43/43 da=3/2 aa=3/2 sq=3/2 rq=5/4/6
+// CHECK: q=5/4/43/41 da=3/2 aa=3/2 sq=3/2 rq=5/4/6

@@ -87,7 +87,7 @@ module top;
     nested.push_back('{3});
     object.list.push_back(3);
     keyed[3] = 3;
-    // CHECK: 3 1 2 1 1 3 1 3 1
+    // CHECK: 3 1 0 1 1 3 0 3 1
     show;
     list.push_back(4);
     wires.list.push_back(4);
@@ -95,7 +95,7 @@ module top;
     nested[0].push_back(4);
     object.list.push_back(4);
     keyed[4] = 4;
-    // CHECK-NEXT: 7 2 3 2 2 7 2 7 2
+    // CHECK-NEXT: 7 2 0 2 2 7 0 7 2
     show;
     list.delete();
     wires.list.delete();
@@ -104,7 +104,7 @@ module top;
     nested[0].delete();
     object.list.delete();
     keyed.delete();
-    // CHECK-NEXT: 0 0 1 5 0 0 0 0 0
+    // CHECK-NEXT: 0 0 0 5 0 0 0 0 0
     show;
     $finish(0);
   end

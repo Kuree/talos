@@ -3008,8 +3008,6 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
   if (const CapturedLValue *level = findOperandIndex(destination))
     return writeIndexedOperand(destination, *level, value, sourceSigned,
                                nonblocking, location, delay, stored);
-  if (!writingCapturedLValue)
-    recordImplicitPropertyWrite(destination);
   llvm::SaveAndRestore<bool> writing(writingCapturedLValue, true);
   llvm::SaveAndRestore<bool> recorded(
       writtenBitsRecorded,

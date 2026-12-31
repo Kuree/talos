@@ -2482,60 +2482,38 @@ UnitLowering::emitCycleDelaySuspend(semantic::SVCycleDelayControlOp control,
   return success();
 }
 
-// Select an address, never a value to compare. Replacing the handle or
-// changing the selected member wakes the process independently (9.4.2.2).
-// A null receiver contributes no address. If the member in turn selects
-// another object, its load must also be guarded (25.9).
-void UnitLowering::addInterfaceWatch(Value member, const InterfaceRead &read,
-                                     const llvm::DenseSet<Value> &locals,
-                                     SmallVectorImpl<Value> &waited) {
-  ensureVirtualInterfaceInventory();
-  Location loc = member.getLoc();
-  Type type = member.getType();
-  SmallVector<Value> members;
-  for (auto target : read.targets)
-    members.push_back(getVirtualInterfaceHandle(target.second, type, loc));
-  FailureOr<Value> receiver = failure();
-  if (selectsSameObject(read.receiver, nullptr, &locals)) {
-    llvm::SaveAndRestore<bool> selects(selectsElementsAgain, true);
-    receiver = rematerializeManagedInput(read.receiver);
-  }
-  if (failed(receiver)) {
-    for (Value candidate : members)
-      if (!llvm::is_contained(waited, candidate))
-        waited.push_back(candidate);
-    waitFacts->candidateValues.try_emplace(member, std::move(members));
-    return;
-  }
-  Value scope = sim::SimVirtualInterfaceScopeOp::create(
-      builder, loc, builder.getI64Type(), *receiver);
-  Value selected, valid;
-  for (auto [index, target] : llvm::enumerate(read.targets)) {
-    Value id = arith::ConstantIntOp::create(builder, loc, target.first, 64);
-    Value match = arith::CmpIOp::create(builder, loc, arith::CmpIPredicate::eq,
-                                        scope, id);
-    if (!selected) {
-      selected = isa<sim::NetType>(type)
-                     ? Value(sim::SimNetNullOp::create(builder, loc, type))
-                     : Value(sim::SimRefNullOp::create(builder, loc, type));
-      valid = match;
-    } else {
-      valid = arith::OrIOp::create(builder, loc, valid, match);
-    }
-    selected =
-        arith::SelectOp::create(builder, loc, match, members[index], selected);
-  }
-  availableAtWait[member] = selected;
-  waitFacts->validMember[selected] = valid;
-  waited.push_back(selected);
-}
-
 FailureOr<std::pair<Value, Value>>
-UnitLowering::observeArgument(Value reference, Location location, bool toBits) {
-  // The actual may be an element of a queue, or a property: what holds it then
-  // reports each change of any other part as well. Only a change of the value
-  // that the argument names is an event (IEEE 1800-2023 9.4.2, 13.5.2).
-  FailureOr<Value> latest = loadReference(reference, location);
+UnitLowering::observeArgument(Value reference, Location location,
+                              const ContainerElement *select, bool toBits) {
+  // A ref stays bound to its element (7.10.3). A static select follows
+  // the index even after a queue shifts (11.5.3). Watch the owner so that
+  // a replacement with the same element keeps future mutations visible.
+  auto read = [&](UnitLowering &unit, Value ref) -> FailureOr<Value> {
+    auto value = unit.loadReference(ref, location);
+    if (!select || failed(value))
+      return value;
+    Type type = value->getType();
+    Type element = sim::getContainerElement(type);
+    auto array = dyn_cast<sim::AssocArrayType>(type);
+    FailureOr<Value> position = failure();
+    if (Operation *index = select->index)
+      position = array ? unit.lowerAssocKey(index, array, location)
+                       : unit.lowerSequentialContainerIndex(index, type, *value,
+                                                            location);
+    else {
+      Value offset = arith::ConstantIntOp::create(unit.builder, location,
+                                                  select->offset, 64);
+      position = array ? unit.convert(offset, array.getKeyType(), true,
+                                      location, array.getSignedKey())
+                       : FailureOr<Value>(offset);
+    }
+    if (failed(position))
+      return failure();
+    if (array)
+      return unit.loadAssocEntry(*value, *position, element, location);
+    return unit.readContainerElement(*value, *position, element, location);
+  };
+  FailureOr<Value> latest = read(*this, reference);
   if (failed(latest))
     return failure();
   Type type = latest->getType();
@@ -2580,7 +2558,7 @@ UnitLowering::observeArgument(Value reference, Location location, bool toBits) {
   UnitLowering nested(evaluator, loweringInputs, designOp, {});
   Block &entry = evaluator.getBody().front();
   nested.setCurrent(&entry);
-  FailureOr<Value> now = nested.loadReference(entry.getArgument(1), location);
+  FailureOr<Value> now = read(nested, entry.getArgument(1));
   if (failed(now))
     return failure();
   FailureOr<Value> result = failure();
@@ -2649,9 +2627,8 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
   };
 
   if (isa<semantic::SVImplicitEventControlOp>(control)) {
-    // The dependency set belongs to the controlled statement, including
-    // reads reached through direct zero-time calls. Build that continuation
-    // first, then terminate the pre-control block with the derived wait.
+    // Lower the statement before building its wait. Only identifiers in
+    // the statement itself contribute, including call arguments (9.4.2.2).
     Block *waitBlock = current;
     Block *continuation = addBlock();
     setCurrent(continuation);
@@ -2665,121 +2642,17 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
     observedDependencies = &dependencies;
     implicitEventActivationLocals = &activationLocals;
     implicitEventDependencies = &dependencies;
-    llvm::SaveAndRestore statementScope(implicitStatement, statement);
     LogicalResult result = lowerControlledStatement(nullptr);
     observedDependencies = saved;
     implicitEventActivationLocals = savedActivationLocals;
     implicitEventDependencies = savedImplicitEventDependencies;
     if (failed(result))
       return failure();
-    // IEEE 1800-2017 9.4.2.2 includes variables read by the controlled
-    // statement in an implicit event expression. An automatic variable
-    // declared inside that statement, however, has not been created when the
-    // pre-entry event control is reached and ceases to exist when its block
-    // exits (6.21). Do not make that wait capture an activation-local
-    // reference. Design-lifetime references and automatic variables declared
-    // by an enclosing activation still dominate the wait and remain in the
-    // dependency set.
-    auto referenceRoot = [](Value value) {
-      while (value) {
-        if (auto extract = value.getDefiningOp<sim::SimRefExtractOp>()) {
-          value = extract.getInput();
-          continue;
-        }
-        if (auto extract = value.getDefiningOp<sim::SimRefDynExtractOp>()) {
-          value = extract.getInput();
-          continue;
-        }
-        if (auto extract = value.getDefiningOp<sim::SimRefSubelementOp>()) {
-          value = extract.getInput();
-          continue;
-        }
-        if (auto extract = value.getDefiningOp<sim::SimRefArrayElementOp>()) {
-          value = extract.getInput();
-          continue;
-        }
-        break;
-      }
-      return value;
-    };
-    // Whether the argument and all paths into it stay within calls and
-    // synchronous accesses. Naming an element does not extend the lifetime
-    // of the variable that holds it (6.21, 13.5.2).
-    auto passedOnlyToCalls = [](Value argument) {
-      SmallVector<Value> pending{argument};
-      while (!pending.empty()) {
-        Value reference = pending.pop_back_val();
-        for (Operation *user : reference.getUsers()) {
-          if (isa<sim::SimCallOp, sim::SimTaskCallOp, sim::SimArgumentRefLoadOp,
-                  sim::SimArgumentRefStoreOp, sim::SimContainerNotifyOwnerOp>(
-                  user))
-            continue;
-          if (!isa<sim::SimArgumentRefRetypeOp, sim::SimArgumentRefFromPathOp,
-                   sim::SimReferencePathIndexOp, sim::SimReferencePathAssocOp,
-                   sim::SimReferencePathAggregateElementOp,
-                   sim::SimReferencePathAggregateSliceOp,
-                   sim::SimReferencePathStringCharacterOp>(user))
-            return false;
-          pending.push_back(user->getResult(0));
-        }
-      }
-      return true;
-    };
-    auto isLocallyConsumedReference = [&](Value root) {
-      llvm::DenseSet<Value> visited;
-      SmallVector<Value> pending{root};
-      while (!pending.empty()) {
-        Value reference = pending.pop_back_val();
-        if (!visited.insert(reference).second)
-          continue;
-        for (OpOperand &use : reference.getUses()) {
-          Operation *user = use.getOwner();
-          if (isa<sim::SimRefLoadOp, sim::SimRefStoreOp, sim::SimRefCopyOp,
-                  sim::SimRefReleaseOwnerOp, sim::SimContainerNotifyOwnerOp>(
-                  user))
-            continue;
-          // A call returns before the statement goes on, and a ref formal
-          // cannot outlive it: no detached fork may name it, and a ref
-          // static one takes no automatic (IEEE 1800-2023 9.3.2, 13.5.2).
-          if (auto argument = dyn_cast<sim::SimArgumentRefFromRefOp>(user)) {
-            if (!passedOnlyToCalls(argument.getResult()))
-              return false;
-            continue;
-          }
-          Value view;
-          if (auto extract = dyn_cast<sim::SimRefExtractOp>(user))
-            view = extract.getResult();
-          else if (auto extract = dyn_cast<sim::SimRefDynExtractOp>(user))
-            view = extract.getResult();
-          else if (auto extract = dyn_cast<sim::SimRefSubelementOp>(user))
-            view = extract.getResult();
-          else if (auto extract = dyn_cast<sim::SimRefArrayElementOp>(user))
-            view = extract.getResult();
-          if (!view)
-            return false;
-          pending.push_back(view);
-        }
-      }
-      return true;
-    };
-    SmallVector<Value> activationLocalDependencies;
-    for (Value dependency : dependencies) {
-      Value root = referenceRoot(dependency);
-      if (!activationLocals.contains(root))
-        continue;
-      // Reads and writes performed synchronously by this process finish before
-      // it returns to the outer event control, so they cannot trigger that
-      // wait. A reference captured by any other operation may outlive the
-      // statement (for example through a detached fork); rejecting that case
-      // preserves its required sensitivity instead of silently dropping it.
-      if (!isLocallyConsumedReference(root))
-        return emitError(location) << "an automatic variable used by @* may "
-                                      "outlive the statement",
-               failure();
-      activationLocalDependencies.push_back(dependency);
-    }
-    for (Value dependency : activationLocalDependencies)
-      dependencies.remove(dependency);
+    // Variables of this activation do not exist at its outer control.
+    // Enclosing automatics do, even inside a fork (6.21, 9.4.2.2).
+    dependencies.remove_if([&](Value dependency) {
+      return activationLocals.contains(dependency);
+    });
     if (savedActivationLocals)
       savedActivationLocals->insert(activationLocals.begin(),
                                     activationLocals.end());
@@ -2789,6 +2662,7 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
     // and an implicit list has none.
     if (saved)
       saved->insert_range(dependencies);
+    snapshot.warnOmittedRead(control, "@*", dependencies.empty());
     Block *statementEnd = current;
     if (dependencies.empty()) {
       // IEEE 1800-2017 9.4.2.2 derives the implicit event expression from
@@ -2805,27 +2679,11 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
       return success();
     }
     setCurrent(waitBlock);
-    // A watch on a dynamic array or class member the statement reads is made
-    // where it reads it, which the wait before the statement does not see.
-    // Make it again at the wait, on the array or object current there (IEEE
-    // 1800-2023 9.4.2.2).
     SmallVector<Value> waited;
     waited.reserve(dependencies.size());
     Operation *waitStart = waitBlock->empty() ? nullptr : &waitBlock->back();
-    llvm::SaveAndRestore facts(waitFacts);
-    waitFacts.emplace(function, waitBlock);
-    waitFacts->start = continuation;
-    llvm::SaveAndRestore selectionsAtWait(availableAtWait,
-                                          decltype(availableAtWait){});
-    SmallVector<sim::SimManagedWatchOp> selectable;
-    SharedSelections selections(*this);
     SmallVector<Value> observers, initials;
     for (Value dependency : dependencies) {
-      if (auto found = interfaceReads.find(dependency);
-          found != interfaceReads.end()) {
-        addInterfaceWatch(dependency, found->second, activationLocals, waited);
-        continue;
-      }
       if (isa<sim::ArgumentRefType>(dependency.getType())) {
         if (!dominatesCurrent(dependency))
           return emitError(location) << "@* can't wait for this ref argument",
@@ -2837,47 +2695,24 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
         initials.push_back(observed->second);
         continue;
       }
-      // The wait comes before the statement, which may itself write what
-      // selects an element.
-      auto managed = dependency.getDefiningOp<sim::SimManagedWatchOp>();
-      FailureOr<Value> watch = failure();
-      if (!managed || selectsSameObject(managed.getInput(), /*header=*/nullptr,
-                                        &activationLocals))
-        watch = rematerializeImplicitWatch(dependency);
-      // An unknown index can still leave a known set of objects.
-      if (failed(watch) && managed &&
-          selectsSameObject(managed.getInput(), /*header=*/nullptr,
-                            &activationLocals, /*followsLocals=*/true) &&
-          countSelectableValues(managed.getInput(), activationLocals)) {
-        selectable.push_back(managed);
+      // Only a field of the task's own receiver needs a new reference at
+      // the wait (8.11). Ordinary named dependencies already dominate it.
+      if (!dependency.getDefiningOp<sim::SimManagedWatchOp>()) {
+        waited.push_back(dependency);
         continue;
       }
-      // An opaque mailbox factory provides no identity to watch before
-      // the call. Keep the caller's ordinary argument dependencies.
-      if (failed(watch) && managed &&
-          managed.getKind() == sim::ManagedWatchKind::ContainerSize)
-        continue;
+      FailureOr<Value> watch = rematerializeImplicitWatch(dependency);
       if (failed(watch))
-        return emitError(location)
-                   << "@* cannot determine which objects to watch",
-               failure();
-      // Two reads of one dynamic array each watch it: wait on it once.
+        return failure();
       if (llvm::none_of(waited, [&](Value earlier) {
             return computesSameValue(earlier, *watch, waitBlock, waitStart);
           }))
         waited.push_back(*watch);
     }
-    if (!selectable.empty()) {
-      sim::SimObserverReadsBeginOp::create(
-          builder, location, function.getBody().front().getArgument(0));
-      reportedSelections.clear();
-      for (sim::SimManagedWatchOp watch : selectable)
-        if (failed(reportSelectableWatches(watch, activationLocals)))
-          return emitError(location)
-                     << "@* cannot determine which objects to watch",
-                 failure();
-    }
-    if (!selectable.empty() || !observers.empty()) {
+    if (!observers.empty() || llvm::any_of(waited, [](Value value) {
+          auto watch = value.getDefiningOp<sim::SimManagedWatchOp>();
+          return watch && watch.getKind() == sim::ManagedWatchKind::Event;
+        })) {
       emitReportedReadsWait(waited, continuation, observers, initials);
       setCurrent(statementEnd);
       return success();

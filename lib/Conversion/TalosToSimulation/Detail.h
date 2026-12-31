@@ -1014,6 +1014,45 @@ struct StrengthField {
 llvm::SmallVector<StrengthField> getStrengthFields(llvm::StringRef format,
                                                    size_t operands);
 
+/// Whether the expression only names an assignment target. Output
+/// actuals are also syntactic arguments for @* (9.4.2.2).
+bool onlyTarget(::mlir::Operation *op, bool includeActuals = false);
+
+/// Does this path belong to an instance selected by the virtual call?
+inline bool isInstancePath(::llvm::StringRef path, ::llvm::StringRef instance) {
+  return !instance.empty() && path.consume_front(instance) &&
+         path.starts_with(".");
+}
+
+/// A class handle used only to reach a property or invoke a method is
+/// excluded from always_comb (9.2.2.2.1). A value argument is a separate read.
+inline bool isClassReceiver(::mlir::Operation *op) {
+  auto *parent = op->getParentOp();
+  if (::mlir::isa_and_nonnull<semantic::SVConditionalExpressionOp>(parent)) {
+    auto children = getChildren(parent);
+    if (children.size() >= 2 &&
+        (children.back() == op || children[children.size() - 2] == op))
+      return isClassReceiver(parent);
+  }
+  if (::mlir::isa_and_nonnull<semantic::SVConversionExpressionOp>(parent))
+    return isClassReceiver(parent);
+  auto call = ::mlir::dyn_cast_or_null<semantic::SVCallExpressionOp>(parent);
+  if (!::mlir::isa_and_nonnull<semantic::SVMemberAccessExpressionOp>(parent) &&
+      !(call &&
+        (call.getHasThisClass() || call.getCalleeName() == "randomize")))
+    return false;
+  auto type = op->getAttrOfType<::mlir::TypeAttr>("semantic_type");
+  if (!type || !::mlir::isa<semantic::ClassHandleType, semantic::MailboxType,
+                            semantic::SemaphoreType, semantic::ProcessType>(
+                   type.getValue()))
+    return false;
+  auto children = getChildren(parent);
+  if (auto receiver = sim::get<sim::metadata::RandomReceiverIndex>(parent))
+    return receiver.getUInt() < children.size() &&
+           children[receiver.getUInt()] == op;
+  return (!call || call.getHasThisClass()) && children.front() == op;
+}
+
 } // namespace talos::simlowering
 
 #endif // TALOS_LIB_CONVERSION_TALOSTOSIMULATION_DETAIL_H

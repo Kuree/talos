@@ -1,9 +1,7 @@
 // RUN: talos -O3 %s -o %t.exe && %t.exe | FileCheck %s
 // RUN: talos -O1 --execution-tier=bytecode %s -o %t.bc && %t.bc | FileCheck %s
 
-// IEEE 1800-2023 9.2.2.2.1, 9.4.2.2: always_comb and @* do not wait for a
-// handle that only selects the object that an assignment writes. They wait for
-// an index in the target, and for a handle that is read as well.
+// Indices and value uses survive. A class receiver adds nothing to always_comb.
 
 class Box;
   int value, other, list[2];
@@ -49,6 +47,6 @@ module top;
 endmodule
 
 // CHECK: written: 0 0 0 0 0 0 0 @* 0 0
-// CHECK-NEXT: read: 0 0 0 0 0 1 1 @* 0 0
+// CHECK-NEXT: read: 0 0 0 0 0 0 0 @* 0 0
 // CHECK-NEXT: index: 0 1 1 0 0 0 0 @* 0 1
 // CHECK-NEXT: data: 1 1 1 1 1 1 0 @* 1 1

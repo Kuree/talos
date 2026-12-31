@@ -1,8 +1,7 @@
 // RUN: talos -O3 %s -o %t && %t | FileCheck %s
 // RUN: talos --execution-tier=bytecode %s -o %t.bc && %t.bc | FileCheck %s
 
-// The wait follows the ref argument when it changes and the member of
-// the interface it currently names (9.4.2.2, 13.5.2, 25.9).
+// The ref follows the virtual variable, including its change to null.
 interface bus;
   int x;
 endinterface
@@ -31,9 +30,8 @@ module top;
     $finish;
   end
 endmodule
+// CHECK-NOT: {{.}}
 // CHECK: value 0
-// CHECK-NEXT: value 2
 // CHECK-NEXT: value 0
-// CHECK-NEXT: value 5
 // CHECK-NEXT: null
 // CHECK-NEXT: done

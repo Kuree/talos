@@ -83,7 +83,7 @@ module top;
     // CHECK-NEXT: g: 0 0 0 0 0 1 0 0 0 0 0 / 0
     show("g");
     i0.x = 4;
-    // CHECK-NEXT: x: 0 0 0 0 0 0 0 1 0 0 0 / 0
+    // CHECK-NEXT: x: 0 0 0 0 0 0 0 0 0 0 0 / 0
     show("x");
     q.push_back(9);
     // CHECK-NEXT: q: 0 0 0 0 0 0 0 0 1 0 0 / 0

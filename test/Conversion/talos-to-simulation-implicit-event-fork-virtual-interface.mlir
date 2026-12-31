@@ -1,10 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// The implicit event list of an always @* adds the variables its statement
-// reads (IEEE 1800-2023 9.4.2.2), including those read in a fork branch. A
-// member read through a virtual interface in the branch adds the selected
-// variable while the handle is non-null:
-//
+// The branch contributes its virtual variable to the parent (9.4.2.2).
 //   interface I; logic [3:0] v; endinterface
 //   module top;
 //     I a(); virtual I w = a; logic [3:0] y;
@@ -13,13 +9,8 @@
 
 // CHECK-LABEL: simulation.func private @unit_1(
 // CHECK-SAME: %[[W:arg1]]: !simulation.ref<!simulation.virtual_interface
-// CHECK: simulation.context.storage %arg0[0] : !simulation.ref<!simulation.packed_array<3 : 0 x !simulation.logic<1>>>
-// CHECK: ^bb1(%[[V:.+]]: !simulation.ref<!simulation.packed_array<3 : 0 x !simulation.logic<1>>>):
-// CHECK: %[[SCOPE:.+]] = simulation.virtual_interface.scope
-// CHECK: %[[CHOSEN:.+]] = arith.cmpi eq, %[[SCOPE]]
-// CHECK: %[[NULL:.+]] = simulation.ref.null
-// CHECK: %[[SELECTED:.+]] = arith.select %[[CHOSEN]], %[[V]], %[[NULL]]
-// CHECK: simulation.suspend.any %[[W]], %[[SELECTED]], %[[V]] edges [0, 0]
+// CHECK-NOT: simulation.ref.null
+// CHECK: simulation.suspend.change %[[W]] to
 // CHECK-SAME: schedule.top_level_wildcard_wait
 // CHECK: simulation.spawn @unit_1.fork.
 

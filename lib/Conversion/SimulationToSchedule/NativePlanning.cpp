@@ -971,14 +971,15 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
           {fact.low, width, TALOS_RT_WAIT_EDGE_NONE});
     return true;
   };
-  // IEEE 1800-2023 6.21, 9.4.2, 9.4.3. The runtime owns both subscriptions
-  // and rebuilds them on retry. Stores to an automatic class handle need
+  // The runtime owns a fork's automatic handle, whether it is watched
+  // alone or with a field (6.21, 9.4.2, 9.4.3). Stores to it need
   // the runtime frame and heap roots, so no static writer can bypass them.
   std::optional<analysis::AutomaticCaptureAnalysis> captures;
   auto watchesAutomaticCell = [&](sim::SimFuncOp function, Block *block,
                                   schedule::ComputeEffectAttr effect) {
     auto wait = dyn_cast<sim::SimSuspendAnyOp>(block->getTerminator());
-    if (!wait || function.getEntryKind() != sim::EntryKind::Fork ||
+    auto change = dyn_cast<sim::SimSuspendChangeOp>(block->getTerminator());
+    if ((!wait && !change) || function.getEntryKind() != sim::EntryKind::Fork ||
         effect.getResource() != schedule::ComputeResourceKind::Storage ||
         effect.getTarget() != schedule::ComputeTargetKind::Formal ||
         effect.getFormal() >= function.getNumArguments() ||
@@ -996,21 +997,11 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
       return value.getType() == cell.getType() &&
              facts.lookup(value).formal == effect.getFormal();
     };
-    if (!llvm::any_of(wait.getWatched(), sameCell))
+    auto ref = dyn_cast<sim::RefType>(cell.getType());
+    if (!ref || !isa<sim::ClassHandleType>(ref.getElementType()))
       return false;
-    return llvm::any_of(wait.getWatched(), [&](Value value) {
-      auto watch = value.getDefiningOp<sim::SimManagedWatchOp>();
-      if (!watch || watch.getKind() != sim::ManagedWatchKind::Field)
-        return false;
-      auto field = watch.getInput().getDefiningOp<sim::SimClassFieldRefOp>();
-      if (!field)
-        return false;
-      Value object = field.getObject();
-      while (auto cast = object.getDefiningOp<sim::SimClassCastOp>())
-        object = cast.getObject();
-      auto load = object.getDefiningOp<sim::SimRefLoadOp>();
-      return load && sameCell(load.getReference());
-    });
+    return change ? sameCell(change.getWatched())
+                  : llvm::any_of(wait.getWatched(), sameCell);
   };
   // Binds the shared variables that the wait at the end of `block` reads while
   // it sleeps. Automatic variables are no part of the plan, and the runtime

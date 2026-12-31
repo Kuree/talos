@@ -2315,7 +2315,6 @@ UnitLowering::lowerConditionalExpression(semantic::SVConditionalExpressionOp op,
     return failure();
   Value notAmbiguous = arith::ConstantOp::create(builder, location, i1Type,
                                                  builder.getBoolAttr(false));
-  Value selectorPredicate;
   size_t childIndex = 0;
   for (size_t conditionIndex = 0; conditionIndex < op.getConditionCount();
        ++conditionIndex) {
@@ -2338,7 +2337,6 @@ UnitLowering::lowerConditionalExpression(semantic::SVConditionalExpressionOp op,
     if (failed(predicate))
       return failure();
 
-    selectorPredicate = *predicate;
     Value known = splitKnownBits(*predicate, location).second;
     Value isTrue =
         sim::SimLogicIsTrueOp::create(builder, getSemanticLocation(expression),
@@ -2419,12 +2417,6 @@ UnitLowering::lowerConditionalExpression(semantic::SVConditionalExpressionOp op,
   cf::BranchOp::create(builder, location, mergeBlock, ValueRange{*merged});
 
   setCurrent(mergeBlock);
-  if (observesImplicitEvent() && conditionChildren == 1 &&
-      (sim::getPackedScalarType(resultType) ||
-       isa<sim::ClassHandleType, sim::VirtualInterfaceType, sim::MailboxType>(
-           resultType)))
-    conditionalSelections[mergeBlock->getArgument(0)] = {
-        selectorPredicate, *trueResult, *falseResult};
   return mergeBlock->getArgument(0);
 }
 

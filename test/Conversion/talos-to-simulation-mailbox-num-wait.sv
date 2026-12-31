@@ -1,10 +1,6 @@
 // RUN: talos -emit-sim %s -o - | FileCheck %s
 
-// IEEE 1800-2023 9.4.2: a wait condition that reads the count of a mailbox,
-// itself or through a function it calls, is evaluated again when a message is
-// put or taken, so it watches the mailbox's messages. A method call of a class
-// object adds nothing to always_comb (9.2.2.2.1), which watches only the
-// handle.
+// The count wakes explicit waits. The instance method adds no input to always_comb.
 
 module top;
   mailbox #(int) mb = new;
@@ -20,7 +16,9 @@ endmodule
 
 // CHECK-LABEL: simulation.func private @unit_2(
 // CHECK-NOT: simulation.managed.watch
-// CHECK: simulation.suspend.change %arg1 to
+// CHECK-NOT: simulation.managed.watch
+// CHECK-NOT: simulation.suspend
+// CHECK: simulation.return
 
 // CHECK-LABEL: simulation.func private @unit_3(
 // CHECK: %[[MB:[0-9]+]] = simulation.ref.load %arg1
