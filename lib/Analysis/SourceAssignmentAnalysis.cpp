@@ -123,13 +123,13 @@ class AssignmentDataflow final : public DataFlowAnalysis {
 public:
   AssignmentDataflow(
       DataFlowSolver &solver, Operation *function, const BitVector &entry,
-      const DenseMap<Operation *, Effects> &effects,
+      const BitVector &padding, const DenseMap<Operation *, Effects> &effects,
       const DenseMap<Operation *, SmallVector<LoopFacts, 1>> &loops,
       const DenseSet<Operation *> &reentering,
       llvm::function_ref<std::optional<bool>(Operation *)> constant)
       : DataFlowAnalysis(solver), function(function), entry(entry),
-        effects(effects), loops(loops), reentering(reentering),
-        constant(constant) {
+        padding(padding), effects(effects), loops(loops),
+        reentering(reentering), constant(constant) {
     registerAnchorKind<PlaceAnchor>();
   }
 
@@ -178,7 +178,7 @@ private:
     if (found == effects.end())
       return;
     if (found->second.reenters)
-      facts.reset();
+      facts = padding;
     else if (complete)
       facts |= found->second.assigned;
     if (complete)
@@ -313,7 +313,7 @@ private:
       return;
     // Any other statement may execute any part of itself any number of times.
     if (reentering.contains(op))
-      facts.reset();
+      facts = padding;
     for (Operation *child : children) {
       // What a part assigns is not certain, so nothing uses its facts.
       if (!isa<SymbolOpInterface>(child))
@@ -438,6 +438,7 @@ private:
 
   Operation *function;
   const BitVector &entry;
+  const BitVector &padding;
   const DenseMap<Operation *, Effects> &effects;
   const DenseMap<Operation *, SmallVector<LoopFacts, 1>> &loops;
   const DenseSet<Operation *> &reentering;
@@ -462,6 +463,8 @@ SourceAssignmentAnalysis::SourceAssignmentAnalysis(
   SmallVector<SmallVector<uint64_t>> bounds;
   for (const Variable &variable : variables) {
     bounds.push_back({0, variable.width});
+    for (auto [low, end] : variable.padding)
+      bounds.back().append({low, end});
   }
   for (const LoopWrite &write : loopWrites)
     for (auto [low, end] : write.ranges)
@@ -508,7 +511,13 @@ SourceAssignmentAnalysis::SourceAssignmentAnalysis(
       }
     }
 
-  BitVector entry(facts);
+  BitVector padding(facts);
+  for (auto [index, variable] : llvm::enumerate(variables))
+    for (auto [low, end] : variable.padding) {
+      auto [from, to] = getSegments(index, low, end);
+      padding.set(from, to);
+    }
+  BitVector entry = padding;
   for (auto [index, variable] : llvm::enumerate(variables))
     if (variable.assignedAtEntry) {
       auto [from, to] = getSegments(index, 0, variable.width);
@@ -548,8 +557,8 @@ SourceAssignmentAnalysis::SourceAssignmentAnalysis(
       addWrite(op, fact, fact + 1);
 
   DataFlowSolver solver;
-  solver.load<AssignmentDataflow>(function, entry, effects, loops, reentering,
-                                  constant);
+  solver.load<AssignmentDataflow>(function, entry, padding, effects, loops,
+                                  reentering, constant);
   if (failed(solver.initializeAndRun(function))) {
     earlier.set();
     return;

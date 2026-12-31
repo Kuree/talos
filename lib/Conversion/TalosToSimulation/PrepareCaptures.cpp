@@ -623,6 +623,79 @@ static std::optional<bool> getConstantTruth(Operation *condition) {
   return !(parsed->value & ~parsed->unknown).isZero();
 }
 
+/// Adds the bits of a value of `type` at `offset` that hold data: a member or
+/// element, but not the bits that only align the next one (IEEE 1800-2023
+/// 7.2.1). Returns false if there are too many separate parts.
+static bool collectDataBits(
+    Type type, uint64_t offset,
+    SmallVectorImpl<analysis::SourceAssignmentAnalysis::Range> &data) {
+  using Range = analysis::SourceAssignmentAnalysis::Range;
+  auto add = [&](uint64_t low, uint64_t end) {
+    if (!data.empty() && data.back().second == low)
+      data.back().second = end;
+    else
+      data.push_back({low, end});
+    return data.size() <= 1024;
+  };
+  auto unionType = dyn_cast<sim::UnpackedUnionType>(type);
+  if (isa<sim::UnpackedStructType>(type) ||
+      (unionType && !unionType.getIsTagged())) {
+    for (unsigned i = 0, e = sim::getAggregateNumElements(type); i != e; ++i) {
+      auto part = sim::getAggregateProvenanceSubelement(type, i);
+      if (!part || !collectDataBits(sim::getAggregateElementType(type, i),
+                                    offset + part->first, data))
+        return false;
+    }
+    return true;
+  }
+  std::optional<uint64_t> width = sim::getElementStorageSpan(type);
+  if (!width)
+    return false;
+  if (isa<sim::UnpackedArrayType>(type)) {
+    SmallVector<Range> element;
+    unsigned count = sim::getAggregateNumElements(type);
+    if (!count ||
+        !collectDataBits(sim::getAggregateElementType(type, 0), 0, element))
+      return false;
+    uint64_t stride = *width / count;
+    // An array of elements without padding is one part.
+    if (element.size() == 1 && element[0] == Range(0, stride))
+      return add(offset, offset + *width);
+    for (unsigned i = 0; i != count; ++i) {
+      auto part = sim::getAggregateProvenanceSubelement(type, i);
+      if (!part)
+        return false;
+      for (auto [low, end] : element)
+        if (!add(offset + part->first + low, offset + part->first + end))
+          return false;
+    }
+    return true;
+  }
+  return add(offset, offset + *width);
+}
+
+/// The bits of a variable of `type` with `width` bits that hold no data.
+static SmallVector<analysis::SourceAssignmentAnalysis::Range, 0>
+getPadding(Type type, uint64_t width) {
+  SmallVector<analysis::SourceAssignmentAnalysis::Range, 0> padding;
+  if (!isa<sim::UnpackedStructType, sim::UnpackedArrayType,
+           sim::UnpackedUnionType>(type))
+    return padding;
+  SmallVector<analysis::SourceAssignmentAnalysis::Range> data;
+  if (!collectDataBits(type, 0, data))
+    return padding;
+  llvm::sort(data);
+  uint64_t end = 0;
+  for (auto [low, high] : data) {
+    if (low > end)
+      padding.push_back({end, low});
+    end = std::max(end, high);
+  }
+  if (end < width)
+    padding.push_back({end, width});
+  return padding;
+}
+
 /// Adds to `retained` the arguments of the static function `subroutine` that
 /// can still have the value that an earlier call left in them where the body
 /// reads them or the return copies them out: an output that some path does not
@@ -653,6 +726,7 @@ collectRetainedFormals(Operation *subroutine, bool recursive,
     if (std::optional<Type> type = queryNormalizedSemanticType(formal))
       if (auto width = sim::getElementStorageSpan(*type); width && *width) {
         variable.width = *width;
+        variable.padding = getPadding(*type, *width);
       }
   }
   if (!hasOutput && (!recursive || formals.empty()))

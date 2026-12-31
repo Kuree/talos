@@ -32,6 +32,8 @@ public:
     bool assignedAtEntry = false;
     /// Whether the return takes the value, as for an output.
     bool neededAtReturn = false;
+    /// The bits that hold no data, as those between the members of a struct.
+    llvm::SmallVector<Range, 0> padding;
   };
   struct Access {
     /// The expression that reads, or the assignment that writes.
