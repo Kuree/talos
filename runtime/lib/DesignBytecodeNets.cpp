@@ -20,6 +20,7 @@
 #include <map>
 #include <new>
 #include <numeric>
+#include <queue>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -33,10 +34,12 @@ struct SwitchNetRecord {
     uint32_t source;
     uint8_t definiteReduction;
     uint8_t possibleReduction;
+    bool directed = false;
     bool operator==(const Device &other) const {
       return source == other.source &&
              definiteReduction == other.definiteReduction &&
-             possibleReduction == other.possibleReduction;
+             possibleReduction == other.possibleReduction &&
+             directed == other.directed;
     }
   };
   struct Node {
@@ -244,12 +247,15 @@ static bool rebuildPassComponent(NetPassComponent &component) {
       uint8_t possible =
           direct(component.possibleNonresistive, component.possibleResistive);
       if (target != source && possible != 5) {
+        size_t revSlot = source * count + target;
+        bool directed = component.possibleNonresistive[revSlot] == 0 &&
+                        component.possibleResistive[revSlot] == 0;
         component.conductsOut[source] = 1;
         component.incoming[target].push_back(
             {static_cast<uint32_t>(source),
              direct(component.definiteNonresistive,
                     component.definiteResistive),
-             possible});
+             possible, directed});
       }
     }
   component.reachableSources.assign(count, {});
@@ -737,13 +743,13 @@ NetAliasCache *getNetAliasCache(const Image &image, talos_rt_context *context) {
       configureDelayedComponent(cache, passComponent);
     if (!rebuildPassComponent(passComponent))
       return nullptr;
-    auto isWired = [&](uint64_t root) {
+    auto isWiredOrTrireg = [&](uint64_t root) {
       uint8_t resolution = cache.resolutionByRoot.at(root);
-      return resolution == 3 || resolution == 4;
+      return resolution == 3 || resolution == 4 || resolution == 9;
     };
     auto isResistive = [](uint32_t devices) { return devices != 0; };
     passComponent.resolvesPerNet =
-        std::any_of(roots.begin(), roots.end(), isWired) ||
+        std::any_of(roots.begin(), roots.end(), isWiredOrTrireg) ||
         std::any_of(passComponent.possibleResistive.begin(),
                     passComponent.possibleResistive.end(), isResistive);
   }
@@ -1176,16 +1182,64 @@ static uint16_t storedChargeStrengths(bool value, bool unknown,
   return stored;
 }
 
+static uint16_t normalizeStrengthRange(uint16_t strengths) {
+  unsigned first = 0;
+  while (first != strengthCount && (strengths & (uint16_t{1} << first)) == 0)
+    ++first;
+  if (first == strengthCount)
+    return strengthBit(0);
+  unsigned last = strengthCount;
+  while (last != first && (strengths & (uint16_t{1} << (last - 1))) == 0)
+    --last;
+  uint16_t range = 0;
+  for (unsigned index = first; index != last; ++index)
+    range |= uint16_t{1} << index;
+  return range;
+}
+
+// Combines active drives with stored charge when high impedance is a possible
+// active outcome (IEEE 1800-2023 6.6.4, 28.8, 28.12.2, 28.15.2).
+static uint16_t combineActiveWithCharge(uint16_t active, uint16_t charge) {
+  if (charge == strengthBit(0))
+    return active;
+  if (active == strengthBit(0))
+    return charge;
+  if ((active & strengthBit(0)) == 0)
+    return active;
+  bool hasNeg = (active & 0x007f) != 0;
+  bool hasPos = (active & 0x7f00) != 0;
+  // An X range (both negative and positive) already spans 0 as an interior
+  // point; only an H ([0, hi]) or L ([lo, 0]) range has HiZ as an endpoint.
+  if (hasNeg && hasPos)
+    return active;
+  int peak = 0;
+  if (hasPos) {
+    for (int level = 7; level != 0; --level)
+      if ((active & strengthBit(level)) != 0) {
+        peak = level;
+        break;
+      }
+  } else {
+    for (int level = 7; level != 0; --level)
+      if ((active & strengthBit(-level)) != 0) {
+        peak = -level;
+        break;
+      }
+  }
+  return normalizeStrengthRange(strengthBit(peak) | charge);
+}
+
 // Resolves one net of a network of pass devices. A pass device passes the
-// resolved value of the net at its input (IEEE 1800-2023 28.8, 28.13, 28.14),
-// so a drive that a stronger one dominates there does not reach the output,
-// even if both have the same strength behind the device: supply and strong
-// drives are both strong behind a tran and pull behind an rtran.
+// resolved value of the net at its input (IEEE 1800-2023 28.7, 28.8, 28.13,
+// 28.14), so a drive that a stronger one dominates there does not reach the
+// output, even if both have the same strength behind the device: supply and
+// strong drives are both strong behind a tran and pull behind an rtran.
 //
-// The strengths of a net are a range (28.12.2). It extends to the strongest
-// possible 0 and 1, and its known drives dominate every level below the
-// strongest of them (28.12.3). No device makes a value stronger, so the levels
-// of all nets settle from supply downwards.
+// Unidirectional MOS switches (28.7) isolate their input from their output:
+// the source cluster resolves completely (including wired logic and stored
+// charge) before its resolved strength range passes across the MOS as an
+// active drive. Within each bidirectional cluster, active drives settle from
+// supply downwards and combine with stored charge whenever HiZ is possible.
 // With `HasSides` a net can have two sides (SwitchRoutes::sameNet).
 template <bool HasSides> class NetworkResolver {
 public:
@@ -1207,18 +1261,19 @@ public:
       for (const NetPassComponent::ReachableSource &edge :
            component.incoming[sources[index].index])
         addDevice(localIndex(edge.index), index, edge.definiteReduction,
-                  edge.possibleReduction);
+                  edge.possibleReduction, edge.directed);
     }
   }
 
   explicit NetworkResolver(size_t netCount) : nets(netCount) {}
 
   void addDevice(size_t source, size_t destination, uint8_t definiteReduction,
-                 uint8_t possibleReduction) {
+                 uint8_t possibleReduction, bool directed = false) {
     edges.push_back({static_cast<uint32_t>(destination),
                      std::exchange(nets[source].outgoing,
                                    static_cast<uint32_t>(edges.size())),
-                     definiteReduction, possibleReduction});
+                     definiteReduction, possibleReduction, directed});
+    hasDirected |= directed;
   }
 
   void setResolution(size_t net, uint8_t resolution) {
@@ -1228,6 +1283,68 @@ public:
   }
 
   void addDrive(size_t net, uint16_t strengths) {
+    if (strengths != strengthBit(0))
+      nets[net].drives.push_back(strengths);
+  }
+
+  void addCharge(size_t net, uint16_t strengths, uint8_t level,
+                 uint8_t capacity) {
+    if (strengths != strengthBit(0)) {
+      nets[net].charges.push_back({strengths, level, capacity});
+      hasCharges = true;
+    }
+  }
+
+  uint16_t resolve(size_t target, bool includeTargetChargeOnPureHiZ = false) {
+    if (!hasDirected && !hasCharges) {
+      for (size_t i = 0; i != nets.size(); ++i)
+        for (uint16_t s : nets[i].drives)
+          seedDrive(i, s);
+      runActive(wiredAnd, wiredOr, nullptr);
+      return activeOf(nets[target]);
+    }
+    return resolveLayered(target, includeTargetChargeOnPureHiZ);
+  }
+
+private:
+  static constexpr uint32_t noEdge = UINT32_MAX;
+  struct Edge {
+    uint32_t net;
+    uint32_t next;
+    uint8_t definiteReduction;
+    uint8_t possibleReduction;
+    bool directed;
+  };
+  struct Charge {
+    uint16_t strengths;
+    uint8_t level;
+    uint8_t capacity;
+  };
+  struct Net {
+    uint32_t outgoing = noEdge;
+    uint8_t resolution = 0;
+    // The strongest possible and known drive of each value.
+    std::array<int, 2> possible = {0, 0};
+    std::array<int, 2> known = {0, 0};
+    std::vector<uint16_t> drives;
+    std::vector<Charge> charges;
+  };
+
+  static int pass(int level, uint8_t reduction) {
+    if (HasSides && reduction == SwitchRoutes::sameNet)
+      return level;
+    return reduceThroughPass(level, reduction != 0);
+  }
+
+  static unsigned knownKind(int value) { return value; }
+  static unsigned possibleKind(int value) { return 2 + value; }
+
+  void push(int level, unsigned kind, size_t net) {
+    if (level != 0)
+      queues[level][kind].push_back(static_cast<uint32_t>(net));
+  }
+
+  void seedDrive(size_t net, uint16_t strengths) {
     bool possible[2] = {(strengths & 0x007f) != 0, (strengths & 0x7f00) != 0};
     bool known =
         (strengths & strengthBit(0)) == 0 && possible[0] != possible[1];
@@ -1246,20 +1363,7 @@ public:
     }
   }
 
-  uint16_t resolve(size_t target) {
-    // Wired logic decides between known drives of one level (28.12.4), so
-    // those with the winning value settle first.
-    std::array<unsigned, 4> order = {knownKind(0), knownKind(1),
-                                     possibleKind(0), possibleKind(1)};
-    if (wiredOr)
-      std::swap(order[0], order[1]);
-    for (int level = 7; level != 0; --level)
-      for (unsigned kind : order) {
-        std::vector<uint32_t> &queue = queues[level][kind];
-        for (size_t next = 0; next != queue.size(); ++next)
-          settle(queue[next], level, kind);
-      }
-    const Net &net = nets[target];
+  static uint16_t activeOf(const Net &net) {
     int zero = net.possible[0], one = net.possible[1];
     if (net.resolution == 3 && one == net.known[0])
       one = 0;
@@ -1273,45 +1377,34 @@ public:
     return strengths;
   }
 
-private:
-  static constexpr uint32_t noEdge = UINT32_MAX;
-  struct Edge {
-    uint32_t net;
-    uint32_t next;
-    uint8_t definiteReduction;
-    uint8_t possibleReduction;
-  };
-  struct Net {
-    uint32_t outgoing = noEdge;
-    uint8_t resolution = 0;
-    // The strongest possible and known drive of each value.
-    std::array<int, 2> possible = {0, 0};
-    std::array<int, 2> known = {0, 0};
-  };
-
-  static int pass(int level, uint8_t reduction) {
-    if (HasSides && reduction == SwitchRoutes::sameNet)
-      return level;
-    return reduceThroughPass(level, reduction != 0);
+  void runActive(bool sccAnd, bool sccOr, const std::vector<uint8_t> *inScc) {
+    // Wired logic decides between known drives of one level (28.12.4), so
+    // those with the winning value settle first.
+    std::array<unsigned, 4> order = {knownKind(0), knownKind(1),
+                                     possibleKind(0), possibleKind(1)};
+    if (sccOr)
+      std::swap(order[0], order[1]);
+    for (int level = 7; level != 0; --level)
+      for (unsigned kind : order) {
+        std::vector<uint32_t> &queue = queues[level][kind];
+        for (size_t next = 0; next != queue.size(); ++next)
+          settle(queue[next], level, kind, sccAnd, sccOr, inScc);
+        queue.clear();
+      }
   }
 
-  static unsigned knownKind(int value) { return value; }
-  static unsigned possibleKind(int value) { return 2 + value; }
-
-  void push(int level, unsigned kind, size_t net) {
-    if (level != 0)
-      queues[level][kind].push_back(static_cast<uint32_t>(net));
-  }
-
-  void settle(uint32_t index, int level, unsigned kind) {
+  void settle(uint32_t index, int level, unsigned kind, bool sccAnd, bool sccOr,
+              const std::vector<uint8_t> *inScc) {
     Net &net = nets[index];
     int value = kind & 1;
     bool known = kind < 2;
     if (std::max(net.known[0], net.known[1]) > level ||
         (known ? net.known : net.possible)[value] != 0)
       return;
-    // With both kinds of wired nets in one network, neither goes first.
-    if (wiredAnd != wiredOr && net.known[!value] == level &&
+    // With both kinds of wired nets in one bidirectional cluster, neither
+    // known value goes first; once known values at this level have settled, a
+    // losing possible value is still dominated by the winning known value.
+    if ((sccAnd != sccOr || !known) && net.known[!value] == level &&
         net.resolution == (value ? 3 : 4))
       return;
     if (known)
@@ -1321,6 +1414,8 @@ private:
       net.possible[value] = level;
     for (uint32_t at = net.outgoing; at != noEdge; at = edges[at].next) {
       const Edge &edge = edges[at];
+      if (inScc && !(*inScc)[edge.net])
+        continue;
       if (possible)
         push(pass(level, edge.possibleReduction), possibleKind(value),
              edge.net);
@@ -1336,11 +1431,246 @@ private:
     }
   }
 
+  uint16_t resolveLayered(size_t target, bool includeTargetChargeOnPureHiZ) {
+    const size_t n = nets.size();
+    std::vector<std::vector<uint32_t>> sccNodes;
+    if (!hasDirected) {
+      sccNodes.emplace_back(n);
+      std::iota(sccNodes.back().begin(), sccNodes.back().end(), 0);
+    } else {
+      // Group nodes connected by bidirectional switches or sameNet links into
+      // clusters; only unidirectional MOS edges separate clusters.
+      std::vector<uint32_t> parent(n);
+      std::iota(parent.begin(), parent.end(), 0);
+      auto find = [&](uint32_t x) {
+        while (parent[x] != x)
+          x = parent[x] = parent[parent[x]];
+        return x;
+      };
+      for (size_t u = 0; u != n; ++u)
+        for (uint32_t e = nets[u].outgoing; e != noEdge; e = edges[e].next)
+          if (!edges[e].directed) {
+            uint32_t a = find(u), b = find(edges[e].net);
+            if (a != b)
+              parent[std::max(a, b)] = std::min(a, b);
+          }
+      std::vector<uint32_t> clusterOf(n), clusterId(n, noEdge);
+      uint32_t clusterCount = 0;
+      for (size_t u = 0; u != n; ++u) {
+        uint32_t r = find(u);
+        if (clusterId[r] == noEdge)
+          clusterId[r] = clusterCount++;
+        clusterOf[u] = clusterId[r];
+      }
+      std::vector<std::vector<uint32_t>> clusterMembers(clusterCount);
+      std::vector<std::vector<uint32_t>> succ(clusterCount);
+      for (size_t u = 0; u != n; ++u) {
+        uint32_t cu = clusterOf[u];
+        clusterMembers[cu].push_back(static_cast<uint32_t>(u));
+        for (uint32_t e = nets[u].outgoing; e != noEdge; e = edges[e].next)
+          if (edges[e].directed) {
+            uint32_t cv = clusterOf[edges[e].net];
+            if (cu != cv)
+              succ[cu].push_back(cv);
+          }
+      }
+      // Iterative Tarjan SCCs on the cluster graph; emitted in reverse
+      // topological order (downstream before upstream).
+      std::vector<uint32_t> dfn(clusterCount, noEdge), low(clusterCount, 0),
+          stack;
+      std::vector<uint8_t> onStack(clusterCount, 0);
+      std::vector<std::pair<uint32_t, size_t>> call;
+      uint32_t nextDfn = 0;
+      for (uint32_t start = 0; start != clusterCount; ++start) {
+        if (dfn[start] != noEdge)
+          continue;
+        dfn[start] = low[start] = nextDfn++;
+        onStack[start] = 1;
+        stack.push_back(start);
+        call.push_back({start, 0});
+        while (!call.empty()) {
+          auto &[c, idx] = call.back();
+          if (idx != succ[c].size()) {
+            uint32_t w = succ[c][idx++];
+            if (dfn[w] == noEdge) {
+              dfn[w] = low[w] = nextDfn++;
+              onStack[w] = 1;
+              stack.push_back(w);
+              call.push_back({w, 0});
+            } else if (onStack[w]) {
+              low[c] = std::min(low[c], dfn[w]);
+            }
+            continue;
+          }
+          uint32_t done = c;
+          call.pop_back();
+          if (!call.empty())
+            low[call.back().first] =
+                std::min(low[call.back().first], low[done]);
+          if (low[done] != dfn[done])
+            continue;
+          sccNodes.emplace_back();
+          while (true) {
+            uint32_t w = stack.back();
+            stack.pop_back();
+            onStack[w] = 0;
+            for (uint32_t u : clusterMembers[w])
+              sccNodes.back().push_back(u);
+            if (w == done)
+              break;
+          }
+        }
+      }
+    }
+
+    std::vector<uint8_t> inScc(n, 0);
+    std::vector<uint32_t> localPos(n, noEdge);
+    struct RevEdge {
+      uint32_t source;
+      uint8_t definiteReduction;
+      uint8_t possibleReduction;
+    };
+    for (size_t s = sccNodes.size(); s != 0; --s) {
+      const std::vector<uint32_t> &members = sccNodes[s - 1];
+      bool sccAnd = false, sccOr = false, sccHasCharge = false;
+      for (size_t i = 0; i != members.size(); ++i) {
+        uint32_t u = members[i];
+        inScc[u] = 1;
+        localPos[u] = static_cast<uint32_t>(i);
+        sccAnd |= nets[u].resolution == 3;
+        sccOr |= nets[u].resolution == 4;
+        sccHasCharge |= !nets[u].charges.empty();
+        for (uint16_t d : nets[u].drives)
+          seedDrive(u, d);
+      }
+      runActive(sccAnd, sccOr, sccNodes.size() > 1 ? &inScc : nullptr);
+
+      bool revBuilt = false;
+      std::vector<std::vector<RevEdge>> rev;
+      auto chargeInScc = [&](uint32_t queryNode) -> uint16_t {
+        if (!sccHasCharge)
+          return strengthBit(0);
+        if (members.size() == 1) {
+          std::array<uint8_t, 8> largest{};
+          for (const Charge &c : nets[queryNode].charges)
+            largest[c.level] = std::max(largest[c.level], c.capacity);
+          uint16_t res = strengthBit(0);
+          for (const Charge &c : nets[queryNode].charges)
+            if (c.capacity == largest[c.level])
+              res = combineStrengthRanges(res, c.strengths);
+          return res;
+        }
+        const size_t m = members.size();
+        if (!revBuilt) {
+          rev.assign(m, {});
+          for (size_t i = 0; i != m; ++i) {
+            uint32_t u = members[i];
+            for (uint32_t e = nets[u].outgoing; e != noEdge; e = edges[e].next)
+              if (inScc[edges[e].net])
+                rev[localPos[edges[e].net]].push_back(
+                    {static_cast<uint32_t>(i), edges[e].definiteReduction,
+                     edges[e].possibleReduction});
+          }
+          revBuilt = true;
+        }
+        constexpr uint8_t unreached = 5;
+        auto reach = [&](uint8_t RevEdge::*kind) {
+          std::vector<uint8_t> dists(m, unreached);
+          std::array<std::vector<uint32_t>, 5> buckets;
+          uint32_t q = localPos[queryNode];
+          dists[q] = 0;
+          buckets[0].push_back(q);
+          for (uint8_t dist = 0; dist != 5; ++dist)
+            for (size_t i = 0; i != buckets[dist].size(); ++i) {
+              uint32_t u = buckets[dist][i];
+              if (dists[u] != dist)
+                continue;
+              for (const RevEdge &edge : rev[u]) {
+                uint8_t reduction = edge.*kind;
+                if (reduction == unreached)
+                  continue;
+                uint8_t resistive =
+                    HasSides && reduction == SwitchRoutes::sameNet ? 0
+                                                                   : reduction;
+                uint8_t through = std::min<uint8_t>(4, dist + resistive);
+                if (through < dists[edge.source]) {
+                  dists[edge.source] = through;
+                  buckets[through].push_back(edge.source);
+                }
+              }
+            }
+          return dists;
+        };
+        std::vector<uint8_t> definite = reach(&RevEdge::definiteReduction);
+        std::vector<uint8_t> possible = reach(&RevEdge::possibleReduction);
+        std::array<uint8_t, 8> largest{};
+        for (size_t i = 0; i != m; ++i)
+          if (possible[i] != unreached)
+            for (const Charge &c : nets[members[i]].charges)
+              largest[c.level] = std::max(largest[c.level], c.capacity);
+        uint16_t res = strengthBit(0);
+        for (size_t i = 0; i != m; ++i)
+          if (possible[i] != unreached)
+            for (const Charge &c : nets[members[i]].charges)
+              if (c.capacity == largest[c.level])
+                res = combineStrengthRanges(
+                    res, members[i] == queryNode
+                             ? c.strengths
+                             : propagateFromRemote(c.strengths, definite[i],
+                                                   possible[i]));
+        return res;
+      };
+
+      if (inScc[target]) {
+        uint16_t act = activeOf(nets[target]);
+        if (!sccHasCharge)
+          return act;
+        if (act == strengthBit(0))
+          return includeTargetChargeOnPureHiZ ? chargeInScc(target) : act;
+        return combineActiveWithCharge(act, chargeInScc(target));
+      }
+
+      for (uint32_t u : members) {
+        bool hasOut = false;
+        for (uint32_t e = nets[u].outgoing; e != noEdge; e = edges[e].next)
+          if (!inScc[edges[e].net]) {
+            hasOut = true;
+            break;
+          }
+        if (!hasOut)
+          continue;
+        uint16_t srcVal = activeOf(nets[u]);
+        if (sccHasCharge && (srcVal & strengthBit(0)) != 0)
+          srcVal = combineActiveWithCharge(srcVal, chargeInScc(u));
+        if (srcVal == strengthBit(0))
+          continue;
+        for (uint32_t e = nets[u].outgoing; e != noEdge; e = edges[e].next) {
+          const Edge &edge = edges[e];
+          if (inScc[edge.net])
+            continue;
+          uint16_t passed =
+              HasSides && edge.definiteReduction == SwitchRoutes::sameNet
+                  ? srcVal
+                  : propagateFromRemote(srcVal, edge.definiteReduction,
+                                        edge.possibleReduction);
+          if (passed != strengthBit(0))
+            nets[edge.net].drives.push_back(passed);
+        }
+      }
+
+      for (uint32_t u : members)
+        inScc[u] = 0;
+    }
+    return activeOf(nets[target]);
+  }
+
   std::vector<Net> nets;
   std::vector<Edge> edges;
   std::array<std::array<std::vector<uint32_t>, 4>, 8> queues;
   bool wiredAnd = false;
   bool wiredOr = false;
+  bool hasDirected = false;
+  bool hasCharges = false;
 };
 using PassNetworkResolver = NetworkResolver<false>;
 
@@ -1719,14 +2049,19 @@ static bool bindNetPaths(talos_rt_context *context, NetAliasCache &cache,
           nodes.push_back(std::move(inside));
           fill(nodes.size() - 1, node.stages[stage].inputs);
         }
+      // Each inside reads from the visible root net so a nested child's switch
+      // sees the same side of the parent's path delay as the child's path
+      // timestamp (30.5.3, 30.6), while its path output still delivers into
+      // the parent's inside so the parent's delay wraps it.
+      std::vector<uint32_t> target(node.stages.size(), index);
       for (size_t stage = 0; stage != node.stages.size(); ++stage)
         for (size_t child : node.stages[stage].inputs.children)
-          nodes[insides.at({root, sameInside[child]})].outer =
-              insides.at({root, sameInside[stage]});
+          target[child] = insides.at({root, sameInside[stage]});
       for (size_t stage = 0; stage != node.stages.size(); ++stage) {
         uint32_t inside = insides.at({root, sameInside[stage]});
-        nodes[nodes[inside].outer].outputs.push_back(network->outputs.size());
+        nodes[target[stage]].outputs.push_back(network->outputs.size());
         network->outputs.push_back({inside,
+                                    target[stage],
                                     node.stages[stage].dest,
                                     node.stages[stage].bit,
                                     nullptr,
@@ -1757,17 +2092,30 @@ static bool bindNetPaths(talos_rt_context *context, NetAliasCache &cache,
       for (uint64_t member : cache.members.at(root))
         network->hasCharge |= cache.chargeStrengthByBit.count(member) != 0;
     orderPathOutputs(*network);
+    network->innerReaders.resize(nodes.size());
+    network->deviceReaders.resize(nodes.size());
+    network->nodeOutputs.resize(nodes.size());
+    network->rootAndInsides.resize(pass.roots.size());
+    for (uint32_t i = 0; i != pass.roots.size(); ++i)
+      network->rootAndInsides[i].push_back(i);
+    for (uint32_t at = 0; at != nodes.size(); ++at) {
+      if (nodes[at].outer != Network::none) {
+        network->innerReaders[nodes[at].outer].push_back(at);
+        network->rootAndInsides[nodes[at].outer].push_back(at);
+      }
+      for (uint32_t d = 0; d != nodes[at].devices.size(); ++d)
+        network->deviceReaders[nodes[at].devices[d].source].push_back({at, d});
+    }
+    for (uint32_t o = 0; o != network->outputs.size(); ++o)
+      network->nodeOutputs[network->outputs[o].node].push_back(o);
+    network->dirtyAll = true;
     // A network without a mesh has records in proportion to its size.
     size_t size = nodes.size();
     for (const Network::Node &node : nodes)
       size += node.devices.size();
     network->mostRoutes = 10'000 + 8 * size;
-    for (Network::Output &output : network->outputs) {
-      auto &target = paths.dests[output.dest].net[output.bit];
-      target.output = &output;
-      if (target.visible != strengthBit(0))
-        output.visible = unknownRoute(output.node);
-    }
+    for (Network::Output &output : network->outputs)
+      paths.dests[output.dest].net[output.bit].output = &output;
     pass.hasDelayedLoop = false;
     pass.singleDelayedSource.reset();
     pass.drivenBoundary.reset();
@@ -1785,6 +2133,11 @@ static bool bindNetPaths(talos_rt_context *context, NetAliasCache &cache,
       continue;
     auto inside = insides.find({device.sourceRoot, stage});
     device.sourceInside = inside == insides.end() ? stage : inside->second;
+    if (inside != insides.end())
+      if (auto comp = cache.passComponentByRoot.find(device.sourceRoot);
+          comp != cache.passComponentByRoot.end())
+        if (auto &net = cache.passComponents.at(comp->second).paths)
+          net->nodes[inside->second].hasDelayedMosSource = true;
   }
   paths.boundNets = true;
   return true;
@@ -1869,17 +2222,41 @@ public:
     removeSilentNodes();
     if (routes.nodes.size() < 4)
       return;
-    std::vector<uint32_t> sorted = routes.nodes;
-    std::sort(sorted.begin(), sorted.end());
-    if (std::adjacent_find(sorted.begin(), sorted.end()) != sorted.end())
+    bool hasDuplicate = false;
+    if (routes.nodes.size() <= network.nodes.size()) {
+      std::vector<uint8_t> seen(network.nodes.size());
+      for (uint32_t net : routes.nodes)
+        if (std::exchange(seen[net], 1)) {
+          hasDuplicate = true;
+          break;
+        }
+    } else {
+      hasDuplicate = true;
+    }
+    if (hasDuplicate)
       mergeCopies();
     firstLink = firstLinks(routes);
+    bool hasBranchNode = false;
+    for (uint32_t node = 0; node != routes.nodes.size(); ++node)
+      if (firstLink[node + 1] - firstLink[node] > 2) {
+        hasBranchNode = true;
+        break;
+      }
+    if (!hasBranchNode)
+      return;
     owner.assign(routes.nodes.size(), none);
     seenBy.assign(routes.nodes.size(), none);
+    chainHit.assign(routes.nodes.size(), 0);
+    localSource.assign(routes.nodes.size(), 0);
+    for (const SwitchRoutes::Drive &drive : routes.drives)
+      localSource[drive.node] = 1;
+    for (const SwitchRoutes::Charge &charge : routes.charges)
+      localSource[charge.node] = 1;
     bool removed = false;
     keptLinks.assign(routes.links.size(), 1);
     for (uint32_t node = 0; node != routes.nodes.size(); ++node)
-      if (firstLink[node + 1] - firstLink[node] > 2)
+      if (firstLink[node + 1] - firstLink[node] > 2 &&
+          hasCandidateEqualBranches(node))
         removed |= removeEqualBranches(node);
     if (!removed)
       return;
@@ -1940,23 +2317,41 @@ private:
   void removeSilentNodes() {
     size_t count = routes.nodes.size();
     std::vector<uint8_t> marks(count);
-    auto walk = [&](uint8_t mark, auto from, auto to) {
-      for (bool again = true; std::exchange(again, false);)
-        for (const SwitchRoutes::Link &link : routes.links)
-          if ((marks[from(link)] & mark) && !(marks[to(link)] & mark)) {
-            marks[to(link)] |= mark;
-            again = true;
-          }
+    std::vector<uint32_t> revStart(count + 1);
+    for (const SwitchRoutes::Link &link : routes.links)
+      ++revStart[link.source + 1];
+    std::partial_sum(revStart.begin(), revStart.end(), revStart.begin());
+    std::vector<uint32_t> revPos = revStart;
+    std::vector<uint32_t> revReader(routes.links.size());
+    for (const SwitchRoutes::Link &link : routes.links)
+      revReader[revPos[link.source]++] = link.node;
+    std::vector<uint32_t> work;
+    work.reserve(count);
+    auto seed = [&](uint32_t node, uint8_t mark) {
+      if ((marks[node] & mark) == 0) {
+        marks[node] |= mark;
+        work.push_back(node);
+      }
     };
-    auto reader = [](const SwitchRoutes::Link &link) { return link.node; };
-    auto source = [](const SwitchRoutes::Link &link) { return link.source; };
-    marks[0] = 3;
+    seed(0, 1);
     for (const SwitchRoutes::Drive &drive : routes.drives)
-      marks[drive.node] |= 1;
+      seed(drive.node, 1);
     for (const SwitchRoutes::Charge &charge : routes.charges)
-      marks[charge.node] |= 1;
-    walk(1, source, reader);
-    walk(2, reader, source);
+      seed(charge.node, 1);
+    for (size_t i = 0; i != work.size(); ++i) {
+      uint32_t u = work[i];
+      for (uint32_t e = revStart[u]; e != revStart[u + 1]; ++e)
+        seed(revReader[e], 1);
+    }
+    std::vector<uint32_t> fwdStart = firstLinks(routes);
+    work.clear();
+    seed(0, 2);
+    for (size_t i = 0; i != work.size(); ++i) {
+      uint32_t u = work[i];
+      for (uint32_t e = fwdStart[u]; e != fwdStart[u + 1]; ++e)
+        if ((marks[routes.links[e].source] & 1) != 0)
+          seed(routes.links[e].source, 2);
+    }
     std::vector<uint32_t> places(count, none);
     uint32_t next = 0;
     for (size_t node = 0; node != count; ++node)
@@ -1965,9 +2360,34 @@ private:
     keepNodes(places);
   }
 
-  // Splits the classes of `nodes` until those of one class have the same
-  // drives, charges and links. `labels` has the first classes. Other nodes keep
-  // their labels, which must not be below the number of nodes.
+  // What two nodes in a record must share to be equal: their resolution rule
+  // (IEEE 1800-2023 28.12.4), active drives, stored charges, and (added in
+  // `refine`) their links. Sorted and deduplicated so order cannot matter.
+  void appendNodeKey(uint32_t node, std::vector<uint64_t> &keys) const {
+    auto forEachAt = [](const auto &list, uint32_t target, auto visit) {
+      for (auto entry = std::lower_bound(
+               list.begin(), list.end(), target,
+               [](const auto &entry, uint32_t at) { return entry.node < at; });
+           entry != list.end() && entry->node == target; ++entry)
+        visit(*entry);
+    };
+    size_t first = keys.size();
+    keys.push_back(network.nodes[routes.nodes[node]].resolution);
+    forEachAt(routes.drives, node, [&](const SwitchRoutes::Drive &drive) {
+      keys.push_back(uint64_t{1} << 32 | drive.strengths);
+    });
+    forEachAt(routes.charges, node, [&](const SwitchRoutes::Charge &charge) {
+      keys.push_back(uint64_t{2} << 32 | uint64_t{charge.capacity} << 24 |
+                     uint64_t{charge.level} << 16 | charge.strengths);
+    });
+    std::sort(keys.begin() + first, keys.end());
+    keys.erase(std::unique(keys.begin() + first, keys.end()), keys.end());
+  }
+
+  // Splits the classes of `nodes` until those of one class agree in
+  // `appendNodeKey` and in the classes and kinds of their links. `labels` has
+  // the first classes. Other nodes keep their labels, which must not be below
+  // the number of nodes.
   void refine(std::vector<uint32_t> &nodes, std::vector<uint32_t> &labels) {
     // The rest of the key of each node, from `begin` in `keys`.
     std::vector<uint64_t> keys;
@@ -1997,22 +2417,9 @@ private:
         labels[node] = numbers[node];
       return classes;
     };
-    auto forEachAt = [](auto &list, uint32_t node, auto visit) {
-      for (auto entry = std::lower_bound(
-               list.begin(), list.end(), node,
-               [](const auto &entry, uint32_t at) { return entry.node < at; });
-           entry != list.end() && entry->node == node; ++entry)
-        visit(*entry);
-    };
     for (uint32_t node : nodes) {
       begin[node] = keys.size();
-      forEachAt(routes.drives, node, [&](const SwitchRoutes::Drive &drive) {
-        keys.push_back(drive.strengths);
-      });
-      forEachAt(routes.charges, node, [&](const SwitchRoutes::Charge &charge) {
-        keys.push_back(1u << 31 | charge.strengths | charge.level << 16 |
-                       charge.capacity << 20);
-      });
+      appendNodeKey(node, keys);
       end[node] = keys.size();
     }
     for (uint32_t classes = classify(), last = none; classes != last;) {
@@ -2022,7 +2429,8 @@ private:
         begin[node] = keys.size();
         for (uint32_t i = firstLink[node]; i != firstLink[node + 1]; ++i) {
           const SwitchRoutes::Link &link = routes.links[i];
-          keys.push_back(uint64_t{labels[link.source]} << 16 |
+          keys.push_back(uint64_t{labels[link.source]} << 17 |
+                         uint64_t{link.directed} << 16 |
                          link.definiteReduction << 8 | link.possibleReduction);
         }
         std::sort(keys.begin() + begin[node], keys.end());
@@ -2056,9 +2464,9 @@ private:
     auto &links = routes.links;
     std::sort(links.begin(), links.end(), [](const auto &a, const auto &b) {
       return std::tie(a.node, a.source, a.definiteReduction,
-                      a.possibleReduction) < std::tie(b.node, b.source,
-                                                      b.definiteReduction,
-                                                      b.possibleReduction);
+                      a.possibleReduction, a.directed) <
+             std::tie(b.node, b.source, b.definiteReduction,
+                      b.possibleReduction, b.directed);
     });
     links.erase(std::unique(links.begin(), links.end()), links.end());
   }
@@ -2074,36 +2482,157 @@ private:
     std::array<size_t, 3> size;
   };
 
+  // Fast necessary filter before full-cone BFS: any group of >= 3 reducible
+  // branches from `node` must follow equal-length single-exit private chains
+  // that stop at the same depth with the same link kind and either the same
+  // shared node or the same local-source/exit signature.
+  bool hasCandidateEqualBranches(uint32_t node) {
+    struct Chain {
+      uint32_t kind;
+      uint32_t cur;
+      uint32_t next = none;
+      std::vector<uint32_t> visited;
+      bool active = true;
+    };
+    std::vector<Chain> chains;
+    chains.reserve(firstLink[node + 1] - firstLink[node]);
+    touched.clear();
+    auto touch = [&](uint32_t u) {
+      if (chainHit[u]++ == 0)
+        touched.push_back(u);
+    };
+    for (uint32_t link = firstLink[node]; link != firstLink[node + 1]; ++link) {
+      const SwitchRoutes::Link &first = routes.links[link];
+      if (first.source == node)
+        continue;
+      uint32_t kind = uint32_t{first.directed} << 16 |
+                      uint32_t{first.definiteReduction} << 8 |
+                      first.possibleReduction;
+      chains.push_back({kind, first.source, none, {first.source}, true});
+      touch(first.source);
+    }
+    if (chains.size() < 3) {
+      for (uint32_t u : touched)
+        chainHit[u] = 0;
+      return false;
+    }
+    for (Chain &c : chains)
+      if (chainHit[c.cur] > 1)
+        c.active = false;
+    std::map<std::vector<uint32_t>, uint32_t> sigCounts;
+    bool found = false;
+    std::vector<uint32_t> unseen;
+    for (uint32_t depth = 0; !found; ++depth) {
+      size_t activeCount = 0;
+      for (Chain &c : chains) {
+        if (!c.active)
+          continue;
+        unseen.clear();
+        bool hitsNode = false;
+        for (uint32_t i = firstLink[c.cur]; i != firstLink[c.cur + 1]; ++i) {
+          uint32_t s = routes.links[i].source;
+          if (s == node) {
+            hitsNode = true;
+            continue;
+          }
+          if (std::find(c.visited.begin(), c.visited.end(), s) ==
+              c.visited.end())
+            unseen.push_back(s);
+        }
+        if (hitsNode) {
+          c.active = false;
+          continue;
+        }
+        std::sort(unseen.begin(), unseen.end());
+        unseen.erase(std::unique(unseen.begin(), unseen.end()), unseen.end());
+        if (localSource[c.cur] || unseen.size() != 1) {
+          std::vector<uint32_t> sig;
+          sig.reserve(4 + unseen.size());
+          sig.push_back(c.kind);
+          sig.push_back(depth);
+          sig.push_back(localSource[c.cur] ? 1u : 2u);
+          sig.push_back(network.nodes[routes.nodes[c.cur]].resolution);
+          sig.insert(sig.end(), unseen.begin(), unseen.end());
+          if (++sigCounts[sig] >= 3) {
+            found = true;
+            break;
+          }
+          c.active = false;
+          continue;
+        }
+        c.next = unseen[0];
+        touch(c.next);
+        ++activeCount;
+      }
+      if (found || activeCount == 0)
+        break;
+      for (Chain &c : chains) {
+        if (!c.active)
+          continue;
+        if (chainHit[c.next] > 1) {
+          std::vector<uint32_t> sig = {c.kind, depth + 1, 3u, c.next};
+          if (++sigCounts[sig] >= 3) {
+            found = true;
+            break;
+          }
+          c.active = false;
+          continue;
+        }
+        c.cur = c.next;
+        c.visited.push_back(c.cur);
+      }
+    }
+    for (uint32_t u : touched)
+      chainHit[u] = 0;
+    return found;
+  }
+
   // Of all branches into `node` that are equal but for nets that only one of
-  // them passes, two are enough: a way on from here can pass the nets of one of
-  // the two, or a net that all of them pass, but not the nets of both. So one
-  // stays if any would.
+  // them passes, two are enough when:
+  // 1. Both start with the same link reductions and do not return to `node`.
+  // 2. Their private nodes match in `appendNodeKey` (resolution rule, drives,
+  //    charges) and link structure, and share the exact same non-private nodes.
+  // 3. Stopping any private node of a branch stops the whole branch (no
+  //    partial stop can expose another drive or charge inside a dropped copy).
+  // 4. The two kept branches are in disjoint parts of the network once `node`
+  //    and the shared nodes that alone dominate the branch are removed, with
+  //    no private node in that cut or directly switched to `node`.
+  // Then any future route either stops a dominating cut node (stopping every
+  // branch in the group) or stops at most one kept branch, leaving the other.
   bool removeEqualBranches(uint32_t node) {
     branches.clear();
     passed.clear();
     for (uint32_t link = firstLink[node]; link != firstLink[node + 1]; ++link) {
       const SwitchRoutes::Link &first = routes.links[link];
+      if (first.source == node)
+        continue;
       size_t begin = passed.size();
       passed.push_back(first.source);
       seenBy[first.source] = link;
       size_t links = 0;
       bool returns = false;
-      for (size_t next = begin; next != passed.size() && !returns; ++next) {
+      for (size_t next = begin; next != passed.size(); ++next) {
         uint32_t at = passed[next];
         for (uint32_t i = firstLink[at]; i != firstLink[at + 1]; ++i, ++links) {
           uint32_t source = routes.links[i].source;
-          returns |= source == node;
+          if (source == node) {
+            returns = true;
+            continue;
+          }
           if (std::exchange(seenBy[source], link) != link)
             passed.push_back(source);
         }
       }
-      // A branch that comes back here stays, with all that it passes.
+      // A branch that comes back here stays, with all that it passes. Mark its
+      // nodes as shared so another branch does not treat them as private.
       if (returns) {
-        passed.resize(begin);
+        for (size_t next = begin; next != passed.size(); ++next)
+          owner[passed[next]] = several;
         continue;
       }
-      size_t kind =
-          size_t{first.definiteReduction} << 8 | first.possibleReduction;
+      size_t kind = size_t{first.directed} << 16 |
+                    size_t{first.definiteReduction} << 8 |
+                    first.possibleReduction;
       branches.push_back({link,
                           static_cast<uint32_t>(begin),
                           static_cast<uint32_t>(passed.size()),
@@ -2119,6 +2648,48 @@ private:
     return removed;
   }
 
+  bool hasLocalSource(uint32_t at) const { return localSource[at] != 0; }
+
+  // Tells whether stopping any private node of `branch` stops the whole branch.
+  // This holds when the private nodes form a chain whose only drives, charges,
+  // or links to non-private nodes are at its last private node `sink`.
+  bool branchStopsAsWhole(const Branch &branch, uint32_t &sink) const {
+    size_t privateCount = 0;
+    for (uint32_t i = branch.begin; i != branch.end; ++i)
+      privateCount += owner[passed[i]] == branch.link;
+    std::vector<uint8_t> seen(routes.nodes.size());
+    uint32_t at = routes.links[branch.link].source;
+    size_t visited = 0;
+    while (true) {
+      seen[at] = 1;
+      ++visited;
+      uint32_t nextPrivate = none;
+      bool multipleNext = false, leavesPrivate = false;
+      for (uint32_t i = firstLink[at]; i != firstLink[at + 1]; ++i) {
+        uint32_t source = routes.links[i].source;
+        if (owner[source] != branch.link) {
+          leavesPrivate = true;
+        } else if (!seen[source]) {
+          if (nextPrivate == none)
+            nextPrivate = source;
+          else if (nextPrivate != source)
+            multipleNext = true;
+        }
+      }
+      if (multipleNext)
+        return false;
+      if (hasLocalSource(at) || leavesPrivate) {
+        if (nextPrivate != none || visited != privateCount)
+          return false;
+        sink = at;
+        return true;
+      }
+      if (nextPrivate == none)
+        return false;
+      at = nextPrivate;
+    }
+  }
+
   bool keepTwoOfEqual(uint32_t node) {
     if (branches.size() < 3)
       return false;
@@ -2127,7 +2698,7 @@ private:
       if (owner[routes.links[branch.link].source] == branch.link)
         similar[branch.size].push_back(&branch);
     bool removed = false;
-    std::vector<uint32_t> labels, parts;
+    std::vector<uint32_t> labels;
     for (const auto &[size, candidates] : similar) {
       if (candidates.size() < 3)
         continue;
@@ -2149,62 +2720,126 @@ private:
       for (const auto &[label, group] : groups) {
         if (group.size() < 3)
           continue;
-        if (parts.empty())
-          parts = partsWithout(node);
-        if (!areApart(node, *group[0], *group[1], parts))
+        uint32_t sink = none;
+        if (!branchStopsAsWhole(*group[0], sink))
           continue;
-        for (size_t branch = 2; branch != group.size(); ++branch)
-          keptLinks[group[branch]->link] = 0;
+        std::vector<uint8_t> cut = dominatingCut(node, *group[0], sink);
+        std::vector<uint32_t> parts = partsWithout(cut);
+        std::vector<std::vector<uint32_t>> branchParts;
+        branchParts.reserve(group.size());
+        for (const Branch *branch : group)
+          branchParts.push_back(privatePartsOf(node, *branch, parts, cut));
+        size_t keepA = group.size(), keepB = group.size();
+        for (size_t a = 0; a != group.size() && keepA == group.size(); ++a) {
+          if (branchParts[a].empty() || branchParts[a].back() == none)
+            continue;
+          for (size_t b = a + 1; b != group.size(); ++b) {
+            if (branchParts[b].empty() || branchParts[b].back() == none)
+              continue;
+            if (disjointSorted(branchParts[a], branchParts[b])) {
+              keepA = a;
+              keepB = b;
+              break;
+            }
+          }
+        }
+        if (keepA == group.size())
+          continue;
+        for (size_t branch = 0; branch != group.size(); ++branch)
+          if (branch != keepA && branch != keepB)
+            keptLinks[group[branch]->link] = 0;
         removed = true;
       }
     }
     return removed;
   }
 
-  // Tells whether no net that only one of the branches passes can reach one of
-  // the other, except over the nets that both pass or that of `node`.
-  bool areApart(uint32_t node, const Branch &one, const Branch &other,
-                const std::vector<uint32_t> &parts) const {
+  static bool disjointSorted(const std::vector<uint32_t> &first,
+                             const std::vector<uint32_t> &second) {
+    size_t i = 0, j = 0;
+    while (i != first.size() && j != second.size()) {
+      if (first[i] == second[j])
+        return false;
+      if (first[i] < second[j])
+        ++i;
+      else
+        ++j;
+    }
+    return true;
+  }
+
+  // The network parts of the private nodes of `branch`, or containing `none`
+  // if a private node lies in `cut` or has a switch directly to `node`.
+  std::vector<uint32_t> privatePartsOf(uint32_t node, const Branch &branch,
+                                       const std::vector<uint32_t> &parts,
+                                       const std::vector<uint8_t> &cut) const {
     uint32_t here = routes.nodes[node];
     const std::vector<PathSwitchNetwork::Device> &devices =
         network.nodes[here].devices;
-    auto partsOf = [&](const Branch &branch) {
-      std::vector<uint32_t> own;
-      for (uint32_t i = branch.begin; i != branch.end; ++i) {
-        uint32_t at = passed[i];
-        if (owner[at] != branch.link)
-          continue;
-        uint32_t index = routes.nodes[at];
-        own.push_back(parts[index]);
-        // A switch to the net of `node` could make them one net with it.
-        const auto &others = network.nodes[index].devices;
-        if (std::any_of(
-                others.begin(), others.end(),
-                [&](const auto &device) { return device.source == here; }) ||
-            std::any_of(
-                devices.begin(), devices.end(),
-                [&](const auto &device) { return device.source == index; }))
-          own.push_back(none);
+    std::vector<uint32_t> own;
+    for (uint32_t i = branch.begin; i != branch.end; ++i) {
+      uint32_t at = passed[i];
+      if (owner[at] != branch.link)
+        continue;
+      uint32_t index = routes.nodes[at];
+      if (cut[index]) {
+        own.push_back(none);
+        break;
       }
-      std::sort(own.begin(), own.end());
-      return own;
-    };
-    std::vector<uint32_t> first = partsOf(one), second = partsOf(other), both;
-    if (first.back() == none || second.back() == none)
-      return false;
-    std::set_intersection(first.begin(), first.end(), second.begin(),
-                          second.end(), std::back_inserter(both));
-    return both.empty();
+      own.push_back(parts[index]);
+      // A switch to the net of `node` could make them one net with it.
+      const auto &others = network.nodes[index].devices;
+      if (std::any_of(
+              others.begin(), others.end(),
+              [&](const auto &device) { return device.source == here; }) ||
+          std::any_of(devices.begin(), devices.end(), [&](const auto &device) {
+            return device.source == index;
+          })) {
+        own.push_back(none);
+        break;
+      }
+    }
+    std::sort(own.begin(), own.end());
+    return own;
   }
 
-  // The parts into which the network falls without the net of `node` and those
-  // that several branches pass. Devices that are off connect too.
-  std::vector<uint32_t> partsWithout(uint32_t node) const {
+  // The network nodes whose stopping kills every branch in the group of
+  // `branch`: `node` itself and any shared node along the single source-free
+  // chain behind `sink`.
+  std::vector<uint8_t> dominatingCut(uint32_t node, const Branch &branch,
+                                     uint32_t sink) const {
     std::vector<uint8_t> cut(network.nodes.size());
     cut[routes.nodes[node]] = 1;
-    for (size_t at = 0; at != owner.size(); ++at)
-      if (owner[at] == several)
-        cut[routes.nodes[at]] = 1;
+    std::vector<uint8_t> inPrefix(routes.nodes.size());
+    for (uint32_t i = branch.begin; i != branch.end; ++i)
+      if (uint32_t at = passed[i]; owner[at] == branch.link)
+        inPrefix[at] = 1;
+    for (uint32_t curr = sink; !hasLocalSource(curr);) {
+      uint32_t next = none;
+      bool unique = true;
+      for (uint32_t i = firstLink[curr]; i != firstLink[curr + 1]; ++i) {
+        uint32_t source = routes.links[i].source;
+        if (inPrefix[source])
+          continue;
+        if (next == none)
+          next = source;
+        else if (next != source) {
+          unique = false;
+          break;
+        }
+      }
+      if (!unique || next == none)
+        break;
+      cut[routes.nodes[next]] = 1;
+      inPrefix[next] = 1;
+      curr = next;
+    }
+    return cut;
+  }
+
+  // The parts into which the network falls without `cut`. Devices that are off
+  // connect too.
+  std::vector<uint32_t> partsWithout(const std::vector<uint8_t> &cut) const {
     std::vector<uint32_t> parts(network.nodes.size());
     std::iota(parts.begin(), parts.end(), 0);
     auto find = [&](uint32_t at) {
@@ -2218,6 +2853,8 @@ private:
           parts[find(at)] = find(other);
       };
       connect(network.nodes[at].outer);
+      for (uint32_t out : network.nodes[at].outputs)
+        connect(network.outputs[out].node);
       for (const PathSwitchNetwork::Device &device : network.nodes[at].devices)
         connect(device.source);
     }
@@ -2230,6 +2867,8 @@ private:
   SwitchRoutes &routes;
   std::vector<uint32_t> firstLink;
   std::vector<uint8_t> keptLinks;
+  std::vector<uint8_t> localSource;
+  std::vector<uint32_t> chainHit, touched;
   // The branch that passes a node, or `several`, and the last one that did.
   std::vector<uint32_t> owner, seenBy;
   // The branches into one node, and the nodes that they pass.
@@ -2275,84 +2914,67 @@ public:
     return reduced(target, none);
   }
 
-  // The strengths of the active drives of the first node of `routes`.
-  uint16_t active(const SwitchRoutes &routes) const {
-    if (routes.drives.empty())
+  // Resolves the first node of `routes`, resolving upstream unidirectional MOS
+  // sources completely (wired rules and stored charge) before passing their
+  // strengths onward (IEEE 1800-2023 6.6.4, 28.7, 28.8, 28.12-28.15).
+  uint16_t resolve(const SwitchRoutes &routes,
+                   bool includeTargetChargeOnPureHiZ) const {
+    if (routes.drives.empty() && routes.charges.empty())
       return strengthBit(0);
-    if (routes.nodes.size() == 1 && routes.drives.size() == 1)
+    if (routes.nodes.size() == 1 && routes.drives.size() == 1 &&
+        routes.charges.empty())
       return routes.drives.front().strengths;
     NetworkResolver<true> resolver(routes.nodes.size());
     for (size_t i = 0; i != routes.nodes.size(); ++i)
       resolver.setResolution(i, network.nodes[routes.nodes[i]].resolution);
     for (const SwitchRoutes::Drive &drive : routes.drives)
       resolver.addDrive(drive.node, drive.strengths);
+    for (const SwitchRoutes::Charge &charge : routes.charges)
+      resolver.addCharge(charge.node, charge.strengths, charge.level,
+                         charge.capacity);
     for (const SwitchRoutes::Link &link : routes.links)
       resolver.addDevice(link.source, link.node, link.definiteReduction,
-                         link.possibleReduction);
-    return resolver.resolve(0);
+                         link.possibleReduction, link.directed);
+    return resolver.resolve(0, includeTargetChargeOnPureHiZ);
   }
 
-  // The charges that reach the first node of `routes`. They count only where no
-  // active drive arrives. The strongest one decides, and among those of one
-  // strength the largest capacity (6.6.4, 28.15.2, E.3).
-  uint16_t charge(const SwitchRoutes &routes) const {
-    constexpr uint8_t unreached = 5;
-    auto reach = [&](uint8_t SwitchRoutes::Link::*kind) {
-      std::vector<uint8_t> edges(routes.nodes.size(), unreached);
-      edges[0] = 0;
-      for (bool again = true; std::exchange(again, false);)
-        for (const SwitchRoutes::Link &link : routes.links) {
-          uint8_t reduction = link.*kind;
-          if (reduction == unreached || edges[link.node] == unreached)
-            continue;
-          uint8_t resistive =
-              reduction == SwitchRoutes::sameNet ? 0 : reduction;
-          uint8_t through = std::min(4, edges[link.node] + resistive);
-          if (through < edges[link.source]) {
-            edges[link.source] = through;
-            again = true;
-          }
-        }
-      return edges;
-    };
-    std::vector<uint8_t> definite =
-        reach(&SwitchRoutes::Link::definiteReduction);
-    std::vector<uint8_t> possible =
-        reach(&SwitchRoutes::Link::possibleReduction);
-    std::array<uint8_t, 8> largest{};
-    for (const SwitchRoutes::Charge &charge : routes.charges)
-      if (possible[charge.node] != unreached)
-        largest[charge.level] =
-            std::max(largest[charge.level], charge.capacity);
-    uint16_t strengths = strengthBit(0);
-    for (const SwitchRoutes::Charge &charge : routes.charges)
-      if (possible[charge.node] != unreached &&
-          charge.capacity == largest[charge.level])
-        strengths = combineStrengthRanges(
-            strengths,
-            charge.node == 0
-                ? charge.strengths
-                : propagateFromRemote(charge.strengths, definite[charge.node],
-                                      possible[charge.node]));
-    return strengths;
+  // The strengths of the first node of `routes` without falling back to the
+  // target cluster's stored charge on pure HiZ (for trireg capacitive entry).
+  uint16_t active(const SwitchRoutes &routes) const {
+    return resolve(routes, /*includeTargetChargeOnPureHiZ=*/false);
   }
 
   uint16_t strengths(const SwitchRoutes &routes) const {
-    uint16_t result = active(routes);
-    return result == strengthBit(0) && !routes.charges.empty() ? charge(routes)
-                                                               : result;
+    return resolve(routes, /*includeTargetChargeOnPureHiZ=*/true);
+  }
+
+  // The strengths that decide both what the root at `index` shows and whether
+  // it passes on without its delay (6.6.4, 28.16.2): active drives, falling
+  // back to stored charge for non-trireg nets. A trireg keeps Z on pure HiZ so
+  // it enters capacitive storage at once while keeping its decay timer.
+  uint16_t netStrengths(uint32_t index, const SwitchRoutes &routes) const {
+    return network.nodes[index].resolution == 9 ? active(routes)
+                                                : strengths(routes);
   }
 
   // Calls `note` with each drive that surely conducts to the first node.
   template <typename Note>
   void forEachSureDrive(const SwitchRoutes &routes, Note note) const {
+    std::vector<uint32_t> firstLink(routes.nodes.size() + 1);
+    for (const SwitchRoutes::Link &link : routes.links)
+      ++firstLink[link.node + 1];
+    std::partial_sum(firstLink.begin(), firstLink.end(), firstLink.begin());
     std::vector<uint8_t> sure(routes.nodes.size());
+    std::vector<uint32_t> work{0};
     sure[0] = 1;
-    for (bool again = true; std::exchange(again, false);)
-      for (const SwitchRoutes::Link &link : routes.links)
-        if (link.definiteReduction != 5 && sure[link.node] &&
-            !std::exchange(sure[link.source], 1))
-          again = true;
+    for (size_t i = 0; i != work.size(); ++i) {
+      uint32_t u = work[i];
+      for (uint32_t e = firstLink[u]; e != firstLink[u + 1]; ++e) {
+        const SwitchRoutes::Link &link = routes.links[e];
+        if (link.definiteReduction != 5 && !std::exchange(sure[link.source], 1))
+          work.push_back(link.source);
+      }
+    }
     for (const SwitchRoutes::Drive &drive : routes.drives)
       if (sure[drive.node])
         note(drive.strengths);
@@ -2458,7 +3080,8 @@ private:
 
   // The part of the network that conducts to `target` now, up to the paths and
   // the nets with a delay, and then what those pass on. Does not go to
-  // `without`. Gives up if the result has more than `most` nets and devices.
+  // `without`. Equal subgraphs are merged during collection; gives up if the
+  // merged result has more than `most` nets and devices.
   std::optional<SwitchRoutes> collect(uint32_t target, uint32_t without,
                                       size_t most) {
     SwitchRoutes result;
@@ -2508,26 +3131,141 @@ private:
                             : device.resistive ? 1
                                                : 0;
         result.links.push_back({at, visit(device.source),
-                                state == 1 ? reduction : uint8_t{5},
-                                reduction});
+                                state == 1 ? reduction : uint8_t{5}, reduction,
+                                device.directed});
       }
       for (uint32_t output : from.outputs)
         if (const SwitchRoutesRef &visible = network.outputs[output].visible;
             visible && !(visible->drives.empty() && visible->charges.empty()))
           entries.push_back({at, visible.get(), false});
     }
+    if (nodes.size() + result.links.size() > most)
+      return std::nullopt;
     if (entries.empty())
       return result;
 
     // A net on the route of a value stops it if every way on from `at` leads
-    // over that net.
+    // over that net. When the contracted `current` graph has no joined class
+    // split by `without`, this is dominance in the contracted graph and every
+    // stop query is O(1).
     const uint32_t current = nodes.size();
     const size_t currentLinks = result.links.size();
+    std::vector<uint32_t> currentFirstLink(current + 1);
+    for (size_t i = 0; i != currentLinks; ++i)
+      ++currentFirstLink[result.links[i].node + 1];
+    std::partial_sum(currentFirstLink.begin(), currentFirstLink.end(),
+                     currentFirstLink.begin());
+
+    bool useDom = current > 4;
+    if (useDom && without != none) {
+      uint32_t withoutNet = joined(without);
+      for (uint32_t i = 0; i != current; ++i)
+        if (joined(nodes[i]) == withoutNet) {
+          useDom = false;
+          break;
+        }
+    }
+    std::vector<uint32_t> classOfNet, rpoNum, domTin, domTout;
+    if (useDom) {
+      classOfNet.assign(network.nodes.size(), none);
+      uint32_t classCount = 0;
+      for (uint32_t i = 0; i != current; ++i) {
+        uint32_t net = joined(nodes[i]);
+        if (classOfNet[net] == none)
+          classOfNet[net] = classCount++;
+      }
+      std::vector<std::vector<uint32_t>> succ(classCount), pred(classCount);
+      for (size_t i = 0; i != currentLinks; ++i) {
+        uint32_t u = classOfNet[joined(nodes[result.links[i].node])];
+        uint32_t v = classOfNet[joined(nodes[result.links[i].source])];
+        if (u != v) {
+          succ[u].push_back(v);
+          pred[v].push_back(u);
+        }
+      }
+      // Iterative DFS post-order from class 0.
+      std::vector<uint8_t> visited(classCount);
+      std::vector<uint32_t> postOrder;
+      postOrder.reserve(classCount);
+      std::vector<std::pair<uint32_t, size_t>> dfsStack{{0, 0}};
+      visited[0] = 1;
+      while (!dfsStack.empty()) {
+        auto &[u, next] = dfsStack.back();
+        if (next != succ[u].size()) {
+          uint32_t v = succ[u][next++];
+          if (!std::exchange(visited[v], 1))
+            dfsStack.push_back({v, 0});
+          continue;
+        }
+        postOrder.push_back(u);
+        dfsStack.pop_back();
+      }
+      uint32_t R = postOrder.size();
+      std::vector<uint32_t> rpo(postOrder.rbegin(), postOrder.rend());
+      rpoNum.assign(classCount, none);
+      for (uint32_t i = 0; i != R; ++i)
+        rpoNum[rpo[i]] = i;
+      std::vector<uint32_t> idom(R, none);
+      idom[0] = 0;
+      auto intersect = [&](uint32_t b1, uint32_t b2) {
+        while (b1 != b2) {
+          while (b1 > b2)
+            b1 = idom[b1];
+          while (b2 > b1)
+            b2 = idom[b2];
+        }
+        return b1;
+      };
+      for (bool again = true; std::exchange(again, false);)
+        for (uint32_t i = 1; i != R; ++i) {
+          uint32_t c = rpo[i];
+          uint32_t newIdom = none;
+          for (uint32_t p : pred[c]) {
+            uint32_t pr = rpoNum[p];
+            if (pr != none && idom[pr] != none)
+              newIdom = newIdom == none ? pr : intersect(pr, newIdom);
+          }
+          if (newIdom != none && idom[i] != newIdom) {
+            idom[i] = newIdom;
+            again = true;
+          }
+        }
+      std::vector<std::vector<uint32_t>> domKids(R);
+      for (uint32_t i = 1; i != R; ++i)
+        if (idom[i] != none)
+          domKids[idom[i]].push_back(i);
+      domTin.assign(R, 0);
+      domTout.assign(R, 0);
+      uint32_t timer = 0;
+      std::vector<std::pair<uint32_t, size_t>> tourStack{{0, 0}};
+      domTin[0] = timer++;
+      while (!tourStack.empty()) {
+        auto &[u, next] = tourStack.back();
+        if (next != domKids[u].size()) {
+          uint32_t v = domKids[u][next++];
+          domTin[v] = timer++;
+          tourStack.push_back({v, 0});
+          continue;
+        }
+        domTout[u] = timer;
+        tourStack.pop_back();
+      }
+    }
+
     std::map<uint32_t, std::vector<uint8_t>> openWithout;
+    std::vector<uint32_t> bfsWork;
     auto stops = [&](uint32_t passed, uint32_t at) {
       if (passed == without)
         return true;
       uint32_t net = joined(passed);
+      if (useDom) {
+        uint32_t cid = classOfNet[net];
+        if (cid == none)
+          return false;
+        uint32_t r = rpoNum[cid];
+        uint32_t atR = rpoNum[classOfNet[joined(nodes[at])]];
+        return domTin[r] <= domTin[atR] && domTout[atR] <= domTout[r];
+      }
       auto [found, first] = openWithout.try_emplace(net);
       std::vector<uint8_t> &open = found->second;
       if (first) {
@@ -2535,83 +3273,494 @@ private:
         for (uint32_t i = 0; i != current && !present; ++i)
           present = joined(nodes[i]) == net;
         if (present) {
-          open.resize(current);
-          open[0] = joined(nodes[0]) != net;
-          for (bool again = true; std::exchange(again, false);)
-            for (size_t i = 0; i != currentLinks; ++i) {
-              const SwitchRoutes::Link &link = result.links[i];
-              if (open[link.node] && !open[link.source] &&
-                  joined(nodes[link.source]) != net)
-                open[link.source] = again = true;
+          open.assign(current, 0);
+          bfsWork.clear();
+          if (joined(nodes[0]) != net) {
+            open[0] = 1;
+            bfsWork.push_back(0);
+          }
+          for (size_t i = 0; i != bfsWork.size(); ++i) {
+            uint32_t u = bfsWork[i];
+            for (uint32_t e = currentFirstLink[u]; e != currentFirstLink[u + 1];
+                 ++e) {
+              uint32_t v = result.links[e].source;
+              if (!open[v] && joined(nodes[v]) != net) {
+                open[v] = 1;
+                bfsWork.push_back(v);
+              }
             }
+          }
         }
       }
       return !open.empty() && !open[at];
     };
+
+    // Drop entries whose root is already stopped before deciding how to splice.
+    size_t liveEntries = 0;
+    for (const Entry &entry : entries)
+      if (entry.isNet || !stops(entry.routes->nodes[0], entry.at))
+        entries[liveEntries++] = entry;
+    entries.resize(liveEntries);
+    if (entries.empty())
+      return result;
+
+    auto sortByNode = [&](auto &list) {
+      if (list.size() <= 1)
+        return;
+      bool sorted = true;
+      for (size_t i = 1; i != list.size(); ++i)
+        if (list[i].node < list[i - 1].node) {
+          sorted = false;
+          break;
+        }
+      if (sorted)
+        return;
+      std::vector<uint32_t> start(nodes.size() + 1);
+      for (const auto &item : list)
+        ++start[item.node + 1];
+      std::partial_sum(start.begin(), start.end(), start.begin());
+      std::decay_t<decltype(list)> ordered(list.size());
+      for (const auto &item : list)
+        ordered[start[item.node]++] = item;
+      list = std::move(ordered);
+    };
+
+    // Fast path for one unstopped entry that fits without merging.
+    if (entries.size() == 1) {
+      const Entry &entry = entries[0];
+      const SwitchRoutes &from = *entry.routes;
+      bool anyStopped = false;
+      for (size_t i = entry.isNet ? 1 : 0; i != from.nodes.size(); ++i)
+        if (stops(from.nodes[i], entry.at)) {
+          anyStopped = true;
+          break;
+        }
+      if (!anyStopped && nodes.size() + from.nodes.size() +
+                                 result.links.size() + from.links.size() <=
+                             most) {
+        if (!entry.isNet) {
+          uint32_t base = nodes.size();
+          result.links.push_back(
+              {entry.at, base, SwitchRoutes::sameNet, SwitchRoutes::sameNet});
+          nodes.insert(nodes.end(), from.nodes.begin(), from.nodes.end());
+          result.links.reserve(result.links.size() + from.links.size());
+          for (SwitchRoutes::Link link : from.links) {
+            link.node += base;
+            link.source += base;
+            result.links.push_back(link);
+          }
+          result.drives.reserve(result.drives.size() + from.drives.size());
+          for (SwitchRoutes::Drive drive : from.drives) {
+            drive.node += base;
+            result.drives.push_back(drive);
+          }
+          result.charges.reserve(result.charges.size() + from.charges.size());
+          for (SwitchRoutes::Charge charge : from.charges) {
+            charge.node += base;
+            result.charges.push_back(charge);
+          }
+        } else {
+          uint32_t base = nodes.size() - 1;
+          auto mapNode = [&](uint32_t k) { return k ? base + k : entry.at; };
+          nodes.insert(nodes.end(), from.nodes.begin() + 1, from.nodes.end());
+          result.links.reserve(result.links.size() + from.links.size());
+          for (SwitchRoutes::Link link : from.links) {
+            link.node = mapNode(link.node);
+            link.source = mapNode(link.source);
+            result.links.push_back(link);
+          }
+          result.drives.reserve(result.drives.size() + from.drives.size());
+          for (SwitchRoutes::Drive drive : from.drives) {
+            drive.node = mapNode(drive.node);
+            result.drives.push_back(drive);
+          }
+          result.charges.reserve(result.charges.size() + from.charges.size());
+          for (SwitchRoutes::Charge charge : from.charges) {
+            charge.node = mapNode(charge.node);
+            result.charges.push_back(charge);
+          }
+        }
+        sortByNode(result.links);
+        sortByNode(result.drives);
+        sortByNode(result.charges);
+        return result;
+      }
+    }
+
+    // General path: compute SCCs bottom-up (iterative Tarjan), drop silent
+    // subgraphs, and intern equal nodes and cycles while collecting so the
+    // route limit counts the merged size.
+    struct VecHash {
+      size_t operator()(const std::vector<uint64_t> &key) const noexcept {
+        uint64_t h = 14695981039346656037ULL;
+        for (uint64_t v : key) {
+          h ^= v;
+          h *= 1099511628211ULL;
+        }
+        return static_cast<size_t>(h);
+      }
+    };
+    std::unordered_map<std::vector<uint64_t>, uint32_t, VecHash> nodeIntern;
+    std::unordered_map<std::vector<uint64_t>, std::vector<uint32_t>, VecHash>
+        sccIntern;
+    std::vector<uint32_t> fromFirstLink, fromFirstDrive, fromFirstCharge;
+    std::vector<uint8_t> stopped, onStack, inScc;
+    std::vector<uint32_t> dfn, low, tarjanStack, resId, scc, sccPos;
+    struct Frame {
+      uint32_t v;
+      uint32_t edge;
+    };
+    std::vector<Frame> callStack;
+    std::vector<uint64_t> key;
+    std::vector<SwitchRoutes::Link> outLinks;
+    std::vector<uint16_t> outDrives;
+    std::vector<SwitchRoutes::Charge> outCharges;
     bool attached = false;
-    std::vector<uint32_t> copies, firstLink, pending;
-    std::vector<uint8_t> stopped;
+
     for (const Entry &entry : entries) {
       const SwitchRoutes &from = *entry.routes;
-      copies.assign(from.nodes.size(), none);
-      stopped.assign(from.nodes.size(), 0);
-      pending.clear();
-      auto copy = [&](uint32_t node) {
-        if (copies[node] != none || stopped[node])
-          return copies[node];
-        if (stops(from.nodes[node], entry.at)) {
-          stopped[node] = 1;
-          return none;
-        }
-        copies[node] = nodes.size();
-        nodes.push_back(from.nodes[node]);
-        pending.push_back(node);
-        return copies[node];
-      };
-      if (entry.isNet) {
-        copies[0] = entry.at;
-        pending.push_back(0);
-      } else {
-        uint32_t source = copy(0);
-        if (source == none)
-          continue;
-        result.links.push_back(
-            {entry.at, source, SwitchRoutes::sameNet, SwitchRoutes::sameNet});
-      }
-      attached = true;
-      firstLink.assign(from.nodes.size() + 1, 0);
+      const uint32_t n = from.nodes.size();
+      fromFirstLink.assign(n + 1, 0);
       for (const SwitchRoutes::Link &link : from.links)
-        ++firstLink[link.node + 1];
-      std::partial_sum(firstLink.begin(), firstLink.end(), firstLink.begin());
-      for (size_t next = 0; next != pending.size(); ++next) {
-        uint32_t node = pending[next];
-        for (uint32_t i = firstLink[node]; i != firstLink[node + 1]; ++i) {
-          SwitchRoutes::Link link = from.links[i];
-          link.source = copy(link.source);
-          link.node = copies[node];
-          if (link.source != none)
+        ++fromFirstLink[link.node + 1];
+      std::partial_sum(fromFirstLink.begin(), fromFirstLink.end(),
+                       fromFirstLink.begin());
+      fromFirstDrive.assign(n + 1, 0);
+      for (const SwitchRoutes::Drive &drive : from.drives)
+        ++fromFirstDrive[drive.node + 1];
+      std::partial_sum(fromFirstDrive.begin(), fromFirstDrive.end(),
+                       fromFirstDrive.begin());
+      fromFirstCharge.assign(n + 1, 0);
+      for (const SwitchRoutes::Charge &charge : from.charges)
+        ++fromFirstCharge[charge.node + 1];
+      std::partial_sum(fromFirstCharge.begin(), fromFirstCharge.end(),
+                       fromFirstCharge.begin());
+
+      stopped.assign(n, 0);
+      auto isStopped = [&](uint32_t v) -> bool {
+        if (entry.isNet && v == 0)
+          return false;
+        uint8_t &s = stopped[v];
+        if (!s)
+          s = stops(from.nodes[v], entry.at) ? 2 : 1;
+        return s == 2;
+      };
+      dfn.assign(n, none);
+      low.assign(n, 0);
+      onStack.assign(n, 0);
+      inScc.assign(n, 0);
+      resId.assign(n, none);
+      sccPos.assign(n, 0);
+      tarjanStack.clear();
+      callStack.clear();
+      uint32_t nextDfn = 0;
+
+      auto pushNode = [&](uint32_t v) {
+        dfn[v] = low[v] = nextDfn++;
+        onStack[v] = 1;
+        tarjanStack.push_back(v);
+        callStack.push_back({v, fromFirstLink[v]});
+      };
+
+      auto collectLocalSources = [&](uint32_t v) {
+        outDrives.clear();
+        for (uint32_t i = fromFirstDrive[v]; i != fromFirstDrive[v + 1]; ++i)
+          outDrives.push_back(from.drives[i].strengths);
+        std::sort(outDrives.begin(), outDrives.end());
+        outDrives.erase(std::unique(outDrives.begin(), outDrives.end()),
+                        outDrives.end());
+        outCharges.clear();
+        for (uint32_t i = fromFirstCharge[v]; i != fromFirstCharge[v + 1]; ++i)
+          outCharges.push_back(from.charges[i]);
+        std::sort(
+            outCharges.begin(), outCharges.end(),
+            [](const SwitchRoutes::Charge &a, const SwitchRoutes::Charge &b) {
+              return std::tie(a.capacity, a.level, a.strengths) <
+                     std::tie(b.capacity, b.level, b.strengths);
+            });
+        outCharges.erase(std::unique(outCharges.begin(), outCharges.end(),
+                                     [](const SwitchRoutes::Charge &a,
+                                        const SwitchRoutes::Charge &b) {
+                                       return a.capacity == b.capacity &&
+                                              a.level == b.level &&
+                                              a.strengths == b.strengths;
+                                     }),
+                         outCharges.end());
+      };
+
+      pushNode(0);
+      while (!callStack.empty()) {
+        Frame &frame = callStack.back();
+        uint32_t v = frame.v;
+        if (frame.edge != fromFirstLink[v + 1]) {
+          uint32_t w = from.links[frame.edge++].source;
+          if (isStopped(w))
+            continue;
+          if (dfn[w] == none)
+            pushNode(w);
+          else if (onStack[w])
+            low[v] = std::min(low[v], dfn[w]);
+          continue;
+        }
+        callStack.pop_back();
+        if (!callStack.empty())
+          low[callStack.back().v] = std::min(low[callStack.back().v], low[v]);
+        if (low[v] != dfn[v])
+          continue;
+
+        scc.clear();
+        while (true) {
+          uint32_t w = tarjanStack.back();
+          tarjanStack.pop_back();
+          onStack[w] = 0;
+          scc.push_back(w);
+          if (w == v)
+            break;
+        }
+
+        bool selfLoop = false;
+        if (scc.size() == 1)
+          for (uint32_t i = fromFirstLink[v]; i != fromFirstLink[v + 1]; ++i)
+            if (from.links[i].source == v) {
+              selfLoop = true;
+              break;
+            }
+
+        if (scc.size() == 1 && !selfLoop) {
+          collectLocalSources(v);
+          outLinks.clear();
+          for (uint32_t i = fromFirstLink[v]; i != fromFirstLink[v + 1]; ++i) {
+            const SwitchRoutes::Link &link = from.links[i];
+            if (isStopped(link.source) || resId[link.source] == none)
+              continue;
+            outLinks.push_back({0, resId[link.source], link.definiteReduction,
+                                link.possibleReduction, link.directed});
+          }
+          std::sort(
+              outLinks.begin(), outLinks.end(),
+              [](const SwitchRoutes::Link &a, const SwitchRoutes::Link &b) {
+                return std::tie(a.source, a.definiteReduction,
+                                a.possibleReduction, a.directed) <
+                       std::tie(b.source, b.definiteReduction,
+                                b.possibleReduction, b.directed);
+              });
+          outLinks.erase(std::unique(outLinks.begin(), outLinks.end()),
+                         outLinks.end());
+
+          if (entry.isNet && v == 0) {
+            resId[0] = entry.at;
+            for (uint16_t s : outDrives)
+              result.drives.push_back({entry.at, s});
+            for (SwitchRoutes::Charge c : outCharges) {
+              c.node = entry.at;
+              result.charges.push_back(c);
+            }
+            for (SwitchRoutes::Link link : outLinks) {
+              link.node = entry.at;
+              result.links.push_back(link);
+            }
+            if (nodes.size() + result.links.size() > most)
+              return std::nullopt;
+            continue;
+          }
+
+          if (outDrives.empty() && outCharges.empty() && outLinks.empty()) {
+            resId[v] = none;
+            continue;
+          }
+
+          key.clear();
+          key.push_back(from.nodes[v]);
+          for (uint16_t s : outDrives)
+            key.push_back(uint64_t{1} << 32 | s);
+          for (const SwitchRoutes::Charge &c : outCharges)
+            key.push_back(uint64_t{2} << 32 | uint64_t{c.capacity} << 24 |
+                          uint64_t{c.level} << 16 | c.strengths);
+          for (const SwitchRoutes::Link &link : outLinks)
+            key.push_back(uint64_t{3} << 49 | uint64_t{link.source} << 17 |
+                          uint64_t{link.directed} << 16 |
+                          uint64_t{link.definiteReduction} << 8 |
+                          link.possibleReduction);
+
+          auto [it, inserted] = nodeIntern.try_emplace(key, nodes.size());
+          if (!inserted) {
+            resId[v] = it->second;
+            continue;
+          }
+          uint32_t id = it->second;
+          resId[v] = id;
+          nodes.push_back(from.nodes[v]);
+          for (uint16_t s : outDrives)
+            result.drives.push_back({id, s});
+          for (SwitchRoutes::Charge c : outCharges) {
+            c.node = id;
+            result.charges.push_back(c);
+          }
+          for (SwitchRoutes::Link link : outLinks) {
+            link.node = id;
+            result.links.push_back(link);
+          }
+          if (nodes.size() + result.links.size() > most)
+            return std::nullopt;
+          continue;
+        }
+
+        // Non-trivial SCC: keep if any node in the cycle has a source or an
+        // edge to a live node outside the cycle.
+        for (uint32_t w : scc)
+          inScc[w] = 1;
+        bool sccLive = false;
+        for (uint32_t w : scc) {
+          if (fromFirstDrive[w] != fromFirstDrive[w + 1] ||
+              fromFirstCharge[w] != fromFirstCharge[w + 1]) {
+            sccLive = true;
+            break;
+          }
+          for (uint32_t i = fromFirstLink[w]; i != fromFirstLink[w + 1]; ++i) {
+            uint32_t s = from.links[i].source;
+            if (!isStopped(s) && !inScc[s] && resId[s] != none) {
+              sccLive = true;
+              break;
+            }
+          }
+          if (sccLive)
+            break;
+        }
+        if (!sccLive) {
+          for (uint32_t w : scc) {
+            inScc[w] = 0;
+            resId[w] = none;
+          }
+          continue;
+        }
+
+        bool canIntern = !(entry.isNet && inScc[0]);
+        if (canIntern) {
+          std::sort(scc.begin(), scc.end(), [&](uint32_t a, uint32_t b) {
+            return from.nodes[a] < from.nodes[b];
+          });
+          for (size_t i = 1; i != scc.size(); ++i)
+            if (from.nodes[scc[i]] == from.nodes[scc[i - 1]]) {
+              canIntern = false;
+              break;
+            }
+        }
+        if (canIntern) {
+          for (size_t i = 0; i != scc.size(); ++i)
+            sccPos[scc[i]] = i;
+          key.clear();
+          key.push_back(scc.size());
+          for (uint32_t w : scc) {
+            key.push_back(from.nodes[w]);
+            collectLocalSources(w);
+            for (uint16_t s : outDrives)
+              key.push_back(uint64_t{1} << 32 | s);
+            for (const SwitchRoutes::Charge &c : outCharges)
+              key.push_back(uint64_t{2} << 32 | uint64_t{c.capacity} << 24 |
+                            uint64_t{c.level} << 16 | c.strengths);
+            size_t linkStart = key.size();
+            for (uint32_t i = fromFirstLink[w]; i != fromFirstLink[w + 1];
+                 ++i) {
+              const SwitchRoutes::Link &link = from.links[i];
+              uint32_t s = link.source;
+              if (isStopped(s))
+                continue;
+              if (inScc[s])
+                key.push_back(uint64_t{4} << 49 | uint64_t{sccPos[s]} << 17 |
+                              uint64_t{link.directed} << 16 |
+                              uint64_t{link.definiteReduction} << 8 |
+                              link.possibleReduction);
+              else if (resId[s] != none)
+                key.push_back(uint64_t{3} << 49 | uint64_t{resId[s]} << 17 |
+                              uint64_t{link.directed} << 16 |
+                              uint64_t{link.definiteReduction} << 8 |
+                              link.possibleReduction);
+            }
+            std::sort(key.begin() + linkStart, key.end());
+            key.erase(std::unique(key.begin() + linkStart, key.end()),
+                      key.end());
+            key.push_back(UINT64_MAX);
+          }
+          auto foundScc = sccIntern.find(key);
+          if (foundScc != sccIntern.end()) {
+            for (size_t i = 0; i != scc.size(); ++i) {
+              resId[scc[i]] = foundScc->second[i];
+              inScc[scc[i]] = 0;
+            }
+            continue;
+          }
+        }
+
+        std::vector<uint32_t> createdIds;
+        if (canIntern)
+          createdIds.reserve(scc.size());
+        for (uint32_t w : scc) {
+          if (entry.isNet && w == 0) {
+            resId[w] = entry.at;
+          } else {
+            uint32_t id = nodes.size();
+            resId[w] = id;
+            nodes.push_back(from.nodes[w]);
+            if (canIntern)
+              createdIds.push_back(id);
+          }
+        }
+        for (uint32_t w : scc) {
+          uint32_t id = resId[w];
+          collectLocalSources(w);
+          for (uint16_t s : outDrives)
+            result.drives.push_back({id, s});
+          for (SwitchRoutes::Charge c : outCharges) {
+            c.node = id;
+            result.charges.push_back(c);
+          }
+          outLinks.clear();
+          for (uint32_t i = fromFirstLink[w]; i != fromFirstLink[w + 1]; ++i) {
+            const SwitchRoutes::Link &link = from.links[i];
+            uint32_t s = link.source;
+            if (isStopped(s) || resId[s] == none)
+              continue;
+            outLinks.push_back({id, resId[s], link.definiteReduction,
+                                link.possibleReduction, link.directed});
+          }
+          std::sort(
+              outLinks.begin(), outLinks.end(),
+              [](const SwitchRoutes::Link &a, const SwitchRoutes::Link &b) {
+                return std::tie(a.source, a.definiteReduction,
+                                a.possibleReduction, a.directed) <
+                       std::tie(b.source, b.definiteReduction,
+                                b.possibleReduction, b.directed);
+              });
+          outLinks.erase(std::unique(outLinks.begin(), outLinks.end()),
+                         outLinks.end());
+          for (const SwitchRoutes::Link &link : outLinks)
             result.links.push_back(link);
         }
+        for (uint32_t w : scc)
+          inScc[w] = 0;
+        if (canIntern)
+          sccIntern.emplace(std::move(key), std::move(createdIds));
+        if (nodes.size() + result.links.size() > most)
+          return std::nullopt;
       }
-      auto addAll = [&](auto &list, const auto &all) {
-        for (auto one : all)
-          if (copies[one.node] != none) {
-            one.node = copies[one.node];
-            list.push_back(one);
-          }
-      };
-      addAll(result.drives, from.drives);
-      addAll(result.charges, from.charges);
+
+      if (!entry.isNet) {
+        if (resId[0] != none) {
+          result.links.push_back({entry.at, resId[0], SwitchRoutes::sameNet,
+                                  SwitchRoutes::sameNet});
+          attached = true;
+        }
+      } else {
+        attached = true;
+      }
       if (nodes.size() + result.links.size() > most)
         return std::nullopt;
     }
+
     if (attached) {
-      auto byNode = [](const auto &a, const auto &b) {
-        return a.node < b.node;
-      };
-      std::stable_sort(result.links.begin(), result.links.end(), byNode);
-      std::stable_sort(result.drives.begin(), result.drives.end(), byNode);
-      std::stable_sort(result.charges.begin(), result.charges.end(), byNode);
+      sortByNode(result.links);
+      sortByNode(result.drives);
+      sortByNode(result.charges);
     }
     return result;
   }
@@ -2735,6 +3884,12 @@ static bool showsAtOnce(uint64_t root, bool initializing,
           std::binary_search(released->begin(), released->end(), root));
 }
 
+static bool isPathSwitchRoot(const NetAliasCache &cache, uint64_t root) {
+  auto component = cache.passComponentByRoot.find(root);
+  return component != cache.passComponentByRoot.end() &&
+         cache.passComponents.at(component->second).paths != nullptr;
+}
+
 // Takes the drives behind the path outputs of `roots` into their transitions.
 // The roots of a PathSwitchNetwork take another way (settlePathNetwork).
 static bool updateNetPaths(talos_rt_context *context,
@@ -2746,6 +3901,8 @@ static bool updateNetPaths(talos_rt_context *context,
   NetPathBatch batch;
   DriverStateReader read(context, useNativeState, false);
   for (uint64_t root : roots) {
+    if (paths.hasSwitchNetworks && isPathSwitchRoot(cache, root))
+      continue;
     auto found = paths.netRoots.find(root);
     if (found == paths.netRoots.end())
       continue;
@@ -2798,7 +3955,8 @@ static bool forEachRootDrive(const NetAliasCache &cache,
 }
 
 static bool sharedCharge(const NetAliasCache &cache, talos_rt_context *context,
-                         uint64_t root, uint16_t &chargeStrengths) {
+                         uint64_t root, uint16_t &chargeStrengths,
+                         bool query = false) {
   // IEEE 1800-2017 6.6.4 and 28.16: once every active driver is Z,
   // resolve the stored charges on the component at their declared
   // small/medium/large strengths. This is charge sharing; unlike an
@@ -2862,8 +4020,8 @@ static bool sharedCharge(const NetAliasCache &cache, talos_rt_context *context,
     if (passComponent.paths) {
       DriverStateReader read(context, context->nativeStateValue != nullptr,
                              /*useSchedulePlan=*/false);
-      PathNetworkView view(cache, context, passComponent, read);
-      chargeStrengths = view.charge(view.routes(view.indexOf(root)));
+      PathNetworkView view(cache, context, passComponent, read, query);
+      chargeStrengths = view.strengths(view.routes(view.indexOf(root)));
       return true;
     }
     auto target = std::lower_bound(roots.begin(), roots.end(), root);
@@ -2891,19 +4049,43 @@ static bool sharedCharge(const NetAliasCache &cache, talos_rt_context *context,
   return true;
 }
 
+template <typename Resolver>
+static void addRootCharges(const NetAliasCache &cache,
+                           const talos_rt_context *context, uint64_t root,
+                           Resolver &resolver, size_t local) {
+  if (cache.chargeStrengthByBit.empty() || cache.resolutionByRoot.at(root) != 9)
+    return;
+  for (uint64_t member : cache.members.at(root))
+    if (auto stored = cache.chargeStrengthByBit.find(member);
+        stored != cache.chargeStrengthByBit.end()) {
+      auto capacity = cache.chargeCapacityByBit.find(member);
+      resolver.addCharge(
+          local,
+          storedChargeStrengths(bit(context->stateValue, member),
+                                bit(context->stateUnknown, member),
+                                stored->second),
+          stored->second,
+          capacity == cache.chargeCapacityByBit.end() ? stored->second
+                                                      : capacity->second);
+    }
+}
+
 static uint16_t withStoredCharge(const NetAliasCache &cache,
                                  const talos_rt_context *context, uint64_t root,
                                  uint16_t strengths) {
-  // A trireg never takes its drivers' Z. In the capacitive state the
-  // switch sees the stored value, including its decay to X (6.6.4, 28.16.2).
-  if (strengths == strengthBit(0) && !cache.chargeStrengthByBit.empty() &&
+  // A trireg never takes its drivers' Z. In the capacitive state (or under an
+  // uncertain connection) the switch sees the stored value, including its
+  // decay to X (6.6.4, 28.16.2).
+  if ((strengths & strengthBit(0)) != 0 && !cache.chargeStrengthByBit.empty() &&
       cache.resolutionByRoot.at(root) == 9)
     for (uint64_t bitIndex : cache.members.at(root))
       if (auto charge = cache.chargeStrengthByBit.find(bitIndex);
           charge != cache.chargeStrengthByBit.end())
-        return storedChargeStrengths(bit(context->stateValue, bitIndex),
-                                     bit(context->stateUnknown, bitIndex),
-                                     charge->second);
+        return combineActiveWithCharge(
+            strengths,
+            storedChargeStrengths(bit(context->stateValue, bitIndex),
+                                  bit(context->stateUnknown, bitIndex),
+                                  charge->second));
   return strengths;
 }
 
@@ -3018,9 +4200,10 @@ public:
                             }))
         return false;
       for (const auto &edge : component.incoming[index]) {
-        if (!separate[edge.index] && reciprocal(index, edge.index)) {
-          now->incoming.push_back(
-              {edge.index, edge.definiteReduction, edge.possibleReduction});
+        bool isReciprocal = reciprocal(index, edge.index);
+        if (!separate[edge.index] && isReciprocal) {
+          now->incoming.push_back({edge.index, edge.definiteReduction,
+                                   edge.possibleReduction, false});
           continue;
         }
         uint32_t first = sample.size();
@@ -3028,15 +4211,17 @@ public:
         if (component.loops[edge.index] != component.loops[index]) {
           // No connection can ever bring this input back. Its resolved
           // strength is sufficient, even at the end of an undelayed tap.
-          uint16_t value = resolve(view, edge.index);
+          uint16_t value = resolve(
+              view, edge.index, [](uint16_t) {}, /*includeCharge=*/true);
           value = withStoredCharge(cache, context, roots[edge.index], value);
           sample.push_back({edge.index, {value}, {}});
         } else {
           append(sample, view, edge.index, index);
         }
         if (first < sample.size())
-          sample.front().inputs.push_back(
-              {first, edge.definiteReduction, edge.possibleReduction});
+          sample.front().inputs.push_back({first, edge.definiteReduction,
+                                           edge.possibleReduction,
+                                           !isReciprocal});
       }
       auto &record = context->switchNetRecords[roots[index]];
       if (record && record->sample == sample &&
@@ -3149,8 +4334,8 @@ public:
   }
 
   template <typename Note>
-  uint16_t resolve(const SwitchNetView &view, size_t target,
-                   Note &&note) const {
+  uint16_t resolve(const SwitchNetView &view, size_t target, Note &&note,
+                   bool includeCharge = false) const {
     Sample sample;
     append(sample, view, target, UINT32_MAX);
     if (sample.empty())
@@ -3171,8 +4356,9 @@ public:
     PassNetworkResolver network(sample.size());
     for (size_t i = 0; i != sample.size(); ++i) {
       auto &node = sample[i];
-      network.setResolution(i,
-                            cache.resolutionByRoot.at(getRoots()[node.index]));
+      uint64_t nodeRoot = getRoots()[node.index];
+      network.setResolution(i, cache.resolutionByRoot.at(nodeRoot));
+      addRootCharges(cache, context, nodeRoot, network, i);
       for (uint16_t strength : node.drives) {
         network.addDrive(i, strength);
         if (surely[i])
@@ -3180,12 +4366,13 @@ public:
       }
       for (auto edge : node.inputs)
         network.addDevice(edge.source, i, edge.definiteReduction,
-                          edge.possibleReduction);
+                          edge.possibleReduction, edge.directed);
     }
-    return network.resolve(0);
+    return network.resolve(0, includeCharge);
   }
-  uint16_t resolve(const SwitchNetView &view, size_t target) const {
-    return resolve(view, target, [](uint16_t) {});
+  uint16_t resolve(const SwitchNetView &view, size_t target,
+                   bool includeCharge = false) const {
+    return resolve(view, target, [](uint16_t) {}, includeCharge);
   }
 
   DelayedSwitchNetwork(const NetAliasCache &cache, talos_rt_context *context,
@@ -3197,8 +4384,6 @@ private:
   talos_rt_context *context;
   const NetPassComponent &component;
 };
-
-static uint16_t normalizeStrengthRange(uint16_t strengths);
 
 // `query` reads a mirror driver's contribution from its net bit: native drives
 // leave that slot stale. Queries are the strength format (IEEE 1800-2023
@@ -3233,7 +4418,8 @@ static bool computeDrivenStrengths(const NetAliasCache &cache,
   if (pass && pass->paths) [[unlikely]] {
     PathNetworkView view(cache, context, *pass, stateBit, query);
     SwitchRoutes routes = view.routes(view.indexOf(root));
-    resolvedStrengths = view.active(routes);
+    resolvedStrengths = (resolution == 9 && !query) ? view.active(routes)
+                                                    : view.strengths(routes);
     if (!query && context->saif) {
       view.forEachSureDrive(routes,
                             [&](uint16_t strengths) { noteDrive(strengths); });
@@ -3248,7 +4434,8 @@ static bool computeDrivenStrengths(const NetAliasCache &cache,
     size_t index = network.indexOf(root);
     resolvedStrengths = network.resolve(
         query ? network.passedOn(index) : network.arriving(index), index,
-        [&](uint16_t strengths) { noteDrive(strengths); });
+        [&](uint16_t strengths) { noteDrive(strengths); },
+        /*includeCharge=*/query || resolution != 9);
     if (query)
       resolvedStrengths =
           withStoredCharge(cache, context, root, resolvedStrengths);
@@ -3355,12 +4542,14 @@ static bool computeDrivenStrengths(const NetAliasCache &cache,
         if (source == targetIndex)
           local = index;
         network.setResolution(index, cache.resolutionByRoot.at(roots[source]));
+        if (!(source != targetIndex && passComponent.endsClosure(source)))
+          addRootCharges(cache, context, roots[source], network, index);
         if (!forEachDrive(source, [&](uint16_t strengths) {
               network.addDrive(index, strengths);
             }))
           return false;
       }
-      resolvedStrengths = network.resolve(local);
+      resolvedStrengths = network.resolve(local, query || resolution != 9);
     }
   } else if (!forEachRootDrive(cache, context, root, stateBit, query,
                                accumulate)) {
@@ -3395,8 +4584,10 @@ static uint16_t strengthsToHold(const NetAliasCache &cache,
 }
 
 // Charge passes through conducting devices to an undriven wire too
-// (6.6.4, 28.7, 28.8, 28.15.2). Keep the Z result of the active drivers
-// for the trireg itself: it starts or maintains its decay timer (28.16.2).
+// (6.6.4, 28.7, 28.8, 28.15.2). Keep the Z result of pure HiZ active drivers
+// for the trireg itself during net resolution: it starts or maintains its decay
+// timer (28.16.2). Under an uncertain active range (H/L), combine with stored
+// charge so a known charge is preserved.
 template <typename Schedule>
 static bool computeResolvedStrengths(const NetAliasCache &cache,
                                      talos_rt_context *context, uint64_t root,
@@ -3405,10 +4596,35 @@ static bool computeResolvedStrengths(const NetAliasCache &cache,
   if (!computeDrivenStrengths(cache, context, root, useNativeState, schedule,
                               query, strengths))
     return false;
-  if (strengths != strengthBit(0) || cache.chargeStrengthByBit.empty() ||
-      cache.resolutionByRoot.at(root) == 9)
+  if (cache.chargeStrengthByBit.empty())
     return true;
-  return sharedCharge(cache, context, root, strengths);
+  if (strengths == strengthBit(0)) {
+    if (!query && cache.resolutionByRoot.at(root) == 9)
+      return true;
+    return sharedCharge(cache, context, root, strengths, query);
+  }
+  // A standalone trireg (or one with no conducting switch neighbors) did not
+  // run NetworkResolver; combine H/L active ranges with its local charge.
+  if (cache.resolutionByRoot.at(root) == 9 &&
+      (strengths & strengthBit(0)) != 0) {
+    auto comp = cache.passComponentByRoot.find(root);
+    bool ranResolver = false;
+    if (comp != cache.passComponentByRoot.end()) {
+      const NetPassComponent &pass = cache.passComponents.at(comp->second);
+      if (pass.paths || pass.needsDriveRecords()) {
+        ranResolver = true;
+      } else {
+        auto target =
+            std::lower_bound(pass.roots.begin(), pass.roots.end(), root);
+        if (target != pass.roots.end() && *target == root)
+          ranResolver =
+              pass.reachableSources[target - pass.roots.begin()].size() > 1;
+      }
+    }
+    if (!ranResolver)
+      strengths = withStoredCharge(cache, context, root, strengths);
+  }
+  return true;
 }
 
 void collectSAIFContention(talos_rt_context *context,
@@ -3417,21 +4633,6 @@ void collectSAIFContention(talos_rt_context *context,
   if (!computeResolvedStrengths(cache, context, root, true, true, false,
                                 ignored))
     context->schedulerStatus = TALOS_RT_INVALID_DESIGN;
-}
-
-static uint16_t normalizeStrengthRange(uint16_t strengths) {
-  unsigned first = 0;
-  while (first != strengthCount && (strengths & (uint16_t{1} << first)) == 0)
-    ++first;
-  if (first == strengthCount)
-    return strengthBit(0);
-  unsigned last = strengthCount;
-  while (last != first && (strengths & (uint16_t{1} << (last - 1))) == 0)
-    --last;
-  uint16_t range = 0;
-  for (unsigned index = first; index != last; ++index)
-    range |= uint16_t{1} << index;
-  return range;
 }
 
 static talos_rt_status readNetDelay(talos_rt_context *context,
@@ -3927,9 +5128,11 @@ static bool updateDelayedSwitchNetworks(const NetAliasCache &cache,
               context->switchNetViews
                   .try_emplace(root, network.getRoots().size())
                   .first->second;
+          uint16_t resolved = network.resolve(
+              view, index, cache.resolutionByRoot.at(root) != 9);
           if (view == known ||
-              (!atOnce(root) && !passesOnAtOnce(cache, context, root,
-                                                network.resolve(view, index))))
+              (!atOnce(root) &&
+               !passesOnAtOnce(cache, context, root, resolved)))
             continue;
           known = std::move(view);
           progress = passedOn = true;
@@ -3943,7 +5146,8 @@ static bool resolveNetRootsFromDrivers(
     const NetAliasCache &cache, talos_rt_context *context,
     std::vector<uint64_t> affectedRoots, bool &changed, bool useNativeState,
     const std::vector<uint64_t> *releasedRoots, bool receiversOnly = false,
-    bool pathsUpdated = false, bool initializing = false);
+    bool pathsUpdated = false, bool initializing = false,
+    bool expandRoots = true);
 
 // Ends the simulation at a net with more routes to it than a record can hold.
 static void reportTooManyRoutes(talos_rt_context *context, uint64_t root) {
@@ -4030,16 +5234,8 @@ static uint16_t insideStrengths(const NetAliasCache &cache,
         node.stages[other].inputs.delayedDevices ==
             node.stages[stage].inputs.delayedDevices)
       last.push_back(other);
-  for (size_t outer = stage + 1; outer != node.stages.size(); ++outer) {
-    const auto &children = node.stages[outer].inputs.children;
-    if (std::find(children.begin(), children.end(), last.front()) ==
-        children.end())
-      continue;
-    add(node.stages[outer].inputs);
-    last = {outer};
-  }
   add(node.outside);
-  return strengths;
+  return withStoredCharge(cache, context, root, strengths);
 }
 
 enum class OutputUpdate {
@@ -4084,8 +5280,8 @@ static OutputUpdate updateNetworkOutput(const NetAliasCache &cache,
 
 // Resolves a PathSwitchNetwork after a change of its sources or controls. First
 // the nets take their values, so that a path whose input is one of them counts
-// from this change (30.5.3). Then each output takes on what its module drives.
-// A path without a delay can change the nets again at once.
+// from this change (30.5.3). Then each dirty output takes on what its module
+// drives. A path without a delay can change the nets again at once.
 static bool settlePathNetwork(const NetAliasCache &cache,
                               talos_rt_context *context, NetPassComponent &pass,
                               bool &changed, bool useNativeState,
@@ -4094,44 +5290,169 @@ static bool settlePathNetwork(const NetAliasCache &cache,
   PathSwitchNetwork &network = *pass.paths;
   DriverStateReader read(context, useNativeState, /*useSchedulePlan=*/false);
   NetPathBatch batch;
-  network.joined.clear();
-  network.joined = PathNetworkView(cache, context, pass, read).joinNodes();
-  struct Forget {
+  bool forceChanged =
+      context->forceBitCount != 0 || network.lastForceBitCount != 0;
+  bool dirtyAll =
+      network.dirtyAll || initializing || released != nullptr || forceChanged;
+  std::vector<PathSwitchNetwork::DirtySeed> seeds =
+      std::move(network.dirtySeeds);
+  network.dirtySeeds.clear();
+  network.dirtyAll = false;
+  network.explicitSeed = false;
+  if (!dirtyAll && seeds.empty())
+    dirtyAll = true;
+  if (network.joined.empty() || forceChanged) {
+    network.joined = PathNetworkView(cache, context, pass, read).joinNodes();
+    network.lastForceBitCount = context->forceBitCount;
+  }
+  struct ClearJoinedIfForced {
     std::vector<uint32_t> &joined;
-    ~Forget() { joined.clear(); }
-  } forget{network.joined};
+    bool clear;
+    ~ClearJoinedIfForced() {
+      if (clear)
+        joined.clear();
+    }
+  } clearJoined{network.joined, context->forceBitCount != 0};
+
+  const size_t rootCount = pass.roots.size();
+  const size_t nodeCount = network.nodes.size();
+  const size_t outputCount = network.outputs.size();
+  std::vector<uint8_t> dirtyRoot(rootCount);
+  std::vector<uint32_t> dirtyRoots;
+  std::vector<uint8_t> dirtyDelayed(rootCount);
+  std::vector<uint32_t> dirtyDelayedQueue;
+  std::vector<uint8_t> dirtyOutput(outputCount);
+  std::priority_queue<size_t, std::vector<size_t>, std::greater<size_t>>
+      dirtyOutputs;
+  std::vector<uint32_t> visited(nodeCount);
+  uint32_t visitGen = 0;
+  std::vector<uint32_t> walk;
+
+  auto markRoot = [&](uint32_t index) {
+    if (!std::exchange(dirtyRoot[index], 1))
+      dirtyRoots.push_back(index);
+    if (index < pass.delayed.size() && pass.delayed[index] &&
+        !std::exchange(dirtyDelayed[index], 1))
+      dirtyDelayedQueue.push_back(index);
+  };
+  auto markOutput = [&](uint32_t outIndex) {
+    if (!std::exchange(dirtyOutput[outIndex], 1))
+      dirtyOutputs.push(outIndex);
+  };
+  auto propagate = [&](uint32_t seedNode, uint32_t avoidNode,
+                       bool passThrough) {
+    if (++visitGen == 0) {
+      visited.assign(nodeCount, 0);
+      visitGen = 1;
+    }
+    uint32_t avoidJoined = avoidNode == PathSwitchNetwork::none
+                               ? PathSwitchNetwork::none
+                               : network.joined[avoidNode];
+    walk.clear();
+    visited[seedNode] = visitGen;
+    walk.push_back(seedNode);
+    for (size_t i = 0; i != walk.size(); ++i) {
+      uint32_t u = walk[i];
+      if (u < rootCount)
+        markRoot(u);
+      const PathSwitchNetwork::Node &node = network.nodes[u];
+      if (node.hasDelayedMosSource)
+        markRoot(u < rootCount ? u : node.outer);
+      for (uint32_t outIdx : network.nodeOutputs[u])
+        markOutput(outIdx);
+      if (u < pass.delayed.size() && pass.delayed[u] &&
+          !(u == seedNode && passThrough))
+        continue;
+      for (uint32_t next : network.innerReaders[u])
+        if (visited[next] != visitGen && network.joined[next] != avoidJoined) {
+          visited[next] = visitGen;
+          walk.push_back(next);
+        }
+      for (const PathSwitchNetwork::OutDevice &edge :
+           network.deviceReaders[u]) {
+        const PathSwitchNetwork::Device &device =
+            network.nodes[edge.target].devices[edge.deviceIndex];
+        if (device.controlled &&
+            cache.controlledPassStates.at(device.passSwitchId) == 0)
+          continue;
+        if (visited[edge.target] != visitGen &&
+            network.joined[edge.target] != avoidJoined) {
+          visited[edge.target] = visitGen;
+          walk.push_back(edge.target);
+        }
+      }
+    }
+  };
+
+  if (dirtyAll) {
+    for (uint32_t i = 0; i != rootCount; ++i)
+      markRoot(i);
+    for (uint32_t i = 0; i != outputCount; ++i)
+      markOutput(i);
+  } else {
+    for (const PathSwitchNetwork::DirtySeed &seed : seeds)
+      propagate(seed.node, seed.avoid, seed.passThrough);
+  }
+
   auto publish = [&] {
     for (bool again = true; std::exchange(again, false);) {
       // A net with a delay can pass on a value that it already has.
-      if (!pass.delayed.empty())
-        for (bool progress = true; std::exchange(progress, false);)
-          for (uint32_t index = 0; index != pass.roots.size(); ++index) {
-            if (!pass.delayed[index])
-              continue;
-            uint64_t root = pass.roots[index];
-            PathNetworkView view(cache, context, pass, read);
-            std::optional<SwitchRoutes> routes = view.routesToHold(index);
-            if (!routes) {
-              reportTooManyRoutes(context, root);
-              return false;
-            }
-            SwitchRoutesRef &held = network.held[index];
-            if ((held && *held == *routes) ||
-                !(showsAtOnce(root, initializing, released) ||
-                  passesOnAtOnce(cache, context, root, view.active(*routes))))
-              continue;
-            held = std::make_shared<SwitchRoutes>(std::move(*routes));
-            progress = true;
+      if (!pass.delayed.empty()) {
+        for (size_t q = 0; q != dirtyDelayedQueue.size(); ++q) {
+          uint32_t index = dirtyDelayedQueue[q];
+          dirtyDelayed[index] = 0;
+          uint64_t root = pass.roots[index];
+          PathNetworkView view(cache, context, pass, read);
+          std::optional<SwitchRoutes> routes = view.routesToHold(index);
+          if (!routes) {
+            reportTooManyRoutes(context, root);
+            return false;
           }
+          SwitchRoutesRef &held = network.held[index];
+          if ((held && *held == *routes) ||
+              !(showsAtOnce(root, initializing, released) ||
+                passesOnAtOnce(cache, context, root,
+                               view.netStrengths(index, *routes))))
+            continue;
+          held = std::make_shared<SwitchRoutes>(std::move(*routes));
+          propagate(index, PathSwitchNetwork::none, /*passThrough=*/true);
+        }
+        dirtyDelayedQueue.clear();
+      }
+      if (dirtyRoots.empty())
+        break;
+      std::sort(dirtyRoots.begin(), dirtyRoots.end());
+      std::vector<uint64_t> roots;
+      roots.reserve(dirtyRoots.size());
+      std::vector<std::tuple<uint32_t, bool, bool>> triregBefore;
+      for (uint32_t index : dirtyRoots) {
+        dirtyRoot[index] = 0;
+        uint64_t root = pass.roots[index];
+        roots.push_back(root);
+        if (network.hasCharge && network.nodes[index].resolution == 9)
+          triregBefore.emplace_back(index, bit(context->stateValue, root),
+                                    bit(context->stateUnknown, root));
+      }
+      dirtyRoots.clear();
       bool different = false;
-      if (!resolveNetRootsFromDrivers(cache, context, pass.roots, different,
-                                      useNativeState, released,
+      if (!resolveNetRootsFromDrivers(cache, context, std::move(roots),
+                                      different, useNativeState, released,
                                       /*receiversOnly=*/false,
-                                      /*pathsUpdated=*/true, initializing))
+                                      /*pathsUpdated=*/true, initializing,
+                                      /*expandRoots=*/false))
         return false;
       changed |= different;
       // A new charge counts for the other nets of the network.
-      again = different && network.hasCharge;
+      if (different && network.hasCharge) {
+        for (const auto &[index, oldV, oldU] : triregBefore) {
+          uint64_t root = pass.roots[index];
+          if (initializing || bit(context->stateValue, root) != oldV ||
+              bit(context->stateUnknown, root) != oldU) {
+            propagate(index, PathSwitchNetwork::none, /*passThrough=*/true);
+            again = true;
+          }
+        }
+      }
     }
     return true;
   };
@@ -4144,8 +5465,10 @@ static bool settlePathNetwork(const NetAliasCache &cache,
                         released) &&
             updateNetworkOutput(cache, context, pass, output, read,
                                 /*reveal=*/true, /*netsChanged=*/false,
-                                batch) == OutputUpdate::Changed)
+                                batch) == OutputUpdate::Changed) {
           again = any = true;
+          propagate(output.target, output.node, /*passThrough=*/false);
+        }
     return any;
   };
   if (initializing || released)
@@ -4160,27 +5483,34 @@ static bool settlePathNetwork(const NetAliasCache &cache,
     return context->schedulerStatus == TALOS_RT_OK;
   }
   bool netsChanged = false;
-  for (bool again = true; std::exchange(again, false);)
-    for (size_t index = 0; index != network.outputs.size();) {
-      OutputUpdate update =
-          updateNetworkOutput(cache, context, pass, network.outputs[index],
-                              read, /*reveal=*/false, netsChanged, batch);
-      if (context->schedulerStatus != TALOS_RT_OK)
+  while (!dirtyOutputs.empty()) {
+    size_t index = dirtyOutputs.top();
+    OutputUpdate update =
+        updateNetworkOutput(cache, context, pass, network.outputs[index], read,
+                            /*reveal=*/false, netsChanged, batch);
+    if (context->schedulerStatus != TALOS_RT_OK)
+      return false;
+    if (update == OutputUpdate::NeedsNets) {
+      if (!publish())
         return false;
-      if (update == OutputUpdate::NeedsNets) {
-        if (!publish())
-          return false;
-        netsChanged = false;
-        continue;
-      }
-      if (update == OutputUpdate::Changed)
-        again = netsChanged = true;
-      if (++index == network.outputs.size() && netsChanged) {
-        if (!publish())
-          return false;
-        netsChanged = false;
-      }
+      netsChanged = false;
+      continue;
     }
+    dirtyOutputs.pop();
+    dirtyOutput[index] = 0;
+    if (update == OutputUpdate::Changed) {
+      netsChanged = true;
+      const PathSwitchNetwork::Output &output = network.outputs[index];
+      propagate(output.target, output.node, /*passThrough=*/false);
+    }
+    if (dirtyOutputs.empty() && netsChanged) {
+      if (!publish())
+        return false;
+      netsChanged = false;
+    }
+  }
+  if (netsChanged && !publish())
+    return false;
   return true;
 }
 
@@ -4188,7 +5518,7 @@ static bool resolveNetRootsFromDrivers(
     const NetAliasCache &cache, talos_rt_context *context,
     std::vector<uint64_t> affectedRoots, bool &changed, bool useNativeState,
     const std::vector<uint64_t> *releasedRoots, bool receiversOnly,
-    bool pathsUpdated, bool initializing) {
+    bool pathsUpdated, bool initializing, bool expandRoots) {
   const ScheduledProcess *active =
       !context->programTrackingSealed && context->activeNativeProcess
           ? findScheduledProcess(context, context->activeLogicalProcessToken &
@@ -4201,8 +5531,6 @@ static bool resolveNetRootsFromDrivers(
                                 !releasedRoots && !context->saif
                             ? affectedRoots.front()
                             : UINT64_MAX;
-  if (!receiversOnly)
-    expandResolutionRoots(cache, affectedRoots);
   if (context->proceduralSpecifyPaths && !pathsUpdated &&
       !context->proceduralSpecifyPaths->netSites.empty()) {
     auto &paths = *context->proceduralSpecifyPaths;
@@ -4221,25 +5549,42 @@ static bool resolveNetRootsFromDrivers(
     if (paths.hasSwitchNetworks) {
       auto inNetwork = [&](uint64_t root) {
         auto component = cache.passComponentByRoot.find(root);
-        if (component == cache.passComponentByRoot.end() ||
-            !cache.passComponents.at(component->second).paths)
+        if (component == cache.passComponentByRoot.end())
           return false;
-        if (root == cache.passComponents.at(component->second).roots.front())
+        NetPassComponent &pass =
+            context->netAliases.passComponents.at(component->second);
+        if (!pass.paths)
+          return false;
+        if (std::find(components.begin(), components.end(),
+                      component->second) == components.end())
           components.push_back(component->second);
+        if (!pass.paths->explicitSeed && !pass.paths->dirtyAll) {
+          uint32_t idx =
+              std::lower_bound(pass.roots.begin(), pass.roots.end(), root) -
+              pass.roots.begin();
+          for (uint32_t node : pass.paths->rootAndInsides[idx])
+            pass.paths->dirtySeeds.push_back({node, PathSwitchNetwork::none,
+                                              /*passThrough=*/false});
+        }
         return true;
       };
       affectedRoots.erase(
           std::remove_if(affectedRoots.begin(), affectedRoots.end(), inNetwork),
           affectedRoots.end());
     }
-    if (!updateNetPaths(context, cache, affectedRoots, useNativeState,
-                        rootInitializing, releasedRoots))
-      return false;
+    if (!affectedRoots.empty()) {
+      if (!receiversOnly && expandRoots)
+        expandResolutionRoots(cache, affectedRoots);
+      if (!updateNetPaths(context, cache, affectedRoots, useNativeState,
+                          rootInitializing, releasedRoots))
+        return false;
+    }
     if (!components.empty()) {
       if (!affectedRoots.empty() &&
           !resolveNetRootsFromDrivers(cache, context, std::move(affectedRoots),
                                       changed, useNativeState, releasedRoots,
-                                      receiversOnly, /*pathsUpdated=*/true))
+                                      receiversOnly, /*pathsUpdated=*/true,
+                                      initializing, /*expandRoots=*/false))
         return false;
       for (uint64_t component : components)
         if (!settlePathNetwork(cache, context,
@@ -4249,6 +5594,10 @@ static bool resolveNetRootsFromDrivers(
           return false;
       return true;
     }
+    if (affectedRoots.empty())
+      return true;
+  } else if (!receiversOnly && expandRoots) {
+    expandResolutionRoots(cache, affectedRoots);
   }
   auto atOnce = [&](uint64_t root) {
     return showsAtOnce(root, rootInitializing, releasedRoots);
@@ -4379,11 +5728,17 @@ static bool resolveNetRootsFromDrivers(
     if (auto outgoing = cache.delayedMosBySource.find(root);
         outgoing != cache.delayedMosBySource.end()) {
       uint16_t passedStrengths = resolvedStrengths;
-      if (passesOnLater &&
-          !computeResolvedStrengths(cache, context, root, useNativeState,
-                                    /*useSchedulePlan=*/false, /*query=*/true,
-                                    passedStrengths))
-        return false;
+      if (passesOnLater) {
+        if (!computeResolvedStrengths(cache, context, root, useNativeState,
+                                      /*useSchedulePlan=*/false, /*query=*/true,
+                                      passedStrengths))
+          return false;
+      } else if (passedStrengths == strengthBit(0) && resolution == 9 &&
+                 !cache.chargeStrengthByBit.empty()) {
+        if (!sharedCharge(cache, context, root, passedStrengths,
+                          /*query=*/false))
+          return false;
+      }
       for (uint64_t edgeKey : outgoing->second) {
         auto edge = cache.delayedMosEdges.find(edgeKey);
         if (edge == cache.delayedMosEdges.end())
@@ -5495,7 +6850,8 @@ bool resolveDrivenNets(const Image &image, talos_rt_context *context,
   std::unordered_map<uint64_t, bool> heldGroups;
   bool keptDeposit = false;
   // Under a put, a changed driver behind a module path starts the delay now and
-  // ends the put when the path publishes.
+  // ends the put when the path publishes. Switch networks update routes and
+  // delay queues together in settlePathNetwork, not here.
   if (!context->netDepositHolds.empty() && context->proceduralSpecifyPaths &&
       !context->proceduralSpecifyPaths->netRoots.empty()) {
     std::vector<uint64_t> pathRoots;
@@ -5503,16 +6859,20 @@ bool resolveDrivenNets(const Image &image, talos_rt_context *context,
       visitOverlappingNetRanges(
           cache->drivers, ranges[i].begin, ranges[i].end,
           [&](const NetAliasRange &driver, uint64_t begin, uint64_t end) {
-            for (uint64_t at = begin; at < end; ++at)
-              pathRoots.push_back(cache->rootByBit.at(
-                  driver.targetOffset + at - driver.valueOffset));
+            for (uint64_t at = begin; at < end; ++at) {
+              uint64_t root = cache->rootByBit.at(driver.targetOffset + at -
+                                                  driver.valueOffset);
+              if (context->netDepositWatchers.count(root) &&
+                  (!context->proceduralSpecifyPaths->hasSwitchNetworks ||
+                   !isPathSwitchRoot(*cache, root)))
+                pathRoots.push_back(root);
+            }
           });
     std::sort(pathRoots.begin(), pathRoots.end());
     pathRoots.erase(std::unique(pathRoots.begin(), pathRoots.end()),
                     pathRoots.end());
-    if (!pathRoots.empty())
-      expandResolutionRoots(*cache, pathRoots);
-    if (!updateNetPaths(context, *cache, pathRoots, useNativeState,
+    if (!pathRoots.empty() &&
+        !updateNetPaths(context, *cache, pathRoots, useNativeState,
                         /*initializing=*/false, nullptr))
       return false;
   }
@@ -5780,6 +7140,9 @@ void holdSwitchRoutes(talos_rt_context *context, uint64_t root,
   size_t index = std::lower_bound(pass.roots.begin(), pass.roots.end(), root) -
                  pass.roots.begin();
   pass.paths->held[index] = std::move(routes);
+  pass.paths->dirtySeeds.push_back({static_cast<uint32_t>(index),
+                                    PathSwitchNetwork::none,
+                                    /*passThrough=*/true});
 }
 
 bool deliverNetPath(talos_rt_context *context, ScheduledNBA &event,
@@ -5787,6 +7150,8 @@ bool deliverNetPath(talos_rt_context *context, ScheduledNBA &event,
   auto &dest = context->proceduralSpecifyPaths->dests[event.bitOffset];
   std::vector<uint64_t> roots;
   roots.reserve(event.livePathBits);
+  auto *cache = getNetAliasCache(context->designBytecodeImage, context);
+  std::vector<PathSwitchNetwork *> seededNetworks;
   for (uint64_t bit = event.pathStart; bit < event.bitWidth; ++bit) {
     auto &pending = dest.transitions[bit];
     uint16_t drive = pending.first.strengths;
@@ -5794,15 +7159,34 @@ bool deliverNetPath(talos_rt_context *context, ScheduledNBA &event,
     if (!pending.deliver(event.sequence, symbol))
       continue;
     auto &target = dest.net[bit];
-    if (target.output)
+    if (target.output) {
       deliverRoutes(*target.output, event.sequence);
+      if (cache)
+        if (auto comp = cache->passComponentByRoot.find(target.root);
+            comp != cache->passComponentByRoot.end())
+          if (auto &net = cache->passComponents.at(comp->second).paths) {
+            net->dirtySeeds.push_back({target.output->target,
+                                       target.output->node,
+                                       /*passThrough=*/false});
+            if (!net->explicitSeed) {
+              net->explicitSeed = true;
+              seededNetworks.push_back(net.get());
+            }
+          }
+    }
     target.visible =
         drive ? drive : driverStrengths(false, !context->twoState(), 6, 6);
     roots.push_back(target.root);
   }
+  struct ClearExplicitSeeds {
+    std::vector<PathSwitchNetwork *> &nets;
+    ~ClearExplicitSeeds() {
+      for (PathSwitchNetwork *net : nets)
+        net->explicitSeed = false;
+    }
+  } clearSeeds{seededNetworks};
   if (roots.empty())
     return true;
-  auto *cache = getNetAliasCache(context->designBytecodeImage, context);
   SAIFExecutionScope activity(context, event.saifCause,
                               SAIFExecutionScope::CurrentCause);
   return cache &&
@@ -5823,9 +7207,19 @@ bool cancelNetPathTarget(talos_rt_context *context, uint64_t start,
       return false;
     if (const NetPathRoot *node = findPathRoot(context, root->second))
       for (const auto &stage : node->stages) {
-        auto &pending = paths->dests[stage.dest].transitions[stage.bit];
-        while (!pending.empty() && (!after || pending.last().due > *after))
-          cancelPathEvent(context, pending.pop());
+        auto &dest = paths->dests[stage.dest];
+        auto &pending = dest.transitions[stage.bit];
+        PathSwitchNetwork::Output *output = dest.net[stage.bit].output;
+        while (!pending.empty() && (!after || pending.last().due > *after)) {
+          auto event = pending.pop();
+          cancelPathEvent(context, event);
+          if (output)
+            output->pending.erase(
+                std::remove_if(
+                    output->pending.begin(), output->pending.end(),
+                    [&](const auto &entry) { return entry.first == event.id; }),
+                output->pending.end());
+        }
       }
   }
   return true;
@@ -6450,6 +7844,10 @@ talos_rt_status applyPassSwitchControl(talos_rt_context *context,
     NetPassComponent &component = cache->passComponents.at(componentId);
     if (!rebuildPassComponent(component))
       return TALOS_RT_INVALID_DESIGN;
+    if (component.paths) {
+      component.paths->joined.clear();
+      component.paths->dirtyAll = true;
+    }
     roots.insert(roots.end(), component.roots.begin(), component.roots.end());
   }
   if (!resolveNetRoots(*cache, context, std::move(roots), changed,
@@ -7049,8 +8447,15 @@ talos_rt_status talos_rt_force_design_nets(talos_rt_context *context,
     }
     std::vector<uint64_t> roots;
     roots.reserve(forcedRoots.size());
-    for (const auto &[root, ignored] : forcedRoots)
+    for (const auto &[root, ignored] : forcedRoots) {
       roots.push_back(root);
+      if (auto comp = cache->passComponentByRoot.find(root);
+          comp != cache->passComponentByRoot.end())
+        if (auto &net = cache->passComponents.at(comp->second).paths) {
+          net->joined.clear();
+          net->dirtyAll = true;
+        }
+    }
     // Generic native fragments also update driver planes directly. Driver
     // writes have no signal publication to mirror them into bytecode storage;
     // resolve from the bound authoritative planes at this foreign boundary.
@@ -7398,6 +8803,13 @@ talos_rt_status talos_rt_release_design_nets(talos_rt_context *context,
         resolvedRoots.push_back(root);
     }
     masks.flush();
+    for (uint64_t root : releasedRoots)
+      if (auto comp = cache->passComponentByRoot.find(root);
+          comp != cache->passComponentByRoot.end())
+        if (auto &net = cache->passComponents.at(comp->second).paths) {
+          net->joined.clear();
+          net->dirtyAll = true;
+        }
     if (!releasedRoots.empty())
       context->noteStrengthChange();
     bool changed = false;

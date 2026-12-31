@@ -2,6 +2,8 @@
 // RUN: not %t.native 2>&1 | FileCheck %s
 // RUN: talos -O1 --execution-tier=bytecode %s -o %t.bc
 // RUN: not %t.bc 2>&1 | FileCheck %s
+// RUN: talos -O1 --execution-tier=bytecode -GINIT_Z=1 %s -o %t.bc.store
+// RUN: not %t.bc.store 2>&1 | FileCheck %s
 // RUN: talos -O1 -GN=5 %s -o %t.small
 // RUN: %t.small 2>&1 | FileCheck %s --check-prefix=SMALL
 
@@ -22,8 +24,8 @@ module cell_ (inout wire a, inout wire y, input wire e);
     (y, e *> a) = 4;
   endspecify
 endmodule
-module top #(int N = 8);
-  logic v = 0;
+module top #(int N = 11, bit INIT_Z = 0);
+  logic v = INIT_Z ? 1'bz : 1'b0;
   wire [N-1:0] n;
   assign n[0] = v;
   for (genvar i = 0; i < N; i++)

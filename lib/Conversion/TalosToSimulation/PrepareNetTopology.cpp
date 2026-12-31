@@ -1078,8 +1078,13 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
             scopes.lookup(connection), load.descriptor.id, offset,
             run.descriptor.id, run.offset, run.width, false);
         pass->setAttr("directed", builder.getBoolAttr(true));
-        names->terminals.push_back(
-            {{load.path, offset}, run.width, id + 1, true, connection});
+        names->terminals.push_back({{load.path, offset},
+                                    run.width,
+                                    id + 1,
+                                    /*drives=*/true,
+                                    /*reads=*/false,
+                                    /*module=*/nullptr,
+                                    connection});
         offset += run.width;
       }
       continue;
@@ -1436,16 +1441,22 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
                       builder.getI64IntegerAttr(*controlGroup));
       }
       if (names) {
+        Operation *module =
+            unit->getParentOfType<semantic::SVInstanceBodySymbolOp>();
         uint64_t control = (controlled ? *controlGroup : passSwitchId) + 1;
         names->terminals.push_back({{lhs.path, lhs.offset + lhsConsumed},
                                     width,
                                     control,
-                                    /*drives=*/canConduct});
+                                    /*drives=*/canConduct,
+                                    /*reads=*/!topologyMos,
+                                    module});
         // A MOS switch has its output on the left.
         names->terminals.push_back({{rhs.path, rhs.offset + rhsConsumed},
                                     width,
                                     control,
-                                    /*drives=*/canConduct && !topologyMos});
+                                    /*drives=*/canConduct && !topologyMos,
+                                    /*reads=*/true,
+                                    module});
       }
       lhsConsumed += width;
       rhsConsumed += width;

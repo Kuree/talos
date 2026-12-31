@@ -49,6 +49,10 @@ public:
     Operation *origin = nullptr;
     /// False for the input of a MOS switch.
     bool drives = true;
+    /// False for the output of a unidirectional MOS switch.
+    bool reads = false;
+    /// Enclosing module instance body of a switch terminal.
+    Operation *module = nullptr;
   };
 
 private:
@@ -82,7 +86,9 @@ public:
              {net->second, terminal.control, terminal.bits.low, 0,
               terminal.width},
              terminal.load,
-             terminal.drives});
+             terminal.drives,
+             terminal.reads,
+             terminal.module});
     }
     // The drivers come from a table without an order.
     for (auto &entry : driven)
@@ -93,11 +99,11 @@ public:
   }
 
   /// Extends `runs` with all names in `scope` that share bits with them, and
-  /// calls `visit` with each driver of these bits, its lowest bit there, the
-  /// lowest output bit that it drives, and the number of bits.
+  /// calls `visit` with the net path, each driver of these bits, its lowest bit
+  /// there, the lowest output bit that it drives, and the number of bits.
   void follow(SmallVectorImpl<Run> &runs, StringRef scope,
-              llvm::function_ref<void(const Driven &, uint64_t, uint64_t,
-                                      uint64_t)>
+              llvm::function_ref<void(StringRef, const Driven &, uint64_t,
+                                      uint64_t, uint64_t)>
                   visit) const {
     auto covered = [](const Run &outer, const Run &inner) {
       return outer.path == inner.path && inner.low >= outer.low &&
@@ -116,7 +122,7 @@ public:
         for (const Driven &bits : found->second) {
           auto [low, width] = overlap(bits.low, bits.source.width);
           if (width)
-            visit(bits, low, run.output + (low - run.low), width);
+            visit(run.path, bits, low, run.output + (low - run.low), width);
         }
       auto found = neighbors.find(run.path);
       if (found == neighbors.end())
@@ -135,15 +141,29 @@ public:
     }
   }
 
-  /// For an input port, only the incoming connection precedes the delay.
-  void collect(StringRef output, StringRef scope, uint64_t width,
-               Operation *load, SmallVectorImpl<NetPathSource> &sources) const {
+  /// For an input port `load`, only the incoming connection precedes the
+  /// delay. A switch in a nested module stays on the visible side of a parent
+  /// output's delay when it only reads the port (MOS input) or sits on a child
+  /// path input that is not also a path output of that child (IEEE 1800-2023
+  /// 28.7, 30.5.3, 30.6).
+  void collect(StringRef output, StringRef scope, Operation *ownerModule,
+               uint64_t width, Operation *load,
+               const llvm::StringSet<> &pathInputs,
+               const llvm::StringSet<> &pathOutputs,
+               SmallVectorImpl<NetPathSource> &sources) const {
     SmallVector<Run> runs{{output, 0, 0, width}};
     follow(runs, scope,
-           [&](const Driven &bits, uint64_t low, uint64_t outputLow,
-               uint64_t width) {
+           [&](StringRef path, const Driven &bits, uint64_t low,
+               uint64_t outputLow, uint64_t width) {
              if (load && bits.origin != load)
                return;
+             if (bits.module && ownerModule && bits.module != ownerModule) {
+               if (!bits.drives)
+                 return;
+               if (bits.reads && pathInputs.contains(path) &&
+                   !pathOutputs.contains(path))
+                 return;
+             }
              NetPathSource &source = sources.emplace_back(bits.source);
              source.low = low;
              source.outputLow = outputLow;
@@ -182,12 +202,12 @@ LoadSources findLoadSources(
                bits.origin};
   };
   llvm::SetVector<Key> all;
-  sources.follow(
-      runs, "",
-      [&](const PathSources::Driven &bits, uint64_t, uint64_t, uint64_t) {
-        if (bits.drives)
-          all.insert(keyOf(bits));
-      });
+  sources.follow(runs, "",
+                 [&](StringRef, const PathSources::Driven &bits, uint64_t,
+                     uint64_t, uint64_t) {
+                   if (bits.drives)
+                     all.insert(keyOf(bits));
+                 });
   for (const PathSources::Run &run : runs) {
     if (sourcePorts.contains(run.path))
       result.ports.insert({run.path, false});
@@ -211,8 +231,8 @@ LoadSources findLoadSources(
         std::string scope = (getHierarchyName(body) + ".").str();
         SmallVector<PathSources::Run> own{{port, 0, 0, UINT64_MAX / 2}};
         sources.follow(own, scope,
-                       [&](const PathSources::Driven &bits, uint64_t, uint64_t,
-                           uint64_t) { inside.insert(keyOf(bits)); });
+                       [&](StringRef, const PathSources::Driven &bits, uint64_t,
+                           uint64_t, uint64_t) { inside.insert(keyOf(bits)); });
       }
     sole = llvm::all_of(all, [&](const Key &key) {
       return portOf(key) == port || inside.contains(key);
@@ -291,6 +311,15 @@ void DesignPreparation::prepareDriverDelays() {
       return std::nullopt;
     return static_cast<uint32_t>(row.getInt());
   };
+  llvm::StringSet<> pathInputs, pathOutputs;
+  for (const auto &entry : simpleTimingPaths)
+    for (const SimpleTimingPath &candidate : entry.second) {
+      if (isa<semantic::SVPortConnectionOp>(candidate.declaration))
+        continue;
+      pathOutputs.insert(entry.getKey());
+      for (const TimingTerminal &input : candidate.inputs)
+        pathInputs.insert(input.path);
+    }
   for (StringRef output : outputs) {
     auto &paths = simpleTimingPaths.find(output)->second;
     auto &path = paths.front();
@@ -317,12 +346,14 @@ void DesignPreparation::prepareDriverDelays() {
     if (destination.kind == DescriptorInfo::Kind::Net) {
       site = preparedTimingPaths.size();
       std::string scope;
-      if (auto body = moduleOf(path.declaration, output))
+      Operation *body = moduleOf(path.declaration, output);
+      if (body)
         scope = (getHierarchyName(body) + ".").str();
       // An interconnect delay lies in front of the input port. The switches of
       // the module are behind it and read the delayed net (32.4.4).
       auto load = dyn_cast<semantic::SVPortConnectionOp>(path.declaration);
-      sourcesOf.collect(output, scope, *width, load, sources);
+      sourcesOf.collect(output, scope, body, *width, load, pathInputs,
+                        pathOutputs, sources);
       outputNets.push_back(destination.id);
       if (!scope.empty())
         moduleNumber = moduleNumbers.try_emplace(scope, moduleNumbers.size())

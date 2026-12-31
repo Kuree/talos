@@ -1,9 +1,10 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// A module path delays what its module drives at an output, and a switch of the
-// module acts on the inside of the output (IEEE 1800-2023 28.7, 30.6). So the
-// path of an output names each switch with a terminal there: also the nmos that
-// only reads top.y, by its control number 1 in `source_runs`, beside the driver.
+// A module path delays what its module drives at an output, and a switch of
+// that module acts on the inside of the output (IEEE 1800-2023 28.7, 30.6).
+// A switch inside a nested child module only reads the parent's output on the
+// visible side of the parent's delay, so top.y names only its own driver (not
+// inner's nmos input), while top.z names inner's driving nmos output.
 // The outputs of one module have the same module number.
 //
 // module inner(input wire i, output wire o);
@@ -21,10 +22,10 @@
 // CHECK-SAME: delays = array<i64: 5,
 // CHECK-SAME: module = 0 : i64
 // CHECK-SAME: source_runs = array<i64: 1, 0, 0, 1>
-// CHECK: timing_path.procedural.register %{{.*}}, %[[Y:[0-9]+]] inputs({{.*}}) sources(%{{[0-9]+}}, %[[Y]] : !simulation.driver<!simulation.logic<1>>, !simulation.net<!simulation.logic<1>>) site 1
+// CHECK: timing_path.procedural.register %{{.*}}, %[[Y:[0-9]+]] inputs({{.*}}) sources(%{{[0-9]+}} : !simulation.driver<!simulation.logic<1>>) site 1
 // CHECK-SAME: delays = array<i64: 3,
 // CHECK-SAME: module = 1 : i64
-// CHECK-SAME: source_runs = array<i64: 0, 0, 0, 1, 1, 0, 0, 1>
+// CHECK-SAME: source_runs = array<i64: 0, 0, 0, 1>
 // CHECK: timing_path.procedural.register %{{.*}}, %[[Z]] inputs({{.*}}) sources(%[[Z]] : !simulation.net<!simulation.logic<1>>) site 2
 // CHECK-SAME: delays = array<i64: 7,
 // CHECK-SAME: module = 1 : i64

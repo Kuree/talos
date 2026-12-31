@@ -56,6 +56,10 @@ struct NetNameTopology {
     uint64_t width;
     uint64_t control;
     bool drives;
+    /// True for a bidirectional switch terminal or the input of a MOS switch.
+    bool reads = true;
+    /// Enclosing module instance body of the switch primitive.
+    mlir::Operation *module = nullptr;
     /// The input port that receives the drive through this connection.
     mlir::Operation *load = nullptr;
   };

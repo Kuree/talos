@@ -6610,7 +6610,8 @@ static void commitContinuous(talos_rt_context *context,
     if (!talos::designbytecode::resolveDrivenNets(
             context->designBytecodeImage, context, drivers.data(),
             drivers.size(), resolved, /*useNativeState=*/true)) {
-      context->schedulerStatus = TALOS_RT_INVALID_HANDLE;
+      if (context->schedulerStatus == TALOS_RT_OK)
+        context->schedulerStatus = TALOS_RT_INVALID_HANDLE;
       return;
     }
     changed |= resolved;
@@ -9563,7 +9564,8 @@ talos_rt_status runScheduler(talos_rt_context *context,
                       resolvedChanged,
                       /*useNativeState=*/context->nativeStateValue !=
                           nullptr)) {
-                context->schedulerStatus = TALOS_RT_INVALID_HANDLE;
+                if (context->schedulerStatus == TALOS_RT_OK)
+                  context->schedulerStatus = TALOS_RT_INVALID_HANDLE;
                 return;
               }
               changed |= resolvedChanged;

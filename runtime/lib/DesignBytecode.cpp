@@ -5274,7 +5274,9 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
                     ? static_cast<int64_t>(staticState->bitOffset) + end
                     : end,
                 changed, driverStoreChanged))
-          return TALOS_RT_INVALID_HANDLE;
+          return context->schedulerStatus == TALOS_RT_OK
+                     ? TALOS_RT_INVALID_HANDLE
+                     : context->schedulerStatus;
         if (!local && changed && ++context->schedulerEpoch == 0)
           context->schedulerEpoch = 1;
         if (!local && !automatic && !isOverride &&

@@ -1440,10 +1440,12 @@ struct SwitchRoutes {
     uint32_t source;
     uint8_t definiteReduction;
     uint8_t possibleReduction;
+    bool directed = false;
     bool operator==(const Link &other) const {
       return node == other.node && source == other.source &&
              definiteReduction == other.definiteReduction &&
-             possibleReduction == other.possibleReduction;
+             possibleReduction == other.possibleReduction &&
+             directed == other.directed;
     }
   };
   /// Places in PathSwitchNetwork::nodes. The net itself comes first. The lists
@@ -1478,6 +1480,8 @@ struct PathSwitchNetwork {
     /// The node around an inside.
     uint32_t outer = none;
     uint8_t resolution = 0;
+    /// Whether a delayed MOS switch reads this node.
+    bool hasDelayedMosSource = false;
     /// Indices into the drivers of the root, and MOS switches with a delay.
     std::vector<size_t> drivers;
     std::vector<uint64_t> delayedDevices;
@@ -1485,8 +1489,14 @@ struct PathSwitchNetwork {
     /// The outputs that lead to this node.
     std::vector<uint32_t> outputs;
   };
+  struct OutDevice {
+    uint32_t target;
+    uint32_t deviceIndex;
+  };
   struct Output {
     uint32_t node;
+    /// The node whose `outputs` list holds this output.
+    uint32_t target = none;
     size_t dest;
     uint64_t bit;
     /// What the path passes on now, and what it took last.
@@ -1495,19 +1505,37 @@ struct PathSwitchNetwork {
     /// By the number of the waiting change.
     std::vector<std::pair<uint64_t, SwitchRoutesRef>> pending;
   };
+  struct DirtySeed {
+    uint32_t node;
+    /// Joined class of this node is avoided during forward propagation, or
+    /// none.
+    uint32_t avoid = none;
+    /// Whether propagation may continue past a delayed root node.
+    bool passThrough = false;
+  };
   /// The roots of the component in their order, then the insides.
   std::vector<Node> nodes;
   /// An output comes after those that it depends on, except on a ring.
   std::vector<Output> outputs;
+  /// Precomputed forward consumers without crossing path outputs.
+  std::vector<std::vector<uint32_t>> innerReaders;
+  std::vector<std::vector<OutDevice>> deviceReaders;
+  std::vector<std::vector<uint32_t>> nodeOutputs;
+  /// For each root index: the root node itself and all of its inside nodes.
+  std::vector<std::vector<uint32_t>> rootAndInsides;
   /// By root: what a net with a delay passes on.
   std::vector<SwitchRoutesRef> held;
   bool hasCharge = false;
   /// The most nets and devices in one of these records. Their number can grow
   /// with that of all routes through a mesh, which has no useful bound.
   size_t mostRoutes = 0;
-  /// While the network settles: for each node the first of all nodes that are
-  /// one net with it.
+  /// Cached joined equivalence classes (valid while controls and forces hold).
   std::vector<uint32_t> joined;
+  uint64_t lastForceBitCount = 0;
+  /// Incremental settlement state for the next settlePathNetwork call.
+  bool dirtyAll = true;
+  bool explicitSeed = false;
+  std::vector<DirtySeed> dirtySeeds;
 };
 
 struct ProceduralSpecifyPathDest {
@@ -2774,6 +2802,7 @@ struct NetPassComponent {
     uint32_t index = 0;
     uint8_t definiteReduction = 5;
     uint8_t possibleReduction = 5;
+    bool directed = false;
   };
   std::vector<uint64_t> roots;
   // Direct-edge reference counts make one controlled switch update O(1) per
