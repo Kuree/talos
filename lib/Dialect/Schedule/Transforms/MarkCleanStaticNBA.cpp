@@ -21,6 +21,7 @@
 #include "llvm/ADT/Twine.h"
 
 #include <limits>
+#include <optional>
 
 using namespace mlir;
 
@@ -38,6 +39,10 @@ LogicalResult markCleanStaticNBAsInGuardedBodies(
       functions.push_back(function);
   });
 
+  // The analysis indexes every net and driver of the design. This pass changes
+  // only attributes of functions, so one index serves all functions.
+  std::optional<analysis::HandleDataflowAnalysis> handleAnalysis;
+  sim::SimDesignOp indexedDesign;
   for (sim::SimFuncOp function : functions) {
     ::talos::schedule::remove<
         schedule::metadata::nativeGuardedSpecializationBody>(function);
@@ -94,27 +99,29 @@ LogicalResult markCleanStaticNBAsInGuardedBodies(
       return function.emitOpError("has an empty guarded-specialization body"),
              failure();
 
+    SmallVector<sim::SimNBAEnqueueOp> nbas;
+    for (Block *block : activationBlocks)
+      block->walk([&](sim::SimNBAEnqueueOp nba) { nbas.push_back(nba); });
+    if (nbas.empty())
+      continue;
+
     // A generic enqueue claims its root's slow path for the rest of the slot.
     // Elide per-site guards only when every reachable enqueue is statically
     // staged and cannot invalidate that invariant mid-activation.
-    analysis::HandleDataflowAnalysis handleAnalysis(
-        function->getParentOfType<sim::SimDesignOp>());
-    auto handleFacts = handleAnalysis.analyze(function);
-    bool nbaActivationIsNonInvalidating = true;
-    for (Block *block : activationBlocks)
-      block->walk([&](sim::SimNBAEnqueueOp nba) {
-        nbaActivationIsNonInvalidating &= isNonInvalidatingStaticNBA(
-            nba, staticNBASiteRoots, staticNBARoots, stateLayout, handleFacts);
-      });
-
-    for (Block *source : activationBlocks)
-      for (Operation &operation : *source)
-        operation.walk([&](Operation *nested) {
-          if (nbaActivationIsNonInvalidating &&
-              isa<sim::SimNBAEnqueueOp>(nested))
-            ::talos::schedule::set<assumeCleanSpecializationAttr>(
-                nested, UnitAttr::get(function.getContext()));
-        });
+    auto design = function->getParentOfType<sim::SimDesignOp>();
+    if (!handleAnalysis || design != indexedDesign) {
+      handleAnalysis.emplace(design);
+      indexedDesign = design;
+    }
+    auto handleFacts = handleAnalysis->analyze(function);
+    if (llvm::all_of(nbas, [&](sim::SimNBAEnqueueOp nba) {
+          return isNonInvalidatingStaticNBA(nba, staticNBASiteRoots,
+                                            staticNBARoots, stateLayout,
+                                            handleFacts);
+        }))
+      for (sim::SimNBAEnqueueOp nba : nbas)
+        ::talos::schedule::set<assumeCleanSpecializationAttr>(
+            nba, UnitAttr::get(function.getContext()));
   }
   return success();
 }
