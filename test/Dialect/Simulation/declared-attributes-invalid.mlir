@@ -222,3 +222,8 @@ simulation.design @malformed_wave_view {
 
 // expected-error @+1 {{attribute 'simulation.internal_state' belongs on a storage declaration}}
 func.func private @misplaced_internal_state() attributes {simulation.internal_state}
+
+// -----
+
+// expected-error @+1 {{attribute 'simulation.unknown_bit_references' must contain strings}}
+func.func private @malformed_unknown_bit_references() attributes {simulation.unknown_bit_references = [1]}

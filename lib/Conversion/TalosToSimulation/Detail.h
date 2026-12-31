@@ -972,6 +972,9 @@ freezeConstantSpelling(::mlir::Type normalized, ::mlir::Type source,
 /// Whether a value of `type` holds bits or real numbers that have no X or Z
 /// state. A packed value has one state domain, also one with 2-state members.
 bool hasTwoStateBits(::mlir::Type type);
+/// Whether the expression `node` selects a part of an untagged union with
+/// 4-state members.
+bool isFourStateUnionPart(::mlir::Operation *node);
 /// Whether a value of `type` holds the X and Z state of every bit of the
 /// storage it covers: it has no 2-state bits and no padding.
 bool holdsEveryBitState(::mlir::Type type);

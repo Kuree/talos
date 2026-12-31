@@ -748,6 +748,10 @@ private:
   ::mlir::FailureOr<::mlir::Value>
   createFixedBitConstant(::mlir::Type type, bool ones,
                          ::mlir::Location location);
+  /// Whether the storage of the 2-state bits that `node` selects can hold X or
+  /// Z bits: they are a part of an untagged union with 4-state members, or a
+  /// ref argument can refer to one (IEEE 1800-2023 6.11.2, 7.3, 13.5.2).
+  bool mayHoldUnknownBits(::mlir::Operation *node);
   /// The bits that a write to `target`, a part of a packed value or the value
   /// itself, assigns through a reference whose storage is not known here. Null
   /// where another way to write them suffices.

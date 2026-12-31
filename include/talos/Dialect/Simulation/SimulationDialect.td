@@ -749,6 +749,11 @@ def TalosSimulationDialect : Dialect {
     // Ordered nested-interface selections omitted from a flattened semantic
     // call receiver, as `#simulation.virtual_interface_member` entries.
     "::mlir::ArrayAttr":$virtual_interface_receiver_members,
+    // On the design, until its code units are lowered: the names of the ref
+    // arguments and modport ports that can refer to 2-state bits whose storage
+    // holds X or Z bits, such as a member of an untagged union
+    // (IEEE 1800-2023 6.11.2, 7.3).
+    "::mlir::ArrayAttr":$unknown_bit_references,
     "::mlir::UnitAttr":$void_function,
     // An always_comb or always_latch that passes a variable by ref to a
     // subroutine that may write it, directly or through the ones it calls.

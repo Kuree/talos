@@ -709,12 +709,13 @@ module {
 
 // -----
 
-// Through the reference argument it is not known which variable needs a copy.
+// The caller gives a reference to its copy where the entry is made through a
+// reference argument (13.5.2).
 
 !ctx = !simulation.context
 !assoc = !simulation.assoc_array<i32, i32, true, false>
 module {
-  simulation.design @made_entry_refused {
+  simulation.design @made_entry_argument {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !assoc design hierarchy "top.map"
     simulation.code_unit.decl 1 in 0 function hierarchy "top.get"
@@ -725,16 +726,22 @@ module {
       %array = simulation.argument_ref.load %owner : !simulation.argument_ref<!assoc> -> !assoc
       %path = simulation.reference_path.assoc %ctx, %array[%key] watching %owner : (!ctx, !assoc, i32, !simulation.argument_ref<!assoc>) -> !simulation.reference_path<i32>
       %entry = simulation.argument_ref.from_path %path : !simulation.reference_path<i32> -> !simulation.argument_ref<i32>
-      // expected-note @below {{it happens here}}
       simulation.argument_ref.store %zero to %entry {simulation.makes_referenced_element} : i32, !simulation.argument_ref<i32>
       simulation.return
     }
+    // CHECK-LABEL: simulation.design @made_entry_argument
+    // CHECK-LABEL: simulation.func @strobe(
+    // CHECK: %[[MAP:.+]] = simulation.context.storage
+    // CHECK: %[[VALUE:.+]] = simulation.ref.load %[[MAP]]
+    // CHECK: %[[CLONE:.+]] = simulation.container.clone %[[VALUE]]
+    // CHECK: %[[COPY:.+]] = simulation.ref.alloc %[[CLONE]]
+    // CHECK: %[[OWNER:.+]] = simulation.argument_ref.from_ref %[[COPY]]
+    // CHECK: simulation.call @get(%{{.+}}, %[[OWNER]], %{{.+}})
     simulation.func @strobe(%ctx: !ctx {simulation.capture_kind = 0 : i32})
         <{code_unit_id = 2 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
       %key = arith.constant 3 : i32
       %map = simulation.context.storage %ctx[0] : !simulation.ref<!assoc>
       %owner = simulation.argument_ref.from_ref %map : !simulation.ref<!assoc> -> !simulation.argument_ref<!assoc>
-      // expected-error @below {{this may make an element of 'top.map', which is not allowed in the Postponed region}}
       simulation.call @get(%ctx, %owner, %key) : (!ctx, !simulation.argument_ref<!assoc>, i32) -> ()
       simulation.return
     }

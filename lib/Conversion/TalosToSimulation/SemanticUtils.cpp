@@ -4483,6 +4483,26 @@ Value createNullValue(OpBuilder &builder, Location location, Type type) {
   return {};
 }
 
+bool isFourStateUnionPart(Operation *node) {
+  while (isa_and_nonnull<semantic::SVElementSelectExpressionOp,
+                         semantic::SVRangeSelectExpressionOp,
+                         semantic::SVMemberAccessExpressionOp>(node)) {
+    SmallVector<Operation *> children = getChildren(node);
+    if (children.empty())
+      return false;
+    if (isa<semantic::SVMemberAccessExpressionOp>(node))
+      if (FailureOr<Type> parent =
+              queryNormalizedSemanticType(children.front());
+          succeeded(parent))
+        if (auto choice = dyn_cast<sim::UnpackedUnionType>(*parent);
+            choice && !choice.getIsTagged() &&
+            sim::containsFourStateLeaf(choice))
+          return true;
+    node = children.front();
+  }
+  return false;
+}
+
 bool hasTwoStateBits(Type type) {
   if (Type scalar = sim::getPackedScalarType(type))
     return isa<IntegerType>(scalar);

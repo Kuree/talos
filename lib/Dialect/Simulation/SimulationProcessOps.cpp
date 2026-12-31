@@ -474,12 +474,9 @@ LogicalResult verifyUnitBindings(SimFuncOp function,
 }
 
 // A function pass may verify its own body while another worker rewrites a
-// callee. Checking postponed callees and VPI locals needs the symbol table
-// owner and all of its functions at a consistent revision.
+// callee. Checking VPI locals needs the symbol table owner and all of its
+// functions at a consistent revision.
 LogicalResult SimFuncOp::verifySymbolUses(SymbolTableCollection &symbols) {
-  if (getHomeRegion() == EventRegion::Postponed &&
-      failed(verifyPostponedReadOnly(*this)))
-    return failure();
   return verifyUnitBindings(*this, symbols);
 }
 

@@ -383,6 +383,11 @@ UnitLoweringInputs::UnitLoweringInputs(Operation *module)
     }
     if (auto design = dyn_cast<sim::SimDesignOp>(operation)) {
       symbols.getSymbolTable(design);
+      if (auto names = sim::get<sim::metadata::UnknownBitReferences>(design)) {
+        unionsShareUnknownBits = true;
+        for (auto name : names.getAsRange<StringAttr>())
+          unknownBitReferences.insert(name);
+      }
       designs.try_emplace(design, std::make_unique<Design>(design));
     }
     if (auto statement = dyn_cast<sim::SimStatementDeclOp>(operation))
@@ -865,6 +870,7 @@ public:
       return signalPassFailure();
     }
     inputs->get().mergeOutlines(getOperation());
+    sim::remove<sim::metadata::UnknownBitReferences>(getOperation());
     materializeSampledCallStubs(getOperation());
   }
 };

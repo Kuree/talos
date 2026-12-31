@@ -197,8 +197,6 @@ LogicalResult SimCovergroupClockEventRegisterOp::verifySymbolUses(
       sim::has<sim::metadata::CovergroupStrobeSampleEvaluator>(evaluator))
     return emitOpError(
         "strobe policy must match the covergroup sample evaluator");
-  if (getStrobe() && failed(verifyPostponedReadOnly(evaluator)))
-    return failure();
   return success();
 }
 

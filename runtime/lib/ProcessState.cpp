@@ -873,7 +873,11 @@ extern "C" talos_rt_status talos_rt_v1_argument_ref_store(
     return TALOS_RT_INVALID_ARGUMENT;
   uint32_t autoID = 0;
   int64_t autoOffset = 0;
-  if (managed != 0 || !decodeNativeAutomatic(payload, autoID, autoOffset)) {
+  // Nothing changes a variable of the design in the Postponed region
+  // (IEEE 1800-2023 4.4.2.9). A path to an element can lead to an array of the
+  // activation that runs, which only the compiler can tell: it refuses others.
+  if (managed == 1 ||
+      (managed == 0 && !decodeNativeAutomatic(payload, autoID, autoOffset))) {
     ContextMutexLock lock(context);
     if (context->activeExecRegion == TALOS_RT_REGION_POSTPONED) {
       context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;

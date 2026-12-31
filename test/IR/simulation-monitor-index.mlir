@@ -1,4 +1,4 @@
-// RUN: talos-opt %s -verify-diagnostics -o /dev/null
+// RUN: talos-opt %s -talos-sim-private-argument-copies -verify-diagnostics -o /dev/null
 
 // A monitor may keep a selector in its own cell in Postponed. It may
 // not write a captured variable (IEEE 1800-2023 4.4.2.9, 21.2.3).

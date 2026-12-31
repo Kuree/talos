@@ -1,4 +1,4 @@
-// RUN: talos-opt %s --split-input-file --verify-diagnostics
+// RUN: talos-opt %s -talos-sim-private-argument-copies --split-input-file --verify-diagnostics
 
 module {
   func.func @outside_sim_func(%process: !simulation.process) {

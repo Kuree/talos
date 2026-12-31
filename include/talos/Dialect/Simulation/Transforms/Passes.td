@@ -195,8 +195,9 @@ def TalosSimPrivateArgumentCopiesPass
     (4.4.2.9) and the delay evaluator of a net must not write. They call private
     implementations, in which the argument is a local variable. The pass refuses
     a call in which other code than the function itself can use the variable. It
-    leaves no function marked, so that the verifier refuses any that remains where
-    nothing may be written.
+    leaves no function marked, and then reports what still changes a variable,
+    net or object in the Postponed region (4.4.2.9). It runs before
+    optimizations, which can remove such a write.
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",

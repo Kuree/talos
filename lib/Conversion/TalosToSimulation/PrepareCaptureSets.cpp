@@ -392,6 +392,12 @@ void DesignPreparation::computeCaptureSets() {
   if (failed(analyzedCaptures))
     return abort();
   preparedCaptures = std::move(*analyzedCaptures);
+  if (!preparedCaptures.unknownBitReferences.empty()) {
+    SmallVector<StringRef> names(preparedCaptures.unknownBitReferences.begin(),
+                                 preparedCaptures.unknownBitReferences.end());
+    sim::set<sim::metadata::UnknownBitReferences>(
+        design, builder.getStrArrayAttr(names));
+  }
   if (preserveVPIMethodBindings) {
     SymbolTableCollection primitiveSymbols;
     llvm::DenseMap<uint64_t, sim::SimCodeUnitDeclOp> primitiveCodeUnits;

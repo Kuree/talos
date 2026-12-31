@@ -2683,31 +2683,6 @@ module {
 // -----
 
 module {
-  simulation.design @postponed_store {
-    simulation.scope.decl 0
-    simulation.storage.decl 0 in 0 : i8 design hierarchy "top.value"
-    simulation.code_unit.decl 1 in 0 task hierarchy "top.strobe"
-    simulation.func @strobe(
-        %ctx: !simulation.context
-            {simulation.capture_kind = 0 : i32},
-        %value: !simulation.ref<i8>
-            {simulation.capture_kind = 3 : i32,
-             simulation.descriptor_id = 0 : i64})
-        <{
-          entry_kind = 12 : i32, code_unit_id = 1 : i64,
-          home_region = 16 : i32
-        }> {
-      %one = arith.constant 1 : i8
-      // expected-error @+1 {{this changes 'top.value', which is not allowed in the Postponed region}}
-      simulation.ref.store %one to %value : i8, !simulation.ref<i8>
-      simulation.return
-    }
-  }
-}
-
-// -----
-
-module {
   func.func @string_from_real(%value: f64) {
     // expected-error @+1 {{input must be a fixed packed value}}
     %string = simulation.string.from_packed %value :

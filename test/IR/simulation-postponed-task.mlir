@@ -1,4 +1,4 @@
-// RUN: talos-opt %s --split-input-file -verify-diagnostics -o /dev/null
+// RUN: talos-opt %s -talos-sim-private-argument-copies --split-input-file -verify-diagnostics -o /dev/null
 
 // IEEE 1800-2023 16.4 and 4.4.2.9. Follow calls from the Postponed
 // region to check the task, including calls to other tasks.

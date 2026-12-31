@@ -3322,6 +3322,56 @@ TEST_F(ManagedValueTest, PackedWindowStopsAtEachElementBoundary) {
   EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &arrayRoot), TALOS_RT_OK);
 }
 
+TEST_F(ManagedValueTest, PostponedStoreReachesAnElementOfALocalArray) {
+  // What $strobe calls can write an element of its own array through a ref
+  // argument (IEEE 1800-2023 4.4.2.9, 13.5.2). A variable stays refused.
+  ManagedExecutionScope scope(context);
+  talos_rt_gc_lane_v1 *lane = scope.getLane();
+  ASSERT_NE(lane, nullptr);
+  talos_rt_object_v1 *array = nullptr, *element = nullptr;
+  ASSERT_EQ(talos_rt_v1_dynamic_array_create(lane, &logicElement, 1, &array),
+            TALOS_RT_OK);
+  talos_rt_gc_root_v1 arrayRoot{}, elementRoot{};
+  ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &arrayRoot, &array), TALOS_RT_OK);
+  // The automatic variable that holds the array.
+  uint8_t word[8];
+  const talos_rt_managed_word_v1 held =
+      talos_rt_managed_word_from_object(array);
+  std::memcpy(word, &held, sizeof(held));
+  uint64_t variable = UINT64_MAX;
+  ASSERT_EQ(
+      talos_rt_v1_native_state_alloc(context, 64, word, nullptr, &variable),
+      TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_reference_path_index_create(
+                lane, array, 0, nullptr, variable, 0, word, word, 64, &element),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &elementRoot, &element),
+            TALOS_RT_OK);
+  const uint32_t region = context->activeExecRegion;
+  context->activeExecRegion = TALOS_RT_REGION_POSTPONED;
+  uint8_t bits = 5, unknown = 2;
+  EXPECT_EQ(talos_rt_v1_argument_ref_store(
+                context, nullptr, nullptr, 0, element, 0, 2, 4, 1, 1,
+                TALOS_RT_ARGUMENT_VALUE_BITS, &bits, &unknown),
+            TALOS_RT_OK);
+  EXPECT_EQ(context->schedulerStatus, TALOS_RT_OK);
+  uint8_t state = 0, stateUnknown = 0;
+  EXPECT_EQ(talos_rt_v1_argument_ref_store(
+                context, &state, &stateUnknown, 8, nullptr, 0, 0, 4, 1, 1,
+                TALOS_RT_ARGUMENT_VALUE_BITS, &bits, &unknown),
+            TALOS_RT_INVALID_LIFECYCLE);
+  context->schedulerStatus = TALOS_RT_OK;
+  context->activeExecRegion = region;
+  bits = unknown = 0;
+  ASSERT_EQ(talos_rt_v1_container_read(array, 0, &bits, &unknown), TALOS_RT_OK);
+  EXPECT_EQ(bits, 5u);
+  EXPECT_EQ(unknown, 2u);
+  EXPECT_EQ(talos_rt_v1_native_state_release(context, variable, 0),
+            TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &elementRoot), TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &arrayRoot), TALOS_RT_OK);
+}
+
 TEST_F(ManagedValueTest, AggregateWindowsPreservePlanesAndDetachedAliases) {
   const talos_rt_element_type_v1 recordElement{TALOS_RT_VERSION,
                                                TALOS_RT_ELEMENT_AGGREGATE,

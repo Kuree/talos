@@ -179,11 +179,6 @@ std::optional<uint64_t> getCapturedDescriptor(SimFuncOp function,
 /// none if this is not known.
 std::optional<uint64_t> getNamedDescriptor(::mlir::Value reference);
 
-/// Whether `operation` stores in a static variable that holds an argument of
-/// its function. talos-sim-private-argument-copies gives a caller that must not
-/// write a private variable instead.
-bool writesStaticArgument(::mlir::Operation *operation);
-
 /// Reserved priority wakeups: detached internal assertion or power observers.
 bool isPrioritySignalResumeActor(SimFuncOp function);
 

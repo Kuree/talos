@@ -243,10 +243,11 @@ void makeElementsInCopies(sim::SimFuncOp function,
 
 /// Whether `storage` may be written through directly, via a `ref` callee, or
 /// (for sequential containers) by in-place mutation of a loaded container
-/// handle (IEEE 1800-2023 4.4.2.9, 13.5.2).
+/// handle (IEEE 1800-2023 4.4.2.9, 13.5.2). `makesElement` tells whether a
+/// reference can make an element of it, here or in a callee.
 bool mutatesOrEscapesStorage(Value storage, bool checkContainerMutation,
                              analysis::ReferenceWriteAnalysis &refWrites,
-                             CallGraph &calls) {
+                             CallGraph &calls, bool &makesElement) {
   SmallVector<Value> refs{storage};
   SmallPtrSet<Value, 8> seenRefs{storage};
   SmallVector<Value> loadedValues;
@@ -262,8 +263,10 @@ bool mutatesOrEscapesStorage(Value storage, bool checkContainerMutation,
         Operation *user = use.getOwner();
         // Making the element that a reference needs (7.8.7) is no write of the
         // source. A write through that reference is.
-        if (sim::has<sim::metadata::MakesReferencedElement>(user))
+        if (sim::has<sim::metadata::MakesReferencedElement>(user)) {
+          makesElement = true;
           continue;
+        }
         if (auto load = dyn_cast<sim::SimRefLoadOp>(user)) {
           if (checkContainerMutation &&
               sim::containsSequentialContainer(load.getResult().getType()))
@@ -675,21 +678,6 @@ class TalosSimPrivateArgumentCopiesPass final
           TalosSimPrivateArgumentCopiesPass> {
   void runOnOperation() override {
     auto functions = getOperation().getOps<sim::SimFuncOp>();
-    // Check final assertion tasks before inlining or dead store elimination
-    // can hide a write in a task body (IEEE 1800-2023 16.4, 4.4.2.9).
-    SymbolTableCollection symbols;
-    for (sim::SimFuncOp function : functions)
-      if (function.getHomeRegion() == sim::EventRegion::Postponed &&
-          function
-              .walk([](Operation *op) {
-                return isa<sim::SimTaskCallOp, sim::SimClassVirtualTaskCallOp>(
-                           op)
-                           ? WalkResult::interrupt()
-                           : WalkResult::advance();
-              })
-              .wasInterrupted() &&
-          failed(function.verifySymbolUses(symbols)))
-        return signalPassFailure();
     bool makesElements = llvm::any_of(functions, [](sim::SimFuncOp function) {
       return function
           .walk([](Operation *op) {
@@ -701,8 +689,11 @@ class TalosSimPrivateArgumentCopiesPass final
     });
     if (!makesElements && llvm::none_of(functions, [](sim::SimFuncOp function) {
           return sim::has<sim::metadata::StaticArguments>(function);
-        }))
+        })) {
+      if (failed(refuseWrites()))
+        signalPassFailure();
       return;
+    }
     // Only analyze designs that actually have a read-only postponed, monitor,
     // or net-delay evaluation root.
     bool hasReadOnlyRoot = false;
@@ -740,22 +731,30 @@ class TalosSimPrivateArgumentCopiesPass final
           failed(createCopies(calls, table, readOnlyRoots, makesElements)))
         return signalPassFailure();
     }
-    // From here on each store is one like any other, which the verifier refuses
-    // where nothing may be written.
+    // From here on each store is one like any other.
     for (sim::SimFuncOp function : functions)
       sim::remove<sim::metadata::StaticArguments>(function);
+    if (failed(refuseWrites()))
+      return signalPassFailure();
     if (!makesElements)
       return;
-    for (sim::SimFuncOp function : functions)
-      if (hasReadOnlyRoot &&
-          function.getHomeRegion() == sim::EventRegion::Postponed &&
-          failed(sim::verifyPostponedReadOnly(function,
-                                              /*makesElements=*/false)))
-        return signalPassFailure();
     for (sim::SimFuncOp function : functions)
       function.walk([](Operation *op) {
         sim::remove<sim::metadata::MakesReferencedElement>(op);
       });
+  }
+
+  /// Reports what changes a variable, net or object in the Postponed region
+  /// (IEEE 1800-2023 4.4.2.9). This is the only place where an evaluation still
+  /// has all its writes and already has its private copies: optimizations
+  /// remove a write to what nothing reads.
+  LogicalResult refuseWrites() {
+    bool refused = false;
+    for (auto function : getOperation().getOps<sim::SimFuncOp>())
+      if (function.getHomeRegion() == sim::EventRegion::Postponed ||
+          sim::has<sim::metadata::CovergroupStrobeSampleEvaluator>(function))
+        refused |= failed(sim::verifyPostponedReadOnly(function));
+    return failure(refused);
   }
 
   /// The functions that must not write: what runs in the Postponed region,
@@ -811,57 +810,34 @@ class TalosSimPrivateArgumentCopiesPass final
       if (auto args = sim::get<sim::metadata::StaticArguments>(function))
         for (int64_t id : args.asArrayRef())
           summary.ownStaticArgs.insert(static_cast<uint64_t>(id));
-      for (unsigned index = 0; index < function.getNumArguments(); ++index) {
+      auto addStorage = [&](uint64_t id, Value storage) {
+        auto type = dyn_cast<sim::RefType>(storage.getType());
+        if (!type)
+          return;
+        auto [known, inserted] = summary.storageTypes.try_emplace(id, type);
+        if (!inserted && known->second != type)
+          summary.mismatchedDescriptors.insert(id);
+        bool makesElement = false;
+        if (mutatesOrEscapesStorage(
+                storage,
+                sim::containsSequentialContainer(type.getElementType()),
+                refWrites, calls, makesElement))
+          (summary.ownStaticArgs.contains(id) ? summary.writtenStaticArgs
+                                              : summary.nonOwnMutated)
+              .insert(id);
+        if (makesElement)
+          summary.madeElements.insert(id);
+      };
+      for (unsigned index = 0; index < function.getNumArguments(); ++index)
         if (auto id = sim::getCapturedDescriptor(function, index)) {
           if (!function.isExternal() && function.getArgument(index).use_empty())
             continue;
           summary.capturedDescriptors.insert(*id);
-          if (!function.isExternal()) {
-            Value arg = function.getArgument(index);
-            if (auto refType = dyn_cast<sim::RefType>(arg.getType())) {
-              auto [typeIt, typeInserted] =
-                  summary.storageTypes.try_emplace(*id, refType);
-              if (!typeInserted && typeIt->second != refType)
-                summary.mismatchedDescriptors.insert(*id);
-              bool container =
-                  sim::containsSequentialContainer(refType.getElementType());
-              if (summary.ownStaticArgs.contains(*id)) {
-                if (mutatesOrEscapesStorage(arg, container, refWrites, calls))
-                  summary.writtenStaticArgs.insert(*id);
-              } else if (mutatesOrEscapesStorage(arg, container, refWrites,
-                                                 calls)) {
-                summary.nonOwnMutated.insert(*id);
-              }
-            }
-          }
+          if (!function.isExternal())
+            addStorage(*id, function.getArgument(index));
         }
-      }
-      function.walk([&](Operation *op) {
-        if (Value element = getMadeElement(op)) {
-          Value storage = getReferencedStorage(element);
-          if (isa<sim::RefType>(storage.getType()))
-            if (auto id = sim::getNamedDescriptor(storage))
-              summary.madeElements.insert(*id);
-        }
-      });
       function.walk([&](sim::SimContextStorageOp storage) {
-        uint64_t id = storage.getId();
-        if (auto refType = dyn_cast<sim::RefType>(storage.getType())) {
-          auto [typeIt, typeInserted] =
-              summary.storageTypes.try_emplace(id, refType);
-          if (!typeInserted && typeIt->second != refType)
-            summary.mismatchedDescriptors.insert(id);
-          bool container =
-              sim::containsSequentialContainer(refType.getElementType());
-          if (summary.ownStaticArgs.contains(id)) {
-            if (mutatesOrEscapesStorage(storage.getResult(), container,
-                                        refWrites, calls))
-              summary.writtenStaticArgs.insert(id);
-          } else if (mutatesOrEscapesStorage(storage.getResult(), container,
-                                             refWrites, calls)) {
-            summary.nonOwnMutated.insert(id);
-          }
-        }
+        addStorage(storage.getId(), storage.getResult());
       });
       return summary;
     };

@@ -5159,8 +5159,11 @@ FailureOr<Value> UnitLowering::lowerVariableNetView(Value net, Operation *op,
     return failure();
   auto [bits, known] = splitKnownBits(*wide, location);
   auto type = cast<IntegerType>(bits.getType());
+  // The index is wider than 64 bits: sign-extend a negative bound.
   auto wideConstant = [&](int64_t number) -> Value {
-    return arith::ConstantIntOp::create(builder, location, type, number);
+    return arith::ConstantIntOp::create(
+        builder, location, type,
+        APInt(type.getWidth(), static_cast<uint64_t>(number), true));
   };
   // Element zero is the leftmost of an unpacked array and the rightmost of a
   // packed one.
@@ -5192,8 +5195,8 @@ FailureOr<Value> UnitLowering::lowerVariableNetView(Value net, Operation *op,
                           : getNetViewElementType(
                                 source, builder.getIntegerType(half * stride));
     // The part of an array keeps the storage layout of its elements.
-    FailureOr<Type> encoded =
-        analysis::encodeNativeStorageLayout(halfType, function);
+    FailureOr<Type> encoded = analysis::encodeNativeStorageLayout(
+        halfType, function, ScopedSemanticTypeIndex::getDataLayout(function));
     if (failed(encoded))
       return failure();
     Type viewType = sim::NetType::get(function.getContext(), *encoded);

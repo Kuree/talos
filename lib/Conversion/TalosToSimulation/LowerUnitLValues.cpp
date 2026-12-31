@@ -1274,10 +1274,17 @@ LogicalResult UnitLowering::storePartSelect(const CapturedLValue &selection,
   setCurrent(boundary);
   auto [window, offset] =
       selectBoundaryWindow(selection, bounds, width, location);
-  // The storage of 2-state bits can hold X and Z bits (6.11.2, 7.3).
+  // The storage of 2-state bits can hold X and Z bits (6.11.2, 7.2.1, 7.3).
+  // Those that the selection does not reach stay.
   if (Value storage = viewUnknownStorageBits(builder, location, window,
                                              getReferenceElementType(window)))
     window = storage;
+  else if (findFourStateBits(window))
+    window = sim::SimRefExtractOp::create(
+        builder, location,
+        sim::RefType::get(function.getContext(),
+                          sim::LogicType::get(function.getContext(), width)),
+        window, builder.getI64IntegerAttr(0));
   FailureOr<Value> bits = loadReference(window, location);
   if (failed(bits))
     return failure();
@@ -2191,27 +2198,6 @@ static Value findFourStateUnionStorage(Value reference) {
   return storage;
 }
 
-// Whether `node` selects a part of an untagged union with 4-state members.
-static bool isFourStateUnionPart(Operation *node) {
-  while (isa_and_nonnull<semantic::SVElementSelectExpressionOp,
-                         semantic::SVRangeSelectExpressionOp,
-                         semantic::SVMemberAccessExpressionOp>(node)) {
-    SmallVector<Operation *> children = getChildren(node);
-    if (children.empty())
-      return false;
-    if (isa<semantic::SVMemberAccessExpressionOp>(node))
-      if (FailureOr<Type> parent =
-              queryNormalizedSemanticType(children.front());
-          succeeded(parent))
-        if (auto choice = dyn_cast<sim::UnpackedUnionType>(*parent);
-            choice && !choice.getIsTagged() &&
-            sim::containsFourStateLeaf(choice))
-          return true;
-    node = children.front();
-  }
-  return false;
-}
-
 LogicalResult UnitLowering::positionInParent(const CapturedLValue &level,
                                              Value &patch, Value &mask,
                                              Location location) {
@@ -2965,6 +2951,27 @@ LogicalResult UnitLowering::writeIndexedOperand(
   return success();
 }
 
+bool UnitLowering::mayHoldUnknownBits(Operation *node) {
+  if (!loweringInputs.unionsShareUnknownBits)
+    return false;
+  if (!node || isFourStateUnionPart(node))
+    return true;
+  while (true) {
+    // A select through a virtual interface names the port of a modport.
+    auto path = node->getAttrOfType<StringAttr>("referenced_path");
+    if (path && loweringInputs.unknownBitReferences.contains(path))
+      return true;
+    if (!isa<semantic::SVElementSelectExpressionOp,
+             semantic::SVRangeSelectExpressionOp,
+             semantic::SVMemberAccessExpressionOp>(node))
+      return !path;
+    SmallVector<Operation *> children = getChildren(node);
+    if (children.empty())
+      return true;
+    node = children.front();
+  }
+}
+
 FailureOr<Value> UnitLowering::packedWritePath(const CapturedLValue &target,
                                                bool nonblocking,
                                                Location location) {
@@ -2994,8 +3001,8 @@ FailureOr<Value> UnitLowering::packedWritePath(const CapturedLValue &target,
         return Value{};
       parts.push_back(base);
     }
-  } else if (parts.empty() || !loweringInputs.unionsShareUnknownBits ||
-             !hasTwoStateBits(parent)) {
+  } else if (parts.empty() || !hasTwoStateBits(parent) ||
+             !mayHoldUnknownBits(base->semanticNode)) {
     // A blocking write can replace the whole value, unless that would clear
     // the X and Z bits under its 2-state bits (6.11.2, 7.3).
     return Value{};
@@ -4872,11 +4879,7 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
       // A 2-state array in 4-state union storage reads its X and Z bits as
       // zeros, so writing it whole would clear them in the other elements.
       if (!nonblocking && base.kind == CapturedLValue::Kind::Reference &&
-          hasTwoStateBits(base.type) &&
-          (isFourStateUnionPart(base.semanticNode) ||
-           (loweringInputs.unionsShareUnknownBits &&
-            isa<sim::ArgumentRefType, sim::ReferencePathType>(
-                base.reference.getType())))) {
+          hasTwoStateBits(base.type) && mayHoldUnknownBits(base.semanticNode)) {
         for (auto [ordinal, index] : llvm::enumerate(destination.indices)) {
           Value element = sim::SimAggregateExtractOp::create(
               builder, location,

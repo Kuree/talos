@@ -16,6 +16,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
+#include "llvm/ADT/StringSet.h"
 
 #include <cstdint>
 #include <memory>
@@ -59,9 +60,12 @@ public:
   bool powerIntent = false;
   bool hasImplicitEvent = false;
   /// Whether the source names a member of an untagged union with members of
-  /// both state domains. A reference to 2-state bits may then refer to storage
-  /// that holds X and Z bits (IEEE 1800-2023 6.11.2, 7.3).
+  /// both state domains. The storage of its 2-state bits can hold X and Z bits
+  /// (IEEE 1800-2023 6.11.2, 7.3).
   bool unionsShareUnknownBits = false;
+  /// The names of the ref arguments and modport ports that can refer to such
+  /// 2-state bits.
+  llvm::StringSet<> unknownBitReferences;
   bool waitsThroughArgument = false;
   llvm::DenseSet<uint64_t> implicitEventStorage;
   /// Whether the source calls a method named suspend, so that a process may be

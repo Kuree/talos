@@ -4,6 +4,7 @@
 
 #include "Detail.h"
 #include "LoopWindows.h"
+#include "PrepareTopology.h"
 
 #include "talos/Analysis/SourceAssignmentAnalysis.h"
 #include "talos/Dialect/ForeachLoopMetadata.h"
@@ -917,6 +918,83 @@ getMergedFormalVariable(Operation *operation) {
   return {};
 }
 
+/// The names of what can refer to 2-state bits whose storage holds X or Z bits:
+/// a part of an untagged union with 4-state members (IEEE 1800-2023 6.11.2,
+/// 7.3). These are the modport ports `ports`, which name such a part (25.5.4),
+/// and the ref arguments to which `calls` pass one, or another such argument
+/// (13.5.2). An object can run a method for the one that it overrides.
+static SmallVector<std::string> findUnknownBitReferences(
+    ArrayRef<semantic::SVModportPortSymbolOp> ports,
+    ArrayRef<semantic::SVCallExpressionOp> calls, const PreparedUnits &units,
+    const llvm::StringMap<Operation *> &semanticSymbols,
+    ArrayRef<std::pair<Operation *, Operation *>> overrides) {
+  auto getFormals = [](Operation *subroutine) {
+    SmallVector<semantic::SVFormalArgumentSymbolOp> formals;
+    for (Operation *child : getChildren(subroutine))
+      if (auto formal = dyn_cast<semantic::SVFormalArgumentSymbolOp>(child))
+        formals.push_back(formal);
+    return formals;
+  };
+  llvm::SetVector<Operation *> found(ports.begin(), ports.end());
+  // The arguments that get their reference from another argument.
+  llvm::DenseMap<Operation *, SmallVector<Operation *>> forwarded;
+  auto forwardAll = [&](Operation *from, Operation *to) {
+    for (auto [source, target] : llvm::zip(getFormals(from), getFormals(to)))
+      if (target.getDirection() == semantic::SVArgumentDirection::Ref)
+        forwarded[source].push_back(target);
+  };
+  for (semantic::SVCallExpressionOp call : calls) {
+    SmallVector<Operation *> targets;
+    for (const PreparedVirtualInterfaceCallee *candidate :
+         units.resolveVirtualInterfaceCallees(call))
+      targets.push_back(candidate->source);
+    if (Operation *direct = units.resolveDirectCallee(call, semanticSymbols))
+      targets.push_back(direct);
+    for (Operation *target : targets) {
+      SmallVector<semantic::SVFormalArgumentSymbolOp> formals =
+          getFormals(target);
+      SmallVector<Operation *> actuals = getChildren(call);
+      // A call through a handle or a virtual interface lists it first.
+      if (actuals.size() > formals.size())
+        actuals.erase(actuals.begin(), actuals.end() - formals.size());
+      for (auto [index, formal] : llvm::enumerate(formals)) {
+        if (formal.getDirection() != semantic::SVArgumentDirection::Ref)
+          continue;
+        Operation *actual = index < actuals.size() ? actuals[index] : nullptr;
+        if (!actual || isFourStateUnionPart(actual)) {
+          found.insert(formal);
+          continue;
+        }
+        while (isa<semantic::SVElementSelectExpressionOp,
+                   semantic::SVRangeSelectExpressionOp,
+                   semantic::SVMemberAccessExpressionOp>(actual) &&
+               !getChildren(actual).empty())
+          actual = getChildren(actual).front();
+        if (auto reference =
+                actual->getAttrOfType<SymbolRefAttr>("referenced_symbol"))
+          if (auto passed =
+                  dyn_cast_or_null<semantic::SVFormalArgumentSymbolOp>(
+                      semanticSymbols.lookup(reference.getLeafReference())))
+            forwarded[passed].push_back(formal);
+      }
+    }
+  }
+  if (found.empty())
+    return {};
+  for (auto [method, overridden] : overrides)
+    forwardAll(overridden, method);
+  for (const auto &aggregation : units.externForkJoinTargets)
+    for (Operation *provider : aggregation.second)
+      forwardAll(aggregation.first, provider);
+  SmallVector<std::string> names;
+  for (size_t index = 0; index != found.size(); ++index) {
+    names.push_back(getHierarchyName(found[index]).str());
+    for (Operation *target : forwarded.lookup(found[index]))
+      found.insert(target);
+  }
+  return names;
+}
+
 FailureOr<PreparedCaptures>
 analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
                         const llvm::StringMap<DescriptorInfo> &descriptors,
@@ -933,9 +1011,13 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
   llvm::DenseMap<Type, semantic::SVCovergroupTypeOp> covergroupsByType;
   llvm::DenseMap<Type, SmallVector<semantic::SVCovergroupTypeOp>>
       derivedCovergroups;
+  SmallVector<semantic::SVModportPortSymbolOp> unionPorts;
   for (const auto &entry : semanticSymbols)
-    if (auto covergroup =
-            dyn_cast<semantic::SVCovergroupTypeOp>(entry.second)) {
+    if (auto port = dyn_cast<semantic::SVModportPortSymbolOp>(entry.second)) {
+      if (isFourStateUnionPart(getSingleRegionRoot(port.getBody())))
+        unionPorts.push_back(port);
+    } else if (auto covergroup =
+                   dyn_cast<semantic::SVCovergroupTypeOp>(entry.second)) {
       covergroupsByType.try_emplace(covergroup.getSemanticType(), covergroup);
       if (auto base = cov::get<cov::BaseGroup>(covergroup))
         derivedCovergroups[base.getValue()].push_back(covergroup);
@@ -2334,6 +2416,8 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
                     !formal.getIsConst().value_or(false);
            });
   };
+  // The calls that pass a variable to a ref argument.
+  SmallVector<semantic::SVCallExpressionOp> referenceCalls;
   llvm::DenseMap<Operation *, SmallVector<Operation *>> callEdges;
   // A call through a virtual interface runs the subroutine of one instance
   // (IEEE 1800-2023 25.9), so what that of another writes is not certain.
@@ -2413,8 +2497,10 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       }
       if (hasWritableReference(target) ||
           (!candidates.empty() &&
-           hasWritableReference(candidates.front()->source)))
+           hasWritableReference(candidates.front()->source))) {
         result.passesWritableReference.insert(caller);
+        referenceCalls.push_back(call);
+      }
       // A resolved subroutine runs foreign code only through its own calls,
       // which the closure below propagates; a built-in system call or method
       // runs none.
@@ -2897,6 +2983,10 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
             virtualOverrideEdges.emplace_back(method, prototype);
     }
   }
+
+  result.unknownBitReferences =
+      findUnknownBitReferences(unionPorts, referenceCalls, analysisUnits,
+                               semanticSymbols, virtualOverrideEdges);
 
   // What the expressions of covergroups can run (IEEE 1800-2023 19.5), each
   // with the call in a covergroup that leads to it. A sample runs at any point
