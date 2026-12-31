@@ -546,6 +546,9 @@ enum {
 // without advancing the spawner's generator (IEEE 1800-2023 18.14.1).
 #define TALOS_RT_SCHEDULE_DETACHED_RANDOM (UINT32_C(1) << 9)
 
+// Detached helper with no observable generator (18.14.2).
+#define TALOS_RT_SCHEDULE_NO_RANDOM_STREAM (UINT32_C(1) << 10)
+
 // The bytecode SPAWN intrinsic uses its high flag bits for scheduler
 // classifications and the remaining bits for the callee function index.
 #define TALOS_RT_INTRINSIC_SPAWN_STARTUP (UINT32_C(1) << 31)
@@ -554,7 +557,8 @@ enum {
 #define TALOS_RT_INTRINSIC_SPAWN_PRIME (UINT32_C(1) << 28)
 #define TALOS_RT_INTRINSIC_SPAWN_PROGRAM (UINT32_C(1) << 27)
 #define TALOS_RT_INTRINSIC_SPAWN_DETACHED_RANDOM (UINT32_C(1) << 26)
-#define TALOS_RT_INTRINSIC_SPAWN_FUNCTION_MASK UINT32_C(0x03ffffff)
+#define TALOS_RT_INTRINSIC_SPAWN_NO_RANDOM_STREAM (UINT32_C(1) << 25)
+#define TALOS_RT_INTRINSIC_SPAWN_FUNCTION_MASK UINT32_C(0x01ffffff)
 
 // Serialized design-bytecode function flags. Process functions encode their
 // canonical frame size shifted left by one. Bits 60-62 encode the executable

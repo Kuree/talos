@@ -144,12 +144,22 @@ RandomizeLowering::sampleProposalDomainIndices(Value &streamState) {
   return sampledIndices;
 }
 
-Value RandomizeLowering::createDomainCheck(Value assignment, Value active) {
+Value RandomizeLowering::createDomainCheck(Value assignment, Value active,
+                                           ArrayRef<bool> fixed) {
   Value satisfied = arith::ConstantOp::create(
       builder, location, builder.getI1Type(), builder.getBoolAttr(true));
   uint64_t propertyOffset = 0;
+  size_t group = 0;
   for (const Property &property : planned) {
     for (const PropertyDomain &domain : property.domains) {
+      // Only a domain that can be disabled can invalidate the proof
+      // with a kept value (18.3, 18.8). A nested object may be absent
+      // and a container may retain its size independently of rand_mode.
+      bool alwaysActive = group < fixed.size() && fixed[group];
+      ++group;
+      if (alwaysActive && !property.nestedObjectReference &&
+          !property.isContainerSize && !property.isContainerElements)
+        continue;
       uint64_t offset = propertyOffset + domain.offset;
       Type fieldType = builder.getIntegerType(domain.width);
       Value shift;
@@ -209,7 +219,11 @@ Value RandomizeLowering::createProvenFailure() {
   Value allActive = constantAssignment(APInt::getAllOnes(assignmentWidth));
   Value inactiveBits =
       arith::XOrIOp::create(builder, location, activeGuardBits, allActive);
-  Value inDomains = createDomainCheck(currentAssignment, inactiveBits);
+  ArrayRef<bool> fixed;
+  if (!elementBindings)
+    if (auto domains = sim::get<sim::metadata::RandomFixedDomains>(op))
+      fixed = domains.asArrayRef();
+  Value inDomains = createDomainCheck(currentAssignment, inactiveBits, fixed);
   return arith::AndIOp::create(builder, location, allConstraintsEnabled,
                                inDomains);
 }
@@ -277,6 +291,43 @@ void RandomizeLowering::emitSampler() {
   modeState = state;
   modeSamplingDispatchBlock = unit.addBlock();
   Block *plannedSamplingBlock = unit.addBlock();
+  // A frozen field outside the formula cannot change its solutions (18.5.8,
+  // 18.8). Its own enum domain constrains only draws, never a kept value.
+  // The program includes template slices and alias equalities. A runtime
+  // foreach or native stage can read additional fields outside the program.
+  proposalInputsEnabled = randomizationEnabled;
+  proposalInputs = APInt::getZero(assignmentWidth);
+  // A single field with one mode reaches this block only when active.
+  bool canBePartial =
+      planned.size() > 1 || !plannedContainers.empty() || hasArrayElementModes;
+  if (canBePartial && llvm::any_of(planned, [](const Property &p) {
+        return bool(p.nestedObjectReference);
+      })) {
+    for (const auto &inst : programInstructions)
+      if (inst.opcode == TALOS_RT_RANDOM_PUSH_VARIABLE_V1)
+        proposalInputs.setBits(inst.operand, inst.operand + inst.width);
+    if (hasRuntimeForeachConstraint || hasNativeFunctionStages ||
+        hasFunctionPriority || !distPlans.empty())
+      for (auto [index, child] : llvm::enumerate(children))
+        if (!isReceiverChild(index))
+          proposalInputs |= sourceReferences(child);
+    for (auto [index, property] : llvm::enumerate(planned)) {
+      if (!property.nestedObjectReference ||
+          !proposalInputs.intersects(propertyMasks[index]))
+        continue;
+      Value active = property.nestedEnabled;
+      if (Value bitmap = property.disabledElements) {
+        Value zero =
+            arith::ConstantOp::create(builder, location, bitmap.getType(),
+                                      builder.getZeroAttr(bitmap.getType()));
+        Value allActive = arith::CmpIOp::create(
+            builder, location, arith::CmpIPredicate::eq, bitmap, zero);
+        active = arith::AndIOp::create(builder, location, active, allActive);
+      }
+      Value available = guardOr(active, property.nestedAbsent);
+      proposalInputsEnabled = guardAnd(proposalInputsEnabled, available);
+    }
+  }
   Value usePlannedSampling = allConstraintsEnabled;
   if (analysis.satisfiability == solver::Satisfiability::Unsatisfiable) {
     // The plan fails at once.
@@ -291,12 +342,14 @@ void RandomizeLowering::emitSampler() {
              !proposalDomains.empty() || !proposalFiniteDomains.empty() ||
              !proposalCaptureDomains.empty() || !proposalAliases.empty() ||
              !proposalDefinitions.empty()) {
-    // A compile-time proposal is checked as one aggregate assignment. With a
-    // partial rand_mode only the enabled fields would be committed, so the
-    // resulting object need not be the assignment that satisfied the check.
-    // Use the masked residual path unless every planned property is enabled.
+    // A plain proposal can be checked with the frozen fields restored.
+    // Ordering, weighting and preferences depend on the active relation
+    // itself (18.5.9), so retain the masked solver for those inputs.
+    bool needsActiveInputs = hasSolveBefore || !distPlans.empty() ||
+                             hasSoftConstraint || hasRandC || hasRealProgram;
     usePlannedSampling = arith::AndIOp::create(
-        builder, location, usePlannedSampling, randomizationEnabled);
+        builder, location, usePlannedSampling,
+        needsActiveInputs ? proposalInputsEnabled : randomizationEnabled);
   }
   if (hasArrayElementModes && !provenFailure)
     usePlannedSampling = arith::AndIOp::create(
@@ -552,8 +605,12 @@ void RandomizeLowering::emitSampler() {
         sampleSolveTable(*solveBeforeTableRoot, randomDraw);
   }
 
+  // A table index needs a full draw. A fixed low field of the assignment
+  // must not select the same row every time (18.5.9).
   if (validAssignmentTable && !solveBeforeTableRoot &&
-      !powerOfTwoAssignmentTable) {
+      powerOfTwoAssignmentTable) {
+    start = randomDraw;
+  } else if (validAssignmentTable && !solveBeforeTableRoot) {
     Value tableDraw =
         assignmentType == i64
             ? randomDraw

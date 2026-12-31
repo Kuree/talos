@@ -1,5 +1,6 @@
 // RUN: talos -O3 --execution-tier=native %s -o %t
-// RUN: %t | FileCheck %s
+// RUN: not --status=19 %t 2> %t.err | FileCheck %s
+// RUN: FileCheck %s --check-prefix=SYMBOLS --implicit-check-not='error:' < %t.err
 
 // IEEE 1800-2023 18.5.12: a subexpression that is false decides an &&, and one
 // that is true an ||, although the other operand is an error, such as a read
@@ -69,3 +70,4 @@ module top;
              element.randomize() && element.a == 1);
   end
 endmodule
+// SYMBOLS: constraint-null-guard-logic.sv:24:18: error: constraint state contains X or Z

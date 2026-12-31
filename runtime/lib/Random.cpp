@@ -121,15 +121,6 @@ void seedInternal(talos_rt_random_state_v1 &state, uint64_t origin,
   talos_rt_v1_random_state_seed(&state, seed, mix(~seed));
 }
 
-// Gives a generator its number before its state is used.
-RandomStream *number(RandomStream *stream) {
-  if (stream && stream->isUnnumbered()) {
-    seedInternal(*stream, stream->state, ++*stream->internalStreams);
-    stream->internalStreams.reset();
-  }
-  return stream;
-}
-
 RandomStream &shareNumbers(RandomStream &stream) {
   if (!stream.internalStreams)
     stream.internalStreams = std::make_shared<uint64_t>(0);
@@ -137,14 +128,12 @@ RandomStream &shareNumbers(RandomStream &stream) {
 }
 
 void splitDetachedFrom(RandomStream &parent, RandomStream &child) {
-  // An unnumbered parent has not drawn, so the child can be seeded from the
-  // same state, with a number of its own.
-  uint64_t origin = parent.isUnnumbered()
-                        ? parent.state
-                        : mix(parent.state ^ mix(parent.increment));
-  child.internalStreams = shareNumbers(parent).internalStreams;
-  child.state = origin;
-  child.increment = 0;
+  // IEEE 1800-2023 18.14.2. Assign the stream before either process can
+  // observe it. The ordinal is outside the state saved by get_randstate().
+  uint64_t origin = mix(parent.state ^ mix(parent.increment));
+  uint64_t number = ++*shareNumbers(parent).internalStreams;
+  child.internalStreams.reset();
+  seedInternal(child, origin, number);
 }
 
 RandomStream *findActiveStream(talos_rt_context *context) {
@@ -169,21 +158,15 @@ RandomStream *findActiveStream(talos_rt_context *context) {
 
 talos_rt_random_state_v1 *
 talos_rt_random_active_state_unlocked(talos_rt_context *context) {
-  return number(findActiveStream(context));
+  return findActiveStream(context);
 }
 
 RandomStream talos_rt_random_lend_active_unlocked(talos_rt_context *context) {
-  return shareNumbers(*number(findActiveStream(context)));
-}
-
-talos_rt_random_state_v1
-talos_rt_random_final_state(const RandomStream &random) {
-  if (!random.isUnnumbered())
-    return random;
-  // No process gets the number zero.
-  talos_rt_random_state_v1 state;
-  seedInternal(state, random.state, 0);
-  return state;
+  // The export is an activation but continues its caller's sequence
+  // (35.5.1.5). Reserve its position even if the task never draws.
+  RandomStream &caller = shareNumbers(*findActiveStream(context));
+  ++*caller.internalStreams;
+  return caller;
 }
 
 talos_rt_random_state_v1 *
@@ -193,17 +176,17 @@ talos_rt_process_random_state_unlocked(talos_rt_context *context,
     return nullptr;
   if (context->activeLogicalProcessToken == logicalProcess &&
       context->activeRandom)
-    return number(context->activeRandom);
+    return context->activeRandom;
   if ((logicalProcess & TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG) != 0) {
     uint64_t token = logicalProcess & ~TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG;
     if (auto *process = findScheduledProcess(context, token);
         process && process->instance)
-      return number(&process->random);
+      return &process->random;
     return context->terminatedNativeProcesses.randomState(token);
   }
   for (ScheduledDesignTask &task : context->scheduledDesignTasks)
     if (task.id == logicalProcess && !task.terminated)
-      return number(&task.random);
+      return &task.random;
   return context->terminatedDesignTasks.randomState(logicalProcess);
 }
 

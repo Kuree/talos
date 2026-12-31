@@ -491,23 +491,30 @@ LogicalResult RandomizeLowering::emitTemplateNode(Value value) {
   if (failed(dependsOnVariable))
     return failure();
   if (!*dependsOnVariable) {
-    uint32_t captureIndex = 0;
-    auto found = materializedTemplateCaptures.find(value);
-    if (found != materializedTemplateCaptures.end()) {
-      captureIndex = found->second;
-    } else {
-      FailureOr<Value> materialized = materializeTemplateValue(value);
-      if (failed(materialized))
-        return failure();
-      FailureOr<uint32_t> appended =
-          appendTemplateCapture(*materialized, 0, width, operation->getLoc());
-      if (failed(appended))
-        return failure();
-      captureIndex = *appended;
-      materializedTemplateCaptures[value] = captureIndex;
+    // A capture is an unconstrained input to the compile-time proof. Fold
+    // constants before creating it, and keep predicates over state in the
+    // formula so two comparisons see the same state (18.6.1, 18.9).
+    FailureOr<Value> materialized = materializeTemplateValue(value);
+    if (failed(materialized))
+      return failure();
+    if (width == 1)
+      if (auto constant =
+              dyn_cast_or_null<IntegerAttr>(foldConstantValue(*materialized))) {
+        literalInstruction(width, false, constant.getValue());
+        return success();
+      }
+    if (width != 1 || isa<sim::SimRandomConstraintValueOp>(operation)) {
+      auto [entry, inserted] = materializedTemplateCaptures.try_emplace(value);
+      if (inserted) {
+        auto index =
+            appendTemplateCapture(*materialized, 0, width, operation->getLoc());
+        if (failed(index))
+          return failure();
+        entry->second = *index;
+      }
+      instruction(TALOS_RT_RANDOM_PUSH_CAPTURE_V1, width, false, entry->second);
+      return success();
     }
-    instruction(TALOS_RT_RANDOM_PUSH_CAPTURE_V1, width, false, captureIndex);
-    return success();
   }
   if (auto reference = dyn_cast<sim::SimRandomConstraintValueOp>(operation))
     return emitTemplateReference(reference);
@@ -636,8 +643,9 @@ LogicalResult RandomizeLowering::emitTemplateValue(Value value) {
   // The postfix program now grows with graph nodes and uses, instead of
   // recursively expanding a shared graph into an exponential tree.
   unsigned width = cast<IntegerType>(value.getType()).getWidth();
-  bool computed = templateVariableDependencies.lookup(value) &&
-                  !isa<sim::SimRandomConstraintValueOp>(value.getDefiningOp());
+  bool computed = (templateVariableDependencies.lookup(value) || width == 1) &&
+                  !isa<sim::SimRandomConstraintValueOp, arith::ConstantOp>(
+                      value.getDefiningOp());
   bool wideLiteral =
       width > 64 && isa<arith::ConstantOp>(value.getDefiningOp());
   if (!value.hasOneUse() && (computed || wideLiteral)) {
@@ -1915,6 +1923,18 @@ LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
              "not executable yet";
       return failure();
     }
+    // Inline and scope constraints use the same literal encoding as class
+    // templates. A folded comparison has no run-time input (18.6.1).
+    if ((*width == 1 || isa_and_nonnull<semantic::SVExpressionConstraintOp>(
+                            expression->getParentOp())) &&
+        !dependenciesForExpression(expression).runtimeInput)
+      if (auto constant =
+              dyn_cast_or_null<IntegerAttr>(foldConstantValue(*scalar))) {
+        literalInstruction(*width, UnitLowering::isSignedNode(expression),
+                           constant.getValue().zextOrTrunc(*width));
+        markReal();
+        return success();
+      }
     // The capture is a pre-solve parameter, even when a frozen symbol plane
     // originates in an active property. Repeated projections of the same
     // immutable state value must reuse one program input, rather than grow

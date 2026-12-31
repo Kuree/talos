@@ -18,7 +18,7 @@
 // CHECK: simulation.func private @[[EXPECT:unit_0\.fork\.15\.0\.16]](
 // CHECK-SAME: attributes {schedule.detached_random, simulation.expect_monitor_actor
 // CHECK: simulation.func private @[[EXPECT_EOS:unit_0\.fork\.15\.0\.16\.\$expect_eos\.15]](
-// CHECK-SAME: attributes {schedule.detached_controls, simulation.expect_eos_coordinator
+// CHECK-SAME: attributes {schedule.detached_controls, schedule.no_random_stream, simulation.expect_eos_coordinator
 // CHECK: simulation.func private @[[REAL_FORK:unit_0\.fork\.22\.1\.0]](
 // CHECK-SAME: attributes {simulation.hierarchical_name = "top.$code_unit_8.$fork.22.0"} {
 // CHECK: simulation.func private @[[ASSIGN:top\.\$override\.11]](

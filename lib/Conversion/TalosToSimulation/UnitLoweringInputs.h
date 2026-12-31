@@ -134,6 +134,8 @@ public:
     explicit Design(sim::SimDesignOp design);
 
     sim::DisplayPathResolver displayPaths;
+    // Static once IDs for diagnostics, shared by copies of one constraint.
+    llvm::DenseMap<mlir::Location, uint64_t> constraintSites;
     llvm::DenseMap<uint64_t, CodeUnit> codeUnits;
     llvm::DenseMap<mlir::StringAttr, Scope> scopes;
     llvm::DenseMap<uint64_t, mlir::Type> storageTypes;

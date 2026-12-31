@@ -1,5 +1,7 @@
 // RUN: %talos --std=1800-2023 -O0 -o %t %s
-// RUN: %t --seed=13 | FileCheck %s
+// RUN: not --status=19 %t --seed=13 2> %t.err | FileCheck %s
+// RUN: FileCheck %s --check-prefix=SYMBOLS --implicit-check-not='error:' < %t.err
+// SYMBOLS: error: constraint state contains X or Z
 // REQUIRES: compiled-sampler
 
 // IEEE 1800-2023 18.8: a property with rand_mode(0) is a state variable, so

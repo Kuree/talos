@@ -457,6 +457,8 @@ def DetachedControls : ScheduleField<"DetachedControls", "schedule.detached_cont
 // (unlike DetachedControls), but must not advance the spawner's RNG
 // (IEEE 1800-2023 18.14.1).
 def DetachedRandom : ScheduleField<"DetachedRandom", "schedule.detached_random", "::mlir::UnitAttr">;
+// Detached helper that cannot use or expose its generator (18.14.2).
+def NoRandomStream : ScheduleField<"NoRandomStream", "schedule.no_random_stream", "::mlir::UnitAttr">;
 def PrioritySignalResume : ScheduleField<"PrioritySignalResume", "schedule.priority_signal_resume", "::mlir::UnitAttr">;
 def ProgramOwnerId : ScheduleField<"ProgramOwnerId", "schedule.program_owner_id", "::mlir::IntegerAttr">;
 def ConcurrentCancel : ScheduleField<"ConcurrentCancel", "schedule.concurrent_cancel", "::mlir::UnitAttr">;

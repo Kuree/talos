@@ -651,7 +651,8 @@ void TalosSimExtractPeriodicClocksPass::extractClocks(sim::SimDesignOp design,
     SmallVector<NamedAttribute> attrs{
         builder.getNamedAttr("code_unit_id",
                              builder.getI64IntegerAttr(codeUnit)),
-        schedule::named<schedule::Field::DetachedRandom>(
+        schedule::named<schedule::Field::DetachedRandom>(builder.getUnitAttr()),
+        schedule::named<schedule::Field::NoRandomStream>(
             builder.getUnitAttr())};
     DictionaryAttr contextAttrs = builder.getDictionaryAttr(
         {sim::named<sim::metadata::CaptureKind>(sim::CaptureKindAttr::get(
@@ -705,9 +706,8 @@ void TalosSimExtractPeriodicClocksPass::extractClocks(sim::SimDesignOp design,
         builder, loc, referenceType, spawn.getOperands().front(), storage);
     Value zero = arith::ConstantIntOp::create(builder, loc, 0, 1);
     sim::SimRefStoreOp::create(builder, loc, zero, ref);
-    // Splitting the timing helper's RNG must not change the subsequent
-    // source processes' initialization seeds (18.14.1): tick carries
-    // schedule.detached_random so the runtime seeds it from a copy.
+    // A compiler-generated tick cannot draw or expose a process handle.
+    // It consumes neither a source seed nor a stream number (18.14.1).
     sim::SimSpawnOp::create(builder, loc, tick.getSymNameAttr(),
                             ValueRange{spawn.getOperands().front(), ref},
                             ArrayAttr{}, ArrayAttr{});

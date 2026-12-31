@@ -6,6 +6,7 @@
 #include "talos/Analysis/HandleDataflowAnalysis.h"
 #include "talos/Conversion/TalosToSimulation.h"
 #include "talos/Dialect/DPI/DPIDialect.h"
+#include "talos/Dialect/Simulation/SimulationResources.h"
 #include "talos/Dialect/Talos/TalosOps.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/Support/MathExtras.h"
@@ -67,8 +68,14 @@ reportUnsatisfiableRandomize(ArrayRef<UnsatisfiableRandomize> proofs) {
           return result;
         });
       };
+  // A production can be lowered at several uses, and a helper can serve
+  // several source calls. Join both kinds of proof here, in unit order.
+  // The original call location includes the column, even after cloning.
+  llvm::DenseSet<Location> reported;
   for (const UnsatisfiableRandomize &proof : proofs)
-    if (!proof.helper && holds(proof))
+    if (!proof.helper && holds(proof) &&
+        (isa<UnknownLoc>(proof.location) ||
+         reported.insert(proof.location).second))
       warnUnsatisfiableRandomize(proof.location);
 }
 
@@ -166,6 +173,24 @@ UnitLoweringInputs::Design::Design(sim::SimDesignOp design)
   }
   outputs.resize(functions.size());
 
+  // Both tiers use the same per-context table for static.once. Allocate
+  // after the static initializers, before parallel lowering copies any
+  // productions. The source column distinguishes constraints on one line.
+  uint64_t lastSite = 0;
+  SmallVector<Location> sites;
+  design.walk([&](Operation *op) {
+    if (auto site = sim::get<sim::metadata::StaticSiteId>(op))
+      lastSite = std::max(lastSite, site.getValue().getZExtValue());
+    if (auto site = dyn_cast<sim::SimStaticOnceOp>(op))
+      lastSite = std::max(lastSite, site.getId());
+    if (isa<semantic::SVExpressionConstraintOp,
+            semantic::SVImplicationConstraintOp,
+            semantic::SVConditionalConstraintOp,
+            semantic::SVUniquenessConstraintOp>(op))
+      sites.push_back(getSemanticLocation(op));
+  });
+  for (Location site : sites)
+    constraintSites.try_emplace(site, lastSite + constraintSites.size() + 1);
 }
 
 void UnitLoweringInputs::saveOutlines(sim::SimFuncOp function,
@@ -186,6 +211,46 @@ void UnitLoweringInputs::saveOutlines(sim::SimFuncOp function,
   result->visibility = function.getSymVisibilityAttr();
   SymbolTable::setSymbolVisibility(function, SymbolTable::Visibility::Private);
   design.outputs[ordinal] = std::move(result);
+}
+
+// Decide before inlining and scheduling change which calls and processes
+// remain (18.14.2). A detached helper needs no number if it cannot draw,
+// expose its own handle, or seed another activation. Treat calls, including
+// observer callbacks, conservatively. A used spawn result can name the child
+// even if the child itself never calls process::self (9.7).
+static void markStreamlessHelpers(sim::SimDesignOp design) {
+  llvm::DenseMap<StringAttr, sim::SimFuncOp> helpers;
+  for (auto fn : design.getOps<sim::SimFuncOp>()) {
+    if ((!schedule::has<schedule::Field::DetachedControls>(fn) &&
+         !schedule::has<schedule::Field::DetachedRandom>(fn)) ||
+        fn.isExternal())
+      continue;
+    auto usesStream = fn.getBody().walk([](Operation *op) {
+      if (isa<sim::SimProcessCurrentOp, CallOpInterface, sim::SimDPICallOp,
+              sim::SimObserverBindOp, sim::SimCovergroupClockingSpawnOp>(op))
+        return WalkResult::interrupt();
+      auto interface = dyn_cast<MemoryEffectOpInterface>(op);
+      if (!interface)
+        return WalkResult::interrupt();
+      SmallVector<MemoryEffects::EffectInstance> effects;
+      interface.getEffects(effects);
+      for (const auto &effect : effects)
+        if (effect.getResource() == sim::RNGResource::get())
+          return WalkResult::interrupt();
+      return WalkResult::advance();
+    });
+    if (!usesStream.wasInterrupted())
+      helpers.try_emplace(fn.getSymNameAttr(), fn);
+  }
+  if (helpers.empty())
+    return;
+  design.walk([&](sim::SimSpawnOp spawn) {
+    if (!spawn.getProcess().use_empty())
+      helpers.erase(spawn.getCalleeAttr().getAttr());
+  });
+  for (auto &helper : helpers)
+    schedule::set<schedule::Field::NoRandomStream>(
+        helper.second, UnitAttr::get(design.getContext()));
 }
 
 void UnitLoweringInputs::mergeOutlines(sim::SimDesignOp design) {
@@ -214,6 +279,7 @@ void UnitLoweringInputs::mergeOutlines(sim::SimDesignOp design) {
       function.removeSymVisibilityAttr();
     result.reset();
   }
+  markStreamlessHelpers(design);
   reportUnsatisfiableRandomize(unsatisfiable);
 }
 

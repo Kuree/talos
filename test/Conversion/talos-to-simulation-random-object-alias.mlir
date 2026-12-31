@@ -202,9 +202,9 @@ module {
 // CHECK: cf.cond_br %[[CALL_HOOK]], ^[[RIGHT_PRE:bb[0-9]+]], ^{{bb[0-9]+}}
 // CHECK: ^[[RIGHT_PRE]]:
 // CHECK: simulation.class.direct_call {{.*}} %[[RIGHT_HOOK_OBJECT]]()
-// CHECK: ^{{bb[0-9]+}}({{.*}}: !simulation.packed_array<3 : 0 x i1>, {{.*}}: i1, %[[LEFT_OWNER_ID:.*]]: i64):
+// CHECK: ^{{bb[0-9]+}}(%[[LEFT_OWNER_ID:.*]]: i64, {{.*}}: !simulation.packed_array<3 : 0 x i1>, {{.*}}: i1):
 // CHECK: %[[LEFT_VALUE_ID:.*]] = simulation.class.id
-// CHECK: ^{{bb[0-9]+}}({{.*}}: !simulation.packed_array<3 : 0 x i1>, {{.*}}: i1, %[[RIGHT_OWNER_ID:.*]]: i64):
+// CHECK: ^{{bb[0-9]+}}(%[[RIGHT_OWNER_ID:.*]]: i64, {{.*}}: !simulation.packed_array<3 : 0 x i1>, {{.*}}: i1):
 // CHECK: %[[VALUE_ALIAS:.*]] = arith.cmpi eq, %[[LEFT_OWNER_ID]], %[[RIGHT_OWNER_ID]] : i64
 // CHECK: %[[ACTIVE_ALIAS:.*]] = arith.andi {{.*}}, %[[VALUE_ALIAS]] : i1
 // CHECK: %[[ALIAS_CAPTURE:.*]] = arith.extui %[[ACTIVE_ALIAS]] : i1 to i64

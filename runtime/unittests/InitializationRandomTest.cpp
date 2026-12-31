@@ -236,7 +236,7 @@ TEST_F(InitializationRandomTest,
   auto &running = context->scheduledDesignTasks.back();
   running.id = 3;
   running.started = true;
-  running.random = {11, 13};
+  running.random = {{11, 13}, {}};
   ASSERT_EQ(talos_rt_v1_context_seed(context, 4567), TALOS_RT_OK);
   same(context->scheduledProcesses[first].random,
        context->scheduledProcesses[other].random);
@@ -352,8 +352,8 @@ TEST_F(InitializationRandomTest,
   EXPECT_EQ(context->scheduledProcesses[detachedRandom].parent,
             context->activeLogicalProcessToken);
   EXPECT_TRUE(context->scheduledProcesses[detachedRandom].detachedRandom);
-  same(context->scheduledProcesses[detachedControls].random,
-       context->scheduledProcesses[detachedRandom].random);
+  EXPECT_NE(context->scheduledProcesses[detachedControls].random.increment,
+            context->scheduledProcesses[detachedRandom].random.increment);
 
   // An ordinary forked child must still advance the parent and receive a
   // different stream from the detached internal children.
@@ -430,28 +430,28 @@ TEST_F(InitializationRandomTest, InternalProcessesGetDistinctNumberedStreams) {
   // Two activations of one statement, and a process between them that draws
   // nothing, as one that exists only with some compiler options.
   size_t first = add(TALOS_RT_SCHEDULE_DETACHED_CONTROLS);
-  size_t silent = add(TALOS_RT_SCHEDULE_DETACHED_CONTROLS);
+  size_t silent = add(TALOS_RT_SCHEDULE_DETACHED_CONTROLS |
+                      TALOS_RT_SCHEDULE_NO_RANDOM_STREAM);
+  EXPECT_EQ(context->scheduledProcesses[silent].random.increment, 0u);
   size_t second = add(TALOS_RT_SCHEDULE_DETACHED_RANDOM);
-  uint64_t firstValue = drawIn(first);
+  // The second activation draws first.
   uint64_t secondValue = drawIn(second);
+  uint64_t firstValue = drawIn(first);
   EXPECT_NE(firstValue, secondValue);
   EXPECT_NE(context->scheduledProcesses[first].random.increment,
             context->scheduledProcesses[second].random.increment);
   EXPECT_NE(drawIn(first), secondValue);
   same(context->scheduledProcesses[parent].random, before);
 
-  // The numbers go on after the parent is seeded again (18.13.3), and a
-  // process that an internal one starts takes a number of the same generator.
+  // The numbers go on after the parent restores its state (18.13.5).
   ASSERT_EQ(talos_rt_v1_random_set_state(context, &before), TALOS_RT_OK);
-  bind(silent);
   size_t inner = add(TALOS_RT_SCHEDULE_DETACHED_CONTROLS);
-  bind(parent);
   uint64_t innerValue = drawIn(inner);
   EXPECT_NE(innerValue, firstValue);
   EXPECT_NE(innerValue, secondValue);
   same(context->scheduledProcesses[parent].random, before);
 
-  // Without the silent process every value is the same.
+  // Without the helper and drawing in creation order, the values agree.
   talos_rt_context *measured = context;
   ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_context_seed(context, 9876), TALOS_RT_OK);
@@ -491,15 +491,19 @@ TEST_F(InitializationRandomTest, InternalStreamHasAStateBeforeItsFirstDraw) {
                                 TALOS_RT_RANDOM_DEFAULT_INCREMENT >> 1);
   same(context->scheduledProcesses[child].random, seeded);
   // A process that ends without a draw keeps a state that no other one had.
-  talos_rt_random_state_v1 last =
-      talos_rt_random_final_state(context->scheduledProcesses[idle].random);
+  auto last = context->scheduledProcesses[idle].random;
   EXPECT_EQ(last.increment & 1, 1u);
   EXPECT_NE(last.increment, read.increment);
-  EXPECT_TRUE(context->scheduledProcesses[idle].random.isUnnumbered());
+  context->activeLogicalProcessToken = parentToken;
+  size_t sibling = add(TALOS_RT_SCHEDULE_DETACHED_CONTROLS);
+  EXPECT_NE(context->scheduledProcesses[sibling].random.increment,
+            last.increment);
 
   // An exported task numbers on where its caller stopped (18.14.1).
-  context->activeLogicalProcessToken = parentToken;
+  uint64_t previous =
+      *context->scheduledProcesses[parent].random.internalStreams;
   RandomStream lent = talos_rt_random_lend_active_unlocked(context);
+  EXPECT_EQ(*lent.internalStreams, previous + 1);
   same(lent, context->scheduledProcesses[parent].random);
   EXPECT_EQ(lent.internalStreams,
             context->scheduledProcesses[parent].random.internalStreams);

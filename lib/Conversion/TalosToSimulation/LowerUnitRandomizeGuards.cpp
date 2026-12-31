@@ -10,6 +10,7 @@
 
 #include "LowerUnit.h"
 #include "PrepareRandomFunctions.h"
+#include "PrepareRandomIteration.h"
 #include "RandomArithmetic.h"
 
 #include "talos/Runtime/Runtime.h"
@@ -1485,6 +1486,10 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
     Operation *knownExpression = arithmeticValidity(expression);
     if (arithmeticFailure)
       return failure();
+    // A mismatch in another bit can decide == or != even with an X/Z
+    // operand. That does not make the operand a legal constraint value
+    // (18.3). A conversion to two states consumes the symbols beforehand.
+    Value operandsValid = valid;
     if (coercion || !knownExpression)
       valid = errors;
     else {
@@ -1496,7 +1501,9 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
         return failure();
       if (!candidate)
         valid = guardAnd(errors, *predicate);
-      else if (value->dynamicInputs)
+      else if (boundPath || value->dynamicInputs)
+        // A frozen selection is a state input even if its packed type
+        // needed no scalar logic comparison above (18.8).
         valid = guardAnd(errors, guardOr(random, *predicate));
       else {
         Value stateKnown = guardAnd(
@@ -1504,6 +1511,10 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
         valid = guardAnd(errors, guardOr(valid, stateKnown));
       }
     }
+    if (binary &&
+        (binary.getOperatorKind() == semantic::SVBinaryOperator::Equality ||
+         binary.getOperatorKind() == semantic::SVBinaryOperator::Inequality))
+      valid = guardAnd(valid, operandsValid);
   }
   SafeConstraintValue safe{result,         valid,  random,       guardInputs,
                            guardArguments, errors, dynamicInputs};
@@ -1951,6 +1962,103 @@ RandomizeLowering::constraintCreationValid(Operation *constraint) {
     return succeeded(array) ? FailureOr<Value>(array->valid)
                             : FailureOr<Value>(failure());
   }
+  // In 18.3 an X/Z value in a constraint is an error. The ordinary
+  // validity check also rejects it on subsequent calls. Only the diagnostic
+  // is once per source site, and disabled or eliminated clauses are silent
+  // (18.9, 18.5.12).
+  auto checkValue = [&](Operation *input) -> FailureOr<SafeConstraintValue> {
+    auto value = safeConstraintValue(input);
+    if (failed(value) || matchPattern(value->valid, m_One()))
+      return value;
+    auto source = getSemanticLocation(constraint);
+    uint64_t site = unit.snapshot.constraintSites.lookup(source);
+    if (!site)
+      return value;
+    // Separate state symbols from structural errors such as a null handle
+    // and arithmetic errors such as division by zero. Check the selected
+    // value, not the other bits of the vector or elements of the array.
+    auto stateRead = [&](Operation *read) {
+      if (auto call = dyn_cast<semantic::SVCallExpressionOp>(read)) {
+        if (!call.getIsSystemCall() ||
+            !isRandomArrayReductionMethod(call.getCalleeName()))
+          return false;
+      } else if (!isa<semantic::SVNamedValueExpressionOp,
+                      semantic::SVHierarchicalValueExpressionOp,
+                      semantic::SVMemberAccessExpressionOp,
+                      semantic::SVElementSelectExpressionOp,
+                      semantic::SVRangeSelectExpressionOp>(read)) {
+        return false;
+      }
+      // Only the reduction result is a constraint input. Its with clause
+      // binds the iterator inside the element loop (7.12.3).
+      for (Operation *parent = read->getParentOp(); parent != constraint;
+           parent = parent->getParentOp())
+        if (auto call = dyn_cast<semantic::SVCallExpressionOp>(parent);
+            call && call.getHasIteratorExpression())
+          return false;
+      auto type = queryNormalizedSemanticType(read);
+      return succeeded(type) &&
+             isa_and_nonnull<sim::LogicType>(sim::getPackedScalarType(*type));
+    };
+    auto unknown = activeConstraintRead(
+        input, stateRead, [&](Operation *read) -> FailureOr<Value> {
+          auto state = safeConstraintValue(read);
+          if (failed(state))
+            return failure();
+          // An X/Z address is itself an error across a conversion. Data
+          // symbols consumed by a cast or by a function are not the cause
+          // of a separate structural failure such as an out-of-bounds read.
+          Value symbols = guardAnd(state->errors, guardNot(state->valid));
+          for (Operation *part = read; part != input;
+               part = part->getParentOp()) {
+            Operation *parent = part->getParentOp();
+            if (isa<semantic::SVElementSelectExpressionOp,
+                    semantic::SVRangeSelectExpressionOp>(parent)) {
+              if (getChildren(parent).front() != part)
+                return symbols;
+              return guardConstant(false);
+            }
+            // An index into an array of objects can also be the
+            // selector of a conditional over its possible targets.
+            if (isa<semantic::SVConditionalExpressionOp>(parent) &&
+                !sim::has<sim::metadata::RandomFunctionConditional>(parent) &&
+                getChildren(parent).front() == part)
+              return symbols;
+            if (isa<semantic::SVConversionExpressionOp>(parent)) {
+              auto type = queryNormalizedSemanticType(parent);
+              if (succeeded(type) &&
+                  isa_and_nonnull<IntegerType>(sim::getPackedScalarType(*type)))
+                return guardConstant(false);
+            }
+          }
+          return guardAnd(value->errors, symbols);
+        });
+    if (failed(unknown))
+      return failure();
+    if (matchPattern(*unknown, m_Zero()))
+      return value;
+    auto enabled = nativeGuardValue(constraint);
+    if (failed(enabled))
+      return failure();
+    Value rejected = guardAnd(*unknown, guardNot(value->valid));
+    rejected = guardAnd(*enabled, rejected);
+    Block *claim = unit.addBlock();
+    Block *report = unit.addBlock();
+    Block *done = unit.addBlock();
+    cf::CondBranchOp::create(builder, source, rejected, claim, done);
+    unit.setCurrent(claim);
+    Value first = sim::SimStaticOnceOp::create(builder, source,
+                                               builder.getI64IntegerAttr(site));
+    cf::CondBranchOp::create(builder, source, first, report, done);
+    unit.setCurrent(report);
+    sim::SimErrorOp::create(builder, source,
+                            function.getBody().front().getArgument(0));
+    unit.emitRuntimeMessage(source, "error",
+                            "constraint state contains X or Z");
+    cf::BranchOp::create(builder, source, done);
+    unit.setCurrent(done);
+    return value;
+  };
   if (auto expression =
           dyn_cast<semantic::SVExpressionConstraintOp>(constraint)) {
     if (nested.size() != 1)
@@ -1962,7 +2070,7 @@ RandomizeLowering::constraintCreationValid(Operation *constraint) {
                           ? getChildren(item)
                           : SmallVector<Operation *>{item};
         for (Operation *input : inputs) {
-          FailureOr<SafeConstraintValue> safe = safeConstraintValue(input);
+          FailureOr<SafeConstraintValue> safe = checkValue(input);
           if (failed(safe))
             return failure();
           valid = guardAnd(valid, safe->valid);
@@ -1970,7 +2078,7 @@ RandomizeLowering::constraintCreationValid(Operation *constraint) {
       }
       return valid;
     }
-    FailureOr<SafeConstraintValue> safe = safeConstraintValue(nested.front());
+    FailureOr<SafeConstraintValue> safe = checkValue(nested.front());
     return succeeded(safe) ? FailureOr<Value>(safe->valid)
                            : FailureOr<Value>(failure());
   }
@@ -1981,7 +2089,7 @@ RandomizeLowering::constraintCreationValid(Operation *constraint) {
         dyn_cast<semantic::SVConditionalConstraintOp>(constraint);
     if (nested.size() != (implication || !conditional.getHasElse() ? 2u : 3u))
       return failure();
-    FailureOr<SafeConstraintValue> guard = safeConstraintValue(nested.front());
+    FailureOr<SafeConstraintValue> guard = checkValue(nested.front());
     FailureOr<Value> body = constraintCreationValid(nested[1]);
     if (failed(guard) || failed(body))
       return failure();
@@ -2001,7 +2109,7 @@ RandomizeLowering::constraintCreationValid(Operation *constraint) {
   Value valid = guardConstant(true);
   if (isa<semantic::SVUniquenessConstraintOp>(constraint)) {
     for (Operation *input : nested) {
-      FailureOr<SafeConstraintValue> safe = safeConstraintValue(input);
+      FailureOr<SafeConstraintValue> safe = checkValue(input);
       if (failed(safe))
         return failure();
       valid = guardAnd(valid, safe->valid);
@@ -2239,7 +2347,9 @@ FailureOr<Value> RandomizeLowering::nativeGuardPrefixValue(size_t index) {
                                                       arith::CmpIPredicate::eq,
                                                       disabled, constant64(0)));
   }
-  if (freezeSafeStateValues) {
+  // A guard evaluated while collecting a foreach row depends on that
+  // iteration and does not dominate later checks of the same clause.
+  if (freezeSafeStateValues && !activeRowLoop) {
     nativeGuardValues[index] = enabled;
     emittedNativeGuardPrefixes.push_back(index);
   }

@@ -3770,10 +3770,10 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
                             TALOS_RT_INTRINSIC_SPAWN_DETACHED_RANDOM)) != 0;
     task.initializationRandomScope =
         talos_rt_random_initialization_scope_unlocked(context);
-    if (task.detachedRandom)
-      talos_rt_random_split_detached_unlocked(context, task.random);
-    else
+    if (!task.detachedRandom)
       talos_rt_random_split_unlocked(context, task.random);
+    else if ((signature.flags & TALOS_RT_INTRINSIC_SPAWN_NO_RANDOM_STREAM) == 0)
+      talos_rt_random_split_detached_unlocked(context, task.random);
     task.function = function;
     if (countsSlotRuns(context))
       if (talos_rt_status status = talos_rt_note_spawn_unlocked(

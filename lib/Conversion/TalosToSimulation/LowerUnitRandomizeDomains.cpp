@@ -400,158 +400,172 @@ LogicalResult RandomizeLowering::planPropertyDomains() {
   hasArrayElementModes = llvm::any_of(planned, [](const Property &property) {
     return property.elementModeReference || property.nestedElementModeField;
   });
-  uint64_t currentOffset = 0;
+  // All fields reached along the same path see one object and one mode
+  // word (18.5.8, 18.8). A null link skips all the loads on that path.
+  // An element plan may have called user code since the mode snapshot.
+  if (!elementPlans.empty())
+    nestedRoots.clear();
+  llvm::MapVector<SmallVector<Attribute>, SmallVector<Property *>> groups;
   for (Property &property : planned) {
-    propertyOffsets.push_back(static_cast<uint32_t>(currentOffset));
-    Value nestedEnabled;
-    FailureOr<Value> propertyValue = [&]() -> FailureOr<Value> {
-      if (property.nestedObjectReference) {
-        FailureOr<Value> loadedObject =
-            unit.loadRandomObject(property.nestedObjectReference,
-                                  property.nestedObjectSlot, location);
-        if (failed(loadedObject))
-          return failure();
-        Value isNull = sim::SimManagedIsNullOp::create(
-            builder, location, builder.getI1Type(), *loadedObject);
-        Block *nullBlock = unit.addBlock();
-        Block *objectBlock = unit.addBlock();
-        Block *mergeBlock = unit.addBlock();
-        mergeBlock->addArgument(property.type, location);
-        mergeBlock->addArgument(builder.getI1Type(), location);
-        mergeBlock->addArgument(i64, location);
-        IntegerType modeBitmapType;
-        if (property.nestedElementModeField) {
-          auto layout = getFixedRandomArrayLayout(property.type);
-          modeBitmapType = builder.getIntegerType(layout->elementCount);
-          mergeBlock->addArgument(modeBitmapType, location);
-        }
-        cf::CondBranchOp::create(builder, location, isNull, nullBlock,
-                                 ValueRange{}, objectBlock, ValueRange{});
+    if (!property.nestedObjectReference)
+      continue;
+    SmallVector<Attribute> path;
+    property.nestedObjectSlot.appendTo(path);
+    for (const ObjectPathElement &element : property.nestedObjectPath)
+      element.slot.appendTo(path);
+    groups[path].push_back(&property);
+  }
+  for (auto &group : groups) {
+    Property &first = *group.second.front();
+    auto root = loadNestedRoot(first.nestedObjectSlot, first.nestedStorageType);
+    if (failed(root))
+      return failure();
+    auto [object, isNull] = *root;
+    Block *nullBlock = unit.addBlock();
+    Block *objectBlock = unit.addBlock();
+    Block *mergeBlock = unit.addBlock();
+    cf::CondBranchOp::create(builder, location, isNull, nullBlock, ValueRange{},
+                             objectBlock, ValueRange{});
 
-        unit.setCurrent(nullBlock);
-        SmallVector<Value, 4> noObject{
-            createDefaultValue(builder, location, property.type),
-            arith::ConstantOp::create(builder, location, builder.getI1Type(),
-                                      builder.getBoolAttr(false)),
-            constant64(0)};
-        if (modeBitmapType)
-          noObject.push_back(arith::ConstantOp::create(
-              builder, location, modeBitmapType,
-              builder.getIntegerAttr(
-                  modeBitmapType,
-                  APInt::getAllOnes(modeBitmapType.getWidth()))));
-        cf::BranchOp::create(builder, location, mergeBlock, noObject);
+    unit.setCurrent(nullBlock);
+    Value objectID = mergeBlock->addArgument(i64, location);
+    SmallVector<Value> noObject{constant64(0)};
+    Value absent = isNull;
+    if (!first.nestedObjectPath.empty()) {
+      absent = mergeBlock->addArgument(builder.getI1Type(), location);
+      noObject.push_back(guardConstant(true));
+    }
+    for (Property *field : group.second) {
+      field->nestedObjectID = objectID;
+      field->nestedAbsent = absent;
+      field->currentValue = mergeBlock->addArgument(field->type, location);
+      field->nestedEnabled =
+          mergeBlock->addArgument(builder.getI1Type(), location);
+      noObject.push_back(createDefaultValue(builder, location, field->type));
+      noObject.push_back(guardConstant(false));
+      if (field->nestedElementModeField) {
+        auto layout = getFixedRandomArrayLayout(field->type);
+        auto bitmap = builder.getIntegerType(layout->elementCount);
+        field->disabledElements = mergeBlock->addArgument(bitmap, location);
+        noObject.push_back(arith::ConstantOp::create(
+            builder, location, bitmap, builder.getIntegerAttr(bitmap, -1)));
+      }
+    }
+    cf::BranchOp::create(builder, location, mergeBlock, noObject);
 
-        unit.setCurrent(objectBlock);
-        Value object = *loadedObject;
-        if (object.getType() != property.nestedObjectType)
-          object = sim::SimClassCastOp::create(
-              builder, location, property.nestedObjectType, object);
-        auto concreteType =
-            cast<sim::ClassHandleType>(property.nestedObjectType);
-        FlatSymbolRefAttr objectModeField = property.nestedModeField;
-        Value pathEnabled;
-        for (const ObjectPathElement &element : property.nestedObjectPath) {
-          Type modeReferenceType = sim::ManagedRefType::get(
-              function.getContext(), i64, concreteType.getClassName());
-          Value modeReference = sim::SimClassFieldRefOp::create(
-              builder, location, modeReferenceType, object, objectModeField);
-          Value objectMode =
-              unit.loadRandomizationMode(modeReference, location);
-          Value edgeModeBit = arith::AndIOp::create(
-              builder, location, objectMode,
-              constant64(uint64_t{1} << element.modeIndex));
-          Value edgeEnabled =
-              arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
-                                    edgeModeBit, constant64(0));
-          pathEnabled = pathEnabled
-                            ? arith::AndIOp::create(builder, location,
-                                                    pathEnabled, edgeEnabled)
-                                  .getResult()
-                            : edgeEnabled;
-          FailureOr<Value> loadedEdge = unit.loadRandomObject(
-              object, element.slot, element.storageType, location);
-          if (failed(loadedEdge))
-            return failure();
-          Value edgeNull = sim::SimManagedIsNullOp::create(
-              builder, location, builder.getI1Type(), *loadedEdge);
-          Value edgeNonNull = arith::XOrIOp::create(
-              builder, location, edgeNull,
-              arith::ConstantOp::create(builder, location, builder.getI1Type(),
-                                        builder.getBoolAttr(true)));
-          Block *edgeBlock = unit.addBlock();
-          // Frozen links still have an object identity and state values.
-          // Only null links stop the snapshot; modes control mutation below.
-          cf::CondBranchOp::create(builder, location, edgeNonNull, edgeBlock,
-                                   ValueRange{}, nullBlock, ValueRange{});
-          unit.setCurrent(edgeBlock);
-          object = *loadedEdge;
-          if (object.getType() != element.concreteType)
-            object = sim::SimClassCastOp::create(builder, location,
-                                                 element.concreteType, object);
-          concreteType = cast<sim::ClassHandleType>(element.concreteType);
-          objectModeField = element.modeField;
-        }
-        Type nestedFieldType =
-            property.isContainerSize || property.isContainerElements
-                ? property.containerType
-                : property.type;
-        Type fieldReferenceType =
-            sim::ManagedRefType::get(function.getContext(), nestedFieldType,
-                                     concreteType.getClassName());
-        Value fieldReference = sim::SimClassFieldRefOp::create(
-            builder, location, fieldReferenceType, object,
-            property.nestedField);
-        FailureOr<Value> value = unit.loadReference(fieldReference, location);
+    unit.setCurrent(objectBlock);
+    if (object.getType() != first.nestedObjectType)
+      object = sim::SimClassCastOp::create(builder, location,
+                                           first.nestedObjectType, object);
+    auto concreteType = cast<sim::ClassHandleType>(first.nestedObjectType);
+    FlatSymbolRefAttr objectModeField = first.nestedModeField;
+    Value pathEnabled;
+    for (const ObjectPathElement &element : first.nestedObjectPath) {
+      Type modeReferenceType = sim::ManagedRefType::get(
+          function.getContext(), i64, concreteType.getClassName());
+      Value modeReference = sim::SimClassFieldRefOp::create(
+          builder, location, modeReferenceType, object, objectModeField);
+      Value objectMode = unit.loadRandomizationMode(modeReference, location);
+      Value edgeModeBit =
+          arith::AndIOp::create(builder, location, objectMode,
+                                constant64(uint64_t{1} << element.modeIndex));
+      Value edgeEnabled =
+          arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                                edgeModeBit, constant64(0));
+      pathEnabled = pathEnabled
+                        ? arith::AndIOp::create(builder, location, pathEnabled,
+                                                edgeEnabled)
+                              .getResult()
+                        : edgeEnabled;
+      FailureOr<Value> loadedEdge = unit.loadRandomObject(
+          object, element.slot, element.storageType, location);
+      if (failed(loadedEdge))
+        return failure();
+      Value edgeNull = sim::SimManagedIsNullOp::create(
+          builder, location, builder.getI1Type(), *loadedEdge);
+      Value edgeNonNull = arith::XOrIOp::create(
+          builder, location, edgeNull,
+          arith::ConstantOp::create(builder, location, builder.getI1Type(),
+                                    builder.getBoolAttr(true)));
+      Block *edgeBlock = unit.addBlock();
+      // Frozen links still have an object identity and state values.
+      // Only null links stop the snapshot; modes control mutation below.
+      cf::CondBranchOp::create(builder, location, edgeNonNull, edgeBlock,
+                               ValueRange{}, nullBlock, ValueRange{});
+      unit.setCurrent(edgeBlock);
+      object = *loadedEdge;
+      if (object.getType() != element.concreteType)
+        object = sim::SimClassCastOp::create(builder, location,
+                                             element.concreteType, object);
+      concreteType = cast<sim::ClassHandleType>(element.concreteType);
+      objectModeField = element.modeField;
+    }
+    SmallVector<Value> snapshot{
+        sim::SimClassIdOp::create(builder, location, object)};
+    if (!first.nestedObjectPath.empty())
+      snapshot.push_back(guardConstant(false));
+    Value childMode;
+    for (Property *field : group.second) {
+      Property &property = *field;
+      Type nestedFieldType =
+          property.isContainerSize || property.isContainerElements
+              ? property.containerType
+              : property.type;
+      Type fieldReferenceType = sim::ManagedRefType::get(
+          function.getContext(), nestedFieldType, concreteType.getClassName());
+      Value fieldReference = sim::SimClassFieldRefOp::create(
+          builder, location, fieldReferenceType, object, property.nestedField);
+      FailureOr<Value> value = unit.loadReference(fieldReference, location);
+      if (!childMode) {
         Type modeReferenceType = sim::ManagedRefType::get(
             function.getContext(), i64, concreteType.getClassName());
         Value childModeReference = sim::SimClassFieldRefOp::create(
             builder, location, modeReferenceType, object, objectModeField);
-        Value childMode =
-            unit.loadRandomizationMode(childModeReference, location);
-        Value childModeBit = arith::AndIOp::create(
-            builder, location, childMode,
-            constant64(uint64_t{1} << property.nestedModeIndex));
-        Value childEnabled =
-            arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
-                                  childModeBit, constant64(0));
-        if (pathEnabled)
-          childEnabled = arith::AndIOp::create(builder, location, childEnabled,
-                                               pathEnabled);
-        if (failed(value))
-          return failure();
-        if (property.isContainerSize) {
-          Value size =
-              sim::SimContainerSizeOp::create(builder, location, i64, *value);
-          value =
-              arith::TruncIOp::create(builder, location, property.type, size)
-                  .getResult();
-        } else if (property.isContainerElements) {
-          value = loadContainerElements(property, *value);
-        }
-        SmallVector<Value, 4> snapshot{
-            *value, childEnabled,
-            sim::SimClassIdOp::create(builder, location, object)};
-        if (modeBitmapType) {
-          // A selected element's mode belongs to the object whose array
-          // field is being solved (18.8, lrm-2023.txt:36328–36350).
-          Type referenceType =
-              sim::ManagedRefType::get(function.getContext(), modeBitmapType,
-                                       concreteType.getClassName());
-          Value reference = sim::SimClassFieldRefOp::create(
-              builder, location, referenceType, object,
-              property.nestedElementModeField);
-          snapshot.push_back(sim::SimManagedLoadOp::create(
-              builder, location, modeBitmapType, reference));
-        }
-        cf::BranchOp::create(builder, location, mergeBlock, snapshot);
-        unit.setCurrent(mergeBlock);
-        nestedEnabled = mergeBlock->getArgument(1);
-        property.nestedObjectID = mergeBlock->getArgument(2);
-        if (modeBitmapType)
-          property.disabledElements = mergeBlock->getArgument(3);
-        return mergeBlock->getArgument(0);
+        childMode = unit.loadRandomizationMode(childModeReference, location);
       }
+      Value childModeBit = arith::AndIOp::create(
+          builder, location, childMode,
+          constant64(uint64_t{1} << property.nestedModeIndex));
+      Value childEnabled =
+          arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                                childModeBit, constant64(0));
+      if (pathEnabled)
+        childEnabled =
+            arith::AndIOp::create(builder, location, childEnabled, pathEnabled);
+      if (failed(value))
+        return failure();
+      if (property.isContainerSize) {
+        Value size =
+            sim::SimContainerSizeOp::create(builder, location, i64, *value);
+        value = arith::TruncIOp::create(builder, location, property.type, size)
+                    .getResult();
+      } else if (property.isContainerElements) {
+        value = loadContainerElements(property, *value);
+      }
+      snapshot.push_back(*value);
+      snapshot.push_back(childEnabled);
+      if (property.nestedElementModeField) {
+        Type modeBitmapType = property.disabledElements.getType();
+        Type referenceType = sim::ManagedRefType::get(
+            function.getContext(), modeBitmapType, concreteType.getClassName());
+        Value reference = sim::SimClassFieldRefOp::create(
+            builder, location, referenceType, object,
+            property.nestedElementModeField);
+        snapshot.push_back(sim::SimManagedLoadOp::create(
+            builder, location, modeBitmapType, reference));
+      }
+    }
+    cf::BranchOp::create(builder, location, mergeBlock, snapshot);
+    unit.setCurrent(mergeBlock);
+  }
+
+  uint64_t currentOffset = 0;
+  for (Property &property : planned) {
+    propertyOffsets.push_back(static_cast<uint32_t>(currentOffset));
+    Value nestedEnabled = property.nestedEnabled;
+    FailureOr<Value> propertyValue = [&]() -> FailureOr<Value> {
+      if (property.nestedObjectReference)
+        return property.currentValue;
       if (!property.isContainerSize && !property.isContainerElements)
         return loadProperty(property);
       FailureOr<Value> container = loadContainerProperty(property);
@@ -643,20 +657,9 @@ LogicalResult RandomizeLowering::planPropertyDomains() {
             : arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
                                     propertyMode, constant64(0))
                   .getResult();
-    if (nestedEnabled) {
+    if (nestedEnabled)
       enabled =
           arith::AndIOp::create(builder, location, enabled, nestedEnabled);
-      // A disabled variable of an object is a state variable of the constraints
-      // (18.8), so a proposal that draws it does not apply. An absent object,
-      // whose ID is 0, has no variable.
-      Value absent =
-          arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
-                                property.nestedObjectID, constant64(0));
-      Value unfrozen =
-          arith::OrIOp::create(builder, location, nestedEnabled, absent);
-      randomizationEnabled = arith::AndIOp::create(
-          builder, location, randomizationEnabled, unfrozen);
-    }
     Value activeElementMask;
     if (property.elementModeReference) {
       FailureOr<Value> bitmap =
@@ -678,10 +681,12 @@ LogicalResult RandomizeLowering::planPropertyDomains() {
       Value anyActive = arith::CmpIOp::create(
           builder, location, arith::CmpIPredicate::ne, bitmap, allDisabled);
       enabled = arith::AndIOp::create(builder, location, enabled, anyActive);
-      Value allActive = arith::CmpIOp::create(
-          builder, location, arith::CmpIPredicate::eq, bitmap, zero);
-      randomizationEnabled = arith::AndIOp::create(
-          builder, location, randomizationEnabled, allActive);
+      if (!nestedEnabled) {
+        Value allActive = arith::CmpIOp::create(
+            builder, location, arith::CmpIPredicate::eq, bitmap, zero);
+        randomizationEnabled = arith::AndIOp::create(
+            builder, location, randomizationEnabled, allActive);
+      }
       // Solver masks describe representation bits, while the persistent
       // array inventory has one bit per complete integral element. Spread
       // those bits with logarithmically many shifts, then fill each leaf's
@@ -882,7 +887,15 @@ LogicalResult RandomizeLowering::planPropertyDomains() {
         arith::OrIOp::create(builder, location, mutableMask, enabledMask);
     currentOffset += property.width;
   }
-  if (hasArrayElementModes) {
+  // A present child may have no active fields. In that case check the
+  // snapshot directly, just as for an inactive array (18.8).
+  if (!groups.empty() && planned.size() == 1 && plannedContainers.empty())
+    allPropertiesDisabled = guardNot(propertyEnabled.front());
+  else if (!groups.empty() && !hasRandC && plannedContainers.empty()) {
+    allPropertiesDisabled =
+        arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                              mutableMask, zeroAssignment);
+  } else if (hasArrayElementModes || !groups.empty()) {
     Value anyActive = arith::ConstantOp::create(
         builder, location, builder.getI1Type(), builder.getBoolAttr(false));
     for (Value enabled : propertyEnabled)

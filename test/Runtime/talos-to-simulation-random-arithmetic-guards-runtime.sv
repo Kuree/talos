@@ -1,5 +1,7 @@
 // RUN: %talos --std=1800-2023 -O0 -o %t %s
-// RUN: %t --seed=13 | FileCheck %s
+// RUN: not --status=19 %t --seed=13 2> %t.err | FileCheck %s
+// RUN: FileCheck %s --check-prefix=SYMBOLS --implicit-check-not='error:' < %t.err
+// SYMBOLS-COUNT-3: error: constraint state contains X or Z
 // REQUIRES: compiled-sampler
 
 // IEEE 1800-2023 11.3.4, 11.4.7, 11.4.8, 18.3 and 18.5.12/18.5.13:

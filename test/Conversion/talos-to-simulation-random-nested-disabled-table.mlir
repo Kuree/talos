@@ -6,22 +6,18 @@
 // item.child.t.rand_mode(0); ok = item.randomize();
 //
 // IEEE 1800-2023 18.5.8, 18.8: a variable that is disabled in the nested object
-// is a state variable of the constraints. A candidate from the table of
-// solutions replaces it, so it is taken without a check only if every variable
-// is active. An object that is absent (ID 0) has no variable.
+// is a state variable of the constraints. Draw from the table even when a
+// field is disabled. Check the assignment that restores its value before
+// committing it. Several rows must not count as one solution (18.5.9).
 
 // CHECK-LABEL: simulation.func private @unit_1(
-// CHECK: cf.br ^[[T:bb[0-9]+]]({{.*}} : !simulation.packed_array<2 : 0 x i1>, i1, i64)
-// CHECK: ^[[T]](%{{.*}}: !simulation.packed_array<2 : 0 x i1>, %[[T_ACTIVE:.*]]: i1, %[[T_ID:.*]]: i64):
-// CHECK: %[[T_ABSENT:.*]] = arith.cmpi eq, %[[T_ID]], %{{.*}} : i64
-// CHECK: %[[T_FREE:.*]] = arith.ori %[[T_ACTIVE]], %[[T_ABSENT]] : i1
-// CHECK: %[[FREE:.*]] = arith.andi %{{.*}}, %[[T_FREE]] : i1
-// CHECK: cf.br ^[[V:bb[0-9]+]]({{.*}} : !simulation.packed_array<1 : 0 x i1>, i1, i64)
-// CHECK: ^[[V]](%{{.*}}: !simulation.packed_array<1 : 0 x i1>, %[[V_ACTIVE:.*]]: i1, %[[V_ID:.*]]: i64):
-// CHECK: %[[V_ABSENT:.*]] = arith.cmpi eq, %[[V_ID]], %{{.*}} : i64
-// CHECK: %[[V_FREE:.*]] = arith.ori %[[V_ACTIVE]], %[[V_ABSENT]] : i1
-// CHECK: %[[ALL_FREE:.*]] = arith.andi %[[FREE]], %[[V_FREE]] : i1
-// CHECK: cf.cond_br %[[ALL_FREE]], ^bb{{[0-9]+}}(%{{.*}} : i64), ^bb
+// CHECK: %[[ROW:.*]] = arith.select {{.*}}, %c8_i64{{.*}}, %c1_i64{{.*}} : i64
+// CHECK-NEXT: cf.cond_br %{{.*}}, ^[[COMMIT:bb[0-9]+]](%[[ROW]] : i64), ^[[CHECK:bb[0-9]+]]
+// CHECK: ^[[CHECK]]:
+// CHECK: %[[DRAWN:.*]] = arith.andi %[[ROW]], %{{.*}} : i64
+// CHECK: %[[RESTORED:.*]] = arith.ori %[[DRAWN]], %{{.*}} : i64
+// CHECK: arith.xori %[[ROW]], %[[RESTORED]] : i64
+// CHECK: cf.cond_br %{{.*}}, ^[[COMMIT]](%[[RESTORED]] : i64), ^bb
 
 module attributes {coverage.language_version = 2023 : i32} {
   talos.sv.symbol.definition @s0.top <{definition_kind = 0 : i32, hierarchical_name = "top", name = "top", node_id = 0 : i64}> {}

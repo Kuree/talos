@@ -1,6 +1,7 @@
 // RUN: rm -rf %t && mkdir -p %t
 // RUN: talos --execution-tier=native -O3 %s -o %t/native
-// RUN: %t/native | FileCheck %s
+// RUN: not --status=19 %t/native 2> %t/errors | FileCheck %s
+// RUN: FileCheck %s --check-prefix=ERROR < %t/errors
 
 // The elements of an array of rand handles are randomized with the constraints
 // of their own classes, a guard excludes the elements that are null, and a
@@ -64,6 +65,8 @@ module top;
       $write("%0d:%0d ", i, select.randomize());
       if (i inside {[1:3]}) $write("%0d ", select.picked);
     end
+    // ERROR: random-object-array-classes.sv:31:20: error: constraint state contains X or Z
+    // ERROR-NOT: error:
     select.k = 'x;
     $write("x:%0d ", select.randomize());
     select.k = -1;

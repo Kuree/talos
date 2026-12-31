@@ -95,7 +95,8 @@ private:
   void emitSampler();
   // Whether every field with a domain that has a bit in `active` holds a value
   // of the domain in `assignment`.
-  mlir::Value createDomainCheck(mlir::Value assignment, mlir::Value active);
+  mlir::Value createDomainCheck(mlir::Value assignment, mlir::Value active,
+                                llvm::ArrayRef<bool> fixed = {});
   // `provenFailure`, for constraints that the analysis finds unsatisfiable.
   mlir::Value createProvenFailure();
   // The constraint check, native stages, retries and writeback; returns the
@@ -189,6 +190,8 @@ private:
     mlir::SmallVector<ObjectPathElement> nestedObjectPath;
     RandomObjectSlot nestedObjectSlot;
     mlir::Value nestedObjectID;
+    mlir::Value nestedAbsent{}, nestedEnabled{};
+    mlir::Type nestedStorageType{};
     mlir::Value elementModeReference{};
     mlir::FlatSymbolRefAttr nestedElementModeField{};
     unsigned elementWidth = 0;
@@ -207,6 +210,12 @@ private:
     unsigned sizePropertyIndex = 0;
   };
   mlir::SmallVector<Property, 0> planned;
+  // Root handle and null test shared by the constraint and field snapshots.
+  llvm::DenseMap<std::pair<mlir::Attribute, mlir::Attribute>,
+                 std::pair<mlir::Value, mlir::Value>>
+      nestedRoots;
+  mlir::FailureOr<std::pair<mlir::Value, mlir::Value>>
+  loadNestedRoot(RandomObjectSlot slot, mlir::Type storage);
   mlir::Type i64;
   bool hasRealProperties;
   struct ContainerProperty {
@@ -270,6 +279,8 @@ private:
   mlir::Value domainMaskConstant;
   mlir::Value relevantMode;
   mlir::Value randomizationEnabled;
+  mlir::Value proposalInputsEnabled;
+  mlir::APInt proposalInputs;
   mlir::Value allPropertiesDisabled;
   mlir::Value relevantConstraintMode;
   mlir::Value allConstraintsEnabled;

@@ -87,7 +87,6 @@ module {
 // CHECK-DAG: simulation.func private @[[LEAF_POST:unit_[0-9]+]]{{.*}}simulation.hierarchical_name = "Leaf::post_randomize"
 // CHECK-LABEL: simulation.func private @{{unit_[0-9]+}}{{.*}}simulation.hierarchical_name = "top"
 // CHECK: %[[LEAF_REF:.*]] = simulation.class.field_ref {{.*}}[@__talos_class_s6_Parent_field_1]
-// CHECK: %[[LEAF2_REF:.*]] = simulation.class.field_ref {{.*}}[@__talos_class_s6_Parent_field_2]
 // CHECK: %[[HOOK_LEAF:.*]] = simulation.managed.load %[[LEAF_REF]] : {{.*}} -> !simulation.class_handle<@__talos_class_s3_Leaf>
 // CHECK: %[[HOOK_NULL:.*]] = simulation.managed.is_null %[[HOOK_LEAF]]
 // CHECK: %[[HOOK_NONNULL:.*]] = arith.xori %[[HOOK_NULL]], {{%true[^ ]*}}
@@ -98,6 +97,7 @@ module {
 // CHECK-NEXT: %[[PRE_STOP:.*]] = simulation.termination.requested
 // CHECK-NEXT: cf.cond_br %[[PRE_STOP]], ^{{bb[0-9]+}}, ^[[AFTER_PRE]]
 // CHECK: ^[[AFTER_PRE]]:
+// CHECK: %[[LEAF2_REF:.*]] = simulation.class.field_ref {{.*}}[@__talos_class_s6_Parent_field_2]
 // CHECK: %[[MODE_LEAF:.*]] = simulation.managed.load %[[LEAF_REF]] : {{.*}} -> !simulation.class_handle<@__talos_class_s3_Leaf>
 // CHECK: %[[MODE_NULL:.*]] = simulation.managed.is_null %[[MODE_LEAF]]
 // CHECK: %[[MODE_DISABLED:.*]] = arith.cmpi ne, {{.*}}, {{.*}} : i64
@@ -120,15 +120,13 @@ module {
 // CHECK: %[[STATIC_BIT:.*]] = arith.select %[[STATIC_DISABLED]], {{.*}}, {{.*}} : i64
 // CHECK: %[[STATIC_COMPOSED:.*]] = arith.ori {{.*}}, %[[STATIC_BIT]] : i64
 // CHECK-NEXT: %[[NULL_GATED_MODE:.*]] = arith.ori %[[STATIC_COMPOSED]], %[[NULL_MASK]] : i64
-// CHECK: %[[LEAF:.*]] = simulation.managed.load %[[LEAF_REF]] : {{.*}} -> !simulation.class_handle<@__talos_class_s3_Leaf>
-// CHECK: %[[NULL:.*]] = simulation.managed.is_null %[[LEAF]]
-// CHECK: cf.cond_br %[[NULL]], ^[[MERGE:bb[0-9]+]]({{.*}}%false{{.*}}), ^[[OBJECT_BLOCK:bb[0-9]+]]
+// CHECK: cf.cond_br %[[MODE_NULL]], ^[[MERGE:bb[0-9]+]]({{.*}}%false{{.*}}), ^[[OBJECT_BLOCK:bb[0-9]+]]
 // CHECK: ^[[OBJECT_BLOCK]]:
-// CHECK: %[[X_REF:.*]] = simulation.class.field_ref %[[LEAF]][@__talos_class_s3_Leaf_field_0]
+// CHECK: %[[X_REF:.*]] = simulation.class.field_ref %[[MODE_LEAF]][@__talos_class_s3_Leaf_field_0]
 // CHECK: simulation.managed.load %[[X_REF]]
-// CHECK: simulation.class.field_ref %[[LEAF]][@__talos_class_s3_Leaf_field___talos_rand_mode]
+// CHECK: simulation.class.field_ref %[[MODE_LEAF]][@__talos_class_s3_Leaf_field___talos_rand_mode]
 // CHECK: cf.br ^[[MERGE]]
-// CHECK: ^[[MERGE]]({{.*}}, %[[CHILD_ENABLED:.*]]: i1, {{.*}}: i64):
+// CHECK: ^[[MERGE]]({{.*}}, %[[CHILD_ENABLED:.*]]: i1):
 // CHECK: arith.andi {{.*}}, %[[CHILD_ENABLED]] : i1
 // CHECK: %[[STATE_CHILD:.*]] = simulation.managed.load %[[LEAF_REF]] : {{.*}} -> !simulation.class_handle<@__talos_class_s3_Leaf>
 // CHECK: %[[STATE_NULL:.*]] = simulation.managed.is_null %[[STATE_CHILD]]
@@ -157,8 +155,7 @@ module {
 // CHECK: ^[[NEXT_CHILD]]:
 // CHECK: cf.cond_br {{.*}}, ^[[STORE_CHILD2:bb[0-9]+]], ^[[POST_DISPATCH]]
 // CHECK: ^[[STORE_CHILD2]]:
-// CHECK: %[[COMMIT_LEAF2:.*]] = simulation.managed.load %[[LEAF2_REF]] : {{.*}} -> !simulation.class_handle<@__talos_class_s3_Leaf>
-// CHECK: %[[COMMIT_X2_REF:.*]] = simulation.class.field_ref %[[COMMIT_LEAF2]][@__talos_class_s3_Leaf_field_0]
+// CHECK: %[[COMMIT_X2_REF:.*]] = simulation.class.field_ref %[[MODE_LEAF2]][@__talos_class_s3_Leaf_field_0]
 // CHECK: simulation.managed.store {{.*}} to %[[COMMIT_X2_REF]]
 // CHECK-NEXT: cf.br ^[[POST_DISPATCH]]
 // CHECK: ^[[POST]]:

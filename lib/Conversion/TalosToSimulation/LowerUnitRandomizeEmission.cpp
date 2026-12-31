@@ -443,31 +443,48 @@ FailureOr<Value> RandomizeLowering::emitStagesAndWriteback() {
       materializeProposal(counter, loopSampledDomainIndices);
   if (failed(proposal))
     return failure();
+  auto restoreFrozen = [&]() -> Value {
+    Value drawn =
+        arith::AndIOp::create(builder, location, *proposal, mutableMask);
+    return arith::OrIOp::create(builder, location, drawn, fixedAssignment);
+  };
+  Value assignment;
   if (exactProposal) {
+    // Whole fields have guarded stores. A partially enabled array, however,
+    // is stored as a whole, even if no constraint reads it (18.8).
+    if (hasArrayElementModes)
+      assignment = restoreFrozen();
     Block *partialCheck = unit.addBlock();
-    cf::CondBranchOp::create(builder, location, randomizationEnabled, commit,
-                             ValueRange{*proposal}, partialCheck, ValueRange{});
+    cf::CondBranchOp::create(builder, location, proposalInputsEnabled, commit,
+                             ValueRange{assignment ? assignment : *proposal},
+                             partialCheck, ValueRange{});
     unit.setCurrent(partialCheck);
-    Value assignment = arith::OrIOp::create(
-        builder, location,
-        arith::AndIOp::create(builder, location, *proposal, mutableMask),
-        fixedAssignment);
-    FailureOr<ConstraintCheck> check = materializeConstraintCheck(assignment);
-    if (failed(check))
-      return failure();
-    cf::CondBranchOp::create(builder, location, check->preferred, commit,
-                             ValueRange{assignment}, advance, ValueRange{});
-  } else {
-    Value assignment = arith::OrIOp::create(
-        builder, location,
-        arith::AndIOp::create(builder, location, *proposal, mutableMask),
-        fixedAssignment);
-    FailureOr<ConstraintCheck> check = materializeConstraintCheck(assignment);
-    if (failed(check))
-      return failure();
-    cf::CondBranchOp::create(builder, location, check->preferred, commit,
-                             ValueRange{assignment}, advance, ValueRange{});
   }
+  if (!assignment)
+    assignment = restoreFrozen();
+  FailureOr<ConstraintCheck> check = materializeConstraintCheck(assignment);
+  if (failed(check))
+    return failure();
+  Value accepted = check->preferred;
+  if (exactProposal && (validAssignmentTable || validAssignmentTables) &&
+      !proposalInputs.isZero()) {
+    // Projecting several rows onto one solution would bias the table
+    // (18.5.9). Accept a row only if its constrained inputs still match.
+    Value changed =
+        arith::XOrIOp::create(builder, location, *proposal, assignment);
+    Value relevant = arith::AndIOp::create(builder, location, changed,
+                                           constantAssignment(proposalInputs));
+    Value matches = arith::CmpIOp::create(
+        builder, location, arith::CmpIPredicate::eq, relevant, zeroAssignment);
+    accepted = arith::AndIOp::create(builder, location, accepted, matches);
+  }
+  if (exactProposal && proposalInputsEnabled != randomizationEnabled)
+    cf::CondBranchOp::create(builder, location, accepted, commit,
+                             ValueRange{assignment}, modeFallbackBlock,
+                             ValueRange{modeStart});
+  else
+    cf::CondBranchOp::create(builder, location, accepted, commit,
+                             ValueRange{assignment}, advance, ValueRange{});
   unit.setCurrent(advance);
   // Retrying adjacent aggregate assignments can leave a higher random field
   // unchanged for the entire bounded sampling window.  Besides biasing the
@@ -728,11 +745,11 @@ FailureOr<Value> RandomizeLowering::emitStagesAndWriteback() {
       candidate = *array;
     }
     if (property.nestedObjectReference) {
-      FailureOr<Value> loadedObject = unit.loadRandomObject(
-          property.nestedObjectReference, property.nestedObjectSlot, location);
-      if (failed(loadedObject))
-        return failure();
-      Value object = *loadedObject;
+      // Commit to the object that participated in the solve (18.5.8).
+      Value object = nestedRoots
+                         .lookup({property.nestedObjectSlot.field,
+                                  property.nestedObjectSlot.element})
+                         .first;
       if (object.getType() != property.nestedObjectType)
         object = sim::SimClassCastOp::create(builder, location,
                                              property.nestedObjectType, object);
@@ -895,22 +912,21 @@ FailureOr<Value> RandomizeLowering::emitStagesAndWriteback() {
     Value container;
     Block *randomizeBlock;
     if (property.nestedObjectReference) {
+      auto root = loadNestedRoot(
+          property.nestedObjectSlot,
+          unit.getReferenceElementType(property.nestedObjectReference));
+      if (failed(root))
+        return failure();
+      auto [object, isNull] = *root;
       bool needsIdentity = containerNeedsIdentity[containerIndex];
       Block *inactiveBlock = needsIdentity ? unit.addBlock() : nextProperty;
       cf::CondBranchOp::create(builder, location, enabled, entryBlock,
                                ValueRange{}, inactiveBlock, ValueRange{});
       unit.setCurrent(entryBlock);
-      FailureOr<Value> loadedObject = unit.loadRandomObject(
-          property.nestedObjectReference, property.nestedObjectSlot, location);
-      if (failed(loadedObject))
-        return failure();
-      Value isNull = sim::SimManagedIsNullOp::create(
-          builder, location, builder.getI1Type(), *loadedObject);
       Block *objectBlock = unit.addBlock();
       cf::CondBranchOp::create(builder, location, isNull, inactiveBlock,
                                ValueRange{}, objectBlock, ValueRange{});
       unit.setCurrent(objectBlock);
-      Value object = *loadedObject;
       if (object.getType() != property.nestedObjectType)
         object = sim::SimClassCastOp::create(builder, location,
                                              property.nestedObjectType, object);

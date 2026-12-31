@@ -20,7 +20,7 @@
 // not observable: the block reads `armed` only to skip its body, and nothing
 // else reads `armed`. A racing reader of the block's outputs woken by the same
 // event may see the old values where -O0 shows the new ones; both are legal.
-// The arming copy draws its process seed from a private initialization stream
+// The arming copy has no user code and needs no random stream
 // (18.14.1). The pass leaves designs that can observe the extra process or
 // variable (process identity, random-state capture, waveform dumps) alone.
 //
@@ -440,6 +440,8 @@ void TalosSimArmEventCombinationalPass::runOnOperation() {
         Block::iterator(function), arming);
     schedule::set<schedule::Field::ArmingCopy>(arming, UnitAttr::get(context));
     schedule::set<schedule::Field::DetachedRandom>(arming,
+                                                   UnitAttr::get(context));
+    schedule::set<schedule::Field::NoRandomStream>(arming,
                                                    UnitAttr::get(context));
 
     // A design-storage capture, like the block's other variables.

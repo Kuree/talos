@@ -1477,10 +1477,8 @@ bool talos_rt_record_termination_unlocked(talos_rt_context *context,
                   context->dpiHostActivations.end(), [&](const auto &host) {
                     return host.exportTask == logicalToken;
                   });
-  bool inserted =
-      keepsRandomState
-          ? terminated.insert(token, talos_rt_random_final_state(random)).second
-          : terminated.insert(token).second;
+  bool inserted = keepsRandomState ? terminated.insert(token, random).second
+                                   : terminated.insert(token).second;
   if (!inserted || context->terminationWaiters.empty())
     return inserted;
   auto found = context->terminationWaiters.find(logicalToken);
@@ -2884,10 +2882,10 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_add_planned(
                                        TALOS_RT_SCHEDULE_DETACHED_RANDOM)) != 0;
     process.initializationRandomScope =
         talos_rt_random_initialization_scope_unlocked(context);
-    if (process.detachedRandom)
-      talos_rt_random_split_detached_unlocked(context, process.random);
-    else
+    if (!process.detachedRandom)
       talos_rt_random_split_unlocked(context, process.random);
+    else if ((flags & TALOS_RT_SCHEDULE_NO_RANDOM_STREAM) == 0)
+      talos_rt_random_split_detached_unlocked(context, process.random);
     if ((flags & TALOS_RT_SCHEDULE_DETACHED_CONTROLS) == 0)
       process.controls = context->activeControls;
     process.insertionSequence = context->nextProcessInsertionSequence++;

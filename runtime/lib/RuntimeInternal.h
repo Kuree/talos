@@ -731,7 +731,8 @@ inline bool talos_rt_decode_schedule_flags(uint32_t flags, uint32_t &phase,
       TALOS_RT_SCHEDULE_FINAL | TALOS_RT_SCHEDULE_HOME_MASK |
       TALOS_RT_SCHEDULE_INITIAL | TALOS_RT_SCHEDULE_STARTUP |
       TALOS_RT_SCHEDULE_DETACHED_CONTROLS | TALOS_RT_SCHEDULE_PRIORITY_SIGNAL |
-      TALOS_RT_SCHEDULE_ROOT | TALOS_RT_SCHEDULE_DETACHED_RANDOM;
+      TALOS_RT_SCHEDULE_ROOT | TALOS_RT_SCHEDULE_DETACHED_RANDOM |
+      TALOS_RT_SCHEDULE_NO_RANDOM_STREAM;
   if ((flags & ~known) != 0)
     return false;
   phase = (flags & TALOS_RT_SCHEDULE_FINAL) != 0 ? 1u : 0u;
@@ -957,20 +958,11 @@ struct SlotRuns {
 
 /// The random number generator of a process, or one that seeds processes (IEEE
 /// 1800-2023 18.14.1). The process that a statement starts takes its seed from
-/// the generator of the process that runs the statement. A process that the
-/// compiler makes for itself, such as the one that runs a pending report, must
-/// leave that generator alone. It is seeded from the state that the generator
-/// had and from a number that no other such process gets (18.14.2). It takes
-/// the number with its first draw: a process that never draws must not matter,
-/// as it may exist only with some options of the compiler.
+/// the generator of the process that runs the statement. A detached action
+/// gets a number at creation without advancing the generator (18.14.2).
+/// An exported task runs on its caller's thread and shares its counter.
 struct RandomStream : talos_rt_random_state_v1 {
-  // The last number taken. A generator shares it with the processes that take
-  // their numbers from it.
   std::shared_ptr<uint64_t> internalStreams;
-
-  // Whether this generator still has to take its number. `state` then holds
-  // what it is seeded from.
-  bool isUnnumbered() const { return internalStreams && increment == 0; }
 };
 
 /// The runs of one process in the slot that SlotRuns::generation names.
@@ -6044,9 +6036,6 @@ talos_rt_random_active_state_unlocked(talos_rt_context *context);
 /// A copy of the active generator for an exported task, which draws from the
 /// generator of the thread that it runs on (IEEE 1800-2023 18.14.1, 35.5.1.5).
 RandomStream talos_rt_random_lend_active_unlocked(talos_rt_context *context);
-/// The state that a process ends with.
-talos_rt_random_state_v1
-talos_rt_random_final_state(const RandomStream &random);
 /// The generator state a logical process owns, live or terminated; null for an
 /// unknown process. Does not forward a caller parked in an import call.
 talos_rt_random_state_v1 *

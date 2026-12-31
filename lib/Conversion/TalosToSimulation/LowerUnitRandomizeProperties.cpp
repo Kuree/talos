@@ -445,6 +445,8 @@ LogicalResult RandomizeLowering::planProperties() {
          std::move(nestedObjectPath),
          nestedObjectSlot,
          {}});
+    if (nested)
+      planned.back().nestedStorageType = nested.getStorage();
     planned.back().elementModeReference = elementModeReference;
     planned.back().nestedElementModeField = nestedElementModeField;
     planned.back().randcDomainReference = randcDomainReference;
@@ -649,52 +651,6 @@ LogicalResult RandomizeLowering::planProperties() {
                                      builder.getI64IntegerAttr(0));
     constraintMode = arith::ConstantOp::create(builder, location, i64,
                                                builder.getI64IntegerAttr(0));
-  } else {
-    sim::SimClassDeclOp declaration =
-        unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
-            function, objectType.getClassName());
-    while (declaration &&
-           !sim::has<sim::metadata::RandomStateField>(declaration)) {
-      if (!declaration.getBaseAttr())
-        break;
-      declaration = unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
-          function, declaration.getBaseAttr());
-    }
-    auto stateField =
-        declaration ? sim::get<sim::metadata::RandomStateField>(declaration)
-                    : FlatSymbolRefAttr{};
-    auto incrementField =
-        declaration ? sim::get<sim::metadata::RandomIncrementField>(declaration)
-                    : FlatSymbolRefAttr{};
-    auto modeField = declaration
-                         ? sim::get<sim::metadata::RandomModeField>(declaration)
-                         : FlatSymbolRefAttr{};
-    auto constraintModeField =
-        declaration ? sim::get<sim::metadata::ConstraintModeField>(declaration)
-                    : FlatSymbolRefAttr{};
-    if (!declaration || !stateField || !incrementField || !modeField ||
-        !constraintModeField) {
-      emitError(location)
-          << "randomize receiver has no object-local stream or mode state";
-      return failure();
-    }
-    Type randomReferenceType = sim::ManagedRefType::get(
-        function.getContext(), i64, objectType.getClassName());
-    stateReference = sim::SimClassFieldRefOp::create(
-        builder, location, randomReferenceType, receiver, stateField);
-    Value incrementReference = sim::SimClassFieldRefOp::create(
-        builder, location, randomReferenceType, receiver, incrementField);
-    Value modeReference = sim::SimClassFieldRefOp::create(
-        builder, location, randomReferenceType, receiver, modeField);
-    Value constraintModeReference = sim::SimClassFieldRefOp::create(
-        builder, location, randomReferenceType, receiver, constraintModeField);
-    state =
-        sim::SimManagedLoadOp::create(builder, location, i64, stateReference);
-    increment = sim::SimManagedLoadOp::create(builder, location, i64,
-                                              incrementReference);
-    mode = unit.loadRandomizationMode(modeReference, location);
-    constraintMode =
-        unit.loadRandomizationMode(constraintModeReference, location);
   }
   return success();
 }
@@ -810,7 +766,64 @@ LogicalResult RandomizeLowering::checkNestedSelections() {
   return success();
 }
 
+FailureOr<std::pair<Value, Value>>
+RandomizeLowering::loadNestedRoot(RandomObjectSlot slot, Type storage) {
+  auto &root = nestedRoots[{slot.field, slot.element}];
+  if (!root.first) {
+    auto object = unit.loadRandomObject(receiver, slot, storage, location);
+    if (failed(object))
+      return failure();
+    Value absent = sim::SimManagedIsNullOp::create(
+        builder, location, builder.getI1Type(), *object);
+    root = {*object, absent};
+  }
+  return root;
+}
+
 LogicalResult RandomizeLowering::planNestedObjects() {
+  Value incrementReference, modeReference, constraintModeReference;
+  if (!scopeRandomize && !elementBindings) {
+    sim::SimClassDeclOp declaration =
+        unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+            function, objectType.getClassName());
+    while (declaration &&
+           !sim::has<sim::metadata::RandomStateField>(declaration)) {
+      if (!declaration.getBaseAttr())
+        break;
+      declaration = unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+          function, declaration.getBaseAttr());
+    }
+    auto stateField =
+        declaration ? sim::get<sim::metadata::RandomStateField>(declaration)
+                    : FlatSymbolRefAttr{};
+    auto incrementField =
+        declaration ? sim::get<sim::metadata::RandomIncrementField>(declaration)
+                    : FlatSymbolRefAttr{};
+    auto modeField = declaration
+                         ? sim::get<sim::metadata::RandomModeField>(declaration)
+                         : FlatSymbolRefAttr{};
+    auto constraintModeField =
+        declaration ? sim::get<sim::metadata::ConstraintModeField>(declaration)
+                    : FlatSymbolRefAttr{};
+    if (!declaration || !stateField || !incrementField || !modeField ||
+        !constraintModeField) {
+      emitError(location)
+          << "randomize receiver has no object-local stream or mode state";
+      return failure();
+    }
+    Type randomReferenceType = sim::ManagedRefType::get(
+        function.getContext(), i64, objectType.getClassName());
+    stateReference = sim::SimClassFieldRefOp::create(
+        builder, location, randomReferenceType, receiver, stateField);
+    incrementReference = sim::SimClassFieldRefOp::create(
+        builder, location, randomReferenceType, receiver, incrementField);
+    modeReference = sim::SimClassFieldRefOp::create(
+        builder, location, randomReferenceType, receiver, modeField);
+    constraintModeReference = sim::SimClassFieldRefOp::create(
+        builder, location, randomReferenceType, receiver, constraintModeField);
+    mode = unit.loadRandomizationMode(modeReference, location);
+  }
+
   for (auto guard :
        recursiveAliasGuards.getAsRange<sim::RandomAliasGuardAttr>()) {
     sim::RandomNestedObjectAttr nested = guard.getObject();
@@ -1077,6 +1090,22 @@ LogicalResult RandomizeLowering::planNestedObjects() {
     cf::BranchOp::create(builder, location, mergeBlock);
     unit.setCurrent(mergeBlock);
     nestedHookRuntimes.push_back({hooks, object, callEnabled, objectID});
+    // A child can change the receiver's rand_mode, including the mode of
+    // the next child. Use the new mask for traversal and solving (18.6.2,
+    // 18.8). A skipped hook reaches this same merge with unchanged modes.
+    if (hooks.getPre() && modeReference)
+      mode = unit.loadRandomizationMode(modeReference, location);
+  }
+  // Only the mode used to visit the children is needed before their hooks.
+  // A child may change the receiver's constraints or reseed it (18.6.2,
+  // 18.9, 18.14.1).
+  if (constraintModeReference) {
+    constraintMode =
+        unit.loadRandomizationMode(constraintModeReference, location);
+    state =
+        sim::SimManagedLoadOp::create(builder, location, i64, stateReference);
+    increment = sim::SimManagedLoadOp::create(builder, location, i64,
+                                              incrementReference);
   }
   if (failed(checkNestedSelections()))
     return failure();
@@ -1102,12 +1131,10 @@ LogicalResult RandomizeLowering::planNestedObjects() {
     SmallVector<ObjectPathElement> path;
     if (failed(parseNestedObjectPath(pathAttr, path)))
       return failure();
-    FailureOr<Value> loadedObject = unit.loadRandomObject(
-        receiver, RandomObjectSlot(nested), nested.getStorage(), location);
-    if (failed(loadedObject))
+    auto root = loadNestedRoot(RandomObjectSlot(nested), nested.getStorage());
+    if (failed(root))
       return failure();
-    Value isNull = sim::SimManagedIsNullOp::create(
-        builder, location, builder.getI1Type(), *loadedObject);
+    auto [loadedObject, isNull] = *root;
     uint64_t outerModeIndex = nested.getOuterModeIndex();
     Value outerModeBit = arith::AndIOp::create(
         builder, location, mode, constant64(uint64_t{1} << outerModeIndex));
@@ -1133,7 +1160,7 @@ LogicalResult RandomizeLowering::planNestedObjects() {
                          ValueRange{disabledMode, trueValue});
 
     unit.setCurrent(objectBlock);
-    Value object = *loadedObject;
+    Value object = loadedObject;
     if (object.getType() != nested.getConcrete())
       object = sim::SimClassCastOp::create(builder, location,
                                            nested.getConcrete(), object);

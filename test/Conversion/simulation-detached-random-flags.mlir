@@ -1,13 +1,14 @@
-// RUN: talos-opt %s --convert-talos-sim-processes-to-llvm-coroutines | FileCheck %s --check-prefix=NATIVE
+// RUN: talos-opt %s --pass-pipeline='builtin.module(talos-sim-prepare-unit-lowering,simulation.design(talos-sim-merge-unit-outlines),convert-talos-sim-processes-to-llvm-coroutines)' | FileCheck %s --check-prefix=NATIVE
 // RUN: talos-opt %s '--encode-talos-sim-to-bytecode=vpi=off' | FileCheck %s --check-prefix=BYTECODE
 
 // Verify that schedule.detached_random encodes TALOS_RT_SCHEDULE_DETACHED_RANDOM
-// (512), schedule.detached_controls encodes TALOS_RT_SCHEDULE_DETACHED_CONTROLS
+// (512) plus NO_RANDOM_STREAM (1024) for an empty helper. A helper that
+// takes its handle keeps TALOS_RT_SCHEDULE_DETACHED_CONTROLS alone
 // (64), and an ordinary user fork leaves both bits clear (0) in the native
 // spawn plan, while bytecode encoding accepts all three.
 
 // NATIVE-LABEL: llvm.mlir.global internal constant @detached_random_fork.__talos_spawn_plan
-// NATIVE: %[[DR_FLAGS:.*]] = llvm.mlir.constant(512 : i32)
+// NATIVE: %[[DR_FLAGS:.*]] = llvm.mlir.constant(1536 : i32)
 // NATIVE-NEXT: llvm.insertvalue %[[DR_FLAGS]], {{.*}}[6]
 
 // NATIVE-LABEL: llvm.mlir.global internal constant @detached_controls_fork.__talos_spawn_plan
@@ -50,6 +51,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
         <{entry_kind = 13 : i32, code_unit_id = 3 : i64, home_region = 2 : i32, internal}>
         attributes {schedule.detached_controls} {
+      %self = simulation.process.current
       simulation.return
     }
 

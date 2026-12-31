@@ -184,7 +184,7 @@ module {
 // CHECK: %[[LEAF_NULL:.*]] = simulation.managed.is_null %[[LEAF]]
 // CHECK: %[[LEAF_PRESENT:.*]] = arith.xori %[[LEAF_NULL]],
 // CHECK: cf.cond_br %[[LEAF_PRESENT]], ^[[LEAF_ACTIVE:bb[0-9]+]], ^[[VALUE_MERGE]]({{.*}}%false{{.*}})
-// CHECK: ^[[VALUE_MERGE]]({{.*}}, %[[PATH_ENABLED:.*]]: i1, {{.*}}: i64):
+// CHECK: ^[[VALUE_MERGE]]({{.*}}, %[[PATH_ENABLED:.*]]: i1):
 // CHECK: arith.andi {{.*}}, %[[PATH_ENABLED]] : i1
 // CHECK: ^[[LEAF_ACTIVE]]:
 // CHECK: %[[X_REF:.*]] = simulation.class.field_ref %[[LEAF]][@__talos_class_s3_leaf_field_0]
@@ -194,17 +194,14 @@ module {
 // CHECK: %[[FIELD_MODE:.*]] = arith.andi %[[LEAF_MODES]], {{.*}}1
 // CHECK: %[[FIELD_ENABLED:.*]] = arith.cmpi eq, %[[FIELD_MODE]],
 // CHECK: %[[MUTABLE:.*]] = arith.andi %[[FIELD_ENABLED]], %[[EDGE_ENABLED]] : i1
-// CHECK: cf.br ^[[VALUE_MERGE]]({{.*}}, %[[MUTABLE]], {{.*}} : i32, i1, i64)
-// CHECK: %[[COMMIT_MIDDLE:.*]] = simulation.managed.load %[[MIDDLE_REF]]
-// CHECK: %[[COMMIT_LEAF_REF:.*]] = simulation.class.field_ref %[[COMMIT_MIDDLE]][@__talos_class_s18_middle_field_0]
+// CHECK: cf.br ^[[VALUE_MERGE]]({{.*}}, %[[MUTABLE]] : i32, i1)
+// CHECK: %[[COMMIT_LEAF_REF:.*]] = simulation.class.field_ref %[[MIDDLE]][@__talos_class_s18_middle_field_0]
 // CHECK: %[[COMMIT_LEAF:.*]] = simulation.managed.load %[[COMMIT_LEAF_REF]]
 // CHECK: %[[COMMIT_X_REF:.*]] = simulation.class.field_ref %[[COMMIT_LEAF]][@__talos_class_s3_leaf_field_0]
 // CHECK: simulation.managed.store {{.*}} to %[[COMMIT_X_REF]]
-// CHECK: %[[CONTAINER_MIDDLE:.*]] = simulation.managed.load %[[MIDDLE_REF]]
-// CHECK: simulation.managed.is_null %[[CONTAINER_MIDDLE]]
 // CHECK: simulation.container.write [[DATA:%[^,]+]],
-// CHECK: simulation.class.field_ref %[[CONTAINER_MIDDLE]][@__talos_class_s18_middle_field___talos_rand_mode]
-// CHECK: %[[CONTAINER_LEAF_REF:.*]] = simulation.class.field_ref %[[CONTAINER_MIDDLE]][@__talos_class_s18_middle_field_0]
+// CHECK: simulation.class.field_ref %[[MIDDLE]][@__talos_class_s18_middle_field___talos_rand_mode]
+// CHECK: %[[CONTAINER_LEAF_REF:.*]] = simulation.class.field_ref %[[MIDDLE]][@__talos_class_s18_middle_field_0]
 // CHECK: %[[CONTAINER_LEAF:.*]] = simulation.managed.load %[[CONTAINER_LEAF_REF]]
 // CHECK: simulation.managed.is_null %[[CONTAINER_LEAF]]
 // CHECK: simulation.class.field_ref %[[CONTAINER_LEAF]][@__talos_class_s3_leaf_field___talos_rand_mode]

@@ -16,7 +16,7 @@
 
 // CHECK: simulation.spawn @[[EOS:unit_2\.fork\.[0-9.]+\$expect_eos\.[0-9]+]](
 // CHECK: simulation.func private @[[EOS]](
-// CHECK-SAME: attributes {schedule.detached_controls, simulation.expect_eos_coordinator
+// CHECK-SAME: attributes {schedule.detached_controls, schedule.no_random_stream, simulation.expect_eos_coordinator
 
 module attributes {coverage.language_version = 2023 : i32} {
   talos.sv.symbol.definition @s0.p <{definition_kind = 2 : i32, hierarchical_name = "top.p", name = "p", node_id = 0 : i64, original_source_range = !talos.source_range<"r16.sv", 4, 3, "r16.sv", 6, 13, "">, source_end_column = 13 : i64, source_end_line = 6 : i64, source_file = "r16.sv", source_range = !talos.source_range<"r16.sv", 4, 3, "r16.sv", 6, 13, "">}> attributes {simulation.vpi_def_net_type = 1 : i32, simulation.vpi_unconn_drive = 1 : i32} {

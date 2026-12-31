@@ -5577,13 +5577,22 @@ void UnitLowering::emitRuntimeError(Location location, StringRef detail) {
 void UnitLowering::emitRuntimeMessage(Location location, StringRef severity,
                                       StringRef detail) {
   std::string file = "<unknown>";
-  unsigned line = 0;
+  unsigned line = 0, column = 0;
   if (auto source = location->findInstanceOf<FileLineColLoc>()) {
     file = source.getFilename().str();
     line = source.getLine();
+    column = source.getColumn();
   }
-  std::string message =
-      (Twine(severity) + ": " + file + ":" + Twine(line) + ": " + detail).str();
+  std::string message;
+  if (severity == "error") {
+    message = (Twine(file) + ":" + Twine(line) + ":" + Twine(column) +
+               ": error: " + detail)
+                  .str();
+  } else {
+    message =
+        (Twine(severity) + ": " + file + ":" + Twine(line) + ": " + detail)
+            .str();
+  }
   for (size_t position = 0;
        (position = message.find('%', position)) != std::string::npos;
        position += 2)

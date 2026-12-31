@@ -276,6 +276,10 @@ FailureOr<LLVM::LLVMFuncOp> makeProcessSpawnHelper(
            function)
            ? TALOS_RT_SCHEDULE_DETACHED_RANDOM
            : 0) |
+      (::talos::schedule::has<::talos::schedule::Field::NoRandomStream>(
+           function)
+           ? TALOS_RT_SCHEDULE_NO_RANDOM_STREAM
+           : 0) |
       (prioritySignalResume ? TALOS_RT_SCHEDULE_PRIORITY_SIGNAL : 0) |
       (entryKind == sim::EntryKind::RootInitializer ? TALOS_RT_SCHEDULE_ROOT
                                                     : 0);

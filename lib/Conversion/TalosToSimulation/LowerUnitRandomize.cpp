@@ -118,8 +118,6 @@ void RandomizeLowering::reportUnsatisfiable(
         {location, std::move(helpers), function.getSymNameAttr()});
   else if (unit.randomUnsatProof)
     *unit.randomUnsatProof = std::move(helpers);
-  else if (helpers.empty())
-    warnUnsatisfiableRandomize(location);
   else
     unit.outlines.unsatisfiable.push_back({location, std::move(helpers), {}});
 }

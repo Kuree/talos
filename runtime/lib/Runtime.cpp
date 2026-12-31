@@ -208,12 +208,14 @@ void seedContextUnlocked(talos_rt_context *context, uint64_t seed) {
   roots.reserve(context->scheduledProcesses.size() +
                 context->scheduledDesignTasks.size());
   for (ScheduledProcess &process : context->scheduledProcesses)
-    if (process.parent == 0 && !process.started)
+    if (process.parent == 0 && !process.started &&
+        (!process.detachedRandom || process.random.increment))
       roots.push_back({process.insertionSequence,
                        process.initializationRandomScope,
                        process.detachedRandom, &process.random});
   for (ScheduledDesignTask &task : context->scheduledDesignTasks)
-    if (task.parent == 0 && !task.started)
+    if (task.parent == 0 && !task.started &&
+        (!task.detachedRandom || task.random.increment))
       roots.push_back({task.insertionSequence, task.initializationRandomScope,
                        task.detachedRandom, &task.random});
   std::sort(roots.begin(), roots.end(),
@@ -221,12 +223,18 @@ void seedContextUnlocked(talos_rt_context *context, uint64_t seed) {
               return left.sequence < right.sequence;
             });
 
+  // A new context seed restarts the numbering of its roots (18.14.1).
+  if (context->random.internalStreams)
+    *context->random.internalStreams = 0;
   talos_rt_random_seed_context_unlocked(context, seed);
   context->configuredSeed = seed;
   if (context->initializationRandomScopes)
-    for (auto &[scope, state] : context->initializationRandomScopes->streams)
+    for (auto &[scope, state] : context->initializationRandomScopes->streams) {
+      if (state.internalStreams)
+        *state.internalStreams = 0;
       talos_rt_v1_random_state_seed(&state, seed,
                                     TALOS_RT_RANDOM_DEFAULT_INCREMENT >> 1);
+    }
   for (RootStream root : roots) {
     if (root.detachedRandom)
       talos_rt_random_split_initialization_detached_unlocked(
