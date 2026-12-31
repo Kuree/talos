@@ -177,6 +177,10 @@ def TalosSimMaterializeTriggeredStatesPass
     bindings. An array selection reads the corresponding bit with the original
     index. A blocking trigger also updates the bits. Readers that only need to
     wake on events or during setup can keep their direct waits.
+
+    A block with an inferred wait reads the state itself and runs again when
+    the event triggers. If all triggers of the event are known, they also count
+    in a hidden variable, and the block waits for the variable.
   }];
   let options = [
     Option<"closedEvents", "closed-events", "bool", "false",

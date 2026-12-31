@@ -11,6 +11,11 @@
 // process that keeps the bit, and would otherwise see what its process assigned
 // after the trigger, but not the trigger.
 //
+// An always_comb, always_latch or @* block runs again when such an event
+// triggers, but not when its state ends (9.2.2.2.1, 9.4.2.2, 15.5.3). If every
+// trigger of the event is known, each one also counts in a variable, and the
+// block waits for this variable in place of the event.
+//
 //===----------------------------------------------------------------------===//
 
 #include "LowerUnit.h"
@@ -21,12 +26,14 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlow.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Interfaces/ViewLikeInterface.h"
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/SetVector.h"
 
 #include <optional>
 
@@ -133,6 +140,60 @@ Value selectedHandle(Value event) {
     event = select.getTrueValue();
   }
   return event;
+}
+
+// The declared event that `trigger` fires, if that is known.
+std::optional<Source> triggeredEvent(sim::SimEventTriggerOp trigger) {
+  if (auto event = trigger.getEvent().getDefiningOp<sim::SimContextEventOp>())
+    return Source{sim::CaptureKind::Event, event.getId()};
+  auto source =
+      capture(trigger->getParentOfType<sim::SimFuncOp>(), trigger.getEvent());
+  if (source && source->first == sim::CaptureKind::Event)
+    return source;
+  return std::nullopt;
+}
+
+/// The wait of a block that reads signals and the states of declared events.
+struct BlockWait {
+  sim::SimSuspendObserveOp wait;
+  sim::SimSpawnOp spawn;
+  SmallVector<Value> signals;
+  llvm::SmallSetVector<uint64_t, 2> events;
+};
+
+std::optional<BlockWait>
+matchBlockWait(sim::SimFuncOp function, sim::SimSpawnOp spawn,
+               sim::SimSuspendObserveOp wait,
+               llvm::function_ref<bool(FlatSymbolRefAttr)> alwaysResumes) {
+  if (wait.getPrimaries().size() != 1 || !wait.getConditions().empty() ||
+      wait.getEdges().front() != static_cast<int32_t>(sim::EdgeKind::Change) ||
+      sim::has<sim::metadata::ReportsManagedReads>(wait))
+    return std::nullopt;
+  auto bind =
+      wait.getPrimaries().front().getDefiningOp<sim::SimObserverBindOp>();
+  if (!bind || bind.getCaptureCount() != 0 ||
+      bind.getDirectSignalConvertedCount() != 0 ||
+      !alwaysResumes(bind.getEvaluatorAttr()))
+    return std::nullopt;
+  BlockWait result{wait, spawn, {}, {}};
+  for (Value value : bind.getValues()) {
+    if (value.getDefiningOp<sim::SimManagedWatchNullOp>())
+      continue;
+    if (!isEventWatch(value)) {
+      if (!isa<sim::RefType>(value.getType()))
+        return std::nullopt;
+      result.signals.push_back(value);
+      continue;
+    }
+    auto event = capture(
+        function, value.getDefiningOp<sim::SimManagedWatchOp>().getInput());
+    if (!event || event->first != sim::CaptureKind::Event)
+      return std::nullopt;
+    result.events.insert(event->second);
+  }
+  if (result.events.empty())
+    return std::nullopt;
+  return result;
 }
 
 // With no possible trigger every event is low, even if its binding changes
@@ -274,13 +335,21 @@ public:
   void runOnOperation() override {
     sim::SimDesignOp design = getOperation();
     // Most designs have no such reader. Inspect only the signatures of
-    // continuous assignments and ports before building symbol indexes.
+    // continuous assignments, ports and always blocks before building symbol
+    // indexes.
     sim::SimFuncOp root;
-    llvm::DenseMap<StringAttr, sim::SimFuncOp> functions;
+    llvm::DenseMap<StringAttr, sim::SimFuncOp> functions, blocks;
     for (auto function : design.getBody().front().getOps<sim::SimFuncOp>()) {
       auto kind = function.getEntryKind();
       if (kind == sim::EntryKind::RootInitializer)
         root = function;
+      if (closedEvents &&
+          (kind == sim::EntryKind::Always ||
+           kind == sim::EntryKind::AlwaysComb ||
+           kind == sim::EntryKind::AlwaysLatch) &&
+          llvm::any_of(function.getArgumentTypes(),
+                       llvm::IsaPred<sim::EventType>))
+        blocks.try_emplace(function.getSymNameAttr(), function);
       if (kind != sim::EntryKind::Continuous &&
           kind != sim::EntryKind::PortInput &&
           kind != sim::EntryKind::PortOutput)
@@ -292,7 +361,7 @@ public:
           }))
         functions.try_emplace(function.getSymNameAttr(), function);
     }
-    if (functions.empty() || !root) {
+    if ((functions.empty() && blocks.empty()) || !root) {
       markAllAnalysesPreserved();
       return;
     }
@@ -300,6 +369,30 @@ public:
     SmallVector<sim::SimEventTriggerOp> triggers;
     design.walk(
         [&](sim::SimEventTriggerOp trigger) { triggers.push_back(trigger); });
+    // A process that the root initializer creates once, and nobody else.
+    llvm::DenseMap<StringAttr, unsigned> uses;
+    if (std::optional<SymbolTable::UseRange> range =
+            SymbolTable::getSymbolUses(&design.getBody()))
+      for (SymbolTable::SymbolUse use : *range)
+        ++uses[use.getSymbolRef().getRootReference()];
+    llvm::DenseMap<StringAttr, sim::SimSpawnOp> soleSpawns;
+    root.walk([&](sim::SimSpawnOp spawn) {
+      StringAttr callee = spawn.getCalleeAttr().getAttr();
+      if (uses.lookup(callee) == 1)
+        soleSpawns[callee] = spawn;
+    });
+    stateByFunction.clear();
+    nextStorageID = 0;
+    unitIDs.clear();
+    for (Operation &op : design.getBody().front()) {
+      if (auto storage = dyn_cast<sim::SimStorageDeclOp>(op))
+        nextStorageID = std::max(nextStorageID, storage.getId() + 1);
+      else if (auto unit = dyn_cast<sim::SimCodeUnitDeclOp>(op))
+        unitIDs.insert(unit.getId());
+    }
+    countTriggers(design, blocks, triggers, soleSpawns);
+    if (functions.empty())
+      return;
     if (closedEvents && triggers.empty()) {
       for (auto &entry : functions)
         foldQuietEvents(entry.second);
@@ -326,14 +419,6 @@ public:
     for (auto id : recurring)
       initial.erase(id);
 
-    // A process that the root initializer creates once, and nobody else.
-    llvm::DenseMap<StringAttr, unsigned> uses;
-    if (std::optional<SymbolTable::UseRange> range =
-            SymbolTable::getSymbolUses(&design.getBody()))
-      for (SymbolTable::SymbolUse use : *range)
-        ++uses[use.getSymbolRef().getRootReference()];
-    stateByFunction.clear();
-    llvm::DenseMap<StringAttr, sim::SimSpawnOp> soleSpawns;
     SmallVector<Reader, 0> readers;
     SymbolTableCollection symbols;
     auto harmless = [&](sim::SimCallOp call) {
@@ -345,9 +430,8 @@ public:
     };
     root.walk([&](sim::SimSpawnOp spawn) {
       StringAttr callee = spawn.getCalleeAttr().getAttr();
-      if (uses.lookup(callee) != 1)
+      if (!soleSpawns.contains(callee))
         return;
-      soleSpawns[callee] = spawn;
       if (sim::SimFuncOp function = functions.lookup(callee))
         if (std::optional<Reader> reader =
                 matchReader(function, spawn, initial, harmless))
@@ -356,14 +440,6 @@ public:
     if (readers.empty())
       return;
 
-    nextStorageID = 0;
-    unitIDs.clear();
-    for (Operation &op : design.getBody().front()) {
-      if (auto storage = dyn_cast<sim::SimStorageDeclOp>(op))
-        nextStorageID = std::max(nextStorageID, storage.getId() + 1);
-      else if (auto unit = dyn_cast<sim::SimCodeUnitDeclOp>(op))
-        unitIDs.insert(unit.getId());
-    }
     llvm::DenseMap<Source, Paths> paths;
     for (Reader &reader : readers)
       for (auto watch : reader.watches)
@@ -392,6 +468,135 @@ public:
   }
 
 private:
+  /// Declares a hidden variable and returns its reference type and descriptor.
+  State declareState(OpBuilder &b, Location loc, Type type, StringRef name) {
+    uint64_t id = nextStorageID++;
+    auto storage = sim::SimStorageDeclOp::create(
+        b, loc, id, uint64_t{0}, type, sim::Lifetime::Design,
+        b.getStringAttr(name), b.getStringAttr(name),
+        schedule::ComputeObservabilityKindAttr::get(
+            b.getContext(), schedule::ComputeObservabilityKind::Invisible),
+        sim::VPITypeSemanticsAttr{});
+    sim::mark<sim::metadata::InternalState>(storage);
+    return {id, sim::RefType::get(b.getContext(), type)};
+  }
+
+  /// Lets the blocks wait for a count of the triggers of each event that they
+  /// read. This needs every trigger: a nonblocking or delayed one happens
+  /// later, and one through a handle can fire any event.
+  void
+  countTriggers(sim::SimDesignOp design,
+                const llvm::DenseMap<StringAttr, sim::SimFuncOp> &blocks,
+                ArrayRef<sim::SimEventTriggerOp> triggers,
+                const llvm::DenseMap<StringAttr, sim::SimSpawnOp> &soleSpawns) {
+    if (blocks.empty())
+      return;
+    llvm::DenseSet<uint64_t> uncounted;
+    for (sim::SimEventTriggerOp trigger : triggers) {
+      auto event = triggeredEvent(trigger);
+      if (!event)
+        return;
+      auto function = trigger->getParentOfType<sim::SimFuncOp>();
+      if (trigger.getNonblocking() || trigger.getDelay() ||
+          function.getNumArguments() == 0 ||
+          !isa<sim::ContextType>(function.getArgumentTypes().front()))
+        uncounted.insert(event->second);
+    }
+    SymbolTableCollection symbols;
+    auto alwaysResumes = [&](FlatSymbolRefAttr name) {
+      auto evaluator =
+          symbols.lookupNearestSymbolFrom<sim::SimFuncOp>(design, name);
+      if (!evaluator || !evaluator.getBody().hasOneBlock())
+        return false;
+      auto end = dyn_cast<sim::SimReturnOp>(
+          evaluator.getBody().front().getTerminator());
+      return end && end->getNumOperands() == 1 &&
+             matchPattern(end->getOperand(0), m_One()) &&
+             llvm::all_of(evaluator.getBody().front(), [](Operation &op) {
+               return isa<arith::ConstantOp, sim::SimReturnOp>(op);
+             });
+    };
+    llvm::MapVector<uint64_t, State> counts;
+    // The order of the declarations, not that of the map.
+    for (auto function :
+         llvm::to_vector(design.getBody().front().getOps<sim::SimFuncOp>())) {
+      sim::SimSpawnOp spawn = soleSpawns.lookup(function.getSymNameAttr());
+      if (!spawn || !blocks.contains(function.getSymNameAttr()))
+        continue;
+      SmallVector<BlockWait> waits;
+      function.walk([&](sim::SimSuspendObserveOp wait) {
+        auto match = matchBlockWait(function, spawn, wait, alwaysResumes);
+        if (match && llvm::none_of(match->events, [&](uint64_t event) {
+              return uncounted.contains(event);
+            }))
+          waits.push_back(std::move(*match));
+      });
+      for (BlockWait &wait : waits) {
+        for (uint64_t event : wait.events) {
+          if (!counts.contains(event)) {
+            OpBuilder b = OpBuilder::atBlockBegin(&design.getBody().front());
+            counts[event] = declareState(
+                b, function.getLoc(), b.getI32Type(),
+                (Twine("__talos_event_count.") + Twine(event)).str());
+          }
+          wait.signals.push_back(stateIn(function, spawn, counts[event]));
+        }
+        replaceWait(wait);
+      }
+    }
+    for (sim::SimEventTriggerOp trigger : triggers) {
+      auto count = counts.find(triggeredEvent(trigger)->second);
+      if (count == counts.end())
+        continue;
+      auto function = trigger->getParentOfType<sim::SimFuncOp>();
+      Value reference =
+          stateIn(function, soleSpawns.lookup(function.getSymNameAttr()),
+                  count->second);
+      Location loc = trigger.getLoc();
+      OpBuilder b(trigger->getContext());
+      b.setInsertionPointAfter(trigger);
+      Value old = sim::SimRefLoadOp::create(b, loc, b.getI32Type(), reference);
+      Value one = arith::ConstantIntOp::create(b, loc, 1, 32);
+      Value next = arith::AddIOp::create(b, loc, old, one);
+      sim::SimRefStoreOp::create(b, loc, next, reference);
+    }
+  }
+
+  static void replaceWait(BlockWait &block) {
+    sim::SimSuspendObserveOp wait = block.wait;
+    OpBuilder b(wait);
+    SmallVector<int32_t> edges(block.signals.size(),
+                               static_cast<int32_t>(sim::EdgeKind::Change));
+    Operation *result;
+    if (block.signals.size() == 1) {
+      result = sim::SimSuspendChangeOp::create(
+          b, wait.getLoc(), block.signals.front(),
+          wait.getContinuationOperands(), wait.getSiteAttr(),
+          wait.getResumeRegionAttr(), wait.getContinuation());
+    } else {
+      llvm::append_range(block.signals, wait.getContinuationOperands());
+      result = sim::SimSuspendAnyOp::create(
+          b, wait.getLoc(), block.signals, b.getDenseI32ArrayAttr(edges),
+          wait.getSiteAttr(), wait.getResumeRegionAttr(),
+          wait.getContinuation());
+    }
+    result->setDiscardableAttrs(wait->getDiscardableAttrDictionary());
+    // A trigger in the block, or in a function or task that it calls, happens
+    // before the wait and does not end it (9.4.2).
+    schedule::set<schedule::metadata::proceduralEventWait>(result,
+                                                           b.getUnitAttr());
+    auto bind =
+        wait.getPrimaries().front().getDefiningOp<sim::SimObserverBindOp>();
+    wait.erase();
+    if (!bind->use_empty())
+      return;
+    SmallVector<Value> values(bind.getValues());
+    bind.erase();
+    for (Value value : values)
+      if (isa<sim::ManagedWatchType>(value.getType()) && value.use_empty())
+        value.getDefiningOp()->erase();
+  }
+
   /// Creates the bit of an event and the process that keeps it, which starts
   /// before the process of `before`. Returns the descriptor of the bit.
   State createState(sim::SimDesignOp design, sim::SimSpawnOp before,
@@ -400,7 +605,6 @@ private:
     MLIRContext *context = &getContext();
     Location loc = before.getLoc();
     Block &body = design.getBody().front();
-    uint64_t storageID = nextStorageID++;
     bool direct = isa<sim::EventType>(event.getType());
     std::string name = (Twine("__talos_event_triggered.") +
                         (direct ? "" : "storage.") + Twine(eventID))
@@ -417,14 +621,9 @@ private:
         direct
             ? declarations.getI1Type()
             : stateType(cast<sim::RefType>(event.getType()).getElementType());
-    Type reference = sim::RefType::get(context, bits);
-    auto storage = sim::SimStorageDeclOp::create(
-        declarations, loc, storageID, uint64_t{0}, bits, sim::Lifetime::Design,
-        declarations.getStringAttr(name), declarations.getStringAttr(name),
-        schedule::ComputeObservabilityKindAttr::get(
-            context, schedule::ComputeObservabilityKind::Invisible),
-        sim::VPITypeSemanticsAttr{});
-    sim::mark<sim::metadata::InternalState>(storage);
+    State state = declareState(declarations, loc, bits, name);
+    uint64_t storageID = state.id;
+    Type reference = state.type;
     sim::SimCodeUnitDeclOp::create(
         declarations, loc, unitID, uint64_t{0}, sim::EntryKind::Always,
         declarations.getStringAttr(name), declarations.getStringAttr(name),
@@ -704,11 +903,7 @@ private:
         function.getNumArguments() == 0 ||
         !isa<sim::ContextType>(function.getArgumentTypes().front()))
       return;
-    auto triggered = capture(function, trigger.getEvent());
-    if (auto event = trigger.getEvent().getDefiningOp<sim::SimContextEventOp>())
-      triggered = Source{sim::CaptureKind::Event, event.getId()};
-    if (triggered && triggered->first != sim::CaptureKind::Event)
-      triggered.reset();
+    auto triggered = triggeredEvent(trigger);
     sim::SimSpawnOp spawn = soleSpawns.lookup(function.getSymNameAttr());
     Location loc = trigger.getLoc();
     OpBuilder b(trigger->getContext());
