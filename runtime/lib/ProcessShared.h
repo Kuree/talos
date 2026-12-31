@@ -323,7 +323,14 @@ void markNativeUnknownAllUnlocked(const talos_rt_context *context);
 /// copy separates them, so the per-write reports are complete and a bytecode
 /// activation needs no whole-plane invalidation (two-tier B1).
 bool designBytecodeReportsWritesUnlocked(const talos_rt_context *context);
-void verifyNativeUnknownSummaryUnlocked(const talos_rt_context *context);
+void verifyNativeUnknownRootsUnlocked(const NativeUnknownSummary &summary);
+/// Every scheduler iteration checks this flag. Call the verifier only
+/// when the design has a summary and verification is enabled.
+inline void verifyNativeUnknownSummaryUnlocked(const talos_rt_context *context) {
+  const auto *summary = context ? context->nativeUnknownSummary.get() : nullptr;
+  if (summary && summary->verify) [[unlikely]]
+    verifyNativeUnknownRootsUnlocked(*summary);
+}
 void refreshNativeStaticSpecializationFastUnlocked(talos_rt_context *context);
 // Decide once, as the plan is installed, which waits its static fanout owns.
 void indexFanoutOwnedWaitsUnlocked(talos_rt_context *context,

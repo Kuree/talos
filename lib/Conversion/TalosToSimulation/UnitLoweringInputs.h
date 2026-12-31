@@ -71,6 +71,7 @@ public:
     /// The parameters' attributes, such as the descriptor a capture binds.
     mlir::ArrayAttr argAttrs;
     bool safeSelector = false;
+    mlir::ArrayAttr handleSources = {};
   };
 
   struct CodeUnit {

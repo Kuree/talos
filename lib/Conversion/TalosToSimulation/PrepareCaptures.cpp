@@ -1184,6 +1184,7 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
   // The result of getSelectedOperands() for each select, by operand.
   llvm::DenseMap<Operation *, llvm::DenseMap<Operation *, SelectedOperand>>
       selectedOperands;
+  llvm::DenseSet<Operation *> implicitEvents;
   const bool hasImplicitProcess =
       llvm::any_of(analysisUnits.units, [](const PreparedUnit &unit) {
         return unit.entryKind == sim::EntryKind::AlwaysComb ||
@@ -1495,6 +1496,8 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
           .first->second;
     };
     std::function<void(Operation *)> collectBinding = [&](Operation *nested) {
+      if (isa<semantic::SVImplicitEventControlOp>(nested))
+        implicitEvents.insert(unit.source);
       if (isa<semantic::SVEventTriggerStatementOp>(nested))
         result.mayPublishSchedulerState.insert(unit.source);
       if (auto path = sim::get<sim::metadata::InterconnectLeafPath>(nested)) {
@@ -2125,8 +2128,8 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
   llvm::DenseMap<Operation *,
                  SmallVector<SmallVector<SmallVector<Operation *>>>>
       randomizeHooks;
-  // The properties of objects that each unit may write itself. Only the
-  // implicit sensitivity of always_comb and always_latch uses them.
+  // The properties a unit may write itself. A property can select another
+  // variable in an implicit sensitivity list (9.2.2.2.1, 9.4.2.2).
   llvm::DenseMap<Operation *, SmallVector<Operation *>> writtenProperties;
   // Whether a call may write the storage that its argument names.
   auto writesActual = [&](semantic::SVCallExpressionOp call) {
@@ -2303,7 +2306,8 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
         }
       });
     });
-    if (hasImplicitProcess)
+    if (hasImplicitProcess || (!implicitEvents.empty() &&
+                               isa<semantic::SVSubroutineSymbolOp>(unit.source)))
       walkExecutedCode(unit, [&](Operation *expression) {
         if (!isa<semantic::SVNamedValueExpressionOp,
                  semantic::SVMemberAccessExpressionOp>(expression))
@@ -3430,7 +3434,8 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
   }
   for (const PreparedUnit &unit : analysisUnits.units) {
     if (unit.entryKind != sim::EntryKind::AlwaysComb &&
-        unit.entryKind != sim::EntryKind::AlwaysLatch)
+        unit.entryKind != sim::EntryKind::AlwaysLatch &&
+        !implicitEvents.contains(unit.source))
       continue;
     llvm::SetVector<Operation *> callees;
     auto addCallees = [&](Operation *caller) {

@@ -97,8 +97,8 @@ struct PreparedCaptures {
   llvm::DenseMap<mlir::Operation *, mlir::SmallVector<PreparedLocal>>
       observerValues;
   llvm::DenseMap<mlir::Operation *, llvm::StringSet<>> observerReadLocals;
-  // For an always_comb or always_latch, the properties of objects that the
-  // subroutines it runs may write, also through other calls.
+  // For implicit sensitivity, the properties of objects that the unit
+  // may write through subroutine calls, including nested calls.
   llvm::DenseMap<mlir::Operation *, llvm::SetVector<mlir::Operation *>>
       calleeWrittenProperties;
   llvm::DenseSet<mlir::Operation *> indirectRefTasks;

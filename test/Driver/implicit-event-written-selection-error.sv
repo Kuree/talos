@@ -11,7 +11,7 @@ endclass
 module top;
   item list;
   int y3;
-  // CHECK: implicit-event-written-selection-error.sv":[[#@LINE+1]]:{{.*}}implicit event dependency cannot be materialized at its wait
+  // CHECK: implicit-event-written-selection-error.sv":[[#@LINE+1]]:{{.*}}@* cannot determine which objects to watch
   always @* begin
     y3 = 0;
     for (item i = list; i != null; i = i.next) y3 += i.f;

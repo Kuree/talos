@@ -1588,7 +1588,7 @@ private:
     ::llvm::DenseSet<::mlir::Value> varyingIndices;
     ::llvm::DenseMap<::mlir::Value, ::mlir::Value> validMember;
     ::llvm::DenseMap<::mlir::Value, ::llvm::SmallVector<::mlir::Value>>
-        candidateMembers;
+        candidateValues;
   };
   std::optional<WaitFacts> waitFacts;
   void recordManagedRead(::mlir::Value reference, ::mlir::Location location);
@@ -2397,8 +2397,14 @@ private:
   /// The variables of which a called function writes a part not known here,
   /// and whether it writes them with a nonblocking assignment.
   ::llvm::DenseMap<::mlir::Value, bool> calleePartWrites;
-  /// The variables that some subroutine called here writes.
-  ::llvm::DenseSet<::mlir::Value> calleeWrittenVariables;
+  /// Calls can reach variables through their own scope, without an argument
+  /// in the caller. A missing contract leaves the writes unknown.
+  struct CallWrites {
+    ::mlir::ArrayAttr paths;
+    bool throughInterface;
+    ::llvm::SmallVector<::mlir::Value, 0> handleSources = {};
+  };
+  ::llvm::DenseMap<::mlir::Operation *, CallWrites> callWrites;
   /// The variables that a call through a virtual interface updates whole with
   /// a nonblocking assignment if the handle selects their instance.
   ::llvm::SetVector<::mlir::Value> selectedNonblockingWrites;

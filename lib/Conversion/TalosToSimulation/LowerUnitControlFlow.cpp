@@ -1792,6 +1792,9 @@ LogicalResult UnitLowering::addBranchDependencies(
   for (auto [arg, capture] : llvm::zip(entry.getArguments(), captures))
     branchInputs[arg] = capture;
   branchInputs.insert(nested.branchInputs.begin(), nested.branchInputs.end());
+  callWrites.insert(nested.callWrites.begin(), nested.callWrites.end());
+  for (auto &[selection, targets] : nested.virtualInterfaceWrittenSelections)
+    virtualInterfaceWrittenSelections[selection] = targets;
   interfaceReads.insert(nested.interfaceReads.begin(),
                         nested.interfaceReads.end());
   conditionalSelections.insert(nested.conditionalSelections.begin(),
@@ -1840,8 +1843,7 @@ LogicalResult UnitLowering::addBranchDependencies(
     FailureOr<Value> named = inParent(read);
     if (failed(named))
       return emitError(location)
-                 << "implicit event dependency of a fork branch cannot be "
-                    "materialized at its wait",
+                 << "@* cannot watch this variable in a fork branch",
              failure();
     if (implicitEventActivationLocals &&
         implicitEventActivationLocals->contains(variable(*named)))

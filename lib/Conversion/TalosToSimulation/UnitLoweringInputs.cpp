@@ -232,6 +232,48 @@ safeSelectorFunction(sim::SimFuncOp function,
               .wasInterrupted();
 }
 
+// A subroutine that only copies class handles among named variables can
+// select any of their incoming values. Keep the sources of all the copies,
+// including copies in different branches of a fork (8.4, 9.3.2, 9.4.2.2).
+static ArrayAttr handleCopySources(sim::SimFuncOp function) {
+  if (function.getNumArguments() != 1 || function.getBody().empty())
+    return {};
+  auto bindings = sim::get<sim::metadata::Bindings>(function);
+  if (!bindings)
+    return {};
+  llvm::SmallVector<Attribute> sources;
+  auto check = [&](Operation *op) {
+    if (isa<ir::SVStatementListOp, ir::SVBlockStatementOp,
+            ir::SVExpressionStatementOp, ir::SVNamedValueExpressionOp,
+            sim::SimReturnOp>(op))
+      return WalkResult::advance();
+    auto assign = dyn_cast<ir::SVAssignmentExpressionOp>(op);
+    if (!assign || assign.getAssignmentKind() != ir::SVAssignmentKind::Blocking)
+      return WalkResult::interrupt();
+    auto children = getChildren(op);
+    if (children.size() != 2 || !isa<ir::SVNamedValueExpressionOp>(children[0]))
+      return WalkResult::interrupt();
+    auto from = dyn_cast<ir::SVNamedValueExpressionOp>(children[1]);
+    if (!from)
+      return WalkResult::interrupt();
+    for (Attribute attr : bindings) {
+      auto binding = dyn_cast<sim::DescriptorBindingAttr>(attr);
+      if (!binding || binding.getPath().getValue() != from.getReferencedPath())
+        continue;
+      auto ref = dyn_cast<sim::RefType>(binding.getType());
+      if (!ref || !isa<sim::ClassHandleType>(ref.getElementType()))
+        return WalkResult::interrupt();
+      if (!llvm::is_contained(sources, attr))
+        sources.push_back(attr);
+      return WalkResult::advance();
+    }
+    return WalkResult::interrupt();
+  };
+  if (function.getBody().walk(check).wasInterrupted() || sources.empty())
+    return {};
+  return ArrayAttr::get(function.getContext(), sources);
+}
+
 UnitLoweringInputs::UnitLoweringInputs(Operation *module)
     : semanticTypes(module), powerIntent(hasPowerIntent(module)),
       lockedSymbols(symbols) {
@@ -349,9 +391,15 @@ UnitLoweringInputs::UnitLoweringInputs(Operation *module)
             });
       return callable.safeSelector;
     };
-    for (sim::SimFuncOp fn : design.functions)
+    for (sim::SimFuncOp fn : design.functions) {
       if (fn.getEntryKind() == sim::EntryKind::Function)
         prove(prove, fn.getSymNameAttr());
+      if (!design.fields.empty() &&
+          (fn.getEntryKind() == sim::EntryKind::Task ||
+           fn.getEntryKind() == sim::EntryKind::Function))
+        design.callables.find(fn.getSymNameAttr())->second.handleSources =
+            handleCopySources(fn);
+    }
   }
 }
 

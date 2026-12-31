@@ -77,6 +77,16 @@ bool ReferenceWriteAnalysis::visitUse(
       follow(*argument);
       return false;
     }
+  if (mayWriteThrough(use))
+    return true;
+  for (Value result : op->getResults())
+    if (isReferenceType(result.getType()))
+      follow(result);
+  return false;
+}
+
+bool mayWriteThrough(OpOperand &use) {
+  Operation *op = use.getOwner();
   if (onlyWatches(op))
     return false;
   // Output formats a net's strength by its handle, and a frame that holds a
@@ -106,12 +116,7 @@ bool ReferenceWriteAnalysis::visitUse(
       return true;
     declared = true;
   }
-  if (!declared && !onlyReads)
-    return true;
-  for (Value result : op->getResults())
-    if (isReferenceType(result.getType()))
-      follow(result);
-  return false;
+  return !declared && !onlyReads;
 }
 
 bool ReferenceWriteAnalysis::mayWrite(Value reference) {

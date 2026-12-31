@@ -838,6 +838,7 @@ bool talos_rt_validate_computed_wait_record(
       if (!talos_rt_stable_handle_decode(stable, &decoded))
         return false;
     }
+    bool absentSignal = false;
     for (uint32_t dependency = 0; dependency != observer.dependency_count;
          ++dependency) {
       const talos_rt_computed_dependency_v1 &entry =
@@ -852,6 +853,10 @@ bool talos_rt_validate_computed_wait_record(
            entry.width != 1))
         return false;
       if (entry.kind == TALOS_RT_OBSERVER_DEPENDENCY_SIGNAL) {
+        if (entry.stable_id == UINT64_MAX) {
+          absentSignal = true;
+          continue;
+        }
         talos_rt_stable_handle_v1 decoded;
         if (!talos_rt_stable_handle_decode(entry.stable_id, &decoded))
           return false;
@@ -868,6 +873,12 @@ bool talos_rt_validate_computed_wait_record(
           return false;
       }
     }
+    // A wait that reports dynamic reads can leave a signal slot dormant
+    // when a virtual interface is null (9.4.2.2, 25.9). A fixed list
+    // requires a signal for every slot.
+    if (absentSignal &&
+        !talos::runtime::watchesManagedValues(observer, dependencies))
+      return false;
   }
   if (expectedPrevious != wait->total_size)
     return false;

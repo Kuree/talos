@@ -449,21 +449,17 @@ void markUnknownRoot(NativeUnknownSummary &summary, uint32_t root) {
 /// With TALOS_RT_VERIFY_UNKNOWN_SUMMARY, check that every root whose bit is
 /// clear matches its pattern, so a writer that skipped its report fails at
 /// the next check instead of letting generated code read a stale pattern.
-void verifyNativeUnknownSummaryUnlocked(const talos_rt_context *context) {
-  NativeUnknownSummary *summary =
-      context ? context->nativeUnknownSummary.get() : nullptr;
-  if (!summary || !summary->verify)
-    return;
-  for (uint32_t root = 0; root != summary->roots.size(); ++root)
-    if (!(summary->generated[root / 64] & (uint64_t{1} << (root % 64))) &&
-        !unknownRootClean(*summary, root)) {
+void verifyNativeUnknownRootsUnlocked(const NativeUnknownSummary &summary) {
+  for (uint32_t root = 0; root != summary.roots.size(); ++root)
+    if (!(summary.generated[root / 64] & (uint64_t{1} << (root % 64))) &&
+        !unknownRootClean(summary, root)) {
       std::fprintf(
           stderr,
           "talos: unknown summary reports root %u (state bits "
           "%llu+%llu) matching its pattern while it differs\n",
           root,
-          static_cast<unsigned long long>(summary->roots[root].bit_offset),
-          static_cast<unsigned long long>(summary->roots[root].bit_width));
+          static_cast<unsigned long long>(summary.roots[root].bit_offset),
+          static_cast<unsigned long long>(summary.roots[root].bit_width));
       std::abort();
     }
 }

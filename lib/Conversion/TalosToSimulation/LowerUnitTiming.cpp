@@ -2504,7 +2504,7 @@ void UnitLowering::addInterfaceWatch(Value member, const InterfaceRead &read,
     for (Value candidate : members)
       if (!llvm::is_contained(waited, candidate))
         waited.push_back(candidate);
-    waitFacts->candidateMembers.try_emplace(member, std::move(members));
+    waitFacts->candidateValues.try_emplace(member, std::move(members));
     return;
   }
   Value scope = sim::SimVirtualInterfaceScopeOp::create(
@@ -2766,9 +2766,8 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
       // statement (for example through a detached fork); rejecting that case
       // preserves its required sensitivity instead of silently dropping it.
       if (!isLocallyConsumedReference(root))
-        return emitError(location)
-                   << "implicit event dependency on an activation-local "
-                      "variable escapes its controlled statement",
+        return emitError(location) << "an automatic variable used by @* may "
+                                      "outlive the statement",
                failure();
       activationLocalDependencies.push_back(dependency);
     }
@@ -2834,11 +2833,10 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
       // The wait comes before the statement, which may itself write what
       // selects an element.
       auto managed = dependency.getDefiningOp<sim::SimManagedWatchOp>();
-      FailureOr<Value> watch =
-          !managed || selectsSameObject(managed.getInput(), /*header=*/nullptr,
-                                        &activationLocals)
-              ? rematerializeImplicitWatch(dependency)
-              : rematerializeManagedWatch(dependency);
+      FailureOr<Value> watch = failure();
+      if (!managed || selectsSameObject(managed.getInput(), /*header=*/nullptr,
+                                        &activationLocals))
+        watch = rematerializeImplicitWatch(dependency);
       // An unknown index can still leave a known set of objects.
       if (failed(watch) && managed &&
           selectsSameObject(managed.getInput(), /*header=*/nullptr,
@@ -2854,8 +2852,7 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
         continue;
       if (failed(watch))
         return emitError(location)
-                   << "implicit event dependency cannot be materialized at "
-                      "its wait",
+                   << "@* cannot determine which objects to watch",
                failure();
       // Two reads of one dynamic array each watch it: wait on it once.
       if (llvm::none_of(waited, [&](Value earlier) {
@@ -2870,8 +2867,7 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
       for (sim::SimManagedWatchOp watch : selectable)
         if (failed(reportSelectableWatches(watch, activationLocals)))
           return emitError(location)
-                     << "implicit event dependency cannot be materialized at "
-                        "its wait",
+                     << "@* cannot determine which objects to watch",
                  failure();
     }
     if (!selectable.empty() || !observers.empty()) {

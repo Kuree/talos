@@ -26505,6 +26505,48 @@ talos_rt_status preponedObserverEvaluator(talos_rt_context *context,
   return TALOS_RT_OK;
 }
 
+TEST(RuntimeInternals, OnlyDynamicReadsAllowAnAbsentSignalDependency) {
+  const talos_rt_observer_capture_abi_v1 capture{
+      TALOS_RT_OBSERVER_CAPTURE_STORAGE, 1};
+  talos_rt_observer_descriptor_v1 observer{
+      covergroupClockEventPrimaryObserverID,
+      &capture,
+      1,
+      1,
+      TALOS_RT_OBSERVER_FOUR_STATE,
+      TALOS_RT_OBSERVER_NO_BYTECODE,
+      covergroupClockEventPrimaryEvaluator,
+      0};
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.observers = &observer;
+  execution.observer_count = 1;
+  auto plan = makeCovergroupClockEventPlan(
+      {0, 1}, {UINT64_MAX, UINT64_MAX},
+      {TALOS_RT_WAIT_EDGE_CHANGE, TALOS_RT_WAIT_EDGE_CHANGE});
+  auto *wait =
+      reinterpret_cast<talos_rt_computed_wait_record_v1 *>(plan.data());
+  auto *bindings = reinterpret_cast<talos_rt_computed_observer_v1 *>(
+      reinterpret_cast<uint8_t *>(wait) + wait->observers_offset);
+  auto *dependency = reinterpret_cast<talos_rt_computed_dependency_v1 *>(
+      reinterpret_cast<uint8_t *>(wait) + wait->dependencies_offset);
+  auto valid = [&] {
+    return talos_rt_validate_computed_wait_record(
+        &execution, wait, plan.size() * sizeof(uint64_t));
+  };
+  ASSERT_TRUE(valid());
+  dependency->stable_id = UINT64_MAX;
+  EXPECT_FALSE(valid());
+  dependency[1] = {0, TALOS_RT_OBSERVER_DEPENDENCY_MANAGED, 1};
+  EXPECT_FALSE(valid());
+  bindings[0].dependency_count = 2;
+  bindings[1].dependency_begin = 2;
+  bindings[1].dependency_count = 0;
+  EXPECT_TRUE(valid());
+  dependency->stable_id = TALOS_RT_STABLE_HANDLE_STATIC_TAG;
+  EXPECT_FALSE(valid());
+}
+
 TEST(RuntimeInternals, ComputedWaitAcceptsDynamicEventCapture) {
   constexpr uint64_t observerID = 98;
   const talos_rt_observer_capture_abi_v1 captureABI{

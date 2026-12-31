@@ -457,12 +457,38 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
       sim::has<sim::metadata::RandomNestedStateField>(op))
     return lowerNestedObjectValue(op, /*lvalue=*/false);
   const bool reportingCall = reportsCalleeReads(op);
-  if (auto written = sim::get<sim::metadata::CalleeWrittenCaptures>(op))
-    for (Attribute path : written)
-      for (const llvm::StringMap<Value> *captures : {&values, &lvalues})
-        if (Value capture = captures->lookup(cast<StringAttr>(path).getValue()))
-          calleeWrittenVariables.insert(capture);
   auto retainCallSite = [&](auto lowered) {
+    if (observesImplicitSensitivity())
+      if (auto written = sim::get<sim::metadata::CalleeWrittenCaptures>(op))
+        callWrites[lowered.getOperation()] = {
+            written,
+            sim::has<sim::metadata::CalleeVirtualInterfacePartWrites>(op) ||
+                sim::has<sim::metadata::CalleeVirtualInterfaceWholeWrites>(
+                    op) ||
+                sim::has<sim::metadata::CalleeVirtualInterfaceMethodWrites>(
+                    op)};
+    if constexpr (std::is_same_v<decltype(lowered), sim::SimCallOp> ||
+                  std::is_same_v<decltype(lowered), sim::SimTaskCallOp>) {
+      if (observesImplicitEvent()) {
+        const UnitLoweringInputs::Callable *callee =
+            snapshot.getCallable(lowered.getCalleeAttr());
+        if (callee && callee->handleSources &&
+            callWrites.contains(lowered.getOperation())) {
+          // Check a source at the call, so a preceding assignment to the
+          // source contributes its candidates too. The wait keeps the
+          // selected objects without invoking the subroutine (9.4.2.2).
+          OpBuilder before(lowered);
+          for (auto binding :
+               callee->handleSources.getAsRange<sim::DescriptorBindingAttr>()) {
+            Value ref = getVirtualInterfaceHandle(
+                binding.getDescriptor(), binding.getType(), op.getLoc());
+            Value value = sim::SimRefLoadOp::create(
+                before, op.getLoc(), getReferenceElementType(ref), ref);
+            callWrites[lowered.getOperation()].handleSources.push_back(value);
+          }
+        }
+      }
+    }
     if (auto site = sim::get<sim::metadata::VpiCallSite>(op))
       sim::set<sim::metadata::VpiCallSite>(lowered, site);
     if (reportingCall &&

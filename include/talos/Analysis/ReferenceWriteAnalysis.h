@@ -15,6 +15,10 @@ namespace talos::analysis {
 /// Whether a value of `type` can name storage, a net or a driver.
 bool isReferenceType(mlir::Type type);
 
+/// Whether the operation can write through this operand according to its
+/// memory effects. This does not follow aliases or enter callees.
+bool mayWriteThrough(mlir::OpOperand &use);
+
 /// Answers whether anything may be written through a reference. It follows
 /// the reference into subelements, conversions, block arguments and the
 /// formals of the subroutines, processes and observers that receive it. An
