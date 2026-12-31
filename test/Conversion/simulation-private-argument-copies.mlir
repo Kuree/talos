@@ -740,3 +740,58 @@ module {
     }
   }
 }
+
+// -----
+
+// An unused captured descriptor parameter propagated onto an intermediate
+// evaluator does not block privatizing a callee's static return variable.
+
+module {
+  simulation.design @unused_captured_descriptor {
+    simulation.scope.decl 0
+    simulation.storage.decl 0 in 0 : i32 static hierarchy "top.latency.latency" {simulation.subroutine_storage}
+    simulation.net.decl 0 in 0 : !simulation.logic<1> design hierarchy "top.y"
+    simulation.code_unit.decl 1 in 0 function hierarchy "top.latency"
+    simulation.code_unit.decl 2 in 0 observer hierarchy "top.y.$delay"
+    simulation.code_unit.decl 3 in 0 observer hierarchy "top.y.$delay_evaluator"
+    simulation.code_unit.decl 4 in 0 root_initializer hierarchy "$root"
+    // CHECK-LABEL: simulation.func private @latency.__private(
+    // CHECK-SAME: %[[LPRIV:[^ :]+]]: !simulation.ref<i32>
+    // CHECK-NOT: simulation.context.storage
+    // CHECK: simulation.ref.store %{{.+}} to %[[LPRIV]]
+    simulation.func private @latency(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i32 {simulation.capture_kind = 1 : i32}) -> i32
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}>
+        attributes {simulation.static_arguments = array<i64: 0>} {
+      %ret = simulation.context.storage %ctx[0] : !simulation.ref<i32>
+      simulation.ref.store %x to %ret : i32, !simulation.ref<i32>
+      %v = simulation.ref.load %ret : !simulation.ref<i32> -> i32
+      simulation.return %v : i32
+    }
+    // CHECK-LABEL: simulation.func private @delay_eval.__private(
+    // CHECK: simulation.call @latency.__private(
+    simulation.func private @delay_eval(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %unused: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) -> i192
+        <{code_unit_id = 2 : i64, entry_kind = 14 : i32}> {
+      %c2 = arith.constant 2 : i32
+      %v = simulation.call @latency(%ctx, %c2) : (!simulation.context, i32) -> i32
+      %t = arith.extui %v : i32 to i192
+      simulation.return %t : i192
+    }
+    // CHECK-LABEL: simulation.func private @delay_binding(
+    // CHECK: %[[ORIG:.+]] = simulation.context.storage %{{.+}}[0]
+    // CHECK: %[[INIT:.+]] = simulation.ref.load %[[ORIG]]
+    // CHECK: %[[ALLOC:.+]] = simulation.ref.alloc %[[INIT]]
+    // CHECK: simulation.call @delay_eval.__private(%{{.+}}, %[[ALLOC]], %[[ALLOC]])
+    simulation.func private @delay_binding(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i192
+        <{code_unit_id = 3 : i64, entry_kind = 14 : i32}> {
+      %ret = simulation.context.storage %ctx[0] : !simulation.ref<i32>
+      %v = simulation.call @delay_eval(%ctx, %ret) : (!simulation.context, !simulation.ref<i32>) -> i192
+      simulation.return %v : i192
+    }
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
+        <{code_unit_id = 4 : i64, entry_kind = 0 : i32}> {
+      %net = simulation.context.net %ctx[0] : !simulation.net<!simulation.logic<1>>
+      simulation.net.attach_delay_evaluator %ctx, %net using @delay_binding id 3 : !simulation.net<!simulation.logic<1>>
+      simulation.return
+    }
+  }
+}

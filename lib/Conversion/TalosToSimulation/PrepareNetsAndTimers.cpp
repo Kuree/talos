@@ -1257,8 +1257,18 @@ void DesignPreparation::materializeNetsAndTimers() {
             << getDebugName(variable) << "'";
         return abort();
       }
+      if (Operation *function =
+              preparedCaptures.publishingSubroutines.lookup(unit.source)) {
+        StringRef name = getDebugName(function);
+        emitError(getSemanticLocation(unit.source))
+            << "function '"
+            << (name.empty() ? getDisplayHierarchyName(function) : name)
+            << "' can't be called in the delay of a net because it changes a "
+               "variable";
+        return abort();
+      }
       emitError(getSemanticLocation(unit.source))
-          << "a net delay evaluator must be read-only during net resolution";
+          << "the delay of a net can't change a variable";
       return abort();
     }
     Location location = getSemanticLocation(owner);

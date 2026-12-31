@@ -263,6 +263,7 @@ void registerTalosSimPreparePipeline() {
          const TalosSimPreparePipelineOptions &options) {
         TalosSimPrepareInventoryPassOptions inventory;
         inventory.pruneUnusedCoverage = options.pruneUnusedCoverage;
+        inventory.preserveVPIMethodBindings = options.preserveVPIMethodBindings;
         TalosSimPrepareDesignPassOptions design;
         design.optimizePartialOutputs = options.optimizePartialOutputs;
         design.optimizeInputNets = options.optimizeInputNets;

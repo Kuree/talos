@@ -813,6 +813,8 @@ class TalosSimPrivateArgumentCopiesPass final
           summary.ownStaticArgs.insert(static_cast<uint64_t>(id));
       for (unsigned index = 0; index < function.getNumArguments(); ++index) {
         if (auto id = sim::getCapturedDescriptor(function, index)) {
+          if (!function.isExternal() && function.getArgument(index).use_empty())
+            continue;
           summary.capturedDescriptors.insert(*id);
           if (!function.isExternal()) {
             Value arg = function.getArgument(index);

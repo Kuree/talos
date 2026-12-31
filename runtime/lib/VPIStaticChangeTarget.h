@@ -20,9 +20,11 @@ struct VPIStaticChangeTarget {
   bool fourState = false;
   bool isSigned = false;
   bool isNet = false;
-  // The only field set on failure: the object is an argument or return
-  // variable whose changes cannot be seen.
+  // The only fields set on failure: the object is an argument or return
+  // variable whose changes cannot be seen, or is written by an exported DPI
+  // function that cannot publish value-change callbacks.
   bool unstoredVariable = false;
+  bool exportWritten = false;
 };
 
 // Private fast binding query on the VPI owner thread. It does not register

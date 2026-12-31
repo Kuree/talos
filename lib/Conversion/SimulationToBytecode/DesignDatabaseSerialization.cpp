@@ -256,9 +256,12 @@ SmallVector<uint8_t> serializeDesignDatabase(
     sim::SimDesignOp design, uint32_t profile, bool includeStatements,
     const llvm::DenseMap<uint64_t, uint64_t> &storageOffsets,
     const llvm::DenseMap<uint64_t, uint64_t> &netOffsets,
-    const llvm::DenseMap<uint64_t, uint64_t> &driverOffsets) {
+    const llvm::DenseMap<uint64_t, uint64_t> &driverOffsets,
+    const llvm::DenseSet<uint64_t> &exportWrittenStorage,
+    const llvm::DenseSet<uint64_t> &exportWrittenNets) {
   return DesignDatabaseSerializer(design, profile, includeStatements,
-                                  storageOffsets, netOffsets, driverOffsets)
+                                  storageOffsets, netOffsets, driverOffsets,
+                                  exportWrittenStorage, exportWrittenNets)
       .run();
 }
 

@@ -4,6 +4,7 @@
 #ifndef TALOS_ANALYSIS_DPIEFFECTANALYSIS_H
 #define TALOS_ANALYSIS_DPIEFFECTANALYSIS_H
 
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include <cstdint>
 
@@ -62,6 +63,15 @@ public:
   /// writes to variables of subroutines that no process waits for.
   /// Such an export needs no writer of its own for VPI subscriptions.
   static bool exportsAreReadOnly(sim::SimDesignOp design);
+
+  /// Collects the storage and net descriptors written by reachable exports
+  /// whose changes cannot be published to VPI value-change callbacks. Returns
+  /// false if any reachable export has unbounded writes, suspends, calls
+  /// foreign code or class methods, or mutates non-local heap state.
+  static bool
+  getExportUnwatchableWrites(sim::SimDesignOp design,
+                             llvm::DenseSet<uint64_t> &storageIds,
+                             llvm::DenseSet<uint64_t> &netIds);
 
   /// Record export transparency on `design`, and the variables of
   /// subroutines that a process waits for, from its current summaries.

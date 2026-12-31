@@ -178,14 +178,26 @@ uint64_t parentOffset(const uint8_t *record) { return read64(record + 16); }
 
 uint64_t nameOffset(const uint8_t *record) { return read64(record + 40); }
 
+bool isSyntheticRoot(std::string_view name) {
+  return name == "$root" || name == "\\$root ";
+}
+
 // Records store the full hierarchical path; VCD declares the leaf name inside
 // its enclosing `$scope`. Splitting on the last dot is wrong -- an escaped
-// identifier may contain one -- so the leaf is taken as the suffix past the
-// enclosing scope's own full name.
+// identifier may contain one, and direct children of the synthetic `$root`
+// (such as package function variables `p::f.x`) carry their package and
+// subroutine in the name (IEEE 1800-2023 21.7.2.3).
 std::string_view leafName(std::string_view path, std::string_view parent) {
   if (!parent.empty() && path.size() > parent.size() + 1 &&
       path.compare(0, parent.size(), parent) == 0 && path[parent.size()] == '.')
     return path.substr(parent.size() + 1);
+  if (isSyntheticRoot(parent)) {
+    if (path.size() > 6 && path.compare(0, 6, "$root.") == 0)
+      return path.substr(6);
+    if (path.size() > 8 && path.compare(0, 8, "\\$root .") == 0)
+      return path.substr(8);
+    return path;
+  }
   size_t dot = path.rfind('.');
   return dot == std::string_view::npos ? path : path.substr(dot + 1);
 }
@@ -1355,7 +1367,7 @@ struct PlanBuilder {
         rootKind != TALOS_RT_DESIGN_RECORD_SCOPE ||
         !getString(database, nameOffset(rootRecord), rootName))
       return;
-    if (rootName != "$root" && rootName != "\\$root ") {
+    if (!isSyntheticRoot(rootName)) {
       emitScope(database.root, {});
       return;
     }
@@ -3334,7 +3346,7 @@ talos_rt_status buildEVCDPlan(talos_rt_context *context, EVCDSession &state) {
       rootKind != TALOS_RT_DESIGN_RECORD_SCOPE ||
       !getString(database, nameOffset(rootRecord), rootName))
     return TALOS_RT_INVALID_DESIGN;
-  if (rootName != "$root" && rootName != "\\$root ") {
+  if (!isSyntheticRoot(rootName)) {
     talos_rt_status status = emitScope(database.root, {});
     if (status != TALOS_RT_OK)
       return status;

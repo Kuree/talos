@@ -1787,8 +1787,12 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       // names remain unchanged; only private executable lookup uses this key.
       bool automaticLocal =
           referencedSymbol && isAutomaticLocalSymbol(referencedSymbol);
+      bool ownReturnVariable =
+          referencedSymbol && isStaticReturnVariable(referencedSymbol) &&
+          referencedSymbol->getParentOp() == unit.source;
       if (!isa<semantic::SVVariableDeclStatementOp>(nested) &&
-          isWrittenReferenceUse(nested) && !automaticLocal)
+          isWrittenReferenceUse(nested) && !automaticLocal &&
+          !ownReturnVariable)
         result.mayPublishSchedulerState.insert(unit.source);
       std::string localPath;
       if (auto qualified =
@@ -2249,6 +2253,9 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
   llvm::DenseMap<Operation *, SmallVector<Operation *>> returnedValues;
   // The return variables of the static functions whose body does not name it.
   llvm::StringMap<Operation *> unusedReturnVariables;
+  // The return variables of the static functions whose body names it and that
+  // assign it, either by name or through a return statement with a value.
+  llvm::StringMap<Operation *> usedReturnVariables;
   for (const PreparedUnit &unit : analysisUnits.units) {
     auto function = dyn_cast<semantic::SVSubroutineSymbolOp>(unit.source);
     if (!function || function.getIsDpiImport().value_or(false))
@@ -2265,9 +2272,11 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
           return capture.first == path;
         })) {
       unusedReturnVariables[path] = *variable;
-    } else if (!values.empty()) {
-      recordReturnWrite(function, path);
-      result.mayPublishSchedulerState.insert(function);
+    } else {
+      if (!values.empty())
+        recordReturnWrite(function, path);
+      if (!values.empty() || writtenDescriptors[function].contains(path))
+        usedReturnVariables[path] = *variable;
     }
     returnedValues.try_emplace(function, std::move(values));
   }
@@ -2387,9 +2396,11 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
                      subroutine.getIsDpiContext().value_or(false)
                : !target && candidates.empty() && !call.getIsSystemCall() &&
                      !call.getIsBuiltinMethod());
-      if (foreign && caller == unit.source)
+      if (foreign && caller == unit.source) {
         result.mayRunForeignCode.insert(caller);
-      else if (foreign)
+        if (subroutine)
+          result.publishingSubroutines.try_emplace(caller, subroutine);
+      } else if (foreign)
         sampledForeignCall = call;
       auto findHook = [&](sim::RandomizeHookAttr hook) -> Operation * {
         return hook
@@ -3092,21 +3103,26 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
     }
   }
 
-  // The other static functions need their return variable only if other code
-  // names it, or if a call can end without a value and so return the one that
-  // an earlier call left (IEEE 1800-2023 13.4.1, 13.4.2).
-  if (!unusedReturnVariables.empty()) {
+  // Static functions whose body does not name their return variable need it
+  // only if other code names it, or if a call can end without a value and so
+  // return the one that an earlier call left (IEEE 1800-2023 13.4.1, 13.4.2).
+  // A return variable that only the function itself names is not a write that
+  // other processes observe.
+  if (!unusedReturnVariables.empty() || !usedReturnVariables.empty()) {
     llvm::DenseSet<Operation *> named;
-    auto addNamed = [&](StringRef path) {
+    auto addNamed = [&](Operation *owner, StringRef path) {
       if (Operation *variable = unusedReturnVariables.lookup(path))
+        named.insert(variable);
+      if (Operation *variable = usedReturnVariables.lookup(path);
+          variable && variable->getParentOp() != owner)
         named.insert(variable);
     };
     for (const auto &entry : result.descriptors)
       for (const auto &capture : entry.second)
-        addNamed(capture.first);
+        addNamed(entry.first, capture.first);
     for (const auto &entry : result.readDescriptors)
       for (const auto &path : entry.second)
-        addNamed(path.getKey());
+        addNamed(entry.first, path.getKey());
     for (const PreparedUnit &unit : analysisUnits.units) {
       auto values = returnedValues.find(unit.source);
       if (values == returnedValues.end())
@@ -3115,6 +3131,13 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       Operation *variable = *llvm::find_if(children, isStaticReturnVariable);
       StringRef path = getHierarchyName(variable);
       bool observed = named.contains(variable);
+      if (usedReturnVariables.contains(path)) {
+        if (observed) {
+          result.mayPublishSchedulerState.insert(unit.source);
+          result.observedVariables.try_emplace(unit.source, variable);
+        }
+        continue;
+      }
       auto descriptor = descriptors.find(path);
       if (!unusedReturnVariables.contains(path) ||
           descriptor == descriptors.end() ||
@@ -3131,6 +3154,12 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       }
     }
   }
+
+  for (const PreparedUnit &unit : analysisUnits.units)
+    if (isa<semantic::SVSubroutineSymbolOp>(unit.source) &&
+        (result.mayPublishSchedulerState.contains(unit.source) ||
+         result.mayRunForeignCode.contains(unit.source)))
+      result.publishingSubroutines.try_emplace(unit.source, unit.source);
 
   for (const PreparedUnit &unit : analysisUnits.units)
     if (unit.entryKind == sim::EntryKind::Function ||
@@ -3457,6 +3486,8 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
         changed = true;
       if (Operation *variable = result.observedVariables.lookup(source))
         result.observedVariables.try_emplace(destination, variable);
+      if (Operation *subroutine = result.publishingSubroutines.lookup(source))
+        result.publishingSubroutines.try_emplace(destination, subroutine);
       if (result.mayRunForeignCode.contains(source) &&
           result.mayRunForeignCode.insert(destination).second)
         changed = true;

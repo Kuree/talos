@@ -6,12 +6,12 @@
 // reaches the pass that has it.
 
 // DEFAULT: builtin.module(
-// DEFAULT-NEXT: talos-sim-prepare-inventory{prune-unused-coverage=true},
+// DEFAULT-NEXT: talos-sim-prepare-inventory{preserve-vpi-method-bindings=true prune-unused-coverage=true},
 // DEFAULT-NEXT: talos-sim-prepare-design{enable-vpi-timing-writes=false optimize-input-nets=false optimize-partial-outputs=true preserve-vpi-box-bindings=true preserve-vpi-frames=false preserve-vpi-method-bindings=true}
 // DEFAULT-NEXT: )
 
 // SET: builtin.module(
-// SET-NEXT: talos-sim-prepare-inventory{prune-unused-coverage=false},
+// SET-NEXT: talos-sim-prepare-inventory{preserve-vpi-method-bindings=false prune-unused-coverage=false},
 // SET-NEXT: talos-sim-prepare-design{enable-vpi-timing-writes=true optimize-input-nets=true optimize-partial-outputs=false preserve-vpi-box-bindings=false preserve-vpi-frames=true preserve-vpi-method-bindings=false}
 // SET-NEXT: )
 module {

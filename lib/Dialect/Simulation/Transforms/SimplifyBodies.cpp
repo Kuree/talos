@@ -5,6 +5,7 @@
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/Dominance.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/Threading.h"
@@ -31,6 +32,7 @@
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/Transforms/Passes.h"
 #include "talos/Transforms/GreedyRewrite.h"
+#include "llvm/ADT/StringSet.h"
 
 using namespace mlir;
 namespace talos {
@@ -313,31 +315,140 @@ DenseSet<Operation *> getClearTerminationEntries(
   }
   return clearEntries;
 }
-/// Whether the design writes a value change dump, which reads settled canonical
-/// state with no load in the IR.
-bool dumpsState(sim::SimDesignOp design) {
-  return design
-      .walk([](Operation *op) {
-        return isa<sim::SimDumpVarsOp, sim::SimDumpAllOp, sim::SimDumpControlOp,
-                   sim::SimDumpFlushOp, sim::SimDumpPortsOp,
-                   sim::SimDumpPortsControlOp>(op)
-                   ? WalkResult::interrupt()
-                   : WalkResult::advance();
-      })
-      .wasInterrupted();
+/// Collect the storage descriptors that any waveform dump in `design` can
+/// observe (IEEE 1800-2023 21.7.1.2). Returns true if every storage descriptor
+/// must be kept (for example, `$dumpvars` without arguments or a non-constant
+/// target).
+bool collectDumpedStorage(sim::SimDesignOp design, DenseSet<uint64_t> &dumped,
+                          bool includePorts) {
+  SmallVector<sim::SimDumpVarsOp> dumpVars;
+  bool hasDumpPorts = false;
+  design.walk([&](Operation *op) {
+    if (auto vars = dyn_cast<sim::SimDumpVarsOp>(op))
+      dumpVars.push_back(vars);
+    else if (isa<sim::SimDumpPortsOp, sim::SimDumpPortsControlOp>(op))
+      hasDumpPorts = true;
+  });
+  if (includePorts && hasDumpPorts) {
+    bool anyPort = false;
+    for (auto port : design.getOps<sim::SimPortDeclOp>()) {
+      anyPort = true;
+      if (!port.getSourceIsNet())
+        dumped.insert(port.getSourceId());
+    }
+    if (!anyPort)
+      return true;
+  }
+  if (dumpVars.empty())
+    return false;
+
+  sim::DisplayPathResolver displayPaths(design);
+  llvm::SmallString<128> displayStorage;
+  DenseMap<uint64_t, SmallVector<uint64_t>> childScopes;
+  llvm::StringMap<uint64_t> scopeByName;
+  auto registerScopeName = [&](StringRef name, uint64_t id) {
+    if (name.empty())
+      return;
+    scopeByName.try_emplace(name, id);
+    StringRef stripped = name;
+    if (stripped.consume_front("$root.") && !stripped.empty())
+      scopeByName.try_emplace(stripped, id);
+  };
+  for (auto scope : design.getOps<sim::SimScopeDeclOp>()) {
+    uint64_t id = scope.getId();
+    if (auto parent = scope.getParent())
+      childScopes[*parent].push_back(id);
+    else {
+      scopeByName.try_emplace("$root", id);
+      scopeByName.try_emplace("\\$root ", id);
+    }
+    if (auto name = scope.getHierarchicalName()) {
+      registerScopeName(*name, id);
+      StringRef display = displayPaths.resolve(*name, displayStorage);
+      if (display != *name)
+        registerScopeName(display, id);
+    }
+  }
+
+  DenseSet<uint64_t> dumpedScopes;
+  llvm::StringSet<> wantedPaths;
+  for (sim::SimDumpVarsOp dump : dumpVars) {
+    auto constantPath =
+        dump.getScope().getDefiningOp<sim::SimBytesConstantOp>();
+    if (!constantPath || constantPath.getValue().empty())
+      return true;
+    StringRef wanted = constantPath.getValue();
+    wanted.consume_front("$root.");
+    if (wanted.empty())
+      return true;
+    auto scopeIt = scopeByName.find(wanted);
+    if (scopeIt != scopeByName.end()) {
+      APInt levelsValue;
+      int64_t maxDepth = 0;
+      if (matchPattern(dump.getLevels(), m_ConstantInt(&levelsValue)) &&
+          levelsValue.isStrictlyPositive() && levelsValue.getActiveBits() <= 63)
+        maxDepth = levelsValue.getSExtValue();
+      SmallVector<std::pair<uint64_t, int64_t>> worklist{{scopeIt->second, 1}};
+      while (!worklist.empty()) {
+        auto [scopeId, depth] = worklist.pop_back_val();
+        dumpedScopes.insert(scopeId);
+        if (maxDepth == 0 || depth < maxDepth)
+          for (uint64_t child : childScopes.lookup(scopeId))
+            worklist.emplace_back(child, depth + 1);
+      }
+    } else {
+      wantedPaths.insert(wanted);
+    }
+  }
+
+  auto matchesWanted = [&](StringRef path) {
+    if (wantedPaths.contains(path))
+      return true;
+    for (const auto &entry : wantedPaths) {
+      StringRef wanted = entry.getKey();
+      if (path.size() > wanted.size() && path.starts_with(wanted) &&
+          (path[wanted.size()] == '.' ||
+           path.substr(wanted.size()).starts_with("::")))
+        return true;
+    }
+    return false;
+  };
+  for (auto storage : design.getOps<sim::SimStorageDeclOp>()) {
+    if (dumpedScopes.contains(storage.getScopeId())) {
+      dumped.insert(storage.getId());
+      continue;
+    }
+    if (wantedPaths.empty())
+      continue;
+    if (auto name = storage.getHierarchicalName()) {
+      if (matchesWanted(*name)) {
+        dumped.insert(storage.getId());
+        continue;
+      }
+      StringRef display = displayPaths.resolve(*name, displayStorage);
+      if (display != *name && matchesWanted(display))
+        dumped.insert(storage.getId());
+    }
+  }
+  return false;
 }
 /// Remove the stores to variables of subroutines that nothing reads, and mark
-/// these variables. A dump shows the variables (IEEE 1800-2023 21.7.1.2).
+/// these variables. A dump shows the variables it can reach (IEEE 1800-2023
+/// 21.7.1.2).
 void removeDeadPrivateStores(sim::SimDesignOp design, bool vpiReadable) {
+  DenseSet<uint64_t> dumped;
+  if (collectDumpedStorage(design, dumped, /*includePorts=*/false))
+    return;
   DenseSet<uint64_t> candidates;
   // A VPI application can observe the current value of a retained variable
   // even if no HDL instruction reads it (IEEE 1800-2023 37.3.5 and 38.15).
   for (auto storage : design.getOps<sim::SimStorageDeclOp>())
     if (sim::has<sim::metadata::SubroutineStorage>(storage) &&
+        !dumped.contains(storage.getId()) &&
         !(vpiReadable && storage.getVpiTypeAttr()) &&
         isa<IntegerType, sim::LogicType>(storage.getType()))
       candidates.insert(storage.getId());
-  if (candidates.empty() || dumpsState(design))
+  if (candidates.empty())
     return;
   SmallVector<std::pair<sim::SimRefStoreOp, uint64_t>> stores;
   bool foreign = false;
@@ -403,8 +514,8 @@ static bool holdsManagedHandle(Type type) {
       .wasInterrupted();
 }
 void promotePrivateReductions(sim::SimDesignOp design) {
-  // No root is write-only or private when a dump exists.
-  if (dumpsState(design))
+  DenseSet<uint64_t> dumped;
+  if (collectDumpedStorage(design, dumped, /*includePorts=*/true))
     return;
   analysis::PrivateStorageAnalysis storage(design);
   // Immutable access inventories and dense must-definition facts precede all
@@ -418,6 +529,8 @@ void promotePrivateReductions(sim::SimDesignOp design) {
       design.walk([](sim::SimWeakCreateOp) { return WalkResult::interrupt(); })
           .wasInterrupted();
   for (const auto &[id, access] : storage.getRoots()) {
+    if (dumped.contains(id))
+      continue;
     // The closed access inventory also proves source-authored write-only
     // state dead when VPI/foreign observation is excluded. Keep declarations
     // and identities, but let canonicalization remove the unused producers.

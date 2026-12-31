@@ -454,6 +454,93 @@ bool DPIEffectAnalysis::exportsAreReadOnly(sim::SimDesignOp design) {
   return checkExportClosures(design, /*allowReads=*/true);
 }
 
+bool DPIEffectAnalysis::getExportUnwatchableWrites(
+    sim::SimDesignOp design, llvm::DenseSet<uint64_t> &storageIds,
+    llvm::DenseSet<uint64_t> &netIds) {
+  storageIds.clear();
+  netIds.clear();
+  if (auto recorded = dpi::get<dpi::TransparentExports>(design);
+      recorded && recorded.getValue())
+    return true;
+  auto pending = getReachableExports(design);
+  if (pending.empty())
+    return true;
+  SymbolTable symbols(design);
+  llvm::DenseSet<Operation *> exportClosure;
+  while (!pending.empty()) {
+    sim::SimFuncOp function = pending.pop_back_val();
+    if (!exportClosure.insert(function).second)
+      continue;
+    if (function.isExternal())
+      return false;
+    bool resolved = true;
+    function.walk([&](sim::SimCallOp call) {
+      if (!resolved)
+        return;
+      if (auto callee = symbols.lookup<sim::SimFuncOp>(call.getCallee()))
+        pending.push_back(callee);
+      else
+        resolved = false;
+    });
+    if (!resolved)
+      return false;
+  }
+
+  llvm::DenseSet<uint64_t> unawaitedStorage =
+      collectUnawaitedSubroutineStorage(design);
+  for (Operation *op : exportClosure) {
+    auto function = cast<sim::SimFuncOp>(op);
+    ArrayAttr summary = function.getEffectSummaryAttr();
+    if (!summary) {
+      if (!hasAllowedTargets(function, /*allowReads=*/true, unawaitedStorage))
+        return false;
+    } else {
+      for (Attribute attribute : summary) {
+        auto effect = dyn_cast<schedule::ComputeEffectAttr>(attribute);
+        if (!effect)
+          return false;
+        using Kind = schedule::ComputeEffectKind;
+        using Resource = schedule::ComputeResourceKind;
+        using Target = schedule::ComputeTargetKind;
+        if (effect.getTarget() == Target::Local ||
+            effect.getTarget() == Target::Formal)
+          continue;
+        if (effect.getTarget() != Target::Descriptor)
+          return false;
+        if (effect.getEffect() == Kind::Read)
+          continue;
+        if (effect.getEffect() != Kind::Write &&
+            effect.getEffect() != Kind::Drive &&
+            effect.getEffect() != Kind::NBA)
+          return false;
+        if (effect.getResource() == Resource::Storage) {
+          if (effect.getEffect() == Kind::Write &&
+              unawaitedStorage.contains(effect.getDescriptor()))
+            continue;
+          storageIds.insert(effect.getDescriptor());
+        } else if (effect.getResource() == Resource::Net) {
+          netIds.insert(effect.getDescriptor());
+        } else {
+          return false;
+        }
+      }
+    }
+    bool bounded = true;
+    function.walk([&](Operation *operation) {
+      if (!bounded || operation == function.getOperation())
+        return;
+      if (isa<sim::SimTerminationRequestedOp, sim::SimGCSafepointOp>(operation))
+        return;
+      if (!isTransparentOperation(operation, /*allowReads=*/true,
+                                  unawaitedStorage))
+        bounded = false;
+    });
+    if (!bounded)
+      return false;
+  }
+  return true;
+}
+
 void DPIEffectAnalysis::record(sim::SimDesignOp design) {
   if (!getExports(design).empty())
     markAwaitedStorage(design);

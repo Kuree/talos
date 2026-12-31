@@ -995,6 +995,7 @@ static void buildTalosToSimulationPipelineImpl(
   // talos-sim-prepare: the inventory pass, then the design pass.
   TalosSimPrepareInventoryPassOptions inventoryOptions;
   inventoryOptions.pruneUnusedCoverage = earlySymbolDCE && vpiMode == "off";
+  inventoryOptions.preserveVPIMethodBindings = vpiMode != "off";
   manager.addPass(createTalosSimPrepareInventoryPass(inventoryOptions));
   TalosSimPrepareDesignPassOptions prepareOptions;
   // Rebuilding a local value for each part write can cost more than a store

@@ -260,8 +260,10 @@ checkConstructorConstAssignments(Operation *constructor,
 /// and runs it.
 class SemanticInventory {
 public:
-  SemanticInventory(ModuleOp module, bool pruneUnusedCoverage)
-      : module(module), pruneUnusedCoverage(pruneUnusedCoverage) {}
+  SemanticInventory(ModuleOp module, bool pruneUnusedCoverage,
+                    bool preserveVPIMethodBindings)
+      : module(module), pruneUnusedCoverage(pruneUnusedCoverage),
+        preserveVPIMethodBindings(preserveVPIMethodBindings) {}
   // Some members refer to other members.
   SemanticInventory(const SemanticInventory &) = delete;
   SemanticInventory &operator=(const SemanticInventory &) = delete;
@@ -289,6 +291,7 @@ private:
 
   ModuleOp module;
   const bool pruneUnusedCoverage;
+  const bool preserveVPIMethodBindings;
   bool passFailed = false;
   MLIRContext *context = module.getContext();
   /// The assertion declaration bodies, out of the module until run()'s end.
@@ -808,6 +811,114 @@ void SemanticInventory::run() {
   const llvm::StringMap<DescriptorInfo> noDescriptors;
   RepeatedValue repeated(validated.symbols, noDescriptors,
                          /*waitsForCallees=*/false);
+  bool observabilityScanned = false;
+  bool designHasDumpVars = false;
+  llvm::DenseSet<Operation *> externallyNamedStaticVariables;
+  llvm::DenseMap<Operation *, bool> observableStaticCache;
+  auto lookupSymbol = [&](SymbolRefAttr ref) -> Operation * {
+    return ref ? validated.symbols.lookup(ref.getLeafReference()) : nullptr;
+  };
+  auto isStaticSubroutineVariable = [](Operation *op) {
+    if (isStaticFormal(op) || isStaticReturnVariable(op))
+      return true;
+    auto variable = dyn_cast<semantic::SVVariableSymbolOp>(op);
+    return variable &&
+           variable.getLifetime() == semantic::SVVariableLifetime::Static;
+  };
+  auto ensureObservabilityScanned = [&]() {
+    if (observabilityScanned)
+      return;
+    observabilityScanned = true;
+    semanticRoot->walk([&](Operation *op) {
+      if (auto sysCall = dyn_cast<semantic::SVCallExpressionOp>(op);
+          sysCall && sysCall.getIsSystemCall()) {
+        if (sysCall.getCalleeName() == "$dumpvars")
+          designHasDumpVars = true;
+        return;
+      }
+      SymbolRefAttr ref;
+      if (auto named = dyn_cast<semantic::SVNamedValueExpressionOp>(op))
+        ref = named.getReferencedSymbolAttr();
+      else if (auto hier =
+                   dyn_cast<semantic::SVHierarchicalValueExpressionOp>(op))
+        ref = hier.getReferencedSymbolAttr();
+      else
+        return;
+      Operation *target = lookupSymbol(ref);
+      if (!target)
+        return;
+      auto owner = target->getParentOfType<semantic::SVSubroutineSymbolOp>();
+      if (!owner || !isStaticSubroutineVariable(target))
+        return;
+      bool sameOwner = false;
+      for (Operation *parent = op->getParentOp(); parent;
+           parent = parent->getParentOp()) {
+        if (auto block = dyn_cast<semantic::SVBlockStatementOp>(parent);
+            block &&
+            block.getBlockKind() != semantic::SVStatementBlockKind::Sequential)
+          break;
+        if (parent == owner) {
+          sameOwner = true;
+          break;
+        }
+        if (isa<semantic::SVSubroutineSymbolOp>(parent))
+          break;
+      }
+      if (!sameOwner)
+        externallyNamedStaticVariables.insert(target);
+    });
+  };
+  // Whether calling `call` (or a function it calls) writes a static argument,
+  // return variable or local that code outside the function can observe
+  // through a hierarchical name, a waveform dump, or VPI (IEEE 1800-2023
+  // 13.4.1, 13.4.2, 21.7.1.2, 37.41).
+  auto hasObservableStaticVariable = [&](semantic::SVCallExpressionOp call) {
+    ensureObservabilityScanned();
+    auto root = dyn_cast_or_null<semantic::SVSubroutineSymbolOp>(
+        lookupSymbol(call.getReferencedSymbolAttr()));
+    if (!root)
+      return false;
+    if (auto cached = observableStaticCache.find(root);
+        cached != observableStaticCache.end())
+      return cached->second;
+    bool observable = false;
+    llvm::SmallPtrSet<Operation *, 8> visited;
+    SmallVector<semantic::SVSubroutineSymbolOp, 8> worklist{root};
+    visited.insert(root);
+    while (!worklist.empty() && !observable) {
+      semantic::SVSubroutineSymbolOp callee = worklist.pop_back_val();
+      callee.walk([&](Operation *op) {
+        if (observable || op == callee)
+          return;
+        if (op->getParentOfType<semantic::SVSubroutineSymbolOp>() == callee &&
+            isStaticSubroutineVariable(op)) {
+          if (preserveVPIMethodBindings || designHasDumpVars ||
+              externallyNamedStaticVariables.contains(op)) {
+            observable = true;
+            return;
+          }
+        }
+        if (auto nested = dyn_cast<semantic::SVCallExpressionOp>(op);
+            nested && !nested.getIsSystemCall()) {
+          if (auto target = dyn_cast_or_null<semantic::SVSubroutineSymbolOp>(
+                  lookupSymbol(nested.getReferencedSymbolAttr())))
+            if (visited.insert(target).second)
+              worklist.push_back(target);
+        }
+      });
+    }
+    observableStaticCache[root] = observable;
+    return observable;
+  };
+  auto callsObservableFunction = [&](Operation *expression) {
+    return expression
+        ->walk([&](semantic::SVCallExpressionOp call) {
+          return !call.getIsSystemCall() && hasObservableStaticVariable(call)
+                     ? WalkResult::interrupt()
+                     : WalkResult::advance();
+        })
+        .wasInterrupted();
+  };
   // Freeze call-specific frontend facts while the whole elaborated inventory
   // is still available. This walk already visits every operation for
   // `$dumpports`, so repairing an affected expression chain below adds no
@@ -883,8 +994,9 @@ void SemanticInventory::run() {
             value && differsOnlyThroughCalls(operation))
           folded = value;
       if (folded) {
-        callFold =
-            isEvaluatedAtRunTime(operation) && !repeated.holds(operation);
+        callFold = isEvaluatedAtRunTime(operation) &&
+                   (!repeated.holds(operation) ||
+                    callsObservableFunction(operation));
         operation->setAttr(callFold ? elaboratedConstantAttrName
                                     : foldedConstantAttrName,
                            folded);
@@ -2463,8 +2575,8 @@ public:
   using Base::Base;
 
   void runOnOperation() override {
-    simlowering::SemanticInventory inventory(getOperation(),
-                                             pruneUnusedCoverage);
+    simlowering::SemanticInventory inventory(
+        getOperation(), pruneUnusedCoverage, preserveVPIMethodBindings);
     inventory.run();
     if (inventory.hasFailed())
       signalPassFailure();

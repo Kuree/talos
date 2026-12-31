@@ -12,6 +12,7 @@
 #include "talos/Runtime/StableHash.h"
 
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/MathExtras.h"
@@ -76,7 +77,9 @@ llvm::SmallVector<uint8_t> serializeDesignDatabase(
     sim::SimDesignOp design, uint32_t profile, bool includeStatements,
     const llvm::DenseMap<uint64_t, uint64_t> &storageOffsets,
     const llvm::DenseMap<uint64_t, uint64_t> &netOffsets,
-    const llvm::DenseMap<uint64_t, uint64_t> &driverOffsets);
+    const llvm::DenseMap<uint64_t, uint64_t> &driverOffsets,
+    const llvm::DenseSet<uint64_t> &exportWrittenStorage = {},
+    const llvm::DenseSet<uint64_t> &exportWrittenNets = {});
 
 } // namespace talos::bytecode
 

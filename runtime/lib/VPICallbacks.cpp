@@ -1218,6 +1218,17 @@ talos_rt_vpi_bind_static_change_target(talos_rt_context *context, void *object,
     out->unstoredVariable = true;
     return TALOS_RT_TIER_UNAVAILABLE;
   }
+  auto isExportWritten = [&](talos_rt_design_cursor_v1 cursor) {
+    talos_rt_design_info_v1 info{};
+    return talos_rt_cached_design_info(context, cursor, &info) == TALOS_RT_OK &&
+           (info.kind == TALOS_RT_DESIGN_RECORD_STORAGE ||
+            info.kind == TALOS_RT_DESIGN_RECORD_NET) &&
+           (info.capabilities & TALOS_RT_DESIGN_CAP_EXPORT_WRITTEN) != 0;
+  };
+  if (isExportWritten(source.cursor)) {
+    out->exportWritten = true;
+    return TALOS_RT_TIER_UNAVAILABLE;
+  }
   bool isNet = source.info.kind == TALOS_RT_DESIGN_RECORD_NET;
   if (staticSelect) {
     // A constant packed selection observes the backing value's span while
@@ -1230,6 +1241,10 @@ talos_rt_vpi_bind_static_change_target(talos_rt_context *context, void *object,
       return TALOS_RT_PERMISSION_DENIED;
     if (isUnstoredVariable(handle->owner, span.cursor)) {
       out->unstoredVariable = true;
+      return TALOS_RT_TIER_UNAVAILABLE;
+    }
+    if (isExportWritten(span.cursor)) {
+      out->exportWritten = true;
       return TALOS_RT_TIER_UNAVAILABLE;
     }
     backing = span.cursor;
@@ -1496,6 +1511,9 @@ vpiHandle registerValueChangeCallback(VPIState *state, p_cb_data data) {
         target.unstoredVariable
             ? "value change callbacks on an argument or return variable of "
               "this function or task are not supported"
+        : target.exportWritten
+            ? "value change callbacks on a variable written by an exported "
+              "function are not supported"
         : status == TALOS_RT_PERMISSION_DENIED
             ? "value change callbacks on automatic variables or protected "
               "code are not supported"

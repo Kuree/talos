@@ -1603,4 +1603,141 @@ TEST(VCDFormat, VectorDigitsMatchABitwiseReference) {
   EXPECT_GT(cases, 10000u);
 }
 
+TEST(VCD, SyntheticRootPreservesPackageFunctionNames) {
+  constexpr uint64_t scopeOffset = 176;
+  constexpr uint64_t objectOffset = scopeOffset + 64;
+  constexpr uint64_t pfxOffset = objectOffset;
+  constexpr uint64_t pgxOffset = objectOffset + 96;
+  constexpr uint64_t pffOffset = objectOffset + 192;
+  constexpr uint64_t qffOffset = objectOffset + 288;
+  constexpr uint64_t rootVarOffset = objectOffset + 384;
+  constexpr uint64_t typeOffset = objectOffset + 480;
+  constexpr uint64_t stringOffset = typeOffset + 80;
+
+  std::string strings;
+  auto addString = [&](const char *text) {
+    uint64_t off = stringOffset + strings.size();
+    strings.append(text);
+    strings.push_back('\0');
+    return off;
+  };
+  uint64_t rootName = addString("\\$root ");
+  uint64_t pfxName = addString("p::f.x");
+  uint64_t pgxName = addString("p::g.x");
+  uint64_t pffName = addString("p::f.f");
+  uint64_t qffName = addString("q::f.f");
+  uint64_t rootVarName = addString("$root.topvar");
+  uint64_t intTypeName = addString("int");
+
+  const uint64_t indexOffset = (stringOffset + strings.size() + 7) / 8 * 8;
+  struct Entry {
+    std::string name;
+    uint64_t nameOffset;
+    uint64_t record;
+  };
+  std::vector<Entry> index{
+      {"\\$root ", rootName, scopeOffset},
+      {"p::f.x", pfxName, pfxOffset},
+      {"p::g.x", pgxName, pgxOffset},
+      {"p::f.f", pffName, pffOffset},
+      {"q::f.f", qffName, qffOffset},
+      {"$root.topvar", rootVarName, rootVarOffset},
+  };
+  std::sort(index.begin(), index.end(),
+            [](const Entry &left, const Entry &right) {
+              uint64_t lh = nameHash(left.name);
+              uint64_t rh = nameHash(right.name);
+              return lh != rh ? lh < rh : left.name < right.name;
+            });
+
+  std::vector<uint8_t> bytes(static_cast<size_t>(indexOffset + index.size() * 24),
+                             0);
+  std::memcpy(bytes.data(), "OBDSGN1\0", 8);
+  put32(bytes, 8, TALOS_RT_VERSION);
+  put32(bytes, 16, TALOS_RT_DESIGN_PROFILE_READ);
+  put32(bytes, 20, TALOS_RT_DESIGN_DATABASE_HEADER_SIZE);
+  put64(bytes, 24, bytes.size());
+  put64(bytes, 40, scopeOffset);
+  put64(bytes, 48, scopeOffset);
+  put64(bytes, 56, 1);
+  put64(bytes, 64, objectOffset);
+  put64(bytes, 72, 5);
+  put64(bytes, 80, typeOffset);
+  put64(bytes, 88, 1);
+  put64(bytes, 96, stringOffset);
+  put64(bytes, 104, strings.size());
+  put64(bytes, 112, indexOffset);
+  put64(bytes, 120, index.size());
+  put64(bytes, 128, stringOffset);
+  put64(bytes, 144, stringOffset);
+  put64(bytes, 160, stringOffset);
+
+  put32(bytes, scopeOffset, TALOS_RT_DESIGN_RECORD_SCOPE);
+  put32(bytes, scopeOffset + 4, TALOS_RT_DESIGN_CAP_ITERATE);
+  put64(bytes, scopeOffset + 8, 1);
+  put64(bytes, scopeOffset + 24, pfxOffset);
+  put64(bytes, scopeOffset + 40, rootName);
+
+  auto addObject = [&](uint64_t off, uint64_t id, uint64_t next, uint64_t name,
+                       uint64_t bit) {
+    put32(bytes, off, designRecordKind(TALOS_RT_DESIGN_RECORD_STORAGE, vpiReg));
+    put32(bytes, off + 4, TALOS_RT_DESIGN_CAP_READ);
+    put64(bytes, off + 8, id);
+    put64(bytes, off + 16, scopeOffset);
+    put64(bytes, off + 24, next);
+    put64(bytes, off + 40, name);
+    put64(bytes, off + 48, typeOffset);
+    put64(bytes, off + 56, 8);
+    put64(bytes, off + 64, 7);
+    put64(bytes, off + 72, 0);
+    put64(bytes, off + 80, bit);
+  };
+  addObject(pfxOffset, 1, pgxOffset, pfxName, 0);
+  addObject(pgxOffset, 2, pffOffset, pgxName, 8);
+  addObject(pffOffset, 3, qffOffset, pffName, 16);
+  addObject(qffOffset, 4, rootVarOffset, qffName, 24);
+  addObject(rootVarOffset, 5, 0, rootVarName, 32);
+
+  put32(bytes, typeOffset, TALOS_RT_DESIGN_RECORD_TYPE);
+  put32(bytes, typeOffset + 4,
+        TALOS_RT_DESIGN_TYPE_SCALAR |
+            ((TALOS_RT_DESIGN_TYPE_SIGNED | TALOS_RT_DESIGN_TYPE_PACKED |
+              TALOS_RT_DESIGN_TYPE_SOURCE_INTEGER)
+             << 8));
+  put64(bytes, typeOffset + 8, 8);
+  put64(bytes, typeOffset + 16, 7);
+  put64(bytes, typeOffset + 72, intTypeName);
+
+  std::memcpy(bytes.data() + stringOffset, strings.data(), strings.size());
+  for (size_t i = 0; i != index.size(); ++i) {
+    put64(bytes, indexOffset + i * 24, nameHash(index[i].name));
+    put64(bytes, indexOffset + i * 24 + 8, index[i].nameOffset);
+    put64(bytes, indexOffset + i * 24 + 16, index[i].record);
+  }
+  put64(bytes, 32, imageChecksum(bytes));
+
+  Fixture fixture;
+  fixture.image.bytes = std::move(bytes);
+  fixture.execution.design_database = fixture.image.bytes.data();
+  fixture.execution.design_database_size = fixture.image.bytes.size();
+  fixture.execution.state_bit_count = 64;
+  ASSERT_EQ(fixture.create(), TALOS_RT_OK);
+  ASSERT_EQ(
+      talos_rt_v1_dump_open(
+          fixture.context,
+          reinterpret_cast<const uint8_t *>(fixture.path.data()),
+          fixture.path.size()),
+      TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_dump_vars(fixture.context, 0, nullptr, 0), TALOS_RT_OK);
+  fixture.advanceTo(1);
+  std::string vcd = fixture.read();
+  EXPECT_NE(vcd.find(" p::f.x [7:0] $end\n"), std::string::npos) << vcd;
+  EXPECT_NE(vcd.find(" p::g.x [7:0] $end\n"), std::string::npos) << vcd;
+  EXPECT_NE(vcd.find(" p::f.f [7:0] $end\n"), std::string::npos) << vcd;
+  EXPECT_NE(vcd.find(" q::f.f [7:0] $end\n"), std::string::npos) << vcd;
+  EXPECT_NE(vcd.find(" topvar [7:0] $end\n"), std::string::npos) << vcd;
+  EXPECT_EQ(vcd.find(" x [7:0] $end\n"), std::string::npos) << vcd;
+  EXPECT_EQ(vcd.find(" f [7:0] $end\n"), std::string::npos) << vcd;
+}
+
 } // namespace

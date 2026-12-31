@@ -935,6 +935,22 @@ LogicalResult DesignDatabaseSerializer::finalizeObjectTable() {
       object.caps &= ~(TALOS_RT_DESIGN_CAP_READ | TALOS_RT_DESIGN_CAP_WRITE);
       object.caps |= TALOS_RT_DESIGN_CAP_UNSTORED_VARIABLE;
     }
+  // Storage or net objects that a reachable DPI export writes without
+  // publishing value-change callbacks refuse cbValueChange individually so
+  // unrelated watches remain available (35.7, 38.36.1).
+  if (!exportWrittenStorage.empty() || !exportWrittenNets.empty())
+    for (Record &object : objects) {
+      if ((object.caps & TALOS_RT_DESIGN_CAP_READ) == 0)
+        continue;
+      if (auto storage =
+              dyn_cast_if_present<sim::SimStorageDeclOp>(object.identity);
+          storage && exportWrittenStorage.contains(storage.getId()))
+        object.caps |= TALOS_RT_DESIGN_CAP_EXPORT_WRITTEN;
+      else if (auto net =
+                   dyn_cast_if_present<sim::SimNetDeclOp>(object.identity);
+               net && exportWrittenNets.contains(net.getId()))
+        object.caps |= TALOS_RT_DESIGN_CAP_EXPORT_WRITTEN;
+    }
   // Records take the authored spelling of their compiler paths. A record
   // whose path has private components can share its display name with another
   // declaration; the name index (writeStringsIndexAndHeader) keeps that name

@@ -31,7 +31,9 @@ def TalosSimPrepareInventoryPass
   }];
   let options = [
     Option<"pruneUnusedCoverage", "prune-unused-coverage", "bool", "true",
-           "Delete unreferenced embedded covergroups and their handles">
+           "Delete unreferenced embedded covergroups and their handles">,
+    Option<"preserveVPIMethodBindings", "preserve-vpi-method-bindings", "bool", "true",
+           "Treat static subroutine variables as observable through VPI">
   ];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",

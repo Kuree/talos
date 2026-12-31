@@ -320,9 +320,11 @@ FailureOr<EncodedSimulationDesign> Encoder::encode() {
   // (38.34, build/lrm-2023.txt:73564). ReadableEvalState supplies that proof
   // for read-only images. A closed link without a VPI application has no
   // callback to fence at each source publication.
-  // A DPI export that only reads adds no writer. It still observes design
-  // state, so other optimizations must keep treating it as opaque. Bytecode
-  // already publishes at the source and only needs this proof with exports.
+  // A DPI export that only reads adds no writer. One whose writes are bounded
+  // to known descriptors marks those targets so callbacks are refused only on
+  // them while unrelated watches remain available (35.7, 38.36.1).
+  llvm::DenseSet<uint64_t> exportWrittenStorage;
+  llvm::DenseSet<uint64_t> exportWrittenNets;
   const bool publishingWriters =
       (!options.requireBytecode || dpi::has<dpi::HasExports>(module)) &&
       !hasClassBitstream &&
@@ -331,7 +333,8 @@ FailureOr<EncodedSimulationDesign> Encoder::encode() {
        (vpiProfile == TALOS_RT_DESIGN_PROFILE_READ &&
         (options.requireBytecode ||
          native::has<native::ReadableEvalState>(module)))) &&
-      analysis::DPIEffectAnalysis::exportsAreReadOnly(design);
+      analysis::DPIEffectAnalysis::getExportUnwatchableWrites(
+          design, exportWrittenStorage, exportWrittenNets);
   if (failed(planFunctions()))
     return failure();
   if (failed(planScheduleRanks()))
@@ -351,7 +354,11 @@ FailureOr<EncodedSimulationDesign> Encoder::encode() {
   if (waveformMetadata)
     databaseProfile |= kDatabaseProfileRead;
   if (databaseProfile != 0) {
-    result.designDatabase = serializeDatabase(databaseProfile, profile != 0);
+    llvm::DenseSet<uint64_t> noExportWrites;
+    result.designDatabase = serializeDatabase(
+        databaseProfile, profile != 0,
+        publishingWriters ? exportWrittenStorage : noExportWrites,
+        publishingWriters ? exportWrittenNets : noExportWrites);
     if (result.designDatabase.empty())
       return failure();
   }
@@ -1135,11 +1142,14 @@ SmallVector<uint8_t> Encoder::serializeBytecode() {
                                 captureRecords, state);
 }
 
-SmallVector<uint8_t> Encoder::serializeDatabase(uint32_t profile,
-                                                bool includeStatements) {
+SmallVector<uint8_t>
+Encoder::serializeDatabase(uint32_t profile, bool includeStatements,
+                           const llvm::DenseSet<uint64_t> &exportWrittenStorage,
+                           const llvm::DenseSet<uint64_t> &exportWrittenNets) {
   return serializeDesignDatabase(design, profile, includeStatements,
                                  state.storageOffsets, state.netOffsets,
-                                 state.driverOffsets);
+                                 state.driverOffsets, exportWrittenStorage,
+                                 exportWrittenNets);
 }
 
 } // namespace bytecode

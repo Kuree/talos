@@ -58,10 +58,14 @@ public:
       sim::SimDesignOp design, uint32_t profile, bool includeStatements,
       const llvm::DenseMap<uint64_t, uint64_t> &storageOffsets,
       const llvm::DenseMap<uint64_t, uint64_t> &netOffsets,
-      const llvm::DenseMap<uint64_t, uint64_t> &driverOffsets)
+      const llvm::DenseMap<uint64_t, uint64_t> &driverOffsets,
+      const llvm::DenseSet<uint64_t> &exportWrittenStorage = {},
+      const llvm::DenseSet<uint64_t> &exportWrittenNets = {})
       : design(design), profile(profile), includeStatements(includeStatements),
         storageOffsets(storageOffsets), netOffsets(netOffsets),
-        driverOffsets(driverOffsets) {}
+        driverOffsets(driverOffsets),
+        exportWrittenStorage(exportWrittenStorage),
+        exportWrittenNets(exportWrittenNets) {}
 
   /// The database image, or an empty image on failure.
   llvm::SmallVector<uint8_t> run();
@@ -136,6 +140,8 @@ private:
   const llvm::DenseMap<uint64_t, uint64_t> &storageOffsets;
   const llvm::DenseMap<uint64_t, uint64_t> &netOffsets;
   const llvm::DenseMap<uint64_t, uint64_t> &driverOffsets;
+  const llvm::DenseSet<uint64_t> &exportWrittenStorage;
+  const llvm::DenseSet<uint64_t> &exportWrittenNets;
 
   // The rows of the image tables.
   mlir::SymbolTableCollection classMemberSymbols;

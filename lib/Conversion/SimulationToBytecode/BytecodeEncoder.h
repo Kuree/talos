@@ -228,8 +228,10 @@ private:
   uint32_t vpiProfile = 0;
   bool retainContinuousHistory = true;
   llvm::SmallVector<uint8_t> serializeBytecode();
-  llvm::SmallVector<uint8_t> serializeDatabase(uint32_t profile,
-                                               bool includeStatements);
+  llvm::SmallVector<uint8_t>
+  serializeDatabase(uint32_t profile, bool includeStatements,
+                    const llvm::DenseSet<uint64_t> &exportWrittenStorage = {},
+                    const llvm::DenseSet<uint64_t> &exportWrittenNets = {});
 
   sim::SimDesignOp design;
   SimulationBytecodeOptions options;

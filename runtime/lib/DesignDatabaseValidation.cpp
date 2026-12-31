@@ -504,8 +504,13 @@ bool DatabaseValidator::checkScopeTree() {
       } else if (internal ||
                  ((caps & TALOS_RT_DESIGN_CAP_READ) == 0 &&
                   !unstoredVariable) ||
+                 ((caps & TALOS_RT_DESIGN_CAP_EXPORT_WRITTEN) != 0 &&
+                  ((kind != TALOS_RT_DESIGN_RECORD_STORAGE &&
+                    kind != TALOS_RT_DESIGN_RECORD_NET) ||
+                   unstoredVariable)) ||
                  (caps &
                   ~(TALOS_RT_DESIGN_CAP_READ | TALOS_RT_DESIGN_CAP_WRITE |
+                    TALOS_RT_DESIGN_CAP_EXPORT_WRITTEN |
                     TALOS_RT_DESIGN_CAP_PORT_INPUT |
                     TALOS_RT_DESIGN_CAP_PORT_OUTPUT |
                     TALOS_RT_DESIGN_CAP_PORT_REF |

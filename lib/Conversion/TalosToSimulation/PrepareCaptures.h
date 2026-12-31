@@ -115,6 +115,9 @@ struct PreparedCaptures {
   // subroutine where other code can observe it, itself or in a function it
   // calls, one of these variables.
   llvm::DenseMap<mlir::Operation *, mlir::Operation *> observedVariables;
+  // For each code unit that may publish scheduler state or run foreign code
+  // through a subroutine call, one of those subroutines.
+  llvm::DenseMap<mlir::Operation *, mlir::Operation *> publishingSubroutines;
   // Transitive code-unit summary used where reentrant scheduler publication
   // is semantically observable, such as covergroup event-instant evaluation.
   llvm::DenseSet<mlir::Operation *> mayPublishSchedulerState;

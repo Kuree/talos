@@ -1894,6 +1894,9 @@ enum {
   TALOS_RT_DESIGN_CAP_READ = UINT32_C(1) << 0,
   TALOS_RT_DESIGN_CAP_WRITE = UINT32_C(1) << 1,
   TALOS_RT_DESIGN_CAP_ITERATE = UINT32_C(1) << 2,
+  // On a storage or net record the same bit marks an object that an exported
+  // DPI function can write without publishing to value-change callbacks.
+  TALOS_RT_DESIGN_CAP_EXPORT_WRITTEN = UINT32_C(1) << 2,
   TALOS_RT_DESIGN_CAP_PORT_INPUT = UINT32_C(1) << 3,
   TALOS_RT_DESIGN_CAP_PORT_OUTPUT = UINT32_C(1) << 4,
   // Marks a compiler-generated record that is deliberately absent from VPI.
