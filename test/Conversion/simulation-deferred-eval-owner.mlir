@@ -68,7 +68,8 @@
 // LOWER-NEXT: %[[DEFERRED:.*]] = llvm.icmp "uge" %[[BIT]], %[[FIRST]]
 // LOWER-NEXT: llvm.cond_br %[[DEFERRED]], ^[[POLL:bb[0-9]+]], ^[[SWITCH]](%[[BIT]] : i64)
 // LOWER-NEXT: ^[[POLL]]:
-// LOWER-NEXT: %[[LATCH:.*]] = llvm.call @talos_rt_v1_scheduler_termination_requested(%arg1)
+// LOWER-NEXT: %[[WORD:.*]] = llvm.call @talos_rt_v1_scheduler_termination_word(%arg1)
+// LOWER-NEXT: %[[LATCH:.*]] = llvm.load %[[WORD]]
 // LOWER-NEXT: %[[ZERO:.*]] = llvm.mlir.constant(0 : i32)
 // LOWER-NEXT: %[[FINISHED:.*]] = llvm.icmp "ne" %[[LATCH]], %[[ZERO]]
 // LOWER-NEXT: llvm.cond_br %[[FINISHED]], ^[[STOPPED]], ^[[CUT:bb[0-9]+]]{{$}}
@@ -292,7 +293,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
 // LOWER: 69: ^
 // LOWER-NEXT: ]
 // LOWER: "llvm.intr.cttz"
-// LOWER: llvm.call @talos_rt_v1_scheduler_termination_requested(%arg1)
+// LOWER: llvm.call @talos_rt_v1_scheduler_termination_word(%arg1)
 // LOWER-DAG: %[[HIGH_PTR:.*]] = llvm.getelementptr %{{.*}}[8] : (!llvm.ptr) -> !llvm.ptr, i8
 // LOWER-DAG: %[[HIGH:.*]] = llvm.load %[[HIGH_PTR]]
 // LOWER-DAG: %[[DEFERRED_HIGH:.*]] = llvm.mlir.constant(63 : i64)

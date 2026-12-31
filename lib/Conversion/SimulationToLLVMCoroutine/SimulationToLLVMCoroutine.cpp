@@ -3959,13 +3959,6 @@ LogicalResult materializeEvalFunctionRoutes(ModuleOp module) {
   // and clockless runs retain that state across checkpoint re-entry; actual
   // X/Z stores still invalidate it.
   builder.setInsertionPointToStart(module.getBody());
-  auto terminationRequested =
-      inputSymbols.lookup<LLVM::LLVMFuncOp>(getNativeRuntimeSymbol(
-          NativeRuntimeEntry::SchedulerTerminationRequested));
-  if (!terminationRequested)
-    terminationRequested = createNativeRuntimeDeclaration(
-        builder, module.getLoc(),
-        NativeRuntimeEntry::SchedulerTerminationRequested);
   LLVM::LLVMFuncOp syncCheckpointStateFunction;
   LLVM::LLVMFuncOp finishCheckpointFunction;
   LLVM::LLVMFuncOp executeCheckpointActor;
@@ -4156,11 +4149,17 @@ LogicalResult materializeEvalFunctionRoutes(ModuleOp module) {
     // can execute another ready activation before its post-body termination
     // check, or commit an NBA that the generic finish transaction discards.
     // Synchronize the planes and let the runtime enter final procedures.
+    // The word stays set when an actor that the runtime ran has already
+    // entered the final phase (20.2, 9.2.3).
     // This query is confined to the cold callback, not the generated loop.
+    Value word = LLVM::CallOp::create(
+                     builder, location,
+                     declareNativeRuntime(
+                         module, NativeRuntimeEntry::SchedulerTerminationWord),
+                     ValueRange{entry->getArgument(0)})
+                     .getResult();
     Value terminating =
-        LLVM::CallOp::create(builder, location, terminationRequested,
-                             ValueRange{entry->getArgument(0)})
-            .getResult();
+        LLVM::LoadOp::create(builder, location, builder.getI32Type(), word, 4);
     Value continuing = LLVM::ICmpOp::create(
         builder, location, LLVM::ICmpPredicate::eq, terminating,
         detail::llvmConstant(builder, location, builder.getI32Type(), 0));

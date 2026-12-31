@@ -34,7 +34,7 @@
 // DEFERRED-NEXT: llvm.cond_br %[[LIVE]], ^{{bb[0-9]+}}({{.*}}), ^{{bb[0-9]+}}(
 // DEFERRED-NOT: "llvm.intr.cttz"(%[[LEAF]])
 // DEFERRED: "llvm.intr.cttz"(%[[PENDING]])
-// DEFERRED: llvm.call @talos_rt_v1_scheduler_termination_requested(
+// DEFERRED: llvm.call @talos_rt_v1_scheduler_termination_word(
 // DEFERRED-LABEL: llvm.func @__talos_eval_dispatch_v1.word_2(
 // DEFERRED: llvm.mlir.constant(1 : i64)
 // DEFERRED-NOT: llvm.mlir.constant(2 : i64)

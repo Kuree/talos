@@ -5,8 +5,10 @@
 // entry point after staging the pending NBA, and returns the runtime status
 // instead of continuing the body. The checkpoint driver polls the runtime
 // after every body and stops dispatching once termination was requested, so
-// no further activation or NBA commit runs in that time step. All routes share
-// the function that does so.
+// no further activation or NBA commit runs in that time step. It reads the
+// termination word, which stays set when a process that the runtime ran has
+// already entered the final phase (9.2.3). All routes share the function that
+// does so.
 //
 // A $finish or $fatal (an implicit $finish, 20.10) also runs inline in the
 // generated eval bodies: the owner's wrapper may terminate, so the dispatcher
@@ -62,7 +64,8 @@
 // CHECK-NEXT: llvm.return %[[RESULT]]
 // CHECK-LABEL: llvm.func @__talos_eval_finish_checkpoint_v1(
 // CHECK: %[[IDLE:.*]] = llvm.icmp "eq" %arg1,
-// CHECK: %[[REQUESTED:.*]] = llvm.call @talos_rt_v1_scheduler_termination_requested(%arg0)
+// CHECK: %[[WORD:.*]] = llvm.call @talos_rt_v1_scheduler_termination_word(%arg0)
+// CHECK-NEXT: %[[REQUESTED:.*]] = llvm.load %[[WORD]]
 // CHECK: %[[RUNNING:.*]] = llvm.icmp "eq" %[[REQUESTED]],
 // CHECK: %[[NEXT:.*]] = llvm.and %[[IDLE]], %[[RUNNING]]
 // CHECK: llvm.cond_br %[[NEXT]]
@@ -152,7 +155,8 @@ module attributes {
 // CHECK-NEXT: llvm.return %[[RESULT]]
 // CHECK-LABEL: llvm.func @__talos_eval_finish_checkpoint_v1(
 // CHECK: %[[IDLE:.*]] = llvm.icmp "eq" %arg1,
-// CHECK: %[[REQUESTED:.*]] = llvm.call @talos_rt_v1_scheduler_termination_requested(%arg0)
+// CHECK: %[[WORD:.*]] = llvm.call @talos_rt_v1_scheduler_termination_word(%arg0)
+// CHECK-NEXT: %[[REQUESTED:.*]] = llvm.load %[[WORD]]
 // CHECK: %[[RUNNING:.*]] = llvm.icmp "eq" %[[REQUESTED]],
 // CHECK: %[[NEXT:.*]] = llvm.and %[[IDLE]], %[[RUNNING]]
 // CHECK: llvm.cond_br %[[NEXT]]
@@ -242,7 +246,8 @@ module attributes {
 // CHECK-NEXT: llvm.return %[[RESULT]]
 // CHECK-LABEL: llvm.func @__talos_eval_finish_checkpoint_v1(
 // CHECK: %[[IDLE:.*]] = llvm.icmp "eq" %arg1,
-// CHECK: %[[REQUESTED:.*]] = llvm.call @talos_rt_v1_scheduler_termination_requested(%arg0)
+// CHECK: %[[WORD:.*]] = llvm.call @talos_rt_v1_scheduler_termination_word(%arg0)
+// CHECK-NEXT: %[[REQUESTED:.*]] = llvm.load %[[WORD]]
 // CHECK: %[[RUNNING:.*]] = llvm.icmp "eq" %[[REQUESTED]],
 // CHECK: %[[NEXT:.*]] = llvm.and %[[IDLE]], %[[RUNNING]]
 // CHECK: llvm.cond_br %[[NEXT]]

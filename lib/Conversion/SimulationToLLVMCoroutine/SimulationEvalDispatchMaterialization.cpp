@@ -1160,16 +1160,18 @@ materializeNativeEvalDispatch(ModuleOp module,
   // A finish request ends the simulation before any remaining scheduled
   // event, deferred owners included (IEEE 1800-2023 9.2.3, 20.2). A
   // runtime-calendar coordinator learns it from its NBA cut
-  // (TALOS_RT_EVAL_NBA_TERMINATED); the others read the termination latch.
+  // (TALOS_RT_EVAL_NBA_TERMINATED); the others read the termination word,
+  // which stays set when an actor that the runtime ran has already entered the
+  // final phase.
   auto terminationRequested = [&]() -> Value {
-    declareNativeRuntime(module,
-                         NativeRuntimeEntry::SchedulerTerminationRequested);
-    Value latch = LLVM::CallOp::create(
-                      builder, location, TypeRange{i32},
-                      getNativeRuntimeSymbol(
-                          NativeRuntimeEntry::SchedulerTerminationRequested),
-                      ValueRange{fastEntry->getArgument(1)})
-                      .getResult();
+    declareNativeRuntime(module, NativeRuntimeEntry::SchedulerTerminationWord);
+    Value word =
+        LLVM::CallOp::create(builder, location, TypeRange{pointer},
+                             getNativeRuntimeSymbol(
+                                 NativeRuntimeEntry::SchedulerTerminationWord),
+                             ValueRange{fastEntry->getArgument(1)})
+            .getResult();
+    Value latch = LLVM::LoadOp::create(builder, location, i32, word, 4);
     return arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
                                  latch,
                                  llvmConstant(builder, location, i32, 0));
