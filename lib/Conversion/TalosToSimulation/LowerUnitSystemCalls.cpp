@@ -569,12 +569,14 @@ DictionaryAttr UnitLowering::getSignalCapture(Value value) {
 }
 
 std::optional<UnitLowering::StaticClockedSubelement>
-UnitLowering::extractStaticClockedSubelement(Operation *expression) {
+UnitLowering::extractStaticClockedSubelement(Operation *expression,
+                                             bool isEvent) {
   if (!isa_and_nonnull<semantic::SVElementSelectExpressionOp,
                        semantic::SVMemberAccessExpressionOp>(expression))
     return std::nullopt;
   FailureOr<Type> leafType = queryNormalizedSemanticType(expression);
-  if (failed(leafType) || !isClockedSampleLeafType(*leafType))
+  if (failed(leafType) || !(isEvent ? isa<sim::EventType>(*leafType)
+                                    : isClockedSampleLeafType(*leafType)))
     return std::nullopt;
   SmallVector<int64_t, 4> reversedOrdinals;
   Operation *cursor = expression;
@@ -1041,18 +1043,27 @@ UnitLowering::prepareAlternateClockSample(
       source = lowerExpression(sourceTarget, true);
     }
   }
+  // A variable of type event holds a handle, which the sampler reads each time
+  // that it waits (15.5.5.1).
+  const bool namesEvent = event && isEventClock;
+  std::optional<StaticClockedSubelement> eventPart =
+      namesEvent ? extractStaticClockedSubelement(clockExpression,
+                                                  /*isEvent=*/true)
+                 : std::nullopt;
   FailureOr<Value> watched = failure();
-  if (!needsObserver)
+  const bool watches = !needsObserver || namesEvent;
+  if (watches)
     watched = descriptorClock
                   ? lowerReferencedValue(clock, clockPath.getValue(), true)
-                  : lowerExpression(clockExpression, true);
+                  : lowerExpression(
+                        eventPart ? eventPart->root : clockExpression, true);
   FailureOr<Value> gate = failure();
   FailureOr<Value> clockQualifier = failure();
   if (gateExpression && !needsObserver)
     gate = lowerExpression(gateExpression, true);
   if (clockCondition && !needsObserver)
     clockQualifier = lowerExpression(clockCondition, true);
-  if ((readsSignal && failed(source)) || (!needsObserver && failed(watched)) ||
+  if ((readsSignal && failed(source)) || (watches && failed(watched)) ||
       (gateExpression && !needsObserver && failed(gate)) ||
       (clockCondition && !needsObserver && failed(clockQualifier)))
     return failure();
@@ -1099,19 +1110,19 @@ UnitLowering::prepareAlternateClockSample(
            failure();
   DictionaryAttr sourceAttrs =
       readsSignal ? getSignalCapture(*source) : DictionaryAttr{};
+  const bool watchesEvent =
+      watches && (namesEvent || isa<sim::EventType>((*watched).getType()) ||
+                  isa_and_nonnull<sim::EventType>(elementType(*watched)));
   DictionaryAttr clockAttrs =
-      needsObserver
-          ? DictionaryAttr{}
-          : getSampleCapture(function, *watched,
-                             usesClockingEvent ||
-                                 isa<sim::EventType>((*watched).getType()));
+      watches ? getSampleCapture(function, *watched, watchesEvent)
+              : DictionaryAttr{};
   DictionaryAttr gateAttrs = gateExpression && !needsObserver
                                  ? getSignalCapture(*gate)
                                  : DictionaryAttr{};
   DictionaryAttr clockConditionAttrs =
       clockCondition && !needsObserver ? getSignalCapture(*clockQualifier)
                                        : DictionaryAttr{};
-  if ((readsSignal && !sourceAttrs) || (!needsObserver && !clockAttrs) ||
+  if ((readsSignal && !sourceAttrs) || (watches && !clockAttrs) ||
       (gateExpression && !needsObserver && !gateAttrs) ||
       (clockCondition && !needsObserver && !clockConditionAttrs)) {
     emitError(location)
@@ -1136,10 +1147,7 @@ UnitLowering::prepareAlternateClockSample(
   };
   sim::SimObserverBindOp primaryBinding, conditionBinding, gateBinding;
   if (needsObserver) {
-    FailureOr<sim::SimObserverBindOp> primary = failure();
-    if (event) {
-      primary = bindClock(clockExpression);
-    } else {
+    if (!event) {
       // The event of a clocking block has no expression to evaluate.
       FailureOr<Value> handle =
           lowerReferencedValue(clock, clockPath.getValue(), true);
@@ -1149,11 +1157,13 @@ UnitLowering::prepareAlternateClockSample(
           bindClockPrimary(*handle, clock);
       if (failed(bound))
         return failure();
-      primary = bound->first.getDefiningOp<sim::SimObserverBindOp>();
+      primaryBinding = bound->first.getDefiningOp<sim::SimObserverBindOp>();
+    } else if (!namesEvent) {
+      FailureOr<sim::SimObserverBindOp> primary = bindClock(clockExpression);
+      if (failed(primary))
+        return failure();
+      primaryBinding = *primary;
     }
-    if (failed(primary))
-      return failure();
-    primaryBinding = *primary;
     if (clockCondition) {
       FailureOr<sim::SimObserverBindOp> condition = bindClock(clockCondition);
       if (failed(condition))
@@ -1176,6 +1186,13 @@ UnitLowering::prepareAlternateClockSample(
     return (Twine(static_cast<uint32_t>(kind.getValue())) + ":" +
             Twine(descriptor.getValue().getZExtValue()))
         .str();
+  };
+  auto partKey = [](const std::optional<StaticClockedSubelement> &part) {
+    std::string key;
+    llvm::raw_string_ostream stream(key);
+    if (part)
+      llvm::interleaveComma(part->ordinals, stream << "|sub:");
+    return key;
   };
   // Descriptor IDs identify the actual elaborated objects. Source spelling is
   // insufficient here: two instances can both name a local signal `data`,
@@ -1203,25 +1220,20 @@ UnitLowering::prepareAlternateClockSample(
     sourceKey = isSampledDynamic ? "dyn:" + dynamicSource->key
                                  : captureKey(sourceAttrs);
   }
-  if (subelement) {
-    sourceKey += "|sub:";
-    for (auto [idx, ord] : llvm::enumerate(subelement->ordinals)) {
-      if (idx)
-        sourceKey += ",";
-      sourceKey += Twine(ord).str();
-    }
-  }
+  sourceKey += partKey(subelement);
   std::string clockKey;
+  if (watches)
+    clockKey = captureKey(clockAttrs) + partKey(eventPart);
   if (needsObserver) {
     clockKey =
-        (Twine(primaryBinding.getEvaluator()) + "|" +
+        (Twine(primaryBinding ? primaryBinding.getEvaluator()
+                              : StringRef(clockKey)) +
+         "|" +
          (conditionBinding ? Twine(conditionBinding.getEvaluator())
                            : Twine("true")) +
          "|gate:" +
          (gateBinding ? Twine(gateBinding.getEvaluator()) : Twine("true")))
             .str();
-  } else {
-    clockKey = captureKey(clockAttrs);
   }
   std::string key =
       (Twine(sourceKey) + "|" + Twine(static_cast<uint32_t>(edge)) + "|" +
@@ -1292,15 +1304,15 @@ UnitLowering::prepareAlternateClockSample(
     };
     unsigned primaryStart = 0, conditionStart = 0;
     std::optional<unsigned> watchedArgument;
-    if (needsObserver) {
-      primaryStart = addObserverInputs(primaryBinding);
-      if (effectiveConditionBinding)
-        conditionStart = addObserverInputs(effectiveConditionBinding);
-    } else {
+    if (watches) {
       watchedArgument = inputs.size();
       inputs.push_back((*watched).getType());
       argumentAttrs.push_back(clockAttrs);
     }
+    if (primaryBinding)
+      primaryStart = addObserverInputs(primaryBinding);
+    if (effectiveConditionBinding)
+      conditionStart = addObserverInputs(effectiveConditionBinding);
     std::optional<unsigned> clockConditionArgument;
     std::optional<unsigned> gateArgument;
     if (clockCondition && !needsObserver) {
@@ -1353,6 +1365,17 @@ UnitLowering::prepareAlternateClockSample(
     Operation *suspend = nullptr;
     std::optional<unsigned> suspendConditionArgument =
         clockConditionArgument ? clockConditionArgument : gateArgument;
+    Value clockEvent;
+    if (watchesEvent) {
+      clockEvent = entry.getArgument(*watchedArgument);
+      auto eventType = sim::EventType::get(context);
+      if (eventPart)
+        clockEvent = selectSamplePart(waitBuilder, location, clockEvent,
+                                      eventPart->ordinals, eventType);
+      if (isa_and_nonnull<sim::RefType>(clockEvent.getType()))
+        clockEvent = sim::SimRefLoadOp::create(waitBuilder, location, eventType,
+                                               clockEvent);
+    }
     if (needsObserver) {
       // IEEE 1800-2023 9.4.2 and 16.9.3: evaluate both the event primary and
       // any iff/gate qualification at the clock edge, and update history once
@@ -1368,10 +1391,19 @@ UnitLowering::prepareAlternateClockSample(
               rebound, waitBuilder.getUnitAttr());
         return rebound;
       };
-      auto primary = rebind(primaryBinding, primaryStart);
+      sim::SimObserverBindOp primary;
+      if (primaryBinding) {
+        primary = rebind(primaryBinding, primaryStart);
+      } else {
+        OpBuilder::InsertionGuard guard(builder);
+        builder.setInsertionPointToEnd(wait);
+        FailureOr<Value> bound = bindEventPrimary(clockEvent, clock);
+        if (failed(bound))
+          return failure();
+        primary = (*bound).getDefiningOp<sim::SimObserverBindOp>();
+      }
       Value initial;
-      if (::talos::schedule::has<observerEventPrimaryAttrName>(
-              primaryBinding)) {
+      if (::talos::schedule::has<observerEventPrimaryAttrName>(primary)) {
         initial = arith::ConstantOp::create(waitBuilder, location,
                                             waitBuilder.getI1Type(),
                                             waitBuilder.getBoolAttr(false));
@@ -1399,15 +1431,13 @@ UnitLowering::prepareAlternateClockSample(
               ArrayRef<int32_t>{effectiveConditionBinding ? 0 : -1},
               schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, sample)
               .getOperation();
-    } else if (usesClockingEvent ||
-               isa<sim::EventType>(
-                   entry.getArgument(*watchedArgument).getType())) {
+    } else if (clockEvent) {
       // The clocking actor already evaluated the event and its iff.
       // Follow the resolved occurrences (14.10, 16.9.3).
-      suspend = sim::SimSuspendEventOp::create(
-                    waitBuilder, location, entry.getArgument(*watchedArgument),
-                    ValueRange{}, schedule::ContinuationSiteAttr{},
-                    sim::EventRegionAttr{}, sample)
+      suspend = sim::SimSuspendEventOp::create(waitBuilder, location,
+                                               clockEvent, ValueRange{},
+                                               schedule::ContinuationSiteAttr{},
+                                               sim::EventRegionAttr{}, sample)
                     .getOperation();
     } else if (suspendConditionArgument)
       suspend =
@@ -1711,16 +1741,22 @@ bool UnitLowering::canLowerClockedHistory(Operation *expression,
         needsSampleClockObserver(event) ||
         (gateExpression && (!bareGate || isEventClock || event.getHasIff())) ||
         (isEventClock && event.getHasIff());
+    // The sampler reads the event itself, from a fixed place.
+    Operation *clockSignal = clockChildren.front();
+    if (isEventClock)
+      if (auto part = extractStaticClockedSubelement(clockSignal,
+                                                     /*isEvent=*/true))
+        clockSignal = part->root;
+    if ((isEventClock || !needsObs) &&
+        !isCapturedClockSignal(clockSignal, /*allowEvent=*/isEventClock))
+      return false;
     if (!needsObs) {
-      if (!isCapturedClockSignal(clockChildren.front(),
-                                 /*allowEvent=*/isEventClock))
-        return false;
       if (event.getHasIff() && !isCapturedSignal(clockChildren[1]))
         return false;
     } else {
-      if (!llvm::all_of(clockChildren, [&](Operation *child) {
-            return canBindStaticObserver(child);
-          }))
+      if (!llvm::all_of(
+              ArrayRef(clockChildren).drop_front(isEventClock),
+              [&](Operation *child) { return canBindStaticObserver(child); }))
         return false;
       if (gateExpression && !canBindStaticObserver(gateExpression))
         return false;

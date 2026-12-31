@@ -1048,8 +1048,11 @@ private:
                           ::mlir::Value gate, ::llvm::StringRef identity,
                           uint64_t rootID, uint64_t depth,
                           ::llvm::SmallVectorImpl<unsigned> &path);
+  /// The variable and the fixed place in it that `expression` selects. The
+  /// value there is a sample, or an event if `isEvent`.
   std::optional<StaticClockedSubelement>
-  extractStaticClockedSubelement(::mlir::Operation *expression);
+  extractStaticClockedSubelement(::mlir::Operation *expression,
+                                 bool isEvent = false);
   bool canBindStaticObserver(::mlir::Operation *operand);
   ::mlir::FailureOr<sim::SimObserverBindOp>
   combineConditionObservers(sim::SimObserverBindOp first,
