@@ -190,7 +190,8 @@ struct Lowering {
                 "UPF caller-context analysis exceeds supported work");
           if (unsupported.contains(fn))
             changed |= unsupported.insert(target).second;
-          for (auto role : roles[fn]) {
+          // The map can grow when it gets the entry of the target.
+          for (auto role : std::set<unsigned>(roles[fn])) {
             if (++contextWork > (1u << 20))
               return fn.emitError(
                   "UPF caller-context analysis exceeds supported work");
@@ -424,7 +425,8 @@ struct Lowering {
                 "UPF caller-context analysis exceeds supported work");
           if (relevant.contains(callee))
             changed |= relevant.insert(fn).second;
-          for (unsigned domain : needed[callee]) {
+          // The map can grow when it gets the entry of the caller.
+          for (unsigned domain : std::set<unsigned>(needed[callee])) {
             if (++contextWork > (1u << 20))
               return fn.emitError(
                   "UPF caller-context analysis exceeds supported work");

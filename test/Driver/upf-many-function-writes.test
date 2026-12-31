@@ -1,0 +1,46 @@
+// REQUIRES: upf
+// RUN: %split-file %s %t
+// RUN: talos --upf-assume-powered-inputs --upf %t/power.upf -O0 %t/design.sv -o %t.exe
+// RUN: %t.exe | FileCheck %s
+
+// Each of 20 clocked blocks calls a function of its own that writes with <=.
+// Power-off corrupts all the registers (IEEE 1801-2018 9.5.3).
+// CHECK: on q=1
+// CHECK: off first=x last=x
+
+//--- power.upf
+upf_version 3.1
+set_design_top top
+create_power_domain PD -elements {dut}
+foreach net {VDD VSS VDD_SW} { create_supply_net $net }
+set_domain_supply_net PD -primary_power_net VDD_SW -primary_ground_net VSS
+create_power_switch SW -domain PD \
+  -input_supply_port {vin VDD} -output_supply_port {vout VDD_SW} \
+  -control_port {en power_en} -on_state {ON vin {en}} -off_state {OFF {!en}}
+
+//--- design.sv
+module leaf(input logic clk, d, output logic q);
+  logic [19:0] r;
+  for (genvar i = 0; i < 20; ++i) begin : g
+    logic bit_reg;
+    function void put(logic v);
+      bit_reg <= v;
+    endfunction
+    always @(posedge clk) put(d);
+    assign r[i] = bit_reg;
+  end
+  assign q = &r;
+endmodule
+
+module top;
+  logic clk = 0, d = 1, power_en = 1;
+  wire q;
+  leaf dut(clk, d, q);
+  initial begin
+    #1 clk = 1;
+    #1 $display("on q=%b", q);
+    power_en = 0;
+    #1 $display("off first=%b last=%b", dut.g[0].bit_reg, dut.g[19].bit_reg);
+    $finish(0);
+  end
+endmodule
