@@ -1587,4 +1587,7 @@ TALOS_NATIVE_RUNTIME(NbaCommitRegion, talos_rt_v1_nba_commit_region,
                      ReadinessTransparent | QueueStable | CutQuiet |
                      ObservesThread)
 
+TALOS_NATIVE_RUNTIME(ElementWatchGroup, talos_rt_v1_element_watch_group,
+                     SIG(I64, Ptr, I64, Ptr, I64, I32), None)
+
 #undef TALOS_NATIVE_RUNTIME

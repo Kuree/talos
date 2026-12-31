@@ -503,7 +503,8 @@ void DesignPreparation::materializeCodeUnits() {
                                             calleeCaptureAttributes(source));
     sim::set<sim::metadata::CalleeReadCaptures>(construct,
                                                 readCaptureAttributes(source));
-    setCalleeWriteContract(construct, source);
+    sim::set<sim::metadata::CalleeWrittenCaptures>(
+        construct, writtenCaptureAttributes(source));
   });
 
   // Most executable subroutines have exactly one frozen implementation. Move
@@ -1541,6 +1542,10 @@ void DesignPreparation::materializeCodeUnits() {
     unit.function = sim::SimFuncOp::create(
         builder, getSemanticLocation(unit.source), unit.symbol, type,
         unit.entryKind, functionAttrs, argAttrs);
+    if (auto names = sim::get<sim::metadata::InferredWait>(unit.source)) {
+      sim::set<sim::metadata::InferredWait>(unit.function, names);
+      sim::remove<sim::metadata::InferredWait>(unit.source);
+    }
     SymbolTable::setSymbolVisibility(
         unit.function, unit.source->hasAttr("dpi_export_c_identifier")
                            ? SymbolTable::Visibility::Nested

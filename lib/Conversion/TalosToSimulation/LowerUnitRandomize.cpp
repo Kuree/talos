@@ -71,11 +71,10 @@ RandomizeLowering::lowerSharedHelper(semantic::SVCallExpressionOp alternative,
   auto planClass = sim::get<sim::metadata::RandomizePlanClass>(alternative);
   if (!helper || !planClass)
     return failure();
-  unit.recordRandomizeHookWrites(alternative);
   llvm::StringSet<> readCaptures;
   if (auto reads =
           sim::get<sim::metadata::RandomizeHelperReadCaptures>(alternative);
-      reads && unit.methodBodyReadsAreSensitive())
+      reads && unit.calleeBodyReadsAreSensitive())
     for (Attribute read : reads)
       readCaptures.insert(cast<StringAttr>(read).getValue());
   for (const auto &read : readCaptures) {
@@ -120,7 +119,7 @@ RandomizeLowering::lowerAlternative(semantic::SVCallExpressionOp alternative,
   // An always_comb procedure and @* do not watch what the constraints of the
   // class read (IEEE 1800-2023 9.2.2.2.1, 9.4.2.2), but a wait does (9.4.3).
   if (sim::has<sim::metadata::RandomizeHelper>(alternative) &&
-      !(watchesReads && unit.methodBodyReadsAreSensitive()))
+      !(watchesReads && unit.calleeBodyReadsAreSensitive()))
     return lowerSharedHelper(alternative, loweredReceiver, resultType);
   // IEEE 1800-2023 18.4, 18.5.8: each choice of dynamic classes
   // selects one complete solve. Scalar fields and array elements both
@@ -146,7 +145,7 @@ RandomizeLowering::lowerAlternative(semantic::SVCallExpressionOp alternative,
   // explicit argument can add watches of its own.
   bool plainImplicitCall =
       unit.observesImplicitSensitivity() &&
-      !unit.methodBodyReadsAreSensitive() &&
+      !unit.calleeBodyReadsAreSensitive() &&
       !alternative.getHasInlineConstraints() &&
       alternative.getArgumentCount() == 1 &&
       !sim::has<sim::metadata::RandomizeExplicitProperties>(alternative);
@@ -158,10 +157,6 @@ RandomizeLowering::lowerAlternative(semantic::SVCallExpressionOp alternative,
   FailureOr<Value> result = failure();
   {
     llvm::SaveAndRestore<Type> outlined(unit.randomPlanResult, resultType);
-    // Keep hook writes in the caller's write set. Reads internal to the
-    // method need no watch, including reads of a contained handle.
-    if (plainImplicitCall)
-      unit.recordRandomizeHookWrites(alternative);
     llvm::SaveAndRestore excluded(unit.sensitivityExcluded,
                                   unit.sensitivityExcluded ||
                                       plainImplicitCall);
@@ -786,221 +781,13 @@ FailureOr<Value> RandomizeLowering::run() {
   return emitStagesAndWriteback();
 }
 
-void UnitLowering::recordRandomizeHookWrites(semantic::SVCallExpressionOp op) {
-  if (!calleeBodyReadsAreSensitive(/*task=*/false))
-    return;
-  Location location = getSemanticLocation(op);
-  // pre_randomize and post_randomize are methods of the object that a class
-  // may override, and so are those of the objects it contains (IEEE 1800-2023
-  // 18.6.2). The call writes only what the hooks of every class write.
-  if (!isRandomizeAlternative(op)) {
-    SmallVector<semantic::SVCallExpressionOp> plans = getRandomizePlans(op);
-    // The calls that dispatch to a plan have hooks of their own.
-    auto getCalls = [&](semantic::SVCallExpressionOp plan) {
-      SmallVector<semantic::SVCallExpressionOp> calls{plan};
-      while (calls.back() != op)
-        calls.push_back(
-            calls.back()->getParentOfType<semantic::SVCallExpressionOp>());
-      return calls;
-    };
-    auto getWholeWrites = [&](semantic::SVCallExpressionOp plan) {
-      llvm::DenseSet<Attribute> keys;
-      for (semantic::SVCallExpressionOp call : getCalls(plan))
-        for (ArrayAttr whole :
-             {sim::get<sim::metadata::CalleeWholeWrittenCaptures>(call),
-              sim::get<sim::metadata::CalleeVirtualInterfaceWholeWrites>(call)})
-          if (whole)
-            keys.insert(whole.begin(), whole.end());
-      return keys;
-    };
-    llvm::DenseSet<Attribute> certain = getWholeWrites(plans.front());
-    for (semantic::SVCallExpressionOp plan : ArrayRef(plans).drop_front())
-      llvm::set_intersect(certain, getWholeWrites(plan));
-    if (!certain.empty())
-      for (semantic::SVCallExpressionOp call : getCalls(plans.front()))
-        recordCalleeWrites(call, CalleeKind::Method, location, &certain);
-  }
-  recordCalleeWrites(op, CalleeKind::ConditionalMethod, location);
-}
-
-namespace {
-/// What randomize() with an inline constraint reads in the scope of the call,
-/// which is what its implicit sensitivity gets: the constraints of the class
-/// are its own, and a method call of an object adds nothing but what the
-/// arguments read (IEEE 1800-2023 9.2.2.2.1, 18.7).
-struct InlineRandomizeReads {
-  llvm::SmallPtrSet<Value, 8> captures;
-  llvm::SmallPtrSet<Value, 2> receiver;
-  bool properties = false;
-  bool virtualInterfaces = false;
-
-  /// Whether the call reads `read`: a variable, or a net or watch.
-  bool contains(Value read) const;
-};
-} // namespace
-
-bool InlineRandomizeReads::contains(Value read) const {
-  if (isa<sim::RefType>(read.getType()))
-    return captures.contains(read) || receiver.contains(read);
-  // A net view, or a watch of a container or a property, belongs to the
-  // variable that it was reached from.
-  SmallVector<Value> pending{read};
-  llvm::SmallPtrSet<Value, 8> visited;
-  while (!pending.empty()) {
-    Value value = pending.pop_back_val();
-    if (!visited.insert(value).second)
-      continue;
-    if (captures.contains(value) || (properties && receiver.contains(value)))
-      return true;
-    if (Operation *definition = value.getDefiningOp())
-      llvm::append_range(pending, definition->getOperands());
-  }
-  return false;
-}
-
-/// Visits the variables that a call of a function in an inline constraint
-/// reads. One through a virtual interface runs a function of any instance
-/// (25.9).
-static void forEachCalleeRead(Operation *call,
-                              function_ref<void(StringRef path)> visit) {
-  if (auto reads = sim::get<sim::metadata::CalleeReadCaptures>(call))
-    for (Attribute path : reads)
-      visit(cast<StringAttr>(path).getValue());
-  if (auto callees = sim::get<sim::metadata::VirtualInterfaceCallees>(call))
-    for (auto callee : callees.getAsRange<sim::VirtualInterfaceCalleeAttr>())
-      for (Attribute path : callee.getReads())
-        visit(cast<StringAttr>(path).getValue());
-}
-
-static InlineRandomizeReads
-collectInlineRandomizeReads(semantic::SVCallExpressionOp op,
-                            const llvm::StringMap<Value> &values,
-                            const llvm::StringMap<Value> &lvalues) {
-  InlineRandomizeReads reads;
-  auto add = [&](StringRef path, llvm::SmallPtrSetImpl<Value> &set) {
-    if (Value value = values.lookup(path))
-      set.insert(value);
-    if (Value value = lvalues.lookup(path))
-      set.insert(value);
-  };
-  SmallVector<Operation *> children = getChildren(op);
-  auto receiverIndex = sim::get<sim::metadata::RandomReceiverIndex>(op);
-  Operation *receiver =
-      receiverIndex && receiverIndex.getValue().ult(children.size())
-          ? children[receiverIndex.getValue().getZExtValue()]
-          : nullptr;
-  op->walk<WalkOrder::PreOrder>([&](Operation *nested) {
-    if (nested != op && sim::has<sim::metadata::RandomConstraintBlock>(nested))
-      return WalkResult::skip();
-    bool inReceiver = receiver && receiver->isAncestor(nested);
-    llvm::SmallPtrSetImpl<Value> *set = &reads.captures;
-    if (inReceiver)
-      set = &reads.receiver;
-    if (auto path = nested->getAttrOfType<StringAttr>("referenced_path")) {
-      add(path.getValue(), *set);
-      // A clocking input is read through the storage of its sample.
-      add(getClockingSamplePath(path.getValue()), *set);
-    }
-    forEachCalleeRead(nested, [&](StringRef path) { add(path, *set); });
-    auto type = nested->getAttrOfType<TypeAttr>("semantic_type");
-    reads.virtualInterfaces |=
-        type && isa<semantic::VirtualInterfaceType>(type.getValue());
-    reads.properties |= !inReceiver &&
-                        sim::has<sim::metadata::ClassField>(nested) &&
-                        !sim::has<sim::metadata::RandomVariable>(nested);
-    return WalkResult::advance();
-  });
-  return reads;
-}
-
 FailureOr<Value>
 UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                              Value receiverOverride,
                              const RandomElementBindings *elementBindings) {
-  recordRandomizeHookWrites(op);
-  auto run = [&] {
-    llvm::SaveAndRestore<std::optional<std::string> *> suppressElementUnsat(
-        randomUnsatBackend, elementBindings ? nullptr : randomUnsatBackend);
-    return RandomizeLowering(*this, op, receiverOverride, elementBindings)
-        .run();
-  };
-  if (sensitivityExcluded || methodBodyReadsAreSensitive())
-    return run();
-  // The class constraints are lowered together with the inline ones, which may
-  // share a value they read. Drop afterwards what only the class reads.
-  // std::randomize() has no class (18.12).
-  bool hasClass = !sim::has<sim::metadata::RandomizeScope>(op);
-  llvm::SetVector<Value> savedSensitivity = sensitivity;
-  llvm::SetVector<Value> savedInterfaceReads = virtualInterfaceReadSensitivity;
-  auto savedWindows = sensitivityReadWindows;
-  llvm::SetVector<Value> savedDependencies;
-  if (observedDependencies)
-    savedDependencies = *observedDependencies;
-  FailureOr<Value> result = run();
-  if (failed(result))
-    return failure();
-  InlineRandomizeReads reads = collectInlineRandomizeReads(op, values, lvalues);
-  auto isInput = [&](Value read) {
-    if (!hasClass)
-      return true;
-    if (virtualInterfaceReadSensitivity.contains(read))
-      return reads.virtualInterfaces;
-    return reads.contains(isa<sim::RefType>(read.getType())
-                              ? getReferenceWindow(read).root
-                              : read);
-  };
-  auto dropped = [&](const llvm::SetVector<Value> &saved) {
-    return [&](Value read) { return !saved.contains(read) && !isInput(read); };
-  };
-  sensitivity.remove_if(dropped(savedSensitivity));
-  if (observedDependencies)
-    observedDependencies->remove_if(dropped(savedDependencies));
-  // The constraints read their state values whole. The call reads the longest
-  // static prefix of each select in the inline ones (11.5.3).
-  llvm::DenseMap<Value, SensitivityReads> inlineWindows;
-  op->walk<WalkOrder::PreOrder>([&](Operation *nested) {
-    if (nested != op.getOperation() &&
-        sim::has<sim::metadata::RandomConstraintBlock>(nested))
-      return WalkResult::skip();
-    auto calleeWindows = sim::get<sim::metadata::CalleeReadWindows>(nested);
-    forEachCalleeRead(nested, [&](StringRef path) {
-      Value value = values.lookup(path);
-      if (!value)
-        return;
-      auto parts = calleeWindows ? calleeWindows.getAs<DenseI64ArrayAttr>(path)
-                                 : DenseI64ArrayAttr{};
-      if (!parts) {
-        inlineWindows[value].push_back({0, UINT64_MAX});
-        return;
-      }
-      for (int64_t part = 0; part + 1 < parts.size(); part += 2)
-        inlineWindows[value].push_back(
-            SensitivityRead::decode(parts[part], parts[part + 1]));
-    });
-    if (std::optional<StaticReadWindow> window = getStaticReadWindow(nested);
-        window && window->reference) {
-      inlineWindows[window->reference].push_back(
-          {window->offset, window->width, window->toBits});
-      return WalkResult::skip();
-    }
-    if (auto path = nested->getAttrOfType<StringAttr>("referenced_path"))
-      if (Value value = values.lookup(path.getValue()))
-        inlineWindows[value].push_back({0, UINT64_MAX});
-    return WalkResult::advance();
-  });
-  for (auto &[read, windows] : sensitivityReadWindows)
-    if (isInput(read)) {
-      auto found = inlineWindows.find(read);
-      if (found != inlineWindows.end()) {
-        for (SensitivityRead window : found->second)
-          savedWindows[read].record(window);
-      } else {
-        savedWindows[read] = windows;
-      }
-    }
-  sensitivityReadWindows = std::move(savedWindows);
-  virtualInterfaceReadSensitivity.remove_if(dropped(savedInterfaceReads));
-  return result;
+  llvm::SaveAndRestore<std::optional<std::string> *> suppressElementUnsat(
+      randomUnsatBackend, elementBindings ? nullptr : randomUnsatBackend);
+  return RandomizeLowering(*this, op, receiverOverride, elementBindings).run();
 }
 
 } // namespace talos::simlowering

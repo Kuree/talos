@@ -1,13 +1,12 @@
-// RUN: talos-opt %s --split-input-file --verify-diagnostics --pass-pipeline='builtin.module(talos-sim-prepare-unit-lowering,simulation.design(simulation.func(talos-sim-lower-unit)))'
+// RUN: talos-opt %s --split-input-file --pass-pipeline='builtin.module(talos-sim-prepare-unit-lowering,simulation.design(simulation.func(talos-sim-lower-unit),talos-sim-merge-unit-outlines))' | FileCheck %s
 
-// IEEE 1800-2023 9.2.2.2.1(b) keeps a process sensitive to what it reads and
-// does not write. A nonblocking update of the part it writes arrives while the
-// process already waits. When the rest cannot be watched without that part,
-// watching it would wake the process on its own update and not watching it
-// would miss other writers: the compile stops instead.
-
-// u.whole.low <= u.whole.high: reading a member of a tagged union depends on
-// the tag (11.9), so u is watched whole, with the part the process writes.
+// u.whole.low <= u.whole.high. The high bits and the tag count.
+// Its own nonblocking update to low does not (9.2.2.2.1, 11.9).
+// CHECK-LABEL: simulation.func @tagged_nonblocking(
+// CHECK: simulation.logic.extract %{{.*}} from 4 : !simulation.logic<8> -> !simulation.logic<4>
+// CHECK: simulation.union.is_active
+// CHECK: simulation.logic.concat
+// CHECK: simulation.suspend.observe
 
 !logic = !talos.integral<1, false, true, 0 : 0, logic>
 !nibble = !talos.ranged_packed_array<3 : 0 x !logic>
@@ -32,7 +31,6 @@ module {
     simulation.storage.decl 0 in 0 : !sim_tagged design hierarchy "top.u"
     simulation.code_unit.decl 1 in 0 always_latch hierarchy "top.tagged_nonblocking"
 
-    // expected-error@+1 {{a process with implicit sensitivity writes part of 'top.u' with a nonblocking assignment and cannot watch the rest of it separately}}
     simulation.func @tagged_nonblocking(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %u: !tag_ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 6 : i32, code_unit_id = 1 : i64}> attributes {simulation.bindings = [#simulation.argument_binding<path = "top.u", argument = 1, kind = direct, copyOut = false>]} {
       talos.sv.statement.expression_statement <{node_id = 6 : i64}> {
         talos.sv.expression.assignment <{node_id = 7 : i64, assignment_kind = 1 : i32, semantic_type = !nibble}> attributes {is_signed = false} {
@@ -55,8 +53,12 @@ module {
 
 // -----
 
-// mem[1] <= mem[i] in a memory of 5000 elements: watching every element but
-// mem[1] takes more views than the lowering makes for one variable.
+// The other 4999 elements of the memory still count (11.5.3).
+// CHECK-LABEL: simulation.func @large_array_nonblocking(
+// CHECK: %[[F0:.*]] = simulation.ref.subelement %arg1{{\[}}[0]]
+// CHECK-NEXT: %[[F2:.*]] = simulation.ref.subelement %arg1{{\[}}[2]]
+// CHECK: %[[END:.*]] = simulation.ref.subelement %arg1{{\[}}[4999]]
+// CHECK-NEXT: simulation.suspend.any %arg2, %[[F0]], %[[F2]], {{.*}}, %[[END]] edges
 
 !logic = !talos.integral<1, false, true, 0 : 0, logic>
 !nibble = !talos.ranged_packed_array<3 : 0 x !logic>
@@ -74,7 +76,6 @@ module {
     simulation.storage.decl 1 in 0 : i32 design hierarchy "top.i"
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "top.large_array_nonblocking"
 
-    // expected-error@+1 {{a process with implicit sensitivity writes part of 'top.mem' with a nonblocking assignment and cannot watch the rest of it separately}}
     simulation.func @large_array_nonblocking(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %mem: !mem_ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %i: !idx_ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> attributes {simulation.bindings = [#simulation.argument_binding<path = "top.mem", argument = 1, kind = direct, copyOut = false>, #simulation.argument_binding<path = "top.i", argument = 2, kind = direct, copyOut = false>]} {
       talos.sv.statement.expression_statement <{node_id = 6 : i64}> {
         talos.sv.expression.assignment <{node_id = 7 : i64, assignment_kind = 1 : i32, semantic_type = !nibble}> attributes {is_signed = false} {

@@ -536,29 +536,14 @@ def TalosSimulationDialect : Dialect {
     "::mlir::ArrayAttr":$callee_captures,
     // The read captures whose dynamic arrays the callee may read into.
     "::mlir::ArrayAttr":$callee_container_read_captures,
-    "::mlir::ArrayAttr":$callee_method_reads,
-    // For each read capture or virtual interface member of which the callee
-    // reads only parts, their offsets and widths in turn, as DenseI64ArrayAttr.
+    // The ranges read by a procedural assign or force, including calls.
+    // Each pair gives the offset and width of one part of a capture.
     "::mlir::DictionaryAttr":$callee_read_windows,
     // `#simulation.callee_formal` entries, one per callee formal.
     "::mlir::ArrayAttr":$callee_formals,
-    // The written captures the callee writes with a nonblocking assignment.
-    "::mlir::ArrayAttr":$callee_nonblocking_written_captures,
-    // The written captures the callee writes through a select: a part of them,
-    // not known here.
-    "::mlir::ArrayAttr":$callee_part_written_captures,
     "::mlir::ArrayAttr":$callee_read_captures,
-    // The interface members the callee reads through a virtual interface
-    // handle, writes in a part not known here, writes whole, and writes with
-    // a nonblocking assignment, each named by the interface and member as
-    // "interface\nmember".
-    "::mlir::ArrayAttr":$callee_virtual_interface_nonblocking_writes,
-    "::mlir::ArrayAttr":$callee_virtual_interface_method_writes,
-    "::mlir::ArrayAttr":$callee_virtual_interface_part_writes,
+    // The interface members read through a virtual interface handle.
     "::mlir::ArrayAttr":$callee_virtual_interface_reads,
-    "::mlir::ArrayAttr":$callee_virtual_interface_whole_writes,
-    // The written captures some write in the callee is known to cover whole.
-    "::mlir::ArrayAttr":$callee_whole_written_captures,
     "::mlir::ArrayAttr":$callee_written_captures,
     "::talos::sim::CaptureKindAttr":$capture_kind,
     // Marks an explicit class-containing bit-stream conversion whose source is
@@ -638,15 +623,9 @@ def TalosSimulationDialect : Dialect {
     "::mlir::UnitAttr":$clocking_edge_sampler,
     // Marks a suspension lowered from an implicit event control (@*).
     "::mlir::UnitAttr":$implicit_event_wait,
-    // What an always_comb or always_latch process, or a function it calls,
-    // writes: a storage descriptor, the first bit and the number of bits for
-    // each part, -1 for all bits. Its implicit sensitivity leaves them out
-    // (IEEE 1800-2023 9.2.2.2.1).
-    "::mlir::DenseI64ArrayAttr":$implicit_writes,
-    // A read of a sampled value, or a call, that adds nothing to the implicit
-    // sensitivity of always_comb and always_latch, such as one in the action
-    // block of an immediate assertion (IEEE 1800-2023 9.2.2.2.1).
-    "::mlir::UnitAttr":$no_implicit_sensitivity,
+    // The names observed by @*, always_comb or always_latch (9.4.2.2,
+    // 9.2.2.2.1). After binding, only pending samples remain.
+    "::mlir::ArrayAttr":$inferred_wait,
     // The code arming the event evaluates this subtree once and supplies
     // its result to the observer (IEEE 1800-2023 14.15).
     "::mlir::UnitAttr":$clocking_index,

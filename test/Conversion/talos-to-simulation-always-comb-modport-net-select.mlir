@@ -7,8 +7,10 @@
 // a longest static prefix, so the block waits for the four bits only.
 
 // CHECK-LABEL: simulation.func private @unit_0(
+// CHECK-SAME: %arg2: !simulation.net<{{[^}]*}}simulation.descriptor_id = [[ID:[0-9]+]] : i64}
+// CHECK-SAME: %arg3: !simulation.net<{{[^}]*}}simulation.descriptor_id = [[ID]] : i64}
 // CHECK: simulation.net.read %arg2
-// CHECK: %[[BITS:.+]] = simulation.net.extract %arg2 from 0
+// CHECK: %[[BITS:.+]] = simulation.net.extract %arg3 from 0
 // CHECK-SAME: -> !simulation.net<!simulation.logic<4>>
 // CHECK: simulation.suspend.change %[[BITS]] to
 

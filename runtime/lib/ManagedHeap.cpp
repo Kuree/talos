@@ -5316,7 +5316,7 @@ static void updateSampledObjectUnlocked(talos_rt_context *context,
 }
 
 bool talos_rt_notify_container_watch(talos_rt_object_v1 *container,
-                                     const int64_t *index) {
+                                     const ElementChange *change) {
   ObjectMetadata *metadata = metadataFor(container);
   if (!metadata)
     return false;
@@ -5330,7 +5330,7 @@ bool talos_rt_notify_container_watch(talos_rt_object_v1 *container,
     std::lock_guard<TalosContextMutex> transaction(context->transactionMutex);
     std::lock_guard<TalosContextMutex> lock(context->mutex);
     if (!talos_rt_container_elements_changed_unlocked(
-            context, container, metadata->identity, index) &&
+            context, container, metadata->identity, change) &&
         context->schedulerStatus == TALOS_RT_OK)
       context->schedulerStatus = TALOS_RT_INVALID_ARGUMENT;
   }

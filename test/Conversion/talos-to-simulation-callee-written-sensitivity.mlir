@@ -1,4 +1,4 @@
-// RUN: talos-opt %s --talos-sim-prepare | FileCheck %s --check-prefix=PREPARE
+// RUN: talos-opt %s --talos-sim-prepare --test-talos-inferred-waits -o /dev/null | FileCheck %s --check-prefix=PREPARE
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
 // IEEE 1800-2023 9.2.2.2.1 makes always_comb sensitive to what a called
@@ -124,15 +124,14 @@ module {
 
 // f writes a part of m; f2 does so too, through f, and writes a part of hv
 // through a hierarchical name and a dynamic index. g writes all of w.
-// PREPARE: callee_name = "f"{{.*}}simulation.callee_formals = [], simulation.callee_part_written_captures = ["top.m"], simulation.callee_read_captures = ["top.m"], simulation.callee_written_captures = ["top.m"]
-// PREPARE: callee_name = "f2"{{.*}}simulation.callee_formals = [], simulation.callee_part_written_captures = ["top.hv", "top.m"], simulation.callee_read_captures = ["top.a", "top.i", "top.m"], simulation.callee_read_windows = {top.m = array<i64: 8, 4>}, simulation.callee_written_captures = ["top.hv", "top.m"]
-// PREPARE: callee_name = "g"{{.*}}simulation.callee_formals = [], simulation.callee_nonblocking_written_captures = ["top.w"], simulation.callee_read_captures = ["top.a"], simulation.callee_whole_written_captures = ["top.w"], simulation.callee_written_captures = ["top.w"]
+// PREPARE: always_comb {top.a, top.i, top.m<8+4>}
+// PREPARE-NEXT: always_comb {top.a}
 
 // always_comb f2() watches i, a, and m[2], which f reads, without waking on the
 // store f makes to m[1].
 // CHECK: simulation.func private @{{unit_[0-9]+}}(%arg0: !simulation.context {{[^,]*}}, %[[M:arg[0-9]+]]: !simulation.ref<!simulation.unpacked_array<0 : 3 x {{.*}}, %[[A:arg[0-9]+]]: {{[^{]*}}{simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %[[I:arg[0-9]+]]: {{[^{]*}}{simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64})
 // CHECK: %[[M2:[0-9]+]] = simulation.ref.subelement %[[M]]{{\[\[}}2]]
-// CHECK: simulation.suspend.any %[[I]], %[[A]], %[[M2]] edges [0, 0, 0] to ^bb{{[0-9]+}} <{site = #schedule.continuation<id = {{[0-9]+}}>}> {schedule.procedural_event_wait}
+// CHECK: simulation.suspend.any %[[I]], %[[A]], %[[M2]] edges [0, 0, 0] to ^bb{{[0-9]+}} <{site = #schedule.continuation<id = {{[0-9]+}}>}> : !simulation.ref
 
 // The other block reads w itself, but g writes all of w: it watches only a.
 // CHECK: simulation.func private @{{unit_[0-9]+}}(%arg0: !simulation.context {{[^,]*}}, %{{arg[0-9]+}}: {{[^{]*}}{simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %[[A2:arg[0-9]+]]: {{[^{]*}}{simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}

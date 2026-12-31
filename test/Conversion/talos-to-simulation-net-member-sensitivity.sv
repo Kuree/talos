@@ -39,7 +39,9 @@ endmodule
 
 // CHECK-LABEL: simulation.func private @unit_4(
 // CHECK: %[[L:.*]] = simulation.net.extract %arg1 from 0 : {{.*}} -> !simulation.net<!simulation.packed_array<1 : 0 x !simulation.logic<1>>>
-// CHECK: simulation.suspend.change %[[L]] to
+// CHECK: simulation.net.read %[[L]]
+// CHECK: %[[INPUT:.*]] = simulation.net.extract %arg1 from 0 : {{.*}} -> !simulation.net<!simulation.logic<2>>
+// CHECK: simulation.suspend.change %[[INPUT]] to
 
 // X and Z read as zero through b. Compare after that conversion (7.2.1).
 // CHECK-NOT: $changed_argument

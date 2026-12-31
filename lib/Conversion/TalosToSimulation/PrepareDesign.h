@@ -372,21 +372,12 @@ private:
   mlir::ArrayAttr sortedPaths(const llvm::StringSet<> &set);
   mlir::ArrayAttr readCaptureAttributes(mlir::Operation *source);
   mlir::ArrayAttr writtenCaptureAttributes(mlir::Operation *source);
-  mlir::ArrayAttr partWrittenCaptureAttributes(mlir::Operation *source);
   mlir::ArrayAttr containerReadCaptureAttributes(mlir::Operation *source);
-  mlir::ArrayAttr wholeWrittenCaptureAttributes(mlir::Operation *source);
-  mlir::ArrayAttr nonblockingWrittenCaptureAttributes(mlir::Operation *source);
   mlir::ArrayAttr calleeCaptureAttributes(mlir::Operation *source);
   mlir::ArrayAttr virtualInterfaceMembers(
       const llvm::DenseMap<mlir::Operation *, llvm::StringSet<>> &units,
       llvm::DenseMap<mlir::Operation *, mlir::ArrayAttr> &cache,
       mlir::Operation *source);
-  /// Records on `call` what the subroutines `sources` that it runs write.
-  /// Records what `sources`, which the call runs, and `conditionalSources`,
-  /// which it may run, write.
-  void setCalleeWriteContract(
-      mlir::Operation *call, mlir::ArrayRef<mlir::Operation *> sources,
-      mlir::ArrayRef<mlir::Operation *> conditionalSources = {});
   mlir::LogicalResult
   freezeRandomizeHookCaptures(semantic::SVCallExpressionOp call);
   void freezeCallContract(semantic::SVCallExpressionOp call);
@@ -569,12 +560,8 @@ private:
   // Each callee's sorted capture path lists, built once after the capture sets
   // are final: a callee has many call sites.
   llvm::DenseMap<mlir::Operation *, mlir::ArrayAttr> readCaptureCache,
-      writtenCaptureCache, partWrittenCaptureCache, wholeWrittenCaptureCache,
-      containerReadCaptureCache, nonblockingWrittenCaptureCache,
-      calleeCaptureCache, virtualInterfaceReadCache,
-      virtualInterfacePartWrittenCache, virtualInterfaceWholeWrittenCache,
-      virtualInterfaceNonblockingWrittenCache,
-      virtualInterfaceMethodWrittenCache;
+      writtenCaptureCache, containerReadCaptureCache, calleeCaptureCache,
+      virtualInterfaceReadCache;
   llvm::SetVector<mlir::Attribute> retainedCoverageSymbols;
 
   // Code-unit functions and the root initializer's builder.

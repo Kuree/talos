@@ -59,6 +59,7 @@ add_mlir_library(TalosToSimulation
   PrepareSAIF.cpp
   PrepareSAIFLibrary.cpp
   PrepareCaptures.cpp
+  PrepareWaitNames.cpp
   PrepareLocals.cpp
   PrepareExpressions.cpp
   Prepare.cpp

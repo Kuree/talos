@@ -20,6 +20,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <optional>
 
 namespace mlir {
@@ -28,6 +29,8 @@ class Pass;
 } // namespace mlir
 
 namespace talos::simlowering {
+
+mlir::ArrayAttr analyzeIsolatedWait(sim::SimFuncOp function);
 
 /// Run the normal per-function cleanup before staging a completed body.
 std::unique_ptr<mlir::Pass> createLowerUnitPass(mlir::OpPassManager cleanup);
@@ -59,6 +62,17 @@ public:
   SemanticTypeIndex semanticTypes;
   bool powerIntent = false;
   bool hasImplicitEvent = false;
+  // Reservation by source call site. A copy of a fork may use a site
+  // already lowered in its owner. The resulting rings live in the design.
+  struct HistorySite {
+    struct Ring {
+      uint64_t id, depth, age;
+      mlir::Type type;
+    };
+    std::mutex mutex;
+    llvm::SmallVector<Ring, 1> rings;
+  };
+  llvm::DenseMap<mlir::IntegerAttr, std::unique_ptr<HistorySite>> histories;
   /// Whether the source names a member of an untagged union with members of
   /// both state domains. The storage of its 2-state bits can hold X and Z bits
   /// (IEEE 1800-2023 6.11.2, 7.3).
@@ -95,18 +109,6 @@ public:
 
   struct Design {
     explicit Design(sim::SimDesignOp design);
-
-    // Resolve the first omitted read before workers erase any callee body.
-    struct OmittedRead {
-      mlir::Location location;
-      std::string name;
-      // Only the worker that lowers the control and its copies uses this.
-      mutable bool warned = false;
-    };
-    llvm::DenseMap<mlir::Operation *, OmittedRead> omittedReads;
-    void collectOmissions();
-    void warnOmittedRead(mlir::Operation *control, llvm::StringRef kind,
-                         bool empty) const;
 
     sim::DisplayPathResolver displayPaths;
     llvm::DenseMap<uint64_t, CodeUnit> codeUnits;

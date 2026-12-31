@@ -892,11 +892,6 @@ FailureOr<Value> RandomizeLowering::emitStagesAndWriteback() {
       Value resized = sim::SimContainerCreateLikeOp::create(
           builder, location, property.containerType, *oldContainer,
           *oldContainer, *size);
-      // The resize creates a fresh container, so these stores can take it
-      // directly. Scope variables are visible to implicit sensitivity
-      // tracking, which excludes variables written by this statement.
-      if (scopeRandomize)
-        unit.recordImplicitWrite(property.reference);
       if (property.storagePath) {
         if (failed(storeProperty(property, resized)))
           return failure();

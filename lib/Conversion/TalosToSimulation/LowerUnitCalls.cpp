@@ -206,8 +206,6 @@ LogicalResult UnitLowering::copyOutToActual(Operation *actual,
   if (scopeObject)
     thisObject = scopeObject;
   llvm::scope_exit restoreThisObject([&] { thisObject = savedThisObject; });
-  llvm::SaveAndRestore<bool> sensitiveCallTarget(
-      sensitiveImplicitEventWriteTarget, observesImplicitEvent());
   if (!unpackDPIArray && !hasReference(actual))
     return writeLValue(actual, value, formalSigned, /*nonblocking=*/false,
                        location);
@@ -331,7 +329,6 @@ UnitLowering::recordCalleeVirtualInterfaceReads(Operation *call,
     forEachVirtualInterfaceInstanceMember(key, location, [&](Value member) {
       recordSensitivity(member);
       virtualInterfaceReadSensitivity.insert(member);
-      recordReadWindows(member, {});
       // A dynamic array changes in place, which its variable does not show.
       if (succeeded(recorded))
         recorded = recordContainerContentsRead(
@@ -343,113 +340,10 @@ UnitLowering::recordCalleeVirtualInterfaceReads(Operation *call,
   return success();
 }
 
-// IEEE 1800-2023 9.2.2.2.1(b): what a subroutine writes, in a variable or
-// through a virtual interface, is not an input of the always_comb or
-// always_latch that calls it. What it writes in part stays watched for its
-// other parts, without waking on the process's own stores; what it is known to
-// write whole leaves the sensitivity, also where the process reads it
-// directly. A virtual method call may run another method than `call` names, and
-// a virtual interface member belongs to one of several instances, so what such
-// a write makes with a blocking assignment stays watched too. The process
-// cannot tell its own nonblocking update of a part from another one.
-void UnitLowering::recordCalleeWrites(Operation *call, CalleeKind kind,
-                                      Location location,
-                                      const llvm::DenseSet<Attribute> *only) {
-  if (function.getEntryKind() != sim::EntryKind::AlwaysComb &&
-      function.getEntryKind() != sim::EntryKind::AlwaysLatch)
-    return;
-  auto contains = [](ArrayAttr keys, Attribute key) {
-    return keys && llvm::is_contained(keys, key);
-  };
-  auto record = [&](Value target, bool part, bool whole, bool nonblocking,
-                    bool certain) {
-    // A method adds nothing to the sensitivity, so the process watches the
-    // variable for another read, which may be of another part or instance.
-    // It ignores the stores that it makes itself, but cannot tell its own
-    // nonblocking update from another one.
-    if (kind != CalleeKind::Function && nonblocking && (part || !certain))
-      recordCalleePartWrite(target, /*nonblocking=*/false);
-    else if (kind == CalleeKind::ConditionalMethod)
-      recordCalleePartWrite(target, /*nonblocking=*/false);
-    else if (part) {
-      recordCalleePartWrite(target, nonblocking);
-    } else if (whole && (nonblocking || certain)) {
-      recordImplicitWrite(target, nonblocking);
-      recordWholeContainerWrite(target, nonblocking);
-    } else {
-      // It may write the variable. Where the process watches it for another
-      // read, it ignores its own store.
-      recordCalleePartWrite(target, /*nonblocking=*/false);
-    }
-  };
-  auto part = sim::get<sim::metadata::CalleePartWrittenCaptures>(call);
-  auto whole = sim::get<sim::metadata::CalleeWholeWrittenCaptures>(call);
-  auto nonblocking =
-      sim::get<sim::metadata::CalleeNonblockingWrittenCaptures>(call);
-  // A call through a virtual interface runs one of several subroutines, each
-  // with the variables of its own instance (25.9). The variables of the others
-  // stay inputs, so only what each of them writes is certain.
-  auto callees = sim::get<sim::metadata::VirtualInterfaceCallees>(call);
-  auto everyCalleeWrites = [&](Attribute path) {
-    return !callees ||
-           llvm::all_of(
-               callees.getAsRange<sim::VirtualInterfaceCalleeAttr>(),
-               [&](auto callee) { return contains(callee.getWrites(), path); });
-  };
-  if (auto written = sim::get<sim::metadata::CalleeWrittenCaptures>(call))
-    for (Attribute path : written) {
-      if (only && !only->contains(path))
-        continue;
-      StringRef name = cast<StringAttr>(path).getValue();
-      Value capture = values.lookup(name);
-      if (!capture)
-        capture = lvalues.lookup(name);
-      if (!capture)
-        continue;
-      bool certain = everyCalleeWrites(path);
-      if (callees && contains(nonblocking, path) &&
-          (!certain || !contains(whole, path))) {
-        // The process cannot tell the update of the instance that the handle
-        // selects from a change of another one.
-        if (contains(whole, path))
-          selectedNonblockingWrites.insert(capture);
-        continue;
-      }
-      record(capture, contains(part, path), contains(whole, path),
-             contains(nonblocking, path), certain);
-    }
-  auto memberPart =
-      sim::get<sim::metadata::CalleeVirtualInterfacePartWrites>(call);
-  auto memberWhole =
-      sim::get<sim::metadata::CalleeVirtualInterfaceWholeWrites>(call);
-  auto memberMethod =
-      sim::get<sim::metadata::CalleeVirtualInterfaceMethodWrites>(call);
-  auto memberNonblocking =
-      sim::get<sim::metadata::CalleeVirtualInterfaceNonblockingWrites>(call);
-  llvm::SetVector<Attribute> keys;
-  for (ArrayAttr written : {memberPart, memberWhole, memberMethod})
-    if (written)
-      keys.insert(written.begin(), written.end());
-  for (Attribute key : keys) {
-    if (only && !only->contains(key))
-      continue;
-    SmallVector<Value> instances;
-    forEachVirtualInterfaceInstanceMember(key, location, [&](Value member) {
-      if (isa<sim::RefType>(member.getType()))
-        instances.push_back(member);
-    });
-    for (Value member : instances)
-      record(member, contains(memberPart, key), contains(memberWhole, key),
-             contains(memberNonblocking, key),
-             /*certain=*/instances.size() == 1);
-  }
-}
-
 LogicalResult
 UnitLowering::recordCalleeReads(Operation *op, Location location,
                                 sim::VirtualInterfaceCalleeAttr candidate) {
-  if (!calleeBodyReadsAreSensitive(sim::has<sim::metadata::IsTask>(op) ||
-                                   dpi::has<dpi::Task>(op)))
+  if (!calleeBodyReadsAreSensitive())
     return success();
   auto pathSet = [](ArrayAttr paths) {
     llvm::StringSet<> set;
@@ -461,42 +355,20 @@ UnitLowering::recordCalleeReads(Operation *op, Location location,
   llvm::StringSet<> readCaptures =
       pathSet(candidate ? candidate.getReads()
                         : sim::get<sim::metadata::CalleeReadCaptures>(op));
-  llvm::StringSet<> writtenCaptures =
-      pathSet(candidate ? candidate.getWrites()
-                        : sim::get<sim::metadata::CalleeWrittenCaptures>(op));
-  llvm::StringSet<> partWrittenCaptures =
-      pathSet(sim::get<sim::metadata::CalleePartWrittenCaptures>(op));
-  // Of a select with constant bounds the function reads the longest static
-  // prefix (11.5.3), which the process watches.
-  auto readWindows = sim::get<sim::metadata::CalleeReadWindows>(op);
   // The dynamic arrays a read variable holds are watched for the function
   // only when it may read into them.
   llvm::StringSet<> containerReadCaptures;
   if (!candidate)
     containerReadCaptures =
         pathSet(sim::get<sim::metadata::CalleeContainerReadCaptures>(op));
-  // 9.2.2.2.1(b): what a called function writes is not an input of
-  // always_comb or always_latch. A variable it writes only in part stays one
-  // for its other parts (11.5.3).
-  // Nor is what only method calls of objects in the function read (9.2.2.2.1).
-  bool inferred = function.getEntryKind() == sim::EntryKind::AlwaysComb ||
-                  function.getEntryKind() == sim::EntryKind::AlwaysLatch;
-  llvm::StringSet<> methodReads =
-      pathSet(sim::get<sim::metadata::CalleeMethodReads>(op));
   for (const auto &read : readCaptures) {
     StringRef path = read.getKey();
-    if (inferred &&
-        (methodReads.contains(path) || (writtenCaptures.contains(path) &&
-                                        !partWrittenCaptures.contains(path))))
-      continue;
     Value capture = values.lookup(path);
     if (!capture)
       capture = lvalues.lookup(path);
-    if (capture && failed(recordCalleeRead(
-                       capture, containerReadCaptures.contains(path),
-                       readWindows ? readWindows.getAs<DenseI64ArrayAttr>(path)
-                                   : DenseI64ArrayAttr{},
-                       location)))
+    if (capture &&
+        failed(recordCalleeRead(capture, containerReadCaptures.contains(path),
+                                location)))
       return failure();
   }
   return success();
@@ -512,9 +384,6 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
   if (nestedObjectCall != op &&
       sim::has<sim::metadata::RandomNestedStateField>(op))
     return lowerNestedObjectValue(op, /*lvalue=*/false);
-  if (observesImplicitEvent() && isConstantSizeQueryCall(op) &&
-      failed(recordUnevaluatedReads(op)))
-    return failure();
   const bool reportingCall = reportsCalleeReads(op);
   // The binding already watches the storage. Leave the contents of a
   // container to the load in the reporting copy, so a branch that never
@@ -530,8 +399,6 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
         isa<sim::SimCallOp, sim::SimClassDirectCallOp,
             sim::SimClassVirtualCallOp>(lowered.getOperation()))
       sim::mark<sim::metadata::ReportsCalleeReads>(lowered);
-    if (isa<sim::SimCallOp>(lowered.getOperation()))
-      markInsensitive(lowered);
     // The function of a history reads sampled values too (IEEE 1800-2023
     // 16.9.3). At an earlier tick it takes them as arguments.
     if (!clockedHistoryRead && sim::has<sim::metadata::HistoryCall>(op) &&
@@ -2418,11 +2285,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
             .getResult();
       }
       if (name == "putc" && children.size() == 3) {
-        FailureOr<Value> destination = [&] {
-          llvm::SaveAndRestore<bool> sensitiveCallTarget(
-              sensitiveImplicitEventWriteTarget, observesImplicitEvent());
-          return lowerExpression(children.front(), true);
-        }();
+        FailureOr<Value> destination = lowerExpression(children.front(), true);
         FailureOr<Value> index = integerArgument(1, builder.getI64Type());
         FailureOr<Value> character = integerArgument(2, builder.getI8Type());
         if (failed(destination) || failed(index) || failed(character))
@@ -2541,15 +2404,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
     // when an object member it reads changes; the method may read any
     // property of its receiver. So it does when an element or the size of a
     // design array the method reads changes, which changes in place. Implicit
-    // always_comb sensitivity (9.2.2.2.1) covers variables, not the members
-    // of an object, and a method call adds nothing to it.
-    bool sensitiveCall =
-        calleeBodyReadsAreSensitive(sim::has<sim::metadata::IsTask>(op));
-    if (function.getEntryKind() == sim::EntryKind::AlwaysComb ||
-        function.getEntryKind() == sim::EntryKind::AlwaysLatch) {
-      if (sensitiveCall)
-        recordCalleeWrites(op, CalleeKind::Method, location);
-    } else if (sensitiveCall) {
+    if (calleeBodyReadsAreSensitive()) {
       // A copy of the method that reports what it reads is called instead.
       if (!reportingCall)
         recordObjectPropertyReads(*receiver, location);
@@ -2561,8 +2416,8 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
           Value capture = values.lookup(path);
           if (!capture)
             capture = lvalues.lookup(path);
-          if (capture && failed(recordCalleeRead(capture, /*containers=*/true,
-                                                 /*windows=*/{}, location)))
+          if (capture &&
+              failed(recordCalleeRead(capture, /*containers=*/true, location)))
             return failure();
         }
       if (!reportsOverrideReads &&
@@ -3354,8 +3209,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
          std::move(selectors)});
   }
 
-  bool includeCalleeReadSensitivity = calleeBodyReadsAreSensitive(
-      sim::has<sim::metadata::IsTask>(op) || dpi::has<dpi::Task>(op));
+  bool includeCalleeReadSensitivity = calleeBodyReadsAreSensitive();
   if (!virtualCallees && !reportsOverrideReads &&
       failed(recordCalleeReads(op, location)))
     return failure();
@@ -3407,7 +3261,6 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
         function.getEntryKind() != sim::EntryKind::AlwaysLatch &&
         failed(recordCalleeVirtualInterfaceReads(op, location)))
       return failure();
-    recordCalleeWrites(op, CalleeKind::Function, location);
   }
   bool dpiTask = dpi::has<dpi::Task>(op);
   const auto *callable = snapshot.getCallable(callee);
@@ -3714,7 +3567,7 @@ UnitLowering::lowerNewClass(semantic::SVNewClassExpressionOp op) {
   Location location = getSemanticLocation(op);
   SmallVector<Operation *> children = getChildren(op);
   auto recordReadCaptures = [&](Operation *source) {
-    if (!methodBodyReadsAreSensitive())
+    if (!calleeBodyReadsAreSensitive())
       return;
     if (auto reads = sim::get<sim::metadata::CalleeReadCaptures>(source))
       for (Attribute readAttr : reads) {
@@ -3771,8 +3624,6 @@ UnitLowering::lowerNewClass(semantic::SVNewClassExpressionOp op) {
     }
     SmallVector<Value> arguments;
     recordReadCaptures(op);
-    if (calleeBodyReadsAreSensitive(/*task=*/false))
-      recordCalleeWrites(op, CalleeKind::Method, location);
     if (auto captures = sim::get<sim::metadata::CalleeCaptures>(op))
       for (Attribute captureAttr : captures) {
         StringRef path = cast<StringAttr>(captureAttr).getValue();
@@ -3988,8 +3839,6 @@ UnitLowering::lowerNewClass(semantic::SVNewClassExpressionOp op) {
                         formalType, formalSigned, std::move(selectors)});
   }
   recordReadCaptures(call);
-  if (calleeBodyReadsAreSensitive(/*task=*/false))
-    recordCalleeWrites(call, CalleeKind::Method, location);
   if (auto captures = sim::get<sim::metadata::CalleeCaptures>(call))
     for (Attribute captureAttr : captures) {
       StringRef path = cast<StringAttr>(captureAttr).getValue();

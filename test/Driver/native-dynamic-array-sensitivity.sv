@@ -22,7 +22,7 @@ module native_dynamic_array_sensitivity;
   initial begin
     array = '{1};
     #1 array[0] = 7;
-    #1 array.reverse();
+    #1 array.reverse(); // A single element stays in place.
     #1 set_element(array[0]);
     #1 array.delete();
     #1 $finish;
@@ -31,7 +31,6 @@ module native_dynamic_array_sensitivity;
   // IEEE 1800-2023 9.2.2.2 runs always_comb once at time zero after initial
   // and always procedures have started, so the first activation observes 1.
   // CHECK: wake 1
-  // CHECK-NEXT: wake 7
   // CHECK-NEXT: wake 7
   // CHECK-NEXT: wake 9
   // CHECK-NEXT: wake -1

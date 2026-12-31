@@ -2,11 +2,10 @@
 
 // Verifies lowering of:
 // 1) A partially out-of-range constant part-select with an observable index
-//    call: `always_comb yp = v[ix(3) +: 2]` watches only v[3] and runs ix(3).
+//    call: `always_comb yp = v[ix(3) +: ix(2)]` watches only v[3] and runs only ix(3).
 // 2) A concatenation select with a call in its discarded operand:
 //    `always_comb yz = {sample(), lo}[ix(0)]` keeps call sensitivity on
-//    `sample()` (no `simulation.no_implicit_sensitivity`) and watches both
-//    `flag` and `lo`.
+//    `sample()` and watches both `flag` and `lo`.
 // 3) A concatenation select whose selected operand is an expression:
 //    `always_comb yx = {hi, ~lo}[ix(0)]` watches only `lo` and runs ix(0).
 
@@ -14,11 +13,11 @@
 // CHECK-DAG: simulation.storage.decl [[FLAG:[0-9]+]] in 1 : i1 design hierarchy "top.flag"
 // CHECK-DAG: simulation.storage.decl [[LO:[0-9]+]] in 1 : i1 design hierarchy "top.lo"
 
-// unit_2: always_comb yp = v[ix(3) +: 2] watches only bit 3 of v.
+// unit_2: always_comb yp = v[ix(3) +: ix(2)] watches only bit 3 of v.
 // CHECK-LABEL: simulation.func private @unit_2(
 // CHECK-SAME: %[[V2:arg[0-9]+]]: !simulation.ref<!simulation.packed_array<3 : 0 x i1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = [[V]] : i64}
 // CHECK: simulation.call @unit_0(
-// CHECK-NOT: simulation.no_implicit_sensitivity
+// CHECK-NOT: simulation.call @unit_0(
 // CHECK: %[[V3:.+]] = simulation.ref.extract %[[V2]] from 3
 // CHECK-NEXT: simulation.suspend.change %[[V3]]
 
@@ -27,9 +26,8 @@
 // CHECK-SAME: %[[LO3:arg[0-9]+]]: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = [[LO]] : i64}
 // CHECK-SAME: %[[F3:arg[0-9]+]]: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = [[FLAG]] : i64}
 // CHECK: simulation.call @unit_1(
-// CHECK-NOT: simulation.no_implicit_sensitivity
 // CHECK: simulation.call @unit_0(
-// CHECK: simulation.suspend.any %[[F3]], %[[LO3]]
+// CHECK: simulation.suspend.any %[[LO3]], %[[F3]]
 
 // unit_4: always_comb yx = {hi, ~lo}[ix(0)] watches only lo.
 // CHECK-LABEL: simulation.func private @unit_4(
@@ -83,7 +81,7 @@ module {
           }
           talos.sv.symbol.variable @s17.sample <{hierarchical_name = "top.sample.sample", is_compiler_generated, name = "sample", node_id = 29 : i64, semantic_type = !bit}> {}
         }
-        // unit_2: always_comb yp = v[ix(3) +: 2];
+        // unit_2: always_comb yp = v[ix(3) +: ix(2)];
         talos.sv.symbol.procedural_block @s18 <{hierarchical_name = "top", node_id = 30 : i64, procedure_kind = 3 : i32}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
           talos.sv.statement.expression_statement <{node_id = 31 : i64}> {
             talos.sv.expression.assignment <{assignment_kind = 0 : i32, node_id = 32 : i64, semantic_type = !two}> {
@@ -93,7 +91,9 @@ module {
                 talos.sv.expression.call <{argument_count = 1 : i64, callee_name = "ix", constraint_restrictions = [], defaulted_arguments = array<i64: 0>, has_inline_constraints = false, has_iterator_expression = false, has_output_arguments = false, has_this_class = false, is_super_class = false, is_system_call = false, node_id = 36 : i64, referenced_path = "top.ix", referenced_symbol = @s1.$root::@s3.top::@s4.top::@s13.ix, semantic_type = !int, subroutine_kind = 0 : i32}> attributes {folded_constant = "3", is_signed = true} {
                   talos.sv.expression.integer_literal <{constant_value = "3", is_declared_unsized = true, node_id = 37 : i64, semantic_type = !int}> attributes {is_signed = true} {}
                 }
-                talos.sv.expression.integer_literal <{constant_value = "2", is_declared_unsized = true, node_id = 38 : i64, semantic_type = !int}> attributes {is_signed = true} {}
+                talos.sv.expression.call <{argument_count = 1 : i64, callee_name = "ix", constraint_restrictions = [], defaulted_arguments = array<i64: 0>, has_inline_constraints = false, has_iterator_expression = false, has_output_arguments = false, has_this_class = false, is_super_class = false, is_system_call = false, node_id = 38 : i64, referenced_path = "top.ix", referenced_symbol = @s1.$root::@s3.top::@s4.top::@s13.ix, semantic_type = !int, subroutine_kind = 0 : i32}> attributes {folded_constant = "2", is_signed = true} {
+                  talos.sv.expression.integer_literal <{constant_value = "2", is_declared_unsized = true, node_id = 61 : i64, semantic_type = !int}> attributes {is_signed = true} {}
+                }
               }
             }
           }

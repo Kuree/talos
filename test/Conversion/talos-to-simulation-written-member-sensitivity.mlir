@@ -1,4 +1,8 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
+// RUN: talos-opt %s --talos-sim-prepare --test-talos-inferred-waits -o /dev/null | FileCheck %s --check-prefix=NAMES
+// NAMES: always_comb {top.s<64+32>}
+// NAMES-NEXT: always_comb {top.u<32+32>}
+// NAMES-NEXT: always_comb {top.i}
 
 // IEEE 1800-2023 9.2.2.2.1, 11.5.3: always_comb leaves out what it writes,
 // compared by longest static prefix.

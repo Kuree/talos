@@ -1,5 +1,6 @@
 //===- LowerUnitExpressions.cpp - Lower values and selections ---------===//
 
+#include "HistorySite.h"
 #include "LowerUnit.h"
 #include "PrepareTopology.h"
 #include "SampledCalls.h"
@@ -225,7 +226,6 @@ FailureOr<Value> UnitLowering::emitPreponedSampleRead(OpBuilder &builder,
                                                   context, source));
     if (!sampled)
       return failure();
-    markInsensitive(sampled.getDefiningOp());
     return sampled;
   }
   return emitError(location) << "cannot sample this value", failure();
@@ -578,8 +578,6 @@ UnitLowering::lowerNamedValue(semantic::SVNamedValueExpressionOp op,
     Value reference = sim::SimClassFieldRefOp::create(
         builder, getSemanticLocation(op), referenceType, object, field);
     if (lvalue) {
-      if (sensitiveImplicitEventWriteTarget && observesImplicitEvent())
-        recordManagedRead(reference, getSemanticLocation(op));
       return reference;
     }
     auto loaded = sampleAssertionValues || sampleAssertionDefaults
@@ -738,12 +736,6 @@ UnitLowering::lowerReferencedValue(Operation *op, StringRef path, bool lvalue) {
   if (sampleAssertionValues && op->hasAttr("talos.current_sampled_value"))
     currentValueReferences.insert(value);
   if (lvalue) {
-    // IEEE 1800-2023 9.4.2.2 includes nets and variables appearing in
-    // subroutine calls in `@*`, including write-only actuals and receivers.
-    if (sensitiveImplicitEventWriteTarget && observesImplicitEvent() &&
-        isa<sim::RefType, sim::ArgumentRefType, sim::NetType, sim::EventType>(
-            value.getType()))
-      recordSensitivity(value);
     return value;
   }
 
@@ -2830,10 +2822,13 @@ FailureOr<Value> UnitLowering::lowerSampledDynamicValue(Operation *expression) {
   if (failed(source))
     return failure();
   SmallVector<unsigned> path;
-  return emitClockedSampleRead(builder, location,
-                               function.getBody().front().getArgument(0),
-                               source->type, source->key, source->siteID, 1, 0,
-                               path, /*strictlyPrior=*/true);
+  auto value = emitClockedSampleRead(builder, location,
+                                     function.getBody().front().getArgument(0),
+                                     source->type, source->key, source->siteID,
+                                     1, 0, path, /*strictlyPrior=*/true);
+  if (succeeded(value))
+    bindHistorySite(loweringInputs, expression, *value);
+  return value;
 }
 
 FailureOr<uint64_t> UnitLowering::getSampledDynamicSampler(
@@ -4557,20 +4552,13 @@ FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
   // by ref is (recordReferenceRead), and is no write of this process. Under
   // `@*`, a write-only call target also enters the implicit event expression
   // (IEEE 1800-2023 9.4.2.2).
-  bool passedByReference =
-      lvalue && (isReferenceActualBase(op) ||
-                 (sensitiveImplicitEventWriteTarget &&
-                  observesImplicitEvent()));
-  // What the process writes through the handle; which part of the member it
-  // writes is known where the select of it is stored (implicit sensitivity).
-  bool writesSelection = lvalue && !passedByReference &&
-                         isa<sim::RefType>(selectedType) && !clockedRead;
+  bool passedByReference = lvalue && isReferenceActualBase(op);
   // Preparation gives a clocking input whose changes are observed a private
   // storage in each instance that mirrors its published sample (IEEE 1800-2023
   // 14.13, 14.15); sensitivity to the input is sensitivity to that storage.
   DenseMap<uint64_t, std::pair<Value, uint64_t>> publications;
   auto recordRead = [&](Value selected) {
-    if (!sensitivityExcluded && !infersProceduralSensitivity()) {
+    if (!sensitivityExcluded && observedDependencies) {
       virtualInterfaceReadSensitivity.insert(selected);
       // A select of the member with a static index has recorded the
       // part it reads (recordStaticReadWindow).
@@ -4620,8 +4608,7 @@ FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
         continue;
       if (!lvalue || passedByReference) {
         recordRead(selected);
-      } else if (!isNet && !writesSelection)
-        virtualInterfaceWrittenSensitivity.insert(selected);
+      }
     }
   }
 
@@ -4843,8 +4830,6 @@ FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
   if (clockedRead || project)
     return selected;
   if (lvalue) {
-    if (writesSelection && !staticTargets.empty())
-      virtualInterfaceWrittenSelections[selected] = staticTargets;
     return selected;
   }
   if ((sampleAssertionValues || sampleAssertionDefaults) && !clockedHistoryRead)
@@ -4899,8 +4884,6 @@ UnitLowering::getStaticReadWindow(Operation *op, bool nets) {
                  : TypeAttr{};
       receiverType &&
       isa<semantic::VirtualInterfaceType>(receiverType.getValue())) {
-    if (infersProceduralSensitivity())
-      return std::nullopt;
     auto lookup = lookupVirtualInterfaceReadTargets(
         cast<semantic::SVMemberAccessExpressionOp>(op));
     if (failed(lookup) || !lookup->first ||
@@ -4935,149 +4918,12 @@ UnitLowering::getStaticReadWindow(Operation *op, bool nets) {
                           selected->second, base->virtualMember, base->toBits};
 }
 
-uint64_t UnitLowering::getWatchedElementWidth(Type array) {
-  Type element = sim::getContainerElement(array);
-  std::optional<unsigned> width =
-      element ? sim::getPackedWidth(element) : std::nullopt;
-  if (!width ||
-      (sim::containsFourStateLeaf(element) && hasTwoStateBits(element)))
-    return 0;
-  if (auto assoc = dyn_cast<sim::AssocArrayType>(array)) {
-    std::optional<unsigned> key = sim::getPackedWidth(assoc.getKeyType());
-    if (!key || *key > 64)
-      return 0;
-  }
-  return *width;
-}
-
-bool UnitLowering::recordContainerElement(Operation *op) {
-  if (!observedWrites || sensitivityExcluded || sampleAssertionValues ||
-      sampleAssertionDefaults || !infersProceduralSensitivity())
-    return false;
-  // Find the select of the outermost array, and check that each select around
-  // it has a known value (11.5.3).
-  Operation *select = nullptr;
-  Type array;
-  bool runtimeIndex = false;
-  for (Operation *part = op; isa<semantic::SVMemberAccessExpressionOp,
-                                 semantic::SVElementSelectExpressionOp,
-                                 semantic::SVRangeSelectExpressionOp>(part);
-       part = getChildren(part).front()) {
-    SmallVector<Operation *> children = getChildren(part);
-    auto type = children.front()->getAttrOfType<TypeAttr>("semantic_type");
-    if (!type || isa<semantic::VoidType, semantic::ClassHandleType,
-                     semantic::VirtualInterfaceType>(type.getValue()))
-      return false;
-    if (auto range = dyn_cast<semantic::SVRangeSelectExpressionOp>(part)) {
-      if (children.size() != 3)
-        return false;
-      if (range.getSelectionKind() == semantic::SVRangeSelectionKind::Simple) {
-        if (!getElaboratedConstantSpelling(children[1]) ||
-            !getElaboratedConstantSpelling(children[2]))
-          return false;
-      } else {
-        if (!isConstantString(children[1]))
-          return false;
-        runtimeIndex |= children[1]->hasAttr(observableIndexCallAttrName);
-      }
-    } else if (children.size() >= 2) {
-      if (!isConstantString(children[1]))
-        return false;
-      runtimeIndex |= children[1]->hasAttr(observableIndexCallAttrName);
-    }
-    if (isa<semantic::QueueType, semantic::DynArrayType,
-            semantic::AssocArrayType>(type.getValue())) {
-      if (!isa<semantic::SVElementSelectExpressionOp>(part))
-        return false;
-      FailureOr<Type> source = queryNormalizedSemanticType(children.front());
-      if (failed(source))
-        return false;
-      select = part;
-      array = *source;
-    }
-  }
-  if (!select)
-    return false;
-  SmallVector<Operation *> children = getChildren(select);
-  std::optional<StaticReadWindow> base =
-      getStaticReadWindow(children.front(), /*nets=*/false);
-  if (!base || !isa_and_nonnull<sim::RefType>(
-                   base->reference ? base->reference.getType() : Type()))
-    return false;
-  ContainerElement element{base->reference, op};
-  element.offset = base->offset;
-  // The bits that the other selects name in a packed element.
-  uint64_t low = 0, width = getWatchedElementWidth(array);
-  bool toBits = false;
-  for (Operation *part = op; part != select && width;
-       part = getChildren(part).front()) {
-    std::optional<std::pair<uint64_t, uint64_t>> window =
-        getStaticSelectWindow(part, getConstantIndex, &toBits);
-    if (!window) {
-      width = 0;
-      break;
-    }
-    low += window->first;
-    if (part == op)
-      width = window->second;
-  }
-  std::optional<APInt> key = getConstantIndex(children[1]);
-  bool fits = key && (key->isSignedIntN(64) ||
-                      (isa<sim::AssocArrayType>(array) && key->isIntN(64)));
-  if (width && fits && !toBits) {
-    element.key = static_cast<int64_t>(key->sextOrTrunc(64).getZExtValue());
-    element.low = low;
-    element.width = width;
-  } else if (runtimeIndex) {
-    // An evaluator would call the function again.
-    return false;
-  }
-  containerElements.push_back(element);
-  return true;
-}
-
 bool UnitLowering::recordStaticReadWindow(Operation *op) {
-  if (selectionRecordsReadWindow || sensitivityExcluded ||
-      sampleAssertionValues || sampleAssertionDefaults)
+  if (!observedDependencies || selectionRecordsReadWindow ||
+      sensitivityExcluded || sampleAssertionValues || sampleAssertionDefaults)
     return false;
-  auto window = getStaticReadWindow(op, observesImplicitEvent());
+  auto window = getStaticReadWindow(op, /*nets=*/false);
   return window && recordReadWindow(*window);
-}
-
-LogicalResult UnitLowering::recordNamedRead(Operation *select, Operation *name,
-                                            Value variable) {
-  // An index that is not constant ends the longest static prefix (11.5.3).
-  for (Operation *part = select;; part = getChildren(part).front()) {
-    if (recordContainerElement(part))
-      return success();
-    if (recordStaticReadWindow(part))
-      return success(succeeded(recordPrefixContainers(part)));
-    if (part == name)
-      break;
-  }
-  recordSensitivity(variable);
-  return recordContainerContentsRead(variable, "reads",
-                                     getSemanticLocation(select));
-}
-
-FailureOr<bool> UnitLowering::recordPrefixContainers(Operation *op,
-                                                     bool lowered) {
-  std::optional<StaticReadWindow> window;
-  while (!(window = getStaticReadWindow(op, /*nets=*/false)) && isSelect(op))
-    op = getChildren(op).front();
-  if (!window || !window->reference)
-    return false;
-  auto type = op->getAttrOfType<TypeAttr>("semantic_type");
-  if (lowered && type &&
-      isa<semantic::QueueType, semantic::DynArrayType,
-          semantic::AssocArrayType>(type.getValue()))
-    return true;
-  if (failed(recordContainerContentsRead(
-          window->reference, "reads", getSemanticLocation(op),
-          builder.getDenseI64ArrayAttr({static_cast<int64_t>(window->offset),
-                                        static_cast<int64_t>(window->width)}))))
-    return failure();
-  return true;
 }
 
 bool UnitLowering::recordReadWindow(const StaticReadWindow &window) {
@@ -5095,9 +4941,7 @@ bool UnitLowering::recordReadWindow(const StaticReadWindow &window) {
   }
   llvm::SaveAndRestore recordsWindow(selectionRecordsReadWindow, true);
   recordSensitivity(window.reference);
-  auto &reads = observesImplicitEvent() && implicitEventReads
-                    ? *implicitEventReads
-                    : sensitivityReadWindows;
+  auto &reads = sensitivityReadWindows;
   reads[window.reference].record(
       {window.offset, window.width, window.toBits});
   return true;
@@ -5125,7 +4969,6 @@ FailureOr<Value> UnitLowering::lowerSelectIndex(Operation *index,
   // Evaluate the action where the select occurs, even for a fixed view.
   if (index->hasAttr(observableIndexCallAttrName)) {
     llvm::SaveAndRestore resetReadWindow(selectionRecordsReadWindow, false);
-    llvm::SaveAndRestore resetReceiver(excludingReceiver, false);
     if (failed(lowerExpression(index)))
       return failure();
   }
@@ -5178,12 +5021,11 @@ FailureOr<Value> UnitLowering::readBitPieces(Operation *op) {
                       isa<semantic::SVMemberAccessExpressionOp>(op))))
     return Value{};
   auto pieces = mapExpressionBits(op);
-  if ((!aggregate &&
-       (pieces.size() <= 1 ||
-        (!infersProceduralSensitivity() &&
-         llvm::none_of(pieces, [](const BitPiece &piece) {
-           return piece.operand && piece.width > 0;
-         })))) ||
+  if ((!aggregate && (pieces.size() <= 1 ||
+                      (llvm::none_of(pieces,
+                                     [](const BitPiece &piece) {
+                                       return piece.operand && piece.width > 0;
+                                     })))) ||
       !resolvesBits(pieces, op))
     return Value{};
   auto type = getNormalizedSemanticType(op);
@@ -5333,7 +5175,7 @@ bool UnitLowering::recordOperandWindow(Operation *op,
   if (!window.reference || !isa<sim::NetType>(window.reference.getType()))
     return recordReadWindow(window);
   netViews = true;
-  if (window.toBits || observesImplicitEvent())
+  if (window.toBits)
     return recordReadWindow(window);
   Type stored = cast<sim::NetType>(window.reference.getType()).getElementType();
   SmallVector<sim::StorageView> views;
@@ -5777,8 +5619,6 @@ UnitLowering::lowerMember(semantic::SVMemberAccessExpressionOp op,
                             "interface directly through a virtual interface",
                      failure();
             if (lvalue) {
-              if (sensitiveImplicitEventWriteTarget && observesImplicitEvent())
-                recordManagedRead(ref, location);
               if (directStatic && isa<sim::RefType>(ref.getType()) &&
                   actual == *type)
                 return ref;
@@ -5844,8 +5684,6 @@ UnitLowering::lowerMember(semantic::SVMemberAccessExpressionOp op,
     Value reference = sim::SimClassFieldRefOp::create(
         builder, location, referenceType, *object, field);
     if (lvalue) {
-      if (sensitiveImplicitEventWriteTarget && observesImplicitEvent())
-        recordManagedRead(reference, location);
       return reference;
     }
     auto loaded = sampleAssertionValues || sampleAssertionDefaults

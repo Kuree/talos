@@ -19,6 +19,13 @@
 extern "C" {
 #endif
 
+// Sorted (key, low, width) triples of 64-bit words. For string keys
+// the first word gives the byte count and the bytes follow the triple,
+// padded to whole words. Flag 1 denotes four states, flag 2 string keys.
+uint64_t talos_rt_v1_element_watch_group(talos_rt_context *context,
+                                         uint64_t signal, const void *table,
+                                         uint64_t size, uint32_t flags);
+
 talos_rt_status talos_rt_v1_string_scan_source_packed(
     talos_rt_gc_lane_v1 *lane, const void *value, const void *unknown,
     uint64_t bit_width, talos_rt_string_v1 *out_string);

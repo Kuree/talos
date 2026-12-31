@@ -53,6 +53,8 @@
 #include <limits>
 #include <vector>
 
+#include "talos/Dialect/Simulation/ElementWatchTable.h"
+
 using namespace mlir;
 
 namespace talos::detail {
@@ -1180,6 +1182,12 @@ LogicalResult lowerPackedSimulationOperations(
         return WalkResult::interrupt();
       return WalkResult::advance();
     };
+    if (auto watch = dyn_cast<sim::SimManagedWatchOp>(operation);
+        watch && watch.getKind() == sim::ManagedWatchKind::Element) {
+      sim::ElementWatchTable table(watch);
+      if (!table.bytes.empty())
+        return reserve(table.symbol(), table.bytes);
+    }
     if (isa<sim::SimContainerSizeOp, sim::SimContainerReadOp,
             sim::SimQueuePushBackOp, sim::SimQueuePopOp>(operation) &&
         native::has<native::PrivateQueue>(operation))

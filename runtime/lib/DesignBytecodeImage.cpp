@@ -1036,6 +1036,8 @@ bool validIntrinsic(const Image &image, const Function &function,
            ((site.inputCount == 2 &&
              (managedRef(input(0)) || managed(input(0)) || handle(input(0)) ||
               twoStateBits(input(0), 64))) ||
+            (site.inputCount == 4 && handle(input(0)) && bytes(input(2)) &&
+             twoStateBits(input(3), 64)) ||
             (site.inputCount == 6 && handle(input(0)) &&
              twoStateBits(input(2), 64) && twoStateBits(input(3), 64) &&
              twoStateBits(input(4), 64) && twoStateBits(input(5), 64))) &&

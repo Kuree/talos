@@ -687,6 +687,34 @@ def SimRandomStructMemberAttr
 
 // Call contracts frozen onto semantic calls by preparation.
 
+def SimVariableReadAttr : SimAttr<"VariableRead", "variable_read"> {
+  let summary = "the part of a variable that a longest static prefix names";
+  let description = [{
+    `parts` holds an offset and a width in storage bits for the variable and
+    then for the element that each of `keys` selects, in turn (IEEE 1800-2023
+    11.5.3). Each part but the last is the queue, dynamic or associative array
+    that the next key indexes. A key is an integer, a string, or a unit
+    attribute for an index with X or Z bits. The largest width stands for the
+    whole value, and a negative one for bits that convert to two states when
+    they are read.
+  }];
+  let parameters = (ins "::mlir::DenseI64ArrayAttr":$parts,
+      OptionalParameter<"::mlir::ArrayAttr">:$keys);
+  let assemblyFormat = "`<` struct(params) `>`";
+  let genVerifyDecl = 1;
+}
+
+def SimWaitNameAttr : SimAttr<"WaitName", "wait_name"> {
+  let summary = "one name in an inferred event control";
+  let parameters = (ins "::mlir::StringAttr":$root,
+      "::talos::sim::VariableReadAttr":$part, "::mlir::StringAttr":$use,
+      "::mlir::Attribute":$source,
+      OptionalParameter<"::mlir::ArrayAttr">:$except,
+      OptionalParameter<"::mlir::FlatSymbolRefAttr">:$field,
+      OptionalParameter<"::mlir::IntegerAttr">:$site);
+  let assemblyFormat = "`<` struct(params) `>`";
+}
+
 def SimCalleeFormalAttr : SimAttr<"CalleeFormal", "callee_formal"> {
   let summary = "one formal argument of a call's frozen callee signature";
   let description = [{

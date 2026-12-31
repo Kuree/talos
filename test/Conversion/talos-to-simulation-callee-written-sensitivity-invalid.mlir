@@ -1,15 +1,10 @@
-// RUN: talos-opt %s --verify-diagnostics '--lower-talos-to-sim=opt-level=0'
+// RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2023 9.2.2.2.1: always_comb h() reads m[2] in h and stays
-// sensitive to it. h writes m[1] with a nonblocking assignment, whose update
-// arrives while the block already waits, and which part h writes is not known
-// where the block waits: the compile stops instead of watching it or not.
-//
-//   module top;
-//     logic [3:0] m [0:3];
-//     function void h(); m[1] <= m[2]; endfunction
-//     always_comb h();
-//   endmodule
+// The call writes m[1] in NBA and reads m[2]. Only m[2] belongs to
+// the implicit list (9.2.2.2.1, 11.5.3).
+// CHECK-LABEL: simulation.func private @unit_1(
+// CHECK: %[[M2:.*]] = simulation.ref.subelement %arg1{{\[\[}}2]]
+// CHECK-NEXT: simulation.suspend.change %[[M2]] to
 
 !logic = !talos.integral<1, false, true, 0 : 0, logic>
 !nibble = !talos.ranged_packed_array<3 : 0 x !logic>
@@ -45,7 +40,6 @@ module {
             }
           }
         }
-        // expected-error@+1 {{a process with implicit sensitivity calls a function that writes part of 'top.m' with a nonblocking assignment; the part is not known here, so the process cannot watch 'top.m' without waking on that update}}
         talos.sv.symbol.procedural_block @s23 <{hierarchical_name = "top", node_id = 23 : i64, procedure_kind = 3 : i32}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
           talos.sv.statement.expression_statement <{node_id = 24 : i64}> {
             talos.sv.expression.call <{argument_count = 0 : i64, callee_name = "h", constraint_restrictions = [], defaulted_arguments = array<i64>, has_inline_constraints = false, has_iterator_expression = false, has_output_arguments = false, has_this_class = false, is_super_class = false, is_system_call = false, node_id = 25 : i64, referenced_path = "top.h", referenced_symbol = @s1.$root::@s3.top::@s4.top::@s9.h, semantic_type = !void, subroutine_kind = 0 : i32}> attributes {is_signed = false} {

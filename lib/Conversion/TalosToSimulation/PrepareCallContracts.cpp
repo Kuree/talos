@@ -97,33 +97,28 @@ static bool readsEveryTime(
   });
 }
 
-static void freezeReadWindows(Builder &builder, Operation *call,
-                              ArrayRef<Operation *> readers,
-                              const PreparedCaptures &preparedCaptures) {
-  llvm::StringMap<SmallVector<int64_t>> windows;
-  llvm::StringSet<> readWhole;
-  for (Operation *reader : readers)
-    if (auto found = preparedCaptures.readWindows.find(reader);
-        found != preparedCaptures.readWindows.end())
-      for (const auto &read : found->second) {
-        // An empty list means that the function reads only the sample.
-        auto &parts = windows[read.getKey()];
-        for (auto [offset, width, toBits] : read.second) {
-          if (width == UINT64_MAX)
-            readWhole.insert(read.getKey());
-          int64_t bits = static_cast<int64_t>(width);
-          llvm::append_values(parts, static_cast<int64_t>(offset),
-                              toBits ? -bits : bits);
-        }
-      }
-  SmallVector<NamedAttribute> readWindows;
-  for (const auto &read : windows)
-    if (!readWhole.contains(read.getKey()))
-      readWindows.push_back(builder.getNamedAttr(
-          read.getKey(), builder.getDenseI64ArrayAttr(read.second)));
-  if (!readWindows.empty())
+static void freezeOverrideReads(Builder &builder, Operation *source,
+                                const PreparedCaptures &captures) {
+  auto found = captures.readWindows.find(source);
+  if (found == captures.readWindows.end())
+    return;
+  SmallVector<NamedAttribute> windows;
+  for (const auto &read : found->second) {
+    if (llvm::any_of(read.second,
+                     [](const auto &part) { return part.width == UINT64_MAX; }))
+      continue;
+    SmallVector<int64_t> parts;
+    for (auto [offset, width, toBits] : read.second) {
+      int64_t bits = static_cast<int64_t>(width);
+      llvm::append_values(parts, static_cast<int64_t>(offset),
+                          toBits ? -bits : bits);
+    }
+    windows.push_back(builder.getNamedAttr(
+        read.getKey(), builder.getDenseI64ArrayAttr(parts)));
+  }
+  if (!windows.empty())
     sim::set<sim::metadata::CalleeReadWindows>(
-        call, builder.getDictionaryAttr(readWindows));
+        source->getParentOp(), builder.getDictionaryAttr(windows));
 }
 
 void DesignPreparation::freezeFinalCaptures() {
@@ -148,8 +143,7 @@ void DesignPreparation::freezeFinalCaptures() {
     for (const PreparedLocal &value : observerValueCaptures[unit.source])
       captures.push_back(builder.getStringAttr(value.path));
     if (schedule::has<schedule::Field::OverrideEvaluator>(unit.source)) {
-      freezeReadWindows(builder, unit.source->getParentOp(), unit.source,
-                        preparedCaptures);
+      freezeOverrideReads(builder, unit.source, preparedCaptures);
       // A function may replace the source it just read. Bind named
       // containers and properties through the variable at suspension, after
       // every call in the expression has finished (4.9.2, 10.6).
@@ -397,29 +391,6 @@ DesignPreparation::containerReadCaptureAttributes(Operation *source) {
   return cached;
 }
 
-ArrayAttr DesignPreparation::partWrittenCaptureAttributes(Operation *source) {
-  ArrayAttr &cached = partWrittenCaptureCache[source];
-  if (!cached)
-    cached = sortedPaths(preparedCaptures.partWrittenDescriptors[source]);
-  return cached;
-}
-
-ArrayAttr DesignPreparation::wholeWrittenCaptureAttributes(Operation *source) {
-  ArrayAttr &cached = wholeWrittenCaptureCache[source];
-  if (!cached)
-    cached = sortedPaths(preparedCaptures.wholeWrittenDescriptors[source]);
-  return cached;
-}
-
-ArrayAttr
-DesignPreparation::nonblockingWrittenCaptureAttributes(Operation *source) {
-  ArrayAttr &cached = nonblockingWrittenCaptureCache[source];
-  if (!cached)
-    cached =
-        sortedPaths(preparedCaptures.nonblockingWrittenDescriptors[source]);
-  return cached;
-}
-
 // The callee captures a caller provides: those not resolved through the
 // context.
 ArrayAttr DesignPreparation::calleeCaptureAttributes(Operation *source) {
@@ -447,86 +418,8 @@ ArrayAttr DesignPreparation::virtualInterfaceMembers(
   return cached->second;
 }
 
-void DesignPreparation::setCalleeWriteContract(
-    Operation *call, ArrayRef<Operation *> sources,
-    ArrayRef<Operation *> conditionalSources) {
-  SmallVector<Operation *> all(sources);
-  llvm::append_range(all, conditionalSources);
-  // Most callees write no module variable; an absent list is empty.
-  auto mergeOf = [&](ArrayRef<Operation *> units, auto &&listOf) -> ArrayAttr {
-    if (units.size() == 1)
-      return listOf(units.front());
-    llvm::SetVector<Attribute> merged;
-    for (Operation *source : units)
-      if (ArrayAttr list = listOf(source))
-        merged.insert(list.begin(), list.end());
-    return builder.getArrayAttr(merged.getArrayRef());
-  };
-  auto merge = [&](auto &&listOf) { return mergeOf(all, listOf); };
-  auto members =
-      [&](const llvm::DenseMap<Operation *, llvm::StringSet<>> &units,
-          llvm::DenseMap<Operation *, ArrayAttr> &cache) {
-        return merge([&](Operation *source) {
-          return virtualInterfaceMembers(units, cache, source);
-        });
-      };
-  sim::set<sim::metadata::CalleeWrittenCaptures>(
-      call, merge([&](Operation *source) {
-        return writtenCaptureAttributes(source);
-      }));
-  if (ArrayAttr part = merge([&](Operation *source) {
-        return partWrittenCaptureAttributes(source);
-      });
-      !part.empty())
-    sim::set<sim::metadata::CalleePartWrittenCaptures>(call, part);
-  if (ArrayAttr whole = mergeOf(sources,
-                                [&](Operation *source) {
-                                  return wholeWrittenCaptureAttributes(source);
-                                });
-      !whole.empty())
-    sim::set<sim::metadata::CalleeWholeWrittenCaptures>(call, whole);
-  if (ArrayAttr nonblocking = merge([&](Operation *source) {
-        return nonblockingWrittenCaptureAttributes(source);
-      });
-      !nonblocking.empty())
-    sim::set<sim::metadata::CalleeNonblockingWrittenCaptures>(call,
-                                                              nonblocking);
-  if (ArrayAttr part =
-          members(preparedCaptures.virtualInterfacePartWrittenMembers,
-                  virtualInterfacePartWrittenCache);
-      part && !part.empty())
-    sim::set<sim::metadata::CalleeVirtualInterfacePartWrites>(call, part);
-  auto wholeMembers = [&](Operation *source) {
-    return virtualInterfaceMembers(
-        preparedCaptures.virtualInterfaceWholeWrittenMembers,
-        virtualInterfaceWholeWrittenCache, source);
-  };
-  if (ArrayAttr whole = mergeOf(sources, wholeMembers); whole && !whole.empty())
-    sim::set<sim::metadata::CalleeVirtualInterfaceWholeWrites>(call, whole);
-  if (ArrayAttr nonblocking =
-          members(preparedCaptures.virtualInterfaceNonblockingWrittenMembers,
-                  virtualInterfaceNonblockingWrittenCache);
-      nonblocking && !nonblocking.empty())
-    sim::set<sim::metadata::CalleeVirtualInterfaceNonblockingWrites>(
-        call, nonblocking);
-  ArrayAttr method =
-      members(preparedCaptures.virtualInterfaceMethodWrittenMembers,
-              virtualInterfaceMethodWrittenCache);
-  if (!conditionalSources.empty()) {
-    llvm::SetVector<Attribute> written;
-    if (method)
-      written.insert(method.begin(), method.end());
-    if (ArrayAttr whole = mergeOf(conditionalSources, wholeMembers))
-      written.insert(whole.begin(), whole.end());
-    method = builder.getArrayAttr(written.getArrayRef());
-  }
-  if (method && !method.empty())
-    sim::set<sim::metadata::CalleeVirtualInterfaceMethodWrites>(call, method);
-}
-
 LogicalResult DesignPreparation::freezeRandomizeHookCaptures(
     semantic::SVCallExpressionOp call) {
-  SmallVector<Operation *> hookSources;
   // Records the captures and reads of `hook`'s source subroutine.
   auto freeze =
       [&](sim::RandomizeHookAttr hook) -> FailureOr<sim::RandomizeHookAttr> {
@@ -538,7 +431,6 @@ LogicalResult DesignPreparation::freezeRandomizeHookCaptures(
           << "randomization hook source no longer resolves";
       return failure();
     }
-    hookSources.push_back(found->second);
     return sim::RandomizeHookAttr::get(context, hook.getCallee(),
                                        hook.getOwner(), hook.getSource(),
                                        calleeCaptureAttributes(found->second),
@@ -557,13 +449,8 @@ LogicalResult DesignPreparation::freezeRandomizeHookCaptures(
     sim::set<sim::metadata::RandomPostHook>(call, *frozen);
   }
   auto nestedHooks = sim::get<sim::metadata::RandomNestedHooks>(call);
-  if (!nestedHooks) {
-    if (!hookSources.empty())
-      setCalleeWriteContract(call, hookSources);
+  if (!nestedHooks)
     return success();
-  }
-  // Whether there is an object with the hooks of a contained one is not known.
-  const size_t ownHooks = hookSources.size();
   SmallVector<Attribute> frozenHooks;
   for (auto hooks : nestedHooks.getAsRange<sim::RandomNestedHooksAttr>()) {
     FailureOr<sim::RandomizeHookAttr> pre = freeze(hooks.getPre());
@@ -575,9 +462,6 @@ LogicalResult DesignPreparation::freezeRandomizeHookCaptures(
   }
   sim::set<sim::metadata::RandomNestedHooks>(call,
                                              builder.getArrayAttr(frozenHooks));
-  if (!hookSources.empty())
-    setCalleeWriteContract(call, ArrayRef(hookSources).take_front(ownHooks),
-                           ArrayRef(hookSources).drop_front(ownHooks));
   return success();
 }
 
@@ -689,44 +573,8 @@ void DesignPreparation::freezeCallContract(semantic::SVCallExpressionOp call) {
       call, calleeCaptureAttributes(targetSource));
   sim::set<sim::metadata::CalleeReadCaptures>(
       call, readCaptureAttributes(targetSource));
-  // A virtual interface may select any of several functions: what one of them
-  // reads itself stays a read.
-  SmallVector<Operation *> readers{targetSource};
-  for (const PreparedVirtualInterfaceCallee *record : virtualTargets)
-    if (record->source != targetSource)
-      readers.push_back(record->source);
-  llvm::SetVector<Attribute> methodReads;
-  for (Operation *reader : readers)
-    if (auto found = preparedCaptures.methodReads.find(reader);
-        found != preparedCaptures.methodReads.end())
-      methodReads.insert_range(sortedPaths(found->second));
-  for (Operation *reader : readers) {
-    auto found = preparedCaptures.methodReads.find(reader);
-    auto ownRead = [&](Attribute path) {
-      StringRef name = cast<StringAttr>(path).getValue();
-      bool onlyMethods = found != preparedCaptures.methodReads.end() &&
-                         found->second.contains(name);
-      return !onlyMethods && preparedCaptures.reads(reader, name);
-    };
-    methodReads.remove_if(ownRead);
-  }
-  // The function can also read a package or module variable independently
-  // of its virtual receiver. Exclude only reads of instance members (25.9).
-  for (const auto *record : virtualTargets) {
-    auto owner = getInterfaceMemberOwner(record->dispatchSource);
-    if (!owner)
-      continue;
-    StringRef instance = getHierarchyName(owner);
-    for (Attribute path : readCaptureAttributes(record->source))
-      if (isInstancePath(cast<StringAttr>(path).getValue(), instance))
-        methodReads.insert(path);
-  }
-  if (!methodReads.empty())
-    sim::set<sim::metadata::CalleeMethodReads>(
-        call, builder.getArrayAttr(methodReads.getArrayRef()));
-  freezeReadWindows(builder, call, readers, preparedCaptures);
-  // Which of them the handle selects is known only when the call runs.
-  setCalleeWriteContract(call, readers);
+  sim::set<sim::metadata::CalleeWrittenCaptures>(
+      call, writtenCaptureAttributes(targetSource));
   // Most callees read no dynamic array; an absent list is empty.
   if (ArrayAttr containers = containerReadCaptureAttributes(targetSource);
       !containers.empty())

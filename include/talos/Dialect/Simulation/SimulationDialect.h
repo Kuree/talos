@@ -624,29 +624,12 @@ using Bindings = TalosSimulationDialect::BindingsAttrHelper;
 using Callee = TalosSimulationDialect::CalleeAttrHelper;
 using CalleeCaptures = TalosSimulationDialect::CalleeCapturesAttrHelper;
 using CalleeFormals = TalosSimulationDialect::CalleeFormalsAttrHelper;
-using CalleeNonblockingWrittenCaptures =
-    TalosSimulationDialect::CalleeNonblockingWrittenCapturesAttrHelper;
-using CalleePartWrittenCaptures =
-    TalosSimulationDialect::CalleePartWrittenCapturesAttrHelper;
 using CalleeReadCaptures = TalosSimulationDialect::CalleeReadCapturesAttrHelper;
-/// What a called function reads only in method calls of objects, which adds
-/// nothing to an implicit sensitivity (IEEE 1800-2023 9.2.2.2.1).
-using CalleeMethodReads = TalosSimulationDialect::CalleeMethodReadsAttrHelper;
 using CalleeReadWindows = TalosSimulationDialect::CalleeReadWindowsAttrHelper;
 using CalleeContainerReadCaptures =
     TalosSimulationDialect::CalleeContainerReadCapturesAttrHelper;
-using CalleeVirtualInterfaceMethodWrites =
-    TalosSimulationDialect::CalleeVirtualInterfaceMethodWritesAttrHelper;
-using CalleeVirtualInterfaceNonblockingWrites =
-    TalosSimulationDialect::CalleeVirtualInterfaceNonblockingWritesAttrHelper;
-using CalleeVirtualInterfacePartWrites =
-    TalosSimulationDialect::CalleeVirtualInterfacePartWritesAttrHelper;
 using CalleeVirtualInterfaceReads =
     TalosSimulationDialect::CalleeVirtualInterfaceReadsAttrHelper;
-using CalleeVirtualInterfaceWholeWrites =
-    TalosSimulationDialect::CalleeVirtualInterfaceWholeWritesAttrHelper;
-using CalleeWholeWrittenCaptures =
-    TalosSimulationDialect::CalleeWholeWrittenCapturesAttrHelper;
 using CalleeWrittenCaptures =
     TalosSimulationDialect::CalleeWrittenCapturesAttrHelper;
 using CaptureKind = TalosSimulationDialect::CaptureKindAttrHelper;
@@ -704,9 +687,7 @@ using NbaEventAction = TalosSimulationDialect::NbaEventActionAttrHelper;
 using ClockingEdgeSampler =
     TalosSimulationDialect::ClockingEdgeSamplerAttrHelper;
 using ImplicitEventWait = TalosSimulationDialect::ImplicitEventWaitAttrHelper;
-using ImplicitWrites = TalosSimulationDialect::ImplicitWritesAttrHelper;
-using NoImplicitSensitivity =
-    TalosSimulationDialect::NoImplicitSensitivityAttrHelper;
+using InferredWait = TalosSimulationDialect::InferredWaitAttrHelper;
 using ClockingIndex = TalosSimulationDialect::ClockingIndexAttrHelper;
 using NbaEventHierarchy = TalosSimulationDialect::NbaEventHierarchyAttrHelper;
 using Observer = TalosSimulationDialect::ObserverAttrHelper;

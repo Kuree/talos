@@ -5008,6 +5008,16 @@ TEST_F(ManagedValueTest, NestedContainerMutationsNotifyParentWatch) {
             TALOS_RT_OK);
   EXPECT_FALSE(latch.triggered);
 
+  ASSERT_EQ(talos_rt_v1_container_swap(storedLeaf, 0, 0), TALOS_RT_OK);
+  EXPECT_FALSE(latch.triggered);
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, storedLeaf, 1, nullptr,
+                                                &v1, nullptr, 0, 0),
+            TALOS_RT_OK);
+  EXPECT_TRUE(latch.triggered);
+  latch.triggered = false;
+  ASSERT_EQ(talos_rt_v1_container_swap(storedLeaf, 0, 1), TALOS_RT_OK);
+  EXPECT_FALSE(latch.triggered);
+
   uint64_t v9 = 9;
   ASSERT_EQ(talos_rt_v1_container_write_element(lane, storedLeaf, 0, nullptr, &v9, nullptr, 0, 0),
             TALOS_RT_OK);
@@ -5770,6 +5780,191 @@ TEST(ElementWatchTest, WakesOnlyForTheWatchedBits) {
   ASSERT_EQ(talos_rt_v1_gc_lane_leave(lane), TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_gc_lane_destroy(lane), TALOS_RT_OK);
   talos_rt_v1_context_destroy(context);
+}
+
+class ElementGroupTest : public testing::Test {
+protected:
+  talos_rt_context *context = nullptr;
+  talos_rt_gc_lane_v1 *lane = nullptr;
+  uint64_t signal = talos_rt_v1_native_state_static_handle(1);
+  SignalWaitLatch latch[2]{};
+  SignalSubscription waiter[2]{};
+  uint64_t tokens[2]{};
+
+  void SetUp() override {
+    talos_rt_execution_descriptor_v1 execution{};
+    execution.version = TALOS_RT_VERSION;
+    execution.state_bit_count = 64;
+    ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+              TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 64),
+              TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_gc_lane_create(context, &lane), TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_gc_lane_enter(lane), TALOS_RT_OK);
+  }
+  void assign(talos_rt_object_v1 *array) {
+    context->stateValue[0] = talos_rt_managed_word_from_object(array);
+    talos_rt_v1_scheduler_signal(context, signal, 64, TALOS_RT_SIGNAL_CHANGE);
+  }
+  template <size_t N>
+  void arm(unsigned index, const uint64_t (&table)[N], unsigned flags = 0) {
+    uint64_t token = talos_rt_v1_element_watch_group(context, signal, table,
+                                                     sizeof(table), flags);
+    ASSERT_NE(token, 0u);
+    std::vector<uint64_t> copy(table, table + N);
+    EXPECT_EQ(token, talos_rt_v1_element_watch_group(
+                         context, signal, copy.data(), sizeof(table), flags));
+    tokens[index] = token;
+    latch[index].armed = true;
+    waiter[index].latch = &latch[index];
+    waiter[index].waiterToken = 1 + index;
+    std::lock_guard<TalosContextMutex> lock(context->mutex);
+    context->managedWatchWaiters[token].insert(&waiter[index]);
+  }
+  unsigned woken() {
+    return unsigned(std::exchange(latch[0].triggered, false)) +
+           2 * unsigned(std::exchange(latch[1].triggered, false));
+  }
+  void TearDown() override {
+    for (auto token : tokens)
+      if (token)
+        context->managedWatchWaiters.erase(token);
+    EXPECT_EQ(context->schedulerStatus, TALOS_RT_OK);
+    EXPECT_EQ(talos_rt_v1_gc_lane_leave(lane), TALOS_RT_OK);
+    EXPECT_EQ(talos_rt_v1_gc_lane_destroy(lane), TALOS_RT_OK);
+    talos_rt_v1_context_destroy(context);
+  }
+};
+
+TEST_F(ElementGroupTest, OverlapPulsesShiftsAndEqualReplacement) {
+  talos_rt_object_v1 *q[2]{};
+  talos_rt_gc_root_v1 roots[2]{};
+  for (int i = 0; i != 2; ++i) {
+    ASSERT_EQ(talos_rt_v1_queue_create(lane, &wordElement, UINT64_MAX, &q[i]),
+              TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &roots[i], &q[i]), TALOS_RT_OK);
+    for (uint64_t value : {1, 2, 3})
+      ASSERT_EQ(talos_rt_v1_queue_push(lane, q[i], 0, &value, nullptr),
+                TALOS_RT_OK);
+  }
+  assign(q[0]);
+  uint64_t left[] = {0, 0, 4, 1, 0, 4};
+  uint64_t right[] = {1, 0, 4, 2, 0, 4};
+  arm(0, left);
+  arm(1, right);
+  EXPECT_NE(tokens[0], tokens[1]);
+  auto write = [&](int array, int index, uint64_t value) {
+    ASSERT_EQ(talos_rt_v1_container_write_element(
+                  lane, q[array], index, nullptr, &value, nullptr, 0, 0),
+              TALOS_RT_OK);
+  };
+  write(0, 1, 18);
+  assign(q[1]);
+  write(0, 1, 5);
+  EXPECT_EQ(woken(), 0u);
+  write(1, 1, 6);
+  write(1, 1, 2);
+  EXPECT_EQ(woken(), 3u);
+  write(1, 0, 4);
+  EXPECT_EQ(woken(), 1u);
+  ASSERT_EQ(talos_rt_v1_container_swap(q[1], 0, 2), TALOS_RT_OK);
+  EXPECT_EQ(woken(), 3u);
+  ASSERT_EQ(talos_rt_v1_container_swap(q[1], 0, 0), TALOS_RT_OK);
+  EXPECT_EQ(woken(), 0u);
+  uint64_t value = 3;
+  ASSERT_EQ(talos_rt_v1_queue_push(lane, q[1], 1, &value, nullptr),
+            TALOS_RT_OK);
+  EXPECT_EQ(woken(), 3u);
+  ASSERT_EQ(talos_rt_v1_queue_delete_index(q[1], 2), TALOS_RT_OK);
+  EXPECT_EQ(woken(), 2u);
+  talos_rt_object_v1 *path = nullptr;
+  ASSERT_EQ(talos_rt_v1_reference_path_index_create(
+                lane, q[1], 1, nullptr, 0, 0, nullptr, nullptr, 0, &path),
+            TALOS_RT_OK);
+  value = 7;
+  ASSERT_EQ(talos_rt_v1_reference_path_store(lane, path, &value, nullptr),
+            TALOS_RT_OK);
+  EXPECT_EQ(woken(), 3u);
+  for (int i = 2; i--;)
+    ASSERT_EQ(talos_rt_v1_gc_root_pop(lane, &roots[i]), TALOS_RT_OK);
+}
+
+TEST_F(ElementGroupTest, RealBitsIncludeSignedZeroAndNaNPayload) {
+  const talos_rt_element_type_v1 element{
+      TALOS_RT_VERSION, TALOS_RT_ELEMENT_REAL, 901, 0,       0,
+      sizeof(double),   alignof(double),       64,  nullptr, nullptr};
+  talos_rt_object_v1 *array = nullptr;
+  ASSERT_EQ(talos_rt_v1_dynamic_array_create(lane, &element, 3, &array),
+            TALOS_RT_OK);
+  talos_rt_gc_root_v1 root{};
+  ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &root, &array), TALOS_RT_OK);
+  assign(array);
+  uint64_t table[] = {0, 0, 64, 2, 0, 64};
+  arm(0, table);
+  auto store = [&](int index, uint64_t bits) {
+    ASSERT_EQ(talos_rt_v1_container_write_element(lane, array, index, nullptr,
+                                                  &bits, nullptr, 0, 0),
+              TALOS_RT_OK);
+  };
+  store(0, uint64_t{1} << 63);
+  EXPECT_EQ(woken(), 1u);
+  store(1, uint64_t{1} << 63);
+  EXPECT_EQ(woken(), 0u);
+  store(2, 0x7ff8000000000001);
+  EXPECT_EQ(woken(), 1u);
+  store(2, 0x7ff8000000000001);
+  EXPECT_EQ(woken(), 0u);
+  store(2, 0x7ff8000000000002);
+  EXPECT_EQ(woken(), 1u);
+  ASSERT_EQ(talos_rt_v1_gc_root_pop(lane, &root), TALOS_RT_OK);
+}
+
+TEST_F(ElementGroupTest, StringBytesDefaultsAndUnknownBits) {
+  talos_rt_object_v1 *map = nullptr;
+  ASSERT_EQ(talos_rt_v1_assoc_create(lane, &logicElement,
+                                     TALOS_RT_ASSOC_KEY_STRING, 0, &map),
+            TALOS_RT_OK);
+  talos_rt_gc_root_v1 root{};
+  ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &root, &map), TALOS_RT_OK);
+  uint8_t value = 0, unknown = 0;
+  ASSERT_EQ(talos_rt_v1_assoc_set_default(lane, map, &value, &unknown),
+            TALOS_RT_OK);
+  assign(map);
+  uint64_t table[] = {0, 0, 1, 9, 1, 2, 0, 0};
+  std::memcpy(table + 6, "long name", 9);
+  arm(0, table, 3);
+  auto key = [&](const char *text) {
+    talos_rt_assoc_key_v1 k{};
+    k.kind = TALOS_RT_ASSOC_KEY_STRING;
+    EXPECT_EQ(
+        talos_rt_v1_string_create(lane, text, std::strlen(text), &k.string),
+        TALOS_RT_OK);
+    return k;
+  };
+  auto write = [&](const char *text) {
+    auto k = key(text);
+    EXPECT_EQ(talos_rt_v1_container_write_element(lane, map, 0, &k, &value,
+                                                  &unknown, 0, 0),
+              TALOS_RT_OK);
+  };
+  write("long name");
+  value = 8;
+  write("long name");
+  value = 2;
+  write("long names");
+  EXPECT_EQ(woken(), 0u);
+  value = 0;
+  unknown = 2;
+  write("long name");
+  EXPECT_EQ(woken(), 1u);
+  auto k = key("long name");
+  ASSERT_EQ(talos_rt_v1_assoc_delete(map, &k), TALOS_RT_OK);
+  EXPECT_EQ(woken(), 1u);
+  value = 1;
+  unknown = 0;
+  write("");
+  EXPECT_EQ(woken(), 1u);
+  ASSERT_EQ(talos_rt_v1_gc_root_pop(lane, &root), TALOS_RT_OK);
 }
 
 } // namespace

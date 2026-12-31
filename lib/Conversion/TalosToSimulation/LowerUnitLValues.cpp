@@ -2494,13 +2494,6 @@ UnitLowering::mergeIntoUnknownBitsOwner(CapturedLValue &owner,
                    fromStorageBits(builder, location, merged, owner.type));
   if (failed(updated))
     return failure();
-  // Only the member below a variable is written (11.5.3).
-  const CapturedLValue &top = *levels.back();
-  if (owner.kind == CapturedLValue::Kind::Reference &&
-      sim::isAggregateType(owner.type) &&
-      top.kind == CapturedLValue::Kind::AggregateElement)
-    memberWriteRecorded =
-        recordImplicitMemberWrite(owner.reference, top.ordinal, false);
   return writeCapturedLValue(owner, *updated, false, false, location, {},
                              StoredValue::Owned);
 }
@@ -3146,12 +3139,6 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
     return writeIndexedOperand(destination, *level, value, sourceSigned,
                                nonblocking, location, delay, stored);
   llvm::SaveAndRestore<bool> writing(writingCapturedLValue, true);
-  llvm::SaveAndRestore<bool> recorded(
-      writtenBitsRecorded,
-      writtenBitsRecorded || recordPartWrite(destination, nonblocking));
-  if ((!nonblocking || observeNonblockingWrites) && !memberWriteRecorded)
-    recordImplicitWrite(destination.reference, nonblocking);
-  llvm::SaveAndRestore<bool> memberRecorded(memberWriteRecorded, false);
   // A ref can name a variable with pending transitions. Carry the bits
   // assigned through every enclosing packed view (11.5.1, 13.5.2). Reading
   // the visible value around a part would request changes to its neighbors.
@@ -3177,7 +3164,6 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
            level = &level->children.front())
         if (failed(positionInParent(*level, *patch, *mask, location)))
           return failure();
-      recordImplicitWrite(root->reference);
       sim::SimArgumentRefStoreOp::create(builder, location, *patch, *ref,
                                          *mask);
       return success();
@@ -4303,9 +4289,6 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
         return failure();
       if (stored == StoredValue::Borrowed)
         replacement = cloneSequentialValue(*replacement, location);
-      // A block's implicit sensitivity leaves out what it writes (9.2.2.2.1).
-      if (observeNonblockingWrites)
-        recordImplicitWrite(part, nonblocking);
       enqueueNonblockingStore(*replacement, part, delay, location);
       return success();
     }
@@ -4388,13 +4371,6 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
           builder, location, (*aggregate).getType(), *aggregate, *replacement,
           destination.ordinal);
     }
-    // Storing the aggregate back writes only this member of the variable
-    // (IEEE 1800-2023 11.5.3): a block that reads its other members still
-    // watches them.
-    if (base.kind == CapturedLValue::Kind::Reference &&
-        (!nonblocking || observeNonblockingWrites))
-      memberWriteRecorded = recordImplicitMemberWrite(
-          base.reference, destination.ordinal, nonblocking);
     return writeCapturedLValue(base, updated, false, nonblocking, location,
                                delay, StoredValue::Owned);
   }
@@ -4708,19 +4684,6 @@ UnitLowering::captureWriteTarget(Operation *destination, Location location) {
 FailureOr<UnitLowering::CapturedLValue>
 UnitLowering::captureUpdateTarget(Operation *update, Operation *destination,
                                   Value &oldValue, Location location) {
-  // `@*` leaves out a variable that appears only as the target of `x += y` or
-  // `x++`. As an operand, as in `z = x++`, the update appears where the outer
-  // statement reads (IEEE 1800-2023 9.4.2.2).
-  Operation *parent = update->getParentOp();
-  bool operand = !isa_and_nonnull<semantic::SVExpressionStatementOp>(parent);
-  // The initialization and the step of a for loop are assignments of their
-  // own; its condition is an expression that is read (12.7.1).
-  if (auto loop = dyn_cast_or_null<semantic::SVForLoopStatementOp>(parent))
-    operand = loop.getHasCondition() &&
-              getChildren(loop)[loop.getInitializerCount()] == update;
-  llvm::SaveAndRestore<bool> updating(capturingUpdateTarget, true);
-  llvm::SaveAndRestore<bool> sensitive(sensitiveImplicitEventWriteTarget,
-                                       operand && observesImplicitEvent());
   FailureOr<CapturedLValue> captured = captureLValue(destination, location);
   if (failed(captured))
     return failure();
@@ -4732,18 +4695,11 @@ UnitLowering::captureUpdateTarget(Operation *update, Operation *destination,
 }
 
 FailureOr<Value> UnitLowering::lowerWriteTarget(Operation *destination) {
-  // Like captureWriteTarget, for a destination stored through directly in a
-  // subroutine call. Under `@*`, variables appearing in the call enter the
-  // implicit event expression (IEEE 1800-2023 9.4.2.2).
-  llvm::SaveAndRestore<bool> sensitiveCallTarget(
-      sensitiveImplicitEventWriteTarget, observesImplicitEvent());
   if (outputCopies && !hasReference(destination)) {
     // The call stores into a copy, which is written back when it has ended.
     Location location = getSemanticLocation(destination);
     FailureOr<CapturedLValue> target = [&] {
-      llvm::SaveAndRestore<bool> excluded(
-          sensitivityExcluded,
-          sensitivityExcluded || !observesImplicitEvent());
+      llvm::SaveAndRestore<bool> excluded(sensitivityExcluded, true);
       return captureLValue(destination, location);
     }();
     llvm::SaveAndRestore<bool> excluded(sensitivityExcluded, true);
@@ -4890,9 +4846,6 @@ LogicalResult UnitLowering::writeLValue(Operation *destination, Value value,
         location);
   return withWriteTarget(
       destination, value, location, [&](CapturedLValue &captured, Value rhs) {
-        if (captured.kind == CapturedLValue::Kind::Reference &&
-            captured.reference)
-          recordWholeContainerWrite(captured.reference, nonblocking);
         return writeCapturedLValue(captured, rhs, sourceSigned, nonblocking,
                                    location, delay, stored);
       });
@@ -8457,33 +8410,9 @@ UnitLowering::lowerAssignment(semantic::SVAssignmentExpressionOp op) {
   }
 
   if (nonblocking) {
-    // The helper process that waits for the event control makes the update,
-    // but it is this process's assignment: an always_comb or always_latch
-    // does not watch what it writes (IEEE 1800-2023 9.2.2.2.1, 9.2.2.3).
-    // Each part of a concatenation is written, as writeCapturedLValue records.
-    auto recordWritten = [&](auto &&self,
-                             const CapturedLValue &target) -> LogicalResult {
-      recordImplicitWrite(target.reference, /*nonblocking=*/true);
-      // A variable index can select any of the operands.
-      if (findOperandIndex(target))
-        return self(self, target.children.front());
-      if (target.kind == CapturedLValue::Kind::Concatenation ||
-          (target.kind == CapturedLValue::Kind::AggregateSlice &&
-           target.indices.empty())) {
-        for (const CapturedLValue &child : target.children)
-          if (failed(self(self, child)))
-            return failure();
-      } else if (isConcatenationSelection(target)) {
-        return self(self, target.children.front());
-      }
-      return success();
-    };
     auto status = withWriteTarget(
         destination, *value, location,
         [&](CapturedLValue &captured, Value rhs) -> LogicalResult {
-          if (observeNonblockingWrites && !memberWriteRecorded &&
-              failed(recordWritten(recordWritten, captured)))
-            return failure();
           return emitDeferredNBAEvent(op, control, std::move(captured), rhs,
                                       location);
         });

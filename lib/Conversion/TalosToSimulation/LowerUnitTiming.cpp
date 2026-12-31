@@ -4,6 +4,7 @@
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleMetadata.h"
+#include "talos/Dialect/Simulation/ElementWatchTable.h"
 #include "talos/Runtime/TimingPathDelays.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -2527,18 +2528,122 @@ UnitLowering::emitCycleDelaySuspend(semantic::SVCycleDelayControlOp control,
   return success();
 }
 
-FailureOr<Value> UnitLowering::readElementAt(Value container, int64_t index,
-                                             Location location) {
-  Type element = sim::getContainerElement(container.getType());
-  Value offset = arith::ConstantIntOp::create(builder, location, index, 64);
-  auto array = dyn_cast<sim::AssocArrayType>(container.getType());
-  if (!array)
-    return readContainerElement(container, offset, element, location);
-  FailureOr<Value> key =
-      convert(offset, array.getKeyType(), true, location, array.getSignedKey());
-  if (failed(key))
+FailureOr<Value> UnitLowering::readNamedElement(Value variable,
+                                                const VariableRead &read,
+                                                const sim::StorageView &view,
+                                                Location location) {
+  Value value;
+  if (read.keys.empty()) {
+    auto loaded = loadReference(variable, location);
+    if (failed(loaded))
+      return failure();
+    value = *loaded;
+  }
+  for (auto [part, key] : llvm::zip(read.parts, read.keys)) {
+    SmallVector<int64_t> path;
+    Type holder = value ? value.getType() : getReferenceElementType(variable);
+    Type array = getHeldContainer(holder, part.offset, path);
+    if (!array)
+      return failure();
+    if (!value) {
+      if (!path.empty())
+        variable = sim::SimRefSubelementOp::create(
+            builder, location, sim::RefType::get(function.getContext(), array),
+            variable, builder.getDenseI64ArrayAttr(path));
+      FailureOr<Value> loaded = loadReference(variable, location);
+      if (failed(loaded))
+        return failure();
+      value = *loaded;
+    } else {
+      for (int64_t index : path)
+        value = sim::SimAggregateExtractOp::create(
+            builder, location,
+            sim::getAggregateElementType(value.getType(), index), value, index);
+    }
+    recordContainerSizeRead(value, location);
+    Type element = sim::getContainerElement(array);
+    auto assoc = dyn_cast<sim::AssocArrayType>(array);
+    auto number = dyn_cast<IntegerAttr>(key);
+    if (!assoc) {
+      Value index = arith::ConstantIntOp::create(
+          builder, location, number.getValue().getSExtValue(), 64);
+      value = readContainerElement(value, index, element, location);
+      continue;
+    }
+    Type keyType = assoc.getKeyType();
+    FailureOr<Value> index = failure();
+    if (auto text = dyn_cast<StringAttr>(key)) {
+      index = Value(
+          sim::SimStringLiteralOp::create(builder, location, keyType, text));
+    } else if (number) {
+      Value constant = arith::ConstantOp::create(builder, location, number);
+      index = convert(constant, keyType, /*sourceSigned=*/false, location,
+                      assoc.getSignedKey());
+    } else {
+      // No entry has an index with X or Z bits (7.8.6).
+      auto unknown = sim::LogicType::get(
+          function.getContext(), sim::getPackedWidth(keyType).value_or(1));
+      index = createDefaultValue(builder, location, unknown);
+      if (assoc.getWildcardIndex())
+        index = convert(*index, keyType, /*sourceSigned=*/false, location);
+    }
+    if (failed(index))
+      return failure();
+    FailureOr<Value> loaded = loadAssocEntry(value, *index, element, location);
+    if (failed(loaded))
+      return failure();
+    value = *loaded;
+  }
+  for (int64_t index : view.path) {
+    Type part = sim::getAggregateElementType(value.getType(), index);
+    value = isa<sim::UnpackedUnionType>(value.getType())
+                ? Value(sim::SimUnionExtractOp::create(builder, location, part,
+                                                       value, index))
+                : Value(sim::SimAggregateExtractOp::create(builder, location,
+                                                           part, value, index));
+  }
+  // A tagged member includes its tag (11.9). A whole-union view may
+  // overlap bits written by this procedure. Compare only the selected
+  // payload and the active member, even on a discarded path.
+  if (auto choice = dyn_cast<sim::UnpackedUnionType>(value.getType());
+      choice && view.width && view.width < sim::getProvenanceSpan(choice)) {
+    for (unsigned i = 0; i < sim::getAggregateNumElements(choice); ++i) {
+      auto part = sim::getAggregateProvenanceSubelement(choice, i);
+      Type type = sim::getAggregateElementType(choice, i);
+      if (!part || view.low < part->first ||
+          view.low + view.width > part->first + part->second ||
+          !sim::getPackedWidth(type))
+        continue;
+      Value payload =
+          sim::SimUnionExtractOp::create(builder, location, type, value, i);
+      auto scalar = toPackedScalar(payload, location);
+      if (failed(scalar))
+        return failure();
+      Value selected = extractScalarBits(*scalar, view.low - part->first,
+                                         view.width, location);
+      if (!choice.getIsTagged())
+        return selected;
+      Value active = sim::SimUnionIsActiveOp::create(
+          builder, location, builder.getI1Type(), value, i);
+      auto bit = sim::LogicType::get(builder.getContext(), 1);
+      auto logic = sim::LogicType::get(builder.getContext(), view.width);
+      auto tag = convert(active, bit, false, location);
+      auto data = convert(selected, logic, false, location);
+      if (failed(tag) || failed(data))
+        return failure();
+      auto result = sim::LogicType::get(builder.getContext(), view.width + 1);
+      return sim::SimLogicConcatOp::create(builder, location, result,
+                                           ValueRange{*tag, *data})
+          .getResult();
+    }
+  }
+  std::optional<unsigned> width = sim::getPackedWidth(value.getType());
+  if (!width || !view.width || view.width == *width)
+    return value;
+  FailureOr<Value> scalar = toPackedScalar(value, location);
+  if (failed(scalar))
     return failure();
-  return loadAssocEntry(container, *key, element, location);
+  return extractScalarBits(*scalar, view.low, view.width, location);
 }
 
 LogicalResult UnitLowering::emitMixedReadsWait(
@@ -2554,7 +2659,7 @@ LogicalResult UnitLowering::emitMixedReadsWait(
 
 FailureOr<std::pair<Value, Value>>
 UnitLowering::observeArgument(Value reference, Location location,
-                              const ContainerElement *select, bool toBits) {
+                              const ObservedElement *select, bool toBits) {
   // A ref stays bound to its element (7.10.3). A static select follows
   // the index even after a queue shifts (11.5.3). Watch the owner so that
   // a replacement with the same element keeps future mutations visible.
@@ -2570,23 +2675,80 @@ UnitLowering::observeArgument(Value reference, Location location,
       if (!watched)
         unit.sensitivity.remove(ref);
     });
-    if (select && select->select) {
-      Operation *root = select->select;
-      while (!root->hasAttr("referenced_path") ||
-             isa<semantic::SVMemberAccessExpressionOp>(root))
-        root = getChildren(root).front();
-      auto path = root->getAttrOfType<StringAttr>("referenced_path");
-      Value &binding = unit.values[path.getValue()];
-      Value bound = std::exchange(binding, ref);
-      FailureOr<Value> value = unit.lowerExpression(select->select);
-      unit.values[path.getValue()] = bound;
-      return value;
+    if (!select)
+      return unit.loadReference(ref, location);
+    auto selected =
+        unit.readNamedElement(ref, select->read, select->view, location);
+    if (failed(selected))
+      return failure();
+    if (sim::containsSequentialContainer(selected->getType()) &&
+        failed(unit.recordHeldContainersRead(*selected, location)))
+      return failure();
+    if (!select->except)
+      return *selected;
+    // Compare the remaining entries of the array. Only the private copy
+    // loses the keys excluded by assignments in the block.
+    Value copy = unit.cloneSequentialValue(*selected, location);
+    for (auto hole : select->except.getAsRange<sim::VariableReadAttr>()) {
+      auto path = decodeVariableRead(hole);
+      auto depth = select->read.keys.size();
+      if (depth >= path.keys.size())
+        continue;
+      Attribute index = path.keys[depth];
+      Value array = copy;
+      if (!sim::getContainerElement(array.getType())) {
+        SmallVector<int64_t> members;
+        auto offset =
+            path.parts[depth].offset - select->read.parts.back().offset;
+        if (!getHeldContainer(array.getType(), offset, members))
+          continue;
+        for (auto i : members)
+          array = sim::SimAggregateExtractOp::create(
+              unit.builder, location,
+              sim::getAggregateElementType(array.getType(), i), array, i);
+      }
+      auto map = dyn_cast<sim::AssocArrayType>(array.getType());
+      Value key;
+      if (auto text = dyn_cast<StringAttr>(index))
+        key = sim::SimStringLiteralOp::create(unit.builder, location,
+                                              map.getKeyType(), text);
+      else if (auto number = dyn_cast<IntegerAttr>(index))
+        key = arith::ConstantOp::create(unit.builder, location, number);
+      if (!key)
+        continue;
+      // The excluded element may not exist. Do not allocate an entry or
+      // append to a queue just to compare the remaining elements.
+      Block *apply = unit.addBlock();
+      Block *done = unit.addBlock();
+      if (map) {
+        Value missing = sim::SimManagedIsNullOp::create(
+            unit.builder, location, unit.builder.getI1Type(), array);
+        cf::CondBranchOp::create(unit.builder, location, missing, done,
+                                 ValueRange{}, apply, ValueRange{});
+        unit.setCurrent(apply);
+        auto converted = unit.convert(key, map.getKeyType(), false, location,
+                                      map.getSignedKey());
+        if (failed(converted))
+          return failure();
+        sim::SimAssocDeleteOp::create(unit.builder, location, array,
+                                      *converted);
+      } else {
+        Value size = sim::SimContainerSizeOp::create(
+            unit.builder, location, unit.builder.getI64Type(), array);
+        Value present = arith::CmpIOp::create(
+            unit.builder, location, arith::CmpIPredicate::ult, key, size);
+        cf::CondBranchOp::create(unit.builder, location, present, apply,
+                                 ValueRange{}, done, ValueRange{});
+        unit.setCurrent(apply);
+        Value zero = createDefaultValue(
+            unit.builder, location, sim::getContainerElement(array.getType()));
+        sim::SimContainerWriteOp::create(unit.builder, location, array, key,
+                                         zero);
+      }
+      cf::BranchOp::create(unit.builder, location, done);
+      unit.setCurrent(done);
     }
-    auto value = unit.loadReference(ref, location);
-    if (!select || failed(value))
-      return value;
-    unit.recordContainerSizeRead(*value, location);
-    return unit.readElementAt(*value, select->key, location);
+    return copy;
   };
   llvm::SetVector<Value> arrays;
   FailureOr<Value> latest = read(*this, reference, arrays);
@@ -2689,6 +2851,304 @@ UnitLowering::observeArgument(Value reference, Location location,
   return std::pair(observer, *initial);
 }
 
+// One binding operation per inferred control. The names have already been
+// substituted and filtered in the environment of this procedure.
+LogicalResult UnitLowering::emitInferredWait(Operation *control,
+                                             Block *continuation) {
+  bool star = control != function.getOperation();
+  Location location = star ? getSemanticLocation(control) : function.getLoc();
+  auto names = sim::get<sim::metadata::InferredWait>(control);
+  if (!star && !names)
+    names = analyzeIsolatedWait(function);
+  if (!names)
+    return emitError(location) << "missing implicit event control";
+  SmallVector<Value> waited, converted, observers, initials, events;
+  SmallVector<Attribute> samples;
+  auto watch = [&](Value input, sim::ManagedWatchKind kind) {
+    waited.push_back(sim::SimManagedWatchOp::create(
+        builder, location, sim::ManagedWatchType::get(function.getContext()),
+        input, kind));
+  };
+  struct KeyWindow {
+    uint64_t key, low, width;
+    StringAttr stringKey;
+  };
+  llvm::MapVector<Value, SmallVector<KeyWindow, 1>> groups;
+  llvm::DenseMap<std::pair<Value, uint64_t>, Value> holders;
+  auto observe = [&](Value ref, const ObservedElement *part, bool bits) {
+    auto observed = observeArgument(ref, location, part, bits);
+    if (failed(observed))
+      return failure();
+    observers.push_back(observed->first);
+    initials.push_back(observed->second);
+    return success();
+  };
+  auto trigger = [&](Value ref) {
+    Value event = ref;
+    if (!isa<sim::EventType>(ref.getType())) {
+      auto held = loadReference(ref, location);
+      if (failed(held))
+        return failure();
+      event = *held;
+    }
+    if (isa<sim::EventType>(event.getType()))
+      watch(event, sim::ManagedWatchKind::Event);
+    else
+      events.push_back(event);
+    return success();
+  };
+  for (auto name : names.getAsRange<sim::WaitNameAttr>()) {
+    Value root = values.lookup(name.getRoot().getValue());
+    if (auto field = name.getField()) {
+      auto declaration =
+          lookupNearestSymbolFrom<sim::SimClassFieldDeclOp>(function, field);
+      if (!declaration || !thisObject)
+        return emitError(location)
+               << "cannot find the object for this property";
+      auto owner = cast<sim::ClassHandleType>(thisObject.getType());
+      auto type = sim::ManagedRefType::get(
+          function.getContext(), declaration.getType(), owner.getClassName());
+      root = sim::SimClassFieldRefOp::create(builder, location, type,
+                                             thisObject, field);
+    }
+    if (!root)
+      return emitError(location) << "cannot find '" << name.getRoot().getValue()
+                                 << "' in this block";
+    if (name.getSite()) {
+      samples.push_back(name);
+      continue;
+    }
+    auto part = decodeVariableRead(name.getPart());
+    auto bits = part.parts.back();
+    bool triggered = name.getUse() == "trigger";
+    if (isa<sim::ArgumentRefType>(root.getType())) {
+      if (failed(observe(root, nullptr, false)))
+        return failure();
+    } else if (isa<sim::ManagedRefType>(root.getType()))
+      watch(root, sim::ManagedWatchKind::Field);
+    else if (isa<sim::EventType>(root.getType())) {
+      // A direct event has no replaceable holder.
+    } else if (isa<sim::RefType, sim::NetType>(root.getType())) {
+      auto net = dyn_cast<sim::NetType>(root.getType());
+      Type type = net ? net.getElementType() : getReferenceElementType(root);
+      if (!part.keys.empty()) {
+        SmallVector<int64_t> path;
+        uint64_t offset = part.parts.front().offset;
+        Type array = getHeldContainer(type, offset, path);
+        if (!array)
+          return emitError(location) << "cannot wait for this array element";
+        Value &ref = holders[{root, offset}];
+        if (!ref) {
+          ref = root;
+          if (!path.empty())
+            ref = sim::SimRefSubelementOp::create(
+                builder, location,
+                sim::RefType::get(function.getContext(), array), root,
+                builder.getDenseI64ArrayAttr(path));
+        }
+        Attribute key = part.keys.front();
+        auto map = dyn_cast<sim::AssocArrayType>(array);
+        Type element = sim::getContainerElement(array);
+        auto width = sim::getElementWatchWidth(element);
+        if (part.keys.size() == 1 && width && !bits.toBits &&
+            !(map && map.getWildcardIndex()) &&
+            !(sim::containsFourStateLeaf(element) &&
+              hasTwoStateBits(element)) &&
+            (isa<StringAttr>(key) ||
+             (isa<IntegerAttr>(key) &&
+              cast<IntegerAttr>(key).getValue().getBitWidth() <= 64))) {
+          auto n = dyn_cast<IntegerAttr>(key);
+          groups[ref].push_back({n ? n.getValue().getZExtValue() : 0,
+                                 bits.offset,
+                                 std::min<uint64_t>(*width, bits.width),
+                                 dyn_cast<StringAttr>(key)});
+          continue;
+        }
+        root = ref;
+        part.parts.front() = {0, UINT64_MAX};
+        type = element;
+        for (auto &step : ArrayRef(part.parts).drop_front().drop_back()) {
+          path.clear();
+          Type next = getHeldContainer(type, step.offset, path);
+          if (!next)
+            return emitError(location) << "cannot wait for this nested array";
+          type = sim::getContainerElement(next);
+        }
+      }
+      SmallVector<sim::StorageView> views;
+      if (bits.width == UINT64_MAX)
+        views.push_back(
+            {{}, type, 0, sim::getProvenanceSpan(type).value_or(0)});
+      else if (!sim::planStorageViews(type, bits.offset, bits.width, UINT_MAX,
+                                      views))
+        return emitError(location) << "cannot wait for this selection";
+      for (auto &view : views) {
+        bool inexact =
+            view.width > bits.width && isa<sim::UnpackedUnionType>(view.type);
+        if (inexact) {
+          uint64_t offset = 0;
+          Type currentType = type;
+          for (int64_t index : view.path) {
+            offset += sim::getAggregateProvenanceSubelement(currentType, index)
+                          ->first;
+            currentType = sim::getAggregateElementType(currentType, index);
+          }
+          view.low = bits.offset - offset;
+          view.width = bits.width;
+          // A nonpacked member needs both the union and the mutations
+          // of the containers held in that member.
+          inexact = !llvm::any_of(
+              llvm::seq<unsigned>(0, sim::getAggregateNumElements(view.type)),
+              [&](unsigned i) {
+                return sim::containsSequentialContainer(
+                    sim::getAggregateElementType(view.type, i));
+              });
+          if (!inexact)
+            view = {view.path, view.type, 0,
+                    *sim::getProvenanceSpan(view.type)};
+        }
+        if (!part.keys.empty() || name.getExcept() || inexact) {
+          ObservedElement selected{part, view, name.getExcept()};
+          if (failed(observe(root, &selected, bits.toBits)))
+            return failure();
+          if (triggered) {
+            auto held = readNamedElement(root, part, view, location);
+            if (failed(held))
+              return failure();
+            events.push_back(*held);
+          }
+          continue;
+        }
+        Value ref = part.isWhole()
+                        ? root
+                        : sim::createStorageView(builder, location, root, view);
+        (bits.toBits ? converted : waited).push_back(ref);
+        if (!star && !net) {
+          llvm::SetVector<Value> contents;
+          llvm::SaveAndRestore recording(observedDependencies, &contents);
+          if (failed(recordContainerContentsRead(ref, "reads", location)))
+            return failure();
+          llvm::append_range(waited, contents);
+        }
+        if (triggered && failed(trigger(ref)))
+          return failure();
+      }
+      continue;
+    }
+    if (triggered && failed(trigger(root)))
+      return failure();
+  }
+  if (!star)
+    llvm::stable_sort(waited, [](Value a, Value b) {
+      auto rank = [](Value v) {
+        if (isa<sim::ManagedWatchType>(v.getType()))
+          return 2;
+        return isa<BlockArgument>(v) ? 0 : 1;
+      };
+      return rank(a) < rank(b);
+    });
+  for (auto &group : groups) {
+    auto &parts = group.second;
+    llvm::sort(parts, [](const auto &a, const auto &b) {
+      if (a.stringKey != b.stringKey)
+        return a.stringKey.getValue() < b.stringKey.getValue();
+      if (a.key != b.key)
+        return uint64_t(a.key) < uint64_t(b.key);
+      return a.low < b.low;
+    });
+    SmallVector<int64_t> table;
+    for (size_t i = 0; i != parts.size();) {
+      auto part = parts[i++];
+      while (i < parts.size() && parts[i].key == part.key &&
+             parts[i].stringKey == part.stringKey &&
+             parts[i].low <= part.low + part.width) {
+        part.width =
+            std::max(part.width, parts[i].low + parts[i].width - part.low);
+        ++i;
+      }
+      table.push_back(part.stringKey ? int64_t(part.stringKey.size())
+                                     : part.key);
+      table.push_back(part.low);
+      table.push_back(part.width);
+      if (part.stringKey && !part.stringKey.empty()) {
+        size_t offset = table.size();
+        table.resize(offset + llvm::divideCeil(part.stringKey.size(), 8), 0);
+        std::memcpy(&table[offset], part.stringKey.data(),
+                    part.stringKey.size());
+      }
+    }
+    waited.push_back(sim::SimManagedWatchOp::create(
+        builder, function.getLoc(),
+        sim::ManagedWatchType::get(function.getContext()), group.first,
+        sim::ManagedWatchKind::Element, builder.getDenseI64ArrayAttr(table)));
+  }
+  if (!events.empty()) {
+    sim::SimObserverReadsBeginOp::create(
+        builder, location, function.getBody().front().getArgument(0));
+    for (Value event : events)
+      if (failed(reportHeldEvents(event, location)))
+        return failure();
+  }
+  bool computed =
+      !observers.empty() || !events.empty() ||
+      llvm::any_of(waited, [](Value value) {
+        auto watch = value.getDefiningOp<sim::SimManagedWatchOp>();
+        return watch && watch.getKind() == sim::ManagedWatchKind::Event;
+      });
+  if (computed) {
+    if (failed(emitMixedReadsWait(waited, converted, continuation, observers,
+                                  initials, !events.empty())))
+      return failure();
+  } else {
+    for (auto &group : groups)
+      waited.push_back(group.first);
+    if (waited.empty() && converted.empty()) {
+      if (!star && samples.empty()) {
+        sim::SimReturnOp::create(builder, location, ValueRange{});
+        return success();
+      }
+      sim::SimSuspendForeverOp::create(builder, location, ValueRange{},
+                                       schedule::ContinuationSiteAttr{},
+                                       sim::EventRegionAttr{}, continuation);
+    } else {
+      SmallVector<int32_t> edges(waited.size(),
+                                 static_cast<int32_t>(sim::EdgeKind::Change));
+      bool managed = llvm::any_of(waited, [](Value v) {
+        return isa<sim::ManagedWatchType>(v.getType());
+      });
+      llvm::append_range(waited, converted);
+      edges.append(converted.size(), sim::changeToBits);
+      if (waited.size() == 1 && converted.empty())
+        sim::SimSuspendChangeOp::create(builder, location, waited.front(),
+                                        ValueRange{},
+                                        schedule::ContinuationSiteAttr{},
+                                        sim::EventRegionAttr{}, continuation);
+      else
+        sim::SimSuspendAnyOp::create(builder, location, waited,
+                                     builder.getDenseI32ArrayAttr(edges),
+                                     schedule::ContinuationSiteAttr{},
+                                     sim::EventRegionAttr{}, continuation);
+      Operation *suspend = current->getTerminator();
+      if (!star && (managed ||
+                    sim::has<sim::metadata::PassesWritableReference>(function)))
+        ::talos::schedule::set<schedule::metadata::ownUpdatesIgnoredWait>(
+            suspend, builder.getUnitAttr());
+      if (star || sim::has<sim::metadata::PassesWritableReference>(function))
+        ::talos::schedule::set<schedule::metadata::proceduralEventWait>(
+            suspend, builder.getUnitAttr());
+      if (control == topLevelWildcardControl)
+        ::talos::schedule::set<schedule::metadata::topLevelWildcardWait>(
+            suspend, builder.getUnitAttr());
+    }
+    if (star)
+      sim::mark<sim::metadata::ImplicitEventWait>(current->getTerminator());
+  }
+  if (!samples.empty())
+    sim::set<sim::metadata::InferredWait>(current->getTerminator(),
+                                          builder.getArrayAttr(samples));
+  return success();
+}
+
 LogicalResult UnitLowering::lowerTiming(Operation *control,
                                         Operation *statement) {
   Location location = getSemanticLocation(control);
@@ -2703,185 +3163,11 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
   };
 
   if (isa<semantic::SVImplicitEventControlOp>(control)) {
-    // Lower the statement before building its wait. Only identifiers in
-    // the statement itself contribute, including call arguments (9.4.2.2).
-    Block *waitBlock = current;
     Block *continuation = addBlock();
+    if (failed(emitInferredWait(control, continuation)))
+      return failure();
     setCurrent(continuation);
-    llvm::SetVector<Value> dependencies;
-    llvm::SetVector<Value> *saved = observedDependencies;
-    llvm::DenseSet<Value> activationLocals;
-    llvm::DenseSet<Value> *savedActivationLocals =
-        implicitEventActivationLocals;
-    llvm::SetVector<Value> *savedImplicitEventDependencies =
-        implicitEventDependencies;
-    observedDependencies = &dependencies;
-    implicitEventActivationLocals = &activationLocals;
-    implicitEventDependencies = &dependencies;
-    EventReads reads;
-    auto *outerReads = std::exchange(implicitEventReads, &reads);
-    LogicalResult result = lowerControlledStatement(nullptr);
-    observedDependencies = saved;
-    implicitEventActivationLocals = savedActivationLocals;
-    implicitEventDependencies = savedImplicitEventDependencies;
-    implicitEventReads = outerReads;
-    if (failed(result))
-      return failure();
-    // Variables of this activation do not exist at its outer control.
-    // Enclosing automatics do, even inside a fork (6.21, 9.4.2.2).
-    dependencies.remove_if([&](Value dependency) {
-      return activationLocals.contains(dependency);
-    });
-    if (savedActivationLocals)
-      savedActivationLocals->insert(activationLocals.begin(),
-                                    activationLocals.end());
-    // IEEE 1800-2017 9.4.2.2: an enclosing implicit event list covers every
-    // read of the statement it controls, and this nested statement is part of
-    // it. Only the identifiers of a nested event *expression* are excluded,
-    // and an implicit list has none.
-    if (saved)
-      saved->insert_range(dependencies);
-    if (outerReads)
-      for (Value dependency : dependencies)
-        (*outerReads)[dependency].append(reads[dependency]);
-    Operation *source = outlinedControls.lookup(control);
-    snapshot.warnOmittedRead(source ? source : control, "@*",
-                             dependencies.empty());
-    Block *statementEnd = current;
-    if (dependencies.empty()) {
-      // IEEE 1800-2017 9.4.2.2 derives the implicit event expression from
-      // readable operands in the controlled statement.  If there are none,
-      // the process has no event that can resume it.  Keep the continuation
-      // in the CFG for ordinary structured lowering, but permanently suspend
-      // instead of rejecting the legal (and intentionally inert) process.
-      setCurrent(waitBlock);
-      auto suspend = sim::SimSuspendForeverOp::create(
-          builder, location, ValueRange{}, schedule::ContinuationSiteAttr{},
-          sim::EventRegionAttr{}, continuation);
-      sim::mark<sim::metadata::ImplicitEventWait>(suspend);
-      setCurrent(statementEnd);
-      return success();
-    }
-    setCurrent(waitBlock);
-    SmallVector<Value> waited;
-    waited.reserve(dependencies.size());
-    Operation *waitStart = waitBlock->empty() ? nullptr : &waitBlock->back();
-    SmallVector<Value> observers, initials;
-    SmallVector<Value> converted, eventHolders;
-    for (Value dependency : dependencies) {
-      // What recordHeldEvents adds is a value, and anything else is a watch, a
-      // variable or a net.
-      if (sim::getContainerElement(dependency.getType()) ||
-          isa<sim::UnpackedStructType, sim::UnpackedArrayType>(
-              dependency.getType())) {
-        eventHolders.push_back(dependency);
-        continue;
-      }
-      // We take @* to watch the whole named variable (9.4.2.2). When
-      // a member converts on read (7.3.1), take each name as in an explicit
-      // event list. A read of u.b[5] or u.raw[0] compares bit 5 after
-      // conversion and bit 0 as stored. A raw read of all of u still covers
-      // both.
-      auto found = reads.find(dependency);
-      if (found != reads.end() && !found->second.converted.empty() &&
-          !found->second.readsWhole()) {
-        auto net = dyn_cast<sim::NetType>(dependency.getType());
-        Type type =
-            net ? net.getElementType() : getReferenceElementType(dependency);
-        auto addViews = [&](ReferenceWindows &ranges,
-                            SmallVectorImpl<Value> &values) {
-          llvm::sort(ranges);
-          ranges.erase(std::unique(ranges.begin(), ranges.end()), ranges.end());
-          SmallVector<sim::StorageView> parts;
-          for (auto [offset, width] : ranges)
-            if (!sim::planStorageViews(type, offset, width, UINT_MAX, parts))
-              return failure();
-          for (const auto &part : parts)
-            values.push_back(
-                sim::createStorageView(builder, location, dependency, part));
-          return success();
-        };
-        // Every converted change also changes the raw bits (6.11.2).
-        auto &windows = found->second;
-        llvm::erase_if(windows.converted, [&](auto bits) {
-          return llvm::any_of(windows.raw, [&](auto raw) {
-            return raw.first <= bits.first && raw.second >= bits.second &&
-                   bits.first - raw.first <= raw.second - bits.second;
-          });
-        });
-        // With every converted bit also read raw, the ordinary whole-name
-        // rule applies (9.4.2.2).
-        if (windows.converted.empty()) {
-          waited.push_back(dependency);
-          continue;
-        }
-        if (failed(addViews(windows.raw, waited)) ||
-            failed(addViews(windows.converted, converted)))
-          return emitError(location) << "@* can't wait for this member";
-        continue;
-      }
-      if (isa<sim::ArgumentRefType>(dependency.getType())) {
-        if (!dominatesCurrent(dependency))
-          return emitError(location) << "@* can't wait for this ref argument",
-                 failure();
-        auto observed = observeArgument(dependency, location);
-        if (failed(observed))
-          return failure();
-        observers.push_back(observed->first);
-        initials.push_back(observed->second);
-        continue;
-      }
-      // Only a field of the task's own receiver needs a new reference at
-      // the wait (8.11). Ordinary named dependencies already dominate it.
-      if (!dependency.getDefiningOp<sim::SimManagedWatchOp>()) {
-        waited.push_back(dependency);
-        continue;
-      }
-      FailureOr<Value> watch = rematerializeImplicitWatch(dependency);
-      if (failed(watch))
-        return failure();
-      if (llvm::none_of(waited, [&](Value earlier) {
-            return computesSameValue(earlier, *watch, waitBlock, waitStart);
-          }))
-        waited.push_back(*watch);
-    }
-    if (failed(reportEventsAtWait(eventHolders, /*reporting=*/false)))
-      return failure();
-    if (!observers.empty() || !eventHolders.empty() ||
-        llvm::any_of(waited, [](Value value) {
-          auto watch = value.getDefiningOp<sim::SimManagedWatchOp>();
-          return watch && watch.getKind() == sim::ManagedWatchKind::Event;
-        })) {
-      if (failed(emitMixedReadsWait(waited, converted, continuation, observers,
-                                    initials, !eventHolders.empty())))
-        return failure();
-      setCurrent(statementEnd);
-      return success();
-    }
-    SmallVector<int32_t> edges(waited.size(),
-                               static_cast<int32_t>(sim::EdgeKind::Change));
-    Operation *suspend = nullptr;
-    llvm::append_range(waited, converted);
-    edges.append(converted.size(), sim::changeToBits);
-    if (waited.size() == 1 && converted.empty()) {
-      suspend = sim::SimSuspendChangeOp::create(
-          builder, location, waited.front(), ValueRange{},
-          schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{},
-          continuation);
-    } else {
-      suspend = sim::SimSuspendAnyOp::create(
-          builder, location, waited, builder.getDenseI32ArrayAttr(edges),
-          schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{},
-          continuation);
-    }
-    sim::mark<sim::metadata::ImplicitEventWait>(suspend);
-    ::talos::schedule::set<schedule::metadata::proceduralEventWait>(
-        suspend, builder.getUnitAttr());
-    if (control == topLevelWildcardControl)
-      ::talos::schedule::set<schedule::metadata::topLevelWildcardWait>(
-          suspend, builder.getUnitAttr());
-    setCurrent(statementEnd);
-    return success();
+    return lowerControlledStatement(nullptr);
   }
 
   if (isa<semantic::SVRepeatedEventControlOp>(control)) {

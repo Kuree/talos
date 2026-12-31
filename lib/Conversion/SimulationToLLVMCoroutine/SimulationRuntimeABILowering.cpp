@@ -305,6 +305,7 @@ void declareNativeRuntimeABI(ModuleOp module) {
                                  Entry::ProcessWatch,
                                  Entry::CoverageWatch,
                                  Entry::ElementWatch,
+                                 Entry::ElementWatchGroup,
                                  Entry::ObserverManagedRead,
                                  Entry::ObjectCast,
                                  Entry::MethodInvoke,

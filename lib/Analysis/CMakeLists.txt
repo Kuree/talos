@@ -59,6 +59,7 @@ add_mlir_library(TalosSimulationAnalysis
   SourceAssignmentAnalysis.cpp
   SourcePurityAnalysis.cpp
   SourceMemoryAnalysis.cpp
+  SourceNameAnalysis.cpp
   StateDomainAnalysis.cpp
   KnownVersioningAnalysis.cpp
   ContributionMirrorAnalysis.cpp

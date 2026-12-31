@@ -961,7 +961,6 @@ UnitLowering::lowerVariableDeclaration(semantic::SVVariableDeclStatementOp op) {
     Value destination = sim::SimRefAllocOp::create(
         builder, location,
         sim::RefType::get(function.getContext(), initial.getType()), initial);
-    recordImplicitEventActivationLocal(destination);
     bindVPILocal(vpiLocalDeclarations.lookup(path), destination, location);
     // An automatic declaration executes on each entry to this statement.
     // Keep that reset explicit so SSA promotion does not mistake the
@@ -1255,6 +1254,13 @@ UnitLowering::outlineForkBranch(
     if (expressionCaptureTrees.contains(nested))
       return;
     references.collect(nested);
+    if (auto names = sim::get<sim::metadata::InferredWait>(nested))
+      for (auto name : names.getAsRange<sim::WaitNameAttr>()) {
+        if (name.getField())
+          references.usesThis = true;
+        else
+          references.paths.insert(name.getRoot().getValue());
+      }
     if (auto declaration =
             dyn_cast<semantic::SVVariableDeclStatementOp>(nested))
       branchDeclarations.insert(declaration.getReferencedPath());
@@ -1474,12 +1480,6 @@ UnitLowering::outlineForkBranch(
   nested.outlinedLexicalScope = getLexicalScope(branch);
   nested.repeatedUse = codeUnitID != preparedID;
   nested.deferredReport = report;
-  if (!snapshot.omittedReads.empty())
-    branch->walk([&](semantic::SVImplicitEventControlOp control) {
-      Operation *source = outlinedControls.lookup(control);
-      nested.outlinedControls[mapping.lookup(control.getOperation())] =
-          source ? source : control.getOperation();
-    });
   for (auto [expression, capture] : expressions) {
     CaptureSlot slot = slots.lookup(capture);
     Operation *cloned = mapping.lookupOrNull(expression);
@@ -1505,26 +1505,7 @@ UnitLowering::outlineForkBranch(
     }
     nested.globalFutureCurrentCaptures[cloned] = outlined.getArgument(argument);
   }
-  // IEEE 1800-2023 9.4.2.2: an implicit event list adds the variables the
-  // statement it controls reads, and a fork branch in it is part of that
-  // statement. Collect what the branch reads, then name it in this process.
-  llvm::SetVector<Value> branchDependencies;
-  llvm::DenseSet<Value> branchLocals;
-  bool collectsImplicitEvent =
-      implicitEventDependencies &&
-      observedDependencies == implicitEventDependencies;
-  if (collectsImplicitEvent) {
-    nested.observedDependencies = &branchDependencies;
-    nested.implicitEventDependencies = &branchDependencies;
-    nested.implicitEventActivationLocals = &branchLocals;
-  }
   if (failed(nested.lower({root}))) {
-    outlined.erase();
-    return failure();
-  }
-  if (collectsImplicitEvent &&
-      failed(addBranchDependencies(nested, captures, branchDependencies,
-                                   branchLocals, location))) {
     outlined.erase();
     return failure();
   }
@@ -1799,63 +1780,6 @@ UnitLowering::outlineAsyncPla(semantic::SVCallExpressionOp call,
     returnOp.erase();
   }
   return outlined;
-}
-
-LogicalResult UnitLowering::addBranchDependencies(
-    UnitLowering &nested, ArrayRef<Value> captures,
-    const llvm::SetVector<Value> &dependencies,
-    const llvm::DenseSet<Value> &branchLocals, Location location) {
-  Block &entry = nested.function.getBody().front();
-  // Resolve each branch's names through its own captures (9.4.2.2).
-  for (auto [arg, capture] : llvm::zip(entry.getArguments(), captures))
-    branchInputs[arg] = capture;
-  branchInputs.insert(nested.branchInputs.begin(), nested.branchInputs.end());
-  implicitEventActivationLocals->insert(branchLocals.begin(),
-                                        branchLocals.end());
-  // The variable a view selects from: @* waits on the variables a statement
-  // reads, not on the parts it selects (9.4.2.2).
-  auto variable = [](Value value) {
-    while (Operation *definition = value.getDefiningOp()) {
-      if (!isa<sim::SimRefExtractOp, sim::SimRefDynExtractOp,
-               sim::SimRefSubelementOp, sim::SimRefArrayElementOp>(definition))
-        break;
-      value = definition->getOperand(0);
-    }
-    return value;
-  };
-  auto inParent = [&](Value value) -> FailureOr<Value> {
-    if (Value capture = branchInputs.lookup(value))
-      return capture;
-    if (auto storage = value.getDefiningOp<sim::SimContextStorageOp>())
-      return getVirtualInterfaceHandle(storage.getId(), storage.getType(),
-                                       storage.getLoc());
-    if (auto net = value.getDefiningOp<sim::SimContextNetOp>())
-      return getVirtualInterfaceHandle(net.getId(), net.getType(),
-                                       net.getLoc());
-    if (value.getDefiningOp<sim::SimManagedWatchOp>())
-      return value;
-    return failure();
-  };
-  for (Value dependency : dependencies) {
-    Value read = dependency;
-    if (isa<sim::RefType, sim::NetType>(read.getType()))
-      read = variable(read);
-    // A variable declared in the branch does not exist at the wait, and one
-    // declared in the statement is not on its list.
-    if (branchLocals.contains(read) ||
-        read.getDefiningOp<sim::SimRefAllocOp>())
-      continue;
-    FailureOr<Value> named = inParent(read);
-    if (failed(named))
-      return emitError(location)
-                 << "@* cannot watch this variable in a fork branch",
-             failure();
-    if (implicitEventActivationLocals &&
-        implicitEventActivationLocals->contains(variable(*named)))
-      continue;
-    observedDependencies->insert(*named);
-  }
-  return success();
 }
 
 void UnitLowering::inheritProceduralRegion(sim::SimFuncOp child) {

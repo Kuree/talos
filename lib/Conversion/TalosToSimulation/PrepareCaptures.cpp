@@ -362,38 +362,6 @@ static bool mayWriteProperty(
   return false;
 }
 
-/// How much of its variable a written use names. A plain or concatenated
-/// destination, or the receiver of a method that changes it, writes it whole.
-/// An indexing select of it, or a field select of a struct or union, writes a
-/// part: the one its constant indices name, a static prefix (IEEE 1800-2023
-/// 11.5.3), or with a dynamic index any part. The
-/// longest static prefix of a dynamic select is the variable, but the select
-/// writes only an element of it, and a loop over constant bounds writes some
-/// elements only. Other uses, such as a property reached through a class
-/// handle, stay unclassified.
-enum class WriteExtent { Unknown, Part, Whole };
-static WriteExtent getWriteExtent(Operation *reference) {
-  Operation *parent = reference->getParentOp();
-  if (isa<semantic::SVVariableDeclStatementOp>(reference) ||
-      isa_and_nonnull<semantic::SVAssignmentExpressionOp,
-                      semantic::SVUnaryExpressionOp,
-                      semantic::SVConcatenationExpressionOp>(parent) ||
-      (parent && getMutatedReceiver(parent) == reference))
-    return WriteExtent::Whole;
-  if (isa_and_nonnull<semantic::SVMemberAccessExpressionOp>(parent)) {
-    auto type = reference->getAttrOfType<TypeAttr>("semantic_type");
-    if (!type || !isa<semantic::SourceAggregateType>(type.getValue()))
-      return WriteExtent::Unknown;
-  } else if (!isa_and_nonnull<semantic::SVElementSelectExpressionOp,
-                              semantic::SVRangeSelectExpressionOp>(parent)) {
-    return WriteExtent::Unknown;
-  }
-  SmallVector<Operation *> children = getChildren(parent);
-  if (children.empty() || children.front() != reference)
-    return WriteExtent::Unknown;
-  return WriteExtent::Part;
-}
-
 /// Whether a value of `type` is or holds in place a dynamic array, queue or
 /// associative array, as an element or member of fixed unpacked storage.
 static bool holdsContainer(Type type) {
@@ -553,23 +521,6 @@ static bool isPrivateFunctionVariable(Operation *symbol, Operation *owner) {
          variable.getLifetime() == semantic::SVVariableLifetime::Automatic &&
          !isStaticReturnVariable(variable) &&
          getOwningSubroutine(variable) == owner;
-}
-
-/// Follow only the base of a select. Indices in h[i].x are independent reads.
-static bool namesClassReceiver(Operation *reference) {
-  for (Operation *base = reference;; base = base->getParentOp()) {
-    if (auto type = base->getAttrOfType<TypeAttr>("semantic_type"))
-      if (isa<semantic::VirtualInterfaceType>(type.getValue()))
-        return false;
-    if (isClassReceiver(base))
-      return true;
-    Operation *parent = base->getParentOp();
-    if (!isa_and_nonnull<semantic::SVMemberAccessExpressionOp,
-                         semantic::SVElementSelectExpressionOp,
-                         semantic::SVRangeSelectExpressionOp>(parent) ||
-        getChildren(parent).front() != base)
-      return false;
-  }
 }
 
 static bool copiesOut(Operation *formal) {
@@ -1001,6 +952,7 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
                         const llvm::StringMap<DescriptorInfo> &descriptors,
                         const llvm::StringMap<Operation *> &semanticSymbols,
                         ArrayRef<semantic::SVClassTypeOp> classSources,
+                        const ClassFields &fields,
                         const DumpVarsCoverage &dumpCoverage,
                         bool optimizePartialOutputs, bool vpiCanObserve) {
   bool invalid = false;
@@ -1435,26 +1387,8 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
                                });
   };
 
-  // What each unit reads itself, without the constraints of the classes it
-  // randomizes, which belong to the randomize() method (IEEE 1800-2023 18.6.1).
-  llvm::DenseMap<Operation *, llvm::StringSet<>> procedureReads;
-  // Nor are the expressions of a covergroup that a unit samples in the unit
-  // itself (19.8), and what the action of an immediate assertion reads adds
-  // nothing to the sensitivity of a caller either (9.2.2.2.1).
-  auto addsNoSensitivity = [](Operation *reader, Operation *unit) {
-    Operation *child = nullptr;
-    for (Operation *parent = reader; parent && parent != unit;
-         child = parent, parent = parent->getParentOp())
-      if (sim::has<sim::metadata::RandomConstraintBlock>(parent) ||
-          isa<semantic::SVCovergroupTypeOp>(parent) ||
-          (child && isa<semantic::SVImmediateAssertionStatementOp>(parent) &&
-           child != getChildren(parent).front()))
-        return true;
-    return false;
-  };
-  // Of these reads, the parts that the longest static prefix of each names, for
-  // the functions that an always_comb or always_latch may call. A method of an
-  // object adds nothing to its sensitivity (IEEE 1800-2023 9.2.2.2.1, 11.5.3).
+  // Procedural assign and force reevaluate their own right-hand sides
+  // (10.6). Keep their ranges separate from inferred procedure waits.
   using ReadWindows = PreparedCaptures::ReadWindows;
   llvm::DenseMap<Operation *, llvm::StringMap<ReadWindows>> readWindows;
   llvm::DenseMap<Operation *, SmallVector<BitPiece>> selectedBits;
@@ -1463,26 +1397,13 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
     if (unit.entryKind == sim::EntryKind::Observer &&
         schedule::has<schedule::Field::OverrideEvaluator>(unit.source))
       overrides.insert(unit.source);
-  const bool hasImplicitProcess =
-      llvm::any_of(analysisUnits.units, [](const PreparedUnit &unit) {
-        return unit.entryKind == sim::EntryKind::AlwaysComb ||
-               unit.entryKind == sim::EntryKind::AlwaysLatch;
-      });
-  auto keepsReadWindows = [&](Operation *source) {
-    auto subroutine = dyn_cast<semantic::SVSubroutineSymbolOp>(source);
-    if (!overrides.empty() && (subroutine || overrides.contains(source)))
-      return true;
-    return hasImplicitProcess && subroutine &&
-           (!getOwningClass(subroutine) ||
-            subroutine.getIsStatic().value_or(false));
+  auto recordsOverrideReads = [&](Operation *source) {
+    return !overrides.empty() && (overrides.contains(source) ||
+                                  isa<semantic::SVSubroutineSymbolOp>(source));
   };
-  auto recordReadWindow = [&](Operation *source, Operation *reader,
-                              StringRef path) {
-    // Keep the capture for execution. Only live reads contribute windows
-    // for implicit sensitivity (9.2.2.2.1). The step publisher supplies
-    // the dependency for a sampled read, including through nested calls.
-    // A const cast inside the sample still takes the current value (16.5.1).
-    if (isForked(reader, source))
+  auto recordOverrideRead = [&](Operation *source, Operation *reader,
+                                StringRef path) {
+    if (!recordsOverrideReads(source) || isForked(reader, source))
       return;
     ReadWindows &windows = readWindows[source][path];
     // An override observer starts at the expression itself. Include its
@@ -1498,7 +1419,7 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
         return;
     }
     // Follow the value up to the outermost select. Bounds and arguments
-    // of a call are independent reads (9.2.2.2.1, 11.5.3).
+    // of a call are independent reads (10.6, 11.5.3).
     Operation *selection = nullptr;
     for (Operation *op = reader, *parent = op->getParentOp();
          parent && parent != source;
@@ -1508,7 +1429,7 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
               semantic::SVSimpleAssignmentPatternExpressionOp,
               semantic::SVConversionExpressionOp>(parent)) {
         // Nothing waits for an element that a constant select leaves out, also
-        // if its type has no bits to map (9.2.2.2.1, 11.5.3).
+        // if its type has no bits to map (10.6, 11.5.3).
         Operation *select = parent->getParentOp();
         if (isa<semantic::SVSimpleAssignmentPatternExpressionOp>(parent) &&
             isa_and_nonnull<semantic::SVMemberAccessExpressionOp,
@@ -1556,20 +1477,8 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
            select && select != source && !getChildren(select).empty() &&
            getChildren(select).front() == value;
            value = select, select = select->getParentOp()) {
-        // A variable-size array has no fixed layout. For a constant
-        // integral subscript, describe its single element by index (11.5.3).
-        if (value == reader &&
-            isa<semantic::SVElementSelectExpressionOp>(select)) {
-          auto type = value->getAttrOfType<TypeAttr>("semantic_type");
-          if (type && isa<semantic::QueueType, semantic::DynArrayType,
-                          semantic::AssocArrayType>(type.getValue())) {
-            if (auto index = getConstantIndex(getChildren(select)[1]);
-                index && index->isSignedIntN(64))
-              window = {static_cast<uint64_t>(index->getSExtValue()),
-                        getContainerElementBits(select, source)};
-            break;
-          }
-        }
+        // Mutations of variable-size arrays are reported by the observer.
+        // Only fixed storage has bit ranges here (10.6).
         auto selected =
             getStaticSelectWindow(select, getConstantIndex, &window.toBits);
         if (!selected)
@@ -1607,23 +1516,13 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
     return found;
   };
   for (const PreparedUnit &unit : analysisUnits.units) {
-    // `selectsTarget` says that the value only selects the object that a write
-    // changes. An event expression depends on it (9.4.2), but the implicit
-    // sensitivity of always_comb does not (9.2.2.2.1).
-    auto recordPathRead = [&](Operation *reader, StringRef path,
-                              bool selectsTarget = false) {
+    auto recordPathRead = [&](Operation *reader, StringRef path) {
       result.readDescriptors[unit.source].insert(path);
       if (auto uses = forkedUses.find(unit.source); uses != forkedUses.end())
         (isForked(reader, unit.source) ? uses->second.forkedReads
                                        : uses->second.ownReads)
             .insert(path);
-      llvm::StringSet<> &reads = procedureReads[unit.source];
-      if (selectsTarget || reads.contains(path) ||
-          addsNoSensitivity(reader, unit.source))
-        return;
-      reads.insert(path);
     };
-    const bool keepsWindows = keepsReadWindows(unit.source);
     auto recordRead = [&](Operation *reader, StringRef path) {
       // An explicit sampling clock is captured for its sampler. It is not
       // an operand of the enclosing value observer (16.9.3, 10.6.2).
@@ -1634,8 +1533,7 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
             clock && unit.source->isAncestor(clock))
           return;
       recordPathRead(reader, path);
-      if (keepsWindows && !addsNoSensitivity(reader, unit.source))
-        recordReadWindow(unit.source, reader, path);
+      recordOverrideRead(unit.source, reader, path);
     };
     llvm::StringSet<> seenPaths;
     llvm::StringSet<> seenLocals;
@@ -2034,20 +1932,10 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
           subroutineLocalDescriptors[unit.source].insert(path);
         if (isWrittenReferenceUse(nested)) {
           writtenDescriptors[unit.source].insert(path);
-          WriteExtent extent = getWriteExtent(nested);
-          if (extent == WriteExtent::Part)
-            result.partWrittenDescriptors[unit.source].insert(path);
-          else if (extent == WriteExtent::Whole)
-            result.wholeWrittenDescriptors[unit.source].insert(path);
-          if (isNonblockingWriteUse(nested))
-            result.nonblockingWrittenDescriptors[unit.source].insert(path);
         }
         if (!isa<semantic::SVVariableDeclStatementOp>(nested) &&
             !isWriteOnly(nested)) {
-          if (keepsWindows && namesClassReceiver(nested))
-            recordPathRead(nested, path, /*selectsTarget=*/true);
-          else
-            recordRead(nested, path);
+          recordRead(nested, path);
           if (isContainerReadUse(nested)) {
             result.containerReadDescriptors[unit.source].insert(path);
             if (auto uses = forkedUses.find(unit.source);
@@ -2057,7 +1945,7 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
                   .insert(path);
           }
         } else if (selectsThroughHandle(nested)) {
-          recordPathRead(nested, path, /*selectsTarget=*/true);
+          recordPathRead(nested, path);
         }
         return;
       }
@@ -2503,24 +2391,20 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
         continue;
       captures.push_back({path.str(), descriptor->second});
     }
-    if (returns) {
+    if (returns)
       writtenDescriptors[function].insert(path);
-      result.wholeWrittenDescriptors[function].insert(path);
-    }
     if ((visible || retained) && !writes.empty())
       recordPublication(function, getDebugName(variable));
   }
 
   // A subroutine-local static is part of the callee ABI, but a local that the
   // callee itself writes is scratch state rather than a caller-visible input.
-  // Do not propagate it into an enclosing continuous or wildcard process's
-  // implicit sensitivity set; otherwise a read-modify-write loop variable can
-  // make the caller retrigger itself forever at the same simulation time.
+  // A loop variable read and written in the callee must not keep
+  // retriggering its caller at the same simulation time.
   for (const PreparedUnit &unit : analysisUnits.units)
     for (const auto &path : subroutineLocalDescriptors[unit.source])
       if (writtenDescriptors[unit.source].contains(path.getKey())) {
         result.readDescriptors[unit.source].erase(path.getKey());
-        procedureReads[unit.source].erase(path.getKey());
       }
 
   auto hasWritableReference = [](Operation *callee) {
@@ -2582,17 +2466,9 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
   // The calls that pass a variable to a ref argument.
   SmallVector<semantic::SVCallExpressionOp> referenceCalls;
   llvm::DenseMap<Operation *, SmallVector<Operation *>> callEdges;
-  // A call through a virtual interface runs the subroutine of one instance
-  // (IEEE 1800-2023 25.9), so what that of another writes is not certain.
-  llvm::DenseSet<std::pair<Operation *, Operation *>> uncertainCalls;
-  // randomize() runs the hooks of the class that the object has (18.6.2), so
-  // another class's hook, or that of an object it may contain, may not run.
-  llvm::DenseSet<std::pair<Operation *, Operation *>> conditionalCalls;
   // For each randomize() call of a unit, the own hooks of each class that the
   // object may have. What each class's hooks write, the call writes.
-  llvm::DenseMap<Operation *,
-                 SmallVector<SmallVector<SmallVector<Operation *>>>>
-      randomizeHooks;
+  RandomizeHooks randomizeHooks;
   // Whether a call may write the storage that its argument names.
   auto writesActual = [&](semantic::SVCallExpressionOp call) {
     if (hasWritableReference(
@@ -2611,12 +2487,6 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
   // These are the callees that the caller doesn't also call otherwise.
   llvm::DenseSet<std::pair<Operation *, Operation *>> superCalls;
   llvm::DenseSet<std::pair<Operation *, Operation *>> dispatchedCalls;
-  // The calls that a unit makes only to solve the constraints of a class, to
-  // sample a covergroup or in the action of an immediate assertion.
-  llvm::DenseSet<std::pair<Operation *, Operation *>> objectCalls;
-  // A function called both through a virtual handle and by hierarchy still
-  // contributes its instance signals through the hierarchical call (25.9).
-  llvm::DenseMap<std::pair<Operation *, Operation *>, StringRef> virtualOnly;
   // Position zero is the receiver, the other positions are the formals
   // in declaration order. Distinguish all call sites, including calls of
   // the same helper with different handles.
@@ -2703,8 +2573,6 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       }
       if (target && addTarget(target))
         callEdges[caller].push_back(target);
-      if (target)
-        conditionalCalls.erase({caller, target});
       if (target && !isSuper) {
         dispatchedCalls.insert({caller, target});
         superCalls.erase({caller, target});
@@ -2713,16 +2581,9 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       }
       SmallVector<const PreparedVirtualInterfaceCallee *> candidates =
           analysisUnits.resolveVirtualInterfaceCallees(call);
-      if (target && candidates.empty() && getInterfaceMemberOwner(target))
-        virtualOnly[{caller, target}] = {};
-      for (const PreparedVirtualInterfaceCallee *candidate : candidates) {
-        if (auto owner = getInterfaceMemberOwner(candidate->dispatchSource))
-          virtualOnly.try_emplace({caller, candidate->source},
-                                  getHierarchyName(owner));
+      for (const auto *candidate : candidates) {
         if (addTarget(candidate->source))
           callEdges[caller].push_back(candidate->source);
-        if (candidates.size() > 1)
-          uncertainCalls.insert({caller, candidate->source});
       }
       if (hasWritableReference(target) ||
           (!candidates.empty() &&
@@ -2763,7 +2624,6 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
         Operation *source = findHook(hook);
         if (source && addTarget(source)) {
           callEdges[caller].push_back(source);
-          conditionalCalls.insert({caller, source});
         }
       };
       addRandomizeHook(sim::get<sim::metadata::RandomPreHook>(call));
@@ -2802,12 +2662,7 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       return false;
     };
     walkExecutedCode(unit, [&](semantic::SVCallExpressionOp call) {
-      if (!addsNoSensitivity(call, unit.source) && !inUnevaluatedQuery(call))
-        recordCall(call);
-    });
-    size_t ownCalls = callEdges[unit.source].size();
-    walkExecutedCode(unit, [&](semantic::SVCallExpressionOp call) {
-      if (addsNoSensitivity(call, unit.source) && !inUnevaluatedQuery(call))
+      if (!inUnevaluatedQuery(call))
         recordCall(call);
     });
     // A unit that samples a covergroup calls the functions that its
@@ -2822,9 +2677,6 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       if (auto call = dyn_cast<semantic::SVCallExpressionOp>(nested))
         recordCall(call);
     });
-    for (Operation *target :
-         ArrayRef<Operation *>(callEdges[unit.source]).drop_front(ownCalls))
-      objectCalls.insert({unit.source, target});
     // What a covergroup can call and name at a sample. A unit can construct it
     // before another one samples it, or an event does.
     walkConstructedCovergroups(unit, [&](semantic::SVCovergroupTypeOp group) {
@@ -2879,25 +2731,21 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
   // the unit watches it in each instance.
   llvm::DenseMap<Operation *, SmallVector<std::pair<Operation *, std::string>>>
       virtualReceivers;
-  llvm::DenseMap<Operation *, llvm::StringSet<>> virtualProcedureReads;
   for (const PreparedUnit &unit : analysisUnits.units)
     walkExecutedCode(unit, [&](semantic::SVMemberAccessExpressionOp access) {
       // A read of a clocking input depends on its sampled value (14.13).
-      auto recordMemberRead = [&](StringRef key, bool selectsTarget = false) {
+      auto recordMemberRead = [&](StringRef key) {
         result.virtualInterfaceReadMembers[unit.source].insert(key);
         if (auto uses = forkedUses.find(unit.source); uses != forkedUses.end())
           (isForked(access, unit.source) ? uses->second.forkedMembers
                                          : uses->second.ownMembers)
               .insert(key);
-        if (selectsTarget || addsNoSensitivity(access, unit.source))
-          return;
-        if (!overrides.empty() && !isForked(access, unit.source)) {
+        if (!isWriteOnly(access) && recordsOverrideReads(unit.source) &&
+            !isForked(access, unit.source)) {
           virtualReceivers[unit.source].emplace_back(
               getChildren(access).front(), key.str());
+          recordOverrideRead(unit.source, access, key);
         }
-        virtualProcedureReads[unit.source].insert(key);
-        if (keepsReadWindows(unit.source))
-          recordReadWindow(unit.source, access, key);
       };
       if (auto sample = getVirtualInterfaceClockingSampleKey(access)) {
         if (!isWriteOnly(access))
@@ -2916,19 +2764,11 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
         invalid = true;
         return;
       }
-      if (isWrittenReferenceUse(access)) {
-        (getWriteExtent(access) == WriteExtent::Whole
-             ? result.virtualInterfaceWholeWrittenMembers
-             : result.virtualInterfacePartWrittenMembers)[unit.source]
-            .insert(*key);
-        if (isNonblockingWriteUse(access))
-          result.virtualInterfaceNonblockingWrittenMembers[unit.source].insert(
-              *key);
-      }
+      result.writesInterfaceMember |= isWrittenReferenceUse(access);
       if (!isWriteOnly(access))
         recordMemberRead(*key);
       else if (selectsThroughHandle(access))
-        recordMemberRead(*key, /*selectsTarget=*/true);
+        recordMemberRead(*key);
     });
   if (invalid)
     return failure();
@@ -3254,6 +3094,11 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
     }
   }
 
+  if (failed(prepareWaitNames(design, units, descriptors, semanticSymbols,
+                              fields, virtualOverrideEdges, randomizeHooks,
+                              result)))
+    return failure();
+
   result.unknownBitReferences =
       findUnknownBitReferences(unionPorts, referenceCalls, analysisUnits,
                                semanticSymbols, virtualOverrideEdges);
@@ -3525,7 +3370,6 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
         return failure();
       }
       writtenDescriptors[unit.source].insert(path);
-      result.wholeWrittenDescriptors[unit.source].insert(path);
       auto &captured = result.descriptors[unit.source];
       if (unit.entryKind == sim::EntryKind::Task &&
           llvm::none_of(captured, [&](const auto &capture) {
@@ -3574,25 +3418,7 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
     size_t readCursor = 0;
     size_t containerReadCursor = 0;
     size_t writtenCursor = 0;
-    size_t partWrittenCursor = 0;
-    size_t wholeWrittenCursor = 0;
-    size_t nonblockingWrittenCursor = 0;
     size_t virtualReadCursor = 0;
-    size_t virtualPartWrittenCursor = 0;
-    size_t virtualWholeWrittenCursor = 0;
-    size_t virtualNonblockingWrittenCursor = 0;
-    size_t procedureReadCursor = 0;
-    size_t uncertainWrittenCursor = 0;
-    size_t uncertainWrittenByMethodCursor = 0;
-    size_t virtualProcedureReadCursor = 0;
-    size_t uncertainWholeWrittenCursor = 0;
-    size_t uncertainWholeWrittenByMethodCursor = 0;
-    size_t uncertainVirtualWrittenCursor = 0;
-    size_t uncertainVirtualWrittenByMethodCursor = 0;
-    size_t familyWrittenCursor = 0;
-    size_t familyWrittenByMethodCursor = 0;
-    size_t familyVirtualWrittenCursor = 0;
-    size_t familyVirtualWrittenByMethodCursor = 0;
   };
   llvm::DenseMap<Operation *, SmallVector<CaptureDependency>> dependents;
   auto addDependency = [&](Operation *destination, Operation *source) {
@@ -3664,41 +3490,12 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       };
   llvm::DenseMap<Operation *, PathSet> readPaths;
   numberPaths(result.readDescriptors, readPaths);
-  // The reads that reach a unit without passing through a method call, which
-  // adds nothing to an implicit sensitivity (IEEE 1800-2023 9.2.2.2.1), and
-  // the writes that a unit makes only through a virtual family or interface.
-  llvm::DenseMap<Operation *, PathSet> procedureReadPaths;
-  numberPaths(procedureReads, procedureReadPaths);
-  llvm::DenseMap<Operation *, PathSet> uncertainWrittenPaths;
-  llvm::DenseMap<Operation *, PathSet> uncertainWholeWrittenPaths;
-  // Of the uncertain writes, those that a virtual family makes.
-  llvm::DenseMap<Operation *, PathSet> familyWrittenPaths;
-  llvm::DenseMap<Operation *, PathSet> familyVirtualWrittenPaths;
   llvm::DenseMap<Operation *, PathSet> containerReadPaths;
   numberPaths(result.containerReadDescriptors, containerReadPaths);
   llvm::DenseMap<Operation *, PathSet> writtenPaths;
   numberPaths(writtenDescriptors, writtenPaths);
-  llvm::DenseMap<Operation *, PathSet> partWrittenPaths;
-  numberPaths(result.partWrittenDescriptors, partWrittenPaths);
-  llvm::DenseMap<Operation *, PathSet> wholeWrittenPaths;
-  numberPaths(result.wholeWrittenDescriptors, wholeWrittenPaths);
-  llvm::DenseMap<Operation *, PathSet> nonblockingWrittenPaths;
-  numberPaths(result.nonblockingWrittenDescriptors, nonblockingWrittenPaths);
   llvm::DenseMap<Operation *, PathSet> virtualReadPaths;
   numberPaths(result.virtualInterfaceReadMembers, virtualReadPaths);
-  llvm::DenseMap<Operation *, PathSet> virtualProcedureReadPaths;
-  numberPaths(virtualProcedureReads, virtualProcedureReadPaths);
-  llvm::DenseMap<Operation *, PathSet> uncertainVirtualWrittenPaths;
-  llvm::DenseMap<Operation *, PathSet> virtualPartWrittenPaths;
-  numberPaths(result.virtualInterfacePartWrittenMembers,
-              virtualPartWrittenPaths);
-  llvm::DenseMap<Operation *, PathSet> virtualWholeWrittenPaths;
-  numberPaths(result.virtualInterfaceWholeWrittenMembers,
-              virtualWholeWrittenPaths);
-  llvm::DenseMap<Operation *, PathSet> virtualNonblockingWrittenPaths;
-  numberPaths(result.virtualInterfaceNonblockingWrittenMembers,
-              virtualNonblockingWrittenPaths);
-
   // Populate every node before taking references to DenseMap values in the
   // propagation loop; inserting a previously empty destination there could
   // rehash a map and invalidate the active source vector.
@@ -3707,31 +3504,12 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
     (void)result.readDescriptors[node];
     (void)result.containerReadDescriptors[node];
     (void)writtenDescriptors[node];
-    (void)result.partWrittenDescriptors[node];
-    (void)result.wholeWrittenDescriptors[node];
-    (void)result.nonblockingWrittenDescriptors[node];
     (void)result.virtualInterfaceReadMembers[node];
-    (void)result.virtualInterfacePartWrittenMembers[node];
-    (void)result.virtualInterfaceWholeWrittenMembers[node];
-    (void)result.virtualInterfaceNonblockingWrittenMembers[node];
     (void)capturedPaths[node];
     (void)readPaths[node];
-    (void)procedureReadPaths[node];
-    (void)uncertainWrittenPaths[node];
-    (void)virtualProcedureReadPaths[node];
-    (void)uncertainWholeWrittenPaths[node];
-    (void)uncertainVirtualWrittenPaths[node];
-    (void)familyWrittenPaths[node];
-    (void)familyVirtualWrittenPaths[node];
     (void)containerReadPaths[node];
     (void)writtenPaths[node];
-    (void)partWrittenPaths[node];
-    (void)wholeWrittenPaths[node];
-    (void)nonblockingWrittenPaths[node];
     (void)virtualReadPaths[node];
-    (void)virtualPartWrittenPaths[node];
-    (void)virtualWholeWrittenPaths[node];
-    (void)virtualNonblockingWrittenPaths[node];
   };
   for (const auto &entry : dependents) {
     prepareNode(entry.first);
@@ -3813,14 +3591,7 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
     auto &sourceReads = readPaths[source];
     auto &sourceContainerReads = containerReadPaths[source];
     auto &sourceWrites = writtenPaths[source];
-    auto &sourcePartWrites = partWrittenPaths[source];
-    auto &sourceWholeWrites = wholeWrittenPaths[source];
-    auto &sourceNonblockingWrites = nonblockingWrittenPaths[source];
     auto &sourceVirtualReads = virtualReadPaths[source];
-    auto &sourceVirtualPartWrites = virtualPartWrittenPaths[source];
-    auto &sourceVirtualWholeWrites = virtualWholeWrittenPaths[source];
-    auto &sourceVirtualNonblockingWrites =
-        virtualNonblockingWrittenPaths[source];
     for (CaptureDependency &dependency : dependents[source]) {
       Operation *destination = dependency.destination;
       bool changed = false;
@@ -3868,67 +3639,8 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
         addPaths(sourceVirtualReads, virtualReadPaths[destination],
                  dependency.virtualReadCursor);
       }
-      // A path the source writes in part, whole or with a nonblocking
-      // assignment is written so by its callers too.
       addPaths(sourceWrites, writtenPaths[destination],
                dependency.writtenCursor);
-      addPaths(sourcePartWrites, partWrittenPaths[destination],
-               dependency.partWrittenCursor);
-      const bool mayNotRun = familyMembers.contains(source) ||
-                             conditionalCalls.contains({destination, source});
-      if (mayNotRun || uncertainCalls.contains({destination, source})) {
-        addPaths(sourceWrites, uncertainWrittenPaths[destination],
-                 dependency.uncertainWrittenByMethodCursor);
-        addPaths(sourceWholeWrites, uncertainWholeWrittenPaths[destination],
-                 dependency.uncertainWholeWrittenByMethodCursor);
-        addPaths(sourceVirtualWholeWrites,
-                 uncertainVirtualWrittenPaths[destination],
-                 dependency.uncertainVirtualWrittenByMethodCursor);
-      } else {
-        addPaths(sourceWholeWrites, wholeWrittenPaths[destination],
-                 dependency.wholeWrittenCursor);
-        addPaths(sourceVirtualWholeWrites,
-                 virtualWholeWrittenPaths[destination],
-                 dependency.virtualWholeWrittenCursor);
-      }
-      if (mayNotRun) {
-        addPaths(sourceWrites, familyWrittenPaths[destination],
-                 dependency.familyWrittenByMethodCursor);
-        addPaths(sourceVirtualWholeWrites,
-                 familyVirtualWrittenPaths[destination],
-                 dependency.familyVirtualWrittenByMethodCursor);
-      }
-      addPaths(familyWrittenPaths[source], familyWrittenPaths[destination],
-               dependency.familyWrittenCursor);
-      addPaths(familyVirtualWrittenPaths[source],
-               familyVirtualWrittenPaths[destination],
-               dependency.familyVirtualWrittenCursor);
-      addPaths(uncertainWrittenPaths[source],
-               uncertainWrittenPaths[destination],
-               dependency.uncertainWrittenCursor);
-      addPaths(uncertainWholeWrittenPaths[source],
-               uncertainWholeWrittenPaths[destination],
-               dependency.uncertainWholeWrittenCursor);
-      addPaths(uncertainVirtualWrittenPaths[source],
-               uncertainVirtualWrittenPaths[destination],
-               dependency.uncertainVirtualWrittenCursor);
-      auto method = dyn_cast<semantic::SVSubroutineSymbolOp>(source);
-      if ((!method || !isInstanceMethod(method)) &&
-          !objectCalls.contains({destination, source})) {
-        addPaths(procedureReadPaths[source], procedureReadPaths[destination],
-                 dependency.procedureReadCursor,
-                 virtualOnly.lookup({destination, source}));
-        addPaths(virtualProcedureReadPaths[source],
-                 virtualProcedureReadPaths[destination],
-                 dependency.virtualProcedureReadCursor);
-      }
-      addPaths(sourceNonblockingWrites, nonblockingWrittenPaths[destination],
-               dependency.nonblockingWrittenCursor);
-      addPaths(sourceVirtualPartWrites, virtualPartWrittenPaths[destination],
-               dependency.virtualPartWrittenCursor);
-      addPaths(sourceVirtualNonblockingWrites,
-               virtualNonblockingWrittenPaths[destination],
-               dependency.virtualNonblockingWrittenCursor);
       if (hasResolver)
         changed |= bindObjectWrites(source, destination);
       if (result.writesThroughHandle.contains(source) &&
@@ -3961,66 +3673,13 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
        {std::pair(&readPaths, &result.readDescriptors),
         std::pair(&containerReadPaths, &result.containerReadDescriptors),
         std::pair(&writtenPaths, &writtenDescriptors),
-        std::pair(&partWrittenPaths, &result.partWrittenDescriptors),
-        std::pair(&wholeWrittenPaths, &result.wholeWrittenDescriptors),
-        std::pair(&nonblockingWrittenPaths,
-                  &result.nonblockingWrittenDescriptors),
-        std::pair(&virtualReadPaths, &result.virtualInterfaceReadMembers),
-        std::pair(&virtualPartWrittenPaths,
-                  &result.virtualInterfacePartWrittenMembers),
-        std::pair(&virtualWholeWrittenPaths,
-                  &result.virtualInterfaceWholeWrittenMembers),
-        std::pair(&virtualNonblockingWrittenPaths,
-                  &result.virtualInterfaceNonblockingWrittenMembers)})
+        std::pair(&virtualReadPaths, &result.virtualInterfaceReadMembers)})
     for (const auto &[node, paths] : *numbers) {
       llvm::StringSet<> &names = (*strings)[node];
       for (unsigned path : ArrayRef(paths.ordered).drop_front(paths.initial))
         names.insert(pathNames[path]);
     }
 
-  // Keep what only method calls read for the functions an always_comb or
-  // always_latch calls (IEEE 1800-2023 9.2.2.2.1).
-  llvm::DenseSet<Operation *> implicitProcesses;
-  for (const PreparedUnit &unit : analysisUnits.units)
-    if (unit.entryKind == sim::EntryKind::AlwaysComb ||
-        unit.entryKind == sim::EntryKind::AlwaysLatch)
-      implicitProcesses.insert(unit.source);
-  for (const auto &[callee, dependencies] : dependents) {
-    if (llvm::none_of(dependencies, [&](const CaptureDependency &dependency) {
-          return implicitProcesses.contains(dependency.destination);
-        }))
-      continue;
-    // What the functions that it calls read, it reads too.
-    llvm::SetVector<Operation *> readers;
-    readers.insert(callee);
-    for (unsigned index = 0; index < readers.size(); ++index) {
-      Operation *reader = readers[index];
-      if (auto windows = readWindows.find(reader); windows != readWindows.end())
-        for (const auto &read : windows->second)
-          llvm::append_range(result.readWindows[callee][read.getKey()],
-                             read.second);
-      if (auto targets = callEdges.find(reader); targets != callEdges.end())
-        for (Operation *target : targets->second)
-          if (keepsReadWindows(target) &&
-              !objectCalls.contains({reader, target}))
-            readers.insert(target);
-    }
-    for (auto [reads, procedure] :
-         {std::pair(&readPaths, &procedureReadPaths),
-          std::pair(&virtualReadPaths, &virtualProcedureReadPaths)}) {
-      const PathSet &own = (*procedure)[callee];
-      for (unsigned path : (*reads)[callee].ordered)
-        if (!own.members.contains(path))
-          result.methodReads[callee].insert(pathNames[path]);
-    }
-  }
-
-  // What a unit may write and also reads itself stays an input, like a
-  // variable that it writes in part: the process ignores a store that it makes
-  // while it runs. It cannot tell its own nonblocking update from another
-  // one, so a variable that a call updates so counts as written. For a call
-  // of a method that takes every implementation the call may run: one that the
-  // object does not have must not hide the changes that others make.
   llvm::EquivalenceClasses<Operation *> families;
   for (auto [method, overridden] : virtualOverrideEdges)
     families.unionSets(method, overridden);
@@ -4204,203 +3863,6 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       removeForkedReads(readPaths, &ForkedUses::forkedReads,
                         &ForkedUses::ownReads, result.readDescriptors[unit]);
   }
-  // Only the implicit sensitivity of always_comb and always_latch uses this.
-  llvm::SetVector<Operation *> implicitlySensitive;
-  for (const PreparedUnit &unit : analysisUnits.units)
-    if (unit.entryKind == sim::EntryKind::AlwaysComb ||
-        unit.entryKind == sim::EntryKind::AlwaysLatch)
-      implicitlySensitive.insert(unit.source);
-  for (unsigned index = 0; index < implicitlySensitive.size(); ++index) {
-    Operation *caller = implicitlySensitive[index];
-    if (auto targets = callEdges.find(caller); targets != callEdges.end())
-      for (Operation *target : targets->second) {
-        implicitlySensitive.insert(target);
-        for (Operation *method : getCallees(caller, target))
-          implicitlySensitive.insert(method);
-      }
-  }
-  // The paths that each of these units writes whole, whatever implementation
-  // of a method runs in it.
-  using PathMap = llvm::DenseMap<Operation *, PathSet>;
-  auto contains = [](const PathMap &paths, Operation *node, unsigned path) {
-    auto found = paths.find(node);
-    return found != paths.end() && found->second.members.contains(path);
-  };
-  auto getAlwaysWritten = [&](const PathMap &certain, const PathMap &uncertain,
-                              const PathMap &nonblocking) {
-    llvm::DenseMap<Operation *, llvm::DenseSet<unsigned>> always;
-    llvm::DenseSet<unsigned> wanted;
-    for (Operation *node : implicitlySensitive)
-      if (auto found = uncertain.find(node); found != uncertain.end())
-        wanted.insert(found->second.members.begin(),
-                      found->second.members.end());
-    if (wanted.empty())
-      return always;
-    for (Operation *node : implicitlySensitive)
-      if (auto found = certain.find(node); found != certain.end())
-        for (unsigned path : found->second.ordered)
-          if (wanted.contains(path))
-            always[node].insert(path);
-    for (bool changed = true; changed;) {
-      changed = false;
-      for (Operation *caller : llvm::reverse(implicitlySensitive)) {
-        if (auto calls = randomizeHooks.find(caller);
-            calls != randomizeHooks.end())
-          for (ArrayRef<SmallVector<Operation *>> classes : calls->second) {
-            llvm::DenseSet<unsigned> written;
-            for (Operation *hook : classes.front())
-              if (auto found = always.find(hook); found != always.end())
-                written.insert(found->second.begin(), found->second.end());
-            for (unsigned path : written)
-              if (llvm::all_of(
-                      classes.drop_front(), [&](ArrayRef<Operation *> hooks) {
-                        return llvm::any_of(hooks, [&](Operation *hook) {
-                          auto found = always.find(hook);
-                          return found != always.end() &&
-                                 found->second.contains(path);
-                        });
-                      }))
-                changed |= always[caller].insert(path).second;
-          }
-        auto targets = callEdges.find(caller);
-        if (targets == callEdges.end())
-          continue;
-        for (Operation *target : targets->second) {
-          if (conditionalCalls.contains({caller, target}))
-            continue;
-          SmallVector<Operation *> methods = getCallees(caller, target);
-          if (methods.empty())
-            continue;
-          const llvm::DenseSet<unsigned> written =
-              always.lookup(methods.front());
-          // Which instance a virtual interface selects matters for a blocking
-          // write, which leaves the variable watched.
-          bool selected = uncertainCalls.contains({caller, target});
-          for (unsigned path : written)
-            if ((!selected || contains(nonblocking, target, path)) &&
-                llvm::all_of(ArrayRef(methods).drop_front(),
-                             [&](Operation *method) {
-                               auto found = always.find(method);
-                               return found != always.end() &&
-                                      found->second.contains(path);
-                             }))
-              changed |= always[caller].insert(path).second;
-        }
-      }
-    }
-    return always;
-  };
-  auto alwaysWritten = getAlwaysWritten(
-      wholeWrittenPaths, uncertainWrittenPaths, nonblockingWrittenPaths);
-  auto alwaysVirtualWritten =
-      getAlwaysWritten(virtualWholeWrittenPaths, uncertainVirtualWrittenPaths,
-                       virtualNonblockingWrittenPaths);
-  // Whether a call of `node` writes `path` whole whatever implementation runs.
-  auto everyCallWrites =
-      [&](Operation *node, unsigned path,
-          const llvm::DenseMap<Operation *, llvm::DenseSet<unsigned>> &always) {
-        auto writes = [&](Operation *method) {
-          auto found = always.find(method);
-          return found != always.end() && found->second.contains(path);
-        };
-        return familyMembers.contains(node)
-                   ? llvm::all_of(implementations(node), writes)
-                   : writes(node);
-      };
-  auto isClassMethod = [&](Operation *node) {
-    // The class itself stands for its implicit constructor (8.7).
-    auto method = dyn_cast<semantic::SVSubroutineSymbolOp>(node);
-    return isa<semantic::SVClassTypeOp>(node) ||
-           (method && isInstanceMethod(method));
-  };
-  for (Operation *node : implicitlySensitive) {
-    auto found = uncertainWrittenPaths.find(node);
-    if (found == uncertainWrittenPaths.end())
-      continue;
-    const PathSet &certain = wholeWrittenPaths[node];
-    const PathSet &family = familyWrittenPaths[node];
-    const PathSet &whole = uncertainWholeWrittenPaths[node];
-    const PathSet &reads = procedureReadPaths[node];
-    auto &wholeWritten = result.wholeWrittenDescriptors[node];
-    for (unsigned path : found->second.ordered) {
-      bool nonblocking = contains(nonblockingWrittenPaths, node, path);
-      if (everyCallWrites(node, path, alwaysWritten) ||
-          (nonblocking && !isClassMethod(node) && whole.members.contains(path)))
-        wholeWritten.insert(pathNames[path]);
-      else if (certain.members.contains(path) && familyMembers.contains(node))
-        wholeWritten.erase(pathNames[path]);
-      else if (!nonblocking && !certain.members.contains(path) &&
-               family.members.contains(path) && reads.members.contains(path))
-        result.partWrittenDescriptors[node].insert(pathNames[path]);
-    }
-  }
-  for (Operation *node : implicitlySensitive) {
-    auto found = uncertainVirtualWrittenPaths.find(node);
-    if (found == uncertainVirtualWrittenPaths.end())
-      continue;
-    const PathSet &certain = virtualWholeWrittenPaths[node];
-    const PathSet &family = familyVirtualWrittenPaths[node];
-    const PathSet &reads = virtualProcedureReadPaths[node];
-    auto &wholeWritten = result.virtualInterfaceWholeWrittenMembers[node];
-    for (unsigned path : found->second.ordered) {
-      bool nonblocking = contains(virtualNonblockingWrittenPaths, node, path);
-      if (everyCallWrites(node, path, alwaysVirtualWritten) ||
-          (nonblocking && !isClassMethod(node))) {
-        wholeWritten.insert(pathNames[path]);
-        continue;
-      }
-      if (certain.members.contains(path)) {
-        if (!familyMembers.contains(node))
-          continue;
-        wholeWritten.erase(pathNames[path]);
-      }
-      auto &kind = !nonblocking && family.members.contains(path) &&
-                           reads.members.contains(path)
-                       ? result.virtualInterfacePartWrittenMembers
-                       : result.virtualInterfaceMethodWrittenMembers;
-      kind[node].insert(pathNames[path]);
-    }
-  }
-
-  // IEEE 1800-2023 9.2.2.2.1(b) excludes from the implicit sensitivity of an
-  // always_comb procedure what it writes, including in called functions;
-  // always_latch follows the same rules (9.2.2.3). Direct writes are also
-  // observed during lowering, but the transitive callee contract must be
-  // filtered here before it is frozen onto call sites; otherwise a
-  // read-modify-write helper makes the process wake on its own output forever
-  // in the same time slot. A variable written only in part stays read: its
-  // other parts are still inputs (11.5.3). The process watches it and ignores
-  // the stores it makes itself.
-  for (const PreparedUnit &unit : analysisUnits.units) {
-    if (unit.entryKind != sim::EntryKind::AlwaysComb &&
-        unit.entryKind != sim::EntryKind::AlwaysLatch)
-      continue;
-    // An update that a call may not make does not hide the changes of others.
-    llvm::StringSet<> uncertainUpdates;
-    if (auto uncertain = uncertainWrittenPaths.find(unit.source);
-        uncertain != uncertainWrittenPaths.end())
-      for (unsigned path : uncertain->second.ordered) {
-        if (!contains(nonblockingWrittenPaths, unit.source, path) ||
-            contains(wholeWrittenPaths, unit.source, path))
-          continue;
-        if (auto always = alwaysWritten.find(unit.source);
-            always != alwaysWritten.end() && always->second.contains(path))
-          continue;
-        auto countsAsWritten = [&](Operation *target) {
-          return !conditionalCalls.contains({unit.source, target}) &&
-                 result.wholeWrittenDescriptors[target].contains(
-                     pathNames[path]);
-        };
-        if (llvm::none_of(callEdges[unit.source], countsAsWritten))
-          uncertainUpdates.insert(pathNames[path]);
-      }
-    for (const auto &written : writtenDescriptors[unit.source])
-      if (!result.partWrittenDescriptors[unit.source].contains(
-              written.getKey()) &&
-          !uncertainUpdates.contains(written.getKey()))
-        result.readDescriptors[unit.source].erase(written.getKey());
-  }
-
   // Non-callable code units still need the complete transitive read set for
   // implicit sensitivity and observer dependencies. Reattach those descriptor
   // records only at the process boundary; callable units keep their compact,
@@ -4412,26 +3874,6 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
     llvm::StringSet<> seen;
     for (const auto &capture : captures)
       seen.insert(capture.first);
-    // A handle may select the variable that a called subroutine writes by
-    // another name, and what it writes is no input then either (9.2.2.2.1(b)).
-    if (auto members = result.virtualInterfaceReadMembers.find(unit.source);
-        members != result.virtualInterfaceReadMembers.end() &&
-        implicitlySensitive.contains(unit.source))
-      for (const auto &written : writtenDescriptors[unit.source]) {
-        StringRef path = written.getKey();
-        auto descriptor = descriptors.find(path);
-        if (descriptor != descriptors.end() &&
-            descriptor->second.kind == DescriptorInfo::Kind::Storage &&
-            llvm::any_of(members->second,
-                         [&](const auto &member) {
-                           StringRef name = member.getKey().split('\n').second;
-                           StringRef scope = path;
-                           return scope.consume_back(name) &&
-                                  scope.ends_with(".");
-                         }) &&
-            seen.insert(path).second)
-          captures.push_back({path.str(), descriptor->second});
-      }
     for (const auto &read : result.readDescriptors[unit.source]) {
       auto descriptor = descriptors.find(read.getKey());
       if (descriptor != descriptors.end() && seen.insert(read.getKey()).second)

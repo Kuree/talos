@@ -620,6 +620,8 @@ LogicalResult expandModportExpressions(ModuleOp module) {
       }
     }
     if (!member) {
+      if (auto name = port->getAttrOfType<StringAttr>("name"))
+        expanded->setAttr(modportPortNameAttrName, name);
       use->destroy();
       continue;
     }

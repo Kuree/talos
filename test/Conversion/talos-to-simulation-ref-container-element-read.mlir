@@ -1,8 +1,8 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// A queue element passed by const ref is read through the queue: the
-// always_comb and the always @* wait on the queue variable and on its
-// contents (IEEE 1800-2023 9.2.2.2.1, 9.4.2.2). Storing an empty queue where
+// What a function reads of a const ref argument, it reads of the actual
+// (IEEE 1800-2023 13.5.2): the always_comb compares q[0] when the queue changes
+// (9.2.2.2.1, 11.5.3). The always @* waits on the queue variable (9.4.2.2). Storing an empty queue where
 // the variable holds none, to give the reference an owner, is no write of the
 // variable, so it does not take the queue out of the always_comb list.
 //
@@ -16,9 +16,8 @@
 // CHECK-SAME: %[[Q:arg1]]: !simulation.ref<!simulation.queue<i32, 0>>
 // CHECK: simulation.reference_path.index
 // CHECK: simulation.call @unit_1(
-// CHECK: %[[LOAD:.+]] = simulation.ref.load %[[Q]]
-// CHECK-NEXT: %[[WATCH:.+]] = simulation.managed.watch container_size %[[LOAD]]
-// CHECK-NEXT: simulation.suspend.any %[[Q]], %[[WATCH]] edges [0, 0] to ^bb1
+// CHECK: %[[WATCH:.+]] = simulation.managed.watch element %[[Q]] element [0, 0, 32]
+// CHECK-NEXT: simulation.suspend.any %[[WATCH]], %[[Q]] edges [0, 0] to ^bb1
 
 // CHECK-LABEL: simulation.func private @unit_3(
 // CHECK-SAME: %[[Q:arg1]]: !simulation.ref<!simulation.queue<i32, 0>>

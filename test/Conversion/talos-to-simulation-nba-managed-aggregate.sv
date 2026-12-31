@@ -71,10 +71,11 @@ endmodule
 // CHECK-NOT: simulation.nba.enqueue
 // CHECK: simulation.return
 
-// The always_comb waits only on the contents of the array it reads, not on
-// the member it writes.
+// Both reads are of variables the always_comb writes. It runs once
+// and does not wait for the contents of the array it replaces (9.2.2.2.1).
 // CHECK-LABEL: simulation.func private @unit_2(
 // CHECK: %[[ARRAY:.+]] = simulation.ref.subelement %arg1{{\[\[}}1]]
 // CHECK: simulation.nba.enqueue %{{.+}} to %[[ARRAY]]
-// CHECK: %[[CONTENTS:.+]] = simulation.managed.watch container_size
-// CHECK-NEXT: simulation.suspend.change %[[CONTENTS]] to
+// CHECK-NOT: simulation.managed.watch
+// CHECK-NOT: simulation.suspend
+// CHECK: simulation.return

@@ -880,6 +880,14 @@ void SlangASTImporter::addMemberAccessAttributes(
     const slang::ast::MemberAccessExpression &node, NamedAttrList &attrs) {
   using Op = slangir::MemberAccessExpressionOp;
   setReferencedSymbol<Op>(attrs, node.member);
+  // Preserve qualification and conditional expressions for inferred-event
+  // diagnostics. Arguments of calls are abbreviated at the use.
+  if (node.value().type->isClass() || node.value().type->isVirtualInterface()) {
+    StringRef text = getSpelling(node).trim();
+    if (text.contains('.') && !text.contains('\n') && !text.contains('\r') &&
+        !node.value().as_if<slang::ast::CallExpression>())
+      attrs.set("member_spelling", builder.getStringAttr(text));
+  }
   attrs.set("member_name",
             builder.getStringAttr(node.value().type->isVirtualInterface()
                                       ? getInterfaceMemberPath(node.member)
@@ -1164,6 +1172,25 @@ void SlangASTImporter::addCallAttributes(const slang::ast::CallExpression &node,
          formalArguments[index]->getDefaultValue() == argument) ||
         modportDefaultArguments.contains(argument);
     defaultedArguments.push_back(isDefaulted);
+  }
+  // Normalized actuals are in formal order. Only named calls can need
+  // a permutation to visit diagnostics in lexical order (13.5).
+  if (calledSubroutine && node.arguments().size() > 1) {
+    SmallVector<int64_t> order;
+    for (size_t i = 0; i < node.arguments().size(); ++i)
+      order.push_back(i);
+    auto earlier = [&](int64_t a, int64_t b) {
+      if (defaultedArguments[a] || defaultedArguments[b])
+        return defaultedArguments[a] < defaultedArguments[b];
+      return sourceManager
+          .isBeforeInCompilationUnit(node.arguments()[a]->sourceRange.start(),
+                                     node.arguments()[b]->sourceRange.start())
+          .value_or(false);
+    };
+    if (!llvm::is_sorted(order, earlier)) {
+      llvm::stable_sort(order, earlier);
+      attrs.set("argument_source_order", builder.getDenseI64ArrayAttr(order));
+    }
   }
   SET_OP_ATTR(DefaultedArguments,
               builder.getDenseI64ArrayAttr(defaultedArguments));

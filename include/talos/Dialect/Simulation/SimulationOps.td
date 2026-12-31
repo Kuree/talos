@@ -3555,11 +3555,12 @@ def SimManagedWatchOp : SimOp<"managed.watch", [
     is formed from the i64 constant zero and changes whenever the functional
     coverage of the design may have changed. An element watch is formed from a
     variable that holds a dynamic array, queue or associative array. `element`
-    has the index or integral key, the lowest bit and the number of bits. The
-    watch changes when these bits of the element change (IEEE 1800-2023
-    11.5.3), also when the variable gets another array. A wait for it names the
-    variable too, which then does not resume the process by itself. The stable
-    token is scheduler-owned and contains no managed pointer.
+    gives a sorted list of triples containing the key, lowest bit and width.
+    For a string key, the key word gives the byte count and the bytes follow
+    the triple, padded to whole words. The watch changes when any of the
+    selected bits change (IEEE 1800-2023 9.4.2, 11.5.3), including when the
+    variable gets another array. A direct wait also names the variable for
+    ordering. The scheduler owns the token, which contains no managed pointer.
   }];
   let arguments = (ins AnyType:$input, SimManagedWatchKind:$kind,
                        OptionalAttr<DenseI64ArrayAttr>:$element);

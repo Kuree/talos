@@ -484,11 +484,7 @@ FailureOr<Value> UnitLowering::lowerArrayMethod(semantic::SVCallExpressionOp op,
   bool fixedReceiver = isa<sim::UnpackedArrayType>(*semanticReceiverType);
   if (fixedReceiver && mutatesReceiver && !receiverOverride) {
     auto fixed = cast<sim::UnpackedArrayType>(*semanticReceiverType);
-    FailureOr<CapturedLValue> captured = [&] {
-      llvm::SaveAndRestore<bool> sensitiveCallTarget(
-          sensitiveImplicitEventWriteTarget, observesImplicitEvent());
-      return captureLValue(receiverNode, location);
-    }();
+    FailureOr<CapturedLValue> captured = captureLValue(receiverNode, location);
     FailureOr<Value> aggregate = succeeded(captured)
                                      ? loadCapturedLValue(*captured, location)
                                      : FailureOr<Value>(failure());
@@ -576,11 +572,7 @@ FailureOr<Value> UnitLowering::lowerArrayMethod(semantic::SVCallExpressionOp op,
   if (receiverOverride) {
     receiver = receiverOverride;
   } else if (mutatesReceiver) {
-    FailureOr<CapturedLValue> captured = [&] {
-      llvm::SaveAndRestore<bool> sensitiveCallTarget(
-          sensitiveImplicitEventWriteTarget, observesImplicitEvent());
-      return captureLValue(receiverNode, location);
-    }();
+    FailureOr<CapturedLValue> captured = captureLValue(receiverNode, location);
     FailureOr<Value> loaded = succeeded(captured)
                                   ? loadCapturedLValue(*captured, location)
                                   : FailureOr<Value>(failure());
@@ -620,8 +612,6 @@ FailureOr<Value> UnitLowering::lowerArrayMethod(semantic::SVCallExpressionOp op,
     FailureOr<Value> allocated = ensureSequentialContainer(updated, location);
     if (failed(allocated))
       return failure();
-    if (captured->kind == CapturedLValue::Kind::Reference)
-      recordWholeContainerWrite(captured->reference, false);
     ownerReference = containerOwnerReference(*captured);
     if (ownerReference) {
       existing = *loaded;
@@ -2067,11 +2057,8 @@ UnitLowering::lowerAssociativeArrayMethod(semantic::SVCallExpressionOp op) {
     if (children.size() > 2)
       return emitError(location) << "delete takes at most one key argument",
              failure();
-    FailureOr<CapturedLValue> captured = [&] {
-      llvm::SaveAndRestore<bool> sensitiveCallTarget(
-          sensitiveImplicitEventWriteTarget, observesImplicitEvent());
-      return captureLValue(children.front(), location);
-    }();
+    FailureOr<CapturedLValue> captured =
+        captureLValue(children.front(), location);
     FailureOr<Value> loaded = succeeded(captured)
                                   ? loadCapturedLValue(*captured, location)
                                   : FailureOr<Value>(failure());
@@ -2174,8 +2161,6 @@ UnitLowering::lowerAssociativeArrayMethod(semantic::SVCallExpressionOp op) {
     FailureOr<Value> destination = [&] {
       if (endpoint)
         return lowerWriteTarget(children[1]);
-      llvm::SaveAndRestore<bool> sensitiveCallTarget(
-          sensitiveImplicitEventWriteTarget, observesImplicitEvent());
       return lowerExpression(children[1], true);
     }();
     if (failed(receiver) || failed(destination))

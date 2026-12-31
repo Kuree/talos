@@ -6719,16 +6719,27 @@ void talos_rt_set_container_nested(talos_rt_object_v1 *container, bool nested);
 // Notifies watches on `container` itself and reports whether its ancestors
 // must also be walked (it is nested inside a parent container and the context
 // holds at least one container watch).
-// `index` names the only element that may differ, if one is known.
+// When one element changed, the store keeps its committed planes alive
+// until notification returns. A null change means rescan the group.
+struct ElementChange {
+  uint64_t key;
+  const uint8_t *planes;
+  uint64_t size;
+  const char *text = nullptr;
+  uint64_t length = 0;
+};
+bool talos_rt_read_string_element(talos_rt_object_v1 *container,
+                                  const char *text, uint64_t length,
+                                  void *value, void *unknown);
 bool talos_rt_notify_container_watch(talos_rt_object_v1 *container,
-                                     const int64_t *index = nullptr);
+                                     const ElementChange *change = nullptr);
 // Makes the mutations of `container` compare its watched elements.
 void talos_rt_watch_container_elements(talos_rt_object_v1 *container);
 // Wakes the processes that wait for an element of `container` that differs.
 bool talos_rt_container_elements_changed_unlocked(talos_rt_context *context,
                                                   talos_rt_object_v1 *container,
                                                   uint64_t identity,
-                                                  const int64_t *index);
+                                                  const ElementChange *change);
 // The same after the variable at `signal` got another container.
 bool talos_rt_element_container_replaced_unlocked(talos_rt_context *context,
                                                   uint64_t signal);

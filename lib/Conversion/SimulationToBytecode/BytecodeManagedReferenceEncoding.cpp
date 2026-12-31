@@ -3,6 +3,8 @@
 #include "BytecodeEncoder.h"
 #include "BytecodeSerialization.h"
 
+#include "talos/Dialect/Simulation/ElementWatchTable.h"
+
 using namespace mlir;
 
 namespace talos::bytecode {
@@ -191,6 +193,17 @@ Encoder::encodeManagedReferenceOperation(FunctionPlan &plan,
       runtimeKind = TALOS_RT_MANAGED_WATCH_COVERAGE;
       break;
     case sim::ManagedWatchKind::Element: {
+      sim::ElementWatchTable table(op);
+      if (!table.bytes.empty()) {
+        uint32_t kind = emitU64Constant(plan, TALOS_RT_MANAGED_WATCH_ELEMENT);
+        uint32_t bytes =
+            emitBytesConstant(plan, llvm::arrayRefFromStringRef(table.bytes));
+        uint32_t flags = emitU64Constant(plan, table.flags);
+        return emitIntrinsicRegisters(
+            plan, kIntrinsicManagedWatch,
+            {reg(plan, op.getInput()), kind, bytes, flags},
+            {reg(plan, op.getResult())});
+      }
       ArrayRef<int64_t> element = *op.getElement();
       Type type = sim::getContainerElement(
           cast<sim::RefType>(op.getInput().getType()).getElementType());

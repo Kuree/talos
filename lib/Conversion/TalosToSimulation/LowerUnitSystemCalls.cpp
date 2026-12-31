@@ -1,5 +1,6 @@
 //===- LowerUnitSystemCalls.cpp - Lower system-call semantics ----------===//
 
+#include "HistorySite.h"
 #include "LowerUnit.h"
 #include "SampledCalls.h"
 #include "talos/Analysis/SourcePurityAnalysis.h"
@@ -1547,16 +1548,8 @@ FailureOr<Value> UnitLowering::lowerClockedHistoryStages(
       /*strictlyPrior=*/true);
   if (failed(prior))
     return failure();
-  SmallVector<Operation *> created{(*prior).getDefiningOp()};
-  while (!created.empty()) {
-    Operation *read = created.pop_back_val();
-    if (isa<sim::SimClockedSampleReadOp>(read))
-      markInsensitive(read);
-    else
-      for (Value part : read->getOperands())
-        if (Operation *definition = part.getDefiningOp())
-          created.push_back(definition);
-  }
+  bindHistorySite(loweringInputs, outer.expression ? outer.expression : operand,
+                  *prior);
   if (!currentPlan.needsDefault)
     return *prior;
   Value valid = sim::SimClockedSampleReadOp::create(
@@ -1896,8 +1889,8 @@ FailureOr<Value> UnitLowering::lowerClockedHistory(Operation *expression,
                                                    Location location) {
   gateExpression = normalizeHistoryGate(gateExpression);
   std::optional<ClockedHistoryRead> saved = clockedHistoryRead;
-  clockedHistoryRead =
-      ClockedHistoryRead{{ClockedHistoryStage{clock, gateExpression, depth, age}}};
+  clockedHistoryRead = ClockedHistoryRead{
+      {ClockedHistoryStage{clock, gateExpression, depth, age, expression}}};
   FailureOr<Value> past =
       isEvaluatedAtTicks(expression)
           ? lowerSampledRead(expression, location)
@@ -2682,11 +2675,7 @@ UnitLowering::lowerSystemCallBody(semantic::SVCallExpressionOp op) {
           break;
         seedNode = converted.front();
       }
-      seedDestination = [&] {
-        llvm::SaveAndRestore<bool> sensitiveCallTarget(
-            sensitiveImplicitEventWriteTarget, observesImplicitEvent());
-        return lowerExpression(seedNode, true);
-      }();
+      seedDestination = lowerExpression(seedNode, true);
       if (failed(seedDestination)) {
         emitError(getSemanticLocation(seedNode))
             << "$random seed must be a writable integral variable";
@@ -2749,11 +2738,7 @@ UnitLowering::lowerSystemCallBody(semantic::SVCallExpressionOp op) {
       if (outputChildren.size() == 2)
         seed = outputChildren.front();
     }
-    FailureOr<Value> seedDestination = [&] {
-      llvm::SaveAndRestore<bool> sensitiveCallTarget(
-          sensitiveImplicitEventWriteTarget, observesImplicitEvent());
-      return lowerExpression(seed, true);
-    }();
+    FailureOr<Value> seedDestination = lowerExpression(seed, true);
     if (failed(seedDestination)) {
       emitError(getSemanticLocation(seed))
           << name << " seed must be a writable integral variable";
@@ -4597,14 +4582,10 @@ UnitLowering::lowerSystemCallBody(semantic::SVCallExpressionOp op) {
     // (15.5.3), including in an inferred list. Expiry is not a trigger.
     auto named = dyn_cast<BlockArgument>(*event);
     bool direct = named && named.getOwner() == &function.getBody().front();
-    if (infersProceduralSensitivity()) {
-      if (failed(recordNamedEvents(children.front(), *event)))
-        return failure();
-    } else if (observedDependencies &&
-               (observesImplicitSensitivity() || !direct ||
-                schedule::has<schedule::Field::OverrideEvaluator>(function) ||
-                op->getParentOfType<
-                    semantic::SVProceduralAssignStatementOp>())) {
+    if (observedDependencies &&
+        (observesImplicitSensitivity() || !direct ||
+         schedule::has<schedule::Field::OverrideEvaluator>(function) ||
+         op->getParentOfType<semantic::SVProceduralAssignStatementOp>())) {
       recordSensitivity(sim::SimManagedWatchOp::create(
           builder, location, sim::ManagedWatchType::get(function.getContext()),
           *event, sim::ManagedWatchKind::Event));

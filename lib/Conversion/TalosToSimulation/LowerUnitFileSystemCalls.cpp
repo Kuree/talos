@@ -766,11 +766,7 @@ UnitLowering::lowerFileSystemCall(semantic::SVCallExpressionOp op) {
     Value memory;
     SmallVector<Value> sliceReferences;
     if (isa<semantic::SVRangeSelectExpressionOp>(actual)) {
-      FailureOr<CapturedLValue> slice = [&] {
-        llvm::SaveAndRestore<bool> sensitiveCallTarget(
-            sensitiveImplicitEventWriteTarget, observesImplicitEvent());
-        return captureWriteTarget(actual, location);
-      }();
+      FailureOr<CapturedLValue> slice = captureWriteTarget(actual, location);
       if (failed(slice) ||
           slice->kind != CapturedLValue::Kind::AggregateSlice ||
           slice->children.empty()) {

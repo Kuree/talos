@@ -10,6 +10,7 @@
 #define TALOS_LIB_CONVERSION_TALOSTOSIMULATION_DETAIL_H
 
 #include "SemanticTypeIndex.h"
+#include "talos/Analysis/SourceNameAnalysis.h"
 
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Conversion/TalosToSimulation.h"
@@ -888,13 +889,6 @@ bool hasObservableIndexCall(::mlir::Operation *expr);
 /// Whether every index operand of `select` is constant (using the elaborated
 /// constant for mandatory constant range bounds and indexed widths).
 bool isFixedSelect(::mlir::Operation *select);
-/// What a longest static prefix that starts with `select`, an element of a
-/// queue, dynamic or associative array, names of a packed element: the lowest
-/// bit in the upper half and the width in the lower half. Without a known part
-/// it is `wholeContainerElement`. The search ends at the ancestor `end`.
-inline constexpr uint64_t wholeContainerElement = UINT32_MAX;
-uint64_t getContainerElementBits(::mlir::Operation *select,
-                                 ::mlir::Operation *end);
 /// Whether an expression, also a string, has the same value throughout the
 /// simulation.
 bool isConstantString(::mlir::Operation *expression);
@@ -903,25 +897,25 @@ std::optional<std::pair<uint64_t, uint64_t>>
 getStaticSelectWindow(::mlir::Operation *op, const SelectTypes &types,
                       IndexEvaluator evaluate, bool *toBits = nullptr);
 
-/// What an implicit wait observes at a static prefix (9.2.2.2.1).
-/// A two-state member of a four-state packed aggregate converts on read
-/// (7.2.1, 7.3.1). Carry this through calls as a negative width in
-/// callee_read_windows. Whole reads omit the attribute for that variable.
-struct SensitivityRead {
-  uint64_t offset, width;
-  bool toBits = false;
-  bool operator==(const SensitivityRead &other) const {
-    return offset == other.offset && width == other.width &&
-           toBits == other.toBits;
-  }
-  static SensitivityRead decode(int64_t offset, int64_t width) {
-    return {static_cast<uint64_t>(offset),
-            width < 0 ? 0 - static_cast<uint64_t>(width)
-                      : static_cast<uint64_t>(width),
-            width < 0};
-  }
-};
-using SensitivityReads = ::llvm::SmallVector<SensitivityRead, 1>;
+using analysis::selectVariableRead;
+using analysis::SensitivityRead;
+using analysis::SensitivityReads;
+using analysis::VariableRead;
+/// Names the read of the variable `name` through the selects around it up to
+/// `select`. `prefix`, if set, gets the select that the longest static prefix
+/// ends with.
+VariableRead nameVariableRead(::mlir::Operation *select,
+                              ::mlir::Operation *name,
+                              ::mlir::Operation **prefix = nullptr);
+sim::VariableReadAttr encodeVariableRead(::mlir::MLIRContext *context,
+                                         const VariableRead &read);
+VariableRead decodeVariableRead(sim::VariableReadAttr read);
+/// The queue, dynamic or associative array at `offset` in the storage of a
+/// fixed `type`, and the members and elements that lead to it.
+::mlir::Type getHeldContainer(::mlir::Type type, uint64_t offset,
+                              ::llvm::SmallVectorImpl<int64_t> &path);
+/// Whether a value of `type` can hold events, also in a dynamic array.
+bool canHoldEvents(::mlir::Type type);
 /// Whether the member, element or range select `select` names a part of the
 /// value that it selects from. A member of a class object or an interface is
 /// no part of the handle.
@@ -1073,43 +1067,10 @@ struct StrengthField {
 llvm::SmallVector<StrengthField> getStrengthFields(llvm::StringRef format,
                                                    size_t operands);
 
-/// Whether the expression only names an assignment target. Output
-/// actuals are also syntactic arguments for @* (9.4.2.2).
-bool onlyTarget(::mlir::Operation *op, bool includeActuals = false);
-
 /// Does this path belong to an instance selected by the virtual call?
 inline bool isInstancePath(::llvm::StringRef path, ::llvm::StringRef instance) {
   return !instance.empty() && path.consume_front(instance) &&
          path.starts_with(".");
-}
-
-/// A class handle used only to reach a property or invoke a method is
-/// excluded from always_comb (9.2.2.2.1). A value argument is a separate read.
-inline bool isClassReceiver(::mlir::Operation *op) {
-  auto *parent = op->getParentOp();
-  if (::mlir::isa_and_nonnull<semantic::SVConditionalExpressionOp>(parent)) {
-    auto children = getChildren(parent);
-    if (children.size() >= 2 &&
-        (children.back() == op || children[children.size() - 2] == op))
-      return isClassReceiver(parent);
-  }
-  if (::mlir::isa_and_nonnull<semantic::SVConversionExpressionOp>(parent))
-    return isClassReceiver(parent);
-  auto call = ::mlir::dyn_cast_or_null<semantic::SVCallExpressionOp>(parent);
-  if (!::mlir::isa_and_nonnull<semantic::SVMemberAccessExpressionOp>(parent) &&
-      !(call &&
-        (call.getHasThisClass() || call.getCalleeName() == "randomize")))
-    return false;
-  auto type = op->getAttrOfType<::mlir::TypeAttr>("semantic_type");
-  if (!type || !::mlir::isa<semantic::ClassHandleType, semantic::MailboxType,
-                            semantic::SemaphoreType, semantic::ProcessType>(
-                   type.getValue()))
-    return false;
-  auto children = getChildren(parent);
-  if (auto receiver = sim::get<sim::metadata::RandomReceiverIndex>(parent))
-    return receiver.getUInt() < children.size() &&
-           children[receiver.getUInt()] == op;
-  return (!call || call.getHasThisClass()) && children.front() == op;
 }
 
 /// Whether `op`, which can be null, selects a member, an element or a range.
@@ -1124,14 +1085,6 @@ inline bool namesOwnObject(::mlir::Operation *op) {
   return named && (named.getReferencedPath().ends_with(".this") ||
                    named.getReferencedPath().ends_with("::this"));
 }
-/// Whether `op` is a virtual interface used only to reach a member.
-inline bool isVirtualReceiver(::mlir::Operation *op) {
-  auto type = op->getAttrOfType<::mlir::TypeAttr>("semantic_type");
-  return type && ::mlir::isa<semantic::VirtualInterfaceType>(type.getValue()) &&
-         ::mlir::isa_and_nonnull<semantic::SVMemberAccessExpressionOp>(
-             op->getParentOp());
-}
-
 /// Scopes and variables that `$dumpvars` calls in the design can dump
 /// (IEEE 1800-2023 21.7.1.2).
 struct DumpVarsCoverage {

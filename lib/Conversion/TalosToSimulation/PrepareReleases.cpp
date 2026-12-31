@@ -540,12 +540,7 @@ void DesignPreparation::markRepeatableCalls() {
 
   // A virtual interface may select any instance, including one whose port
   // aliases storage declared outside the interface (25.9).
-  auto hasWrites = [](const auto &byUnit) {
-    return llvm::any_of(
-        byUnit, [](const auto &entry) { return !entry.second.empty(); });
-  };
-  if (hasWrites(preparedCaptures.virtualInterfacePartWrittenMembers) ||
-      hasWrites(preparedCaptures.virtualInterfaceWholeWrittenMembers))
+  if (preparedCaptures.writesInterfaceMember)
     semanticRoot.walk([&](semantic::SVVariableSymbolOp variable) {
       if (getInterfaceMemberOwner(variable))
         record(getHierarchyName(variable));

@@ -3384,18 +3384,28 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
                  : TALOS_RT_INVALID_BYTECODE;
     }
     case TALOS_RT_MANAGED_WATCH_ELEMENT: {
-      auto key = scalar(2), low = scalar(3), width = scalar(4);
-      auto fourState = scalar(5);
       uint64_t signal = UINT64_MAX;
       Layout variable = layoutAt(image, frame.function, inputRegister(0));
-      if (site.inputCount != 6 || !key || !low || !width || !fourState ||
-          variable.kind != TALOS_RT_DBREG_HANDLE ||
+      if (variable.kind != TALOS_RT_DBREG_HANDLE ||
           !encodeCanonicalHandle(frame.data + variable.offset, signal))
         return TALOS_RT_INVALID_BYTECODE;
-      return writeScalar(image, frame, outputRegister(0),
-                         talos_rt_v1_element_watch(
-                             context, signal, static_cast<int64_t>(*key), *low,
-                             *width, static_cast<uint32_t>(*fourState)))
+      uint64_t token = 0;
+      if (site.inputCount == 4) {
+        auto bytes = readByteSpan(image, frame, inputRegister(2));
+        auto flags = scalar(3);
+        if (!bytes || !flags || *flags > 3)
+          return TALOS_RT_INVALID_BYTECODE;
+        token = talos_rt_v1_element_watch_group(context, signal, bytes->data,
+                                                bytes->size, *flags);
+      } else if (site.inputCount == 6) {
+        auto key = scalar(2), low = scalar(3), width = scalar(4);
+        auto fourState = scalar(5);
+        if (!key || !low || !width || !fourState)
+          return TALOS_RT_INVALID_BYTECODE;
+        token = talos_rt_v1_element_watch(context, signal, *key, *low, *width,
+                                          *fourState);
+      }
+      return token && writeScalar(image, frame, outputRegister(0), token)
                  ? TALOS_RT_OK
                  : TALOS_RT_INVALID_BYTECODE;
     }

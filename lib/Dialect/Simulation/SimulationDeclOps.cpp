@@ -10,6 +10,7 @@
 #include "talos/Coverage/CoverageLimits.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
+#include "talos/Dialect/Simulation/ElementWatchTable.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/SimulationVPI.h"
@@ -4271,14 +4272,40 @@ LogicalResult SimManagedWatchOp::verify() {
     Type element =
         reference ? getContainerElement(reference.getElementType()) : Type();
     std::optional<unsigned> width =
-        element ? getPackedWidth(element) : std::nullopt;
+        element ? getElementWatchWidth(element) : std::nullopt;
     if (!width)
-      return emitOpError(
-          "element watches require a variable with an array of packed values");
+      return emitOpError("element watches require a variable with an array of "
+                         "packed values or reals");
     ArrayRef<int64_t> bits = *getElement();
-    if (bits.size() != 3 || bits[1] < 0 || bits[2] <= 0 || bits[1] > *width ||
-        bits[2] > *width - bits[1])
+    auto map = dyn_cast<AssocArrayType>(reference.getElementType());
+    bool strings = map && isa<StringType>(map.getKeyType());
+    if (bits.empty())
       return emitOpError("element watches require an index and its bits");
+    StringRef last;
+    uint64_t key = 0;
+    int64_t low = -1;
+    while (!bits.empty()) {
+      if (bits.size() < 3 || bits[1] < 0 || bits[2] <= 0 || bits[1] > *width ||
+          bits[2] > *width - bits[1])
+        return emitOpError("element watches require an index and its bits");
+      uint64_t next = bits[0];
+      int64_t start = bits[1];
+      bits = bits.drop_front(3);
+      bool before = next < key, equal = next == key;
+      if (strings) {
+        if (next > bits.size() * sizeof(int64_t))
+          return emitOpError("missing bytes of a string index");
+        StringRef text(reinterpret_cast<const char *>(bits.data()), next);
+        before = text < last;
+        equal = text == last;
+        last = text;
+        bits = bits.drop_front(llvm::divideCeil(next, 8));
+      }
+      if (before || (equal && start < low))
+        return emitOpError("expected array indices and bit ranges in order");
+      key = next;
+      low = start;
+    }
     break;
   }
   case ManagedWatchKind::Field:

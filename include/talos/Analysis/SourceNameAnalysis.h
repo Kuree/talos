@@ -1,0 +1,97 @@
+//===- SourceNameAnalysis.h - Names in inferred waits ----------*- C++ -*-===//
+#ifndef TALOS_ANALYSIS_SOURCENAMEANALYSIS_H
+#define TALOS_ANALYSIS_SOURCENAMEANALYSIS_H
+
+#include "mlir/IR/BuiltinAttributes.h"
+#include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/SmallVector.h"
+
+namespace talos::analysis {
+
+/// What an implicit wait observes at a static prefix (9.2.2.2.1).
+/// A two-state member of a four-state packed aggregate converts on read
+/// (7.2.1, 7.3.1). Carry this through calls as a negative width in
+/// callee_read_windows. Whole reads omit the attribute for that variable.
+struct SensitivityRead {
+  uint64_t offset, width;
+  bool toBits = false;
+  bool operator==(const SensitivityRead &other) const {
+    return offset == other.offset && width == other.width &&
+           toBits == other.toBits;
+  }
+  static SensitivityRead decode(int64_t offset, int64_t width) {
+    return {static_cast<uint64_t>(offset),
+            width < 0 ? 0 - static_cast<uint64_t>(width)
+                      : static_cast<uint64_t>(width),
+            width < 0};
+  }
+};
+using SensitivityReads = ::llvm::SmallVector<SensitivityRead, 1>;
+/// The longest static prefix of one read of a variable (9.2.2.2.1, 11.5.3), in
+/// a block or in a function that it calls.
+struct VariableRead {
+  /// The part of the variable, and then that of the element that each key
+  /// selects, in storage bits. A width of UINT64_MAX stands for the whole
+  /// value. Each part but the last is the array that the next key indexes.
+  SensitivityReads parts{{0, UINT64_MAX}};
+  /// An integer or a string, or a unit attribute for an index with X or Z bits.
+  ::llvm::SmallVector<::mlir::Attribute, 1> keys;
+  /// Constant bounds outside of the value leave nothing of an element (7.4.5,
+  /// 11.5.1).
+  bool nothing = false;
+  bool operator==(const VariableRead &other) const {
+    return parts == other.parts && keys == other.keys &&
+           nothing == other.nothing;
+  }
+  bool isWhole() const {
+    return keys.empty() && parts.front().width == UINT64_MAX;
+  }
+};
+VariableRead selectVariableRead(const VariableRead &base,
+                                const VariableRead &read);
+
+enum class NameUse { Value, Trigger, Sample, Write, Nonblocking };
+struct SourceName {
+  mlir::Operation *symbol, *source;
+  mlir::StringAttr path;
+  VariableRead part;
+  NameUse use;
+  mlir::Operation *sample = nullptr;
+  bool writes() const {
+    return use == NameUse::Write || use == NameUse::Nonblocking;
+  }
+  bool operator==(const SourceName &other) const {
+    return symbol == other.symbol && path == other.path && part == other.part &&
+           use == other.use && sample == other.sample;
+  }
+};
+
+struct NameSummary {
+  struct Binding {
+    mlir::Operation *formal;
+    SourceName actual;
+    bool fixed, byRef;
+  };
+  struct Call {
+    NameSummary *callee;
+    llvm::SmallVector<Binding, 1> bindings;
+    llvm::StringRef receiver;
+    bool method = false;
+    bool sameAlternative = false;
+    /// A history samples what the function reads at the clock tick (16.9.3).
+    mlir::Operation *history = nullptr;
+  };
+  mlir::Operation *source = nullptr;
+  llvm::SmallVector<SourceName, 2> names;
+  llvm::SmallVector<llvm::SmallVector<Call, 1>, 0> calls;
+  llvm::SmallVector<Binding, 0> copies;
+  llvm::DenseSet<mlir::Operation *> locals;
+  void add(SourceName name);
+};
+
+/// Propagate reads and writes through each call with its own actuals, before
+/// excluding variables written by the caller (9.2.2.2.1, 13.5.2).
+mlir::LogicalResult resolveSourceNames(mlir::Operation *root,
+                                       llvm::ArrayRef<NameSummary *> functions);
+} // namespace talos::analysis
+#endif

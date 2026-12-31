@@ -842,6 +842,20 @@ LogicalResult VirtualInterfaceCalleeAttr::verify(
   return success();
 }
 
+LogicalResult
+VariableReadAttr::verify(function_ref<InFlightDiagnostic()> emitError,
+                         DenseI64ArrayAttr parts, ArrayAttr keys) {
+  if (parts.size() != 2 * static_cast<int64_t>((keys ? keys.size() : 0) + 1))
+    return emitError() << "a variable read needs one part more than keys";
+  for (int64_t index = 0; index < parts.size(); index += 2)
+    if (parts[index] < 0 || !parts[index + 1] || parts[index + 1] == INT64_MIN)
+      return emitError() << "a variable read needs an offset and a width";
+  if (keys &&
+      !llvm::all_of(keys, llvm::IsaPred<IntegerAttr, StringAttr, UnitAttr>))
+    return emitError() << "expected an integer or string array index";
+  return success();
+}
+
 LogicalResult VPIPathTimingAttr::verify(
     function_ref<InFlightDiagnostic()> emitError, DenseI64ArrayAttr delays,
     DenseI64ArrayAttr reject, DenseI64ArrayAttr error, bool delayInvariant,

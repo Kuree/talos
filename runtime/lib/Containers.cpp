@@ -584,13 +584,13 @@ talos_rt_status snapshotHeader(talos_rt_object_v1 *container,
 // How deep stored-value and parent-container walks follow nested containers.
 constexpr unsigned maxStoredValueDepth = 64;
 
-// `index` names the one element that a write changed.
+// A store can supply the committed element for indexed watches.
 talos_rt_status finishContainerMutation(talos_rt_object_v1 *container,
                                         talos_rt_status status,
-                                        const int64_t *index = nullptr) {
+                                        const ElementChange *change = nullptr) {
   if (status != TALOS_RT_OK || !container)
     return status;
-  if (!talos_rt_notify_container_watch(container, index))
+  if (!talos_rt_notify_container_watch(container, change))
     return status;
   talos_rt_object_v1 *parent = nullptr;
   if (withContainerHeader(container, [&](const ContainerHeader &header) {
@@ -617,11 +617,11 @@ talos_rt_status finishContainerMutation(talos_rt_object_v1 *container,
 /// again (two-tier B5). Advancing without a change only costs a poll.
 talos_rt_status finishQueueMutation(talos_rt_object_v1 *container, bool mailbox,
                                     talos_rt_status status,
-                                    const int64_t *index = nullptr) {
+                                    const ElementChange *change = nullptr) {
   if (status == TALOS_RT_OK && mailbox)
     if (talos_rt_context *context = talos_rt_managed_object_context(container))
       context->mailboxGeneration.fetch_add(1, std::memory_order_acq_rel);
-  return finishContainerMutation(container, status, index);
+  return finishContainerMutation(container, status, change);
 }
 
 template <typename Access>
@@ -3199,6 +3199,7 @@ struct NormalizedAssocKey {
   talos_rt_string_v1 string = 0;
   talos_rt_object_v1 *object = nullptr;
   bool ignored = false;
+  const StringView *text = nullptr;
 };
 
 uint64_t mixAssocHash(uint64_t value) {
@@ -4051,6 +4052,10 @@ bool assocKeysEqual(const ContainerHeader &header, const AssocSlot &slot,
                        static_cast<size_t>(stored.size)) == 0;
   }
   HashedStringView left;
+  if (key.text)
+    return readString(slot.string, left) == TALOS_RT_OK &&
+           left.size == key.text->size &&
+           !std::memcmp(left.bytes, key.text->bytes, left.size);
   HashedStringView right;
   return readString(slot.string, left) == TALOS_RT_OK &&
          readString(key.string, right) == TALOS_RT_OK &&
@@ -7674,12 +7679,12 @@ __attribute__((always_inline))
 #endif
 static inline std::optional<talos_rt_status>
 writePlainSequentialSlot(talos_rt_gc_lane_v1 *lane, ContainerHeader &header,
-                         uint64_t index, bool append, const void *value,
-                         const void *unknown, bool &changed) {
+                         std::array<uint8_t, 128> &capture, uint64_t index,
+                         bool append, const void *value, const void *unknown,
+                         bool &changed) {
   bool grow = append && header.size == header.capacity;
   bool beginInline = grow && !header.capacity && supportsInlineQueue(header);
   const auto *element = header.element;
-  std::array<uint8_t, 128> capture;
   if ((grow && !beginInline) || element->trace ||
       elementStride(element) > capture.size()) [[unlikely]]
     return std::nullopt;
@@ -7761,7 +7766,9 @@ static talos_rt_status writeSequentialElementSlow(
     updateElementContainerParents(context, container, needsPreparation,
                                   previous, prepared, append, equal);
   outChanged = status == TALOS_RT_OK && changed;
-  return changed ? finishQueueMutation(container, mailbox, status, &index)
+  ElementChange change{uint64_t(index), prepared.data(),
+                       needsPreparation->value_size};
+  return changed ? finishQueueMutation(container, mailbox, status, &change)
                  : status;
 }
 
@@ -7796,6 +7803,8 @@ static inline talos_rt_status writeContainerElementImpl(
     const void *unknown;
     uint64_t planeSize;
     uint32_t flags;
+    std::array<uint8_t, 128> capture;
+    uint64_t bytes;
     const talos_rt_element_type_v1 *needsPreparation = nullptr;
     bool grow = false;
     bool append = false;
@@ -7837,9 +7846,10 @@ static inline talos_rt_status writeContainerElementImpl(
         fast.grow = fast.append && header.size == header.capacity;
         // A store of the value already there changes nothing and wakes no
         // watcher: an event is a change of value (IEEE 1800-2023 9.4.2).
+        fast.bytes = header.element->value_size;
         if (auto stored = writePlainSequentialSlot(
-                fast.lane, header, uint64_t(fast.index), fast.append,
-                fast.value, fast.unknown, fast.notify)) {
+                fast.lane, header, fast.capture, uint64_t(fast.index),
+                fast.append, fast.value, fast.unknown, fast.notify)) {
           fast.notify &= *stored == TALOS_RT_OK;
           return *stored;
         }
@@ -7853,8 +7863,8 @@ static inline talos_rt_status writeContainerElementImpl(
   if (!fast.needsPreparation) [[likely]] {
     if (!fast.notify || (!watched && !fast.mailbox)) [[likely]]
       return TALOS_RT_OK;
-    return finishQueueMutation(container, fast.mailbox, TALOS_RT_OK,
-                               &fast.index);
+    ElementChange change{uint64_t(fast.index), fast.capture.data(), fast.bytes};
+    return finishQueueMutation(container, fast.mailbox, TALOS_RT_OK, &change);
   }
   return writeSequentialElementSlow(lane, container, index, value, unknown,
                                     flags, fast.needsPreparation, fast.grow,
@@ -7946,7 +7956,7 @@ talos_rt_v1_container_swap(talos_rt_object_v1 *container, int64_t left,
         return status;
       },
       &swap);
-  return finishContainerMutation(container, status);
+  return swap.changed ? finishContainerMutation(container, status) : status;
 }
 
 static talos_rt_status materializeReferenceAssocKey(
@@ -8167,8 +8177,10 @@ static talos_rt_status queuePushImpl(talos_rt_gc_lane_v1 *lane,
         // Messages kept for blocked gets may take the queue over its bound.
         if (!front && !queueIsFull(header)) {
           bool appended = false;
-          if (auto stored = writePlainSequentialSlot(
-                  lane, header, header.size, true, value, unknown, appended)) {
+          std::array<uint8_t, 128> capture;
+          if (auto stored =
+                  writePlainSequentialSlot(lane, header, capture, header.size,
+                                           true, value, unknown, appended)) {
             inserted = *stored == TALOS_RT_OK;
             mailbox = header.isMailbox;
             return *stored;
@@ -9029,10 +9041,10 @@ struct AssocPresence {
 // Generated reads use the presence argument for their source location.
 // A hit never touches the location or the warning set (7.8.6).
 template <bool WarnMissing, typename Result>
-static talos_rt_status readAssocElement(talos_rt_object_v1 *array,
-                                        const talos_rt_assoc_key_v1 *key,
-                                        void *outValue, void *outUnknown,
-                                        Result result, uint32_t site = 0) {
+static talos_rt_status
+readAssocElement(talos_rt_object_v1 *array, const talos_rt_assoc_key_v1 *key,
+                 void *outValue, void *outUnknown, Result result,
+                 uint32_t site = 0, const StringView *text = nullptr) {
   if (!array || !outValue || !result)
     return TALOS_RT_INVALID_ARGUMENT;
   constexpr bool hasSite = std::is_same_v<Result, const char *>;
@@ -9053,9 +9065,17 @@ static talos_rt_status readAssocElement(talos_rt_object_v1 *array,
   initializeElementDefault(snapshot.element, outValue, outUnknown);
   NormalizedAssocKey normalized;
   auto *context = talos_rt_managed_object_context(array);
-  status = normalizeAssocKey(context, snapshot, key, normalized);
-  if (status != TALOS_RT_OK)
-    return status;
+  if (text) {
+    if (snapshot.keyKind != TALOS_RT_ASSOC_KEY_STRING)
+      return TALOS_RT_INVALID_ARGUMENT;
+    normalized.hash =
+        mixAssocHash(text->size ? hashBytes(text->bytes, text->size) : 0);
+    normalized.text = text;
+  } else {
+    status = normalizeAssocKey(context, snapshot, key, normalized);
+    if (status != TALOS_RT_OK)
+      return status;
+  }
   // IEEE 1800-2023 7.8.6: an X or Z key reads the nonexistent-entry value,
   // which is the user-specified default (7.9.11) without a warning when one
   // exists.
@@ -9145,6 +9165,15 @@ static talos_rt_status readAssocElement(talos_rt_object_v1 *array,
         });
       },
       &read);
+}
+
+bool talos_rt_read_string_element(talos_rt_object_v1 *container,
+                                  const char *text, uint64_t length,
+                                  void *value, void *unknown) {
+  StringView view{text, length};
+  uint32_t present;
+  return readAssocElement<false>(container, nullptr, value, unknown, &present,
+                                 0, &view) == TALOS_RT_OK;
 }
 
 extern "C" talos_rt_status
@@ -9482,7 +9511,19 @@ writeAssocElementImpl(talos_rt_gc_lane_v1 *lane, talos_rt_object_v1 *array,
                                   prepared, write.inserted, write.equal);
   // Storing the value an index already holds wakes no watcher (9.4.2).
   outChanged = status == TALOS_RT_OK && write.changed;
-  return write.changed ? finishContainerMutation(array, status) : status;
+  if (!write.changed)
+    return status;
+  // Insertion may have exchanged candidate with another slot. The prepared
+  // planes still hold exactly the value stored at this key.
+  ElementChange change{normalized.integral, prepared.data(),
+                       snapshot.element->value_size};
+  StringView view;
+  if (snapshot.keyKind == TALOS_RT_ASSOC_KEY_STRING &&
+      readString(normalized.string, view) == TALOS_RT_OK) {
+    change.text = view.bytes;
+    change.length = view.size;
+  }
+  return finishContainerMutation(array, status, &change);
 }
 
 extern "C" talos_rt_status

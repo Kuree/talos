@@ -130,7 +130,10 @@ module {
     // CHECK: simulation.call @get(
     simulation.func @star(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %m: !array_ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{code_unit_id = 7 : i64, entry_kind = 3 : i32}> attributes {simulation.bindings = [#m]} {
       talos.sv.statement.timed <{node_id = 32 : i64}> {
-        talos.sv.timing.implicit_event <{node_id = 33 : i64}> {}
+        talos.sv.timing.implicit_event <{node_id = 33 : i64}> attributes {
+          simulation.inferred_wait = [#simulation.wait_name<root = "top.m",
+              part = <parts = [0, 9223372036854775807]>, use = "value",
+              source = loc(unknown)>]} {}
         talos.sv.statement.expression_statement <{node_id = 23 : i64}> {
           talos.sv.expression.assignment <{node_id = 24 : i64, assignment_kind = 0 : i32, semantic_type = !nibble}> attributes {is_signed = false} {
             talos.sv.expression.element_select <{node_id = 25 : i64, semantic_type = !nibble}> {

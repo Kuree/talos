@@ -10,6 +10,8 @@
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Transforms/DialectConversion.h"
 
+#include "talos/Dialect/Simulation/ElementWatchTable.h"
+
 using namespace mlir;
 
 namespace talos::detail {
@@ -395,16 +397,26 @@ public:
     if (entry != NativeRuntimeEntry::CoverageWatch)
       arguments.push_back(input.front());
     if (entry == NativeRuntimeEntry::ElementWatch) {
-      ArrayRef<int64_t> watched = *op.getElement();
-      for (int64_t value : watched)
-        arguments.push_back(LLVM::ConstantOp::create(
-            rewriter, op.getLoc(), rewriter.getI64Type(),
-            rewriter.getI64IntegerAttr(value)));
-      Type element = sim::getContainerElement(
-          cast<sim::RefType>(op.getInput().getType()).getElementType());
-      arguments.push_back(LLVM::ConstantOp::create(
-          rewriter, op.getLoc(), rewriter.getI32Type(),
-          rewriter.getI32IntegerAttr(sim::containsFourStateLeaf(element))));
+      sim::ElementWatchTable table(op);
+      auto constant = [&](int64_t value) {
+        return LLVM::ConstantOp::create(rewriter, op.getLoc(),
+                                        rewriter.getI64Type(),
+                                        rewriter.getI64IntegerAttr(value));
+      };
+      if (table.bytes.empty()) {
+        ArrayRef<int64_t> words = *op.getElement();
+        for (int64_t value : words)
+          arguments.push_back(constant(value));
+      } else {
+        entry = NativeRuntimeEntry::ElementWatchGroup;
+        Type pointer = LLVM::LLVMPointerType::get(rewriter.getContext());
+        arguments.push_back(LLVM::AddressOfOp::create(rewriter, op.getLoc(),
+                                                      pointer, table.symbol()));
+        arguments.push_back(constant(table.bytes.size()));
+      }
+      arguments.push_back(
+          LLVM::ConstantOp::create(rewriter, op.getLoc(), rewriter.getI32Type(),
+                                   rewriter.getI32IntegerAttr(table.flags)));
     }
     rewriter.replaceOp(
         op, LLVM::CallOp::create(

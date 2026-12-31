@@ -1,4 +1,4 @@
-// RUN: talos-opt %s --pass-pipeline='builtin.module(talos-sim-prepare-unit-lowering,simulation.design(simulation.func(talos-sim-lower-unit)))' | FileCheck %s
+// RUN: talos-opt %s --pass-pipeline='builtin.module(talos-sim-prepare-unit-lowering,simulation.design(simulation.func(talos-sim-lower-unit),talos-sim-merge-unit-outlines))' | FileCheck %s
 
 // IEEE 1800-2023 9.2.2.2.1(b) excludes from the implicit sensitivity of
 // always_comb only the expressions it also writes, compared by longest static
@@ -145,11 +145,13 @@ module {
       simulation.return
     }
 
-    // mem[1] = mem[i]: 99 separate views are too many, so the array is watched
-    // whole, by a wait that the process's own store of mem[1] cannot wake.
+    // mem[1] = mem[i] leaves the index and all 99 other elements.
     // CHECK-LABEL: simulation.func @large_array(
     // CHECK: simulation.ref.store %{{.*}} to
-    // CHECK-NEXT: simulation.suspend.any %arg1, %arg2 edges [0, 0] to {{.*}} {schedule.procedural_event_wait}
+    // CHECK-NEXT: %[[F0:.*]] = simulation.ref.subelement %arg1{{\[}}[0]]
+    // CHECK-NEXT: %[[F2:.*]] = simulation.ref.subelement %arg1{{\[}}[2]]
+    // CHECK: %[[F99:.*]] = simulation.ref.subelement %arg1{{\[}}[99]]
+    // CHECK-NEXT: simulation.suspend.any %arg2, %[[F0]], %[[F2]], {{.*}}, %[[F99]] edges
     simulation.func @large_array(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %mem: !mem_ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %i: !idx_ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 4 : i32, code_unit_id = 5 : i64}> attributes {simulation.bindings = [#simulation.argument_binding<path = "top.mem", argument = 1, kind = direct, copyOut = false>, #simulation.argument_binding<path = "top.i", argument = 2, kind = direct, copyOut = false>]} {
       talos.sv.statement.expression_statement <{node_id = 43 : i64}> {
         talos.sv.expression.assignment <{node_id = 44 : i64, assignment_kind = 0 : i32, semantic_type = !nibble}> attributes {is_signed = false} {
@@ -217,10 +219,12 @@ module {
       simulation.return
     }
 
-    // u.whole.low = u.whole.high: the tag belongs to every member of u, so u is
-    // watched whole. The process writes a part of it and must not wake itself.
+    // u.whole.low = u.whole.high compares the high bits and tag.
     // CHECK-LABEL: simulation.func @tagged(
-    // CHECK: simulation.suspend.change %arg1 to {{.*}} {schedule.procedural_event_wait}
+    // CHECK: simulation.logic.extract %{{.*}} from 4 : !simulation.logic<8> -> !simulation.logic<4>
+    // CHECK: simulation.union.is_active
+    // CHECK: simulation.logic.concat
+    // CHECK: simulation.suspend.observe
     simulation.func @tagged(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %u: !tag_ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 6 : i32, code_unit_id = 8 : i64}> attributes {simulation.bindings = [#simulation.argument_binding<path = "top.u", argument = 1, kind = direct, copyOut = false>]} {
       talos.sv.statement.expression_statement <{node_id = 76 : i64}> {
         talos.sv.expression.assignment <{node_id = 77 : i64, assignment_kind = 0 : i32, semantic_type = !nibble}> attributes {is_signed = false} {

@@ -845,17 +845,11 @@ static const llvm::StringMap<discardable::PayloadCheck> &declarations() {
       metadata::UserDefinedNet, metadata::UserNetDriver,
       metadata::UserNetRawDrive, metadata::AggregateMemberInitializers,
       metadata::AutomaticReferenceCapture, metadata::Bindings, metadata::Callee,
-      metadata::CalleeCaptures, metadata::CalleeMethodReads,
-      metadata::CalleeReadWindows, metadata::CalleeContainerReadCaptures,
-      metadata::CalleeFormals, metadata::CalleeNonblockingWrittenCaptures,
-      metadata::CalleePartWrittenCaptures, metadata::CalleeReadCaptures,
-      metadata::CalleeVirtualInterfaceNonblockingWrites,
-      metadata::CalleeVirtualInterfaceMethodWrites,
-      metadata::CalleeVirtualInterfacePartWrites,
-      metadata::CalleeVirtualInterfaceReads,
-      metadata::CalleeVirtualInterfaceWholeWrites,
-      metadata::CalleeWholeWrittenCaptures, metadata::CalleeWrittenCaptures,
-      metadata::CaptureKind, metadata::ClassBitstreamAllowHiddenRoot,
+      metadata::CalleeCaptures, metadata::CalleeReadWindows,
+      metadata::CalleeContainerReadCaptures, metadata::CalleeFormals,
+      metadata::CalleeReadCaptures, metadata::CalleeVirtualInterfaceReads,
+      metadata::CalleeWrittenCaptures, metadata::CaptureKind,
+      metadata::ClassBitstreamAllowHiddenRoot,
       metadata::ClassBitstreamBytecodeFunction,
       metadata::ClassBitstreamBytecodeSite, metadata::ClassBitstreamMember,
       metadata::EmbeddedCovergroup, metadata::CheckerProcedure,
@@ -874,32 +868,32 @@ static const llvm::StringMap<discardable::PayloadCheck> &declarations() {
       metadata::InitializeTypeOptionKind, metadata::InitializeTypeOptionOwner,
       metadata::IsTask, metadata::Lowered, metadata::MakesReferencedElement,
       metadata::NbaEventAction, metadata::ClockingEdgeSampler,
-      metadata::ImplicitEventWait, metadata::ImplicitWrites,
-      metadata::NoImplicitSensitivity, metadata::NbaEventCodeUnitId,
-      metadata::NbaEventHierarchy, metadata::ClockingIndex, metadata::Observer,
-      metadata::ObserverCaptures, metadata::ObserverCoercedType,
-      metadata::ObserverDependencies, metadata::ObserverReadsOnly,
-      metadata::ObserverResult, metadata::Placeholder,
-      metadata::PostponedChecked, metadata::PreparedInitializer,
-      metadata::ResumableControlTarget, metadata::ExternalControlTarget,
-      metadata::OutermostScopeDisable, metadata::ReturnVariablePath,
-      metadata::ReportsManagedReads, metadata::ReportsCalleeReads,
-      metadata::RepeatableCall, metadata::HistoryCall,
-      metadata::ReadsSampledValues, metadata::ReadsSampledDefaults,
-      metadata::NeverWritten, metadata::SampledExternalReads,
-      metadata::SampledCallTarget, metadata::SampledCallReads,
-      metadata::AlwaysTrueGate, metadata::UnwrittenTrueGate,
-      metadata::SampledObserver, metadata::StaticClassProperty,
-      metadata::StaticClassReceiver, metadata::EmptyRandomizeHook,
-      metadata::StaticInitializer, metadata::StaticNetConstant,
-      metadata::StaticSiteId, metadata::SubroutineStorage,
-      metadata::UnstoredVariable, metadata::AwaitedStorage,
-      metadata::StaticArguments, metadata::ThisArgument,
-      metadata::TypeOptionItemQualifier, metadata::UnknownBitReferences,
-      metadata::VirtualInterfaceCallees, metadata::VirtualInterfaceClockEvents,
-      metadata::ValueSetsStrength, metadata::VirtualInterfaceClockingOutput,
-      metadata::VirtualInterfacePorts, metadata::ClockingSampleBlock,
-      metadata::VirtualInterfaceMember, metadata::VirtualInterfaceParentMember,
+      metadata::ImplicitEventWait, metadata::InferredWait,
+      metadata::NbaEventCodeUnitId, metadata::NbaEventHierarchy,
+      metadata::ClockingIndex, metadata::Observer, metadata::ObserverCaptures,
+      metadata::ObserverCoercedType, metadata::ObserverDependencies,
+      metadata::ObserverReadsOnly, metadata::ObserverResult,
+      metadata::Placeholder, metadata::PostponedChecked,
+      metadata::PreparedInitializer, metadata::ResumableControlTarget,
+      metadata::ExternalControlTarget, metadata::OutermostScopeDisable,
+      metadata::ReturnVariablePath, metadata::ReportsManagedReads,
+      metadata::ReportsCalleeReads, metadata::RepeatableCall,
+      metadata::HistoryCall, metadata::ReadsSampledValues,
+      metadata::ReadsSampledDefaults, metadata::NeverWritten,
+      metadata::SampledExternalReads, metadata::SampledCallTarget,
+      metadata::SampledCallReads, metadata::AlwaysTrueGate,
+      metadata::UnwrittenTrueGate, metadata::SampledObserver,
+      metadata::StaticClassProperty, metadata::StaticClassReceiver,
+      metadata::EmptyRandomizeHook, metadata::StaticInitializer,
+      metadata::StaticNetConstant, metadata::StaticSiteId,
+      metadata::SubroutineStorage, metadata::UnstoredVariable,
+      metadata::AwaitedStorage, metadata::StaticArguments,
+      metadata::ThisArgument, metadata::TypeOptionItemQualifier,
+      metadata::UnknownBitReferences, metadata::VirtualInterfaceCallees,
+      metadata::VirtualInterfaceClockEvents, metadata::ValueSetsStrength,
+      metadata::VirtualInterfaceClockingOutput, metadata::VirtualInterfacePorts,
+      metadata::ClockingSampleBlock, metadata::VirtualInterfaceMember,
+      metadata::VirtualInterfaceParentMember,
       metadata::VirtualInterfaceReceiverMembers, metadata::VoidFunction,
       metadata::PassesWritableReference, metadata::ActivationDefaultSlot,
       metadata::BytecodeReadOnly, metadata::DescriptorAggregateType,
@@ -986,6 +980,20 @@ static LogicalResult verifyDeclaredAttribute(Operation *operation,
   auto allOf = [&](auto pred) {
     return llvm::all_of(cast<ArrayAttr>(value), pred);
   };
+  if (name == InferredWait::getNameStr() && !allOf([](Attribute item) {
+        auto read = dyn_cast<WaitNameAttr>(item);
+        if (!read || read.getRoot().empty() ||
+            !isa<LocationAttr>(read.getSource()))
+          return false;
+        auto use = read.getUse().getValue();
+        return (use == "value" || use == "trigger" || use == "sample" ||
+                use == "history") &&
+               (!read.getSite() || use == "sample" || use == "history") &&
+               (!read.getExcept() ||
+                llvm::all_of(read.getExcept(),
+                             llvm::IsaPred<VariableReadAttr>));
+      }))
+    return error() << "needs a variable, event or sampled value";
   if (name == VpiDelayCells::getNameStr()) {
     // IEEE 1800-2023 28.16, 31.2: a gate's rise, fall and turn-off delays, or
     // a timing check's one or two limits, one distinct storage each.

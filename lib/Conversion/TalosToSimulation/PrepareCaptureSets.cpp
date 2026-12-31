@@ -287,7 +287,7 @@ void DesignPreparation::computeCaptureSets() {
         sim::set<sim::metadata::VirtualInterfaceMember>(
             declaration, builder.getStringAttr(getSampleMember(clockVar)));
     };
-    auto publishClockingInputs = [&](Operation *root) {
+    auto publishReads = [&](Operation *root) {
       root->walk([&](Operation *nested) {
         for (Operation *clockVar : getInterfaceClockVars(nested))
           publish(clockVar, nested);
@@ -305,6 +305,16 @@ void DesignPreparation::computeCaptureSets() {
             !isa<semantic::SVClockVarSymbolOp>(symbol->second))
           return;
         publish(symbol->second, nested);
+      });
+    };
+    auto publishClockingInputs = [&](Operation *root) {
+      publishReads(root);
+      root->walk([&](semantic::SVVariableDeclStatementOp decl) {
+        auto *symbol = semanticSymbols.lookup(
+            decl.getReferencedSymbol().getLeafReference());
+        if (auto var = dyn_cast_or_null<semantic::SVVariableSymbolOp>(symbol);
+            var && var.getLifetime() != semantic::SVVariableLifetime::Static)
+          publishReads(symbol);
       });
     };
     for (const PreparedUnit &unit : preparedUnits.units) {
@@ -389,7 +399,7 @@ void DesignPreparation::computeCaptureSets() {
   // and none starts with the automatic-local prefix the analysis reserves.
   FailureOr<PreparedCaptures> analyzedCaptures = analyzeCodeUnitCaptures(
       design, preparedUnits, descriptors, semanticSymbols, classSources,
-      dumpCoverage, optimizePartialOutputs,
+      classFieldSymbols, dumpCoverage, optimizePartialOutputs,
       preserveVPIMethodBindings &&
           !native::has<native::NoVPIApplication>(module));
   if (failed(analyzedCaptures))

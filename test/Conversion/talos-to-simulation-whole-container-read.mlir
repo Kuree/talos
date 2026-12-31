@@ -1,9 +1,11 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
 // IEEE 1800-2023 9.2.2.2.1, 11.5.3: always_comb watches the longest static
-// prefix of what it reads. A whole dynamic array passed by value or by ref,
-// or reduced with a method, is read with its elements, which change in place:
-// each block watches the array, not only the variable holding it. Past the
+// prefix of what it reads. A whole dynamic array passed by value or reduced
+// with a method is read with its elements, which change in place: each block
+// watches the array, not only the variable holding it. Of an array passed by
+// const ref the second block watches the element that the function reads
+// (13.5.2). Past the
 // dynamic index i, the prefix is qa, so the third block watches both queues;
 // the fourth block watches all 65 queues. A tagged union keeps each
 // member in storage of its own (7.3). The fifth block watches its queue
@@ -251,9 +253,8 @@ module {
 // CHECK: simulation.func private @{{unit_[0-9]+}}(%arg0: !simulation.context {{[^,]*}}, %[[QA:arg[0-9]+]]: !simulation.ref<!simulation.unpacked_array<
 // CHECK: %[[SECOND:[0-9]+]] = simulation.ref.subelement %[[QA]]{{\[\[}}1{{\]\]}}
 // CHECK: simulation.ref.store %{{[0-9]+}} to %{{arg[0-9]+}}
-// CHECK-NEXT: %[[SLOADED:[0-9]+]] = simulation.ref.load %[[SECOND]]
-// CHECK-NEXT: %[[SWATCH:[0-9]+]] = simulation.managed.watch container_size %[[SLOADED]]
-// CHECK-NEXT: simulation.suspend.any %[[SECOND]], %[[SWATCH]] edges [0, 0] to
+// CHECK-NEXT: %[[SWATCH:[0-9]+]] = simulation.managed.watch element %[[SECOND]] element [1, 0, 32]
+// CHECK-NEXT: simulation.suspend.any %[[SWATCH]], %[[SECOND]] edges [0, 0] to
 
 // CHECK: simulation.func private @{{unit_[0-9]+}}(%arg0: !simulation.context {{[^,]*}}, %[[ARRAY:arg[0-9]+]]: !simulation.ref<!simulation.unpacked_array<
 // CHECK: %{{[0-9]+}} = simulation.ref.load %[[I:arg[0-9]+]] : !simulation.ref<i32>

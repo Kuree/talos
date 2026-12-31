@@ -3,7 +3,6 @@
 #include "LowerUnit.h"
 #include "UnitLoweringInputs.h"
 #include "talos/Analysis/RangeSet.h"
-#include "talos/Analysis/ReferenceWriteAnalysis.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Simulation/ClockedSample.h"
@@ -458,6 +457,11 @@ static Operation *addWatchToSuspension(Operation *waitOp, Value watchedRef) {
     forever.erase();
     return replacement;
   }
+  if (auto observe = dyn_cast<sim::SimSuspendObserveOp>(waitOp))
+    if (auto bind = observe.getPrimaries()
+                        .front()
+                        .getDefiningOp<sim::SimObserverBindOp>())
+      bind.getValuesMutable().append(watchedRef);
   return waitOp;
 }
 
@@ -610,8 +614,6 @@ static LogicalResult materializeManagedHistories(sim::SimDesignOp design,
         b.getI64IntegerAttr(found->second[read.getAge()]));
     Value saved =
         sim::SimSampledReadOp::create(b, read.getLoc(), type, ctx, ref);
-    if (sim::has<sim::metadata::NoImplicitSensitivity>(read))
-      sim::mark<sim::metadata::NoImplicitSensitivity>(saved.getDefiningOp());
     read.replaceAllUsesWith(saved);
     read.erase();
   }
@@ -782,6 +784,7 @@ static bool testAtStep(
 static void
 materializeSampledWakeups(sim::SimDesignOp design, sim::SimFuncOp root,
                           llvm::DenseMap<uint64_t, Operation *> &codeUnitIDs,
+                          const simlowering::UnitLoweringInputs &inputs,
                           bool &invalid) {
   llvm::StringMap<sim::SimFuncOp> functionsByName;
   for (sim::SimFuncOp function :
@@ -801,44 +804,6 @@ materializeSampledWakeups(sim::SimDesignOp design, sim::SimFuncOp root,
     sim::SimCallOp evaluation;
     std::optional<uint64_t> validID;
     std::optional<SampledWakeSource> source;
-    // The variables of the samples, or none if they are not all known.
-    analysis::Ranges reads;
-  };
-  constexpr uint64_t wholeVariable = uint64_t{1} << 62;
-  auto readOf = [&](Value reference) -> std::optional<analysis::Range> {
-    auto prefix = simlowering::UnitLowering::getReferenceWindow(reference);
-    auto root = resolveSampledReadSource(prefix.root, attrBuilder);
-    if (!root || root->kind != sim::CaptureKind::Storage)
-      return std::nullopt;
-    return analysis::Range{root->descriptor, prefix.offset,
-                           std::min(prefix.width, wholeVariable)};
-  };
-  // What the evaluator of a sampled expression reads, or nothing if it reads
-  // something else than Preponed values of variables.
-  auto evaluatorReads = [&](sim::SimCallOp call) {
-    analysis::Ranges reads;
-    bool known = true;
-    llvm::SetVector<Operation *> functions;
-    if (auto callee = functionsByName.lookup(call.getCallee()))
-      functions.insert(callee);
-    for (unsigned next = 0; next != functions.size(); ++next)
-      functions[next]->walk([&](Operation *op) {
-        if (auto sampled = dyn_cast<sim::SimSampledReadOp>(op)) {
-          if (auto read = readOf(sampled.getSource()))
-            reads.push_back(*read);
-          else
-            known = false;
-        } else if (isa<sim::SimClockedSampleReadOp>(op)) {
-          known = false;
-        } else if (auto nested = dyn_cast<sim::SimCallOp>(op)) {
-          if (auto callee = functionsByName.lookup(nested.getCallee()))
-            functions.insert(callee);
-        }
-      });
-    if (!known)
-      reads.clear();
-    analysis::normalize(reads);
-    return reads;
   };
   llvm::DenseSet<uint64_t> validitySiteIDs;
   llvm::DenseMap<uint64_t, SamplerLeafInfo> samplerLeavesByID;
@@ -877,29 +842,17 @@ materializeSampledWakeups(sim::SimDesignOp design, sim::SimFuncOp root,
       auto initial = update->getBlock() == &function.getBody().front()
                          ? update
                          : sim::SimClockedSampleUpdateOp{};
-      analysis::Ranges reads;
-      if (auto sampled = cur.getDefiningOp<sim::SimSampledReadOp>()) {
-        if (auto read = readOf(sampled.getSource()))
-          reads.push_back(*read);
-      } else if (auto call = cur.getDefiningOp<sim::SimCallOp>()) {
-        reads = evaluatorReads(call);
-      }
       samplerLeavesByID.try_emplace(
           update.getId(),
-          SamplerLeafInfo{
-              initial, cur.getDefiningOp<sim::SimClockedSampleReadOp>(),
-              cur.getDefiningOp<sim::SimCallOp>(), validID, src, reads});
+          SamplerLeafInfo{initial,
+                          cur.getDefiningOp<sim::SimClockedSampleReadOp>(),
+                          cur.getDefiningOp<sim::SimCallOp>(), validID, src});
     }
   }
 
   struct ReaderDeps {
     llvm::SetVector<ClockedPubKey> clockedReads;
     llvm::SetVector<unsigned> sampledReads;
-    // The static prefixes that an always_comb or always_latch block writes. It
-    // is not sensitive to them (9.2.2.2.1 b).
-    analysis::Ranges written;
-    // Whether only what adds to an implicit sensitivity counts.
-    bool implicit = false;
     // Ranges relative to the published copy, for partial reads.
     llvm::DenseMap<unsigned, analysis::Ranges> windows;
     llvm::DenseMap<ClockedPubKey, analysis::Ranges> clockedWindows;
@@ -914,34 +867,77 @@ materializeSampledWakeups(sim::SimDesignOp design, sim::SimFuncOp root,
   SmallVector<std::pair<sim::SimObserverBindOp, ReaderDeps>> eventObservers;
   SmallVector<sim::SimObserverBindOp> stepObservers;
 
+  // A planned read can be in a statement with no executable path. Its
+  // publisher and its footprint come from the source list (16.5.1).
+  auto collectPlan = [&](sim::SimFuncOp fn, ArrayAttr plan, ReaderDeps &deps) {
+    auto bindings = sim::get<sim::metadata::Bindings>(fn);
+    if (!bindings)
+      return;
+    for (auto name : plan.getAsRange<sim::WaitNameAttr>()) {
+      if (!name.getSite())
+        continue;
+      if (name.getUse() == "history") {
+        auto found = inputs.histories.find(name.getSite());
+        if (found != inputs.histories.end())
+          for (auto &ring : found->second->rings) {
+            ClockedPubKey key{ring.id, ring.depth, ring.age};
+            deps.clockedReads.insert(key);
+            allClockedReads.try_emplace(key, ring.type);
+          }
+        continue;
+      }
+      Value storage;
+      OpBuilder builder = OpBuilder::atBlockBegin(&fn.getBody().front());
+      for (auto binding : bindings) {
+        if (sim::getUnitBindingPath(binding) != name.getRoot().getValue())
+          continue;
+        if (auto arg = dyn_cast<sim::ArgumentBindingAttr>(binding)) {
+          storage = fn.getArgument(arg.getArgument());
+          break;
+        }
+        if (auto desc = dyn_cast<sim::DescriptorBindingAttr>(binding)) {
+          storage = sim::SimContextStorageOp::create(
+              builder, fn.getLoc(), desc.getType(), fn.getArgument(0),
+              desc.getDescriptor());
+          break;
+        }
+      }
+      if (!storage)
+        continue;
+      auto part = simlowering::decodeVariableRead(name.getPart()).parts.front();
+      auto add = [&](Value leaf) {
+        auto src = resolveSampledReadSource(leaf, attrBuilder);
+        if (!src)
+          return;
+        auto [it, inserted] = sampledReadIndex.try_emplace(
+            sampledWakeSourceKey(*src), allSampledReads.size());
+        if (inserted)
+          allSampledReads.push_back(*src);
+        deps.sampledReads.insert(it->second);
+      };
+      auto net = dyn_cast<sim::NetType>(storage.getType());
+      auto ref = dyn_cast<sim::RefType>(storage.getType());
+      Type type = net   ? net.getElementType()
+                  : ref ? ref.getElementType()
+                        : Type();
+      SmallVector<sim::StorageView> views;
+      if (type && part.width != UINT64_MAX &&
+          sim::planStorageViews(type, part.offset, part.width, UINT_MAX,
+                                views)) {
+        for (auto &view : views)
+          add(sim::createStorageView(builder, fn.getLoc(), storage, view));
+      } else
+        add(storage);
+    }
+  };
   auto collectFromOp = [&](Operation *op, ReaderDeps &deps,
                            bool followFunctions,
                            llvm::DenseSet<Operation *> &visitedFuncs) {
     auto visitOp = [&](auto &self, Operation *nested) -> void {
-      if (deps.implicit &&
-          sim::has<sim::metadata::NoImplicitSensitivity>(nested))
-        return;
       if (auto read = dyn_cast<sim::SimClockedSampleReadOp>(nested)) {
         if (read.getStrictlyPrior() &&
             !validitySiteIDs.contains(read.getId())) {
           ClockedPubKey key{read.getId(), read.getDepth(), read.getAge()};
-          auto leaf = samplerLeavesByID.find(read.getId());
-          if (!deps.written.empty() && leaf != samplerLeavesByID.end() &&
-              !leaf->second.reads.empty()) {
-            // The block writes what the history is of (9.2.2.2.1 b).
-            const analysis::Ranges &reads = leaf->second.reads;
-            analysis::Ranges rest = analysis::subtract(reads, deps.written);
-            if (rest.empty())
-              return;
-            // A history of one variable part is copied from its own low bit.
-            if (reads.size() == 1 && reads.front().width != wholeVariable &&
-                leaf->second.source &&
-                !leaf->second.source->dynamicProjection && rest != reads) {
-              for (auto &part : rest)
-                part.low -= reads.front().low;
-              analysis::unite(deps.clockedWindows[key], rest);
-            }
-          }
           deps.clockedReads.insert(key);
           allClockedReads.try_emplace(key, read.getResult().getType());
         }
@@ -950,28 +946,12 @@ materializeSampledWakeups(sim::SimDesignOp design, sim::SimFuncOp root,
       if (auto sampled = dyn_cast<sim::SimSampledReadOp>(nested)) {
         if (auto src =
                 resolveSampledReadSource(sampled.getSource(), attrBuilder)) {
-          analysis::Ranges windows;
-          if (!deps.written.empty() && src->kind == sim::CaptureKind::Storage) {
-            analysis::Range read = *readOf(sampled.getSource());
-            windows = analysis::subtract({read}, deps.written);
-            if (windows.empty())
-              return;
-            if (read.width == wholeVariable)
-              windows.clear();
-            // A static projection is copied from its own low bit. A
-            // dynamically indexed read shares a copy of the whole variable.
-            if (!src->dynamicProjection)
-              for (auto &part : windows)
-                part.low -= read.low;
-          }
           std::string key = sampledWakeSourceKey(*src);
           auto [it, inserted] =
               sampledReadIndex.try_emplace(key, allSampledReads.size());
           if (inserted)
             allSampledReads.push_back(*src);
           deps.sampledReads.insert(it->second);
-          if (!windows.empty())
-            analysis::unite(deps.windows[it->second], windows);
         }
         return;
       }
@@ -989,37 +969,6 @@ materializeSampledWakeups(sim::SimDesignOp design, sim::SimFuncOp root,
     visitOp(visitOp, op);
   };
 
-  // A subroutine may write what a process passes to it by ref (13.5.2).
-  SymbolTable symbols(design);
-  analysis::ReferenceWriteAnalysis referenceWrites(symbols);
-  auto collectReferenceWrites = [&](sim::SimFuncOp process,
-                                    analysis::Ranges &written) {
-    llvm::SetVector<Operation *> functions;
-    functions.insert(process);
-    for (unsigned next = 0; next != functions.size(); ++next)
-      functions[next]->walk([&](sim::SimCallOp call) {
-        auto callee = functionsByName.lookup(call.getCallee());
-        if (!callee || callee.getBody().empty())
-          return;
-        functions.insert(callee);
-        for (auto [actual, formal] :
-             llvm::zip(call.getOperands(), callee.getArguments())) {
-          Value variable = actual;
-          while (auto retype =
-                     variable.getDefiningOp<sim::SimArgumentRefRetypeOp>())
-            variable = retype.getInput();
-          if (auto source =
-                  variable.getDefiningOp<sim::SimArgumentRefFromRefOp>())
-            variable = source.getInput();
-          if (isa<sim::RefType>(variable.getType()) &&
-              !analysis::ReferenceWriteAnalysis::isBoundFormal(formal) &&
-              referenceWrites.mayWrite(formal))
-            if (auto part = readOf(variable))
-              written.push_back(*part);
-        }
-      });
-  };
-
   llvm::DenseSet<Operation *> seenObservers;
   for (sim::SimFuncOp function :
        design.getBody().front().getOps<sim::SimFuncOp>()) {
@@ -1029,19 +978,16 @@ materializeSampledWakeups(sim::SimDesignOp design, sim::SimFuncOp root,
       ReaderDeps deps;
       if (function.getEntryKind() == sim::EntryKind::AlwaysComb ||
           function.getEntryKind() == sim::EntryKind::AlwaysLatch) {
-        deps.implicit = true;
-        if (auto writes = sim::get<sim::metadata::ImplicitWrites>(function)) {
-          ArrayRef<int64_t> parts = writes;
-          for (size_t part = 0; part < parts.size(); part += 3)
-            deps.written.push_back(
-                {static_cast<uint64_t>(parts[part]),
-                 static_cast<uint64_t>(parts[part + 1]),
-                 parts[part + 2] < 0 ? wholeVariable
-                                     : static_cast<uint64_t>(parts[part + 2])});
-          sim::remove<sim::metadata::ImplicitWrites>(function);
+        for (Block &block : function.getBody()) {
+          auto *term = block.getTerminator();
+          if (auto plan = sim::get<sim::metadata::InferredWait>(term)) {
+            collectPlan(function, plan, deps);
+            sim::remove<sim::metadata::InferredWait>(term);
+          }
         }
-        collectReferenceWrites(function, deps.written);
-        analysis::normalize(deps.written);
+        if (!deps.clockedReads.empty() || !deps.sampledReads.empty())
+          sensitiveUnits.emplace_back(function, std::move(deps));
+        continue;
       }
       llvm::DenseSet<Operation *> visitedFuncs{function.getOperation()};
       function.walk([&](Operation *op) {
@@ -1067,7 +1013,8 @@ materializeSampledWakeups(sim::SimDesignOp design, sim::SimFuncOp root,
             })
             .wasInterrupted();
     function.walk([&](Operation *waitOp) {
-      if (auto observe = dyn_cast<sim::SimSuspendObserveOp>(waitOp)) {
+      if (auto observe = dyn_cast<sim::SimSuspendObserveOp>(waitOp);
+          observe && !sim::has<sim::metadata::InferredWait>(waitOp)) {
         for (Value primary : observe.getPrimaries()) {
           auto bind = primary.getDefiningOp<sim::SimObserverBindOp>();
           auto evaluator = bind ? functionsByName.lookup(bind.getEvaluator())
@@ -1102,7 +1049,7 @@ materializeSampledWakeups(sim::SimDesignOp design, sim::SimFuncOp root,
       const bool condition =
           schedule::has<schedule::Field::ConditionWait>(waitOp) ||
           (sim::isTypedSuspensionOp(waitOp) && updatesOverride);
-      if ((!condition && !sim::has<sim::metadata::ImplicitEventWait>(waitOp)) ||
+      if ((!condition && !sim::has<sim::metadata::InferredWait>(waitOp)) ||
           waitOp->getNumSuccessors() != 1)
         return;
       ReaderDeps deps;
@@ -1134,17 +1081,11 @@ materializeSampledWakeups(sim::SimDesignOp design, sim::SimFuncOp root,
           conditionWaits.emplace_back(waitOp, std::move(deps));
         return;
       }
-      while (!worklist.empty()) {
-        Block *block = worklist.pop_back_val();
-        if (!visitedBlocks.insert(block).second)
-          continue;
-        for (Operation &op : *block)
-          collectFromOp(&op, deps, /*followFunctions=*/false, visitedFuncs);
-        Operation *term = block->getTerminator();
-        if (term && !sim::isSuspensionOp(term))
-          for (Block *succ : term->getSuccessors())
-            worklist.push_back(succ);
-      }
+      auto names = sim::get<sim::metadata::InferredWait>(waitOp);
+      if (!names)
+        return;
+      collectPlan(function, names, deps);
+      sim::remove<sim::metadata::InferredWait>(waitOp);
       if (!deps.clockedReads.empty() || !deps.sampledReads.empty())
         sensitiveWaits.emplace_back(waitOp, std::move(deps));
     });
@@ -1772,7 +1713,7 @@ materializeSampledWakeups(sim::SimDesignOp design, sim::SimFuncOp root,
     SmallVector<Operation *> waits;
     unit.walk([&](Operation *op) {
       if (isa<sim::SimSuspendChangeOp, sim::SimSuspendAnyOp,
-              sim::SimSuspendObserveOp>(op))
+              sim::SimSuspendObserveOp, sim::SimSuspendForeverOp>(op))
         waits.push_back(op);
     });
     if (!waits.empty()) {
@@ -2369,7 +2310,8 @@ public:
     if (!invalid && failed(materializeManagedHistories(design, root)))
       return signalPassFailure();
     if (!invalid)
-      materializeSampledWakeups(design, root, codeUnitIDs, invalid);
+      materializeSampledWakeups(design, root, codeUnitIDs, inputs->get(),
+                                invalid);
     if (invalid)
       signalPassFailure();
   }

@@ -83,6 +83,7 @@ int main(int argc, char **argv) {
   talos::registerStaticSpecializationAnalysisTestPass();
   talos::registerSourceAssignmentAnalysisTestPass();
   talos::registerSourcePurityAnalysisTestPass();
+  talos::registerSourceNameAnalysisTestPass();
   talos::registerStateDomainTestPasses();
   talos::registerModuleTestPasses();
   talos::registerNativeBackendTestPipeline();

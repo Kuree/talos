@@ -1,4 +1,8 @@
 // RUN: talos-opt %s --lower-talos-to-sim=opt-level=0 | FileCheck %s
+// RUN: talos-opt %s --talos-sim-prepare --test-talos-inferred-waits -o /dev/null | FileCheck %s --check-prefix=NAMES
+// NAMES: always_comb {top.v<0+1>}
+// NAMES-NEXT: always_comb {top.w<2+1>}
+// NAMES-NEXT: always_comb {top.u}
 
 //   function automatic int f(int n); $display; return n; endfunction
 //   bit [3:0] v, w, u;

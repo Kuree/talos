@@ -914,28 +914,6 @@ bool isFixedSelect(Operation *select) {
   return false;
 }
 
-uint64_t getContainerElementBits(Operation *select, Operation *end) {
-  uint64_t low = 0, width = wholeContainerElement;
-  while (true) {
-    Operation *parent = select->getParentOp();
-    if (!parent || parent == end || getChildren(parent).empty() ||
-        getChildren(parent).front() != select)
-      break;
-    std::optional<SelectTypes> types = getSelectTypes(parent);
-    if (!types || !sim::getPackedWidth(types->source))
-      break;
-    bool toBits = false;
-    auto window = getStaticSelectWindow(parent, getConstantIndex, &toBits);
-    if (!window || toBits || window->second == 0 ||
-        low + window->first > INT32_MAX || window->second > INT32_MAX)
-      break;
-    low += window->first;
-    width = window->second;
-    select = parent;
-  }
-  return low << 32 | width;
-}
-
 std::optional<APInt> getConstantIndex(Operation *index) {
   auto spelling = getConstantSpelling(index);
   if (!spelling)
@@ -1454,6 +1432,294 @@ getStaticSelectWindow(Operation *op, const SelectTypes &types,
       low->ugt(*sourceWidth - *width))
     return std::nullopt;
   return std::pair{low->getZExtValue(), *width};
+}
+
+bool canHoldEvents(Type type) {
+  if (Type element = sim::getContainerElement(type))
+    return canHoldEvents(element);
+  if (auto array = dyn_cast<sim::UnpackedArrayType>(type))
+    return canHoldEvents(array.getElementType());
+  if (!isa<sim::UnpackedStructType>(type))
+    return holdsEvent(type);
+  for (unsigned index = 0, count = sim::getAggregateNumElements(type);
+       index != count; ++index)
+    if (canHoldEvents(sim::getAggregateElementType(type, index)))
+      return true;
+  return false;
+}
+
+Type getHeldContainer(Type type, uint64_t offset,
+                      SmallVectorImpl<int64_t> &path) {
+  while (!sim::getContainerElement(type)) {
+    if (!isa<sim::UnpackedStructType, sim::UnpackedArrayType>(type))
+      return {};
+    unsigned index = 0, count = sim::getAggregateNumElements(type);
+    if (auto stride = sim::getArrayElementStorageStride(type);
+        stride && *stride)
+      index = std::min<uint64_t>(offset / *stride, count);
+    std::optional<std::pair<uint64_t, uint64_t>> part;
+    for (; index < count; ++index) {
+      part = sim::getAggregateProvenanceSubelement(type, index);
+      if (!part || offset - part->first < part->second)
+        break;
+    }
+    if (index == count || !part)
+      return {};
+    path.push_back(index);
+    offset -= part->first;
+    type = sim::getAggregateElementType(type, index);
+  }
+  return offset ? Type() : type;
+}
+
+/// The bytes of a constant string or of a packed value that converts to one.
+/// The conversion leaves out zero bytes (IEEE 1800-2023 5.9, 6.16).
+static std::optional<std::string> getConstantBytes(Operation *expression) {
+  auto type = expression->getAttrOfType<TypeAttr>("semantic_type");
+  if (!type)
+    return std::nullopt;
+  if (isa<semantic::SVStringLiteralOp>(expression)) {
+    auto text = expression->getAttrOfType<StringAttr>("constant_value");
+    return text ? std::optional(text.str()) : std::nullopt;
+  }
+  const bool isString = isa<semantic::StringType>(type.getValue());
+  SmallVector<Operation *> children = getChildren(expression);
+  if (isa<semantic::SVConcatenationExpressionOp>(expression)) {
+    std::string bytes;
+    for (Operation *child : children) {
+      auto part = getConstantBytes(child);
+      if (!part)
+        return std::nullopt;
+      bytes += *part;
+    }
+    return bytes;
+  }
+  if (isa<semantic::SVReplicationExpressionOp>(expression)) {
+    auto count = children.size() == 2 ? getConstantIndex(children.front())
+                                      : std::nullopt;
+    auto part = count ? getConstantBytes(children.back()) : std::nullopt;
+    if (!part || count->ugt(4096))
+      return std::nullopt;
+    std::string bytes;
+    for (uint64_t copy = count->getZExtValue(); copy; --copy)
+      bytes += *part;
+    return bytes;
+  }
+  auto conversion = dyn_cast<semantic::SVConversionExpressionOp>(expression);
+  if (isString && conversion)
+    return children.size() == 1 ? getConstantBytes(children.front())
+                                : std::nullopt;
+  if (isString) {
+    // A parameter has its text.
+    auto text = sim::get<sim::metadata::ConstantValue>(expression);
+    return text ? std::optional(text.str()) : std::nullopt;
+  }
+  std::optional<StringRef> spelling = getConstantSpelling(expression);
+  std::optional<unsigned> width = packedSemanticWidth(expression);
+  if (!spelling || !width)
+    return std::nullopt;
+  auto value =
+      parseSVInteger(*spelling, *width, getSemanticLocation(expression));
+  if (failed(value) || !value->unknown.isZero())
+    return std::nullopt;
+  std::string bytes;
+  for (unsigned byte = llvm::divideCeil(*width, 8); byte--;)
+    bytes.push_back(static_cast<char>(
+        value->value.lshr(8 * byte).zextOrTrunc(8).getZExtValue()));
+  return bytes;
+}
+
+/// Whether the spelled value of `index` has X or Z bits.
+static bool isUnknownIndex(Operation *index) {
+  std::optional<StringRef> spelling = getConstantSpelling(index);
+  std::optional<unsigned> width = packedSemanticWidth(index);
+  if (!spelling || !width)
+    return false;
+  auto value = parseSVInteger(*spelling, *width, getSemanticLocation(index));
+  return succeeded(value) && !value->unknown.isZero();
+}
+
+/// The key of the element that `index` selects in a queue, dynamic or
+/// associative array of type `array`, or null if the index is not constant.
+/// `nothing` is set if no array of this type can have such an element.
+static Attribute getElementKey(Operation *index, Type array, bool &nothing) {
+  MLIRContext *context = index->getContext();
+  auto assoc = dyn_cast<sim::AssocArrayType>(array);
+  if (!assoc) {
+    std::optional<APInt> value = getConstantIndex(index);
+    if (!value && !isUnknownIndex(index))
+      return {};
+    if (!value || value->isNegative() || !value->isSignedIntN(64)) {
+      nothing = true;
+      return UnitAttr::get(context);
+    }
+    return IntegerAttr::get(IntegerType::get(context, 64),
+                            value->sextOrTrunc(64));
+  }
+  Type keyType = assoc.getKeyType();
+  if (isa<sim::StringType>(keyType)) {
+    std::optional<std::string> text = getConstantBytes(index);
+    if (!text)
+      return {};
+    llvm::erase(*text, '\0');
+    return StringAttr::get(context, *text);
+  }
+  // An index with X or Z bits is invalid even if the conversion to the index
+  // type would drop them (7.8.4, 7.8.6).
+  auto implicit = index->getAttrOfType<BoolAttr>("is_implicit");
+  if (isUnknownIndex(index) ||
+      (isa<semantic::SVConversionExpressionOp>(index) && implicit &&
+       implicit.getValue() && getChildren(index).size() == 1 &&
+       isUnknownIndex(getChildren(index).front())))
+    return UnitAttr::get(context);
+  std::optional<APInt> value = getConstantIndex(index);
+  std::optional<unsigned> width = assoc.getWildcardIndex()
+                                      ? packedSemanticWidth(index)
+                                      : sim::getPackedWidth(keyType);
+  if (!value || !width || !*width)
+    return {};
+  // A wildcard index keeps its own width and is unsigned (7.8.1).
+  return IntegerAttr::get(IntegerType::get(context, *width),
+                          value->sextOrTrunc(*width));
+}
+
+/// The part of a fixed value that a select with constant bounds names, where
+/// some of it can lie outside of the value. The width is 0 if all of it does.
+static std::optional<std::pair<uint64_t, uint64_t>>
+clipSelectWindow(Operation *select, const SelectTypes &types) {
+  if (isa<semantic::SVMemberAccessExpressionOp>(select) ||
+      !(isa<sim::UnpackedArrayType>(types.source) ||
+        sim::getPackedWidth(types.source)))
+    return std::nullopt;
+  // Simple bounds are elaborated, and the result type already gives the
+  // width. Only the address can be a run-time expression (11.5.1).
+  if (Operation *index = getSelectIndex(select); index && isUnknownIndex(index))
+    return std::pair<uint64_t, uint64_t>();
+  std::optional<APInt> low =
+      getSelectOffset(select, types.source, types.result, getConstantIndex);
+  std::optional<uint64_t> width = sim::getElementStorageSpan(types.result);
+  std::optional<uint64_t> span = sim::getElementStorageSpan(types.source);
+  if (!low || !width || !span)
+    return std::nullopt;
+  unsigned bits = std::max(low->getBitWidth(), 64u) + 2;
+  APInt begin = low->sext(bits), end = begin + APInt(bits, *width);
+  begin = llvm::APIntOps::smax(begin, APInt(bits, 0));
+  end = llvm::APIntOps::smin(end, APInt(bits, *span));
+  if (end.sle(begin))
+    return std::pair<uint64_t, uint64_t>();
+  return std::pair(begin.getZExtValue(), (end - begin).getZExtValue());
+}
+
+VariableRead nameVariableRead(Operation *select, Operation *name,
+                              Operation **prefix) {
+  VariableRead read;
+  if (prefix)
+    *prefix = name;
+  SmallVector<Operation *> selects;
+  for (; select != name; select = getChildren(select).front())
+    selects.push_back(select);
+  if (selects.empty())
+    return read;
+  auto typeOf = [](Operation *op) {
+    auto type = op->getAttrOfType<TypeAttr>("semantic_type");
+    if (!type || isa<semantic::VoidType, semantic::ClassHandleType,
+                     semantic::VirtualInterfaceType>(type.getValue()))
+      return Type();
+    FailureOr<Type> normalized = queryNormalizedSemanticType(op);
+    return succeeded(normalized) ? *normalized : Type();
+  };
+  // A tagged union is read with its tag, so an array in it is no part that can
+  // be found alone (11.9).
+  bool inUnion = false;
+  Type source = typeOf(name);
+  for (Operation *part : llvm::reverse(selects)) {
+    if (!source)
+      break;
+    SmallVector<Operation *> children = getChildren(part);
+    Type result;
+    if (sim::getContainerElement(source)) {
+      if (inUnion || children.size() != 2 ||
+          !isa<semantic::SVElementSelectExpressionOp>(part))
+        break;
+      Attribute key = getElementKey(children[1], source, read.nothing);
+      if (!key)
+        break;
+      read.parts.back().width = 64;
+      read.keys.push_back(key);
+      read.parts.push_back({0, UINT64_MAX});
+      result = part == selects.front() ? Type() : typeOf(part);
+    } else {
+      auto type = part->getAttrOfType<TypeAttr>("semantic_type");
+      if (!type || isa<semantic::VoidType>(type.getValue()) ||
+          children.size() !=
+              (isa<semantic::SVMemberAccessExpressionOp>(part)    ? 1u
+               : isa<semantic::SVElementSelectExpressionOp>(part) ? 2u
+                                                                  : 3u))
+        break;
+      FailureOr<Type> selected = queryNormalizedSemanticType(part);
+      if (failed(selected))
+        break;
+      SelectTypes types{source, *selected};
+      SensitivityRead &last = read.parts.back();
+      std::optional<uint64_t> span = last.width == UINT64_MAX
+                                         ? sim::getProvenanceSpan(source)
+                                         : std::optional(last.width);
+      bool toBits = false;
+      auto window =
+          getStaticSelectWindow(part, types, getConstantIndex, &toBits);
+      if (!window && (!read.keys.empty() ||
+                      isa<semantic::SVRangeSelectExpressionOp>(part)))
+        window = clipSelectWindow(part, types);
+      if (!window || !span || window->first > *span ||
+          window->second > *span - window->first)
+        break;
+      last.offset += window->first;
+      last.width = window->second;
+      last.toBits |= toBits;
+      read.nothing |= window->second == 0;
+      inUnion |= isa<sim::UnpackedUnionType>(source);
+      if (!isa<semantic::ClassHandleType, semantic::VirtualInterfaceType>(
+              type.getValue()))
+        result = *selected;
+    }
+    source = result;
+    if (prefix)
+      *prefix = part;
+  }
+  return read;
+}
+
+sim::VariableReadAttr encodeVariableRead(MLIRContext *context,
+                                         const VariableRead &read) {
+  SmallVector<int64_t> parts;
+  for (const SensitivityRead &part : read.parts) {
+    int64_t width = part.width == UINT64_MAX
+                        ? std::numeric_limits<int64_t>::max()
+                        : static_cast<int64_t>(part.width);
+    llvm::append_values(parts, static_cast<int64_t>(part.offset),
+                        part.toBits ? -width : width);
+  }
+  return sim::VariableReadAttr::get(
+      context, DenseI64ArrayAttr::get(context, parts),
+      read.keys.empty() ? ArrayAttr() : ArrayAttr::get(context, read.keys));
+}
+
+static SensitivityRead decodePart(int64_t offset, int64_t width) {
+  SensitivityRead part = SensitivityRead::decode(offset, width);
+  if (part.width == static_cast<uint64_t>(std::numeric_limits<int64_t>::max()))
+    part.width = UINT64_MAX;
+  return part;
+}
+
+VariableRead decodeVariableRead(sim::VariableReadAttr attribute) {
+  VariableRead read;
+  read.parts.clear();
+  ArrayRef<int64_t> parts = attribute.getParts();
+  for (size_t part = 0; part < parts.size(); part += 2)
+    read.parts.push_back(decodePart(parts[part], parts[part + 1]));
+  if (ArrayAttr keys = attribute.getKeys())
+    read.keys.assign(keys.begin(), keys.end());
+  return read;
 }
 
 FailureOr<std::optional<TwoStatePattern>>

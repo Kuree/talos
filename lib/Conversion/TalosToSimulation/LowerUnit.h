@@ -1339,14 +1339,6 @@ private:
   ::mlir::LogicalResult lowerFork(semantic::SVBlockStatementOp op);
   ::mlir::LogicalResult lowerBlock(semantic::SVBlockStatementOp op);
   ::mlir::LogicalResult lowerDisable(semantic::SVDisableStatementOp op);
-  /// Adds what an outlined fork branch reads to the implicit event list being
-  /// collected, named in this process (IEEE 1800-2023 9.4.2.2).
-  ::mlir::LogicalResult
-  addBranchDependencies(UnitLowering &nested,
-                        ::mlir::ArrayRef<::mlir::Value> captures,
-                        const ::llvm::SetVector<::mlir::Value> &dependencies,
-                        const ::llvm::DenseSet<::mlir::Value> &branchLocals,
-                        ::mlir::Location location);
   ::mlir::FailureOr<
       std::pair<sim::SimFuncOp, ::mlir::SmallVector<::mlir::Value>>>
   outlineForkBranch(
@@ -1556,18 +1548,10 @@ private:
   /// Has the assignments that drive the variable that `node` names evaluated
   /// again (IEEE 1800-2023 10.6.2).
   void advanceReleaseEpochs(::mlir::Operation *node);
-  /// Whether the variables a called subroutine's body reads join the implicit
-  /// sensitivity being collected; `task` names a task callee.
-  bool calleeBodyReadsAreSensitive(bool task);
-  /// The same for a constructor or randomize callback, which are methods.
-  bool methodBodyReadsAreSensitive();
-  /// Record the parts of `reference` that an implicitly sensitive process
-  /// reads: offsets and widths in turn, or all of it without `windows`.
-  void recordReadWindows(::mlir::Value reference,
-                         ::mlir::DenseI64ArrayAttr windows);
+  /// Whether an explicit observer needs the reads of a called subroutine.
+  bool calleeBodyReadsAreSensitive();
   /// Records a read through a constant `net.extract` view of `net`.
   void recordNetViewSensitivity(::mlir::Value view, ::mlir::Value net);
-  void recordImplicitEventActivationLocal(::mlir::Value reference);
   void bindVPILocal(::mlir::FlatSymbolRefAttr declaration,
                     ::mlir::Value reference, ::mlir::Location location);
   /// Whether `call` is made by an event control or wait condition, whose
@@ -1596,17 +1580,6 @@ private:
   ::mlir::LogicalResult
   recordCalleeVirtualInterfaceReads(::mlir::Operation *call,
                                     ::mlir::Location location);
-  /// Records what a called subroutine writes as the own writes of an
-  /// always_comb or always_latch process, or only those of the given captures
-  /// and members. A conditional method may not run.
-  enum class CalleeKind { Function, Method, ConditionalMethod };
-  void
-  recordCalleeWrites(::mlir::Operation *call, CalleeKind kind,
-                     ::mlir::Location location,
-                     const ::llvm::DenseSet<::mlir::Attribute> *only = nullptr);
-  /// Records what the pre_randomize and post_randomize methods write that a
-  /// randomize() call may run.
-  void recordRandomizeHookWrites(semantic::SVCallExpressionOp op);
   void reserveCalleeReads(::mlir::Operation *root,
                           ::mlir::SmallVectorImpl<::mlir::Value> &dependencies);
   /// Reports the managed watch `watch`, which the wait point does not see and
@@ -1636,7 +1609,6 @@ private:
   ::mlir::FailureOr<::mlir::Value>
   rematerializeImplicitWatch(::mlir::Value dependency);
   bool selectsElementsAgain = false;
-  ::llvm::DenseMap<::mlir::Value, ::mlir::Value> branchInputs;
   // Share loads along a managed path within one explicit event or wait.
   bool sharesSelections = false;
   ::llvm::DenseMap<::mlir::Value, ::mlir::Value> selectedValues;
@@ -1671,35 +1643,20 @@ private:
                              ::llvm::ArrayRef<::mlir::Value> observers = {},
                              ::llvm::ArrayRef<::mlir::Value> initials = {},
                              ::llvm::ArrayRef<::mlir::Value> converted = {});
-  bool isReferenceFormal(::mlir::Value reference);
   void recordArgumentRead(::mlir::Value reference);
-  // Constant subscripts are part of the static prefix (11.5.3), and so is what
-  // a select names within the element. A direct select keeps its expression.
-  // Function summaries carry integral offsets.
-  struct ContainerElement {
-    ::mlir::Value reference;
-    ::mlir::Operation *select;
-    int64_t key = 0;
-    /// The provenance offset of the array within the variable.
-    uint64_t offset = 0;
-    /// The bits of the element that count. Without a width the element is no
-    /// packed value of an integral index, and an evaluator compares it.
-    uint64_t low = 0, width = 0;
+  ::mlir::FailureOr<::mlir::Value>
+  readNamedElement(::mlir::Value variable, const VariableRead &read,
+                   const sim::StorageView &view, ::mlir::Location location);
+  struct ObservedElement {
+    VariableRead read;
+    sim::StorageView view;
+    ::mlir::ArrayAttr except;
   };
-  ::llvm::SmallVector<ContainerElement, 0> containerElements;
-  /// Records `op` as the longest static prefix of a select if it names an
-  /// element of a queue, dynamic or associative array, or a part of one.
-  bool recordContainerElement(::mlir::Operation *op);
-  /// The number of bits of an element of `array` that an element watch can
-  /// compare, or 0.
-  static uint64_t getWatchedElementWidth(::mlir::Type array);
-  /// Reads the element of `container` with an integral index or key.
-  ::mlir::FailureOr<::mlir::Value> readElementAt(::mlir::Value container,
-                                                 int64_t index,
-                                                 ::mlir::Location location);
+  ::mlir::LogicalResult emitInferredWait(::mlir::Operation *control,
+                                         ::mlir::Block *continuation);
   ::mlir::FailureOr<std::pair<::mlir::Value, ::mlir::Value>>
   observeArgument(::mlir::Value reference, ::mlir::Location location,
-                  const ContainerElement *element = nullptr,
+                  const ObservedElement *element = nullptr,
                   bool toBits = false);
   ::mlir::LogicalResult emitMixedReadsWait(
       ::llvm::ArrayRef<::mlir::Value> raw,
@@ -1734,66 +1691,12 @@ private:
   /// Records a capture that a called function reads, with the dynamic arrays
   /// it holds when the function may read into them.
   ::mlir::LogicalResult recordCalleeRead(::mlir::Value capture, bool containers,
-                                         ::mlir::DenseI64ArrayAttr windows,
                                          ::mlir::Location location);
-  /// Returns `value`, what `op` reads, after watching the dynamic arrays it
-  /// holds when it is read whole and not only selected from.
-  /// Whether reads are being gathered for the implicit sensitivity of
-  /// always_comb, always_latch or always @*.
+  /// Whether a continuous assignment or port is collecting its inputs.
   bool observesImplicitSensitivity() const;
-  /// Procedural inferred lists exclude reads through handles. Port and
-  /// continuous assignment observers still evaluate those reads.
-  bool infersProceduralSensitivity();
-  /// Watches the triggers of the events that the operand of `.triggered`
-  /// names for an inferred list: those of the whole variable for @*, those of
-  /// its longest static prefix for always_comb, and none behind a class handle
-  /// or a virtual interface (9.2.2.2.1, 9.4.2.2, 25.9). `event` is what the
-  /// operand selects now, if it is evaluated.
-  ::mlir::LogicalResult recordNamedEvents(::mlir::Operation *operand,
-                                          ::mlir::Value event);
-  /// Watches the triggers of the events in `storage`, or of those in the parts
-  /// `windows` of it.
-  void recordEventTriggers(::mlir::Value storage, ::mlir::Location location,
-                           ::mlir::DenseI64ArrayAttr windows = {},
-                           uint64_t offset = 0);
-  /// Watches the triggers of all events in `value`. How many it holds is known
-  /// only at the wait if it has a dynamic array: then `value` itself is the
-  /// dependency.
-  void recordHeldEvents(::mlir::Value value, ::mlir::Location location);
   /// Reports each event in `value` to the wait that follows.
   ::mlir::LogicalResult reportHeldEvents(::mlir::Value value,
                                          ::mlir::Location location);
-  /// Selects each of `holders`, dependencies of recordHeldEvents, again and
-  /// reports its events. `reporting` says that the process has started to
-  /// report what it reads.
-  ::mlir::LogicalResult
-  reportEventsAtWait(::llvm::ArrayRef<::mlir::Value> holders, bool reporting);
-  /// Records the read of `variable`, which `name` names, through `select`
-  /// without evaluating anything: its longest static prefix for always_comb.
-  ::mlir::LogicalResult recordNamedRead(::mlir::Operation *select,
-                                        ::mlir::Operation *name,
-                                        ::mlir::Value variable);
-  /// Watches the dynamic arrays in the longest static prefix of `op`, which
-  /// change in place (9.2.2.2.1, 11.5.3). Returns false if `op` starts at no
-  /// variable that the process captures. A select that was lowered already
-  /// watches the array that it indexes itself: `lowered` leaves that out.
-  ::mlir::FailureOr<bool> recordPrefixContainers(::mlir::Operation *op,
-                                                 bool lowered = false);
-  /// Record names without evaluating an untaken branch or a size query.
-  ::mlir::LogicalResult recordUnevaluatedReads(::mlir::Operation *root);
-  /// Whether sensitivity is being gathered for the implicit event expression
-  /// of `@*` (IEEE 1800-2023 9.4.2.2), as distinct from `always_comb` and
-  /// `always_latch` (9.2.2.2.1) or an explicit event or wait expression.
-  bool observesImplicitEvent() const;
-  /// Whether `@*` waits for what is lowered now: anything but what appears only
-  /// as the target of an assignment (IEEE 1800-2023 9.4.2.2). A subroutine call
-  /// that writes a variable is no assignment.
-  bool implicitEventReadsTarget() const;
-  /// Records a reference that a subroutine call writes (for example a scope
-  /// randomize() target) for `@*` sensitivity (IEEE 1800-2023 9.4.2.2).
-  ::mlir::LogicalResult
-  recordImplicitEventCallTarget(::mlir::Value reference,
-                                ::mlir::Location location);
   /// Whether two values a wait watches are equal. Operations made again at
   /// the wait, in `block` after `start` (from its beginning when null), run
   /// one after another with no store between them, so equal ones compute
@@ -1803,10 +1706,6 @@ private:
   /// Whether `reference` is what a virtual interface selected: the member of
   /// one of several instances (IEEE 1800-2023 25.9).
   bool isVirtualInterfaceSelection(::mlir::Value reference);
-  /// What a dynamic array was loaded from, through the aggregates and dynamic
-  /// arrays that hold it: the reference of a variable or an interface member,
-  /// or a value that is neither, such as one read from an object.
-  ::mlir::Value getHoldingReference(::mlir::Value container);
   ::mlir::FailureOr<::mlir::Value>
   watchWholeContainerRead(::mlir::Operation *op,
                           ::mlir::FailureOr<::mlir::Value> value, bool lvalue);
@@ -2197,24 +2096,11 @@ private:
   void emitVPICheckpoint(::mlir::Operation *statement);
 
   ::mlir::InFlightDiagnostic unsupported(::mlir::Operation *op);
-  void recordImplicitWrite(::mlir::Value value, bool nonblocking = false);
-  /// Records a write of one member, by its ordinal, of what `reference`
-  /// names; false when its window is not known.
-  bool recordImplicitMemberWrite(::mlir::Value reference, unsigned ordinal,
-                                 bool nonblocking);
-  /// Records the static prefix of a write through a computed index or
-  /// through a member of an untagged union.
-  bool recordPartWrite(const CapturedLValue &target, bool nonblocking);
-  /// Records a variable, or a part of it, that holds a dynamic array and that
-  /// the process replaces whole or changes with a built-in method.
   ::mlir::Value containerEpoch(::mlir::Value reference, ::mlir::Value container,
                                  ::mlir::Location location);
   /// The owning storage, class-field, or argument reference at the root of
   /// `lvalue`, or null when none can be notified by `container.notify_owner`.
   static ::mlir::Value containerOwnerReference(const CapturedLValue &lvalue);
-  void recordWholeContainerWrite(::mlir::Value reference, bool nonblocking);
-  /// Record that a called function writes a part of `value` not known here.
-  void recordCalleePartWrite(::mlir::Value value, bool nonblocking);
   /// Record a read of what `reference` names, for a subroutine that reads it.
   ::mlir::LogicalResult recordReferenceRead(::mlir::Value reference,
                                             ::mlir::Location location,
@@ -2416,11 +2302,6 @@ private:
       virtualInterfacePortViews;
   ::llvm::DenseMap<uint64_t, ::mlir::Type> virtualInterfaceNetTypes;
   ::llvm::SetVector<::mlir::Value> virtualInterfaceReadSensitivity;
-  ::llvm::SetVector<::mlir::Value> virtualInterfaceWrittenSensitivity;
-  /// The reference a virtual interface member written through the handle
-  /// selects, with the storage of each instance it can select.
-  ::llvm::MapVector<::mlir::Value, ::llvm::SmallVector<::mlir::Value>>
-      virtualInterfaceWrittenSelections;
   struct ClockingOccurrence {
     ::mlir::Value clock;
     /// Null means that every path into the block is clock-synchronized.
@@ -2481,73 +2362,26 @@ private:
   ::llvm::SetVector<::mlir::Value> *observedDependencies = nullptr;
   /// What the process being lowered reads for its implicit sensitivity.
   ::llvm::SetVector<::mlir::Value> *implicitProcessDependencySet = nullptr;
-  /// References allocated while lowering the statement controlled by @*.
-  /// They do not exist yet at that statement's pre-entry wait point.
-  ::llvm::DenseSet<::mlir::Value> *implicitEventActivationLocals = nullptr;
-  /// The dependencies of the statement controlled by @*, which are what the
-  /// statement itself reads (IEEE 1800-2023 9.4.2.2).
-  ::llvm::SetVector<::mlir::Value> *implicitEventDependencies = nullptr;
-  /// Lowering code whose reads add no implicit sensitivity, such as the
-  /// action blocks of an immediate assertion in always_comb (9.2.2.2.1).
+  /// Skip reads while building values outside the observer expression,
+  /// for example the default when a sample has no earlier clock tick.
   bool sensitivityExcluded = false;
   /// Set when `sensitivityExcluded` suppresses plain data reads (such as a
   /// discarded concatenation operand), so calls inside it still keep their own
   /// and their arguments' sensitivity (IEEE 1800-2023 9.2.2.2.1, 11.3.5).
   bool keepCallSensitivity = false;
-  /// Lowering the action block of an immediate assertion, in a process or in a
-  /// function that one may call.
-  bool inAssertionAction = false;
-  /// Marks the reads of sampled values and the calls that `lower` creates here
-  /// if they add nothing to the implicit sensitivity.
-  void markInsensitive(::mlir::Operation *operation) const;
-  /// Only the receiver is excluded. Its indices remain inputs.
-  bool excludingReceiver = false;
-  /// The control in the source for each @* of an outlined copy.
-  ::llvm::DenseMap<::mlir::Operation *, ::mlir::Operation *> outlinedControls;
-  /// Provenance bit windows [offset, offset + width) accessed through a
-  /// declaration-level reference; a whole or dynamic access records the full
-  /// span as width UINT64_MAX. always_comb and always_latch compare the bits
-  /// they read and write by longest static prefix (IEEE 1800-2023 9.2.2.2.1,
-  /// 11.5.3).
   using ReferenceWindows =
       ::llvm::SmallVector<std::pair<uint64_t, uint64_t>, 1>;
-  ::llvm::MapVector<::mlir::Value, ReferenceWindows> *observedWrites = nullptr;
-  /// The variables among them that a nonblocking assignment writes.
-  ::llvm::DenseSet<::mlir::Value> observedNonblockingWrites;
-  /// The variables of which the process passes a part by ref.
-  ::llvm::DenseSet<::mlir::Value> referenceActuals;
   /// The actual being lowered for a ref formal. Passing it is no write by the
   /// process: the subroutine reads it, and what it writes through the
   /// reference is its own (IEEE 1800-2023 13.5.2, 9.2.2.2.1).
   ::mlir::Operation *referenceActual = nullptr;
   /// Whether `operation` is `referenceActual` or the base it selects from.
   bool isReferenceActualBase(::mlir::Operation *operation) const;
-  /// The variables of which a called function writes a part not known here,
-  /// and whether it writes them with a nonblocking assignment.
-  ::llvm::DenseMap<::mlir::Value, bool> calleePartWrites;
-  /// The variables that a call through a virtual interface updates whole with
-  /// a nonblocking assignment if the handle selects their instance.
-  ::llvm::SetVector<::mlir::Value> selectedNonblockingWrites;
-  /// A variable of an interface instance that the process names and that a
-  /// virtual interface handle can select too has a reference for each: what is
-  /// recorded in `writes` for one of them counts for the other.
-  void shareInterfaceMemberWrites(
-      ::llvm::MapVector<::mlir::Value, ReferenceWindows> &writes);
-  /// Set while writing an aggregate back after one member changed, when that
-  /// member's window is already recorded as written.
-  bool memberWriteRecorded = false;
-  /// Set while a write is lowered whose exact bits are recorded already.
-  bool writtenBitsRecorded = false;
   /// Whether a write is loading the destination it updates.
   bool writingCapturedLValue = false;
   /// Whether the target of a plain assignment, which only writes it, is
   /// being captured.
   bool capturingWriteTarget = false;
-  bool capturingUpdateTarget = false;
-  /// Whether an lvalue of a subroutine call is being lowered under `@*`, so
-  /// variables appearing in the call join its implicit event expression
-  /// (IEEE 1800-2023 9.4.2.2) without changing `always_comb` (9.2.2.2.1).
-  bool sensitiveImplicitEventWriteTarget = false;
   /// What a system call stores into in place of a destination that no
   /// reference names, and where that belongs.
   struct OutputCopy {
@@ -2555,10 +2389,6 @@ private:
     ::mlir::Value reference;
   };
   ::llvm::SmallVectorImpl<OutputCopy> *outputCopies = nullptr;
-  /// The windows of each variable whose dynamic arrays the process replaces
-  /// whole or changes with a built-in method. An element store also publishes
-  /// its array whole, so implicit writes do not tell the two apart.
-  ::llvm::DenseMap<::mlir::Value, ReferenceWindows> wholeContainerWrites;
   /// A member's conversion belongs to its read (6.11.2, 7.3.1). Preserve
   /// both views when a process reads the same storage through two names.
   struct ReadWindows {
@@ -2578,8 +2408,6 @@ private:
   };
   using EventReads = ::llvm::DenseMap<::mlir::Value, ReadWindows>;
   EventReads sensitivityReadWindows;
-  /// An @* has its own reads, even when nested in another @* (9.4.2.2).
-  EventReads *implicitEventReads = nullptr;
   /// Set while lowering the root of a constant selection, which records its
   /// own read window instead of the whole reference.
   bool selectionRecordsReadWindow = false;
@@ -2588,7 +2416,6 @@ private:
   ::mlir::Operation *topLevelWildcardControl = nullptr;
   ::mlir::Operation *topLevelAlwaysControl = nullptr;
   ::mlir::Operation *activeSampledClock = nullptr;
-  bool observeNonblockingWrites = false;
   ::mlir::Value expressionPlaceholder;
   ::mlir::Value unboundedPlaceholder;
   ::mlir::Value lvalueReferencePlaceholder;
@@ -2644,6 +2471,9 @@ private:
     ::mlir::Operation *gate;
     uint64_t depth;
     uint64_t age;
+    /// External reads in a call have a descriptor but no operand of their
+    /// own. They belong to this history expression (16.9.3).
+    ::mlir::Operation *expression = nullptr;
   };
   struct ClockedHistoryRead {
     ::mlir::SmallVector<ClockedHistoryStage, 2> stages;

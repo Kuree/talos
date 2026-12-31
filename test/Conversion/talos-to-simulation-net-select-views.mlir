@@ -18,8 +18,8 @@
 // lvalue names. Elaboration folds `i+1`, so every driver covers its own bit
 // instead of the whole net. IEEE 1800-2023 9.2.2.2.1: implicit sensitivity
 // watches the longest static prefix of a select, so a process reads and waits
-// on only the selected bit. A view selected inside one branch is rebuilt at
-// the wait, and a view of a net the process already watches whole is dropped.
+// on only the selected bits. The wait combines adjacent bits from the two
+// branches and drops a view covered by a whole read.
 
 module attributes {
   coverage.language_version = 2023 : i32,
@@ -187,9 +187,8 @@ module attributes {
 // CHECK: simulation.net.extract %[[CHAIN]] from 1
 // CHECK: simulation.net.extract %[[CHAIN]] from 2
 // CHECK: ^bb{{[0-9]+}}:
-// CHECK-NEXT: %[[ONE:.*]] = simulation.net.extract %[[CHAIN]] from 1
-// CHECK-NEXT: %[[TWO:.*]] = simulation.net.extract %[[CHAIN]] from 2
-// CHECK-NEXT: simulation.suspend.any %[[S]], %[[ONE]], %[[TWO]] edges [0, 0, 0]
+// CHECK-NEXT: %[[BOTH:.*]] = simulation.net.extract %[[CHAIN]] from 1 : {{.*}} -> !simulation.net<!simulation.logic<2>>
+// CHECK-NEXT: simulation.suspend.any %[[S]], %[[BOTH]] edges [0, 0]
 
 // CHECK-LABEL: simulation.func private @unit_4(
 // CHECK-SAME: %[[CHAIN:[^:]*]]: !simulation.net<!simulation.packed_array<2 : 0 x !simulation.logic<1>>>

@@ -363,23 +363,6 @@ LogicalResult UnitLowering::lowerImmediateAssertion(
     actionState = sim::SimAssertionActionStateOp::create(
         builder, location, builder.getI32Type(), context, assertionID);
 
-  // IEEE 1800-2023 9.2.2.2.1: what an immediate assertion's action blocks
-  // read adds nothing to the implicit sensitivity of always_comb, nor by
-  // 9.2.2.3 of always_latch. Their writes still leave it.
-  bool insensitiveActions =
-      function.getEntryKind() == sim::EntryKind::AlwaysComb ||
-      function.getEntryKind() == sim::EntryKind::AlwaysLatch;
-  auto withoutActionSensitivity =
-      [&](function_ref<LogicalResult()> lower) -> LogicalResult {
-    llvm::SaveAndRestore<bool> action(inAssertionAction, true);
-    if (!insensitiveActions)
-      return lower();
-    llvm::SaveAndRestore<llvm::SetVector<Value> *> dependencies(
-        observedDependencies, nullptr);
-    llvm::SaveAndRestore<bool> excluded(sensitivityExcluded, true);
-    return lower();
-  };
-
   auto actionEnabled = [&](bool passed) -> Value {
     if (!actionState)
       return {};
@@ -447,9 +430,7 @@ LogicalResult UnitLowering::lowerImmediateAssertion(
         selectedAction = children[1 + op.getHasPassAction()];
       SmallVector<std::pair<Operation *, Value>> argumentCaptures;
       if (semantic::SVCallExpressionOp call = getActionCall(selectedAction))
-        if (failed(withoutActionSensitivity([&] {
-              return captureReportArguments(call, argumentCaptures);
-            })))
+        if (failed(captureReportArguments(call, argumentCaptures)))
           return failure();
       auto enqueue = sim::SimDeferredEnqueueOp::create(
           builder, location, builder.getI64IntegerAttr(siteID));
@@ -698,8 +679,7 @@ LogicalResult UnitLowering::lowerImmediateAssertion(
                                ValueRange{}, mergeBlock, ValueRange{});
       setCurrent(execute);
     }
-    if (failed(
-            withoutActionSensitivity([&] { return lowerAction(action, 0); })))
+    if (failed(lowerAction(action, 0)))
       return failure();
   }
   emitBranch(mergeBlock);
@@ -714,8 +694,7 @@ LogicalResult UnitLowering::lowerImmediateAssertion(
                                  ValueRange{}, mergeBlock, ValueRange{});
         setCurrent(execute);
       }
-      if (failed(
-              withoutActionSensitivity([&] { return lowerAction(action, 1); })))
+      if (failed(lowerAction(action, 1)))
         return failure();
     } else if (op.getAssertionKind() == semantic::SVAssertionKind::Assert ||
                op.getAssertionKind() == semantic::SVAssertionKind::Assume) {
@@ -816,7 +795,6 @@ UnitLowering::lowerQualifiedConditional(semantic::SVConditionalStatementOp op) {
       Value destination = sim::SimRefAllocOp::create(
           builder, getSemanticLocation(variable),
           sim::RefType::get(function.getContext(), initial.getType()), initial);
-      recordImplicitEventActivationLocal(destination);
       branch.captures[path] = destination;
       values[path] = destination;
       lvalues[path] = destination;
@@ -982,77 +960,6 @@ UnitLowering::lowerQualifiedConditional(semantic::SVConditionalStatementOp op) {
   return success();
 }
 
-// Elaboration may discard a branch whose expressions have no executable
-// representation. Read names before dropping it, without evaluating indices,
-// dereferencing handles or calling functions (9.4.2.2, 9.2.2.2.1).
-LogicalResult UnitLowering::recordUnevaluatedReads(Operation *root) {
-  bool star = observesImplicitEvent();
-  bool recorded = true;
-  root->walk<WalkOrder::PreOrder>([&](Operation *op) {
-    if (op->getName().getStringRef().starts_with("talos.sv.timing.") ||
-        (!star && isConstantSizeQueryCall(op)))
-      return WalkResult::skip();
-    if (auto call = dyn_cast<semantic::SVCallExpressionOp>(op)) {
-      if (call.getIsSystemCall() && call.getCalleeName() == "triggered" &&
-          !getChildren(call).empty())
-        recorded &=
-            succeeded(recordNamedEvents(getChildren(call).front(), Value{}));
-      else if (!star && !call.getIsSystemCall() && !call.getHasThisClass())
-        recorded &= succeeded(recordCalleeReads(op, getSemanticLocation(op)));
-      return WalkResult::advance();
-    }
-    // A static property is a variable, however the text gets to its class
-    // (8.9). A task of an object names the fields of that object (8.11).
-    bool member = isa<semantic::SVMemberAccessExpressionOp>(op);
-    bool ownField = star && sim::has<sim::metadata::ClassField>(op) &&
-                    (!member || namesOwnObject(getChildren(op).front()));
-    if (member ? !ownField && !sim::has<sim::metadata::StaticClassProperty>(op)
-               : !isa<semantic::SVNamedValueExpressionOp,
-                      semantic::SVHierarchicalValueExpressionOp>(op))
-      return WalkResult::advance();
-    auto path = op->getAttrOfType<StringAttr>("referenced_path");
-    Value ref = path ? values.lookup(path.getValue()) : Value{};
-    if (!ref && !ownField)
-      return WalkResult::advance();
-    Operation *base = op;
-    while (true) {
-      if (!star && isClassReceiver(base))
-        return WalkResult::advance();
-      Operation *parent = base->getParentOp();
-      if (!isa_and_nonnull<semantic::SVMemberAccessExpressionOp,
-                           semantic::SVElementSelectExpressionOp,
-                           semantic::SVRangeSelectExpressionOp>(parent) ||
-          getChildren(parent).front() != base)
-        break;
-      base = parent;
-    }
-    for (Operation *child = base; child != root; child = child->getParentOp()) {
-      Operation *parent = child->getParentOp();
-      if ((isa<semantic::SVWaitStatementOp>(parent) &&
-           getChildren(parent).front() == child) ||
-          (!star && isa<semantic::SVImmediateAssertionStatementOp>(parent) &&
-           getChildren(parent).front() != child))
-        return WalkResult::advance();
-    }
-    if (onlyTarget(base, star))
-      return WalkResult::advance();
-    if (ownField) {
-      FailureOr<Value> field = [&] {
-        llvm::SaveAndRestore excluded(sensitivityExcluded, true);
-        return lowerExpression(op, /*lvalue=*/true);
-      }();
-      if (succeeded(field))
-        recordManagedRead(*field, getSemanticLocation(op));
-      else
-        recorded = false;
-      return WalkResult::advance();
-    }
-    recorded &= succeeded(recordNamedRead(base, op, ref));
-    return WalkResult::advance();
-  });
-  return success(recorded);
-}
-
 LogicalResult
 UnitLowering::lowerConditional(semantic::SVConditionalStatementOp op) {
   if (op.getCheckKind() != semantic::SVUniquePriorityCheck::None)
@@ -1098,9 +1005,6 @@ UnitLowering::lowerConditional(semantic::SVConditionalStatementOp op) {
         if (failed(parsed))
           return failure();
         bool selected = !(parsed->value & ~parsed->unknown).isZero();
-        if (infersProceduralSensitivity() && (!selected || op.getHasElse()))
-          if (failed(recordUnevaluatedReads(statements[selected ? 1 : 0])))
-            return failure();
         if (selected)
           return lowerStatement(statements.front());
         if (op.getHasElse())
@@ -1198,7 +1102,6 @@ FailureOr<Value> UnitLowering::lowerPattern(Value input, Operation *pattern,
       destination = sim::SimRefAllocOp::create(
           builder, location,
           sim::RefType::get(function.getContext(), input.getType()), input);
-      recordImplicitEventActivationLocal(destination);
     }
     values[path] = destination;
     lvalues[path] = destination;

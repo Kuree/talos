@@ -2596,7 +2596,7 @@ FailureOr<Value> UnitLowering::lowerCovergroupSample(
   // that samples it (IEEE 1800-2023 9.2.2.2.1, 19.8).
   llvm::SaveAndRestore excluded(sensitivityExcluded,
                                 sensitivityExcluded ||
-                                    !methodBodyReadsAreSensitive());
+                                    !calleeBodyReadsAreSensitive());
   return emitCovergroupSample(covergroup, handle, classOwner, location,
                               defaultValues, defaultExpressionIDs,
                               defaultResultOrdinals);

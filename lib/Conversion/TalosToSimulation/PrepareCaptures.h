@@ -40,54 +40,19 @@ struct PreparedCaptures {
                  mlir::SmallVector<std::pair<std::string, DescriptorInfo>>>
       descriptors;
   llvm::DenseMap<mlir::Operation *, llvm::StringSet<>> readDescriptors;
-  // Of the variables and interface members that a function called by an
-  // always_comb or always_latch reads, those that only method calls of objects,
-  // the constraints of their classes and actions of assertions read.
-  llvm::DenseMap<mlir::Operation *, llvm::StringSet<>> methodReads;
-  bool reads(mlir::Operation *unit, llvm::StringRef name) const {
-    for (const auto *paths : {&readDescriptors, &virtualInterfaceReadMembers})
-      if (auto found = paths->find(unit);
-          found != paths->end() && found->second.contains(name))
-        return true;
-    return false;
-  }
   // Read descriptors whose queues, dynamic or associative arrays some read may
   // look into: their contents change in place. Transitive through calls, like
   // readDescriptors.
   llvm::DenseMap<mlir::Operation *, llvm::StringSet<>> containerReadDescriptors;
   llvm::DenseMap<mlir::Operation *, llvm::StringSet<>> writtenDescriptors;
-  // Units that write an object's properties, directly or in a call.
-  llvm::DenseSet<mlir::Operation *> writesThroughHandle;
-  // Written descriptors that some write names through a select, so that it
-  // writes a part of them, those that some write is known to cover whole, and
-  // those written with a nonblocking assignment. All are transitive through
-  // calls, like writtenDescriptors.
-  /// For a function that an always_comb or always_latch calls, the offset and
-  /// width of each part of a variable or virtual interface member that it reads
-  /// by a longest static prefix, with a width of UINT64_MAX for all of it.
+  // Read ranges of each procedural assign and force, including its calls.
   using ReadWindows = SensitivityReads;
   llvm::DenseMap<mlir::Operation *, llvm::StringMap<ReadWindows>> readWindows;
-  llvm::DenseMap<mlir::Operation *, llvm::StringSet<>> partWrittenDescriptors;
-  llvm::DenseMap<mlir::Operation *, llvm::StringSet<>> wholeWrittenDescriptors;
-  llvm::DenseMap<mlir::Operation *, llvm::StringSet<>>
-      nonblockingWrittenDescriptors;
-  // The interface members a unit reads through a virtual interface handle,
-  // writes there in a part not known here, writes whole, and writes with a
-  // nonblocking assignment, each named by the interface and member as unit
-  // lowering names it. Transitive through calls, like readDescriptors and
-  // writtenDescriptors.
+  // Units that write an object's properties, directly or in a call.
+  llvm::DenseSet<mlir::Operation *> writesThroughHandle;
   llvm::DenseMap<mlir::Operation *, llvm::StringSet<>>
       virtualInterfaceReadMembers;
-  llvm::DenseMap<mlir::Operation *, llvm::StringSet<>>
-      virtualInterfacePartWrittenMembers;
-  llvm::DenseMap<mlir::Operation *, llvm::StringSet<>>
-      virtualInterfaceWholeWrittenMembers;
-  llvm::DenseMap<mlir::Operation *, llvm::StringSet<>>
-      virtualInterfaceNonblockingWrittenMembers;
-  // The members that only some method of a virtual family may write, and that
-  // the unit reads in no other way than through a method.
-  llvm::DenseMap<mlir::Operation *, llvm::StringSet<>>
-      virtualInterfaceMethodWrittenMembers;
+  bool writesInterfaceMember = false;
   llvm::DenseMap<mlir::Operation *, mlir::SmallVector<PreparedLocal>> locals;
   llvm::DenseMap<mlir::Operation *, mlir::SmallVector<PreparedConstant>>
       constants;
@@ -162,6 +127,18 @@ getVirtualInterfaceKey(ir::SVMemberAccessExpressionOp access,
 std::optional<std::string>
 getVirtualInterfaceClockingSampleKey(mlir::Operation *operation);
 
+using ClassFields = llvm::DenseMap<mlir::Operation *, mlir::FlatSymbolRefAttr>;
+using RandomizeHooks = llvm::DenseMap<
+    mlir::Operation *,
+    mlir::SmallVector<mlir::SmallVector<mlir::SmallVector<mlir::Operation *>>>>;
+mlir::LogicalResult prepareWaitNames(
+    sim::SimDesignOp design, const PreparedUnits &units,
+    const llvm::StringMap<DescriptorInfo> &descriptors,
+    const llvm::StringMap<mlir::Operation *> &symbols,
+    const ClassFields &fields,
+    mlir::ArrayRef<std::pair<mlir::Operation *, mlir::Operation *>> overrides,
+    const RandomizeHooks &hooks, PreparedCaptures &captures);
+
 /// Analyze explicit unit captures and close descriptor captures over direct
 /// calls and virtual method families. `design` holds the constraint templates
 /// that randomize() calls name.
@@ -169,7 +146,7 @@ mlir::FailureOr<PreparedCaptures> analyzeCodeUnitCaptures(
     sim::SimDesignOp design, const PreparedUnits &units,
     const llvm::StringMap<DescriptorInfo> &descriptors,
     const llvm::StringMap<mlir::Operation *> &semanticSymbols,
-    mlir::ArrayRef<ir::SVClassTypeOp> classSources,
+    mlir::ArrayRef<ir::SVClassTypeOp> classSources, const ClassFields &fields,
     const DumpVarsCoverage &dumpCoverage, bool optimizePartialOutputs,
     bool vpiCanObserve);
 

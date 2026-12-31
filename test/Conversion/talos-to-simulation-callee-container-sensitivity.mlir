@@ -2,7 +2,7 @@
 
 // IEEE 1800-2023 9.2.2.2.1 makes always_comb sensitive to what a called
 // function reads. A constant queue index is a static prefix (11.5.3).
-// The first wait compares q[2]. The second reads only the second queue.
+// The first wait compares q[2] and the second qa[1][0].
 //
 //   module top;
 //     int q [$];
@@ -98,6 +98,5 @@ module {
 // CHECK: simulation.func private @{{unit_[0-9]+}}(%arg0: !simulation.context {{[^,]*}}, %[[QA:arg[0-9]+]]: !simulation.ref<!simulation.unpacked_array<0 : 1 x !simulation.queue<i32, 0>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}
 // CHECK-NOT: simulation.managed.watch
 // CHECK: %[[PART:[0-9]+]] = simulation.ref.subelement %[[QA]]{{\[\[}}1]]
-// CHECK-NEXT: %[[SECONDQ:[0-9]+]] = simulation.ref.load %[[PART]]
-// CHECK-NEXT: %[[SECONDW:[0-9]+]] = simulation.managed.watch container_size %[[SECONDQ]]
-// CHECK-NEXT: simulation.suspend.any %[[PART]], %[[SECONDW]] edges [0, 0]
+// CHECK-NEXT: %[[SECONDW:[0-9]+]] = simulation.managed.watch element %[[PART]] element [0, 0, 32]
+// CHECK-NEXT: simulation.suspend.any %[[SECONDW]], %[[PART]] edges [0, 0]
