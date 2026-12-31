@@ -179,8 +179,12 @@ def TalosSimMaterializeTriggeredStatesPass
     wake on events or during setup can keep their direct waits.
 
     A block with an inferred wait reads the state itself and runs again when
-    the event triggers. If all triggers of the event are known, they also count
-    in a hidden variable, and the block waits for the variable.
+    the state begins. A blocking trigger that begins it also counts in a hidden
+    variable, and the block waits for the variable. A trigger or a block can
+    name the event through a handle or a part of a variable. Where the event is
+    not known at compile time, the trigger compares it with those that the
+    blocks read. If a nonblocking or delayed trigger can fire the event, the
+    block waits for the event itself.
   }];
   let options = [
     Option<"closedEvents", "closed-events", "bool", "false",

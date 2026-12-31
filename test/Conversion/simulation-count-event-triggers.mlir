@@ -2,8 +2,9 @@
 
 // An always_comb block that reads e.triggered runs again when e triggers, but
 // not when its state ends (IEEE 1800-2023 9.2.2.2.1, 15.5.3). If each trigger
-// is known, it counts in a variable, and the block waits for this variable. A
-// trigger in the block or in a function that it calls does not end the wait.
+// is known, the first one of a time step counts in a variable, and the block
+// waits for this variable. A trigger in the block or in a function that it
+// calls does not end the wait.
 
 // CHECK-LABEL: simulation.design @counted
 // CHECK: simulation.storage.decl [[#COUNT:]] in 0 : i32 design {{.*}}"__talos_event_count.0"
@@ -14,9 +15,13 @@
 // CHECK: simulation.suspend.any %{{.*}}, %[[SEEN]] edges [0, 0]
 // CHECK-SAME: schedule.procedural_event_wait
 // CHECK-LABEL: simulation.func @trigger(
-// CHECK: simulation.event.trigger
+// CHECK: %[[BEFORE:.*]] = simulation.event.triggered %[[EVENT:.*]]
+// CHECK-NEXT: simulation.event.trigger %[[EVENT]]
+// CHECK-NEXT: %[[AFTER:.*]] = simulation.event.triggered %[[EVENT]]
+// CHECK-NEXT: %[[BEGINS:.*]] = arith.xori %[[BEFORE]], %[[AFTER]]
+// CHECK-NEXT: %[[STEP:.*]] = arith.extui %[[BEGINS]] : i1 to i32
 // CHECK-NEXT: %[[OLD:.*]] = simulation.ref.load %[[REF:.*]] : !simulation.ref<i32>
-// CHECK: %[[NEW:.*]] = arith.addi %[[OLD]]
+// CHECK-NEXT: %[[NEW:.*]] = arith.addi %[[OLD]], %[[STEP]]
 // CHECK-NEXT: simulation.ref.store %[[NEW]] to %[[REF]]
 !ref = !simulation.ref<i1>
 module {

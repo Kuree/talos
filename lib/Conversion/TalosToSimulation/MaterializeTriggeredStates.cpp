@@ -13,8 +13,13 @@
 //
 // An always_comb, always_latch or @* block runs again when such an event
 // triggers, but not when its state ends (9.2.2.2.1, 9.4.2.2, 15.5.3). If every
-// trigger of the event is known, each one also counts in a variable, and the
-// block waits for this variable in place of the event.
+// trigger of the event is a blocking one, the first of each time step also
+// counts in a variable, and the block waits for this variable in place of the
+// event. A trigger through a handle counts if it fires the event that the block
+// reads.
+//
+// Each handle in a variable that nothing assigns keeps the event that the root
+// initializer creates for it. The pass turns that event into a declared one.
 //
 //===----------------------------------------------------------------------===//
 
@@ -35,6 +40,7 @@
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SetVector.h"
 
+#include <map>
 #include <optional>
 
 using namespace mlir;
@@ -59,6 +65,43 @@ Type stateType(Type type) {
   return {};
 }
 
+// Whether a captured value is an event, or a variable that holds handles.
+bool holdsEvent(Type type) {
+  if (auto ref = dyn_cast<sim::RefType>(type))
+    type = ref.getElementType();
+  return bool(stateType(type));
+}
+
+// Whether some part of a variable of this type is an event handle. A container
+// has its elements elsewhere.
+bool containsEvent(Type type) {
+  if (auto ref = dyn_cast<sim::RefType>(type))
+    type = ref.getElementType();
+  if (isa<sim::EventType>(type))
+    return true;
+  if (auto array = dyn_cast<sim::UnpackedArrayType>(type))
+    return containsEvent(array.getElementType());
+  if (!isa<sim::UnpackedStructType, sim::UnpackedUnionType>(type))
+    return false;
+  return llvm::any_of(
+      llvm::seq<unsigned>(0, sim::getAggregateNumElements(type)),
+      [&](unsigned index) {
+        return containsEvent(sim::getAggregateElementType(type, index));
+      });
+}
+
+// Whether a variable of this type has a union with an event handle. The members
+// share their storage, so a store to another one changes the handle also (7.3).
+bool hasUnionWithEvent(Type type) {
+  if (!containsEvent(type))
+    return false;
+  auto find = [](sim::UnpackedUnionType part) {
+    return containsEvent(part) ? WalkResult::interrupt()
+                               : WalkResult::advance();
+  };
+  return type.walk(find).wasInterrupted();
+}
+
 Value baseRef(Value value) {
   while (auto view = value.getDefiningOp<ViewLikeOpInterface>())
     value = view.getViewSource();
@@ -72,14 +115,22 @@ using Source = std::pair<sim::CaptureKind, uint64_t>;
 // selection needs just its own subscriptions, including after rebinding.
 using Paths = SmallVector<SmallVector<int64_t, 2>, 1>;
 
-void collectPath(Value ref, SmallVectorImpl<int64_t> &path) {
+// Appends the indices that lead from the base of `ref` to it. Returns false if
+// a view on the way selects something else.
+bool collectPath(Value ref, SmallVectorImpl<int64_t> &path) {
   if (auto sub = ref.getDefiningOp<sim::SimRefSubelementOp>()) {
-    collectPath(sub.getInput(), path);
+    if (!collectPath(sub.getInput(), path))
+      return false;
     llvm::append_range(path, sub.getIndices());
-  } else if (auto index = ref.getDefiningOp<sim::SimRefArrayElementOp>()) {
-    collectPath(index.getInput(), path);
-    path.push_back(-1);
+    return true;
   }
+  if (auto index = ref.getDefiningOp<sim::SimRefArrayElementOp>()) {
+    if (!collectPath(index.getInput(), path))
+      return false;
+    path.push_back(-1);
+    return true;
+  }
+  return !ref.getDefiningOp<ViewLikeOpInterface>();
 }
 
 struct State {
@@ -104,7 +155,8 @@ bool isEventWatch(Value value) {
   return watch && watch.getKind() == sim::ManagedWatchKind::Event;
 }
 
-std::optional<Source> capture(sim::SimFuncOp function, Value value) {
+// The event or variable that `value` captures, or of which it captures a part.
+std::optional<Source> capturedRoot(sim::SimFuncOp function, Value value) {
   auto argument = dyn_cast<BlockArgument>(value);
   if (!argument || argument.getOwner() != &function.getBody().front())
     return std::nullopt;
@@ -116,6 +168,23 @@ std::optional<Source> capture(sim::SimFuncOp function, Value value) {
   if (!kind || !descriptor)
     return std::nullopt;
   return Source{kind.getValue(), descriptor.getValue().getZExtValue()};
+}
+
+// The type of the whole variable if `value` captures only a part of it, as for
+// a ref port that is connected to an array element (23.3.3.2).
+TypeAttr partOf(sim::SimFuncOp function, Value value) {
+  auto argument = dyn_cast<BlockArgument>(value);
+  if (!argument || argument.getOwner() != &function.getBody().front())
+    return {};
+  return function.getArgAttrOfType<TypeAttr>(
+      argument.getArgNumber(), sim::metadata::DescriptorRootType::getNameStr());
+}
+
+// The event or the whole variable that `value` captures.
+std::optional<Source> capture(sim::SimFuncOp function, Value value) {
+  if (partOf(function, value))
+    return std::nullopt;
+  return capturedRoot(function, value);
 }
 
 // A handle can occur independently, e.g. in (h == a) ^ h.triggered.
@@ -153,18 +222,69 @@ std::optional<Source> triggeredEvent(sim::SimEventTriggerOp trigger) {
   return std::nullopt;
 }
 
-/// The wait of a block that reads signals and the states of declared events.
+/// An event that a block reads or a statement triggers: a declared event, or
+/// the one that a handle in a variable refers to at the time.
+struct EventName {
+  Source source;
+  SmallVector<int64_t, 2> path = {};
+  /// The type of the variable, or null for a declared event.
+  Type type = {};
+
+  bool isDeclared() const { return !type; }
+  bool isDynamic() const { return llvm::is_contained(path, -1); }
+  bool operator==(const EventName &other) const {
+    return source == other.source && path == other.path;
+  }
+};
+
+std::optional<EventName> nameEvent(sim::SimFuncOp function, Value event) {
+  event = selectedHandle(event);
+  if (auto declared = event.getDefiningOp<sim::SimContextEventOp>())
+    return EventName{{sim::CaptureKind::Event, declared.getId()}};
+  if (auto load = event.getDefiningOp<sim::SimRefLoadOp>()) {
+    Value base = baseRef(load.getReference());
+    std::optional<Source> source;
+    if (auto storage = base.getDefiningOp<sim::SimContextStorageOp>())
+      source = Source{sim::CaptureKind::Storage, storage.getId()};
+    else
+      source = capturedRoot(function, base);
+    if (!source || source->first != sim::CaptureKind::Storage)
+      return std::nullopt;
+    EventName name{*source, {}, base.getType()};
+    if (TypeAttr whole = partOf(function, base)) {
+      unsigned index = cast<BlockArgument>(base).getArgNumber();
+      auto indices = function.getArgAttrOfType<DenseI64ArrayAttr>(
+          index, sim::metadata::DescriptorIndices::getNameStr());
+      if (!indices ||
+          function.getArgAttr(index,
+                              sim::metadata::DescriptorPackedLow::getNameStr()))
+        return std::nullopt;
+      llvm::append_range(name.path, indices.asArrayRef());
+      name.type = sim::RefType::get(function.getContext(), whole.getValue());
+    }
+    if (!collectPath(load.getReference(), name.path))
+      return std::nullopt;
+    return name;
+  }
+  auto source = capture(function, event);
+  if (source && source->first == sim::CaptureKind::Event)
+    return EventName{*source};
+  return std::nullopt;
+}
+
+/// The wait of a block that reads signals and the states of events.
 struct BlockWait {
   sim::SimSuspendObserveOp wait;
   sim::SimSpawnOp spawn;
   SmallVector<Value> signals;
-  llvm::SmallSetVector<uint64_t, 2> events;
+  SmallVector<EventName, 2> events;
 };
 
 std::optional<BlockWait>
 matchBlockWait(sim::SimFuncOp function, sim::SimSpawnOp spawn,
                sim::SimSuspendObserveOp wait,
-               llvm::function_ref<bool(FlatSymbolRefAttr)> alwaysResumes) {
+               llvm::function_ref<bool(FlatSymbolRefAttr)> alwaysResumes,
+               llvm::function_ref<bool(Value)> isFixedHandle) {
   if (wait.getPrimaries().size() != 1 || !wait.getConditions().empty() ||
       wait.getEdges().front() != static_cast<int32_t>(sim::EdgeKind::Change) ||
       sim::has<sim::metadata::ReportsManagedReads>(wait))
@@ -182,14 +302,16 @@ matchBlockWait(sim::SimFuncOp function, sim::SimSpawnOp spawn,
     if (!isEventWatch(value)) {
       if (!isa<sim::RefType>(value.getType()))
         return std::nullopt;
-      result.signals.push_back(value);
+      if (!isFixedHandle(value))
+        result.signals.push_back(value);
       continue;
     }
-    auto event = capture(
+    auto event = nameEvent(
         function, value.getDefiningOp<sim::SimManagedWatchOp>().getInput());
-    if (!event || event->first != sim::CaptureKind::Event)
+    if (!event || event->isDynamic())
       return std::nullopt;
-    result.events.insert(event->second);
+    if (!llvm::is_contained(result.events, *event))
+      result.events.push_back(std::move(*event));
   }
   if (result.events.empty())
     return std::nullopt;
@@ -309,7 +431,7 @@ matchReader(sim::SimFuncOp function, sim::SimSpawnOp spawn,
       auto base = baseRef(value);
       if (isEventWatch(value) || reader.sources.contains(base))
         continue;
-      auto input = capture(function, base);
+      auto input = capturedRoot(function, base);
       if (!input || input->first != sim::CaptureKind::Storage ||
           !initial.contains(input->second))
         mixed = true;
@@ -347,18 +469,13 @@ public:
           (kind == sim::EntryKind::Always ||
            kind == sim::EntryKind::AlwaysComb ||
            kind == sim::EntryKind::AlwaysLatch) &&
-          llvm::any_of(function.getArgumentTypes(),
-                       llvm::IsaPred<sim::EventType>))
+          llvm::any_of(function.getArgumentTypes(), containsEvent))
         blocks.try_emplace(function.getSymNameAttr(), function);
       if (kind != sim::EntryKind::Continuous &&
           kind != sim::EntryKind::PortInput &&
           kind != sim::EntryKind::PortOutput)
         continue;
-      if (llvm::any_of(function.getArgumentTypes(), [](Type type) {
-            if (auto ref = dyn_cast<sim::RefType>(type))
-              type = ref.getElementType();
-            return bool(stateType(type));
-          }))
+      if (llvm::any_of(function.getArgumentTypes(), holdsEvent))
         functions.try_emplace(function.getSymNameAttr(), function);
     }
     if ((functions.empty() && blocks.empty()) || !root) {
@@ -381,7 +498,9 @@ public:
       if (uses.lookup(callee) == 1)
         soleSpawns[callee] = spawn;
     });
-    stateByFunction.clear();
+    valueByFunction.clear();
+    rebound.clear();
+    variableOf.clear();
     nextStorageID = 0;
     unitIDs.clear();
     for (Operation &op : design.getBody().front()) {
@@ -390,6 +509,8 @@ public:
       else if (auto unit = dyn_cast<sim::SimCodeUnitDeclOp>(op))
         unitIDs.insert(unit.getId());
     }
+    if (closedEvents)
+      declareFixedEvents(design, root, soleSpawns);
     countTriggers(design, blocks, triggers, soleSpawns);
     if (functions.empty())
       return;
@@ -412,7 +533,7 @@ public:
                             isa<sim::SimSuspendDelayOp>(end);
                    });
       for (auto arg : function.getArguments())
-        if (auto source = capture(function, arg);
+        if (auto source = capturedRoot(function, arg);
             source && source->first == sim::CaptureKind::Storage)
           (setup ? initial : recurring).insert(source->second);
     }
@@ -481,9 +602,213 @@ private:
     return {id, sim::RefType::get(b.getContext(), type)};
   }
 
+  /// A hidden variable that counts how often the triggered state of an event
+  /// begins.
+  struct Count {
+    EventName event;
+    bool usable = true;
+    State state = {};
+  };
+
+  /// Counts that some triggers have to compare their events with, because the
+  /// event or the one that a count stands for is known only at run time.
+  struct Candidates {
+    SmallVector<unsigned, 0> counts;
+    /// The function that compares them, if there are many.
+    sim::SimFuncOp helper;
+  };
+
+  /// Whether `store` gives one handle an event of its own, once, before the
+  /// design starts.
+  static bool createsHandle(sim::SimFuncOp root, sim::SimRefStoreOp store) {
+    SmallVector<int64_t, 2> path;
+    return store && store->getBlock() == &root.getBody().front() &&
+           store.getValue().getDefiningOp<sim::SimEventCreateOp>() &&
+           store.getValue().hasOneUse() &&
+           collectPath(store.getReference(), path) &&
+           !llvm::is_contained(path, -1);
+  }
+
+  /// Finds the variables whose event handles can change after the design has
+  /// started. Each handle of any other variable has an event of its own.
+  void findRebound(sim::SimDesignOp design, sim::SimFuncOp root) {
+    SymbolTableCollection symbols;
+    auto check = [&](sim::SimFuncOp function, Value variable, uint64_t id) {
+      SmallVector<Value> refs{variable};
+      while (!refs.empty()) {
+        Value ref = refs.pop_back_val();
+        for (OpOperand &use : ref.getUses()) {
+          Operation *user = use.getOwner();
+          if (isa<ViewLikeOpInterface>(user) && use.getOperandNumber() == 0) {
+            for (Value part : user->getResults())
+              if (containsEvent(part.getType()))
+                refs.push_back(part);
+            continue;
+          }
+          if (isa<sim::SimRefLoadOp, sim::SimObserverBindOp>(user))
+            continue;
+          // A wait can also hand a reference to the next block.
+          if (auto wait = dyn_cast<BranchOpInterface>(user);
+              wait && sim::isTypedSuspensionOp(user) &&
+              !wait.getSuccessorBlockArgument(use.getOperandNumber()))
+            continue;
+          if (createsHandle(root, dyn_cast<sim::SimRefStoreOp>(user)))
+            continue;
+          if (auto spawn = dyn_cast<sim::SimSpawnOp>(user)) {
+            auto callee = symbols.lookupNearestSymbolFrom<sim::SimFuncOp>(
+                design, spawn.getCalleeAttr());
+            if (callee && capturedRoot(callee, callee.getArgument(
+                                                   use.getOperandNumber())) ==
+                              Source{sim::CaptureKind::Storage, id})
+              continue;
+          }
+          rebound.insert(id);
+          return;
+        }
+      }
+    };
+    for (auto variable : design.getOps<sim::SimStorageDeclOp>())
+      if (hasUnionWithEvent(variable.getType()))
+        rebound.insert(variable.getId());
+    for (auto function : design.getBody().front().getOps<sim::SimFuncOp>()) {
+      if (function.getBody().empty())
+        continue;
+      for (Value argument : function.getArguments())
+        if (isa<sim::RefType>(argument.getType()) &&
+            containsEvent(argument.getType()))
+          if (auto source = capturedRoot(function, argument))
+            check(function, argument, source->second);
+      function.walk([&](sim::SimContextStorageOp storage) {
+        if (containsEvent(storage.getType()))
+          check(function, storage, storage.getId());
+      });
+    }
+  }
+
+  /// Whether `value` refers to handles that nothing assigns.
+  bool isFixedHandle(sim::SimFuncOp function, Value value) const {
+    if (!isa<sim::RefType>(value.getType()) || !holdsEvent(value.getType()))
+      return false;
+    auto source = capturedRoot(function, baseRef(value));
+    return closedEvents && source &&
+           source->first == sim::CaptureKind::Storage &&
+           !rebound.contains(source->second);
+  }
+
+  /// Declares the event of each fixed handle that a process reads at constant
+  /// indices. The process then needs neither the handle nor a wait for it.
+  void declareFixedEvents(
+      sim::SimDesignOp design, sim::SimFuncOp root,
+      const llvm::DenseMap<StringAttr, sim::SimSpawnOp> &soleSpawns) {
+    findRebound(design, root);
+    struct Creation {
+      // Null if the root initializer fills the handle more than once.
+      sim::SimRefStoreOp store;
+      std::optional<uint64_t> event = {};
+    };
+    std::map<std::pair<uint64_t, SmallVector<int64_t, 2>>, Creation> creations;
+    root.walk([&](sim::SimRefStoreOp store) {
+      auto variable = baseRef(store.getReference())
+                          .getDefiningOp<sim::SimContextStorageOp>();
+      if (!variable || rebound.contains(variable.getId()) ||
+          !createsHandle(root, store))
+        return;
+      SmallVector<int64_t, 2> path;
+      collectPath(store.getReference(), path);
+      auto [entry, first] =
+          creations.try_emplace({variable.getId(), path}, Creation{store});
+      if (!first)
+        entry->second.store = {};
+    });
+    if (creations.empty())
+      return;
+
+    uint64_t nextEvent = 0;
+    SmallVector<sim::SimRefLoadOp> loads;
+    for (auto function : design.getBody().front().getOps<sim::SimFuncOp>()) {
+      if (function.getBody().empty())
+        continue;
+      for (Value argument : function.getArguments())
+        if (auto source = capture(function, argument);
+            source && source->first == sim::CaptureKind::Event)
+          nextEvent = std::max(nextEvent, source->second + 1);
+      bool hasContext =
+          function.getNumArguments() != 0 &&
+          isa<sim::ContextType>(function.getArgumentTypes().front());
+      function.walk([&](Operation *op) {
+        if (auto event = dyn_cast<sim::SimContextEventOp>(op))
+          nextEvent = std::max(nextEvent, event.getId() + 1);
+        else if (auto load = dyn_cast<sim::SimRefLoadOp>(op);
+                 load && function != root && hasContext &&
+                 isa<sim::EventType>(load.getType()))
+          loads.push_back(load);
+      });
+    }
+    for (auto binding :
+         design.getBody().front().getOps<sim::SimVPIEventBindingOp>())
+      nextEvent = std::max(nextEvent, binding.getEventId() + 1);
+
+    for (sim::SimRefLoadOp load : loads) {
+      auto function = load->getParentOfType<sim::SimFuncOp>();
+      auto name = nameEvent(function, load);
+      if (!name || name->isDeclared())
+        continue;
+      auto found = creations.find({name->source.second, name->path});
+      if (found == creations.end() || !found->second.store)
+        continue;
+      Creation &creation = found->second;
+      if (!creation.event) {
+        creation.event = nextEvent++;
+        variableOf[*creation.event] = name->source.second;
+        Operation *create = creation.store.getValue().getDefiningOp();
+        OpBuilder b(create);
+        Value declared = sim::SimContextEventOp::create(
+            b, create->getLoc(), load.getType(), root.getArgument(0),
+            b.getI64IntegerAttr(*creation.event));
+        create->replaceAllUsesWith(ValueRange{declared});
+        create->erase();
+      }
+      load.getResult().replaceAllUsesWith(
+          valueIn(function, soleSpawns.lookup(function.getSymNameAttr()),
+                  {sim::CaptureKind::Event, *creation.event}, load.getType()));
+      load.erase();
+    }
+    if (variableOf.empty())
+      return;
+    design.walk([&](sim::SimSuspendAnyOp wait) {
+      auto function = wait->getParentOfType<sim::SimFuncOp>();
+      SmallVector<Value> values;
+      SmallVector<int32_t> edges;
+      for (auto [value, edge] : llvm::zip(wait.getWatched(), wait.getEdges()))
+        if (!isFixedHandle(function, value)) {
+          values.push_back(value);
+          edges.push_back(edge);
+        }
+      if (values.empty() || values.size() == wait.getWatched().size())
+        return;
+      llvm::append_range(values, wait.getContinuationOperands());
+      wait->setOperands(values);
+      wait.setEdges(edges);
+    });
+  }
+
+  /// The event that `name` stands for when `b` runs.
+  Value currentEvent(OpBuilder &b, Location loc, sim::SimFuncOp function,
+                     sim::SimSpawnOp spawn, const EventName &name) {
+    Type event = sim::EventType::get(b.getContext());
+    if (name.isDeclared())
+      return valueIn(function, spawn, name.source, event);
+    Value handle = valueIn(function, spawn, name.source, name.type);
+    if (!name.path.empty())
+      handle = sim::SimRefSubelementOp::create(
+          b, loc, sim::RefType::get(b.getContext(), event), handle,
+          b.getDenseI64ArrayAttr(name.path));
+    return sim::SimRefLoadOp::create(b, loc, event, handle);
+  }
+
   /// Lets the blocks wait for a count of the triggers of each event that they
-  /// read. This needs every trigger: a nonblocking or delayed one happens
-  /// later, and one through a handle can fire any event.
+  /// read. A nonblocking or delayed trigger happens later, so an event that
+  /// one can fire has no count.
   void
   countTriggers(sim::SimDesignOp design,
                 const llvm::DenseMap<StringAttr, sim::SimFuncOp> &blocks,
@@ -491,17 +816,6 @@ private:
                 const llvm::DenseMap<StringAttr, sim::SimSpawnOp> &soleSpawns) {
     if (blocks.empty())
       return;
-    llvm::DenseSet<uint64_t> uncounted;
-    for (sim::SimEventTriggerOp trigger : triggers) {
-      auto event = triggeredEvent(trigger);
-      if (!event)
-        return;
-      auto function = trigger->getParentOfType<sim::SimFuncOp>();
-      if (trigger.getNonblocking() || trigger.getDelay() ||
-          function.getNumArguments() == 0 ||
-          !isa<sim::ContextType>(function.getArgumentTypes().front()))
-        uncounted.insert(event->second);
-    }
     SymbolTableCollection symbols;
     auto alwaysResumes = [&](FlatSymbolRefAttr name) {
       auto evaluator =
@@ -516,50 +830,249 @@ private:
                return isa<arith::ConstantOp, sim::SimReturnOp>(op);
              });
     };
-    llvm::MapVector<uint64_t, State> counts;
+    SmallVector<std::pair<sim::SimFuncOp, BlockWait>, 0> waits;
     // The order of the declarations, not that of the map.
-    for (auto function :
-         llvm::to_vector(design.getBody().front().getOps<sim::SimFuncOp>())) {
+    for (auto function : design.getBody().front().getOps<sim::SimFuncOp>()) {
       sim::SimSpawnOp spawn = soleSpawns.lookup(function.getSymNameAttr());
       if (!spawn || !blocks.contains(function.getSymNameAttr()))
         continue;
-      SmallVector<BlockWait> waits;
       function.walk([&](sim::SimSuspendObserveOp wait) {
-        auto match = matchBlockWait(function, spawn, wait, alwaysResumes);
-        if (match && llvm::none_of(match->events, [&](uint64_t event) {
-              return uncounted.contains(event);
-            }))
-          waits.push_back(std::move(*match));
+        auto fixed = [&](Value value) {
+          return isFixedHandle(function, value);
+        };
+        if (auto match =
+                matchBlockWait(function, spawn, wait, alwaysResumes, fixed))
+          waits.emplace_back(function, std::move(*match));
       });
-      for (BlockWait &wait : waits) {
-        for (uint64_t event : wait.events) {
-          if (!counts.contains(event)) {
-            OpBuilder b = OpBuilder::atBlockBegin(&design.getBody().front());
-            counts[event] = declareState(
-                b, function.getLoc(), b.getI32Type(),
-                (Twine("__talos_event_count.") + Twine(event)).str());
-          }
-          wait.signals.push_back(stateIn(function, spawn, counts[event]));
-        }
-        replaceWait(wait);
-      }
     }
+    if (waits.empty())
+      return;
+
+    SmallVector<Count, 0> counts;
+    llvm::DenseMap<Source, SmallVector<unsigned, 1>> countsOf;
+    auto find = [&](const EventName &event) -> Count * {
+      for (unsigned index : countsOf.lookup(event.source))
+        if (counts[index].event == event)
+          return &counts[index];
+      return nullptr;
+    };
+    for (auto &[function, wait] : waits)
+      for (const EventName &event : wait.events)
+        if (!find(event)) {
+          countsOf[event.source].push_back(counts.size());
+          counts.push_back({event});
+        }
+
+    // Any trigger can fire the event of a handle that something assigns. One of
+    // a computed element of a variable that nothing assigns can also fire each
+    // event of that variable, and one of any other handle every declared event.
+    Candidates handles, declared;
+    std::map<uint64_t, Candidates> elements;
+    for (auto [index, count] : llvm::enumerate(counts)) {
+      if (!count.event.isDeclared()) {
+        handles.counts.push_back(index);
+        continue;
+      }
+      declared.counts.push_back(index);
+      if (auto variable = variableOf.find(count.event.source.second);
+          variable != variableOf.end())
+        elements[variable->second].counts.push_back(index);
+    }
+    struct Trigger {
+      sim::SimEventTriggerOp op;
+      Count *own;
+      SmallVector<Candidates *, 2> others;
+    };
+    SmallVector<Trigger, 0> fired;
     for (sim::SimEventTriggerOp trigger : triggers) {
-      auto count = counts.find(triggeredEvent(trigger)->second);
-      if (count == counts.end())
+      auto function = trigger->getParentOfType<sim::SimFuncOp>();
+      auto event = nameEvent(function, trigger.getEvent());
+      Count *own = event && event->isDeclared() ? find(*event) : nullptr;
+      SmallVector<Candidates *, 2> others{&handles};
+      if (!event ||
+          (!event->isDeclared() && rebound.contains(event->source.second)))
+        others.push_back(&declared);
+      else if (!event->isDeclared())
+        others.push_back(&elements[event->source.second]);
+      if (!trigger.getNonblocking() && !trigger.getDelay() &&
+          function.getNumArguments() != 0 &&
+          isa<sim::ContextType>(function.getArgumentTypes().front())) {
+        fired.push_back({trigger, own, std::move(others)});
+        continue;
+      }
+      if (own)
+        own->usable = false;
+      for (Candidates *group : others)
+        for (unsigned index : group->counts)
+          counts[index].usable = false;
+    }
+
+    for (auto &[function, wait] : waits) {
+      if (!llvm::all_of(wait.events, [&](const EventName &event) {
+            return find(event)->usable;
+          }))
+        continue;
+      for (const EventName &event : wait.events) {
+        Count &count = *find(event);
+        if (!count.state.type) {
+          OpBuilder b = OpBuilder::atBlockBegin(&design.getBody().front());
+          std::string name = "__talos_event_count.";
+          if (!event.isDeclared())
+            name += "storage.";
+          name += std::to_string(event.source.second);
+          for (int64_t index : event.path)
+            name += "." + std::to_string(index);
+          count.state =
+              declareState(b, function.getLoc(), b.getI32Type(), name);
+        }
+        wait.signals.push_back(stateIn(function, wait.spawn, count.state));
+      }
+      replaceWait(wait);
+    }
+
+    auto dropUnused = [&](Candidates &group) {
+      llvm::erase_if(group.counts,
+                     [&](unsigned index) { return !counts[index].state.type; });
+    };
+    dropUnused(handles);
+    dropUnused(declared);
+    for (auto &entry : elements)
+      dropUnused(entry.second);
+
+    // Another trigger in the same time step does not change e.triggered
+    // (15.5.3), so it must not start the readers again. A null event has no
+    // triggered state.
+    for (auto &[trigger, own, others] : fired) {
+      if (own && !own->state.type)
+        own = nullptr;
+      llvm::erase_if(others,
+                     [](Candidates *group) { return group->counts.empty(); });
+      if (!own && others.empty())
         continue;
       auto function = trigger->getParentOfType<sim::SimFuncOp>();
-      Value reference =
-          stateIn(function, soleSpawns.lookup(function.getSymNameAttr()),
-                  count->second);
+      sim::SimSpawnOp spawn = soleSpawns.lookup(function.getSymNameAttr());
       Location loc = trigger.getLoc();
-      OpBuilder b(trigger->getContext());
+      OpBuilder b(trigger);
+      Value event = trigger.getEvent();
+      Value before = sim::SimEventTriggeredOp::create(b, loc, event);
       b.setInsertionPointAfter(trigger);
-      Value old = sim::SimRefLoadOp::create(b, loc, b.getI32Type(), reference);
-      Value one = arith::ConstantIntOp::create(b, loc, 1, 32);
-      Value next = arith::AddIOp::create(b, loc, old, one);
-      sim::SimRefStoreOp::create(b, loc, next, reference);
+      Value after = sim::SimEventTriggeredOp::create(b, loc, event);
+      Value begins = arith::XOrIOp::create(b, loc, before, after);
+      if (own)
+        add(b, loc, function, spawn, *own,
+            arith::ExtUIOp::create(b, loc, b.getI32Type(), begins));
+      if (others.empty())
+        continue;
+      Block *rest = beginIf(b, loc, begins);
+      for (Candidates *group : others) {
+        // The size of the code must not grow with triggers times events.
+        constexpr size_t maxInlineComparisons = 4;
+        if (group->counts.size() <= maxInlineComparisons) {
+          countMatches(b, loc, function, spawn, event, counts, group->counts);
+          continue;
+        }
+        if (!group->helper)
+          group->helper = createHelper(design, loc, counts, group->counts);
+        sim::SimCallOp::create(
+            b, loc, TypeRange{},
+            FlatSymbolRefAttr::get(group->helper.getSymNameAttr()),
+            ValueRange{function.getArgument(0), event}, ArrayAttr{},
+            ArrayAttr{});
+      }
+      cf::BranchOp::create(b, loc, rest);
     }
+  }
+
+  /// Moves what follows `b` to a new block, which it returns, and lets `b`
+  /// continue in a block that runs only if `condition` holds.
+  static Block *beginIf(OpBuilder &b, Location loc, Value condition) {
+    Block *start = b.getInsertionBlock();
+    Block *rest = start->splitBlock(b.getInsertionPoint());
+    Block *body = b.createBlock(rest);
+    b.setInsertionPointToEnd(start);
+    cf::CondBranchOp::create(b, loc, condition, body, rest);
+    b.setInsertionPointToEnd(body);
+    return rest;
+  }
+
+  /// Adds `step` to `count`.
+  void add(OpBuilder &b, Location loc, sim::SimFuncOp function,
+           sim::SimSpawnOp spawn, const Count &count, Value step) {
+    Value reference = stateIn(function, spawn, count.state);
+    Value old = sim::SimRefLoadOp::create(b, loc, b.getI32Type(), reference);
+    Value next = arith::AddIOp::create(b, loc, old, step);
+    sim::SimRefStoreOp::create(b, loc, next, reference);
+  }
+
+  /// Counts for each of `candidates` that stands for `event`.
+  void countMatches(OpBuilder &b, Location loc, sim::SimFuncOp function,
+                    sim::SimSpawnOp spawn, Value event, ArrayRef<Count> counts,
+                    ArrayRef<unsigned> candidates) {
+    for (unsigned index : candidates) {
+      const Count &count = counts[index];
+      Value read = currentEvent(b, loc, function, spawn, count.event);
+      Value same = sim::SimEventEqualOp::create(b, loc, event, read);
+      Block *rest = beginIf(b, loc, same);
+      Value one = arith::ConstantIntOp::create(b, loc, 1, 32);
+      add(b, loc, function, spawn, count, one);
+      cf::BranchOp::create(b, loc, rest);
+      b.setInsertionPointToStart(rest);
+    }
+  }
+
+  /// Creates a function that calls `countMatches` for its argument.
+  sim::SimFuncOp createHelper(sim::SimDesignOp design, Location loc,
+                              ArrayRef<Count> counts,
+                              ArrayRef<unsigned> candidates) {
+    MLIRContext *context = &getContext();
+    std::string name = "__talos_count_event_trigger";
+    while (SymbolTable::lookupSymbolIn(design, name))
+      name += "_";
+    uint64_t unitID = declareUnit(design, loc, sim::EntryKind::Function, name);
+    OpBuilder b = OpBuilder::atBlockEnd(&design.getBody().front());
+    SmallVector<Type> types{sim::ContextType::get(context),
+                            sim::EventType::get(context)};
+    SmallVector<DictionaryAttr> captures{
+        simlowering::captureMetadata(b, sim::CaptureKind::Context),
+        simlowering::captureMetadata(b, sim::CaptureKind::Formal)};
+    SmallVector<NamedAttribute> attributes = unitAttributes(b, unitID, name);
+    attributes.push_back(
+        sim::named<sim::metadata::VoidFunction>(b.getUnitAttr()));
+    auto helper = sim::SimFuncOp::create(
+        b, loc, name, FunctionType::get(context, types, TypeRange{}),
+        sim::EntryKind::Function, attributes, captures);
+    SymbolTable::setSymbolVisibility(helper, SymbolTable::Visibility::Private);
+    sim::mark<sim::metadata::Lowered>(helper);
+    b.setInsertionPointToEnd(&helper.getBody().front());
+    countMatches(b, loc, helper, {}, helper.getArgument(1), counts, candidates);
+    sim::SimReturnOp::create(b, loc, ValueRange{});
+    return helper;
+  }
+
+  /// Declares the code unit of a function `name` and returns its number.
+  uint64_t declareUnit(sim::SimDesignOp design, Location loc,
+                       sim::EntryKind kind, StringRef name) {
+    uint64_t id = simlowering::stableCodeUnitID(name);
+    while (!unitIDs.insert(id).second)
+      id = simlowering::stableCodeUnitID((name + "." + Twine(id)).str());
+    OpBuilder b = OpBuilder::atBlockBegin(&design.getBody().front());
+    sim::SimCodeUnitDeclOp::create(b, loc, id, uint64_t{0}, kind,
+                                   b.getStringAttr(name), b.getStringAttr(name),
+                                   b.getUnitAttr());
+    return id;
+  }
+
+  static SmallVector<NamedAttribute>
+  unitAttributes(OpBuilder &b, uint64_t unitID, StringRef name) {
+    return {b.getNamedAttr("code_unit_id", b.getI64IntegerAttr(unitID)),
+            b.getNamedAttr("internal", b.getUnitAttr()),
+            b.getNamedAttr("home_region",
+                           sim::EventRegionAttr::get(b.getContext(),
+                                                     sim::EventRegion::Active)),
+            b.getNamedAttr("domain",
+                           sim::ExecutionDomainAttr::get(
+                               b.getContext(), sim::ExecutionDomain::Design)),
+            sim::named<sim::metadata::HierarchicalName>(b.getStringAttr(name))};
   }
 
   static void replaceWait(BlockWait &block) {
@@ -611,11 +1124,6 @@ private:
                            .str();
     while (!names.insert(StringAttr::get(context, name)).second)
       name += "_";
-    uint64_t unitID = simlowering::stableCodeUnitID(name);
-    while (!unitIDs.insert(unitID).second)
-      unitID = simlowering::stableCodeUnitID(
-          (Twine(name) + "." + Twine(unitID)).str());
-
     OpBuilder declarations(&body, body.begin());
     Type bits =
         direct
@@ -624,10 +1132,7 @@ private:
     State state = declareState(declarations, loc, bits, name);
     uint64_t storageID = state.id;
     Type reference = state.type;
-    sim::SimCodeUnitDeclOp::create(
-        declarations, loc, unitID, uint64_t{0}, sim::EntryKind::Always,
-        declarations.getStringAttr(name), declarations.getStringAttr(name),
-        declarations.getUnitAttr());
+    uint64_t unitID = declareUnit(design, loc, sim::EntryKind::Always, name);
 
     OpBuilder functionsEnd = OpBuilder::atBlockEnd(&body);
     Type contextType = before.getOperands().front().getType();
@@ -640,21 +1145,10 @@ private:
                                      eventID),
         simlowering::captureMetadata(functionsEnd, sim::CaptureKind::Storage,
                                      storageID)};
-    SmallVector<NamedAttribute> attributes{
-        functionsEnd.getNamedAttr("code_unit_id",
-                                  functionsEnd.getI64IntegerAttr(unitID)),
-        functionsEnd.getNamedAttr("internal", functionsEnd.getUnitAttr()),
-        schedule::named<schedule::Field::DetachedRandom>(
-            functionsEnd.getUnitAttr()),
-        functionsEnd.getNamedAttr(
-            "home_region",
-            sim::EventRegionAttr::get(context, sim::EventRegion::Active)),
-        functionsEnd.getNamedAttr("domain",
-                                  sim::ExecutionDomainAttr::get(
-                                      context, sim::ExecutionDomain::Design)),
-        sim::named<sim::metadata::HierarchicalName>(
-            functionsEnd.getStringAttr(name)),
-    };
+    SmallVector<NamedAttribute> attributes =
+        unitAttributes(functionsEnd, unitID, name);
+    attributes.push_back(schedule::named<schedule::Field::DetachedRandom>(
+        functionsEnd.getUnitAttr()));
     auto function = sim::SimFuncOp::create(
         functionsEnd, loc, name, FunctionType::get(context, types, TypeRange{}),
         sim::EntryKind::Always, attributes, captures);
@@ -781,44 +1275,48 @@ private:
     }
   }
 
-  /// The bit `storageID` in `function`. A process that `spawn` alone creates
-  /// captures it, so that the native schedule knows it from the start.
+  /// The hidden variable `info` in `function`.
   Value stateIn(sim::SimFuncOp function, sim::SimSpawnOp spawn,
                 const State &info) {
-    uint64_t storageID = info.id;
-    Value &state = stateByFunction[{function.getOperation(), storageID}];
-    if (state)
-      return state;
+    return valueIn(function, spawn, {sim::CaptureKind::Storage, info.id},
+                   info.type);
+  }
+
+  /// The variable or event `source` in `function`. A process that `spawn` alone
+  /// creates captures it, so that the native schedule knows it from the start.
+  Value valueIn(sim::SimFuncOp function, sim::SimSpawnOp spawn, Source source,
+                Type type) {
+    Value &value = valueByFunction[{function.getOperation(), source}];
+    if (value)
+      return value;
     for (auto arg : function.getArguments())
-      if (arg.getType() == info.type &&
-          capture(function, arg) ==
-              Source{sim::CaptureKind::Storage, storageID})
-        return state = arg;
-    MLIRContext *context = &getContext();
+      if (arg.getType() == type && capture(function, arg) == source)
+        return value = arg;
     Location loc = function.getLoc();
-    OpBuilder b(context);
-    Type reference = info.type;
+    OpBuilder b(&getContext());
+    auto resolve = [&](Value context) -> Value {
+      IntegerAttr id = b.getI64IntegerAttr(source.second);
+      if (source.first == sim::CaptureKind::Event)
+        return sim::SimContextEventOp::create(b, loc, type, context, id);
+      return sim::SimContextStorageOp::create(b, loc, type, context, id);
+    };
     if (!spawn) {
       b.setInsertionPointToStart(&function.getBody().front());
-      return state = sim::SimContextStorageOp::create(
-                 b, loc, reference, function.getArgument(0),
-                 b.getI64IntegerAttr(storageID));
+      return value = resolve(function.getArgument(0));
     }
     b.setInsertionPoint(spawn);
-    DictionaryAttr capture =
-        simlowering::captureMetadata(b, sim::CaptureKind::Storage, storageID);
-    Value rootState = sim::SimContextStorageOp::create(
-        b, loc, reference, spawn.getOperands().front(),
-        b.getI64IntegerAttr(storageID));
-    (void)function.insertArgument(function.getNumArguments(), reference,
-                                  capture, loc);
-    spawn.getOperandsMutable().append(rootState);
+    DictionaryAttr metadata =
+        simlowering::captureMetadata(b, source.first, source.second);
+    Value actual = resolve(spawn.getOperands().front());
+    (void)function.insertArgument(function.getNumArguments(), type, metadata,
+                                  loc);
+    spawn.getOperandsMutable().append(actual);
     if (auto attributes = spawn.getArgAttrsAttr()) {
       SmallVector<Attribute> expanded(attributes.getValue());
-      expanded.push_back(capture);
+      expanded.push_back(metadata);
       spawn.setArgAttrsAttr(b.getArrayAttr(expanded));
     }
-    return state = function.getArguments().back();
+    return value = function.getArguments().back();
   }
 
   // Project the same static path and dynamic indices into the state bits.
@@ -932,7 +1430,11 @@ private:
 
   uint64_t nextStorageID = 0;
   llvm::DenseSet<uint64_t> unitIDs;
-  llvm::DenseMap<std::pair<Operation *, uint64_t>, Value> stateByFunction;
+  llvm::DenseMap<std::pair<Operation *, Source>, Value> valueByFunction;
+  /// The variables whose event handles can change after the design has started.
+  llvm::DenseSet<uint64_t> rebound;
+  /// The variable of each event that `declareFixedEvents` has declared.
+  llvm::DenseMap<uint64_t, uint64_t> variableOf;
 };
 
 } // namespace
