@@ -4667,12 +4667,12 @@ UnitLowering::getStaticReadWindow(Operation *op, bool nets) {
   }
   // A dynamic suffix leaves its base as the longest static prefix. The
   // ordinary recursive lowering records that base and the index reads.
-  auto selected = getStaticSelectWindow(op);
+  auto selected = getStaticSelectWindow(op, getConstantIndex, &base->toBits);
   if (!selected || selected->first > base->width ||
       selected->second > base->width - selected->first)
     return std::nullopt;
   return StaticReadWindow{base->reference, base->offset + selected->first,
-                          selected->second, base->virtualMember};
+                          selected->second, base->virtualMember, base->toBits};
 }
 
 bool UnitLowering::recordStaticReadWindow(Operation *op) {
@@ -4691,14 +4691,15 @@ bool UnitLowering::recordReadWindow(const StaticReadWindow &window) {
       return false;
     for (Value target : *targets) {
       virtualInterfaceReadSensitivity.insert(target);
-      sensitivityReadWindows[target].push_back({window.offset, window.width});
+      sensitivityReadWindows[target].push_back(
+          {window.offset, window.width, window.toBits});
     }
     return true;
   }
   llvm::SaveAndRestore recordsWindow(selectionRecordsReadWindow, true);
   recordSensitivity(window.reference);
   sensitivityReadWindows[window.reference].push_back(
-      {window.offset, window.width});
+      {window.offset, window.width, window.toBits});
   return true;
 }
 
@@ -4715,7 +4716,8 @@ FailureOr<Value> UnitLowering::lowerSensitiveOperand(Operation *op,
     return lowerExpression(op);
   window->offset += part.low;
   window->width = part.width;
-  if (window->reference && isa<sim::NetType>(window->reference.getType())) {
+  if (!window->toBits && window->reference &&
+      isa<sim::NetType>(window->reference.getType())) {
     // Nets have a view for each part that is read.
     Type stored =
         cast<sim::NetType>(window->reference.getType()).getElementType();
@@ -4808,8 +4810,19 @@ FailureOr<Value> UnitLowering::lowerStaticNetRead(Operation *op) {
     return failure();
   if (sampleAssertionValues && base->hasAttr("talos.current_sampled_value"))
     currentValueReferences.insert(net);
-  if (!sampleAssertionValues || !isSampledReference(net))
-    recordNetViewSensitivity(*view, net);
+  if (!sampleAssertionValues || !isSampledReference(net)) {
+    // A raw net view still holds X and Z. Use the same converted wait as
+    // for variables when the member selected here reads those as zero.
+    bool converted = false;
+    if (!sensitivityExcluded && observesImplicitSensitivity() &&
+        !observesImplicitEvent() && !sim::containsFourStateLeaf(*resultType) &&
+        sim::containsFourStateLeaf(
+            cast<sim::NetType>(view->getType()).getElementType()))
+      if (auto window = getStaticReadWindow(op, /*nets=*/true))
+        converted = window->toBits && recordReadWindow(*window);
+    if (!converted)
+      recordNetViewSensitivity(*view, net);
+  }
   FailureOr<Value> loaded = loadReference(*view, location);
   if (failed(loaded) || (*loaded).getType() == *resultType)
     return loaded;

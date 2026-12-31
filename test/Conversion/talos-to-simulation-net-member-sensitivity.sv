@@ -41,9 +41,18 @@ endmodule
 // CHECK: %[[L:.*]] = simulation.net.extract %arg1 from 0 : {{.*}} -> !simulation.net<!simulation.packed_array<1 : 0 x !simulation.logic<1>>>
 // CHECK: simulation.suspend.change %[[L]] to
 
+// X and Z read as zero through b. Compare after that conversion (7.2.1).
+// CHECK-LABEL: simulation.func private @unit_5.$changed_argument(
+// CHECK: %[[RAW:.*]] = simulation.net.read %arg1 : !simulation.net<!simulation.logic<2>> -> !simulation.logic<2>
+// CHECK: %[[BITS:.*]] = simulation.logic.to_bits %[[RAW]] : !simulation.logic<2> -> i2
+// CHECK: simulation.return %[[BITS]] : i2
+
 // CHECK-LABEL: simulation.func private @unit_5(
 // CHECK: %[[B:.*]] = simulation.net.extract %arg1 from 1 : {{.*}} -> !simulation.net<!simulation.logic<2>>
 // CHECK: %[[R:.*]] = simulation.net.read %[[B]] : !simulation.net<!simulation.logic<2>> -> !simulation.logic<2>
 // CHECK: %[[V:.*]] = simulation.logic.to_bits %[[R]] : !simulation.logic<2> -> i2
 // CHECK: simulation.packed.unflatten %[[V]] : (i2) -> !simulation.packed_array<1 : 0 x i1>
-// CHECK: simulation.suspend.change %[[B]] to
+// CHECK: %[[NOW:.*]] = simulation.net.read %[[B]] : !simulation.net<!simulation.logic<2>> -> !simulation.logic<2>
+// CHECK: %[[INITIAL:.*]] = simulation.logic.to_bits %[[NOW]] : !simulation.logic<2> -> i2
+// CHECK: %[[OBS:.*]] = simulation.observer.bind @unit_5.$changed_argument values(%[[B]], %[[B]] :
+// CHECK: simulation.suspend.observe %[[OBS]], %[[INITIAL]] conditions 0 edges [0] indices [-1]

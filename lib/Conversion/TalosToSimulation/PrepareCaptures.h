@@ -66,7 +66,7 @@ struct PreparedCaptures {
   /// For a function that an always_comb or always_latch calls, the offset and
   /// width of each part of a variable or virtual interface member that it reads
   /// by a longest static prefix, with a width of UINT64_MAX for all of it.
-  using ReadWindows = llvm::SmallVector<std::pair<uint64_t, uint64_t>, 1>;
+  using ReadWindows = SensitivityReads;
   llvm::DenseMap<mlir::Operation *, llvm::StringMap<ReadWindows>> readWindows;
   llvm::DenseMap<mlir::Operation *, llvm::StringSet<>> partWrittenDescriptors;
   llvm::DenseMap<mlir::Operation *, llvm::StringSet<>> wholeWrittenDescriptors;

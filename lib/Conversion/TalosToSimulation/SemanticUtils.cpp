@@ -1148,14 +1148,15 @@ std::optional<SelectTypes> getSelectTypes(Operation *op) {
 }
 
 std::optional<std::pair<uint64_t, uint64_t>>
-getStaticSelectWindow(Operation *op, IndexEvaluator evaluate) {
+getStaticSelectWindow(Operation *op, IndexEvaluator evaluate, bool *toBits) {
   std::optional<SelectTypes> types = getSelectTypes(op);
-  return types ? getStaticSelectWindow(op, *types, evaluate) : std::nullopt;
+  return types ? getStaticSelectWindow(op, *types, evaluate, toBits)
+               : std::nullopt;
 }
 
 std::optional<std::pair<uint64_t, uint64_t>>
 getStaticSelectWindow(Operation *op, const SelectTypes &types,
-                      IndexEvaluator evaluate) {
+                      IndexEvaluator evaluate, bool *toBits) {
   auto [sourceType, resultType] = types;
   auto width = sim::getElementStorageSpan(resultType);
   if (!width)
@@ -1169,6 +1170,10 @@ getStaticSelectWindow(Operation *op, const SelectTypes &types,
         sourceType, ordinal.getValue().getZExtValue());
     if (!field)
       return std::nullopt;
+    if (toBits && sim::getPackedWidth(sourceType) &&
+        sim::containsFourStateLeaf(sourceType) &&
+        !sim::containsFourStateLeaf(resultType))
+      *toBits = true;
     return std::pair{field->first, *width};
   }
   if (!llvm::all_of(llvm::drop_begin(getChildren(op)), evaluate))

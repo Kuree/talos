@@ -1402,7 +1402,7 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
     std::optional<SelectedOperand> part = findSelectedOperand(reader);
     if (part && part->width == 0)
       return;
-    std::pair<uint64_t, uint64_t> window{0, UINT64_MAX};
+    SensitivityRead window{0, UINT64_MAX};
     if (part && part->operand == reader)
       window = {part->low, part->width};
     else if (isa<semantic::SVNamedValueExpressionOp,
@@ -1412,12 +1412,15 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
            select && select != source && !getChildren(select).empty() &&
            getChildren(select).front() == value;
            value = select, select = select->getParentOp()) {
-        auto selected = getStaticSelectWindow(select);
+        auto selected =
+            getStaticSelectWindow(select, getConstantIndex, &window.toBits);
         if (!selected)
           break;
-        window = {window.first + selected->first, selected->second};
+        window.offset += selected->first;
+        window.width = selected->second;
         if (part && part->operand == select) {
-          window = {window.first + part->low, part->width};
+          window.offset += part->low;
+          window.width = part->width;
           break;
         }
       }

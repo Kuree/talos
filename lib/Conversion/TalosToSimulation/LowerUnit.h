@@ -209,6 +209,7 @@ private:
     /// is within that member of each instance the handle can select; then
     /// `reference` is null.
     ::mlir::Operation *virtualMember = nullptr;
+    bool toBits = false;
   };
   /// `nets` also gives the window of a net that is read by its simple name.
   std::optional<StaticReadWindow> getStaticReadWindow(::mlir::Operation *op,
@@ -1593,7 +1594,8 @@ private:
   bool isReferenceFormal(::mlir::Value reference);
   void recordArgumentRead(::mlir::Value reference);
   ::mlir::FailureOr<std::pair<::mlir::Value, ::mlir::Value>>
-  observeArgument(::mlir::Value reference, ::mlir::Location location);
+  observeArgument(::mlir::Value reference, ::mlir::Location location,
+                  bool toBits = false);
   /// Whether `value` is available in the block being lowered.
   bool dominatesCurrent(::mlir::Value value);
   /// Facts about the statement that hold while its wait is made, which adds
@@ -2479,7 +2481,7 @@ private:
   /// whole or changes with a built-in method. An element store also publishes
   /// its array whole, so implicit writes do not tell the two apart.
   ::llvm::DenseMap<::mlir::Value, ReferenceWindows> wholeContainerWrites;
-  ::llvm::DenseMap<::mlir::Value, ReferenceWindows> sensitivityReadWindows;
+  ::llvm::DenseMap<::mlir::Value, SensitivityReads> sensitivityReadWindows;
   /// Set while lowering the root of a constant selection, which records its
   /// own read window instead of the whole reference.
   bool selectionRecordsReadWindow = false;

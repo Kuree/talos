@@ -878,7 +878,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
   bool hasClass = !sim::has<sim::metadata::RandomizeScope>(op);
   llvm::SetVector<Value> savedSensitivity = sensitivity;
   llvm::SetVector<Value> savedInterfaceReads = virtualInterfaceReadSensitivity;
-  llvm::DenseMap<Value, ReferenceWindows> savedWindows = sensitivityReadWindows;
+  auto savedWindows = sensitivityReadWindows;
   llvm::SetVector<Value> savedDependencies;
   if (observedDependencies)
     savedDependencies = *observedDependencies;
@@ -903,7 +903,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     observedDependencies->remove_if(dropped(savedDependencies));
   // The constraints read their state values whole. The call reads the longest
   // static prefix of each select in the inline ones (11.5.3).
-  llvm::DenseMap<Value, ReferenceWindows> inlineWindows;
+  llvm::DenseMap<Value, SensitivityReads> inlineWindows;
   op->walk<WalkOrder::PreOrder>([&](Operation *nested) {
     if (nested != op.getOperation() &&
         sim::has<sim::metadata::RandomConstraintBlock>(nested))
@@ -921,13 +921,12 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       }
       for (int64_t part = 0; part + 1 < parts.size(); part += 2)
         inlineWindows[value].push_back(
-            {static_cast<uint64_t>(parts[part]),
-             static_cast<uint64_t>(parts[part + 1])});
+            SensitivityRead::decode(parts[part], parts[part + 1]));
     });
     if (std::optional<StaticReadWindow> window = getStaticReadWindow(nested);
         window && window->reference) {
       inlineWindows[window->reference].push_back(
-          {window->offset, window->width});
+          {window->offset, window->width, window->toBits});
       return WalkResult::skip();
     }
     if (auto path = nested->getAttrOfType<StringAttr>("referenced_path"))

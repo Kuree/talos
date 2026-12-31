@@ -870,14 +870,36 @@ std::optional<SelectTypes> getSelectTypes(::mlir::Operation *select);
 /// The offset and width in storage bits of what a member, element or range
 /// select with constant bounds in range names in the value that it selects
 /// from: one step of a longest static prefix (IEEE 1800-2023 11.5.3).
-/// `evaluate` tells which bounds have a known value.
+/// `evaluate` tells which bounds have a known value. `toBits` is set if a
+/// member converts X and Z to 0 when it is read.
 std::optional<std::pair<uint64_t, uint64_t>>
 getStaticSelectWindow(::mlir::Operation *op,
-                      IndexEvaluator evaluate = getConstantIndex);
+                      IndexEvaluator evaluate = getConstantIndex,
+                      bool *toBits = nullptr);
 /// For a caller that asks more than once and has looked up the types of `op`.
 std::optional<std::pair<uint64_t, uint64_t>>
 getStaticSelectWindow(::mlir::Operation *op, const SelectTypes &types,
-                      IndexEvaluator evaluate);
+                      IndexEvaluator evaluate, bool *toBits = nullptr);
+
+/// What an implicit wait observes at a static prefix (9.2.2.2.1).
+/// A two-state member of a four-state packed aggregate converts on read
+/// (7.2.1, 7.3.1). Carry this through calls as a negative width in
+/// callee_read_windows. Whole reads omit the attribute for that variable.
+struct SensitivityRead {
+  uint64_t offset, width;
+  bool toBits = false;
+  bool operator==(const SensitivityRead &other) const {
+    return offset == other.offset && width == other.width &&
+           toBits == other.toBits;
+  }
+  static SensitivityRead decode(int64_t offset, int64_t width) {
+    return {static_cast<uint64_t>(offset),
+            width < 0 ? 0 - static_cast<uint64_t>(width)
+                      : static_cast<uint64_t>(width),
+            width < 0};
+  }
+};
+using SensitivityReads = ::llvm::SmallVector<SensitivityRead, 1>;
 /// Whether the member, element or range select `select` names a part of the
 /// value that it selects from. A member of a class object or an interface is
 /// no part of the handle.

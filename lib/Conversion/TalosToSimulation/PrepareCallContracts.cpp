@@ -519,11 +519,12 @@ void DesignPreparation::freezeCallContract(semantic::SVCallExpressionOp call) {
       for (const auto &read : found->second) {
         // An empty list means that the function reads only the sample.
         auto &parts = windows[read.getKey()];
-        for (auto [offset, width] : read.second) {
+        for (auto [offset, width, toBits] : read.second) {
           if (width == UINT64_MAX)
             readWhole.insert(read.getKey());
+          int64_t bits = static_cast<int64_t>(width);
           llvm::append_values(parts, static_cast<int64_t>(offset),
-                              static_cast<int64_t>(width));
+                              toBits ? -bits : bits);
         }
       }
   SmallVector<NamedAttribute> readWindows;

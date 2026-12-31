@@ -2531,7 +2531,7 @@ void UnitLowering::addInterfaceWatch(Value member, const InterfaceRead &read,
 }
 
 FailureOr<std::pair<Value, Value>>
-UnitLowering::observeArgument(Value reference, Location location) {
+UnitLowering::observeArgument(Value reference, Location location, bool toBits) {
   // The actual may be an element of a queue, or a property: what holds it then
   // reports each change of any other part as well. Only a change of the value
   // that the argument names is an event (IEEE 1800-2023 9.4.2, 13.5.2).
@@ -2544,7 +2544,14 @@ UnitLowering::observeArgument(Value reference, Location location) {
       return sim::SimClassIdOp::create(unit.builder, location,
                                        unit.builder.getI64Type(), value)
           .getResult();
-    return isa<FloatType>(type) ? value : unit.toPackedScalar(value, location);
+    if (isa<FloatType>(type))
+      return value;
+    auto packed = unit.toPackedScalar(value, location);
+    if (failed(packed) || !toBits || isa<IntegerType>(packed->getType()))
+      return packed;
+    auto bits = unit.builder.getIntegerType(*sim::getPackedWidth(type));
+    return sim::SimLogicToBitsOp::create(unit.builder, location, bits, *packed)
+        .getResult();
   };
   bool scalar =
       isa<FloatType, sim::ClassHandleType>(type) || sim::getPackedWidth(type);
