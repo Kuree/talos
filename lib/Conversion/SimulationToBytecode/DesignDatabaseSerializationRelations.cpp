@@ -2171,6 +2171,15 @@ LogicalResult DesignDatabaseSerializer::resolveGeneralRelations() {
          relation.getTarget().getKind() ==
              sim::VPIObjectRefKind::DefinitionMember))
       compactExpressionGroups.insert(relation.getSource());
+  // The uses of a definition member that an expression root records, as pairs
+  // of the using object and the member.
+  DenseSet<std::pair<Attribute, Attribute>> exactUses;
+  for (auto forward : generalRelationDeclarations)
+    if (forward.getTarget().getKind() ==
+            sim::VPIObjectRefKind::DefinitionMember &&
+        (forward.getMode() == sim::VPIRelationMode::Handle ||
+         isCaseLabel(forward) || isOrderedArgument(forward)))
+      exactUses.insert({expressionUseSource(forward), forward.getTarget()});
   for (sim::SimVPIRelationDeclOp relation : generalRelationDeclarations) {
     if (serializedNetInventory.contains(relation))
       continue;
@@ -2181,12 +2190,7 @@ LogicalResult DesignDatabaseSerializer::resolveGeneralRelations() {
       bool exactUse =
           relation.getSelector() == uint32_t(VPIRelationKind::UseRel) &&
           relation.getMode() == sim::VPIRelationMode::Iterate &&
-          llvm::any_of(generalRelationDeclarations, [&](auto forward) {
-            return expressionUseSource(forward) == relation.getTarget() &&
-                   forward.getTarget() == relation.getSource() &&
-                   (forward.getMode() == sim::VPIRelationMode::Handle ||
-                    isCaseLabel(forward) || isOrderedArgument(forward));
-          });
+          exactUses.contains({relation.getTarget(), relation.getSource()});
       if (!exactUse) {
         relation.emitOpError("contextual declaration relation requires an "
                              "exact expression root");

@@ -16,6 +16,7 @@
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/ADT/Twine.h"
 
 #include <limits>
@@ -88,10 +89,13 @@ materializeGeneratedNBAAccumulators(ModuleOp module,
   if (llvm::any_of(plan.generatedAccumulators,
                    [](const std::string &name) { return !name.empty(); }))
     materializeEvalStepFourStateGlobals(module, words);
+  llvm::StringSet<> globals;
+  for (auto global : module.getOps<LLVM::GlobalOp>())
+    globals.insert(global.getSymName());
   for (StringRef name : plan.generatedAccumulators) {
     if (name.empty())
       continue;
-    if (module.lookupSymbol<LLVM::GlobalOp>(name))
+    if (!globals.insert(name).second)
       return module.emitError("generated NBA accumulator symbol is duplicated");
     builder.setInsertionPointToStart(module.getBody());
     // The hot scalar value/unknown pair occupies the first 64 bytes. Keep

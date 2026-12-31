@@ -336,14 +336,18 @@ static bool hasPrivateReadyStores(ModuleOp module, const Bodies &bodies,
       if (setters.insert(user).second)
         pending.push_back(user);
   // Only the coordinator calls the wrapper of a body.
+  llvm::StringSet<> wrappers;
   for (const NativeDirectFragment &direct : directFragments)
     for (StringRef name :
          {StringRef(direct.wrapper), StringRef(direct.twoStateWrapper)})
-      if (Operation *wrapper =
-              name.empty() ? nullptr : module.lookupSymbol(name)) {
-        closure.insert(wrapper);
-        setters.insert(name);
-      }
+      if (!name.empty())
+        wrappers.insert(name);
+  for (Operation &op : *module.getBody())
+    if (auto symbol = dyn_cast<SymbolOpInterface>(op);
+        symbol && wrappers.contains(symbol.getName())) {
+      closure.insert(&op);
+      setters.insert(symbol.getName());
+    }
   bool used = false;
   module.walk<WalkOrder::PreOrder>([&](Operation *op) {
     if (closure.contains(op))
