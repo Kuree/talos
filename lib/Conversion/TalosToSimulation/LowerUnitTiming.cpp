@@ -2872,7 +2872,8 @@ static bool readsOnlyWatched(const llvm::SmallSetVector<Block *, 8> &blocks,
     if (auto load = dyn_cast<sim::SimManagedLoadOp>(operation))
       return !watchesObject(load.getReference(), sim::ManagedWatchKind::Field);
     if (isa<sim::SimContainerSizeOp, sim::SimContainerReadOp,
-            sim::SimAssocExistsOp, sim::SimAssocReadOp>(operation))
+            sim::SimAssocExistsOp, sim::SimAssocReadOp, sim::SimAssocTryReadOp>(
+            operation))
       return !watchesObject(operation->getOperand(0),
                             sim::ManagedWatchKind::ContainerSize);
     // The comparison also reads the elements of nested containers.

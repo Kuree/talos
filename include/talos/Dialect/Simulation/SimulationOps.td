@@ -2949,6 +2949,22 @@ def SimAssocReadOp : SimOp<"assoc.read", [
   let hasVerifier = 1;
 }
 
+def SimAssocTryReadOp : SimOp<"assoc.try_read", [
+    MemoryEffects<[MemRead<SimHeapResource>]>
+  ]> {
+  let summary = "read an associative entry or user default with presence flag";
+  let description = [{
+    Reading an entry that does not exist and has no installed default prints a
+    warning (IEEE 1800-2023 7.8.6), unless `quiet` tells that the source does
+    not read the entry, as a write that allocates it (7.8.7). The second
+    result tells whether an existing entry or installed default supplied the
+    value (7.9.11).
+  }];
+  let arguments = (ins SimAssocArrayType:$array, AnyType:$key, UnitAttr:$quiet);
+  let results = (outs AnyType:$value, I1:$present);
+  let hasVerifier = 1;
+}
+
 def SimAssocWriteOp : SimOp<"assoc.write", [
     SimAllocatesManagedStorage,
     MemoryEffects<[MemRead<SimHeapResource>, MemWrite<SimHeapResource>]>

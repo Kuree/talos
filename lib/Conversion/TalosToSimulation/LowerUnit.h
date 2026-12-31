@@ -1706,11 +1706,43 @@ private:
   ::mlir::Value chooseStoredElement(::mlir::Value exists, ::mlir::Value stored,
                                     ::mlir::Value missing,
                                     ::mlir::Location location);
+  /// A choice that chooseStoredContainers made last.
+  struct ContainerChoice {
+    ::mlir::Value merged;
+    ::mlir::Block *origin;
+    ::llvm::SmallVector<::mlir::Block *> blocks;
+    ::mlir::Value stored;
+    std::function<::mlir::Value()> denotesElement;
+    bool testsContainer;
+    ::mlir::Type type;
+    ::llvm::SmallVector<ReadSelect> selects;
+  };
+  /// `denotesElement() ? stored : missing`, where `missing` is the part
+  /// `selects` read of an element of `type` with containers that have declared
+  /// defaults. Makes it only where the element does not exist. With
+  /// `testsContainer`, a container in `stored` proves that the element exists,
+  /// so that a read of one tests nothing more.
+  ::mlir::Value chooseStoredContainers(
+      ::mlir::Value stored, std::function<::mlir::Value()> denotesElement,
+      bool testsContainer, ::mlir::Type type,
+      ::llvm::ArrayRef<ReadSelect> selects, ::mlir::Location location);
+  /// Removes the code of the choice that made `merged`, when nothing follows
+  /// it yet, so that a part of the element is read and chosen alone.
+  std::optional<ContainerChoice> takeBackContainerChoice(::mlir::Value merged);
+  /// Reads the member `select` of the element of such a choice.
+  ::mlir::Value readChosenMember(ContainerChoice &choice,
+                                 const ReadSelect &select,
+                                 ::mlir::Location location);
   /// The choice, when chooseStoredElement made `value`.
   ::mlir::arith::SelectOp getStoredElementChoice(::mlir::Value value) const;
   /// The element read from storage, when chooseStoredElement made `value`. An
   /// element that does not exist holds nothing to watch.
   ::mlir::Value getStoredElement(::mlir::Value value) const;
+  /// The part `selects` read of an array element of `type` that does not exist.
+  /// Makes no other part of the element.
+  ::mlir::Value createMissingPart(::mlir::Type type,
+                                  ::llvm::ArrayRef<ReadSelect> selects,
+                                  ::mlir::Location location);
   /// The part `select` reads of `missing`, the value of an array element that
   /// does not exist.
   ::mlir::Value readMissingPart(::mlir::Value missing, const ReadSelect &select,
@@ -1727,6 +1759,8 @@ private:
                                      ::mlir::Value index,
                                      ::mlir::Type elementType,
                                      ::mlir::Location location);
+  /// Records that `container` was read or made where `source` was read.
+  void recordContainerSource(::mlir::Value container, ::mlir::Value source);
   /// Stores the empty container made for a variable that holds none, so that
   /// a reference to one of its elements has an owner.
   ::mlir::LogicalResult publishContainer(::mlir::Value reference,
@@ -2158,7 +2192,8 @@ private:
   /// rebuild its mutation watch at the stable wait point instead of retaining
   /// a branch-local merge argument.
   ::llvm::DenseMap<::mlir::Value, ::mlir::Value> materializedContainerSources;
-  ::llvm::DenseSet<::mlir::Value> storedElementChoices;
+  ::llvm::DenseMap<::mlir::Value, ::mlir::Value> storedElements;
+  std::optional<ContainerChoice> containerChoice;
   ::llvm::SetVector<::mlir::Value> *observedDependencies = nullptr;
   /// What the process being lowered reads for its implicit sensitivity.
   ::llvm::SetVector<::mlir::Value> *implicitProcessDependencySet = nullptr;

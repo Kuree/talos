@@ -1496,25 +1496,32 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     std::memset(frame.data + output.offset, 0, output.size);
     auto read = [&](void *value, uint64_t size, void *unknown) {
       uint64_t unknownSize = unknown ? size : 0;
-      if (signature.flags == 1) {
+      if (site.outputCount == 1 && signature.flags == 1) {
         uint32_t present;
         return talos_rt_v1_assoc_read_quiet(array, &key, value, size, unknown,
                                             unknownSize, &present);
       }
       // Older images interned the location alone. Its constant offset
       // identifies the site when no source number precedes the string.
-      uint32_t site = signature.flags;
+      uint32_t number = signature.flags;
       const char *location = "<unknown>:0:0";
       if (signature.flags >= 2) {
         auto *record = image.data + image.constants + (signature.flags - 2);
         if (!record[0]) {
-          site = read32(record + 1);
+          number = read32(record + 1);
           record += 5;
         }
         location = reinterpret_cast<const char *>(record);
       }
+      if (site.outputCount == 2) {
+        uint32_t present = 0;
+        talos_rt_status status = talos_rt_v1_assoc_try_read(
+            array, &key, value, size, unknown, unknownSize, &present,
+            signature.flags == 1 ? nullptr : location, number);
+        return status == TALOS_RT_OK ? sentinel(1, present) : status;
+      }
       return talos_rt_v1_assoc_read_at(array, &key, value, size, unknown,
-                                       unknownSize, location, site);
+                                       unknownSize, location, number);
     };
     if (output.kind == TALOS_RT_DBREG_HANDLE) {
       uint64_t event = UINT64_MAX;

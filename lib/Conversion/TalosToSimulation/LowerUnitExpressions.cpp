@@ -7015,8 +7015,7 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
         setCurrent(existing);
         cf::BranchOp::create(builder, location, ready, ValueRange{container});
         setCurrent(ready);
-        materializedContainerSources.try_emplace(ready->getArgument(0),
-                                                 container);
+        recordContainerSource(ready->getArgument(0), container);
         container = ready->getArgument(0);
         if (!lvalue && isa<sim::ArgumentRefType>((*input).getType()))
           recordSensitivity(*input);
@@ -7034,23 +7033,30 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
       }
       container = *materialized;
       recordContainerSizeRead(container, location);
-      auto read = sim::SimAssocReadOp::create(builder, location, *resultType,
-                                              container, *convertedKey,
-                                              /*quiet=*/readsSpeculatively);
-      if (auto site = sim::get<sim::metadata::AssocReadSite>(op))
+      auto site = sim::get<sim::metadata::AssocReadSite>(op);
+      if (!holdsContainerDefault(*resultType)) {
+        auto read = sim::SimAssocReadOp::create(builder, location, *resultType,
+                                                container, *convertedKey,
+                                                /*quiet=*/readsSpeculatively);
+        if (site)
+          sim::set<sim::metadata::AssocReadSite>(read, site);
+        return read.getResult();
+      }
+      // IEEE 1800-2023 7.8.6, 7.9.11: try_read yields the entry or explicit
+      // user default (suppressing X/Z key warnings when a default is set) and
+      // reports whether one supplied the value. Construct fresh container
+      // defaults only on a miss.
+      auto read = sim::SimAssocTryReadOp::create(
+          builder, location, *resultType, builder.getI1Type(), container,
+          *convertedKey, /*quiet=*/readsSpeculatively);
+      if (site)
         sim::set<sim::metadata::AssocReadSite>(read, site);
-      Value value = read.getResult();
-      if (!holdsContainerDefault(*resultType))
-        return value;
-      // Keep the read for its missing-key warning (7.8.6). An explicit
-      // associative default takes precedence over the element type's.
-      Value exists = sim::SimAssocExistsOp::create(
-          builder, location, builder.getI1Type(), container, *convertedKey);
-      Value fallback = sim::SimAssocHasDefaultOp::create(
-          builder, location, builder.getI1Type(), container);
-      Value present = arith::OrIOp::create(builder, location, exists, fallback);
-      Value missing = createMissingElement(builder, location, *resultType);
-      return chooseStoredElement(present, value, missing, location);
+      Value value = chooseStoredContainers(
+          read.getValue(), [present = read.getPresent()]() { return present; },
+          /*testsContainer=*/false, *resultType, {}, location);
+      if (!value)
+        return failure();
+      return value;
     }
   }
 
@@ -7097,7 +7103,7 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
       cf::BranchOp::create(builder, location, ready, ValueRange{container});
       setCurrent(ready);
       Value owner = ready->getArgument(0);
-      materializedContainerSources.try_emplace(owner, container);
+      recordContainerSource(owner, container);
       Type pathType =
           sim::ReferencePathType::get(function.getContext(), *resultType);
       if (!lvalue && isa<sim::ArgumentRefType>((*input).getType()))

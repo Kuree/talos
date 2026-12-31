@@ -50,8 +50,9 @@ bool isContainer(Type type) {
 bool readsStoredContainer(Operation *operation) {
   return isa<sim::SimManagedLoadOp, sim::SimRefLoadOp,
              sim::SimArgumentRefLoadOp, sim::SimContainerReadOp,
-             sim::SimAssocReadOp, sim::SimAggregateExtractOp,
-             sim::SimArrayDynExtractOp, sim::SimUnionExtractOp>(operation);
+             sim::SimAssocReadOp, sim::SimAssocTryReadOp,
+             sim::SimAggregateExtractOp, sim::SimArrayDynExtractOp,
+             sim::SimUnionExtractOp>(operation);
 }
 
 class TalosSimReportCalleeReadsPass final

@@ -2158,6 +2158,15 @@ LogicalResult SimAssocReadOp::verify() {
   return success();
 }
 
+LogicalResult SimAssocTryReadOp::verify() {
+  AssocArrayType array = getArray().getType();
+  if (failed(verifyAssocLookupKey(getOperation(), array, getKey().getType())))
+    return failure();
+  if (getValue().getType() != array.getElementType())
+    return emitOpError("result type must match the associative element");
+  return success();
+}
+
 LogicalResult SimAssocWriteOp::verify() {
   AssocArrayType array = getArray().getType();
   if (failed(verifyAssocLookupKey(getOperation(), array, getKey().getType())))

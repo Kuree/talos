@@ -1016,6 +1016,12 @@ Value UnitLowering::copyInitialValue(Value value, Location location) {
   return cloneSequentialValue(value, location);
 }
 
+void UnitLowering::recordContainerSource(Value container, Value source) {
+  if (Value earlier = materializedContainerSources.lookup(source))
+    source = earlier;
+  materializedContainerSources.try_emplace(container, source);
+}
+
 FailureOr<Value> UnitLowering::ensureSequentialContainer(Value value,
                                                          Location location) {
   Type type = value.getType();
@@ -1056,7 +1062,7 @@ FailureOr<Value> UnitLowering::ensureSequentialContainer(Value value,
   cf::BranchOp::create(builder, location, resume, ValueRange{allocated});
   setCurrent(resume);
   Value result = resume->getArgument(0);
-  materializedContainerSources.try_emplace(result, value);
+  recordContainerSource(result, value);
   return result;
 }
 
@@ -1155,7 +1161,7 @@ FailureOr<Value> UnitLowering::ensureAssocArray(Value value,
   cf::BranchOp::create(builder, location, resume, ValueRange{*allocated});
   setCurrent(resume);
   Value result = resume->getArgument(0);
-  materializedContainerSources.try_emplace(result, value);
+  recordContainerSource(result, value);
   return result;
 }
 
@@ -1226,19 +1232,109 @@ Value UnitLowering::chooseStoredElement(Value exists, Value stored,
                                         Value missing, Location location) {
   Value choice =
       arith::SelectOp::create(builder, location, exists, stored, missing);
-  storedElementChoices.insert(choice);
+  storedElements.try_emplace(choice, stored);
+  return choice;
+}
+
+/// A container that `value` holds where it was read from an existing element,
+/// unless that element was given an empty one.
+static Value getDefaultedContainer(OpBuilder &builder, Location location,
+                                   Value value) {
+  Type type = value.getType();
+  while (sim::isAggregateType(type)) {
+    unsigned ordinal = 0;
+    if (auto record = dyn_cast<sim::UnpackedStructType>(type))
+      ordinal =
+          llvm::find_if(record.getFields(),
+                        [](Attribute attribute) {
+                          auto field = cast<sim::FieldAttr>(attribute);
+                          return field.getInitializer()
+                                     ? sim::containsSequentialContainer(
+                                           field.getType())
+                                     : holdsContainerDefault(field.getType());
+                        }) -
+          record.getFields().begin();
+    type = sim::getAggregateElementType(type, ordinal);
+    value = sim::SimAggregateExtractOp::create(builder, location, type, value,
+                                               ordinal);
+  }
+  return value;
+}
+
+Value UnitLowering::chooseStoredContainers(
+    Value stored, std::function<Value()> denotesElement, bool testsContainer,
+    Type type, ArrayRef<ReadSelect> selects, Location location) {
+  ContainerChoice choice{{},
+                         current,
+                         {},
+                         stored,
+                         std::move(denotesElement),
+                         testsContainer,
+                         type,
+                         SmallVector<ReadSelect>(selects)};
+  Block *checkBlock = testsContainer ? addBlock() : nullptr;
+  Block *missingBlock = addBlock();
+  Block *mergeBlock = addBlock();
+  mergeBlock->addArgument(stored.getType(), location);
+  if (testsContainer) {
+    Value container = getDefaultedContainer(builder, location, stored);
+    Value isNull = sim::SimManagedIsNullOp::create(
+        builder, location, builder.getI1Type(), container);
+    cf::CondBranchOp::create(builder, location, isNull, checkBlock,
+                             ValueRange{}, mergeBlock, ValueRange{stored});
+    setCurrent(checkBlock);
+  }
+  Value exists = choice.denotesElement();
+  // No index test means that the index is always in bounds.
+  if (!exists)
+    exists = arith::ConstantIntOp::create(builder, location, 1, 1);
+  cf::CondBranchOp::create(builder, location, exists, mergeBlock,
+                           ValueRange{stored}, missingBlock, ValueRange{});
+  setCurrent(missingBlock);
+  Value missing = createMissingPart(type, selects, location);
+  if (!missing)
+    return {};
+  cf::BranchOp::create(builder, location, mergeBlock, ValueRange{missing});
+  setCurrent(mergeBlock);
+  Value merged = choice.merged = mergeBlock->getArgument(0);
+  for (Block &block :
+       llvm::make_range((checkBlock ? checkBlock : missingBlock)->getIterator(),
+                        function.getBody().end()))
+    choice.blocks.push_back(&block);
+  storedElements.try_emplace(merged, stored);
+  containerChoice = std::move(choice);
+  return merged;
+}
+
+std::optional<UnitLowering::ContainerChoice>
+UnitLowering::takeBackContainerChoice(Value merged) {
+  if (!containerChoice || containerChoice->merged != merged ||
+      !merged.use_empty())
+    return std::nullopt;
+  Block *merge = cast<BlockArgument>(merged).getOwner();
+  if (current != merge || !merge->empty() ||
+      containerChoice->blocks.back() != &function.getBody().back())
+    return std::nullopt;
+  ContainerChoice choice = std::move(*containerChoice);
+  containerChoice.reset();
+  storedElements.erase(merged);
+  choice.origin->back().erase();
+  for (Block *block : choice.blocks)
+    block->dropAllReferences();
+  for (Block *block : choice.blocks)
+    block->erase();
+  setCurrent(choice.origin);
   return choice;
 }
 
 arith::SelectOp UnitLowering::getStoredElementChoice(Value value) const {
-  return storedElementChoices.contains(value)
-             ? value.getDefiningOp<arith::SelectOp>()
-             : arith::SelectOp{};
+  return storedElements.contains(value) ? value.getDefiningOp<arith::SelectOp>()
+                                        : arith::SelectOp{};
 }
 
 Value UnitLowering::getStoredElement(Value value) const {
-  while (arith::SelectOp choice = getStoredElementChoice(value))
-    value = choice.getTrueValue();
+  while (Value stored = storedElements.lookup(value))
+    value = stored;
   return value;
 }
 
@@ -1326,15 +1422,64 @@ Value UnitLowering::readElementOrDefault(Value reference, Value loaded,
     if (!inner.empty() &&
         !hasExplicitMemberDefault(element.result, inner.front().ordinal))
       continue;
-    Value missing = createMissingElement(builder, location, element.result);
-    for (const ReadSelect &select : inner)
-      missing = readMissingPart(missing, select, location);
+    // Other parts of an element with containers need none of them.
+    if (holdsContainerDefault(element.result) &&
+        sim::containsSequentialContainer(loaded.getType())) {
+      loaded = chooseStoredContainers(
+          loaded,
+          [this, element, location]() {
+            return arrayIndexDenotesStorage(element.index, element.input,
+                                            location);
+          },
+          /*testsContainer=*/true, element.result, inner, location);
+      if (!loaded)
+        return {};
+      continue;
+    }
     Value exists =
         arrayIndexDenotesStorage(element.index, element.input, location);
-    if (exists)
-      loaded = chooseStoredElement(exists, loaded, missing, location);
+    if (!exists)
+      continue;
+    Value missing = createMissingPart(element.result, inner, location);
+    if (!missing)
+      return {};
+    loaded = chooseStoredElement(exists, loaded, missing, location);
   }
   return loaded;
+}
+
+Value UnitLowering::createMissingPart(Type type, ArrayRef<ReadSelect> selects,
+                                      Location location) {
+  Value missing;
+  while (!missing && !selects.empty() &&
+         !isa<sim::UnpackedUnionType>(selects.front().input)) {
+    const ReadSelect &select = selects.front();
+    auto record = dyn_cast<sim::UnpackedStructType>(select.input);
+    auto initializer =
+        record ? dyn_cast_or_null<sim::FrozenConstantAttr>(
+                     cast<sim::FieldAttr>(record.getFields()[select.ordinal])
+                         .getInitializer())
+               : sim::FrozenConstantAttr{};
+    if (initializer) {
+      FailureOr<Value> value =
+          sim::materializeFrozenConstant(builder, location, initializer);
+      if (failed(value)) {
+        emitError(location) << "cannot create default for a member";
+        return {};
+      }
+      missing = *value;
+    }
+    type = select.result;
+    selects = selects.drop_front();
+  }
+  if (!missing)
+    missing = createMissingElement(builder, location, type);
+  for (const ReadSelect &select : selects) {
+    if (!missing)
+      break;
+    missing = readMissingPart(missing, select, location);
+  }
+  return missing;
 }
 
 Value UnitLowering::readMissingPart(Value missing, const ReadSelect &select,
@@ -1357,8 +1502,32 @@ Value UnitLowering::readMissingPart(Value missing, const ReadSelect &select,
                                             missing, select.ordinal);
 }
 
+Value UnitLowering::readChosenMember(ContainerChoice &choice,
+                                     const ReadSelect &select,
+                                     Location location) {
+  Value stored = sim::SimAggregateExtractOp::create(
+      builder, location, select.result, choice.stored, select.ordinal);
+  if (!hasExplicitMemberDefault(select.input, select.ordinal))
+    return stored;
+  choice.selects.push_back(select);
+  if (sim::containsSequentialContainer(select.result))
+    return chooseStoredContainers(stored, std::move(choice.denotesElement),
+                                  choice.testsContainer, choice.type,
+                                  choice.selects, location);
+  Value exists = choice.denotesElement();
+  if (!exists)
+    return stored;
+  Value missing = createMissingPart(choice.type, choice.selects, location);
+  return missing ? chooseStoredElement(exists, stored, missing, location)
+                 : Value{};
+}
+
 Value UnitLowering::readMember(Value aggregate, unsigned ordinal,
                                Type memberType, Location location) {
+  // Taking the choice back deletes `aggregate`.
+  ReadSelect member{Value{}, ordinal, aggregate.getType(), memberType};
+  if (auto choice = takeBackContainerChoice(aggregate))
+    return readChosenMember(*choice, member, location);
   arith::SelectOp choice = getStoredElementChoice(aggregate);
   if (!choice)
     return sim::SimAggregateExtractOp::create(builder, location, memberType,
@@ -1397,11 +1566,19 @@ Value UnitLowering::readArrayElement(Value array, Value index, Type elementType,
                                                     elementType, array, index);
   if (!analysis::hasExplicitDefault(elementType))
     return element;
+  if (holdsContainerDefault(elementType))
+    return chooseStoredContainers(
+        element,
+        [this, index, type = array.getType(), location]() {
+          return arrayIndexDenotesStorage(index, type, location);
+        },
+        /*testsContainer=*/true, elementType, {}, location);
   Value exists = arrayIndexDenotesStorage(index, array.getType(), location);
   if (!exists)
     return element;
-  Value missing = createMissingElement(builder, location, elementType);
-  return chooseStoredElement(exists, element, missing, location);
+  return chooseStoredElement(
+      exists, element, createMissingElement(builder, location, elementType),
+      location);
 }
 
 Value UnitLowering::readContainerElement(Value container, Value index,
@@ -1410,12 +1587,20 @@ Value UnitLowering::readContainerElement(Value container, Value index,
       builder, location, elementType, container, index);
   if (!analysis::hasExplicitDefault(elementType))
     return element;
-  Value size = sim::SimContainerSizeOp::create(builder, location,
-                                               builder.getI64Type(), container);
-  Value exists = arith::CmpIOp::create(builder, location,
-                                       arith::CmpIPredicate::ult, index, size);
-  Value missing = createMissingElement(builder, location, elementType);
-  return chooseStoredElement(exists, element, missing, location);
+  auto denotesElement = [this, container, index, location]() -> Value {
+    Value size = sim::SimContainerSizeOp::create(
+        builder, location, builder.getI64Type(), container);
+    return arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ult,
+                                 index, size);
+  };
+  if (holdsContainerDefault(elementType))
+    return chooseStoredContainers(element, denotesElement,
+                                  /*testsContainer=*/true, elementType, {},
+                                  location);
+  Value exists = denotesElement();
+  return chooseStoredElement(
+      exists, element, createMissingElement(builder, location, elementType),
+      location);
 }
 
 FailureOr<Value> UnitLowering::loadReference(Value reference,
@@ -1949,28 +2134,31 @@ FailureOr<Value> UnitLowering::makeManagedInput(Value value) {
   Operation *source = value.getDefiningOp();
   if (!selectsElementsAgain || !source)
     return failure();
-  if (auto read = dyn_cast<sim::SimAssocReadOp>(source)) {
+  if (isa<sim::SimAssocReadOp, sim::SimAssocTryReadOp>(source)) {
     // The array may be null at the wait, where it has no entry to read.
-    FailureOr<Value> array = rematerializeManagedInput(read.getArray());
-    FailureOr<Value> key = succeeded(array)
-                               ? rematerializeManagedInput(read.getKey())
-                               : FailureOr<Value>(failure());
+    FailureOr<Value> array = rematerializeManagedInput(source->getOperand(0));
+    FailureOr<Value> key =
+        succeeded(array) ? rematerializeManagedInput(source->getOperand(1))
+                         : FailureOr<Value>(failure());
     if (failed(key))
       return failure();
     // A key with x or z bits reads the default (7.8.6). The statement warns.
-    Location location = read.getLoc();
-    Type type = read.getResult().getType();
+    Location location = source->getLoc();
+    Type type = source->getResult(0).getType();
     Block *ready = nullptr;
     if (isa<sim::LogicType>(key->getType())) {
-      Value missing = createDefaultValue(builder, location, type);
-      if (!missing)
-        return failure();
       Block *known = addBlock();
+      Block *unknown = addBlock();
       ready = addBlock();
       ready->addArgument(type, location);
       cf::CondBranchOp::create(builder, location,
                                splitKnownBits(*key, location).second, known,
-                               ValueRange{}, ready, ValueRange{missing});
+                               ValueRange{}, unknown, ValueRange{});
+      setCurrent(unknown);
+      Value missing = createDefaultValue(builder, location, type);
+      if (!missing)
+        return failure();
+      cf::BranchOp::create(builder, location, ready, ValueRange{missing});
       setCurrent(known);
     }
     FailureOr<Value> entry = loadAssocEntry(*array, *key, type, location);
@@ -2107,15 +2295,16 @@ UnitLowering::countSelectableValues(Value selected,
         total += values;
       }
     } else if (!source || source->getNumRegions() ||
-               source->getNumResults() != 1 ||
+               (source->getNumResults() != 1 &&
+                !isa<sim::SimAssocTryReadOp>(source)) ||
                (isa<sim::SimRefLoadOp>(source) &&
                 locals.contains(source->getOperand(0))) ||
                !(isMemoryEffectFree(source) ||
                  isa<sim::SimRefLoadOp, sim::SimManagedLoadOp,
                      sim::SimNetReadOp, sim::SimArgumentRefLoadOp,
                      sim::SimContainerReadOp, sim::SimContainerSizeOp,
-                     sim::SimAssocReadOp, sim::SimStringLiteralOp,
-                     sim::SimClassCastOp>(source))) {
+                     sim::SimAssocReadOp, sim::SimAssocTryReadOp,
+                     sim::SimStringLiteralOp, sim::SimClassCastOp>(source))) {
       return 0;
     } else {
       for (Value operand : source->getOperands()) {
@@ -2375,7 +2564,7 @@ bool UnitLowering::selectsSameObject(Value watched, Block *header,
                             llvm::IsaPred<sim::ManagedRefType>);
       });
     } else if (isa<sim::SimContainerReadOp, sim::SimContainerSizeOp,
-                   sim::SimAssocReadOp>(operation)) {
+                   sim::SimAssocReadOp, sim::SimAssocTryReadOp>(operation)) {
       // A wait after the body does not follow the elements that are written. A
       // call gets a copy of a container that it is passed, and making a copy
       // or finding a key writes none that exists. Only a container of the same
@@ -2757,8 +2946,9 @@ Value UnitLowering::getHoldingReference(Value container) {
     Operation *source = container.getDefiningOp();
     if (!isa_and_nonnull<sim::SimAggregateExtractOp, sim::SimArrayDynExtractOp,
                          sim::SimContainerReadOp, sim::SimAssocReadOp,
-                         sim::SimRefLoadOp, sim::SimRefSubelementOp,
-                         sim::SimRefArrayElementOp>(source))
+                         sim::SimAssocTryReadOp, sim::SimRefLoadOp,
+                         sim::SimRefSubelementOp, sim::SimRefArrayElementOp>(
+            source))
       return container;
     container = source->getOperand(0);
   }

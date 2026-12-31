@@ -5,6 +5,7 @@
 
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/Location.h"
+#include "talos/Dialect/Simulation/SimulationOps.h"
 #include "llvm/ADT/Twine.h"
 #include <string>
 
@@ -21,6 +22,13 @@ inline std::string getAssocReadSite(mlir::Location location) {
                             : "<unknown>:0:0";
   site.push_back('\0');
   return site;
+}
+
+/// Whether an associative array read prints no warning for a missing entry.
+inline bool isQuietAssocRead(mlir::Operation *read) {
+  if (auto lookup = mlir::dyn_cast<sim::SimAssocTryReadOp>(read))
+    return lookup.getQuiet();
+  return mlir::cast<sim::SimAssocReadOp>(read).getQuiet();
 }
 
 } // namespace talos

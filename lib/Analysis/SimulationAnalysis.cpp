@@ -1,6 +1,7 @@
 //===- SimulationAnalysis.cpp - Shared simulation optimization facts -----===//
 
 #include "talos/Analysis/SimulationAnalysis.h"
+#include "mlir/IR/AttrTypeSubElements.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleMetadata.h"
@@ -27,14 +28,18 @@ std::optional<unsigned> getSimulationStorageBitWidth(Type type) {
 }
 
 bool containsFourStateLogic(Type type) {
-  return type
-      .walk<WalkOrder::PreOrder>([](Type nested) {
-        if (sim::isManagedHandleType(nested))
-          return WalkResult::skip();
-        return isa<sim::LogicType>(nested) ? WalkResult::interrupt()
-                                           : WalkResult::advance();
-      })
-      .wasInterrupted();
+  AttrTypeWalker walker;
+  // A member's declared default belongs to its initializer, not to the
+  // storage representation of its type (such as a 4-state key inside a map
+  // default).
+  walker.addWalk([](sim::FrozenConstantAttr) { return WalkResult::skip(); });
+  walker.addWalk([](Type nested) {
+    if (sim::isManagedHandleType(nested))
+      return WalkResult::skip();
+    return isa<sim::LogicType>(nested) ? WalkResult::interrupt()
+                                       : WalkResult::advance();
+  });
+  return walker.walk<WalkOrder::PreOrder>(type).wasInterrupted();
 }
 
 uint64_t getSimulationOperationCost(Operation &operation) {

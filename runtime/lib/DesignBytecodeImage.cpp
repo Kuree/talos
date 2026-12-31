@@ -1612,8 +1612,10 @@ bool validIntrinsic(const Image &image, const Function &function,
                        image.constantSize - offset))
         return false;
     }
-    return site.inputCount == 2 && site.outputCount == 1 && managed(input(0)) &&
-           assocKey(input(1)) && managedValue(output(0));
+    return site.inputCount == 2 &&
+           (site.outputCount == 1 ||
+            (site.outputCount == 2 && twoStateBits(output(1), 1))) &&
+           managed(input(0)) && assocKey(input(1)) && managedValue(output(0));
   case TALOS_RT_INTRINSIC_V1_ASSOC_WRITE:
     return signature.flags == 0 && site.inputCount == 3 &&
            site.outputCount == 0 && managed(input(0)) && assocKey(input(1)) &&

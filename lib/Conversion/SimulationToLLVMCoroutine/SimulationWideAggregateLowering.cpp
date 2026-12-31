@@ -536,7 +536,8 @@ void LocalStorageLowering::planWideAggregates(
                    sim::SimAggregateCreateStringsOp>(operation)) {
       if (isa_and_present<sim::SimContainerExportFixedOp,
                           sim::SimContainerReadOp, sim::SimQueuePopOp,
-                          sim::SimAssocReadOp>(operation)) {
+                          sim::SimAssocReadOp, sim::SimAssocTryReadOp>(
+              operation)) {
         // The runtime fills whole bytes.
         if (*nativeStateWidth(value.getType()) % 8 != 0)
           return false;

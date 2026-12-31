@@ -2,6 +2,7 @@
 
 #include "talos/Runtime/Runtime.h"
 
+#include "../lib/PrivateEntries.h"
 #include "../lib/RuntimeInternal.h"
 
 #include "gtest/gtest.h"
@@ -4260,6 +4261,56 @@ TEST_F(ManagedValueTest, NullHandleHasItsOwnStatus) {
             TALOS_RT_INVALID_ARGUMENT);
   EXPECT_EQ(talos_rt_v1_semaphore_try_get(semaphore, -1, &success),
             TALOS_RT_INVALID_ARGUMENT);
+}
+
+// IEEE 1800-2023 7.8.6, 7.9.11: one lookup reads an entry or the array's own
+// default and tells whether either supplied the value. A miss warns once for
+// each place in the source, and never without one.
+TEST_F(ManagedValueTest, AssocTryReadTellsWhatSuppliedTheValue) {
+  talos_rt_object_v1 *array = nullptr;
+  ASSERT_EQ(talos_rt_v1_assoc_create(lane, &wordElement,
+                                     TALOS_RT_ASSOC_KEY_UNSIGNED, 4, &array),
+            TALOS_RT_OK);
+  talos_rt_gc_root_v1 root{};
+  ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &root, &array), TALOS_RT_OK);
+  talos_rt_assoc_key_v1 stored{TALOS_RT_ASSOC_KEY_UNSIGNED, 0, 4, {5}, {0}, 0};
+  talos_rt_assoc_key_v1 missing{TALOS_RT_ASSOC_KEY_UNSIGNED, 0, 4, {6}, {0}, 0};
+  talos_rt_assoc_key_v1 unknown{TALOS_RT_ASSOC_KEY_UNSIGNED, 0, 4, {0}, {2}, 0};
+  uint64_t entry = 42, fallback = 17;
+  ASSERT_EQ(talos_rt_v1_assoc_write(lane, array, &stored, &entry, nullptr),
+            TALOS_RT_OK);
+
+  auto read = [&](const talos_rt_assoc_key_v1 &key, const char *location,
+                  uint32_t number, uint32_t expectedPresent,
+                  uint64_t expectedValue) {
+    uint64_t value = 0;
+    uint32_t present = !expectedPresent;
+    testing::internal::CaptureStderr();
+    EXPECT_EQ(talos_rt_v1_assoc_try_read(array, &key, &value, sizeof(value),
+                                         nullptr, 0, &present, location,
+                                         number),
+              TALOS_RT_OK);
+    EXPECT_EQ(present, expectedPresent);
+    EXPECT_EQ(value, expectedValue);
+    return testing::internal::GetCapturedStderr();
+  };
+  EXPECT_EQ(read(stored, "a.sv:3:7", 1, 1, 42), "");
+  EXPECT_EQ(read(missing, nullptr, 1, 0, 0), "");
+  EXPECT_EQ(read(missing, "a.sv:3:7", 1, 0, 0),
+            "warning: a.sv:3: reading nonexistent associative array entry\n");
+  EXPECT_EQ(read(missing, "a.sv:3:7", 1, 0, 0), "");
+  // Another read can have the same displayed location.
+  EXPECT_EQ(read(missing, "a.sv:3:7", 2, 0, 0),
+            "warning: a.sv:3: reading nonexistent associative array entry\n");
+  EXPECT_EQ(read(unknown, nullptr, 1, 0, 0), "");
+  EXPECT_NE(read(unknown, "a.sv:3:7", 1, 0, 0).find("contains X or Z bits"),
+            std::string::npos);
+
+  ASSERT_EQ(talos_rt_v1_assoc_set_default(lane, array, &fallback, nullptr),
+            TALOS_RT_OK);
+  EXPECT_EQ(read(missing, "a.sv:4:7", 3, 1, 17), "");
+  EXPECT_EQ(read(unknown, "a.sv:4:7", 3, 1, 17), "");
+  EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &root), TALOS_RT_OK);
 }
 
 } // namespace

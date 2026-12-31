@@ -601,27 +601,29 @@ Encoder::encodeContainerOperation(FunctionPlan &plan, Operation *operation) {
     return emitIntrinsicRegisters(plan, kIntrinsicAssocCreate, inputs,
                                   {reg(plan, op.getResult())});
   }
-  if (auto op = dyn_cast<sim::SimAssocReadOp>(operation)) {
+  if (isa<sim::SimAssocReadOp, sim::SimAssocTryReadOp>(operation)) {
     // Flags 0 and 1 mean an older read without a location and a quiet read.
     // A constant offset needs no register or instruction at the read.
     uint32_t flags = 1;
-    if (!op.getQuiet()) {
+    if (!isQuietAssocRead(operation)) {
       // A leading zero distinguishes a numbered read from an older
       // file:line:column string. Synthesized reads have no source number.
-      auto number = sim::get<sim::metadata::AssocReadSite>(op);
+      auto number = sim::get<sim::metadata::AssocReadSite>(operation);
       uint32_t id = number ? number.getValue().getZExtValue()
                            : nextSyntheticRead--;
       std::string site(5, '\0');
       llvm::support::endian::write32le(site.data() + 1, id);
-      site += getAssocReadSite(op.getLoc());
+      site += getAssocReadSite(operation->getLoc());
       uint64_t offset = addRawConstant(llvm::arrayRefFromStringRef(site));
       if (offset > UINT32_MAX - 2)
-        return op.emitOpError(
+        return operation->emitOpError(
             "read location exceeds the bytecode offset limit");
       flags = offset + 2;
     }
+    // A second result asks for the presence of an entry or default.
     return emitIntrinsic(plan, kIntrinsicAssocRead,
-                         {op.getArray(), op.getKey()}, {op.getResult()}, flags);
+                         llvm::to_vector(operation->getOperands()),
+                         SmallVector<Value>(operation->getResults()), flags);
   }
   if (auto op = dyn_cast<sim::SimAssocWriteOp>(operation))
     return emitIntrinsic(plan, kIntrinsicAssocWrite,

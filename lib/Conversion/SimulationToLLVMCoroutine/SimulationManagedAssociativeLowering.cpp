@@ -317,25 +317,31 @@ public:
   }
 };
 
-class AssocReadConversion final
-    : public OpConversionPattern<sim::SimAssocReadOp> {
+/// Lowers a read, and a read that also gives whether the array had the entry
+/// or a default of its own.
+template <typename Op>
+class AssocReadConversion final : public OpConversionPattern<Op> {
 public:
+  using OneToNOpAdaptor = typename OpConversionPattern<Op>::OneToNOpAdaptor;
+
   AssocReadConversion(const TypeConverter &converter, MLIRContext *context,
                       const LocalStorageLowering *locals)
-      : OpConversionPattern(converter, context), locals(locals) {}
+      : OpConversionPattern<Op>(converter, context), locals(locals) {}
   LogicalResult
-  matchAndRewrite(sim::SimAssocReadOp op, OneToNOpAdaptor adaptor,
+  matchAndRewrite(Op op, OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     if (adaptor.getArray().size() != 1 || adaptor.getKey().empty() ||
         adaptor.getKey().size() > 2)
       return failure();
+    constexpr bool returnsPresent = std::is_same_v<Op, sim::SimAssocTryReadOp>;
+    Value result = op->getResult(0);
     SmallVector<Type> types;
     if (failed(
-            getTypeConverter()->convertType(op.getResult().getType(), types)) ||
+            this->getTypeConverter()->convertType(result.getType(), types)) ||
         types.empty() || types.size() > 2)
       return failure();
     SmallVector<Value> storage =
-        allocateReadBuffers(rewriter, locals, op.getResult(), 0);
+        allocateReadBuffers(rewriter, locals, result, 0);
     bool inMemory = !storage.empty();
     for (Type type : inMemory ? ArrayRef<Type>() : ArrayRef(types)) {
       Value zero = zeroNativeValue(rewriter, op.getLoc(), type);
@@ -353,50 +359,63 @@ public:
         storage.size() == 2
             ? storage[1]
             : Value(LLVM::ZeroOp::create(rewriter, op.getLoc(), pointer));
-    Value siteOrPresent;
-    if (op.getQuiet())
-      siteOrPresent =
-          entryAlloca(rewriter, op.getLoc(), rewriter.getI32Type(), 1, 4);
-    else {
+    // The displayed location and the number that warns once (7.8.6). A quiet
+    // read has neither.
+    Value location;
+    uint32_t number = 0;
+    if (!op.getQuiet()) {
       auto name = native::get<native::StringGlobal>(op);
       if (!name)
         return op.emitOpError("has no prepared read location");
-      siteOrPresent = LLVM::AddressOfOp::create(rewriter, op.getLoc(), pointer,
-                                                name.getValue());
+      auto site = sim::get<sim::metadata::AssocReadSite>(op);
+      if (!site)
+        return op.emitOpError("has no prepared read number");
+      location = LLVM::AddressOfOp::create(rewriter, op.getLoc(), pointer,
+                                           name.getValue());
+      number = site.getValue().getZExtValue();
+    } else if (returnsPresent) {
+      location = LLVM::ZeroOp::create(rewriter, op.getLoc(), pointer);
     }
+    Value present;
+    if (returnsPresent || op.getQuiet())
+      present = entryAlloca(rewriter, op.getLoc(), rewriter.getI32Type(), 1, 4);
     Value planeSize =
         llvmConstant(rewriter, op.getLoc(), rewriter.getI64Type(),
-                     (sim::getPackedWidth(op.getResult().getType())
+                     (sim::getPackedWidth(result.getType())
                           .value_or(static_cast<unsigned>(
                               types.front().getIntOrFloatBitWidth())) +
                       7) /
                          8);
-    if (sim::isManagedHandleType(op.getResult().getType()))
+    if (sim::isManagedHandleType(result.getType()))
       planeSize = llvmConstant(rewriter, op.getLoc(), rewriter.getI64Type(),
                                sizeof(talos_rt_managed_word_v1));
     Value unknownSize =
         storage.size() == 2
             ? planeSize
             : llvmConstant(rewriter, op.getLoc(), rewriter.getI64Type(), 0);
-    Value object =
-        managedObjectPointer(rewriter, op.getLoc(), adaptor.getArray().front());
-    SmallVector<Value> args{object,  key,         storage.front(), planeSize,
-                            unknown, unknownSize, siteOrPresent};
-    if (!op.getQuiet()) {
-      auto site = sim::get<sim::metadata::AssocReadSite>(op);
-      if (!site)
-        return op.emitOpError("has no prepared read number");
-      args.push_back(llvmConstant(rewriter, op.getLoc(), rewriter.getI32Type(),
-                                  site.getValue().getZExtValue()));
+    SmallVector<Value> arguments{
+        managedObjectPointer(rewriter, op.getLoc(), adaptor.getArray().front()),
+        key,
+        storage.front(),
+        planeSize,
+        unknown,
+        unknownSize};
+    auto entry = NativeRuntimeEntry::AssocTryRead;
+    if constexpr (!returnsPresent)
+      entry = op.getQuiet() ? NativeRuntimeEntry::AssocReadQuiet
+                            : NativeRuntimeEntry::AssocReadAt;
+    if (present)
+      arguments.push_back(present);
+    if (location) {
+      arguments.push_back(location);
+      arguments.push_back(
+          llvmConstant(rewriter, op.getLoc(), rewriter.getI32Type(), number));
     }
-    Value status = LLVM::CallOp::create(
-                       rewriter, op.getLoc(), TypeRange{rewriter.getI32Type()},
-                       getNativeRuntimeCallee(
-                           rewriter.getContext(),
-                           op.getQuiet() ? NativeRuntimeEntry::AssocReadQuiet
-                                         : NativeRuntimeEntry::AssocReadAt),
-                       args)
-                       .getResult();
+    Value status =
+        LLVM::CallOp::create(
+            rewriter, op.getLoc(), TypeRange{rewriter.getI32Type()},
+            getNativeRuntimeCallee(rewriter.getContext(), entry), arguments)
+            .getResult();
     auto [context, lane] = managedContextAndLane(rewriter, op.getLoc());
     (void)lane;
     reportManagedStatus(rewriter, op.getLoc(), context, status);
@@ -409,6 +428,13 @@ public:
             LLVM::LoadOp::create(rewriter, op.getLoc(), type, slot, 8));
     SmallVector<SmallVector<Value>> replacements;
     replacements.push_back(std::move(values));
+    if constexpr (returnsPresent) {
+      Value loaded = LLVM::LoadOp::create(rewriter, op.getLoc(),
+                                          rewriter.getI32Type(), present, 4);
+      Value exists = arith::TruncIOp::create(rewriter, op.getLoc(),
+                                             rewriter.getI1Type(), loaded);
+      replacements.push_back({exists});
+    }
     rewriter.replaceOpWithMultiple(op, std::move(replacements));
     return success();
   }
@@ -689,7 +715,9 @@ void populateManagedAssociativeToLLVMConversionPatterns(
     RewritePatternSet &patterns, TypeConverter &converter,
     const LocalStorageLowering *locals) {
   MLIRContext *context = patterns.getContext();
-  patterns.add<AssocReadConversion>(converter, context, locals);
+  patterns.add<AssocReadConversion<sim::SimAssocReadOp>,
+               AssocReadConversion<sim::SimAssocTryReadOp>>(converter, context,
+                                                            locals);
   patterns.add<ArrayUniqueKeyConversion, AssocCreateConversion,
                AssocWriteConversion, AssocDefaultConversion,
                AssocExistsConversion, AssocHasDefaultConversion,

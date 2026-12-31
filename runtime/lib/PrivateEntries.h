@@ -43,6 +43,17 @@ talos_rt_status talos_rt_v1_assoc_read_at(talos_rt_object_v1 *array,
                                           uint64_t unknown_size,
                                           const char *location, uint32_t site);
 
+// Reads an entry or the array's own default and tells whether it had either
+// (IEEE 1800-2023 7.9.11). The number warns once and the location is displayed
+// (7.8.6). A null location makes the read quiet.
+talos_rt_status talos_rt_v1_assoc_try_read(talos_rt_object_v1 *array,
+                                           const talos_rt_assoc_key_v1 *key,
+                                           void *out_value, uint64_t value_size,
+                                           void *out_unknown,
+                                           uint64_t unknown_size,
+                                           uint32_t *out_present,
+                                           const char *location, uint32_t site);
+
 talos_rt_status talos_rt_v1_array_unique_key(
     talos_rt_gc_lane_v1 *lane, const uint8_t *value, const uint8_t *unknown,
     uint64_t value_size, const uint8_t *plan, uint64_t plan_size,

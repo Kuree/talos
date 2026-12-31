@@ -1404,12 +1404,12 @@ LogicalResult lowerPackedSimulationOperations(
                          encodeUnsignedPlan(*plan));
       }
     }
-    if (auto read = dyn_cast<sim::SimAssocReadOp>(operation);
-        read && !read.getQuiet()) {
-      if (!sim::has<sim::metadata::AssocReadSite>(read))
+    if (isa<sim::SimAssocReadOp, sim::SimAssocTryReadOp>(operation) &&
+        !isQuietAssocRead(operation)) {
+      if (!sim::has<sim::metadata::AssocReadSite>(operation))
         sim::set<sim::metadata::AssocReadSite>(
-            read, Builder(context).getI32IntegerAttr(nextSyntheticRead--));
-      std::string site = getAssocReadSite(read.getLoc());
+            operation, Builder(context).getI32IntegerAttr(nextSyntheticRead--));
+      std::string site = getAssocReadSite(operation->getLoc());
       auto [entry, inserted] = assocReadSites.try_emplace(site);
       if (inserted)
         entry->second =
@@ -1859,10 +1859,10 @@ LogicalResult lowerPackedSimulationOperations(
         sim::SimContainerDeleteOp, sim::SimQueueDeleteOp, sim::SimQueueInsertOp,
         sim::SimContainerReadOp, sim::SimQueuePopOp, sim::SimQueuePushBackOp,
         sim::SimContainerWriteOp, sim::SimArrayUniqueKeyOp,
-        sim::SimAssocCreateOp, sim::SimAssocReadOp, sim::SimAssocWriteOp,
-        sim::SimAssocExistsOp, sim::SimAssocHasDefaultOp, sim::SimAssocDeleteOp,
-        sim::SimAssocSetDefaultOp, sim::SimAssocTraverseOp,
-        sim::SimRandomInitializationEnterOp,
+        sim::SimAssocCreateOp, sim::SimAssocReadOp, sim::SimAssocTryReadOp,
+        sim::SimAssocWriteOp, sim::SimAssocExistsOp, sim::SimAssocHasDefaultOp,
+        sim::SimAssocDeleteOp, sim::SimAssocSetDefaultOp,
+        sim::SimAssocTraverseOp, sim::SimRandomInitializationEnterOp,
         sim::SimRandomInitializationLeaveOp, sim::SimRandomReserveSourceOp,
         sim::SimRandomSourceEnterOp, sim::SimRandomSourceLeaveOp,
         sim::SimRandomNextOp, sim::SimLegacyRandomOp, sim::SimRandomStateOp,

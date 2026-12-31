@@ -1818,6 +1818,11 @@ FastOp decodeFastOp(const Image &image, const Function &function,
                limbCount(r.width) * (r.kind == TALOS_RT_DBREG_LOGIC ? 16 : 8);
   };
   auto scalar = [&](Layout r) { return numeric(r) && r.width <= 64; };
+  // The handle of a managed object is one word.
+  auto managed = [](Layout r) {
+    return r.kind == TALOS_RT_DBREG_MANAGED && r.width == 64 && r.size == 8 &&
+           r.offset <= UINT32_MAX - 8;
+  };
   auto handle = [](Layout r) {
     return r.kind == TALOS_RT_DBREG_HANDLE && r.size == 32 &&
            r.offset <= UINT32_MAX - 32;
@@ -1911,7 +1916,14 @@ FastOp decodeFastOp(const Image &image, const Function &function,
     }
     break;
   case TALOS_RT_DB_COMPARE:
-    if (!scalar(dst) || !numeric(a) || !numeric(b))
+    if (!scalar(dst))
+      break;
+    if (managed(a) && managed(b)) {
+      if (i.flags == TALOS_RT_DB_CMP_EQ)
+        words(PLANES(CmpEQ, leftFour, four), fastMask(64));
+      break;
+    }
+    if (!numeric(a) || !numeric(b))
       break;
     if (a.width <= 64) {
 #define CMP(Name)                                                              \

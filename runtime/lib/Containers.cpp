@@ -8120,6 +8120,15 @@ extern "C" uint32_t talos_rt_v1_assoc_has_default(talos_rt_object_v1 *array) {
          snapshot.hasDefault;
 }
 
+/// Where a read that supplies its own value for a missing entry tells whether
+/// the array had an entry or a default of its own, and its source location for
+/// the warning, or none for a quiet read (IEEE 1800-2023 7.8.6, 7.9.11).
+struct AssocPresence {
+  uint32_t *present;
+  const char *location;
+  explicit operator bool() const { return present; }
+};
+
 // Generated reads use the presence argument for their source location.
 // A hit never touches the location or the warning set (7.8.6).
 template <bool WarnMissing, typename Result>
@@ -8130,7 +8139,10 @@ static talos_rt_status readAssocElement(talos_rt_object_v1 *array,
   if (!array || !outValue || !result)
     return TALOS_RT_INVALID_ARGUMENT;
   constexpr bool hasSite = std::is_same_v<Result, const char *>;
-  if constexpr (!hasSite)
+  constexpr bool countsDefault = std::is_same_v<Result, AssocPresence>;
+  if constexpr (countsDefault)
+    *result.present = 0;
+  else if constexpr (!hasSite)
     *result = 0;
   ContainerHeader snapshot;
   talos_rt_status status = snapshotHeader(array, snapshot);
@@ -8151,7 +8163,10 @@ static talos_rt_status readAssocElement(talos_rt_object_v1 *array,
   // which is the user-specified default (7.9.11) without a warning when one
   // exists.
   if (normalized.ignored && !snapshot.hasDefault) {
-    if constexpr (WarnMissing)
+    bool warns = WarnMissing;
+    if constexpr (countsDefault)
+      warns = result.location != nullptr;
+    if (warns)
       warnIgnoredAssocKey();
     return TALOS_RT_OK;
   }
@@ -8178,7 +8193,12 @@ static talos_rt_status readAssocElement(talos_rt_object_v1 *array,
         // nothing more.
         auto readDefault = [&]() -> talos_rt_status {
           if (!header->hasDefault) {
-            if constexpr (hasSite)
+            if constexpr (countsDefault)
+              return read->result.location
+                         ? warnMissingAssocKey(
+                               read->context, read->result.location, read->site)
+                         : TALOS_RT_OK;
+            else if constexpr (hasSite)
               return warnMissingAssocKey(read->context, read->result,
                                          read->site);
             else if constexpr (WarnMissing)
@@ -8197,6 +8217,8 @@ static talos_rt_status readAssocElement(talos_rt_object_v1 *array,
                 if (header->element->flags & TALOS_RT_ELEMENT_FOUR_STATE)
                   std::memcpy(read->unknown, data + header->element->value_size,
                               static_cast<size_t>(header->element->value_size));
+                if constexpr (countsDefault)
+                  *read->result.present = 1;
                 return TALOS_RT_OK;
               });
         };
@@ -8218,7 +8240,9 @@ static talos_rt_status readAssocElement(talos_rt_object_v1 *array,
             std::memcpy(read->unknown,
                         data + offset + header->element->value_size,
                         static_cast<size_t>(header->element->value_size));
-          if constexpr (!hasSite)
+          if constexpr (countsDefault)
+            *read->result.present = 1;
+          else if constexpr (!hasSite)
             *read->result = 1;
           return TALOS_RT_OK;
         });
@@ -8260,6 +8284,15 @@ extern "C" talos_rt_status talos_rt_v1_assoc_read_at(
     const char *location, uint32_t site) {
   return readCheckedAssocElement<true>(array, key, outValue, valueSize,
                                        outUnknown, unknownSize, location, site);
+}
+
+extern "C" talos_rt_status talos_rt_v1_assoc_try_read(
+    talos_rt_object_v1 *array, const talos_rt_assoc_key_v1 *key, void *outValue,
+    uint64_t valueSize, void *outUnknown, uint64_t unknownSize,
+    uint32_t *outPresent, const char *location, uint32_t site) {
+  return readCheckedAssocElement<true>(
+      array, key, outValue, valueSize, outUnknown, unknownSize,
+      AssocPresence{outPresent, location}, site);
 }
 
 extern "C" talos_rt_status
