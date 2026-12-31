@@ -1247,17 +1247,10 @@ static bool canShareCalendar(sim::SimDesignOp design,
       return false;
   }
   return llvm::none_of(functions, [&](sim::SimFuncOp function) {
-    bool slotted = plan.getActorSlots().contains(function);
     return function
         .walk([&](Operation *op) {
           auto delay = dyn_cast<sim::SimSuspendDelayOp>(op);
-          // Generated fanout covers no process that computes with reals.
-          bool real =
-              slotted && (llvm::any_of(op->getOperandTypes(),
-                                       llvm::IsaPred<FloatType>) ||
-                          llvm::any_of(op->getResultTypes(),
-                                       llvm::IsaPred<FloatType>));
-          return real || (delay && classifyDelay(delay, plan).unshared)
+          return delay && classifyDelay(delay, plan).unshared
                      ? WalkResult::interrupt()
                      : WalkResult::advance();
         })
@@ -2366,12 +2359,6 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
     // therefore need no generic-only exclusion merely because they are not
     // Active.
   }
-  auto usesReal = [](Operation *operation) {
-    return llvm::any_of(operation->getOperandTypes(),
-                        [](Type type) { return isa<FloatType>(type); }) ||
-           llvm::any_of(operation->getResultTypes(),
-                        [](Type type) { return isa<FloatType>(type); });
-  };
   bool processControlPresent = false, programExitPresent = false;
   llvm::SetVector<Operation *> netResolutionFunctions;
   // Generated eval owners call only scheduler-free code, so a net whose value
@@ -2392,28 +2379,25 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
                  sim::SimDriverDriveChangedOp>(operation)));
   };
   // Only these operations reach a check below.
-  SmallVector<Operation *> restricted =
-      collectInWalkOrder<Operation *>(module, [&](Operation *operation) {
-        return usesReal(operation) || sim::isSuspensionOp(operation) ||
-               resolvesNetInRuntime(operation) ||
-               isa<sim::SimProcessControlOp, sim::SimProgramExitOp,
-                   sim::SimPowerCancelNBAOp, sim::SimEventSnapshotRegisterOp,
-                   sim::SimEventSnapshotMaskOp, sim::SimEventSnapshotFlushOp,
-                   sim::SimPowerNBAOp, sim::SimPowerNBAViewOp,
-                   sim::SimProcessEventPendingOp, sim::SimSchedulerCohortOp,
-                   sim::SimDPICallOp, sim::SimDynamicOverrideOp,
-                   sim::SimRefStoreProceduralPathOp, sim::SimContinuousUpdateOp,
-                   sim::SimDriverDriveInertialOp,
-                   sim::SimDriverDriveInertialStrengthPairOp,
-                   sim::SimPassSwitchControlOp,
-                   sim::SimPassSwitchControlDelayedOp,
-                   sim::SimMosDriveDelayedOp, sim::SimOverrideOp,
-                   sim::SimReleaseOverrideOp, sim::SimManagedNBAEnqueueOp,
-                   sim::SimManagedNBAEnqueueMaskedOp,
-                   sim::SimReferencePathNBAEnqueueOp, sim::SimTaskCallOp,
-                   sim::SimClassVirtualTaskCallOp, sim::SimNBAEnqueueOp>(
-                   operation);
-      });
+  SmallVector<Operation *> restricted = collectInWalkOrder<
+      Operation *>(module, [&](Operation *operation) {
+    return sim::isSuspensionOp(operation) || resolvesNetInRuntime(operation) ||
+           isa<sim::SimProcessControlOp, sim::SimProgramExitOp,
+               sim::SimPowerCancelNBAOp, sim::SimEventSnapshotRegisterOp,
+               sim::SimEventSnapshotMaskOp, sim::SimEventSnapshotFlushOp,
+               sim::SimPowerNBAOp, sim::SimPowerNBAViewOp,
+               sim::SimProcessEventPendingOp, sim::SimSchedulerCohortOp,
+               sim::SimDPICallOp, sim::SimDynamicOverrideOp,
+               sim::SimRefStoreProceduralPathOp, sim::SimContinuousUpdateOp,
+               sim::SimDriverDriveInertialOp,
+               sim::SimDriverDriveInertialStrengthPairOp,
+               sim::SimPassSwitchControlOp, sim::SimPassSwitchControlDelayedOp,
+               sim::SimMosDriveDelayedOp, sim::SimOverrideOp,
+               sim::SimReleaseOverrideOp, sim::SimManagedNBAEnqueueOp,
+               sim::SimManagedNBAEnqueueMaskedOp,
+               sim::SimReferencePathNBAEnqueueOp, sim::SimTaskCallOp,
+               sim::SimClassVirtualTaskCallOp, sim::SimNBAEnqueueOp>(operation);
+  });
   DenseSet<Operation *> eventWatchers;
   auto noteEventWatcher = [&](Operation *wait, ValueRange watched) {
     bool event = false;
@@ -2443,7 +2427,6 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
     sim::SimFuncOp container = findContainingFunction(operation);
     if (monitors.isWatched(container))
       continue;
-    bool hasRealValue = usesReal(operation) && !monitors.isArgument(container);
     // IEEE 1800-2023 20.10 makes $fatal an implicit $finish. Both native
     // coordinators honor the shared finish request, including final actors;
     // generated eval requests a taken $finish or $fatal inline and stops at
@@ -2671,20 +2654,6 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
         requireBytecodeFragment(operation,
                                 "continuation-site metadata is missing");
       }
-    }
-    // Direct waits model packed planes, so real-valued reactive actors stay
-    // in bytecode to preserve publications, including NaN self-assignments.
-    // Pure arithmetic in the one-shot root initializer has no reactive
-    // publication or suspended value and can remain native.
-    auto function = operation->getParentOfType<sim::SimFuncOp>();
-    bool pureRootArithmetic =
-        function &&
-        function.getEntryKind() == sim::EntryKind::RootInitializer &&
-        isMemoryEffectFree(operation);
-    if (hasRealValue && !pureRootArithmetic) {
-      requireBytecodeFragment(operation,
-                              "real-valued reactive state requires bytecode");
-      excludeBytecodeActor(operation);
     }
     // IEEE 1800-2023 28.8 and 28.13 resolve a pass-connected net over its
     // whole component after every publication, and a delayed net (6.7)

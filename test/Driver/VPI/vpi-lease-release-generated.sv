@@ -25,12 +25,9 @@
 // TOGGLE1: final q=30 inc=2 r=28 s=29 w=6 acc=10.0
 // TOGGLE2: final q=45 inc=2 r=43 s=44 w=6 acc=15.0
 
-// Only the process that adds to a real has no row. Its subscription is
-// examined 20 times in 100 ns, whether a lease was taken once or every 10 ns.
-// DIAG: subscriptions_high_water=1 subscribers_examined=[[#EXAMINED:]] readiness_calls=
-// DIAG: subscriptions_high_water=1 subscribers_examined=[[#EXAMINED+40]] readiness_calls=
-// DIAG: subscriptions_high_water=1 subscribers_examined=[[#TOGGLED:]] readiness_calls=
-// DIAG: subscriptions_high_water=1 subscribers_examined=[[#TOGGLED+20]] readiness_calls=
+// Static fanout also owns the real accumulator. Neither a single lease
+// nor repeated leases should add a runtime subscription.
+// DIAG-COUNT-4: subscriptions_high_water=0 subscribers_examined=0 readiness_calls=
 
 //--- design.sv
 module top;

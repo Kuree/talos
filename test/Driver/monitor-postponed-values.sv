@@ -6,8 +6,8 @@
 // IEEE 1800-2023 21.2.3: the runtime compares a $monitor's arguments once per
 // time slot, at the end of each slot of the generated periodic loop (4.4.2.9).
 // A real argument that stays NaN is no change from one slot to the next, a
-// NaN with other bits is one, and -0.0 against 0.0 is none (11.4.5). The
-// text is what every other tier prints.
+// NaN with other bits is one, and so is 0.0 after -0.0 (6.12). The text is
+// what every other tier prints.
 module top;
   logic clk = 0;
   logic [7:0] a = 0;
@@ -28,6 +28,7 @@ endmodule
 // CHECK-NEXT: nan t=12 r=nan
 // CHECK-NEXT: nan t=32 r=nan
 // CHECK-NEXT: nan t=52 r=0
+// CHECK-NEXT: nan t=62 r=0
 // CHECK-NOT: t=
 
 // The loop kept the clock while the NaN monitor was on.

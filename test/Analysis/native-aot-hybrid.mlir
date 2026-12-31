@@ -6,10 +6,9 @@
 // CHECK-NEXT: actor 0 @root
 // CHECK-NEXT: actor 1 @native
 // CHECK-NEXT: actor 2 @managed
+// CHECK-NEXT: actor 3 @real_reactive
 // CHECK-NEXT: bytecode @clock_coordinator bb0
-// CHECK-NEXT: bytecode @real_reactive bb0
 // CHECK-NEXT: reason clock cohort wait requires runtime ordering
-// CHECK-NEXT: reason real-valued reactive state requires bytecode
 
 module {
   simulation.design @hybrid {

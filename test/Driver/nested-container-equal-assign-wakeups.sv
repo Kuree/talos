@@ -6,9 +6,7 @@
 // IEEE 1800-2023 6.12, 7.6, 7.10.3, 9.4.2, 9.4.2.2, 11.4.5, 13.5.2:
 // Whole-container assignments of nested containers that preserve every size,
 // key, default and element value do not wake @* even with live inner
-// references while still outdating them; direct real element/member NaN writes
-// wake @* while whole-struct NaN assignments compare by bytes.
-
+// references while still outdating them. This includes identical NaNs.
 module top;
   typedef int IntQ[$];
   typedef struct {
@@ -76,8 +74,6 @@ module top;
     #1 qref = '{'{4, 7}};
     #2;
 
-    // A NaN assigned again wakes @*, whether with the whole struct, by itself
-    // or as an element of a nested queue (6.12, 9.4.2, 11.4.5).
     begin
       bit [63:0] nanBits = 64'h7ff8_0000_0000_0001;
       RealRow nr;
@@ -99,4 +95,4 @@ endmodule
 // CHECK-NEXT: map 7 0
 // CHECK-NEXT: map 9 1
 // CHECK-NEXT: ref 99 4
-// CHECK-NEXT: nan 3 2
+// CHECK-NEXT: nan 1 1

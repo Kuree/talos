@@ -18,8 +18,6 @@
 #include "PrepareUnits.h"
 #include "talos/Analysis/NativeStorageLayout.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
-#include "talos/Dialect/Schedule/ScheduleMetadata.h"
-#include "talos/Dialect/Simulation/SimulationTypes.h"
 #include "talos/Dialect/Simulation/SimulationVPI.h"
 
 #include "talos/Runtime/Runtime.h"
@@ -315,15 +313,18 @@ void DesignPreparation::materializeNetsAndTimers() {
           }
           return false;
         };
-        if ((written != unitWrittenCaptures.end() &&
-             !written->second.empty()) ||
-            (preparedCaptures.writesThroughHandle.contains(resolutionSource) &&
-             readsObject())) {
+        if (preparedCaptures.writesThroughHandle.contains(resolutionSource) &&
+            readsObject()) {
           emitError(getSemanticLocation(resolutionSource))
-              << "user-defined net resolution function '"
-              << resolutionPath.getValue()
-              << "' preserves state or has side effects through design "
-                 "storage";
+              << "net resolution function '" << resolutionPath.getValue()
+              << "' changes an external object";
+          invalid = true;
+          continue;
+        }
+        if (written != unitWrittenCaptures.end() && !written->second.empty()) {
+          emitError(getSemanticLocation(resolutionSource))
+              << "net resolution function '" << resolutionPath.getValue()
+              << "' writes a variable outside the function";
           invalid = true;
           continue;
         }
@@ -597,25 +598,17 @@ void DesignPreparation::materializeNetsAndTimers() {
                                    resolved);
       if (driverHandles.empty()) {
         sim::SimReturnOp::create(resolverBuilder, net.getLoc(), ValueRange{});
+      } else if (driverHandles.size() == 1) {
+        sim::SimSuspendChangeOp::create(
+            resolverBuilder, net.getLoc(), driverHandles.front(), ValueRange{},
+            schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, loop);
       } else {
-        Operation *resolverWait = nullptr;
-        if (driverHandles.size() == 1) {
-          resolverWait = sim::SimSuspendChangeOp::create(
-              resolverBuilder, net.getLoc(), driverHandles.front(),
-              ValueRange{}, schedule::ContinuationSiteAttr{},
-              sim::EventRegionAttr{}, loop);
-        } else {
-          SmallVector<int32_t> edges(
-              driverHandles.size(),
-              static_cast<int32_t>(sim::EdgeKind::Change));
-          resolverWait = sim::SimSuspendAnyOp::create(
-              resolverBuilder, net.getLoc(), driverHandles,
-              resolverBuilder.getDenseI32ArrayAttr(edges),
-              schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, loop);
-        }
-        if (sim::containsRealType(net.getType()))
-          ::talos::schedule::set<schedule::metadata::realBitsWait>(
-              resolverWait, resolverBuilder.getUnitAttr());
+        SmallVector<int32_t> edges(driverHandles.size(),
+                                   static_cast<int32_t>(sim::EdgeKind::Change));
+        sim::SimSuspendAnyOp::create(
+            resolverBuilder, net.getLoc(), driverHandles,
+            resolverBuilder.getDenseI32ArrayAttr(edges),
+            schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, loop);
       }
       generatedUnits.push_back({semanticRoot, codeUnitID,
                                 sim::EntryKind::Continuous, symbol, hierarchy,
@@ -674,25 +667,21 @@ void DesignPreparation::materializeNetsAndTimers() {
             reactiveHandles.push_back(
                 reactiveEntry.getArgument(index + 1 + members.size()));
         OpBuilder reactiveBuilder = OpBuilder::atBlockEnd(reactiveLoop);
-        Operation *reactiveWait = nullptr;
         if (reactiveHandles.size() == 1) {
-          reactiveWait = sim::SimSuspendChangeOp::create(
-              reactiveBuilder, net.getLoc(), reactiveHandles.front(),
-              ValueRange{}, schedule::ContinuationSiteAttr{},
-              sim::EventRegionAttr{}, reactiveLoop);
+          sim::SimSuspendChangeOp::create(reactiveBuilder, net.getLoc(),
+                                          reactiveHandles.front(), ValueRange{},
+                                          schedule::ContinuationSiteAttr{},
+                                          sim::EventRegionAttr{}, reactiveLoop);
         } else {
           SmallVector<int32_t> edges(
               reactiveHandles.size(),
               static_cast<int32_t>(sim::EdgeKind::Change));
-          reactiveWait = sim::SimSuspendAnyOp::create(
+          sim::SimSuspendAnyOp::create(
               reactiveBuilder, net.getLoc(), reactiveHandles,
               reactiveBuilder.getDenseI32ArrayAttr(edges),
               schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{},
               reactiveLoop);
         }
-        if (sim::containsRealType(net.getType()))
-          ::talos::schedule::set<schedule::metadata::realBitsWait>(
-              reactiveWait, reactiveBuilder.getUnitAttr());
         generatedUnits.push_back({semanticRoot, reactiveCodeUnitID,
                                   sim::EntryKind::Continuous, reactiveSymbol,
                                   reactiveHierarchy, reactiveResolver,

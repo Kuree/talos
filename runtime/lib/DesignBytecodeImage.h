@@ -205,6 +205,20 @@ struct Layout {
   uint64_t offset = 0, size = 0, auxiliary = 0;
 };
 
+// The observer returns a value plane and, for logic, an X/Z plane.
+// The bytecode register layout already specifies its representation.
+inline bool
+matchesObserverResult(const Layout &result,
+                      const talos_rt_observer_descriptor_v1 &observer) {
+  if (result.width != observer.result_width)
+    return false;
+  if (observer.flags & TALOS_RT_OBSERVER_FOUR_STATE)
+    return result.kind == TALOS_RT_DBREG_LOGIC;
+  return result.kind == TALOS_RT_DBREG_BITS ||
+         result.kind == TALOS_RT_DBREG_REAL32 ||
+         result.kind == TALOS_RT_DBREG_REAL64;
+}
+
 struct Instruction {
   uint16_t opcode = 0, flags = 0;
   uint32_t destination = 0, source0 = 0, source1 = 0, source2 = 0;

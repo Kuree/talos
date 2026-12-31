@@ -1,21 +1,8 @@
 // RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(simulation.func(talos-sim-thread-process-cfg),talos-sim-build-compute-graph,talos-sim-verify-compute-graph,talos-sim-materialize-compute-fusion,talos-sim-build-compute-graph,talos-sim-verify-compute-graph,talos-sim-materialize-graph-regions,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep),encode-talos-sim-to-bytecode{vpi=off},convert-talos-sim-processes-to-llvm-coroutines)' | FileCheck %s
 
-// IEEE 1800-2023 6.12, 9.4.2: watched scalar real/shortreal NBAs lower to
-// talos_rt_v1_scheduler_real_nba and watched real-bearing aggregate NBAs lower
-// to ONE talos_rt_v1_scheduler_real_aggregate_nba call with a compact constant
-// span table. An integer-only NBA to a struct with an unwritten real sibling,
-// or a whole-struct NBA whose real field is unwatched, keeps static NBA
-// specialization alongside plain integer roots (three static roots).
-// CHECK-DAG: llvm.func @talos_rt_v1_scheduler_real_nba
-// CHECK-DAG: llvm.func @talos_rt_v1_scheduler_real_aggregate_nba
-// CHECK-DAG: llvm.mlir.global internal constant @__talos_real_spans_{{[0-9]+}}({{.*}}) {{.*}} : !llvm.array<1 x struct<(i64, i64, i32, i16, i16)>>
-// CHECK-DAG: llvm.mlir.global internal constant @__talos_aot_nba_roots_v1() {{.*}} : !llvm.array<3 x struct<
-// CHECK-LABEL: llvm.func @writer.__talos_coro_ramp(
-// CHECK: llvm.call @talos_rt_v1_scheduler_real_nba
-// CHECK: llvm.call @talos_rt_v1_scheduler_real_nba
-// CHECK: llvm.call @talos_rt_v1_scheduler_real_aggregate_nba
-// CHECK-NOT: llvm.call @talos_rt_v1_scheduler_real_aggregate_nba
-// CHECK-LABEL: llvm.func @writer.__talos_native_requirements(
+// All six destinations can use static NBA slots, including the watched
+// real, shortreal and record (9.4.2).
+// CHECK: llvm.mlir.global internal constant @__talos_aot_nba_roots_v1() {{.*}} : !llvm.array<6 x struct<
 
 !clk = !simulation.ref<i1>
 !r64 = !simulation.ref<f64>

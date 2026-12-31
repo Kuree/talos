@@ -1,7 +1,6 @@
 //===- ProcessState.cpp - Native automatic state ownership --------------===//
 
 #include "ContainerStorageInternal.h"
-#include "PrivateEntries.h"
 #include "ProcessContext.h"
 #include "ProcessPacking.h"
 #include "RuntimeInternal.h"
@@ -861,15 +860,11 @@ extern "C" talos_rt_status talos_rt_v1_argument_ref_store_masked(
   TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_ARGUMENT; }
 }
 
-// `spans` and `count` say where the value holds reals that this store assigns
-// (IEEE 1800-2023 6.12, 9.4.2).
-static talos_rt_status
-storeArgumentRef(talos_rt_context *context, uint8_t *stateValue,
-                 uint8_t *stateUnknown, uint64_t stateBitCount,
-                 talos_rt_object_v1 *owner, uint64_t payload, uint32_t managed,
-                 uint64_t bitWidth, uint64_t planeSize, uint32_t fourState,
-                 uint32_t valueKind, const void *value, const void *unknown,
-                 const talos_rt_real_span_v1 *spans, uint32_t count) {
+extern "C" talos_rt_status talos_rt_v1_argument_ref_store(
+    talos_rt_context *context, uint8_t *stateValue, uint8_t *stateUnknown,
+    uint64_t stateBitCount, talos_rt_object_v1 *owner, uint64_t payload,
+    uint32_t managed, uint64_t bitWidth, uint64_t planeSize, uint32_t fourState,
+    uint32_t valueKind, const void *value, const void *unknown) {
   if (!context || !value || bitWidth == 0 || planeSize == 0 ||
       planeSize > std::numeric_limits<size_t>::max() || managed > 2 ||
       fourState > 1 || valueKind > TALOS_RT_ARGUMENT_VALUE_STRING ||
@@ -902,9 +897,7 @@ storeArgumentRef(talos_rt_context *context, uint8_t *stateValue,
     if (!lane)
       return TALOS_RT_INVALID_LIFECYCLE;
     return talos::runtime_detail::storeReferencePath(
-        lane, owner, value, unknown,
-        TALOS_RT_CONTAINER_WRITE_OWNED | TALOS_RT_CONTAINER_WRITE_PART, spans,
-        count);
+        lane, owner, value, unknown, TALOS_RT_CONTAINER_WRITE_OWNED);
   }
   if (managed == 1) {
     if (valueKind == TALOS_RT_ARGUMENT_VALUE_CLASS) {
@@ -929,10 +922,6 @@ storeArgumentRef(talos_rt_context *context, uint8_t *stateValue,
         return status;
       return talos_rt_v1_object_write(owner, payload, value, planeSize);
     }
-    if (count)
-      return talos_rt_v1_object_write_real(owner, payload, value,
-                                           fourState ? unknown : nullptr,
-                                           planeSize, spans, count);
     if (fourState && payload > UINT64_MAX - planeSize)
       return TALOS_RT_INVALID_ARGUMENT;
     if (fourState)
@@ -979,16 +968,28 @@ storeArgumentRef(talos_rt_context *context, uint8_t *stateValue,
       unknown = scratch.known.data();
       fourState = 1;
     }
-    scratch.value.resize(static_cast<size_t>(planeSize));
-    if (fourState)
-      scratch.unknown.resize(static_cast<size_t>(planeSize));
     ContextMutexLock lock(context);
-    talos_rt_status status = talos_rt_v1_argument_ref_load(
-        context, stateValue, stateUnknown, stateBitCount, nullptr, payload, 0,
-        bitWidth, planeSize, fourState, valueKind, scratch.value.data(),
-        fourState ? scratch.unknown.data() : nullptr);
-    if (status != TALOS_RT_OK)
-      return status;
+    // No old image is needed when neither generated fanout nor a runtime
+    // subscription can observe this store (9.4.2, 13.5.2). The plane stores
+    // still update the state mirrors and X/Z summaries.
+    const auto *plan = context->nativeSchedulePlan;
+    bool quiet = valueKind == TALOS_RT_ARGUMENT_VALUE_BITS &&
+                 (!plan || !plan->fanout_entry_count) &&
+                 !context->signalDiagnosticsEnabled && !context->vpiState &&
+                 !context->overridesActive() && !context->powerNBAs &&
+                 talos_rt_transition_unconsumed_unlocked(context, payload);
+    talos_rt_status status;
+    if (!quiet) {
+      scratch.value.resize(static_cast<size_t>(planeSize));
+      if (fourState)
+        scratch.unknown.resize(static_cast<size_t>(planeSize));
+      status = talos_rt_v1_argument_ref_load(
+          context, stateValue, stateUnknown, stateBitCount, nullptr, payload, 0,
+          bitWidth, planeSize, fourState, valueKind, scratch.value.data(),
+          fourState ? scratch.unknown.data() : nullptr);
+      if (status != TALOS_RT_OK)
+        return status;
+    }
     bool equalStringContents = false;
     if (valueKind == TALOS_RT_ARGUMENT_VALUE_STRING) {
       talos_rt_string_v1 previous = 0;
@@ -1006,21 +1007,18 @@ storeArgumentRef(talos_rt_context *context, uint8_t *stateValue,
         static_cast<const uint8_t *>(value), &changed);
     if (status != TALOS_RT_OK)
       return status;
+    uint8_t unknownChanged = 0;
     if (fourState) {
       status = talos_rt_v1_native_state_store_plane(
           context, stateUnknown, stateBitCount, payload, bitWidth, 1,
-          static_cast<const uint8_t *>(unknown), &changed);
+          static_cast<const uint8_t *>(unknown), &unknownChanged);
       if (status != TALOS_RT_OK)
         return status;
     }
-    if (count)
-      talos_rt_v1_scheduler_real_aggregate_transition(
-          context, payload, bitWidth, scratch.value.data(),
-          fourState ? scratch.unknown.data() : nullptr,
-          static_cast<const uint8_t *>(value),
-          fourState ? static_cast<const uint8_t *>(unknown) : nullptr, spans,
-          count);
-    else if (!equalStringContents)
+    if (quiet) {
+      if ((changed || unknownChanged) && ++context->schedulerEpoch == 0)
+        context->schedulerEpoch = 1;
+    } else if (!equalStringContents)
       talos_rt_v1_scheduler_signal_transition(
           context, payload, bitWidth, scratch.value.data(),
           fourState ? scratch.unknown.data() : nullptr,
@@ -1036,29 +1034,4 @@ storeArgumentRef(talos_rt_context *context, uint8_t *stateValue,
     talos_rt_v1_scheduler_fail(context, TALOS_RT_INVALID_ARGUMENT);
     return TALOS_RT_INVALID_ARGUMENT;
   }
-}
-
-extern "C" talos_rt_status talos_rt_v1_argument_ref_store(
-    talos_rt_context *context, uint8_t *stateValue, uint8_t *stateUnknown,
-    uint64_t stateBitCount, talos_rt_object_v1 *owner, uint64_t payload,
-    uint32_t managed, uint64_t bitWidth, uint64_t planeSize, uint32_t fourState,
-    uint32_t valueKind, const void *value, const void *unknown) {
-  return storeArgumentRef(context, stateValue, stateUnknown, stateBitCount,
-                          owner, payload, managed, bitWidth, planeSize,
-                          fourState, valueKind, value, unknown,
-                          /*spans=*/nullptr, /*count=*/0);
-}
-
-extern "C" talos_rt_status talos_rt_v1_argument_ref_store_reals(
-    talos_rt_context *context, uint8_t *stateValue, uint8_t *stateUnknown,
-    uint64_t stateBitCount, talos_rt_object_v1 *owner, uint64_t payload,
-    uint32_t managed, uint64_t bitWidth, uint64_t planeSize, uint32_t fourState,
-    const void *value, const void *unknown, const talos_rt_real_span_v1 *spans,
-    uint32_t count) {
-  if (count == 0 || !validateRealSpans(spans, count, bitWidth))
-    return TALOS_RT_INVALID_ARGUMENT;
-  return storeArgumentRef(context, stateValue, stateUnknown, stateBitCount,
-                          owner, payload, managed, bitWidth, planeSize,
-                          fourState, TALOS_RT_ARGUMENT_VALUE_BITS, value,
-                          unknown, spans, count);
 }

@@ -730,27 +730,10 @@ public:
       LLVM::StoreOp::create(rewriter, location, adaptor.getValue()[1],
                             unknownIn, storage->alignment);
     }
-    // A NaN counts as a change only where this store assigns it (IEEE
-    // 1800-2023 6.12, 9.4.2, 11.4.5).
-    SmallVector<sim::RealFieldSpan, 4> realSpans;
-    if (sim::containsRealType(valueType) &&
-        !sim::collectRealFieldSpans(
-            valueType, op.getPart().value_or(ArrayRef<int64_t>{}), realSpans))
-      return op.emitOpError("cannot compute real-field layout");
     SmallVector<Value> storeArguments(commonArguments);
-    auto entry = NativeRuntimeEntry::ArgumentRefStore;
-    if (!realSpans.empty()) {
-      entry = NativeRuntimeEntry::ArgumentRefStoreReals;
-      storeArguments.pop_back();
-    }
     storeArguments.push_back(valueIn);
     storeArguments.push_back(unknownIn);
-    if (!realSpans.empty()) {
-      storeArguments.push_back(emitRealSpanTableGlobal(
-          op->getParentOfType<ModuleOp>(), location, realSpans, rewriter));
-      storeArguments.push_back(
-          llvmConstant(rewriter, location, i32, realSpans.size()));
-    }
+    auto entry = NativeRuntimeEntry::ArgumentRefStore;
     if (op.getMask()) {
       Value mask = adaptor.getMask().front();
       Value address = entryAlloca(rewriter, location, mask.getType(), 1,
@@ -1047,10 +1030,6 @@ public:
     // TALOS_RT_OBJECT_WRITE_HOOKS_OFFSET for good. Until then a property that
     // holds no managed word needs none of that, and is stored in place.
     Block *resume = nullptr;
-    SmallVector<sim::RealFieldSpan, 4> realSpans;
-    if (sim::containsRealType(op.getValue().getType()) &&
-        !sim::collectRealFieldSpans(op.getValue().getType(), realSpans))
-      return failure();
     if (holdsNoManagedWord(op.getValue().getType())) {
       Value address =
           checkedFieldAddress(rewriter, location, object, baseOffset);
@@ -1066,8 +1045,7 @@ public:
         storePlane(address, plane, value);
       cf::BranchOp::create(rewriter, location, resume);
       rewriter.setInsertionPointToStart(write);
-    } else if (realSpans.empty() &&
-               llvm::all_of(adaptor.getValue(), [](Value value) {
+    } else if (llvm::all_of(adaptor.getValue(), [](Value value) {
                  auto integer = dyn_cast<IntegerType>(value.getType());
                  return integer && integer.getWidth() <= 128;
                })) {
@@ -1115,20 +1093,7 @@ public:
         object, baseOffset, inputs.front(),
         llvmConstant(rewriter, op.getLoc(), i64, storage->size)};
     StringRef callee = getNativeRuntimeSymbol(NativeRuntimeEntry::ObjectWrite);
-    if (!realSpans.empty()) {
-      callee = getNativeRuntimeSymbol(NativeRuntimeEntry::ObjectWriteReal);
-      Value unknown = inputs.size() == 2
-                          ? inputs[1]
-                          : LLVM::ZeroOp::create(rewriter, location,
-                                                 LLVM::LLVMPointerType::get(
-                                                     rewriter.getContext()));
-      arguments.insert(arguments.end() - 1, unknown);
-      Value table = emitRealSpanTableGlobal(op->getParentOfType<ModuleOp>(),
-                                            location, realSpans, rewriter);
-      arguments.push_back(table);
-      arguments.push_back(llvmConstant(
-          rewriter, location, rewriter.getI32Type(), realSpans.size()));
-    } else if (inputs.size() == 2) {
+    if (inputs.size() == 2) {
       callee = getNativeRuntimeSymbol(NativeRuntimeEntry::ObjectWritePlanes);
       arguments.insert(arguments.end() - 1, inputs[1]);
     }
@@ -1206,33 +1171,6 @@ public:
     Value offset = path ? llvmConstant(rewriter, location, i64, UINT64_MAX)
                         : adaptor.getDestination()[1];
     Value size = llvmConstant(rewriter, location, i64, storage->size);
-    if constexpr (!std::is_same_v<EnqueueOp,
-                                  sim::SimManagedNBAEnqueueMaskedOp>) {
-      SmallVector<sim::RealFieldSpan, 4> realSpans;
-      if (sim::containsRealType(op.getValue().getType()) &&
-          !sim::collectRealFieldSpans(op.getValue().getType(), realSpans))
-        return failure();
-      if (!realSpans.empty()) {
-        Value spanTable = emitRealSpanTableGlobal(
-            op.getOperation()->template getParentOfType<ModuleOp>(), location,
-            realSpans, rewriter);
-        Value status =
-            LLVM::CallOp::create(
-                rewriter, location, TypeRange{rewriter.getI32Type()},
-                getNativeRuntimeCallee(
-                    rewriter.getContext(),
-                    NativeRuntimeEntry::SchedulerManagedRealNba),
-                ValueRange{
-                    context, object, offset, value, unknown, size, delay,
-                    spanTable,
-                    llvmConstant(rewriter, location, rewriter.getI32Type(),
-                                 static_cast<uint32_t>(realSpans.size()))})
-                .getResult();
-        reportManagedStatus(rewriter, location, context, status);
-        rewriter.eraseOp(op);
-        return success();
-      }
-    }
     SmallVector<Value, 8> operands{context, object, offset, value, unknown};
     StringRef callee =
         getNativeRuntimeSymbol(NativeRuntimeEntry::SchedulerManagedNba);

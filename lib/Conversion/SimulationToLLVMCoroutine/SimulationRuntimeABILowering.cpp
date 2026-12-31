@@ -28,10 +28,9 @@ void declareNativeRuntimeABI(ModuleOp module) {
        Entry::SchedulerWideTransitionProjected,
        Entry::SchedulerStaticTransition, Entry::SchedulerStaticTransitionOwned,
        Entry::SchedulerStaticTransitionProjected,
-       Entry::SchedulerHandoffPending, Entry::SchedulerRealTransition,
-       Entry::SchedulerRealAggregateTransition,
-       Entry::StaticSpecializationGuard, Entry::ObservedWriterGuard,
-       Entry::ObservedWriterGuardCached, Entry::StaticNbaSpecializationGuard});
+       Entry::SchedulerHandoffPending, Entry::StaticSpecializationGuard,
+       Entry::ObservedWriterGuard, Entry::ObservedWriterGuardCached,
+       Entry::StaticNbaSpecializationGuard});
   bool inheritsHome = false;
   bool guardedVisibility = false;
   bool hasSDFLog = false;
@@ -128,11 +127,8 @@ void declareNativeRuntimeABI(ModuleOp module) {
                                  Entry::StaticNbaStageWide,
                                  Entry::SchedulerStringNba,
                                  Entry::SchedulerObjectNba,
-                                 Entry::SchedulerRealNba,
-                                 Entry::SchedulerRealAggregateNba,
                                  Entry::SchedulerManagedNba,
                                  Entry::SchedulerManagedNbaMasked,
-                                 Entry::SchedulerManagedRealNba,
                                  Entry::SchedulerFail,
                                  Entry::NativeStateAlloc,
                                  Entry::NativeStateAllocWithRoots,
@@ -152,7 +148,6 @@ void declareNativeRuntimeABI(ModuleOp module) {
                                  Entry::ArgumentRefLoad,
                                  Entry::ArgumentRefStore,
                                  Entry::ArgumentRefStoreMasked,
-                                 Entry::ArgumentRefStoreReals,
                                  Entry::GcCurrentLane,
                                  Entry::GcRootPush,
                                  Entry::GcRootPop,
@@ -296,7 +291,6 @@ void declareNativeRuntimeABI(ModuleOp module) {
                                  Entry::ObjectShallowCopy,
                                  Entry::ObjectSampled,
                                  Entry::ObjectWrite,
-                                 Entry::ObjectWriteReal,
                                  Entry::ObjectBitsInsert,
                                  Entry::ObjectWriteSlice,
                                  Entry::ObjectWritePlanes,

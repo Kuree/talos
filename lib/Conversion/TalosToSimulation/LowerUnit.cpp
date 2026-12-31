@@ -2118,8 +2118,7 @@ LogicalResult UnitLowering::publishContainer(Value reference, Value container,
 
 LogicalResult UnitLowering::storeReference(Value reference, Value value,
                                            Location location,
-                                           StoredValue stored,
-                                           DenseI64ArrayAttr part) {
+                                           StoredValue stored) {
   // Function output/inout copy-back uses this path without a CapturedLValue.
   // It is still a write for implicit sensitivity (IEEE 1800-2023 9.2.2.2.1),
   // including when the actual is an indexed view of a captured declaration.
@@ -2137,15 +2136,13 @@ LogicalResult UnitLowering::storeReference(Value reference, Value value,
   } else if (isa<sim::ManagedRefType>(reference.getType()))
     sim::SimManagedStoreOp::create(builder, location, value, reference);
   else if (isa<sim::ArgumentRefType>(reference.getType()))
-    sim::SimArgumentRefStoreOp::create(builder, location, value, reference,
-                                       Value{}, part);
+    sim::SimArgumentRefStoreOp::create(builder, location, value, reference);
   else if (auto type = dyn_cast<sim::ReferencePathType>(reference.getType())) {
     Type argumentType =
         sim::ArgumentRefType::get(function.getContext(), type.getElementType());
     Value argument = sim::SimArgumentRefFromPathOp::create(
         builder, location, argumentType, reference);
-    sim::SimArgumentRefStoreOp::create(builder, location, value, argument,
-                                       Value{}, part);
+    sim::SimArgumentRefStoreOp::create(builder, location, value, argument);
   } else
     return failure();
   return success();
@@ -4007,8 +4004,7 @@ LogicalResult UnitLowering::collectVirtualInterfaceReads(
 
 FailureOr<Value> UnitLowering::bindObserver(
     Operation *expression, ValueRange dynamicDependencies,
-    bool includeStaticDependencies, const llvm::StringMap<Value> *overrides,
-    bool narrowStaticDependencies) {
+    bool includeStaticDependencies, const llvm::StringMap<Value> *overrides) {
   Location location = getSemanticLocation(expression);
   auto evaluator = sim::get<sim::metadata::Observer>(expression);
   auto capturePaths = sim::get<sim::metadata::ObserverCaptures>(expression);
@@ -4131,131 +4127,7 @@ FailureOr<Value> UnitLowering::bindObserver(
     }
     captures.push_back(*value);
   }
-  if (includeStaticDependencies) {
-    // Narrow whole-struct/array real-bearing dependencies to the exact static
-    // sub-views read by the event expression so a write to an unrelated
-    // sibling cannot trigger a spurious NaN re-evaluation (IEEE 1800-2023
-    // 6.12, 9.4.2).
-    auto appendStaticDependency = [&](StringRef pathName, Value watched) {
-      auto pushUnique = [&](Value dep) {
-        if (!llvm::is_contained(dependencies, dep))
-          dependencies.push_back(dep);
-      };
-      if (!narrowStaticDependencies) {
-        pushUnique(watched);
-        return;
-      }
-      auto refType = dyn_cast<sim::RefType>(watched.getType());
-      auto arg = dyn_cast<BlockArgument>(watched);
-      if (!refType || !arg || arg.getOwner() != &function.getBody().front()) {
-        pushUnique(watched);
-        return;
-      }
-      Type stored = refType.getElementType();
-      if (!isa<sim::UnpackedStructType, sim::UnpackedArrayType>(stored) ||
-          !sim::containsRealType(stored)) {
-        pushUnique(watched);
-        return;
-      }
-      std::optional<uint64_t> span = sim::getProvenanceSpan(stored);
-      if (!span || *span == 0) {
-        pushUnique(watched);
-        return;
-      }
-      Operation *root = getObserverReads(expression).root;
-      ReferenceWindows readWindows;
-      bool bail = false;
-      root->walk([&](Operation *nested) {
-        if (bail)
-          return WalkResult::interrupt();
-        if (auto call = dyn_cast<semantic::SVCallExpressionOp>(nested)) {
-          if (!call.getIsSystemCall()) {
-            bail = true;
-            return WalkResult::interrupt();
-          }
-          return WalkResult::advance();
-        }
-        auto refPath = nested->getAttrOfType<StringAttr>("referenced_path");
-        if (!refPath || refPath.getValue() != pathName)
-          return WalkResult::advance();
-        if (!isa<semantic::SVNamedValueExpressionOp,
-                 semantic::SVHierarchicalValueExpressionOp>(nested)) {
-          bail = true;
-          return WalkResult::interrupt();
-        }
-        auto best = getStaticReadWindow(nested);
-        if (!best || best->reference != watched) {
-          bail = true;
-          return WalkResult::interrupt();
-        }
-        Operation *cur = nested;
-        while (cur != root) {
-          Operation *parent = cur->getParentOp();
-          if (!parent ||
-              !isa<semantic::SVMemberAccessExpressionOp,
-                   semantic::SVElementSelectExpressionOp,
-                   semantic::SVRangeSelectExpressionOp>(parent))
-            break;
-          auto parentChildren = getChildren(parent);
-          if (parentChildren.empty() || parentChildren.front() != cur)
-            break;
-          if (isa<semantic::SVMemberAccessExpressionOp>(parent)) {
-            auto curType = queryNormalizedSemanticType(cur);
-            if (failed(curType) ||
-                isa<sim::PackedUnionType, sim::UnpackedUnionType>(*curType))
-              break;
-          }
-          auto parentWindow = getStaticReadWindow(parent);
-          if (!parentWindow || parentWindow->reference != watched)
-            break;
-          best = parentWindow;
-          cur = parent;
-        }
-        readWindows.push_back({best->offset, best->width});
-        return WalkResult::advance();
-      });
-      if (bail || readWindows.empty()) {
-        pushUnique(watched);
-        return;
-      }
-      SmallVector<std::pair<uint64_t, uint64_t>> spans;
-      for (auto [offset, width] : readWindows) {
-        if (width == 0 || offset >= *span)
-          continue;
-        uint64_t end = width >= *span - offset ? *span : offset + width;
-        spans.push_back({offset, end});
-      }
-      if (spans.empty()) {
-        pushUnique(watched);
-        return;
-      }
-      llvm::sort(spans);
-      SmallVector<std::pair<uint64_t, uint64_t>> mergedSpans;
-      for (auto [begin, end] : spans) {
-        if (mergedSpans.empty() || begin > mergedSpans.back().second)
-          mergedSpans.push_back({begin, end});
-        else
-          mergedSpans.back().second = std::max(mergedSpans.back().second, end);
-      }
-      if (mergedSpans.size() == 1 && mergedSpans.front().first == 0 &&
-          mergedSpans.front().second == *span) {
-        pushUnique(watched);
-        return;
-      }
-      SmallVector<sim::StorageView> views;
-      bool planned = true;
-      for (auto [begin, end] : mergedSpans)
-        planned = planned &&
-                  sim::planStorageViews(stored, begin, end - begin,
-                                        maxSensitivityViews, views);
-      if (!planned || views.empty()) {
-        pushUnique(watched);
-        return;
-      }
-      OpBuilder entry = OpBuilder::atBlockBegin(&function.getBody().front());
-      for (const sim::StorageView &view : views)
-        pushUnique(sim::createStorageView(entry, location, watched, view));
-    };
+  if (includeStaticDependencies)
     for (Attribute path : dependencyPaths) {
       FailureOr<Value> value = resolve(path);
       if (failed(value))
@@ -4266,9 +4138,8 @@ FailureOr<Value> UnitLowering::bindObserver(
                             << (*value).getType();
         return failure();
       }
-      appendStaticDependency(cast<StringAttr>(path).getValue(), *value);
+      dependencies.push_back(*value);
     }
-  }
   if (includeStaticDependencies) {
     llvm::SetVector<Value> targets;
     if (failed(collectVirtualInterfaceReads(expression, location, targets)))
@@ -4537,7 +4408,7 @@ UnitLowering::lowerMonitorComparison(ArrayRef<Operation *> arguments) {
                         stride;
   };
 
-  llvm::SaveAndRestore change(comparesForChange, true);
+  llvm::SaveAndRestore change(comparison, Comparison::Change);
   Value changed =
       sim::SimMonitorChangedOp::create(builder, location, builder.getI1Type());
   SmallVector<Value> equalities;
@@ -9144,11 +9015,6 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
         if (callsSubroutine && !localDependencies.empty())
           schedule::set<schedule::metadata::proceduralEventWait>(
               suspend, builder.getUnitAttr());
-        if (!localDependencies.empty() && watchesRealType(localDependencies) &&
-            (sim::containsRealType(*overrideValueType) ||
-             observesRealBits(rhs)))
-          ::talos::schedule::set<schedule::metadata::realBitsWait>(
-              suspend, updateBuilder.getUnitAttr());
       }
       sim::mark<sim::metadata::Lowered>(evaluator);
 
@@ -9872,7 +9738,7 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
         function.emitError("observer has no displayed value to compare with");
         return failure();
       }
-      llvm::SaveAndRestore change(comparesForChange, true);
+      llvm::SaveAndRestore change(comparison, Comparison::Change);
       FailureOr<Value> equal =
           conditionalEqual(*result, displayed, (*result).getType(),
                            function.getLoc(), /*caseEquality=*/true);
@@ -9897,6 +9763,7 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
       }
       Value previous = sim::SimRefLoadOp::create(builder, location,
                                                  (*result).getType(), latest);
+      llvm::SaveAndRestore change(comparison, Comparison::Change);
       FailureOr<Value> equal =
           conditionalEqual(*result, previous, (*result).getType(), location,
                            /*caseEquality=*/true);
@@ -10680,55 +10547,12 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
       excludesWrittenSensitivity && llvm::any_of(sensitivity, [](Value value) {
         return isa<sim::ManagedWatchType>(value.getType());
       });
-  bool realBitsWait = watchesUnionRealBits(sensitivity.getArrayRef());
-  if (!realBitsWait && watchesRealType(sensitivity.getArrayRef())) {
-    if (entryKind == sim::EntryKind::Continuous ||
-        entryKind == sim::EntryKind::PortInput ||
-        entryKind == sim::EntryKind::PortOutput) {
-      realBitsWait =
-          llvm::any_of(roots,
-                       [&](Operation *root) { return observesRealBits(root); }) ||
-          function
-              .walk([](Operation *op) {
-                if (auto store = dyn_cast<sim::SimRefStoreOp>(op))
-                  return sim::containsRealType(store.getValue().getType())
-                             ? WalkResult::interrupt()
-                             : WalkResult::advance();
-                if (auto write = dyn_cast<sim::SimNetWriteOp>(op))
-                  return sim::containsRealType(write.getValue().getType())
-                             ? WalkResult::interrupt()
-                             : WalkResult::advance();
-                if (auto drive = dyn_cast<sim::SimDriverDriveOp>(op))
-                  return sim::containsRealType(drive.getValue().getType())
-                             ? WalkResult::interrupt()
-                             : WalkResult::advance();
-                if (auto inertial = dyn_cast<sim::SimDriverDriveInertialOp>(op))
-                  return sim::containsRealType(inertial.getValue().getType())
-                             ? WalkResult::interrupt()
-                             : WalkResult::advance();
-                if (auto update = dyn_cast<sim::SimContinuousUpdateOp>(op))
-                  return llvm::any_of(update.getValues(), [](Value value) {
-                           return sim::containsRealType(value.getType());
-                         })
-                             ? WalkResult::interrupt()
-                             : WalkResult::advance();
-                return WalkResult::advance();
-              })
-              .wasInterrupted();
-    } else {
-      realBitsWait = llvm::any_of(
-          roots, [&](Operation *root) { return observesRealBits(root); });
-    }
-  }
   auto finishWait = [&](Operation *wait) {
     if (ignoresOwnUpdates)
       ::talos::schedule::set<schedule::metadata::ownUpdatesIgnoredWait>(
           wait, builder.getUnitAttr());
     if (watchesOwnWrites)
       ::talos::schedule::set<schedule::metadata::proceduralEventWait>(
-          wait, builder.getUnitAttr());
-    if (realBitsWait)
-      ::talos::schedule::set<schedule::metadata::realBitsWait>(
           wait, builder.getUnitAttr());
     return success();
   };
@@ -10751,101 +10575,6 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
       builder, function.getLoc(), waitValues,
       builder.getDenseI32ArrayAttr(edges), schedule::ContinuationSiteAttr{},
       sim::EventRegionAttr{}, loopHeader));
-}
-
-bool UnitLowering::watchesRealType(ValueRange values) {
-  auto typeHoldsReal = [](auto &&self, Type type) -> bool {
-    if (sim::containsRealType(type))
-      return true;
-    if (Type element = sim::getContainerElement(type))
-      return self(self, element);
-    if (sim::isAggregateType(type)) {
-      unsigned count = sim::getAggregateNumElements(type);
-      if (isa<sim::PackedArrayType, sim::UnpackedArrayType>(type))
-        return count != 0 && self(self, sim::getAggregateElementType(type, 0));
-      for (unsigned i = 0; i != count; ++i)
-        if (self(self, sim::getAggregateElementType(type, i)))
-          return true;
-    }
-    return false;
-  };
-  return llvm::any_of(values, [&](Value value) {
-    Type type = value.getType();
-    if (auto ref = dyn_cast<sim::RefType>(type))
-      return typeHoldsReal(typeHoldsReal, ref.getElementType());
-    if (auto net = dyn_cast<sim::NetType>(type))
-      return typeHoldsReal(typeHoldsReal, net.getElementType());
-    if (auto driver = dyn_cast<sim::DriverType>(type))
-      return typeHoldsReal(typeHoldsReal, driver.getElementType());
-    if (auto argRef = dyn_cast<sim::ArgumentRefType>(type))
-      return typeHoldsReal(typeHoldsReal, argRef.getElementType());
-    if (auto watch = value.getDefiningOp<sim::SimManagedWatchOp>()) {
-      Type inputType = watch.getInput().getType();
-      if (auto managed = dyn_cast<sim::ManagedRefType>(inputType))
-        return typeHoldsReal(typeHoldsReal, managed.getElementType());
-      return typeHoldsReal(typeHoldsReal, inputType);
-    }
-    return false;
-  });
-}
-
-bool UnitLowering::watchesUnionRealBits(ValueRange values) {
-  auto isUnionBitView = [](Value value) {
-    auto ref = dyn_cast<sim::RefType>(value.getType());
-    if (!ref || isa<FloatType>(ref.getElementType()))
-      return false;
-    Value cursor = value;
-    while (Operation *def = cursor.getDefiningOp()) {
-      if (auto sub = dyn_cast<sim::SimRefSubelementOp>(def)) {
-        Type parent = sub.getInput().getType().getElementType();
-        if (auto choice = dyn_cast<sim::UnpackedUnionType>(parent);
-            choice && !choice.getIsTagged() && sim::containsRealType(choice))
-          return true;
-        cursor = sub.getInput();
-      } else if (auto ext = dyn_cast<sim::SimRefExtractOp>(def)) {
-        cursor = ext.getInput();
-      } else if (auto dyn = dyn_cast<sim::SimRefDynExtractOp>(def)) {
-        cursor = dyn.getInput();
-      } else if (auto arr = dyn_cast<sim::SimRefArrayElementOp>(def)) {
-        cursor = arr.getInput();
-      } else {
-        break;
-      }
-    }
-    return false;
-  };
-  return llvm::any_of(values, isUnionBitView);
-}
-
-bool UnitLowering::observesRealBits(Operation *root) const {
-  if (!root)
-    return false;
-  return root
-      ->walk([&](semantic::SVCallExpressionOp call) {
-        if (call.getIsSystemCall()) {
-          StringRef name = call.getCalleeName();
-          if (name == "$realtobits" || name == "$shortrealtobits")
-            return WalkResult::interrupt();
-          return WalkResult::advance();
-        }
-        if (dpi::has<dpi::ImportId>(call))
-          return WalkResult::interrupt();
-        if (sim::has<sim::metadata::ClassVirtual>(call) &&
-            snapshot.anyVirtualMethodObservesRealBits)
-          return WalkResult::interrupt();
-        if (auto callee = sim::get<sim::metadata::Callee>(call))
-          if (const auto *info = snapshot.getCallable(callee);
-              info && info->observesRealBits)
-            return WalkResult::interrupt();
-        if (auto vcallees =
-                sim::get<sim::metadata::VirtualInterfaceCallees>(call))
-          for (auto vc : vcallees.getAsRange<sim::VirtualInterfaceCalleeAttr>())
-            if (const auto *info = snapshot.getCallable(vc.getCallee());
-                info && info->observesRealBits)
-              return WalkResult::interrupt();
-        return WalkResult::advance();
-      })
-      .wasInterrupted();
 }
 
 } // namespace simlowering

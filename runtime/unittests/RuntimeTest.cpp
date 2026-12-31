@@ -5312,33 +5312,24 @@ TEST_F(ManagedHeapTest, RealNBAThroughArrayPathPublishesSignAndNaN) {
   numericWait.latch = &numericLatch;
   numericWait.target = SignalSubscription::NativeManagedWait;
   context->managedWatchWaiters[watch].insert(&numericWait);
-  SignalWaitLatch bitsLatch;
-  SignalSubscription bitsWait;
-  bitsWait.latch = &bitsLatch;
-  bitsWait.target = SignalSubscription::NativeManagedWait;
-  bitsWait.observesRealBits = true;
-  context->managedWatchWaiters[watch].insert(&bitsWait);
-  constexpr talos_rt_real_span_v1 span{0, 0, 1, 32, 0};
-  auto write = [&](uint32_t bits, bool expectedNumeric, bool expectedBits) {
+  auto write = [&](uint32_t bits, bool changed) {
     numericLatch.triggered = false;
-    bitsLatch.triggered = false;
-    ASSERT_EQ(talos_rt_v1_scheduler_managed_real_nba(context, path, UINT64_MAX,
-                                                     &bits, nullptr,
-                                                     sizeof(bits), 0, &span, 1),
+    ASSERT_EQ(talos_rt_v1_scheduler_managed_nba(
+                  context, path, UINT64_MAX, &bits, nullptr, sizeof(bits), 0),
               TALOS_RT_OK);
     auto update = context->scheduledManagedNBAs.pop(TALOS_RT_REGION_NBA);
     ASSERT_EQ(talos_rt_apply_managed_nba(context, update), TALOS_RT_OK);
-    EXPECT_EQ(numericLatch.triggered, expectedNumeric);
-    EXPECT_EQ(bitsLatch.triggered, expectedBits);
+    EXPECT_EQ(numericLatch.triggered, changed);
     uint32_t stored = 0;
     ASSERT_EQ(talos_rt_v1_object_read(object, kNodeValueOffset + 4, &stored, 4),
               TALOS_RT_OK);
     EXPECT_EQ(stored, bits);
   };
-  write(0x80000000, false, true);
-  write(0x80000000, false, false);
-  write(0x7fc00002, true, true);
-  write(0x7fc00002, true, true);
+  write(0x80000000, true);
+  write(0x80000000, false);
+  write(0x7fc00002, true);
+  write(0x7fc00002, false);
+  write(0x7fc00003, true);
   context->managedWatchWaiters.erase(watch);
 }
 
@@ -6299,8 +6290,7 @@ TEST_F(ManagedHeapTest,
        ClassAssociativeKeysPreserveIdentityNullAndDerivedObjects) {
   const talos_rt_element_type_v1 wordElement{
       TALOS_RT_VERSION, TALOS_RT_ELEMENT_BITS, 91, 0,       0,
-      sizeof(uint64_t), alignof(uint64_t),     64, nullptr, nullptr,
-      nullptr};
+      sizeof(uint64_t), alignof(uint64_t),     64, nullptr, nullptr};
   talos_rt_object_v1 *objects[2] = {};
   ASSERT_EQ(talos_rt_v1_object_allocate(lane, &nodeDescriptor, &objects[0]),
             TALOS_RT_OK);
@@ -6752,8 +6742,7 @@ TEST_F(ManagedHeapTest, ShallowCopiesContainerPropertiesAsValues) {
   descriptor.layout = &layout;
   const talos_rt_element_type_v1 word{
       TALOS_RT_VERSION, TALOS_RT_ELEMENT_BITS, 93, 0,       0,
-      sizeof(uint64_t), alignof(uint64_t),     64, nullptr, nullptr,
-      nullptr};
+      sizeof(uint64_t), alignof(uint64_t),     64, nullptr, nullptr};
 
   talos_rt_object_v1 *object = nullptr, *child = nullptr, *array = nullptr,
                      *copy = nullptr;

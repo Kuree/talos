@@ -2926,23 +2926,12 @@ def SimContainerWriteOp : SimOp<"container.write", [
   ]> {
   let summary = "typed write to a dynamic array or queue";
   let description = [{
-    Writes an element to a dynamic array or queue. A write of the value that
-    the element already has changes nothing, unless a real in the element holds
-    NaN (IEEE 1800-2023 6.12, 9.4.2, 11.4.5). When only a part of an aggregate
-    element is assigned, `renewed` says whether that part is in bounds and a
-    real in it is a NaN; the other reals of the element do not count. When `owned` is set, an existing slot
-    preserves unchanged sibling containers in place and takes direct ownership
-    of any replaced containers (7.10.3, 13.5.2).
+    Writes an element to a dynamic array or queue. When `owned` is set, an
+    existing slot preserves unchanged sibling containers in place and takes
+    direct ownership of any replaced containers (IEEE 1800-2023 7.10.3, 13.5.2).
   }];
   let arguments = (ins AnyType:$container, I64:$index, AnyType:$value,
-                       Optional<I1>:$renewed, UnitAttr:$owned);
-  let builders = [
-    OpBuilder<(ins "::mlir::Value":$container, "::mlir::Value":$index,
-                   "::mlir::Value":$value, CArg<"bool", "false">:$owned), [{
-      build($_builder, $_state, container, index, value, ::mlir::Value{},
-            owned);
-    }]>
-  ];
+                   UnitAttr:$owned);
   let hasVerifier = 1;
 }
 
@@ -3023,17 +3012,12 @@ def SimAssocWriteOp : SimOp<"assoc.write", [
   ]> {
   let summary = "insert or replace an explicit associative entry";
   let description = [{
-    Inserts or replaces an associative entry. `renewed` and `owned` are as in
-    `container.write`.
+    Inserts or replaces an associative entry. When `owned` is set, an existing
+    entry preserves unchanged sibling containers in place and takes direct
+    ownership of any replaced containers (IEEE 1800-2023 7.10.3, 13.5.2).
   }];
   let arguments = (ins SimAssocArrayType:$array, AnyType:$key, AnyType:$value,
-                       Optional<I1>:$renewed, UnitAttr:$owned);
-  let builders = [
-    OpBuilder<(ins "::mlir::Value":$array, "::mlir::Value":$key,
-                   "::mlir::Value":$value, CArg<"bool", "false">:$owned), [{
-      build($_builder, $_state, array, key, value, ::mlir::Value{}, owned);
-    }]>
-  ];
+                   UnitAttr:$owned);
   let hasVerifier = 1;
 }
 
@@ -3944,23 +3928,14 @@ def SimArgumentRefStoreOp : SimOp<"argument_ref.store", [
     ]>
   ]> {
   let summary = "store through an exact-alias subroutine reference";
-  let description = [{
-    Stores `value` in the storage that `reference` names. A store of the value
-    already there changes nothing, except that a real holding NaN is changed
-    by each assignment of it (IEEE 1800-2023 6.12, 9.4.2, 11.4.5). Where only
-    a part of an aggregate is assigned and `value` holds the old values of the
-    others, `part` has the member and element ordinals that select it.
-  }];
   let arguments = (ins AnyType:$value, SimArgumentRefType:$reference,
-                       Optional<AnyType>:$mask,
-                       OptionalAttr<DenseI64ArrayAttr>:$part);
+                       Optional<AnyType>:$mask);
   let builders = [OpBuilder<(ins "::mlir::Value":$value, "::mlir::Value":$reference), [{
-    build($_builder, $_state, value, reference, ::mlir::Value{},
-          ::mlir::DenseI64ArrayAttr{});
+    build($_builder, $_state, value, reference, ::mlir::Value{});
   }]>];
   let assemblyFormat = [{
     $value `to` $reference (`mask` $mask^ `:` type($mask))?
-    prop-dict attr-dict `:` type($value) `,` qualified(type($reference))
+    attr-dict `:` type($value) `,` qualified(type($reference))
   }];
   let hasVerifier = 1;
 }

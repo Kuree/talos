@@ -15,4 +15,4 @@ module top;
     #1 $display("%0d %0d %0d", reals, others, bits);
   end
 endmodule
-// CHECK: 2 0 1
+// CHECK: 1 0 1

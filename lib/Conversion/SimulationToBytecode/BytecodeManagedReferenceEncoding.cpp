@@ -117,16 +117,6 @@ Encoder::encodeManagedReferenceOperation(FunctionPlan &plan,
     emit({Move, 0, reg(plan, op.getResult()), reg(plan, op.getInput())});
     return success();
   }
-  auto encodeRealSpans = [&](ArrayRef<sim::RealFieldSpan> spans,
-                             SmallVectorImpl<uint32_t> &inputs) {
-    for (const sim::RealFieldSpan &span : spans) {
-      uint64_t meta = (static_cast<uint64_t>(span.repeatCount) << 32) |
-                      (static_cast<uint64_t>(span.flags) << 16) | span.bitWidth;
-      inputs.push_back(emitU64Constant(plan, span.bitOffset));
-      inputs.push_back(emitU64Constant(plan, span.bitStride));
-      inputs.push_back(emitU64Constant(plan, meta));
-    }
-  };
   // Automatic storage is released after its last use, so a reference held
   // through an argument reference holds the storage for the frame.
   if (auto op = dyn_cast<sim::SimArgumentRefFrameRetainOp>(operation))
@@ -180,13 +170,6 @@ Encoder::encodeManagedReferenceOperation(FunctionPlan &plan,
         emitU64Constant(plan, *width), emitU64Constant(plan, flags)};
     if (op.getMask())
       inputs.push_back(reg(plan, op.getMask()));
-    Type valueType = op.getValue().getType();
-    SmallVector<sim::RealFieldSpan, 4> realSpans;
-    if (sim::containsRealType(valueType) &&
-        !sim::collectRealFieldSpans(
-            valueType, op.getPart().value_or(ArrayRef<int64_t>{}), realSpans))
-      return op.emitOpError("cannot compute real-field layout");
-    encodeRealSpans(realSpans, inputs);
     return emitIntrinsicRegisters(plan, kIntrinsicArgumentRefStore, inputs, {});
   }
   if (auto op = dyn_cast<sim::SimManagedWatchOp>(operation)) {
@@ -252,6 +235,40 @@ Encoder::encodeManagedReferenceOperation(FunctionPlan &plan,
                                   {reg(plan, op.getReference()), size},
                                   {reg(plan, op.getResult())});
   }
+  if (auto op = dyn_cast<sim::SimManagedElementStoreOp>(operation)) {
+    Type type = op.getReference().getType().getElementType();
+    auto field = getManagedValueStorage(type, dataLayout);
+    if (failed(field))
+      return failure();
+    // Each dynamic offset is relative to its own array. An invalid index
+    // gives the width of that array and must not reach a sibling (7.4.5).
+    SmallVector<uint32_t> inputs{reg(plan, op.getReference()),
+                                 reg(plan, op.getValue()),
+                                 emitU64Constant(plan, field->planeSize),
+                                 emitU64Constant(plan, field->fourState)};
+    uint64_t base = 0;
+    ValueRange indices = op.getIndices();
+    for (int64_t step : op.getPath()) {
+      if (ShapedType::isDynamic(step)) {
+        auto offset = encodeArrayOffset(plan, type, indices.front(), op);
+        auto limit = simulationWidth(type);
+        if (failed(offset) || !limit)
+          return failure();
+        inputs.push_back(*offset);
+        inputs.push_back(emitU64Constant(plan, *limit));
+        indices = indices.drop_front();
+        step = 0;
+      } else {
+        auto part = sim::getAggregateProvenanceSubelement(type, step);
+        if (!part)
+          return failure();
+        base += part->first;
+      }
+      type = sim::getAggregateElementType(type, step);
+    }
+    inputs.push_back(emitU64Constant(plan, base));
+    return emitIntrinsicRegisters(plan, kIntrinsicManagedStore, inputs, {});
+  }
   auto store = [&](Operation *op, Value destination, Value value, bool nba,
                    Value delay) -> LogicalResult {
     Type valueType = value.getType();
@@ -261,23 +278,9 @@ Encoder::encodeManagedReferenceOperation(FunctionPlan &plan,
       return op->emitOpError("managed value has no bytecode field layout");
     SmallVector<uint32_t> inputs{reg(plan, destination), reg(plan, value),
                                  emitU64Constant(plan, storage->planeSize)};
-    SmallVector<sim::RealFieldSpan, 4> realSpans;
-    if (sim::containsRealType(valueType) &&
-        !sim::collectRealFieldSpans(valueType, realSpans))
-      return op->emitOpError("cannot compute real-field layout");
-    bool encodeSpans = !realSpans.empty() && !isa<FloatType>(valueType);
     if (delay)
       inputs.push_back(reg(plan, delay));
-    else if (nba && encodeSpans)
-      inputs.push_back(emitU64Constant(plan, 0));
-    if (encodeSpans) {
-      encodeRealSpans(realSpans, inputs);
-      if (llvm::is_contained(inputs, kInvalidRegister))
-        return op->emitOpError("cannot encode managed real fields");
-    }
-    uint32_t intrinsic = !nba          ? kIntrinsicManagedStore
-                         : encodeSpans ? kIntrinsicManagedRealAggregateNBA
-                                       : kIntrinsicManagedNBA;
+    uint32_t intrinsic = nba ? kIntrinsicManagedNBA : kIntrinsicManagedStore;
     return emitIntrinsicRegisters(plan, intrinsic, inputs, {});
   };
   if (auto op = dyn_cast<sim::SimManagedStoreOp>(operation))

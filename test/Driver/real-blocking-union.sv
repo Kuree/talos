@@ -1,8 +1,7 @@
 // RUN: talos -O3 %s -o %t && %t | FileCheck %s
 // RUN: talos -O3 --execution-tier=bytecode %s -o %t.bc && %t.bc | FileCheck %s
 
-// Repeating the same assignment changes a NaN, but an integer with
-// the same bits remains equal. Read only the written arm (7.3, 9.4.2).
+// Both arms see the same changes of the stored bits (9.4.2).
 module top;
   typedef union { longint i; real r; } U;
   U a, b, x, y;
@@ -17,4 +16,4 @@ module top;
     #1 $display("%0d %0d", integers, reals);
   end
 endmodule
-// CHECK: 1 2
+// CHECK: 1 1

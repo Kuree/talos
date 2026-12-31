@@ -72,8 +72,8 @@ module user_defined_nettype_diagnostics;
 `endif
 endmodule
 
-// IMPURE: error: user-defined net resolution function
-// IMPURE-SAME: preserves state or has side effects through design storage
+// IMPURE: error: net resolution function
+// IMPURE-SAME: writes a variable outside the function
 // MUTATE: error: user-defined net resolution function
 // MUTATE-SAME: writes or resizes its driver-value input array
 // RANDOM: error: user-defined net resolution function

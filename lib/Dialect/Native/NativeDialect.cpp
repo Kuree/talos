@@ -66,15 +66,15 @@ NativeDialect::verifyOperationAttribute(Operation *operation,
              ProcessesMaterialized, ClosedExecutable, StartupStateSync,
              StartupResolveInitialDrivers, StartupVpi, ReadableEvalState,
              NoVPIApplication, RuntimeEntry, Partition, PartitionManifest,
-             PartitionManifests, ElementDefaults, ElementReals,
-             PhysicalPartitionManifest, Frame, FrameInputs, FrameCheckpoint,
-             EntryKind, ScratchSize, ObserverWidth, ObserverFourState,
-             SpawnCaptureOffsets, SpawnCaptureSize, VirtualOwner,
-             InitializationScope, MethodArgumentSizes, MethodArgumentRoots,
-             MethodVtablePath, SynchronousTaskBody, SynchronousTaskCall,
-             TableWait, Unmanaged, SharedCallback, RuntimePublicationCertified,
-             RankedSignalWriter, OwnerReleaseInstrumented, BytecodeOwnerRelease,
-             DriverId, DriverLow, NetId, ExactDriverRange, WholeDriver,
+             PartitionManifests, ElementDefaults, PhysicalPartitionManifest,
+             Frame, FrameInputs, FrameCheckpoint, EntryKind, ScratchSize,
+             ObserverWidth, ObserverFourState, SpawnCaptureOffsets,
+             SpawnCaptureSize, VirtualOwner, InitializationScope,
+             MethodArgumentSizes, MethodArgumentRoots, MethodVtablePath,
+             SynchronousTaskBody, SynchronousTaskCall, TableWait, Unmanaged,
+             SharedCallback, RuntimePublicationCertified, RankedSignalWriter,
+             OwnerReleaseInstrumented, BytecodeOwnerRelease, DriverId,
+             DriverLow, NetId, ExactDriverRange, WholeDriver,
              MirrorContribution, GuardedBulkDrive, CleanBulkDrive,
              BulkCopySourceAssumeClean, GuardedRefStore, StateBasesPerIteration,
              PrivateClassField, PrivateQueue, ManagedRootActivationPrologue,
@@ -108,7 +108,6 @@ NativeDialect::verifyOperationAttribute(Operation *operation,
                       name == NoVPIApplication::getNameStr() ||
                       name == PartitionManifests::getNameStr() ||
                       name == ElementDefaults::getNameStr() ||
-                      name == ElementReals::getNameStr() ||
                       name == PhysicalPartitionManifest::getNameStr() ||
                       name == FrameCheckpoint::getNameStr();
   if (moduleOption && !isa<ModuleOp>(operation))
@@ -148,19 +147,6 @@ NativeDialect::verifyOperationAttribute(Operation *operation,
   if (name == ElementDefaults::getNameStr() &&
       !allOf<ElementDefaultAttr>(cast<ArrayAttr>(value)))
     return error() << "must contain only #native.element_default entries";
-  if (name == ElementReals::getNameStr() &&
-      !allOf<ElementRealsAttr>(cast<ArrayAttr>(value)))
-    return error() << "must contain only #native.element_reals entries";
-  return success();
-}
-
-LogicalResult
-ElementRealsAttr::verify(function_ref<InFlightDiagnostic()> emitError,
-                         uint64_t typeId, DenseI64ArrayAttr spans) {
-  if (typeId == 0)
-    return emitError() << "element reals require a nonzero type ID";
-  if (!spans || spans.empty() || spans.size() % 5 != 0)
-    return emitError() << "element reals require five numbers per span";
   return success();
 }
 

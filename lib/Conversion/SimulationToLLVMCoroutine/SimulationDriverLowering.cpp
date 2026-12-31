@@ -1292,34 +1292,10 @@ public:
         }
       }
       if (userRaw) {
-        if (isa<FloatType>(sourceType)) {
-          Type pointer = LLVM::LLVMPointerType::get(rewriter.getContext());
-          auto save = [&](Value value) {
-            Value storage =
-                entryAlloca(rewriter, op.getLoc(), value.getType(), 1, 1);
-            LLVM::StoreOp::create(rewriter, op.getLoc(), value, storage, 1);
-            return storage;
-          };
-          Value contextAddress = LLVM::AddressOfOp::create(
-              rewriter, op.getLoc(), pointer, "__talos_current_context");
-          Value runtimeContext = LLVM::LoadOp::create(
-              rewriter, op.getLoc(), pointer, contextAddress, 8);
-          LLVM::CallOp::create(
-              rewriter, op.getLoc(), TypeRange{},
-              getNativeRuntimeCallee(
-                  rewriter.getContext(),
-                  NativeRuntimeEntry::SchedulerRealTransition),
-              ValueRange{runtimeContext, adaptor.getDriver().front(),
-                         llvmConstant(rewriter, op.getLoc(),
-                                      rewriter.getI32Type(), *sourceWidth),
-                         save(oldRawValue), save(driveValue)});
-        } else {
-          notifySignal(
-              rewriter, op.getLoc(), adaptor.getDriver().front(), *sourceWidth,
-              oldRawValue, oldRawUnknown, driveValue, driveUnknown,
-              std::nullopt,
-              ::talos::schedule::get<schedule::metadata::evalSourceOwner>(op));
-        }
+        notifySignal(
+            rewriter, op.getLoc(), adaptor.getDriver().front(), *sourceWidth,
+            oldRawValue, oldRawUnknown, driveValue, driveUnknown, std::nullopt,
+            ::talos::schedule::get<schedule::metadata::evalSourceOwner>(op));
       }
       if constexpr (std::is_same_v<DriveOp, sim::SimDriverDriveChangedOp>)
         rewriter.replaceOp(op, changed);

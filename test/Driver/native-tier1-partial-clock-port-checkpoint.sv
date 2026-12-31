@@ -19,13 +19,12 @@ module native_tier1_partial_clock_port_checkpoint;
   checkpoint_clock_source source(clk);
   logic [7:0] q[32];
   real fraction = 1.25;
-  string message;
   for (genvar i = 0; i < 32; i++) begin : g
     initial q[i] = i;
     always @(posedge clk) q[i] <= q[i] + 1;
   end
   initial begin
-    message = "clock port";
+    automatic string message = "clock port";
     repeat (16) @(posedge clk);
     $display("%f %s %0d", fraction, message, q[31]);
     $finish;

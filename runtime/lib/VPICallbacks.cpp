@@ -1185,10 +1185,12 @@ talos_rt_vpi_bind_static_change_target(talos_rt_context *context, void *object,
     return TALOS_RT_TIER_UNAVAILABLE;
   int32_t closest = vpiObjTypeVal;
   if (!resolveObjectTypeValueFormat(handle, source, closest) ||
-      closest == vpiRealVal || closest == vpiStringVal)
+      closest == vpiStringVal)
     return TALOS_RT_TIER_UNAVAILABLE;
   if (format == vpiObjTypeVal)
     format = closest;
+  if (closest == vpiRealVal && format != vpiRealVal && format != vpiSuppressVal)
+    return TALOS_RT_TIER_UNAVAILABLE;
   switch (format) {
   case vpiSuppressVal:
   case vpiBinStrVal:
@@ -1267,6 +1269,7 @@ talos_rt_vpi_bind_static_change_target(talos_rt_context *context, void *object,
   target.selectedWidth = source.info.bit_width;
   target.objectType = source.exactType;
   target.valueFormat = format;
+  target.realPayload = closest == vpiRealVal && format == vpiRealVal;
   target.isSigned = valueSigned(handle, source);
   target.isNet = isNet;
   *out = target;
@@ -2080,19 +2083,27 @@ bool vpi::deliverValueChanges(VPIState *state, bool applicationReturned) {
           std::optional<WideCallbackValue> wideStorage;
           s_vpi_value value{};
           value.format = record.target.valueFormat;
+          // Use the bits captured at the change, even if another write has
+          // already occurred by the time the callback runs (38.36.1).
+          auto format = [&](uint64_t bits, uint64_t unknown) {
+            if (record.target.realPayload)
+              return decodeRealBits(&record.binding->object,
+                                    record.target.objectType, width, bits,
+                                    value.value.real);
+            return storage.format(value, width, record.target.isSigned, bits,
+                                  unknown);
+          };
           bool formatted;
           if (event.width <= 64) {
-            formatted = storage.format(value, width, record.target.isSigned,
-                                       event.newValue >> offset,
-                                       event.newUnknown >> offset);
+            formatted =
+                format(event.newValue >> offset, event.newUnknown >> offset);
           } else if (width <= 64) {
             uint64_t windowValue = 0, windowUnknown = 0;
             extractValueChangeWindow(event.newValueWords(), offset, width,
                                      &windowValue);
             extractValueChangeWindow(event.newUnknownWords(), offset, width,
                                      &windowUnknown);
-            formatted = storage.format(value, width, record.target.isSigned,
-                                       windowValue, windowUnknown);
+            formatted = format(windowValue, windowUnknown);
           } else {
             wideStorage.emplace();
             const size_t count = (width + 63) / 64;

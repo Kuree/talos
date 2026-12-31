@@ -489,25 +489,16 @@ lowerAssocValueMutation(Op op, Adaptor adaptor,
   Value arrayPtr = managedObjectPointer(rewriter, loc, adaptor.getArray().front());
   SmallVector<Value> arguments{lane, arrayPtr};
   if constexpr (std::is_same_v<Op, sim::SimAssocWriteOp>) {
-    if (adaptor.getKey().empty() || adaptor.getKey().size() > 2 ||
-        adaptor.getRenewed().size() > 1)
+    if (adaptor.getKey().empty() || adaptor.getKey().size() > 2)
       return failure();
     Value zeroIndex = llvmConstant(rewriter, loc, i64, 0);
     Value keyPtr = makeNativeAssocKey(rewriter, loc, op.getArray().getType(),
                                       adaptor.getKey());
     Type i32 = rewriter.getI32Type();
-    Value renewed =
-        adaptor.getRenewed().empty() ? Value{} : adaptor.getRenewed().front();
-    uint32_t staticFlags = TALOS_RT_CONTAINER_WRITE_CHECKED |
-                           (op.getOwned() ? TALOS_RT_CONTAINER_WRITE_OWNED : 0u) |
-                           (renewed ? TALOS_RT_CONTAINER_WRITE_PART : 0u);
+    uint32_t staticFlags =
+        TALOS_RT_CONTAINER_WRITE_CHECKED |
+        (op.getOwned() ? TALOS_RT_CONTAINER_WRITE_OWNED : 0u);
     Value flags = llvmConstant(rewriter, loc, i32, staticFlags);
-    if (renewed) {
-      Value bit = LLVM::ZExtOp::create(rewriter, loc, i32, renewed);
-      Value shift = llvmConstant(rewriter, loc, i32, 2);
-      Value shifted = LLVM::ShlOp::create(rewriter, loc, bit, shift);
-      flags = LLVM::OrOp::create(rewriter, loc, flags, shifted);
-    }
     arguments.append(
         {zeroIndex, keyPtr, storage.front(), unknown, size, flags});
   } else {

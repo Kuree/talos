@@ -298,8 +298,7 @@ bool resampleStaleClauses(talos_rt_context *context, uint64_t taskID,
     if (!descriptor)
       return false;
     (void)computedClauseOccurs(*descriptor, *wait, primary, clause, value,
-                               unknown, /*eventTriggered=*/false,
-                               /*postponed=*/false);
+                               unknown, /*eventTriggered=*/false);
     if (satisfied && (clause.flags & TALOS_RT_COMPUTED_CLAUSE_CONDITION) != 0 &&
         computedConditionHolds(value, unknown))
       *satisfied = true;
@@ -437,7 +436,6 @@ talos_rt_status talos_rt_retest_design_computed_wait_unlocked(
       owedEvaluations[index] = clauses[index].flags & kComputedClauseOwed;
       clauses[index].flags &= ~kComputedClauseOwed;
     }
-  const bool postponed = task->homeRegion == TALOS_RT_REGION_POSTPONED;
   // It runs as itself: in its program and regions (24.7, 4.4.2.6).
   struct ActiveScope {
     talos_rt_context *context;
@@ -492,9 +490,9 @@ talos_rt_status talos_rt_retest_design_computed_wait_unlocked(
           findObserverDescriptor(context->execution, primary.code_unit_id);
       if (!descriptor)
         return TALOS_RT_INVALID_FRAME;
-      occurrence = computedClauseOccurs(
-          *descriptor, *wait, primary, clause, value, unknown,
-          (owed & kComputedClauseOwesEvent) != 0, /*postponed=*/postponed);
+      occurrence =
+          computedClauseOccurs(*descriptor, *wait, primary, clause, value,
+                               unknown, (owed & kComputedClauseOwesEvent) != 0);
       if (testsConditionWhenRun(context->execution, clause, primary))
         occurrence = computedConditionHolds(value, unknown);
       if (context->computedStaleMarks != staleMarks)
@@ -737,9 +735,8 @@ bool talos_rt_evaluate_design_observers_unlocked(talos_rt_context *context,
           findObserverDescriptor(context->execution, primary.code_unit_id);
       if (!descriptor)
         return false;
-      bool occurrence =
-          computedClauseOccurs(*descriptor, *wait, primary, clause, value,
-                               unknown, eventTriggered, /*postponed=*/false);
+      bool occurrence = computedClauseOccurs(
+          *descriptor, *wait, primary, clause, value, unknown, eventTriggered);
       // It holds a value read after the writes that made it stale.
       if (context->computedStaleMarks != staleMarks)
         computedWaitClauses(*wait)[clauseIndex].flags &= ~kComputedClauseStale;

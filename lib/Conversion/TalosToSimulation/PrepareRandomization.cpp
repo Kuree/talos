@@ -55,13 +55,25 @@ LogicalResult DesignPreparation::bindInterfaceObjectCalls(
         return;
       Type result = call.getSemanticType();
       if (call->getParentOfType<semantic::SVExpressionConstraintOp>() ||
-          (result && (isPackedIntegralSemanticType(result) ||
+          (result && (isa<semantic::VoidType>(result) ||
+                      isPackedIntegralSemanticType(result) ||
                       isRealSemanticType(result))))
         accesses.push_back(op);
     } else if (isa<semantic::SVMemberAccessExpressionOp>(op) &&
-               op->getParentOfType<semantic::SVConstraintListOp>() &&
-               property(op) && !property(op->getParentOp()))
-      accesses.push_back(op);
+               op->getParentOfType<semantic::SVConstraintListOp>()) {
+      // Keep the receiver and its method together. Selecting a handle
+      // first would join unrelated instance-local class types (25.9).
+      Operation *parent = op->getParentOp();
+      if (auto method = dyn_cast<semantic::SVCallExpressionOp>(parent);
+          method && method.getHasThisClass() && getFirstChild(parent) == op)
+        return;
+      if (property(op) && !property(parent))
+        accesses.push_back(op);
+      else if (isa<semantic::SVBinaryExpressionOp>(parent) &&
+               llvm::any_of(getChildren(parent),
+                            llvm::IsaPred<semantic::SVNullLiteralOp>))
+        accesses.push_back(op);
+    }
   });
   for (Operation *access : accesses) {
     auto call = dyn_cast<semantic::SVCallExpressionOp>(access);
@@ -81,12 +93,6 @@ LogicalResult DesignPreparation::bindInterfaceObjectCalls(
         type ? dyn_cast<semantic::VirtualInterfaceType>(type.getValue())
              : semantic::VirtualInterfaceType{};
     if (!interface)
-      continue;
-    // A procedural dispatch can repeat the test of a plain interface
-    // variable. An expression with effects must be evaluated only once.
-    if (call && !call->getParentOfType<semantic::SVConstraintListOp>() &&
-        !isa<semantic::SVNamedValueExpressionOp,
-             semantic::SVHierarchicalValueExpressionOp>(base))
       continue;
     auto declared = member->getAttrOfType<TypeAttr>("semantic_type");
     auto handle = declared
@@ -229,18 +235,22 @@ LogicalResult DesignPreparation::bindInterfaceObjectCalls(
         body.push_back(arg);
       return Operation::create(state);
     };
+    auto bit =
+        semantic::IntegralType::get(builder.getContext(), 1, false, false, 0, 0,
+                                    semantic::SVIntegralFlavor::Bit);
     auto select = [&](Operation *test, Operation *yes, Operation *no) {
+      auto resultType = yes->getAttrOfType<TypeAttr>("semantic_type");
+      // A void call has only the completion bit returned by lowerCall.
+      if (isa<semantic::VoidType>(resultType.getValue()))
+        resultType = TypeAttr::get(bit);
       auto *result =
           make(semantic::SVConditionalExpressionOp::getOperationName(),
-               yes->getAttrOfType<TypeAttr>("semantic_type"), {test, yes, no});
+               resultType, {test, yes, no});
       result->setAttr("condition_count", builder.getI64IntegerAttr(1));
       result->setAttr("condition_pattern_flags",
                       builder.getDenseI64ArrayAttr({0}));
       return result;
     };
-    auto bit =
-        semantic::IntegralType::get(builder.getContext(), 1, false, false, 0, 0,
-                                    semantic::SVIntegralFlavor::Bit);
     Operation *result = nullptr;
     for (const Target &target : llvm::reverse(targets)) {
       Operation *instance =

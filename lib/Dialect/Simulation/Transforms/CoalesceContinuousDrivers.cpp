@@ -2196,10 +2196,6 @@ TalosSimCoalesceContinuousDriversPass::match(sim::SimFuncOp function,
       member.ownReads.push_back({op, slice});
   // Change waits only (10.3.2): edges and qualifiers keep the process.
   Operation *terminator = exit->getTerminator();
-  if (::talos::schedule::has<schedule::metadata::realBitsWait>(terminator)) {
-    why = "real-bits";
-    return std::nullopt;
-  }
   SmallVector<Value> watched;
   if (auto wait = dyn_cast<sim::SimSuspendChangeOp>(terminator)) {
     if (wait.getContinuation() != header ||

@@ -1,12 +1,7 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 8.3 makes a class property a variable of the object, so one
-// member of a structure property (7.2) or one element of an array property
-// (7.4.6) is an assignment target like any other variable's part. The object's
-// storage is managed and exposes no stable interior reference, so writing one
-// part of an aggregate property reads the whole property, replaces the named
-// element, and stores it back — the treatment a queue or dynamic-array element
-// already gets.
+// A write of a struct member or array element names that part of its
+// class property (7.4.5, 9.4.2).
 
 module {
   talos.sv.symbol.definition @s0.class_property_subwrite <{definition_kind = 0 : i32, hierarchical_name = "class_property_subwrite", name = "class_property_subwrite", node_id = 0 : i64}> {
@@ -116,11 +111,8 @@ module {
 // CHECK-LABEL: simulation.func private @unit_0
 // `c.p.fst = 5` rebuilds the struct property around its first member.
 // CHECK:      %[[FIELD:.*]] = simulation.class.field_ref {{.*}}@{{.*}}p
-// CHECK:      %[[STRUCT:.*]] = simulation.managed.load %[[FIELD]]
-// CHECK:      %[[UPDATED:.*]] = simulation.aggregate.insert {{.*}} into %[[STRUCT]][0]
-// CHECK:      simulation.managed.store %[[UPDATED]] to %[[FIELD]]
-// `c.arr[1] = 7` rebuilds the array property around its second element.
+// CHECK-NOT:  simulation.managed.load
+// CHECK:      simulation.managed.element_store {{.*}} into %[[FIELD]][0]
 // CHECK:      %[[ELEMENT:.*]] = simulation.class.field_ref {{.*}}@{{.*}}arr
-// CHECK:      %[[ARRAY:.*]] = simulation.managed.load %[[ELEMENT]]
-// CHECK:      %[[WRITTEN:.*]] = simulation.aggregate.insert {{.*}} into %[[ARRAY]][1]
-// CHECK:      simulation.managed.store %[[WRITTEN]] to %[[ELEMENT]]
+// CHECK-NOT:  simulation.managed.load
+// CHECK:      simulation.managed.element_store {{.*}} into %[[ELEMENT]][1]

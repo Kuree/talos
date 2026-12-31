@@ -406,10 +406,10 @@ module attributes {
 // CHECK: llvm.call @talos_rt_v1_scheduler_fail
 // CHECK-NOT: simulation.driver.drive_delayed_net
 
-// Raw delayed real contributions use vector-delay, deferred-resolution,
-// raw-publication, and f64 flags: 1 | 2 | 4 | 16 = 23.
+// The delayed driver uses vector delay, deferred resolution and raw
+// publication, just like any other atomic value.
 // CHECK-LABEL: llvm.func @drive_inertial_real
-// CHECK: %[[REAL_FLAGS:.*]] = llvm.mlir.constant(23 : i32) : i32
+// CHECK: %[[REAL_FLAGS:.*]] = llvm.mlir.constant(7 : i32) : i32
 // CHECK: llvm.call @talos_rt_v1_scheduler_inertial_driver
 // CHECK: llvm.call @talos_rt_v1_scheduler_fail
 // CHECK-NOT: simulation.driver.drive_inertial

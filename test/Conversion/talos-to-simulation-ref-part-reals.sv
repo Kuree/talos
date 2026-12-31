@@ -1,9 +1,6 @@
 // RUN: talos -emit-sim %s -o - | FileCheck %s
 
-// IEEE 1800-2023 6.12, 9.4.2, 11.4.5: a NaN assigned again is a change of the
-// real that it is assigned to and of no other. An assignment to a union
-// member stores the whole union through the ref argument, so it says which
-// member it assigns. A variable index names the element of the array itself.
+// Stores through ref arguments need no record of the real fields.
 typedef union { int i; real r; } un_t;
 typedef struct { string s; real r; real a[2]; un_t u; } rec_t;
 
@@ -28,10 +25,9 @@ endmodule
 // CHECK-LABEL: simulation.func private @unit_1(
 // CHECK: simulation.argument_ref.store {{.*}} : f64, !simulation.argument_ref<f64>
 // CHECK-LABEL: simulation.func private @unit_2(
-// CHECK: simulation.argument_ref.store {{.*}} <{part = array<i64: 0>}>
+// CHECK: simulation.argument_ref.store %{{[^ ]+}} to %{{[^ ]+}} : !simulation.unpacked_union
 // CHECK-LABEL: simulation.func private @unit_3(
-// CHECK: simulation.reference_path.aggregate_element
-// CHECK: simulation.argument_ref.store {{.*}} : f64, !simulation.argument_ref<f64>
+// CHECK: simulation.argument_ref.store
 // CHECK-LABEL: simulation.func private @unit_4(
 // CHECK-NOT: part =
 // CHECK: simulation.argument_ref.store %{{.*}} to %arg1 :

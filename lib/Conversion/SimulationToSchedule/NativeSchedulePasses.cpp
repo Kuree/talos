@@ -1812,22 +1812,6 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
     staticNBA = staticSpecialization && !stateLayout->nbaHandles.empty() &&
                 !schedule::has<schedule::Field::ForceGenericNBA>(module);
   }
-  if (staticControl) {
-    sim::forEachDesignOp(module, [&](sim::SimFuncOp function) {
-      if (!aotEligibility.getActorSlots().contains(function.getOperation()))
-        return;
-      function.walk([&](Operation *operation) {
-        if (llvm::any_of(operation->getOperandTypes(),
-                         [](Type type) { return isa<FloatType>(type); }) ||
-            llvm::any_of(operation->getResultTypes(),
-                         [](Type type) { return isa<FloatType>(type); })) {
-          staticControl = false;
-          staticFanout = false;
-          staticFanoutMetadata = false;
-        }
-      });
-    });
-  }
   if (staticFanoutMetadata) {
     FailureOr<NativeStaticFanoutPlan> fanout = buildNativeStaticFanoutPlan(
         module, *stateLayout, aotEligibility.getActorSlots(),

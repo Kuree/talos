@@ -1033,13 +1033,6 @@ struct PollCallers {
 void collectPollCallers(mlir::ModuleOp module,
                         llvm::StringMap<PollCallers> &callers);
 
-/// Emits or reuses a deduplicated internal constant LLVM global array of
-/// `talos_rt_real_span_v1` records for an NBA containing reals.
-mlir::Value emitRealSpanTableGlobal(mlir::ModuleOp module,
-                                    mlir::Location location,
-                                    llvm::ArrayRef<sim::RealFieldSpan> spans,
-                                    mlir::OpBuilder &builder);
-
 } // namespace talos::detail
 
 #endif // TALOS_LIB_CONVERSION_SIMULATIONTOLLVMCOROUTINE_PRIVATE_H

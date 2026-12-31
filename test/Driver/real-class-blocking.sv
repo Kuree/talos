@@ -23,6 +23,6 @@ module top;
   end
 endmodule
 
-// CHECK: 0 0 1
-// CHECK-NEXT: 1 1 2
+// CHECK: 1 1 1
+// CHECK-NEXT: 2 2 2
 // CHECK-NEXT: 2 2 2

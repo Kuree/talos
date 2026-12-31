@@ -461,44 +461,25 @@ struct ObserverScratch {
 // IEEE 1800-2023 9.4.2: whether the new value of `clause`'s primary observer
 // is an occurrence of the clause, given that the publication triggered an
 // event the clause names when `eventTriggered`. Records the value as the
-// clause's previous one. A write evaluation reports every NaN written; the
-// postponed pass, run once per slot, compares a NaN with the previous slot's
-// bits (else the same NaN would report again in every slot).
+// clause's previous one. Compare the bits of a real too (6.12, 20.5):
+// the sign of zero and the payload of a NaN are observable, and writing
+// the same NaN again does not change the expression.
 inline bool computedClauseOccurs(const talos_rt_observer_descriptor_v1 &primary,
                                  talos_rt_computed_wait_record_v1 &wait,
                                  const talos_rt_computed_observer_v1 &binding,
                                  const talos_rt_computed_clause_v1 &clause,
                                  const std::vector<uint64_t> &value,
                                  const std::vector<uint64_t> &unknown,
-                                 bool eventTriggered, bool postponed) {
+                                 bool eventTriggered) {
   uint32_t limbs =
       static_cast<uint32_t>((uint64_t{primary.result_width} + 63) / 64);
   auto *previousValue = reinterpret_cast<uint64_t *>(
       reinterpret_cast<uint8_t *>(&wait) + binding.previous_offset);
   auto *previousUnknown = previousValue + limbs;
   bool changed = false;
-  auto realChanged = [&](auto previous, auto current, uint64_t bitsMask) {
-    if (postponed && std::isnan(previous) && std::isnan(current))
-      return ((previousValue[0] ^ value[0]) & bitsMask) != 0;
-    return previous != current || (!postponed && std::isnan(current));
-  };
-  if ((primary.flags & TALOS_RT_OBSERVER_REAL32) != 0) {
-    float previous = 0.0f;
-    float current = 0.0f;
-    std::memcpy(&previous, previousValue, sizeof(previous));
-    std::memcpy(&current, value.data(), sizeof(current));
-    changed = realChanged(previous, current, UINT64_C(0xffffffff));
-  } else if ((primary.flags & TALOS_RT_OBSERVER_REAL64) != 0) {
-    double previous = 0.0;
-    double current = 0.0;
-    std::memcpy(&previous, previousValue, sizeof(previous));
-    std::memcpy(&current, value.data(), sizeof(current));
-    changed = realChanged(previous, current, ~UINT64_C(0));
-  } else {
-    for (uint32_t limb = 0; limb != limbs; ++limb)
-      changed |= previousValue[limb] != value[limb] ||
-                 previousUnknown[limb] != unknown[limb];
-  }
+  for (uint32_t limb = 0; limb != limbs; ++limb)
+    changed |= previousValue[limb] != value[limb] ||
+               previousUnknown[limb] != unknown[limb];
   uint32_t observedEdges = transitionEdges(
       (previousValue[0] & 1) != 0, (previousUnknown[0] & 1) != 0,
       (value[0] & 1) != 0, (unknown[0] & 1) != 0);

@@ -265,12 +265,9 @@ class PrepareNativeTransferKernelsPass final
       sim::SimRefStoreOp::create(builder, kernel.getLoc(), value, destination);
       // IEEE 1800-2023 4.9.1/9.4.2: evaluate before the first wait, then
       // re-arm on the complete source value, including X/Z changes.
-      auto wait = sim::SimSuspendChangeOp::create(
+      sim::SimSuspendChangeOp::create(
           builder, kernel.getLoc(), source, ValueRange{},
           schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, body);
-      if (sim::containsRealType(element))
-        ::talos::schedule::set<schedule::metadata::realBitsWait>(
-            wait, builder.getUnitAttr());
       if (failed(detail::threadProcessStateThroughCFG(function)))
         return signalPassFailure();
       auto frame =

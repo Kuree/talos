@@ -1,10 +1,7 @@
 // RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(simulation.func(talos-sim-thread-process-cfg),talos-sim-build-compute-graph,talos-sim-verify-compute-graph,talos-sim-materialize-compute-fusion,talos-sim-build-compute-graph,talos-sim-verify-compute-graph,talos-sim-materialize-graph-regions,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep),encode-talos-sim-to-bytecode{vpi=off},convert-talos-sim-processes-to-llvm-coroutines)' | FileCheck %s
 
-// The scalar arm overlaps the first leaf of the array. Each array needs
-// a header and two leaves. The second array duplicates the entire group.
-// CHECK: llvm.mlir.global internal constant @__talos_real_spans_
-// CHECK-SAME: [2, 128, 2 : i32, 0 : i16, 0 : i16], [0, 0, 1 : i32, 64 : i16, 1 : i16], [64, 0, 1 : i32, 64 : i16, 1 : i16]
-// CHECK-SAME: !llvm.array<4 x struct<(i64, i64, i32, i16, i16)>>
+// Overlapping real fields in a union use one static NBA slot.
+// CHECK: llvm.mlir.global internal constant @__talos_aot_nba_roots_v1() {{.*}} : !llvm.array<1 x struct<
 
 !pair = !simulation.unpacked_struct<[
   #simulation.field<name = "x", type = f64, ordinal = 0, packedOffset = 0>,

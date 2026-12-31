@@ -46,8 +46,3 @@ func.func private @frame() attributes {
 func.func private @site() attributes {
   // expected-error @+1 {{native frame site identity has four words}}
   inputs = #native.frame_site<identity = [1], types = []>}
-
-// -----
-
-// expected-error @+1 {{element reals require five numbers per span}}
-module attributes {native.element_reals = [#native.element_reals<typeId = 7, spans = [64, 0, 1, 64]>]} {}

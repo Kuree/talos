@@ -613,13 +613,6 @@ private:
   /// wait for it. This load is no read of the process.
   ::mlir::Value loadAssignedContainer(const CapturedLValue &destination,
                                       ::mlir::Location location);
-  /// Whether a real in `value` is a NaN, or null if none can be.
-  ::mlir::Value holdsNaN(::mlir::Value value, ::mlir::Location location);
-  /// If the assignment being lowered assigns only a part of the container
-  /// element `destination`, which holds reals, whether a real in that part is a
-  /// NaN. Null otherwise.
-  ::mlir::Value assignsPartNaN(const CapturedLValue &destination,
-                               ::mlir::Location location);
   ::mlir::LogicalResult writeCapturedLValue(CapturedLValue &destination,
                                             ::mlir::Value value,
                                             bool sourceSigned, bool nonblocking,
@@ -836,13 +829,6 @@ private:
   /// Whether `captured` is a member or element of a class property, reached
   /// through struct members and array elements.
   bool isPropertyPart(const CapturedLValue &captured);
-  /// Whether `captured` is a member or element, reached through struct members
-  /// and array elements, of a value that one of the reference types `Root`
-  /// names.
-  template <typename... Root> bool isPartOf(const CapturedLValue &captured);
-  /// Reference path to `captured`, for which isPartOf holds.
-  ::mlir::FailureOr<::mlir::Value>
-  createPartPath(const CapturedLValue &captured, ::mlir::Location location);
   /// Place the written value `patch` of `level`, and the ones of `mask` that
   /// cover it, in a zero value of the storage that holds `level`.
   ::mlir::LogicalResult positionInParent(const CapturedLValue &level,
@@ -1545,8 +1531,7 @@ private:
   bindObserver(::mlir::Operation *expression,
                ::mlir::ValueRange dynamicDependencies = {},
                bool includeStaticDependencies = true,
-               const ::llvm::StringMap<::mlir::Value> *overrides = nullptr,
-               bool narrowStaticDependencies = false);
+               const ::llvm::StringMap<::mlir::Value> *overrides = nullptr);
   /// Whether an addressable event expression also lowers to a handle the
   /// scheduler can watch. A net is viewed only through packed windows of its
   /// storage, so selecting an element of an unpacked array of nets has to be
@@ -1592,15 +1577,6 @@ private:
   /// Whether the observer expression `root` calls a subroutine that reports
   /// what it reads.
   static bool callsReportingSubroutine(::mlir::Operation *root);
-  /// Whether `root` (or any subroutine it calls) reads the bit representation
-  /// of a real value, such as through $realtobits, $shortrealtobits, or a DPI
-  /// import (IEEE 1800-2023 6.12, 20.5).
-  bool observesRealBits(::mlir::Operation *root) const;
-  /// Whether any watched dependency carries a real/shortreal type.
-  static bool watchesRealType(::mlir::ValueRange values);
-  /// Whether any watched dependency selects non-real bits from an untagged
-  /// union that shares storage with a real/shortreal member (6.12, 7.3).
-  static bool watchesUnionRealBits(::mlir::ValueRange values);
   /// Before the waiting process evaluates `roots`, the expressions of the
   /// computed wait it makes next, starts the reports of the subroutines they
   /// call, which that wait watches.
@@ -2101,12 +2077,10 @@ private:
   ::mlir::LogicalResult publishContainer(::mlir::Value reference,
                                          ::mlir::Value container,
                                          ::mlir::Location location);
-  /// `part` is as in simulation.argument_ref.store.
   ::mlir::LogicalResult
   storeReference(::mlir::Value reference, ::mlir::Value value,
                  ::mlir::Location location,
-                 StoredValue stored = StoredValue::Borrowed,
-                 ::mlir::DenseI64ArrayAttr part = {});
+                 StoredValue stored = StoredValue::Borrowed);
   ::mlir::FailureOr<::mlir::Value>
   toArgumentReference(::mlir::Value reference, ::mlir::Type elementType,
                       ::mlir::Location location);
@@ -2559,20 +2533,6 @@ private:
   bool memberWriteRecorded = false;
   /// Set while a write is lowered whose exact bits are recorded already.
   bool writtenBitsRecorded = false;
-  /// The target of the assignment being lowered, and its value if that holds
-  /// reals. `valid` gates it on in-bounds fixed-array steps. `named` is the
-  /// enclosing part of the target that is stored through a reference of its
-  /// own, if any.
-  struct AssignedPart {
-    const CapturedLValue *target = nullptr;
-    ::mlir::Value value;
-    ::mlir::Value valid;
-    const CapturedLValue *named = nullptr;
-  } assignedPart;
-  /// The ordinals that select the part of `destination` that the assignment
-  /// being lowered assigns. Null if it assigns `destination` whole, or if that
-  /// holds no reals.
-  ::mlir::DenseI64ArrayAttr getAssignedPart(const CapturedLValue &destination);
   /// Whether a write is loading the destination it updates.
   bool writingCapturedLValue = false;
   /// Whether the target of a plain assignment, which only writes it, is
@@ -2844,9 +2804,9 @@ private:
   ::llvm::StringMap<uint64_t> inheritedControlIDs;
   ::llvm::StringMap<uint64_t> assertionControlIDs;
   MonitorWait monitorWait;
-  /// Whether conditionalEqual compares a value with an earlier one of the same
-  /// expression, to find a change.
-  bool comparesForChange = false;
+  // A recursive comparison of an aggregate uses the same rule at each leaf.
+  enum class Comparison { Expression, Change };
+  Comparison comparison = Comparison::Expression;
   /// Whether an expression is evaluated that the source may not evaluate, so
   /// that its reads print no warning.
   bool readsSpeculatively = false;

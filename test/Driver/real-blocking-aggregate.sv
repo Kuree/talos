@@ -2,8 +2,7 @@
 // RUN: talos -O3 %s -o %t && %t | FileCheck %s
 // RUN: talos -O3 --execution-tier=bytecode %s -o %t.bc && %t.bc | FileCheck %s
 
-// A whole struct assignment publishes its real member even when the
-// same NaN is stored again. The integral views compare bits (6.12, 9.4.2).
+// A member changes exactly when its bits change (6.12, 9.4.2).
 module top;
   typedef struct { real r; longint i; } S;
   S a, b;
@@ -28,7 +27,7 @@ module top;
   end
 endmodule
 
-// CHECK: zero 0 1 0
+// CHECK: zero 1 1 0
 // CHECK-NEXT: nan 2 2 0
 // CHECK-NEXT: sibling 2 2
-// CHECK-NEXT: both 3 2 2 3
+// CHECK-NEXT: both 2 2 2 2

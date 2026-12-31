@@ -630,7 +630,6 @@ hasSameDirectSignalWait(const ScheduledProcess &scheduled,
       (wait->flags & TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES) != 0;
   if (scheduled.signalLatch->suppressOwnUpdates != suppressOwnUpdates)
     return false;
-  bool observesRealBits = (wait->flags & TALOS_RT_WAIT_REAL_BITS) != 0;
   // The second entry of an `iff` wait is its condition.
   if (scheduled.signalLatch->conditionWidth !=
           (conditional ? entries[1].reserved : 0) ||
@@ -654,7 +653,6 @@ hasSameDirectSignalWait(const ScheduledProcess &scheduled,
           subscription->bitWidth != TALOS_RT_WAIT_WIDTH_MANAGED ||
           subscription->edge != entries[index].edge ||
           subscription->suppressActiveSelf != suppressActiveSelf ||
-          subscription->observesRealBits != observesRealBits ||
           subscription->target != SignalSubscription::NativeManagedWait)
         return false;
       continue;
@@ -668,7 +666,6 @@ hasSameDirectSignalWait(const ScheduledProcess &scheduled,
         subscription->bitWidth != entries[index].reserved ||
         subscription->edge != entries[index].edge ||
         subscription->suppressActiveSelf != suppressActiveSelf ||
-        subscription->observesRealBits != observesRealBits ||
         subscription->target != SignalSubscription::NativeDirectWait)
       return false;
   }

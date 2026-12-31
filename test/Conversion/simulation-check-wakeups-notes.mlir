@@ -2,18 +2,10 @@
 // RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(simulation.func(talos-sim-thread-process-cfg),talos-sim-build-compute-graph,talos-sim-verify-compute-graph,talos-sim-materialize-compute-fusion,talos-sim-build-compute-graph,talos-sim-verify-compute-graph,talos-sim-materialize-graph-regions,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep),encode-talos-sim-to-bytecode{vpi=off},convert-talos-sim-processes-to-llvm-coroutines,materialize-runtime-byte-globals)' | FileCheck %s --check-prefix=OFF
 
 // --debug-check-wakeups learns of each assignment by <= before any code merges
-// it with another one (IEEE 1800-2023 4.6(b), 9.4.2), and where the signals
-// hold reals. Without the option no code does that.
+// it with another one (IEEE 1800-2023 4.6(b), 9.4.2). Real variables need no extra notes.
 // CHECK-LABEL: llvm.func @writer.__talos_table_body(
 // CHECK-COUNT-2: llvm.call @talos_rt_v1_context_note_nba_capture(
 // CHECK-NOT: llvm.call @talos_rt_v1_context_note_nba_capture(
-// Storage 1 holds one real, and storage 2 holds three.
-// CHECK: %[[WIDTH1:.*]] = llvm.mlir.constant(64 : i32)
-// CHECK-NEXT: %[[COUNT1:.*]] = llvm.mlir.constant(1 : i64)
-// CHECK-NEXT: llvm.call @talos_rt_v1_context_note_reals({{.*}}, %[[WIDTH1]], %[[COUNT1]])
-// CHECK: %[[WIDTH2:.*]] = llvm.mlir.constant(64 : i32)
-// CHECK-NEXT: %[[COUNT2:.*]] = llvm.mlir.constant(3 : i64)
-// CHECK-NEXT: llvm.call @talos_rt_v1_context_note_reals({{.*}}, %[[WIDTH2]], %[[COUNT2]])
 // CHECK-NOT: llvm.call @talos_rt_v1_context_note_reals(
 
 // OFF-LABEL: llvm.func @writer.__talos_table_body(

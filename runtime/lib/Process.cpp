@@ -1,6 +1,7 @@
 //===- Process.cpp - Shared native/bytecode process instances ------------===//
 
 #include "ComputedWaits.h"
+#include "ContainerStorageInternal.h"
 #include "DesignBytecodeImage.h"
 #include "DesignBytecodeNets.h"
 #include "MonitorWaits.h"
@@ -13,7 +14,6 @@
 #include "ProcessShared.h"
 #include "ProcessSignals.h"
 #include "ProcessValidation.h"
-#include "RealTransitions.h"
 #include "RuntimeInternal.h"
 #include "SignalSemantics.h"
 #include "SlotConvergence.h"
@@ -3490,7 +3490,7 @@ talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
         entry.reserved &
         ~(TALOS_RT_FANOUT_ROUTE_MASK | TALOS_RT_FANOUT_SUPPRESS_ACTIVE_SELF |
           TALOS_RT_FANOUT_RANKED_WAIT | TALOS_RT_FANOUT_LIVE_INPUTS |
-          TALOS_RT_FANOUT_DYNAMIC_WATCH | TALOS_RT_FANOUT_REAL_BITS);
+          TALOS_RT_FANOUT_DYNAMIC_WATCH);
     if (entry.static_state == 0 || entry.actor_slot >= plan->actor_capacity ||
         entry.continuation == 0 || entry.bit_width == 0 ||
         entry.compute_node == UINT32_MAX || unknownFlags != 0 ||
@@ -6484,7 +6484,7 @@ static bool sharesPackedNBAImage(const talos_rt_context *context,
   // A two-state destination in a mixed design captures a known scalar
   // without an unknown-plane argument. Commit still compares and updates
   // both canonical planes, including any previously unknown bits.
-  if (!plan || update.driver || update.realWidth || update.managedValue ||
+  if (!plan || update.driver || update.managedValue ||
       update.commitGuard != NBACommitGuard::None ||
       update.inertialNetBit != UINT64_MAX ||
       update.clockingOutput != UINT64_MAX || !context->stateValue.shared() ||
@@ -6530,26 +6530,6 @@ generatedOldUnknown(const talos_rt_context *context,
   return std::nullopt;
 }
 
-[[gnu::noinline]] static void publishRealChange(talos_rt_context *context,
-                                                const ScheduledNBA &update,
-                                                bool signOnly = false) {
-  if (signOnly) {
-    (void)talos_rt_publish_real_sign_change_unlocked(context, update.bitOffset,
-                                                     update.bitWidth);
-    return;
-  }
-  if (!talos_rt_publish_signal_occurrence_unlocked(
-          context, update.bitOffset, update.bitWidth, TALOS_RT_SIGNAL_CHANGE))
-    return;
-  talos_rt_invalidate_signal_snapshots_unlocked(context, update.bitOffset,
-                                                update.bitWidth);
-  if (!talos_rt_notify_observer_signal_unlocked(context, update.bitOffset,
-                                                update.bitWidth))
-    return;
-  if (++context->schedulerEpoch == 0)
-    context->schedulerEpoch = 1;
-}
-
 // Capture the delivered contribution before the ordinary commit masks
 // forced bits. A later release can then recover even a fully hidden update.
 static void retainContinuousValue(talos_rt_context *context,
@@ -6589,7 +6569,6 @@ static void commitContinuous(talos_rt_context *context,
   }
   SAIFExecutionScope activity(context, first.saifCause);
   std::vector<talos::designbytecode::DriverRange> drivers;
-  std::vector<std::pair<ScheduledNBA *, bool>> reals;
   struct Change {
     ScheduledNBA *part;
     PackedSignalTransitionBuffer edges;
@@ -6599,23 +6578,20 @@ static void commitContinuous(talos_rt_context *context,
     if (context->schedulerStatus != TALOS_RT_OK)
       return;
     retainContinuousValue(context, leaf);
-    apply(leaf, nullptr,
-          [&](PackedSignalTransitionBuffer &edges, bool realSignOnly) {
-            if (leaf.driver && !leaf.deferDriverResolution) {
-              drivers.push_back(
-                  {leaf.packedPlaneBit, leaf.packedPlaneBit + leaf.bitWidth});
-            } else if (leaf.realWidth) {
-              reals.emplace_back(&leaf, realSignOnly);
-            } else {
-              uint32_t id;
-              int64_t offset;
-              if (!decodeNativeStatic(leaf.bitOffset, id, offset)) {
-                context->schedulerStatus = TALOS_RT_INVALID_HANDLE;
-                return;
-              }
-              groups[id].push_back({&leaf, std::move(edges)});
-            }
-          });
+    apply(leaf, nullptr, [&](PackedSignalTransitionBuffer &edges) {
+      if (leaf.driver && !leaf.deferDriverResolution) {
+        drivers.push_back(
+            {leaf.packedPlaneBit, leaf.packedPlaneBit + leaf.bitWidth});
+      } else {
+        uint32_t id;
+        int64_t offset;
+        if (!decodeNativeStatic(leaf.bitOffset, id, offset)) {
+          context->schedulerStatus = TALOS_RT_INVALID_HANDLE;
+          return;
+        }
+        groups[id].push_back({&leaf, std::move(edges)});
+      }
+    });
   };
   store(first);
   for (auto &leaf : additional)
@@ -6634,11 +6610,6 @@ static void commitContinuous(talos_rt_context *context,
       return;
     }
     changed |= resolved;
-  }
-  for (auto [leaf, signOnly] : reals) {
-    publishRealChange(context, *leaf, signOnly);
-    if (context->schedulerStatus != TALOS_RT_OK)
-      return;
   }
   // Include holes in the published image, without writing through them.
   for (auto &[id, parts] : groups) {
@@ -6703,25 +6674,19 @@ static bool commitPackedScalarNBA(talos_rt_context *context,
       return false;
     uint64_t bit = update.packedPlaneBit, width = update.bitWidth;
     uint64_t value = update.inlineValue, unknown = update.inlineUnknown;
-    uint64_t oldValue = loadPackedBits(context->stateValue, bit, width);
-    if (update.realWidth)
-      changed |= !equalInertialBits(oldValue, value, update.realWidth);
-    else
-      changed |= oldValue != value ||
-                 loadPackedBits(context->stateUnknown, bit, width) != unknown;
+    changed |= loadPackedBits(context->stateValue, bit, width) != value ||
+               loadPackedBits(context->stateUnknown, bit, width) != unknown;
     storePackedBits(context->stateValue, bit, width, value);
     storePackedBits(context->stateUnknown, bit, width, unknown);
-    if (update.valuePlane && update.valuePlane != context->nativeStateValue)
+    if (update.valuePlane != context->nativeStateValue)
       storePackedBytes(update.valuePlane, bit, width, value);
-    if (update.unknownPlane &&
-        update.unknownPlane != context->nativeStateUnknown)
+    if (update.unknownPlane != context->nativeStateUnknown)
       storePackedBytes(update.unknownPlane, bit, width, unknown);
     if (!storeNativeScheduleStateUnlocked(context, bit, width, value, unknown))
       context->schedulerStatus = TALOS_RT_LAYOUT_MISMATCH;
     return true;
   }
-  if (update.realWidth != 0 || update.realSpanCount != 0 ||
-      !sharesPackedNBAImage(context, update))
+  if (!sharesPackedNBAImage(context, update))
     return false;
   // This is one ordinary FIFO record. Compare against CURRENT at its own
   // position in the queue, then deliver its edge before applying any later
@@ -6772,13 +6737,10 @@ static bool commitPackedScalarNBA(talos_rt_context *context,
 static size_t lastIdenticalHeldNBA(const std::vector<ScheduledNBA> &queue,
                                    size_t index) {
   const auto &first = queue[index];
-  if (first.realWidth != 0 || first.realSpanCount != 0)
-    return index;
   uint64_t sequence = first.sequence;
   while (index + 1 < queue.size()) {
     const auto &next = queue[index + 1];
     if (next.bitOffset != first.bitOffset || next.bitWidth != first.bitWidth ||
-        next.realWidth != 0 || next.realSpanCount != 0 ||
         next.inlineValue != first.inlineValue ||
         next.inlineUnknown != first.inlineUnknown ||
         next.packedPlaneBit != first.packedPlaneBit || !next.inlinePacked ||
@@ -6819,334 +6781,6 @@ static bool unchangedSharedPackedNBA(const talos_rt_context *context,
                  ? 0
                  : loadPackedBytes(update.unknown.data(), source, width)))
       return false;
-  }
-  return true;
-}
-
-static uint64_t readUpdateRealBits(const ScheduledNBA &update,
-                                   uint64_t bitOffset, uint32_t bitWidth) {
-  return update.inlinePacked
-             ? ((update.inlineValue >> bitOffset) & packedWidthMask(bitWidth))
-             : loadPackedBytes(update.value.data(), bitOffset, bitWidth);
-}
-
-[[gnu::noinline]] static bool mayWakeUnchangedRealNBA(const ScheduledNBA &update) {
-  if (update.realWidth != 0 &&
-      realBitsAreNaN(readUpdateRealBits(update, 0, update.realWidth),
-                     update.realWidth))
-    return true;
-  if (update.realSpanCount != 0)
-    return realSpansHaveNaN(
-        update.realSpans, update.realSpanCount,
-        [&](uint64_t spanBit, uint32_t spanWidth) {
-          return readUpdateRealBits(update, spanBit, spanWidth);
-        });
-  return false;
-}
-
-[[gnu::noinline]] static bool finishNativeRealSpanNBAUnlocked(
-    talos_rt_context *context, const ScheduledNBA &update, bool canonicalPacked,
-    bool powerSnapshot, PackedSignalTransitionBuffer &transitions,
-    bool &changed, bool &publicationChanged, bool collectOnly) {
-  std::vector<uint8_t> realStored;
-  if (!canonicalPacked) {
-    uint32_t automaticID = 0;
-    uint32_t staticID = 0;
-    int64_t baseOffset = 0;
-    bool automatic =
-        decodeNativeAutomatic(update.bitOffset, automaticID, baseOffset);
-    const NativeAutomaticState *automaticState = nullptr;
-    const NativeStaticState *staticState = nullptr;
-    if (automatic) {
-      auto found = context->nativeAutomaticStates.find(automaticID);
-      if (found != context->nativeAutomaticStates.end())
-        automaticState = &found->second;
-    } else if (decodeNativeStatic(update.bitOffset, staticID, baseOffset)) {
-      staticState = findNativeStaticState(context, staticID);
-    } else {
-      (void)decodeNativeGlobal(update.bitOffset, baseOffset);
-    }
-    bool canonical = !automatic && context->execution &&
-                     context->execution->state_bit_count == update.planeBitCount;
-    realStored.resize((update.bitWidth + 7) / 8, 0);
-    for (uint64_t bit = 0; bit < update.bitWidth; ++bit) {
-      int64_t coordinate = 0;
-      if (!addHandleOffset(baseOffset, bit, coordinate) || coordinate < 0)
-        continue;
-      uint64_t localBit = static_cast<uint64_t>(coordinate);
-      if (automatic) {
-        if (!automaticState || localBit >= automaticState->bitWidth)
-          continue;
-      } else if (staticState) {
-        if (localBit >= staticState->bitWidth)
-          continue;
-      } else if (localBit >= update.planeBitCount) {
-        continue;
-      }
-      uint64_t planeBit =
-          staticState ? staticState->bitOffset + localBit : localBit;
-      uint64_t canonicalMask = uint64_t{1} << (planeBit % 64);
-      bool forced = planeBit / 64 < context->forceMask.size() &&
-                    (context->forceMask[planeBit / 64] & canonicalMask) != 0;
-      bool assigned =
-          planeBit / 64 < context->assignMask.size() &&
-          (context->assignMask[planeBit / 64] & canonicalMask) != 0;
-      if (canonical && (forced || assigned))
-        continue;
-      setByteBit(realStored.data(), bit, true);
-    }
-  }
-  const uint8_t *stored = realStored.empty() ? nullptr : realStored.data();
-  auto readNew = [&](uint64_t b, uint32_t w) {
-    return readUpdateRealBits(update, b, w);
-  };
-  RealSpanAdjustment realAdj = reconcileRealTransitionSpans(
-      update.realSpans, update.realSpanCount, readNew, stored,
-      transitions.changed(), transitions.posedge(), transitions.negedge());
-  if (realAdj.clearedSignZero)
-    publicationChanged =
-        anyPackedBits(transitions.changed(), 0, update.bitWidth);
-  else
-    publicationChanged |= realAdj.addedNaN;
-  if (!update.driver)
-    changed |= publicationChanged || realAdj.hasExtras();
-  if (collectOnly)
-    return true;
-  if (update.driver && !update.publishDriverTransition)
-    return true;
-  if (update.inertialNetBit != UINT64_MAX || powerSnapshot)
-    return !publicationChanged;
-  if (publicationChanged) {
-    uint64_t sequence = 0;
-    const uint8_t *publishedValue =
-        update.inlinePacked
-            ? reinterpret_cast<const uint8_t *>(&update.inlineValue)
-            : update.value.data();
-    const uint8_t *publishedUnknown =
-        update.inlinePacked
-            ? reinterpret_cast<const uint8_t *>(&update.inlineUnknown)
-        : update.unknown.empty() ? nullptr
-                                 : update.unknown.data();
-    if (!talos_rt_publish_signal_transition_batch_unlocked(
-            context, update.bitOffset, update.bitWidth, transitions.changed(),
-            transitions.posedge(), transitions.negedge(), 0, &sequence, nullptr,
-            nullptr, publishedValue, publishedUnknown))
-      return false;
-    talos_rt_invalidate_signal_snapshots_unlocked(context, update.bitOffset,
-                                                  update.bitWidth);
-    if (talos_rt_keeps_signal_snapshots(context)) {
-      for (uint64_t bit = 0; bit != update.bitWidth; ++bit) {
-        if (!byteBit(transitions.changed(), bit) ||
-            bit > static_cast<uint64_t>(INT64_MAX))
-          continue;
-        uint64_t eventHandle =
-            nativeHandleOffset(update.bitOffset, static_cast<int64_t>(bit));
-        if (eventHandle == UINT64_MAX)
-          continue;
-        bool finalValue =
-            update.inlinePacked
-                ? ((update.inlineValue >> bit) & uint64_t{1}) != 0
-                : byteBit(update.value.data(), bit);
-        bool finalUnknown =
-            update.inlinePacked
-                ? ((update.inlineUnknown >> bit) & uint64_t{1}) != 0
-                : !update.unknown.empty() &&
-                      byteBit(update.unknown.data(), bit);
-        context->signalValueSnapshots[eventHandle] = {sequence, finalValue,
-                                                      finalUnknown};
-      }
-    }
-  }
-  if (publicationChanged || realAdj.hasExtras()) {
-    if (realAdj.hasExtras()) {
-      if (!update.driver)
-        changed = true;
-      if (!publishRealSpanExtrasUnlocked(context, update.bitOffset,
-                                         update.realSpans, update.realSpanCount,
-                                         readNew, stored, transitions.changed(),
-                                         realAdj))
-        return false;
-      if (!publicationChanged) {
-        talos_rt_invalidate_signal_snapshots_unlocked(context, update.bitOffset,
-                                                      update.bitWidth);
-        if (++context->schedulerEpoch == 0)
-          context->schedulerEpoch = 1;
-      }
-    }
-    if (!talos_rt_notify_observer_signal_unlocked(context, update.bitOffset,
-                                                  update.bitWidth))
-      return false;
-  }
-  return true;
-}
-
-[[gnu::noinline]] static bool finishDesignRealSpanNBAUnlocked(
-    talos_rt_context *context, const ScheduledDesignNBA &update,
-    uint64_t available, uint64_t publicationBegin, uint64_t publicationEnd,
-    PackedSignalTransitionBuffer &transitions, bool &changed) {
-  std::vector<uint8_t> designStoredMask((update.bitWidth + 7) / 8, 0);
-  for (uint64_t bit = 0; bit != update.bitWidth; ++bit) {
-    if (bit > uint64_t{INT64_MAX} ||
-        update.start > INT64_MAX - static_cast<int64_t>(bit))
-      continue;
-    int64_t coordinate = update.start + static_cast<int64_t>(bit);
-    if (coordinate < update.begin || coordinate >= update.end || coordinate < 0)
-      continue;
-    uint64_t destination = static_cast<uint64_t>(coordinate);
-    if (destination >= available)
-      continue;
-    uint64_t mask = uint64_t{1} << (destination % 64);
-    bool forced = destination / 64 < context->forceMask.size() &&
-                  (context->forceMask[destination / 64] & mask) != 0;
-    bool assigned = destination / 64 < context->assignMask.size() &&
-                    (context->assignMask[destination / 64] & mask) != 0;
-    if (forced || assigned)
-      continue;
-    setByteBit(designStoredMask.data(), bit, true);
-  }
-  auto planeBit = [](const auto &plane, uint64_t bit) {
-    return bit / 64 < plane.size() &&
-           ((plane[bit / 64] >> (bit % 64)) & 1) != 0;
-  };
-  auto readDesignNewBits = [&](uint64_t b, uint32_t w) {
-    uint64_t bits = 0;
-    for (uint32_t k = 0; k < w; ++k)
-      if (planeBit(update.value, b + k))
-        bits |= uint64_t{1} << k;
-    return bits;
-  };
-  RealSpanAdjustment designAdj = reconcileRealTransitionSpans(
-      update.realSpans, update.realSpanCount, readDesignNewBits,
-      designStoredMask.data(), transitions.changed(), transitions.posedge(),
-      transitions.negedge());
-  bool publicationChanged =
-      publicationBegin < publicationEnd &&
-      anyPackedBits(transitions.changed(), 0, update.bitWidth);
-  changed |= publicationChanged || designAdj.hasExtras();
-  if (publicationChanged) {
-    uint64_t publicationWidth = publicationEnd - publicationBegin;
-    uint64_t edgeBitOffset = static_cast<uint64_t>(
-        static_cast<__int128>(publicationBegin) - update.start);
-    uint64_t sequence = 0;
-    if (!talos_rt_publish_signal_transition_batch_unlocked(
-            context, publicationBegin, publicationWidth, transitions.changed(),
-            transitions.posedge(), transitions.negedge(), edgeBitOffset,
-            &sequence))
-      return false;
-    talos_rt_invalidate_signal_snapshots_unlocked(context, publicationBegin,
-                                                  publicationWidth);
-    if (talos_rt_keeps_signal_snapshots(context)) {
-      for (uint64_t bit = 0; bit != publicationWidth; ++bit) {
-        uint64_t sourceBit = edgeBitOffset + bit;
-        if (!byteBit(transitions.changed(), sourceBit))
-          continue;
-        uint64_t destination = publicationBegin + bit;
-        uint64_t mask = uint64_t{1} << (destination % 64);
-        context->signalValueSnapshots[destination] = {
-            sequence, (context->stateValue[destination / 64] & mask) != 0,
-            (context->stateUnknown[destination / 64] & mask) != 0};
-      }
-    }
-  }
-  if ((publicationChanged || designAdj.hasExtras()) &&
-      publicationBegin < publicationEnd) {
-    uint64_t publicationWidth = publicationEnd - publicationBegin;
-    if (!publicationChanged && designAdj.hasExtras()) {
-      changed = true;
-      talos_rt_invalidate_signal_snapshots_unlocked(context, publicationBegin,
-                                                    publicationWidth);
-      if (++context->schedulerEpoch == 0)
-        context->schedulerEpoch = 1;
-    }
-    if (!designAdj.forEachSignZero([&](uint64_t b, uint32_t w) {
-          if (b > uint64_t{INT64_MAX} ||
-              update.start > INT64_MAX - static_cast<int64_t>(b))
-            return true;
-          int64_t coord = update.start + static_cast<int64_t>(b);
-          if (coord < update.begin || coord >= update.end || coord < 0)
-            return true;
-          return talos_rt_publish_real_sign_occurrence_unlocked(
-              context, static_cast<uint64_t>(coord), w);
-        }))
-      return false;
-    if (designAdj.unionNaN) {
-      bool queued = true;
-      forEachRealSpan(
-          update.realSpans, update.realSpanCount,
-          [&](uint64_t b, uint32_t w, uint16_t flags) {
-            if (!queued || !(flags & TALOS_RT_REAL_SPAN_UNION))
-              return;
-            uint64_t bits = readDesignNewBits(b, w);
-            if (!realBitsAreNaN(bits, w))
-              return;
-            if (b <= uint64_t{INT64_MAX} &&
-                update.start <= INT64_MAX - static_cast<int64_t>(b)) {
-              int64_t coord = update.start + static_cast<int64_t>(b);
-              if (coord >= update.begin && coord < update.end && coord >= 0)
-                queued = talos_rt_queue_computed_waiters_unlocked(
-                    context, static_cast<uint64_t>(coord), w);
-            }
-          });
-      if (!queued)
-        return false;
-    }
-    if (!talos_rt_notify_observer_signal_unlocked(context, publicationBegin,
-                                                  publicationWidth))
-      return false;
-  }
-  return true;
-}
-
-[[gnu::noinline]] static bool
-tryCommitUnwatchedWideNBA(talos_rt_context *context, const ScheduledNBA &update,
-                          const NativeStaticState *staticState,
-                          uint32_t staticID, uint64_t packedPlaneBit,
-                          bool sharedPacked, bool powerSnapshot,
-                          bool &changed) {
-  if (!context->execution || update.driver || update.continuousUpdate ||
-      update.forceDriverResolution || update.inertialNetBit != UINT64_MAX ||
-      powerSnapshot || context->signalDiagnosticsEnabled || context->vpiState ||
-      (context->nativeSchedulePlan &&
-       (!staticState || staticID >= context->nativeScheduleFanoutRanges.size() ||
-        context->nativeScheduleFanoutRanges[staticID].first !=
-            context->nativeScheduleFanoutRanges[staticID].second)) ||
-      !talos_rt_transition_unconsumed_unlocked(context, update.bitOffset))
-    return false;
-  auto *canonicalValue =
-      reinterpret_cast<uint8_t *>(context->stateValue.data());
-  auto *canonicalUnknown =
-      reinterpret_cast<uint8_t *>(context->stateUnknown.data());
-  for (uint64_t source = 0; source < update.bitWidth;) {
-    uint64_t width = std::min<uint64_t>(64, update.bitWidth - source);
-    uint64_t destination = packedPlaneBit + source;
-    uint64_t oldValue = loadPackedBytes(canonicalValue, destination, width);
-    uint64_t oldUnknown = loadPackedBytes(canonicalUnknown, destination, width);
-    uint64_t newValue = loadPackedBytes(update.value.data(), source, width);
-    uint64_t newUnknown =
-        update.unknown.empty()
-            ? 0
-            : loadPackedBytes(update.unknown.data(), source, width);
-    if (oldValue != newValue || oldUnknown != newUnknown) {
-      changed = true;
-      std::optional<uint64_t> nativeOldUnknown =
-          generatedOldUnknown(context, canonicalUnknown, oldUnknown,
-                              update.unknownPlane, destination, width);
-      if (!sharedPacked) {
-        if (update.valuePlane && update.valuePlane != canonicalValue)
-          storePackedBytes(update.valuePlane, destination, width, newValue);
-        if (update.unknownPlane && update.unknownPlane != canonicalUnknown)
-          storePackedBytes(update.unknownPlane, destination, width, newUnknown);
-        storePackedBytes(canonicalValue, destination, width, newValue);
-        storePackedBytes(canonicalUnknown, destination, width, newUnknown);
-      }
-      if (!storeNativeScheduleStateUnlocked(context, destination, width,
-                                            newValue, newUnknown,
-                                            nativeOldUnknown)) {
-        context->schedulerStatus = TALOS_RT_LAYOUT_MISMATCH;
-        return true;
-      }
-    }
-    source += width;
   }
   return true;
 }
@@ -9344,10 +8978,6 @@ talos_rt_status runScheduler(talos_rt_context *context,
               powerPublication = UINT64_MAX;
           }
           bool publicationChanged = false;
-          bool realSignOnly = false;
-          uint64_t oldRealBits = 0;
-          uint64_t newRealBits = 0;
-          bool anyRealStored = false;
           uint32_t automaticID = 0;
           uint32_t staticID = 0;
           int64_t baseOffset = 0;
@@ -9404,7 +9034,18 @@ talos_rt_status runScheduler(talos_rt_context *context,
               context->schedulerStatus = TALOS_RT_INVALID_HANDLE;
               return;
             }
-            talos_rt_object_v1 *previous = nullptr;
+            // Compare with the value at commit, after any earlier NBA in
+            // this slot. An equal array keeps its watches (9.4.2, 10.4.2).
+            auto keep = [&](talos_rt_object_v1 *current) {
+              if (current == update.rootedManaged)
+                return true;
+              bool equal;
+              auto status = talos::runtime_detail::keepEqualArray(
+                  update.rootedManaged, current, equal);
+              if (status != TALOS_RT_OK)
+                context->schedulerStatus = status;
+              return equal || status != TALOS_RT_OK;
+            };
             uint64_t byteOffset = static_cast<uint64_t>(baseOffset) / 8;
             if (automatic) {
               if (automaticState->managedRootRegistered) {
@@ -9412,7 +9053,8 @@ talos_rt_status runScheduler(talos_rt_context *context,
                   context->schedulerStatus = TALOS_RT_INVALID_HANDLE;
                   return;
                 }
-                previous = automaticState->managedValue;
+                if (keep(automaticState->managedValue))
+                  return;
                 automaticState->managedValue = update.rootedManaged;
               } else {
                 if (byteOffset > automaticState->value.size() ||
@@ -9429,7 +9071,8 @@ talos_rt_status runScheduler(talos_rt_context *context,
                 std::memcpy(&previousWord,
                             automaticState->value.data() + byteOffset,
                             sizeof(previousWord));
-                previous = talos_rt_object_from_managed_word(previousWord);
+                if (keep(talos_rt_object_from_managed_word(previousWord)))
+                  return;
                 talos_rt_managed_word_v1 replacementWord =
                     talos_rt_managed_word_from_object(update.rootedManaged);
                 std::memcpy(automaticState->value.data() + byteOffset,
@@ -9462,6 +9105,8 @@ talos_rt_status runScheduler(talos_rt_context *context,
                                               64))
                   return;
                 previousWord = context->stateValue[planeBit / 64];
+                if (keep(talos_rt_object_from_managed_word(previousWord)))
+                  return;
                 context->stateValue[planeBit / 64] = replacementWord;
                 // As for a packed update, an image the generated code reads
                 // that is not the canonical plane (the generic scheduler's)
@@ -9483,12 +9128,12 @@ talos_rt_status runScheduler(talos_rt_context *context,
                 }
                 std::memcpy(&previousWord, update.valuePlane + planeBit / 8,
                             sizeof(previousWord));
+                if (keep(talos_rt_object_from_managed_word(previousWord)))
+                  return;
                 std::memcpy(update.valuePlane + planeBit / 8, &replacementWord,
                             sizeof(replacementWord));
               }
-              previous = talos_rt_object_from_managed_word(previousWord);
             }
-            if (previous != update.rootedManaged) {
               changed = true;
               publicationChanged = true;
               if (!talos_rt_publish_signal_occurrence_unlocked(
@@ -9499,7 +9144,6 @@ talos_rt_status runScheduler(talos_rt_context *context,
               if (!talos_rt_notify_observer_signal_unlocked(
                       context, update.bitOffset, 64))
                 return;
-            }
             return;
           }
           bool equalStringContents = false;
@@ -9591,23 +9235,9 @@ talos_rt_status runScheduler(talos_rt_context *context,
                                          update.bitWidth);
           bool sharedPacked =
               canonicalPacked && sharesPackedNBAImage(context, update);
-          if constexpr (sizeof...(collect) == 0) {
-            // When nothing watches a wide storage, commit exact bits directly
-            // without transition masks, real comparison, or observer calls.
-            if (!update.inlinePacked && canonicalPacked) [[unlikely]] {
-              if (tryCommitUnwatchedWideNBA(context, update, staticState,
-                                            staticID, packedPlaneBit,
-                                            sharedPacked, powerSnapshot,
-                                            changed))
-                return;
-            }
-          }
           if (sharedPacked &&
-              unchangedSharedPackedNBA(context, update, packedPlaneBit)) {
-            if ((update.realWidth == 0 && update.realSpanCount == 0) ||
-                !mayWakeUnchangedRealNBA(update))
-              return;
-          }
+              unchangedSharedPackedNBA(context, update, packedPlaneBit))
+            return;
           PackedSignalTransitionBuffer transitions(update.bitWidth);
           if (canonicalPacked) {
             auto *canonicalValue =
@@ -9646,10 +9276,6 @@ talos_rt_status runScheduler(talos_rt_context *context,
               uint64_t changedBits =
                   ((oldValue ^ newValue) | (oldUnknown ^ newUnknown)) &
                   widthMask;
-              if (source == 0) {
-                oldRealBits = oldValue;
-                newRealBits = newValue;
-              }
               if (sharedPacked && !changedBits) {
                 // The transition masks start at zero. Every mirror already
                 // contains this word, including both four-state planes.
@@ -9702,18 +9328,10 @@ talos_rt_status runScheduler(talos_rt_context *context,
                 }
               source += width;
             }
-            publicationChanged =
-                update.realWidth != 0
-                    ? !equalInertialBits(oldRealBits, newRealBits,
-                                         update.realWidth)
-                    : valueChanged;
-            if (update.realWidth != 0 && publicationChanged)
-              realSignOnly = oldRealBits != newRealBits &&
-                             realBitsBothZero(oldRealBits, newRealBits,
-                                              update.realWidth);
+            publicationChanged = valueChanged;
             if (!update.driver)
               changed |= publicationChanged;
-          } else {
+          } else
             for (uint64_t bit = 0; bit < update.bitWidth; ++bit) {
               uint64_t sourceByte = bit / 8;
               uint8_t sourceMask = static_cast<uint8_t>(1u << (bit % 8));
@@ -9803,11 +9421,6 @@ talos_rt_status runScheduler(talos_rt_context *context,
                       ? ((update.inlineUnknown >> bit) & uint64_t{1}) != 0
                       : !update.unknown.empty() &&
                             (update.unknown[sourceByte] & sourceMask) != 0;
-              if (update.realWidth != 0 && bit < 64) {
-                oldRealBits |= static_cast<uint64_t>(oldValue) << bit;
-                newRealBits |= static_cast<uint64_t>(newValue) << bit;
-                anyRealStored = true;
-              }
               auto apply = [&](uint8_t *globalPlane, bool unknown, bool value) {
                 uint8_t *plane = globalPlane;
                 if (automatic) {
@@ -9855,7 +9468,7 @@ talos_rt_status runScheduler(talos_rt_context *context,
               uint32_t edges =
                   transitionEdges(oldValue, oldUnknown, newValue, newUnknown);
               if (edges != 0 && !equalStringContents) {
-                if (!update.driver && update.realWidth == 0)
+                if (!update.driver)
                   changed = true;
                 publicationChanged = true;
                 transitions.record(bit, edges,
@@ -9866,48 +9479,21 @@ talos_rt_status runScheduler(talos_rt_context *context,
                       {planeBit, oldValue, oldUnknown, newValue, newUnknown});
               }
             }
-            if (update.realWidth != 0) {
-              publicationChanged =
-                  anyRealStored &&
-                  !equalInertialBits(oldRealBits, newRealBits,
-                                     update.realWidth);
-              if (publicationChanged)
-                realSignOnly = oldRealBits != newRealBits &&
-                               realBitsBothZero(oldRealBits, newRealBits,
-                                                update.realWidth);
-              if (!update.driver)
-                changed |= publicationChanged;
-            }
-          }
           if constexpr (sizeof...(collect)) {
-            if (update.realSpanCount != 0) [[unlikely]]
-              (void)finishNativeRealSpanNBAUnlocked(
-                  context, update, canonicalPacked, powerSnapshot, transitions,
-                  changed, publicationChanged, /*collectOnly=*/true);
             if (publicationChanged &&
                 (!update.driver || update.publishDriverTransition ||
                  !update.deferDriverResolution))
-              (collect(transitions, realSignOnly), ...);
+              (collect(transitions), ...);
             return;
           }
-          if (update.realSpanCount != 0) [[unlikely]] {
-            if (!finishNativeRealSpanNBAUnlocked(
-                    context, update, canonicalPacked, powerSnapshot,
-                    transitions, changed, publicationChanged,
-                    /*collectOnly=*/false))
-              return;
-          } else if (publicationChanged &&
-                     (!update.driver || update.publishDriverTransition)) {
+          if (publicationChanged &&
+              (!update.driver || update.publishDriverTransition)) {
             // One collapsed simulated net can occupy several logical state
             // ranges. Commit all of its same-time inertial publications before
             // evaluating any observer so no callback can see a half-updated
             // alias set.
             if (update.inertialNetBit != UINT64_MAX || powerSnapshot)
               return;
-            if (update.realWidth != 0) {
-              publishRealChange(context, update, realSignOnly);
-              return;
-            }
             uint64_t sequence = 0;
             const uint8_t *publishedValue =
                 update.inlinePacked
@@ -10019,10 +9605,6 @@ talos_rt_status runScheduler(talos_rt_context *context,
           bool publicationChanged = false;
           uint64_t publicationBegin = UINT64_MAX;
           uint64_t publicationEnd = 0;
-          uint64_t oldRealBits = 0;
-          uint64_t newRealBits = 0;
-          bool anyRealStored = false;
-          const bool hasDesignRealSpans = update.realSpanCount != 0;
           uint64_t available =
               context->execution ? context->execution->state_bit_count : 0;
           PackedSignalTransitionBuffer transitions(update.bitWidth);
@@ -10066,22 +9648,15 @@ talos_rt_status runScheduler(talos_rt_context *context,
             bool oldUnknown = (context->stateUnknown[limb] & mask) != 0;
             bool newValue = planeBit(update.value, bit);
             bool newUnknown = planeBit(update.unknown, bit);
-            if (update.realWidth != 0 && bit < 64) {
-              oldRealBits |= static_cast<uint64_t>(oldValue) << bit;
-              newRealBits |= static_cast<uint64_t>(newValue) << bit;
-              anyRealStored = true;
-            }
-            if (update.realWidth == 0 && !hasDesignRealSpans)
-              publicationChanged |=
-                  !equalStringContents &&
-                  (oldValue != newValue || oldUnknown != newUnknown);
+            publicationChanged |=
+                !equalStringContents &&
+                (oldValue != newValue || oldUnknown != newUnknown);
             publicationBegin = std::min(publicationBegin, destination);
             publicationEnd = std::max(publicationEnd, destination + 1);
             auto apply = [&](auto &plane, bool value) {
               uint64_t old = plane[limb];
               uint64_t next = value ? old | mask : old & ~mask;
-              if (update.realWidth == 0 && !hasDesignRealSpans)
-                changed |= !equalStringContents && old != next;
+              changed |= !equalStringContents && old != next;
               plane[limb] = next;
             };
             apply(context->stateValue, newValue);
@@ -10092,43 +9667,14 @@ talos_rt_status runScheduler(talos_rt_context *context,
               return false;
             uint32_t edges =
                 transitionEdges(oldValue, oldUnknown, newValue, newUnknown);
-            if (edges != 0 && !equalStringContents && update.realWidth == 0) {
+            if (edges != 0 && !equalStringContents) {
               transitions.record(bit, edges,
                                  (oldValue && !oldUnknown) !=
                                      (newValue && !newUnknown));
             }
           }
-          if (hasDesignRealSpans) [[unlikely]]
-            return finishDesignRealSpanNBAUnlocked(
-                context, update, available, publicationBegin, publicationEnd,
-                transitions, changed);
-          if (update.realWidth != 0) {
-            publicationChanged =
-                anyRealStored &&
-                !equalInertialBits(oldRealBits, newRealBits, update.realWidth);
-            changed |= publicationChanged;
-          }
           if (publicationChanged) {
             uint64_t publicationWidth = publicationEnd - publicationBegin;
-            if (update.realWidth != 0) {
-              if (oldRealBits != newRealBits &&
-                  realBitsBothZero(oldRealBits, newRealBits,
-                                   update.realWidth))
-                return talos_rt_publish_real_sign_change_unlocked(
-                    context, publicationBegin, publicationWidth);
-              if (!talos_rt_publish_signal_occurrence_unlocked(
-                      context, publicationBegin, publicationWidth,
-                      TALOS_RT_SIGNAL_CHANGE))
-                return false;
-              talos_rt_invalidate_signal_snapshots_unlocked(
-                  context, publicationBegin, publicationWidth);
-              if (!talos_rt_notify_observer_signal_unlocked(
-                      context, publicationBegin, publicationWidth))
-                return false;
-              if (++context->schedulerEpoch == 0)
-                context->schedulerEpoch = 1;
-              return true;
-            }
             uint64_t edgeBitOffset = static_cast<uint64_t>(
                 static_cast<__int128>(publicationBegin) - update.start);
             uint64_t sequence = 0;
@@ -10153,8 +9699,7 @@ talos_rt_status runScheduler(talos_rt_context *context,
                     (context->stateUnknown[destination / 64] & mask) != 0};
               }
             }
-            if (publicationBegin < publicationEnd &&
-                !talos_rt_notify_observer_signal_unlocked(
+            if (!talos_rt_notify_observer_signal_unlocked(
                     context, publicationBegin, publicationWidth))
               return false;
           }

@@ -20,5 +20,5 @@ module top;
   nettype int resolved with resolve;
   resolved x;
   assign x = 1;
-  // CHECK: error: user-defined net resolution function 'top.resolve' preserves state or has side effects through design storage
+  // CHECK: error: net resolution function 'top.resolve' changes an external object
 endmodule

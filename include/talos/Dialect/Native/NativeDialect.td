@@ -72,8 +72,6 @@ def NativeDialect : Dialect {
     // Module: `#native.element_default` images the runtime learns before any
     // process runs, preserved once designs are erased.
     "::mlir::ArrayAttr":$element_defaults,
-    // Module: `#native.element_reals`, for the same reason.
-    "::mlir::ArrayAttr":$element_reals,
     // Module: link-complete `#native.partition` inventory of LLVM symbols and
     // their cross-partition references, which object emission consumes.
     "::mlir::ArrayAttr":$physical_partition_manifest,

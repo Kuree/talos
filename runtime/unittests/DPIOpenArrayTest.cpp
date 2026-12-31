@@ -117,8 +117,7 @@ TEST_F(DPIOpenArrayManagedTest,
        RecursiveFinishImportsCanonicalWritesIntoDynamicArray) {
   const talos_rt_element_type_v1 elementType{
       TALOS_RT_VERSION, TALOS_RT_ELEMENT_BITS, 91, 0,       0,
-      sizeof(uint8_t),  alignof(uint8_t),      8,  nullptr, nullptr,
-      nullptr};
+      sizeof(uint8_t),  alignof(uint8_t),      8,  nullptr, nullptr};
   talos_rt_object_v1 *array = nullptr;
   ASSERT_EQ(talos_rt_v1_dynamic_array_create(lane, &elementType, 2, &array),
             TALOS_RT_OK);

@@ -7,9 +7,7 @@
 // RUN: talos -O3 --debug-check-wakeups %s -o %t.chk
 // RUN: %t.chk | FileCheck %s
 
-// IEEE 1800-2023 6.12, 9.4.2, 20.5: writing -0.0 over +0.0 in a real container
-// element (directly or via ref) or class fixed-array element wakes bit readers
-// without waking numeric @* readers, while a repeated NaN wakes both.
+// Direct and ref stores expose the same bits to all readers (9.4.2).
 class Box;
   real arr[2];
 endclass
@@ -59,7 +57,7 @@ module top;
   end
 endmodule
 
-// CHECK: sign1 0/0/8000000000000000 0/0/8000000000000000 0/0/8000000000000000
-// CHECK-NEXT: sign2 0/0/0000000000000000 0/0/0000000000000000 0/0/0000000000000000
-// CHECK-NEXT: refsign 0/0/8000000000000000 0/0/8000000000000000 0/0/8000000000000000
-// CHECK-NEXT: nan 0/3/7ff8000000000001 0/3/7ff8000000000001 0/3/7ff8000000000001
+// CHECK: sign1 1/1/8000000000000000 1/1/8000000000000000 1/1/8000000000000000
+// CHECK-NEXT: sign2 2/2/0000000000000000 2/2/0000000000000000 2/2/0000000000000000
+// CHECK-NEXT: refsign 3/3/8000000000000000 3/3/8000000000000000 3/3/8000000000000000
+// CHECK-NEXT: nan 3/4/7ff8000000000001 3/4/7ff8000000000001 3/4/7ff8000000000001

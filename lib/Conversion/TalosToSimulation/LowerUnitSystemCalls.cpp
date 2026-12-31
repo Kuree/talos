@@ -2997,6 +2997,7 @@ UnitLowering::lowerSystemCallBody(semantic::SVCallExpressionOp op) {
       emitError(location) << name << " has no frozen endpoint value";
       return failure();
     }
+    llvm::SaveAndRestore change(comparison, Comparison::Change);
     FailureOr<Value> equal =
         conditionalEqual(current, *future, current.getType(), location,
                          /*caseEquality=*/true);
@@ -3396,6 +3397,7 @@ UnitLowering::lowerSystemCallBody(semantic::SVCallExpressionOp op) {
       }
     }
 
+    llvm::SaveAndRestore change(comparison, Comparison::Change);
     FailureOr<Value> equal =
         conditionalEqual(*current, previous, (*current).getType(), location,
                          /*caseEquality=*/true);

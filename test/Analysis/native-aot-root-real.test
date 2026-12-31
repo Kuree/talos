@@ -4,12 +4,12 @@
 // RUN: talos-opt %t/read.mlir -o %t/read.out.mlir --pass-pipeline='builtin.module(simulation.design(talos-sim-build-compute-graph,talos-sim-verify-compute-graph),test-talos-native-aot-analysis)' 2>&1 | FileCheck %s --check-prefix=STATE
 // Pure root arithmetic executes once without a reactive publication or wait.
 // It includes initial UPF voltage-policy evaluation (IEEE 1801-2018 9.2.1).
-// Shared real storage reads/writes retain their conservative runtime admission.
+// Shared real storage uses the same native transitions as integers.
 // PURE: native-aot eligible=true fully=true
 // PURE-NEXT: actor 0 @root
 // PURE-NOT: requires bytecode
-// STATE: native-aot eligible=false fully=false
-// STATE: reason real-valued reactive state requires bytecode
+// STATE: native-aot eligible=true fully=true
+// STATE-NEXT: actor 0 @root
 
 //--- pure.mlir
 module {

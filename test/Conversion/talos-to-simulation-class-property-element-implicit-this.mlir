@@ -1,12 +1,7 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 8.11: a method of the owning class may name a class property
-// without `this`, which the frontend spells as a plain reference to the
-// property rather than as a member access.  Section 8.3 makes that property a
-// variable of the object and 7.4.6 makes an element of it assignable, so
-// `q[1] = 7` rebuilds the whole property through its managed reference the way
-// the qualified `obj.q[1] = 7` does -- the object's storage exposes no
-// interior reference to write through.
+// An unqualified property in a method selects the same array element
+// as an explicit access through this.
 
 module {
   talos.sv.symbol.definition @s0.t <{
@@ -272,6 +267,5 @@ module {
 // CHECK-SAME: simulation.hierarchical_name = "C::setit"
 // CHECK: %[[SEVEN:.*]] = arith.constant 7 : i32
 // CHECK: %[[FIELD:.*]] = simulation.class.field_ref %[[THIS]][@[[PROP:[A-Za-z0-9_.$]+]]]
-// CHECK: %[[OLD:.*]] = simulation.managed.load %[[FIELD]]
-// CHECK: %[[NEW:.*]] = simulation.aggregate.insert %[[SEVEN]] into %[[OLD]][1]
-// CHECK: simulation.managed.store %[[NEW]] to %[[FIELD]]
+// CHECK-NOT: simulation.managed.load
+// CHECK: simulation.managed.element_store %[[SEVEN]] into %[[FIELD]][1]

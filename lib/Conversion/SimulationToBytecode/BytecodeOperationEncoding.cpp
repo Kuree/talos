@@ -440,47 +440,6 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
     SmallVector<Value> inputs{op.getValue(), op.getDestination()};
     if (op.getDelay())
       inputs.push_back(op.getDelay());
-    Type valueType = op.getValue().getType();
-    SmallVector<sim::RealFieldSpan, 4> realSpans;
-    if (!sim::collectRealFieldSpans(valueType, realSpans))
-      return op.emitOpError("cannot compute real-field layout for NBA");
-    schedule::NBASiteAttr site = op.getSiteAttr();
-    bool staticallyStaged =
-        site && staticNBASites.contains(site.getId()) &&
-        !op.getClockingOutputAttr() &&
-        !isa<sim::StringType, FloatType>(valueType) &&
-        !sim::isManagedHandleType(valueType) && !op.getDelay() &&
-        !site.getTiming() &&
-        site.getStorage() != schedule::ComputeNBAStorageKind::DynamicFrontier;
-    if (!isa<FloatType>(valueType) && !realSpans.empty() &&
-        !staticallyStaged) {
-      uint32_t delayReg =
-          op.getDelay() ? reg(plan, op.getDelay()) : emitU64Constant(plan, 0);
-      uint64_t clockingID =
-          op.getClockingOutputAttr()
-              ? op.getClockingOutputAttr().getValue().getZExtValue()
-              : UINT64_MAX;
-      uint32_t clockingReg = emitU64Constant(plan, clockingID);
-      if (delayReg == kInvalidRegister || clockingReg == kInvalidRegister)
-        return op.emitOpError("cannot encode real-aggregate NBA header");
-      SmallVector<uint32_t> inputRegisters{reg(plan, op.getValue()),
-                                           reg(plan, op.getDestination()),
-                                           delayReg, clockingReg};
-      for (const sim::RealFieldSpan &span : realSpans) {
-        uint64_t meta = (static_cast<uint64_t>(span.repeatCount) << 32) |
-                        (static_cast<uint64_t>(span.flags) << 16) |
-                        span.bitWidth;
-        uint32_t offReg = emitU64Constant(plan, span.bitOffset);
-        uint32_t strideReg = emitU64Constant(plan, span.bitStride);
-        uint32_t metaReg = emitU64Constant(plan, meta);
-        if (offReg == kInvalidRegister || strideReg == kInvalidRegister ||
-            metaReg == kInvalidRegister)
-          return op.emitOpError("cannot encode real-aggregate NBA span");
-        inputRegisters.append({offReg, strideReg, metaReg});
-      }
-      return emitIntrinsicRegisters(plan, kIntrinsicRealAggregateNBA,
-                                    inputRegisters, {});
-    }
     if (auto clockingOutput = op.getClockingOutputAttr()) {
       uint32_t identity =
           emitU64Constant(plan, clockingOutput.getValue().getZExtValue());
@@ -493,6 +452,13 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
       return emitIntrinsicRegisters(plan, kIntrinsicClockingNBA, inputRegisters,
                                     {});
     }
+    schedule::NBASiteAttr site = op.getSiteAttr();
+    bool staticallyStaged =
+        site && staticNBASites.contains(site.getId()) &&
+        !isa<sim::StringType>(op.getValue().getType()) &&
+        !sim::isManagedHandleType(op.getValue().getType()) && !op.getDelay() &&
+        !site.getTiming() &&
+        site.getStorage() != schedule::ComputeNBAStorageKind::DynamicFrontier;
     if (!staticallyStaged)
       return emitIntrinsic(plan, kIntrinsicNBA, inputs, {});
     uint32_t siteRegister = emitU64Constant(plan, site.getId());
@@ -511,9 +477,8 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
                                  reg(plan, op.getDelay())};
     for (auto [target, value, raw] :
          llvm::zip_equal(op.getTargets(), op.getValues(), op.getRawDrivers())) {
-      uint32_t flags =
-          getContinuousLeafFlags(isa<sim::DriverType>(target.getType()), raw,
-                                 op.getDeferResolution(), value.getType());
+      uint32_t flags = getContinuousLeafFlags(
+          isa<sim::DriverType>(target.getType()), raw, op.getDeferResolution());
       inputs.append(
           {reg(plan, target), reg(plan, value), emitU64Constant(plan, flags)});
     }
@@ -529,8 +494,7 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
     uint32_t component = emitU64Constant(plan, op.getComponent());
     uint32_t flags = emitU64Constant(
         plan,
-        getInertialDriverFlags(op.getValue().getType(),
-                               sim::has<sim::metadata::UserNetRawDrive>(op),
+        getInertialDriverFlags(sim::has<sim::metadata::UserNetRawDrive>(op),
                                op.getDeferResolution(), op.getVectorDelay()));
     if (codeUnit == kInvalidRegister || component == kInvalidRegister ||
         flags == kInvalidRegister)

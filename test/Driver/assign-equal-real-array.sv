@@ -3,11 +3,8 @@
 // RUN: talos -O3 --execution-tier=bytecode %s -o %t.bytecode
 // RUN: %t.bytecode | FileCheck %s
 
-// IEEE 1800-2023 6.12, 9.4.2, 11.4.5: assigning the same NaN to a real or
-// shortreal container element, or to a real member of an element, wakes real observers and @* / always_comb, while preserving the sign bit of
-// zero for bit observers and keeping equal finite values silent. The whole queue changes representation twice
-// for signed zero. The static prefix q[0] has real equality, so its four NaN
-// events and one finite event give 41.
+// Only two sign changes, the first NaN and a finite value change q[0].
+// The NaN contributes ten to each implicit event counter (9.4.2).
 module top;
   typedef struct { real v; int id; } rec_t;
   real q[$] = {0.0};
@@ -43,7 +40,7 @@ module top;
     #1 q = {nzero};
     #1 q = q;
     #1 q = {0.0};
-    // Repeated NaN wakes real observers (including self-assign and element write).
+    // Repeat the NaN by copying the queue and writing one element.
     #1 q = {qnan}; d = '{qnan}; a = '{0: qnan}; sq = {sqnan};
     #1 q = {qnan}; d = '{qnan}; a = '{0: qnan}; sq = {sqnan};
     #1 q = q;
@@ -51,8 +48,7 @@ module top;
     #1 q = {1.0}; d = '{1.0}; a = '{0: 1.0}; sq = {1.0};
     #1 q = {1.0};
 
-    // Struct with real leaf: equal finite stays silent, signed zero wakes bits,
-    // NaN wakes, written with the whole struct or by itself.
+    // Repeat the same sequence for a struct member.
     #1 rq = '{'{1.0, 5}};
     #1 rtmp.v = nzero; rtmp.id = 5; rq = {rtmp};
     #1 rtmp.v = 0.0; rq = {rtmp};
@@ -69,4 +65,4 @@ module top;
   end
 endmodule
 
-// CHECK: q=5/4/43/41 da=3/2 aa=3/2 sq=3/2 rq=6/4/7
+// CHECK: q=4/4/13/13 da=2/2 aa=2/2 sq=2/2 rq=4/4/4

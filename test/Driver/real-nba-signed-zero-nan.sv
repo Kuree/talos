@@ -8,7 +8,7 @@
 
 // IEEE 1800-2023 6.12, 7.3, 9.4.2: nonblocking assignments to real, shortreal,
 // and realtime variables (including unpacked structs, arrays, unions, and class
-// properties) compare real values numerically rather than bitwise.
+// properties) compare the bits at commit.
 
 module top;
   typedef struct {
@@ -66,8 +66,7 @@ module top;
       forever @(h.p.r) chpr++;
     join_none
 
-    // Signed-zero NBA commits sign bit without waking real waiters; a
-    // co-assigned integer member and an integer union view still wake.
+    // The sign bit changes in each real and both views of the union.
     #1;
     q <= -0.0;
     s <= -0.0;
@@ -87,7 +86,7 @@ module top;
                 cq, cs, crt, cpr, cpsr, cpt, ca0, ca2, cur, cui, chr, chsr, chpr,
                 $realtobits(q), $shortrealtobits(s), $realtobits(arr[0]));
 
-    // Return to +0.0 generates no real change event.
+    // Returning to +0.0 changes the sign bit again.
     q <= 0.0;
     s <= 0.0;
     rt <= 0.0;
@@ -103,8 +102,7 @@ module top;
                 cq, cs, crt, cpr, cpsr, cpt, ca0, ca2, cur, cui, chr, chsr, chpr,
                 $realtobits(q), $shortrealtobits(s));
 
-    // NaN transition raises an event; writing identical NaN bits raises again
-    // for real views (including real union views) but not for integer union views.
+    // Only the first write changes the NaN bits.
     q <= qnan;
     s <= sqnan;
     rt <= qnan;
@@ -164,8 +162,8 @@ module top;
   end
 endmodule
 
-// CHECK: neg0 0 0 0 0 0 1 0 0 0 1 0 0 0 8000000000000000 80000000 8000000000000000
-// CHECK-NEXT: pos0 0 0 0 0 0 1 0 0 0 1 0 0 0 0000000000000000 00000000
-// CHECK-NEXT: nan1 1 1 1 1 1 1 0 1 1 2 1 1 1
-// CHECK-NEXT: nan2 2 2 2 2 2 1 0 2 2 2 2 2 2
-// CHECK-NEXT: same 3 3 3 3 3 1 0 3 3 2 3 3 3
+// CHECK: neg0 1 1 1 1 1 1 1 0 1 1 1 1 1 8000000000000000 80000000 8000000000000000
+// CHECK-NEXT: pos0 2 2 2 2 2 1 2 0 2 1 2 2 2 0000000000000000 00000000
+// CHECK-NEXT: nan1 3 3 3 3 3 1 2 1 3 2 3 3 3
+// CHECK-NEXT: nan2 3 3 3 3 3 1 2 1 3 2 3 3 3
+// CHECK-NEXT: same 4 4 4 4 4 1 2 2 4 2 4 4 4

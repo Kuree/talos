@@ -461,14 +461,12 @@ bool UnitLowering::hasWatchableSignalHandle(Operation *expression) {
           succeeded(memberType) && !sim::containsFourStateLeaf(*memberType))
         return false;
     // So does a 2-state or real value anywhere below an untagged union with
-    // 4-state members, which share its storage (6.11.2, 7.3). A real changes as
-    // a number, so 0.0 and -0.0 are one value, but any union stores its bits.
+    // 4-state members, which share storage (6.11.2, 7.3).
     auto choice = dyn_cast<sim::UnpackedUnionType>(*sourceType);
     if (choice && !choice.getIsTagged())
       if (FailureOr<Type> watched = queryNormalizedSemanticType(expression);
-          succeeded(watched) &&
-          (isa<FloatType>(*watched) ||
-           (sim::containsFourStateLeaf(choice) && hasTwoStateBits(*watched))))
+          succeeded(watched) && sim::containsFourStateLeaf(choice) &&
+          hasTwoStateBits(*watched))
         return false;
     if (!sim::getPackedWidth(*sourceType))
       unpackedStep = true;
@@ -842,9 +840,6 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
           schedule::ContinuationSiteAttr{}, resume, successor);
       ::talos::schedule::set<schedule::metadata::proceduralEventWait>(
           suspend, builder.getUnitAttr());
-      if (watchesUnionRealBits(watched))
-        ::talos::schedule::set<schedule::metadata::realBitsWait>(
-            suspend, builder.getUnitAttr());
     } else {
       auto suspend = sim::SimSuspendEdgeOp::create(
           builder, location, edge, watched, operands,
@@ -876,8 +871,7 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
     }
     return watches;
   };
-  // The value an observer compares with: a real as a number, a class handle as
-  // the number of its object, anything else as its bits.
+  // Compare the identity of class handles and the bits of other values.
   auto getObservedScalar = [&](Value value,
                                Location valueLocation) -> FailureOr<Value> {
     if (isa<FloatType>(value.getType()))
@@ -1000,30 +994,13 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
       if (failed(indices.capture(children.front())))
         return failure();
       SmallVector<Value> dynamicDependencies;
+      FailureOr<Value> initial =
+          evaluateInitial(children.front(), dynamicDependencies);
       // A sequence endpoint is a named event (IEEE 1800-2023 9.4.2.4).
       FailureOr<Type> primaryType =
           isa<semantic::SVAssertionInstanceExpressionOp>(children.front())
               ? FailureOr<Type>(sim::EventType::get(function.getContext()))
               : queryNormalizedSemanticType(children.front());
-      // A fixed real member in an event list or with iff watches only
-      // its own storage. Re-evaluating a NaN on a sibling's update would
-      // count a write that never reached this member (6.12, 9.4.2).
-      Value fixedReal;
-      if (succeeded(primaryType) && isa<FloatType>(*primaryType) &&
-          isAddressableExpression(children.front()) &&
-          hasWatchableSignalHandle(children.front())) {
-        auto window = getStaticReadWindow(children.front());
-        if (window && window->reference &&
-            isa<sim::RefType>(window->reference.getType())) {
-          auto handle = lowerWatchedHandle(children.front(), true);
-          if (failed(handle))
-            return failure();
-          fixedReal = *handle;
-        }
-      }
-      FailureOr<Value> initial =
-          fixedReal ? loadReference(fixedReal, location)
-                    : evaluateInitial(children.front(), dynamicDependencies);
       const bool eventPrimary = succeeded(primaryType) &&
                                 isa<sim::EventType>(*primaryType) &&
                                 dynamicDependencies.size() == 1;
@@ -1032,10 +1009,7 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
       if (failed(initial))
         return failure();
       FailureOr<Value> primary = failure();
-      if (fixedReal) {
-        primary = bindHandlePrimary(fixedReal, *primaryType,
-                                    ObserverResult::Value, event);
-      } else if (eventPrimary) {
+      if (eventPrimary) {
         primary = bindEventPrimary(dynamicDependencies.front(), event);
       } else if (observesDifference(children.front())) {
         primary = bindDifferenceObserver(children.front(), *initial,
@@ -1045,10 +1019,7 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
                                       builder.getBoolAttr(false))
                 .getResult();
       } else {
-        primary = bindObserver(children.front(), dynamicDependencies,
-                               /*includeStaticDependencies=*/true,
-                               /*overrides=*/nullptr,
-                               /*narrowStaticDependencies=*/true);
+        primary = bindObserver(children.front(), dynamicDependencies);
       }
       if (failed(primary))
         return failure();
@@ -1545,10 +1516,7 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
           evaluateInitial(clockingChildren[0], dynamicDependencies);
       reserveCalleeReads(clockingChildren[0], dynamicDependencies);
       FailureOr<Value> primary =
-          bindObserver(clockingChildren[0], dynamicDependencies,
-                       /*includeStaticDependencies=*/true,
-                       /*overrides=*/nullptr,
-                       /*narrowStaticDependencies=*/true);
+          bindObserver(clockingChildren[0], dynamicDependencies);
       FailureOr<Value> condition = bindObserver(clockingChildren[1]);
       if (failed(initial) || failed(primary) || failed(condition))
         return failure();
@@ -1590,13 +1558,9 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
         return failure();
       SmallVector<Value> watches = watchManagedPath(*handle, location);
       FailureOr<Value> observer =
-          difference
-              ? bindDifferenceObserver(children.front(), *initial, watches,
-                                       location)
-              : bindObserver(children.front(), watches,
-                             /*includeStaticDependencies=*/true,
-                             /*overrides=*/nullptr,
-                             /*narrowStaticDependencies=*/true);
+          difference ? bindDifferenceObserver(children.front(), *initial,
+                                              watches, location)
+                     : bindObserver(children.front(), watches);
       if (failed(observer))
         return failure();
       SmallVector<Value> values{*observer, *scalar};
@@ -1873,9 +1837,6 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
       schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, continuation);
   ::talos::schedule::set<schedule::metadata::proceduralEventWait>(
       suspend, builder.getUnitAttr());
-  if (watchesUnionRealBits(watched))
-    ::talos::schedule::set<schedule::metadata::realBitsWait>(
-        suspend, builder.getUnitAttr());
   return success();
 }
 
@@ -2744,7 +2705,7 @@ UnitLowering::observeArgument(Value reference, Location location,
       earlier = sim::SimContainerReadOp::create(nested.builder, location, type,
                                                 earlier, first);
     }
-    nested.comparesForChange = true;
+    nested.comparison = Comparison::Change;
     FailureOr<Value> same = nested.conditionalEqual(
         *now, earlier, type, location, /*caseEquality=*/true);
     if (failed(same))
@@ -2948,8 +2909,6 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
     }
     SmallVector<int32_t> edges(waited.size(),
                                static_cast<int32_t>(sim::EdgeKind::Change));
-    bool realBitsWait = watchesUnionRealBits(waited) ||
-                        (watchesRealType(waited) && observesRealBits(statement));
     Operation *suspend = nullptr;
     llvm::append_range(waited, converted);
     edges.append(converted.size(), sim::changeToBits);
@@ -2969,9 +2928,6 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
         suspend, builder.getUnitAttr());
     if (control == topLevelWildcardControl)
       ::talos::schedule::set<schedule::metadata::topLevelWildcardWait>(
-          suspend, builder.getUnitAttr());
-    if (realBitsWait)
-      ::talos::schedule::set<schedule::metadata::realBitsWait>(
           suspend, builder.getUnitAttr());
     setCurrent(statementEnd);
     return success();
@@ -3258,10 +3214,6 @@ LogicalResult UnitLowering::lowerWait(semantic::SVWaitStatementOp op) {
         suspend, builder.getUnitAttr());
     ::talos::schedule::set<schedule::metadata::proceduralEventWait>(
         suspend, builder.getUnitAttr());
-    if (watchesUnionRealBits(watched) ||
-        (watchesRealType(watched) && observesRealBits(children[0])))
-      ::talos::schedule::set<schedule::metadata::realBitsWait>(
-          suspend, builder.getUnitAttr());
     conditionTests.push_back(
         {suspend, decision,
          sim::has<sim::metadata::FlushesDeferredReports>(op)});

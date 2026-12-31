@@ -233,49 +233,6 @@ bool getManagedHandleSlots(::mlir::Type type,
 bool getManagedHandleOffsets(::mlir::Type type,
                              ::llvm::SmallVectorImpl<uint64_t> &offsets);
 
-/// Flags on `RealFieldSpan`, matching `talos_rt_real_span_v1::flags`.
-enum RealFieldSpanFlags : uint16_t {
-  RealFieldSpanNone = 0,
-  /// Leaf lies inside an unpacked union: never clear bitwise integer changes,
-  /// only wake real observers on NaN-over-NaN (IEEE 1800-2023 6.12, 7.3).
-  RealFieldSpanUnion = 1 << 0,
-};
-
-/// Compact descriptor of IEEE 754 real (64-bit) and shortreal (32-bit) leaves
-/// inside a value type, matching `talos_rt_real_span_v1` in Runtime.h.
-/// When `bitWidth` is 32 or 64, this entry describes `repeatCount` leaves
-/// starting at `bitOffset` stepped by `bitStride` bits. When `bitWidth` is 0,
-/// it repeats the immediately following `bitOffset` entries `repeatCount`
-/// times, adding `bitStride` bits per iteration.
-struct RealFieldSpan {
-  uint64_t bitOffset = 0;
-  uint64_t bitStride = 0;
-  uint32_t repeatCount = 1;
-  uint16_t bitWidth = 0;
-  uint16_t flags = RealFieldSpanNone;
-
-  bool operator==(const RealFieldSpan &other) const {
-    return bitOffset == other.bitOffset && bitStride == other.bitStride &&
-           repeatCount == other.repeatCount && bitWidth == other.bitWidth &&
-           flags == other.flags;
-  }
-};
-
-/// True when `type` is a real/shortreal scalar or an unpacked aggregate that
-/// contains one.
-bool containsRealType(::mlir::Type type);
-
-/// Collect compact real/shortreal field spans for `type` in structural
-/// provenance bit coordinates. Returns false only on malformed or overflowing
-/// aggregate layouts.
-bool collectRealFieldSpans(::mlir::Type type,
-                           ::llvm::SmallVectorImpl<RealFieldSpan> &spans);
-
-/// As above, but only for the part of `type` that the member and element
-/// ordinals `part` select, in the coordinates of `type`.
-bool collectRealFieldSpans(::mlir::Type type, ::llvm::ArrayRef<int64_t> part,
-                           ::llvm::SmallVectorImpl<RealFieldSpan> &spans);
-
 /// True for a nullable one-word value owned by the precise managed heap.
 bool isManagedHandleType(::mlir::Type type);
 

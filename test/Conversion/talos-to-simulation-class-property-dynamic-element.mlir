@@ -1,11 +1,7 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 7.4.6 makes one element of an unpacked array an assignment
-// target whether or not its index is constant, and 8.3 makes a class property
-// a variable of the object. The object's storage is managed and exposes no
-// stable interior reference, so a variable index reads the whole property,
-// replaces the addressed element, and stores the array back — the same
-// read-modify-write a constant index already gets.
+// Keep the subscript on the store. No property is written when the
+// subscript is out of bounds (7.4.5).
 
 module {
   talos.sv.symbol.definition @s0.class_property_dynamic_element <{definition_kind = 0 : i32, hierarchical_name = "class_property_dynamic_element", name = "class_property_dynamic_element", node_id = 0 : i64}> {
@@ -114,6 +110,5 @@ module {
 
 // CHECK-LABEL: simulation.func private @unit_0
 // CHECK:      %[[FIELD:.*]] = simulation.class.field_ref {{.*}}@{{.*}}arr
-// CHECK:      %[[ARRAY:.*]] = simulation.managed.load %[[FIELD]]
-// CHECK:      %[[UPDATED:.*]] = simulation.array.insert_dynamic {{.*}} into %[[ARRAY]]{{\[}}%{{.*}}]
-// CHECK:      simulation.managed.store %[[UPDATED]] to %[[FIELD]]
+// CHECK-NOT:  simulation.managed.load
+// CHECK:      simulation.managed.element_store {{.*}} into %[[FIELD]]{{\[}}%{{.*}}]

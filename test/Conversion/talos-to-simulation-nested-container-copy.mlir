@@ -17,14 +17,12 @@
 // CHECK: %[[B:.+]] = simulation.aggregate.construct %[[C0]], %[[C1]]
 // CHECK: simulation.ref.store %[[B]] to
 //
-// Writing one element of a class property rebuilds the property value. Only
-// the assigned row is copied; the sibling keeps its container identity, so the
-// rebuilt value is stored without cloning again.
+// Only the assigned row is copied. Its sibling keeps its container identity.
 // CHECK: %[[R:.+]] = simulation.ref.load
-// CHECK: %[[P:.+]] = simulation.managed.load
-// CHECK-NEXT: %[[RC:.+]] = simulation.container.clone %[[R]]
-// CHECK-NEXT: %[[U:.+]] = simulation.aggregate.insert %[[RC]] into %[[P]][1]
-// CHECK-NEXT: simulation.managed.store %[[U]] to
+// CHECK: %[[P:.+]] = simulation.class.field_ref
+// CHECK-NOT: simulation.managed.load
+// CHECK: %[[RC:.+]] = simulation.container.clone %[[R]]
+// CHECK-NEXT: simulation.managed.element_store %[[RC]] into %[[P]][1]
 
 module attributes {coverage.language_version = 2023 : i32} {
   talos.sv.symbol.definition @s0.m <{definition_kind = 0 : i32, hierarchical_name = "m", name = "m", node_id = 0 : i64}> {

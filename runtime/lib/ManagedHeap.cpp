@@ -4,7 +4,6 @@
 #include "ContainerStorageInternal.h"
 #include "NativeWriterScope.h"
 #include "ProcessPacking.h"
-#include "RealTransitions.h"
 #include "RuntimeInternal.h"
 #include "talos/Runtime/DescriptorMap.h"
 
@@ -3949,7 +3948,7 @@ bool elementTypesEquivalent(const talos_rt_element_type_v1 *left,
   return left == right ||
          (left && right && left->version == right->version &&
           left->kind == right->kind && left->type_id == right->type_id &&
-          left->flags == right->flags &&
+          left->flags == right->flags && left->reserved == right->reserved &&
           left->value_size == right->value_size &&
           left->alignment == right->alignment &&
           left->bit_width == right->bit_width &&
@@ -3961,11 +3960,7 @@ bool elementTypesEquivalent(const talos_rt_element_type_v1 *left,
                 static_cast<size_t>(
                     left->value_size *
                     ((left->flags & TALOS_RT_ELEMENT_FOUR_STATE) ? 2 : 1))) ==
-                0)) &&
-          std::equal(left->real_spans, left->real_spans + left->real_span_count,
-                     right->real_spans,
-                     right->real_spans + right->real_span_count,
-                     talos_rt_same_real_span));
+                0)));
 }
 
 } // namespace
@@ -3976,7 +3971,8 @@ validateElementTypeDescriptor(const talos_rt_element_type_v1 *descriptor) {
   constexpr uint32_t validFlags =
       TALOS_RT_ELEMENT_FOUR_STATE | TALOS_RT_ELEMENT_SIGNED;
   if (!descriptor || descriptor->version != TALOS_RT_VERSION ||
-      descriptor->type_id == 0 || descriptor->kind < TALOS_RT_ELEMENT_BITS ||
+      descriptor->type_id == 0 || descriptor->reserved != 0 ||
+      descriptor->kind < TALOS_RT_ELEMENT_BITS ||
       descriptor->kind > TALOS_RT_ELEMENT_EVENT ||
       (descriptor->flags & ~validFlags) != 0 || descriptor->value_size == 0 ||
       descriptor->value_size > UINT64_MAX - 64 ||
@@ -4006,15 +4002,6 @@ validateElementTypeDescriptor(const talos_rt_element_type_v1 *descriptor) {
        descriptor->kind == TALOS_RT_ELEMENT_LOGIC) &&
       (descriptor->bit_width == 0 || descriptor->value_size > UINT64_MAX / 8 ||
        descriptor->bit_width > descriptor->value_size * 8))
-    return TALOS_RT_INVALID_DESIGN;
-  if (descriptor->real_span_count != 0
-          ? (descriptor->kind != TALOS_RT_ELEMENT_REAL &&
-             descriptor->kind != TALOS_RT_ELEMENT_AGGREGATE) ||
-                descriptor->value_size > UINT64_MAX / 8 ||
-                !validateRealSpans(descriptor->real_spans,
-                                   descriptor->real_span_count,
-                                   descriptor->value_size * 8)
-          : descriptor->kind == TALOS_RT_ELEMENT_REAL)
     return TALOS_RT_INVALID_DESIGN;
   if (descriptor->trace) {
     TraceLayoutValidation validation;
@@ -4403,28 +4390,6 @@ talos_rt_v1_object_write_slice(talos_rt_object_v1 *object, uint64_t fieldOffset,
                                uint64_t fieldSize, uint64_t bitOffset,
                                uint64_t bitWidth, const void *value,
                                const void *unknown, uint32_t fourState) {
-  return talos::runtime_detail::writeObjectSlice(
-      object, fieldOffset, fieldSize, bitOffset, bitWidth, value, unknown,
-      fourState, nullptr, 0);
-}
-
-extern "C" talos_rt_status
-talos_rt_v1_object_write_real(talos_rt_object_v1 *object, uint64_t offset,
-                              const void *value, const void *unknown,
-                              uint64_t size, const talos_rt_real_span_v1 *spans,
-                              uint32_t count) {
-  if (size > UINT64_MAX / 8 || !validateRealSpans(spans, count, size * 8))
-    return TALOS_RT_INVALID_ARGUMENT;
-  return talos::runtime_detail::writeObjectSlice(
-      object, offset, size, 0, size * 8, value, unknown, unknown != nullptr,
-      spans, count);
-}
-
-talos_rt_status talos::runtime_detail::writeObjectSlice(
-    talos_rt_object_v1 *object, uint64_t fieldOffset, uint64_t fieldSize,
-    uint64_t bitOffset, uint64_t bitWidth, const void *value,
-    const void *unknown, uint32_t fourState, const talos_rt_real_span_v1 *spans,
-    uint32_t count) {
   ObjectMetadata *metadata = metadataFor(object);
   if (!metadata || metadata->kind != TALOS_RT_MANAGED_CLASS || !value ||
       fourState > 1 || (unknown && !fourState) || bitWidth == 0 ||
@@ -4448,27 +4413,14 @@ talos_rt_status talos::runtime_detail::writeObjectSlice(
   if (managedOverrideActive(metadata, fieldOffset, fieldSize * (1 + fourState)))
     return TALOS_RT_OK;
   bool changed = false;
-  bool realSignOnly = false;
   {
     ObjectLock lock(metadata);
     uint8_t *plane = reinterpret_cast<uint8_t *>(object) + fieldOffset;
     changed = bitRangeDiffers(plane, bitOffset, newValue, bitWidth);
-    if (count && metadata->hasManagedWatch.load(std::memory_order_acquire)) {
-      if (!validateRealSpans(spans, count, bitWidth))
-        return TALOS_RT_INVALID_ARGUMENT;
-      RealSliceChange diff = classifyRealSliceChange(
-          plane, bitOffset, newValue, bitWidth, changed, spans, count);
-      changed = diff.changed;
-      realSignOnly = diff.realSignOnly;
-    }
     copyBitRange(plane, bitOffset, newValue, 0, bitWidth);
     if (fourState) {
       plane += fieldSize;
-      bool unknownChanged =
-          bitRangeDiffers(plane, bitOffset, newUnknown, bitWidth);
-      changed |= unknownChanged;
-      if (unknownChanged)
-        realSignOnly = false;
+      changed |= bitRangeDiffers(plane, bitOffset, newUnknown, bitWidth);
       if (newUnknown)
         copyBitRange(plane, bitOffset, newUnknown, 0, bitWidth);
       else
@@ -4477,7 +4429,7 @@ talos_rt_status talos::runtime_detail::writeObjectSlice(
   }
   if (changed && metadata->hasManagedWatch.load(std::memory_order_acquire))
     talos_rt_notify_managed_slice(object, fieldOffset, offset, size,
-                                  fourState ? fieldSize : 0, realSignOnly);
+                                  fourState ? fieldSize : 0);
   return TALOS_RT_OK;
 }
 
@@ -4739,12 +4691,11 @@ talos_rt_v1_object_release_override(talos_rt_object_v1 *object, uint64_t offset,
   TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_DESIGN; }
 }
 
-static talos_rt_status scheduleManagedNBA(
-    talos_rt_context *context, talos_rt_object_v1 *destination, uint64_t offset,
-    const void *value, const void *unknown, const void *mask,
-    uint64_t planeSize, uint64_t delay,
-    const talos_rt_real_span_v1 *realSpans = nullptr,
-    uint32_t realSpanCount = 0) {
+static talos_rt_status scheduleManagedNBA(talos_rt_context *context,
+                                          talos_rt_object_v1 *destination,
+                                          uint64_t offset, const void *value,
+                                          const void *unknown, const void *mask,
+                                          uint64_t planeSize, uint64_t delay) {
   ManagedHeap *heap = heapFor(context);
   ObjectMetadata *destinationMetadata = metadataFor(destination);
   bool referencePath =
@@ -4836,8 +4787,6 @@ static talos_rt_status scheduleManagedNBA(
     update.destination = destination;
     update.offset = offset;
     update.planeSize = planeSize;
-    update.realSpans = realSpans;
-    update.realSpanCount = realSpanCount;
     update.referencePath = referencePath;
     update.value.assign(static_cast<const uint8_t *>(value),
                         static_cast<const uint8_t *>(value) +
@@ -4921,18 +4870,6 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_managed_nba_masked(
                             planeSize, delay);
 }
 
-extern "C" talos_rt_status talos_rt_v1_scheduler_managed_real_nba(
-    talos_rt_context *context, talos_rt_object_v1 *destination, uint64_t offset,
-    const void *value, const void *unknown, uint64_t planeSize, uint64_t delay,
-    const talos_rt_real_span_v1 *realSpans, uint32_t realSpanCount) {
-  if (planeSize == 0 || planeSize > UINT64_MAX / 8 || realSpanCount == 0 ||
-      !validateRealSpans(realSpans, realSpanCount, planeSize * 8))
-    return TALOS_RT_INVALID_ARGUMENT;
-  return scheduleManagedNBA(context, destination, offset, value, unknown,
-                            nullptr, planeSize, delay, realSpans,
-                            realSpanCount);
-}
-
 talos_rt_status talos_rt_apply_managed_nba(talos_rt_context *context,
                                            const ScheduledManagedNBA &update) {
   ManagedExecutionScope managedExecution(context);
@@ -4964,7 +4901,6 @@ talos_rt_status talos_rt_apply_managed_nba(talos_rt_context *context,
     // IEEE 1800-2023 10.4.2: a partial update of the element merges into its
     // value at commit; an absent element contributes its default.
     std::vector<uint8_t> merged;
-    uint32_t flags = 0;
     if (!update.mask.empty() && lane) {
       TALOS_RT_TRY {
         merged.assign(update.value.size() + update.unknown.size(), 0);
@@ -4984,9 +4920,6 @@ talos_rt_status talos_rt_apply_managed_nba(talos_rt_context *context,
         value = merged.data();
         if (unknown)
           unknown = merged.data() + update.planeSize;
-        // The mask selects bits of a packed value, so the update assigns no
-        // real that the element holds.
-        flags = TALOS_RT_CONTAINER_WRITE_PART;
       }
       TALOS_RT_CATCH(const std::bad_alloc &) {
         status = TALOS_RT_OUT_OF_MEMORY;
@@ -4994,15 +4927,8 @@ talos_rt_status talos_rt_apply_managed_nba(talos_rt_context *context,
     }
     if (status == TALOS_RT_OK)
       status = lane ? talos::runtime_detail::storeReferencePath(
-                          lane, update.destination, value, unknown, flags)
+                          lane, update.destination, value, unknown, 0)
                     : TALOS_RT_INVALID_LIFECYCLE;
-  } else if (update.realSpanCount && update.mask.empty()) {
-    // Publish the whole property once, just as for a blocking store. Its
-    // members may occupy several disjoint runs of changed bytes (9.4.2).
-    status = talos_rt_v1_object_write_real(
-        update.destination, update.offset, update.value.data(),
-        update.unknown.empty() ? nullptr : update.unknown.data(),
-        update.planeSize, update.realSpans, update.realSpanCount);
   } else {
     bool changed = false;
     {
@@ -5390,8 +5316,7 @@ static void updateSampledObjectUnlocked(talos_rt_context *context,
 }
 
 bool talos_rt_notify_container_watch(talos_rt_object_v1 *container,
-                                     const int64_t *index,
-                                     bool realSignOnly) {
+                                     const int64_t *index) {
   ObjectMetadata *metadata = metadataFor(container);
   if (!metadata)
     return false;
@@ -5416,8 +5341,8 @@ bool talos_rt_notify_container_watch(talos_rt_object_v1 *container,
     if (objectWatch != context->managedWatchTokens.end()) {
       auto notifyToken = [&](uint64_t token) {
         if (token != 0 &&
-            (!talos_rt_notify_managed_waiters_unlocked(
-                 context, token, /*urgent=*/false, realSignOnly) ||
+            (!talos_rt_notify_managed_waiters_unlocked(context, token,
+                                                       /*urgent=*/false) ||
              !talos_rt_notify_observer_managed_unlocked(context, token)) &&
             context->schedulerStatus == TALOS_RT_OK)
           context->schedulerStatus = TALOS_RT_INVALID_ARGUMENT;
@@ -5443,8 +5368,7 @@ bool talos_rt_notify_container_watch(talos_rt_object_v1 *container,
 static void notifyManagedWatch(talos_rt_object_v1 *object,
                                talos_rt_managed_watch_kind kind,
                                uint64_t selector, uint64_t offset,
-                               uint64_t size, uint64_t unknownDistance,
-                               bool realSignOnly = false) {
+                               uint64_t size, uint64_t unknownDistance) {
   ObjectMetadata *metadata = metadataFor(object);
   std::optional<uint64_t> key = managedWatchSelector(kind, selector);
   if (!metadata)
@@ -5479,8 +5403,8 @@ static void notifyManagedWatch(talos_rt_object_v1 *object,
     return;
   auto notifyToken = [&](uint64_t token) {
     if (token != 0 &&
-        (!talos_rt_notify_managed_waiters_unlocked(
-             context, token, /*urgent=*/false, realSignOnly) ||
+        (!talos_rt_notify_managed_waiters_unlocked(context, token,
+                                                   /*urgent=*/false) ||
          !talos_rt_notify_observer_managed_unlocked(context, token)) &&
         context->schedulerStatus == TALOS_RT_OK)
       context->schedulerStatus = TALOS_RT_INVALID_ARGUMENT;
@@ -5506,17 +5430,15 @@ static void notifyManagedWatch(talos_rt_object_v1 *object,
 
 void talos_rt_notify_managed_watch(talos_rt_object_v1 *object,
                                    talos_rt_managed_watch_kind kind,
-                                   uint64_t selector, uint64_t size,
-                                   bool realSignOnly) {
-  notifyManagedWatch(object, kind, selector, selector, size, 0, realSignOnly);
+                                   uint64_t selector, uint64_t size) {
+  notifyManagedWatch(object, kind, selector, selector, size, 0);
 }
 
 void talos_rt_notify_managed_slice(talos_rt_object_v1 *object, uint64_t field,
                                    uint64_t offset, uint64_t size,
-                                   uint64_t unknownDistance,
-                                   bool realSignOnly) {
+                                   uint64_t unknownDistance) {
   notifyManagedWatch(object, TALOS_RT_MANAGED_WATCH_FIELD, field, offset, size,
-                     unknownDistance, realSignOnly);
+                     unknownDistance);
 }
 
 extern "C" talos_rt_status

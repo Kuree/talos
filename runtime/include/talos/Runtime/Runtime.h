@@ -369,27 +369,12 @@ typedef struct talos_rt_managed_root_slot_v1 {
   uint32_t flags;
 } talos_rt_managed_root_slot_v1;
 
-// Compact descriptor of IEEE 754 real (64-bit) and shortreal (32-bit) leaves
-// inside a value, so that a store can recognize repeated NaNs (IEEE 1800-2023
-// 6.12, 9.4.2). When `bit_width` is 32 or 64, this entry describes
-// `repeat_count` leaves starting at `bit_offset` stepped by `bit_stride` bits.
-// When `bit_width` is 0, it repeats the next `bit_offset` entries
-// `repeat_count` times, adding `bit_stride` bits per iteration.
-#define TALOS_RT_REAL_SPAN_UNION (UINT16_C(1) << 0)
-typedef struct talos_rt_real_span_v1 {
-  uint64_t bit_offset;
-  uint64_t bit_stride;
-  uint32_t repeat_count;
-  uint16_t bit_width;
-  uint16_t flags;
-} talos_rt_real_span_v1;
-
 typedef struct talos_rt_element_type_v1 {
   uint32_t version;
   talos_rt_element_kind_v1 kind;
   uint64_t type_id;
   uint32_t flags;
-  uint32_t real_span_count;
+  uint32_t reserved;
   uint64_t value_size;
   uint64_t alignment;
   uint64_t bit_width;
@@ -399,10 +384,6 @@ typedef struct talos_rt_element_type_v1 {
   // means the type default of IEEE 1800-2023 Table 6-7, zero with X in every
   // four-state bit.
   const uint8_t *default_image;
-  // Where the value plane of an element holds reals: one span for an element
-  // of kind TALOS_RT_ELEMENT_REAL, and those that
-  // talos_rt_v1_element_type_define_reals declared for an aggregate.
-  const talos_rt_real_span_v1 *real_spans;
 } talos_rt_element_type_v1;
 
 #define TALOS_RT_CONTAINER_PATTERN_PLAN_VERSION UINT64_C(1)
@@ -801,8 +782,6 @@ typedef struct talos_rt_observer_capture_abi_v1 {
 } talos_rt_observer_capture_abi_v1;
 
 #define TALOS_RT_OBSERVER_FOUR_STATE (UINT32_C(1) << 0)
-#define TALOS_RT_OBSERVER_REAL32 (UINT32_C(1) << 1)
-#define TALOS_RT_OBSERVER_REAL64 (UINT32_C(1) << 2)
 // The observer may control a process (IEEE 1800-2023 9.6, 9.7): it calls a
 // subroutine that may kill, suspend or resume a process or disable a block,
 // a task or forked children. A computed wait evaluates it as the waiting
@@ -1641,8 +1620,6 @@ enum {
   TALOS_RT_INTRINSIC_V1_ARRAY_UNIQUE_KEY = UINT32_C(0x0001048e),
   TALOS_RT_INTRINSIC_V1_CONTAINER_EPOCH = UINT32_C(0x00010494),
   TALOS_RT_INTRINSIC_V1_CONTAINER_NOTIFY_OWNER = UINT32_C(0x00010495),
-  TALOS_RT_INTRINSIC_V1_REAL_AGGREGATE_NBA = UINT32_C(0x000104A0),
-  TALOS_RT_INTRINSIC_V1_MANAGED_REAL_AGGREGATE_NBA = UINT32_C(0x000104A1),
   TALOS_RT_INTRINSIC_V1_VPI_ROOT = UINT32_C(0x00011000),
   TALOS_RT_INTRINSIC_V1_VPI_CHILD = UINT32_C(0x00011001),
   TALOS_RT_INTRINSIC_V1_VPI_SIBLING = UINT32_C(0x00011002),
@@ -2495,11 +2472,6 @@ enum {
   // nonblocking assignments of the waiting process make to the managed
   // storage it watches (IEEE 1800-2023 9.2.2.2.1).
   TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES = UINT32_C(1) << 7,
-  // A direct signal or managed wait whose body observes the bit representation
-  // of a real value (such as $realtobits or a continuous real copy), so a sign
-  // change between 0.0 and -0.0 must wake it (IEEE 1800-2023 6.12, 9.4.2,
-  // 20.5).
-  TALOS_RT_WAIT_REAL_BITS = UINT32_C(1) << 8,
   // The compiler paired this direct or computed wait with READS_BEGIN.
   TALOS_RT_WAIT_TAKE_READS = UINT32_C(1) << 9
 };
@@ -3067,13 +3039,6 @@ talos_rt_status talos_rt_v1_element_type_define_default(
 talos_rt_status talos_rt_v1_element_type_define_string_defaults(
     talos_rt_context *context, uint64_t type_id, const uint64_t *table,
     uint64_t words);
-// Declare where every element of the aggregate type `type_id` holds reals. A
-// store of an element that holds a NaN changes it, even to the same bytes
-// (IEEE 1800-2023 6.12, 9.4.2, 11.4.5). Containers of that type have to be
-// created afterwards.
-talos_rt_status talos_rt_v1_element_type_define_reals(
-    talos_rt_context *context, uint64_t type_id,
-    const talos_rt_real_span_v1 *spans, uint32_t span_count);
 // Give the element type `type_id`, which a container of this context already
 // has, the pattern plan with which %p prints its elements that are fixed arrays
 // (IEEE 1800-2023 21.2.1.6). It is the plan of
@@ -3160,9 +3125,7 @@ talos_rt_status talos_rt_v1_object_write_planes(talos_rt_object_v1 *object,
 // `managed` zero selects a stable ordinary-state handle in payload, one
 // selects a class owner and byte offset, and two selects a ReferencePath in
 // owner (payload is unused). Generated code supplies its native state planes
-// so the same ABI serves native and bytecode callees. A store of an aggregate
-// through talos_rt_v1_argument_ref_store assigns none of the reals in it, so a
-// NaN there is no change (IEEE 1800-2023 6.12, 9.4.2).
+// so the same ABI serves native and bytecode callees.
 typedef uint32_t talos_rt_argument_value_kind_v1;
 enum {
   TALOS_RT_ARGUMENT_VALUE_BITS = 0,
@@ -3553,13 +3516,6 @@ enum {
   /* Preserve unchanged sibling containers in place and take direct ownership
      of replaced containers (IEEE 1800-2023 7.10.3, 13.5.2). */
   TALOS_RT_CONTAINER_WRITE_OWNED = UINT32_C(1) << 0,
-  /* Write updates a part of an aggregate element rather than the whole
-     element; a NaN in a real member renews equal bytes only if that member is
-     written (IEEE 1800-2023 6.12, 9.4.2, 11.4.5). */
-  TALOS_RT_CONTAINER_WRITE_PART = UINT32_C(1) << 1,
-  /* Valid with TALOS_RT_CONTAINER_WRITE_PART: the part written was in bounds
-     and a real in it held NaN. */
-  TALOS_RT_CONTAINER_WRITE_RENEWED = UINT32_C(1) << 2,
   /* Validate `plane_size` and `unknown != NULL` against the element layout. */
   TALOS_RT_CONTAINER_WRITE_CHECKED = UINT32_C(1) << 3
 };
@@ -3573,7 +3529,7 @@ talos_rt_status talos_rt_v1_container_clone(talos_rt_gc_lane_v1 *lane,
                                             talos_rt_object_v1 *container,
                                             talos_rt_object_v1 **out_container);
 /* Like talos_rt_v1_container_clone, but gives `current` itself if it has the
-   value of `container` and no NaN (IEEE 1800-2023 9.4.2, 11.4.5). Null is an
+   value of `container` (IEEE 1800-2023 9.4.2). Null is an
    empty array. References to elements of `current` are outdated even then
    (7.10.3). */
 talos_rt_status talos_rt_v1_container_clone_changed(
@@ -4335,8 +4291,6 @@ typedef struct talos_rt_native_ordered_nba_bridge {
 // membership in the armed wait record is decided at runtime (IEEE 1800-2023
 // 9.4.2.2, 25.9). Publication checks `currentWait(process)` before waking.
 #define TALOS_RT_FANOUT_DYNAMIC_WATCH (UINT32_C(1) << 5)
-// The wait observes real bit representations (TALOS_RT_WAIT_REAL_BITS).
-#define TALOS_RT_FANOUT_REAL_BITS (UINT32_C(1) << 6)
 
 typedef struct talos_rt_static_fanout_entry {
   uint32_t static_state;
@@ -5283,8 +5237,6 @@ talos_rt_status talos_rt_v1_scheduler_driver_nba(
 #define TALOS_RT_INERTIAL_DRIVER_VECTOR_DELAY UINT32_C(1)
 #define TALOS_RT_INERTIAL_DRIVER_DEFER_RESOLUTION UINT32_C(2)
 #define TALOS_RT_INERTIAL_DRIVER_PUBLISH_RAW UINT32_C(4)
-#define TALOS_RT_INERTIAL_DRIVER_REAL32 UINT32_C(8)
-#define TALOS_RT_INERTIAL_DRIVER_REAL64 UINT32_C(16)
 // A converted destination of a continuous assignment. A null unknown
 // pointer denotes a two-state value. Driver leaves can also request deferred
 // resolution and raw publication using the inertial driver flags above.
@@ -5536,20 +5488,6 @@ talos_rt_status talos_rt_v1_scheduler_object_nba(
     talos_rt_context *context, uint8_t *value_plane, uint64_t plane_bit_count,
     uint64_t bit_offset, uint64_t delay, talos_rt_object_v1 *value,
     uint64_t clocking_output);
-// Schedule one real (64-bit) or shortreal (32-bit) update including
-// repeated NaN publications (IEEE 1800-2023 6.12, 9.4.2).
-talos_rt_status talos_rt_v1_scheduler_real_nba(
-    talos_rt_context *context, uint8_t *value_plane, uint64_t plane_bit_count,
-    uint64_t bit_offset, uint32_t bit_width, uint64_t delay, uint64_t bits,
-    uint64_t clocking_output);
-// Schedule one aggregate update containing IEEE 754 real/shortreal subfields.
-// `real_spans` points to immutable storage valid through commit.
-talos_rt_status talos_rt_v1_scheduler_real_aggregate_nba(
-    talos_rt_context *context, uint8_t *value_plane, uint8_t *unknown_plane,
-    uint64_t plane_bit_count, uint64_t bit_offset, uint64_t bit_width,
-    uint64_t delay, const uint8_t *value, const uint8_t *unknown,
-    const talos_rt_real_span_v1 *real_spans, uint32_t real_span_count,
-    uint64_t clocking_output);
 // Schedule one class-property update. The destination and a managed value, if
 // present, remain precise GC roots through commit. `unknown` is either null or
 // a second `plane_size` byte plane immediately following the value plane in
@@ -5566,12 +5504,6 @@ talos_rt_status talos_rt_v1_scheduler_managed_nba_masked(
     talos_rt_context *context, talos_rt_object_v1 *destination, uint64_t offset,
     const void *value, const void *unknown, const void *mask,
     uint64_t plane_size, uint64_t delay);
-// Schedule one real, shortreal, or real-bearing aggregate class-property
-// update with IEEE 754 numerical change comparison at commit (6.12, 9.4.2).
-talos_rt_status talos_rt_v1_scheduler_managed_real_nba(
-    talos_rt_context *context, talos_rt_object_v1 *destination, uint64_t offset,
-    const void *value, const void *unknown, uint64_t plane_size, uint64_t delay,
-    const talos_rt_real_span_v1 *real_spans, uint32_t real_span_count);
 // Record a changed native-state range. `edges` is a bitmask of the edge kinds
 // observed on the range's least-significant bit. Signal-width wait records use
 // the final wait-entry word for their watched width.
@@ -5648,11 +5580,6 @@ talos_rt_v1_scheduler_publication_batch_end(talos_rt_context *context);
 void talos_rt_v1_scheduler_activate_static_nodes(talos_rt_context *context,
                                                  const uint64_t *node_words,
                                                  uint32_t word_count);
-void talos_rt_v1_scheduler_real_transition(talos_rt_context *context,
-                                           uint64_t bit_offset,
-                                           uint32_t bit_width,
-                                           const void *old_value,
-                                           const void *new_value);
 void talos_rt_v1_scheduler_event(talos_rt_context *context, uint64_t stable_id,
                                  uint32_t nonblocking);
 // Allocate one fresh named-event synchronization identity. Dynamic event IDs
@@ -6592,10 +6519,6 @@ void talos_rt_v1_context_note_nba_capture(
 // For that check: generated code has committed what was captured for `region`.
 void talos_rt_v1_context_note_nba_end(talos_rt_context *context,
                                       uint32_t region);
-// For that check: `count` reals of `bit_width` bits each begin at the signal
-// `handle`. Their two zeros are equal.
-void talos_rt_v1_context_note_reals(talos_rt_context *context, uint64_t handle,
-                                    uint32_t bit_width, uint64_t count);
 typedef uint32_t talos_rt_coverage_metric_v1;
 enum {
   TALOS_RT_COVERAGE_STATEMENT = 1,

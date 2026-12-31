@@ -67,18 +67,14 @@ talos_rt_status ensureAssocOrderedWithoutSafepoint(talos_rt_gc_lane_v1 *lane,
                                                    talos_rt_object_v1 *array);
 
 // Stores through a reference path. `flags` are the talos_rt_container_write_*
-// flags of the store. If they say that only a part of the value is written,
-// `spans` and `count` say where that part holds reals.
+// flags of the store.
 talos_rt_status storeReferencePath(talos_rt_gc_lane_v1 *lane,
                                    talos_rt_object_v1 *path, const void *value,
-                                   const void *unknown, uint32_t flags,
-                                   const talos_rt_real_span_v1 *spans = nullptr,
-                                   uint32_t count = 0);
-talos_rt_status
-writeObjectSlice(talos_rt_object_v1 *object, uint64_t fieldOffset,
-                 uint64_t fieldSize, uint64_t bitOffset, uint64_t bitWidth,
-                 const void *value, const void *unknown, uint32_t fourState,
-                 const talos_rt_real_span_v1 *spans, uint32_t count);
+                                   const void *unknown, uint32_t flags);
+// An NBA captures a private copy. At commit an equal array can keep its
+// identity after its element references move to the copy (7.10.3).
+talos_rt_status keepEqualArray(talos_rt_object_v1 *copy,
+                               talos_rt_object_v1 *current, bool &equal);
 
 } // namespace talos::runtime_detail
 

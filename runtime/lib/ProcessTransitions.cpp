@@ -2,7 +2,7 @@
 //
 // Publication of signal occurrences and value transitions: subscription
 // matching and wakeup, the indexed and static AOT fanout fast paths, and the
-// scheduler entry points generated code calls to report signal, static, real,
+// scheduler entry points generated code calls to report signal, static,
 // and event transitions.  Split out of Process.cpp.
 //
 //===----------------------------------------------------------------------===//
@@ -15,7 +15,6 @@
 #include "ProcessShared.h"
 #include "ProcessSignals.h"
 #include "ProcessValidation.h"
-#include "RealTransitions.h"
 #include "RuntimeInternal.h"
 #include "SignalSemantics.h"
 #include "VPIValueChange.h"
@@ -1515,8 +1514,6 @@ wakeStaticFanoutRows(talos_rt_context *context,
           wait.stableID = stableID;
           wait.bitWidth = width;
           wait.edge = entry.edge;
-          wait.observesRealBits =
-              (entry.reserved & TALOS_RT_FANOUT_REAL_BITS) != 0;
           return matches(wait);
         };
         if ((entry.reserved & TALOS_RT_FANOUT_DYNAMIC_WATCH) && !running)
@@ -1963,95 +1960,6 @@ publishSignalOccurrenceUnlocked(talos_rt_context *context, uint64_t stableID,
       if (!visitClockBucket(page))
         return false;
   }
-  return true;
-}
-
-// Queue computed/observer waiters watching [stableID, stableID + bitWidth)
-// without waking direct signal waiters or VPI callbacks. Used when a real arm
-// of an untagged union receives NaN over identical NaN bits (6.12, 7.3, 9.4.2).
-bool talos_rt_queue_computed_waiters_unlocked(talos_rt_context *context,
-                                              uint64_t stableID,
-                                              uint64_t bitWidth) {
-  if (!context || stableID == UINT64_MAX || bitWidth == 0)
-    return true;
-  uint32_t kind = 0;
-  uint32_t objectID = 0;
-  int64_t firstPage = 0;
-  int64_t lastPage = 0;
-  if (!signalSubscriptionBucketRange(stableID, bitWidth, kind, objectID,
-                                     firstPage, lastPage)) {
-    context->schedulerStatus = TALOS_RT_INVALID_HANDLE;
-    return false;
-  }
-  if (context
-          ->signalSubscriptionObjectFilter[signalSubscriptionObjectFilterIndex(
-              kind, objectID)] == 0)
-    return true;
-  auto visitEntries =
-      [&](const std::vector<SignalSubscriptionBucketEntry> &bucket) {
-        for (const SignalSubscriptionBucketEntry &entry : bucket) {
-          SignalSubscription *subscription = entry.subscription;
-          if (!subscription ||
-              (subscription->target != SignalSubscription::NativeComputedWait &&
-               subscription->target !=
-                   SignalSubscription::DesignComputedWait) ||
-              !subscription->latch || !subscription->latch->armed ||
-              subscription->latch->affected)
-            continue;
-          // Every bit is as before, which is no change for a monitor (21.2.3).
-          if (subscription->latch->monitorChange != MonitorChange::Unused)
-            continue;
-          if (!rangesOverlap(subscription->stableID, subscription->bitWidth,
-                             stableID, bitWidth))
-            continue;
-          TALOS_RT_TRY {
-            auto &pending =
-                subscription->target == SignalSubscription::NativeComputedWait
-                    ? context->pendingNativeComputedWaiters
-                    : context->pendingDesignComputedWaiters;
-            pending.push_back(subscription->waiterToken);
-            subscription->latch->affected = true;
-          }
-          TALOS_RT_CATCH(const std::bad_alloc &) {
-            context->schedulerStatus = TALOS_RT_OUT_OF_MEMORY;
-            return false;
-          }
-        }
-        return true;
-      };
-  if (const auto *staticPages =
-          talos_rt_static_signal_bucket_pages(context, kind, objectID)) {
-    for (const auto &entry : *staticPages)
-      if ((entry.page == kWideSignalSubscriptionPage ||
-           (entry.page >= firstPage && entry.page <= lastPage)) &&
-          !visitEntries(*entry.bucket))
-        return false;
-    return true;
-  }
-  auto visitBucket = [&](int64_t page) {
-    auto bucket = context->signalSubscriptionBuckets.find(
-        SignalSubscriptionBucketKey{kind, objectID, page});
-    return bucket == context->signalSubscriptionBuckets.end() ||
-           visitEntries(bucket->second);
-  };
-  __int128 pageCount = static_cast<__int128>(lastPage) - firstPage + 1;
-  if (pageCount <= kMaximumIndexedSignalPages) {
-    if (!visitBucket(kWideSignalSubscriptionPage))
-      return false;
-    for (int64_t page = firstPage;; ++page) {
-      if (!visitBucket(page))
-        return false;
-      if (page == lastPage)
-        break;
-    }
-    return true;
-  }
-  for (const auto &[key, bucket] : context->signalSubscriptionBuckets)
-    if (key.kind == kind && key.id == objectID &&
-        (key.page == kWideSignalSubscriptionPage ||
-         (key.page >= firstPage && key.page <= lastPage)) &&
-        !visitEntries(bucket))
-      return false;
   return true;
 }
 
@@ -3009,38 +2917,6 @@ bool talos_rt_publish_signal_transition_batch_unlocked(
       outSequence, oldValue, oldUnknown, newValue, newUnknown, bitsChanged);
 }
 
-bool talos_rt_publish_real_sign_occurrence_unlocked(talos_rt_context *context,
-                                                    uint64_t stableID,
-                                                    uint64_t bitWidth) {
-  if (!context || stableID == UINT64_MAX || bitWidth == 0)
-    return context != nullptr;
-  uint64_t sequence = 0;
-  ClockConditionPublicationView sample{stableID, bitWidth, 0, nullptr, nullptr};
-  return publishSignalOccurrenceUnlocked<false>(
-      context, stableID, bitWidth,
-      [](const SignalSubscription &subscription) {
-        bool direct =
-            subscription.target == SignalSubscription::NativeDirectWait ||
-            subscription.target == SignalSubscription::DesignDirectWait;
-        return !direct || subscription.observesRealBits;
-      },
-      [](ClockOccurrenceSubscription &) { return false; }, &sample, &sequence);
-}
-
-bool talos_rt_publish_real_sign_change_unlocked(talos_rt_context *context,
-                                                uint64_t stableID,
-                                                uint64_t bitWidth) {
-  if (!talos_rt_publish_real_sign_occurrence_unlocked(context, stableID,
-                                                      bitWidth))
-    return false;
-  talos_rt_invalidate_signal_snapshots_unlocked(context, stableID, bitWidth);
-  if (!talos_rt_notify_observer_signal_unlocked(context, stableID, bitWidth))
-    return false;
-  if (++context->schedulerEpoch == 0)
-    context->schedulerEpoch = 1;
-  return true;
-}
-
 bool talos_rt_publish_signal_occurrence_unlocked(talos_rt_context *context,
                                                  uint64_t stableID,
                                                  uint64_t bitWidth,
@@ -3122,32 +2998,6 @@ extern "C" void talos_rt_v1_scheduler_signal(talos_rt_context *context,
       return;
     if (++context->schedulerEpoch == 0)
       context->schedulerEpoch = 1;
-  }
-  TALOS_RT_CATCH(const std::bad_alloc &) {
-    ContextMutexLock lock(context);
-    context->schedulerStatus = TALOS_RT_OUT_OF_MEMORY;
-  }
-  TALOS_RT_CATCH_ALL {
-    ContextMutexLock lock(context);
-    context->schedulerStatus = TALOS_RT_INVALID_ARGUMENT;
-  }
-}
-
-void talos_rt_signal_real_sign_change(talos_rt_context *context,
-                                      uint64_t bitOffset, uint64_t bitWidth) {
-  if (!context || bitOffset == UINT64_MAX || bitWidth == 0)
-    return;
-  ContextTransaction transaction(context);
-  TALOS_RT_TRY {
-    ContextMutexLock lock(context);
-    if (context->schedulerStatus != TALOS_RT_OK)
-      return;
-    if (context->activeExecRegion == TALOS_RT_REGION_POSTPONED) {
-      context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
-      return;
-    }
-    (void)talos_rt_publish_real_sign_change_unlocked(context, bitOffset,
-                                                     bitWidth);
   }
   TALOS_RT_CATCH(const std::bad_alloc &) {
     ContextMutexLock lock(context);
@@ -3449,15 +3299,10 @@ size_t replayPackedFIFOPrefixUnlocked(talos_rt_context *context,
     bool mapped = route.all || route.words;
     uint64_t readyRows = route.all;
     if (boundScalar || update.inlinePacked) {
-      // Only enqueueImmediateNBA sets packedPlaneBit here. Richer captures,
+      // Only enqueueGenericScalar sets packedPlaneBit. Richer captures,
       // including clocking and inertial updates, keep the invalid address.
       if (!boundScalar && (width > 64 || update.packedPlaneBit != bit))
         break;
-      if (update.realWidth || update.realSpanCount) {
-        auto [first, last] = context->nativeScheduleFanoutRanges[id];
-        if (first != last)
-          break;
-      }
       uint64_t mask = packedWidthMask(width);
       uint64_t limb = bit / 64, shift = bit % 64;
       bool oneWord = width <= 64 - shift;
@@ -3491,10 +3336,8 @@ size_t replayPackedFIFOPrefixUnlocked(talos_rt_context *context,
         storePackedBits(context->stateValue, bit, width, update.inlineValue);
     } else {
       uint64_t bytes = 1 + (width - 1) / 8;
-      auto [first, last] = context->nativeScheduleFanoutRanges[id];
       if (width <= 64 || update.retainedAutomaticID || update.stringValue ||
-          update.managedValue || update.realWidth ||
-          (update.realSpanCount && first != last) || update.driver ||
+          update.managedValue || update.driver ||
           update.commitGuard != NBACommitGuard::None ||
           update.inertialNetBit != UINT64_MAX ||
           update.pathStart != UINT64_MAX ||
@@ -3522,6 +3365,7 @@ size_t replayPackedFIFOPrefixUnlocked(talos_rt_context *context,
           ++index;
           continue;
         }
+        auto [first, last] = context->nativeScheduleFanoutRanges[id];
         if (mapped || first == last) {
           if (mapped)
             readyRows = matchPackedNBAImage(changeMap, route, offset, width,
@@ -3895,13 +3739,13 @@ bool publishCommittedSignalTransitionUnlocked(
 
 namespace {
 
-template <bool RealAggregate = false>
-void schedulerSignalTransition(
-    talos_rt_context *context, uint64_t bitOffset, uint64_t bitWidth,
-    const uint8_t *oldValue, const uint8_t *oldUnknown, const uint8_t *newValue,
-    const uint8_t *newUnknown, bool establishesOverride,
-    bool generatedIngress = false, const talos_rt_real_span_v1 *spans = nullptr,
-    uint32_t spanCount = 0) {
+void schedulerSignalTransition(talos_rt_context *context, uint64_t bitOffset,
+                               uint64_t bitWidth, const uint8_t *oldValue,
+                               const uint8_t *oldUnknown,
+                               const uint8_t *newValue,
+                               const uint8_t *newUnknown,
+                               bool establishesOverride,
+                               bool generatedIngress = false) {
   if (!context || bitOffset == UINT64_MAX || bitWidth == 0 ||
       bitWidth > UINT64_MAX - 7 || !oldValue || !newValue)
     return;
@@ -3914,72 +3758,22 @@ void schedulerSignalTransition(
     // Different padding or a missing unknown plane falls through to the
     // bit-accurate comparison (1800-2023 9.4.2, Table 9-2).
     uint64_t bytes = (bitWidth + 7) / 8;
-    bool equalBytes =
-        bytes <= SIZE_MAX && !std::memcmp(oldValue, newValue, bytes) &&
+    if (bytes <= SIZE_MAX && !std::memcmp(oldValue, newValue, bytes) &&
         (oldUnknown == newUnknown ||
          (oldUnknown && newUnknown &&
-          !std::memcmp(oldUnknown, newUnknown, bytes)));
-    if constexpr (!RealAggregate) {
-      if (equalBytes)
-        return;
-    } else if (equalBytes) {
-      // Equal bytes can only publish a repeated NaN, and only if something can
-      // observe this target. Check the cheapest global/object guards first so
-      // repeated stores of unchanged aggregates avoid hash lookups and span
-      // scans (IEEE 1800-2023 6.12, 9.4.2).
-      bool noGlobalConsumers =
-          !establishesOverride && !context->overridesActive() &&
-          !context->signalDiagnosticsEnabled && !context->wakeupCheck &&
-          staticOnlyPublicationEnvironment(context);
-      if (noGlobalConsumers && context->liveSignalSubscriptions == 0 &&
-          (!context->nativeSchedulePlan ||
-           context->nativeSchedulePlan->fanout_entry_count == 0))
-        return;
-      uint32_t fastStateID = 0;
-      int64_t fastOffset = 0;
-      if (noGlobalConsumers &&
-          decodeNativeStatic(bitOffset, fastStateID, fastOffset) &&
-          !staticSignalObjectWatched(context, fastStateID) &&
-          (!context->nativeSchedulePlan ||
-           fastStateID >= context->nativeScheduleFanoutRanges.size() ||
-           context->nativeScheduleFanoutRanges[fastStateID].first ==
-               context->nativeScheduleFanoutRanges[fastStateID].second))
-        return;
-      if (!validateRealSpans(spans, spanCount, bitWidth)) {
-        context->schedulerStatus = TALOS_RT_INVALID_ARGUMENT;
-        return;
-      }
-      if (!realSpansHaveNaN(spans, spanCount, [&](uint64_t b, uint32_t w) {
-            if ((b & 7) == 0) {
-              if (w == 64) {
-                uint64_t v = 0;
-                std::memcpy(&v, newValue + b / 8, 8);
-                return v;
-              }
-              if (w == 32) {
-                uint32_t v = 0;
-                std::memcpy(&v, newValue + b / 8, 4);
-                return uint64_t{v};
-              }
-            }
-            return loadPackedBytes(newValue, b, w);
-          }))
-        return;
-    }
+          !std::memcmp(oldUnknown, newUnknown, bytes))))
+      return;
     // A range inside one static or automatic state has every bit in range,
     // so its edge masks can be built a word at a time.
     bool packedRange = true;
-    bool isStatic = false;
-    const NativeStaticState *staticState = nullptr;
     uint32_t stateID = 0;
     int64_t stateOffset = 0;
     if (decodeNativeStatic(bitOffset, stateID, stateOffset)) {
-      isStatic = true;
-      staticState = findNativeStaticState(context, stateID);
+      const NativeStaticState *state = findNativeStaticState(context, stateID);
       packedRange =
-          staticState && stateOffset >= 0 &&
-          static_cast<uint64_t>(stateOffset) <= staticState->bitWidth &&
-          bitWidth <= staticState->bitWidth - static_cast<uint64_t>(stateOffset);
+          state && stateOffset >= 0 &&
+          static_cast<uint64_t>(stateOffset) <= state->bitWidth &&
+          bitWidth <= state->bitWidth - static_cast<uint64_t>(stateOffset);
     } else if (decodeNativeAutomatic(bitOffset, stateID, stateOffset)) {
       auto found = context->nativeAutomaticStates.find(stateID);
       packedRange =
@@ -3990,47 +3784,7 @@ void schedulerSignalTransition(
     } else {
       packedRange = false;
     }
-    if constexpr (RealAggregate) {
-      if (!equalBytes && isStatic && packedRange && !establishesOverride &&
-          !context->overridesActive() && !context->signalDiagnosticsEnabled &&
-          !context->wakeupCheck && staticOnlyPublicationEnvironment(context) &&
-          !staticSignalObjectWatched(context, stateID) &&
-          (!context->nativeSchedulePlan ||
-           stateID >= context->nativeScheduleFanoutRanges.size() ||
-           context->nativeScheduleFanoutRanges[stateID].first ==
-               context->nativeScheduleFanoutRanges[stateID].second)) {
-        // Nobody can observe this static root (no waiters, static fanout,
-        // observers, VPI, coverage, SAIF, snapshots, or overrides). Sync the
-        // canonical plane if unshared and skip edge-mask / span work.
-        if (!context->stateValue.shared()) {
-          uint64_t firstBit =
-              staticState->bitOffset + static_cast<uint64_t>(stateOffset);
-          if (firstBit <= context->stateValue.size() * uint64_t{64} &&
-              bitWidth <=
-                  context->stateValue.size() * uint64_t{64} - firstBit &&
-              firstBit <= context->stateUnknown.size() * uint64_t{64} &&
-              bitWidth <=
-                  context->stateUnknown.size() * uint64_t{64} - firstBit) {
-            for (uint64_t bit = 0; bit < bitWidth; bit += 64) {
-              uint64_t width = std::min<uint64_t>(64, bitWidth - bit);
-              storePackedBits(context->stateValue, firstBit + bit, width,
-                              loadPackedBytes(newValue, bit, width));
-              storePackedBits(
-                  context->stateUnknown, firstBit + bit, width,
-                  newUnknown ? loadPackedBytes(newUnknown, bit, width) : 0);
-            }
-          }
-        }
-        if (++context->schedulerEpoch == 0)
-          context->schedulerEpoch = 1;
-        return;
-      }
-      if (!equalBytes && !validateRealSpans(spans, spanCount, bitWidth)) {
-        context->schedulerStatus = TALOS_RT_INVALID_ARGUMENT;
-        return;
-      }
-    }
-    if (!RealAggregate && packedRange && bitWidth <= 64) {
+    if (packedRange && bitWidth <= 64) {
       uint64_t widthMask = packedWidthMask(bitWidth);
       uint64_t oldValueBits =
           loadPackedBytes(oldValue, 0, bitWidth) & widthMask;
@@ -4088,68 +3842,11 @@ void schedulerSignalTransition(
                          ((oldOne & ~newOne) | (oldU & newZero)) & mask);
         changed |= delta != 0;
       }
-      if constexpr (RealAggregate) {
-        RealSpanAdjustment adj;
-        std::vector<uint8_t> stored;
-        // An override can hide an entire member. Its retained NaN has
-        // not been written by this assignment (10.6.2).
-        if (context->overridesActive() &&
-            decodeNativeStatic(bitOffset, stateID, stateOffset)) {
-          uint64_t start = findNativeStaticState(context, stateID)->bitOffset +
-                           static_cast<uint64_t>(stateOffset);
-          stored.resize(bytes);
-          for (uint64_t bit = 0; bit < bitWidth; ++bit) {
-            uint64_t at = start + bit;
-            auto held = [at](const auto &mask) {
-              return at / 64 < mask.size() &&
-                     ((mask[at / 64] >> (at % 64)) & 1);
-            };
-            if (!held(context->forceMask) && !held(context->assignMask))
-              setByteBit(stored.data(), bit, true);
-          }
-        }
-        adj = reconcileRealTransitionSpans(
-            spans, spanCount,
-            [&](uint64_t b, uint32_t w) {
-              return loadPackedBytes(newValue, b, w);
-            },
-            stored.empty() ? nullptr : stored.data(), transitions.changed(),
-            transitions.posedge(), transitions.negedge());
-        if (adj.clearedSignZero)
-          changed = anyPackedBits(transitions.changed(), 0, bitWidth);
-        else
-          changed |= adj.addedNaN;
-        if (adj.hasExtras()) {
-          if (!publishRealSpanExtrasUnlocked(
-                  context, bitOffset, spans, spanCount,
-                  [&](uint64_t b, uint32_t w) {
-                    return loadPackedBytes(newValue, b, w);
-                  },
-                  stored.empty() ? nullptr : stored.data(),
-                  transitions.changed(), adj))
-            return;
-        }
-        if (changed) {
-          (void)publishNativeSignalTransitionUnlocked(
-              context, bitOffset, bitWidth, transitions.changed(),
-              transitions.posedge(), transitions.negedge(), oldValue,
-              oldUnknown, newValue, newUnknown, establishesOverride,
-              generatedIngress);
-        } else if (adj.hasExtras()) {
-          talos_rt_invalidate_signal_snapshots_unlocked(context, bitOffset,
-                                                        bitWidth);
-          if (!talos_rt_notify_observer_signal_unlocked(context, bitOffset,
-                                                        bitWidth))
-            return;
-          if (++context->schedulerEpoch == 0)
-            context->schedulerEpoch = 1;
-        }
-      } else if (changed) {
+      if (changed)
         (void)publishNativeSignalTransitionUnlocked(
             context, bitOffset, bitWidth, transitions.changed(),
             transitions.posedge(), transitions.negedge(), oldValue, oldUnknown,
             newValue, newUnknown, establishesOverride, generatedIngress);
-      }
       return;
     }
     for (uint64_t bit = 0; bit != bitWidth; ++bit) {
@@ -4471,22 +4168,6 @@ talos_rt_v1_scheduler_publication_batch_end(talos_rt_context *context) {
   if (publicationBatchContext == context)
     publicationBatchContext = nullptr;
   return TALOS_RT_OK;
-}
-
-extern "C" void talos_rt_v1_scheduler_real_aggregate_transition(
-    talos_rt_context *context, uint64_t bitOffset, uint64_t bitWidth,
-    const uint8_t *oldValue, const uint8_t *oldUnknown, const uint8_t *newValue,
-    const uint8_t *newUnknown, const talos_rt_real_span_v1 *spans,
-    uint32_t count) {
-  if (!spans || count == 0) {
-    talos_rt_v1_scheduler_fail(context, TALOS_RT_INVALID_ARGUMENT);
-    return;
-  }
-  if (publicationBatchContext && publicationBatchContext == context)
-    flushPublicationBatch(context);
-  schedulerSignalTransition<true>(context, bitOffset, bitWidth, oldValue,
-                                  oldUnknown, newValue, newUnknown, false,
-                                  false, spans, count);
 }
 
 extern "C" void talos_rt_v1_scheduler_signal_transition(
@@ -5716,84 +5397,6 @@ extern "C" void talos_rt_v1_scheduler_activate_static_nodes(
     ++context->signalDiagnostics.publications;
   if (++context->schedulerEpoch == 0)
     context->schedulerEpoch = 1;
-}
-
-static void commitRealToCanonicalPlaneUnlocked(talos_rt_context *context,
-                                               uint64_t bitOffset,
-                                               uint32_t bitWidth,
-                                               uint64_t newBits) {
-  if (context->stateValue.shared())
-    return;
-  uint32_t staticID = 0;
-  int64_t offset = 0;
-  uint64_t absolute = 0;
-  if (decodeNativeStatic(bitOffset, staticID, offset)) {
-    const NativeStaticState *state = findNativeStaticState(context, staticID);
-    if (!state || offset < 0 ||
-        static_cast<uint64_t>(offset) + bitWidth > state->bitWidth)
-      return;
-    absolute = state->bitOffset + static_cast<uint64_t>(offset);
-  } else if (decodeNativeGlobal(bitOffset, offset) && offset >= 0) {
-    absolute = static_cast<uint64_t>(offset);
-  } else {
-    return;
-  }
-  uint64_t size = context->stateValue.size() * uint64_t{64};
-  if (absolute + bitWidth > size ||
-      absolute + bitWidth > context->stateUnknown.size() * uint64_t{64})
-    return;
-  // IEEE 1800-2023 10.6.2: an overridden target keeps the override's value.
-  if (nativeMaskIntersectsRange(context->forceMask, absolute, bitWidth) ||
-      nativeMaskIntersectsRange(context->assignMask, absolute, bitWidth))
-    return;
-  storePackedBits(context->stateValue, absolute, bitWidth, newBits);
-  storePackedBits(context->stateUnknown, absolute, bitWidth, 0);
-}
-
-extern "C" void talos_rt_v1_scheduler_real_transition(talos_rt_context *context,
-                                                      uint64_t bitOffset,
-                                                      uint32_t bitWidth,
-                                                      const void *oldValue,
-                                                      const void *newValue) {
-  if (!context || bitOffset == UINT64_MAX ||
-      (bitWidth != 32 && bitWidth != 64) || !oldValue || !newValue)
-    return;
-  // A guarded generated store reaches only its own plane, and observers read
-  // the canonical one, so advance that as the integer publication path does.
-  uint64_t oldBits = 0;
-  uint64_t newBits = 0;
-  std::memcpy(&oldBits, oldValue, bitWidth / 8);
-  std::memcpy(&newBits, newValue, bitWidth / 8);
-  if (oldBits != newBits) {
-    ContextMutexLock lock(context);
-    commitRealToCanonicalPlaneUnlocked(context, bitOffset, bitWidth, newBits);
-  }
-  if (equalInertialBits(oldBits, newBits, bitWidth))
-    return;
-  const bool signOnly =
-      oldBits != newBits && realBitsBothZero(oldBits, newBits, bitWidth);
-  ContextTransaction transaction(context);
-  TALOS_RT_TRY {
-    ContextMutexLock lock(context);
-    if (context->schedulerStatus != TALOS_RT_OK)
-      return;
-    if (signOnly) {
-      (void)talos_rt_publish_real_sign_change_unlocked(context, bitOffset,
-                                                       bitWidth);
-      return;
-    }
-    if (!talos_rt_publish_signal_occurrence_unlocked(
-            context, bitOffset, bitWidth, TALOS_RT_SIGNAL_CHANGE))
-      return;
-    talos_rt_invalidate_signal_snapshots_unlocked(context, bitOffset, bitWidth);
-    if (!talos_rt_notify_observer_signal_unlocked(context, bitOffset, bitWidth))
-      return;
-    if (++context->schedulerEpoch == 0)
-      context->schedulerEpoch = 1;
-  }
-  TALOS_RT_CATCH_ALL {
-    talos_rt_v1_scheduler_fail(context, TALOS_RT_INVALID_ARGUMENT);
-  }
 }
 
 extern "C" void talos_rt_v1_scheduler_event(talos_rt_context *context,

@@ -35,7 +35,7 @@ module attributes {
 // NATIVE: llvm.mlir.addressof @__talos_state_value
 // NATIVE: llvm.load
 // NATIVE: llvm.store
-// NATIVE: llvm.call @talos_rt_v1_scheduler_real_transition
+// NATIVE: llvm.call @talos_rt_v1_scheduler_signal_transition
 // NATIVE-NOT: simulation.driver.read
 // NATIVE-NOT: simulation.net.write
 

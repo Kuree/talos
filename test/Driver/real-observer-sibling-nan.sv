@@ -5,9 +5,7 @@
 // RUN: talos -O3 --debug-check-wakeups %s -o %t.chk
 // RUN: %t.chk | FileCheck %s
 
-// A computed event expression reading one real field of a struct watches only
-// that field, so writing an unrelated sibling while the field holds NaN does
-// not spuriously trigger the event control (IEEE 1800-2023 6.12, 9.4.2).
+// Re-evaluating an expression with the same NaN bits is quiet (9.4.2).
 module top;
   typedef struct {
     real r;
@@ -32,6 +30,6 @@ module top;
     q.r = $bitstoreal(64'h7ff8_0000_0000_0012);
     nb.r <= $bitstoreal(64'h7ff8_0000_0000_0012);
     #1 $display("after_repeat_nan %0d %0d", blocking_hits, nba_hits);
-    // CHECK: after_repeat_nan 2 2
+    // CHECK: after_repeat_nan 1 1
   end
 endmodule

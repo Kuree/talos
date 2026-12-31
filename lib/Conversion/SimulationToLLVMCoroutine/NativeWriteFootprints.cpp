@@ -168,7 +168,6 @@ static bool acceptsStatePlane(LLVM::CallOp call, unsigned index) {
   case E::QueueInsert:
   case E::QueuePush:
   case E::SchedulerManagedNba:
-  case E::SchedulerManagedRealNba:
     return index == 3 || index == 4;
   case E::SchedulerManagedNbaMasked:
     return index >= 3 && index <= 5;
@@ -190,7 +189,6 @@ static bool acceptsStatePlane(LLVM::CallOp call, unsigned index) {
   case E::SchedulerEventsCreateAt:
   case E::SchedulerStringNba:
   case E::SchedulerObjectNba:
-  case E::SchedulerRealNba:
     return index == 1;
   case E::NativeStateInitialize:
   case E::NativeStateSync:
@@ -201,7 +199,6 @@ static bool acceptsStatePlane(LLVM::CallOp call, unsigned index) {
   case E::NativeFrameStoreWide:
   case E::ArgumentRefLoad:
   case E::ArgumentRefStoreMasked:
-  case E::ArgumentRefStoreReals:
   case E::ArgumentRefStore:
   case E::PowerNba:
   case E::PowerNbaAfter:
@@ -215,7 +212,6 @@ static bool acceptsStatePlane(LLVM::CallOp call, unsigned index) {
     return index == 1 || index == 2;
   case E::SchedulerNba:
   case E::SchedulerNbaIfChanged:
-  case E::SchedulerRealAggregateNba:
   case E::SchedulerClockingNba:
   case E::SchedulerClockingDriverNba:
   case E::SchedulerDriverNba:

@@ -4,14 +4,9 @@
 //   typedef struct { real r; int k; } rec; rec q[$]; real x; int y;
 //   initial begin q[0].r = x; q[0].k = y; end
 // endmodule
-// IEEE 1800-2023 6.12, 9.4.2, 11.4.5: a direct write to a real member of an
-// aggregate element passes whether the assigned real is NaN; writing a
-// non-real member uses a plain container write without `renewed`.
-
-// CHECK: %[[X:.+]] = simulation.ref.load %{{.+}} : !simulation.ref<f64> -> f64
-// CHECK: %[[NAN:.+]] = arith.cmpf une, %[[X]], %[[X]] : f64
-// CHECK: simulation.container.write %{{.+}}, %{{.+}}, %{{.+}}, %[[NAN]] <{owned}>
-// CHECK: simulation.container.write %{{.+}}, %{{.+}}, %{{.+}} <{owned}> : (!simulation.queue<{{.+}}>, i64, {{.+}}) -> ()
+// Both stores update an owned element. Neither needs a floating-point test.
+// CHECK-NOT: arith.cmpf
+// CHECK-COUNT-2: simulation.container.write %{{[^,]+}}, %{{[^,]+}}, %{{[^,]+}} <{owned}>
 
 !int = !talos.integral<32, true, false, 31 : 0, int>
 !rec = !talos.source_aggregate<"top", false, false, false, false, false, false, 0, 96, 96, 0, [{name = "r", ordinal = 0 : i32, packed_offset = 0 : i64, rand_mode = 0 : i32, type = !talos.real}, {name = "k", ordinal = 1 : i32, packed_offset = 0 : i64, rand_mode = 0 : i32, type = !int}]>

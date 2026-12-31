@@ -3,11 +3,8 @@
 // RUN: talos -O3 --execution-tier=bytecode %s -o %t.bytecode
 // RUN: %t.bytecode | FileCheck %s
 
-// IEEE 1800-2023 6.12, 9.4.2, 11.4.5: a NaN equals no number, so assigning it
-// again to a real inside of a struct or array element is a change, also when
-// the whole element or the whole container is assigned, or when a ref argument
-// (13.5.2) names the storage. A finite number assigned again, or another part
-// of the element, is none.
+// Copying identical bits through a ref or a whole array leaves the
+// selected real unchanged (9.4.2, 13.5.2).
 module top;
   typedef struct { string s; real r[2]; int k; } rec_t;
   typedef struct { int k; rec_t in[$]; } outer_t;
@@ -78,13 +75,13 @@ endmodule
 
 // CHECK: same number: q 0 a 0 d 0 o 0 v 0 f 0 ref 0
 // CHECK-NEXT: new: q 1 a 1 d 1 o 1 v 1 f 1 ref 0
-// CHECK-NEXT: same: q 1 a 1 d 1 o 1 v 1 f 1 ref 0
-// CHECK-NEXT: copy: q 1 a 0 d 1 o 1 v 0 f 0 ref 0
-// CHECK-NEXT: element: q 1 a 1 d 1 o 1 v 0 f 0 ref 0
+// CHECK-NEXT: same: q 0 a 0 d 0 o 0 v 0 f 0 ref 0
+// CHECK-NEXT: copy: q 0 a 0 d 0 o 0 v 0 f 0 ref 0
+// CHECK-NEXT: element: q 0 a 0 d 0 o 0 v 0 f 0 ref 0
 // CHECK-NEXT: other: q 0 a 0 d 0 o 0 v 0 f 0 ref 0
 // CHECK-NEXT: watch: q 0 a 0 d 0 o 0 v 0 f 0 ref 0
-// CHECK-NEXT: ref whole: q 1 a 1 d 1 o 1 v 1 f 0 ref 1
-// CHECK-NEXT: ref part: q 1 a 1 d 1 o 1 v 1 f 1 ref 1
+// CHECK-NEXT: ref whole: q 0 a 0 d 0 o 0 v 0 f 0 ref 0
+// CHECK-NEXT: ref part: q 0 a 0 d 0 o 0 v 0 f 0 ref 0
 // CHECK-NEXT: ref other: q 0 a 0 d 0 o 0 v 0 f 0 ref 0
-// CHECK-NEXT: ref index: q 1 a 1 d 1 o 1 v 1 f 0 ref 1
+// CHECK-NEXT: ref index: q 0 a 0 d 0 o 0 v 0 f 0 ref 0
 // CHECK-NEXT: ref no index: q 0 a 0 d 0 o 0 v 0 f 0 ref 0

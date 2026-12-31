@@ -47,5 +47,5 @@ module top;
   assign n = 7;
   initial #1 $display("resolved %0d", n);
   // LOCAL: resolved 7
-  // CHECK: error: user-defined net resolution function 'top.resolve' preserves state or has side effects through design storage
+  // CHECK: error: net resolution function 'top.resolve' changes an external object
 endmodule

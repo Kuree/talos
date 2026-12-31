@@ -80,7 +80,6 @@ public:
     unsigned ordinal;
     /// The parameters' attributes, such as the descriptor a capture binds.
     mlir::ArrayAttr argAttrs;
-    bool observesRealBits = false;
   };
 
   struct CodeUnit {
@@ -127,7 +126,6 @@ public:
                    sim::SimClassFieldDeclOp>
         classFieldsByOrdinal;
     llvm::DenseMap<mlir::StringAttr, Callable> callables;
-    bool anyVirtualMethodObservesRealBits = false;
     const Callable *getCallable(mlir::FlatSymbolRefAttr symbol) const;
     /// Storage descriptor IDs targeted by a procedural specify path.
     llvm::DenseSet<uint64_t> proceduralTimingPathStorages;

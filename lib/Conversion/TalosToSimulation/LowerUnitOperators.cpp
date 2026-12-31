@@ -7,6 +7,8 @@
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 
+#include "llvm/ADT/ScopeExit.h"
+
 #include <functional>
 #include <optional>
 #include <utility>
@@ -1573,17 +1575,19 @@ FailureOr<Value> UnitLowering::conditionalEqual(Value lhs, Value rhs, Type type,
         .getResult();
   }
   if (auto real = dyn_cast<FloatType>(type)) {
-    Value equal = arith::CmpFOp::create(builder, location,
-                                        arith::CmpFPredicate::OEQ, lhs, rhs);
-    if (!comparesForChange)
-      return equal;
-    // A NaN differs from itself, but one that stays is no change.
+    if (comparison == Comparison::Expression)
+      return arith::CmpFOp::create(builder, location, arith::CmpFPredicate::OEQ,
+                                   lhs, rhs)
+          .getResult();
+    // For events, $monitor and sampled values compare the representation,
+    // including the sign of zero and every NaN bit (9.4.2, 16.9.3, 20.5,
+    // 21.2.3).
     Type bits = builder.getIntegerType(real.getWidth());
     Value left = arith::BitcastOp::create(builder, location, bits, lhs);
     Value right = arith::BitcastOp::create(builder, location, bits, rhs);
-    Value same = arith::CmpIOp::create(builder, location,
-                                       arith::CmpIPredicate::eq, left, right);
-    return arith::OrIOp::create(builder, location, equal, same).getResult();
+    return arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                                 left, right)
+        .getResult();
   }
   if (isa<sim::StringType>(type)) {
     Value compared =
@@ -2342,6 +2346,40 @@ UnitLowering::lowerConditionalExpression(semantic::SVConditionalExpressionOp op,
       ArrayRef<Operation *>(children).take_front(conditionChildren);
   Operation *trueExpression = children[conditionChildren];
   Operation *falseExpression = children[conditionChildren + 1];
+
+  // bindInterfaceObjectCalls gives each generated instance test the call's
+  // node ID. The copies of the receiver are one evaluation (25.9), including
+  // any function in an index. Keep the value only for this dispatch.
+  SmallVector<Operation *> captured;
+  llvm::scope_exit clear([&] {
+    for (Operation *receiver : captured)
+      expressionCaptures.erase(receiver);
+  });
+  auto node = op->getAttr("node_id");
+  auto receiverOf = [&](Operation *condition) -> Operation * {
+    if (!node || condition->getAttr("node_id") != node ||
+        !isa<semantic::SVBinaryExpressionOp>(condition))
+      return nullptr;
+    auto operands = getChildren(condition);
+    if (operands.size() != 2 ||
+        !isa<semantic::SVArbitrarySymbolExpressionOp>(operands.back()))
+      return nullptr;
+    auto type = operands.front()->getAttrOfType<TypeAttr>("semantic_type");
+    return type && isa<semantic::VirtualInterfaceType>(type.getValue())
+               ? operands.front()
+               : nullptr;
+  };
+  if (Operation *receiver = receiverOf(conditions.front());
+      receiver && !expressionCaptures.contains(receiver)) {
+    auto value = lowerExpression(receiver);
+    if (failed(value))
+      return failure();
+    op.walk([&](semantic::SVBinaryExpressionOp test) {
+      if (Operation *copy = receiverOf(test))
+        if (expressionCaptures.try_emplace(copy, *value).second)
+          captured.push_back(copy);
+    });
+  }
 
   // An unknown condition has to merge both arm values, but each arm is lowered
   // exactly once and the ambiguous path routes through the same blocks. Giving

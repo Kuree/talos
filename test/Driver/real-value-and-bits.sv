@@ -2,8 +2,7 @@
 // RUN: talos -O3 %s -o %t.o3 && %t.o3 | FileCheck %s
 // RUN: talos -O3 --execution-tier=bytecode %s -o %t.bc && %t.bc | FileCheck %s
 
-// A change of sign at zero changes the conversion but leaves the real
-// event expression equal (IEEE 1800-2023 6.12, 9.4.2, 20.5).
+// Both event expressions see the sign of zero (9.4.2, 20.5).
 module top;
   class C;
     real x;
@@ -36,6 +35,6 @@ module top;
   end
 endmodule
 
-// CHECK: 8000000000000000 8000000000000000 8000000000000000 0 1 1 0 1
-// CHECK-NEXT: 0000000000000000 0000000000000000 0000000000000000 0 2 0 2
-// CHECK-NEXT: pulse 1
+// CHECK: 8000000000000000 8000000000000000 8000000000000000 1 1 1 1 1
+// CHECK-NEXT: 0000000000000000 0000000000000000 0000000000000000 2 2 2 2
+// CHECK-NEXT: pulse 3

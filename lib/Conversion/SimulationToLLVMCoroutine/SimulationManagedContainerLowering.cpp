@@ -2486,34 +2486,18 @@ public:
       Value front = llvmConstant(rewriter, loc, rewriter.getI32Type(), 0);
       arguments.append({front, storage.front(), unknown});
     } else {
-      if (adaptor.getIndex().size() != 1 || adaptor.getRenewed().size() > 1)
+      if (adaptor.getIndex().size() != 1)
         return failure();
       callee = getNativeRuntimeCallee(
           rewriter.getContext(), NativeRuntimeEntry::ContainerWriteElement);
       Value index = adaptor.getIndex().front();
       Value nullKey = LLVM::ZeroOp::create(rewriter, loc, pointer);
-      Value renewed =
-          adaptor.getRenewed().empty() ? Value{} : adaptor.getRenewed().front();
       Type i32 = rewriter.getI32Type();
       Type i64 = rewriter.getI64Type();
       uint32_t staticFlags =
           op.getOwned() ? TALOS_RT_CONTAINER_WRITE_OWNED : 0u;
-      uint64_t bytes = 0;
-      if (renewed) {
-        bytes = getStoredValueSize(op.getValue().getType());
-        if (bytes == 0)
-          return failure();
-        staticFlags |=
-            TALOS_RT_CONTAINER_WRITE_PART | TALOS_RT_CONTAINER_WRITE_CHECKED;
-      }
-      Value planeSize = llvmConstant(rewriter, loc, i64, bytes);
+      Value planeSize = llvmConstant(rewriter, loc, i64, 0);
       Value flags = llvmConstant(rewriter, loc, i32, staticFlags);
-      if (renewed) {
-        Value bit = LLVM::ZExtOp::create(rewriter, loc, i32, renewed);
-        Value shift = llvmConstant(rewriter, loc, i32, 2);
-        Value shifted = LLVM::ShlOp::create(rewriter, loc, bit, shift);
-        flags = LLVM::OrOp::create(rewriter, loc, flags, shifted);
-      }
       arguments.append(
           {index, nullKey, storage.front(), unknown, planeSize, flags});
     }

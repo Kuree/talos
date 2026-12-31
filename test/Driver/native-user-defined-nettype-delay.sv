@@ -44,7 +44,7 @@ module native_user_defined_nettype_delay;
     if (value != 2.0)
       $fatal(1, "delayed real UDNT value mismatch: %0.2f", value);
 
-    // Every publication of NaN is a change, including the same bit pattern.
+    // Repeating the same NaN leaves the driver and the resolved net unchanged.
     nan_baseline = nan_seen;
     source = 0.0 / 0.0;
     #4;
@@ -52,7 +52,7 @@ module native_user_defined_nettype_delay;
       $fatal(1, "first NaN publication count was %0d", nan_seen);
     source = source;
     #4;
-    if (nan_seen != nan_baseline + 2)
+    if (nan_seen != nan_baseline + 1)
       $fatal(1, "repeated NaN publication count was %0d", nan_seen);
     $display("user-defined-nettype-delay: PASS");
     $finish;

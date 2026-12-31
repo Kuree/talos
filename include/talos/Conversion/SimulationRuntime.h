@@ -30,8 +30,8 @@ inline uint32_t getMosDelayFlags(mlir::Type handle, bool isSigned,
          (unitDelay ? TALOS_RT_MOS_DELAY_UNIT : 0);
 }
 
-inline uint32_t getInertialDriverFlags(mlir::Type type, bool raw,
-                                       bool deferResolution, bool vectorDelay) {
+inline uint32_t getInertialDriverFlags(bool raw, bool deferResolution,
+                                       bool vectorDelay) {
   uint32_t flags = 0;
   if (vectorDelay)
     flags |= TALOS_RT_INERTIAL_DRIVER_VECTOR_DELAY;
@@ -39,17 +39,13 @@ inline uint32_t getInertialDriverFlags(mlir::Type type, bool raw,
     flags |= TALOS_RT_INERTIAL_DRIVER_DEFER_RESOLUTION;
   if (raw)
     flags |= TALOS_RT_INERTIAL_DRIVER_PUBLISH_RAW;
-  if (type.isF32())
-    flags |= TALOS_RT_INERTIAL_DRIVER_REAL32;
-  if (type.isF64())
-    flags |= TALOS_RT_INERTIAL_DRIVER_REAL64;
   return flags;
 }
 
 inline uint32_t getContinuousLeafFlags(bool driver, bool raw,
-                                       bool deferResolution, mlir::Type type) {
+                                       bool deferResolution) {
   return (driver ? TALOS_RT_CONTINUOUS_DRIVER : 0) |
-         getInertialDriverFlags(type, raw, driver && (raw || deferResolution),
+         getInertialDriverFlags(raw, driver && (raw || deferResolution),
                                 /*vectorDelay=*/false);
 }
 

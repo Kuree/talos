@@ -238,45 +238,6 @@ bool tryStoreBulkDirect(ConversionPatternRewriter &rewriter, Location location,
   return true;
 }
 
-// A repeated NaN in any real member is an event even if the whole image
-// compares equal. Publish once, after storing both planes (6.12, 9.4.2).
-LogicalResult notifyRealAggregate(ConversionPatternRewriter &rewriter,
-                                  Operation *op, Type type, Value handle,
-                                  uint64_t width, Value oldValue,
-                                  Value oldUnknown, Value newValue,
-                                  Value newUnknown) {
-  SmallVector<sim::RealFieldSpan, 4> spans;
-  if (!sim::collectRealFieldSpans(type, spans) || spans.empty())
-    return op->emitOpError("cannot compute real-field layout");
-  Location loc = op->getLoc();
-  Value context = loadCurrentRuntimeContext(rewriter, loc);
-  Value table = emitRealSpanTableGlobal(op->getParentOfType<ModuleOp>(), loc,
-                                        spans, rewriter);
-  auto address = [&](Value plane) -> Value {
-    if (!plane)
-      return LLVM::ZeroOp::create(
-          rewriter, loc, LLVM::LLVMPointerType::get(rewriter.getContext()));
-    if (isa<LLVM::LLVMPointerType>(plane.getType()))
-      return plane;
-    return getPlaneAddress(rewriter, loc, type, plane, 1);
-  };
-  Value bits = llvmConstant(rewriter, loc, rewriter.getI64Type(), width);
-  Value before = address(oldValue);
-  Value beforeX = address(oldUnknown);
-  Value after = address(newValue);
-  Value afterX = address(newUnknown);
-  Value count =
-      llvmConstant(rewriter, loc, rewriter.getI32Type(), spans.size());
-  LLVM::CallOp::create(
-      rewriter, loc, TypeRange{},
-      getNativeRuntimeCallee(
-          rewriter.getContext(),
-          NativeRuntimeEntry::SchedulerRealAggregateTransition),
-      ValueRange{context, handle, bits, before, beforeX, after, afterX, table,
-                 count});
-  return success();
-}
-
 void notifyBulkSignal(ConversionPatternRewriter &rewriter, Location location,
                       Value handle, uint64_t width, Value oldValue,
                       Value oldUnknown, Value newValue, Value newUnknown,
@@ -368,17 +329,10 @@ public:
       newUnknown = loadBulkStatePlane(rewriter, location, destination, *width,
                                       schedule::StatePlane::Unknown,
                                       stateBitCount, directLayout, false, op);
-    if (sim::containsRealType(valueType)) {
-      if (failed(notifyRealAggregate(rewriter, op, valueType, destination,
-                                     *width, oldValue, oldUnknown, newValue,
-                                     newUnknown)))
-        return failure();
-    } else
-      notifyBulkSignal(
-          rewriter, location, destination, *width, oldValue, oldUnknown,
-          newValue, newUnknown, /*sourceOwner=*/{},
-          ::talos::schedule::has<
-              ::talos::schedule::Field::EvalNbaEquivalentStore>(op));
+    notifyBulkSignal(rewriter, location, destination, *width, oldValue,
+                     oldUnknown, newValue, newUnknown, /*sourceOwner=*/{},
+                     ::talos::schedule::has<
+                         ::talos::schedule::Field::EvalNbaEquivalentStore>(op));
     rewriter.eraseOp(op);
     return success();
   }
@@ -1031,8 +985,6 @@ public:
       if (auto roots = native::get<native::NoTransitionRoots>(function))
         needsNotification = !llvm::is_contained(
             roots.asArrayRef(), static_cast<int32_t>(directRange->staticID));
-    bool realAggregate =
-        !isa<FloatType>(valueType) && sim::containsRealType(valueType);
     if (isa<LLVM::LLVMPointerType>(adaptor.getValue().front().getType())) {
       Location location = op.getLoc();
       Value handle = adaptor.getReference().front();
@@ -1072,17 +1024,11 @@ public:
           if (fourState)
             newUnknown = snapshot(schedule::StatePlane::Unknown);
         }
-        if (realAggregate) {
-          if (failed(notifyRealAggregate(rewriter, op, valueType, handle,
-                                         *width, oldValue, oldUnknown, newValue,
-                                         newUnknown)))
-            return failure();
-        } else
-          notifyBulkSignal(
-              rewriter, location, handle, *width, oldValue, oldUnknown,
-              newValue, newUnknown,
-              ::talos::schedule::get<schedule::metadata::evalSourceOwner>(op),
-              nbaEquivalent);
+        notifyBulkSignal(
+            rewriter, location, handle, *width, oldValue, oldUnknown, newValue,
+            newUnknown,
+            ::talos::schedule::get<schedule::metadata::evalSourceOwner>(op),
+            nbaEquivalent);
       }
       rewriter.eraseOp(op);
       return success();
@@ -1126,7 +1072,7 @@ public:
       rewriter.eraseOp(op);
       return success();
     }
-    if (!realAggregate && !directRange && !runtimePublication &&
+    if (!directRange && !runtimePublication &&
         (isa_and_nonnull<IntegerType>(sim::getPackedScalarType(valueType)) ||
          containsLogic(valueType)) &&
         emitDirectDynamicPackedStore(
@@ -1207,8 +1153,8 @@ public:
                             directLayout->transitionHandlesExact;
     // Non-continuous clean direct stores publish the stored value itself: no
     // override can mask it, so no visible reload is needed (see below).
-    if (inlineTransition && !continuous && !realAggregate && *width <= 64 &&
-        !isa<sim::StringType, FloatType, sim::EventType>(valueType)) {
+    if (inlineTransition && !continuous && *width <= 64 &&
+        !isa<sim::StringType, sim::EventType>(valueType)) {
       Value storedUnknown;
       if (containsLogic(valueType) && !twoState)
         storedUnknown = adaptor.getValue().size() == 2
@@ -1295,7 +1241,7 @@ public:
     // attempted value through transition publication. Direct clean stores
     // have no override mask and keep the select-only fast path above.
     bool needsVisibleReload =
-        (realAggregate || sim::getPackedWidth(valueType).has_value()) &&
+        (sim::getPackedWidth(valueType) || sim::isAggregateType(valueType)) &&
         ((continuous &&
           !(directContinuous &&
             (assumeClean || (directRange && !directRange->guarded)))) ||
@@ -1317,43 +1263,16 @@ public:
                                  stateBitCount, directLayout, guardedPermission,
                                  assumeClean, access);
     }
-    if (isa<FloatType>(valueType)) {
-      Type pointer = LLVM::LLVMPointerType::get(rewriter.getContext());
-      auto save = [&](Value value) {
-        Value storage =
-            entryAlloca(rewriter, op.getLoc(), value.getType(), 1, 1);
-        LLVM::StoreOp::create(rewriter, op.getLoc(), value, storage, 1);
-        return storage;
-      };
-      Value contextAddress = LLVM::AddressOfOp::create(
-          rewriter, op.getLoc(), pointer, "__talos_current_context");
-      Value runtimeContext = LLVM::LoadOp::create(rewriter, op.getLoc(),
-                                                  pointer, contextAddress, 8);
-      LLVM::CallOp::create(
-          rewriter, op.getLoc(), TypeRange{},
-          getNativeRuntimeCallee(rewriter.getContext(),
-                                 NativeRuntimeEntry::SchedulerRealTransition),
-          ValueRange{runtimeContext, adaptor.getReference().front(),
-                     llvmConstant(rewriter, op.getLoc(), rewriter.getI32Type(),
-                                  *width),
-                     save(oldValue), save(notificationValue)});
-    } else if (realAggregate) {
-      if (failed(notifyRealAggregate(
-              rewriter, op, valueType, adaptor.getReference().front(), *width,
-              oldValue, oldUnknown, notificationValue, notificationUnknown)))
-        return failure();
-    } else {
-      // IEEE 1800-2023 Clause 31.9.1 transport commits must wake the
-      // runtime-owned delayed-terminal coordinator. Select the generic
-      // publication call while lowering this structurally certified cold
-      // function; ordinary stores retain the branch-free static AOT call.
-      notifySignal(
-          rewriter, op.getLoc(), adaptor.getReference().front(), *width,
-          oldValue, oldUnknown, notificationValue, notificationUnknown,
-          inlineTransition ? directRange : std::nullopt,
-          ::talos::schedule::get<schedule::metadata::evalSourceOwner>(op),
-          nbaEquivalent);
-    }
+    // IEEE 1800-2023 Clause 31.9.1 transport commits must wake the
+    // runtime-owned delayed-terminal coordinator. Select the generic
+    // publication call while lowering this structurally certified cold
+    // function; ordinary stores retain the branch-free static AOT call.
+    notifySignal(
+        rewriter, op.getLoc(), adaptor.getReference().front(), *width, oldValue,
+        oldUnknown, notificationValue, notificationUnknown,
+        inlineTransition ? directRange : std::nullopt,
+        ::talos::schedule::get<schedule::metadata::evalSourceOwner>(op),
+        nbaEquivalent);
     rewriter.eraseOp(op);
     return success();
   }
@@ -1517,33 +1436,11 @@ public:
                             schedule::StatePlane::Unknown, stateBitCount,
                             directLayout);
 
-    if (isa<FloatType>(valueType)) {
-      Type pointer = LLVM::LLVMPointerType::get(rewriter.getContext());
-      auto save = [&](Value value) {
-        Value storage =
-            entryAlloca(rewriter, op.getLoc(), value.getType(), 1, 1);
-        LLVM::StoreOp::create(rewriter, op.getLoc(), value, storage, 1);
-        return storage;
-      };
-      Value contextAddress = LLVM::AddressOfOp::create(
-          rewriter, op.getLoc(), pointer, "__talos_current_context");
-      Value runtimeContext = LLVM::LoadOp::create(rewriter, op.getLoc(),
-                                                  pointer, contextAddress, 8);
-      LLVM::CallOp::create(
-          rewriter, op.getLoc(), TypeRange{},
-          getNativeRuntimeCallee(rewriter.getContext(),
-                                 NativeRuntimeEntry::SchedulerRealTransition),
-          ValueRange{runtimeContext, handle,
-                     llvmConstant(rewriter, op.getLoc(), rewriter.getI32Type(),
-                                  *width),
-                     save(oldValue), save(newValue)});
-    } else {
-      notifySignal(
-          rewriter, op.getLoc(), handle, *width, oldValue, oldUnknown, newValue,
-          containsLogic(valueType) ? newUnknown : Value{},
-          resolveDirectStaticStateRange(handle, *width, directLayout),
-          ::talos::schedule::get<schedule::metadata::evalSourceOwner>(op));
-    }
+    notifySignal(
+        rewriter, op.getLoc(), handle, *width, oldValue, oldUnknown, newValue,
+        containsLogic(valueType) ? newUnknown : Value{},
+        resolveDirectStaticStateRange(handle, *width, directLayout),
+        ::talos::schedule::get<schedule::metadata::evalSourceOwner>(op));
     rewriter.eraseOp(op);
     return success();
   }

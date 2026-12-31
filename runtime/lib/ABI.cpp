@@ -138,18 +138,17 @@ ABI_OFFSET(talos_rt_class_descriptor_v1, direct_methods, ABI_PTR(136, 112));
 ABI_OFFSET(talos_rt_class_descriptor_v1, direct_method_count,
            ABI_PTR(144, 120));
 ABI_OFFSET(talos_rt_class_descriptor_v1, native_vtable, ABI_PTR(152, 128));
-ABI_SIZE_ALIGN(talos_rt_element_type_v1, ABI_PTR(72, 64), 8);
+ABI_SIZE_ALIGN(talos_rt_element_type_v1, ABI_PTR(64, 56), 8);
 ABI_OFFSET(talos_rt_element_type_v1, version, 0);
 ABI_OFFSET(talos_rt_element_type_v1, kind, 4);
 ABI_OFFSET(talos_rt_element_type_v1, type_id, 8);
 ABI_OFFSET(talos_rt_element_type_v1, flags, 16);
-ABI_OFFSET(talos_rt_element_type_v1, real_span_count, 20);
+ABI_OFFSET(talos_rt_element_type_v1, reserved, 20);
 ABI_OFFSET(talos_rt_element_type_v1, value_size, 24);
 ABI_OFFSET(talos_rt_element_type_v1, alignment, 32);
 ABI_OFFSET(talos_rt_element_type_v1, bit_width, 40);
 ABI_OFFSET(talos_rt_element_type_v1, trace, 48);
 ABI_OFFSET(talos_rt_element_type_v1, default_image, ABI_PTR(56, 52));
-ABI_OFFSET(talos_rt_element_type_v1, real_spans, ABI_PTR(64, 56));
 ABI_SIZE_ALIGN(talos_rt_assoc_key_v1, 40, 8);
 ABI_OFFSET(talos_rt_assoc_key_v1, kind, 0);
 ABI_OFFSET(talos_rt_assoc_key_v1, reserved, 4);
@@ -1088,8 +1087,6 @@ ABI_FUNCTION(talos_rt_v1_context_note_nba_capture,
                       uint32_t, uint64_t, const uint8_t *, const uint8_t *));
 ABI_FUNCTION(talos_rt_v1_context_note_nba_end,
              void (*)(talos_rt_context *, uint32_t));
-ABI_FUNCTION(talos_rt_v1_context_note_reals,
-             void (*)(talos_rt_context *, uint64_t, uint32_t, uint64_t));
 ABI_FUNCTION(talos_rt_v1_coverage_finalize,
              talos_rt_status (*)(talos_rt_context *, uint64_t, uint64_t,
                                  const uint8_t *, const uint8_t *, uint32_t));
@@ -2066,16 +2063,6 @@ ABI_FUNCTION(talos_rt_v1_scheduler_object_nba,
              talos_rt_status (*)(talos_rt_context *, uint8_t *, uint64_t,
                                  uint64_t, uint64_t, talos_rt_object_v1 *,
                                  uint64_t));
-ABI_FUNCTION(talos_rt_v1_scheduler_real_nba,
-             talos_rt_status (*)(talos_rt_context *, uint8_t *, uint64_t,
-                                 uint64_t, uint32_t, uint64_t, uint64_t,
-                                 uint64_t));
-ABI_FUNCTION(talos_rt_v1_scheduler_real_aggregate_nba,
-             talos_rt_status (*)(talos_rt_context *, uint8_t *, uint8_t *,
-                                 uint64_t, uint64_t, uint64_t, uint64_t,
-                                 const uint8_t *, const uint8_t *,
-                                 const talos_rt_real_span_v1 *, uint32_t,
-                                 uint64_t));
 ABI_FUNCTION(talos_rt_v1_scheduler_managed_nba,
              talos_rt_status (*)(talos_rt_context *, talos_rt_object_v1 *,
                                  uint64_t, const void *, const void *, uint64_t,
@@ -2084,11 +2071,6 @@ ABI_FUNCTION(talos_rt_v1_scheduler_managed_nba_masked,
              talos_rt_status (*)(talos_rt_context *, talos_rt_object_v1 *,
                                  uint64_t, const void *, const void *,
                                  const void *, uint64_t, uint64_t));
-ABI_FUNCTION(talos_rt_v1_scheduler_managed_real_nba,
-             talos_rt_status (*)(talos_rt_context *, talos_rt_object_v1 *,
-                                 uint64_t, const void *, const void *, uint64_t,
-                                 uint64_t, const talos_rt_real_span_v1 *,
-                                 uint32_t));
 ABI_FUNCTION(talos_rt_v1_scheduler_signal,
              void (*)(talos_rt_context *, uint64_t, uint64_t, uint32_t));
 ABI_FUNCTION(talos_rt_v1_scheduler_signal_transition,
@@ -2123,9 +2105,6 @@ ABI_FUNCTION(talos_rt_v1_scheduler_publication_batch_end,
              talos_rt_status (*)(talos_rt_context *));
 ABI_FUNCTION(talos_rt_v1_scheduler_activate_static_nodes,
              void (*)(talos_rt_context *, const uint64_t *, uint32_t));
-ABI_FUNCTION(talos_rt_v1_scheduler_real_transition,
-             void (*)(talos_rt_context *, uint64_t, uint32_t, const void *,
-                      const void *));
 ABI_FUNCTION(talos_rt_v1_scheduler_event,
              void (*)(talos_rt_context *, uint64_t, uint32_t));
 ABI_FUNCTION(talos_rt_v1_scheduler_event_create,
@@ -2347,9 +2326,6 @@ ABI_FUNCTION(talos_rt_v1_element_type_attach_pattern,
 ABI_FUNCTION(talos_rt_v1_element_type_define_default,
              talos_rt_status (*)(talos_rt_context *, uint64_t, const uint8_t *,
                                  uint64_t, const uint64_t *, uint64_t));
-ABI_FUNCTION(talos_rt_v1_element_type_define_reals,
-             talos_rt_status (*)(talos_rt_context *, uint64_t,
-                                 const talos_rt_real_span_v1 *, uint32_t));
 ABI_FUNCTION(talos_rt_v1_gc_design_root_register,
              talos_rt_status (*)(talos_rt_context *, uint64_t));
 ABI_FUNCTION(talos_rt_v1_object_allocate,

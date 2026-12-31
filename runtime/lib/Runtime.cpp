@@ -98,17 +98,8 @@ bool validObserverInventory(const talos_rt_execution_descriptor_v1 &execution) {
         (index != 0 && observer.code_unit_id <= previousID) ||
         observer.result_width == 0 ||
         (observer.flags &
-         ~(TALOS_RT_OBSERVER_FOUR_STATE | TALOS_RT_OBSERVER_REAL32 |
-           TALOS_RT_OBSERVER_REAL64 | TALOS_RT_OBSERVER_CONTROLS_PROCESSES |
+         ~(TALOS_RT_OBSERVER_FOUR_STATE | TALOS_RT_OBSERVER_CONTROLS_PROCESSES |
            TALOS_RT_OBSERVER_READS_ONLY)) != 0 ||
-        ((observer.flags & TALOS_RT_OBSERVER_REAL32) != 0 &&
-         (observer.result_width != 32 ||
-          (observer.flags &
-           (TALOS_RT_OBSERVER_FOUR_STATE | TALOS_RT_OBSERVER_REAL64)) != 0)) ||
-        ((observer.flags & TALOS_RT_OBSERVER_REAL64) != 0 &&
-         (observer.result_width != 64 ||
-          (observer.flags &
-           (TALOS_RT_OBSERVER_FOUR_STATE | TALOS_RT_OBSERVER_REAL32)) != 0)) ||
         observer.reserved != 0 ||
         (observer.capture_count == 0) != (observer.capture_abi == nullptr))
       return false;

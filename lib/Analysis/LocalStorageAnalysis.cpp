@@ -346,7 +346,7 @@ public:
           result.set(index);
     };
     // A class property is no variable's storage.
-    if (isa<sim::SimManagedStoreOp>(op))
+    if (isa<sim::SimManagedStoreOp, sim::SimManagedElementStoreOp>(op))
       return result;
     SmallVector<MemoryEffects::EffectInstance> effects;
     if (auto interface = dyn_cast<MemoryEffectOpInterface>(op)) {

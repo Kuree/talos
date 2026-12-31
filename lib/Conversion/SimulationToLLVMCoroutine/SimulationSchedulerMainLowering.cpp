@@ -276,58 +276,6 @@ static LogicalResult bindWaveformAliases(ModuleOp module, OpBuilder &builder,
   return success();
 }
 
-/// Visits the reals in a value of `type` at `offset` as (offset, width, count).
-/// The elements of an array of reals are one visit.
-static void
-forEachReal(Type type, uint64_t offset,
-            llvm::function_ref<void(uint64_t, uint32_t, uint64_t)> visit) {
-  if (auto real = dyn_cast<FloatType>(type))
-    return visit(offset, real.getWidth(), 1);
-  const unsigned count = sim::getAggregateNumElements(type);
-  if (!count || sim::getPackedWidth(type))
-    return;
-  if (auto array = dyn_cast<sim::UnpackedArrayType>(type))
-    if (auto real = dyn_cast<FloatType>(array.getElementType()))
-      return visit(offset, real.getWidth(), count);
-  for (unsigned index = 0; index != count; ++index)
-    if (auto child = sim::getAggregateProvenanceSubelement(type, index))
-      forEachReal(sim::getAggregateElementType(type, index),
-                  offset + child->first, visit);
-}
-
-/// For --debug-check-wakeups: where the signals hold reals, whose two zeros are
-/// equal although their bits differ.
-static void noteReals(ModuleOp module, OpBuilder &builder, Value runtimeContext,
-                      const NativeStateLayout &stateLayout) {
-  declareNativeRuntime(module, NativeRuntimeEntry::ContextNoteReals);
-  Location location = module.getLoc();
-  auto note = [&](Type type, uint64_t signal) {
-    forEachReal(type, 0, [&](uint64_t offset, uint32_t width, uint64_t count) {
-      Value handle = llvmConstant(
-          builder, location, builder.getI64Type(),
-          talos_rt_stable_handle_offset(signal, static_cast<int64_t>(offset)));
-      Value bits = llvmConstant(builder, location, builder.getI32Type(), width);
-      Value number =
-          llvmConstant(builder, location, builder.getI64Type(), count);
-      LLVM::CallOp::create(
-          builder, location, TypeRange{},
-          getNativeRuntimeCallee(module.getContext(),
-                                 NativeRuntimeEntry::ContextNoteReals),
-          ValueRange{runtimeContext, handle, bits, number});
-    });
-  };
-  sim::forEachDesignOp(module, [&](sim::SimStorageDeclOp storage) {
-    if (auto found = stateLayout.storage.find(storage.getId());
-        found != stateLayout.storage.end())
-      note(storage.getType(), found->second);
-  });
-  sim::forEachDesignOp(module, [&](sim::SimNetDeclOp net) {
-    if (auto found = stateLayout.nets.find(net.getId());
-        found != stateLayout.nets.end())
-      note(net.getType(), found->second);
-  });
-}
-
 LogicalResult
 makeSchedulerMain(ModuleOp module, const NativeStateLayout &stateLayout,
                   bool useAOT, bool directEval, bool hasObserver,
@@ -769,7 +717,6 @@ makeSchedulerMain(ModuleOp module, const NativeStateLayout &stateLayout,
         builder, location, TypeRange{},
         getNativeRuntimeCallee(context, NativeRuntimeEntry::SchedulerFail),
         ValueRange{runtimeContext, status});
-    noteReals(module, builder, runtimeContext, stateLayout);
   }
   Value currentAddress = LLVM::AddressOfOp::create(builder, location, pointer,
                                                    "__talos_current_context");
@@ -796,38 +743,6 @@ makeSchedulerMain(ModuleOp module, const NativeStateLayout &stateLayout,
         getNativeRuntimeCallee(context, NativeRuntimeEntry::SchedulerFail),
         ValueRange{runtimeContext, status});
   }
-  // The runtime has to know where elements hold reals before it creates the
-  // first container of their type.
-  if (ArrayAttr reals = native::get<native::ElementReals>(module))
-    for (auto entry : reals.getAsRange<native::ElementRealsAttr>()) {
-      SmallVector<sim::RealFieldSpan> spans;
-      for (ArrayRef<int64_t> rest = entry.getSpans().asArrayRef();
-           !rest.empty(); rest = rest.drop_front(5))
-        spans.push_back(
-            {static_cast<uint64_t>(rest[0]), static_cast<uint64_t>(rest[1]),
-             static_cast<uint32_t>(rest[2]), static_cast<uint16_t>(rest[3]),
-             static_cast<uint16_t>(rest[4])});
-      Value table = emitRealSpanTableGlobal(module, location, spans, builder);
-      Value status =
-          LLVM::CallOp::create(
-              builder, location, TypeRange{i32},
-              getNativeRuntimeCallee(
-                  context, NativeRuntimeEntry::ElementTypeDefineReals),
-              ValueRange{runtimeContext,
-                         LLVM::ConstantOp::create(
-                             builder, location, i64,
-                             builder.getI64IntegerAttr(
-                                 static_cast<int64_t>(entry.getTypeId()))),
-                         table,
-                         LLVM::ConstantOp::create(
-                             builder, location, i32,
-                             builder.getI32IntegerAttr(spans.size()))})
-              .getResult();
-      LLVM::CallOp::create(
-          builder, location, TypeRange{},
-          getNativeRuntimeCallee(context, NativeRuntimeEntry::SchedulerFail),
-          ValueRange{runtimeContext, status});
-    }
   // Element defaults must precede the first container of their type, which
   // the root initializer may already create.
   if (ArrayAttr defaults = native::get<native::ElementDefaults>(module))
@@ -1905,7 +1820,6 @@ makeSchedulerMain(ModuleOp module, const NativeStateLayout &stateLayout,
                          NativeRuntimeEntry::GcDesignCandidateRootRegister,
                          NativeRuntimeEntry::ClassRegister,
                          NativeRuntimeEntry::ElementTypeDefineDefault,
-                         NativeRuntimeEntry::ElementTypeDefineReals,
                          NativeRuntimeEntry::ElementTypeDefineStringDefaults,
                          NativeRuntimeEntry::ContextRegisterImportSignature,
                          NativeRuntimeEntry::SchedulerFail,

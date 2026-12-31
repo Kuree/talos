@@ -606,8 +606,6 @@ materializeEmbeddedSimulationDesign(ModuleOp module,
     std::optional<uint32_t> bytecodeFunction;
     uint32_t resultWidth;
     bool fourState;
-    bool real32;
-    bool real64;
     bool controlsProcesses;
     bool readsOnly;
     SmallVector<std::pair<uint32_t, uint32_t>> captures;
@@ -649,8 +647,6 @@ materializeEmbeddedSimulationDesign(ModuleOp module,
                       std::nullopt,
                       *width,
                       isa<sim::LogicType>(resultType),
-                      resultType.isF32(),
-                      resultType.isF64(),
                       false,
                       sim::has<sim::metadata::ObserverReadsOnly>(function),
                       {},
@@ -874,8 +870,6 @@ materializeEmbeddedSimulationDesign(ModuleOp module,
                 integerConstant(
                     builder, module.getLoc(), i32,
                     (observer.fourState ? TALOS_RT_OBSERVER_FOUR_STATE : 0) |
-                        (observer.real32 ? TALOS_RT_OBSERVER_REAL32 : 0) |
-                        (observer.real64 ? TALOS_RT_OBSERVER_REAL64 : 0) |
                         (observer.controlsProcesses
                              ? TALOS_RT_OBSERVER_CONTROLS_PROCESSES
                              : 0) |

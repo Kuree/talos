@@ -429,7 +429,7 @@ public:
       Type type = op.getValues()[index].getType();
       uint32_t flags = getContinuousLeafFlags(
           isa<sim::DriverType>(target.getType()), op.getRawDrivers()[index],
-          op.getDeferResolution(), type);
+          op.getDeferResolution());
       if (handle.size() != 1 ||
           failed(emitLeaf(index, handle.front(), adaptor.getValues()[index],
                           type, flags)))
@@ -440,7 +440,7 @@ public:
       if (failed(emitLeaf(op.getTargets().size() + i,
                           llvmConstant(r, loc, i64, UINT64_MAX),
                           adaptor.getIgnored()[i], type,
-                          getContinuousLeafFlags(false, false, false, type))))
+                          getContinuousLeafFlags(false, false, false))))
         return failure();
     }
     Value unknown =
@@ -491,9 +491,9 @@ public:
     Value unknown = spillUnknown(rewriter, location, adaptor.getValue());
     Value unknownPlane = detail::createStatePlaneAddress(
         rewriter, location, schedule::StatePlane::Unknown);
-    uint32_t flags = getInertialDriverFlags(
-        op.getValue().getType(), sim::has<sim::metadata::UserNetRawDrive>(op),
-        op.getDeferResolution(), op.getVectorDelay());
+    uint32_t flags =
+        getInertialDriverFlags(sim::has<sim::metadata::UserNetRawDrive>(op),
+                               op.getDeferResolution(), op.getVectorDelay());
     Value status =
         LLVM::CallOp::create(
             rewriter, location, TypeRange{i32},
@@ -1359,24 +1359,12 @@ public:
         staticPlan && staticRoot != staticPlan->siteRoots.end() &&
         staticRoot->second < staticPlan->generatedCompactStages.size() &&
         staticPlan->generatedCompactStages[staticRoot->second];
-    Type valueType = op.getValue().getType();
-    SmallVector<sim::RealFieldSpan, 4> realSpans;
-    if (!sim::collectRealFieldSpans(valueType, realSpans))
-      return failure();
-    bool hasReal = !realSpans.empty();
-    bool mappedStaticNBA =
-        !op.getClockingOutputAttr() && !driverDestination && site &&
-        staticPlan && staticRoot != staticPlan->siteRoots.end() &&
-        staticRoot->second < staticPlan->roots.size() &&
-        adaptor.getDelay().empty() && !site.getTiming() &&
-        site.getStorage() != schedule::ComputeNBAStorageKind::DynamicFrontier;
-    bool realSemanticNBA = hasReal && !mappedStaticNBA;
     std::optional<uint64_t> destinationValue =
         resolveCFGConstantInteger(adaptor.getDestination().front());
     talos_rt_stable_handle_v1 decoded{};
     bool packedStaticStage =
-        !op.getClockingOutputAttr() && !driverDestination && !realSemanticNBA &&
-        site && staticPlan && staticRoot != staticPlan->siteRoots.end() &&
+        !op.getClockingOutputAttr() && !driverDestination && site &&
+        staticPlan && staticRoot != staticPlan->siteRoots.end() &&
         staticRoot->second < staticPlan->roots.size() &&
         staticPlan->mergeSafeRoots[staticRoot->second] &&
         adaptor.getDelay().empty() && !site.getTiming() &&
@@ -1848,6 +1836,7 @@ public:
     // the runtime's queued record until its commit: the collector may run
     // between the NBA's evaluation and its update (IEEE 1800-2023 4.9.4,
     // 10.4.2). A synchronous drive keeps its clocking output (14.16.2).
+    Type valueType = op.getValue().getType();
     if (sim::isManagedHandleType(valueType)) {
       bool string = isa<sim::StringType>(valueType);
       Value payload = adaptor.getValue().front();
@@ -1867,64 +1856,6 @@ public:
               ValueRange{runtimeContext, valuePlane,
                          llvmConstant(rewriter, location, i64, stateBitCount),
                          adaptor.getDestination().front(), delay, payload,
-                         llvmConstant(rewriter, location, i64, clockingOutput)})
-              .getResult();
-      LLVM::CallOp::create(
-          rewriter, location, TypeRange{},
-          getNativeRuntimeCallee(rewriter.getContext(),
-                                 NativeRuntimeEntry::SchedulerFail),
-          ValueRange{runtimeContext, status});
-    } else if (auto floating = dyn_cast<FloatType>(valueType);
-               floating && !driverDestination && realSemanticNBA) {
-      unsigned realWidth = floating.getWidth();
-      if (realWidth != 32 && realWidth != 64)
-        return failure();
-      Value bits = LLVM::BitcastOp::create(
-          rewriter, location, rewriter.getIntegerType(realWidth),
-          adaptor.getValue().front());
-      if (realWidth == 32)
-        bits = LLVM::ZExtOp::create(rewriter, location, i64, bits);
-      uint64_t clockingOutput =
-          op.getClockingOutputAttr()
-              ? op.getClockingOutputAttr().getValue().getZExtValue()
-              : UINT64_MAX;
-      Value status =
-          LLVM::CallOp::create(
-              rewriter, location, TypeRange{i32},
-              getNativeRuntimeCallee(rewriter.getContext(),
-                                     NativeRuntimeEntry::SchedulerRealNba),
-              ValueRange{runtimeContext, valuePlane,
-                         llvmConstant(rewriter, location, i64, stateBitCount),
-                         adaptor.getDestination().front(),
-                         llvmConstant(rewriter, location, i32, realWidth),
-                         delay, bits,
-                         llvmConstant(rewriter, location, i64, clockingOutput)})
-              .getResult();
-      LLVM::CallOp::create(
-          rewriter, location, TypeRange{},
-          getNativeRuntimeCallee(rewriter.getContext(),
-                                 NativeRuntimeEntry::SchedulerFail),
-          ValueRange{runtimeContext, status});
-    } else if (realSemanticNBA && !driverDestination) {
-      Value spanTable = emitRealSpanTableGlobal(
-          op->getParentOfType<ModuleOp>(), location, realSpans, rewriter);
-      uint64_t clockingOutput =
-          op.getClockingOutputAttr()
-              ? op.getClockingOutputAttr().getValue().getZExtValue()
-              : UINT64_MAX;
-      Value status =
-          LLVM::CallOp::create(
-              rewriter, location, TypeRange{i32},
-              getNativeRuntimeCallee(
-                  rewriter.getContext(),
-                  NativeRuntimeEntry::SchedulerRealAggregateNba),
-              ValueRange{runtimeContext, valuePlane, unknownPlane,
-                         llvmConstant(rewriter, location, i64, stateBitCount),
-                         adaptor.getDestination().front(),
-                         llvmConstant(rewriter, location, i64, *width), delay,
-                         value, unknown, spanTable,
-                         llvmConstant(rewriter, location, i32,
-                                      static_cast<uint32_t>(realSpans.size())),
                          llvmConstant(rewriter, location, i64, clockingOutput)})
               .getResult();
       LLVM::CallOp::create(

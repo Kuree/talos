@@ -17457,45 +17457,39 @@ TEST(Scheduler, WakeupCheckKeepsItsOwnRecordOfTheCaptures) {
   }
 }
 
-TEST(Scheduler, WakeupCheckKnowsTheZerosOfAReal) {
-  // The two zeros of a real are equal, so going from one to the other is no
-  // event. For any other type the top bit is a bit like the others (IEEE
-  // 1800-2023 6.12, 9.4.2).
+TEST(Scheduler, WakeupCheckIncludesTheSignBit) {
   for (bool twoState : {false, true})
-    for (uint32_t width : {32u, 64u})
-      for (bool real : {false, true}) {
-        SCOPED_TRACE(testing::Message() << twoState << width << real);
-        DesignWaitFixture fixture(twoState, 64);
-        ASSERT_EQ(fixture.installed, TALOS_RT_OK);
-        talos_rt_context *context = fixture.context;
-        ASSERT_EQ(talos_rt_v1_context_check_wakeups(context), TALOS_RT_OK);
-        const uint64_t signal =
-            talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_STATIC, 1, 0);
-        if (real)
-          talos_rt_v1_context_note_reals(context, signal, width, 64 / width);
-        ScheduledDesignTask &task = fixture.queueTask();
-        fixture.wait(task, 1, 64 - width, TALOS_RT_WAIT_EDGE_CHANGE, width);
-        auto lost = [&](std::initializer_list<uint64_t> updates) {
-          for (uint64_t next : updates)
-            talos_rt_v1_context_note_nba_capture(
-                context, signal, 64, 0, 1, TALOS_RT_REGION_NBA, 64,
-                reinterpret_cast<const uint8_t *>(&next), nullptr);
-          testing::internal::CaptureStderr();
-          WakeupCheckCommit check(context, 0, TALOS_RT_REGION_NBA);
-          fixture.value[0] = *(updates.end() - 1);
-          const bool sound = check.finish();
-          testing::internal::GetCapturedStderr();
-          fixture.value[0] = 0;
-          context->schedulerStatus = TALOS_RT_OK;
-          context->wakeupCheck->reported = false;
-          return !sound;
-        };
-        constexpr uint64_t top = uint64_t{1} << 63;
-        EXPECT_EQ(lost({top}), !real);
-        EXPECT_EQ(lost({top, 0}), !real);
-        EXPECT_TRUE(lost({top | top >> 2, 0}));
-        EXPECT_TRUE(lost({top >> 1}));
-      }
+    for (uint32_t width : {32u, 64u}) {
+      SCOPED_TRACE(testing::Message() << twoState << width);
+      DesignWaitFixture fixture(twoState, 64);
+      ASSERT_EQ(fixture.installed, TALOS_RT_OK);
+      talos_rt_context *context = fixture.context;
+      ASSERT_EQ(talos_rt_v1_context_check_wakeups(context), TALOS_RT_OK);
+      const uint64_t signal =
+          talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_STATIC, 1, 0);
+      ScheduledDesignTask &task = fixture.queueTask();
+      fixture.wait(task, 1, 64 - width, TALOS_RT_WAIT_EDGE_CHANGE, width);
+      auto lost = [&](std::initializer_list<uint64_t> updates) {
+        for (uint64_t next : updates)
+          talos_rt_v1_context_note_nba_capture(
+              context, signal, 64, 0, 1, TALOS_RT_REGION_NBA, 64,
+              reinterpret_cast<const uint8_t *>(&next), nullptr);
+        testing::internal::CaptureStderr();
+        WakeupCheckCommit check(context, 0, TALOS_RT_REGION_NBA);
+        fixture.value[0] = *(updates.end() - 1);
+        const bool sound = check.finish();
+        testing::internal::GetCapturedStderr();
+        fixture.value[0] = 0;
+        context->schedulerStatus = TALOS_RT_OK;
+        context->wakeupCheck->reported = false;
+        return !sound;
+      };
+      constexpr uint64_t top = uint64_t{1} << 63;
+      EXPECT_TRUE(lost({top}));
+      EXPECT_TRUE(lost({top, 0}));
+      EXPECT_TRUE(lost({top | top >> 2, 0}));
+      EXPECT_TRUE(lost({top >> 1}));
+    }
 }
 
 TEST(Scheduler, WakeupCheckComparesClocksWithTheWritersOfCompiledCode) {
@@ -21743,12 +21737,10 @@ TEST_F(ContinuousAssignment, RealNetAndVariableUseSameInertialDecision) {
       if (net)
         return talos_rt_v1_scheduler_inertial_driver(
             context, plane, nullptr, 64, handle, 64, 2, 0,
-            TALOS_RT_INERTIAL_DRIVER_REAL64 |
                 TALOS_RT_INERTIAL_DRIVER_VECTOR_DELAY |
                 TALOS_RT_INERTIAL_DRIVER_DEFER_RESOLUTION,
             5, 5, 5, bits, nullptr);
-      talos_rt_continuous_leaf_v1 leaf{
-          handle, 64, TALOS_RT_INERTIAL_DRIVER_REAL64, bits, nullptr};
+      talos_rt_continuous_leaf_v1 leaf{handle, 64, 0, bits, nullptr};
       return talos_rt_v1_scheduler_continuous_update(
           context, plane, nullptr, 64, 1, 0, TALOS_RT_REGION_ACTIVE, 5, &leaf,
           1);
@@ -21763,7 +21755,7 @@ TEST_F(ContinuousAssignment, RealNetAndVariableUseSameInertialDecision) {
     double nan = std::numeric_limits<double>::quiet_NaN();
     ASSERT_EQ(sample(nan, 2), TALOS_RT_OK);
     ASSERT_EQ(sample(nan, 3), TALOS_RT_OK);
-    EXPECT_EQ(deadline(), 8u);
+    EXPECT_EQ(deadline(), 7u);
     ASSERT_EQ(sample(one, 4), TALOS_RT_OK);
     EXPECT_TRUE(context->scheduledNBAs.empty());
     EXPECT_TRUE(context->scheduledInertialPathNBAs.empty());
@@ -22314,332 +22306,6 @@ TEST(Scheduler, DelayedStringNBAsRootValuesAndCompareByteContents) {
   talos_rt_v1_context_destroy(context);
 }
 
-// IEEE 1800-2023 6.12, 9.4.2, 20.5: waiters can read the sign of
-// zero. Every NaN written is an event for a real waiter.
-TEST(Scheduler, RealNBAsPublishBitChangesAndRepeatedNaNs) {
-  talos_rt_context *context = nullptr;
-  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
-
-  uint64_t plane[2] = {0, 0};
-  auto *bytes = reinterpret_cast<uint8_t *>(plane);
-  constexpr uint64_t negZero64 = UINT64_C(0x8000000000000000);
-  constexpr uint64_t qnan64 = UINT64_C(0x7ff8000000000001);
-  constexpr uint64_t one64 = UINT64_C(0x3ff0000000000000);
-  constexpr uint64_t negZero32 = UINT64_C(0x80000000);
-  constexpr uint64_t qnan32 = UINT64_C(0x7fc00001);
-  constexpr uint64_t one32 = UINT64_C(0x3f800000);
-
-  uint64_t epoch = context->schedulerEpoch;
-  ASSERT_EQ(talos_rt_v1_scheduler_real_nba(context, bytes, 128, 0, 64, 0,
-                                           negZero64, UINT64_MAX),
-            TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_scheduler_real_nba(context, bytes, 128, 64, 32, 0,
-                                           negZero32, UINT64_MAX),
-            TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
-  EXPECT_EQ(plane[0], negZero64);
-  EXPECT_EQ(static_cast<uint32_t>(plane[1]), static_cast<uint32_t>(negZero32));
-  EXPECT_GT(context->schedulerEpoch, epoch);
-  epoch = context->schedulerEpoch;
-
-  ASSERT_EQ(talos_rt_v1_scheduler_real_nba(context, bytes, 128, 0, 64, 0, 0,
-                                           UINT64_MAX),
-            TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_scheduler_real_nba(context, bytes, 128, 64, 32, 0, 0,
-                                           UINT64_MAX),
-            TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
-  EXPECT_EQ(plane[0], 0u);
-  EXPECT_EQ(static_cast<uint32_t>(plane[1]), 0u);
-  EXPECT_GT(context->schedulerEpoch, epoch);
-  epoch = context->schedulerEpoch;
-
-  ASSERT_EQ(talos_rt_v1_scheduler_real_nba(context, bytes, 128, 0, 64, 0,
-                                           qnan64, UINT64_MAX),
-            TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
-  EXPECT_EQ(plane[0], qnan64);
-  EXPECT_GT(context->schedulerEpoch, epoch);
-
-  epoch = context->schedulerEpoch;
-  ASSERT_EQ(talos_rt_v1_scheduler_real_nba(context, bytes, 128, 0, 64, 0,
-                                           qnan64, UINT64_MAX),
-            TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
-  EXPECT_GT(context->schedulerEpoch, epoch);
-
-  epoch = context->schedulerEpoch;
-  ASSERT_EQ(talos_rt_v1_scheduler_real_nba(context, bytes, 128, 64, 32, 0,
-                                           qnan32, UINT64_MAX),
-            TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
-  EXPECT_EQ(static_cast<uint32_t>(plane[1]), static_cast<uint32_t>(qnan32));
-  EXPECT_GT(context->schedulerEpoch, epoch);
-
-  epoch = context->schedulerEpoch;
-  ASSERT_EQ(talos_rt_v1_scheduler_real_nba(context, bytes, 128, 64, 32, 0,
-                                           qnan32, UINT64_MAX),
-            TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
-  EXPECT_GT(context->schedulerEpoch, epoch);
-
-  epoch = context->schedulerEpoch;
-  ASSERT_EQ(talos_rt_v1_scheduler_real_nba(context, bytes, 128, 0, 64, 0, one64,
-                                           UINT64_MAX),
-            TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_scheduler_real_nba(context, bytes, 128, 64, 32, 0,
-                                           one32, UINT64_MAX),
-            TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
-  EXPECT_GT(context->schedulerEpoch, epoch);
-
-  epoch = context->schedulerEpoch;
-  ASSERT_EQ(talos_rt_v1_scheduler_real_nba(context, bytes, 128, 0, 64, 0, one64,
-                                           UINT64_MAX),
-            TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_scheduler_real_nba(context, bytes, 128, 64, 32, 0,
-                                           one32, UINT64_MAX),
-            TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
-  EXPECT_EQ(context->schedulerEpoch, epoch);
-
-  EXPECT_EQ(talos_rt_v1_scheduler_real_nba(context, bytes, 128, 0, 16, 0, 0,
-                                           UINT64_MAX),
-            TALOS_RT_INVALID_ARGUMENT);
-
-  talos_rt_v1_context_destroy(context);
-}
-
-TEST(Scheduler, RealSignedZeroWakesOnlyBitObservingWaiters) {
-  talos_rt_context *context = nullptr;
-  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
-
-  constexpr uint64_t negZero64 = UINT64_C(0x8000000000000000);
-  constexpr uint64_t qnan64 = UINT64_C(0x7ff8000000000001);
-  constexpr uint64_t two64 = UINT64_C(0x4000000000000000);
-
-  struct WaitBuffer {
-    talos_rt_wait_record_v1 header;
-    talos_rt_wait_entry_v1 entry;
-  };
-  auto makeWait = [](uint32_t flags) {
-    WaitBuffer buffer{};
-    buffer.header.kind = TALOS_RT_SUSPEND_CHANGE;
-    buffer.header.flags = flags;
-    buffer.header.count = 1;
-    buffer.entry.stable_id = 0;
-    buffer.entry.edge = TALOS_RT_WAIT_EDGE_CHANGE;
-    buffer.entry.reserved = 64;
-    return buffer;
-  };
-
-  WaitBuffer numericWait = makeWait(0);
-  WaitBuffer bitsWait = makeWait(TALOS_RT_WAIT_REAL_BITS);
-  std::vector<std::unique_ptr<SignalSubscription>> numericSubs, bitsSubs;
-  std::unique_ptr<SignalWaitLatch> numericLatch, bitsLatch;
-  {
-    std::lock_guard<TalosContextMutex> lock(context->mutex);
-    ASSERT_TRUE(talos_rt_register_signal_wait_unlocked(
-        context, &numericWait.header, numericSubs, numericLatch, 1,
-        /*designWaiter=*/true));
-    ASSERT_TRUE(talos_rt_register_signal_wait_unlocked(
-        context, &bitsWait.header, bitsSubs, bitsLatch, 2,
-        /*designWaiter=*/true));
-    numericLatch->armed = true;
-    bitsLatch->armed = true;
-  }
-
-  auto checkBlocking = [&](uint64_t oldBits, uint64_t newBits,
-                           bool expectNumeric, bool expectBits) {
-    numericLatch->triggered = false;
-    bitsLatch->triggered = false;
-    talos_rt_v1_scheduler_real_transition(context, 0, 64, &oldBits, &newBits);
-    EXPECT_EQ(numericLatch->triggered, expectNumeric);
-    EXPECT_EQ(bitsLatch->triggered, expectBits);
-  };
-
-  checkBlocking(0, negZero64, false, true);
-  checkBlocking(negZero64, 0, false, true);
-  checkBlocking(0, two64, true, true);
-  checkBlocking(two64, two64, false, false);
-  checkBlocking(qnan64, qnan64, true, true);
-
-  uint64_t plane = 0;
-  auto checkNBA = [&](uint64_t newBits, bool expectNumeric, bool expectBits) {
-    numericLatch->triggered = false;
-    bitsLatch->triggered = false;
-    ASSERT_EQ(talos_rt_v1_scheduler_real_nba(
-                  context, reinterpret_cast<uint8_t *>(&plane), 64, 0, 64, 0,
-                  newBits, UINT64_MAX),
-              TALOS_RT_OK);
-    ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
-    EXPECT_EQ(plane, newBits);
-    EXPECT_EQ(numericLatch->triggered, expectNumeric);
-    EXPECT_EQ(bitsLatch->triggered, expectBits);
-  };
-
-  checkNBA(negZero64, false, true);
-  checkNBA(0, false, true);
-  checkNBA(qnan64, true, true);
-  checkNBA(qnan64, true, true);
-
-  {
-    std::lock_guard<TalosContextMutex> lock(context->mutex);
-    talos_rt_unregister_signal_wait_unlocked(context, numericSubs, 1, true);
-    talos_rt_unregister_signal_wait_unlocked(context, bitsSubs, 2, true);
-  }
-  talos_rt_v1_context_destroy(context);
-}
-
-TEST(Scheduler, RealAggregateNBAsPublishBitChangesAndRepeatedNaNs) {
-  talos_rt_context *context = nullptr;
-  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
-
-  constexpr uint64_t negZero64 = UINT64_C(0x8000000000000000);
-  constexpr uint64_t qnan64 = UINT64_C(0x7ff8000000000001);
-  constexpr uint32_t negZero32 = UINT32_C(0x80000000);
-  constexpr uint32_t qnan32 = UINT32_C(0x7fc00001);
-
-  uint8_t plane[40]{};
-  uint8_t value[40]{};
-  const talos_rt_real_span_v1 structSpans[2] = {
-      {0, 0, 1, 64, 0},
-      {64, 0, 1, 32, 0},
-  };
-  auto put64 = [](uint8_t *dst, size_t byteOff, uint64_t v) {
-    std::memcpy(dst + byteOff, &v, sizeof(v));
-  };
-  auto put32 = [](uint8_t *dst, size_t byteOff, uint32_t v) {
-    std::memcpy(dst + byteOff, &v, sizeof(v));
-  };
-  auto get64 = [](const uint8_t *src, size_t byteOff) {
-    uint64_t v = 0;
-    std::memcpy(&v, src + byteOff, sizeof(v));
-    return v;
-  };
-  auto get32 = [](const uint8_t *src, size_t byteOff) {
-    uint32_t v = 0;
-    std::memcpy(&v, src + byteOff, sizeof(v));
-    return v;
-  };
-
-  put64(value, 0, negZero64);
-  put32(value, 8, negZero32);
-  put32(value, 12, 0);
-  uint64_t epoch = context->schedulerEpoch;
-  ASSERT_EQ(talos_rt_v1_scheduler_real_aggregate_nba(
-                context, plane, nullptr, 320, 0, 128, 0, value, nullptr,
-                structSpans, 2, UINT64_MAX),
-            TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
-  EXPECT_EQ(get64(plane, 0), negZero64);
-  EXPECT_EQ(get32(plane, 8), negZero32);
-  EXPECT_GT(context->schedulerEpoch, epoch);
-  epoch = context->schedulerEpoch;
-
-  put64(value, 0, 0);
-  put32(value, 8, 0);
-  put32(value, 12, 7);
-  ASSERT_EQ(talos_rt_v1_scheduler_real_aggregate_nba(
-                context, plane, nullptr, 320, 0, 128, 0, value, nullptr,
-                structSpans, 2, UINT64_MAX),
-            TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
-  EXPECT_EQ(get64(plane, 0), 0u);
-  EXPECT_EQ(get32(plane, 12), 7u);
-  EXPECT_GT(context->schedulerEpoch, epoch);
-
-  put32(value, 8, qnan32);
-  epoch = context->schedulerEpoch;
-  ASSERT_EQ(talos_rt_v1_scheduler_real_aggregate_nba(
-                context, plane, nullptr, 320, 0, 128, 0, value, nullptr,
-                structSpans, 2, UINT64_MAX),
-            TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
-  EXPECT_GT(context->schedulerEpoch, epoch);
-
-  epoch = context->schedulerEpoch;
-  ASSERT_EQ(talos_rt_v1_scheduler_real_aggregate_nba(
-                context, plane, nullptr, 320, 0, 128, 0, value, nullptr,
-                structSpans, 2, UINT64_MAX),
-            TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
-  EXPECT_GT(context->schedulerEpoch, epoch);
-
-  // Nested repeat header: struct { real x[2]; int id; } row[2] (320 bits).
-  std::memset(plane, 0, sizeof(plane));
-  std::memset(value, 0, sizeof(value));
-  const talos_rt_real_span_v1 nestedSpans[2] = {
-      {1, 160, 2, 0, 0},
-      {0, 64, 2, 64, 0},
-  };
-  put64(value, 0, negZero64);
-  put64(value, 8, negZero64);
-  put64(value, 20, negZero64);
-  put64(value, 28, negZero64);
-  epoch = context->schedulerEpoch;
-  ASSERT_EQ(talos_rt_v1_scheduler_real_aggregate_nba(
-                context, plane, nullptr, 320, 0, 320, 0, value, nullptr,
-                nestedSpans, 2, UINT64_MAX),
-            TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
-  EXPECT_EQ(get64(plane, 0), negZero64);
-  EXPECT_EQ(get64(plane, 28), negZero64);
-  EXPECT_GT(context->schedulerEpoch, epoch);
-  epoch = context->schedulerEpoch;
-
-  put64(value, 28, qnan64);
-  ASSERT_EQ(talos_rt_v1_scheduler_real_aggregate_nba(
-                context, plane, nullptr, 320, 0, 320, 0, value, nullptr,
-                nestedSpans, 2, UINT64_MAX),
-            TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
-  EXPECT_GT(context->schedulerEpoch, epoch);
-
-  epoch = context->schedulerEpoch;
-  ASSERT_EQ(talos_rt_v1_scheduler_real_aggregate_nba(
-                context, plane, nullptr, 320, 0, 320, 0, value, nullptr,
-                nestedSpans, 2, UINT64_MAX),
-            TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
-  EXPECT_GT(context->schedulerEpoch, epoch);
-
-  const talos_rt_real_span_v1 badWidth = {0, 0, 1, 16, 0};
-  const talos_rt_real_span_v1 outOfBounds = {288, 0, 1, 64, 0};
-  const talos_rt_real_span_v1 badRepeat = {0, 0, 0, 64, 0};
-  const talos_rt_real_span_v1 badGroup = {2, 160, 2, 0, 0};
-  const talos_rt_real_span_v1 badFlags = {0, 0, 1, 64, 2};
-  EXPECT_EQ(talos_rt_v1_scheduler_real_aggregate_nba(
-                context, plane, nullptr, 320, 0, 320, 0, value, nullptr,
-                nullptr, 1, UINT64_MAX),
-            TALOS_RT_INVALID_ARGUMENT);
-  EXPECT_EQ(talos_rt_v1_scheduler_real_aggregate_nba(
-                context, plane, nullptr, 320, 0, 320, 0, value, nullptr,
-                structSpans, 0, UINT64_MAX),
-            TALOS_RT_INVALID_ARGUMENT);
-  EXPECT_EQ(talos_rt_v1_scheduler_real_aggregate_nba(
-                context, plane, nullptr, 320, 0, 320, 0, value, nullptr,
-                &badWidth, 1, UINT64_MAX),
-            TALOS_RT_INVALID_ARGUMENT);
-  EXPECT_EQ(talos_rt_v1_scheduler_real_aggregate_nba(
-                context, plane, nullptr, 320, 0, 320, 0, value, nullptr,
-                &outOfBounds, 1, UINT64_MAX),
-            TALOS_RT_INVALID_ARGUMENT);
-  EXPECT_EQ(talos_rt_v1_scheduler_real_aggregate_nba(
-                context, plane, nullptr, 320, 0, 320, 0, value, nullptr,
-                &badRepeat, 1, UINT64_MAX),
-            TALOS_RT_INVALID_ARGUMENT);
-  EXPECT_EQ(talos_rt_v1_scheduler_real_aggregate_nba(
-                context, plane, nullptr, 320, 0, 320, 0, value, nullptr,
-                &badGroup, 1, UINT64_MAX),
-            TALOS_RT_INVALID_ARGUMENT);
-  EXPECT_EQ(talos_rt_v1_scheduler_real_aggregate_nba(
-                context, plane, nullptr, 320, 0, 320, 0, value, nullptr,
-                &badFlags, 1, UINT64_MAX),
-            TALOS_RT_INVALID_ARGUMENT);
-
-  talos_rt_v1_context_destroy(context);
-}
 
 // IEEE 1800-2023 4.9.4, 10.4.2: a delayed NBA of an object handle keeps the
 // object reachable while it is queued and stores it into the destination
@@ -25710,8 +25376,7 @@ TEST(Scheduler, WakeupCheckForgetsARejectedClockTable) {
 
 TEST(Scheduler, WakeupCheckComparesTheBitsThatAProcessReads) {
   // The owner watches the 32 bits of state 1 and reads the last one, for which
-  // alone the plan has a row. That bit alone is a zero of a shortreal, but a
-  // value with more bits is none, whether the process reads them or not.
+  // alone the plan has a row.
   YieldTestDesign design(/*timeZero=*/false, /*rankedMetadata=*/false,
                          /*watchedBits=*/32);
   ASSERT_EQ(design.status, TALOS_RT_OK);
@@ -25722,26 +25387,19 @@ TEST(Scheduler, WakeupCheckComparesTheBitsThatAProcessReads) {
   reinterpret_cast<talos_rt_wait_entry_v1 *>(wait + 1)->reserved = 32;
   struct {
     uint32_t before, after;
-    bool readsAll, sound, real = true;
+    bool readsAll, sound;
   } cases[] = {{0x80000000, 0x80000001, false, true},
                {0x80000001, 0x80000000, false, true},
                {0x80000001, 0x00000001, false, false},
                {0x80000000, 0x80000001, true, false},
                {0x00000000, 0x80000001, false, false},
-               {0x80000000, 0x00000000, true, true},
-               {0x80000000, 0x00000000, true, false, /*real=*/false}};
-  for (auto [before, after, readsAll, sound, real] : cases) {
-    SCOPED_TRACE(testing::Message()
-                 << before << " " << after << readsAll << real);
+               {0x80000000, 0x00000000, true, false}};
+  for (auto [before, after, readsAll, sound] : cases) {
+    SCOPED_TRACE(testing::Message() << before << " " << after << readsAll);
     design.fanout[0].reserved |= TALOS_RT_FANOUT_LIVE_INPUTS;
     design.fanout[0].low_bit = readsAll ? 0 : 31;
     design.fanout[0].bit_width = readsAll ? 32 : 1;
     context->wakeupCheck.reset(new WakeupCheck);
-    if (real)
-      talos_rt_v1_context_note_reals(
-          context,
-          reinterpret_cast<talos_rt_wait_entry_v1 *>(wait + 1)->stable_id, 32,
-          1);
     context->schedulerStatus = TALOS_RT_OK;
     context->stateUnknown[0] = 0;
     context->stateValue[0] = before;
