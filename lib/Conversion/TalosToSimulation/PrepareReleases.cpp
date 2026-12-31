@@ -579,7 +579,7 @@ void DesignPreparation::markRepeatableCalls() {
         return ref ? semanticSymbols.lookup(ref.getLeafReference().getValue())
                    : nullptr;
       },
-      caseCannotReport);
+      readsRetainedStorage, caseCannotReport);
   sim::forEachDesignOp(module, [&](sim::SimStorageDeclOp storage) {
     if (!mayWrite(storage.getId()))
       sim::mark<sim::metadata::NeverWritten>(storage);

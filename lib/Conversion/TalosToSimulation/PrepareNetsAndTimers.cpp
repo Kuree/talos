@@ -1280,22 +1280,21 @@ void DesignPreparation::materializeNetsAndTimers() {
         error << "MOS delay function may change shared state";
       return abort();
     }
-    if (!unit.mosDelaySource && !mos &&
-        (preparedCaptures.mayRunForeignCode.contains(unit.source) ||
-         preparedCaptures.mayNotRunInNetDelay.contains(unit.source))) {
-      if (Operation *function =
-              preparedCaptures.disallowedNetDelaySubroutines.lookup(
-                  unit.source)) {
-        StringRef name = getDebugName(function);
-        emitError(getSemanticLocation(unit.source))
-            << "function '"
-            << (name.empty() ? getDisplayHierarchyName(function) : name)
-            << "' can't be called in the delay of a net";
+    if (!unit.mosDelaySource && !mos) {
+      auto issue = preparedCaptures.netDelayRestrictions.find(unit.source);
+      if (issue != preparedCaptures.netDelayRestrictions.end()) {
+        auto [source, action] = issue->second;
+        auto error = emitError(getSemanticLocation(unit.source));
+        if (isa<semantic::SVSubroutineSymbolOp>(source)) {
+          StringRef name = getDebugName(source);
+          error << "function '"
+                << (name.empty() ? getDisplayHierarchyName(source) : name)
+                << "' " << action << " in a net delay";
+        } else {
+          error << "net delay " << action;
+        }
         return abort();
       }
-      emitError(getSemanticLocation(unit.source))
-          << "this expression can't be used in the delay of a net";
-      return abort();
     }
     Location location = getSemanticLocation(owner);
     uint64_t scope, netId;

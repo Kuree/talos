@@ -399,7 +399,7 @@ void DesignPreparation::computeCaptureSets() {
   // and none starts with the automatic-local prefix the analysis reserves.
   FailureOr<PreparedCaptures> analyzedCaptures = analyzeCodeUnitCaptures(
       design, preparedUnits, descriptors, semanticSymbols, classSources,
-      classFieldSymbols, dumpCoverage, optimizePartialOutputs,
+      classFieldSymbols, optimizePartialOutputs,
       preserveVPIMethodBindings &&
           !native::has<native::NoVPIApplication>(module));
   if (failed(analyzedCaptures))

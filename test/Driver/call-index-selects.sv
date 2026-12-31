@@ -40,7 +40,7 @@ module top;
     // CHECK-NEXT: {{^}}W20
     // FOUR-NEXT: {{^}}Rx
     // FOUR-NEXT: {{^}}Wf
-    // TWO-NEXT: {{^}}R1
-    // TWO-NEXT: {{^}}We
+    // TWO-NEXT: {{^}}R0
+    // TWO-NEXT: {{^}}Wf
   end
 endmodule

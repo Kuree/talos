@@ -47,6 +47,7 @@ add_mlir_library(TalosAnalysisTestPasses
   TalosCoverage
   TalosIR
   TalosSimulationAnalysis
+  TalosToSimulation
   TalosScheduleTransforms
   TalosSimulationIR
   TalosSimulationToLLVMCoroutine

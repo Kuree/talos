@@ -12,8 +12,8 @@
 //   always_comb z = u[f(1) + 1'bx];
 // In four-state elaboration an X consumed by === still leaves a known index
 // for the longest static prefix of both reads and writes (IEEE 1800-2023
-// 9.2.2.2.1, 11.4.5, 11.5.3). An index whose elaborated value is unknown
-// watches the whole vector.
+// 9.2.2.2.1, 11.4.5, 11.5.3). An invalid constant address selects
+// no bits (11.5.1).
 
 // Write to v[2] leaves v[0] in the wait.
 // CHECK-LABEL: simulation.func private @unit_1(
@@ -27,10 +27,13 @@
 // CHECK: %[[W2:.+]] = simulation.ref.extract %[[W]] from 2 : !simulation.ref<!simulation.packed_array<3 : 0 x i1>> -> !simulation.ref<i1>
 // CHECK-NEXT: simulation.suspend.change %[[W2]]
 
-// Read with unknown elaborated index watches all of u.
+// The call still runs once. No bit of u can change the result.
 // CHECK-LABEL: simulation.func private @unit_3(
-// CHECK-SAME: %[[U:arg[0-9]+]]: !simulation.ref<!simulation.packed_array<3 : 0 x i1>>
-// CHECK: simulation.suspend.change %[[U]]
+// CHECK: simulation.call @unit_0(
+// CHECK-NOT: simulation.call
+// CHECK: %[[ZERO:.*]] = arith.constant {{.*}}false
+// CHECK: simulation.ref.store %[[ZERO]]
+// CHECK-NOT: simulation.suspend.change
 
 !int = !talos.integral<32, true, false, 31 : 0, int>
 !bit = !talos.integral<1, false, false, 0 : 0, bit>

@@ -80,12 +80,13 @@ struct PreparedCaptures {
   // all that they call, without those that other code calls too (IEEE 1800-2023
   // 35.7).
   llvm::DenseSet<mlir::Operation *> exportOnlyCode;
-  // Transitive code-unit summary of units that cannot run during net-delay
-  // evaluation (triggers, overrides, process control, forks, or nonblocking
-  // assignments), and one subroutine responsible when reached through a call.
-  llvm::DenseSet<mlir::Operation *> mayNotRunInNetDelay;
-  llvm::DenseMap<mlir::Operation *, mlir::Operation *>
-      disallowedNetDelaySubroutines;
+  // Preserve the operation and the subroutine that performs it across
+  // calls, including virtual dispatch.
+  struct NetDelayRestriction {
+    mlir::Operation *source;
+    llvm::StringRef action;
+  };
+  llvm::DenseMap<mlir::Operation *, NetDelayRestriction> netDelayRestrictions;
   // Transitive code-unit summary used where reentrant scheduler publication
   // is semantically observable, such as covergroup event-instant evaluation.
   // The value names a shared variable that the unit writes, when known.
@@ -147,8 +148,7 @@ mlir::FailureOr<PreparedCaptures> analyzeCodeUnitCaptures(
     const llvm::StringMap<DescriptorInfo> &descriptors,
     const llvm::StringMap<mlir::Operation *> &semanticSymbols,
     mlir::ArrayRef<ir::SVClassTypeOp> classSources, const ClassFields &fields,
-    const DumpVarsCoverage &dumpCoverage, bool optimizePartialOutputs,
-    bool vpiCanObserve);
+    bool optimizePartialOutputs, bool vpiCanObserve);
 
 } // namespace talos::simlowering
 

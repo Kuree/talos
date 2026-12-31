@@ -488,6 +488,18 @@ bool evaluateExactEventsNowUnlocked(
     return false;
   }
 
+  // A dumped static result or argument can change during an iff test
+  // (19.3, 21.7.1.2). Only a signal watched by a primary could reenter
+  // event evaluation before the outer histories have been committed.
+  if (context->exactEventEvaluationDepth != 0) {
+    if (dependencyKind == TALOS_RT_OBSERVER_DEPENDENCY_SIGNAL &&
+        candidates.empty())
+      return true;
+    context->schedulerStatus = TALOS_RT_INVALID_DESIGN;
+    return false;
+  }
+  context->exactEventEvaluationDepth = 1;
+
   auto evaluateObserver =
       [&](ExactEventRegistration &registration, uint32_t observerIndex,
           std::vector<uint64_t> &value, std::vector<uint64_t> &unknown,
@@ -812,19 +824,11 @@ bool evaluateExactEventsUnlocked(talos_rt_context *context, uint64_t sequence,
     context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
     return false;
   }
-  if (context->exactEventEvaluationDepth != 0) {
-    // Compiler-generated primary and iff observers are required to be
-    // read-only, so they cannot publish recursively. Reject a malformed or
-    // foreign descriptor that violates that contract instead of deferring its
-    // iff evaluation past the IEEE 1800 event instant.
-    context->schedulerStatus = TALOS_RT_INVALID_DESIGN;
-    return false;
-  }
-
   struct EvaluationGuard {
     talos_rt_context *context;
+    uint32_t previousDepth;
     ~EvaluationGuard() {
-      context->exactEventEvaluationDepth = 0;
+      context->exactEventEvaluationDepth = previousDepth;
       auto *feature = context->exactEvents.get();
       if (feature && feature->dispatchDepth)
         --feature->dispatchDepth;
@@ -833,9 +837,8 @@ bool evaluateExactEventsUnlocked(talos_rt_context *context, uint64_t sequence,
           feature->registrations.empty() && feature->snapshots.empty())
         context->exactEvents.reset();
     }
-  } guard{context};
+  } guard{context, context->exactEventEvaluationDepth};
   ++feature->dispatchDepth;
-  context->exactEventEvaluationDepth = 1;
   return evaluateExactEventsNowUnlocked(context, sequence, dependencyKind, kind,
                                         objectID, firstPage, lastPage, stableID,
                                         bitWidth, sample);
@@ -1924,10 +1927,10 @@ publishSignalOccurrenceUnlocked(talos_rt_context *context, uint64_t stableID,
         return false;
   }
 
-  // Exact multi-clock coordination owns a separate lazy subscription index.
-  // Ordinary publication performs only this cold null-pointer gate and keeps
-  // its long-standing subscription representation and matching path intact.
-  if (!evaluateExactEventsUnlocked(
+  // Avoid entering the event evaluator on every ordinary signal change
+  // when the design has no exact-event subscriptions.
+  if (context->exactEvents &&
+      !evaluateExactEventsUnlocked(
           context, sequence, TALOS_RT_OBSERVER_DEPENDENCY_SIGNAL, kind,
           objectID, firstPage, lastPage, stableID, bitWidth, sample))
     return false;

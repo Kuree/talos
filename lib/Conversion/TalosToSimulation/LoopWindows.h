@@ -27,6 +27,9 @@ public:
       llvm::function_ref<bool(::mlir::Operation *)> isInputCallArgument)
       : function(function), isInputCallArgument(isInputCallArgument) {}
 
+  /// Whether the loop is known to execute at least once.
+  bool enters(::mlir::Operation *op);
+
   /// `getWindow` finds the offset and width selected at a given counter tuple.
   std::optional<Coverage>
   get(::mlir::Operation *select,

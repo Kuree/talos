@@ -17,6 +17,10 @@ class SourcePurityAnalysis {
 public:
   using SymbolLookup = std::function<mlir::Operation *(mlir::SymbolRefAttr)>;
   using StaticObserver = std::function<bool(mlir::Operation *)>;
+  /// Use the same selection layout and loop bounds as output arguments.
+  using RetainedQuery = bool (*)(mlir::Operation *,
+                                 llvm::ArrayRef<mlir::Operation *>,
+                                 mlir::Operation *);
   using CaseProof = std::function<bool(ir::SVCaseStatementOp)>;
   using ExternalReadPredicate =
       llvm::function_ref<bool(mlir::Operation *reference,
@@ -35,10 +39,11 @@ public:
     mlir::Operation *objectRead = nullptr;
   };
 
-  explicit SourcePurityAnalysis(SymbolLookup lookup, CaseProof safeCase = {},
+  explicit SourcePurityAnalysis(SymbolLookup lookup, RetainedQuery retained,
+                                CaseProof safeCase = {},
                                 StaticObserver observer = {})
-      : lookup(std::move(lookup)), safeCase(std::move(safeCase)),
-        observer(std::move(observer)) {}
+      : lookup(std::move(lookup)), retained(retained),
+        safeCase(std::move(safeCase)), observer(std::move(observer)) {}
 
   /// Whether a system function computes its result from the values of its
   /// arguments and does nothing else.
@@ -74,6 +79,7 @@ private:
   }
 
   SymbolLookup lookup;
+  RetainedQuery retained;
   CaseProof safeCase;
   StaticObserver observer;
   bool indexedStaticUses = false;

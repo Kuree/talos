@@ -58,12 +58,14 @@ public:
 
   /// `reentries` are the expressions that may call `function` again, after
   /// which its static variables have the values of that other call. `constant`
-  /// tells whether a condition is always true or always false.
+  /// tells whether a condition is always true or always false. `enters`
+  /// proves that the first iteration of a counted loop runs.
   SourceAssignmentAnalysis(
       mlir::Operation *function, llvm::ArrayRef<Variable> variables,
       llvm::ArrayRef<Access> accesses, llvm::ArrayRef<LoopWrite> loopWrites,
       const llvm::DenseSet<mlir::Operation *> &reentries,
-      llvm::function_ref<std::optional<bool>(mlir::Operation *)> constant);
+      llvm::function_ref<std::optional<bool>(mlir::Operation *)> constant,
+      llvm::function_ref<bool(mlir::Operation *)> enters = {});
 
   /// Whether the function can use a value of the variable from before the call.
   bool usesEarlierValue(unsigned variable) const { return earlier[variable]; }

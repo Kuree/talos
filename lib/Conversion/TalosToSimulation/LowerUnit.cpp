@@ -1039,7 +1039,8 @@ FailureOr<Value> UnitLowering::lowerAssocKey(Operation *node,
   auto conversion = dyn_cast<semantic::SVConversionExpressionOp>(node);
   auto implicit = node->getAttrOfType<BoolAttr>("is_implicit");
   if (keyWidth && conversion && implicit && implicit.getValue() &&
-      !node->hasAttr(foldedConstantAttrName)) {
+      !node->hasAttr(foldedConstantAttrName) &&
+      !node->hasAttr(invalidIndexAttrName)) {
     SmallVector<Operation *> children = getChildren(conversion);
     FailureOr<Type> source = children.size() == 1
                                  ? getNormalizedSemanticType(children.front())
@@ -1051,6 +1052,16 @@ FailureOr<Value> UnitLowering::lowerAssocKey(Operation *node,
   FailureOr<Value> key = lowerSelectIndex(written);
   if (failed(key))
     return failure();
+  // Composite keys travel as the two storage planes of an element. The
+  // invalid key has no payload and an all-X plane, even when the element
+  // type was projected to two states (7.8.5).
+  if (!keyWidth && node->hasAttr(invalidIndexAttrName)) {
+    auto layout = sim::getAssocKeyLayout(array);
+    if (layout && layout->kind == sim::AssocKeyKind::Element)
+      return createDefaultValue(
+          builder, location,
+          sim::LogicType::get(node->getContext(), layout->width));
+  }
   auto logic = dyn_cast_or_null<sim::LogicType>(
       sim::getPackedScalarType(key->getType()));
   if (!keyWidth || !logic)

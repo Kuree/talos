@@ -21,6 +21,14 @@ class Pass;
 
 namespace talos {
 
+namespace simlowering {
+/// Whether any of the static variables, including the implicit result, can
+/// supply bits from a previous invocation (13.4.1, 13.4.2).
+bool readsRetainedStorage(mlir::Operation *function,
+                          llvm::ArrayRef<mlir::Operation *> variables,
+                          mlir::Operation *result);
+} // namespace simlowering
+
 /// Canonical C ABI categories supported by the DPI import boundary.
 /// Keep these values in sync with dpi::ABIKind; they are serialized into
 /// bytecode signature metadata and are therefore part of the internal ABI.

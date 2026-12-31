@@ -57,6 +57,19 @@ namespace talos::simlowering {
 
 namespace {
 
+// Unlike other simple ranges, both bounds of a queue slice are ordinary
+// expressions (7.10.1).
+static bool isQueueSlice(Operation *range) {
+  auto select = dyn_cast<semantic::SVRangeSelectExpressionOp>(range);
+  if (!select ||
+      select.getSelectionKind() != semantic::SVRangeSelectionKind::Simple)
+    return false;
+  Operation *base = getFirstChild(range);
+  auto type =
+      base ? base->getAttrOfType<TypeAttr>("semantic_type") : TypeAttr{};
+  return type && isa<semantic::QueueType>(type.getValue());
+}
+
 /// Whether the grammar makes this expression operand a constant_expression
 /// that lowering reads as a constant: a simple part-select bound or indexed
 /// part-select width (IEEE 1800-2023 11.5.1), a replication count (11.4.12.1),
@@ -66,7 +79,7 @@ static bool isConstantOperand(Operation *operand) {
   Operation *parent = operand->getParentOp();
   if (auto select = dyn_cast<semantic::SVRangeSelectExpressionOp>(parent)) {
     if (select.getSelectionKind() == semantic::SVRangeSelectionKind::Simple)
-      return getFirstChild(parent) != operand;
+      return !isQueueSlice(parent) && getFirstChild(parent) != operand;
     SmallVector<Operation *> children = getChildren(parent);
     return children.size() == 3 && children[2] == operand;
   }
@@ -96,6 +109,11 @@ static bool isEvaluatedAtRunTime(Operation *expression) {
   bool isTarget = false;
   for (Operation *op = expression, *parent = op->getParentOp(); parent;
        op = parent, parent = parent->getParentOp()) {
+    // Each evaluation of a propagation delay runs the actions in its
+    // indices, including on primitives (10.3.3, 28.16).
+    if (isa<semantic::SVDelayControlOp, semantic::SVDelay3ControlOp>(parent) &&
+        getRuntimePropagationDelay(parent->getParentOp()) == parent)
+      return true;
     if (isa<semantic::SVContinuousAssignSymbolOp,
             semantic::SVProceduralAssignStatementOp>(parent))
       return !isTarget;
@@ -128,8 +146,33 @@ static bool isEvaluatedAtRunTime(Operation *expression) {
   return false;
 }
 
-static bool hasUnknownBits(StringRef spelling) {
-  return spelling.find_first_of("xXzZ?") != StringRef::npos;
+// An implicit conversion to the key type can narrow the key or convert it
+// to two states. Test the subscript as written (7.4.5, 7.8.4, 11.5.1).
+static bool hasUnknownBits(Operation *value) {
+  if (value->hasAttr("unknown_elements"))
+    return true;
+  auto spelling = getElaboratedConstantSpelling(value);
+  if (auto pattern = value->getAttrOfType<StringAttr>("two_state_pattern"))
+    spelling = pattern.getValue();
+  if (!spelling || spelling->find_first_of("xXzZ?") == StringRef::npos)
+    return false;
+  auto type = value->getAttrOfType<TypeAttr>("semantic_type");
+  return type && getSemanticPackedWidth(type.getValue()).has_value();
+}
+
+static bool isIndexOperand(Operation *op) {
+  Operation *parent = op->getParentOp();
+  if (getSelectIndex(parent) == op ||
+      (isQueueSlice(parent) && op->getPrevNode()))
+    return true;
+  auto call = dyn_cast<semantic::SVCallExpressionOp>(parent);
+  if (!call || !call.getIsSystemCall() ||
+      (call.getCalleeName() != "exists" && call.getCalleeName() != "delete"))
+    return false;
+  auto *receiver = op->getPrevNode();
+  auto type = receiver ? receiver->getAttrOfType<TypeAttr>("semantic_type")
+                       : TypeAttr{};
+  return type && isa<semantic::AssocArrayType>(type.getValue());
 }
 
 // IEEE 1800-2023 8.19: an instance constant may be assigned only once, in its
@@ -806,6 +849,7 @@ void SemanticInventory::run() {
   // Expressions whose fold is withdrawn only because they contain a user
   // function call. Their frontend value is still the elaboration value.
   llvm::SmallPtrSet<Operation *, 16> callFoldExpressions;
+  llvm::SmallPtrSet<Operation *, 8> unknownOperands;
   auto isSemanticExpression = [](Operation *operation) {
     return operation && operation->getName().getStringRef().starts_with(
                             "talos.sv.expression.");
@@ -818,7 +862,8 @@ void SemanticInventory::run() {
       preserveVPIMethodBindings && !native::has<native::NoVPIApplication>(module);
   std::optional<DumpVarsCoverage> dumps;
   analysis::SourcePurityAnalysis repeated(
-      lookupSymbol, caseCannotReport, [&](Operation *variable) {
+      lookupSymbol, readsRetainedStorage, caseCannotReport,
+      [&](Operation *variable) {
         if (vpiCanObserve)
           return true;
         if (!dumps) {
@@ -892,26 +937,45 @@ void SemanticInventory::run() {
     if (call && call->hasAttr(arrayQueryDimensionsAttrName))
       staleFold = true;
 
-    // A constant call gives the static prefix its elaborated address
+    // Propagate invalidity through the chain of implicit casts before the
+    // walk discards any intermediate call folds. An explicit cast is part
+    // of the expression and starts a new value.
+    auto *parent = operation->getParentOp();
+    bool unknown = unknownOperands.erase(operation);
+    if (isa_and_nonnull<semantic::SVConversionExpressionOp>(parent)) {
+      auto implicit = parent->getAttrOfType<BoolAttr>("is_implicit");
+      if (implicit && implicit.getValue() &&
+          (unknown || hasUnknownBits(operation)))
+        unknownOperands.insert(parent);
+    }
+
+    // A constant index gives the static prefix its elaborated address
     // (11.5.3). Its effects still belong to the enclosing expression.
-    if (!staleFold && callFold &&
-        getSelectIndex(operation->getParentOp()) == operation) {
+    if (!staleFold && isSemanticExpression(operation) &&
+        isIndexOperand(operation)) {
+      unknown |= hasUnknownBits(operation);
       auto folded =
           operation->getAttrOfType<StringAttr>(foldedConstantAttrName);
       if (!folded && twoState)
         folded =
             operation->getAttrOfType<StringAttr>(elaboratedConstantAttrName);
-      if (folded && !hasUnknownBits(folded.getValue()) &&
+      if ((unknown || folded) &&
           repeated.isConstantIndexExpression(operation)) {
-        operation->setAttr(foldedConstantAttrName, folded);
-        if (isEvaluatedAtRunTime(operation) &&
+        if (unknown) {
+          operation->setAttr(invalidIndexAttrName, UnitAttr::get(context));
+          operation->removeAttr(elaboratedConstantAttrName);
+          operation->removeAttr(foldedConstantAttrName);
+        } else {
+          operation->setAttr(foldedConstantAttrName, folded);
+        }
+        if (callFold && isEvaluatedAtRunTime(operation) &&
             !repeated.isPureExpression(operation)) {
           operation->setAttr(observableIndexCallAttrName,
                              UnitAttr::get(context));
-          callFoldExpressions.insert(operation->getParentOp());
+          callFoldExpressions.insert(parent);
         }
         callFold = false;
-      } else {
+      } else if (callFold) {
         operation->removeAttr(elaboratedConstantAttrName);
       }
     }

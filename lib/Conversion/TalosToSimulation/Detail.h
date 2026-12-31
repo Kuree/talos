@@ -70,6 +70,8 @@ inline constexpr ::mlir::StringLiteral foldedConstantAttrName =
 /// The two-state importer writes it, so the spelling is fixed there as well.
 inline constexpr ::mlir::StringLiteral elaboratedConstantAttrName =
     "elaborated_constant";
+/// A constant subscript with X or Z before implicit key conversion (7.8.4).
+inline constexpr ::mlir::StringLiteral invalidIndexAttrName = "invalid_index";
 /// Mark on a constant select index whose call can be observed at run time.
 /// Lowering uses its folded constant for the selected bit or element and still
 /// evaluates the index expression in place for its effects and sensitivity

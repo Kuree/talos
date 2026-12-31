@@ -621,6 +621,8 @@ bool storageDecidesTruth(Operation *expression) {
 }
 
 std::optional<StringRef> getConstantSpelling(Operation *operation) {
+  if (operation->hasAttr(invalidIndexAttrName))
+    return "1'bx";
   if (auto literal = dyn_cast<semantic::SVIntegerLiteralOp>(operation))
     return literal.getConstantValue();
   if (auto literal = dyn_cast<semantic::SVRealLiteralOp>(operation))

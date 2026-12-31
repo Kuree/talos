@@ -1,6 +1,7 @@
 //===- LoopWindows.cpp - Selects in loops with constant bounds ------------===//
 
 #include "LoopWindows.h"
+#include "talos/Dialect/ForeachLoopMetadata.h"
 
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/Support/CheckedArithmetic.h"
@@ -187,6 +188,26 @@ LoopWindows::analyze(semantic::SVForLoopStatementOp loop) {
   if (!exit || !fits(args[0], *exit))
     return std::nullopt;
   return Loop{variable, *start, last, *step, uint64_t(steps)};
+}
+
+bool LoopWindows::enters(Operation *op) {
+  // A fixed array has at least one element in each dimension (12.7.3).
+  if (auto loop = dyn_cast<semantic::SVForeachLoopStatementOp>(op))
+    return !foreach_metadata::hasRuntimeDimension(loop.getLoopDimensions());
+  if (isa<semantic::SVRepeatLoopStatementOp>(op)) {
+    auto children = getChildren(op);
+    if (children.size() != 2)
+      return false;
+    auto count = constant(children.front());
+    return count && *count > 0;
+  }
+  if (auto loop = dyn_cast<semantic::SVForLoopStatementOp>(op)) {
+    auto [entry, inserted] = loops.try_emplace(loop);
+    if (inserted)
+      entry->second = analyze(loop);
+    return entry->second.has_value();
+  }
+  return false;
 }
 
 namespace {

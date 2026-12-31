@@ -1,9 +1,9 @@
 // RUN: talos --two-state -O3 %s -o %t
 // RUN: %t | FileCheck %s
 
-// IEEE 1800-2023 11.5.1, 14.15. The comparison selects 1 in two-state
-// execution. P gains a constant spelling when the code is cloned. The
-// last select stays invariant and the observer keeps its binding for Q.
+// IEEE 1800-2023 11.2.1, 14.15. The comparison selects 0 at elaboration.
+// The event captures row = 0 at time 6 and retains Q = 1. The first
+// clocking sample with data[0][0][1] high is at time 15.
 module top #(parameter logic [1:0] P = 2'b0x) ();
   localparam int Q = 1;
   bit clk, row;
@@ -24,5 +24,5 @@ module top #(parameter logic [1:0] P = 2'b0x) ();
     #6 $display("seen=%0d", seen);
     $finish;
   end
-  // CHECK: seen=25
+  // CHECK: seen=15
 endmodule

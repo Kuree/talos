@@ -126,10 +126,11 @@ public:
       const BitVector &padding, const DenseMap<Operation *, Effects> &effects,
       const DenseMap<Operation *, SmallVector<LoopFacts, 1>> &loops,
       const DenseSet<Operation *> &reentering,
-      llvm::function_ref<std::optional<bool>(Operation *)> constant)
+      llvm::function_ref<std::optional<bool>(Operation *)> constant,
+      llvm::function_ref<bool(Operation *)> enters)
       : DataFlowAnalysis(solver), function(function), entry(entry),
         padding(padding), effects(effects), loops(loops),
-        reentering(reentering), constant(constant) {
+        reentering(reentering), constant(constant), enters(enters) {
     registerAnchorKind<PlaceAnchor>();
   }
 
@@ -376,6 +377,7 @@ private:
     Operation *condition = nullptr;
     ArrayRef<Operation *> steps;
     bool testsFirst = true;
+    bool runs = enters && enters(op);
     if (auto loop = dyn_cast<ir::SVForLoopStatementOp>(op)) {
       size_t initializers = loop.getInitializerCount();
       size_t stepCount = loop.getStepCount();
@@ -406,10 +408,16 @@ private:
         std::optional<BitVector> head = read(op, op, Place::Head);
         if (!head)
           return true;
-        leave(*head);
+        // The zero-trip edge is distinct from a normal exit after the
+        // body. A break reaches the exit directly (12.7.2, 12.7.3).
+        if (!runs)
+          leave(*head);
         iterate(*head);
-        if (auto next = readNext())
+        if (auto next = readNext()) {
+          if (runs)
+            leave(*next);
           flow(op, Place::Head, *next);
+        }
         return true;
       }
     }
@@ -425,12 +433,18 @@ private:
       return value.value_or(true);
     };
     std::optional<BitVector> head = read(op, op, Place::Head);
-    if (head && (!testsFirst || test(*head)))
+    if (head && runs && condition) {
+      // The first test must succeed. Later tests can exit with the facts
+      // from the completed iteration, before the join with the entry.
+      evaluate(condition, *head);
       iterate(*head);
+    } else if (head && (!testsFirst || test(*head))) {
+      iterate(*head);
+    }
     if (auto next = readNext()) {
       for (Operation *step : steps)
         evaluate(step, *next);
-      if (testsFirst || test(*next))
+      if ((testsFirst && !runs) || test(*next))
         flow(op, Place::Head, *next);
     }
     return true;
@@ -443,6 +457,7 @@ private:
   const DenseMap<Operation *, SmallVector<LoopFacts, 1>> &loops;
   const DenseSet<Operation *> &reentering;
   llvm::function_ref<std::optional<bool>(Operation *)> constant;
+  llvm::function_ref<bool(Operation *)> enters;
 };
 
 } // namespace
@@ -451,7 +466,8 @@ SourceAssignmentAnalysis::SourceAssignmentAnalysis(
     Operation *function, ArrayRef<Variable> variables,
     ArrayRef<Access> accesses, ArrayRef<LoopWrite> loopWrites,
     const DenseSet<Operation *> &reentries,
-    llvm::function_ref<std::optional<bool>(Operation *)> constant)
+    llvm::function_ref<std::optional<bool>(Operation *)> constant,
+    llvm::function_ref<bool(Operation *)> enters)
     : earlier(variables.size()) {
   // The bounds of the accesses divide each variable into segments, which are
   // assigned and read only as a whole.
@@ -558,7 +574,7 @@ SourceAssignmentAnalysis::SourceAssignmentAnalysis(
 
   DataFlowSolver solver;
   solver.load<AssignmentDataflow>(function, entry, padding, effects, loops,
-                                  reentering, constant);
+                                  reentering, constant, enters);
   if (failed(solver.initializeAndRun(function))) {
     earlier.set();
     return;
@@ -590,11 +606,16 @@ SourceAssignmentAnalysis::SourceAssignmentAnalysis(
       earlier.set(access.variable);
       continue;
     }
-    // An expression that no path evaluates takes the facts of the statement.
+    // An expression without its own facts takes those of its statement.
+    // If the statement itself is unreachable, there is no read on this path.
     std::optional<bool> assigned;
-    for (; !assigned && op; op = op == function ? nullptr : op->getParentOp())
+    while (op) {
       assigned = isAssigned(op, Place::Before, from, to);
-    if (!assigned.value_or(false))
+      if (assigned || isStatement(op) || op == function)
+        break;
+      op = op->getParentOp();
+    }
+    if (!assigned.value_or(op && isStatement(op)))
       earlier.set(access.variable);
   }
 }

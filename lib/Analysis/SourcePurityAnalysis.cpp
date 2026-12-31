@@ -10,7 +10,6 @@
 
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/SymbolTable.h"
-#include "talos/Analysis/SourceAssignmentAnalysis.h"
 #include "talos/Dialect/Simulation/SimulationDialect.h"
 
 #include "llvm/ADT/STLExtras.h"
@@ -202,9 +201,7 @@ bool SourcePurityAnalysis::isPureSystemFunction(StringRef name) {
 // before asking which variables are assigned on every path.
 bool SourcePurityAnalysis::keepsState(ir::SVSubroutineSymbolOp function,
                                       bool checkExternalObservation) {
-  using Analysis = SourceAssignmentAnalysis;
-  SmallVector<Analysis::Variable> variables;
-  llvm::DenseMap<Operation *, unsigned> numbers;
+  SmallVector<Operation *> variables;
   Operation *result = resolve(function.getReturnVariableSymbolAttr());
   bool isStatic =
       function.getDefaultLifetime() == ir::SVVariableLifetime::Static;
@@ -215,8 +212,7 @@ bool SourcePurityAnalysis::keepsState(ir::SVSubroutineSymbolOp function,
       if (variable.getLifetime() != ir::SVVariableLifetime::Static &&
           !(isStatic && variable == result))
         return;
-      numbers.try_emplace(variable, variables.size());
-      variables.emplace_back().neededAtReturn = variable == result;
+      variables.push_back(variable);
     } else {
       auto formal = dyn_cast<ir::SVFormalArgumentSymbolOp>(op);
       // Only input arguments can pass inspect(). The call assigns them.
@@ -267,42 +263,7 @@ bool SourcePurityAnalysis::keepsState(ir::SVSubroutineSymbolOp function,
             .wasInterrupted())
       return true;
   }
-  if (variables.empty())
-    return false;
-
-  SmallVector<Analysis::Access> accesses;
-  function.walk([&](Operation *op) {
-    if (isa<ir::SVReturnStatementOp>(op)) {
-      auto found = numbers.find(result);
-      auto children = getChildren(op);
-      if (found != numbers.end() && !children.empty())
-        accesses.push_back({children.front(), found->second, true});
-      return;
-    }
-    auto ref = getReferencedSymbol(op);
-    if (!ref)
-      return;
-    auto found = numbers.find(resolve(ref));
-    if (found == numbers.end())
-      return;
-    if (auto initOwner = op->getParentOfType<ir::SVVariableSymbolOp>()) {
-      // A static initializer runs only once. Conservatively require any
-      // static value used by an automatic initializer at entry (13.4.2).
-      if (initOwner.getLifetime() != ir::SVVariableLifetime::Static)
-        accesses.push_back({function, found->second});
-      return;
-    }
-    auto assignment = dyn_cast<ir::SVAssignmentExpressionOp>(op->getParentOp());
-    if (assignment && !assignment.getOperatorKind() &&
-        getChildren(assignment).front() == op)
-      accesses.push_back({assignment, found->second, true});
-    else
-      accesses.push_back({op, found->second});
-  });
-  Analysis assigned(function, variables, accesses, {}, {},
-                    [](Operation *) -> std::optional<bool> { return {}; });
-  return llvm::any_of(llvm::seq<unsigned>(0, variables.size()),
-                      [&](unsigned i) { return assigned.usesEarlierValue(i); });
+  return !variables.empty() && retained(function, variables, result);
 }
 
 SourcePurityAnalysis::DirectSummary

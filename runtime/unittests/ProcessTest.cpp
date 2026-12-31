@@ -28865,8 +28865,14 @@ TEST(RuntimeInternals, CovergroupClockEventRejectsFalseSamplerSentinel) {
   const uint8_t oldValue = 0;
   const uint8_t newValue = 1;
   context->exactEventEvaluationDepth = 1;
+  // The predicate stores an unrelated static result in the same signal page.
   talos_rt_v1_scheduler_signal_transition(context, 3, 1, &oldValue, nullptr,
                                           &newValue, nullptr);
+  EXPECT_EQ(context->schedulerStatus, TALOS_RT_OK);
+  EXPECT_EQ(context->exactEventEvaluationDepth, 1u);
+  EXPECT_TRUE(covergroupClockEventSamples.empty());
+  talos_rt_v1_scheduler_signal_transition(context, 0, 1, &newValue, nullptr,
+                                          &oldValue, nullptr);
   EXPECT_EQ(context->schedulerStatus, TALOS_RT_INVALID_DESIGN);
   context->exactEventEvaluationDepth = 0;
   context->schedulerStatus = TALOS_RT_OK;

@@ -4974,12 +4974,19 @@ FailureOr<Value> UnitLowering::lowerSelectIndex(Operation *index,
   }
   if (fixedView)
     return Value{};
+  // Keep the unknown plane until the address is checked, including when
+  // --two-state has projected the data and the key type to integers.
+  if (index->hasAttr(invalidIndexAttrName))
+    return createDefaultValue(builder, getSemanticLocation(index),
+                              sim::LogicType::get(index->getContext(), 1));
   Operation *parent = index->getParentOp();
   if (isa<semantic::SVRangeSelectExpressionOp>(parent) &&
       index->getPrevNode() && getSelectIndex(parent) != index)
     if (auto spelling = getElaboratedConstantSpelling(index))
       return lowerLiteral(index, spelling);
-  if (index->hasAttr(foldedConstantAttrName) && getSelectIndex(parent) == index)
+  if (index->hasAttr(foldedConstantAttrName) &&
+      (getSelectIndex(parent) == index ||
+       isa<semantic::SVCallExpressionOp>(parent)))
     return lowerLiteral(index);
   return lowerExpression(index);
 }
@@ -5341,13 +5348,14 @@ FailureOr<Value> UnitLowering::lowerScalarNet(Operation *op, Value value) {
     if (!read)
       return Value{};
     view = read.getNet();
-  } else {
-    if (!isa<sim::NetType>(view.getType()))
-      return Value{};
-    recordSensitivity(view);
+  } else if (!isa<sim::NetType>(view.getType())) {
+    return Value{};
   }
   Location location = getSemanticLocation(op);
   Value valid;
+  // $countdrivers watches the longest static prefix of the net (D.2,
+  // 9.2.2.2.1, 11.5.3). A dynamic suffix also reads its own indices.
+  Value prefix = view;
   for (Operation *select : llvm::reverse(chain)) {
     bool fixed = isFixedSelect(select);
     if (fixed && !value)
@@ -5379,6 +5387,14 @@ FailureOr<Value> UnitLowering::lowerScalarNet(Operation *op, Value value) {
              failure();
     }
     view = *selected;
+    if (!valid)
+      prefix = view;
+  }
+  if (!value) {
+    if (prefix == *whole)
+      recordSensitivity(prefix);
+    else
+      recordNetViewSensitivity(prefix, *whole);
   }
   if (!valid)
     return view;
@@ -5630,7 +5646,7 @@ UnitLowering::lowerMember(semantic::SVMemberAccessExpressionOp op,
           });
     }
   }
-  if (getConstantSpelling(op)) {
+  if (getConstantSpelling(op) && !op->hasAttr(observableIndexCallAttrName)) {
     if (lvalue) {
       emitError(location) << "constant member access is not an lvalue";
       return failure();
@@ -7025,9 +7041,6 @@ UnitLowering::lowerPackedSelectionAddress(Operation *op, Type sourceValueType,
                                       : getConstantSpelling(index);
   };
   if (auto spelling = indexSpelling(children[1])) {
-    if (!constantOnly &&
-        failed(lowerSelectIndex(children[1], /*fixedView=*/true)))
-      return failure();
     auto first = parseConstantIndex(children[1], *spelling, location);
     if (failed(first))
       return failure();
@@ -7046,6 +7059,11 @@ UnitLowering::lowerPackedSelectionAddress(Operation *op, Type sourceValueType,
       else
         *index = getLowerBound(*index, **second, descending);
     }
+    // An unknown base goes through lowerSelectIndex below. Execute the
+    // action here only when this path consumes the address.
+    if (!constantOnly && (index || clipWrite) &&
+        failed(lowerSelectIndex(children[1], /*fixedView=*/true)))
+      return failure();
     std::optional<APInt> knownLow;
     if (index)
       knownLow = getPackedSelectionLow(*index, selectionKind, sourceRight,
@@ -7330,7 +7348,7 @@ UnitLowering::lowerQueueSliceAddress(semantic::SVRangeSelectExpressionOp range,
                                                    builder.getBoolAttr(true))};
     Value previousPlaceholder = unboundedPlaceholder;
     unboundedPlaceholder = last;
-    FailureOr<Value> value = lowerExpression(bound);
+    FailureOr<Value> value = lowerSelectIndex(bound);
     unboundedPlaceholder = previousPlaceholder;
     if (failed(value))
       return failure();

@@ -155,7 +155,7 @@ HighZMasks::HighZMasks(semantic::SVRootSymbolOp semanticRoot,
           [&symbols](SymbolRefAttr ref) {
             return symbols.lookup(ref.getLeafReference().getValue());
           },
-          caseCannotReport),
+          readsRetainedStorage, caseCannotReport),
       builder(semanticRoot.getContext()) {
   twoStates =
       native::has<native::TwoState>(semanticRoot->getParentOfType<ModuleOp>());

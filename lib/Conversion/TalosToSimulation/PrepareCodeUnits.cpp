@@ -961,10 +961,14 @@ void DesignPreparation::materializeCodeUnits() {
                 subroutine.getReturnVariableSymbol())
           returnVar = semanticSymbols.lookup(returnSymbol->getLeafReference());
         auto storage = descriptors.find(*returnPath);
-        if (dpiImport || preparedCaptures.returnsValue.contains(unit.source))
+        // A dump needs the actual store but never reads the result in
+        // the caller. Bind its storage here just like a dumped formal
+        // (13.4.1, 21.7.1.2).
+        bool dumped = returnVar && dumpCoverage.covers(returnVar);
+        if (dpiImport ||
+            (!dumped && preparedCaptures.returnsValue.contains(unit.source)))
           markUnstored(*returnPath);
-        else if ((preserveVPIMethodBindings ||
-                  (returnVar && dumpCoverage.covers(returnVar))) &&
+        else if ((preserveVPIMethodBindings || dumped) &&
                  storage != descriptors.end() &&
                  isContextResolvableStorage(storage->second))
           bindings.push_back(sim::DescriptorBindingAttr::get(

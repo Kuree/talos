@@ -103,8 +103,13 @@ module top;
     if ((dividend >>> divisor) !== -64'sd1 || (dividend >> divisor) !== 0)
       $fatal(1, "oversized shift");
     mem[0] = a;
-    if (mem[1'bx] !== a || a[1'bx] !== 1)
-      $fatal(1, "projected selection index");
+    // The elaborated address remains invalid (7.4.5, 11.5.1). Data
+    // stored in a variable still undergoes two-state projection.
+    if (mem[1'bx] !== 0 || a[1'bx] !== 0)
+      $fatal(1, "invalid constant index");
+    index = 1'bx;
+    if (mem[index] !== a || a[index] !== 1)
+      $fatal(1, "projected variable index");
     index = 9;
     if (mem[index] !== 0 || a[index] !== 0)
       $fatal(1, "out-of-range read");

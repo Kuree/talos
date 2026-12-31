@@ -2,6 +2,8 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Pass/Pass.h"
 #include "talos/Analysis/SourcePurityAnalysis.h"
+#include "talos/Conversion/TalosToSimulation.h"
+#include "talos/Dialect/Simulation/SimulationDialect.h"
 #include "talos/Dialect/Talos/TalosOps.h"
 #include "llvm/ADT/StringMap.h"
 
@@ -21,6 +23,10 @@ public:
     return "print purity and external reads of talos.sv subroutines";
   }
 
+  void getDependentDialects(DialectRegistry &registry) const override {
+    registry.insert<talos::sim::TalosSimulationDialect>();
+  }
+
   void runOnOperation() final {
     namespace ir = talos::ir;
     llvm::StringMap<Operation *> symbols;
@@ -31,7 +37,8 @@ public:
         [&](SymbolRefAttr ref) -> Operation * {
           return ref ? symbols.lookup(ref.getLeafReference().getValue())
                      : nullptr;
-        });
+        },
+        talos::simlowering::readsRetainedStorage);
     getOperation().walk([&](ir::SVSubroutineSymbolOp function) {
       const auto &summary = analysis.analyzeFunction(function);
       llvm::errs() << function.getName().value_or("") << ": ";
