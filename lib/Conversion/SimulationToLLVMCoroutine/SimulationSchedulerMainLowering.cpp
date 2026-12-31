@@ -777,6 +777,24 @@ makeSchedulerMain(ModuleOp module, const NativeStateLayout &stateLayout,
         getNativeRuntimeCallee(context, NativeRuntimeEntry::SchedulerFail),
         ValueRange{runtimeContext, status});
   }
+  if (!sampledManagedDemand.properties.empty()) {
+    auto registration = NativeRuntimeEntry::SampledPropertyRegister;
+    declareNativeRuntime(module, registration);
+    for (const auto &field : sampledManagedDemand.properties) {
+      Value classID = llvmConstant(builder, location, i64, field.classID);
+      Value offset = llvmConstant(builder, location, i64, field.offset);
+      Value size = llvmConstant(builder, location, i64, field.size);
+      Value status = LLVM::CallOp::create(
+                         builder, location, TypeRange{i32},
+                         getNativeRuntimeCallee(context, registration),
+                         ValueRange{runtimeContext, classID, offset, size})
+                         .getResult();
+      LLVM::CallOp::create(
+          builder, location, TypeRange{},
+          getNativeRuntimeCallee(context, NativeRuntimeEntry::SchedulerFail),
+          ValueRange{runtimeContext, status});
+    }
+  }
   // Element defaults must precede the first container of their type, which
   // the root initializer may already create.
   if (ArrayAttr defaults = native::get<native::ElementDefaults>(module))

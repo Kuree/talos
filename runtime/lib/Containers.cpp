@@ -9586,7 +9586,7 @@ talos_rt_v1_assoc_set_default(talos_rt_gc_lane_v1 *lane,
   struct Publish {
     talos_rt_object_v1 *storage;
   } publish{storage};
-  return talos_rt_managed_object_access(
+  status = talos_rt_managed_object_access(
       array, TALOS_RT_MANAGED_CONTAINER,
       [](void *opaque, uint8_t *object, uint64_t extent) {
         if (extent != sizeof(ContainerHeader))
@@ -9600,6 +9600,7 @@ talos_rt_v1_assoc_set_default(talos_rt_gc_lane_v1 *lane,
         return TALOS_RT_OK;
       },
       &publish);
+  return finishContainerMutation(array, status);
 }
 
 extern "C" talos_rt_status talos_rt_v1_assoc_set_default_checked(

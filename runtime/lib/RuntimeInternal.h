@@ -4823,23 +4823,31 @@ struct talos_rt_context {
   uint64_t lastManagedWatchIdentity = 0;
   uint64_t lastManagedWatchKey = 0;
   uint64_t lastManagedWatchToken = 0;
-  // An object whose properties a sampled value function reads (IEEE 1800-2023
-  // 16.5.1). `before` holds its properties as they were before the first write
-  // in the time step `changedAt`, and `current` a copy of its present bytes,
-  // from which the next time step that writes fills `before`.
-  struct SampledObject {
-    talos_rt_object_v1 *before = nullptr;
-    std::vector<uint8_t> current;
-    // A container can change without a field write. Keep its value at
-    // Preponed, in the corresponding slot of the traced object `before`.
-    std::vector<SampledContainerSlot> containerSlots;
-    uint64_t changedAt = UINT64_MAX;
-    // The time step that started to keep the values. The object is new there,
-    // so that a read in it takes the present value.
-    uint64_t keptSince = 0;
+  // Physical byte ranges, including unknown planes, selected by the design
+  // for each concrete class (16.5.1). No instance list is needed.
+  struct SampledClass {
+    std::vector<talos_rt_byte_range_v1> fields;
+    std::vector<uint64_t> containers;
   };
-  // By object identity. The entry goes away with its object.
+  std::unordered_map<const talos_rt_class_descriptor_v1 *, SampledClass>
+      sampledClasses;
+  struct SampledPropertySlot : SampledContainerSlot {
+    bool dirty = false;
+  };
+  struct SampledObject {
+    talos_rt_object_v1 *owner = nullptr;
+    talos_rt_object_v1 *before = nullptr;
+    // A write need not have a GC lane. Hold the first saved image here
+    // until a read materializes the managed object. Both are traced.
+    std::vector<uint8_t> saved;
+    std::vector<SampledPropertySlot> containerSlots;
+  };
   std::unordered_map<uint64_t, SampledObject> sampledObjects;
+  // Weak associations, by non-reused identity. The second component is
+  // the index in the owner's containerSlots.
+  using SampledSlotKey = std::pair<uint64_t, size_t>;
+  std::unordered_multimap<uint64_t, SampledSlotKey> sampledContainerOwners;
+  std::vector<SampledSlotKey> dirtySampledContainers;
   // Direct change waits index managed-watch tokens separately from packed
   // signal ranges. This keeps mutation wakeup O(number of interested waiters)
   // without inventing a colliding stable-signal handle namespace.
@@ -5514,6 +5522,10 @@ inline void talos_rt_set_design_task_filter_unlocked(talos_rt_context *context,
 void talos_rt_sync_native_state_range_unlocked(talos_rt_context *context,
                                                uint64_t begin, uint64_t width);
 
+void talos_rt_sampled_container_watch(talos_rt_context *context,
+                                      talos_rt_context::SampledSlotKey key,
+                                      uint64_t oldIdentity,
+                                      talos_rt_object_v1 *live);
 talos_rt_status
 talos_rt_capture_preponed_unlocked(talos_rt_context *context,
                                    talos_rt_sampled_plane_copy copy = nullptr);

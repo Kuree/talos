@@ -89,7 +89,7 @@ module {
 
     // With an external receiver all six loads need a time-zero default.
     // CHECK-LABEL: simulation.func private @get.$sampled(
-    // CHECK: simulation.time.now
+    // CHECK-NOT: simulation.time.now
     // CHECK: cf.cond_br
     // CHECK: simulation.aggregate.default : !simulation.packed_array
     // CHECK: simulation.managed.load

@@ -945,13 +945,18 @@ mlir::LogicalResult makeProcessDescriptor(
     const SimulationProcessFrameAnalysis &analysis,
     bool unmanagedNative = false, bool usesCoroutine = true,
     bool tableProcess = false, bool bytecodeFallbackOnly = false);
-mlir::LogicalResult prepareManagedLowering(mlir::ModuleOp module,
-                                           const llvm::DataLayout &dataLayout);
 struct SampledManagedRootDemand {
+  struct Property {
+    uint64_t classID, offset, size;
+  };
+  llvm::SmallVector<Property> properties;
   bool hasSampledReadOps = false;
   llvm::DenseMap<uint64_t, uint32_t> byStorageOffset;
   uint32_t unknownMask = 0;
 };
+mlir::LogicalResult prepareManagedLowering(mlir::ModuleOp module,
+                                           const llvm::DataLayout &dataLayout,
+                                           SampledManagedRootDemand &demand);
 mlir::LogicalResult
 makeSchedulerMain(mlir::ModuleOp module, const NativeStateLayout &stateLayout,
                   bool useAOT, bool directEval, bool hasObserver,

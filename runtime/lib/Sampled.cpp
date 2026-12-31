@@ -307,60 +307,101 @@ talos_rt_managed_word_v1 talos_rt_sampled_string_root(
 // Value-semantics containers in static storage and in class properties
 // share the same epoch check and recursive copy (16.5.1).
 static talos_rt_status
+captureContainer(talos_rt_context *context, talos_rt_managed_word_v1 word,
+                 talos_rt_context::SampledContainerSlot &slot,
+                 std::optional<ManagedExecutionScope> &managedExecution) {
+  auto candidate = talos_rt_v1_gc_candidate_root(
+      context, word, TALOS_RT_MANAGED_ROOT_KIND_CONTAINER);
+  auto *live = talos_rt_object_from_managed_word(candidate);
+  uint64_t epoch = 0;
+  bool hasNested = false, isEmpty = false;
+  if (!candidate ||
+      !talos_rt_container_snapshot_info(live, epoch, hasNested, isEmpty)) {
+    slot.liveIdentity = 0;
+    slot.liveEpoch = 0;
+    slot.snapshotObject = nullptr;
+    return TALOS_RT_OK;
+  }
+  uint64_t identity = talos_rt_managed_object_identity(live);
+  if (identity && slot.snapshotObject && slot.liveIdentity == identity &&
+      slot.liveEpoch == epoch && (!hasNested || isEmpty))
+    return TALOS_RT_OK;
+  if (!managedExecution) {
+    managedExecution.emplace(context);
+    if (managedExecution->getStatus() != TALOS_RT_OK)
+      return managedExecution->getStatus();
+  }
+  talos_rt_object_v1 *cloned = nullptr;
+  auto status =
+      talos_rt_v1_container_clone(managedExecution->getLane(), live, &cloned);
+  if (status != TALOS_RT_OK)
+    return status;
+  slot.liveIdentity = identity;
+  slot.liveEpoch = epoch;
+  slot.snapshotObject = cloned;
+  return TALOS_RT_OK;
+}
+
+static talos_rt_status
 captureContainers(talos_rt_context *context, uint8_t *sampledValue,
                   uint64_t planeBytes,
                   std::vector<talos_rt_context::SampledContainerSlot> &slots,
                   std::optional<ManagedExecutionScope> &managedExecution) {
   constexpr uint64_t wordBits = sizeof(talos_rt_managed_word_v1) * 8;
   for (auto &slot : slots) {
-    talos_rt_managed_word_v1 rawWord = 0;
-    copyPackedRange(reinterpret_cast<uint8_t *>(&rawWord), sampledValue,
+    talos_rt_managed_word_v1 word = 0;
+    copyPackedRange(reinterpret_cast<uint8_t *>(&word), sampledValue,
                     planeBytes, slot.snapshotBitOffset, wordBits);
-    talos_rt_managed_word_v1 candidate = talos_rt_v1_gc_candidate_root(
-        context, rawWord, TALOS_RT_MANAGED_ROOT_KIND_CONTAINER);
-    if (candidate == 0) {
-      slot.liveIdentity = 0;
-      slot.liveEpoch = 0;
-      slot.snapshotObject = nullptr;
-      continue;
-    }
-    talos_rt_object_v1 *live = talos_rt_object_from_managed_word(candidate);
-    uint64_t epoch = 0;
-    bool hasNested = false, isEmpty = false;
-    if (!talos_rt_container_snapshot_info(live, epoch, hasNested, isEmpty)) {
-      slot.liveIdentity = 0;
-      slot.liveEpoch = 0;
-      slot.snapshotObject = nullptr;
-      continue;
-    }
-    uint64_t identity = talos_rt_managed_object_identity(live);
-    if (identity != 0 && slot.snapshotObject && slot.liveIdentity == identity &&
-        slot.liveEpoch == epoch && (!hasNested || isEmpty)) {
-      talos_rt_managed_word_v1 cached =
-          talos_rt_managed_word_from_object(slot.snapshotObject);
-      writePackedRange(sampledValue, planeBytes, slot.snapshotBitOffset,
-                       reinterpret_cast<const uint8_t *>(&cached), wordBits);
-      continue;
-    }
-    if (!managedExecution) {
-      managedExecution.emplace(context);
-      if (managedExecution->getStatus() != TALOS_RT_OK)
-        return managedExecution->getStatus();
-    }
-    talos_rt_object_v1 *cloned = nullptr;
-    talos_rt_status status =
-        talos_rt_v1_container_clone(managedExecution->getLane(), live, &cloned);
+    auto status = captureContainer(context, word, slot, managedExecution);
     if (status != TALOS_RT_OK)
       return status;
-    slot.liveIdentity = identity;
-    slot.liveEpoch = epoch;
-    slot.snapshotObject = cloned;
-    talos_rt_managed_word_v1 snapshotWord =
-        talos_rt_managed_word_from_object(cloned);
-    writePackedRange(sampledValue, planeBytes, slot.snapshotBitOffset,
-                     reinterpret_cast<const uint8_t *>(&snapshotWord),
-                     wordBits);
+    if (slot.snapshotObject) {
+      word = talos_rt_managed_word_from_object(slot.snapshotObject);
+      writePackedRange(sampledValue, planeBytes, slot.snapshotBitOffset,
+                       reinterpret_cast<const uint8_t *>(&word), wordBits);
+    }
   }
+  return TALOS_RT_OK;
+}
+
+// An in-place mutation may have no class store. Refresh only slots whose
+// handle or contents changed since the last capture. An owner can die while
+// another slot is being cloned, so resolve each identity just before use.
+static talos_rt_status
+captureProperties(talos_rt_context *context,
+                  std::optional<ManagedExecutionScope> &managedExecution) {
+  managedExecution.emplace(context);
+  if (managedExecution->getStatus() != TALOS_RT_OK)
+    return managedExecution->getStatus();
+  auto *lane = managedExecution->getLane();
+  for (auto key : context->dirtySampledContainers) {
+    auto found = context->sampledObjects.find(key.first);
+    if (found == context->sampledObjects.end())
+      continue;
+    auto &sample = found->second;
+    auto &slot = sample.containerSlots[key.second];
+    auto previous = slot.liveIdentity;
+    talos_rt_managed_word_v1 word;
+    std::memcpy(&word,
+                reinterpret_cast<uint8_t *>(sample.owner) +
+                    slot.snapshotBitOffset / 8,
+                sizeof(word));
+    talos_rt_gc_root_v1 root{};
+    auto status = talos_rt_v1_gc_root_push(lane, &root, &sample.owner);
+    if (status != TALOS_RT_OK)
+      return status;
+    status = captureContainer(context, word, slot, managedExecution);
+    auto popped = talos_rt_v1_gc_root_pop(lane, &root);
+    if (status != TALOS_RT_OK || popped != TALOS_RT_OK)
+      return status != TALOS_RT_OK ? status : popped;
+    if (slot.liveIdentity != previous)
+      talos_rt_sampled_container_watch(
+          context, key, previous,
+          slot.liveIdentity ? talos_rt_object_from_managed_word(word)
+                            : nullptr);
+    slot.dirty = false;
+  }
+  context->dirtySampledContainers.clear();
   return TALOS_RT_OK;
 }
 
@@ -371,23 +412,12 @@ talos_rt_capture_preponed_unlocked(talos_rt_context *context,
     return TALOS_RT_INVALID_ARGUMENT;
   TALOS_RT_TRY {
     std::optional<ManagedExecutionScope> managedExecution;
-    // In-place changes do not write the handle. Take the previous contents
-    // before any process runs, even if there is no static state to capture.
-    for (auto &entry : context->sampledObjects) {
-      auto &sample = entry.second;
-      if (sample.containerSlots.empty() ||
-          sample.keptSince == context->schedulerTime)
-        continue;
-      auto *bytes = reinterpret_cast<uint8_t *>(sample.before);
-      size_t size = sample.current.size();
-      std::memcpy(bytes + sizeof(void *),
-                  sample.current.data() + sizeof(void *),
-                  size - sizeof(void *));
-      auto status = captureContainers(context, bytes, size,
-                                      sample.containerSlots, managedExecution);
+    // At zero the type default applies. Keep initialization writes queued
+    // for the first positive time step (16.5.1).
+    if (context->schedulerTime && !context->dirtySampledContainers.empty()) {
+      auto status = captureProperties(context, managedExecution);
       if (status != TALOS_RT_OK)
         return status;
-      sample.changedAt = context->schedulerTime;
     }
     if (!context->execution ||
         (context->execution->flags & TALOS_RT_EXECUTION_PREPONED_SNAPSHOT) == 0)

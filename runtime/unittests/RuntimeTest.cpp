@@ -6611,6 +6611,14 @@ TEST_F(ManagedHeapTest, KeepsSampledPropertiesOfTheTimeStep) {
               TALOS_RT_OK);
     return value;
   };
+  talos_rt_object_v1 *child = nullptr;
+  ASSERT_EQ(talos_rt_v1_object_allocate(lane, &nodeDescriptor, &child),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_object_field_store(object, kNodeLinkOffset, child),
+            TALOS_RT_OK);
+  uint64_t identity = talos_rt_v1_object_id(child);
+  talos_rt_gc_statistics_v1 initial{}, current{};
+  ASSERT_EQ(talos_rt_v1_gc_statistics(context, &initial), TALOS_RT_OK);
   write(1);
   // The time step that starts to keep the values reads the present ones.
   EXPECT_EQ(sampled(), 1u);
@@ -6619,9 +6627,21 @@ TEST_F(ManagedHeapTest, KeepsSampledPropertiesOfTheTimeStep) {
 
   context->schedulerTime = 10;
   EXPECT_EQ(sampled(), 2u);
+  // Neither a new object nor one that nobody writes needs a copy.
+  ASSERT_EQ(talos_rt_v1_gc_statistics(context, &current), TALOS_RT_OK);
+  EXPECT_EQ(current.allocated_objects, initial.allocated_objects);
+  ASSERT_EQ(talos_rt_v1_object_field_store(object, kNodeLinkOffset, nullptr),
+            TALOS_RT_OK);
   write(3);
   write(4);
+  // The only remaining reference to the child is in the saved bytes.
+  ASSERT_EQ(talos_rt_v1_gc_collect(lane), TALOS_RT_OK);
   EXPECT_EQ(sampled(), 2u);
+  talos_rt_object_v1 *image = nullptr;
+  ASSERT_EQ(talos_rt_v1_object_sampled(lane, object, &image), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_object_field_load(image, kNodeLinkOffset, &child),
+            TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_object_id(child), identity);
   // The kept copy lives as long as its object.
   ASSERT_EQ(talos_rt_v1_gc_collect(lane), TALOS_RT_OK);
   EXPECT_EQ(sampled(), 2u);

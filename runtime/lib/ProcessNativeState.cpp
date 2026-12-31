@@ -1437,6 +1437,42 @@ bool talos_rt_publish_native_signal_transition_unlocked(
       oldUnknown, newValue, newUnknown, establishesOverride);
 }
 
+namespace {
+
+// Force and release publish the old and new values with their X/Z bits
+// (10.6.2). Keep all four planes together, on the stack for a word.
+struct OverrideTransition {
+  uint8_t word[4 * sizeof(uint64_t)]{};
+  std::vector<uint8_t> wide;
+  uint8_t *oldValue, *oldUnknown, *value, *unknown;
+
+  explicit OverrideTransition(size_t bytes) {
+    if (bytes > sizeof(uint64_t))
+      wide.resize(4 * bytes);
+    oldValue = wide.empty() ? word : wide.data();
+    oldUnknown = oldValue + bytes;
+    value = oldUnknown + bytes;
+    unknown = value + bytes;
+  }
+
+  void record(OverrideWord part, uint64_t bit, OverrideWord::Change change,
+              uint8_t *globalValue, uint8_t *globalUnknown) {
+    storePackedBytes(oldValue, bit, part.width, change.oldValue);
+    storePackedBytes(oldUnknown, bit, part.width, change.oldUnknown);
+    part.mirror(globalValue, change.written, change.value);
+    part.mirror(globalUnknown, change.written, change.unknown);
+    storePackedBytes(value, bit, part.width, change.value);
+    storePackedBytes(unknown, bit, part.width, change.unknown);
+  }
+
+  void publish(talos_rt_context *context, uint64_t handle, uint64_t width) {
+    publishOverrideTransition(context, handle, width, oldValue, oldUnknown,
+                              value, unknown);
+  }
+};
+
+} // namespace
+
 static talos_rt_status
 nativeOverride(talos_rt_context *context, uint8_t *globalValue,
                uint8_t *globalUnknown, uint64_t globalBitCount, uint64_t handle,
@@ -1526,19 +1562,9 @@ nativeOverride(talos_rt_context *context, uint8_t *globalValue,
         return status;
       return talos_rt_retire_override_owners(context, std::move(retiredOwners));
     }
-    // Keep both values and their X/Z bits until the transition has
-    // been published (4.9.2). A word needs no allocation on each update.
-    uint8_t word[4 * sizeof(uint64_t)]{};
-    std::vector<uint8_t> wide;
-    if (byteCount > sizeof(uint64_t)) {
-      if (byteCount > std::numeric_limits<size_t>::max() / 4)
-        return TALOS_RT_INVALID_ARGUMENT;
-      wide.resize(static_cast<size_t>(byteCount) * 4);
-    }
-    uint8_t *oldValue = wide.empty() ? word : wide.data();
-    uint8_t *oldUnknown = oldValue + byteCount;
-    uint8_t *publishedValue = oldUnknown + byteCount;
-    uint8_t *publishedUnknown = publishedValue + byteCount;
+    if (byteCount > std::numeric_limits<size_t>::max() / 4)
+      return TALOS_RT_INVALID_ARGUMENT;
+    OverrideTransition transition(static_cast<size_t>(byteCount));
     {
       ContextMutexLock lock(context);
       if (!staticOverrideRange(context, handle, bitWidth, absolute))
@@ -1569,18 +1595,12 @@ nativeOverride(talos_rt_context *context, uint8_t *globalValue,
             auto change = part.drive(context, assign, owner,
                                      loadPackedBytes(value, bit, part.width),
                                      loadPackedBytes(unknown, bit, part.width));
-            storePackedBytes(oldValue, bit, part.width, change.oldValue);
-            storePackedBytes(oldUnknown, bit, part.width, change.oldUnknown);
-            part.mirror(globalValue, change.written, change.value);
-            part.mirror(globalUnknown, change.written, change.unknown);
-            storePackedBytes(publishedValue, bit, part.width, change.value);
-            storePackedBytes(publishedUnknown, bit, part.width, change.unknown);
+            transition.record(part, bit, change, globalValue, globalUnknown);
           });
       talos_rt_aot_external_write_range_unlocked(context, absolute, bitWidth,
                                                  true);
     }
-    publishOverrideTransition(context, handle, bitWidth, oldValue, oldUnknown,
-                              publishedValue, publishedUnknown);
+    transition.publish(context, handle, bitWidth);
     return talos_rt_retire_override_owners(context, std::move(retiredOwners));
   }
   TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
@@ -1657,10 +1677,9 @@ extern "C" talos_rt_status talos_rt_v1_native_release_override(
       talos_rt_release_reevaluated_bits_unlocked(context, absolute, bitWidth);
       return TALOS_RT_OK;
     }
-    std::vector<uint8_t> oldValue(static_cast<size_t>(byteCount), 0);
-    std::vector<uint8_t> oldUnknown(static_cast<size_t>(byteCount), 0);
-    std::vector<uint8_t> publishedValue(static_cast<size_t>(byteCount), 0);
-    std::vector<uint8_t> publishedUnknown(static_cast<size_t>(byteCount), 0);
+    if (byteCount > std::numeric_limits<size_t>::max() / 4)
+      return TALOS_RT_INVALID_ARGUMENT;
+    OverrideTransition transition(static_cast<size_t>(byteCount));
     bool changed = false;
     {
       ContextMutexLock lock(context);
@@ -1671,26 +1690,16 @@ extern "C" talos_rt_status talos_rt_v1_native_release_override(
       forOverrideWords(
           absolute, bitWidth, [&](OverrideWord part, uint64_t bit) {
             auto change = part.release(context, assign);
-            storePackedBytes(oldValue.data(), bit, part.width, change.oldValue);
-            storePackedBytes(oldUnknown.data(), bit, part.width,
-                             change.oldUnknown);
-            part.mirror(globalValue, change.written, change.value);
-            part.mirror(globalUnknown, change.written, change.unknown);
+            transition.record(part, bit, change, globalValue, globalUnknown);
             if (change.written)
               markNativeUnknownBitsUnlocked(context, part.start, part.width,
                                             change.unknown, change.written);
             changed |= change.changed() != 0;
-            storePackedBytes(publishedValue.data(), bit, part.width,
-                             change.value);
-            storePackedBytes(publishedUnknown.data(), bit, part.width,
-                             change.unknown);
           });
       talos_rt_aot_release_range_unlocked(context, absolute, bitWidth);
     }
     if (changed)
-      publishOverrideTransition(context, handle, bitWidth, oldValue.data(),
-                                oldUnknown.data(), publishedValue.data(),
-                                publishedUnknown.data());
+      transition.publish(context, handle, bitWidth);
     return talos_rt_retire_override_owners(context, std::move(retiredOwners));
   }
   TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }

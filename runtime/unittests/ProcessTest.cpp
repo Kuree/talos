@@ -10667,6 +10667,45 @@ TEST(Scheduler, NativeReleaseKeepsBitsThatAreEvaluatedAgain) {
   talos_rt_v1_context_destroy(context);
 }
 
+// A single-bit force and release need no temporary allocation once the
+// masks exist. Release restores both planes of the assignment (10.6.2).
+TEST(Scheduler, NativeSingleBitReleaseWithoutAllocation) {
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.state_bit_count = 8;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 7, 1),
+            TALOS_RT_OK);
+  uint64_t root = talos_rt_v1_native_state_static_handle(1);
+  uint8_t value = 3, unknown = 4;
+  const uint8_t one = 1, zero = 0;
+  auto drive = [&](bool assign) {
+    auto *plane = assign ? &one : &zero;
+    return talos_rt_v1_native_override(context, &value, &unknown, 8, root, 1,
+                                       TALOS_RT_DESCRIPTOR_STORAGE, assign,
+                                       plane, plane);
+  };
+  auto release = [&] {
+    return talos_rt_v1_native_release_override(
+        context, &value, &unknown, 8, root, 1, TALOS_RT_DESCRIPTOR_STORAGE,
+        TALOS_RT_DB_OVERRIDE_FORCE);
+  };
+  ASSERT_EQ(drive(true), TALOS_RT_OK);
+  ASSERT_EQ(drive(false), TALOS_RT_OK);
+  ASSERT_EQ(release(), TALOS_RT_OK);
+  allocationsBeforeFailure = 0;
+  auto forced = drive(false);
+  auto released = release();
+  allocationsBeforeFailure = -1;
+  EXPECT_EQ(forced, TALOS_RT_OK);
+  EXPECT_EQ(released, TALOS_RT_OK);
+  EXPECT_EQ(value, 0x83);
+  EXPECT_EQ(unknown, 0x84);
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(Scheduler, NativeForceReleaseRestoresAssignedValueOnce) {
   talos_rt_execution_descriptor_v1 execution{};
   execution.version = TALOS_RT_VERSION;

@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -95,57 +96,122 @@ protected:
   talos_rt_gc_lane_v1 *lane = nullptr;
 };
 
-// A queue mutation through the original handle does not write the field.
-// The traced snapshot must keep the earlier queue alive (16.5.1).
-TEST_F(ManagedValueTest, SampledQueueProperty) {
+class SampledPropertyTest : public ::testing::Test {
+protected:
   using Word = talos_rt_managed_word_v1;
   const talos_rt_trace_entry_v1 entry{sizeof(Word),
-                                      0,
-                                      1,
+                                      sizeof(Word),
+                                      2,
                                       TALOS_RT_TRACE_EMBEDDED,
                                       TALOS_RT_MANAGED_SLOT_INVALID,
                                       &managedWordTraceLayout};
   const talos_rt_trace_layout_v1 layout{
-      TALOS_RT_VERSION, 0, 2 * sizeof(Word), alignof(Word), &entry, 1};
+      TALOS_RT_VERSION, 0, 3 * sizeof(Word), alignof(Word), &entry, 1};
   talos_rt_class_descriptor_v1 type{};
-  type.version = TALOS_RT_VERSION;
-  type.class_id = 1;
-  type.instance_size = layout.size;
-  type.instance_alignment = layout.alignment;
-  type.layout = &layout;
-  talos_rt_object_v1 *owner = nullptr, *queue = nullptr, *sample = nullptr;
-  ASSERT_EQ(talos_rt_v1_object_allocate(lane, &type, &owner), TALOS_RT_OK);
+  talos_rt_context *context = nullptr;
+  std::optional<ManagedExecutionScope> scope;
+  talos_rt_gc_lane_v1 *lane = nullptr;
+  talos_rt_object_v1 *owner = nullptr;
   talos_rt_gc_root_v1 root{};
-  ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &root, &owner), TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_object_sampled(lane, owner, &sample), TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_queue_create(lane, &wordElement, UINT64_MAX, &queue),
-            TALOS_RT_OK);
-  Word field = talos_rt_managed_word_from_object(queue);
-  ASSERT_EQ(talos_rt_v1_object_write(owner, sizeof(Word), &field, sizeof(Word)),
-            TALOS_RT_OK);
-  auto read = [&]() {
+
+  void SetUp() override {
+    type.version = TALOS_RT_VERSION;
+    type.class_id = 1;
+    type.instance_size = layout.size;
+    type.instance_alignment = layout.alignment;
+    type.layout = &layout;
+    ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+    // Capture and the test must use the same lane for allocation-time GC.
+    scope.emplace(context);
+    ASSERT_EQ(scope->getStatus(), TALOS_RT_OK);
+    lane = scope->getLane();
+    ASSERT_EQ(talos_rt_v1_gc_set_threshold(context, 1), TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &root, &owner), TALOS_RT_OK);
+  }
+
+  void TearDown() override {
+    EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &root), TALOS_RT_OK);
+    scope.reset();
+    talos_rt_v1_context_destroy(context);
+  }
+
+  void install(size_t index, talos_rt_object_v1 **queue) {
+    ASSERT_EQ(talos_rt_v1_queue_create(lane, &wordElement, UINT64_MAX, queue),
+              TALOS_RT_OK);
+    Word word = talos_rt_managed_word_from_object(*queue);
+    ASSERT_EQ(talos_rt_v1_object_write(owner, index * sizeof(Word), &word,
+                                       sizeof(word)),
+              TALOS_RT_OK);
+  }
+
+  talos_rt_object_v1 *read(size_t index) {
+    talos_rt_object_v1 *sample = nullptr;
     EXPECT_EQ(talos_rt_v1_object_sampled(lane, owner, &sample), TALOS_RT_OK);
     Word word = 0;
-    EXPECT_EQ(
-        talos_rt_v1_object_read(sample, sizeof(Word), &word, sizeof(Word)),
-        TALOS_RT_OK);
+    EXPECT_EQ(talos_rt_v1_object_read(sample, index * sizeof(Word), &word,
+                                      sizeof(Word)),
+              TALOS_RT_OK);
     return talos_rt_object_from_managed_word(word);
-  };
-  for (uint64_t i = 1; i <= 2; ++i) {
-    context->schedulerTime = i;
-    ASSERT_EQ(talos_rt_capture_preponed_unlocked(context), TALOS_RT_OK);
-    ASSERT_EQ(talos_rt_v1_queue_push(lane, queue, 0, &i, nullptr), TALOS_RT_OK);
-    ASSERT_EQ(talos_rt_v1_gc_collect(lane), TALOS_RT_OK);
-    EXPECT_EQ(talos_rt_v1_container_size(read()), i - 1);
   }
-  context->schedulerTime++;
-  ASSERT_EQ(talos_rt_capture_preponed_unlocked(context), TALOS_RT_OK);
-  auto *saved = read();
+
+  void advance() {
+    context->schedulerTime++;
+    ASSERT_EQ(talos_rt_capture_preponed_unlocked(context), TALOS_RT_OK);
+  }
+};
+
+// Replacing the first copy can collect before the second copy is reused.
+TEST_F(SampledPropertyTest, SampledQueueProperty) {
+  ASSERT_EQ(talos_rt_v1_object_allocate(lane, &type, &owner), TALOS_RT_OK);
+  talos_rt_object_v1 *queue = nullptr, *sibling = nullptr, *sample = nullptr;
+  ASSERT_EQ(talos_rt_v1_object_sampled(lane, owner, &sample), TALOS_RT_OK);
+  install(1, &queue);
+  install(2, &sibling);
+  for (uint64_t i = 0; i < 7; ++i)
+    ASSERT_EQ(talos_rt_v1_queue_push(lane, sibling, 0, &i, nullptr),
+              TALOS_RT_OK);
+  for (uint64_t i = 1; i <= 2; ++i) {
+    advance();
+    ASSERT_EQ(talos_rt_v1_queue_push(lane, queue, 0, &i, nullptr), TALOS_RT_OK);
+    EXPECT_EQ(talos_rt_v1_container_size(read(1)), i - 1);
+    EXPECT_EQ(talos_rt_v1_container_size(read(2)), 7u);
+  }
+  advance();
+  ASSERT_EQ(talos_rt_v1_gc_collect(lane), TALOS_RT_OK);
+  auto *saved = read(1);
   EXPECT_EQ(talos_rt_v1_container_size(saved), 2u);
-  context->schedulerTime++;
-  ASSERT_EQ(talos_rt_capture_preponed_unlocked(context), TALOS_RT_OK);
-  EXPECT_EQ(read(), saved);
-  ASSERT_EQ(talos_rt_v1_gc_root_pop(lane, &root), TALOS_RT_OK);
+  advance();
+  EXPECT_EQ(read(1), saved);
+}
+
+// Only the first queue is sampled. A write to the second cannot set aside
+// the object or schedule either queue for capture (16.5.1).
+TEST_F(SampledPropertyTest, OnlyWrittenSampledContainersNeedCapture) {
+  ASSERT_EQ(talos_rt_v1_class_register(context, &type), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_sampled_property_register(context, 1, sizeof(Word),
+                                                  sizeof(Word)),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_object_allocate(lane, &type, &owner), TALOS_RT_OK);
+  talos_rt_object_v1 *used = nullptr, *unused = nullptr;
+  install(2, &unused);
+  EXPECT_TRUE(context->sampledObjects.empty());
+  install(1, &used);
+  ASSERT_EQ(context->dirtySampledContainers.size(), 1u);
+  advance();
+  uint64_t value = 42;
+  ASSERT_EQ(talos_rt_v1_queue_push(lane, unused, 0, &value, nullptr),
+            TALOS_RT_OK);
+  EXPECT_TRUE(context->dirtySampledContainers.empty());
+  for (unsigned i = 0; i < 2; ++i)
+    ASSERT_EQ(talos_rt_v1_queue_push(lane, used, 0, &value, nullptr),
+              TALOS_RT_OK);
+  EXPECT_EQ(context->dirtySampledContainers.size(), 1u);
+  EXPECT_EQ(talos_rt_v1_container_size(read(1)), 0u);
+  owner = nullptr;
+  ASSERT_EQ(talos_rt_v1_gc_collect(lane), TALOS_RT_OK);
+  EXPECT_TRUE(context->sampledContainerOwners.empty());
+  advance();
+  EXPECT_TRUE(context->dirtySampledContainers.empty());
 }
 
 TEST_F(ManagedValueTest, StringsAreImmutableNonInternedManagedValues) {

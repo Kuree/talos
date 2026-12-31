@@ -185,12 +185,12 @@ public:
         else if (sim::has<sim::metadata::ReadsSampledValues>(op) ||
                  sim::has<sim::metadata::ReadsSampledDefaults>(op))
           calls.push_back(op);
-        else if (auto object = dyn_cast<sim::SimClassSampledOp>(op))
-          sampledClasses.insert(getClass(object.getSource()));
+        else if (isa<sim::SimClassSampledOp>(op))
+          hasSampledProperties = true;
       });
     }
     if (calls.empty() && defaults.empty() && stubs.empty() &&
-        sampledClasses.empty())
+        !hasSampledProperties)
       return success();
 
     for (Operation &op : design.getBody().front()) {
@@ -231,7 +231,6 @@ public:
       if (failed(fill(stub, target, Source::Arguments, reads)))
         return failure();
     }
-    trackObjects();
     return guardPropertyReads();
   }
 
@@ -272,12 +271,6 @@ private:
     auto argument = dyn_cast<BlockArgument>(handle);
     return argument && !argument.getOwner()->isEntryBlock() ? argument
                                                             : BlockArgument();
-  }
-
-  static StringAttr getClass(Value object) {
-    return cast<sim::ClassHandleType>(object.getType())
-        .getClassName()
-        .getLeafReference();
   }
 
   /// The attributes of `handle` if it is an argument of a function.
@@ -582,7 +575,6 @@ private:
   bool isDerived(StringAttr name, StringAttr base);
   void indexClasses();
 
-  void trackObjects();
   LogicalResult guardPropertyReads();
 
   sim::SimDesignOp design;
@@ -600,7 +592,7 @@ private:
   llvm::DenseMap<uint64_t, uint64_t> snapshots;
   llvm::DenseMap<StringAttr, sim::SimClassDeclOp> classes;
   SmallVector<sim::SimClassMethodDeclOp> methods;
-  llvm::SetVector<StringAttr> sampledClasses;
+  bool hasSampledProperties = false;
 };
 
 Value SampledCalls::rebase(OpBuilder &builder, Location location, Value handle,
@@ -1057,7 +1049,7 @@ LogicalResult SampledCalls::fill(sim::SimFuncOp copy, sim::SimFuncOp target,
         return emitError(loc)
                << "cannot sample '" << getFieldName(field) << "'";
       if (source == Source::Preponed)
-        sampledClasses.insert(getClass(field.getObject()));
+        hasSampledProperties = true;
       if (isa<sim::SimArgumentRefFromManagedOp>(op)) {
         Value variable = sim::SimRefAllocOp::create(
             builder, loc, refTo(value.getType()), value);
@@ -1197,15 +1189,78 @@ bool SampledCalls::isDerived(StringAttr name, StringAttr base) {
 // has its type default, even with a property initializer (16.5.1). Branch
 // around the load: the handle at time zero may itself be null.
 LogicalResult SampledCalls::guardPropertyReads() {
-  if (sampledClasses.empty())
+  if (!hasSampledProperties)
     return success();
-  SmallVector<sim::SimManagedLoadOp> loads;
-  design.walk([&](sim::SimManagedLoadOp load) {
-    auto field = load.getReference().getDefiningOp<sim::SimClassFieldRefOp>();
-    if (field && field.getObject().getDefiningOp<sim::SimClassSampledOp>())
-      loads.push_back(load);
+  // Only the private copies made for Preponed reads can take an extra
+  // argument. Virtual calls to them have already become direct calls.
+  DenseMap<StringAttr, SmallVector<Operation *>> callers;
+  for (auto &[key, name] : copies)
+    if (std::get<1>(key) == static_cast<unsigned>(Source::Preponed))
+      callers.try_emplace(name.getAttr());
+
+  SmallVector<Operation *> users;
+  design.walk([&](Operation *op) {
+    if (auto load = dyn_cast<sim::SimManagedLoadOp>(op)) {
+      auto field = load.getReference().getDefiningOp<sim::SimClassFieldRefOp>();
+      if (field && field.getObject().getDefiningOp<sim::SimClassSampledOp>())
+        users.push_back(load);
+      return;
+    }
+    FlatSymbolRefAttr callee;
+    if (auto call = dyn_cast<sim::SimCallOp>(op))
+      callee = call.getCalleeAttr();
+    else if (auto direct = dyn_cast<sim::SimClassDirectCallOp>(op))
+      callee = direct.getCalleeAttr();
+    else
+      return;
+    auto found = callers.find(callee.getAttr());
+    if (found != callers.end())
+      found->second.push_back(op);
   });
-  for (auto load : loads) {
+
+  // Follow the calls outwards from the reads. Give each copy its argument
+  // before visiting its callers so recursive calls pass it straight through.
+  // A function cannot suspend. In a process a suspension ends its block,
+  // so share the query only within that block.
+  DenseMap<Block *, Value> tests;
+  SmallVector<std::pair<sim::SimManagedLoadOp, Value>> loads;
+  for (size_t i = 0; i < users.size(); ++i) {
+    Operation *user = users[i];
+    auto function = user->getParentOfType<sim::SimFuncOp>();
+    Block *entry = function.getEntryKind() == sim::EntryKind::Function
+                       ? &function.getBody().front()
+                       : user->getBlock();
+    Value &first = tests[entry];
+    OpBuilder builder = OpBuilder::atBlockBegin(entry);
+    if (!first) {
+      auto found = callers.find(function.getSymNameAttr());
+      if (found == callers.end()) {
+        first = isTimeZero(builder, user->getLoc(), getContext(user));
+      } else {
+        auto attrs = captureMetadata(builder, sim::CaptureKind::Value);
+        if (failed(function.insertArgument(function.getNumArguments(),
+                                           builder.getI1Type(), attrs,
+                                           user->getLoc())))
+          return failure();
+        first = function.getArguments().back();
+        llvm::append_range(users, found->second);
+      }
+    }
+    if (auto load = dyn_cast<sim::SimManagedLoadOp>(user)) {
+      loads.emplace_back(load, first);
+    } else if (auto call = dyn_cast<sim::SimCallOp>(user)) {
+      call.getOperandsMutable().append(first);
+      if (auto attrs = call.getArgAttrsAttr()) {
+        SmallVector<Attribute> expanded(attrs.getValue());
+        expanded.push_back(builder.getDictionaryAttr({}));
+        call.setArgAttrsAttr(builder.getArrayAttr(expanded));
+      }
+    } else {
+      cast<sim::SimClassDirectCallOp>(user).getArgumentsMutable().append(first);
+    }
+  }
+
+  for (auto [load, first] : loads) {
     Location loc = load.getLoc();
     Block *before = load->getBlock();
     Block *read = before->splitBlock(load->getIterator());
@@ -1213,7 +1268,6 @@ LogicalResult SampledCalls::guardPropertyReads() {
     Value result = join->addArgument(load.getType(), loc);
     load.replaceAllUsesWith(result);
     OpBuilder builder = OpBuilder::atBlockEnd(before);
-    Value first = isTimeZero(builder, loc, getContext(load));
     Block *initial = builder.createBlock(read);
     Value value = createDefaultValue(builder, loc, load.getType());
     if (!value)
@@ -1225,30 +1279,6 @@ LogicalResult SampledCalls::guardPropertyReads() {
     cf::BranchOp::create(builder, loc, join, load.getResult());
   }
   return success();
-}
-
-void SampledCalls::trackObjects() {
-  if (sampledClasses.empty())
-    return;
-  indexClasses();
-  // A copy also has the dynamic type of an object of a derived class.
-  auto isTracked = [&](StringAttr name, bool isCopy) {
-    return llvm::any_of(sampledClasses, [&](StringAttr sampled) {
-      return isDerived(name, sampled) || (isCopy && isDerived(sampled, name));
-    });
-  };
-  design.walk([&](Operation *op) {
-    if (!isa<sim::SimClassAllocOp, sim::SimClassCopyOp>(op))
-      return;
-    auto type = cast<sim::ClassHandleType>(op->getResult(0).getType());
-    if (!isTracked(type.getClassName().getLeafReference(),
-                   isa<sim::SimClassCopyOp>(op)))
-      return;
-    OpBuilder builder(op);
-    builder.setInsertionPointAfter(op);
-    sim::SimClassSampledOp::create(builder, op->getLoc(), type,
-                                   op->getOperand(0), op->getResult(0));
-  });
 }
 
 } // namespace

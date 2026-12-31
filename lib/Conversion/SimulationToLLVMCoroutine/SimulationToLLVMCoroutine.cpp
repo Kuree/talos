@@ -2042,7 +2042,7 @@ LogicalResult NativePipelineAnalysis::initialize() {
     native::set<native::PartitionManifests>(
         module, manifestBuilder.getArrayAttr(preserved));
   }
-  if (failed(prepareManagedLowering(module, dataLayout)))
+  if (failed(prepareManagedLowering(module, dataLayout, sampledManagedDemand)))
     return failure();
   stateLayout = buildNativeStateLayout(module, dataLayout);
   if (failed(stateLayout))

@@ -24,6 +24,12 @@ talos_rt_status talos_rt_v1_check_postponed(talos_rt_context *context,
                                             uint64_t payload, uint32_t managed,
                                             const char *message);
 
+// A property whose value a sampled expression reads (16.5.1).
+talos_rt_status talos_rt_v1_sampled_property_register(talos_rt_context *context,
+                                                      uint64_t class_id,
+                                                      uint64_t offset,
+                                                      uint64_t size);
+
 // Sorted (key, low, width) triples of 64-bit words. For string keys
 // the first word gives the byte count and the bytes follow the triple,
 // padded to whole words. Flag 1 denotes four states, flag 2 string keys.

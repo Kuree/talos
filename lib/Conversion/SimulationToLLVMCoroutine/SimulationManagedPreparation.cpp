@@ -105,7 +105,8 @@ LogicalResult collectManagedTraceSlots(
 LogicalResult
 prepareManagedClassInventory(ModuleOp module,
                              const llvm::DataLayout &dataLayout,
-                             llvm::StringMap<ManagedClassLayout> &layouts) {
+                             llvm::StringMap<ManagedClassLayout> &layouts,
+                             SampledManagedRootDemand &demand) {
   module.walk([&](sim::SimVPIFrameBindOp op) {
     auto declaration =
         SymbolTable::lookupNearestSymbolFrom<sim::SimVPILocalDeclOp>(
@@ -159,6 +160,19 @@ prepareManagedClassInventory(ModuleOp module,
   if (failed(analyzed) ||
       failed(analysis::materializeManagedClassFieldOffsets(*analyzed)))
     return failure();
+  // Both tiers still have the sampled receivers here. Field symbols name
+  // the declaring class even when a derived handle selects the property.
+  llvm::StringSet<> sampledFields;
+  bool sampleAll = false;
+  module.walk([&](sim::SimClassSampledOp sample) {
+    for (Operation *user : sample.getResult().getUsers()) {
+      if (auto field = dyn_cast<sim::SimClassFieldRefOp>(user))
+        sampledFields.insert(field.getField());
+      else
+        sampleAll = true;
+    }
+  });
+  demand.properties.clear();
   llvm::StringMap<uint64_t> fieldOffsets;
   for (const analysis::ManagedClassLayoutAnalysis::Class &shared :
        analyzed->classes)
@@ -166,6 +180,13 @@ prepareManagedClassInventory(ModuleOp module,
          shared.fields) {
       sim::SimClassFieldDeclOp declaration = field.declaration;
       fieldOffsets[declaration.getSymName()] = field.offset;
+      if (sampleAll || sampledFields.contains(declaration.getSymName())) {
+        sim::SimClassDeclOp owner = shared.declaration;
+        uint64_t planes =
+            analysis::getSimulationPhysicalStorageCount(field.storage);
+        demand.properties.push_back(
+            {owner.getId(), field.offset, planes * field.storage.size});
+      }
     }
 
   // The shared layout analysis visits bases before derived classes.
@@ -1181,9 +1202,10 @@ static LogicalResult collectElementDefaults(ModuleOp module) {
 }
 
 LogicalResult prepareManagedLowering(ModuleOp module,
-                                     const llvm::DataLayout &dataLayout) {
+                                     const llvm::DataLayout &dataLayout,
+                                     SampledManagedRootDemand &demand) {
   llvm::StringMap<ManagedClassLayout> layouts;
-  if (failed(prepareManagedClassInventory(module, dataLayout, layouts)))
+  if (failed(prepareManagedClassInventory(module, dataLayout, layouts, demand)))
     return failure();
   if (failed(collectElementDefaults(module)))
     return failure();

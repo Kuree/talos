@@ -1059,6 +1059,9 @@ TALOS_NATIVE_RUNTIME(ObjectReleaseOverride, talos_rt_v1_object_release_override,
                      SIG(I32, Ptr, I64, I64, I32, I32), None)
 TALOS_NATIVE_RUNTIME(ObjectShallowCopy, talos_rt_v1_object_shallow_copy,
                      SIG(I32, Ptr, Ptr, Ptr, Ptr), None)
+TALOS_NATIVE_RUNTIME(SampledPropertyRegister,
+                     talos_rt_v1_sampled_property_register,
+                     SIG(I32, Ptr, I64, I64, I64), None)
 TALOS_NATIVE_RUNTIME(ObjectSampled, talos_rt_v1_object_sampled,
                      SIG(I32, Ptr, Ptr, Ptr), None)
 TALOS_NATIVE_RUNTIME(ObjectWrite, talos_rt_v1_object_write,
