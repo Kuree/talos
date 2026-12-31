@@ -4749,7 +4749,8 @@ bool UnitLowering::recordStaticReadWindow(Operation *op) {
   auto kind = function.getEntryKind();
   bool usePrefix =
       kind == sim::EntryKind::AlwaysComb || kind == sim::EntryKind::AlwaysLatch;
-  auto window = getStaticReadWindow(op, usePrefix && hasRuntimePrefixIndex(op));
+  auto window = getStaticReadWindow(
+      op, observesImplicitEvent() || (usePrefix && hasRuntimePrefixIndex(op)));
   return window && recordReadWindow(*window);
 }
 
@@ -4768,7 +4769,10 @@ bool UnitLowering::recordReadWindow(const StaticReadWindow &window) {
   }
   llvm::SaveAndRestore recordsWindow(selectionRecordsReadWindow, true);
   recordSensitivity(window.reference);
-  sensitivityReadWindows[window.reference].push_back(
+  auto &reads = observesImplicitEvent() && implicitEventReads
+                    ? *implicitEventReads
+                    : sensitivityReadWindows;
+  reads[window.reference].push_back(
       {window.offset, window.width, window.toBits});
   return true;
 }
@@ -4904,13 +4908,14 @@ FailureOr<Value> UnitLowering::readOperand(Operation *op,
     llvm::SaveAndRestore excluded(sensitivityExcluded, true);
     return lowerExpression(op);
   }
-  // @* waits for the identifier of each contributing operand (9.4.2.2).
-  if (sensitivityExcluded || observesImplicitEvent() ||
-      selectionRecordsReadWindow)
-    return lowerExpression(op);
   auto base = getStaticReadWindow(op, /*nets=*/true);
-  if (!base || (reads.size() == 1 && reads.front().width == base->width &&
-                !reads.front().toBits))
+  // @* waits for the identifier of each contributing operand, unless the
+  // operand converts on read (7.3.1, 9.4.2.2).
+  if (!base || sensitivityExcluded || selectionRecordsReadWindow ||
+      (observesImplicitEvent() && !base->toBits))
+    return lowerExpression(op);
+  if (reads.size() == 1 && reads.front().width == base->width &&
+      !reads.front().toBits)
     return lowerExpression(op);
   bool netViews = false;
   for (const SensitivityRead &read : reads) {
@@ -4998,7 +5003,7 @@ FailureOr<Value> UnitLowering::lowerStaticNetRead(Operation *op) {
     // for variables when the member selected here reads those as zero.
     bool converted = false;
     if (!sensitivityExcluded && observesImplicitSensitivity() &&
-        !observesImplicitEvent() && !sim::containsFourStateLeaf(*resultType) &&
+        !sim::containsFourStateLeaf(*resultType) &&
         sim::containsFourStateLeaf(
             cast<sim::NetType>(view->getType()).getElementType()))
       if (auto window = getStaticReadWindow(op, /*nets=*/true))

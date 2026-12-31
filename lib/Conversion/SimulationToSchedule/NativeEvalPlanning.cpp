@@ -1671,7 +1671,7 @@ resolveNativeEvalPlan(ModuleOp module,
         return false;
       // IEEE 1800 edge events on a vector observe only the expression's least
       // significant bit. Ordinary change events observe the complete range.
-      return entry.edge == TALOS_RT_WAIT_EDGE_CHANGE || entry.low_bit == bit;
+      return talos_rt_is_change_wait(entry.edge) || entry.low_bit == bit;
     };
     // The state-local bit of a periodic source, if it lies in its state.
     auto localBit = [&](uint64_t state,

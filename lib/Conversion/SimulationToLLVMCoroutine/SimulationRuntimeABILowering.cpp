@@ -36,6 +36,7 @@ void declareNativeRuntimeABI(ModuleOp module) {
   bool hasSDFLog = false;
   bool hasUPFAssertionControl = false;
   bool hasNetDelayEvaluator = false, hasMosDelayEvaluator = false;
+  bool hasMosDelaySource = false;
   bool hasContinuousUpdate = false;
   bool hasSDFAnnotate = false;
   bool hasRealMath = false;
@@ -48,6 +49,7 @@ void declareNativeRuntimeABI(ModuleOp module) {
       hasUPFAssertionControl |=
           control.getAction() >= sim::AssertionControlAction::UPFResume;
     hasContinuousUpdate |= isa<sim::SimContinuousUpdateOp>(op);
+    hasMosDelaySource |= isa<sim::SimMosAttachDelaySourceOp>(op);
     if (isa<sim::SimNetAttachDelayEvaluatorOp>(op)) {
       if (sim::has<sim::metadata::MosTopologyIds>(op))
         hasMosDelayEvaluator = true;
@@ -73,6 +75,8 @@ void declareNativeRuntimeABI(ModuleOp module) {
     declareNativeRuntime(module, Entry::UPFAssertionControl);
   if (hasContinuousUpdate)
     declareNativeRuntime(module, Entry::SchedulerContinuousUpdate);
+  if (hasMosDelaySource)
+    declareNativeRuntime(module, Entry::MosAttachDelaySource);
   if (hasMosDelayEvaluator)
     declareNativeRuntime(module, Entry::MosAttachDelayEvaluator);
   if (hasNetDelayEvaluator)

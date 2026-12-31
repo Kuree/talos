@@ -53,10 +53,12 @@ def SimComputeTriggerPosedge : I32EnumAttrCase<"Posedge", 2, "posedge">;
 def SimComputeTriggerNegedge : I32EnumAttrCase<"Negedge", 3, "negedge">;
 def SimComputeTriggerBoth : I32EnumAttrCase<"Both", 4, "both">;
 def SimComputeTriggerEvent : I32EnumAttrCase<"Event", 5, "event">;
+def SimComputeTriggerChangeToBits : I32EnumAttrCase<"ChangeToBits", 6, "change_to_bits">;
 def SimComputeTriggerKind
     : I32EnumAttr<"ComputeTriggerKind", "compute-graph trigger kind", [
         SimComputeTriggerNone, SimComputeTriggerChange, SimComputeTriggerPosedge,
-        SimComputeTriggerNegedge, SimComputeTriggerBoth, SimComputeTriggerEvent
+        SimComputeTriggerNegedge, SimComputeTriggerBoth, SimComputeTriggerEvent,
+        SimComputeTriggerChangeToBits
       ]> {
   let cppNamespace = "::talos::schedule";
 }

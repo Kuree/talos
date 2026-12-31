@@ -19,6 +19,8 @@
 
 namespace talos::simlowering {
 
+struct DescriptorInfo;
+
 struct PreparedUnit {
   mlir::Operation *source;
   uint64_t id;
@@ -27,6 +29,8 @@ struct PreparedUnit {
   std::string hierarchy;
   sim::SimFuncOp function;
   ObserverResult observerResult = ObserverResult::None;
+  /// A static signal read directly at each MOS transition (28.16).
+  mlir::Operation *mosDelaySource = nullptr;
 };
 
 struct PreparedVirtualInterfaceCallee {
@@ -71,6 +75,7 @@ mlir::FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
     mlir::ArrayRef<mlir::Operation *> sourceUnits,
     const llvm::StringMap<mlir::Operation *> &semanticSymbols,
     const PreparedScopeDeclarations &scopes, mlir::OpBuilder &builder,
+    const llvm::StringMap<DescriptorInfo> &descriptors,
     llvm::function_ref<bool(mlir::Operation *)> valueDeterminesStrength);
 
 } // namespace talos::simlowering

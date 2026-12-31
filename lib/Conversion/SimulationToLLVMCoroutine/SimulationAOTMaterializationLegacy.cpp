@@ -696,6 +696,9 @@ LogicalResult makeNativeAOTPlanLegacy(
         for (const TriggerGroup &group : groups) {
           Value observed = changed;
           switch (group.edge) {
+          case TALOS_RT_WAIT_CHANGE_TO_BITS:
+            observed = arith::XOrIOp::create(builder, location, oldOne, newOne);
+            break;
           case TALOS_RT_WAIT_EDGE_POSEDGE:
             observed = posedge;
             break;

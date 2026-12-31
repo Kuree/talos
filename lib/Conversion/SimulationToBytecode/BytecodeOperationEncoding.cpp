@@ -366,6 +366,18 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
     return emitIntrinsicRegisters(
         plan, TALOS_RT_INTRINSIC_V1_EVENT_SNAPSHOT_FLUSH, {}, {});
   }
+  if (auto op = dyn_cast<sim::SimMosAttachDelaySourceOp>(operation)) {
+    Type type = op.getSource().getType();
+    uint32_t width = emitU64Constant(plan, *sim::getProvenanceSpan(type));
+    auto mode = getMosDelayFlags(type, op.getIsSigned(), op.getUnitDelay());
+    uint32_t flags = emitU64Constant(plan, mode);
+    uint32_t scale = emitU64Constant(plan, op.getScale());
+    uint32_t quantum = emitU64Constant(plan, op.getQuantum());
+    return emitIntrinsicRegisters(
+        plan, TALOS_RT_INTRINSIC_V1_MOS_ATTACH_DELAY_SOURCE,
+        {reg(plan, op.getSource()), width, flags, scale, quantum}, {},
+        op.getPassSwitchId());
+  }
   if (auto op = dyn_cast<sim::SimNetAttachDelayEvaluatorOp>(operation)) {
     uint32_t code = emitU64Constant(plan, op.getCodeUnitId());
     if (auto mos = sim::get<sim::metadata::MosTopologyIds>(op)) {

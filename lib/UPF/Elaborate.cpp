@@ -2056,9 +2056,10 @@ struct Lowering {
     bool edgeSensitive =
         isa<sim::SimSuspendEdgeOp, sim::SimSuspendEdgeIffOp>(wait);
     if (auto any = dyn_cast<sim::SimSuspendAnyOp>(wait)) {
-      bool level = llvm::is_contained(any.getEdges(), 0);
-      bool edge =
-          llvm::any_of(any.getEdges(), [](int32_t kind) { return kind != 0; });
+      bool level = llvm::any_of(any.getEdges(), sim::isChangeWait);
+      bool edge = llvm::any_of(any.getEdges(), [](int32_t kind) {
+        return !sim::isChangeWait(kind);
+      });
       if (edge && level)
         return fn.emitError("mixed level/edge sensitivity in a switchable "
                             "domain is not implemented");

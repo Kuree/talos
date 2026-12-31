@@ -205,8 +205,7 @@ void normalizeEffects(SmallVectorImpl<ComputeEffect> &effects) {
     const HandleFact &lhs = left.target;
     const HandleFact &rhs = right.target;
     if (left.kind == schedule::ComputeEffectKind::Watch &&
-        left.trigger != schedule::ComputeTriggerKind::Change &&
-        lhs.low != rhs.low)
+        !schedule::isChangeTrigger(left.trigger) && lhs.low != rhs.low)
       return false;
     return left.kind == right.kind &&
            left.kind != schedule::ComputeEffectKind::NBA &&
@@ -612,6 +611,13 @@ std::optional<HandleFact> runtimeNBA(const FunctionInfo &info, Operation *op) {
   return target;
 }
 
+/// Delay reads reached by driving a net, including through switches (28.16).
+struct DelayReads {
+  SmallVector<FunctionCall, 1> calls;
+  SmallVector<ComputeEffect, 1> signals;
+  bool empty() const { return calls.empty() && signals.empty(); }
+};
+
 /// A node is a component of ports and bidirectional switches (4.9.5).
 /// A MOS channel contributes from its right node to its left node (28.7,
 /// 28.9). Index the members in runs once: e.g. a bus of N pass switches
@@ -727,9 +733,9 @@ struct NetPublications {
       llvm::sort(runs, [](Run a, Run b) { return a.low < b.low; });
   }
 
-  void findShared(const DenseMap<uint64_t, SmallVector<FunctionCall>> &delays) {
+  void findShared(const DenseMap<uint64_t, DelayReads> &delays) {
     // A delay only affects when a publication reaches its consumers. Each
-    // contributor calls the delay evaluators that it reaches (addDelayCalls),
+    // contributor calls the delay evaluators that it reaches (addDelayReads),
     // but the common resolution and publications need just one owner.
     if (switches.empty())
       return;
@@ -900,8 +906,8 @@ struct NetPublications {
 struct DesignBindings {
   NetPublications nets;
   DenseMap<uint64_t, bool> formalMayAlias;
-  DenseMap<uint64_t, SmallVector<FunctionCall>> delays;
-  SmallVector<FunctionCall> allDelays, unresolvedDelays;
+  DenseMap<uint64_t, DelayReads> delays;
+  DelayReads allDelays, unresolvedDelays;
   SmallVector<FunctionCall> monitors;
   bool unknownMonitor = false;
   SmallVector<ComputeEffect> dumpVars, dumpPorts;
@@ -994,19 +1000,37 @@ struct DesignBindings {
                               true});
         return;
       }
+      if (auto source = dyn_cast<sim::SimMosAttachDelaySourceOp>(op)) {
+        // A direct binding reads the full signal at the same publications
+        // as an evaluated delay, without a call or a wait of its own.
+        Value signal = source.getSource();
+        uint64_t width = *sim::getProvenanceSpan(signal.getType());
+        ComputeEffect read;
+        using Resource = schedule::ComputeResourceKind;
+        if (auto ref = signal.getDefiningOp<sim::SimContextStorageOp>())
+          read.target = {Resource::Storage, ref.getId(), {}, 0, width, width};
+        else if (auto net = signal.getDefiningOp<sim::SimContextNetOp>())
+          read.target = {Resource::Net, net.getId(), {}, 0, width, width};
+        allDelays.signals.push_back(read);
+        if (auto net = source.getNet().getDefiningOp<sim::SimContextNetOp>())
+          delays[net.getId()].signals.push_back(read);
+        else
+          unresolvedDelays.signals.push_back(read);
+        return;
+      }
       auto attach = dyn_cast<sim::SimNetAttachDelayEvaluatorOp>(op);
       if (!attach)
         return;
       FunctionCall call{
           attach.getEvaluator(), {}, attach->getOperands().take_front(1), 0};
-      allDelays.push_back(call);
+      allDelays.calls.push_back(call);
       Value handle = attach.getNet();
       while (auto view = handle.getDefiningOp<sim::SimNetExtractOp>())
         handle = view.getInput();
       if (auto net = handle.getDefiningOp<sim::SimContextNetOp>())
-        delays[net.getId()].push_back(call);
+        delays[net.getId()].calls.push_back(call);
       else
-        unresolvedDelays.push_back(call);
+        unresolvedDelays.calls.push_back(call);
     });
     nets.findShared(delays);
     indexCheckpoints(design, paths, hasDumpPorts);
@@ -1027,7 +1051,7 @@ struct DesignBindings {
     SymbolTable symbols(design);
     using Activation = analysis::TaskActivationAnalysis;
     Activation activations(design, [](sim::SimDPICallOp) { return true; });
-    for (const auto &call : allDelays) {
+    for (const auto &call : allDelays.calls) {
       auto evaluator = symbols.lookup<sim::SimFuncOp>(call.callee);
       if (!evaluator || activations.has(evaluator, Activation::Writes))
         return;
@@ -1048,18 +1072,24 @@ struct DesignBindings {
   // Drive and Write already include all downstream aliases, or name a shared
   // component, which knows the delayed nets behind it. For an NBA expand only
   // a temporary publication: the queue still has one site.
-  void addDelayCalls(sim::SimFuncOp function, ArrayRef<ComputeEffect> effects,
+  void addDelayReads(sim::SimFuncOp function,
+                     SmallVectorImpl<ComputeEffect> &effects,
                      SmallVectorImpl<FunctionCall> &calls) const {
     if (allDelays.empty())
       return;
     using Kind = schedule::ComputeEffectKind;
     SmallVector<ComputeEffect> commits;
+    SmallVector<ComputeEffect, 0> reads;
+    auto include = [&](const DelayReads &delay) {
+      llvm::append_range(calls, delay.calls);
+      llvm::append_range(reads, delay.signals);
+    };
     DenseSet<uint64_t> seen;
     auto add = [&](uint64_t net) {
       if (!seen.insert(net).second)
         return;
       if (auto found = delays.find(net); found != delays.end())
-        llvm::append_range(calls, found->second);
+        include(found->second);
     };
     for (const auto &effect : effects) {
       if (effect.kind != Kind::Drive && effect.kind != Kind::Write &&
@@ -1069,7 +1099,8 @@ struct DesignBindings {
           effect.target.resource != schedule::ComputeResourceKind::Unknown)
         continue;
       if (!effect.target.descriptor) {
-        llvm::append_range(calls, allDelays);
+        include(allDelays);
+        llvm::append_range(effects, reads);
         return;
       }
       if (effect.kind == Kind::NBA) {
@@ -1094,7 +1125,8 @@ struct DesignBindings {
           add(*effect.target.descriptor);
     }
     if (!seen.empty())
-      llvm::append_range(calls, unresolvedDelays);
+      include(unresolvedDelays);
+    llvm::append_range(effects, reads);
   }
 };
 
@@ -1378,9 +1410,11 @@ collectDirectEffects(const FunctionInfo &info, const DesignBindings &bindings,
         })
         .Case<sim::SimSuspendAnyOp>([&](auto op) {
           for (auto [watched, edge] : llvm::zip(op.getWatched(), op.getEdges()))
-            appendEffect(info, schedule::ComputeEffectKind::Watch, watched,
-                         effects,
-                         getTriggerKind(static_cast<sim::EdgeKind>(edge)));
+            appendEffect(
+                info, schedule::ComputeEffectKind::Watch, watched, effects,
+                edge == sim::changeToBits
+                    ? schedule::ComputeTriggerKind::ChangeToBits
+                    : getTriggerKind(static_cast<sim::EdgeKind>(edge)));
         })
         .Case<sim::SimSuspendClockSetOp>([&](auto op) {
           for (auto [watched, edge] :
@@ -2361,7 +2395,7 @@ ProgramAnalysis analyzeProgram(sim::SimDesignOp design,
   if (!analysis.bindings.allDelays.empty()) {
     analysis.bindings.shareDelayReads(design, analysis.functions);
     for (auto &info : analysis.functions)
-      analysis.bindings.addDelayCalls(info.getFunction(), info.baseEffects,
+      analysis.bindings.addDelayReads(info.getFunction(), info.baseEffects,
                                       info.calls);
   }
   analysis.resolveDispatch();
@@ -2501,7 +2535,7 @@ collectFragmentEffects(const ProgramAnalysis &analysis,
     });
   if (!analysis.bindings.allDelays.empty()) {
     analysis.bindings.nets.expand(effects, info.getFunction());
-    analysis.bindings.addDelayCalls(info.getFunction(), effects, calls);
+    analysis.bindings.addDelayReads(info.getFunction(), effects, calls);
   }
   analysis.appendCalls(calls, info, effects);
   size_t first = effects.size();

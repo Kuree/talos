@@ -210,8 +210,7 @@ PhysicalTriggerAttr::verify(llvm::function_ref<InFlightDiagnostic()> emitError,
     return emitError() << "physical trigger requires storage or net state";
   if (width == 0 || low > UINT64_MAX - width)
     return emitError() << "physical trigger has an invalid packed range";
-  if (edge != ComputeTriggerKind::Change &&
-      edge != ComputeTriggerKind::Posedge &&
+  if (!isChangeTrigger(edge) && edge != ComputeTriggerKind::Posedge &&
       edge != ComputeTriggerKind::Negedge && edge != ComputeTriggerKind::Both)
     return emitError() << "physical trigger requires an exact edge kind";
   return success();
@@ -317,8 +316,7 @@ ClockKeyAttr::verify(llvm::function_ref<InFlightDiagnostic()> emitError,
     return emitError() << "clock key requires storage or net state";
   if (width == 0 || low > UINT64_MAX - width)
     return emitError() << "clock key has an invalid packed range";
-  if (edge != ComputeTriggerKind::Change &&
-      edge != ComputeTriggerKind::Posedge &&
+  if (!isChangeTrigger(edge) && edge != ComputeTriggerKind::Posedge &&
       edge != ComputeTriggerKind::Negedge && edge != ComputeTriggerKind::Both)
     return emitError() << "clock key requires an exact change or edge kind";
   return success();
@@ -658,7 +656,7 @@ LogicalResult ThreeTierScheduleAttr::verify(
            effect.getWidth() != 0 &&
            (effect.getResource() == ComputeResourceKind::Storage ||
             effect.getResource() == ComputeResourceKind::Net) &&
-           (effect.getTrigger() == ComputeTriggerKind::Change ||
+           (isChangeTrigger(effect.getTrigger()) ||
             effect.getTrigger() == ComputeTriggerKind::Posedge ||
             effect.getTrigger() == ComputeTriggerKind::Negedge ||
             effect.getTrigger() == ComputeTriggerKind::Both);

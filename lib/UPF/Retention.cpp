@@ -213,7 +213,8 @@ struct Lowering {
     if (!isa<sim::SimSuspendChangeOp, sim::SimSuspendAnyOp>(waits.front()))
       return false;
     if (auto any = dyn_cast<sim::SimSuspendAnyOp>(waits.front()))
-      if (llvm::any_of(any.getEdges(), [](int32_t edge) { return edge != 0; }))
+      if (llvm::any_of(any.getEdges(),
+                       [](int32_t edge) { return !sim::isChangeWait(edge); }))
         return false;
     if (waits.front()->hasAttr("schedule.repeating_always_wait") ||
         waits.front()->hasAttr("schedule.top_level_wildcard_wait"))

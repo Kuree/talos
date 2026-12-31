@@ -973,9 +973,8 @@ std::optional<CombinationalFusionBody> CombinationalFusionAnalysis::analyzeImpl(
       result.suspend = op;
       watches.push_back(change.getWatched());
     } else if (auto any = dyn_cast<sim::SimSuspendAnyOp>(op)) {
-      valid &= !result.suspend && llvm::all_of(any.getEdges(), [](int32_t e) {
-        return e == static_cast<int32_t>(sim::EdgeKind::Change);
-      });
+      valid &=
+          !result.suspend && llvm::all_of(any.getEdges(), sim::isChangeWait);
       result.suspend = op;
       watches.append(any.getWatched().begin(), any.getWatched().end());
     } else if (auto load = dyn_cast<sim::SimRefLoadOp>(op)) {
@@ -1256,8 +1255,8 @@ CombinationalFusionAnalysis::getSchedulingWatchRanges(
     return std::nullopt;
   analysis::Ranges ranges{{*root, watch.getLow(), watch.getWidth()}};
   if (watch.getEffect() != schedule::ComputeEffectKind::Watch ||
-      watch.getTrigger() != schedule::ComputeTriggerKind::Change ||
-      watch.getDynamic() || watch.getDeferred())
+      !schedule::isChangeTrigger(watch.getTrigger()) || watch.getDynamic() ||
+      watch.getDeferred())
     return ranges;
   // IEEE 1800-2023 4.3 permits an equivalent algorithm. Complete exclusive
   // outputs, single publications, and every value/control/target input prove
@@ -1786,9 +1785,7 @@ bool isIdempotentObserver(
       auto any = dyn_cast<sim::SimSuspendAnyOp>(op);
       valid = !suspension &&
               (isa<sim::SimSuspendChangeOp>(op) ||
-               (any && llvm::all_of(any.getEdges(), [](int32_t edge) {
-                  return edge == static_cast<int32_t>(sim::EdgeKind::Change);
-                })));
+               (any && llvm::all_of(any.getEdges(), sim::isChangeWait)));
       suspension = op;
       return;
     }
@@ -1860,7 +1857,7 @@ bool isIdempotentObserver(
     case schedule::ComputeEffectKind::Watch:
       if (effect.getDynamic() ||
           (effect.getTrigger() != schedule::ComputeTriggerKind::None &&
-           effect.getTrigger() != schedule::ComputeTriggerKind::Change))
+           !schedule::isChangeTrigger(effect.getTrigger())))
         return false;
       watches.push_back(effect);
       break;
@@ -2261,6 +2258,7 @@ computeNBATransientObservers(sim::SimDesignOp design, bool guardedVPI) {
   NBATransientObservers result;
   collectNBAWriterFacts(design, functions, formals, result);
   llvm::DenseSet<uint64_t> &observable = result.observable;
+  llvm::DenseSet<uint64_t> converted;
   sim::forEachDesignOp(design, [&](sim::SimStorageDeclOp storage) {
     if (sim::hasTransitionObservers(storage))
       observable.insert(storage.getId());
@@ -2521,9 +2519,7 @@ computeNBATransientObservers(sim::SimDesignOp design, bool guardedVPI) {
                  return WalkResult::advance();
                auto any = dyn_cast<sim::SimSuspendAnyOp>(op);
                bool change =
-                   any && llvm::all_of(any.getEdges(), [](int32_t edge) {
-                     return edge == static_cast<int32_t>(sim::EdgeKind::Change);
-                   });
+                   any && llvm::all_of(any.getEdges(), sim::isChangeWait);
                return change ? WalkResult::advance() : WalkResult::interrupt();
              })
              .wasInterrupted();
@@ -2540,7 +2536,7 @@ computeNBATransientObservers(sim::SimDesignOp design, bool guardedVPI) {
       bool changeWatch =
           changeWaitsOnly &&
           (watch.getTrigger() == schedule::ComputeTriggerKind::None ||
-           watch.getTrigger() == schedule::ComputeTriggerKind::Change);
+           schedule::isChangeTrigger(watch.getTrigger()));
       if (watch.getResource() == schedule::ComputeResourceKind::Net) {
         if (!changeWatch)
           result.netObservable.insert(watch.getDescriptor());
@@ -2548,6 +2544,8 @@ computeNBATransientObservers(sim::SimDesignOp design, bool guardedVPI) {
       }
       if (watch.getResource() != schedule::ComputeResourceKind::Storage)
         continue;
+      if (watch.getTrigger() == schedule::ComputeTriggerKind::ChangeToBits)
+        converted.insert(watch.getDescriptor());
       // A dynamic watch wakes on a change anywhere in its root, which the
       // commit's per-bit change report covers as well.
       (changeWatch ? result.changeWatched : observable)
@@ -2610,8 +2608,18 @@ computeNBATransientObservers(sim::SimDesignOp design, bool guardedVPI) {
                 })
                 .wasInterrupted();
   };
-  if (processControl || !writersComplete || result.changeWatched.empty())
+  // A raw transient mask cannot distinguish 0 -> X -> 0 from 0 -> 1
+  // -> 0 (6.11.2, 7.3.1). Keep separate updates unless there can only
+  // be one write per bit, as proved below.
+  auto orderConverted = [&] {
+    for (uint64_t root : converted)
+      if (result.changeWatched.erase(root))
+        observable.insert(root);
+  };
+  if (processControl || !writersComplete || result.changeWatched.empty()) {
+    orderConverted();
     return result;
+  }
   auto singleInstance = [&](sim::SimFuncOp function) {
     StringRef name = function.getSymName();
     return spawns.lookup(name) == 1 && !spawnedOutsideRoot.contains(name) &&
@@ -2671,9 +2679,7 @@ computeNBATransientObservers(sim::SimDesignOp design, bool guardedVPI) {
     ArrayAttr summary = copy.getEffectSummaryAttr();
     if (!wait || !summary || !singleInstance(copy) ||
         !(isa<sim::SimSuspendChangeOp>(wait) ||
-          (any && llvm::all_of(any.getEdges(), [](int32_t edge) {
-             return edge == static_cast<int32_t>(sim::EdgeKind::Change);
-           }))))
+          (any && llvm::all_of(any.getEdges(), sim::isChangeWait))))
       return std::nullopt;
     std::optional<Resource> copied;
     for (auto effect : summary.getAsRange<schedule::ComputeEffectAttr>()) {
@@ -2788,6 +2794,7 @@ computeNBATransientObservers(sim::SimDesignOp design, bool guardedVPI) {
       result.mergeExempt.insert(root);
     }
   }
+  orderConverted();
   // Another process may need the values between the updates after all.
   llvm::set_subtract(result.mergeExempt, result.observable);
   llvm::set_subtract(result.mergeExempt, result.changeWatched);

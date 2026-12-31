@@ -518,6 +518,16 @@ static bool selectsThroughHandle(Operation *reference) {
   return false;
 }
 
+/// Function locals can be represented by values or references. Their
+/// lifetime decides whether a write survives the call (13.4.1, 13.4.2).
+static bool isPrivateFunctionVariable(Operation *symbol, Operation *owner) {
+  auto variable = dyn_cast_or_null<semantic::SVVariableSymbolOp>(symbol);
+  return variable &&
+         variable.getLifetime() == semantic::SVVariableLifetime::Automatic &&
+         !isStaticReturnVariable(variable) &&
+         getOwningSubroutine(variable) == owner;
+}
+
 /// Follow only the base of a select. Indices in h[i].x are independent reads.
 static bool namesClassReceiver(Operation *reference) {
   for (Operation *base = reference;; base = base->getParentOp()) {
@@ -1790,12 +1800,14 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
                               !foreignFormal});
       if (unit.entryKind == sim::EntryKind::Function && functionFormal &&
           !foreignFormal && !isRandSequenceFormal(referencedSymbol)) {
-        // An input formal is a function-local value, but writes through ref,
+        // An automatic input is a private copy. Writes through ref,
         // output, and inout formals escape to the caller. Clocking-event
         // primary and iff evaluators cannot permit those scheduler-visible
         // publications while their dependency snapshot is being evaluated.
         if (isWrittenReferenceUse(nested) &&
-            functionFormal.getDirection() != semantic::SVArgumentDirection::In)
+            (staticFormal || selectsThroughHandle(nested) ||
+             functionFormal.getDirection() !=
+                 semantic::SVArgumentDirection::In))
           result.mayPublishSchedulerState.insert(unit.source);
         return;
       }
@@ -1807,8 +1819,11 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
           referencedSymbol && isStaticReturnVariable(referencedSymbol) &&
           referencedSymbol->getParentOp() == unit.source;
       if (!isa<semantic::SVVariableDeclStatementOp>(nested) &&
-          isWrittenReferenceUse(nested) && !automaticLocal &&
-          !ownReturnVariable)
+          isWrittenReferenceUse(nested) &&
+          (selectsThroughHandle(nested) ||
+           (!automaticLocal && !ownReturnVariable &&
+            !(unit.entryKind == sim::EntryKind::Function &&
+              isPrivateFunctionVariable(referencedSymbol, unit.source)))))
         result.mayPublishSchedulerState.insert(unit.source);
       std::string localPath;
       if (auto qualified =

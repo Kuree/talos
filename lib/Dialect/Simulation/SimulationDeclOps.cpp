@@ -2831,6 +2831,19 @@ LogicalResult SimStorageDeclOp::verify() {
   return success();
 }
 
+LogicalResult SimMosAttachDelaySourceOp::verify() {
+  Type handle = getSource().getType();
+  auto net = dyn_cast<NetType>(handle);
+  auto ref = dyn_cast<RefType>(handle);
+  Type type = net ? net.getElementType() : ref ? ref.getElementType() : Type{};
+  if (!type || (!getPackedWidth(type) && !type.isF32() && !type.isF64()))
+    return emitOpError("requires a packed or real delay source");
+  if (getPassSwitchId() >= UINT32_MAX || !getScale() || !getQuantum() ||
+      getScale() % getQuantum())
+    return emitOpError("requires a valid switch and time scale");
+  return success();
+}
+
 LogicalResult
 SimNetAttachDelayEvaluatorOp::verifySymbolUses(SymbolTableCollection &symbols) {
   if (auto ids = sim::get<metadata::MosTopologyIds>(*this))

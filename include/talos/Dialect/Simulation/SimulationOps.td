@@ -7158,6 +7158,27 @@ def SimTimeTicksOp : SimOp<"time.ticks", [Pure]> {
   let assemblyFormat = "$delay attr-dict";
 }
 
+def SimMosAttachDelaySourceOp : SimOp<"net.mos.attach_delay_source", [
+    MemoryEffects<[MemWrite<SimSchedulerResource>]>
+  ]> {
+  let summary = "read a MOS delay from a signal when its output changes";
+  let description = [{
+    The output net identifies the drives that can read the delay (28.16).
+    The source is a static variable or net. Scale and quantum are the time
+    unit and precision in design ticks. In unit delay mode a nonzero delay
+    becomes one quantum.
+  }];
+  let arguments = (ins SimContextType:$execution_context, SimNetType:$net,
+                       AnyType:$source, I64Attr:$pass_switch_id,
+                       I64Attr:$scale, I64Attr:$quantum, BoolAttr:$is_signed,
+                       BoolAttr:$unit_delay);
+  let assemblyFormat = [{
+    $execution_context `,` $net `switch` $pass_switch_id `from` $source
+    prop-dict attr-dict `:` qualified(type($net)) `,` qualified(type($source))
+  }];
+  let hasVerifier = 1;
+}
+
 def SimNetAttachDelayEvaluatorOp : SimOp<"net.attach_delay_evaluator", [
     DeclareOpInterfaceMethods<SymbolUserOpInterface>,
     MemoryEffects<[MemWrite<SimSchedulerResource>]>

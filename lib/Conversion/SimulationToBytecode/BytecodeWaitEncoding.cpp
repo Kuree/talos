@@ -397,8 +397,8 @@ LogicalResult Encoder::encodeWait(FunctionPlan &plan, Operation *operation,
       // IEEE 1800-2017 31.8 applies a noncanonical edge descriptor across the
       // full timing-check vector; its one packed publication still coalesces
       // to one event. Canonical edge waits retain their scalar-LSB ABI.
-      if (edge != static_cast<uint32_t>(sim::EdgeKind::Change) &&
-          edge != TALOS_RT_WAIT_EDGE_NONE && !customTransition)
+      if (!talos_rt_is_change_wait(edge) && edge != TALOS_RT_WAIT_EDGE_NONE &&
+          !customTransition)
         *width = 1;
       write32(bytes, 32 + index * 16 + 12, *width);
     }

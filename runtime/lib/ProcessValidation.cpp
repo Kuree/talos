@@ -435,10 +435,10 @@ talos_rt_status validateWait(talos_rt_process_instance_v1 &instance,
       }
       if (requireEdge ? (!managed && entry.reserved == 0) : entry.reserved != 0)
         return false;
-      if (requireEdge
-              ? (exactEdge == TALOS_RT_WAIT_EDGE_NONE ? !validEdge(entry.edge)
-                                                      : entry.edge != exactEdge)
-              : entry.edge != TALOS_RT_WAIT_EDGE_NONE)
+      if (requireEdge ? (exactEdge == TALOS_RT_WAIT_EDGE_NONE
+                             ? entry.edge > TALOS_RT_WAIT_CHANGE_TO_BITS
+                             : entry.edge != exactEdge)
+                      : entry.edge != TALOS_RT_WAIT_EDGE_NONE)
         return false;
     }
     return true;

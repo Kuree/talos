@@ -243,8 +243,7 @@ struct DynamicEvalNBAProofAnalysis {
       auto periodicBitTouches = [&](uint64_t bit) {
         if (fanout.low_bit > bit || bit - fanout.low_bit >= fanout.bit_width)
           return false;
-        return fanout.edge == TALOS_RT_WAIT_EDGE_CHANGE ||
-               fanout.low_bit == bit;
+        return talos_rt_is_change_wait(fanout.edge) || fanout.low_bit == bit;
       };
       bool clockIngress = llvm::any_of(
           proofContext.periodicClocks, [&](const NativePeriodicClock &clock) {

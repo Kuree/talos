@@ -2262,11 +2262,13 @@ void UnitLowering::recordSensitivity(Value value) {
       return;
   }
   // In a process, only managed inputs need a separate pass at the wait.
-  // An event control needs no read windows for its whole variables.
   if (observedDependencies &&
       (observedDependencies != implicitProcessDependencySet ||
        isa<sim::ManagedWatchType>(value.getType())))
     observedDependencies->insert(value);
+  if (observesImplicitEvent() && implicitEventReads &&
+      !selectionRecordsReadWindow)
+    (*implicitEventReads)[value].push_back({0, UINT64_MAX});
   if (observesImplicitEvent() ||
       !isa<sim::RefType, sim::NetType>(value.getType()))
     return;
@@ -2300,6 +2302,10 @@ void UnitLowering::recordReadWindows(Value reference,
 void UnitLowering::recordNetViewSensitivity(Value view, Value net) {
   if (sensitivityExcluded)
     return;
+  if (observesImplicitEvent()) {
+    recordSensitivity(net);
+    return;
+  }
   // An event-control dependency set keeps watching the whole capture.
   if (observedDependencies)
     observedDependencies->insert(net);
@@ -10661,38 +10667,14 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
         planned = planned &&
                   sim::planStorageViews(stored, low, high - low, limit, views);
       });
-    // A two-state member observes X and Z as zero (6.11.2, 7.2.1,
-    // 7.3.1). Preserve its type of read separately from any four-state
-    // read of the same storage (9.2.2.2.1). Keep distinct array elements
-    // separate so each observer receives a packed value.
-    if (!converted.empty()) {
-      llvm::sort(converted);
-      converted.erase(std::unique(converted.begin(), converted.end()),
-                      converted.end());
-      SmallVector<sim::StorageView> parts;
-      for (auto [offset, width] : converted)
-        forUnwritten(offset, offset + width, [&](uint64_t low, uint64_t high) {
-          while (low < high) {
-            uint64_t size = std::min<uint64_t>(high - low, 64);
-            planned = planned &&
-                      sim::planStorageViews(stored, low, size, UINT_MAX, parts);
-            low += size;
-          }
-        });
-      if (planned)
-        for (auto &part : parts) {
-          // A view covering an entire one-element array or structure can
-          // stop at the enclosing aggregate. Compare its packed element.
-          while (
-              isa<sim::UnpackedArrayType, sim::UnpackedStructType>(part.type) &&
-              sim::getAggregateNumElements(part.type) == 1) {
-            part.path.push_back(0);
-            part.type = sim::getAggregateElementType(part.type, 0);
-          }
-          convertedReads.push_back(sim::createStorageView(
-              builder, function.getLoc(), watched, part));
-        }
-    }
+    // Compare each range after conversion (6.11.2, 7.3.1). A raw read
+    // of another part of the same storage still needs both planes.
+    SmallVector<sim::StorageView> bitViews;
+    for (auto [begin, end] : merged(converted, *span))
+      forUnwritten(begin, end, [&](uint64_t low, uint64_t high) {
+        planned = planned && sim::planStorageViews(stored, low, high - low,
+                                                   UINT_MAX, bitViews);
+      });
     // A union without a member that names exactly the read bits is watched
     // whole, with what the process writes there.
     auto viewsOwnWrite = [&](const sim::StorageView &view) {
@@ -10707,8 +10689,11 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
       return next != covered.end() && next->first < begin + view.width;
     };
     bool ownWrites =
-        written && (!planned || (calleeWritesPart && !views.empty()) ||
-                    llvm::any_of(views, viewsOwnWrite));
+        written &&
+        (!planned ||
+         (calleeWritesPart && (!views.empty() || !bitViews.empty())) ||
+         llvm::any_of(bitViews, viewsOwnWrite) ||
+         llvm::any_of(views, viewsOwnWrite));
     // Its nonblocking updates arrive while the process already waits: watching
     // them wakes it on its own update, and not watching them misses the
     // changes other processes make to what it reads (9.2.2.2.1).
@@ -10738,6 +10723,9 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
     if (!planned)
       continue;
     sensitivity.remove(watched);
+    for (const auto &view : bitViews)
+      convertedReads.push_back(
+          sim::createStorageView(builder, function.getLoc(), watched, view));
     for (const sim::StorageView &view : views)
       sensitivity.insert(sim::createStorageView(builder, function.getLoc(),
                                                 watched, view));
@@ -10862,10 +10850,6 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
     initials.push_back(observed->second);
     return success();
   };
-  for (Value read : convertedReads)
-    if (failed(observe(read, function.getLoc(), nullptr, /*toBits=*/true)))
-      return failure();
-  bool observesElements = false;
   for (const ContainerElement &select : containerElements) {
     Value reference = select.reference;
     if (sensitivity.contains(reference) ||
@@ -10875,25 +10859,20 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
         select.index ? getSemanticLocation(select.index) : function.getLoc();
     if (failed(observe(reference, loc, &select, /*toBits=*/false)))
       return failure();
-    observesElements = true;
   }
-  warnOmission(sensitivity.empty() && observers.empty() && !waitsForReports);
+  warnOmission(sensitivity.empty() && convertedReads.empty() &&
+               observers.empty() && !waitsForReports);
   if (waitsForReports || !observers.empty()) {
-    if (waitsForReports || observesElements || !sensitivity.empty()) {
-      emitReportedReadsWait(sensitivity.getArrayRef(), loopHeader, observers,
-                            initials);
-    } else {
-      SmallVector<int32_t> edges(observers.size(),
-                                 static_cast<int32_t>(sim::EdgeKind::Change));
-      SmallVector<int32_t> indices(edges.size(), -1);
-      llvm::append_range(observers, initials);
-      sim::SimSuspendObserveOp::create(
-          builder, function.getLoc(), observers, 0, edges, indices,
-          schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, loopHeader);
-    }
+    // Only a mixed wait that already needs a computed clause (such as a
+    // queue element) has to sample the packed reads with that clause.
+    for (Value read : convertedReads)
+      if (failed(observe(read, function.getLoc(), nullptr, /*toBits=*/true)))
+        return failure();
+    emitReportedReadsWait(sensitivity.getArrayRef(), loopHeader, observers,
+                          initials);
     return success();
   }
-  if (sensitivity.empty()) {
+  if (sensitivity.empty() && convertedReads.empty()) {
     if (entryKind == sim::EntryKind::Continuous ||
         entryKind == sim::EntryKind::PortInput ||
         entryKind == sim::EntryKind::AlwaysComb ||
@@ -10927,13 +10906,15 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
     nextValues.push_back(nextUdpInputs);
   if (nextUdpState)
     nextValues.push_back(nextUdpState);
-  if (sensitivity.size() == 1)
+  if (sensitivity.size() == 1 && convertedReads.empty())
     return finishWait(sim::SimSuspendChangeOp::create(
         builder, function.getLoc(), sensitivity.front(), nextValues,
         schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, loopHeader));
   SmallVector<int32_t> edges(sensitivity.size(),
                              static_cast<int32_t>(sim::EdgeKind::Change));
   SmallVector<Value> waitValues(sensitivity.getArrayRef());
+  llvm::append_range(waitValues, convertedReads);
+  edges.append(convertedReads.size(), sim::changeToBits);
   llvm::append_range(waitValues, nextValues);
   return finishWait(sim::SimSuspendAnyOp::create(
       builder, function.getLoc(), waitValues,

@@ -135,7 +135,7 @@ analyzeTableProcess(sim::SimFuncOp function,
       // bit.
       wait.watches.push_back(
           {slot.valueOffset, edge,
-           edge == TALOS_RT_WAIT_EDGE_CHANGE ? uint32_t(*width) : 1u});
+           talos_rt_is_change_wait(edge) ? uint32_t(*width) : 1u});
     }
     if (watched.empty())
       return std::nullopt;

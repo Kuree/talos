@@ -983,7 +983,7 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
         effect.getResource() != schedule::ComputeResourceKind::Storage ||
         effect.getTarget() != schedule::ComputeTargetKind::Formal ||
         effect.getFormal() >= function.getNumArguments() ||
-        effect.getTrigger() != schedule::ComputeTriggerKind::Change ||
+        !schedule::isChangeTrigger(effect.getTrigger()) ||
         effect.getDeferred() || effect.getDynamic())
       return false;
     Value cell = function.getArgument(effect.getFormal());
@@ -1272,9 +1272,11 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
             effect.getTrigger() == Trigger::Posedge ? TALOS_RT_WAIT_EDGE_POSEDGE
             : effect.getTrigger() == Trigger::Negedge
                 ? TALOS_RT_WAIT_EDGE_NEGEDGE
+            : effect.getTrigger() == Trigger::ChangeToBits
+                ? TALOS_RT_WAIT_CHANGE_TO_BITS
             : effect.getTrigger() == Trigger::Both ? TALOS_RT_WAIT_EDGE_BOTH
                                                    : TALOS_RT_WAIT_EDGE_CHANGE;
-        const bool edge = event != TALOS_RT_WAIT_EDGE_CHANGE;
+        const bool edge = !talos_rt_is_change_wait(event);
         plan.runtimeWatches[decoded.id].push_back(
             {effect.getLow(), edge ? 1 : effect.getWidth(), event});
       }
@@ -1289,13 +1291,9 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
           rankedActiveActors.contains(function) &&
           function.getHomeRegion() == sim::EventRegion::Active &&
           (isa<sim::SimSuspendChangeOp>(wait) ||
-           (any && llvm::all_of(any.getEdges(),
-                                [](int32_t edge) {
-                                  return edge == static_cast<int32_t>(
-                                                     sim::EdgeKind::Change);
-                                }))) &&
+           (any && llvm::all_of(any.getEdges(), sim::isChangeWait))) &&
           llvm::all_of(watches, [](schedule::ComputeEffectAttr watch) {
-            return watch.getTrigger() == schedule::ComputeTriggerKind::Change &&
+            return schedule::isChangeTrigger(watch.getTrigger()) &&
                    watch.getResource() != schedule::ComputeResourceKind::Object;
           });
       if (!rankedWait)
@@ -1440,6 +1438,9 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
       case schedule::ComputeTriggerKind::Change:
         edge = TALOS_RT_WAIT_EDGE_CHANGE;
         break;
+      case schedule::ComputeTriggerKind::ChangeToBits:
+        edge = TALOS_RT_WAIT_CHANGE_TO_BITS;
+        break;
       case schedule::ComputeTriggerKind::Posedge:
         edge = TALOS_RT_WAIT_EDGE_POSEDGE;
         break;
@@ -1459,7 +1460,7 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
       // change sensitivity and for dynamic watches (whose LSB offset is
       // chosen at runtime inside the candidate range), and encode statically
       // addressed edge fanout as its single LSB.
-      uint64_t fanoutWidth = (edge == TALOS_RT_WAIT_EDGE_CHANGE || dynamicWatch)
+      uint64_t fanoutWidth = (talos_rt_is_change_wait(edge) || dynamicWatch)
                                  ? effect.getWidth()
                                  : 1;
       if (liveLanes && edge == TALOS_RT_WAIT_EDGE_CHANGE) {
@@ -1572,7 +1573,7 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
       const uint32_t nonDynamicMask = ~TALOS_RT_FANOUT_DYNAMIC_WATCH;
       if ((prev.reserved & nonDynamicMask) ==
               (entry.reserved & nonDynamicMask) &&
-          (entry.edge != TALOS_RT_WAIT_EDGE_CHANGE ||
+          (!talos_rt_is_change_wait(entry.edge) ||
            ((prev.reserved | entry.reserved) &
             TALOS_RT_FANOUT_DYNAMIC_WATCH))) {
         if (!((prev.reserved & TALOS_RT_FANOUT_DYNAMIC_WATCH) &&

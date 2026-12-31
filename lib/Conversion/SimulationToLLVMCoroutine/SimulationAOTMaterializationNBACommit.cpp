@@ -944,7 +944,9 @@ LogicalResult NativeEvalPlanBuilder::emitDynamicNBASlotCommits() {
       for (const auto &wake : wakes) {
         auto [edge, mask, direct, word] = wake.first;
         Value bits = changed;
-        if (edge == TALOS_RT_WAIT_EDGE_POSEDGE)
+        if (edge == TALOS_RT_WAIT_CHANGE_TO_BITS)
+          bits = arith::XOrIOp::create(builder, location, oldOne, newOne);
+        else if (edge == TALOS_RT_WAIT_EDGE_POSEDGE)
           bits = posedge;
         else if (edge == TALOS_RT_WAIT_EDGE_NEGEDGE)
           bits = negedge;
@@ -1017,6 +1019,9 @@ LogicalResult NativeEvalPlanBuilder::emitDynamicNBASlotCommits() {
                                     llvmConstant(builder, location, i64, 1));
         Value observed = changed;
         switch (fanout.edge) {
+        case TALOS_RT_WAIT_CHANGE_TO_BITS:
+          observed = arith::XOrIOp::create(builder, location, oldOne, newOne);
+          break;
         case TALOS_RT_WAIT_EDGE_POSEDGE:
           observed = posedge;
           break;
@@ -1525,6 +1530,9 @@ void NativeEvalPlanBuilder::emitScalarNBACommitWords() {
         for (const TriggerGroup &group : groups) {
           Value observed = changed;
           switch (group.edge) {
+          case TALOS_RT_WAIT_CHANGE_TO_BITS:
+            observed = arith::XOrIOp::create(builder, location, oldOne, newOne);
+            break;
           case TALOS_RT_WAIT_EDGE_POSEDGE:
             observed = posedge;
             break;
@@ -1699,10 +1707,12 @@ void NativeEvalPlanBuilder::emitStaticPublicationAndScalarLoop() {
       !schedule::has<schedule::Field::EvalRuntimeCalendar>(module))
     publicationOwners.insert(resolved->transaction.publicationRoots.begin(),
                              resolved->transaction.publicationRoots.end());
+  // The static publication clones the commit above, including the
+  // comparison of converted ranges. It needs no separate edge history.
   llvm::DenseSet<uint32_t> observedPublicationStates;
   for (const auto &entry : fanoutEntries)
     if (fanoutRoute(entry) != TALOS_RT_FANOUT_DIRECT ||
-        entry.edge != TALOS_RT_WAIT_EDGE_CHANGE)
+        !talos_rt_is_change_wait(entry.edge))
       observedPublicationStates.insert(entry.static_state);
   auto privatePublication = [&](uint32_t root) {
     uint32_t state = nbaRoots[root].static_state;

@@ -131,7 +131,7 @@ void normalizeValue(talos_rt_context *context, std::vector<WatchedBit> &bits) {
 /// the per-bit lookup, including its check for dirty roots.
 template <typename Visit>
 bool visitPackedBits(const talos_rt_context *context, uint64_t handle,
-                     uint32_t width, Visit visit) {
+                     uint32_t width, bool toBits, Visit visit) {
   const auto *plan = context->nativeSchedulePlan;
   if (plan && plan->state_value && !context->nativeScheduleDeoptimized &&
       !context->stateValue.shared())
@@ -141,12 +141,11 @@ bool visitPackedBits(const talos_rt_context *context, uint64_t handle,
     return false;
   uint64_t low = decoded.offset;
   if (decoded.kind == TALOS_RT_STABLE_HANDLE_STATIC) {
-    auto found = context->nativeStaticStates.find(decoded.id);
-    if (found == context->nativeStaticStates.end() ||
-        low > found->second.bitWidth || width > found->second.bitWidth - low ||
-        low > UINT64_MAX - found->second.bitOffset)
+    const auto *state = findNativeStaticState(context, decoded.id);
+    if (!state || low > state->bitWidth || width > state->bitWidth - low ||
+        low > UINT64_MAX - state->bitOffset)
       return false;
-    low += found->second.bitOffset;
+    low += state->bitOffset;
   } else if (decoded.kind != TALOS_RT_STABLE_HANDLE_GLOBAL)
     return false;
   const uint64_t end = low + width;
@@ -156,6 +155,10 @@ bool visitPackedBits(const talos_rt_context *context, uint64_t handle,
   for (uint64_t at = low; at < end;) {
     uint64_t value = context->stateValue[at / 64];
     uint64_t unknown = context->stateUnknown[at / 64];
+    if (toBits) {
+      value &= ~unknown;
+      unknown = 0;
+    }
     unsigned first = at % 64;
     unsigned stop = std::min<uint64_t>(64, first + (end - at));
     for (unsigned bit = first; bit != stop; ++bit, ++at)
@@ -174,16 +177,21 @@ std::vector<WatchedBit> readEntry(talos_rt_context *context,
       entry.reserved == TALOS_RT_WAIT_WIDTH_MANAGED)
     return bits;
   // An edge of a vector is an edge of its least significant bit (9.4.2).
-  uint32_t width = entry.edge == TALOS_RT_WAIT_EDGE_CHANGE ? entry.reserved : 1;
+  uint32_t width = talos_rt_is_change_wait(entry.edge) ? entry.reserved : 1;
   bits.resize(width);
-  if (!visitPackedBits(context, entry.stable_id, width,
+  bool toBits = entry.edge == TALOS_RT_WAIT_CHANGE_TO_BITS;
+  if (!visitPackedBits(context, entry.stable_id, width, toBits,
                        [&](size_t bit, WatchedBit value) {
                          bits[bit] = value;
                          return true;
-                       }))
-    for (uint32_t bit = 0; bit != width; ++bit)
+                       })) {
+    for (uint32_t bit = 0; bit != width; ++bit) {
       if (!readBit(context, entry.stable_id, bit, bits[bit]))
         return {};
+      if (toBits && bits[bit].second)
+        bits[bit] = {false, false};
+    }
+  }
   if (entry.edge == TALOS_RT_WAIT_EDGE_CHANGE && width == 64 &&
       std::none_of(bits.begin(), bits.end(),
                    [](const WatchedBit &bit) { return bit.second; }))
@@ -275,7 +283,7 @@ bool impliesEvent(talos_rt_wait_edge_kind edge,
                   const std::vector<WatchedBit> &after) {
   if (before.empty() || after.empty() || before == after)
     return false;
-  if (edge == TALOS_RT_WAIT_EDGE_CHANGE)
+  if (talos_rt_is_change_wait(edge))
     return true;
   auto level = [](WatchedBit bit) {
     return bit.second ? 1 : bit.first ? 2 : 0;
@@ -440,7 +448,7 @@ static const char *unreportedWrite(const talos_rt_context *context,
       decoded.kind != TALOS_RT_STABLE_HANDLE_STATIC)
     return nullptr;
   return unreportedWrite(
-      context, decoded.id, subscription.edge == TALOS_RT_WAIT_EDGE_CHANGE,
+      context, decoded.id, talos_rt_is_change_wait(subscription.edge),
       TALOS_RT_UNREPORTED_CLOCK | TALOS_RT_UNREPORTED_CLOCK_COPY);
 }
 
@@ -457,7 +465,7 @@ void talos_rt_check_design_wait_unlocked(talos_rt_context *context,
         decoded.kind != TALOS_RT_STABLE_HANDLE_STATIC)
       return true;
     const char *path =
-        unreportedWrite(context, decoded.id, edge == TALOS_RT_WAIT_EDGE_CHANGE);
+        unreportedWrite(context, decoded.id, talos_rt_is_change_wait(edge));
     if (path)
       reportDesignWait(context, task, decoded.id, path);
     return path == nullptr;
@@ -558,8 +566,12 @@ static std::vector<uint64_t> pulsedBits(const talos_rt_context *context,
 static bool changesBetween(const std::vector<uint64_t> &pulsed,
                            const talos_rt_wait_entry_v1 &entry, uint64_t low,
                            const std::vector<WatchedBit> &before, bool real) {
+  // The transient mask reports raw changes only. A converted pulse needs
+  // the actual captured values (6.11.2, 7.3.1).
+  if (entry.edge == TALOS_RT_WAIT_CHANGE_TO_BITS)
+    return false;
   // Two strings with equal contents are no change, whatever their handles.
-  const bool change = entry.edge == TALOS_RT_WAIT_EDGE_CHANGE;
+  const bool change = talos_rt_is_change_wait(entry.edge);
   if (change && before.size() != entry.reserved)
     return false;
   // An edge of a vector is an edge of its least significant bit (9.4.2).
@@ -679,7 +691,7 @@ static bool capturesImplyEvent(const talos_rt_context *context,
                                const talos_rt_wait_entry_v1 &entry,
                                uint64_t low,
                                const std::vector<WatchedBit> &before) {
-  const bool change = entry.edge == TALOS_RT_WAIT_EDGE_CHANGE;
+  const bool change = talos_rt_is_change_wait(entry.edge);
   // The contents of a string are no bits of the signal.
   if (before.empty() || (change && before.size() != entry.reserved))
     return false;
@@ -701,6 +713,11 @@ static bool capturesImplyEvent(const talos_rt_context *context,
       continue;
     const bool one = capture.first[word] & mask;
     const bool x = capture.firstUnknown[word] & mask;
+    if (entry.edge == TALOS_RT_WAIT_CHANGE_TO_BITS) {
+      if (before[bit].first != (one && !x))
+        return true;
+      continue;
+    }
     const int from = edgeLevel(before[bit].first, before[bit].second);
     const int to = edgeLevel(one, x);
     const bool rose = to > from || (capture.rose[word] & mask);
@@ -1193,7 +1210,7 @@ static bool checkEventIndexes(talos_rt_context *context) {
     for (const auto &[key, bucket] :
          context->clockOccurrences->subscriptionBuckets)
       for (const ClockOccurrenceBucketEntry &entry : bucket)
-        if (!check(key, entry.subscription->edge == TALOS_RT_WAIT_EDGE_CHANGE,
+        if (!check(key, talos_rt_is_change_wait(entry.subscription->edge),
                    entry.subscription->waiterToken
                        ? "a wait counts the events of"
                        : "a clocking block has the clock"))
@@ -1333,9 +1350,10 @@ bool talos_rt_check_wakeups_unlocked(talos_rt_context *context) {
       // A wide change wait often keeps exactly its previous snapshot.
       // Compare both planes in place. A 64-bit value may need string
       // normalization, so leave it to readEntry.
-      if (entry.edge == TALOS_RT_WAIT_EDGE_CHANGE && entry.reserved != 64 &&
+      if (talos_rt_is_change_wait(entry.edge) && entry.reserved != 64 &&
           entry.reserved == before.size() && !before.empty() &&
           visitPackedBits(context, entry.stable_id, entry.reserved,
+                          entry.edge == TALOS_RT_WAIT_CHANGE_TO_BITS,
                           [&](size_t bit, WatchedBit value) {
                             return value == before[bit];
                           }))

@@ -1240,7 +1240,7 @@ unsigned exclusiveCone(Value v, unsigned limit) {
   return count;
 }
 
-/// A disable condition, or an event expression paired with its iff (9.4.2.3).
+/// A disable condition or an event expression with its optional iff (9.4.2).
 struct Observation {
   Operation *wait;
   Value primary;
@@ -1692,6 +1692,27 @@ bool hasEndpointWitness(sim::SimFuncOp evaluator,
   return false;
 }
 
+// A plain change wait sees a change in either order. A directed edge of
+// the same vector reads just bit zero (9.4.2). A list containing an
+// expression can also have such a plain read in its own evaluator.
+bool isPlainEventRead(sim::SimFuncOp evaluator) {
+  if (!evaluator.getBody().hasOneBlock())
+    return false;
+  auto &body = evaluator.getBody().front();
+  auto ret = dyn_cast<sim::SimReturnOp>(body.getTerminator());
+  if (!ret || ret->getNumOperands() != 1)
+    return false;
+  Value result = ret->getOperand(0);
+  if (auto flat = result.getDefiningOp<sim::SimPackedFlattenOp>())
+    result = flat.getInput();
+  auto *load = result.getDefiningOp();
+  return isa_and_nonnull<sim::SimRefLoadOp, sim::SimNetReadOp>(load) &&
+         llvm::all_of(body.without_terminator(), [&](Operation &op) {
+           return &op == load || isViewOp(&op) ||
+                  isa<sim::SimPackedFlattenOp>(op);
+         });
+}
+
 std::optional<PublicationReads>
 collectPublicationReads(ArrayRef<Observation> waits,
                         const analysis::HandleDataflowAnalysis &handles,
@@ -1704,6 +1725,8 @@ collectPublicationReads(ArrayRef<Observation> waits,
   Directions orders;
   for (unsigned condition = 0; condition < waits.size(); ++condition) {
     auto [wait, primary, qualifier] = waits[condition];
+    bool cancel =
+        schedule::has<schedule::Field::ConcurrentCancelLevelTrue>(wait);
     bool inQualifier = false;
     analysis::HandleFacts waitFacts =
         handles.derive(wait->getParentOfType<sim::SimFuncOp>());
@@ -1770,6 +1793,8 @@ collectPublicationReads(ArrayRef<Observation> waits,
       auto evaluator = symbols.lookup<sim::SimFuncOp>(binding.getEvaluator());
       bool known = evaluator && !evaluator.isExternal();
       if (known) {
+        if (!cancel && !qualifier && isPlainEventRead(evaluator))
+          continue;
         analysis::HandleFacts facts = handles.derive(evaluator);
         analysis::DemandedBitAnalysis demands(evaluator);
         bool once = true;
@@ -1779,12 +1804,12 @@ collectPublicationReads(ArrayRef<Observation> waits,
             once = false;
             break;
           }
-        // An iff is sampled at the particular edge, even if some other
-        // ordering puts its true value at an endpoint (9.4.2.3).
+        // Only cancellation asks whether a condition was ever true.
+        // A listener observes each edge, even with no iff (9.4.2).
         bool endpoint =
-            !qualifier && once && hasEndpointWitness(evaluator, facts, drivers);
+            cancel && once && hasEndpointWitness(evaluator, facts, drivers);
         Directions ordered;
-        if (!qualifier && once && !endpoint)
+        if (cancel && once && !endpoint)
           for (auto [key, increasing] : monotoneInputs(evaluator, facts)) {
             if (!drivers(key.first, key.second).independent)
               continue;
@@ -2906,14 +2931,14 @@ void TalosSimCoalesceContinuousDriversPass::runOnOperation() {
   freedDrivers.clear();
   examinedLaneSets = 0;
   bool dumpPorts = false, overrides = false;
-  SmallVector<Observation> disableWaits, qualifiedWaits;
-  auto collectQualified = [&](auto wait) {
-    if (wait.getConditions().empty())
-      return;
+  SmallVector<Observation> disableWaits, eventWaits;
+  auto collectEvents = [&](auto wait) {
     for (auto [primary, index] :
          llvm::zip_equal(wait.getPrimaries(), wait.getConditionIndices()))
       if (index >= 0)
-        qualifiedWaits.push_back({wait, primary, wait.getConditions()[index]});
+        eventWaits.push_back({wait, primary, wait.getConditions()[index]});
+      else if (isa<sim::ObserverType>(primary.getType()))
+        eventWaits.push_back({wait, primary, {}});
   };
   DenseMap<uint64_t, sim::SimNetDeclOp> nets;
   DenseMap<uint64_t, sim::SimStorageDeclOp> storages;
@@ -2949,15 +2974,15 @@ void TalosSimCoalesceContinuousDriversPass::runOnOperation() {
       if (schedule::has<schedule::Field::ConcurrentCancelLevelTrue>(op))
         disableWaits.push_back({op, wait.getPrimaries().front(), {}});
       else
-        collectQualified(wait);
+        collectEvents(wait);
     } else if (auto wait = dyn_cast<sim::SimSuspendEdgeIffOp>(op))
-      qualifiedWaits.push_back({op, wait.getWatched(), wait.getCondition()});
+      eventWaits.push_back({op, wait.getWatched(), wait.getCondition()});
     else if (auto wait = dyn_cast<sim::SimSuspendClockSetOp>(op))
-      collectQualified(wait);
+      collectEvents(wait);
     else if (auto reg = dyn_cast<sim::SimCovergroupClockEventRegisterOp>(op))
-      collectQualified(reg);
+      collectEvents(reg);
     else if (auto reg = dyn_cast<sim::SimEventSnapshotRegisterOp>(op))
-      collectQualified(reg);
+      collectEvents(reg);
   });
   if (dumpPorts) {
     markAllAnalysesPreserved();
@@ -3087,9 +3112,9 @@ void TalosSimCoalesceContinuousDriversPass::runOnOperation() {
   };
   auto disableReads =
       collectPublicationReads(disableWaits, handles, symbols, checkDrivers);
-  auto qualifiedReads =
-      collectPublicationReads(qualifiedWaits, handles, symbols, checkDrivers);
-  if (!disableReads || !qualifiedReads) {
+  auto eventReads =
+      collectPublicationReads(eventWaits, handles, symbols, checkDrivers);
+  if (!disableReads || !eventReads) {
     markAllAnalysesPreserved();
     return;
   }
@@ -3113,10 +3138,10 @@ void TalosSimCoalesceContinuousDriversPass::runOnOperation() {
       if (publishBits)
         std::fill(excluded.begin(), excluded.end(), false);
     }
-    // A qualified listener may read a sibling at this very edge. Keep
-    // its writers separate even when a disable condition admits a merge.
-    if (!qualifiedReads->empty())
-      excludeVisibleUpdates(members, handles, *qualifiedReads, excluded);
+    // An expression can change between writes, or an iff can read a
+    // sibling at this edge, even when a disable condition admits a merge.
+    if (!eventReads->empty())
+      excludeVisibleUpdates(members, handles, *eventReads, excluded);
     // Members of maximal contiguous runs; a member reading bits of its run
     // must read within one member, and without forwarding not at all.
     bool changed = true;

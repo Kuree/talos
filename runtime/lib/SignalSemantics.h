@@ -27,8 +27,14 @@ inline bool rangesOverlap(uint64_t left, uint64_t leftWidth, uint64_t right,
          static_cast<__int128>(rightHandle.offset) < leftEnd;
 }
 
+// A scalar publication has room for the change of its converted value
+// beside its raw change and directed edges (6.11.2, 9.4.2).
+inline constexpr uint32_t kSignalBitsChanged = uint32_t{1} << 3;
+
 inline bool signalEdgeMatches(uint32_t requested, uint32_t observed) {
   switch (requested) {
+  case TALOS_RT_WAIT_CHANGE_TO_BITS:
+    return (observed & kSignalBitsChanged) != 0;
   case TALOS_RT_WAIT_EDGE_CHANGE:
     return (observed & TALOS_RT_SIGNAL_CHANGE) != 0;
   case TALOS_RT_WAIT_EDGE_POSEDGE:

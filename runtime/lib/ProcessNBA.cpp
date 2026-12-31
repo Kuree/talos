@@ -5868,6 +5868,8 @@ __attribute__((target("avx2"))) bool commitStaticNBA256AVX2(
                                       _mm256_and_si256(oldUnknown, newOne));
     __m256i negedge = _mm256_or_si256(_mm256_andnot_si256(newOne, oldOne),
                                       _mm256_and_si256(oldUnknown, newZero));
+    _mm256_storeu_si256(reinterpret_cast<__m256i *>(writeMaskWords),
+                        _mm256_xor_si256(oldOne, newOne));
     _mm256_storeu_si256(reinterpret_cast<__m256i *>(changedWords), changed);
     _mm256_storeu_si256(reinterpret_cast<__m256i *>(posedgeWords), posedge);
     _mm256_storeu_si256(reinterpret_cast<__m256i *>(negedgeWords), negedge);
@@ -6383,6 +6385,9 @@ talos_rt_status commitStaticNBARootUnlocked(talos_rt_context *context,
         uint64_t oldOne = ~oldUnknown & oldValue & widthMask;
         uint64_t newZero = ~newUnknown & ~newValue & widthMask;
         uint64_t newOne = ~newUnknown & newValue & widthMask;
+        // This word of the write mask is consumed. Keep the converted
+        // change for the publication after the whole root is committed.
+        accumulator.writeMask[word] = oldOne ^ newOne;
         accumulator.changed[word] = changedBits;
         accumulator.posedge[word] =
             ((oldZero & ~newZero) | (oldUnknown & newOne)) & widthMask;
@@ -6430,7 +6435,8 @@ talos_rt_status commitStaticNBARootUnlocked(talos_rt_context *context,
               reinterpret_cast<uint8_t *>(accumulator.negedge.data()), 0,
               &sequence, nullptr, nullptr,
               reinterpret_cast<const uint8_t *>(accumulator.value.data()),
-              reinterpret_cast<const uint8_t *>(accumulator.unknown.data())))
+              reinterpret_cast<const uint8_t *>(accumulator.unknown.data()),
+              reinterpret_cast<const uint8_t *>(accumulator.writeMask.data())))
         return context->schedulerStatus;
       talos_rt_invalidate_signal_snapshots_unlocked(context, rootHandle,
                                                     root.bit_width);

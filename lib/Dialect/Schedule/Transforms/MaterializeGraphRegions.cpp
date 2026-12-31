@@ -124,7 +124,7 @@ bool isExactDescriptorRange(schedule::ComputeEffectAttr effect) {
 bool isPhysicalTrigger(schedule::ComputeEffectAttr effect) {
   return effect.getEffect() == schedule::ComputeEffectKind::Watch &&
          isExactDescriptorRange(effect) && !effect.getDeferred() &&
-         (effect.getTrigger() == schedule::ComputeTriggerKind::Change ||
+         (schedule::isChangeTrigger(effect.getTrigger()) ||
           effect.getTrigger() == schedule::ComputeTriggerKind::Posedge ||
           effect.getTrigger() == schedule::ComputeTriggerKind::Negedge ||
           effect.getTrigger() == schedule::ComputeTriggerKind::Both);

@@ -1,6 +1,7 @@
 //===- SimulationDriverLowering.cpp - Native driver patterns ------------===//
 
 #include "SimulationToLLVMCoroutinePrivate.h"
+#include "talos/Conversion/SimulationRuntime.h"
 #include "talos/Analysis/ContributionMirrorAnalysis.h"
 #include "talos/Analysis/ParallelWalk.h"
 #include "talos/Dialect/Native/NativeDialect.h"
@@ -1677,6 +1678,45 @@ void annotateStaticDriverNets(ModuleOp module,
     annotate(drive);
 }
 
+class MosAttachDelaySourceConversion final
+    : public OpConversionPattern<sim::SimMosAttachDelaySourceOp> {
+public:
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(sim::SimMosAttachDelaySourceOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (adaptor.getExecutionContext().size() != 1 ||
+        adaptor.getSource().size() != 1)
+      return failure();
+    Location loc = op.getLoc();
+    Value context = adaptor.getExecutionContext().front();
+    Type type = op.getSource().getType();
+    auto i32 = rewriter.getI32Type();
+    auto i64 = rewriter.getI64Type();
+    Value id = llvmConstant(rewriter, loc, i32, op.getPassSwitchId());
+    Value width =
+        llvmConstant(rewriter, loc, i32, *sim::getProvenanceSpan(type));
+    auto mode = getMosDelayFlags(type, op.getIsSigned(), op.getUnitDelay());
+    Value flags = llvmConstant(rewriter, loc, i32, mode);
+    Value scale = llvmConstant(rewriter, loc, i64, op.getScale());
+    Value quantum = llvmConstant(rewriter, loc, i64, op.getQuantum());
+    auto attach = getNativeRuntimeCallee(
+        rewriter.getContext(), NativeRuntimeEntry::MosAttachDelaySource);
+    Value status = LLVM::CallOp::create(
+                       rewriter, loc, TypeRange{i32}, attach,
+                       ValueRange{context, id, adaptor.getSource().front(),
+                                  width, flags, scale, quantum})
+                       .getResult();
+    auto fail = getNativeRuntimeCallee(rewriter.getContext(),
+                                       NativeRuntimeEntry::SchedulerFail);
+    LLVM::CallOp::create(rewriter, loc, TypeRange{}, fail,
+                         ValueRange{context, status});
+    rewriter.eraseOp(op);
+    return success();
+  }
+};
+
 class NetAttachDelayEvaluatorConversion final
     : public OpConversionPattern<sim::SimNetAttachDelayEvaluatorOp> {
 public:
@@ -1721,8 +1761,9 @@ void populateDriverToLLVMConversionPatterns(
     RewritePatternSet &patterns, TypeConverter &converter,
     const NativeStateLayout &layout, const NativeStateLayout &originalLayout,
     bool directState) {
-  patterns.add<NetAttachDelayEvaluatorConversion>(converter,
-                                                    patterns.getContext());
+  patterns
+      .add<MosAttachDelaySourceConversion, NetAttachDelayEvaluatorConversion>(
+          converter, patterns.getContext());
   std::shared_ptr<const DriverLookupIndex> index;
   // The bulk and clean-boundary forms access net planes directly.
   bool hasBulkCandidate =

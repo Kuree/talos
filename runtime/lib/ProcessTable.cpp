@@ -46,7 +46,7 @@ validateTableProcess(const talos_rt_process_descriptor_v1 &descriptor) {
       return TALOS_RT_LAYOUT_MISMATCH;
     for (uint32_t j = 0; j < record.count; ++j) {
       const auto &watch = wait.watches[j];
-      if (!watch.width || watch.edge > TALOS_RT_WAIT_EDGE_BOTH ||
+      if (!watch.width || watch.edge > TALOS_RT_WAIT_CHANGE_TO_BITS ||
           (record.kind == TALOS_RT_SUSPEND_CHANGE &&
            watch.edge != TALOS_RT_WAIT_EDGE_CHANGE))
         return TALOS_RT_LAYOUT_MISMATCH;

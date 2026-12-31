@@ -892,8 +892,7 @@ LogicalResult SimSuspendAnyOp::verify() {
     if (isa<ManagedWatchType>(watched.getType()) &&
         edge != static_cast<int32_t>(EdgeKind::Change))
       return emitOpError("managed watches only support change events");
-    if (edge < static_cast<int32_t>(EdgeKind::Change) ||
-        edge > static_cast<int32_t>(EdgeKind::Both))
+    if (edge < static_cast<int32_t>(EdgeKind::Change) || edge > changeToBits)
       return emitOpError("contains an invalid edge kind");
   }
   return verifyContinuation(*this, getContinuationOperands(),

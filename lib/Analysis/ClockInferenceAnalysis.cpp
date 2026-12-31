@@ -522,9 +522,7 @@ ClockInferenceAnalysis::ClockInferenceAnalysis(
           else if (any)
             watched.append(any.getWatched().begin(), any.getWatched().end());
           pure &= isa<sim::SimSuspendChangeOp>(op) ||
-                  (any && llvm::all_of(any.getEdges(), [](int32_t edge) {
-                     return edge == static_cast<int32_t>(sim::EdgeKind::Change);
-                   }));
+                  (any && llvm::all_of(any.getEdges(), sim::isChangeWait));
         } else if (op != function.getOperation() &&
                    !isa<sim::SimRefLoadOp, sim::SimNetReadOp,
                         sim::SimContextStorageOp, sim::SimContextDriverOp,

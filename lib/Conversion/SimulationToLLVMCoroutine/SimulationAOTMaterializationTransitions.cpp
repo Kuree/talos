@@ -750,7 +750,10 @@ LogicalResult NativeEvalPlanBuilder::rewriteClockKernelTransitions() {
               arith::SubIOp::create(transitionBuilder, call.getLoc(),
                                     constant(64), width));
           Value observed = changed;
-          if (entry.edge == TALOS_RT_WAIT_EDGE_POSEDGE)
+          if (entry.edge == TALOS_RT_WAIT_CHANGE_TO_BITS)
+            observed = arith::XOrIOp::create(transitionBuilder, call.getLoc(),
+                                             oldOne, newOne);
+          else if (entry.edge == TALOS_RT_WAIT_EDGE_POSEDGE)
             observed = posedge;
           else if (entry.edge == TALOS_RT_WAIT_EDGE_NEGEDGE)
             observed = negedge;
@@ -779,6 +782,7 @@ LogicalResult NativeEvalPlanBuilder::rewriteClockKernelTransitions() {
       struct MergedPublication {
         uint32_t bit;
         uint64_t changeMask = 0;
+        uint64_t convertedMask = 0;
         uint64_t posedgeMask = 0;
         uint64_t negedgeMask = 0;
         bool toSource = false;
@@ -829,7 +833,9 @@ LogicalResult NativeEvalPlanBuilder::rewriteClockKernelTransitions() {
         }
         publication->toSource |= targetsSource(
             entry.actor_slot, entry.continuation, entry.merged_bit);
-        if (entry.edge == TALOS_RT_WAIT_EDGE_POSEDGE)
+        if (entry.edge == TALOS_RT_WAIT_CHANGE_TO_BITS)
+          publication->convertedMask |= overlapMask;
+        else if (entry.edge == TALOS_RT_WAIT_EDGE_POSEDGE)
           publication->posedgeMask |= overlapMask;
         else if (entry.edge == TALOS_RT_WAIT_EDGE_NEGEDGE)
           publication->negedgeMask |= overlapMask;
@@ -867,9 +873,11 @@ LogicalResult NativeEvalPlanBuilder::rewriteClockKernelTransitions() {
       bool needsNegedge = llvm::any_of(publications, [](const auto &entry) {
         return entry.negedgeMask != 0;
       });
-      Value posedge;
-      Value negedge;
-      if (needsPosedge || needsNegedge) {
+      bool needsConverted = llvm::any_of(publications, [](const auto &entry) {
+        return entry.convertedMask != 0;
+      });
+      Value posedge, negedge, converted;
+      if (needsPosedge || needsNegedge || needsConverted) {
         Value oldKnown = arith::AndIOp::create(transitionBuilder, call.getLoc(),
                                                invert(oldUnknown), widthMask);
         Value newKnown = arith::AndIOp::create(transitionBuilder, call.getLoc(),
@@ -882,6 +890,9 @@ LogicalResult NativeEvalPlanBuilder::rewriteClockKernelTransitions() {
                                               newKnown, invert(newValue));
         Value newOne = arith::AndIOp::create(transitionBuilder, call.getLoc(),
                                              newKnown, newValue);
+        if (needsConverted)
+          converted = arith::XOrIOp::create(transitionBuilder, call.getLoc(),
+                                            oldOne, newOne);
         if (needsPosedge) {
           Value fromZero = arith::AndIOp::create(
               transitionBuilder, call.getLoc(), oldZero, invert(newZero));
@@ -917,6 +928,7 @@ LogicalResult NativeEvalPlanBuilder::rewriteClockKernelTransitions() {
                                           observed, masked);
         };
         addObserved(changed, publication.changeMask);
+        addObserved(converted, publication.convertedMask);
         addObserved(posedge, publication.posedgeMask);
         addObserved(negedge, publication.negedgeMask);
         Value triggered = arith::CmpIOp::create(

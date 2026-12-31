@@ -99,9 +99,12 @@ Operation *rebuildWait(Operation *wait, ValueRange extra, Block *dest) {
   OpBuilder builder(wait);
   auto site = wait->getAttrOfType<schedule::ContinuationSiteAttr>("site");
   auto region = wait->getAttrOfType<sim::EventRegionAttr>("resume_region");
+  SmallVector<int32_t> edges;
+  if (auto any = dyn_cast<sim::SimSuspendAnyOp>(wait))
+    llvm::append_range(edges, any.getEdges());
+  edges.resize(values.size(), static_cast<int32_t>(sim::EdgeKind::Change));
   Operation *rebuilt = sim::SimSuspendAnyOp::create(
-      builder, wait->getLoc(), values,
-      builder.getDenseI32ArrayAttr(SmallVector<int32_t>(values.size(), 0)),
+      builder, wait->getLoc(), values, builder.getDenseI32ArrayAttr(edges),
       site, region, dest);
   for (NamedAttribute attribute : wait->getDiscardableAttrs())
     rebuilt->setDiscardableAttr(attribute.getName(), attribute.getValue());
@@ -162,7 +165,7 @@ Operation *getLeadingEventWait(sim::SimFuncOp function) {
   if (auto any = dyn_cast<sim::SimSuspendAnyOp>(suspend)) {
     if (any.getResumeRegion() ||
         any.getValues().size() < any.getEdges().size() ||
-        llvm::any_of(any.getEdges(), [](int32_t edge) { return edge != 0; }))
+        !llvm::all_of(any.getEdges(), sim::isChangeWait))
       return nullptr;
   } else if (auto change = dyn_cast<sim::SimSuspendChangeOp>(suspend)) {
     if (change.getResumeRegion())

@@ -6514,6 +6514,18 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     return talos_rt_v1_pass_switch_control(context, signature.flags, value,
                                            unknown);
   }
+  case TALOS_RT_INTRINSIC_V1_MOS_ATTACH_DELAY_SOURCE: {
+    Layout source = layoutAt(image, frame.function, inputRegister(0));
+    auto width = scalar(1), flags = scalar(2);
+    auto scale = scalar(3), quantum = scalar(4);
+    uint64_t stable;
+    if (!width || *width > UINT32_MAX || !flags || *flags > UINT32_MAX ||
+        !scale || !quantum || source.kind != TALOS_RT_DBREG_HANDLE ||
+        !encodeCanonicalHandle(frame.data + source.offset, stable))
+      return TALOS_RT_INVALID_BYTECODE;
+    return talos_rt_v1_mos_attach_delay_source(
+        context, signature.flags, stable, *width, *flags, *scale, *quantum);
+  }
   case TALOS_RT_INTRINSIC_V1_MOS_ATTACH_DELAY_EVALUATOR: {
     auto codeUnit = scalar(0);
     if (!codeUnit)

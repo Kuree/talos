@@ -2025,6 +2025,9 @@ ABI_FUNCTION(talos_rt_v1_pass_switch_control,
 ABI_FUNCTION(talos_rt_v1_pass_switch_control_delayed,
              talos_rt_status (*)(talos_rt_context *, uint32_t, uint32_t,
                                  uint32_t, uint64_t, uint64_t, uint64_t));
+ABI_FUNCTION(talos_rt_v1_mos_attach_delay_source,
+             talos_rt_status (*)(talos_rt_context *, uint32_t, uint64_t,
+                                 uint32_t, uint32_t, uint64_t, uint64_t));
 ABI_FUNCTION(talos_rt_v1_mos_drive_delayed,
              talos_rt_status (*)(talos_rt_context *, uint32_t, uint32_t,
                                  uint32_t, uint64_t, uint64_t, uint64_t));

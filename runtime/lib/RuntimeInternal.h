@@ -1826,7 +1826,15 @@ struct DelayedMosPending {
   uint16_t strengths = 0;
 };
 
+struct MosDelaySource {
+  uint64_t offset = 0;
+  uint32_t width = 0;
+  uint32_t flags = 0;
+  uint64_t scale = 0, quantum = 0;
+};
+
 struct DelayedMosControl {
+  MosDelaySource source;
   const talos_rt_observer_descriptor_v1 *evaluator = nullptr;
   uint8_t state = 3;
   std::array<uint64_t, 3> delays{};
@@ -2428,7 +2436,7 @@ struct SignalSubscriptionDiagnostics {
   uint64_t observedBatchActivations = 0;
 };
 
-// Three packed edge planes with allocation-free storage for common signals up
+// Packed transition planes with allocation-free storage for common signals up
 // to 256 bits. Keeping edge identity per bit lets range publication batch map
 // lookups without conflating a posedge on one bit with a negedge on another.
 class PackedSignalTransitionBuffer {
@@ -2436,13 +2444,15 @@ public:
   explicit PackedSignalTransitionBuffer(uint64_t bitWidth)
       : byteCount((bitWidth + 7) / 8) {
     if (bitWidth > UINT64_MAX - 7 ||
-        byteCount > std::numeric_limits<size_t>::max() / uint64_t{3})
+        byteCount > std::numeric_limits<size_t>::max() / uint64_t{4})
       talos_rt_out_of_memory();
     if (byteCount > kInlineBytes)
-      overflow.assign(static_cast<size_t>(byteCount * 3), 0);
+      overflow.assign(static_cast<size_t>(byteCount * 4), 0);
   }
 
-  void record(uint64_t bit, uint32_t edges) {
+  void record(uint64_t bit, uint32_t edges, bool converted = false) {
+    if (converted)
+      set(bitsChanged(), bit);
     set(changed(), bit);
     if ((edges & TALOS_RT_SIGNAL_POSEDGE) != 0)
       set(posedge(), bit);
@@ -2453,6 +2463,7 @@ public:
   uint8_t *changed() { return storage(); }
   uint8_t *posedge() { return storage() + byteCount; }
   uint8_t *negedge() { return storage() + byteCount * 2; }
+  uint8_t *bitsChanged() { return storage() + byteCount * 3; }
 
 private:
   static constexpr uint64_t kInlineBytes = 32;
@@ -2465,7 +2476,7 @@ private:
   }
 
   uint64_t byteCount;
-  std::array<uint8_t, kInlineBytes * 3> inlineStorage{};
+  std::array<uint8_t, kInlineBytes * 4> inlineStorage{};
   std::vector<uint8_t> overflow;
 };
 
@@ -6466,7 +6477,8 @@ bool talos_rt_publish_signal_transition_batch_unlocked(
     const uint8_t *changed, const uint8_t *posedge, const uint8_t *negedge,
     uint64_t edgeBitOffset = 0, uint64_t *outSequence = nullptr,
     const uint8_t *oldValue = nullptr, const uint8_t *oldUnknown = nullptr,
-    const uint8_t *newValue = nullptr, const uint8_t *newUnknown = nullptr);
+    const uint8_t *newValue = nullptr, const uint8_t *newUnknown = nullptr,
+    const uint8_t *bitsChanged = nullptr);
 bool talos_rt_publish_native_signal_transition_unlocked(
     talos_rt_context *context, uint64_t stableID, uint64_t bitWidth,
     const uint8_t *changed, const uint8_t *posedge, const uint8_t *negedge,

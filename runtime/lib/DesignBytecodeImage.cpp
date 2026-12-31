@@ -496,6 +496,7 @@ bool validIntrinsic(const Image &image, const Function &function,
       signature.id != TALOS_RT_INTRINSIC_V1_PASS_SWITCH_CONTROL_DELAYED &&
       signature.id != TALOS_RT_INTRINSIC_V1_MOS_DRIVE_DELAYED &&
       signature.id != TALOS_RT_INTRINSIC_V1_MOS_ATTACH_DELAY_EVALUATOR &&
+      signature.id != TALOS_RT_INTRINSIC_V1_MOS_ATTACH_DELAY_SOURCE &&
       signature.flags != 0)
     return false;
   auto input = [&](uint32_t index) -> std::optional<Layout> {
@@ -812,6 +813,10 @@ bool validIntrinsic(const Image &image, const Function &function,
     return true;
   case TALOS_RT_INTRINSIC_V1_PASS_SWITCH_CONTROL:
     return site.inputCount == 1 && site.outputCount == 0 && bits(input(0), 1);
+  case TALOS_RT_INTRINSIC_V1_MOS_ATTACH_DELAY_SOURCE:
+    return site.inputCount == 5 && site.outputCount == 0 && handle(input(0)) &&
+           twoStateBits(input(1), 64) && twoStateBits(input(2), 64) &&
+           twoStateBits(input(3), 64) && twoStateBits(input(4), 64);
   case TALOS_RT_INTRINSIC_V1_MOS_ATTACH_DELAY_EVALUATOR:
     return site.inputCount == 1 && site.outputCount == 0 &&
            twoStateBits(input(0), 64);

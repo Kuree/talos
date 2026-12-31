@@ -1610,6 +1610,8 @@ TALOS_NATIVE_RUNTIME(RecursiveBitstreamLinkAnchor,
                      talos_rt_v1_recursive_bitstream_link_anchor, SIG(V), None)
 #endif
 
+TALOS_NATIVE_RUNTIME(MosAttachDelaySource, talos_rt_v1_mos_attach_delay_source,
+                     SIG(I32, Ptr, I32, I64, I32, I32, I64, I64), None)
 TALOS_NATIVE_RUNTIME(MosAttachDelayEvaluator,
                      talos_rt_v1_mos_attach_delay_evaluator,
                      SIG(I32, Ptr, I32, I64), None)

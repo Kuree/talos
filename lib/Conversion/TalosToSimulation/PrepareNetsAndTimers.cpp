@@ -1234,12 +1234,14 @@ void DesignPreparation::materializeNetsAndTimers() {
 
   DenseMap<uint64_t, sim::SimNetDeclOp> mosOutputs;
   for (PreparedUnit &unit : units) {
-    if (unit.observerResult != ObserverResult::NetDelay)
+    if (!unit.mosDelaySource && unit.observerResult != ObserverResult::NetDelay)
       continue;
-    Operation *owner = unit.source->getParentOp();
+    Operation *owner =
+        unit.mosDelaySource ? unit.source : unit.source->getParentOp();
     auto mos = sim::get<sim::metadata::MosTopologyIds>(owner);
-    if (preparedCaptures.mayRunForeignCode.contains(unit.source) ||
-        preparedCaptures.mayPublishSchedulerState.contains(unit.source)) {
+    if (!unit.mosDelaySource &&
+        (preparedCaptures.mayRunForeignCode.contains(unit.source) ||
+         preparedCaptures.mayPublishSchedulerState.contains(unit.source))) {
       if (mos) {
         emitError(getSemanticLocation(unit.source))
             << "the delay of a MOS switch can't call code that changes a "
@@ -1294,6 +1296,38 @@ void DesignPreparation::materializeNetsAndTimers() {
       netId = output.getId();
       netType = output.getType();
       scope = output.getScopeId();
+      if (Operation *source = unit.mosDelaySource) {
+        const auto &signal =
+            descriptors.find(getBindingReference(source)->path)->second;
+        Value input;
+        if (signal.kind == DescriptorInfo::Kind::Net)
+          input = sim::SimContextNetOp::create(
+              rootBuilder, location, sim::NetType::get(context, signal.type),
+              simContext, signal.id);
+        else
+          input = sim::SimContextStorageOp::create(
+              rootBuilder, location, sim::RefType::get(context, signal.type),
+              simContext, signal.id);
+        Value target = sim::SimContextNetOp::create(
+            rootBuilder, location, sim::NetType::get(context, netType),
+            simContext, netId);
+        auto scale = sim::get<sim::metadata::DelayScale>(unit.function);
+        auto quantum = sim::get<sim::metadata::DelayQuantum>(unit.function);
+        auto unitDelay =
+            sim::get<sim::metadata::RuntimePropagationUnitDelay>(unit.function);
+        auto sign = source->getAttrOfType<BoolAttr>("is_signed");
+        bool isSigned =
+            sign ? sign.getValue()
+                 : isSignedSemanticType(
+                       source->getAttrOfType<TypeAttr>("semantic_type")
+                           .getValue());
+        for (int64_t id : mos.asArrayRef())
+          sim::SimMosAttachDelaySourceOp::create(
+              rootBuilder, location, simContext, target, input, id,
+              scale.getUInt(), quantum.getUInt(), isSigned,
+              unitDelay && unitDelay.getValue());
+        continue;
+      }
       hierarchy = unit.hierarchy + ".$delay_evaluator";
     } else {
       auto found = descriptors.find(getHierarchyName(owner));

@@ -2175,7 +2175,7 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
         if (!runtimeCalendar)
           runtimeCalendar =
               llvm::any_of(staticFanoutPlan.entries, [&](const auto &entry) {
-                return entry.edge == TALOS_RT_WAIT_EDGE_CHANGE &&
+                return talos_rt_is_change_wait(entry.edge) &&
                        watchesPeriodicSource(*stateLayout, periodicClocks,
                                              *aliases, entry) &&
                        drivesWatchedEdge(*stateLayout, staticFanoutPlan,

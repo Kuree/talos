@@ -9,6 +9,7 @@
 #include "RuntimeInternal.h"
 
 #include "talos/Runtime/StrengthResolution.h"
+#include "talos/Runtime/TimingPathDelays.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -1877,6 +1878,51 @@ static talos_rt_status readNetDelay(talos_rt_context *context,
                                     std::array<uint64_t, 3> &ticks,
                                     bool useNativeState);
 
+// The same conversions as for a propagation delay expression. Any X or Z
+// makes the delay zero. Test for a negative value before saturating (28.16).
+static uint64_t readMosDelay(talos_rt_context *context,
+                             const MosDelaySource &source, bool useNative) {
+  useNative &=
+      context->nativeStateValue &&
+      context->nativeStateBitCount == context->execution->state_bit_count;
+  auto read = [&](uint64_t low, unsigned width, bool unknown) {
+    uint64_t at = source.offset + low;
+    if (useNative) {
+      auto *plane =
+          unknown ? context->nativeStateUnknown : context->nativeStateValue;
+      return plane ? loadPackedBytes(plane, at, width) : uint64_t{0};
+    }
+    return loadPackedBits(unknown ? context->stateUnknown : context->stateValue,
+                          at, width);
+  };
+  uint64_t amount = 0;
+  for (uint64_t low = 0; low < source.width; low += 64) {
+    unsigned n = std::min<uint64_t>(64, source.width - low);
+    if (read(low, n, true))
+      return 0;
+    uint64_t value = read(low, n, false);
+    if (source.flags & TALOS_RT_MOS_DELAY_REAL) {
+      double real;
+      if (n == 32) {
+        float small;
+        uint32_t bits = value;
+        std::memcpy(&small, &bits, sizeof(small));
+        real = small;
+      } else
+        std::memcpy(&real, &value, sizeof(real));
+      amount = timing::realDelayTicks(real, source.scale, source.quantum);
+      break;
+    }
+    if (low + n == source.width && (source.flags & TALOS_RT_MOS_DELAY_SIGNED) &&
+        (value >> (n - 1)))
+      return 0;
+    if (value)
+      amount = low ? UINT64_MAX : timing::scaledDelayTicks(value, source.scale);
+  }
+  return amount && (source.flags & TALOS_RT_MOS_DELAY_UNIT) ? source.quantum
+                                                            : amount;
+}
+
 static bool scheduleDelayedMosEdge(talos_rt_context *context,
                                    const NetDelayedMosEdge &edge,
                                    uint16_t sourceStrengths,
@@ -1918,7 +1964,9 @@ static bool scheduleDelayedMosEdge(talos_rt_context *context,
   // only when scheduling a new contribution, including a strength change
   // with no logic change (28.7, 28.9, 28.16).
   auto delays = control.delays;
-  if (control.evaluator) {
+  if (control.source.width)
+    delays.fill(readMosDelay(context, control.source, useNativeState));
+  else if (control.evaluator) {
     auto status =
         readNetDelay(context, *control.evaluator, delays, useNativeState);
     if (status != TALOS_RT_OK) {
@@ -2812,17 +2860,19 @@ static bool resolveInitialDriverNets(const Image &image,
 using namespace talos::designbytecode;
 
 static std::optional<uint64_t>
-resolveNetHandleOffsetUnlocked(talos_rt_context *context, uint64_t netHandle) {
+resolveSignalOffsetUnlocked(talos_rt_context *context, uint64_t handle,
+                            uint32_t width = 1) {
   int64_t coordinate = 0;
   uint32_t staticID = 0;
-  if (decodeNativeStatic(netHandle, staticID, coordinate)) {
+  if (decodeNativeStatic(handle, staticID, coordinate)) {
     const NativeStaticState *state = findNativeStaticState(context, staticID);
     if (!state || coordinate < 0 ||
-        static_cast<uint64_t>(coordinate) >= state->bitWidth)
+        static_cast<uint64_t>(coordinate) >= state->bitWidth ||
+        width > state->bitWidth - static_cast<uint64_t>(coordinate))
       return std::nullopt;
     return state->bitOffset + static_cast<uint64_t>(coordinate);
   }
-  if (decodeNativeGlobal(netHandle, coordinate) && coordinate >= 0)
+  if (decodeNativeGlobal(handle, coordinate) && coordinate >= 0)
     return static_cast<uint64_t>(coordinate);
   return std::nullopt;
 }
@@ -2857,7 +2907,7 @@ designNetStrength(talos_rt_context *context, uint64_t netHandle,
     ContextTransaction transaction(context);
     std::lock_guard<TalosContextMutex> lock(context->mutex);
 
-    auto offset = resolveNetHandleOffsetUnlocked(context, netHandle);
+    auto offset = resolveSignalOffsetUnlocked(context, netHandle);
     if (!offset)
       return TALOS_RT_INVALID_HANDLE;
     uint64_t absolute = *offset;
@@ -3213,7 +3263,7 @@ talos_rt_status talos_rt_count_design_drivers(
     ContextTransaction transaction(context);
     std::lock_guard<TalosContextMutex> lock(context->mutex);
 
-    auto offset = resolveNetHandleOffsetUnlocked(context, netHandle);
+    auto offset = resolveSignalOffsetUnlocked(context, netHandle);
     if (!offset)
       return TALOS_RT_INVALID_HANDLE;
     uint64_t absolute = *offset;
@@ -3755,6 +3805,39 @@ talos_rt_v1_scheduler_resolve_drivers(talos_rt_context *context, uint64_t begin,
   return talos_rt_resolve_design_drivers(context, begin, end);
 }
 
+extern "C" talos_rt_status talos_rt_v1_mos_attach_delay_source(
+    talos_rt_context *context, uint32_t passSwitchId, uint64_t source,
+    uint32_t width, uint32_t flags, uint64_t scale, uint64_t quantum) {
+  if (!context || !context->execution || passSwitchId == UINT32_MAX || !width ||
+      !scale || !quantum || scale % quantum ||
+      (flags & ~(TALOS_RT_MOS_DELAY_UNIT | TALOS_RT_MOS_DELAY_REAL |
+                 TALOS_RT_MOS_DELAY_SIGNED)) ||
+      ((flags & TALOS_RT_MOS_DELAY_REAL) && width != 32 && width != 64))
+    return TALOS_RT_INVALID_ARGUMENT;
+  TALOS_RT_TRY {
+    ContextTransaction transaction(context);
+    talos_rt_design_bytecode_entry_v1 entry{context->execution, 0, 0};
+    Image image;
+    if (!loadValidatedImage(entry, context, image, /*inventoryOnly=*/true))
+      return TALOS_RT_INVALID_BYTECODE;
+    std::lock_guard<TalosContextMutex> lock(context->mutex);
+    auto *cache = getNetAliasCache(image, context);
+    if (!cache || !cache->delayedMosByControl.count(passSwitchId + 1))
+      return TALOS_RT_INVALID_DESIGN;
+    auto at = resolveSignalOffsetUnlocked(context, source, width);
+    uint64_t bits = context->execution->state_bit_count;
+    if (!at || *at >= bits || width > bits - *at)
+      return TALOS_RT_INVALID_HANDLE;
+    auto &control = context->delayedMosControls[passSwitchId + 1];
+    if (control.evaluator || control.source.width)
+      return TALOS_RT_INVALID_DESIGN;
+    control.source = {*at, width, flags, scale, quantum};
+    return TALOS_RT_OK;
+  }
+  TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
+  TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_DESIGN; }
+}
+
 extern "C" talos_rt_status talos_rt_v1_mos_attach_delay_evaluator(
     talos_rt_context *context, uint32_t passSwitchId, uint64_t codeUnitID) {
   if (!context || !context->execution || passSwitchId == UINT32_MAX)
@@ -3776,7 +3859,8 @@ extern "C" talos_rt_status talos_rt_v1_mos_attach_delay_evaluator(
         (evaluator->flags & TALOS_RT_OBSERVER_FOUR_STATE))
       return TALOS_RT_INVALID_DESIGN;
     auto &control = context->delayedMosControls[passSwitchId + 1];
-    if (control.evaluator && control.evaluator != evaluator)
+    if (control.source.width ||
+        (control.evaluator && control.evaluator != evaluator))
       return TALOS_RT_INVALID_DESIGN;
     control.evaluator = evaluator;
     return TALOS_RT_OK;
@@ -3796,7 +3880,7 @@ extern "C" talos_rt_status talos_rt_v1_net_attach_delay_evaluator(
     if (!loadValidatedImage(entry, context, image, /*inventoryOnly=*/true))
       return TALOS_RT_INVALID_BYTECODE;
     std::lock_guard<TalosContextMutex> lock(context->mutex);
-    auto offset = resolveNetHandleOffsetUnlocked(context, netHandle);
+    auto offset = resolveSignalOffsetUnlocked(context, netHandle);
     if (!offset)
       return TALOS_RT_INVALID_HANDLE;
     auto *cache = getNetAliasCache(image, context);

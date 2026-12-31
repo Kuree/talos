@@ -2688,7 +2688,7 @@ static bool validProcessStart(const talos_rt_frame_layout_v1 &layout,
     return false;
   const auto *entries = waitEntries(record);
   for (uint32_t index = 0; index != record->count; ++index)
-    if (entries[index].edge > TALOS_RT_WAIT_EDGE_BOTH ||
+    if (entries[index].edge > TALOS_RT_WAIT_CHANGE_TO_BITS ||
         entries[index].reserved == 0 ||
         (record->kind == TALOS_RT_SUSPEND_CHANGE &&
          entries[index].edge != TALOS_RT_WAIT_EDGE_CHANGE))
@@ -3528,7 +3528,7 @@ talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
         entry.compute_node == UINT32_MAX || unknownFlags != 0 ||
         ((entry.reserved & TALOS_RT_FANOUT_RANKED_WAIT) &&
          (route != TALOS_RT_FANOUT_RUNTIME ||
-          entry.edge != TALOS_RT_WAIT_EDGE_CHANGE)) ||
+          !talos_rt_is_change_wait(entry.edge))) ||
         ((entry.reserved & TALOS_RT_FANOUT_DYNAMIC_WATCH) &&
          route != TALOS_RT_FANOUT_RUNTIME) ||
         (route != TALOS_RT_FANOUT_RUNTIME &&
@@ -3536,7 +3536,7 @@ talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
           route > TALOS_RT_FANOUT_PERIODIC_ALIAS)) ||
         entry.low_bit > UINT64_MAX - entry.bit_width ||
         entry.edge < TALOS_RT_WAIT_EDGE_CHANGE ||
-        entry.edge > TALOS_RT_WAIT_EDGE_BOTH ||
+        entry.edge > TALOS_RT_WAIT_CHANGE_TO_BITS ||
         (clockKernelCount != 0 &&
          (entry.kernel >= clockKernelCount ||
           entry.merged_bit / 64 >=
@@ -3557,7 +3557,7 @@ talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
     if (kernel.static_state == 0 || kernel.bit_width == 0 ||
         kernel.low_bit > UINT64_MAX - kernel.bit_width ||
         kernel.edge < TALOS_RT_WAIT_EDGE_CHANGE ||
-        kernel.edge > TALOS_RT_WAIT_EDGE_BOTH || !kernel.ingress_mask ||
+        kernel.edge > TALOS_RT_WAIT_CHANGE_TO_BITS || !kernel.ingress_mask ||
         kernel.ingress_word_count == 0 ||
         kernel.ingress_word_count > (uint64_t{UINT32_MAX} + 63) / 64 ||
         (kernel.reserved & ~(talos::runtime::indexedClockKernelReadySet |
@@ -6685,6 +6685,7 @@ static void commitContinuous(talos_rt_context *context,
         append(batch.changed(), edges.changed());
         append(batch.posedge(), edges.posedge());
         append(batch.negedge(), edges.negedge());
+        append(batch.bitsChanged(), edges.bitsChanged());
       }
     }
     std::vector<uint8_t> value((width + 7) / 8), unknown(value.size());
@@ -6697,7 +6698,8 @@ static void commitContinuous(talos_rt_context *context,
     }
     if (!publishCommittedSignalTransitionUnlocked(
             context, base->bitOffset, width, batch.changed(), batch.posedge(),
-            batch.negedge(), nullptr, nullptr, value.data(), unknown.data()))
+            batch.negedge(), nullptr, nullptr, value.data(), unknown.data(),
+            batch.bitsChanged()))
       return;
   }
   if (!snapshots.capture() && context->schedulerStatus == TALOS_RT_OK)
@@ -9333,6 +9335,8 @@ talos_rt_status runScheduler(talos_rt_context *context,
               uint64_t negedge = (oldOne & ~newOne) | (oldUnknown & newZero);
               storePackedBytes(transitions.changed(), source, width,
                                changedBits);
+              storePackedBytes(transitions.bitsChanged(), source, width,
+                               oldOne ^ newOne);
               storePackedBytes(transitions.posedge(), source, width, posedge);
               storePackedBytes(transitions.negedge(), source, width, negedge);
               std::optional<uint64_t> nativeOldUnknown =
@@ -9520,7 +9524,9 @@ talos_rt_status runScheduler(talos_rt_context *context,
                 if (!update.driver)
                   changed = true;
                 publicationChanged = true;
-                transitions.record(bit, edges);
+                transitions.record(bit, edges,
+                                   (oldValue && !oldUnknown) !=
+                                       (newValue && !newUnknown));
                 if (update.inertialNetBit != UINT64_MAX || powerSnapshot)
                   delayedNetPublications.push_back(
                       {planeBit, oldValue, oldUnknown, newValue, newUnknown});
@@ -9562,7 +9568,8 @@ talos_rt_status runScheduler(talos_rt_context *context,
                     context, update.bitOffset, update.bitWidth,
                     transitions.changed(), transitions.posedge(),
                     transitions.negedge(), 0, &sequence, nullptr, nullptr,
-                    publishedValue, publishedUnknown))
+                    publishedValue, publishedUnknown,
+                    transitions.bitsChanged()))
               return;
             talos_rt_invalidate_signal_snapshots_unlocked(
                 context, update.bitOffset, update.bitWidth);
@@ -9765,7 +9772,9 @@ talos_rt_status runScheduler(talos_rt_context *context,
             uint32_t edges =
                 transitionEdges(oldValue, oldUnknown, newValue, newUnknown);
             if (edges != 0 && !equalStringContents) {
-              transitions.record(bit, edges);
+              transitions.record(bit, edges,
+                                 (oldValue && !oldUnknown) !=
+                                     (newValue && !newUnknown));
             }
           }
           if (publicationChanged) {
@@ -9776,7 +9785,8 @@ talos_rt_status runScheduler(talos_rt_context *context,
             if (!talos_rt_publish_signal_transition_batch_unlocked(
                     context, publicationBegin, publicationWidth,
                     transitions.changed(), transitions.posedge(),
-                    transitions.negedge(), edgeBitOffset, &sequence))
+                    transitions.negedge(), edgeBitOffset, &sequence, nullptr,
+                    nullptr, nullptr, nullptr, transitions.bitsChanged()))
               return false;
             talos_rt_invalidate_signal_snapshots_unlocked(
                 context, publicationBegin, publicationWidth);

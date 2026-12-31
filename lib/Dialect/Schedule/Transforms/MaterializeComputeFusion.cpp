@@ -69,6 +69,24 @@ namespace talos {
 
 namespace {
 
+// The comparison belongs to the watched range, including when a fused
+// activation or a deferred rearm takes its own snapshot (7.3.1, 9.4.2).
+static int32_t changeComparison(Operation *wait, unsigned index) {
+  if (auto any = dyn_cast<sim::SimSuspendAnyOp>(wait))
+    return any.getEdges()[index];
+  return static_cast<int32_t>(sim::EdgeKind::Change);
+}
+
+static Value compareAsRead(OpBuilder &builder, Location loc, Value value,
+                           int32_t comparison) {
+  if (value && comparison == sim::changeToBits &&
+      isa<sim::LogicType>(value.getType())) {
+    Type bits = builder.getIntegerType(*sim::getPackedWidth(value.getType()));
+    return sim::SimLogicToBitsOp::create(builder, loc, bits, value);
+  }
+  return value;
+}
+
 /// Splice one activation unit after `tail`, inserting new blocks before
 /// `before`, and return the block where the next unit continues. A region unit
 /// clones its entry branch, its inner blocks and a fresh join block carrying
@@ -3080,9 +3098,7 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
     auto resume = resumeTargets.find(member);
     bool changeWait = isa<sim::SimSuspendChangeOp>(suspend);
     if (auto any = dyn_cast<sim::SimSuspendAnyOp>(suspend))
-      changeWait = llvm::all_of(any.getEdges(), [](int32_t edge) {
-        return edge == static_cast<int32_t>(sim::EdgeKind::Change);
-      });
+      changeWait = llvm::all_of(any.getEdges(), sim::isChangeWait);
     if (!isa<sim::SimSuspendChangeOp, sim::SimSuspendAnyOp>(suspend))
       return reject("region: unsupported wait");
     auto successorOperands = cast<BranchOpInterface>(suspend)
@@ -3552,6 +3568,7 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
         llvm::sort(writes);
     }
     SmallVector<Value> watched;
+    SmallVector<int32_t> edges;
     uint64_t watchBudget =
         schedule::getMaxInlineOperations(design->getParentOfType<ModuleOp>());
     // An ordered kernel watches each member's live lanes outside the group's
@@ -3564,6 +3581,7 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
       Value watch;
       uint64_t root;
       uint64_t base;
+      int32_t comparison;
       SmallVector<std::pair<uint64_t, uint64_t>> lanes;
     };
     SmallVector<OrderedWatch> orderedWatches;
@@ -3577,7 +3595,8 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
         llvm::append_range(
             memberWatches,
             cast<sim::SimSuspendAnyOp>(candidate.suspend).getWatched());
-      for (Value watch : memberWatches) {
+      for (auto [index, watch] : llvm::enumerate(memberWatches)) {
+        int32_t comparison = changeComparison(candidate.suspend, index);
         if (ordered) {
           // Subtract only definite, exclusively owned writes. Retaining the
           // original whole-aggregate watch for partial coverage would cause
@@ -3595,7 +3614,9 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
               design.getContext(), schedule::ComputeEffectKind::Watch,
               range.resource, schedule::ComputeTargetKind::Descriptor,
               *range.descriptor, 0, range.low, range.width, false, false,
-              schedule::ComputeTriggerKind::Change);
+              comparison == sim::changeToBits
+                  ? schedule::ComputeTriggerKind::ChangeToBits
+                  : schedule::ComputeTriggerKind::Change);
           auto live = combinational.getSchedulingWatchRanges(
               candidate.function.getSymNameAttr(), effect);
           if (!live)
@@ -3616,7 +3637,7 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
                   external.emplace_back(cursor, high);
               };
           OrderedWatch pendingWatch{&candidate, mapping.get(), watch, *root,
-                                    range.low, {}};
+                                    range.low,  comparison,    {}};
           // Use exactly the same event lanes as planning. Keeping a dead
           // member watch after fusion could wake another, non-repeatable
           // member: the original member's certificate would no longer justify
@@ -3634,16 +3655,20 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
         if (!handle)
           return bail("region: unhoistable watch handle");
         watched.push_back(handle);
+        edges.push_back(comparison);
       }
     }
     if (!orderedWatches.empty()) {
       // A range inside another watched range of the same root adds no event
       // (9.4.2): drop it, keeping the first of identical ranges.
-      DenseMap<uint64_t, SmallVector<std::pair<uint64_t, uint64_t>>> covering;
+      using WatchKey = std::pair<uint64_t, int32_t>;
+      DenseMap<WatchKey, SmallVector<std::pair<uint64_t, uint64_t>>> covering;
       for (const OrderedWatch &pendingWatch : orderedWatches)
-        llvm::append_range(covering[pendingWatch.root], pendingWatch.lanes);
-      DenseSet<std::tuple<uint64_t, uint64_t, uint64_t>> emitted;
-      auto subsumed = [&](uint64_t root, std::pair<uint64_t, uint64_t> range) {
+        llvm::append_range(
+            covering[{pendingWatch.root, pendingWatch.comparison}],
+            pendingWatch.lanes);
+      DenseSet<std::tuple<WatchKey, uint64_t, uint64_t>> emitted;
+      auto subsumed = [&](WatchKey root, std::pair<uint64_t, uint64_t> range) {
         if (!emitted.insert({root, range.first, range.second}).second)
           return true;
         return llvm::any_of(covering[root], [&](auto other) {
@@ -3654,7 +3679,7 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
       for (const OrderedWatch &pendingWatch : orderedWatches) {
         SmallVector<std::pair<uint64_t, uint64_t>> ranges;
         for (auto range : pendingWatch.lanes)
-          if (!subsumed(pendingWatch.root, range))
+          if (!subsumed({pendingWatch.root, pendingWatch.comparison}, range))
             ranges.push_back(range);
         if (ranges.empty())
           continue;
@@ -3667,6 +3692,7 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
                   builder, pendingWatch.candidate->suspend->getLoc(), handle,
                   low - pendingWatch.base, high - low, watched, watchBudget)))
             return bail("region: watch range budget or layout");
+        edges.resize(watched.size(), pendingWatch.comparison);
       }
     }
     if (watched.empty())
@@ -3751,8 +3777,6 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
     builder.setInsertionPointToEnd(tail);
     cf::BranchOp::create(builder, kernel.getLoc(), wait);
     builder.setInsertionPointToStart(wait);
-    SmallVector<int32_t> edges(watched.size(),
-                               static_cast<int32_t>(sim::EdgeKind::Change));
     auto unionWait = sim::SimSuspendAnyOp::create(
         builder, kernel.getLoc(), watched, builder.getDenseI32ArrayAttr(edges),
         ownerSite, sim::EventRegionAttr{}, body);
@@ -3915,9 +3939,10 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
     Value handle;
     BlockArgument previous;
     unsigned candidate;
+    int32_t comparison;
   };
-  auto loadWatched = [&](OpBuilder &builder, Location location,
-                         Value handle) -> Value {
+  auto loadWatched = [&](OpBuilder &builder, Location location, Value handle,
+                         int32_t comparison) -> Value {
     Value value;
     if (auto reference = dyn_cast<sim::RefType>(handle.getType()))
       value = sim::SimRefLoadOp::create(builder, location,
@@ -3933,7 +3958,7 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
     if (value.getType() != scalarType)
       value =
           sim::SimPackedFlattenOp::create(builder, location, scalarType, value);
-    return value;
+    return compareAsRead(builder, location, value, comparison);
   };
 
   SmallVector<Watch> watchSnapshots;
@@ -3960,14 +3985,17 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
         handles.push_back(handle);
       }
     }
-    for (Value handle : handles) {
-      Value snapshot = loadWatched(builder, kernel.getLoc(), handle);
+    for (auto [i, handle] : llvm::enumerate(handles)) {
+      int32_t comparison = changeComparison(candidate.suspend, i);
+      Value snapshot =
+          loadWatched(builder, kernel.getLoc(), handle, comparison);
       if (!snapshot)
         return bail();
       BlockArgument previous =
           body->addArgument(snapshot.getType(), kernel.getLoc());
-      watchSnapshots.push_back(
-          {handle, previous, static_cast<unsigned>(candidateIndex)});
+      watchSnapshots.push_back({handle, previous,
+                                static_cast<unsigned>(candidateIndex),
+                                comparison});
       entryOperands.push_back(snapshot);
     }
   }
@@ -4362,7 +4390,8 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
   Value dirty = arith::ConstantOp::create(builder, kernel.getLoc(), maskType,
                                           builder.getI64IntegerAttr(0));
   for (const Watch &watch : watchSnapshots) {
-    Value current = loadWatched(builder, kernel.getLoc(), watch.handle);
+    Value current =
+        loadWatched(builder, kernel.getLoc(), watch.handle, watch.comparison);
     if (!current)
       return bail();
     Value equal = createPackedCaseComparison(builder, kernel.getLoc(),
@@ -4554,7 +4583,8 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
   SmallVector<Value> waitOperands(watched);
   waitOperands.push_back(resumed);
   for (const Watch &watch : watchSnapshots) {
-    Value snapshot = loadWatched(builder, kernel.getLoc(), watch.handle);
+    Value snapshot =
+        loadWatched(builder, kernel.getLoc(), watch.handle, watch.comparison);
     if (!snapshot)
       return bail();
     waitOperands.push_back(snapshot);
@@ -5441,7 +5471,7 @@ static std::optional<SmallVector<Value>> watchedHandles(Operation *wait) {
     return SmallVector<Value>{change.getWatched()};
   auto any = dyn_cast<sim::SimSuspendAnyOp>(wait);
   if (!any || llvm::any_of(any.getEdges(), [](int32_t edge) {
-        return edge != static_cast<int32_t>(sim::EdgeKind::Change);
+        return !sim::isChangeWait(edge);
       }))
     return std::nullopt;
   return SmallVector<Value>(any.getWatched());
@@ -5456,7 +5486,8 @@ static Type watchedScalar(Value handle) {
   return {};
 }
 
-static Value loadWatched(OpBuilder &builder, Location loc, Value handle) {
+static Value loadWatched(OpBuilder &builder, Location loc, Value handle,
+                         int32_t comparison) {
   Type scalar = watchedScalar(handle);
   if (!scalar)
     return {};
@@ -5470,7 +5501,7 @@ static Value loadWatched(OpBuilder &builder, Location loc, Value handle) {
         handle);
   if (value.getType() != scalar)
     value = sim::SimPackedFlattenOp::create(builder, loc, scalar, value);
-  return value;
+  return compareAsRead(builder, loc, value, comparison);
 }
 
 /// Copy the views that lead from the arguments of the entry block to `handle`
@@ -5612,8 +5643,12 @@ static bool insertExchangeFilter(sim::SimDesignOp design,
     schedule::set<schedule::Field::ExchangeCountdown>(
         countdown, declarations.getI64IntegerAttr(repeated.getId()));
   SmallVector<sim::SimStorageDeclOp> snapshots;
-  for (Value handle : *handles)
-    snapshots.push_back(declare(watchedScalar(handle)));
+  for (auto [index, handle] : llvm::enumerate(*handles)) {
+    Type scalar = watchedScalar(handle);
+    if (changeComparison(wait, index) == sim::changeToBits)
+      scalar = builder.getIntegerType(*sim::getPackedWidth(scalar));
+    snapshots.push_back(declare(scalar));
+  }
 
   auto newBlock = [&] {
     auto *block = new Block;
@@ -5666,9 +5701,10 @@ static bool insertExchangeFilter(sim::SimDesignOp design,
       arith::CmpIOp::create(builder, loc, arith::CmpIPredicate::ne, runs, zero);
   Value equal = hasSnapshot;
   SmallVector<Value> values;
-  for (Value handle : *handles) {
+  for (auto [index, handle] : llvm::enumerate(*handles)) {
     Value input = rebuildHandle(builder, entry, handle);
-    values.push_back(loadWatched(builder, loc, input));
+    values.push_back(
+        loadWatched(builder, loc, input, changeComparison(wait, index)));
   }
   for (auto [value, snapshot] : llvm::zip_equal(values, snapshots)) {
     Value old = load(snapshot);
@@ -6287,8 +6323,9 @@ void materializeRearmInterleavings(sim::SimDesignOp design, bool allowBodyCuts,
     Location loc = wait->getLoc();
     OpBuilder builder(delay);
     SmallVector<Value> snapshot;
-    for (Value handle : *handles) {
-      Value value = loadWatched(builder, loc, handle);
+    for (auto [index, handle] : llvm::enumerate(*handles)) {
+      Value value =
+          loadWatched(builder, loc, handle, changeComparison(wait, index));
       if (!value)
         return false;
       snapshot.push_back(value);
@@ -6298,8 +6335,9 @@ void materializeRearmInterleavings(sim::SimDesignOp design, bool allowBodyCuts,
     delay->setSuccessor(recheck, 0);
     builder.setInsertionPointToEnd(recheck);
     Value changed = arith::ConstantIntOp::create(builder, loc, 0, 1);
-    for (auto [handle, before] : llvm::zip_equal(*handles, snapshot)) {
-      Value now = loadWatched(builder, loc, handle);
+    for (auto [index, handle, before] : llvm::enumerate(*handles, snapshot)) {
+      Value now =
+          loadWatched(builder, loc, handle, changeComparison(wait, index));
       changed = arith::OrIOp::create(
           builder, loc, changed,
           createPackedCaseComparison(builder, loc, sim::CompareKind::CaseNe,

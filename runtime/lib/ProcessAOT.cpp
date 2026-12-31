@@ -70,7 +70,7 @@ bool watchedRangesFit(const talos_rt_context *context,
     const talos_rt_watched_range &range = plan->watched_ranges[at];
     const NativeStaticState *state =
         findNativeStaticState(context, range.static_state);
-    if (!state || range.edge > TALOS_RT_WAIT_EDGE_BOTH ||
+    if (!state || range.edge > TALOS_RT_WAIT_CHANGE_TO_BITS ||
         range.bit_width == 0 || range.low_bit >= state->bitWidth ||
         range.bit_width > state->bitWidth - range.low_bit)
       return false;
@@ -90,7 +90,7 @@ bool watchedRangeCovers(const talos_rt_context *context,
   const talos_rt_native_schedule_plan *plan = context->nativeSchedulePlan;
   talos_rt_stable_handle_v1 handle;
   if (!plan || !plan->watched_range_count ||
-      entry.edge > TALOS_RT_WAIT_EDGE_BOTH ||
+      entry.edge > TALOS_RT_WAIT_CHANGE_TO_BITS ||
       entry.reserved == TALOS_RT_WAIT_WIDTH_MANAGED ||
       !talos_rt_stable_handle_decode(entry.stable_id, &handle) ||
       handle.kind != TALOS_RT_STABLE_HANDLE_STATIC || handle.offset < 0)
@@ -102,7 +102,7 @@ bool watchedRangeCovers(const talos_rt_context *context,
     return false;
   // An edge of a vector is an edge of its least significant bit (9.4.2).
   const uint64_t width =
-      entry.edge == TALOS_RT_WAIT_EDGE_CHANGE ? entry.reserved : 1;
+      talos_rt_is_change_wait(entry.edge) ? entry.reserved : 1;
   const talos_rt_watched_range *begin = plan->watched_ranges;
   const talos_rt_watched_range *range =
       std::upper_bound(begin, begin + plan->watched_range_count,
@@ -3314,7 +3314,7 @@ static talos_rt_status preparePeriodicClock(
           if (fanoutRoute(entry) == TALOS_RT_FANOUT_PERIODIC_ALIAS)
             return TALOS_RT_OK;
           bool edgeMatches =
-              entry.edge == TALOS_RT_WAIT_EDGE_CHANGE ||
+              talos_rt_is_change_wait(entry.edge) ||
               entry.edge == TALOS_RT_WAIT_EDGE_BOTH ||
               (rising && entry.edge == TALOS_RT_WAIT_EDGE_POSEDGE) ||
               (!rising && entry.edge == TALOS_RT_WAIT_EDGE_NEGEDGE);

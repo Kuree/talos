@@ -1269,6 +1269,7 @@ inline void recordEdges(PackedSignalTransitionBuffer &edges, unsigned bit,
   uint64_t newZero = ~value.unknown & ~value.value;
   uint64_t newOne = ~value.unknown & value.value;
   storePackedBytes(edges.changed(), bit, bits, differs);
+  storePackedBytes(edges.bitsChanged(), bit, bits, oldOne ^ newOne);
   storePackedBytes(edges.posedge(), bit, bits,
                    differs & ((oldZero & ~newZero) | (old.unknown & newOne)));
   storePackedBytes(edges.negedge(), bit, bits,
@@ -1276,12 +1277,13 @@ inline void recordEdges(PackedSignalTransitionBuffer &edges, unsigned bit,
 }
 
 static void publishEdges(Loop *loop, uint64_t published, unsigned width,
-                         PackedSignalTransitionBuffer &edges) {
+                         const uint8_t *changed, const uint8_t *posedge,
+                         const uint8_t *negedge, const uint8_t *converted) {
   auto *c = loop->context;
   uint64_t sequence = 0;
   if (!talos_rt_publish_signal_transition_batch_unlocked(
-          c, published, width, edges.changed(), edges.posedge(),
-          edges.negedge(), 0, &sequence)) {
+          c, published, width, changed, posedge, negedge, 0, &sequence, nullptr,
+          nullptr, nullptr, nullptr, converted)) {
     loop->status = c->schedulerStatus;
     return;
   }
@@ -1345,7 +1347,8 @@ inline Cursor storeWide(Cursor p, uint8_t *data, Loop *loop) {
   if (!access.automatic && loop->mirror)
     talos_rt_sync_native_state_range_unlocked(c, access.at, p->width);
   if (changed) {
-    publishEdges(loop, access.published, p->width, edges);
+    publishEdges(loop, access.published, p->width, edges.changed(),
+                 edges.posedge(), edges.negedge(), edges.bitsChanged());
     if (loop->status != TALOS_RT_OK)
       return nullptr;
   }
@@ -1437,9 +1440,20 @@ inline __attribute__((always_inline)) Cursor storeState(Cursor p, uint8_t *data,
     if (++c->schedulerEpoch == 0)
       c->schedulerEpoch = 1;
   } else if (differs) {
-    PackedSignalTransitionBuffer edges(p->width);
-    recordEdges(edges, 0, p->width, old, value, differs);
-    publishEdges(loop, published, p->width, edges);
+    // All four masks fit in words. Keep their original coordinates, even
+    // for an unaligned store (6.11.2, 9.4.2).
+    uint64_t oldZero = ~old.unknown & ~old.value;
+    uint64_t oldOne = ~old.unknown & old.value;
+    uint64_t newZero = ~value.unknown & ~value.value;
+    uint64_t newOne = ~value.unknown & value.value;
+    uint64_t rise = differs & ((oldZero & ~newZero) | (old.unknown & newOne));
+    uint64_t fall = differs & ((oldOne & ~newOne) | (old.unknown & newZero));
+    uint64_t converted = oldOne ^ newOne;
+    auto bytes = [](const uint64_t &word) {
+      return reinterpret_cast<const uint8_t *>(&word);
+    };
+    publishEdges(loop, published, p->width, bytes(differs), bytes(rise),
+                 bytes(fall), bytes(converted));
     if (loop->status != TALOS_RT_OK)
       return nullptr;
   }
@@ -4951,6 +4965,8 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
             uint64_t oldOne = ~oldUnknown & oldValue;
             uint64_t newZero = ~newUnknown & ~newValue;
             uint64_t newOne = ~newUnknown & newValue;
+            storePackedBytes(packedTransitions.bitsChanged(), bitIndex, width,
+                             oldOne ^ newOne);
             storePackedBytes(packedTransitions.changed(), bitIndex, width,
                              differs);
             storePackedBytes(
@@ -5163,7 +5179,8 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
           if (!talos_rt_publish_signal_transition_batch_unlocked(
                   context, handle, value.width, packedTransitions.changed(),
                   packedTransitions.posedge(), packedTransitions.negedge(), 0,
-                  &sequence))
+                  &sequence, nullptr, nullptr, nullptr, nullptr,
+                  packedTransitions.bitsChanged()))
             return context->schedulerStatus;
           talos_rt_invalidate_signal_snapshots_unlocked(context, handle,
                                                         value.width);
@@ -5185,7 +5202,9 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
                                 transition.newValue, transition.newUnknown);
             if (edges == 0)
               continue;
-            packed.record(transition.bitIndex - firstBit, edges);
+            packed.record(transition.bitIndex - firstBit, edges,
+                          (transition.oldValue && !transition.oldUnknown) !=
+                              (transition.newValue && !transition.newUnknown));
             anyTransition = true;
           }
           if (anyTransition) {
@@ -5193,7 +5212,8 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
             if (!talos_rt_publish_signal_transition_batch_unlocked(
                     context, transitions.front().handle, publicationWidth,
                     packed.changed(), packed.posedge(), packed.negedge(), 0,
-                    &sequence))
+                    &sequence, nullptr, nullptr, nullptr, nullptr,
+                    packed.bitsChanged()))
               return context->schedulerStatus;
             talos_rt_invalidate_signal_snapshots_unlocked(
                 context, transitions.front().handle, publicationWidth);
@@ -5425,14 +5445,17 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
             packed.record(
                 transition.bitIndex,
                 transitionEdges(transition.oldValue, transition.oldUnknown,
-                                transition.newValue, transition.newUnknown));
+                                transition.newValue, transition.newUnknown),
+                (transition.oldValue && !transition.oldUnknown) !=
+                    (transition.newValue && !transition.newUnknown));
           uint64_t publishedHandle = boundedStatic
                                          ? encodeStaticHandle(staticID, start)
                                          : storageBegin;
           uint64_t sequence = 0;
           if (!talos_rt_publish_signal_transition_batch_unlocked(
                   context, publishedHandle, width, packed.changed(),
-                  packed.posedge(), packed.negedge(), 0, &sequence))
+                  packed.posedge(), packed.negedge(), 0, &sequence, nullptr,
+                  nullptr, nullptr, nullptr, packed.bitsChanged()))
             return context->schedulerStatus;
           talos_rt_invalidate_signal_snapshots_unlocked(context,
                                                         publishedHandle, width);
@@ -9593,7 +9616,9 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
                      (!(behaviorFlags == TALOS_RT_WAIT_CLOCK_OCCURRENCE
                             ? iffCondition ? validClockCondition
                                            : validClockPrimary
-                            : validEdge || iffCondition)) ||
+                            : validEdge || iffCondition ||
+                                  waitEntries[index].edge ==
+                                      TALOS_RT_WAIT_CHANGE_TO_BITS)) ||
                      (behaviorFlags != TALOS_RT_WAIT_CLOCK_OCCURRENCE &&
                       iffCondition &&
                       waitEntries[index].edge != TALOS_RT_WAIT_EDGE_NONE) ||

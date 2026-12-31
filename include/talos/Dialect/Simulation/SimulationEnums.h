@@ -16,4 +16,13 @@
 
 #include "talos/Dialect/Simulation/SimulationEnums.h.inc"
 
+namespace talos::sim {
+/// In suspend.any the edge word of a change wait can request a two-state
+/// comparison of the whole range (6.11.2, 7.3.1). It is not a directed edge.
+inline constexpr int32_t changeToBits = 4;
+inline constexpr bool isChangeWait(int32_t edge) {
+  return edge == static_cast<int32_t>(EdgeKind::Change) || edge == changeToBits;
+}
+} // namespace talos::sim
+
 #endif // TALOS_DIALECT_SIMULATION_SIMULATIONENUMS_H

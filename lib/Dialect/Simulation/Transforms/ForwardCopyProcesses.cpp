@@ -1468,7 +1468,7 @@ private:
       SmallVector<Interval> rest{{read.low, read.low + read.width}};
       for (const Wait &wait : summary.waits)
         if (wait.root == read.root && !wait.dynamic &&
-            wait.edge == int32_t(sim::EdgeKind::Change))
+            sim::isChangeWait(wait.edge))
           subtract(rest, {wait.low, wait.low + wait.width});
       if (!rest.empty())
         return false;
@@ -1712,7 +1712,7 @@ private:
         return std::nullopt;
     for (const Wait &wait : summary.waits)
       if (wait.root == report.epoch || wait.dynamic ||
-          wait.edge != int32_t(sim::EdgeKind::Change))
+          !sim::isChangeWait(wait.edge))
         return std::nullopt;
     for (const Access &read : summary.reads)
       if (read.dynamic || !state.permanent.contains(keyOf(read.root)))
@@ -2280,8 +2280,7 @@ unsigned TalosSimForwardCopyProcessesPass::round(sim::SimDesignOp design,
     }
     for (const Wait &wait : summary->waits) {
       watchersOf[keyOf(wait.root)].push_back(
-          {function, wait.low, wait.width,
-           wait.edge == int32_t(sim::EdgeKind::Change)});
+          {function, wait.low, wait.width, sim::isChangeWait(wait.edge)});
       Sink *s = hit(wait);
       if (!s)
         continue;
@@ -2299,7 +2298,7 @@ unsigned TalosSimForwardCopyProcessesPass::round(sim::SimDesignOp design,
         s->block("wait on expression");
       else if (expression)
         expressionWaiters.push_back({summary, s->root});
-      if (wait.edge != int32_t(sim::EdgeKind::Change))
+      if (!sim::isChangeWait(wait.edge))
         for (const Piece &piece : s->pieces)
           if (piece.low <= wait.low && wait.low < piece.low + piece.width &&
               !piece.copy->relocation)
@@ -2526,7 +2525,7 @@ unsigned TalosSimForwardCopyProcessesPass::round(sim::SimDesignOp design,
               !summary.otherSuspension && summary.uses.empty() &&
               summary.displays.empty() && summary.displayReferences.empty() &&
               llvm::all_of(summary.waits, [](const Wait &wait) {
-                return wait.edge == int32_t(sim::EdgeKind::Change);
+                return sim::isChangeWait(wait.edge);
               });
     std::unique_ptr<analysis::MustDefinitionAnalysis> must;
     auto definition = [](const Write &write) {
@@ -3070,7 +3069,7 @@ unsigned TalosSimForwardCopyProcessesPass::round(sim::SimDesignOp design,
       }
       const Sink &sink = sinks[site->sink];
       SmallVector<Value> views;
-      if (oldEdges[i] == int32_t(sim::EdgeKind::Change))
+      if (sim::isChangeWait(oldEdges[i]))
         sourceViews(builder, loc, function, sink, site->low, site->width,
                     views);
       else

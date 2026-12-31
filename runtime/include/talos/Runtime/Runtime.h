@@ -1486,6 +1486,7 @@ enum {
   TALOS_RT_INTRINSIC_V1_PROCEDURAL_PATH_STORE = UINT32_C(0x00010269),
   TALOS_RT_INTRINSIC_V1_MONITOR_ENABLED = UINT32_C(0x0001026A),
   TALOS_RT_INTRINSIC_V1_MOS_ATTACH_DELAY_EVALUATOR = UINT32_C(0x0001026B),
+  TALOS_RT_INTRINSIC_V1_MOS_ATTACH_DELAY_SOURCE = UINT32_C(0x0001026C),
   TALOS_RT_INTRINSIC_V1_IMPORT = UINT32_C(0x00010300),
   TALOS_RT_INTRINSIC_V1_DPI_IMPORT = UINT32_C(0x00010301),
   TALOS_RT_INTRINSIC_V1_CLASS_ALLOC = UINT32_C(0x00010400),
@@ -2494,6 +2495,8 @@ enum {
   TALOS_RT_WAIT_EDGE_POSEDGE = 1,
   TALOS_RT_WAIT_EDGE_NEGEDGE = 2,
   TALOS_RT_WAIT_EDGE_BOTH = 3,
+  // A change of the known one bits in the whole range (6.11.2, 7.3.1).
+  TALOS_RT_WAIT_CHANGE_TO_BITS = 4,
   // Clock-occurrence waits alone may encode an IEEE 1800-2017 31.5
   // transition-descriptor mask in the otherwise ordinary edge word. Bits
   // 0--5 are 01, 0x, 10, 1x, x0, and x1 respectively. The marker keeps every
@@ -2519,6 +2522,10 @@ enum {
   TALOS_RT_WAIT_CONDITION_OBSERVER = UINT32_C(0x400),
   TALOS_RT_WAIT_CONDITION_OBSERVER_LAST = UINT32_C(0x409)
 };
+
+static inline int talos_rt_is_change_wait(uint32_t edge) {
+  return edge == TALOS_RT_WAIT_EDGE_CHANGE || edge == TALOS_RT_WAIT_CHANGE_TO_BITS;
+}
 
 typedef struct talos_rt_wait_record_v1 {
   uint32_t version;
@@ -5399,6 +5406,14 @@ talos_rt_status talos_rt_v1_scheduler_resolve_drivers(talos_rt_context *context,
 // group holds them (IEEE 1800-2023 38.36.1).
 uint32_t talos_rt_v1_vpi_changes_hold(talos_rt_context *context);
 void talos_rt_v1_vpi_changes_release(talos_rt_context *context, uint32_t held);
+enum {
+  TALOS_RT_MOS_DELAY_SIGNED = 1,
+  TALOS_RT_MOS_DELAY_REAL = 2,
+  TALOS_RT_MOS_DELAY_UNIT = 4
+};
+talos_rt_status talos_rt_v1_mos_attach_delay_source(
+    talos_rt_context *context, uint32_t pass_switch_id, uint64_t source,
+    uint32_t width, uint32_t flags, uint64_t scale, uint64_t quantum);
 talos_rt_status talos_rt_v1_mos_attach_delay_evaluator(
     talos_rt_context *context, uint32_t pass_switch_id, uint64_t code_unit_id);
 talos_rt_status talos_rt_v1_net_attach_delay_evaluator(

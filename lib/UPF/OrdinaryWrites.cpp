@@ -120,8 +120,9 @@ struct Lowering {
     if (auto edge = dyn_cast<sim::SimSuspendEdgeIffOp>(wait))
       return edge.getEdge() != sim::EdgeKind::Change;
     if (auto any = dyn_cast<sim::SimSuspendAnyOp>(wait))
-      return llvm::all_of(any.getEdges(),
-                          [](int32_t edge) { return edge != 0; });
+      return llvm::all_of(any.getEdges(), [](int32_t edge) {
+        return !sim::isChangeWait(edge);
+      });
     return false;
   }
   LogicalResult graph() {

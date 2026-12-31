@@ -9,6 +9,7 @@
 
 #include "talos/Dialect/Schedule/EvalRoles.h"
 #include "talos/Dialect/Simulation/SimulationAttrs.h"
+#include "talos/Dialect/Simulation/SimulationTypes.h"
 #include "talos/Runtime/Runtime.h"
 
 #include "mlir/IR/Operation.h"
@@ -17,6 +18,17 @@
 #include <limits>
 
 namespace talos {
+
+/// Encoding of a MOS delay read directly from a signal (28.16).
+inline uint32_t getMosDelayFlags(mlir::Type handle, bool isSigned,
+                                 bool unitDelay) {
+  auto net = mlir::dyn_cast<sim::NetType>(handle);
+  mlir::Type type = net ? net.getElementType()
+                        : mlir::cast<sim::RefType>(handle).getElementType();
+  return (isSigned ? TALOS_RT_MOS_DELAY_SIGNED : 0) |
+         (mlir::isa<mlir::FloatType>(type) ? TALOS_RT_MOS_DELAY_REAL : 0) |
+         (unitDelay ? TALOS_RT_MOS_DELAY_UNIT : 0);
+}
 
 inline uint32_t getInertialDriverFlags(mlir::Type type, bool raw,
                                        bool deferResolution, bool vectorDelay) {

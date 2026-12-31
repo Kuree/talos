@@ -210,6 +210,8 @@ private:
   /// `nets` also gives the window of a net that is read by its simple name.
   std::optional<StaticReadWindow> getStaticReadWindow(::mlir::Operation *op,
                                                       bool nets = false);
+  std::optional<StaticReadWindow>
+  convertedChange(semantic::SVSignalEventControlOp event);
   /// Adds `window` to implicit sensitivity.
   bool recordReadWindow(const StaticReadWindow &window);
   bool recordStaticReadWindow(::mlir::Operation *op);
@@ -2483,6 +2485,9 @@ private:
   /// its array whole, so implicit writes do not tell the two apart.
   ::llvm::DenseMap<::mlir::Value, ReferenceWindows> wholeContainerWrites;
   ::llvm::DenseMap<::mlir::Value, SensitivityReads> sensitivityReadWindows;
+  /// An @* has its own reads, even when nested in another @* (9.4.2.2).
+  using EventReads = ::llvm::DenseMap<::mlir::Value, SensitivityReads>;
+  EventReads *implicitEventReads = nullptr;
   /// Set while lowering the root of a constant selection, which records its
   /// own read window instead of the whole reference.
   bool selectionRecordsReadWindow = false;

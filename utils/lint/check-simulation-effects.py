@@ -48,6 +48,7 @@ reviewed = {
     "SimCovergroupClockEventRegisterOp",
     "SimEventSnapshotMaskOp", "SimEventTriggerOp", "SimEventTriggeredOp",
     "SimManagedNBAEnqueueMaskedOp", "SimNBAEnqueueOp", "SimNetAttachDelayEvaluatorOp",
+    "SimMosAttachDelaySourceOp",
     "SimProceduralPathRegisterOp", "SimReferencePathNBAEnqueueOp", "SimSuspendAnyOp", "SimSuspendChangeOp",
     "SimSuspendClockSetOp", "SimSuspendEdgeIffOp", "SimSuspendEdgeOp",
     "SimSuspendEventOp", "SimSuspendEventOrderOp", "SimSuspendObserveOp",

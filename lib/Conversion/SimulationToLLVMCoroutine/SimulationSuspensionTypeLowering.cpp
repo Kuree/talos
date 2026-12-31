@@ -39,8 +39,7 @@ SmallVector<int32_t> suspensionWaitWidths(Operation *operation) {
       .Case<sim::SimSuspendAnyOp>([&](auto op) {
         llvm::append_range(watched, op.getWatched());
         for (int32_t edge : op.getEdges())
-          scalarEdge.push_back(edge !=
-                               static_cast<int32_t>(sim::EdgeKind::Change));
+          scalarEdge.push_back(!sim::isChangeWait(edge));
       })
       .Case<sim::SimSuspendClockSetOp>([&](auto op) {
         llvm::append_range(watched, op.getPrimaries());

@@ -594,6 +594,11 @@ void emitScalarNBACommitLoop(OpBuilder &b, ModuleOp module,
              select(eq(edge, c(TALOS_RT_WAIT_EDGE_NEGEDGE)), negedge,
                     select(eq(edge, c(TALOS_RT_WAIT_EDGE_BOTH)),
                            bor(posedge, negedge), changed)));
+  if (llvm::is_contained(edges, TALOS_RT_WAIT_CHANGE_TO_BITS)) {
+    Value converted = arith::XOrIOp::create(b, loc, oldOne, newOne);
+    observed =
+        select(eq(edge, c(TALOS_RT_WAIT_CHANGE_TO_BITS)), converted, observed);
+  }
   cf::CondBranchOp::create(b, loc,
                            eq(band(observed, load(watchTable, watcher)), c(0)),
                            watchNext, ValueRange{}, watchStore, ValueRange{});

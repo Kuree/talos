@@ -389,7 +389,7 @@ void DesignPreparation::inventoryCodeUnits() {
   };
   FailureOr<PreparedUnits> materializedUnits = materializeCodeUnitDeclarations(
       module, semanticRoot, sourceUnits, semanticSymbols, scopes, builder,
-      valueDeterminesStrength);
+      descriptors, valueDeterminesStrength);
   if (failed(materializedUnits))
     return abort();
   preparedUnits = std::move(*materializedUnits);

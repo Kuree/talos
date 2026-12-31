@@ -804,10 +804,32 @@ UnitLowering::ClockingIndices::~ClockingIndices() {
   }
 }
 
+// A static unqualified member change can wait on the storage itself.
+// Directed edges and conditions still need their expression value (9.4.2).
+std::optional<UnitLowering::StaticReadWindow>
+UnitLowering::convertedChange(semantic::SVSignalEventControlOp event) {
+  if (event.getHasIff() || event.getEdgeKind() != semantic::EdgeKind::Change)
+    return std::nullopt;
+  auto window = getStaticReadWindow(getChildren(event).front(), /*nets=*/true);
+  if (!window || !window->reference || !window->toBits)
+    return std::nullopt;
+  return window;
+}
+
 LogicalResult UnitLowering::emitEventSuspend(Operation *control,
                                              Block *continuation,
                                              ValueRange continuationOperands) {
   Location location = getSemanticLocation(control);
+  auto convertedView = [&](const StaticReadWindow &window) -> Value {
+    Value ref = window.reference;
+    auto net = dyn_cast<sim::NetType>(ref.getType());
+    Type stored = net ? net.getElementType() : getReferenceElementType(ref);
+    SmallVector<sim::StorageView> views;
+    if (!sim::planStorageViews(stored, window.offset, window.width, 1, views) ||
+        views.size() != 1)
+      return {};
+    return sim::createStorageView(builder, location, ref, views.front());
+  };
   auto emitDirect = [&](Value watched, sim::EdgeKind edge, Block *successor,
                         ValueRange operands, sim::EventRegionAttr resume = {}) {
     if (isa<sim::EventType>(watched.getType()))
@@ -1341,6 +1363,20 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
                  continuationOperands);
       return success();
     }
+    if (computed && !sampledClockingVariable &&
+        !children.front()->hasAttr(timingPathMonitorRulesAttrName))
+      if (auto window = convertedChange(event))
+        if (Value view = convertedView(*window)) {
+          SmallVector<Value> values{view};
+          llvm::append_range(values, continuationOperands);
+          auto wait = sim::SimSuspendAnyOp::create(
+              builder, location, values, ArrayRef<int32_t>{sim::changeToBits},
+              schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{},
+              continuation);
+          ::talos::schedule::set<schedule::metadata::proceduralEventWait>(
+              wait, builder.getUnitAttr());
+          return success();
+        }
     if (computed)
       return emitObserved(ArrayRef<semantic::SVSignalEventControlOp>(event));
     FailureOr<Value> handle = failure();
@@ -1774,13 +1810,21 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
   SmallVector<int32_t> edges;
   for (semantic::SVSignalEventControlOp event : events) {
     Operation *expression = getChildren(event).front();
+    if (auto window = convertedChange(event)) {
+      Value view = convertedView(*window);
+      if (!view)
+        return emitObserved(events);
+      watched.push_back(view);
+      edges.push_back(sim::changeToBits);
+      continue;
+    }
     FailureOr<Value> handle = lowerWatchedHandle(expression, true);
     if (failed(handle))
       return failure();
     watched.push_back(*handle);
     edges.push_back(static_cast<int32_t>(event.getEdgeKind()));
   }
-  if (watched.size() == 1) {
+  if (watched.size() == 1 && edges.front() != sim::changeToBits) {
     emitDirect(watched.front(), static_cast<sim::EdgeKind>(edges.front()),
                continuation, continuationOperands);
     return success();
@@ -1866,7 +1910,8 @@ FailureOr<bool> UnitLowering::classifyEventList(
         eventChildren.front()->hasAttr("virtual_interface_clocking") ||
         eventChildren.front()->hasAttr(timingPathMonitorRulesAttrName) ||
         !isAddressableExpression(eventChildren.front()) ||
-        !hasWatchableSignalHandle(eventChildren.front()) ||
+        (!hasWatchableSignalHandle(eventChildren.front()) &&
+         !convertedChange(event)) ||
         readsInstanceProperty(eventChildren.front());
     FailureOr<Type> watchedType =
         isa<semantic::SVAssertionInstanceExpressionOp>(eventChildren.front())
@@ -2637,10 +2682,13 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
     observedDependencies = &dependencies;
     implicitEventActivationLocals = &activationLocals;
     implicitEventDependencies = &dependencies;
+    EventReads reads;
+    auto *outerReads = std::exchange(implicitEventReads, &reads);
     LogicalResult result = lowerControlledStatement(nullptr);
     observedDependencies = saved;
     implicitEventActivationLocals = savedActivationLocals;
     implicitEventDependencies = savedImplicitEventDependencies;
+    implicitEventReads = outerReads;
     if (failed(result))
       return failure();
     // Variables of this activation do not exist at its outer control.
@@ -2657,6 +2705,9 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
     // and an implicit list has none.
     if (saved)
       saved->insert_range(dependencies);
+    if (outerReads)
+      for (Value dependency : dependencies)
+        llvm::append_range((*outerReads)[dependency], reads[dependency]);
     snapshot.warnOmittedRead(control, "@*", dependencies.empty());
     Block *statementEnd = current;
     if (dependencies.empty()) {
@@ -2678,7 +2729,31 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
     waited.reserve(dependencies.size());
     Operation *waitStart = waitBlock->empty() ? nullptr : &waitBlock->back();
     SmallVector<Value> observers, initials;
+    SmallVector<Value> converted;
     for (Value dependency : dependencies) {
+      // @* normally waits on the identifier. If every read of it selects
+      // a two-state member, only the converted bits can change (7.3.1,
+      // 9.4.2.2). Build the views here so they dominate the wait.
+      auto found = reads.find(dependency);
+      if (found != reads.end() && !found->second.empty() &&
+          llvm::all_of(found->second, [](auto part) { return part.toBits; })) {
+        auto net = dyn_cast<sim::NetType>(dependency.getType());
+        Type type =
+            net ? net.getElementType() : getReferenceElementType(dependency);
+        SmallVector<sim::StorageView> parts;
+        SmallVector<std::pair<uint64_t, uint64_t>> ranges;
+        for (auto part : found->second)
+          ranges.emplace_back(part.offset, part.width);
+        llvm::sort(ranges);
+        ranges.erase(std::unique(ranges.begin(), ranges.end()), ranges.end());
+        for (auto [offset, width] : ranges)
+          if (!sim::planStorageViews(type, offset, width, UINT_MAX, parts))
+            return emitError(location) << "@* can't wait for this member";
+        for (const auto &part : parts)
+          converted.push_back(
+              sim::createStorageView(builder, location, dependency, part));
+        continue;
+      }
       if (isa<sim::ArgumentRefType>(dependency.getType())) {
         if (!dominatesCurrent(dependency))
           return emitError(location) << "@* can't wait for this ref argument",
@@ -2708,13 +2783,23 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
           auto watch = value.getDefiningOp<sim::SimManagedWatchOp>();
           return watch && watch.getKind() == sim::ManagedWatchKind::Event;
         })) {
+      for (Value read : converted) {
+        auto observed =
+            observeArgument(read, location, nullptr, /*toBits=*/true);
+        if (failed(observed))
+          return failure();
+        observers.push_back(observed->first);
+        initials.push_back(observed->second);
+      }
       emitReportedReadsWait(waited, continuation, observers, initials);
       setCurrent(statementEnd);
       return success();
     }
     SmallVector<int32_t> edges(waited.size(),
                                static_cast<int32_t>(sim::EdgeKind::Change));
-    if (waited.size() == 1) {
+    llvm::append_range(waited, converted);
+    edges.append(converted.size(), sim::changeToBits);
+    if (waited.size() == 1 && converted.empty()) {
       auto suspend = sim::SimSuspendChangeOp::create(
           builder, location, waited.front(), ValueRange{},
           schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{},

@@ -9,4 +9,10 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+namespace talos::schedule {
+inline constexpr bool isChangeTrigger(ComputeTriggerKind trigger) {
+  return trigger == ComputeTriggerKind::Change ||
+         trigger == ComputeTriggerKind::ChangeToBits;
+}
+} // namespace talos::schedule
 #endif

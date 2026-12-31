@@ -1429,7 +1429,7 @@ static bool matchesSelectedWatch(const ScheduledProcess &process,
     if (low > INT32_MAX || w.edge != row.edge ||
         w.reserved == TALOS_RT_WAIT_WIDTH_MANAGED)
       continue;
-    uint64_t width = w.edge == TALOS_RT_WAIT_EDGE_CHANGE ? w.reserved : 1;
+    uint64_t width = talos_rt_is_change_wait(w.edge) ? w.reserved : 1;
     if (width && matches(w.stable_id, low, width))
       return true;
   }
@@ -1671,8 +1671,10 @@ publishSignalOccurrenceUnlocked(talos_rt_context *context, uint64_t stableID,
       subscription->lastExaminedSequence = sequence;
       if (context->signalDiagnosticsEnabled)
         ++context->signalDiagnostics.subscribersExamined;
-      bool overlaps = false;
-      if (fullyStaticAOT &&
+      // Most scalar waits name the very handle being published. Both
+      // ranges have positive width, so the shared start proves overlap.
+      bool overlaps = subscription->stableID == stableID;
+      if (!overlaps && fullyStaticAOT &&
           subscription->target == SignalSubscription::NativeDirectWait) {
         int64_t publishedOffset = static_cast<int32_t>(stableID);
         int64_t subscribedOffset = static_cast<int32_t>(subscription->stableID);
@@ -1681,7 +1683,7 @@ publishSignalOccurrenceUnlocked(talos_rt_context *context, uint64_t stableID,
                 subscribedOffset &&
             static_cast<__int128>(subscribedOffset) + subscription->bitWidth >
                 publishedOffset;
-      } else {
+      } else if (!overlaps) {
         overlaps = rangesOverlap(subscription->stableID, subscription->bitWidth,
                                  stableID, bitWidth);
       }
@@ -2042,12 +2044,27 @@ bool customClockTransitionMatches(
 }
 
 template <typename Subscription>
-static bool signalTransitionBatchMatches(const Subscription &subscription,
-                                         uint64_t stableID, uint64_t bitWidth,
-                                         const uint8_t *changed,
-                                         const uint8_t *posedge,
-                                         const uint8_t *negedge,
-                                         uint64_t edgeBitOffset, bool direct) {
+static bool signalTransitionBatchMatches(
+    const Subscription &subscription, uint64_t stableID, uint64_t bitWidth,
+    const uint8_t *changed, const uint8_t *posedge, const uint8_t *negedge,
+    uint64_t edgeBitOffset, bool direct, const uint8_t *bitsChanged = nullptr,
+    const uint8_t *oldValue = nullptr, const uint8_t *oldUnknown = nullptr,
+    const uint8_t *newValue = nullptr, const uint8_t *newUnknown = nullptr) {
+  if (stableID == subscription.stableID && subscription.bitWidth == 1 &&
+      !edgeBitOffset && subscription.edge != TALOS_RT_WAIT_CHANGE_TO_BITS) {
+    if (!direct)
+      return (*changed | *posedge | *negedge) & 1;
+    switch (subscription.edge) {
+    case TALOS_RT_WAIT_EDGE_CHANGE:
+      return *changed & 1;
+    case TALOS_RT_WAIT_EDGE_POSEDGE:
+      return *posedge & 1;
+    case TALOS_RT_WAIT_EDGE_NEGEDGE:
+      return *negedge & 1;
+    case TALOS_RT_WAIT_EDGE_BOTH:
+      return (*posedge | *negedge) & 1;
+    }
+  }
   int64_t publishedOffset = 0;
   int64_t subscribedOffset = 0;
   if ((stableID & TALOS_RT_STABLE_HANDLE_TAG_MASK) ==
@@ -2084,6 +2101,28 @@ static bool signalTransitionBatchMatches(const Subscription &subscription,
            anyPackedBits(posedge, index, width) ||
            anyPackedBits(negedge, index, width);
   switch (subscription.edge) {
+  case TALOS_RT_WAIT_CHANGE_TO_BITS:
+    // A member changes when its known ones change (6.11.2, 7.3.1).
+    // Queued updates can supply the mask instead of the old value.
+    if (bitsChanged)
+      return anyPackedBits(bitsChanged, index, width);
+    if (!oldValue || !newValue)
+      return anyPackedBits(posedge, index, width) ||
+             anyPackedBits(negedge, index, width);
+    while (width) {
+      uint64_t n = std::min<uint64_t>(width, 64);
+      auto ones = [&](const uint8_t *value, const uint8_t *unknown) {
+        return loadPackedBytes(value, index, n) &
+               ~(unknown ? loadPackedBytes(unknown, index, n) : uint64_t{0});
+      };
+      // A force may have masked some of the written bits (10.6.2).
+      if ((ones(oldValue, oldUnknown) ^ ones(newValue, newUnknown)) &
+          loadPackedBytes(changed, index, n))
+        return true;
+      index += n;
+      width -= n;
+    }
+    return false;
   case TALOS_RT_WAIT_EDGE_CHANGE:
     return anyPackedBits(changed, index, width);
   case TALOS_RT_WAIT_EDGE_POSEDGE:
@@ -2208,6 +2247,14 @@ bool staticSignalObjectWatched(const talos_rt_context *context,
   // parked through their process's delay, which cannot be woken.
   const auto *pages = talos_rt_static_signal_bucket_pages(context, kind, state);
   return !pages || !pages->empty();
+}
+
+// A mask of raw changes and directed edges cannot distinguish X to 0
+// from 1 to 0. Use the publication with both values for these rows.
+static bool watchesConvertedBits(const talos_rt_context *context, uint32_t id) {
+  const auto &edges = context->nativeScheduleStaticStateFanoutEdges;
+  return id < edges.size() &&
+         (edges[id] & (1u << TALOS_RT_WAIT_CHANGE_TO_BITS));
 }
 
 static void
@@ -2680,6 +2727,7 @@ publishStaticFanoutRange(talos_rt_context *context, uint64_t stableID,
   if constexpr (ProjectedClock) {
     assert(bitWidth == 1 && changed && (*changed & 1));
     projectedEdges = (1u << TALOS_RT_WAIT_EDGE_CHANGE) |
+                     (1u << TALOS_RT_WAIT_CHANGE_TO_BITS) |
                      (1u << TALOS_RT_WAIT_EDGE_BOTH) |
                      (1u << ((*posedge & 1) ? TALOS_RT_WAIT_EDGE_POSEDGE
                                             : TALOS_RT_WAIT_EDGE_NEGEDGE));
@@ -2742,6 +2790,8 @@ publishStaticAOTSignalTransitionUnlockedImpl(
   int64_t low;
   if (!decodeNativeStatic(stableID, id, low) || low < 0)
     return false;
+  if (!ProjectedClock && watchesConvertedBits(context, id))
+    return false;
   return publishStaticFanoutRange<UseClockIngress, ProjectedClock,
                                   UnobservedFanout, ProjectedSignal>(
       context, stableID, id, low, bitWidth, changed, posedge, negedge,
@@ -2778,7 +2828,7 @@ static bool publishSignalTransitionBatchImpl(
     const uint8_t *changed, const uint8_t *posedge, const uint8_t *negedge,
     uint64_t edgeBitOffset, uint64_t *outSequence, const uint8_t *oldValue,
     const uint8_t *oldUnknown, const uint8_t *newValue,
-    const uint8_t *newUnknown) {
+    const uint8_t *newUnknown, const uint8_t *bitsChanged = nullptr) {
   if (!context || bitWidth == 0 || !changed || !posedge || !negedge)
     return context != nullptr;
   if (!anyPackedBits(changed, edgeBitOffset, bitWidth))
@@ -2792,9 +2842,10 @@ static bool publishSignalTransitionBatchImpl(
         bool direct =
             subscription.target == SignalSubscription::NativeDirectWait ||
             subscription.target == SignalSubscription::DesignDirectWait;
-        return signalTransitionBatchMatches(subscription, stableID, bitWidth,
-                                            changed, posedge, negedge,
-                                            edgeBitOffset, direct);
+        return signalTransitionBatchMatches(
+            subscription, stableID, bitWidth, changed, posedge, negedge,
+            edgeBitOffset, direct, bitsChanged, oldValue, oldUnknown, newValue,
+            newUnknown);
       },
       [&](ClockOccurrenceSubscription &subscription) {
         if (isCustomClockEdge(subscription.edge))
@@ -2813,7 +2864,7 @@ bool talos_rt_publish_signal_transition_batch_unlocked(
     const uint8_t *changed, const uint8_t *posedge, const uint8_t *negedge,
     uint64_t edgeBitOffset, uint64_t *outSequence, const uint8_t *oldValue,
     const uint8_t *oldUnknown, const uint8_t *newValue,
-    const uint8_t *newUnknown) {
+    const uint8_t *newUnknown, const uint8_t *bitsChanged) {
   if (context->coverage)
     talos_rt_coverage_record_transition_unlocked(context, stableID, bitWidth,
                                                  changed, newValue, newUnknown);
@@ -2847,7 +2898,7 @@ bool talos_rt_publish_signal_transition_batch_unlocked(
         return publishSignalTransitionBatchImpl<true>(
             context, stableID, bitWidth, changed, posedge, negedge,
             edgeBitOffset, outSequence, oldValue, oldUnknown, newValue,
-            newUnknown);
+            newUnknown, bitsChanged);
       if (!recordStaticClockingOutputOccurrencesUnlocked(
               context, stableID, bitWidth, changed, posedge, negedge,
               edgeBitOffset, sequence))
@@ -2859,7 +2910,7 @@ bool talos_rt_publish_signal_transition_batch_unlocked(
   }
   return publishSignalTransitionBatchImpl<false>(
       context, stableID, bitWidth, changed, posedge, negedge, edgeBitOffset,
-      outSequence, oldValue, oldUnknown, newValue, newUnknown);
+      outSequence, oldValue, oldUnknown, newValue, newUnknown, bitsChanged);
 }
 
 bool talos_rt_publish_signal_occurrence_unlocked(talos_rt_context *context,
@@ -3233,7 +3284,8 @@ size_t replayPackedFIFOPrefixUnlocked(talos_rt_context *context,
         break;
       bit = state.bitOffset + offset;
     }
-    if (staticSignalObjectWatched(context, id) ||
+    if (watchesConvertedBits(context, id) ||
+        staticSignalObjectWatched(context, id) ||
         staticSignalHasProceduralPathSource(context, id))
       break;
     uint64_t scalarMasks[3];
@@ -3647,11 +3699,11 @@ bool publishCommittedSignalTransitionUnlocked(
     talos_rt_context *context, uint64_t bitOffset, uint64_t bitWidth,
     const uint8_t *changed, const uint8_t *posedge, const uint8_t *negedge,
     const uint8_t *oldValue, const uint8_t *oldUnknown, const uint8_t *newValue,
-    const uint8_t *newUnknown) {
+    const uint8_t *newUnknown, const uint8_t *bitsChanged) {
   uint64_t sequence = 0;
   if (!talos_rt_publish_signal_transition_batch_unlocked(
           context, bitOffset, bitWidth, changed, posedge, negedge, 0, &sequence,
-          oldValue, oldUnknown, newValue, newUnknown))
+          oldValue, oldUnknown, newValue, newUnknown, bitsChanged))
     return false;
   talos_rt_invalidate_signal_snapshots_unlocked(context, bitOffset, bitWidth);
   if (talos_rt_keeps_signal_snapshots(context)) {
@@ -3922,6 +3974,7 @@ BatchDeferral deferStaticTransitionUnlocked(
       context->schedulerStatus != TALOS_RT_OK ||
       context->activeLogicalProcessToken != batch.logicalProcessToken ||
       activeNativeAOTContext != batch.aotContext ||
+      watchesConvertedBits(context, staticState) ||
       staticSignalObjectWatched(context, staticState) ||
       staticSignalHasProceduralPathSource(context, staticState))
     return BatchDeferral::Publish;
@@ -5034,10 +5087,11 @@ static void schedulerStaticTransition(talos_rt_context *context,
   }
   uint64_t handle = talos_rt_stable_handle_encode(
       TALOS_RT_STABLE_HANDLE_STATIC, staticState, static_cast<int64_t>(lowBit));
-  if (lockedCalendar || ((context->nativeSchedulePlan->flags &
-                          TALOS_RT_NATIVE_SCHEDULE_STATIC_EVAL_ISLAND) &&
-                         (context->nativeSchedulePlan->flags &
-                          TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL))) {
+  if (lockedCalendar || watchesConvertedBits(context, staticState) ||
+      ((context->nativeSchedulePlan->flags &
+        TALOS_RT_NATIVE_SCHEDULE_STATIC_EVAL_ISLAND) &&
+       (context->nativeSchedulePlan->flags &
+        TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL))) {
     // Generated ingress is already published, but retained transitions also
     // feed runtime-owned waiters. Preserve the source-order canonical image
     // and notify those subscribers before the calendar can advance (9.4.2,

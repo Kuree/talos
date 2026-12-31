@@ -1016,7 +1016,7 @@ void UnitLowering::recordUnevaluatedReads(Operation *root) {
     }
     if (onlyTarget(base, star))
       return WalkResult::advance();
-    if (!star && recordStaticReadWindow(base))
+    if (recordStaticReadWindow(base))
       return WalkResult::advance();
     recordSensitivity(ref);
     return WalkResult::advance();

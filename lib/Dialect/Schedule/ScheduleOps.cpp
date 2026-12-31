@@ -1403,7 +1403,7 @@ LogicalResult NativeSuspendAnyOp::verify() {
   if (getEdges().empty() || getEdges().size() > getNumOperands())
     return emitOpError("edge inventory exceeds the watched operand prefix");
   for (int32_t edge : getEdges())
-    if (!sim::symbolizeEdgeKind(edge))
+    if (edge != sim::changeToBits && !sim::symbolizeEdgeKind(edge))
       return emitOpError("invalid edge kind");
   for (Value handle : getWatched())
     if (!handle.getType().isInteger(64))

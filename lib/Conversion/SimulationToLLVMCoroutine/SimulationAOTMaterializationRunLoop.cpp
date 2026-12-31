@@ -473,8 +473,7 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
           if (fanout.bit_width == 0 || fanout.low_bit > bit ||
               bit - fanout.low_bit >= fanout.bit_width)
             return false;
-          return fanout.edge == TALOS_RT_WAIT_EDGE_CHANGE ||
-                 fanout.low_bit == bit;
+          return talos_rt_is_change_wait(fanout.edge) || fanout.low_bit == bit;
         };
     for (auto [clockIndex, clock] : llvm::enumerate(periodicClocks)) {
       auto clockState = clock.getStaticState();
@@ -494,11 +493,11 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
                              : periodicOwnerBits[fanoutIndex];
         if (conditionalViews) {
           auto &[rising, falling] = sourceClockMasks[clockIndex];
-          if (fanout.edge == TALOS_RT_WAIT_EDGE_CHANGE ||
+          if (talos_rt_is_change_wait(fanout.edge) ||
               fanout.edge == TALOS_RT_WAIT_EDGE_BOTH ||
               fanout.edge == TALOS_RT_WAIT_EDGE_POSEDGE)
             rising.setBit(owner);
-          if (fanout.edge == TALOS_RT_WAIT_EDGE_CHANGE ||
+          if (talos_rt_is_change_wait(fanout.edge) ||
               fanout.edge == TALOS_RT_WAIT_EDGE_BOTH ||
               fanout.edge == TALOS_RT_WAIT_EDGE_NEGEDGE)
             falling.setBit(owner);
@@ -509,11 +508,11 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
                           ? clockDirectMasks[clockIndex]
                           : clockMasks[clockIndex];
         auto &[rising, falling] = masks;
-        if (fanout.edge == TALOS_RT_WAIT_EDGE_CHANGE ||
+        if (talos_rt_is_change_wait(fanout.edge) ||
             fanout.edge == TALOS_RT_WAIT_EDGE_BOTH ||
             fanout.edge == TALOS_RT_WAIT_EDGE_POSEDGE)
           rising.setBit(owner);
-        if (fanout.edge == TALOS_RT_WAIT_EDGE_CHANGE ||
+        if (talos_rt_is_change_wait(fanout.edge) ||
             fanout.edge == TALOS_RT_WAIT_EDGE_BOTH ||
             fanout.edge == TALOS_RT_WAIT_EDGE_NEGEDGE)
           falling.setBit(owner);
@@ -577,11 +576,11 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
                           ? clockDirectMasks[clockIndex]
                           : clockMasks[clockIndex];
         auto &[rising, falling] = masks;
-        if (fanout.edge == TALOS_RT_WAIT_EDGE_CHANGE ||
+        if (talos_rt_is_change_wait(fanout.edge) ||
             fanout.edge == TALOS_RT_WAIT_EDGE_BOTH ||
             fanout.edge == TALOS_RT_WAIT_EDGE_POSEDGE)
           rising.setBit(owner);
-        if (fanout.edge == TALOS_RT_WAIT_EDGE_CHANGE ||
+        if (talos_rt_is_change_wait(fanout.edge) ||
             fanout.edge == TALOS_RT_WAIT_EDGE_BOTH ||
             fanout.edge == TALOS_RT_WAIT_EDGE_NEGEDGE)
           falling.setBit(owner);

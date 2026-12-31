@@ -467,11 +467,68 @@ getRandSequenceProductions(semantic::SVRandSequenceStatementOp statement,
   return productions;
 }
 
+// A single named delay can be read in place on either a data or control
+// transition (28.16). A parameter already contributes constant ticks.
+// An automatic function whose entire body returns the same signal without
+// conversion or arguments has exactly that read and no other effect (13.4).
+static Operation *
+directMosDelay(Operation *delay, const PreparedUnits &units,
+               const llvm::StringMap<Operation *> &symbols,
+               const llvm::StringMap<DescriptorInfo> &descriptors) {
+  auto expressions = getChildren(delay);
+  if (expressions.size() != 1)
+    return nullptr;
+  Operation *source = expressions.front();
+  if (auto call = dyn_cast<semantic::SVCallExpressionOp>(source)) {
+    if (call.getIsSystemCall() || call.getHasThisClass() ||
+        !getChildren(call).empty())
+      return nullptr;
+    auto callee = dyn_cast_or_null<semantic::SVSubroutineSymbolOp>(
+        units.resolveDirectCallee(call, symbols));
+    if (!callee ||
+        callee.getDefaultLifetime() !=
+            semantic::SVVariableLifetime::Automatic ||
+        callee.getIsDpiImport().value_or(false))
+      return nullptr;
+    auto body = getChildren(callee);
+    llvm::erase_if(body, [](Operation *op) {
+      auto variable = dyn_cast<semantic::SVVariableSymbolOp>(op);
+      return variable && variable.getIsCompilerGenerated() &&
+             getChildren(op).empty();
+    });
+    if (body.size() != 1 || !isa<semantic::SVReturnStatementOp>(body.front()))
+      return nullptr;
+    auto result = getChildren(body.front());
+    if (result.size() != 1 || result.front()->getAttr("semantic_type") !=
+                                  source->getAttr("semantic_type"))
+      return nullptr;
+    source = result.front();
+  }
+  if (!isa<semantic::SVNamedValueExpressionOp,
+           semantic::SVHierarchicalValueExpressionOp>(source) ||
+      !isAddressableTimingExpression(source))
+    return nullptr;
+  auto binding = getBindingReference(source);
+  auto found = binding ? descriptors.find(binding->path) : descriptors.end();
+  if (found == descriptors.end())
+    return nullptr;
+  const auto &signal = found->second;
+  if ((signal.kind != DescriptorInfo::Kind::Storage &&
+       signal.kind != DescriptorInfo::Kind::Net) ||
+      (signal.rootType && signal.rootType != signal.type) ||
+      signal.viewOffset || signal.packedViewOffset || !signal.viewIndices.empty() ||
+      (!sim::getPackedWidth(signal.type) && !signal.type.isF32() &&
+       !signal.type.isF64()))
+    return nullptr;
+  return source;
+}
+
 FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
     ModuleOp module, semantic::SVRootSymbolOp semanticRoot,
     ArrayRef<Operation *> sourceUnits,
     const llvm::StringMap<Operation *> &semanticSymbols,
     const PreparedScopeDeclarations &scopes, OpBuilder &builder,
+    const llvm::StringMap<DescriptorInfo> &descriptors,
     llvm::function_ref<bool(Operation *)> valueDeterminesStrength) {
   MLIRContext *context = builder.getContext();
   bool invalid = false;
@@ -1771,11 +1828,17 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
 
   // A directed channel transfers source strength during net resolution.
   // Its data can change independently of its control (28.7, 28.9, 28.16).
-  for (const PreparedUnit &unit : result.units)
-    if (sim::has<sim::metadata::MosTopologyIds>(unit.source))
-      if (auto *delay = getRuntimePropagationDelay(unit.source))
+  for (PreparedUnit &unit : result.units) {
+    if (!sim::has<sim::metadata::MosTopologyIds>(unit.source))
+      continue;
+    if (auto *delay = getRuntimePropagationDelay(unit.source)) {
+      unit.mosDelaySource =
+          directMosDelay(delay, result, semanticSymbols, descriptors);
+      if (!unit.mosDelaySource)
         observerCandidates.push_back({delay, ObserverResult::NetDelay,
                                       "mos_delay", unit.id, unit.hierarchy});
+    }
+  }
 
   llvm::DenseSet<Operation *> outlinedObservers;
   for (ObserverCandidate &candidate : observerCandidates) {

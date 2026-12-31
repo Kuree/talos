@@ -73,7 +73,7 @@ struct NativeStaticFanoutPlan {
     // the runtime only reads the range when another event happens.
     uint32_t event;
     bool isEdge() const {
-      return event != TALOS_RT_WAIT_EDGE_CHANGE &&
+      return !talos_rt_is_change_wait(event) &&
              event != TALOS_RT_WAIT_EDGE_NONE;
     }
   };

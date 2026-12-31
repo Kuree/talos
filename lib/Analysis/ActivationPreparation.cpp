@@ -106,6 +106,21 @@ void dropRedundantSlotRefreshes(sim::SimFuncOp function) {
   }
 }
 
+// The scheduler stops dispatching on termination. Only the false path of
+// such a poll can get back to the wait (4.7, 9.4.2). A rearm plan keeps
+// the original body and both paths. Its ordering model needs only that path.
+static bool isTerminationExit(Block *block) {
+  return isa<sim::SimReturnOp>(block->front()) && !block->hasNoPredecessors() &&
+         llvm::all_of(block->getPredecessors(), [&](Block *pred) {
+           auto branch = dyn_cast<cf::CondBranchOp>(pred->getTerminator());
+           return branch && branch.getTrueDest() == block &&
+                  branch.getFalseDest() != block &&
+                  branch.getCondition().hasOneUse() &&
+                  branch.getCondition()
+                      .getDefiningOp<sim::SimTerminationRequestedOp>();
+         });
+}
+
 OwningOpRef<sim::SimFuncOp>
 cloneActivation(sim::SimFuncOp source, Operation *suspend, bool resume,
                 IRMapping &mapping, ActivationPreparationOptions::Trace trace,
@@ -129,6 +144,22 @@ cloneActivation(sim::SimFuncOp source, Operation *suspend, bool resume,
       }
       initialEffects.erase(enter);
       enter.erase();
+    }
+  if (omitReportEpochs)
+    for (Block &block : source.getBody()) {
+      if (!isTerminationExit(&block))
+        continue;
+      for (Block *pred : block.getPredecessors()) {
+        auto branch =
+            cast<cf::CondBranchOp>(mapping.lookup(pred->getTerminator()));
+        Operation *poll = branch.getCondition().getDefiningOp();
+        OpBuilder at(branch);
+        cf::BranchOp::create(at, branch.getLoc(), branch.getFalseDest(),
+                             branch.getFalseDestOperands());
+        branch.erase();
+        initialEffects.erase(poll);
+        poll->erase();
+      }
     }
   auto *wait = mapping.lookup(suspend);
   OpBuilder builder(wait);
@@ -728,7 +759,8 @@ prepareActivation(sim::SimFuncOp function,
   unsigned waits = 0;
   bool returns = false;
   function.walk([&](Operation *op) {
-    returns |= isa<sim::SimReturnOp>(op);
+    returns |= isa<sim::SimReturnOp>(op) &&
+               !(options.omitReportEpochs && isTerminationExit(op->getBlock()));
     if (sim::isSuspensionOp(op)) {
       ++waits;
       prepared.suspension = op;
@@ -738,9 +770,7 @@ prepareActivation(sim::SimFuncOp function,
       !isa<sim::SimSuspendChangeOp, sim::SimSuspendAnyOp>(suspension))
     return prepared;
   if (auto any = dyn_cast<sim::SimSuspendAnyOp>(suspension))
-    if (llvm::any_of(any.getEdges(), [](int32_t edge) {
-          return edge != static_cast<int32_t>(sim::EdgeKind::Change);
-        }))
+    if (!llvm::all_of(any.getEdges(), sim::isChangeWait))
       return prepared;
   IRMapping initialMap, resumeMap;
   auto initial =

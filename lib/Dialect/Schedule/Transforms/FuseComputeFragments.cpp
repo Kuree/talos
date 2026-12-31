@@ -155,9 +155,7 @@ bool isStraightLineContinuous(sim::SimFuncOp function, bool eligible,
     return change.getContinuation() == &body && hasCompatibleState(change);
   if (auto any = dyn_cast<sim::SimSuspendAnyOp>(terminator))
     return any.getContinuation() == &body && hasCompatibleState(any) &&
-           llvm::all_of(any.getEdges(), [](int32_t edge) {
-             return edge == static_cast<int32_t>(sim::EdgeKind::Change);
-           });
+           llvm::all_of(any.getEdges(), sim::isChangeWait);
   return false;
 }
 
