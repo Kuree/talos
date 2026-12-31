@@ -80,6 +80,7 @@ add_mlir_library(TalosToSimulation
   PrepareDeclarations.cpp
   PrepareNetGroups.cpp
   PrepareNetTopology.cpp
+  PrepareObjectWrites.cpp
   PrepareRandomFunctions.cpp
   PrepareRandomIteration.cpp
   PrepareRandomTemplates.cpp

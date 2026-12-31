@@ -4919,20 +4919,26 @@ talos_rt_v1_object_bits_insert(talos_rt_object_v1 *object, uint64_t offset,
   return TALOS_RT_OK;
 }
 
-// The write covers part of one property. It visits the handles in that part
-// only, so that its cost does not depend on the size of the property.
+// The write covers part of one property: `size` bytes, of which the first
+// `whole` ones are replaced completely. Handles must lie in those. It visits
+// the handles in that part only, so that its cost does not depend on the size
+// of the property.
 static bool validateHandleSlice(const ObjectMetadata &metadata, uint64_t offset,
-                                uint64_t size, const uint8_t *data) {
+                                uint64_t size, uint64_t whole,
+                                const uint8_t *data) {
   constexpr uint64_t wordSize = sizeof(talos_rt_managed_word_v1);
   if (!metadata.mayWriteHandle(offset, size))
     return true;
   if (!metadata.traceHandles)
-    return validateObjectHandleWrite(metadata, offset, size, data);
+    return validateObjectHandleWrite(metadata, offset, whole, data) &&
+           (whole == size ||
+            !talos::runtime_detail::layoutOverlapsHandle(
+                metadata.descriptor->layout, 0, offset + whole, size - whole));
   std::optional<TraceHandle> handle = metadata.traceHandles->next(
       offset >= wordSize - 1 ? offset - (wordSize - 1) : 0);
   for (; handle && handle->offset < offset + size;
        handle = metadata.traceHandles->next(handle->offset + 1)) {
-    if (handle->offset < offset || handle->offset + wordSize > offset + size)
+    if (handle->offset < offset || handle->offset + wordSize > offset + whole)
       return false;
     talos_rt_managed_word_v1 word = 0;
     std::memcpy(&word, data + (handle->offset - offset), sizeof(word));
@@ -4960,12 +4966,10 @@ talos_rt_v1_object_write_slice(talos_rt_object_v1 *object, uint64_t fieldOffset,
   uint64_t size = (bitOffset % 8 + bitWidth + 7) / 8;
   const auto *newValue = static_cast<const uint8_t *>(value);
   const auto *newUnknown = static_cast<const uint8_t *>(unknown);
-  // A managed word is written whole, and only to the value plane.
-  if ((bitOffset | bitWidth) % 8 == 0
-          ? !validateHandleSlice(*metadata, offset, size, newValue)
-          : metadata->mayWriteHandle(offset, size) &&
-                talos::runtime_detail::layoutOverlapsHandle(
-                    metadata->descriptor->layout, 0, offset, size))
+  // A managed word is written whole, and only to the value plane. The tag that
+  // follows the handles of a tagged union can end in a partial byte.
+  uint64_t whole = bitOffset % 8 == 0 ? bitWidth / 8 : 0;
+  if (!validateHandleSlice(*metadata, offset, size, whole, newValue))
     return TALOS_RT_INVALID_ARGUMENT;
   if (managedOverrideActive(metadata, fieldOffset, fieldSize * (1 + fourState)))
     return TALOS_RT_OK;

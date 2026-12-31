@@ -483,6 +483,8 @@ void WaitNames::select(Operation *op, Role role) {
   Operation *base = op;
   while (isSelect(base) &&
          !sim::has<sim::metadata::StaticClassProperty>(base)) {
+    if (!procedural && sim::has<sim::metadata::VirtualInterfaceStorage>(base))
+      return omit(base);
     auto children = getChildren(base);
     if (children.empty())
       return;
@@ -517,6 +519,8 @@ void WaitNames::select(Operation *op, Role role) {
       bounds.push_back(index);
     base = children.front();
   }
+  if (!procedural && sim::has<sim::metadata::VirtualInterfaceStorage>(base))
+    return omit(base);
   if (isa_and_nonnull<ChandleType>(typeOf(base)) && role != Role::Target &&
       role != Role::Address)
     omit(base);
@@ -883,6 +887,9 @@ void WaitNames::visit(Operation *op, Role role) {
   if (!op || op->getName().getStringRef().starts_with("talos.sv.timing.") ||
       sim::has<sim::metadata::RandomConstraintBlock>(op))
     return;
+  // The selected instance is behind the handle that the source names.
+  if (!procedural && sim::has<sim::metadata::VirtualInterfaceStorage>(op))
+    return omit(op);
   if (procedural) {
     // A process started by a function has its own inputs (4.9.2).
     if (isa<SVProceduralAssignStatementOp, SVProceduralDeassignStatementOp>(op))

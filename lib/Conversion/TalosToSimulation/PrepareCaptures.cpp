@@ -5,6 +5,7 @@
 #include "CovergroupSampling.h"
 #include "Detail.h"
 #include "LoopWindows.h"
+#include "PrepareObjectWrites.h"
 #include "PrepareTopology.h"
 
 #include "talos/Analysis/NativeStorageLayout.h"
@@ -306,11 +307,8 @@ static bool isWrittenReferenceUse(Operation *reference) {
   return false;
 }
 
-/// Whether the property of an object that `property` names, or a part of it, is
-/// the target of a write, including through a writable ref argument.
-static bool
-mayWriteProperty(Operation *property,
-                 const llvm::DenseSet<Operation *> &writableActuals) {
+bool mayWriteProperty(Operation *property,
+                      const llvm::DenseSet<Operation *> &writableActuals) {
   Operation *target = property;
   for (Operation *parent = target->getParentOp(); parent;
        target = parent, parent = parent->getParentOp()) {
@@ -1218,15 +1216,38 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
     automaticPrefix.insert(automaticPrefix.size() - 1, 1, '$');
   llvm::DenseMap<Operation *, std::string> automaticKeys;
 
-  // Keep the expressions that can supply each automatic handle. Resolve
-  // their formal arguments at each call site (6.6.7).
-  llvm::DenseMap<Operation *, SmallVector<Operation *, 1>> handleSources;
-  llvm::DenseSet<Operation *> rebound;
+  // A net resolution function must not change an external object (6.6.7).
+  ObjectWrites objectWrites;
   const bool hasResolver =
       !classSources.empty() &&
       llvm::any_of(design.getOps<sim::SimNetDeclOp>(), [](auto net) {
         return sim::has<sim::metadata::ResolutionFunctionSymbol>(net);
       });
+
+  // A function returns its own variable or the value of a return statement
+  // (13.4.1). A static variable can keep the value of an earlier call.
+  auto recordResults = [&](Operation *unit) {
+    objectWrites.addUnit(unit);
+    auto function = dyn_cast<semantic::SVSubroutineSymbolOp>(unit);
+    if (!function || !function.getReturnVariablePath() ||
+        function.getIsPure().value_or(false))
+      return;
+    auto children = getChildren(function);
+    auto variable = llvm::find_if(children, [&](Operation *child) {
+      return isa<semantic::SVVariableSymbolOp>(child) &&
+             getHierarchyName(child) == *function.getReturnVariablePath();
+    });
+    Operation *returned = variable == children.end() ? nullptr : *variable;
+    if (returned && !ObjectWrites::isHandle(returned))
+      return;
+    if (returned && !isStaticReturnVariable(returned))
+      objectWrites.addVariable(returned);
+    objectWrites.addResult(function, returned);
+    function.walk([&](semantic::SVReturnStatementOp statement) {
+      for (Operation *value : getChildren(statement))
+        objectWrites.addResult(function, value);
+    });
+  };
 
   // The initializer of an automatic variable runs where the variable is
   // declared (IEEE 1800-2023 6.21), but it stays on the symbol, which may be
@@ -1235,19 +1256,21 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
   for (const PreparedUnit &unit : analysisUnits.units) {
     if (localInitializers.contains(unit.source))
       continue;
+    if (hasResolver)
+      recordResults(unit.source);
     llvm::SetVector<Operation *> initializers;
     unit.source->walk([&](semantic::SVVariableDeclStatementOp declaration) {
       auto symbol = semanticSymbols.find(
           declaration.getReferencedSymbol().getLeafReference());
       if (symbol == semanticSymbols.end())
         return;
-      if (hasResolver) {
+      if (hasResolver && ObjectWrites::isHandle(symbol->second)) {
         auto variable = dyn_cast<semantic::SVVariableSymbolOp>(symbol->second);
         if (variable &&
-            isa_and_nonnull<semantic::ClassHandleType>(
-                variable.getSemanticType().value_or(Type{})) &&
             variable.getLifetime() == semantic::SVVariableLifetime::Automatic) {
-          llvm::append_range(handleSources[variable], getChildren(variable));
+          objectWrites.addVariable(variable);
+          for (Operation *initializer : getChildren(variable))
+            objectWrites.addSource(variable, initializer);
         }
       }
       if (unit.source->isAncestor(symbol->second) ||
@@ -1795,22 +1818,14 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
               referencedSymbol);
       if (!functionFormal)
         functionFormal = getMergedFormalVariable(referencedSymbol);
-      if (hasResolver && referencedSymbol &&
-          isa<semantic::SVNamedValueExpressionOp>(nested) &&
-          !selectsThroughHandle(nested) && isWrittenReferenceUse(nested)) {
-        auto assignment =
-            dyn_cast<semantic::SVAssignmentExpressionOp>(nested->getParentOp());
-        Operation *symbol =
-            functionFormal ? functionFormal.getOperation() : referencedSymbol;
-        if (assignment &&
-            (handleSources.contains(symbol) ||
-             (functionFormal &&
-              isa_and_nonnull<semantic::ClassHandleType>(
-                  functionFormal.getSemanticType().value_or(Type{})))))
-          handleSources[symbol].push_back(getChildren(assignment).back());
-        else
-          rebound.insert(symbol);
-      }
+      if (hasResolver && !selectsThroughHandle(nested) &&
+          ObjectWrites::isHandle(referencedSymbol) &&
+          isa<semantic::SVNamedValueExpressionOp,
+              semantic::SVHierarchicalValueExpressionOp>(nested) &&
+          isWrittenReferenceUse(nested))
+        objectWrites.addWrittenHandle(
+            functionFormal ? functionFormal.getOperation() : referencedSymbol,
+            nested);
       // An argument of a static subroutine is a variable of the design for the
       // code outside of the subroutine. A process that the subroutine forks and
       // a $strobe or $monitor of it can read it after a later call.
@@ -2440,20 +2455,10 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       if (auto merged = getMergedFormalVariable(actual))
         actual = merged;
       if (actual && !selectsThroughHandle(base)) {
-        if (hasResolver && isa_and_nonnull<semantic::ClassHandleType>(
-                               formal.getSemanticType().value_or(Type{}))) {
-          // A ref passes the variable itself (13.5.2). Follow assignments
-          // to the formal, including further ref calls. Updating a property
-          // through it does not rebind the variable.
-          auto fn = dyn_cast<semantic::SVSubroutineSymbolOp>(target);
-          if (fn && !fn.getIsVirtual().value_or(false) &&
-              !fn.getIsDpiImport().value_or(false) &&
-              (handleSources.contains(actual) ||
-               isa<semantic::SVFormalArgumentSymbolOp>(actual)))
-            handleSources[actual].push_back(formal);
-          else
-            rebound.insert(actual);
-        }
+        // A ref passes the variable itself (13.5.2). Updating a property
+        // through it does not change which object the variable names.
+        if (hasResolver && ObjectWrites::isHandle(formal))
+          objectWrites.addSource(actual, call, index + 1);
         if (isPrivateFunctionVariable(actual, caller))
           continue;
         if (auto passed = dyn_cast<semantic::SVFormalArgumentSymbolOp>(actual);
@@ -2477,82 +2482,9 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
   // These are the callees that the caller doesn't also call otherwise.
   llvm::DenseSet<std::pair<Operation *, Operation *>> superCalls;
   llvm::DenseSet<std::pair<Operation *, Operation *>> dispatchedCalls;
-  // Position zero is the receiver, the other positions are the formals
-  // in declaration order. Distinguish all call sites, including calls of
-  // the same helper with different handles.
-  llvm::DenseMap<Operation *, llvm::SmallSetVector<unsigned, 2>> objectWrites;
-  llvm::DenseMap<std::pair<Operation *, Operation *>,
-                 SmallVector<semantic::SVCallExpressionOp, 1>>
-      objectSites;
   auto isInstanceMethod = [](semantic::SVSubroutineSymbolOp subroutine) {
     return getOwningClass(subroutine) &&
            !subroutine.getIsStatic().value_or(false);
-  };
-  // Follow both arms of a choice, including when it is an actual argument.
-  // A fresh object is private and null names no object. A write through
-  // any other source must be accounted for, even through local copies.
-  auto recordObjectWrite = [&](Operation *unit, Operation *base) {
-    auto method = dyn_cast<semantic::SVSubroutineSymbolOp>(unit);
-    if (!base && method && isInstanceMethod(method))
-      return objectWrites[unit].insert(0);
-    bool changed = false;
-    SmallVector<Operation *> sources{base};
-    llvm::SmallDenseSet<Operation *> visited;
-    while (!sources.empty()) {
-      Operation *source = sources.pop_back_val();
-      if (isa_and_nonnull<semantic::SVNewClassExpressionOp,
-                          semantic::SVNullLiteralOp>(source))
-        continue;
-      if (isa_and_nonnull<semantic::SVConversionExpressionOp,
-                          semantic::SVConditionalExpressionOp>(source)) {
-        auto children = getChildren(source);
-        unsigned count =
-            isa<semantic::SVConditionalExpressionOp>(source) ? 2 : 1;
-        if (children.size() >= count) {
-          llvm::append_range(sources, ArrayRef(children).take_back(count));
-          continue;
-        }
-      }
-      // A ref binding contributes only its assignments. Its incoming
-      // value is the very variable whose sources we are visiting.
-      bool refBinding =
-          isa_and_nonnull<semantic::SVFormalArgumentSymbolOp>(source);
-      Operation *symbol = refBinding ? source : nullptr;
-      if (isa_and_nonnull<semantic::SVNamedValueExpressionOp>(source)) {
-        auto binding = getBindingReference(source);
-        if (binding && method &&
-            method.getThisVariablePath() == binding->path) {
-          changed |= objectWrites[unit].insert(0);
-          continue;
-        }
-        if (binding && binding->symbol)
-          symbol = semanticSymbols.lookup(binding->symbol.getLeafReference());
-        if (auto merged = getMergedFormalVariable(symbol))
-          symbol = merged;
-      }
-      if (symbol && !rebound.contains(symbol)) {
-        if (auto it = handleSources.find(symbol); it != handleSources.end()) {
-          if (visited.insert(symbol).second)
-            llvm::append_range(sources, it->second);
-          if (!isa<semantic::SVFormalArgumentSymbolOp>(symbol))
-            continue;
-        }
-        if (refBinding)
-          continue;
-        if (method) {
-          auto formals = getFormals(unit);
-          auto it = llvm::find(formals, symbol);
-          if (it != formals.end()) {
-            changed |= objectWrites[unit].insert(it - formals.begin() + 1);
-            continue;
-          }
-        }
-      }
-      // A handle read from shared storage or returned by a call may
-      // name an external object.
-      changed |= result.writesThroughHandle.insert(unit).second;
-    }
-    return changed;
   };
   // The constructed covergroups, the subroutines that their expressions call,
   // as super.f() or not, each with one of the calls, the objects that they
@@ -2579,12 +2511,16 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
           restrictDelay(caller, "is a DPI import", fn);
         }
         recordForkedCall(call, caller, target);
-        if (hasResolver)
-          objectSites[{caller, target}].push_back(call);
         return targets.insert(target).second;
+      };
+      auto recordObjectCall = [&](Operation *target) {
+        if (hasResolver && caller == unit.source)
+          objectWrites.addCall(caller, target, call);
       };
       Operation *target =
           analysisUnits.resolveDirectCallee(call, semanticSymbols);
+      if (target)
+        recordObjectCall(target);
       if (target && addTarget(target))
         callEdges[caller].push_back(target);
       if (target && !isSuper) {
@@ -2596,6 +2532,7 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       SmallVector<const PreparedVirtualInterfaceCallee *> candidates =
           analysisUnits.resolveVirtualInterfaceCallees(call);
       for (const auto *candidate : candidates) {
+        recordObjectCall(candidate->source);
         if (addTarget(candidate->source))
           callEdges[caller].push_back(candidate->source);
       }
@@ -2634,8 +2571,13 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
                    ? semanticSymbols.lookup(hook.getSource().getLeafReference())
                    : nullptr;
       };
-      auto addRandomizeHook = [&](sim::RandomizeHookAttr hook) {
+      auto addRandomizeHook = [&](sim::RandomizeHookAttr hook,
+                                  bool nested = false) {
         Operation *source = findHook(hook);
+        if (source && !nested)
+          recordObjectCall(source);
+        else if (source && hasResolver)
+          objectWrites.addCall(caller, source, ObjectWrites::Receiver::Unknown);
         if (source && addTarget(source)) {
           callEdges[caller].push_back(source);
         }
@@ -2664,8 +2606,8 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       if (auto nestedHooks = sim::get<sim::metadata::RandomNestedHooks>(call))
         for (auto nested :
              nestedHooks.getAsRange<sim::RandomNestedHooksAttr>()) {
-          addRandomizeHook(nested.getPre());
-          addRandomizeHook(nested.getPost());
+          addRandomizeHook(nested.getPre(), /*nested=*/true);
+          addRandomizeHook(nested.getPost(), /*nested=*/true);
         }
     };
     auto inUnevaluatedQuery = [&](Operation *nested) {
@@ -2735,10 +2677,10 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
             property.getLifetime() == semantic::SVVariableLifetime::Static ||
             !mayWriteProperty(expression, writableActuals))
           return;
-        recordObjectWrite(unit.source,
-                          isa<semantic::SVMemberAccessExpressionOp>(expression)
-                              ? getChildren(expression).front()
-                              : nullptr);
+        objectWrites.addWrite(
+            unit.source, isa<semantic::SVMemberAccessExpressionOp>(expression)
+                             ? getChildren(expression).front()
+                             : nullptr);
       });
   // A member reached through a virtual interface handle is the member of
   // whichever instance the handle selects (IEEE 1800-2023 25.9). A caller of
@@ -3002,6 +2944,8 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
   // object of the same class.
   auto addOwnEdge = [&](Operation *constructor, Operation *target) {
     addEdge(constructor, target);
+    if (hasResolver && target && !objectWrites.hasCall(constructor, target))
+      objectWrites.addCall(constructor, target, ObjectWrites::Receiver::Own);
     if (auto uses = forkedUses.find(constructor); uses != forkedUses.end())
       uses->second.ownCalls.insert(target);
   };
@@ -3009,6 +2953,9 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
     Operation *constructor = constructorSources.lookup(classType);
     if (!constructor)
       continue;
+    // An implicit constructor without initializers has no code of its own.
+    if (hasResolver)
+      objectWrites.addUnit(constructor);
     if (std::optional<Type> baseType = classType.getBaseClass()) {
       auto handle = dyn_cast<semantic::ClassHandleType>(*baseType);
       auto found =
@@ -3039,6 +2986,11 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       if (!constructor)
         return;
       addEdge(unit.source, constructor);
+      if (hasResolver && getChildren(construct).empty())
+        objectWrites.addCall(unit.source, constructor,
+                             construct.getIsSuperClass()
+                                 ? ObjectWrites::Receiver::Own
+                                 : ObjectWrites::Receiver::New);
       recordForkedCall(construct, unit.source, constructor);
     });
 
@@ -3428,6 +3380,30 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
            found->second == sim::EntryKind::PortOutput;
   };
 
+  if (hasResolver) {
+    for (auto [method, overridden] : virtualOverrideEdges)
+      objectWrites.addOverride(method, overridden);
+    // What else a unit runs, runs for objects that are not known.
+    SmallVector<Operation *> retaining;
+    for (const auto &[caller, targets] : callEdges)
+      for (Operation *target : targets)
+        if (!objectWrites.hasCall(caller, target))
+          objectWrites.addCall(caller, target, ObjectWrites::Receiver::Unknown);
+    // A call of a static function replaces the arguments of a call that has
+    // not returned (13.3.1).
+    for (const PreparedUnit &unit : analysisUnits.units)
+      if (llvm::any_of(getFormals(unit.source), isStaticFormal))
+        retaining.push_back(unit.source);
+    for (Operation *function :
+         findRecursiveUnits(retaining, callEdges, virtualOverrideEdges,
+                            result.mayRunForeignCode, analysisUnits.units))
+      for (auto formal : getFormals(function))
+        if (isStaticFormal(formal))
+          objectWrites.addUnknownSource(formal);
+    result.writesThroughHandle =
+        objectWrites.findExternalWriters(semanticSymbols);
+  }
+
   // A caller depends on each callee's capture contract. Propagate changes
   // backwards through that graph with a worklist instead of rescanning every
   // edge until a global fixed point. UVM has long virtual call chains; the
@@ -3537,36 +3513,6 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       prepareNode(dependency.destination);
   }
 
-  auto bindObjectWrites = [&](Operation *source, Operation *destination) {
-    if (!objectWrites.count(source))
-      return false;
-    bool changed = false;
-    auto sites = objectSites.find({destination, source});
-    // In an override the same position denotes the same argument.
-    if (sites == objectSites.end()) {
-      auto &writes = objectWrites[destination];
-      for (unsigned position : objectWrites[source])
-        changed |= writes.insert(position);
-    } else {
-      auto positions = objectWrites.lookup(source);
-      for (auto call : sites->second) {
-        auto actuals = getChildren(call);
-        for (unsigned position : positions) {
-          if (!position && !call.getHasThisClass()) {
-            changed |= recordObjectWrite(destination, nullptr);
-            continue;
-          }
-          size_t index = position ? position - 1 + call.getHasThisClass() : 0;
-          if (index >= actuals.size())
-            changed |= result.writesThroughHandle.insert(destination).second;
-          else
-            changed |= recordObjectWrite(destination, actuals[index]);
-        }
-      }
-    }
-    return changed;
-  };
-
   SmallVector<Operation *> worklist;
   llvm::DenseSet<Operation *> queued;
   auto enqueue = [&](Operation *source) {
@@ -3582,11 +3528,6 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
   for (size_t next = 0; next < worklist.size(); ++next) {
     Operation *source = worklist[next];
     queued.erase(source);
-    // A recursive call can permute the formals. It has no capture edge
-    // to itself, but a new binding still belongs on the same worklist.
-    if (hasResolver && objectSites.count({source, source}) &&
-        bindObjectWrites(source, source))
-      enqueue(source);
     // A ref forwarded by another function remains a write through that
     // function's formal until a call binds it to storage (13.5.2).
     if (auto bindings = refBindings.find(source); bindings != refBindings.end())
@@ -3661,11 +3602,6 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       }
       addPaths(sourceWrites, writtenPaths[destination],
                dependency.writtenCursor);
-      if (hasResolver)
-        changed |= bindObjectWrites(source, destination);
-      if (result.writesThroughHandle.contains(source) &&
-          result.writesThroughHandle.insert(destination).second)
-        changed = true;
       if (auto effect = result.mayPublishSchedulerState.find(source);
           effect != result.mayPublishSchedulerState.end())
         changed |= recordPublication(destination, effect->second);

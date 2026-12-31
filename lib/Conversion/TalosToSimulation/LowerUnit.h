@@ -1880,6 +1880,11 @@ private:
                                                     ::mlir::Location location);
   ::mlir::FailureOr<::mlir::Value> ensureAssocArray(::mlir::Value value,
                                                     ::mlir::Location location);
+  /// Copies an associative array to one of an equivalent type.
+  ::mlir::FailureOr<::mlir::Value>
+  convertAssocArray(::mlir::Value array, sim::AssocArrayType targetType,
+                    bool sourceSigned, ::mlir::Location location,
+                    bool targetSigned);
   ::mlir::FailureOr<std::pair<::mlir::Value, ::mlir::Value>>
   traverseAssoc(::mlir::Value array, ::mlir::Value key, int32_t direction,
                 bool endpoint, ::mlir::Location location);

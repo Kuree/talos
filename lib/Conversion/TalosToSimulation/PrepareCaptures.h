@@ -28,6 +28,11 @@ struct PreparedConstant {
   sim::FrozenConstantAttr value;
 };
 
+/// Whether the property of an object that `property` names, or a part of it, is
+/// the target of a write, including through a writable ref argument.
+bool mayWriteProperty(mlir::Operation *property,
+                      const llvm::DenseSet<mlir::Operation *> &writableActuals);
+
 inline bool isContextResolvableStorage(const DescriptorInfo &descriptor) {
   return descriptor.kind == DescriptorInfo::Kind::Storage &&
          (!descriptor.rootType || descriptor.rootType == descriptor.type) &&

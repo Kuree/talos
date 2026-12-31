@@ -168,6 +168,11 @@ module attributes {simulation.gc_polled, simulation.pulse_on_detect = true,
     simulation.virtual_interface_ports = [
       #simulation.virtual_interface_port<member = "done", descriptor = 2>]}
 
+  // CHECK-LABEL: func.func private @virtual_interface_storage
+  // CHECK-SAME: simulation.virtual_interface_storage
+  func.func private @virtual_interface_storage() attributes {
+    simulation.virtual_interface_storage}
+
   // CHECK-LABEL: func.func private @virtual_interface(
   // CHECK-SAME: simulation.virtual_interface_clock_events = [#simulation.virtual_interface_event<member = "cb", descriptor = 3>]
   // CHECK-SAME: simulation.virtual_interface_receiver_members = [#simulation.virtual_interface_member<member = "child", interface = @Child>]

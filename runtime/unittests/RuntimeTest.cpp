@@ -5720,6 +5720,44 @@ TEST_F(ManagedHeapTest, SliceWriteKeepsTheRestOfBothPlanesAndHandles) {
             TALOS_RT_OK);
 }
 
+// The tag after the handle of a tagged union needs a part of a byte only
+// (7.3.2). A handle itself is never written in part.
+TEST_F(ManagedHeapTest, SliceWriteTakesAHandleAndATagInAPartialByte) {
+  const uint64_t link = 2 * kSlot;
+  talos_rt_trace_entry_v1 entry = nodeTraceEntry;
+  entry.offset = link;
+  const talos_rt_trace_layout_v1 layout{TALOS_RT_VERSION, 0,      kSlot * 4,
+                                        kSlotAlign,       &entry, 1};
+  talos_rt_class_descriptor_v1 descriptor = nodeDescriptor;
+  descriptor.class_id = 0x7461676765640001;
+  descriptor.instance_size = kSlot * 4;
+  descriptor.layout = &layout;
+  talos_rt_object_v1 *object = nullptr;
+  ASSERT_EQ(talos_rt_v1_object_allocate(lane, &descriptor, &object),
+            TALOS_RT_OK);
+  // The property has 24 bytes. The union in its second word has a handle and
+  // a tag of two bits.
+  struct {
+    uint64_t handle;
+    uint8_t tag[8];
+  } value{talos_rt_managed_word_from_object(object), {0xfe}}, stored{};
+  auto write = [&](uint64_t bitOffset, uint64_t bitWidth) {
+    return talos_rt_v1_object_write_slice(object, kSlot, 24, bitOffset,
+                                          bitWidth, &value, nullptr, 0);
+  };
+  ASSERT_EQ(write(64, 66), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_object_read(object, link, &stored, sizeof(stored)),
+            TALOS_RT_OK);
+  EXPECT_EQ(stored.handle, value.handle);
+  EXPECT_EQ(stored.tag[0], 2);
+  EXPECT_EQ(write(64, 62), TALOS_RT_INVALID_ARGUMENT);
+  EXPECT_EQ(write(66, 66), TALOS_RT_INVALID_ARGUMENT);
+  EXPECT_EQ(write(60, 5), TALOS_RT_INVALID_ARGUMENT);
+  EXPECT_EQ(write(56, 9), TALOS_RT_INVALID_ARGUMENT);
+  ++value.handle;
+  EXPECT_NE(write(64, 66), TALOS_RT_OK);
+}
+
 // IEEE 1800-2017 10.6: force has priority over procedural assign, and release
 // exposes the still-active assign value. Managed shadow storage must therefore
 // remain a precise GC root while it is hidden beneath force.

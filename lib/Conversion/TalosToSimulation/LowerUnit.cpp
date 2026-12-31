@@ -1134,6 +1134,85 @@ UnitLowering::traverseAssoc(Value array, Value key, int32_t direction,
                                  resume->getArgument(1)};
 }
 
+FailureOr<Value> UnitLowering::convertAssocArray(Value array,
+                                                 sim::AssocArrayType targetType,
+                                                 bool sourceSigned,
+                                                 Location location,
+                                                 bool targetSigned) {
+  auto sourceType = cast<sim::AssocArrayType>(array.getType());
+  FailureOr<Value> created = createAssocArray(targetType, location);
+  if (failed(created))
+    return failure();
+  Value result = *created;
+  auto convertElement = [&](Value element) {
+    return convert(element, targetType.getElementType(), sourceSigned, location,
+                   targetSigned);
+  };
+  // Copy each entry (7.9.9). The order of the keys does not matter.
+  Value firstKey =
+      createDefaultValue(builder, location, sourceType.getKeyType());
+  if (!firstKey)
+    return failure();
+  auto first = traverseAssoc(array, firstKey, /*direction=*/1,
+                             /*endpoint=*/true, location);
+  if (failed(first))
+    return failure();
+  Block *header = addBlock();
+  header->addArgument(sourceType.getKeyType(), location);
+  header->addArgument(builder.getI1Type(), location);
+  Block *body = addBlock();
+  Block *finished = addBlock();
+  cf::BranchOp::create(builder, location, header,
+                       ValueRange{first->first, first->second});
+  setCurrent(header);
+  Value key = header->getArgument(0);
+  cf::CondBranchOp::create(builder, location, header->getArgument(1), body,
+                           finished);
+  setCurrent(body);
+  Value entry = sim::SimAssocReadOp::create(builder, location,
+                                            sourceType.getElementType(), array,
+                                            key, /*quiet=*/true);
+  FailureOr<Value> convertedKey =
+      convert(key, targetType.getKeyType(), sourceType.getSignedKey(), location,
+              targetType.getSignedKey());
+  if (failed(convertedKey))
+    return failure();
+  FailureOr<Value> converted = convertElement(entry);
+  if (failed(converted))
+    return failure();
+  sim::SimAssocWriteOp::create(builder, location, result, *convertedKey,
+                               *converted);
+  auto next =
+      traverseAssoc(array, key, /*direction=*/1, /*endpoint=*/false, location);
+  if (failed(next))
+    return failure();
+  cf::BranchOp::create(builder, location, header,
+                       ValueRange{next->first, next->second});
+
+  // The default belongs to the value (7.9.11). An empty copy reads it for any
+  // key.
+  setCurrent(finished);
+  Value hasDefault = sim::SimAssocHasDefaultOp::create(
+      builder, location, builder.getI1Type(), array);
+  Block *copyDefault = addBlock();
+  Block *exit = addBlock();
+  cf::CondBranchOp::create(builder, location, hasDefault, copyDefault, exit);
+  setCurrent(copyDefault);
+  Value empty = cloneSequentialValue(array, location);
+  sim::SimContainerDeleteOp::create(builder, location, empty);
+  Value fallback = sim::SimAssocReadOp::create(builder, location,
+                                               sourceType.getElementType(),
+                                               empty, firstKey, /*quiet=*/true);
+  FailureOr<Value> convertedDefault = convertElement(fallback);
+  if (failed(convertedDefault))
+    return failure();
+  sim::SimAssocSetDefaultOp::create(builder, location, result,
+                                    *convertedDefault);
+  cf::BranchOp::create(builder, location, exit);
+  setCurrent(exit);
+  return result;
+}
+
 bool UnitLowering::isSampledReference(Value reference) {
   if (currentValueReferences.contains(reference))
     return false;
@@ -4658,6 +4737,10 @@ FailureOr<Value> UnitLowering::convert(Value value, Type targetType,
                                                   value)
         .getResult();
   }
+  if (auto array = dyn_cast<sim::AssocArrayType>(targetType);
+      array && isa<sim::AssocArrayType>(value.getType()))
+    return convertAssocArray(value, array, sourceSigned, location,
+                             targetSigned);
   if (isa<sim::DynamicArrayType, sim::QueueType>(targetType)) {
     // A bit-stream cast partitions a fixed packed source from its most-
     // significant end into the dynamically sized target's element type.
