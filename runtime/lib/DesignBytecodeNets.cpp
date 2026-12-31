@@ -1465,6 +1465,13 @@ static bool updateNetPaths(talos_rt_context *context,
         initializing || (released && std::binary_search(released->begin(),
                                                         released->end(), root));
     uint8_t resolution = cache.resolutionByRoot.at(root);
+    // Under --two-state outside switch networks, equal-strength conflicts on
+    // non-wand/non-supply0/non-trireg nets resolve to 1 (wired OR).
+    uint8_t combineResolution =
+        (two && !cache.passComponentByRoot.count(root) && resolution != 3 &&
+         resolution != 7 && resolution != 9)
+            ? uint8_t{4}
+            : resolution;
     for (auto &stage : node.stages) {
       auto &dest = paths.dests[stage.dest];
       auto &target = dest.net[stage.bit];
@@ -1472,7 +1479,8 @@ static bool updateNetPaths(talos_rt_context *context,
       forEachPathDrive(cache, paths, root, node, stage.inputs, read,
                        [&](uint16_t contribution) {
                          drive = drive ? combineStrengthRanges(
-                                             drive, contribution, resolution)
+                                             drive, contribution,
+                                             combineResolution)
                                        : contribution;
                        });
       if (!reveal && target.requested == drive)
@@ -2026,10 +2034,19 @@ static bool computeDrivenStrengths(const NetAliasCache &cache,
     return true;
   }
   bool hasSupplyDrive = false;
+  // Under --two-state, non-switch value resolution (not %v/VPI strength
+  // queries) resolves equal-strength conflicts on non-wand/non-supply0/
+  // non-trireg nets to 1 (bitwise OR). Switch networks keep their present
+  // strength resolution.
+  uint8_t combineResolution =
+      (!query && context->twoState() && !pass && resolution != 3 &&
+       resolution != 7 && resolution != 9)
+          ? uint8_t{4}
+          : resolution;
   auto accumulate = [&](uint16_t strengths) {
     noteDrive(strengths);
     resolvedStrengths =
-        combineStrengthRanges(resolvedStrengths, strengths, resolution);
+        combineStrengthRanges(resolvedStrengths, strengths, combineResolution);
   };
   if (pass) {
     const NetPassComponent &passComponent = *pass;
@@ -3227,24 +3244,23 @@ static void resolveWordChunk(const talos_rt_context *context,
                     mask);
       return;
     }
+    if (twoState) {
+      uint64_t acc = 0;
+      for (const DriverWordContribution &contrib : run.contributions)
+        acc |= loadContribWord(context->stateValue, contrib, delta, count);
+      resV = acc & mask;
+      resU = 0;
+      return;
+    }
     uint64_t notLow = ~uint64_t{0};
     uint64_t high = 0;
-    if (twoState) {
-      for (const DriverWordContribution &contrib : run.contributions) {
-        uint64_t v =
-            loadContribWord(context->stateValue, contrib, delta, count);
-        notLow &= v;
-        high |= v;
-      }
-    } else {
-      for (const DriverWordContribution &contrib : run.contributions) {
-        uint64_t v =
-            loadContribWord(context->stateValue, contrib, delta, count);
-        uint64_t u =
-            loadContribWord(context->stateUnknown, contrib, delta, count);
-        notLow &= v;
-        high |= (v ^ u);
-      }
+    for (const DriverWordContribution &contrib : run.contributions) {
+      uint64_t v =
+          loadContribWord(context->stateValue, contrib, delta, count);
+      uint64_t u =
+          loadContribWord(context->stateUnknown, contrib, delta, count);
+      notLow &= v;
+      high |= (v ^ u);
     }
     if (run.resolution == 5) {
       resV = (notLow & high) & mask;
@@ -3259,54 +3275,50 @@ static void resolveWordChunk(const talos_rt_context *context,
     return;
   }
   case BytecodeWordRunForm::WiredAnd: {
+    if (twoState) {
+      uint64_t acc = ~uint64_t{0};
+      for (const DriverWordContribution &contrib : run.contributions)
+        acc &= loadContribWord(context->stateValue, contrib, delta, count);
+      resV = acc & mask;
+      resU = 0;
+      return;
+    }
     uint64_t notK0 = ~uint64_t{0};
     uint64_t notP0 = ~uint64_t{0};
     uint64_t anyP1 = 0;
-    if (twoState) {
-      for (const DriverWordContribution &contrib : run.contributions) {
-        uint64_t v =
-            loadContribWord(context->stateValue, contrib, delta, count);
-        notK0 &= v;
-        notP0 &= v;
-        anyP1 |= v;
-      }
-    } else {
-      for (const DriverWordContribution &contrib : run.contributions) {
-        uint64_t v =
-            loadContribWord(context->stateValue, contrib, delta, count);
-        uint64_t u =
-            loadContribWord(context->stateUnknown, contrib, delta, count);
-        notK0 &= (v | u);
-        notP0 &= v;
-        anyP1 |= (v ^ u);
-      }
+    for (const DriverWordContribution &contrib : run.contributions) {
+      uint64_t v =
+          loadContribWord(context->stateValue, contrib, delta, count);
+      uint64_t u =
+          loadContribWord(context->stateUnknown, contrib, delta, count);
+      notK0 &= (v | u);
+      notP0 &= v;
+      anyP1 |= (v ^ u);
     }
     resV = notP0 & mask;
     resU = (notK0 & ~(notP0 & anyP1)) & mask;
     return;
   }
   case BytecodeWordRunForm::WiredOr: {
+    if (twoState) {
+      uint64_t acc = 0;
+      for (const DriverWordContribution &contrib : run.contributions)
+        acc |= loadContribWord(context->stateValue, contrib, delta, count);
+      resV = acc & mask;
+      resU = 0;
+      return;
+    }
     uint64_t anyK1 = 0;
     uint64_t anyP1 = 0;
     uint64_t notP0 = ~uint64_t{0};
-    if (twoState) {
-      for (const DriverWordContribution &contrib : run.contributions) {
-        uint64_t v =
-            loadContribWord(context->stateValue, contrib, delta, count);
-        anyK1 |= v;
-        anyP1 |= v;
-        notP0 &= v;
-      }
-    } else {
-      for (const DriverWordContribution &contrib : run.contributions) {
-        uint64_t v =
-            loadContribWord(context->stateValue, contrib, delta, count);
-        uint64_t u =
-            loadContribWord(context->stateUnknown, contrib, delta, count);
-        anyK1 |= (v & ~u);
-        anyP1 |= (v ^ u);
-        notP0 &= v;
-      }
+    for (const DriverWordContribution &contrib : run.contributions) {
+      uint64_t v =
+          loadContribWord(context->stateValue, contrib, delta, count);
+      uint64_t u =
+          loadContribWord(context->stateUnknown, contrib, delta, count);
+      anyK1 |= (v & ~u);
+      anyP1 |= (v ^ u);
+      notP0 &= v;
     }
     resV = (anyK1 | (notP0 & ~anyP1)) & mask;
     resU = (~anyK1 & (anyP1 | notP0)) & mask;
@@ -3371,7 +3383,9 @@ static void resolveWordChunk(const talos_rt_context *context,
     uint64_t seenK0 = 0;
     uint64_t seenK1 = 0;
     const bool isWAnd = run.resolution == 3;
-    const bool isWOr = run.resolution == 4;
+    const bool isWOr =
+        run.resolution == 4 ||
+        (twoState && run.resolution != 3 && run.resolution != 7);
     for (unsigned lvl = 7; lvl >= 1; --lvl) {
       if ((run.activeLevels & (1u << (lvl - 1))) == 0)
         continue;
@@ -3383,6 +3397,11 @@ static void resolveWordChunk(const talos_rt_context *context,
       hasPos |= p1[lvl] & ~blockPos;
       seenK0 |= lvK0;
       seenK1 |= k1[lvl];
+    }
+    if (twoState) {
+      resV = (hasPos & ~hasNeg) & mask;
+      resU = 0;
+      return;
     }
     uint64_t anyKnown = seenK0 | seenK1;
     resV = (~hasNeg & (anyKnown | ~hasPos)) & mask;

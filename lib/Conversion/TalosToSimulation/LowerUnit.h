@@ -1225,8 +1225,6 @@ private:
   /// Evaluates the value of a driver, and its mask if it is needed.
   ::mlir::FailureOr<::mlir::Value>
   lowerHighZValue(semantic::SVHighZValueExpressionOp op);
-  ::mlir::FailureOr<::mlir::Value>
-  lowerHighZReference(semantic::SVHighZReferenceExpressionOp op);
   /// Writes `value` to the target that `capture` captures. Its drivers have two
   /// banks, and the bits in `highZMask` are released (6.6.1).
   ::mlir::LogicalResult writeHighZDriver(
@@ -2394,8 +2392,6 @@ private:
   /// While the low bank is written: variables take their value with the high
   /// one.
   bool writesLowBank = false;
-  /// The storages of the masks that this unit read, which it waits for.
-  ::llvm::SetVector<std::pair<uint64_t, ::mlir::Type>> highZReads;
   uint64_t nextInertialDriveComponent = 0;
   // While lowering an output of a VPI-writable gate without delays: the mark
   // of its plain driver writes, and their count.

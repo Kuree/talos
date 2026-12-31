@@ -509,10 +509,12 @@ struct WordBitwiseBuilder {
 
 /// IEEE 1800-2023 6.6.1, 6.6.3, 6.6.5, 6.6.6, 28.10, 28.11, 28.12: word-wise
 /// resolution for all non-trireg net kinds and driver strength combinations.
+/// Under --two-state, non-wand/non-supply0 equal-strength conflicts resolve to
+/// 1 (bitwise OR) so plain shared nets need no per-driver z masks.
 std::pair<Value, Value> emitWordResolution(
     OpBuilder &builder, Location loc, IntegerType type,
     sim::NetResolutionKind resolution, RunResolutionForm form,
-    ArrayRef<ContributionPlanes> inputs) {
+    ArrayRef<ContributionPlanes> inputs, bool twoState = false) {
   WordBitwiseBuilder bw(builder, loc, type);
   using Kind = sim::NetResolutionKind;
 
@@ -526,7 +528,8 @@ std::pair<Value, Value> emitWordResolution(
         return {bw.getZero(), bw.getZero()};
       if (resolution == Kind::Tri1)
         return {bw.getOnes(), bw.getZero()};
-      return {bw.getOnes(), bw.getOnes()};
+      return twoState ? std::pair{bw.getZero(), bw.getZero()}
+                      : std::pair{bw.getOnes(), bw.getOnes()};
     }
     bool plainWire = resolution == Kind::Wire || resolution == Kind::Tri ||
                      resolution == Kind::UWire;
@@ -537,6 +540,20 @@ std::pair<Value, Value> emitWordResolution(
     bool singleTier =
         allUniform &&
         (plainWire || inputs.front().strength0 == sim::Strength::Strong);
+    if (twoState) {
+      Value strongOr = bw.getZero();
+      Value pullOr = resolution == Kind::Tri1 ? bw.getOnes() : bw.getZero();
+      bool hasStrong = false;
+      for (const ContributionPlanes &in : inputs) {
+        if (singleTier || in.strength0 == sim::Strength::Strong) {
+          hasStrong = true;
+          strongOr = bw.mkOr(in.value, strongOr);
+        } else {
+          pullOr = bw.mkOr(in.value, pullOr);
+        }
+      }
+      return {hasStrong ? strongOr : pullOr, bw.getZero()};
+    }
     if (inputs.size() == 1 && singleTier) {
       Value v = inputs.front().value;
       Value u = inputs.front().unknown;
@@ -604,9 +621,17 @@ std::pair<Value, Value> emitWordResolution(
   // are x or z; N0 = AND(v_i | u_i) is 0 iff any driver is a known 0.
   if (form == RunResolutionForm::WiredAnd) {
     if (inputs.empty())
-      return {bw.getOnes(), bw.getOnes()};
+      return twoState ? std::pair{bw.getZero(), bw.getZero()}
+                      : std::pair{bw.getOnes(), bw.getOnes()};
     if (inputs.size() == 1)
-      return {inputs.front().value, inputs.front().unknown};
+      return {inputs.front().value,
+              twoState ? bw.getZero() : inputs.front().unknown};
+    if (twoState) {
+      Value allV = bw.getOnes();
+      for (const ContributionPlanes &in : inputs)
+        allV = bw.mkAnd(in.value, allV);
+      return {allV, bw.getZero()};
+    }
     Value allV = bw.getOnes();
     Value allU = bw.getOnes();
     Value noZero = bw.getOnes();
@@ -628,9 +653,17 @@ std::pair<Value, Value> emitWordResolution(
   // iff all drivers are 1 or z; H = OR(v_i ^ u_i) is 1 iff any is 1 or x.
   if (form == RunResolutionForm::WiredOr) {
     if (inputs.empty())
-      return {bw.getOnes(), bw.getOnes()};
+      return twoState ? std::pair{bw.getZero(), bw.getZero()}
+                      : std::pair{bw.getOnes(), bw.getOnes()};
     if (inputs.size() == 1)
-      return {inputs.front().value, inputs.front().unknown};
+      return {inputs.front().value,
+              twoState ? bw.getZero() : inputs.front().unknown};
+    if (twoState) {
+      Value anyV = bw.getZero();
+      for (const ContributionPlanes &in : inputs)
+        anyV = bw.mkOr(in.value, anyV);
+      return {anyV, bw.getZero()};
+    }
     Value knownOne = bw.getZero();
     Value notL = bw.getOnes();
     Value high = bw.getZero();
@@ -726,7 +759,9 @@ std::pair<Value, Value> emitWordResolution(
     }
   }
   bool isWAnd = resolution == Kind::WAnd;
-  bool isWOr = resolution == Kind::WOr;
+  bool isWOr = resolution == Kind::WOr ||
+               (twoState && resolution != Kind::WAnd &&
+                resolution != Kind::Supply0);
   Value seenK0 = bw.getZero();
   Value seenK1 = bw.getZero();
   Value hasNeg = bw.getZero();
@@ -748,6 +783,10 @@ std::pair<Value, Value> emitWordResolution(
     hasPos = bw.mkOr(hasPos, survPos);
     seenK0 = bw.mkOr(seenK0, lvK0);
     seenK1 = bw.mkOr(seenK1, lvK1);
+  }
+  if (twoState) {
+    Value notHasNeg = bw.mkNot(hasNeg);
+    return {bw.mkAnd(hasPos, notHasNeg), bw.getZero()};
   }
   Value anyKnown = bw.mkOr(seenK0, seenK1);
   Value notHasNeg = bw.mkNot(hasNeg);
@@ -1827,7 +1866,8 @@ public:
             }
             std::tie(resolvedValue, resolvedUnknown) =
                 emitWordResolution(rewriter, op.getLoc(), type,
-                                   first.resolution, first.form, inputs);
+                                   first.resolution, first.form, inputs,
+                                   twoStateModule);
           }
         }
         for (auto [memberIndex, member] : llvm::enumerate(first.members)) {
@@ -1925,9 +1965,16 @@ public:
           resolution = foundResolution->second;
         Value resolvedStrengths = strengthConstant(
             runtime::implicitNetStrength(static_cast<uint8_t>(resolution)));
+        sim::NetResolutionKind combineResolution =
+            (twoStateModule && resolution != sim::NetResolutionKind::WAnd &&
+             resolution != sim::NetResolutionKind::Supply0 &&
+             resolution != sim::NetResolutionKind::TriReg)
+                ? sim::NetResolutionKind::WOr
+                : resolution;
         Value resolutionValue = arith::ConstantOp::create(
             rewriter, op.getLoc(), rewriter.getI32Type(),
-            rewriter.getI32IntegerAttr(static_cast<uint32_t>(resolution)));
+            rewriter.getI32IntegerAttr(
+                static_cast<uint32_t>(combineResolution)));
         // Every bit is an independent driver contribution. A topology
         // component may contain several bits from the same vector driver.
         SmallVector<std::pair<const NativeStateLayout::Driver *, unsigned>, 4>
@@ -2481,7 +2528,7 @@ prepareSharedDriverResolvers(ModuleOp module, const NativeStateLayout &layout,
     }
     auto [resolvedValue, resolvedUnknown] = emitWordResolution(
         builder, loc, type, static_cast<sim::NetResolutionKind>(key.resolution),
-        static_cast<RunResolutionForm>(key.form), inputs);
+        static_cast<RunResolutionForm>(key.form), inputs, key.twoState);
     Value undef = LLVM::UndefOp::create(builder, loc, resultType);
     Value withVal = LLVM::InsertValueOp::create(
         builder, loc, undef, resolvedValue, ArrayRef<int64_t>{0});

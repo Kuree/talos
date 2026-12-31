@@ -112,7 +112,7 @@ module top;
     // TWOSTATE: BUS1=10123456789abcde7
     $display("BUS1=%017h", bus);
     // CHECK: KINDS1=100ff000000ff0000 1ffff00ffffff00ff 1xxff00xxxxff00xx 1xxff00xxxxff00xx
-    // TWOSTATE: KINDS1=100ff000000ff0000 1ffff00ffffff00ff 100ff000000ff0000 100ff000000ff0000
+    // TWOSTATE: KINDS1=100ff000000ff0000 1ffff00ffffff00ff 1ffff00ffffff00ff 1ffff00ffffff00ff
     $display("KINDS1=%017h %017h %017h %017h", w_and, w_or, w_t0, w_t1);
     // CHECK: MIX1=0d Pu1 St0 St1
     // TWOSTATE: MIX1=0d Pu1 St0 St1

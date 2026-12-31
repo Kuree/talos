@@ -1353,26 +1353,15 @@ def SVSourceConditionalExpressionOp
 }
 
 def SVHighZValueExpressionOp
-    : TalosExpressionASTNodeOp<"sv.expression.high_z_value",
-        (ins OptionalAttr<I64Attr>:$mask_storage)> {
+    : TalosExpressionASTNodeOp<"sv.expression.high_z_value", (ins)> {
   let summary = "value of a net driver with the bits that it gives as z";
   let description = [{
     Owns the value of a driver and its mask, an expression that is 1 in the
     bits which the value gives as z. With two states the value itself holds 0
     there. The operation has the value of the first. Preparation creates it for
-    drivers that share their net, where a z bit takes no part in the resolution
-    (IEEE 1800-2023 6.6.1), and for drivers whose mask another mask reads: these
-    store it in the design storage `mask_storage`.
-  }];
-}
-
-def SVHighZReferenceExpressionOp
-    : TalosExpressionASTNodeOp<"sv.expression.high_z_reference",
-        (ins DenseI64ArrayAttr:$masks)> {
-  let summary = "bits of a signal that all of its drivers give as z";
-  let description = [{
-    Reads the masks that the drivers of a signal store, `masks` being the ids
-    of their storages, and gives 1 in the bits that are z in all of them.
+    two-state drivers on nets where a released bit does not read 0, such as
+    pulled, wired-and, trireg, mixed-strength or switch-joined nets
+    (IEEE 1800-2023 6.6.1).
   }];
 }
 

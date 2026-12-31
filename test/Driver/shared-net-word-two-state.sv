@@ -58,6 +58,6 @@ endmodule
 // IR-NOT: talos_rt_v1_strength_resolve_kind
 // IR: define internal {{.*}}@__talos_resolve_net_chunk_
 
-// CHECK: z w=0000 t0=0000 t1=ffff,1 wa=0000 wo=0000 str=HiZ,Pu0,Pu1
-// CHECK-NEXT: one w=0123456789abcdef,1 t0=0123456789abcdef,1 t1=0123456789abcdef,1 wa=0123456789abcdef,1 wo=0123456789abcdef,1 str=St1,St1
-// CHECK-NEXT: two w=cde0,0 t0=cde0 t1=cde0 wa=cde0 wo=cdff str=StX,St0,St1
+// CHECK: z w=0000 t0=0000 t1=ffff,1 wa=0000 wo=0000 str=St0,St0,Pu1
+// CHECK-NEXT: one w=0123456789abcdef,1 t0=0123456789abcdef,1 t1=0123456789abcdef,1 wa=0123456789abcdef,1 wo=0123456789abcdef,1 str=StX,St1
+// CHECK-NEXT: two w=cdff,1 t0=cdff t1=cdff wa=cde0 wo=cdff str=StX,St0,St1

@@ -9755,6 +9755,135 @@ TEST(DesignBytecode, WordPlanResolvesMultiDriverKindsAndMixedStrengths) {
   }
 }
 
+TEST(DesignBytecode, TwoStateWordPlanAndScalarOrResolution) {
+  using namespace talos::designbytecode;
+  using talos::runtime::combineStrengthRanges;
+  using talos::runtime::driverBitStrengths;
+  using talos::runtime::implicitNetStrength;
+  using talos::runtime::resolvedBit;
+
+  constexpr uint64_t width = 65;
+  constexpr unsigned driverCount = 4;
+  // Two masked bank pairs on mixed=true, four uniform strong drivers on false.
+  const std::array<std::pair<uint8_t, uint8_t>, driverCount> uniformStrengths =
+      {{{6, 6}, {6, 6}, {6, 6}, {6, 6}}};
+  const std::array<std::pair<uint8_t, uint8_t>, driverCount> bankStrengths = {
+      {{6, 0}, {0, 6}, {6, 0}, {0, 6}}};
+
+  for (uint8_t resolution : {0u, 3u, 4u, 5u, 6u, 7u, 8u}) {
+    for (bool banks : {false, true}) {
+      SCOPED_TRACE(unsigned(resolution));
+      SCOPED_TRACE(banks);
+      const auto &strengths = banks ? bankStrengths : uniformStrengths;
+      Fixture fixture;
+      fixture.bytecode = makeDriverBytecode();
+      auto &bytes = fixture.bytecode;
+      size_t stateOffset = get64(bytes, 168);
+      put32(bytes, stateOffset + 4, resolutionFlags(resolution, false));
+      put32(bytes, stateOffset + 32 + 4,
+            driverFlags(strengths[0].first, strengths[0].second) |
+                resolutionFlags(resolution, true));
+      for (unsigned d = 1; d != driverCount; ++d) {
+        size_t pos = bytes.size();
+        bytes.resize(pos + 32, 0);
+        put32(bytes, pos, UINT32_MAX);
+        uint32_t flags = driverFlags(strengths[d].first, strengths[d].second) |
+                         resolutionFlags(resolution, true);
+        if (banks && (d == 1 || d == 3))
+          flags |= uint32_t{1} << 11;
+        put32(bytes, pos + 4, flags);
+        put64(bytes, pos + 8, width * (d + 1));
+        put64(bytes, pos + 16, 0);
+        put64(bytes, pos + 24, width);
+      }
+      put64(bytes, 24, bytes.size());
+      put64(bytes, 176, 1 + driverCount);
+      put64(bytes, 184, bytes.size());
+      put64(bytes, 32, imageChecksum(bytes));
+      fixture.execution.flags |= TALOS_RT_EXECUTION_TWO_STATE;
+      fixture.execution.bytecode = bytes.data();
+      fixture.execution.bytecode_size = bytes.size();
+      fixture.execution.checksum = imageChecksum(bytes);
+      fixture.execution.state_bit_count = width * (driverCount + 1);
+
+      talos_rt_context *context = nullptr;
+      ASSERT_EQ(
+          talos_rt_v1_context_create_for_design(&fixture.execution, &context),
+          TALOS_RT_OK);
+      std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+          owner(context, talos_rt_v1_context_destroy);
+      Image image;
+      ASSERT_TRUE(loadValidatedImage(fixture.entry, context, image));
+
+      for (unsigned d = 0; d != driverCount; ++d)
+        for (uint64_t b = 0; b != width; ++b)
+          setBit(context->stateValue, width * (d + 1) + b,
+                 ((b + d * 3 + (b >> 2)) & 1) != 0);
+
+      // First resolve via the word plan.
+      bool changed = false;
+      ASSERT_TRUE(resolveBytecodeDriverStore(image, context, width, 2 * width,
+                                             changed));
+      auto *cache = getNetAliasCache(image, context);
+      ASSERT_NE(cache, nullptr);
+      EXPECT_EQ(cache->drivers[0].wordPlanState, WordPlanState::Ready);
+
+      uint8_t expectedCombine =
+          (resolution != 3 && resolution != 7 && resolution != 9) ? uint8_t{4}
+                                                                  : resolution;
+      std::vector<bool> wordValues(width, false);
+      for (uint64_t b = 0; b != width; ++b) {
+        uint16_t expectedStrengths = implicitNetStrength(resolution);
+        for (unsigned d = 0; d != driverCount; ++d) {
+          uint64_t off = width * (d + 1) + b;
+          uint16_t ds = driverBitStrengths(bit(context->stateValue, off), false,
+                                           strengths[d].first,
+                                           strengths[d].second);
+          expectedStrengths =
+              combineStrengthRanges(expectedStrengths, ds, expectedCombine);
+        }
+        auto expected = resolvedBit(expectedStrengths);
+        bool expectedTwoState = !expected.unknown && expected.value;
+        wordValues[b] = expectedTwoState;
+        EXPECT_EQ(bit(context->stateValue, b), expectedTwoState)
+            << "word res=" << unsigned(resolution) << " banks=" << banks
+            << " bit=" << b;
+      }
+
+      // Now verify the scalar path (resolveNetRoots) gives identical values,
+      // while %v query (talos_rt_design_net_strength) keeps declared resolution.
+      for (uint64_t b = 0; b != width; ++b)
+        setBit(context->stateValue, b, !wordValues[b]);
+      std::vector<uint64_t> roots(width);
+      for (uint64_t b = 0; b != width; ++b)
+        roots[b] = b;
+      changed = false;
+      ASSERT_TRUE(
+          resolveNetRoots(*cache, context, std::move(roots), changed, false));
+      for (uint64_t b = 0; b != width; ++b) {
+        EXPECT_EQ(bit(context->stateValue, b), wordValues[b])
+            << "scalar res=" << unsigned(resolution) << " banks=" << banks
+            << " bit=" << b;
+        uint16_t queried = 0;
+        ASSERT_EQ(talos_rt_design_net_strength(context, b, &queried, false),
+                  TALOS_RT_OK);
+        uint16_t declaredStrengths = implicitNetStrength(resolution);
+        for (unsigned d = 0; d != driverCount; ++d) {
+          uint64_t off = width * (d + 1) + b;
+          uint16_t ds = driverBitStrengths(bit(context->stateValue, off), false,
+                                           strengths[d].first,
+                                           strengths[d].second);
+          declaredStrengths =
+              combineStrengthRanges(declaredStrengths, ds, resolution);
+        }
+        EXPECT_EQ(queried, declaredStrengths)
+            << "query res=" << unsigned(resolution) << " banks=" << banks
+            << " bit=" << b;
+      }
+    }
+  }
+}
+
 TEST(DesignBytecode, WordPlanHandlesReversedAliasesAndFallbacks) {
   using namespace talos::designbytecode;
   // Reversed port alias: net 0 [0,65) connected reversed to net 1 [65,130),

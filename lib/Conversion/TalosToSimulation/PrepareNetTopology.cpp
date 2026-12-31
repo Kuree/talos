@@ -169,53 +169,114 @@ static Operation *peelClockingOutputSelects(Operation *destination) {
   return destination;
 }
 
+enum class TwoStateNetRule : uint8_t {
+  Plain = 0,
+  Shared,
+  TriReg,
+  WiredAnd,
+  Pulled,
+};
+
+static TwoStateNetRule mergeTwoStateNetRule(TwoStateNetRule lhs,
+                                            TwoStateNetRule rhs) {
+  return static_cast<uint8_t>(lhs) >= static_cast<uint8_t>(rhs) ? lhs : rhs;
+}
+
+static StringRef describeTwoStateNet(TwoStateNetRule rule) {
+  switch (rule) {
+  case TwoStateNetRule::Pulled:
+    return "this pulled net";
+  case TwoStateNetRule::WiredAnd:
+    return "this wired-and net";
+  case TwoStateNetRule::TriReg:
+    return "this trireg net";
+  case TwoStateNetRule::Shared:
+  case TwoStateNetRule::Plain:
+    return "this shared net";
+  }
+  llvm_unreachable("unknown two-state net rule");
+}
+
+static bool isPullPrimitive(Operation *unit, StringRef kind) {
+  auto primitive = dyn_cast<semantic::SVPrimitiveInstanceSymbolOp>(unit);
+  auto name = primitive ? primitive->getAttrOfType<StringAttr>("primitive_name")
+                        : StringAttr{};
+  return name && name.getValue() == kind;
+}
+
 namespace {
-/// The nets of the design in groups. Nets that a connection or a switch joins
-/// are in one group.
+/// Net kind and topology flags aggregated per electrically connected group.
+enum NetGroupFlag : uint8_t {
+  GroupTri1 = 1 << 0,
+  GroupTriReg = 1 << 1,
+  GroupWAnd = 1 << 2,
+  GroupTri0 = 1 << 3,
+  GroupSupply = 1 << 4,
+  GroupSwitch = 1 << 5,
+  GroupUser = 1 << 6,
+};
+
+static uint8_t netKindFlag(sim::NetResolutionKind kind) {
+  switch (kind) {
+  case sim::NetResolutionKind::Tri1:
+    return GroupTri1;
+  case sim::NetResolutionKind::TriReg:
+    return GroupTriReg;
+  case sim::NetResolutionKind::WAnd:
+    return GroupWAnd;
+  case sim::NetResolutionKind::Tri0:
+    return GroupTri0;
+  case sim::NetResolutionKind::Supply0:
+  case sim::NetResolutionKind::Supply1:
+    return GroupSupply;
+  default:
+    return 0;
+  }
+}
+
 struct NetGroups {
   explicit NetGroups(Block &inventory) {
-    SmallVector<uint64_t> held;
-    auto join = [&](uint64_t lhs, uint64_t rhs) {
-      groups.unionSets(lhs, rhs);
-      joined.insert(lhs);
-      joined.insert(rhs);
-    };
-    for (Operation &declaration : inventory) {
-      if (auto net = dyn_cast<sim::SimNetDeclOp>(declaration)) {
-        groups.insert(net.getId());
-        if (net.getResolutionKind() == sim::NetResolutionKind::Tri1 ||
-            net.getResolutionKind() == sim::NetResolutionKind::TriReg)
-          held.push_back(net.getId());
+    SmallVector<std::pair<uint64_t, uint8_t>> tagged;
+    for (Operation &decl : inventory) {
+      if (auto net = dyn_cast<sim::SimNetDeclOp>(decl)) {
+        uint64_t id = net.getId();
+        groups.insert(id);
+        netKinds[id] = net.getResolutionKind();
+        uint8_t flags = netKindFlag(net.getResolutionKind());
         if (sim::has<sim::metadata::ResolutionFunctionSymbol>(net) ||
-            sim::has<sim::metadata::ResolutionFunctionPath>(net))
-          userNets.insert(net.getId());
-      } else if (auto connect =
-                     dyn_cast<sim::SimNetConnectDeclOp>(declaration)) {
-        join(connect.getLhsNetId(), connect.getRhsNetId());
-      } else if (auto pass = dyn_cast<sim::SimPassSwitchDeclOp>(declaration)) {
-        join(pass.getLhsNetId(), pass.getRhsNetId());
+            sim::has<sim::metadata::ResolutionFunctionPath>(net)) {
+          userNets.insert(id);
+          flags |= GroupUser;
+        }
+        if (flags)
+          tagged.push_back({id, flags});
+      } else if (auto conn = dyn_cast<sim::SimNetConnectDeclOp>(decl)) {
+        groups.unionSets(conn.getLhsNetId(), conn.getRhsNetId());
+      } else if (auto pass = dyn_cast<sim::SimPassSwitchDeclOp>(decl)) {
+        groups.unionSets(pass.getLhsNetId(), pass.getRhsNetId());
+        tagged.push_back({pass.getLhsNetId(), GroupSwitch});
       }
     }
-    for (uint64_t net : held)
-      heldGroups.insert(getGroup(net));
+    for (auto [net, flags] : tagged)
+      groupFlags[getGroup(net)] |= flags;
   }
 
   uint64_t getGroup(uint64_t net) const { return groups.getLeaderValue(net); }
+  bool has(uint64_t group, uint8_t flag) const {
+    return (groupFlags.lookup(group) & flag) != 0;
+  }
 
   llvm::EquivalenceClasses<uint64_t> groups;
-  /// The nets that are joined with another one.
-  llvm::DenseSet<uint64_t> joined;
-  /// The nets that a function resolves (6.6.7).
+  llvm::DenseMap<uint64_t, sim::NetResolutionKind> netKinds;
+  llvm::DenseMap<uint64_t, uint8_t> groupFlags;
   llvm::DenseSet<uint64_t> userNets;
-  /// The groups in which a pull or a charge gives a 1 to a bit that no driver
-  /// drives.
-  llvm::DenseSet<uint64_t> heldGroups;
 };
 } // namespace
 
 /// A clocking output gives z until it is driven, and where it is driven with z
-/// (IEEE 1800-2023 14.16). With two states its driver holds 0 instead. Warns
-/// about each one whose net has another driver or a pull.
+/// (IEEE 1800-2023 14.16). On plain two-state nets that z reads 0 without a
+/// warning; warn on pulled, wired-and, trireg, mixed-strength, switch-joined,
+/// or user-defined nets.
 static void warnAboutSharedClockingOutputs(Block &inventory) {
   SmallVector<sim::SimDriverDeclOp> outputs;
   for (auto driver : inventory.getOps<sim::SimDriverDeclOp>())
@@ -228,23 +289,48 @@ static void warnAboutSharedClockingOutputs(Block &inventory) {
   for (auto driver : inventory.getOps<sim::SimDriverDeclOp>())
     drivers[nets.getGroup(driver.getNetId())].push_back(driver);
   for (sim::SimDriverDeclOp output : outputs) {
-    uint64_t group = nets.getGroup(output.getNetId());
-    bool shares =
-        llvm::any_of(drivers.lookup(group), [&](sim::SimDriverDeclOp driver) {
-          if (driver == output)
-            return false;
-          auto low = driver.getDrivenLow(), width = driver.getDrivenWidth();
-          auto from = output.getDrivenLow(), count = output.getDrivenWidth();
-          // Bits of joined nets have different numbers.
-          if (driver.getNetId() != output.getNetId() || !low || !width ||
-              !from || !count)
-            return true;
-          return *low < *from + *count && *from < *low + *width;
-        });
-    if (shares || nets.heldGroups.contains(group))
+    uint64_t netId = output.getNetId();
+    uint64_t group = nets.getGroup(netId);
+    if (nets.userNets.contains(netId) || nets.has(group, GroupUser)) {
       emitWarning(output.getLoc())
-          << "with --two-state, this clocking output drives its shared net to "
-             "0 where it gives z and before its first drive";
+          << "with --two-state, the resolution function of this net gets 0 "
+             "for z";
+      continue;
+    }
+    bool overlaps = false, hasDifferentStrength = false, hasPull = false;
+    for (sim::SimDriverDeclOp driver : drivers.lookup(group)) {
+      if (driver == output)
+        continue;
+      auto low = driver.getDrivenLow(), width = driver.getDrivenWidth();
+      auto from = output.getDrivenLow(), count = output.getDrivenWidth();
+      bool hits = driver.getNetId() != netId || !low || !width || !from ||
+                  !count || (*low < *from + *count && *from < *low + *width);
+      if (!hits)
+        continue;
+      overlaps = true;
+      sim::Strength s0 = driver.getStrength0(), s1 = driver.getStrength1();
+      if (s0 != sim::Strength::Strong || s1 != sim::Strength::Strong) {
+        hasDifferentStrength = true;
+        if ((s0 == sim::Strength::HighZ && s1 == sim::Strength::Pull) ||
+            (s0 == sim::Strength::Pull && s1 == sim::Strength::HighZ))
+          hasPull = true;
+      }
+    }
+    TwoStateNetRule rule = TwoStateNetRule::Plain;
+    if (nets.has(group, GroupTri1) || hasPull)
+      rule = TwoStateNetRule::Pulled;
+    else if (nets.has(group, GroupTriReg))
+      rule = TwoStateNetRule::TriReg;
+    else if (nets.has(group, GroupWAnd) &&
+             (overlaps || nets.has(group, GroupSwitch)))
+      rule = TwoStateNetRule::WiredAnd;
+    else if (hasDifferentStrength ||
+             (nets.has(group, GroupSwitch) && overlaps))
+      rule = TwoStateNetRule::Shared;
+    if (rule != TwoStateNetRule::Plain)
+      emitWarning(output.getLoc())
+          << "with --two-state, this clocking output drives "
+          << describeTwoStateNet(rule) << " to 0 where it gives z";
   }
 }
 
@@ -1466,17 +1552,71 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
     return true;
   };
 
-  // The drivers with z bits that share a bit of a net with another driver, a
-  // pull, a charge or a clocking output. Nets that are joined, or that a
-  // switch can join, count as one.
+  // With --two-state, plain nets (wire, tri, tri0, wor, trior without pullup,
+  // switches, or differing strengths) resolve as the OR of their drivers and
+  // need no masks or strength banks. Pulled, wired-and, trireg, mixed-strength,
+  // and switch-joined nets keep masks and strength banks.
   llvm::DenseSet<Operation *> highZDrivers;
-  if (highZMasks.isNeeded()) {
+  llvm::DenseSet<Operation *> twoStateBankPrimitives;
+  llvm::MapVector<Operation *, SmallVector<NetRun>> cachedDriverSinks;
+  bool hasCachedDriverSinks = false;
+  if (highZMasks.hasTwoStates()) {
     NetGroups nets(*builder.getInsertionBlock());
-    highZMasks.setJoinedNets(nets.joined);
-    // The nets that a clocking block drives.
+    struct GroupSummary {
+      SmallVector<std::tuple<uint64_t, uint64_t, uint64_t>, 2> runs;
+      std::optional<sim::Strength> firstStrength;
+      bool hasPullup = false, hasPulldown = false;
+      bool hasNonUniformStrength = false, hasMultipleStrengths = false;
+      bool hasSupplyDriver = false, hasWeakForTri0 = false;
+      bool hasClocked = false;
+    };
+    llvm::DenseMap<uint64_t, GroupSummary> groupSummaries;
+    llvm::DenseMap<Operation *, std::pair<sim::Strength, sim::Strength>>
+        unitStrengths;
+    SmallVector<HighZNetDriverSpan> allSpans;
+    for (Operation *unit : sourceUnits) {
+      if (!isDriverUnit(unit))
+        continue;
+      SmallVector<NetRun> &sinks = cachedDriverSinks[unit];
+      if (!collectSinks(unit, sinks))
+        return failure();
+      auto [s0, s1] = getDriverStrengths(unit);
+      unitStrengths[unit] = {s0, s1};
+      bool isPullup = isPullPrimitive(unit, "pullup");
+      bool isPulldown = isPullPrimitive(unit, "pulldown");
+      bool nonUniform =
+          s0 != s1 || s0 == sim::Strength::HighZ || s1 == sim::Strength::HighZ;
+      for (const NetRun &sink : sinks) {
+        if (!sink.width)
+          continue;
+        allSpans.push_back({unit, sink.descriptor.id, sink.offset, sink.width,
+                            s0, s1});
+        uint64_t g = nets.getGroup(sink.descriptor.id);
+        GroupSummary &s = groupSummaries[g];
+        s.runs.push_back({sink.descriptor.id, sink.offset, sink.width});
+        s.hasPullup |= isPullup;
+        s.hasPulldown |= isPulldown;
+        s.hasNonUniformStrength |= nonUniform;
+        if (!s.firstStrength)
+          s.firstStrength = s0;
+        else if (*s.firstStrength != s0 || *s.firstStrength != s1)
+          s.hasMultipleStrengths = true;
+        if (s0 == sim::Strength::Supply || s1 == sim::Strength::Supply)
+          s.hasSupplyDriver = true;
+        if (nets.has(g, GroupTri0) &&
+            (static_cast<unsigned>(s0) <
+                 static_cast<unsigned>(sim::Strength::Pull) ||
+             static_cast<unsigned>(s1) <
+                 static_cast<unsigned>(sim::Strength::Pull)))
+          s.hasWeakForTri0 = true;
+      }
+    }
+    hasCachedDriverSinks = true;
+
     llvm::DenseSet<uint64_t> clocked;
     for (const auto &symbol : semanticSymbols)
-      if (auto variable = dyn_cast<semantic::SVClockVarSymbolOp>(symbol.second);
+      if (auto variable =
+              dyn_cast<semantic::SVClockVarSymbolOp>(symbol.second);
           variable &&
           variable.getDirection() != semantic::SVArgumentDirection::In)
         variable.walk([&](Operation *op) {
@@ -1484,90 +1624,100 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
           auto target =
               path ? descriptors.find(path.getValue()) : descriptors.end();
           if (target != descriptors.end() &&
-              target->second.kind == DescriptorInfo::Kind::Net)
+              target->second.kind == DescriptorInfo::Kind::Net) {
             clocked.insert(target->second.id);
-        });
-
-    struct NetUse {
-      SmallVector<Operation *, 2> drivers;
-      bool shared = false;
-    };
-    llvm::MapVector<uint64_t, NetUse> uses;
-    auto group = [&](uint64_t net) { return nets.getGroup(net); };
-    llvm::MapVector<Operation *, SmallVector<NetRun>> driverSinks;
-    for (Operation *unit : sourceUnits) {
-      if (!isDriverUnit(unit))
-        continue;
-      SmallVector<NetRun> &sinks = driverSinks[unit];
-      if (!collectSinks(unit, sinks))
-        return failure();
-      llvm::SmallDenseSet<uint64_t, 2> groups;
-      for (const NetRun &sink : sinks)
-        if (sink.width && groups.insert(group(sink.descriptor.id)).second)
-          uses[group(sink.descriptor.id)].drivers.push_back(unit);
-    }
-    for (uint64_t held : nets.heldGroups)
-      uses[held].shared = true;
-    for (uint64_t net : clocked)
-      uses[group(net)].shared = true;
-
-    // Which bits have several drivers matters only for few nets.
-    std::optional<analysis::NetConnectivityAnalysis> connectivity;
-    llvm::DenseMap<uint64_t, llvm::DenseSet<Operation *>> bitSharers;
-    auto getSharers = [&](uint64_t net) -> llvm::DenseSet<Operation *> & {
-      auto [entry, inserted] = bitSharers.try_emplace(net);
-      if (!inserted)
-        return entry->second;
-      if (!connectivity)
-        connectivity.emplace(
-            cast<sim::SimDesignOp>(builder.getInsertionBlock()->getParentOp()),
-            /*includeSwitches=*/true);
-      llvm::DenseMap<std::pair<uint64_t, uint64_t>, Operation *> first;
-      for (Operation *unit : uses[net].drivers)
-        for (const NetRun &sink : driverSinks[unit]) {
-          if (group(sink.descriptor.id) != net)
-            continue;
-          for (uint64_t bit = 0; bit != sink.width; ++bit) {
-            analysis::NetBit root = connectivity->getCanonical(
-                {sink.descriptor.id, sink.offset + bit});
-            auto [driver, isFirst] =
-                first.try_emplace({root.net, root.offset}, unit);
-            if (!isFirst) {
-              entry->second.insert(driver->second);
-              entry->second.insert(unit);
+            if (auto it = groupSummaries.find(nets.getGroup(target->second.id));
+                it != groupSummaries.end()) {
+              it->second.hasClocked = true;
+              if (it->second.firstStrength &&
+                  *it->second.firstStrength != sim::Strength::Strong)
+                it->second.hasMultipleStrengths = true;
             }
           }
+        });
+
+    // Classify each electrically connected group under Rules 1, 2, and 3.
+    // Designs with only plain shared nets exit immediately here.
+    llvm::DenseMap<uint64_t, TwoStateNetRule> groupRules;
+    bool hasAnyActive = false;
+    for (const auto &[g, s] : groupSummaries) {
+      uint8_t flags = nets.groupFlags.lookup(g);
+      if (flags & GroupUser)
+        hasAnyActive = true;
+      if ((flags & GroupSupply) && !s.hasSupplyDriver &&
+          !(flags & (GroupSwitch | GroupTri1 | GroupTriReg)))
+        continue;
+      bool overlaps = s.hasClocked && !s.runs.empty();
+      for (size_t i = 0; i < s.runs.size() && !overlaps; ++i)
+        for (size_t j = i + 1; j < s.runs.size() && !overlaps; ++j) {
+          auto [n1, o1, w1] = s.runs[i];
+          auto [n2, o2, w2] = s.runs[j];
+          if (n1 != n2 || (o1 < o2 + w2 && o2 < o1 + w1))
+            overlaps = true;
         }
-      return entry->second;
-    };
-    for (auto &[unit, sinks] : driverSinks) {
-      if (isa<semantic::SVPrimitiveInstanceSymbolOp>(unit))
-        continue;
-      bool shares = llvm::any_of(sinks, [&](const NetRun &sink) {
-        const NetUse &use = uses[group(sink.descriptor.id)];
-        return use.shared || use.drivers.size() > 1;
-      });
-      bool user = llvm::any_of(sinks, [&](const NetRun &sink) {
-        return nets.userNets.contains(sink.descriptor.id);
-      });
-      if ((!shares && !user) || !highZMasks.canBeHighZ(unit))
-        continue;
-      // The function of a net type resolves whole values, not bits (6.6.7).
-      if (user) {
-        emitWarning(getSemanticLocation(unit))
-            << "with --two-state, the resolution function of this net gets 0 "
-               "for z";
-        continue;
+      bool isSwitch = (flags & GroupSwitch) != 0;
+      TwoStateNetRule rule = TwoStateNetRule::Plain;
+      if ((flags & GroupTri1) || s.hasPullup)
+        rule = TwoStateNetRule::Pulled;
+      else if (flags & GroupTriReg)
+        rule = TwoStateNetRule::TriReg;
+      else if ((flags & GroupWAnd) && (overlaps || isSwitch))
+        rule = TwoStateNetRule::WiredAnd;
+      else if ((s.hasNonUniformStrength || s.hasMultipleStrengths ||
+                s.hasWeakForTri0 || ((flags & GroupSupply) && s.hasSupplyDriver)) &&
+               (overlaps || isSwitch || (flags & (GroupTri0 | GroupSupply))))
+        rule = s.hasPulldown ? TwoStateNetRule::Pulled
+                             : TwoStateNetRule::Shared;
+      else if (isSwitch && overlaps)
+        rule = TwoStateNetRule::Shared;
+      if (rule != TwoStateNetRule::Plain) {
+        groupRules[g] = rule;
+        hasAnyActive = true;
       }
-      shares = llvm::any_of(sinks, [&](const NetRun &sink) {
-        uint64_t net = group(sink.descriptor.id);
-        return sink.width &&
-               (uses[net].shared || getSharers(net).contains(unit));
-      });
-      if (shares && highZMasks.useMask(unit))
-        highZDrivers.insert(unit);
     }
-    highZMasks.finish();
+
+    if (hasAnyActive) {
+      highZMasks.setNetTopology({design, allSpans, &clocked});
+      for (auto &[unit, sinks] : cachedDriverSinks) {
+        bool user = false;
+        TwoStateNetRule rule = TwoStateNetRule::Plain;
+        for (const NetRun &sink : sinks) {
+          if (!sink.width)
+            continue;
+          user |= nets.userNets.contains(sink.descriptor.id);
+          rule = mergeTwoStateNetRule(
+              rule, groupRules.lookup(nets.getGroup(sink.descriptor.id)));
+        }
+        if (usesStrengthBanks(unit)) {
+          auto [s0, s1] = unitStrengths[unit];
+          bool nonUniform = s0 != s1 || s0 == sim::Strength::HighZ ||
+                            s1 == sim::Strength::HighZ;
+          if (rule != TwoStateNetRule::Plain || nonUniform)
+            twoStateBankPrimitives.insert(unit);
+          continue;
+        }
+        if (isa<semantic::SVPrimitiveInstanceSymbolOp>(unit))
+          continue;
+        if (user) {
+          if (!highZMasks.analyzeDriver(unit).isNoZ())
+            emitWarning(getSemanticLocation(unit))
+                << "with --two-state, the resolution function of this net gets "
+                   "0 for z";
+          continue;
+        }
+        if (rule == TwoStateNetRule::Plain)
+          continue;
+        HighZMaskResult maskResult = highZMasks.analyzeDriver(unit);
+        if (maskResult.isExact()) {
+          highZMasks.attachMask(unit, maskResult.mask);
+          highZDrivers.insert(unit);
+        } else if (maskResult.isUnknown()) {
+          emitWarning(getSemanticLocation(unit))
+              << "with --two-state, a z from " << maskResult.source
+              << " drives " << describeTwoStateNet(rule) << " to 0";
+        }
+      }
+    }
   }
 
   for (Operation *unit : sourceUnits) {
@@ -1575,17 +1725,27 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
       continue;
     auto connection = dyn_cast<semantic::SVPortConnectionOp>(unit);
     auto [strength0, strength1] = getDriverStrengths(unit);
-    SmallVector<NetRun> sinks;
-    if (!collectSinks(unit, sinks)) {
-      invalid = true;
-      continue;
+    SmallVector<NetRun> localSinks;
+    ArrayRef<NetRun> sinks;
+    if (hasCachedDriverSinks) {
+      sinks = cachedDriverSinks[unit];
+    } else {
+      if (!collectSinks(unit, localSinks)) {
+        invalid = true;
+        continue;
+      }
+      sinks = localSinks;
     }
 
     // Static-source MOS devices were converted to topology edges above. The
-    // remaining MOS devices need the same asymmetric banks as conditional
-    // gates to represent source-or-Z strength ranges exactly. So does a driver
-    // that releases bits of a shared net with two states.
-    bool strengthBanks = usesStrengthBanks(unit) || highZDrivers.contains(unit);
+    // remaining MOS devices and conditional gates use polarity strength banks
+    // in four-state compiles and on two-state nets that need z release; plain
+    // two-state nets resolve by OR without banks.
+    bool strengthBanks =
+        highZMasks.hasTwoStates()
+            ? (twoStateBankPrimitives.contains(unit) ||
+               highZDrivers.contains(unit))
+            : usesStrengthBanks(unit);
     for (const NetRun &sink : sinks) {
       unsigned bankCount = strengthBanks ? 2 : 1;
       uint64_t strengthGroup = nextDriverId;

@@ -3,6 +3,7 @@
 #include "NativeStateAccess.h"
 #include "SimulationAOTPlanning.h"
 #include "SimulationToLLVMCoroutinePrivate.h"
+#include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleOps.h"
 
@@ -433,6 +434,20 @@ void emitScalarNBACommitLoop(OpBuilder &b, ModuleOp module,
   cf::CondBranchOp::create(b, loc, eq(remaining, c(0)), advanceWord,
                            ValueRange{}, rootLoad, ValueRange{});
   b.setInsertionPointToStart(advanceWord);
+  if (native::has<native::TwoState>(module)) {
+    Value remaining =
+        schedule::NativeNBAIndexLoadOp::create(b, loc, dirtyRoots, word, 0);
+    Value page = arith::ShRUIOp::create(b, loc, word, c(6));
+    Value pageBit =
+        arith::ShLIOp::create(b, loc, c(1), band(word, c(63)));
+    Value clearMask =
+        select(eq(remaining, c(0)), inv(pageBit), c(UINT64_MAX));
+    constexpr auto dirtySummary = schedule::NBAIndex::DirtySummary;
+    Value summary =
+        schedule::NativeNBAIndexLoadOp::create(b, loc, dirtySummary, page, 0);
+    schedule::NativeNBAIndexStoreOp::create(b, loc, band(summary, clearMask),
+                                            dirtySummary, page, 0);
+  }
   cf::BranchOp::create(b, loc, wordHead,
                        ValueRange{arith::AddIOp::create(b, loc, word, c(1))});
   b.setInsertionPointToStart(rootLoad);

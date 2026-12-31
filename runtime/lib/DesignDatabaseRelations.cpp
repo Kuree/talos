@@ -2019,10 +2019,9 @@ bool DatabaseValidator::checkTerminalDrivers() {
         return false;
     }
     bool conditional = primitiveType >= 9 && primitiveType <= 12;
-    if (conditional != (binding.getHighDriverIndex() != UINT32_MAX))
-      return false;
     uint64_t scope = read64(database.data + primitiveOffset + 16);
-    auto driver = [&](uint32_t object) -> const uint8_t * {
+    auto driver = [&](uint32_t object,
+                      bool *fourState = nullptr) -> const uint8_t * {
       if (object >= database.objectCount)
         return nullptr;
       const uint8_t *record =
@@ -2043,8 +2042,12 @@ bool DatabaseValidator::checkTerminalDrivers() {
         if (bit >= width)
           return nullptr;
         if (kind == TALOS_RT_DESIGN_TYPE_SCALAR ||
-            ((encoded >> 8) & TALOS_RT_DESIGN_TYPE_PACKED))
+            ((encoded >> 8) & TALOS_RT_DESIGN_TYPE_PACKED)) {
+          if (fourState)
+            *fourState =
+                ((encoded >> 8) & TALOS_RT_DESIGN_TYPE_FOUR_STATE) != 0;
           return record;
+        }
         uint64_t extent = 0;
         if (kind != TALOS_RT_DESIGN_TYPE_ARRAY ||
             !rangeExtent(physical, extent))
@@ -2055,10 +2058,14 @@ bool DatabaseValidator::checkTerminalDrivers() {
       }
       return nullptr;
     };
-    const uint8_t *low = driver(binding.getLowDriverIndex());
+    bool lowFourState = true;
+    const uint8_t *low = driver(binding.getLowDriverIndex(), &lowFourState);
     if (!low)
       return false;
     uint32_t highIndex = binding.getHighDriverIndex();
+    if (conditional ? (highIndex == UINT32_MAX && lowFourState)
+                    : (highIndex != UINT32_MAX))
+      return false;
     if (highIndex != UINT32_MAX) {
       const uint8_t *high = driver(highIndex);
       if (!high || highIndex == binding.getLowDriverIndex() ||

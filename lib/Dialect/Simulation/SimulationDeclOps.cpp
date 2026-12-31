@@ -2473,7 +2473,9 @@ LogicalResult SimVPITerminalDriverBindingOp::verifySymbolUses(
       return emitOpError("requires the exact retained gate primitive type");
   }
   bool conditional = primitiveType >= 9 && primitiveType <= 12;
-  if (conditional != bool(getHighDriverId()))
+  bool twoState = native::has<native::TwoState>(
+      (*this)->getParentOfType<ModuleOp>());
+  if (conditional ? (!getHighDriverId() && !twoState) : bool(getHighDriverId()))
     return emitOpError("driver bank count must match the primitive subtype");
   SimDriverDeclOp low, high;
   for (auto driver :

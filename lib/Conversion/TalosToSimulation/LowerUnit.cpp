@@ -6306,8 +6306,6 @@ FailureOr<Value> UnitLowering::lowerExpression(Operation *op, bool lvalue) {
   }
   if (auto value = dyn_cast<semantic::SVHighZValueExpressionOp>(op))
     return lowerHighZValue(value);
-  if (auto read = dyn_cast<semantic::SVHighZReferenceExpressionOp>(op))
-    return lowerHighZReference(read);
   if (isa<semantic::SVUnboundedLiteralOp>(op)) {
     if (unboundedPlaceholder)
       return unboundedPlaceholder;
@@ -7655,7 +7653,7 @@ UnitLowering::lowerPrimitive(StringRef name, ArrayRef<Operation *> operations,
            << "unsupported built-in primitive '" << name << "'";
   }
 
-  if (strengthResults) {
+  if (strengthResults && !strengthDriverLvalues.empty()) {
     // An integer low bank releases with 1 (its one strength is highz).
     // An integer high bank releases with 0 (its zero strength is highz).
     bool integerBanks = isa<IntegerType>(scalarType);
@@ -7666,9 +7664,6 @@ UnitLowering::lowerPrimitive(StringRef name, ArrayRef<Operation *> operations,
       (*strengthResults)[0] = sim::SimLogicCaseDifferenceMaskOp::create(
           builder, location, scalarType, (*strengthResults)[0], zero);
     }
-    if (strengthDriverLvalues.empty())
-      return emitError(location)
-             << "conditional primitive has no polarity-specific drivers";
     if (schedulesDrives()) {
       FailureOr<std::array<Value, 3>> driveDelays = lowerDriveDelays(location);
       if (failed(driveDelays))
@@ -7819,9 +7814,7 @@ UnitLowering::lowerHighZValue(semantic::SVHighZValueExpressionOp op) {
   FailureOr<Value> value = lowerExpression(children[0]);
   if (failed(value))
     return failure();
-  bool shared = !strengthDriverLvalues.empty();
-  std::optional<uint64_t> storage = op.getMaskStorage();
-  if (!shared && !storage)
+  if (strengthDriverLvalues.empty())
     return value;
   // The value has the operands of the mask, so the unit waits for them already.
   llvm::SaveAndRestore excluded(sensitivityExcluded, true);
@@ -7830,31 +7823,8 @@ UnitLowering::lowerHighZValue(semantic::SVHighZValueExpressionOp op) {
     mask = toPackedScalar(*mask, location);
   if (failed(mask))
     return failure();
-  if (storage)
-    sim::SimRefStoreOp::create(builder, location, *mask,
-                               getContextStorage(*storage, mask->getType()));
-  if (shared)
-    highZMask = *mask;
+  highZMask = *mask;
   return value;
-}
-
-FailureOr<Value>
-UnitLowering::lowerHighZReference(semantic::SVHighZReferenceExpressionOp op) {
-  Location location = getSemanticLocation(op);
-  FailureOr<Type> type = getNormalizedSemanticType(op);
-  if (failed(type))
-    return failure();
-  Type bits = builder.getIntegerType(*sim::getPackedWidth(*type));
-  Value result;
-  for (int64_t storage : op.getMasks()) {
-    highZReads.insert({static_cast<uint64_t>(storage), bits});
-    Value mask = sim::SimRefLoadOp::create(builder, location, bits,
-                                           getContextStorage(storage, bits));
-    result = result
-                 ? Value(arith::AndIOp::create(builder, location, result, mask))
-                 : mask;
-  }
-  return convert(result, *type, false, location);
 }
 
 bool UnitLowering::namesDriver(const CapturedLValue &target) {
@@ -10175,8 +10145,6 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
     }
     sensitivity = std::move(watched);
   }
-  for (auto [storage, type] : highZReads)
-    sensitivity.insert(getContextStorage(storage, type));
   // IEEE 1800-2023 10.6.2: a release of the variable evaluates it again.
   for (Operation *root : roots)
     if (auto epochs = sim::get<sim::metadata::ReleaseEpochStorage>(root))
