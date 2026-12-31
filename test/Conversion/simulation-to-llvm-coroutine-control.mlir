@@ -33,6 +33,7 @@ module attributes {
       simulation.monitor.register %child
       simulation.monitor.control true
       %current = simulation.monitor.current
+      %enabled = simulation.monitor.enabled
       %descriptor = arith.constant 2 : i32
       %epoch = simulation.file.epoch %ctx : (!simulation.context) -> i64
       %open = simulation.file.bound_channels %ctx, %descriptor, %epoch
@@ -61,6 +62,7 @@ module attributes {
 // NATIVE-DAG: llvm.func @talos_rt_v1_monitor_register_logical
 // NATIVE-DAG: llvm.func @talos_rt_v1_monitor_control
 // NATIVE-DAG: llvm.func @talos_rt_v1_monitor_current
+// NATIVE-DAG: llvm.func @talos_rt_v1_monitor_enabled
 // NATIVE-DAG: llvm.func @talos_rt_v1_scheduler_disable_children
 // NATIVE: llvm.func @root
 // NATIVE: llvm.call @talos_rt_v1_control_enter
@@ -79,6 +81,7 @@ module attributes {
 // NATIVE: llvm.call @talos_rt_v1_monitor_register_logical
 // NATIVE: llvm.call @talos_rt_v1_monitor_control
 // NATIVE: llvm.call @talos_rt_v1_monitor_current
+// NATIVE: llvm.call @talos_rt_v1_monitor_enabled
 // NATIVE: %[[EPOCH:.*]] = llvm.call @talos_rt_v1_file_epoch(%{{.*}}) : (!llvm.ptr) -> i64
 // NATIVE: %[[OPEN:.*]] = llvm.call @talos_rt_v1_file_bound_channels(%{{.*}}, %{{.*}}, %[[EPOCH]])
 // NATIVE: llvm.call @talos_rt_v1_file_monitor_register_logical(%{{.*}}, %{{.*}}, %[[OPEN]], %[[EPOCH]])
@@ -99,3 +102,4 @@ module attributes {
 // BYTECODE: intrinsic {{[0-9]+}}: id=0x0001023a inputs=0 outputs=1 flags=0
 // BYTECODE: site {{[0-9]+}}: signature={{[0-9]+}} id=0x00010239 inputs={{\[[0-9]+\]}} outputs=[]
 // BYTECODE: site {{[0-9]+}}: signature={{[0-9]+}} id=0x00010263 inputs=[] outputs=[]
+// BYTECODE: site {{[0-9]+}}: signature={{[0-9]+}} id=0x0001026a inputs=[] outputs={{\[[0-9]+\]}}

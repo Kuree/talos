@@ -2292,7 +2292,7 @@ bool talos_rt_register_computed_signal_wait_unlocked(
     latch->affected = false;
     if (monitorWait == MonitorWaitKind::Subscribed) {
       if (!latch->dueArguments)
-        latch->dueArguments = std::make_unique<MonitorArguments>();
+        latch->dueArguments = std::make_unique<MonitorChanges>();
       const uint32_t count = wait->observer_count;
       latch->dueArguments->reset(count);
       latch->allArguments =

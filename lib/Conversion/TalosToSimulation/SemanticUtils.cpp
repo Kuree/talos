@@ -550,6 +550,22 @@ Operation *getRuntimeNetDelay(Operation *op) {
              : nullptr;
 }
 
+Type getComparedBitsType(Type type) {
+  if (Type image = sim::getDenseAggregateBitsType(type))
+    return image;
+  // In the storage layout of native code each member fills whole bytes, so a
+  // structure of many small members can have a long image and few bits.
+  if (!isa<sim::UnpackedStructType>(type))
+    return {};
+  auto plan = sim::getFixedBitStreamPlan(type);
+  const uint64_t width = plan ? (*plan)[3] : 0;
+  if (!width || width > sim::maximumScalarAggregateBits)
+    return {};
+  if (sim::containsFourStateLeaf(type))
+    return sim::LogicType::get(type.getContext(), width);
+  return IntegerType::get(type.getContext(), width);
+}
+
 bool hasFixedBitLayout(Type type) {
   if (sim::getPackedWidth(type) || isa<Float32Type, Float64Type>(type))
     return true;

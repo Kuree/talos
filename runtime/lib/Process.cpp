@@ -4743,6 +4743,17 @@ extern "C" uint32_t talos_rt_v1_monitor_current(talos_rt_context *context) {
   TALOS_RT_CATCH_ALL { return 0; }
 }
 
+extern "C" uint32_t talos_rt_v1_monitor_enabled(talos_rt_context *context) {
+  if (!context)
+    return 1;
+  TALOS_RT_TRY {
+    ContextMutexLock lock(context);
+    return context->monitorEnabled || context->activeLogicalProcessToken !=
+                                          context->monitorLogicalProcessToken;
+  }
+  TALOS_RT_CATCH_ALL { return 1; }
+}
+
 extern "C" void talos_rt_v1_scheduler_fail(talos_rt_context *context,
                                            talos_rt_status status) {
   if (!context || status == TALOS_RT_OK)

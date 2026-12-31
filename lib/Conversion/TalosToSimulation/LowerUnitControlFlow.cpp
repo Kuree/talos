@@ -1603,8 +1603,30 @@ UnitLowering::outlinePostponedDisplay(semantic::SVCallExpressionOp call,
   callback.getBody().getBlocks().insert(loop->getIterator(), dispatch);
   Block *stale = new Block;
   callback.getBody().push_back(stale);
+  auto postponed = sim::EventRegionAttr::get(function.getContext(),
+                                             sim::EventRegion::Postponed);
   OpBuilder entryBuilder = OpBuilder::atBlockEnd(&entry);
-  cf::BranchOp::create(entryBuilder, callback.getLoc(), dispatch);
+  if (epoch) {
+    cf::BranchOp::create(entryBuilder, callback.getLoc(), dispatch);
+  } else {
+    // A $monitor that is registered while $monitoroff holds the display off
+    // evaluates nothing before $monitoron displays it (IEEE 1800-2023 21.2.3).
+    // The flag does not concern an $fmonitor (21.3.2).
+    Block *gate = new Block, *off = new Block;
+    callback.getBody().getBlocks().insert(dispatch->getIterator(), gate);
+    callback.getBody().getBlocks().insert(dispatch->getIterator(), off);
+    cf::BranchOp::create(entryBuilder, callback.getLoc(), gate);
+    OpBuilder gateBuilder = OpBuilder::atBlockEnd(gate);
+    Value enabled = sim::SimMonitorEnabledOp::create(
+        gateBuilder, callback.getLoc(), gateBuilder.getI1Type());
+    cf::CondBranchOp::create(gateBuilder, callback.getLoc(), enabled, dispatch,
+                             off);
+    OpBuilder offBuilder = OpBuilder::atBlockEnd(off);
+    sim::SimSuspendForeverOp::create(offBuilder, callback.getLoc(),
+                                     ValueRange{},
+                                     schedule::ContinuationSiteAttr{},
+                                     postponed, gate);
+  }
   OpBuilder dispatchBuilder = OpBuilder::atBlockEnd(dispatch);
   Value current = sim::SimMonitorCurrentOp::create(
       dispatchBuilder, callback.getLoc(), dispatchBuilder.getI1Type());
@@ -1637,17 +1659,12 @@ UnitLowering::outlinePostponedDisplay(semantic::SVCallExpressionOp call,
         operands.push_back(observation.initial);
       sim::SimSuspendObserveOp::create(
           waitBuilder, returnOp.getLoc(), operands, uint32_t{0}, edges,
-          conditionIndices, schedule::ContinuationSiteAttr{},
-          sim::EventRegionAttr::get(function.getContext(),
-                                    sim::EventRegion::Postponed),
+          conditionIndices, schedule::ContinuationSiteAttr{}, postponed,
           dispatch);
     } else {
       sim::SimSuspendForeverOp::create(
           waitBuilder, returnOp.getLoc(), ValueRange{},
-          schedule::ContinuationSiteAttr{},
-          sim::EventRegionAttr::get(function.getContext(),
-                                    sim::EventRegion::Postponed),
-          dispatch);
+          schedule::ContinuationSiteAttr{}, postponed, dispatch);
     }
     returnOp.erase();
   }

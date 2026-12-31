@@ -1097,6 +1097,7 @@ static const llvm::StringMap<discardable::PayloadCheck> &declarations() {
       metadata::ClockingIndex, metadata::Observer, metadata::ObserverCaptures,
       metadata::ObserverCoercedType, metadata::ObserverDependencies,
       metadata::ObserverReadsOnly, metadata::ObserverFollowsTime,
+      metadata::ObserverHasEffects,
       metadata::ObserverKeepsValue, metadata::ObserverResult,
       metadata::Placeholder, metadata::PreparedInitializer,
       metadata::ResumableControlTarget, metadata::ExternalControlTarget,

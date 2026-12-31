@@ -163,6 +163,15 @@ Block *getEvaluationBlock(sim::SimFuncOp root) {
   return &root.getBody().front();
 }
 
+/// Whether a monitor waits at `suspend` for $monitoron (21.2.3).
+bool waitsForMonitorFlag(Operation *suspend) {
+  Block *before = suspend->getBlock()->getSinglePredecessor();
+  auto branch =
+      before ? dyn_cast<cf::CondBranchOp>(before->getTerminator()) : nullptr;
+  return branch &&
+         branch.getCondition().getDefiningOp<sim::SimMonitorEnabledOp>();
+}
+
 bool isSchedulerWatchUse(Operation *user) {
   return isa<sim::SimObserverBindOp, sim::SimSuspendChangeOp,
              sim::SimSuspendAnyOp, sim::SimSuspendObserveOp>(user);
@@ -1385,7 +1394,8 @@ class TalosSimPrivateArgumentCopiesPass final
       SmallVector<Operation *> fallbackSuspends;
       root.walk([&](Operation *op) {
         if (isa<sim::SimSuspendForeverOp, sim::SimSuspendChangeOp,
-                sim::SimSuspendAnyOp>(op))
+                sim::SimSuspendAnyOp>(op) &&
+            !waitsForMonitorFlag(op))
           fallbackSuspends.push_back(op);
       });
       for (Operation *suspend : fallbackSuspends) {

@@ -1012,6 +1012,7 @@ bool validIntrinsic(const Image &image, const Function &function,
   case TALOS_RT_INTRINSIC_V1_MONITOR_SAMPLE:
     return site.inputCount == 0 && site.outputCount == 2 &&
            bits(output(0), 1) && bits(output(1), 64);
+  case TALOS_RT_INTRINSIC_V1_MONITOR_ENABLED:
   case TALOS_RT_INTRINSIC_V1_MONITOR_CURRENT:
     return signature.flags == 0 && site.inputCount == 0 &&
            site.outputCount == 1 && bits(output(0), 1);

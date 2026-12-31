@@ -472,6 +472,7 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
     ArrayRef<Operation *> sourceUnits,
     const llvm::StringMap<Operation *> &semanticSymbols,
     const PreparedScopeDeclarations &scopes, OpBuilder &builder,
+    llvm::function_ref<bool(Operation *)> namesNet,
     llvm::function_ref<bool(Operation *)> valueDeterminesStrength) {
   MLIRContext *context = builder.getContext();
   bool invalid = false;
@@ -1380,10 +1381,13 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
             // 1800-2023 21.2.1.4), so the text of %v is what is compared.
             if (specifier == 'v' && !valueDeterminesStrength(argument)) {
               auto reads = getStrengthReads(argument);
+              // A virtual interface names the net of no one instance.
               auto name =
                   reads.root->getAttrOfType<SymbolRefAttr>("referenced_symbol");
-              if (name && isa_and_nonnull<semantic::SVNetSymbolOp>(
-                              semanticSymbols.lookup(name.getLeafReference())))
+              if (namesNet(reads.root) ||
+                  (name &&
+                   isa_and_nonnull<semantic::SVNetSymbolOp>(
+                       semanticSymbols.lookup(name.getLeafReference()))))
                 for (Operation *index : reads.indices)
                   observerCandidates.push_back(
                       {index, ObserverResult::MonitorIndex, "monitor", unit.id,
@@ -1396,9 +1400,7 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
               classArguments.push_back(argument);
             else if (!isa<FloatType>(*normalized) &&
                      !sim::getPackedScalarType(*normalized)) {
-              // A dense integral aggregate can be compared as one value,
-              // including X and Z (21.2.3).
-              if (Type bits = sim::getDenseAggregateBitsType(*normalized)) {
+              if (Type bits = getComparedBitsType(*normalized)) {
                 sim::set<sim::metadata::ObserverCoercedType>(
                     argument, TypeAttr::get(bits));
                 observedArguments.push_back(argument);

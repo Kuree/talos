@@ -5576,6 +5576,20 @@ def SimMonitorCurrentOp : SimOp<"monitor.current", [
   let assemblyFormat = "prop-dict attr-dict";
 }
 
+def SimMonitorEnabledOp : SimOp<"monitor.enabled", [
+    MemoryEffects<[MemRead<SimSchedulerResource>]>
+  ]> {
+  let summary = "test whether the monitor flag lets this monitor display";
+  let description = [{
+    False if the executing process is the current $monitor and $monitoroff
+    holds its display off. A $monitor that is registered then evaluates its
+    arguments when $monitoron displays them (IEEE 1800-2023 21.2.3). The flag
+    does not concern an $fmonitor (21.3.2).
+  }];
+  let results = (outs I1:$enabled);
+  let assemblyFormat = "prop-dict attr-dict";
+}
+
 def SimMonitorSampleOp : SimOp<"monitor.sample", [
     MemoryEffects<[MemRead<SimSchedulerResource>]>
   ]> {

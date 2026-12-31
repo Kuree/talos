@@ -1672,6 +1672,11 @@ private:
   ::mlir::FailureOr<::mlir::Value> convertContainerBitstream(
       ::mlir::Value value, ::mlir::Type targetType, ::mlir::Type targetScalar,
       ::mlir::Type sourceElement, ::mlir::Location location);
+  /// The value of type `bits` (getComparedBitsType) that a monitor compares for
+  /// the unpacked array or structure `value`.
+  ::mlir::FailureOr<::mlir::Value> lowerComparedBits(::mlir::Value value,
+                                                     ::mlir::Type bits,
+                                                     ::mlir::Location location);
   ::mlir::FailureOr<::mlir::Value>
   convertFixedAggregateBitstream(::mlir::Value value, ::mlir::Type targetType,
                                  ::mlir::Type targetScalar,

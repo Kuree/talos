@@ -1771,8 +1771,14 @@ TEST(RuntimeInternals, ANewMonitorLeavesTheMonitorFlagOff) {
   ASSERT_EQ(talos_rt_v1_monitor_control(context, 0), TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_monitor_register(context, 21, 1), TALOS_RT_OK);
   EXPECT_FALSE(context->monitorEnabled);
+  // The flag does not concern an $fmonitor, which is another process (21.3.2).
+  EXPECT_EQ(talos_rt_v1_monitor_enabled(context), 1u);
+  context->activeLogicalProcessToken = context->monitorLogicalProcessToken;
+  EXPECT_EQ(talos_rt_v1_monitor_enabled(context), 0u);
   ASSERT_EQ(talos_rt_v1_monitor_control(context, 1), TALOS_RT_OK);
   EXPECT_TRUE(context->monitorEnabled);
+  EXPECT_EQ(talos_rt_v1_monitor_enabled(context), 1u);
+  context->activeLogicalProcessToken = 0;
   talos_rt_v1_context_destroy(context);
 }
 

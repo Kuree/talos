@@ -531,14 +531,21 @@ def TalosSimNarrowMonitorReadsPass
     only through constant selections, the dependency becomes that part of it.
     An argument that calls, or reads through anything but its captures, keeps
     its dependencies.
+
+    How often an argument with an effect is evaluated can be seen, so its
+    dependencies must not depend on the optimizations. `effects-only` handles
+    these arguments alone, before any optimization: a variable that no function
+    called by the argument names is watched where the argument itself reads it.
   }];
+  let options = [Option<"effectsOnly", "effects-only", "bool", "false",
+                        "Handle only the arguments that have an effect">];
   let dependentDialects = ["talos::sim::TalosSimulationDialect"];
 }
 
 def TalosSimFindTimeDependentArgumentsPass
     : Pass<"talos-sim-find-time-dependent-arguments",
            "talos::sim::SimDesignOp"> {
-  let summary = "Mark the $monitor arguments that may change in every time step";
+  let summary = "Mark the $monitor arguments that follow time or have effects";
   let description = [{
     A $monitor displays when the value of an argument changes (IEEE 1800-2023
     21.2.3). That of `$sampled(x)`, `$past(x)` or `x + $time`, or of a function
@@ -546,6 +553,11 @@ def TalosSimFindTimeDependentArgumentsPass
     argument reads. The observer of such an argument is marked
     `simulation.observer_follows_time`, and the end of each time step compares
     its value.
+
+    An observer whose evaluation has an effect, such as a function that reads a
+    file, is marked `simulation.observer_has_effects`. The monitor evaluates it
+    for a comparison only when something that it reads ends the time step with
+    another value.
   }];
 }
 

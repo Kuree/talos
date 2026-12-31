@@ -4,6 +4,9 @@
 // changes. That of an argument that uses the time or a sampled value (16.5.1),
 // itself or through a function, can change in a time step that writes nothing.
 // The time in a display alone changes no value.
+//
+// How often an argument with an effect is evaluated can be seen, so the monitor
+// compares what the argument reads first.
 
 !ctx = !simulation.context
 !int = !simulation.ref<i32>
@@ -35,6 +38,7 @@ module {
 
     // CHECK-LABEL: simulation.func private @sampled
     // CHECK-SAME: simulation.observer_follows_time
+    // CHECK-NOT: simulation.observer_has_effects
     simulation.func private @sampled(%ctx: !ctx {simulation.capture_kind = 0 : i32},
         %x: !int {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
         -> i32 <{entry_kind = 14 : i32, code_unit_id = 2 : i64, home_region = 2 : i32, domain = 0 : i32, internal}> {
@@ -55,6 +59,7 @@ module {
 
     // CHECK-LABEL: simulation.func private @plain
     // CHECK-NOT: simulation.observer_follows_time
+    // CHECK-SAME: simulation.observer_has_effects
     simulation.func private @plain(%ctx: !ctx {simulation.capture_kind = 0 : i32},
         %x: !int {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
         -> i32 <{entry_kind = 14 : i32, code_unit_id = 4 : i64, home_region = 2 : i32, domain = 0 : i32, internal}> {

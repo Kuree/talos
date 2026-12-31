@@ -1473,6 +1473,9 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
                          {op.getReady(), op.getWord()}, op.getIndex());
   if (auto op = dyn_cast<sim::SimMonitorCurrentOp>(operation))
     return emitIntrinsic(plan, kIntrinsicMonitorCurrent, {}, {op.getCurrent()});
+  if (auto op = dyn_cast<sim::SimMonitorEnabledOp>(operation))
+    return emitIntrinsic(plan, TALOS_RT_INTRINSIC_V1_MONITOR_ENABLED, {},
+                         {op.getEnabled()});
   if (std::optional<LogicalResult> encoded =
           encodeStateOperation(plan, operation))
     return *encoded;

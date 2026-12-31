@@ -384,6 +384,7 @@ using ImmediateViolationReport =
 using ObserverReadsOnly = TalosSimulationDialect::ObserverReadsOnlyAttrHelper;
 using ObserverFollowsTime =
     TalosSimulationDialect::ObserverFollowsTimeAttrHelper;
+using ObserverHasEffects = TalosSimulationDialect::ObserverHasEffectsAttrHelper;
 using FlushesDeferredReports =
     TalosSimulationDialect::FlushesDeferredReportsAttrHelper;
 using DeferredEvaluator = TalosSimulationDialect::DeferredEvaluatorAttrHelper;

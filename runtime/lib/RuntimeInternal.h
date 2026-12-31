@@ -187,6 +187,23 @@ struct MonitorArguments {
   }
 };
 
+// The arguments of a subscribed monitor that depend on something that changed
+// in this time step.
+struct MonitorChanges : MonitorArguments {
+  // Those among them that depend on an object or event that changed. Their
+  // earlier value is not kept.
+  MonitorArguments objects;
+
+  void reset(uint32_t count) {
+    MonitorArguments::reset(count);
+    objects.reset(count);
+  }
+  void clear() {
+    MonitorArguments::clear();
+    objects.clear();
+  }
+};
+
 struct SignalWaitLatch {
   bool triggered = false;
   bool affected = false;
@@ -209,7 +226,7 @@ struct SignalWaitLatch {
   // Only a subscribed monitor collects changes for the end of the slot.
   // When all arguments fit in one word, keep the mask for an early exit.
   uint64_t allArguments = 0;
-  std::unique_ptr<MonitorArguments> dueArguments;
+  std::unique_ptr<MonitorChanges> dueArguments;
 };
 
 struct SignalSubscription;
@@ -230,6 +247,16 @@ struct MonitorWord {
 // The bits that one argument reads of a word.
 struct MonitorRead {
   uint64_t mask;
+  uint32_t argument;
+};
+
+// Bits of a word of the design state that an argument with an effect reads, and
+// the word as it was at the last evaluation (TALOS_RT_OBSERVER_HAS_EFFECTS).
+struct MonitorInput {
+  uint64_t word;
+  uint64_t mask;
+  uint64_t value;
+  uint64_t unknown;
   uint32_t argument;
 };
 
@@ -260,6 +287,10 @@ struct MonitorWaiter {
   std::vector<Sample> samples;
   std::vector<MonitorWord> words;
   std::vector<MonitorRead> reads;
+  // If it subscribes: the signals that the arguments in `comparedArguments`
+  // read. Such an argument is due only if one of them has another value.
+  std::vector<MonitorInput> inputs;
+  MonitorArguments comparedArguments;
   // The observers and dependencies of the wait that these come from.
   std::vector<talos_rt_computed_observer_v1> observers;
   std::vector<talos_rt_computed_dependency_v1> dependencies;

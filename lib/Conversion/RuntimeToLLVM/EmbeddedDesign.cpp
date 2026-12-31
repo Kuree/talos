@@ -612,6 +612,7 @@ materializeEmbeddedSimulationDesign(ModuleOp module,
     bool controlsProcesses;
     bool readsOnly;
     bool followsTime;
+    bool hasEffects;
     bool monitorIndex;
     SmallVector<std::pair<uint32_t, uint32_t>> captures;
     std::string capturesSymbol;
@@ -657,6 +658,7 @@ materializeEmbeddedSimulationDesign(ModuleOp module,
                       false,
                       sim::has<sim::metadata::ObserverReadsOnly>(function),
                       sim::has<sim::metadata::ObserverFollowsTime>(function),
+                      sim::has<sim::metadata::ObserverHasEffects>(function),
                       sim::has<sim::metadata::ObserverKeepsValue>(function),
                       {},
                       {}};
@@ -889,7 +891,9 @@ materializeEmbeddedSimulationDesign(ModuleOp module,
                         (observer.monitorIndex ? TALOS_RT_OBSERVER_MONITOR_INDEX
                                                : 0) |
                         (observer.followsTime ? TALOS_RT_OBSERVER_FOLLOWS_TIME
-                                              : 0)),
+                                              : 0) |
+                        (observer.hasEffects ? TALOS_RT_OBSERVER_HAS_EFFECTS
+                                             : 0)),
                 4);
             record = insertValue(
                 builder, module.getLoc(), record,

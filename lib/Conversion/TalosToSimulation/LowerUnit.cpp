@@ -4612,6 +4612,14 @@ UnitLowering::convertContainerBitstream(Value value, Type targetType,
       .getResult();
 }
 
+FailureOr<Value> UnitLowering::lowerComparedBits(Value value, Type bits,
+                                                 Location location) {
+  if (sim::getDenseAggregateBitsType(value.getType()) == bits)
+    return sim::SimAggregateBitsOp::create(builder, location, bits, value)
+        .getResult();
+  return convertFixedAggregateBitstream(value, bits, bits, location);
+}
+
 LLVM_ATTRIBUTE_NOINLINE FailureOr<Value>
 UnitLowering::convertFixedAggregateBitstream(Value value, Type targetType,
                                              Type targetScalar,
@@ -9871,11 +9879,9 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
         result = sim::SimClassIdOp::create(builder, function.getLoc(),
                                            builder.getI64Type(), *result)
                      .getResult();
-      else if (sim::getDenseAggregateBitsType((*result).getType()) ==
-               coerced.getValue())
-        result = sim::SimAggregateBitsOp::create(builder, function.getLoc(),
-                                                 coerced.getValue(), *result)
-                     .getResult();
+      else if (getComparedBitsType((*result).getType()) == coerced.getValue())
+        result =
+            lowerComparedBits(*result, coerced.getValue(), function.getLoc());
       else
         result = convert(*result, coerced.getValue(),
                          isSignedNode(roots.front()), function.getLoc());

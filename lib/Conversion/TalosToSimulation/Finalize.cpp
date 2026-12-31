@@ -1100,6 +1100,12 @@ static void buildTalosToSimulationPipelineImpl(
   designManager.addPass(createTalosSimPruneAssignedContainersPass());
   designManager.addPass(createTalosSimFindReadOnlyConditionsPass());
   designManager.addPass(createTalosSimFindTimeDependentArgumentsPass());
+  {
+    TalosSimNarrowMonitorReadsPassOptions narrowOptions;
+    narrowOptions.effectsOnly = true;
+    designManager.addPass(
+        createTalosSimNarrowMonitorReadsPass(std::move(narrowOptions)));
+  }
   if (optLevel > 0)
     designManager.addPass(createTalosSimDevirtualizeClassCallsPass());
   if (closedModel && vpiMode == "off")

@@ -265,10 +265,17 @@ void DesignPreparation::inventoryCodeUnits() {
     staticLiteralNets.try_emplace(net, builder.getStringAttr(*spelling));
   }
 
-  // For a wire with one fixed driver, the value determines the strength
-  // shown by %v (21.2.1.4). A connection, a force or an external write
-  // can supply a different strength without changing the bit.
-  llvm::DenseMap<uint64_t, sim::SimDriverDeclOp> fixedStrength;
+  // The value of a wire can determine the strength that %v shows (21.2.1.4):
+  // each driver has a fixed strength for 0 and for 1. A connection, a force or
+  // an external write can supply a different strength without changing the bit.
+  struct WireDrivers {
+    SmallVector<sim::SimDriverDeclOp, 2> drivers;
+    // Whether each bit has one driver, all with the same strengths.
+    bool uniform = false;
+    // Whether no driver ever changes.
+    bool constant = false;
+  };
+  llvm::DenseMap<uint64_t, WireDrivers> wireDrivers;
   if (!enableVPITimingWrites && !hasPowerIntent(module) &&
       design.getOps<sim::SimNetConnectDeclOp>().empty() &&
       design.getOps<sim::SimPassSwitchDeclOp>().empty() &&
@@ -278,61 +285,111 @@ void DesignPreparation::inventoryCodeUnits() {
                                     : WalkResult::advance();
            })
            .wasInterrupted()) {
-    llvm::DenseSet<uint64_t> multiple;
+    llvm::DenseSet<uint64_t> constantDrivers;
+    for (const auto &entry : continuousDrivers) {
+      Operation *source = entry.first;
+      // A delayed assignment drives nothing at first.
+      if (source->hasAttr("delay_fs") || getRuntimePropagationDelay(source))
+        continue;
+      SmallVector<Operation *> roots;
+      if (isa<semantic::SVNetSymbolOp>(source))
+        roots = getNetInitializerExpressions(source);
+      else if (isa<semantic::SVContinuousAssignSymbolOp>(source))
+        roots = getChildren(source);
+      if (roots.size() != 1)
+        continue;
+      if (isa<semantic::SVAssignmentExpressionOp>(roots.front()))
+        roots = getChildren(roots.front());
+      if (!roots.empty() && getConstantSpelling(roots.back()))
+        for (const DriverInfo &driver : entry.second)
+          constantDrivers.insert(driver.descriptor.id);
+    }
     for (auto driver : design.getOps<sim::SimDriverDeclOp>())
-      if (!fixedStrength.try_emplace(driver.getNetId(), driver).second)
-        multiple.insert(driver.getNetId());
-    for (uint64_t id : multiple)
-      fixedStrength.erase(id);
+      wireDrivers[driver.getNetId()].drivers.push_back(driver);
+    for (auto &[id, net] : wireDrivers) {
+      net.constant = llvm::all_of(net.drivers, [&](sim::SimDriverDeclOp op) {
+        return constantDrivers.contains(op.getId());
+      });
+      llvm::sort(net.drivers, [](auto lhs, auto rhs) {
+        return lhs.getDrivenLow().value_or(0) < rhs.getDrivenLow().value_or(0);
+      });
+      sim::SimDriverDeclOp first = net.drivers.front();
+      uint64_t end = 0;
+      net.uniform = true;
+      for (sim::SimDriverDeclOp driver : net.drivers) {
+        std::optional<uint64_t> width = driver.getDrivenWidth();
+        if (!width)
+          width = sim::getPackedWidth(driver.getType());
+        net.uniform &= width && driver.getDrivenLow().value_or(0) == end &&
+                       driver.getStrength0() == first.getStrength0() &&
+                       driver.getStrength1() == first.getStrength1();
+        end += width.value_or(0);
+      }
+      net.uniform &= end == sim::getPackedWidth(first.getType());
+    }
   }
+  // A port or a modport item (25.5) also names the net that it stands for.
+  auto findNet = [&](Operation *expression) -> const DescriptorInfo * {
+    auto name = expression->getAttrOfType<StringAttr>("referenced_path");
+    auto target = name ? descriptors.find(name.getValue()) : descriptors.end();
+    return target != descriptors.end() &&
+                   target->second.kind == DescriptorInfo::Kind::Net
+               ? &target->second
+               : nullptr;
+  };
   auto valueDeterminesStrength = [&](Operation *argument) {
     Operation *base = argument;
+    // Whether the selection is of the same bit each time, or of some bit of the
+    // net.
+    bool sameBit = true, inRange = true;
     if (isa<semantic::SVElementSelectExpressionOp>(argument)) {
-      // Repeating the selection for display must be harmless. An unknown
-      // or out-of-range index has no driver of its own (21.2.1.4).
+      // Repeating the selection for display must be harmless.
       auto operands = getChildren(argument);
       if (operands.size() != 2 || keepsMonitorValue(argument))
         return false;
       base = operands[0];
+      sameBit = getConstantSpelling(operands[1]).has_value();
       auto type = base->getAttrOfType<TypeAttr>("semantic_type");
       auto layout =
           type ? getSemanticSelectionLayout(type.getValue()) : std::nullopt;
+      if (!layout || layout->elementWidth != 1)
+        return false;
       auto index = queryNormalizedSemanticType(operands[1]);
       auto bits =
           succeeded(index)
               ? dyn_cast_or_null<IntegerType>(sim::getPackedScalarType(*index))
               : IntegerType{};
-      if (!layout || layout->elementWidth != 1 || !bits ||
-          isSignedExpression(operands[1]) || bits.getWidth() >= 63 ||
-          std::min(layout->left, layout->right) > 0 ||
-          std::max(layout->left, layout->right) <
-              (int64_t{1} << bits.getWidth()) - 1)
-        return false;
+      inRange = bits && !isSignedExpression(operands[1]) &&
+                bits.getWidth() < 63 &&
+                std::min(layout->left, layout->right) <= 0 &&
+                std::max(layout->left, layout->right) >=
+                    (int64_t{1} << bits.getWidth()) - 1;
     }
-    auto name = base->getAttrOfType<StringAttr>("referenced_path");
-    if (!name)
+    const DescriptorInfo *net = findNet(base);
+    auto wire = net ? wireDrivers.find(net->id) : wireDrivers.end();
+    if (wire == wireDrivers.end() ||
+        net->netKind != sim::NetResolutionKind::Wire || net->delayedNet ||
+        net->runtimeNetDelay)
       return false;
-    auto target = descriptors.find(name.getValue());
-    if (target == descriptors.end())
-      return false;
-    const DescriptorInfo &net = target->second;
-    auto driver = fixedStrength.lookup(net.id);
-    if (!driver || net.kind != DescriptorInfo::Kind::Net ||
-        net.netKind != sim::NetResolutionKind::Wire || net.delayedNet ||
-        net.runtimeNetDelay)
-      return false;
-    if (base == argument)
+    const auto &[drivers, uniform, constant] = wire->second;
+    if (sameBit && (constant || uniform))
       return true;
-    // Every possible selection must have the same driver.
-    auto width = sim::getPackedWidth(net.type);
-    return width && driver.getDrivenLow().value_or(0) == 0 &&
-           driver.getDrivenWidth().value_or(*width) == *width &&
-           driver.getStrength0() != sim::Strength::HighZ &&
-           driver.getStrength1() != sim::Strength::HighZ;
+    if (base == argument)
+      return drivers.size() == 1;
+    // An unknown or out-of-range index has no driver of its own: %v shows StX
+    // for its x (21.2.1.4), as for an x that strong drivers supply.
+    sim::SimDriverDeclOp driver = drivers.front();
+    const sim::Strength strength0 = driver.getStrength0();
+    const sim::Strength strength1 = driver.getStrength1();
+    return uniform &&
+           (inRange ? strength0 != sim::Strength::HighZ &&
+                          strength1 != sim::Strength::HighZ
+                    : strength0 == sim::Strength::Strong &&
+                          strength1 == sim::Strength::Strong);
   };
   FailureOr<PreparedUnits> materializedUnits = materializeCodeUnitDeclarations(
       module, semanticRoot, sourceUnits, semanticSymbols, scopes, builder,
-      valueDeterminesStrength);
+      findNet, valueDeterminesStrength);
   if (failed(materializedUnits))
     return abort();
   preparedUnits = std::move(*materializedUnits);

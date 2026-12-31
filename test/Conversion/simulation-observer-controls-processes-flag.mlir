@@ -8,7 +8,9 @@
 // only reads state does not. One marked `simulation.observer_reads_only`
 // carries TALOS_RT_OBSERVER_READS_ONLY (32). One marked
 // `simulation.observer_follows_time`, a $monitor argument that uses the time
-// (21.2.3), carries TALOS_RT_OBSERVER_FOLLOWS_TIME (8).
+// (21.2.3), carries TALOS_RT_OBSERVER_FOLLOWS_TIME (8), and one marked
+// `simulation.observer_has_effects`, for example an argument that reads a file,
+// carries TALOS_RT_OBSERVER_HAS_EFFECTS (128).
 
 module attributes {llvm.data_layout = "e-p:64:64-i64:64-i32:32-i16:16-i8:8", llvm.target_triple = "aarch64-unknown-linux-gnu"} {
   simulation.design @d {
@@ -19,6 +21,7 @@ module attributes {llvm.data_layout = "e-p:64:64-i64:64-i32:32-i16:16-i8:8", llv
     simulation.code_unit.decl 2 in 0 observer hierarchy "d.kills"
     simulation.code_unit.decl 3 in 0 observer hierarchy "d.reads"
     simulation.code_unit.decl 4 in 0 observer hierarchy "d.time"
+    simulation.code_unit.decl 5 in 0 observer hierarchy "d.effect"
     simulation.func private @die(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %target: !simulation.process {simulation.capture_kind = 1 : i32})
         <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
@@ -45,6 +48,11 @@ module attributes {llvm.data_layout = "e-p:64:64-i64:64-i32:32-i16:16-i8:8", llv
       %t = simulation.time.now %ctx
       simulation.return %t : i64
     }
+    simulation.func private @effect(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
+        -> i1 <{code_unit_id = 5 : i64, domain = 0 : i32, entry_kind = 14 : i32, home_region = 2 : i32}> attributes {schedule.observer_four_state = false, schedule.observer_width = 1 : i32, simulation.observer_has_effects, simulation.observer_result = 1 : i32} {
+      %true = arith.constant true
+      simulation.return %true : i1
+    }
   }
 }
 
@@ -60,4 +68,8 @@ module attributes {llvm.data_layout = "e-p:64:64-i64:64-i32:32-i16:16-i8:8", llv
 // CHECK: llvm.mlir.constant(4 : i64)
 // CHECK: llvm.insertvalue {{.*}}[3]
 // CHECK-NEXT: llvm.mlir.constant(8 : i32)
+// CHECK-NEXT: llvm.insertvalue {{.*}}[4]
+// CHECK: llvm.mlir.constant(5 : i64)
+// CHECK: llvm.insertvalue {{.*}}[3]
+// CHECK-NEXT: llvm.mlir.constant(128 : i32)
 // CHECK-NEXT: llvm.insertvalue {{.*}}[4]

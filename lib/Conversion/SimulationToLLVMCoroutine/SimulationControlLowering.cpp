@@ -973,25 +973,25 @@ public:
   }
 };
 
-class MonitorCurrentConversion final
-    : public OpConversionPattern<sim::SimMonitorCurrentOp> {
+/// Asks the runtime for a flag of the executing monitor.
+template <typename OpTy, NativeRuntimeEntry entry>
+class MonitorFlagConversion final : public OpConversionPattern<OpTy> {
 public:
-  using OpConversionPattern::OpConversionPattern;
+  using OpConversionPattern<OpTy>::OpConversionPattern;
+  using OneToNOpAdaptor = typename OpConversionPattern<OpTy>::OneToNOpAdaptor;
 
   LogicalResult
-  matchAndRewrite(sim::SimMonitorCurrentOp operation, OneToNOpAdaptor,
+  matchAndRewrite(OpTy operation, OneToNOpAdaptor,
                   ConversionPatternRewriter &rewriter) const override {
     Location location = operation.getLoc();
     Value context = loadCurrentRuntimeContext(rewriter, location);
-    Value current =
-        LLVM::CallOp::create(
-            rewriter, location, TypeRange{rewriter.getI32Type()},
-            getNativeRuntimeCallee(rewriter.getContext(),
-                                   NativeRuntimeEntry::MonitorCurrent),
-            ValueRange{context})
-            .getResult();
+    Value flag = LLVM::CallOp::create(
+                     rewriter, location, TypeRange{rewriter.getI32Type()},
+                     getNativeRuntimeCallee(rewriter.getContext(), entry),
+                     ValueRange{context})
+                     .getResult();
     rewriter.replaceOpWithNewOp<arith::TruncIOp>(operation,
-                                                 rewriter.getI1Type(), current);
+                                                 rewriter.getI1Type(), flag);
     return success();
   }
 };
@@ -1023,7 +1023,11 @@ void populateControlToLLVMConversionPatterns(RewritePatternSet &patterns,
                ProcessEventPendingConversion, ProcessRandomStateConversion,
                ProcessSetRandomStateConversion, MonitorRegisterConversion,
                MonitorControlConversion, MonitorSampleConversion,
-               MonitorCurrentConversion, FileEpochConversion,
+               MonitorFlagConversion<sim::SimMonitorCurrentOp,
+                                     NativeRuntimeEntry::MonitorCurrent>,
+               MonitorFlagConversion<sim::SimMonitorEnabledOp,
+                                     NativeRuntimeEntry::MonitorEnabled>,
+               FileEpochConversion,
                FileBoundChannelsConversion>(converter, context);
   patterns.add<OnceConversion<sim::SimStaticOnceOp>>(
       converter, context,

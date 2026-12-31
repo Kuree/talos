@@ -336,6 +336,10 @@ def TalosSimulationDialect : Dialect {
     // The value of a $monitor argument with this observer may change in a time
     // step that writes nothing that it reads (IEEE 1800-2023 21.2.3).
     "::mlir::UnitAttr":$observer_follows_time,
+    // Evaluating the $monitor argument with this observer has an effect, such as
+    // reading a file, so it is evaluated only for another value of something
+    // that it reads (IEEE 1800-2023 21.2.3).
+    "::mlir::UnitAttr":$observer_has_effects,
     // A wait statement in a design with deferred reports: its end flushes the
     // ones on the queue of its process (IEEE 1800-2023 16.4.2).
     "::mlir::UnitAttr":$flushes_deferred_reports,

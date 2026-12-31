@@ -193,6 +193,20 @@ func.func @direct_field_load(%record: !simulation.ref<!record>) -> i8 {
   return %byte : i8
 }
 
+// A comparison of the whole value does not keep a member from its own load.
+// CHECK-LABEL: func.func @compared_field_load
+// CHECK: %[[MEMBER:.*]] = simulation.ref.subelement %arg0{{\[\[0\]\]}}
+// CHECK: %[[BYTE:.*]] = simulation.ref.load %[[MEMBER]]
+// CHECK: simulation.aggregate.bits
+// CHECK-NOT: simulation.aggregate.extract
+// CHECK: return %{{.*}}, %[[BYTE]]
+func.func @compared_field_load(%array: !simulation.ref<!array>) -> (i24, i8) {
+  %loaded = simulation.ref.load %array : !simulation.ref<!array> -> !array
+  %bits = simulation.aggregate.bits %loaded : (!array) -> i24
+  %byte = simulation.aggregate.extract %loaded[0] : (!array) -> i8
+  return %bits, %byte : i24, i8
+}
+
 // The narrowed load must remain at the whole load's snapshot point.
 // CHECK-LABEL: func.func @snapshot_field_load
 // CHECK: %[[EARLY_VIEW:.*]] = simulation.ref.subelement %arg0{{\[\[0\]\]}}

@@ -5376,6 +5376,8 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
   }
   case TALOS_RT_INTRINSIC_V1_MONITOR_CURRENT:
     return sentinel(0, talos_rt_v1_monitor_current(context));
+  case TALOS_RT_INTRINSIC_V1_MONITOR_ENABLED:
+    return sentinel(0, talos_rt_v1_monitor_enabled(context));
   case TALOS_RT_INTRINSIC_V1_IMPORT:
   case TALOS_RT_INTRINSIC_V1_DPI_IMPORT: {
     if (!context)

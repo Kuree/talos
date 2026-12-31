@@ -580,7 +580,10 @@ bool evaluateNativeComputedWaiters(talos_rt_context *context,
       for (uint32_t index = 0;
            latch && latch->dueArguments && index != wait->clause_count; ++index)
         if (primaryAffected(clauses[index].primary_observer)) {
-          latch->dueArguments->set(clauses[index].primary_observer);
+          const uint32_t argument = clauses[index].primary_observer;
+          latch->dueArguments->set(argument);
+          if (dependencyKind != TALOS_RT_OBSERVER_DEPENDENCY_SIGNAL)
+            latch->dueArguments->objects.set(argument);
           context->slotWatches.pending |= kMonitorPendingDue;
         }
       continue;

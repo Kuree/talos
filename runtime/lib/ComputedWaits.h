@@ -623,8 +623,10 @@ inline void markDueArguments(talos_rt_context *context, Process &process,
                     [&](const talos_rt_computed_dependency_v1 &dependency) {
                       return dependency.kind == kind &&
                              dependency.stable_id == handle;
-                    }))
+                    })) {
       latch->dueArguments->set(index);
+      latch->dueArguments->objects.set(index);
+    }
   }
   if (latch->dueArguments->any())
     context->slotWatches.pending |= kMonitorPendingDue;

@@ -3,6 +3,7 @@
 
 #include "ContainerElementDescriptor.h"
 #include "LowerUnit.h"
+#include "PrepareCaptures.h"
 
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Runtime/OutputItemFlags.h"
@@ -856,6 +857,18 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
         return failure();
       }
       output.flags.push_back(TALOS_RT_OUTPUT_ITEM_OMITTED);
+      continue;
+    }
+    // The literal null has no type of its own. It prints like a null handle
+    // (IEEE 1800-2023 21.2.1.6).
+    if (!isFormat && isa<semantic::SVNullLiteralOp>(child)) {
+      output.items.push_back(sim::SimStringLiteralOp::create(
+          builder, getSemanticLocation(child), stringType,
+          builder.getStringAttr("null")));
+      output.flags.push_back(TALOS_RT_OUTPUT_ITEM_STRING |
+                             (consumingSpecifier == '?'
+                                  ? TALOS_RT_OUTPUT_ITEM_PATTERN
+                                  : 0));
       continue;
     }
     // A string literal consumed by %p prints in quotes (IEEE 1800-2023
@@ -1978,12 +1991,20 @@ UnitLowering::lowerDisplaySystemCall(semantic::SVCallExpressionOp op) {
           initial = sim::SimClassIdOp::create(
               builder, getSemanticLocation(child), resultType, initial);
         } else if (!isa<FloatType>(resultType)) {
+          const bool bits =
+              getComparedBitsType(initial.getType()) == resultType;
+          // Nothing writes a variable in the Postponed region (4.4.2.9). A
+          // second read keeps a wide value out of the code that formats each
+          // member.
+          if (bits && !keepsMonitorValue(child)) {
+            FailureOr<Value> read = lowerExpression(child);
+            if (failed(read))
+              return failure();
+            initial = *read;
+          }
           FailureOr<Value> scalar =
-              sim::getDenseAggregateBitsType(initial.getType()) == resultType
-                  ? FailureOr<Value>(sim::SimAggregateBitsOp::create(
-                                         builder, location, resultType, initial)
-                                         .getResult())
-                  : toPackedScalar(initial, getSemanticLocation(child));
+              bits ? lowerComparedBits(initial, resultType, location)
+                   : toPackedScalar(initial, getSemanticLocation(child));
           if (failed(scalar))
             return failure();
           initial = *scalar;

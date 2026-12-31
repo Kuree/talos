@@ -459,6 +459,12 @@ decodeCoverageBinChildren(semantic::SVCoverageBinSymbolOp bin);
 getNetInitializerExpressions(::mlir::Operation *op);
 ::mlir::Operation *getRuntimePropagationDelay(::mlir::Operation *op);
 ::mlir::Operation *getRuntimeNetDelay(::mlir::Operation *op);
+/// The scalar type of the bits that a monitor compares for an unpacked array or
+/// structure of integral values, including X and Z (IEEE 1800-2023 21.2.3), or
+/// null: its storage image, or the bit stream of a structure whose storage is
+/// too large for one.
+::mlir::Type getComparedBitsType(::mlir::Type type);
+
 /// Whether `type` has a fixed bit layout whose zero and all-ones values are
 /// constructible: packed and real values, and unpacked structs and arrays of
 /// them.

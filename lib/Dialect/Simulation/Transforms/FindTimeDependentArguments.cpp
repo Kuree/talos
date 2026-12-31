@@ -1,4 +1,4 @@
-//===- FindTimeDependentArguments.cpp - $monitor arguments that use time --===//
+//===- FindTimeDependentArguments.cpp - When to evaluate $monitor arguments ==//
 
 #include "talos/Analysis/TaskActivationAnalysis.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
@@ -36,8 +36,13 @@ public:
     SymbolTable symbols(design);
     for (sim::SimObserverBindOp binding : bindings) {
       auto observer = symbols.lookup<sim::SimFuncOp>(binding.getEvaluator());
-      if (observer && activations.has(observer, Analysis::FollowsTime))
+      if (!observer)
+        continue;
+      if (activations.has(observer, Analysis::FollowsTime))
         sim::set<sim::metadata::ObserverFollowsTime>(
+            observer, UnitAttr::get(&getContext()));
+      if (activations.has(observer, Analysis::Writes))
+        sim::set<sim::metadata::ObserverHasEffects>(
             observer, UnitAttr::get(&getContext()));
     }
   }

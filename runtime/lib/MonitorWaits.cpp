@@ -13,8 +13,13 @@
 // was at the last evaluation. The generated clock loop makes this comparison
 // itself (talos_rt_slot_watches_v1) and calls the runtime for a difference.
 //
-// Any other monitor subscribes to what its arguments read. A change marks it
-// due (SignalWaitLatch::affected).
+// Any other monitor subscribes to what its arguments read. A change marks the
+// arguments due (SignalWaitLatch::dueArguments).
+//
+// How often an argument with an effect is evaluated, such as a function that
+// reads a file, can be seen. Both kinds of monitor evaluate it for a comparison
+// only if a signal that it reads ends the step with another value, or an object
+// or event that it depends on changed (MonitorWaiter::inputs).
 //
 // The value of an argument can also differ from one step to the next while
 // nothing that it depends on changes: $sampled follows a step later (16.5.1),
@@ -180,6 +185,11 @@ void refreshWords(talos_rt_context *context, const StatePlanes &planes,
   talos_rt_slot_watch_v1 *entry =
       waiter.compared ? context->slotWatchEntries.data() + waiter.firstEntry
                       : nullptr;
+  for (MonitorInput &input : waiter.inputs) {
+    const StateWord current = readStateWord(context, planes, input.word);
+    input.value = current.value;
+    input.unknown = current.unknown;
+  }
   for (MonitorWord &word : waiter.words) {
     const StateWord current = readStateWord(context, planes, word.word);
     word.value = current.value;
@@ -241,6 +251,98 @@ bool isMonitor(const talos_rt_context *context, uint64_t logical) {
           context->fileMonitors.count(logical) != 0);
 }
 
+// The bits of the state that `dependency` names, as one mask for each word.
+// Calls `take` with them until it returns false. Returns false too if the
+// dependency is no signal of the design state.
+template <typename Take>
+bool forEachWord(talos_rt_context *context,
+                 const talos_rt_computed_dependency_v1 &dependency, Take take) {
+  talos_rt_stable_handle_v1 decoded;
+  if (dependency.kind != TALOS_RT_OBSERVER_DEPENDENCY_SIGNAL ||
+      !talos_rt_stable_handle_decode(dependency.stable_id, &decoded) ||
+      decoded.offset < 0 || decoded.kind == TALOS_RT_STABLE_HANDLE_AUTOMATIC)
+    return false;
+  uint64_t begin = static_cast<uint64_t>(decoded.offset);
+  if (decoded.kind == TALOS_RT_STABLE_HANDLE_STATIC) {
+    const NativeStaticState *state = findNativeStaticState(context, decoded.id);
+    if (!state)
+      return false;
+    begin += state->bitOffset;
+  }
+  const uint64_t stateBits = context->execution->state_bit_count;
+  if (dependency.width == 0 || begin >= stateBits ||
+      dependency.width > stateBits - begin)
+    return false;
+  const uint64_t end = begin + dependency.width;
+  for (uint64_t word = begin / 64; word * 64 < end; ++word) {
+    const uint64_t low = std::max(begin, word * 64) - word * 64;
+    const uint64_t high = std::min(end - word * 64, uint64_t{64});
+    const uint64_t mask =
+        (high == 64 ? ~uint64_t{0} : (uint64_t{1} << high) - 1) &
+        (~uint64_t{0} << low);
+    if (!take(word, mask))
+      return false;
+  }
+  return true;
+}
+
+// Collects what the arguments with an effect of a subscribed monitor read.
+void collectInputs(talos_rt_context *context, MonitorWaiter &waiter,
+                   const talos_rt_execution_descriptor_v1 *execution) {
+  for (uint32_t index = 0; index != waiter.observers.size(); ++index) {
+    const talos_rt_computed_observer_v1 &observer = waiter.observers[index];
+    const talos_rt_observer_descriptor_v1 *descriptor =
+        findObserverDescriptor(execution, observer.code_unit_id);
+    // An argument that follows the time is evaluated in each step.
+    if (!descriptor ||
+        !(descriptor->flags & TALOS_RT_OBSERVER_HAS_EFFECTS) ||
+        (descriptor->flags & TALOS_RT_OBSERVER_FOLLOWS_TIME) ||
+        hasArgumentRefCaptures(*descriptor))
+      continue;
+    const size_t first = waiter.inputs.size();
+    bool known = true;
+    for (uint32_t offset = 0; known && offset != observer.dependency_count;
+         ++offset) {
+      const talos_rt_computed_dependency_v1 &dependency =
+          waiter.dependencies[observer.dependency_begin + offset];
+      if (dependency.kind == TALOS_RT_OBSERVER_DEPENDENCY_SIGNAL)
+        known = forEachWord(context, dependency,
+                            [&](uint64_t word, uint64_t mask) {
+                              waiter.inputs.push_back({word, mask, 0, 0, index});
+                              return true;
+                            });
+    }
+    if (known)
+      waiter.comparedArguments.set(index);
+    else
+      waiter.inputs.resize(first);
+  }
+}
+
+// Adds the arguments in `changes` that have to be evaluated to those of
+// `waiter`: all but those with an effect whose signals all have the values that
+// they had at the last evaluation.
+void addDueArguments(talos_rt_context *context, const StatePlanes &planes,
+                     MonitorWaiter &waiter, const MonitorChanges &changes) {
+  if (waiter.comparedArguments.any()) {
+    waiter.dueArguments = changes.objects;
+    for (uint32_t index = 0; index != waiter.observers.size(); ++index)
+      if (changes.test(index) && !waiter.comparedArguments.test(index))
+        waiter.dueArguments.set(index);
+    for (const MonitorInput &input : waiter.inputs) {
+      if (!changes.test(input.argument) ||
+          waiter.dueArguments.test(input.argument))
+        continue;
+      const StateWord current = readStateWord(context, planes, input.word);
+      if (((current.value ^ input.value) | (current.unknown ^ input.unknown)) &
+          input.mask)
+        waiter.dueArguments.set(input.argument);
+    }
+    return;
+  }
+  waiter.dueArguments.merge(changes);
+}
+
 // Collects the words of the state that hold what the arguments of the wait
 // read. Leaves `waiter` subscribed unless every argument reads static signals
 // only (as MonitorWatchAnalysis has it at compile time).
@@ -251,6 +353,8 @@ void collectWords(talos_rt_context *context, MonitorWaiter &waiter,
   waiter.dueArguments.reset(waiter.observers.size());
   waiter.words.clear();
   waiter.reads.clear();
+  waiter.inputs.clear();
+  waiter.comparedArguments.reset(waiter.observers.size());
   if (!execution)
     return;
   bool fixed = true;
@@ -278,37 +382,14 @@ void collectWords(talos_rt_context *context, MonitorWaiter &waiter,
   for (const MonitorWaiter &other : context->monitorWaiters)
     if (&other != &waiter && isMonitor(context, other.logical))
       limit -= std::min(limit, other.words.size());
-  const uint64_t stateBits = context->execution->state_bit_count;
   auto collect = [&](const talos_rt_computed_dependency_v1 &dependency,
                      uint32_t argument) {
-    talos_rt_stable_handle_v1 decoded;
-    if (dependency.kind != TALOS_RT_OBSERVER_DEPENDENCY_SIGNAL ||
-        !talos_rt_stable_handle_decode(dependency.stable_id, &decoded) ||
-        decoded.offset < 0 || decoded.kind == TALOS_RT_STABLE_HANDLE_AUTOMATIC)
-      return false;
-    uint64_t begin = static_cast<uint64_t>(decoded.offset);
-    if (decoded.kind == TALOS_RT_STABLE_HANDLE_STATIC) {
-      const NativeStaticState *state =
-          findNativeStaticState(context, decoded.id);
-      if (!state)
-        return false;
-      begin += state->bitOffset;
-    }
-    if (dependency.width == 0 || begin >= stateBits ||
-        dependency.width > stateBits - begin)
-      return false;
-    const uint64_t end = begin + dependency.width;
-    for (uint64_t word = begin / 64; word * 64 < end; ++word) {
-      const uint64_t low = std::max(begin, word * 64) - word * 64;
-      const uint64_t high = std::min(end - word * 64, uint64_t{64});
-      const uint64_t mask =
-          (high == 64 ? ~uint64_t{0} : (uint64_t{1} << high) - 1) &
-          (~uint64_t{0} << low);
+    return forEachWord(context, dependency, [&](uint64_t word, uint64_t mask) {
       if (ranges.size() == limit)
         return false;
       ranges.push_back({word, mask, argument});
-    }
-    return true;
+      return true;
+    });
   };
   for (uint32_t index = 0; index != waiter.observers.size(); ++index) {
     const talos_rt_computed_observer_v1 &observer = waiter.observers[index];
@@ -440,6 +521,8 @@ MonitorWaitKind talos_rt_begin_monitor_wait_unlocked(
       waiter->dependencies.assign(dependencies,
                                   dependencies + wait.dependency_count);
       collectWords(context, *waiter, execution);
+      if (waiter->subscribed && execution)
+        collectInputs(context, *waiter, execution);
       waiter->compared = false;
       refreshWords(context, planes, *waiter);
       updateSlotWatches(context);
@@ -583,8 +666,11 @@ bool talos_rt_evaluate_postponed_observers_unlocked(talos_rt_context *context,
                     std::vector<uint64_t> &tokens, uint64_t token) {
       SignalWaitLatch *latch = process ? process->signalLatch.get() : nullptr;
       if (waiter.subscribed && latch && latch->dueArguments) {
-        changed = latch->dueArguments->any();
-        waiter.dueArguments.merge(*latch->dueArguments);
+        addDueArguments(context, planes, waiter, *latch->dueArguments);
+        changed = waiter.dueArguments.any();
+        // What changed back is no reason to look again.
+        if (!changed)
+          latch->dueArguments->clear();
       }
       if (newStep)
         waiter.dueArguments.merge(waiter.stepArguments);
