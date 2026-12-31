@@ -19,11 +19,15 @@ struct StorageCopySources {
   llvm::DenseSet<uint64_t> direct;
   /// Two-state variables whose bits also stay equal on every write.
   llvm::DenseSet<uint64_t> uniform;
+  /// When requested, bits that can ever be one in two-state variables
+  /// assigned constants or whole copies of such variables. Missing is unknown.
+  llvm::DenseMap<uint64_t, llvm::APInt> possibleOnes;
 };
 StorageCopySources getStorageCopySources(
     sim::SimDesignOp design, const HandleDataflowAnalysis &handles,
     mlir::SymbolTable &symbols,
-    const llvm::StringMap<llvm::SmallVector<mlir::Operation *, 1>> &usersOf);
+    const llvm::StringMap<llvm::SmallVector<mlir::Operation *, 1>> &usersOf,
+    bool collectMasks = false);
 
 /// Storage-view projection of the shared SSA handle lattice. A known root can
 /// have a contiguous or strided lane, or an unknown selection within that root.

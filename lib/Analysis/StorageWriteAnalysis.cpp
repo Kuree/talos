@@ -26,20 +26,27 @@ namespace talos::analysis {
 StorageCopySources getStorageCopySources(
     sim::SimDesignOp design, const HandleDataflowAnalysis &handles,
     SymbolTable &symbols,
-    const llvm::StringMap<SmallVector<Operation *, 1>> &usersOf) {
+    const llvm::StringMap<SmallVector<Operation *, 1>> &usersOf,
+    bool collectMasks) {
   using Resource = schedule::ComputeResourceKind;
   StorageCopySources sources;
   auto &uniform = sources.uniform;
   auto &direct = sources.direct;
+  auto &masks = sources.possibleOnes;
+  DenseMap<uint64_t, SmallVector<uint64_t>> copies;
+  DenseSet<uint64_t> constantSeen, varying;
   if (DPIEffectAnalysis(design).anyCallMayAccessDesign())
     return sources;
   for (auto decl : design.getOps<sim::SimStorageDeclOp>())
     if (decl.getLifetime() == sim::Lifetime::Design &&
         sim::getPackedWidth(decl.getType())) {
       direct.insert(decl.getId());
-      if (isa_and_nonnull<IntegerType>(
-              sim::getPackedScalarType(decl.getType())))
+      if (auto type = dyn_cast_or_null<IntegerType>(
+              sim::getPackedScalarType(decl.getType()))) {
         uniform.insert(decl.getId());
+        if (collectMasks && type.getWidth() <= 64)
+          masks.try_emplace(decl.getId(), type.getWidth(), 0);
+      }
     }
   forEachWriteWithoutReference(design,
                                [&](Operation *, Resource r, uint64_t id) {
@@ -105,32 +112,79 @@ StorageCopySources getStorageCopySources(
           continue;
         }
         auto store = dyn_cast<sim::SimRefStoreOp>(op);
-        if (store && !fact.dynamic && fact.width == fact.rootWidth &&
-            fact.width == sim::getPackedWidth(store.getValue().getType())) {
-          Value v = store.getValue();
-          if (auto unpack = v.getDefiningOp<sim::SimPackedUnflattenOp>())
-            v = unpack.getInput();
-          APInt constant;
-          if (matchPattern(v, m_ConstantInt(&constant)) &&
-              (constant.isZero() || constant.isAllOnes()))
-            continue;
-          if (auto invert = v.getDefiningOp<arith::XOrIOp>();
-              invert &&
-              matchPattern(invert.getRhs(), m_ConstantInt(&constant)) &&
-              constant.isAllOnes())
-            v = invert.getLhs();
-          if (auto flat = v.getDefiningOp<sim::SimPackedFlattenOp>())
-            v = flat.getInput();
-          if (auto load = v.getDefiningOp<sim::SimRefLoadOp>();
-              load && load->getOperand(0) == ref)
-            continue;
+        uint64_t id = *fact.descriptor;
+        if (!store || fact.dynamic || fact.low || fact.width != fact.rootWidth ||
+            fact.width != sim::getPackedWidth(store.getValue().getType())) {
+          if (collectMasks)
+            masks.erase(id);
+          uniform.erase(id);
+          continue;
         }
+        Value value = store.getValue();
+        if (auto unpack = value.getDefiningOp<sim::SimPackedUnflattenOp>())
+          value = unpack.getInput();
+        APInt constant;
+        if (matchPattern(value, m_ConstantInt(&constant))) {
+          if (collectMasks && masks.contains(id)) {
+            auto &mask = masks.at(id);
+            if (mask.getBitWidth() != constant.getBitWidth())
+              masks.erase(id);
+            else {
+              if (!constantSeen.insert(id).second && mask != constant)
+                varying.insert(id);
+              mask |= constant;
+            }
+          }
+          if (!constant.isZero() && !constant.isAllOnes())
+            uniform.erase(id);
+          continue;
+        }
+        if (collectMasks && masks.contains(id)) {
+          Value source = value;
+          if (auto flat = source.getDefiningOp<sim::SimPackedFlattenOp>())
+            source = flat.getInput();
+          auto load = source.getDefiningOp<sim::SimRefLoadOp>();
+          auto input = load ? facts.lookup(load.getReference()) : HandleFact{};
+          if (input.resource == Resource::Storage && input.descriptor &&
+              !input.dynamic && !input.low && input.width == input.rootWidth &&
+              input.width == fact.width)
+            copies[id].push_back(*input.descriptor);
+          else
+            masks.erase(id);
+        }
+        if (auto invert = value.getDefiningOp<arith::XOrIOp>();
+            invert && matchPattern(invert.getRhs(), m_ConstantInt(&constant)) &&
+            constant.isAllOnes())
+          value = invert.getLhs();
+        if (auto flat = value.getDefiningOp<sim::SimPackedFlattenOp>())
+          value = flat.getInput();
+        if (auto load = value.getDefiningOp<sim::SimRefLoadOp>();
+            load && load->getOperand(0) == ref)
+          continue;
         uniform.erase(*fact.descriptor);
       }
       return WalkResult::advance();
     });
     if (direct.empty())
       break;
+  }
+  // A copied source can change only from the default zero to a single
+  // constant (6.8). Never use the mask of a copy as an input here.
+  masks.remove_if(
+      [&](const auto &entry) { return !direct.contains(entry.first); });
+  for (auto &[target, inputs] : copies) {
+    auto mask = masks.find(target);
+    if (mask == masks.end())
+      continue;
+    for (uint64_t input : inputs) {
+      if (copies.contains(input) || varying.contains(input) ||
+          !masks.contains(input) ||
+          masks.at(input).getBitWidth() != mask->second.getBitWidth()) {
+        masks.erase(target);
+        break;
+      }
+      mask->second |= masks.at(input);
+    }
   }
   return sources;
 }

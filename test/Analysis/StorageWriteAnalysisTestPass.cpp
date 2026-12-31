@@ -91,13 +91,19 @@ public:
         for (const auto &use : *uses)
           users[use.getSymbolRef().getRootReference().getValue()].push_back(
               use.getUser());
-        auto roots = talos::analysis::getStorageCopySources(design, handles,
-                                                            symbols, users);
+        auto roots = talos::analysis::getStorageCopySources(
+            design, handles, symbols, users, /*collectMasks=*/true);
         for (auto decl : design.getOps<talos::sim::SimStorageDeclOp>())
           llvm::errs() << "storage " << decl.getId()
                        << " uniform=" << roots.uniform.contains(decl.getId())
                        << " direct=" << roots.direct.contains(decl.getId())
                        << '\n';
+        for (auto decl : design.getOps<talos::sim::SimStorageDeclOp>())
+          if (auto mask = roots.possibleOnes.find(decl.getId());
+              mask != roots.possibleOnes.end())
+            llvm::errs() << "storage " << decl.getId()
+                         << " possible ones=" << mask->second.getZExtValue()
+                         << '\n';
       });
       markAllAnalysesPreserved();
       return;

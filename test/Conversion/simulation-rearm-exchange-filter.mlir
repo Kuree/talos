@@ -1,5 +1,17 @@
 // RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(talos-sim-build-compute-graph,talos-sim-materialize-compute-fusion{interleave-rearms=true},talos-sim-build-compute-graph,talos-sim-materialize-compute-fusion,talos-sim-build-compute-graph))' | FileCheck %s
+// RUN: talos-opt %s --pass-pipeline='builtin.module(test-talos-edit-attributes{has=test.guard set={value = 7 : i8}},simulation.design(talos-sim-build-compute-graph,talos-sim-materialize-compute-fusion{interleave-rearms=true},talos-sim-build-compute-graph,talos-sim-materialize-compute-fusion,talos-sim-build-compute-graph))' | FileCheck %s --check-prefix=NEVER
 // RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(talos-sim-build-compute-graph,talos-sim-materialize-compute-fusion{interleave-rearms=true},talos-sim-build-compute-graph,talos-sim-materialize-compute-fusion,talos-sim-build-compute-graph),prepare-native-schedule-inputs,schedule-plan-native-state,prepare-native-process-frames)' -o /dev/null 2>&1 | FileCheck %s --check-prefix=RANK
+
+// The only values of x are zero and five. Changing the comparison in
+// @b to seven makes its second store unreachable. Keep the body intact.
+// NEVER-LABEL: simulation.design @defaults
+// NEVER-NOT: schedule.exchange_countdown
+// NEVER-LABEL: simulation.func @b(
+// NEVER: simulation.ref.store
+// NEVER: arith.cmpi eq
+// NEVER: simulation.ref.store
+// NEVER-NOT: simulation.scheduler.cohort
+// NEVER: simulation.suspend.any
 
 // The source filter makes the initial and resumed paths different. Rank
 // the evaluator by its own accesses without making it repeatable.
@@ -86,7 +98,7 @@ module attributes {native.debug_timing, native.closed_executable, schedule.nativ
       %x = simulation.context.storage %ctx[0] : !ref
       %y = simulation.context.storage %ctx[1] : !ref
       %base = simulation.context.storage %ctx[5] : !ref
-      %on = arith.constant 5 : i8
+      %on = arith.constant {test.guard} 5 : i8
       cf.br ^body
     ^body:
       %off = simulation.ref.load %base : !ref -> i8

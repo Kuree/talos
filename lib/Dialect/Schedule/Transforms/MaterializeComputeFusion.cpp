@@ -20,6 +20,7 @@
 #include "talos/Analysis/StorageWriteAnalysis.h"
 #include "talos/Analysis/ThreadObservationAnalysis.h"
 #include "talos/Conversion/SimulationToSchedule/ComputeGraph.h"
+#include "talos/Conversion/SimulationToSchedule/Utils.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/EvalRoles.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
@@ -5795,6 +5796,58 @@ static void dropExchangeFilters(sim::SimDesignOp design) {
   }
 }
 
+/// A comparison requiring a bit that no write can set cannot enable
+/// a second store. This affects only the choice of rearm order (4.7).
+static bool
+impossibleGuard(Block *block,
+                function_ref<const DenseMap<uint64_t, APInt> &()> masks,
+                const analysis::ActivationMemoryAnalysis &memory) {
+  Block *pred = block->getSinglePredecessor();
+  if (!pred)
+    return false;
+  auto branch = dyn_cast<cf::CondBranchOp>(pred->getTerminator());
+  if (!branch || branch.getTrueDest() == branch.getFalseDest())
+    return false;
+  auto match = branch.getCondition().getDefiningOp<arith::CmpIOp>();
+  if (!match || (branch.getTrueDest() == block
+                     ? match.getPredicate() != arith::CmpIPredicate::eq
+                     : match.getPredicate() != arith::CmpIPredicate::ne))
+    return false;
+  Value value = match.getLhs(), fixed = match.getRhs();
+  APInt wanted;
+  if (!matchPattern(fixed, m_ConstantInt(&wanted))) {
+    std::swap(value, fixed);
+    if (!matchPattern(fixed, m_ConstantInt(&wanted)))
+      return false;
+  }
+  if (wanted.isZero())
+    return false;
+  if (auto ext = value.getDefiningOp<arith::ExtUIOp>())
+    value = ext.getIn();
+  if (auto flat = value.getDefiningOp<sim::SimPackedFlattenOp>())
+    value = flat.getInput();
+  auto load = value.getDefiningOp<sim::SimRefLoadOp>();
+  if (!load || memory.getPrivateReads().contains(load))
+    return false;
+  // An indexed load could shift a one into a different position.
+  Value ref = load.getReference();
+  if (auto arg = dyn_cast<BlockArgument>(ref)) {
+    if (!arg.getOwner()->isEntryBlock())
+      return false;
+  } else if (!ref.getDefiningOp<sim::SimContextStorageOp>())
+    return false;
+  auto reads = memory.getReads().find(load);
+  if (reads == memory.getReads().end() || reads->second.size() != 1)
+    return false;
+  auto range = reads->second.front();
+  if (range.low || range.width != sim::getPackedWidth(value.getType()))
+    return false;
+  const auto &bits = masks();
+  auto mask = bits.find(range.root);
+  return mask != bits.end() && mask->second.getBitWidth() == range.width &&
+         !wanted.isSubsetOf(mask->second.zextOrTrunc(wanted.getBitWidth()));
+}
+
 /// `allowBodyCuts`: the compiler's inventory of writers is complete, so a
 /// source-ordered cut inside a body can be certified; otherwise only virtual
 /// re-arms after complete bodies are realized.
@@ -5872,6 +5925,19 @@ void materializeRearmInterleavings(sim::SimDesignOp design, bool allowBodyCuts,
   std::optional<analysis::ActivationPhaseAnalysis> phases;
   bool trace =
       native::has<native::DebugTiming>(design->getParentOfType<ModuleOp>());
+  std::optional<analysis::StorageCopySources> storage;
+  auto masks = [&]() -> const DenseMap<uint64_t, APInt> & {
+    if (!storage) {
+      storage.emplace();
+      if (allowBodyCuts || native::has<native::NoVPIApplication>(
+                               design->getParentOfType<ModuleOp>())) {
+        SymbolTable symbols(design);
+        *storage = analysis::getStorageCopySources(
+            design, handles, symbols, {}, /*collectMasks=*/true);
+      }
+    }
+    return storage->possibleOnes;
+  };
   for (const auto &cohort :
        analysis::getActivationPulseComponents(activations)) {
     if (trace) {
@@ -5893,13 +5959,42 @@ void materializeRearmInterleavings(sim::SimDesignOp design, bool allowBodyCuts,
       // such a witness, even if the final values never change. A possible
       // exchange suffices to choose an order of *whole* bodies (4.7). It
       // cannot justify removing a store or cutting before a read.
-      auto sendsVector = [](const auto *from, const auto *to) {
+      auto sendsVector = [&](const auto *from, const auto *to) {
         const auto &memory = from->getMemory();
         auto repeated = analysis::intersect(memory.getRepeatedWrites(),
                                             memory.getMustWrites());
         auto watched = analysis::intersect(repeated, *to->getWatchedRanges());
-        return llvm::any_of(watched,
-                            [](analysis::Range r) { return r.width > 1; });
+        if (llvm::none_of(watched,
+                          [](analysis::Range r) { return r.width > 1; }))
+          return false;
+        // If the only remaining feedback writes a constant or copies
+        // a variable written only with one constant, the feedback can
+        // settle without postponing a rearm (4.7, 9.4.2). Require this
+        // for every bit watched by the other process, including scalars.
+        Operation *only = nullptr;
+        bool excluded = false;
+        for (const auto &[op, ranges] : memory.getWrites()) {
+          if (analysis::intersect(*to->getWatchedRanges(), ranges).empty())
+            continue;
+          if (!isa<sim::SimRefStoreOp>(op) || ranges.size() != 1)
+            return true;
+          if (impossibleGuard(op->getBlock(), masks, memory)) {
+            excluded = true;
+            continue;
+          }
+          if (only)
+            return true;
+          only = op;
+        }
+        if (!excluded || !only)
+          return true;
+        auto target = memory.getWrites().at(only).front();
+        const auto &bits = masks();
+        auto mask = bits.find(target.root);
+        return mask == bits.end() || target.low ||
+               target.width != mask->second.getBitWidth() ||
+               simlowering::getReexecutingBlocks(from->getActivationFunction())
+                   .contains(only->getBlock());
       };
       // Prefer a snapshot of fewer watched ranges. Every store
       // remains visible. The original net-change check handles a change

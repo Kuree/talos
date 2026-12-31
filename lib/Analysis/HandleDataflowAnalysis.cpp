@@ -792,7 +792,10 @@ solveHandles(sim::SimFuncOp function,
   DataFlowSolver solver(DataFlowConfig().setInterprocedural(false));
   solver.load<dataflow::DeadCodeAnalysis>();
   solver.load<dataflow::SparseConstantPropagation>();
-  solver.load<dataflow::IntegerRangeAnalysis>();
+  // Only a dynamic view queries the bounds of an integer selector.
+  // Constant offsets need just the handle and control-flow facts.
+  if (dynamicSelectors)
+    solver.load<dataflow::IntegerRangeAnalysis>();
   auto *scopedRanges =
       dynamicSelectors
           ? solver.load<ScopedIntegerRangeAnalysis>(function.getOperation())
