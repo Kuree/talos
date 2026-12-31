@@ -5198,7 +5198,7 @@ static void setContainerParent(talos_rt_object_v1 *child,
     return TALOS_RT_OK;
   });
   if (updated)
-    talos_rt_set_container_nested(child, parent != nullptr);
+    talos_rt_set_container_nested(child, parent);
 }
 
 static void setTracedContainerParents(talos_rt_context *context,

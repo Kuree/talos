@@ -96,6 +96,10 @@ struct Span;
 struct LargeAllocation;
 struct TraceHandleIndex;
 
+using SampledClass = talos_rt_context::SampledClass;
+using SampledObject = talos_rt_context::SampledObject;
+using SlotKey = talos_rt_context::SampledSlotKey;
+
 struct ObjectMetadata {
   class ManagedHeap *heap = nullptr;
   void *object = nullptr;
@@ -105,10 +109,18 @@ struct ObjectMetadata {
   const TraceHandleIndex *traceHandles = nullptr;
   uint64_t traceBucketMask = UINT64_MAX;
   uint64_t identity = 0;
-  uint64_t extent = 0;
+  // A class already has its extent in the descriptor.
+  union {
+    uint64_t extent = 0;
+    const SampledClass *samplePlan;
+  };
+  uint64_t objectSize() const {
+    return descriptor ? descriptor->instance_size : extent;
+  }
   uint64_t allocationSize = 0;
-  talos_rt_managed_kind_v1 kind = TALOS_RT_MANAGED_INVALID;
-  uint32_t alignment = 0;
+  // The map owns this entry. Rehashing keeps its address stable and only
+  // a stop-the-world collection can remove it (8.29).
+  std::atomic<SampledObject *> sample{nullptr};
   std::atomic<uint32_t> pins{0};
   std::atomic<uint32_t> nextTicket{0};
   std::atomic<uint32_t> servingTicket{0};
@@ -117,13 +129,19 @@ struct ObjectMetadata {
   static constexpr uint8_t kManagedWatchElement = 4;
   static constexpr uint8_t kManagedSampled = 8;
   static constexpr uint8_t kSampledContainer = 16;
+  static constexpr uint8_t kManagedOverride = 32;
+  static constexpr uint8_t kSampledAncestor = 64;
   std::atomic<bool> allocated{false};
   std::atomic<uint8_t> hasManagedWatch{0};
-  bool marked = false;
-  uint8_t traceBucketShift = 0;
+  uint8_t kind = TALOS_RT_MANAGED_INVALID;
+  // The shift of a 64-bit offset fits beside the collector mark.
+  uint8_t marked : 1;
+  uint8_t traceBucketShift : 7;
+  ObjectMetadata() : marked(0), traceBucketShift(0) {}
+
   // Time of allocation or of the last save. In either case another
   // write in the same time step needs no copy (16.5.1).
-  uint64_t sampleTime = 0;
+  std::atomic<uint64_t> sampleTime{0};
 
   // Caller has checked the object's extent. A bucket containing a managed
   // word still needs the full layout and referent checks, including for a
@@ -1306,7 +1324,7 @@ struct ThreadAllocationCache {
     const TraceHandleIndex *traceHandles = nullptr;
     uint64_t traceBucketMask = UINT64_MAX;
     uint8_t traceBucketShift = 0;
-    bool sampled = false;
+    const SampledClass *sampled = nullptr;
   };
   std::array<ValidatedClass, 8> validatedDescriptors{};
   uint32_t nextValidatedDescriptor = 0;
@@ -1767,7 +1785,7 @@ public:
           });
       if (entry == entries.end()) {
         bool registered = false;
-        bool sampled = false;
+        const SampledClass *sampled = nullptr;
         const TraceHandleIndex *traceHandles = nullptr;
         uint64_t traceBucketMask = UINT64_MAX;
         uint8_t traceBucketShift = 0;
@@ -1778,7 +1796,9 @@ public:
             auto found = classes.find(descriptor->class_id);
             registered = found != classes.end() && found->second == descriptor;
             if (registered) {
-              sampled = context->sampledClasses.count(descriptor);
+              auto plan = context->sampledClasses.find(descriptor);
+              if (plan != context->sampledClasses.end())
+                sampled = &plan->second;
               auto *handles = context->managedClassValidation->layouts.get(
                   descriptor->layout);
               if (!handles)
@@ -1855,13 +1875,15 @@ private:
                : threshold * kDeferredCollectionFactor;
   }
 
-  talos_rt_status
-  allocateImpl(talos_rt_gc_lane_v1 *lane, talos_rt_managed_kind_v1 kind,
-               uint64_t extent, uint64_t alignment,
-               const void *runtimeDescriptor, talos_rt_object_v1 **outObject,
-               const TraceHandleIndex *traceHandles = nullptr,
-               uint64_t traceBucketMask = UINT64_MAX,
-               uint8_t traceBucketShift = 0, bool sampled = false) {
+  talos_rt_status allocateImpl(talos_rt_gc_lane_v1 *lane,
+                               talos_rt_managed_kind_v1 kind, uint64_t extent,
+                               uint64_t alignment,
+                               const void *runtimeDescriptor,
+                               talos_rt_object_v1 **outObject,
+                               const TraceHandleIndex *traceHandles = nullptr,
+                               uint64_t traceBucketMask = UINT64_MAX,
+                               uint8_t traceBucketShift = 0,
+                               const SampledClass *sampled = nullptr) {
     if (!outObject)
       return TALOS_RT_INVALID_ARGUMENT;
     *outObject = nullptr;
@@ -1954,17 +1976,21 @@ private:
                   runtimeDescriptor)
             : nullptr;
     metadata->identity = *objectIdentity;
-    metadata->extent = extent;
+    if (kind == TALOS_RT_MANAGED_CLASS)
+      metadata->samplePlan = sampled;
+    else
+      metadata->extent = extent;
     metadata->allocationSize = allocationSize;
     metadata->kind = kind;
-    metadata->alignment = static_cast<uint32_t>(alignment);
     metadata->pins.store(0, std::memory_order_relaxed);
     metadata->nextTicket.store(0, std::memory_order_relaxed);
     metadata->servingTicket.store(0, std::memory_order_relaxed);
     metadata->marked = false;
     std::memcpy(object, &runtimeDescriptor, sizeof(runtimeDescriptor));
     if (sampled) {
-      metadata->sampleTime = context->schedulerTime;
+      metadata->sample.store(nullptr, std::memory_order_relaxed);
+      metadata->sampleTime.store(context->schedulerTime,
+                                 std::memory_order_relaxed);
       prefix->writeHooks = 1;
     }
     metadata->hasManagedWatch.store(sampled ? ObjectMetadata::kManagedSampled
@@ -2463,23 +2489,27 @@ private:
             (metadata->hasManagedWatch.load(std::memory_order_relaxed) &
              ObjectMetadata::kManagedSampled)) {
           std::lock_guard<TalosContextMutex> contextLock(context->mutex);
-          if (auto sampled = context->sampledObjects.find(metadata->identity);
-              sampled != context->sampledObjects.end()) {
-            auto &sample = sampled->second;
-            // Cloning one container can collect its cached siblings.
-            for (const auto &slot : sample.containerSlots)
-              markObject(slot.snapshotObject, pending);
-            if (metadata->sampleTime == context->schedulerTime) {
-              markObject(sample.before, pending);
-              if (!sample.saved.empty())
-                traceLayout(sample.saved.data(), metadata->descriptor->layout,
-                            metadata, pending, weakSlots);
-            } else if (sample.containerSlots.empty()) {
-              context->sampledObjects.erase(sampled);
-            } else {
-              sample.before = nullptr;
-              std::vector<uint8_t>().swap(sample.saved);
-            }
+          auto *sample = metadata->sample.load(std::memory_order_acquire);
+          if (!sample)
+            continue;
+          bool packed =
+              metadata->samplePlan && metadata->samplePlan->packedSize;
+          // Cloning one container can collect its cached siblings.
+          for (const auto &slot : sample->containerSlots)
+            markObject(slot.snapshotObject, pending);
+          if (metadata->sampleTime.load(std::memory_order_relaxed) ==
+              context->schedulerTime) {
+            markObject(sample->before, pending);
+            if (!packed && !sample->saved.empty())
+              traceLayout(sample->saved.data(), metadata->descriptor->layout,
+                          metadata, pending, weakSlots);
+          } else if (packed || !sample->containerSlots.empty()) {
+            // The next save overwrites every selected byte. Leave the
+            // buffer with its live owner, without tracing expired words.
+            sample->before = nullptr;
+          } else {
+            metadata->sample.store(nullptr, std::memory_order_relaxed);
+            context->sampledObjects.erase(metadata->identity);
           }
         }
       } else {
@@ -2524,7 +2554,8 @@ private:
           for (size_t i = 0; i < slots.size(); ++i) {
             prunedDirtySampledContainers |= slots[i].dirty;
             talos_rt_sampled_container_watch(context, {metadata.identity, i},
-                                             slots[i].liveIdentity, nullptr);
+                                             slots[i], slots[i].liveIdentity,
+                                             nullptr);
           }
           context->sampledObjects.erase(it);
         }
@@ -2807,7 +2838,6 @@ ManagedHeap::allocateManagedWithoutSafepoint(
     metadata->extent = extent;
     metadata->allocationSize = allocationSize;
     metadata->kind = kind;
-    metadata->alignment = static_cast<uint32_t>(alignment);
     metadata->pins.store(0, std::memory_order_relaxed);
     metadata->nextTicket.store(0, std::memory_order_relaxed);
     metadata->servingTicket.store(0, std::memory_order_relaxed);
@@ -3118,7 +3148,7 @@ talos_rt_managed_object_access(talos_rt_object_v1 *object,
     return TALOS_RT_INVALID_HANDLE;
   ObjectLock lock(metadata);
   return access(environment, static_cast<uint8_t *>(metadata->object),
-                metadata->extent);
+                metadata->objectSize());
 }
 
 TALOS_RT_FEATURE_HELPER talos_rt_status talos_rt_managed_object_acquire(
@@ -3149,7 +3179,7 @@ TALOS_RT_FEATURE_HELPER talos_rt_status talos_rt_managed_object_acquire(
   }
   outLease->metadata = metadata;
   outLease->object = static_cast<uint8_t *>(metadata->object);
-  outLease->extent = metadata->extent;
+  outLease->extent = metadata->objectSize();
   outLease->ticket = ticket;
   return TALOS_RT_OK;
 }
@@ -3183,7 +3213,7 @@ talos_rt_managed_object_identity(const talos_rt_object_v1 *object) noexcept {
 uint64_t
 talos_rt_managed_object_extent(const talos_rt_object_v1 *object) noexcept {
   ObjectMetadata *metadata = metadataFor(object);
-  return metadata ? metadata->extent : 0;
+  return metadata ? metadata->objectSize() : 0;
 }
 
 talos_rt_context *
@@ -4138,10 +4168,6 @@ static talos_rt_status invalidObjectStatus(const talos_rt_object_v1 *object) {
 
 namespace {
 
-using SampledClass = talos_rt_context::SampledClass;
-using SampledObject = talos_rt_context::SampledObject;
-using SlotKey = talos_rt_context::SampledSlotKey;
-
 bool isContainer(TraceHandle handle) {
   auto kind = handle.slotKind;
   return handle.kind == TALOS_RT_TRACE_STRONG &&
@@ -4153,35 +4179,36 @@ bool isContainer(TraceHandle handle) {
 void queueSampledSlot(talos_rt_context *context, SampledObject &sample,
                       SlotKey key) {
   auto &slot = sample.containerSlots[key.second];
-  if (!slot.dirty) {
+  if (!slot.dirty.load(std::memory_order_relaxed)) {
     context->dirtySampledContainers.push_back(key);
-    slot.dirty = true;
+    slot.dirty.store(true, std::memory_order_release);
     context->preponedSlotHooks |= kPreponedSnapshotSlotHook;
   }
-}
-
-const SampledClass *sampledClass(talos_rt_context *context,
-                                 const ObjectMetadata &metadata) {
-  auto it = context->sampledClasses.find(metadata.descriptor);
-  return it == context->sampledClasses.end() ? nullptr : &it->second;
 }
 
 // The source still holds the old bytes. Container handles need their saved
 // contents instead, even when a method has already changed them in place.
 void saveSampledProperties(talos_rt_context *context, ObjectMetadata &metadata,
-                           SampledObject &sample, const SampledClass *plan) {
-  if (metadata.sampleTime == context->schedulerTime)
+                           SampledObject &sample) {
+  const auto *plan = metadata.samplePlan;
+  if (metadata.sampleTime.load(std::memory_order_relaxed) ==
+      context->schedulerTime)
     return;
   size_t size = metadata.descriptor->instance_size;
+  bool packed = !sample.before && plan && plan->packedSize;
   if (!sample.before)
-    sample.saved.resize(size);
+    sample.saved.resize(packed ? plan->packedSize : size);
   auto *bytes = sample.before ? reinterpret_cast<uint8_t *>(sample.before)
                               : sample.saved.data();
   auto *source = static_cast<const uint8_t *>(metadata.object);
   ObjectLock lock(&metadata);
   if (plan) {
-    for (auto field : plan->fields)
-      std::memcpy(bytes + field.offset, source + field.offset, field.size);
+    size_t cursor = 0;
+    for (auto field : plan->fields) {
+      std::memcpy(bytes + (packed ? cursor : field.offset),
+                  source + field.offset, field.size);
+      cursor += field.size;
+    }
   } else {
     std::memcpy(bytes + sizeof(void *), source + sizeof(void *),
                 size - sizeof(void *));
@@ -4192,59 +4219,183 @@ void saveSampledProperties(talos_rt_context *context, ObjectMetadata &metadata,
     auto word = talos_rt_managed_word_from_object(slot.snapshotObject);
     std::memcpy(bytes + slot.snapshotBitOffset / 8, &word, sizeof(word));
   }
-  metadata.sampleTime = context->schedulerTime;
+  metadata.sampleTime.store(context->schedulerTime, std::memory_order_release);
 }
 
-talos_rt_status beginSampledWrite(ObjectMetadata *metadata, uint64_t offset,
-                                  uint64_t size) {
-  if (!(metadata->hasManagedWatch.load(std::memory_order_acquire) &
-        ObjectMetadata::kManagedSampled))
-    return TALOS_RT_OK;
+// Registration precedes allocation. Each range intersects or abuts all
+// the fields it replaces. Count their bytes only once in the packed copy.
+void addSampledRange(SampledClass &plan, uint64_t offset, uint64_t size,
+                     bool traced) {
+  auto &fields = plan.fields;
+  auto first = std::lower_bound(fields.begin(), fields.end(), offset,
+                                [](const auto &range, uint64_t start) {
+                                  return range.offset + range.size < start;
+                                });
+  uint64_t start = offset, end = offset + size;
+  bool pack = (fields.empty() || plan.packedSize) && !traced;
+  auto last = first;
+  while (last != fields.end() && last->offset <= end) {
+    if (pack)
+      plan.packedSize -= last->size;
+    start = std::min(start, last->offset);
+    end = std::max(end, last->offset + last->size);
+    ++last;
+  }
+  fields.insert(fields.erase(first, last), {start, end - start});
+  plan.packedSize = pack ? plan.packedSize + (end - start) : 0;
+  // Spend at most as many bytes on the bit map as on the ranges.
+  // For widely separated fields use the sorted ranges directly.
+  if (fields.size() == 1 ||
+      fields.back().offset + fields.back().size >
+          8 * sizeof(talos_rt_byte_range_v1) * fields.size()) {
+    plan.bytes.clear();
+  } else {
+    auto mark = [&](uint64_t begin, uint64_t limit) {
+      plan.bytes.resize(
+          std::max<size_t>(plan.bytes.size(), (limit - 1) / 64 + 1));
+      while (begin < limit) {
+        uint64_t count = std::min(limit - begin, 64 - begin % 64);
+        plan.bytes[begin / 64] |= (UINT64_MAX >> (64 - count)) << (begin % 64);
+        begin += count;
+      }
+    };
+    if (plan.bytes.empty())
+      for (auto field : fields)
+        mark(field.offset, field.offset + field.size);
+    else
+      mark(offset, offset + size);
+  }
+}
+
+// The byte index handles short stores, including those in gaps between
+// fields. A wider store can reach a sampled range at either end or inside.
+bool touchesSampledBytes(const SampledClass &plan, uint64_t offset,
+                         uint64_t end) {
+  const auto &fields = plan.fields;
+  if (end <= fields.front().offset ||
+      offset >= fields.back().offset + fields.back().size)
+    return false;
+  if (fields.size() == 1)
+    return true;
+  if (offset / 64 == (end - 1) / 64 && !plan.bytes.empty())
+    return (plan.bytes[offset / 64] & (UINT64_MAX << (offset % 64)) &
+            (UINT64_MAX >> (63 - (end - 1) % 64))) != 0;
+  auto it = std::lower_bound(fields.begin(), fields.end(), offset,
+                             [](const auto &range, uint64_t start) {
+                               return range.offset + range.size <= start;
+                             });
+  return it != fields.end() && it->offset < end;
+}
+
+// A fixed array of handles is indexed directly. Separate properties can
+// have gaps. Find the first slot whose last byte reaches the write.
+template <typename Slots, typename Offset>
+size_t firstSampledSlot(const Slots &slots, Offset byte, uint64_t offset,
+                        uint64_t end) {
+  constexpr uint64_t word = sizeof(talos_rt_managed_word_v1);
+  if (slots.empty() || end <= byte(slots.front()) ||
+      offset >= byte(slots.back()) + word)
+    return slots.size();
+  if (offset <= byte(slots.front()))
+    return 0;
+  if (byte(slots.back()) - byte(slots.front()) == (slots.size() - 1) * word)
+    return (offset - byte(slots.front())) / word;
+  auto first = std::lower_bound(slots.begin(), slots.end(), offset,
+                                [&](const auto &slot, uint64_t start) {
+                                  return byte(slot) + word <= start;
+                                });
+  return first - slots.begin();
+}
+
+TALOS_MANAGED_HEAP_NOINLINE talos_rt_status
+saveSampledWrite(ObjectMetadata *metadata, size_t first, uint64_t end) {
   auto *context = metadata->heap->ownerContext();
   return guarded(context, [&] {
     std::lock_guard<TalosContextMutex> lock(context->mutex);
-    const auto *plan = sampledClass(context, *metadata);
-    if (plan) {
-      if (metadata->sampleTime == context->schedulerTime &&
-          plan->containers.empty())
-        return TALOS_RT_OK;
-      if (std::none_of(
-              plan->fields.begin(), plan->fields.end(), [&](auto field) {
-                return rangesOverlap(offset, size, field.offset, field.size);
-              }))
-        return TALOS_RT_OK;
+    auto *sample = metadata->sample.load(std::memory_order_relaxed);
+    if (!sample) {
+      sample = &context->sampledObjects[metadata->identity];
+      sample->owner = static_cast<talos_rt_object_v1 *>(metadata->object);
+      if (const auto *plan = metadata->samplePlan)
+        sample->initializeSlots(plan->containers);
+      metadata->sample.store(sample, std::memory_order_release);
     }
-    auto &sample = context->sampledObjects[metadata->identity];
-    if (!sample.owner) {
-      sample.owner = static_cast<talos_rt_object_v1 *>(metadata->object);
-      if (plan)
-        for (uint64_t byte : plan->containers)
-          sample.containerSlots.push_back({{byte * 8}});
-    }
-    saveSampledProperties(context, *metadata, sample, plan);
-    for (size_t i = 0; i < sample.containerSlots.size(); ++i) {
-      uint64_t byte = sample.containerSlots[i].snapshotBitOffset / 8;
-      if (rangesOverlap(offset, size, byte, sizeof(talos_rt_managed_word_v1)))
-        queueSampledSlot(context, sample, {metadata->identity, i});
-    }
+    saveSampledProperties(context, *metadata, *sample);
+    const auto &slots = sample->containerSlots;
+    for (size_t i = first;
+         i < slots.size() && slots[i].snapshotBitOffset / 8 < end; ++i)
+      queueSampledSlot(context, *sample, {metadata->identity, i});
     return TALOS_RT_OK;
   });
 }
 
-void sampledContainerChanged(talos_rt_context *context, uint64_t identity) {
+TALOS_MANAGED_HEAP_NOINLINE talos_rt_status
+checkSampledWrite(ObjectMetadata *metadata, uint64_t offset, uint64_t size) {
+  uint64_t end = offset + size;
+  const auto *plan = metadata->samplePlan;
+  bool saved = metadata->sampleTime.load(std::memory_order_acquire) ==
+               metadata->heap->ownerContext()->schedulerTime;
+  if (plan) {
+    if (saved && plan->containers.empty())
+      return TALOS_RT_OK;
+    if (!saved && !touchesSampledBytes(*plan, offset, end))
+      return TALOS_RT_OK;
+  }
+  // A scalar write can save the object before any container is queued.
+  // Only the slots actually overwritten need a new capture (16.5.1).
+  size_t first = 0;
+  if (auto *sample = metadata->sample.load(std::memory_order_acquire)) {
+    const auto &slots = sample->containerSlots;
+    first = firstSampledSlot(
+        slots, [](const auto &slot) { return slot.snapshotBitOffset / 8; },
+        offset, end);
+    if (saved) {
+      while (first < slots.size() && slots[first].snapshotBitOffset / 8 < end &&
+             slots[first].dirty.load(std::memory_order_acquire))
+        ++first;
+      if (first == slots.size() || slots[first].snapshotBitOffset / 8 >= end)
+        return TALOS_RT_OK;
+    }
+  } else if (plan) {
+    const auto &slots = plan->containers;
+    first = firstSampledSlot(
+        slots, [](uint64_t byte) { return byte; }, offset, end);
+    if (saved && (first == slots.size() || slots[first] >= end))
+      return TALOS_RT_OK;
+  }
+  return saveSampledWrite(metadata, first, end);
+}
+
+inline talos_rt_status beginSampledWrite(ObjectMetadata *metadata,
+                                         uint64_t offset, uint64_t size) {
+  if (!(metadata->hasManagedWatch.load(std::memory_order_acquire) &
+        ObjectMetadata::kManagedSampled) ||
+      !size)
+    return TALOS_RT_OK;
+  return checkSampledWrite(metadata, offset, size);
+}
+
+void sampledContainerChanged(talos_rt_context *context,
+                             ObjectMetadata &container) {
+  uint64_t identity = container.identity;
   std::lock_guard<TalosContextMutex> lock(context->mutex);
   auto status = guarded(context, [&] {
     auto [first, last] = context->sampledContainerOwners.equal_range(identity);
     for (; first != last; ++first) {
       auto key = first->second;
       auto &sample = context->sampledObjects.at(key.first);
-      if (sample.containerSlots[key.second].dirty)
+      if (sample.containerSlots[key.second].dirty.load(
+              std::memory_order_relaxed))
         continue;
       auto *metadata = slotPrefix(sample.owner)->metadata;
-      saveSampledProperties(context, *metadata, sample,
-                            sampledClass(context, *metadata));
+      saveSampledProperties(context, *metadata, sample);
       queueSampledSlot(context, sample, key);
     }
+    // Preponed rearms this bit after taking the next copy. Other kinds
+    // of watches still observe every change.
+    container.hasManagedWatch.fetch_and(
+        static_cast<uint8_t>(~ObjectMetadata::kSampledContainer),
+        std::memory_order_release);
     return TALOS_RT_OK;
   });
   if (status != TALOS_RT_OK && context->schedulerStatus == TALOS_RT_OK)
@@ -4276,37 +4427,107 @@ talos_rt_v1_sampled_property_register(talos_rt_context *context,
       if (!base)
         continue;
       auto &plan = context->sampledClasses[type];
-      plan.fields.push_back({offset, size});
+      bool traced = handles->overlaps(offset, size);
+      addSampledRange(plan, offset, size, traced);
+      if (!traced)
+        continue;
+      auto &slots = plan.containers;
       handles->forEach([&](TraceHandle handle) {
         if (handle.offset >= offset && handle.offset < offset + size &&
-            isContainer(handle))
-          plan.containers.push_back(handle.offset);
+            isContainer(handle)) {
+          auto pos =
+              std::lower_bound(slots.begin(), slots.end(), handle.offset);
+          if (pos == slots.end() || *pos != handle.offset)
+            slots.insert(pos, handle.offset);
+        }
       });
     }
     return TALOS_RT_OK;
   });
 }
 
-void talos_rt_sampled_container_watch(talos_rt_context *context, SlotKey key,
-                                      uint64_t oldIdentity,
-                                      talos_rt_object_v1 *live) {
-  if (oldIdentity) {
-    auto [first, last] =
-        context->sampledContainerOwners.equal_range(oldIdentity);
+// Follow value children at capture or retirement. Trace also visits the
+// back edge and identity handles. Only follow a child that names this
+// parent, holding one header lock at a time.
+static void watchSampledChildren(ObjectMetadata *root, bool arm) {
+  using Header = talos::runtime_detail::ContainerHeader;
+  struct Edge {
+    ObjectMetadata *child;
+    talos_rt_object_v1 *parent;
+  };
+  struct Walk {
+    talos_rt_object_v1 *parent;
+    std::vector<Edge> pending;
+  } walk;
+  auto visit = [](void *opaque, talos_rt_object_v1 *object) {
+    auto &walk = *static_cast<Walk *>(opaque);
+    auto *child = metadataFor(object);
+    if (child && child->kind == TALOS_RT_MANAGED_CONTAINER &&
+        child->extent == sizeof(Header))
+      walk.pending.push_back({child, walk.parent});
+  };
+  walk.pending.push_back({root, nullptr});
+  while (!walk.pending.empty()) {
+    auto [current, parent] = walk.pending.back();
+    walk.pending.pop_back();
+    ObjectLock lock(current);
+    if (parent) {
+      if (static_cast<Header *>(current->object)->parentContainer != parent)
+        continue;
+      if (arm) {
+        current->hasManagedWatch.fetch_or(ObjectMetadata::kSampledAncestor,
+                                          std::memory_order_release);
+      } else {
+        auto flags = current->hasManagedWatch.fetch_and(
+            static_cast<uint8_t>(~ObjectMetadata::kSampledAncestor),
+            std::memory_order_release);
+        if (flags & ObjectMetadata::kSampledContainer)
+          continue;
+      }
+    }
+    walk.parent = static_cast<talos_rt_object_v1 *>(current->object);
+    talos_rt_managed_trace_runtime_object(
+        current->kind, static_cast<uint8_t *>(current->object), current->extent,
+        visit, &walk);
+  }
+}
+
+void talos_rt_sampled_container_watch(
+    talos_rt_context *context, SlotKey key,
+    talos_rt_context::SampledPropertySlot &slot, uint64_t oldIdentity,
+    talos_rt_object_v1 *live, bool nested) {
+  auto *metadata = live ? slotPrefix(live)->metadata : nullptr;
+  auto &owners = context->sampledContainerOwners;
+  if (oldIdentity && (!metadata || metadata->identity != oldIdentity)) {
+    auto [first, last] = owners.equal_range(oldIdentity);
     for (; first != last; ++first)
       if (first->second == key) {
-        context->sampledContainerOwners.erase(first);
-        context->containerWatchCount.fetch_sub(1, std::memory_order_release);
+        owners.erase(first);
         break;
       }
+    // The old handle may have died during cloning, even if its address
+    // already holds another queue (8.29).
+    if (!owners.count(oldIdentity)) {
+      auto *old = metadataFor(slot.watched, context->managedHeap);
+      if (old && old->identity == oldIdentity) {
+        auto flags = old->hasManagedWatch.fetch_and(
+            static_cast<uint8_t>(~ObjectMetadata::kSampledContainer),
+            std::memory_order_release);
+        if (slot.nested && !(flags & ObjectMetadata::kSampledAncestor))
+          watchSampledChildren(old, false);
+      }
+    }
   }
-  if (live) {
-    auto *metadata = slotPrefix(live)->metadata;
-    context->sampledContainerOwners.emplace(metadata->identity, key);
-    metadata->hasManagedWatch.fetch_or(ObjectMetadata::kSampledContainer,
-                                       std::memory_order_release);
-    context->containerWatchCount.fetch_add(1, std::memory_order_release);
-  }
+  slot.watched = live;
+  slot.nested = nested;
+  if (!metadata)
+    return;
+  if (metadata->identity != oldIdentity)
+    owners.emplace(metadata->identity, key);
+  auto previous = metadata->hasManagedWatch.fetch_or(
+      ObjectMetadata::kSampledContainer, std::memory_order_release);
+  if (nested && !(previous & ObjectMetadata::kSampledContainer))
+    watchSampledChildren(metadata, true);
 }
 
 extern "C" talos_rt_status
@@ -4340,28 +4561,31 @@ talos_rt_v1_object_sampled(talos_rt_gc_lane_v1 *lane,
         return TALOS_RT_INVALID_DESIGN;
       auto &sample = context->sampledObjects[metadata->identity];
       sample.owner = source;
+      std::vector<uint64_t> offsets;
       handles->forEach([&](TraceHandle handle) {
-        if (isContainer(handle)) {
-          sample.containerSlots.push_back({{handle.offset * 8}});
-          queueSampledSlot(
-              context, sample,
-              {metadata->identity, sample.containerSlots.size() - 1});
-        }
+        if (isContainer(handle))
+          offsets.push_back(handle.offset);
       });
-      metadata->sampleTime = context->schedulerTime;
+      std::sort(offsets.begin(), offsets.end());
+      sample.initializeSlots(offsets);
+      for (size_t i = 0; i < offsets.size(); ++i)
+        queueSampledSlot(context, sample, {metadata->identity, i});
+      metadata->sampleTime.store(context->schedulerTime,
+                                 std::memory_order_release);
+      metadata->sample.store(&sample, std::memory_order_release);
       metadata->hasManagedWatch.fetch_or(ObjectMetadata::kManagedSampled,
                                          std::memory_order_release);
       slotPrefix(metadata->object)->writeHooks = 1;
       return TALOS_RT_OK;
     });
   }
-  if (metadata->sampleTime != context->schedulerTime)
+  if (metadata->sampleTime.load(std::memory_order_acquire) !=
+      context->schedulerTime)
     return TALOS_RT_OK;
-  auto found = context->sampledObjects.find(metadata->identity);
-  if (found == context->sampledObjects.end() ||
-      (!found->second.before && found->second.saved.empty()))
+  auto *entry = metadata->sample.load(std::memory_order_acquire);
+  if (!entry || (!entry->before && entry->saved.empty()))
     return TALOS_RT_OK;
-  auto &sample = found->second;
+  auto &sample = *entry;
   if (!sample.before) {
     talos_rt_gc_root_v1 root{};
     auto status = lane->heap->pushRoot(lane, &root, &source);
@@ -4377,11 +4601,21 @@ talos_rt_v1_object_sampled(talos_rt_gc_lane_v1 *lane,
       return status != TALOS_RT_OK ? status : popStatus;
     lock.lock();
     if (!sample.before) {
-      std::memcpy(reinterpret_cast<uint8_t *>(image) + sizeof(void *),
-                  sample.saved.data() + sizeof(void *),
-                  sample.saved.size() - sizeof(void *));
+      auto *bytes = reinterpret_cast<uint8_t *>(image);
+      if (metadata->samplePlan && metadata->samplePlan->packedSize) {
+        size_t cursor = 0;
+        for (auto field : metadata->samplePlan->fields) {
+          std::memcpy(bytes + field.offset, sample.saved.data() + cursor,
+                      field.size);
+          cursor += field.size;
+        }
+      } else {
+        std::memcpy(bytes + sizeof(void *),
+                    sample.saved.data() + sizeof(void *),
+                    sample.saved.size() - sizeof(void *));
+        std::vector<uint8_t>().swap(sample.saved);
+      }
       sample.before = image;
-      std::vector<uint8_t>().swap(sample.saved);
     }
   }
   *outObject = sample.before;
@@ -4456,14 +4690,12 @@ namespace {
 
 thread_local bool publishingManagedOverride = false;
 
-bool managedOverrideActive(ObjectMetadata *metadata, uint64_t offset,
-                           uint64_t size) {
-  if (publishingManagedOverride || !metadata || !metadata->heap ||
-      metadata->identity == 0)
+TALOS_MANAGED_HEAP_NOINLINE bool
+checkManagedOverride(ObjectMetadata *metadata, uint64_t offset, uint64_t size) {
+  if (publishingManagedOverride)
     return false;
   talos_rt_context *context = metadata->heap->ownerContext();
-  if (!context ||
-      !context->managedValueOverridePossible.load(std::memory_order_relaxed))
+  if (!context)
     return false;
   std::lock_guard<TalosContextMutex> lock(context->mutex);
   auto object = context->managedOverrides.find(metadata->identity);
@@ -4480,6 +4712,13 @@ bool managedOverrideActive(ObjectMetadata *metadata, uint64_t offset,
       return true;
   }
   return false;
+}
+
+inline bool managedOverrideActive(ObjectMetadata *metadata, uint64_t offset,
+                                  uint64_t size) {
+  return (metadata->hasManagedWatch.load(std::memory_order_acquire) &
+          ObjectMetadata::kManagedOverride) &&
+         checkManagedOverride(metadata, offset, size);
 }
 
 struct ManagedOverridePublication {
@@ -4572,6 +4811,7 @@ talos_rt_status talos_rt_mutate_owned_container(talos_rt_gc_lane_v1 *lane,
     watched = false;
   } else if (watchFlags & (ObjectMetadata::kManagedWatchDirect |
                            ObjectMetadata::kSampledContainer |
+                           ObjectMetadata::kSampledAncestor |
                            ObjectMetadata::kManagedWatchElement)) {
     watched = true;
   } else {
@@ -4644,13 +4884,18 @@ talos_rt_v1_object_bits_insert(talos_rt_object_v1 *object, uint64_t offset,
     return TALOS_RT_OK;
   if (managedOverrideActive(metadata, offset, (fieldBitWidth + 7) / 8))
     return TALOS_RT_OK;
-  if (auto status =
-          beginSampledWrite(metadata, offset, (fieldBitWidth + 7) / 8);
-      status != TALOS_RT_OK)
-    return status;
   if (lowBit < -static_cast<int64_t>(replacementWidth - 1) ||
       lowBit >= static_cast<int64_t>(fieldBitWidth))
     return TALOS_RT_INVALID_ARGUMENT;
+  if (metadata->hasManagedWatch.load(std::memory_order_acquire) &
+      ObjectMetadata::kManagedSampled) {
+    uint64_t first = lowBit < 0 ? 0 : uint64_t(lowBit) / 8;
+    uint64_t end = std::min(fieldBitWidth, uint64_t(lowBit) + replacementWidth);
+    if (auto status =
+            checkSampledWrite(metadata, offset + first, (end + 7) / 8 - first);
+        status != TALOS_RT_OK)
+      return status;
+  }
   bool changed = false;
   {
     ObjectLock lock(metadata);
@@ -4724,10 +4969,13 @@ talos_rt_v1_object_write_slice(talos_rt_object_v1 *object, uint64_t fieldOffset,
     return TALOS_RT_INVALID_ARGUMENT;
   if (managedOverrideActive(metadata, fieldOffset, fieldSize * (1 + fourState)))
     return TALOS_RT_OK;
-  if (auto status =
-          beginSampledWrite(metadata, fieldOffset, fieldSize * (1 + fourState));
+  if (auto status = beginSampledWrite(metadata, offset, size);
       status != TALOS_RT_OK)
     return status;
+  if (fourState)
+    if (auto status = beginSampledWrite(metadata, offset + fieldSize, size);
+        status != TALOS_RT_OK)
+      return status;
   bool changed = false;
   {
     ObjectLock lock(metadata);
@@ -4888,6 +5136,8 @@ talos_rt_v1_object_override(talos_rt_object_v1 *object, uint64_t offset,
     return TALOS_RT_INVALID_HANDLE;
   context->managedValueOverridePossible.store(true, std::memory_order_relaxed);
   // An overridden property keeps its forced value against generated stores.
+  metadata->hasManagedWatch.fetch_or(ObjectMetadata::kManagedOverride,
+                                     std::memory_order_release);
   slotPrefix(object)->writeHooks = 1;
   ContextTransaction transaction(context);
   TALOS_RT_TRY {
@@ -5579,17 +5829,35 @@ extern "C" uint64_t talos_rt_v1_managed_watch(talos_rt_object_v1 *object,
   return registerManagedWatchToken(metadataFor(object), *key);
 }
 
-void talos_rt_set_container_nested(talos_rt_object_v1 *container, bool nested) {
+void talos_rt_set_container_nested(talos_rt_object_v1 *container,
+                                   talos_rt_object_v1 *parent) {
   ObjectMetadata *metadata = metadataFor(container);
   if (!metadata)
     return;
-  if (nested)
-    metadata->hasManagedWatch.fetch_or(ObjectMetadata::kManagedWatchNested,
-                                       std::memory_order_release);
-  else
+  if (!parent) {
     metadata->hasManagedWatch.fetch_and(
-        static_cast<uint8_t>(~ObjectMetadata::kManagedWatchNested),
+        static_cast<uint8_t>(~(ObjectMetadata::kManagedWatchNested |
+                               ObjectMetadata::kSampledAncestor)),
         std::memory_order_release);
+    return;
+  }
+  metadata->hasManagedWatch.fetch_or(ObjectMetadata::kManagedWatchNested,
+                                     std::memory_order_release);
+  // Replacing an equal element with outstanding refs can attach a new
+  // subtree without a value-change event. Refresh its sampling links at
+  // the next capture, without publishing an event to ordinary watchers.
+  while (parent) {
+    auto *owner = slotPrefix(parent)->metadata;
+    auto flags = owner->hasManagedWatch.load(std::memory_order_acquire);
+    if (flags & ObjectMetadata::kSampledContainer)
+      sampledContainerChanged(owner->heap->ownerContext(), *owner);
+    if (!(flags & ObjectMetadata::kSampledAncestor))
+      break;
+    ObjectLock lock(owner);
+    parent =
+        static_cast<talos::runtime_detail::ContainerHeader *>(owner->object)
+            ->parentContainer;
+  }
 }
 
 void talos_rt_watch_container_elements(talos_rt_object_v1 *container) {
@@ -5613,7 +5881,7 @@ bool talos_rt_notify_container_watch(talos_rt_object_v1 *container,
   if (!context)
     return false;
   if (flags & ObjectMetadata::kSampledContainer)
-    sampledContainerChanged(context, metadata->identity);
+    sampledContainerChanged(context, *metadata);
   if (flags & ObjectMetadata::kManagedWatchElement) {
     std::lock_guard<TalosContextMutex> transaction(context->transactionMutex);
     std::lock_guard<TalosContextMutex> lock(context->mutex);
@@ -5647,6 +5915,12 @@ bool talos_rt_notify_container_watch(talos_rt_object_v1 *container,
       notifyToken(refToken);
     }
   }
+  if (flags & ObjectMetadata::kSampledAncestor) {
+    metadata->hasManagedWatch.fetch_and(
+        static_cast<uint8_t>(~ObjectMetadata::kSampledAncestor),
+        std::memory_order_release);
+    return true;
+  }
   return (flags & ObjectMetadata::kManagedWatchNested) != 0 &&
          context->containerWatchCount.load(std::memory_order_acquire) != 0;
 }
@@ -5670,7 +5944,7 @@ static void notifyManagedWatch(talos_rt_object_v1 *object,
   if (!context)
     return;
   if (flags & ObjectMetadata::kSampledContainer)
-    sampledContainerChanged(context, metadata->identity);
+    sampledContainerChanged(context, *metadata);
   if (!(flags & ObjectMetadata::kManagedWatchDirect))
     return;
   std::lock_guard<TalosContextMutex> transaction(context->transactionMutex);

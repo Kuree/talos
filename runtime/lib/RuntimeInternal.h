@@ -4852,19 +4852,34 @@ struct talos_rt_context {
   struct SampledClass {
     std::vector<talos_rt_byte_range_v1> fields;
     std::vector<uint64_t> containers;
+    // One bit per byte, indexed by object offset. A single contiguous
+    // range needs only its bounds.
+    std::vector<uint64_t> bytes;
+    // Zero when the trace layout needs the original offsets.
+    uint64_t packedSize = 0;
   };
   std::unordered_map<const talos_rt_class_descriptor_v1 *, SampledClass>
       sampledClasses;
   struct SampledPropertySlot : SampledContainerSlot {
-    bool dirty = false;
+    // Weak. Check liveIdentity before removing a watch at this address.
+    talos_rt_object_v1 *watched = nullptr;
+    bool nested = false;
+    std::atomic<bool> dirty{false};
   };
   struct SampledObject {
     talos_rt_object_v1 *owner = nullptr;
     talos_rt_object_v1 *before = nullptr;
     // A write need not have a GC lane. Hold the first saved image here
-    // until a read materializes the managed object. Both are traced.
+    // until a read materializes the managed object. An untraced image
+    // holds just the concatenated byte ranges.
     std::vector<uint8_t> saved;
     std::vector<SampledPropertySlot> containerSlots;
+
+    void initializeSlots(const std::vector<uint64_t> &offsets) {
+      containerSlots = std::vector<SampledPropertySlot>(offsets.size());
+      for (size_t i = 0; i < offsets.size(); ++i)
+        containerSlots[i].snapshotBitOffset = offsets[i] * 8;
+    }
   };
   std::unordered_map<uint64_t, SampledObject> sampledObjects;
   // Weak associations, by non-reused identity. The second component is
@@ -5546,10 +5561,10 @@ inline void talos_rt_set_design_task_filter_unlocked(talos_rt_context *context,
 void talos_rt_sync_native_state_range_unlocked(talos_rt_context *context,
                                                uint64_t begin, uint64_t width);
 
-void talos_rt_sampled_container_watch(talos_rt_context *context,
-                                      talos_rt_context::SampledSlotKey key,
-                                      uint64_t oldIdentity,
-                                      talos_rt_object_v1 *live);
+void talos_rt_sampled_container_watch(
+    talos_rt_context *context, talos_rt_context::SampledSlotKey key,
+    talos_rt_context::SampledPropertySlot &slot, uint64_t oldIdentity,
+    talos_rt_object_v1 *live, bool nested = false);
 talos_rt_status
 talos_rt_capture_preponed_unlocked(talos_rt_context *context,
                                    talos_rt_sampled_plane_copy copy = nullptr);
@@ -7130,10 +7145,10 @@ bool talos_rt_evaluate_covergroup_event_clock_events_unlocked(
 void talos_rt_notify_managed_watch(talos_rt_object_v1 *object,
                                    talos_rt_managed_watch_kind kind,
                                    uint64_t selector, uint64_t size = 0);
-void talos_rt_set_container_nested(talos_rt_object_v1 *container, bool nested);
+void talos_rt_set_container_nested(talos_rt_object_v1 *container,
+                                   talos_rt_object_v1 *parent);
 // Notifies watches on `container` itself and reports whether its ancestors
-// must also be walked (it is nested inside a parent container and the context
-// holds at least one container watch).
+// must also be walked for a wait or a sampled property.
 // When one element changed, the store keeps its committed planes alive
 // until notification returns. A null change means rescan the group.
 struct ElementChange {

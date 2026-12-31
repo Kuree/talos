@@ -309,7 +309,8 @@ talos_rt_managed_word_v1 talos_rt_sampled_string_root(
 static talos_rt_status
 captureContainer(talos_rt_context *context, talos_rt_managed_word_v1 word,
                  talos_rt_context::SampledContainerSlot &slot,
-                 std::optional<ManagedExecutionScope> &managedExecution) {
+                 std::optional<ManagedExecutionScope> &managedExecution,
+                 bool *nested = nullptr) {
   auto candidate = talos_rt_v1_gc_candidate_root(
       context, word, TALOS_RT_MANAGED_ROOT_KIND_CONTAINER);
   auto *live = talos_rt_object_from_managed_word(candidate);
@@ -322,6 +323,8 @@ captureContainer(talos_rt_context *context, talos_rt_managed_word_v1 word,
     slot.snapshotObject = nullptr;
     return TALOS_RT_OK;
   }
+  if (nested)
+    *nested = hasNested && !isEmpty;
   uint64_t identity = talos_rt_managed_object_identity(live);
   if (identity && slot.snapshotObject && slot.liveIdentity == identity &&
       slot.liveEpoch == epoch && (!hasNested || isEmpty))
@@ -393,16 +396,16 @@ captureProperties(talos_rt_context *context,
     auto status = talos_rt_v1_gc_root_push(lane, &root, &sample.owner);
     if (status != TALOS_RT_OK)
       return status;
-    status = captureContainer(context, word, slot, managedExecution);
+    bool nested = false;
+    status = captureContainer(context, word, slot, managedExecution, &nested);
     auto popped = talos_rt_v1_gc_root_pop(lane, &root);
     if (status != TALOS_RT_OK || popped != TALOS_RT_OK)
       return status != TALOS_RT_OK ? status : popped;
-    if (slot.liveIdentity != previous)
-      talos_rt_sampled_container_watch(
-          context, key, previous,
-          slot.liveIdentity ? talos_rt_object_from_managed_word(word)
-                            : nullptr);
-    slot.dirty = false;
+    talos_rt_sampled_container_watch(
+        context, key, slot, previous,
+        slot.liveIdentity ? talos_rt_object_from_managed_word(word) : nullptr,
+        nested);
+    slot.dirty.store(false, std::memory_order_release);
   }
   if (context->dirtySampledContainers.empty()) {
     if (dirty.capacity() <= 64) {

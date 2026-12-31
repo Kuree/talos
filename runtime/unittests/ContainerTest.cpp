@@ -154,11 +154,232 @@ protected:
     return talos_rt_object_from_managed_word(word);
   }
 
+  bool watched(talos_rt_object_v1 *object) {
+    bool result = false;
+    EXPECT_EQ(talos_rt_mutate_owned_container(
+                  lane, object,
+                  [](void *, uint8_t *, uint64_t) { return TALOS_RT_OK; },
+                  nullptr, result),
+              TALOS_RT_OK);
+    return result;
+  }
+
+  void registerQueues(unsigned count) {
+    ASSERT_EQ(talos_rt_v1_class_register(context, &type), TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_sampled_property_register(context, 1, sizeof(Word),
+                                                    count * sizeof(Word)),
+              TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_object_allocate(lane, &type, &owner), TALOS_RT_OK);
+  }
+
+  talos_rt_object_v1 *installNested(size_t index) {
+    talos_rt_object_v1 *outer = nullptr, *inner = nullptr;
+    EXPECT_EQ(
+        talos_rt_v1_queue_create(lane, &containerElement, UINT64_MAX, &outer),
+        TALOS_RT_OK);
+    EXPECT_EQ(talos_rt_v1_queue_create(lane, &wordElement, UINT64_MAX, &inner),
+              TALOS_RT_OK);
+    Word word = talos_rt_managed_word_from_object(inner);
+    EXPECT_EQ(talos_rt_v1_queue_push(lane, outer, 0, &word, nullptr),
+              TALOS_RT_OK);
+    word = talos_rt_managed_word_from_object(outer);
+    EXPECT_EQ(talos_rt_v1_object_write(owner, index * sizeof(Word), &word,
+                                       sizeof(word)),
+              TALOS_RT_OK);
+    EXPECT_EQ(talos_rt_v1_container_read(outer, 0, &word, nullptr),
+              TALOS_RT_OK);
+    return talos_rt_object_from_managed_word(word);
+  }
+
   void advance() {
     context->schedulerTime++;
     ASSERT_EQ(talos_rt_capture_preponed_unlocked(context), TALOS_RT_OK);
   }
 };
+
+// Overlapping registrations share a copy range and one dirty bit per slot.
+TEST_F(SampledPropertyTest, CoalescesSampledProperties) {
+  ASSERT_EQ(talos_rt_v1_class_register(context, &type), TALOS_RT_OK);
+  for (size_t i : {2, 1, 2})
+    ASSERT_EQ(talos_rt_v1_sampled_property_register(
+                  context, 1, i * sizeof(Word), sizeof(Word)),
+              TALOS_RT_OK);
+  const auto &plan = context->sampledClasses.at(&type);
+  ASSERT_EQ(plan.fields.size(), 1u);
+  EXPECT_EQ(plan.fields.front().offset, sizeof(Word));
+  EXPECT_EQ(plan.fields.front().size, 2 * sizeof(Word));
+  ASSERT_EQ(plan.containers.size(), 2u);
+  ASSERT_EQ(talos_rt_v1_object_allocate(lane, &type, &owner), TALOS_RT_OK);
+  talos_rt_object_v1 *queue = nullptr;
+  install(2, &queue);
+  EXPECT_EQ(context->dirtySampledContainers.size(), 1u);
+}
+
+// Writing one word of a fixed array leaves its other slots clean.
+TEST_F(SampledPropertyTest, QueuesOnlyWrittenSlice) {
+  registerQueues(2);
+  talos_rt_object_v1 *a = nullptr, *b = nullptr;
+  install(1, &a);
+  install(2, &b);
+  advance();
+  Word word = talos_rt_managed_word_from_object(a);
+  for (int i = 0; i < 2; ++i)
+    ASSERT_EQ(talos_rt_v1_object_write_slice(owner, sizeof(Word),
+                                             2 * sizeof(Word), 64, 64, &word,
+                                             nullptr, 0),
+              TALOS_RT_OK);
+  ASSERT_EQ(context->dirtySampledContainers.size(), 1u);
+  EXPECT_EQ(context->dirtySampledContainers[0].second, 1u);
+  word = 0;
+  ASSERT_EQ(talos_rt_v1_object_write(owner, sizeof(Word), &word, sizeof(word)),
+            TALOS_RT_OK);
+  EXPECT_EQ(context->dirtySampledContainers.size(), 2u);
+}
+
+// A mutation queues every owner. Only Preponed arms the next notification.
+TEST_F(SampledPropertyTest, ArmsQueueOncePerCapture) {
+  registerQueues(2);
+  talos_rt_object_v1 *queue = nullptr;
+  install(1, &queue);
+  Word word = talos_rt_managed_word_from_object(queue);
+  ASSERT_EQ(
+      talos_rt_v1_object_write(owner, 2 * sizeof(Word), &word, sizeof(word)),
+      TALOS_RT_OK);
+  for (Word i = 0; i < 2; ++i) {
+    advance();
+    EXPECT_TRUE(watched(queue));
+    ASSERT_EQ(talos_rt_v1_queue_push(lane, queue, 0, &i, nullptr), TALOS_RT_OK);
+    EXPECT_FALSE(watched(queue));
+    EXPECT_EQ(context->dirtySampledContainers.size(), 2u);
+    EXPECT_EQ(talos_rt_v1_container_size(read(1)), i);
+    EXPECT_EQ(talos_rt_v1_container_size(read(2)), i);
+  }
+  // A real size wait must still see subsequent changes.
+  ASSERT_NE(talos_rt_v1_managed_watch(queue,
+                                      TALOS_RT_MANAGED_WATCH_CONTAINER_SIZE, 0),
+            0u);
+  EXPECT_TRUE(watched(queue));
+}
+
+// Only descendants of the sampled outer queue propagate up the tree.
+TEST_F(SampledPropertyTest, SamplesOnlyEnclosingQueues) {
+  ASSERT_EQ(talos_rt_v1_gc_set_threshold(context, 1u << 20), TALOS_RT_OK);
+  registerQueues(1);
+  auto *sampled = installNested(1);
+  auto *other = installNested(2);
+  for (Word i = 0; i < 2; ++i) {
+    advance();
+    EXPECT_FALSE(talos_rt_notify_container_watch(other, nullptr));
+    ASSERT_EQ(talos_rt_v1_queue_push(lane, sampled, 0, &i, nullptr),
+              TALOS_RT_OK);
+    EXPECT_EQ(context->dirtySampledContainers.size(), 1u);
+    EXPECT_FALSE(talos_rt_notify_container_watch(sampled, nullptr));
+    Word child = 0;
+    ASSERT_EQ(talos_rt_v1_container_read(read(1), 0, &child, nullptr),
+              TALOS_RT_OK);
+    EXPECT_EQ(
+        talos_rt_v1_container_size(talos_rt_object_from_managed_word(child)),
+        i);
+  }
+}
+
+// Save only the selected bytes of a sparse class without traced fields.
+// A collection between writes can reuse the storage, never the old value.
+TEST_F(SampledPropertyTest, ReusesUntracedSampleBytes) {
+  constexpr size_t begin = 2 * sizeof(Word);
+  type.instance_size = 1024;
+  type.layout = nullptr;
+  ASSERT_EQ(talos_rt_v1_class_register(context, &type), TALOS_RT_OK);
+  for (size_t offset : {begin, begin + 9, begin + 100})
+    ASSERT_EQ(talos_rt_v1_sampled_property_register(context, 1, offset, 1),
+              TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_object_allocate(lane, &type, &owner), TALOS_RT_OK);
+  auto write = [&](size_t offset, uint8_t value) {
+    ASSERT_EQ(talos_rt_v1_object_write(owner, offset, &value, 1), TALOS_RT_OK);
+  };
+  write(begin, 11);
+  write(begin + 9, 12);
+  write(begin + 100, 13);
+  advance();
+  write(begin + 1, 21);
+  write(begin + 99, 22);
+  EXPECT_TRUE(context->sampledObjects.empty());
+  // Only the unknown plane overlaps a sampled byte.
+  uint8_t value = 31, unknown = 32;
+  ASSERT_EQ(talos_rt_v1_object_write_slice(owner, begin + 1, 8, 0, 8, &value,
+                                           &unknown, 1),
+            TALOS_RT_OK);
+  auto id = talos_rt_v1_object_id(owner);
+  ASSERT_EQ(context->sampledObjects.count(id), 1u);
+  const auto &bytes = context->sampledObjects.at(id).saved;
+  EXPECT_EQ(bytes, (std::vector<uint8_t>{11, 12, 13}));
+  auto *data = bytes.data();
+  advance();
+  ASSERT_EQ(talos_rt_v1_gc_collect(lane), TALOS_RT_OK);
+  ASSERT_EQ(context->sampledObjects.count(id), 1u);
+  EXPECT_EQ(context->sampledObjects.at(id).saved.data(), data);
+  // A wide store starting and ending in gaps still touches the middle.
+  std::array<uint8_t, 80> wide{};
+  ASSERT_EQ(
+      talos_rt_v1_object_write(owner, begin + 2, wide.data(), wide.size()),
+      TALOS_RT_OK);
+  talos_rt_object_v1 *image = nullptr;
+  ASSERT_EQ(talos_rt_v1_object_sampled(lane, owner, &image), TALOS_RT_OK);
+  ASSERT_NE(image, owner);
+  for (auto [offset, expected] :
+       {std::pair{begin, 11}, {begin + 9, 32}, {begin + 100, 13}}) {
+    uint8_t saved = 0;
+    EXPECT_EQ(talos_rt_v1_object_read(image, offset, &saved, 1), TALOS_RT_OK);
+    EXPECT_EQ(saved, expected);
+  }
+  owner = nullptr;
+  ASSERT_EQ(talos_rt_v1_gc_collect(lane), TALOS_RT_OK);
+  EXPECT_TRUE(context->sampledObjects.empty());
+}
+
+// Replacing a handle can leave its old tree alive through a different
+// property. The old tree must stop forwarding changes to the sampled slot.
+TEST_F(SampledPropertyTest, DisarmsReplacedTree) {
+  ASSERT_EQ(talos_rt_v1_gc_set_threshold(context, 1u << 20), TALOS_RT_OK);
+  registerQueues(1);
+  auto *inner = installNested(1);
+  Word handle = 0;
+  ASSERT_EQ(talos_rt_v1_object_read(owner, sizeof(Word), &handle, sizeof(Word)),
+            TALOS_RT_OK);
+  ASSERT_EQ(
+      talos_rt_v1_object_write(owner, 2 * sizeof(Word), &handle, sizeof(Word)),
+      TALOS_RT_OK);
+  advance();
+  Word zero = 0;
+  ASSERT_EQ(talos_rt_v1_object_write(owner, sizeof(Word), &zero, sizeof(Word)),
+            TALOS_RT_OK);
+  advance();
+  ASSERT_EQ(talos_rt_v1_gc_collect(lane), TALOS_RT_OK);
+  EXPECT_FALSE(watched(talos_rt_object_from_managed_word(handle)));
+  EXPECT_FALSE(talos_rt_notify_container_watch(inner, nullptr));
+  EXPECT_TRUE(context->sampledContainerOwners.empty());
+}
+
+// A packed insert reaches only the bytes that contain surviving bits.
+TEST_F(SampledPropertyTest, ChecksInsertedBytes) {
+  type.layout = nullptr;
+  ASSERT_EQ(talos_rt_v1_class_register(context, &type), TALOS_RT_OK);
+  ASSERT_EQ(
+      talos_rt_v1_sampled_property_register(context, 1, sizeof(Word) + 1, 1),
+      TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_object_allocate(lane, &type, &owner), TALOS_RT_OK);
+  advance();
+  auto insert = [&](int64_t low) {
+    ASSERT_EQ(talos_rt_v1_object_bits_insert(owner, sizeof(Word), 128, low, 1,
+                                             0xffff, 16),
+              TALOS_RT_OK);
+  };
+  insert(-8);
+  insert(120);
+  EXPECT_TRUE(context->sampledObjects.empty());
+  insert(-7);
+  EXPECT_EQ(context->sampledObjects.size(), 1u);
+}
 
 // Replacing the first copy can collect before the second copy is reused.
 TEST_F(SampledPropertyTest, SampledQueueProperty) {
