@@ -2,21 +2,17 @@
 // RUN: talos-opt %s -split-input-file --pass-pipeline='builtin.module(simulation.design(talos-sim-build-compute-graph,talos-sim-materialize-compute-fusion{interleave-rearms=true materialize-eval-bodies=false},simulation.func(talos-sim-thread-suspension{active-preemptions-only=true}),talos-sim-build-compute-graph,talos-sim-verify-compute-graph))' -o /dev/null
 
 // 1-bit 2-state scalar exchange whose guard uses an unmodeled external
-// comparison uses the general Active re-arm plan with value recheck
+// comparison: a filter on one wait ends it, and nothing suspends once more
 // (IEEE 1800-2023 4.4.2, 4.7, 9.4.2).
 // CHECK-LABEL: simulation.design @scalar_cmp
-// CHECK-NOT: schedule.exchange_countdown
-// CHECK-NOT: simulation.scheduler.cohort
 // CHECK-LABEL: simulation.func @a(
-// CHECK-NOT: schedule.eval.body
-// CHECK: simulation.suspend.delay %{{.*}} to ^[[RECHECK:bb[0-9]+]] <{resume_region = 2 : i32, {{.*}}}> {schedule.active_preemption_after = [@b], schedule.active_preemption_rearm}
-// CHECK-NEXT: ^[[RECHECK]]:
-// CHECK: arith.cmpi ne
-// CHECK: cf.cond_br %{{.*}}, ^bb1, ^[[REARM:bb[0-9]+]]
-// CHECK-NEXT: ^[[REARM]]:
-// CHECK-NEXT: simulation.suspend.any
+// CHECK-NOT: simulation.suspend.delay
+// CHECK-NOT: simulation.scheduler.cohort
+// CHECK: simulation.suspend.any
+// CHECK: schedule.exchange_countdown
 // CHECK-LABEL: simulation.func @b(
 // CHECK-NOT: simulation.suspend.delay
+// CHECK: simulation.scheduler.cohort
 // CHECK: simulation.suspend.any
 !ref1 = !simulation.ref<i1>
 !ref32 = !simulation.ref<i32>

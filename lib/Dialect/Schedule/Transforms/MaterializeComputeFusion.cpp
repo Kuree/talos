@@ -5874,6 +5874,19 @@ static bool canRecheckWait(sim::SimFuncOp function, Operation *wait) {
   return true;
 }
 
+/// Whether insertExchangeFilter can compare all that `wait` watches.
+static bool canInsertExchangeFilter(sim::SimFuncOp function, Operation *wait) {
+  auto handles = watchedHandles(wait);
+  Block *entry = &function.getBody().front();
+  return handles && entry->getNumArguments() != 0 &&
+         wait->getBlock() != entry &&
+         isa<sim::ContextType>(entry->getArgument(0).getType()) &&
+         llvm::all_of(*handles, watchedPackedScalar) &&
+         llvm::all_of(wait->getOperands(), [&](Value operand) {
+           return canRebuildHandle(entry, operand);
+         });
+}
+
 /// Let `wait` pass over a change that is gone again when its process runs,
 /// once the process has run `repeats` times in a row in one Active iteration
 /// for nothing else. An always_comb whose inputs have their old values can have
@@ -5890,16 +5903,11 @@ static bool insertExchangeFilter(sim::SimDesignOp design,
                                  sim::SimFuncOp function, Operation *wait,
                                  int64_t &nextStorage, bool keepEvaluator) {
   constexpr int64_t period = 32, repeats = 4;
+  if (!canInsertExchangeFilter(function, wait))
+    return false;
   auto handles = watchedHandles(wait);
   Region &region = function.getBody();
   Block *entry = &region.front();
-  if (!handles || entry->getNumArguments() == 0 || wait->getBlock() == entry ||
-      !isa<sim::ContextType>(entry->getArgument(0).getType()) ||
-      !llvm::all_of(*handles, watchedPackedScalar) ||
-      !llvm::all_of(wait->getOperands(), [&](Value operand) {
-        return canRebuildHandle(entry, operand);
-      }))
-    return false;
   // The wait gets a block of its own, to which a passed change returns.
   Block *body = wait->getSuccessor(0), *from = wait->getBlock(),
         *rearm = new Block;
@@ -6082,8 +6090,10 @@ static bool insertExchangeFilter(sim::SimDesignOp design,
   cf::CondBranchOp::create(builder, loc, enough, pass, ValueRange{}, body,
                            arguments);
 
+  // Keep the count. One run of a block can wake several others, so more than
+  // one wake-up can go around, and each has to end here while the values stay
+  // the same.
   builder.setInsertionPointToEnd(pass);
-  store(repeated, zero);
   cf::BranchOp::create(builder, loc, rearm,
                        carry ? ValueRange{one} : ValueRange{});
 
@@ -6432,45 +6442,64 @@ void materializeRearmInterleavings(sim::SimDesignOp design, bool allowBodyCuts,
                  .contains(only->getBlock());
     };
     if (!plan->hasPulseWitness) {
-      // Prune unproved cycles whose feedback edges are ruled out by
-      // impossibleGuard on packed stores (4.7, 9.4.2).
-      bool hasActiveCycle = false;
-      for (unsigned root = 0; root < cohort.size() && !hasActiveCycle; ++root) {
-        SmallVector<std::pair<unsigned, uint8_t>> pending{
-            {root, uint8_t(1u << root)}};
-        while (!pending.empty() && !hasActiveCycle) {
-          auto [last, visited] = pending.pop_back_val();
-          for (unsigned to = root; to < cohort.size(); ++to) {
-            if (to != root && (visited & (1u << to)))
-              continue;
-            if (!sendsEdge(cohort[last], cohort[to], /*requireVector=*/false))
-              continue;
-            if (to == root) {
-              hasActiveCycle = true;
-              break;
+      // Which processes can wake which, as far as the guards of the stores do
+      // not rule the feedback out (4.7, 9.4.2). A set is a mask of positions in
+      // the cohort, which has at most eight.
+      SmallVector<uint8_t, 8> wakes(cohort.size());
+      for (auto [from, set] : llvm::enumerate(wakes))
+        for (unsigned to = 0; to < cohort.size(); ++to)
+          if (to != from &&
+              sendsEdge(cohort[from], cohort[to], /*requireVector=*/false))
+            set |= 1u << to;
+      auto hasCycle = [&] {
+        uint8_t left = (1u << cohort.size()) - 1;
+        for (bool removed = true; removed;) {
+          removed = false;
+          for (unsigned n = 0; n < cohort.size(); ++n)
+            if ((left & (1u << n)) && !(wakes[n] & left)) {
+              left &= ~(1u << n);
+              removed = true;
             }
-            pending.push_back({to, uint8_t(visited | (1u << to))});
-          }
         }
-      }
-      if (!hasActiveCycle)
+        return left != 0;
+      };
+      if (!hasCycle())
         continue;
-      // Preserve the fast-clock-loop exchange filter for two-process purely
-      // packed vector pairs with non-constant stores (4.4.2, 4.7, 9.4.2).
-      if (cohort.size() == 2 && llvm::all_of(cohort, isPurePacked) &&
-          sendsEdge(cohort[0], cohort[1], /*requireVector=*/true) &&
-          sendsEdge(cohort[1], cohort[0], /*requireVector=*/true)) {
-        auto candidates = cohort;
-        llvm::stable_sort(candidates, [](const auto *lhs, const auto *rhs) {
-          return lhs->getWatchedRanges()->size() <
-                 rhs->getWatchedRanges()->size();
+      // Of two processes that exchange packed values, one can wait with a
+      // filter: a change that is gone when it runs does not wake it (4.4.2,
+      // 4.7, 9.4.2). That costs less than a second activation, and it is
+      // enough if each cycle has a process with a filter.
+      SmallVector<unsigned, 8> order =
+          llvm::to_vector<8>(llvm::seq<unsigned>(0, cohort.size()));
+      llvm::stable_sort(order, [&](unsigned lhs, unsigned rhs) {
+        return cohort[lhs]->getWatchedRanges()->size() <
+               cohort[rhs]->getWatchedRanges()->size();
+      });
+      SmallVector<std::pair<const analysis::ActivationRegionAnalysis *,
+                            const analysis::ActivationRegionAnalysis *>>
+          filters;
+      for (unsigned n : order) {
+        auto *first = cohort[n];
+        auto function = sources.lookup(first);
+        if (!hasCycle())
+          break;
+        if (function.getEntryKind() != sim::EntryKind::AlwaysComb ||
+            !canFilter(first) ||
+            !canInsertExchangeFilter(function, first->getSuspension()))
+          continue;
+        auto partner = llvm::find_if(cohort, [&](const auto *second) {
+          return first != second &&
+                 sendsEdge(first, second, /*requireVector=*/false) &&
+                 sendsEdge(second, first, /*requireVector=*/false);
         });
-        bool usedPackedFilter = false;
-        for (unsigned idx = 0; idx < 2; ++idx) {
-          auto *first = candidates[idx];
-          auto *second = candidates[1 - idx];
-          if (!canFilter(first))
-            continue;
+        if (partner == cohort.end())
+          continue;
+        for (uint8_t &set : wakes)
+          set &= ~(1u << n);
+        filters.push_back({first, *partner});
+      }
+      if (!hasCycle()) {
+        for (auto [first, second] : filters) {
           auto a = sources.lookup(first), b = sources.lookup(second);
           Encoding encoding;
           Operation *wait = first->getSuspension();
@@ -6481,14 +6510,10 @@ void materializeRearmInterleavings(sim::SimDesignOp design, bool allowBodyCuts,
           pair.members = {a, b};
           pair.alternatives.push_back(std::move(encoding));
           if (trace)
-            llvm::errs() << "talos Active vector re-arm: "
-                         << a.getSymName() << " after " << b.getSymName()
-                         << '\n';
-          usedPackedFilter = true;
-          break;
+            llvm::errs() << "talos Active vector re-arm: " << a.getSymName()
+                         << " after " << b.getSymName() << '\n';
         }
-        if (usedPackedFilter)
-          continue;
+        continue;
       }
     }
     bool hasOrdered = false;

@@ -1726,15 +1726,22 @@ classifyPulseCycle(ArrayRef<const ActivationRegionAnalysis *> activations,
                       (*stores[j].unknown ^ *stores[i].unknown);
         else {
           PulseGuards unequal;
+          bool modeled = true;
           for (bool first : {false, true}) {
             auto left = guardAnalysis.predicate(stores[i].value, first);
             auto right = guardAnalysis.predicate(stores[j].value, !first);
+            modeled &= left && right;
             auto condition =
                 left && right ? combineGuards(*left, *right) : std::nullopt;
             auto witness =
                 condition ? combineGuards(*guards, *condition) : std::nullopt;
             if (witness && !PulseGuardAnalysis::append(unequal, *witness))
               return PulseCycleKind::None;
+          }
+          // Two values that the guards cannot express may differ.
+          if (!modeled) {
+            unite(unmodeledPulses[owner], {stores[i].range});
+            continue;
           }
           guards = std::move(unequal);
           different.setBit(0);
