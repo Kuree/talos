@@ -53,7 +53,7 @@ VariableRead selectVariableRead(const VariableRead &base,
                                 const VariableRead &read);
 
 /// PossibleWrite is a write whose address is not proved. It excludes no read.
-enum class NameUse : uint8_t { Read, Write, Nonblocking, PossibleWrite };
+enum class NameUse : uint8_t { Read, Write, PossibleWrite };
 struct SourceName {
   mlir::Operation *symbol, *source;
   mlir::StringAttr path;
@@ -62,24 +62,26 @@ struct SourceName {
   sim::WaitReadKind readKind = sim::WaitReadKind::Variable;
   sim::WaitSampleContext sampleContext = sim::WaitSampleContext::Live;
   mlir::Operation *sample = nullptr;
+  /// True for nonblocking assignments and writes inside fork...join_none,
+  /// which take effect after the procedure has suspended (9.2.2.2.1, 10.4.2,
+  /// 13.4.4).
+  bool deferred = false;
   /// Member accesses after the static prefix. Each receiver is read again
   /// when a procedural continuous assignment waits (4.9.2).
   mlir::ArrayAttr members = {};
   /// Edges that extended a property path. Traversing one twice would
   /// require a different path for every depth of recursion.
   llvm::SmallVector<mlir::Operation *, 0> through = {};
-  bool writes() const {
-    return use == NameUse::Write || use == NameUse::Nonblocking;
-  }
+  bool writes() const { return use == NameUse::Write; }
   bool mayWrite() const { return use != NameUse::Read; }
   bool isTrigger() const {
     return !mayWrite() && readKind == sim::WaitReadKind::Trigger;
   }
   bool operator==(const SourceName &other) const {
     return symbol == other.symbol && path == other.path && part == other.part &&
-           use == other.use && readKind == other.readKind &&
-           sampleContext == other.sampleContext && sample == other.sample &&
-           members == other.members;
+           use == other.use && deferred == other.deferred &&
+           readKind == other.readKind && sampleContext == other.sampleContext &&
+           sample == other.sample && members == other.members;
   }
 };
 

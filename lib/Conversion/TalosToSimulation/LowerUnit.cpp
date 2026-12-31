@@ -1024,54 +1024,162 @@ FailureOr<Value> UnitLowering::createAssocArray(sim::AssocArrayType type,
       .getResult();
 }
 
-FailureOr<Value> UnitLowering::lowerAssocKey(Operation *node,
-                                             sim::AssocArrayType array,
-                                             Location location) {
-  Type keyType = array.getKeyType();
-  std::optional<unsigned> keyWidth;
-  if (auto integral = dyn_cast<IntegerType>(keyType))
-    keyWidth = integral.getWidth();
-  else if (auto logic = dyn_cast<sim::LogicType>(keyType))
-    keyWidth = logic.getWidth();
-  // An index with an X or Z bit is invalid even when the cast to the index
-  // type would drop it (7.8.4), so look through implicit casts.
-  Operation *written = node;
-  Operation *inner = stripImplicitConversions(node);
-  if (inner && inner != node) {
-    if (hasLiteralInvalidIndex(inner)) {
-      written = inner;
-    } else if (keyWidth) {
-      FailureOr<Type> source = getNormalizedSemanticType(inner);
-      if (succeeded(source) &&
-          isa_and_nonnull<sim::LogicType>(sim::getPackedScalarType(*source)))
-        written = inner;
+void UnitLowering::emitIgnoredAssocKeyWarning(Location location) {
+  Value context = function.getBody().front().getArgument(0);
+  Value descriptor = arith::ConstantOp::create(
+      builder, location, builder.getI32Type(),
+      builder.getI32IntegerAttr(static_cast<int32_t>(0x80000002u)));
+  Value item = sim::SimBytesConstantOp::create(
+                   builder, location,
+                   "warning: associative array operation ignored because the "
+                   "key contains X or Z bits")
+                   .getResult();
+  auto timeMultiplier = sim::get<sim::metadata::DelayScale>(function);
+  StringAttr scope = getUnitDisplayScope();
+  sim::SimDisplayOp::create(
+      builder, location, context, descriptor, ValueRange{item},
+      /*newline=*/true, sim::Radix::Decimal, builder.getDenseI32ArrayAttr({0}),
+      scope, StringAttr{}, timeMultiplier, IntegerAttr{});
+}
+
+FailureOr<Value> UnitLowering::readAssocWithKey(
+    Value container, sim::AssocArrayType array, EvaluatedIndex key,
+    Type resultType, bool quiet, IntegerAttr site, Location location,
+    bool allocatesDefaultContainers, bool warnOnInvalid, bool lvalueRead) {
+  auto readValidEntry = [&](Value target) -> FailureOr<Value> {
+    if (lvalueRead)
+      return loadAssocEntry(target, key.value, resultType, location);
+    FailureOr<Value> materialized = ensureAssocArray(target, location);
+    if (failed(materialized))
+      return failure();
+    if (!allocatesDefaultContainers || !holdsContainerDefault(resultType)) {
+      auto read = sim::SimAssocReadOp::create(builder, location, resultType,
+                                              *materialized, key.value, quiet);
+      if (site)
+        sim::set<sim::metadata::AssocReadSite>(read, site);
+      return read.getResult();
     }
+    auto read = sim::SimAssocTryReadOp::create(builder, location, resultType,
+                                               builder.getI1Type(),
+                                               *materialized, key.value, quiet);
+    if (site)
+      sim::set<sim::metadata::AssocReadSite>(read, site);
+    Value value = chooseStoredContainers(
+        read.getValue(), [present = read.getPresent()]() { return present; },
+        /*testsContainer=*/false, resultType, {}, location);
+    if (!value)
+      return failure();
+    return value;
+  };
+
+  if (!key.needsExternalAssocValidity())
+    return readValidEntry(container);
+
+  auto makeMissingValue = [&]() -> FailureOr<Value> {
+    if (lvalueRead) {
+      Value missing = createDefaultValue(builder, location, resultType);
+      if (!missing)
+        return failure();
+      return missing;
+    }
+    Value missing = createMissingElement(builder, location, resultType);
+    if (!missing)
+      return failure();
+    if (!allocatesDefaultContainers || !holdsContainerDefault(resultType))
+      return missing;
+    Value absent = arith::ConstantIntOp::create(builder, location, 0, 1);
+    Value chosen = chooseStoredContainers(
+        missing, [absent]() { return absent; }, /*testsContainer=*/false,
+        resultType, {}, location);
+    if (!chosen)
+      return failure();
+    return chosen;
+  };
+
+  auto emitInvalidPath = [&](Block *resume) -> LogicalResult {
+    Type i1 = builder.getI1Type();
+    Value isNull =
+        sim::SimManagedIsNullOp::create(builder, location, i1, container);
+    Block *checkDefault = addBlock();
+    Block *readDefault = addBlock();
+    Block *noDefault = addBlock();
+    cf::CondBranchOp::create(builder, location, isNull, noDefault, ValueRange{},
+                             checkDefault, ValueRange{});
+    setCurrent(checkDefault);
+    Value hasDefault =
+        sim::SimAssocHasDefaultOp::create(builder, location, i1, container);
+    cf::CondBranchOp::create(builder, location, hasDefault, readDefault,
+                             ValueRange{}, noDefault, ValueRange{});
+
+    setCurrent(readDefault);
+    // IEEE 1800-2023 7.8.6, 7.9.11: an invalid key on an associative array
+    // with a user-specified default returns that default without warning.
+    Type keyType = array.getKeyType();
+    Value defaultResult;
+    if (auto width = sim::getPackedWidth(keyType);
+        width && isa<IntegerType, sim::LogicType>(keyType)) {
+      Type invalidKeyType = sim::LogicType::get(function.getContext(), *width);
+      Value invalidKey = createDefaultValue(builder, location, invalidKeyType);
+      defaultResult = sim::SimAssocReadOp::create(
+          builder, location, resultType, container, invalidKey, /*quiet=*/true);
+    } else if (isa<sim::BoxType>(keyType)) {
+      Type unknownBitType = sim::LogicType::get(function.getContext(), 1);
+      Value unknownBit = createDefaultValue(builder, location, unknownBitType);
+      FailureOr<Value> boxed =
+          convert(unknownBit, keyType, false, location, array.getSignedKey());
+      if (failed(boxed))
+        return failure();
+      defaultResult = sim::SimAssocReadOp::create(
+          builder, location, resultType, container, *boxed, /*quiet=*/true);
+    } else if (sim::containsFourStateLeaf(keyType)) {
+      Value invalidKey = createDefaultValue(builder, location, keyType);
+      if (!invalidKey)
+        return failure();
+      defaultResult = sim::SimAssocReadOp::create(
+          builder, location, resultType, container, invalidKey, /*quiet=*/true);
+    } else {
+      Value emptyWithDefault = sim::SimContainerCloneOp::create(
+          builder, location, container.getType(), container);
+      sim::SimContainerDeleteOp::create(builder, location, emptyWithDefault);
+      defaultResult = sim::SimAssocReadOp::create(builder, location, resultType,
+                                                  emptyWithDefault, key.value,
+                                                  /*quiet=*/true);
+    }
+    cf::BranchOp::create(builder, location, resume, ValueRange{defaultResult});
+
+    setCurrent(noDefault);
+    if (!quiet && warnOnInvalid)
+      emitIgnoredAssocKeyWarning(location);
+    FailureOr<Value> missing = makeMissingValue();
+    if (failed(missing))
+      return failure();
+    cf::BranchOp::create(builder, location, resume, ValueRange{*missing});
+    return success();
+  };
+
+  Block *resume = addBlock();
+  resume->addArgument(resultType, location);
+  if (key.isAlwaysInvalid()) {
+    if (failed(emitInvalidPath(resume)))
+      return failure();
+    setCurrent(resume);
+    return Value(resume->getArgument(0));
   }
-  FailureOr<Value> key = lowerSelectIndex(written);
-  if (failed(key))
+
+  Block *validBlock = addBlock();
+  Block *invalidBlock = addBlock();
+  cf::CondBranchOp::create(builder, location, key.valid, validBlock,
+                           ValueRange{}, invalidBlock, ValueRange{});
+  setCurrent(validBlock);
+  FailureOr<Value> entry = readValidEntry(container);
+  if (failed(entry))
     return failure();
-  auto logic = dyn_cast_or_null<sim::LogicType>(
-      sim::getPackedScalarType(key->getType()));
-  if (!keyWidth || !logic)
-    return convert(*key, keyType, isSignedNode(written), location,
-                   array.getSignedKey());
-  FailureOr<Value> scalar = toPackedScalar(*key, location);
-  if (failed(scalar))
+  cf::BranchOp::create(builder, location, resume, ValueRange{*entry});
+  setCurrent(invalidBlock);
+  if (failed(emitInvalidPath(resume)))
     return failure();
-  auto fourState = sim::LogicType::get(function.getContext(), *keyWidth);
-  FailureOr<Value> converted =
-      convert(*scalar, fourState, isSignedNode(written), location,
-              array.getSignedKey());
-  if (failed(converted) || logic.getWidth() <= *keyWidth)
-    return converted;
-  // The truncation to the key width must not drop an X or Z bit.
-  Value invalid = createDefaultValue(builder, location, fourState);
-  if (!invalid)
-    return failure();
-  return arith::SelectOp::create(builder, location,
-                                 splitKnownBits(*scalar, location).second,
-                                 *converted, invalid)
-      .getResult();
+  setCurrent(resume);
+  return Value(resume->getArgument(0));
 }
 
 FailureOr<Value> UnitLowering::ensureAssocArray(Value value,
@@ -1114,6 +1222,23 @@ UnitLowering::traverseAssoc(Value array, Value key, int32_t direction,
   cf::CondBranchOp::create(builder, location, isNull, empty, ValueRange{},
                            present, ValueRange{});
   setCurrent(empty);
+  if (!endpoint && !readsSpeculatively &&
+      (isa<sim::LogicType>(key.getType()) || isa<sim::BoxType>(key.getType()) ||
+       sim::containsFourStateLeaf(key.getType()))) {
+    FailureOr<Value> known = valueHasNoUnknown(key, location);
+    if (failed(known))
+      return failure();
+    if (!matchPattern(*known, m_One())) {
+      Block *warnBlock = addBlock();
+      Value falseValue = arith::ConstantOp::create(
+          builder, location, builder.getI1Type(), builder.getBoolAttr(false));
+      cf::CondBranchOp::create(builder, location, *known, resume,
+                               ValueRange{key, falseValue}, warnBlock,
+                               ValueRange{});
+      setCurrent(warnBlock);
+      emitIgnoredAssocKeyWarning(location);
+    }
+  }
   Value falseValue = arith::ConstantOp::create(
       builder, location, builder.getI1Type(), builder.getBoolAttr(false));
   cf::BranchOp::create(builder, location, resume, ValueRange{key, falseValue});
@@ -3367,11 +3492,12 @@ LogicalResult UnitLowering::recordReferenceRead(Value reference,
   else
     recordReadWindow({window.root, window.offset, window.width});
   // The subroutine may read the elements of a dynamic array it gets, which
-  // change in place (IEEE 1800-2023 9.2.2.2.1). Past a dynamic index, the
-  // longest static prefix is the declaration's (11.5.3).
+  // change in place (IEEE 1800-2023 9.2.2.2.1). A reporting callee watches
+  // the containers it actually reads. Past a dynamic index, the longest static
+  // prefix is the declaration's (11.5.3).
   auto type = dyn_cast<sim::RefType>(reference.getType());
   Value root = window.root;
-  if (!observedDependencies || !type ||
+  if (!observedDependencies || reportingCall || !type ||
       !holdsContainer(type.getElementType()) ||
       !isProcessStorage(root, function, !observesImplicitSensitivity()))
     return success();
@@ -4869,107 +4995,516 @@ std::pair<Value, Value> UnitLowering::splitKnownBits(Value scalar,
   return {bits, known};
 }
 
-FailureOr<Value> UnitLowering::convertIndexToI64(Value bits, bool sourceSigned,
+static bool fillsWidened(Operation *source, Type targetType);
+
+FailureOr<Value> UnitLowering::valueHasNoUnknown(Value value,
                                                  Location location) {
-  auto type = dyn_cast<IntegerType>(bits.getType());
-  if (!type || type.getWidth() <= 64)
-    return convert(bits, builder.getI64Type(), sourceSigned, location);
-  unsigned width = type.getWidth();
-  auto bound = [&](const APInt &value) -> Value {
-    return arith::ConstantOp::create(builder, location, type,
-                                     builder.getIntegerAttr(type, value));
-  };
-  Value maximum = bound(APInt::getSignedMaxValue(64).sext(width));
-  Value above = arith::CmpIOp::create(builder, location,
-                                      sourceSigned ? arith::CmpIPredicate::sgt
-                                                   : arith::CmpIPredicate::ugt,
-                                      bits, maximum);
-  Value saturated =
-      arith::SelectOp::create(builder, location, above, maximum, bits);
-  if (sourceSigned) {
-    Value minimum = bound(APInt::getSignedMinValue(64).sext(width));
-    Value below = arith::CmpIOp::create(
-        builder, location, arith::CmpIPredicate::slt, bits, minimum);
-    saturated =
-        arith::SelectOp::create(builder, location, below, minimum, saturated);
+  Type type = value.getType();
+  Value alwaysKnown = arith::ConstantIntOp::create(builder, location, 1, 1);
+  if (!sim::containsFourStateLeaf(type))
+    return alwaysKnown;
+  if (sim::getPackedScalarType(type)) {
+    FailureOr<Value> scalar = toPackedScalar(value, location);
+    if (failed(scalar))
+      return failure();
+    return splitKnownBits(*scalar, location).second;
   }
-  return arith::TruncIOp::create(builder, location, builder.getI64Type(),
-                                 saturated)
-      .getResult();
+  auto conjoinKnown = [&](Value lhs, Value rhs) -> Value {
+    if (matchPattern(lhs, m_One()))
+      return rhs;
+    if (matchPattern(rhs, m_One()))
+      return lhs;
+    return arith::AndIOp::create(builder, location, lhs, rhs);
+  };
+  if (auto array = dyn_cast<sim::UnpackedArrayType>(type)) {
+    unsigned count = sim::getAggregateNumElements(array);
+    Type elementType = array.getElementType();
+    if (!sim::containsFourStateLeaf(elementType))
+      return alwaysKnown;
+    if (count <= 16) {
+      Value known = alwaysKnown;
+      for (unsigned index = 0; index < count; ++index) {
+        Value element = readMember(value, index, elementType, location);
+        FailureOr<Value> elementKnown = valueHasNoUnknown(element, location);
+        if (failed(elementKnown))
+          return failure();
+        known = conjoinKnown(known, *elementKnown);
+      }
+      return known;
+    }
+    auto i64 = builder.getI64Type();
+    Value zero = arith::ConstantIntOp::create(builder, location, 0, 64);
+    Value one = arith::ConstantIntOp::create(builder, location, 1, 64);
+    Value limit = arith::ConstantIntOp::create(builder, location, count, 64);
+    Value left =
+        arith::ConstantIntOp::create(builder, location, array.getLeft(), 64);
+    bool ascends = array.getLeft() <= array.getRight();
+    Block *header = addBlock();
+    header->addArgument(i64, location);
+    Block *body = addBlock();
+    Block *exit = addBlock();
+    exit->addArgument(builder.getI1Type(), location);
+    cf::BranchOp::create(builder, location, header, ValueRange{zero});
+    setCurrent(header);
+    Value ordinal = header->getArgument(0);
+    Value more = arith::CmpIOp::create(
+        builder, location, arith::CmpIPredicate::ult, ordinal, limit);
+    cf::CondBranchOp::create(builder, location, more, body, ValueRange{}, exit,
+                             ValueRange{alwaysKnown});
+    setCurrent(body);
+    Value sourceIndex =
+        ascends ? arith::AddIOp::create(builder, location, left, ordinal)
+                      .getResult()
+                : arith::SubIOp::create(builder, location, left, ordinal)
+                      .getResult();
+    auto idxType = IntegerType::get(function.getContext(), 65);
+    Value wideIndex =
+        arith::ExtSIOp::create(builder, location, idxType, sourceIndex);
+    Value element = readArrayElement(value, wideIndex, elementType, location);
+    FailureOr<Value> elementKnown = valueHasNoUnknown(element, location);
+    if (failed(elementKnown))
+      return failure();
+    Value next = arith::AddIOp::create(builder, location, ordinal, one);
+    Value falseVal = arith::ConstantIntOp::create(builder, location, 0, 1);
+    cf::CondBranchOp::create(builder, location, *elementKnown, header,
+                             ValueRange{next}, exit, ValueRange{falseVal});
+    setCurrent(exit);
+    return Value(exit->getArgument(0));
+  }
+  if (auto record = dyn_cast<sim::UnpackedStructType>(type)) {
+    Value known = alwaysKnown;
+    unsigned count = sim::getAggregateNumElements(record);
+    for (unsigned index = 0; index < count; ++index) {
+      Type elementType = sim::getAggregateElementType(record, index);
+      if (!sim::containsFourStateLeaf(elementType))
+        continue;
+      Value element = readMember(value, index, elementType, location);
+      FailureOr<Value> elementKnown = valueHasNoUnknown(element, location);
+      if (failed(elementKnown))
+        return failure();
+      known = conjoinKnown(known, *elementKnown);
+    }
+    return known;
+  }
+  if (auto unionType = dyn_cast<sim::UnpackedUnionType>(type)) {
+    unsigned count = sim::getAggregateNumElements(unionType);
+    if (!unionType.getIsTagged()) {
+      Value known = alwaysKnown;
+      for (unsigned index = 0; index < count; ++index) {
+        Type elementType = sim::getAggregateElementType(unionType, index);
+        if (!sim::containsFourStateLeaf(elementType))
+          continue;
+        Value element = sim::SimUnionExtractOp::create(
+            builder, location, elementType, value, index);
+        FailureOr<Value> elementKnown = valueHasNoUnknown(element, location);
+        if (failed(elementKnown))
+          return failure();
+        known = conjoinKnown(known, *elementKnown);
+      }
+      return known;
+    }
+    Block *exit = addBlock();
+    exit->addArgument(builder.getI1Type(), location);
+    for (unsigned index = 0; index < count; ++index) {
+      Type elementType = sim::getAggregateElementType(unionType, index);
+      if (!sim::containsFourStateLeaf(elementType))
+        continue;
+      Value active = sim::SimUnionIsActiveOp::create(
+          builder, location, builder.getI1Type(), value, index);
+      Block *checkBlock = addBlock();
+      Block *nextBlock = addBlock();
+      cf::CondBranchOp::create(builder, location, active, checkBlock,
+                               ValueRange{}, nextBlock, ValueRange{});
+      setCurrent(checkBlock);
+      Value element = sim::SimUnionExtractOp::create(builder, location,
+                                                     elementType, value, index);
+      FailureOr<Value> elementKnown = valueHasNoUnknown(element, location);
+      if (failed(elementKnown))
+        return failure();
+      cf::BranchOp::create(builder, location, exit, ValueRange{*elementKnown});
+      setCurrent(nextBlock);
+    }
+    cf::BranchOp::create(builder, location, exit, ValueRange{alwaysKnown});
+    setCurrent(exit);
+    return Value(exit->getArgument(0));
+  }
+  if (isa<sim::DynamicArrayType, sim::QueueType>(type)) {
+    Type elementType = sim::getContainerElement(type);
+    if (!elementType || !sim::containsFourStateLeaf(elementType))
+      return alwaysKnown;
+    auto i64 = builder.getI64Type();
+    Value zero = arith::ConstantIntOp::create(builder, location, 0, 64);
+    Value one = arith::ConstantIntOp::create(builder, location, 1, 64);
+    Value size = sim::SimContainerSizeOp::create(builder, location, i64, value);
+    Block *header = addBlock();
+    header->addArgument(i64, location);
+    Block *body = addBlock();
+    Block *exit = addBlock();
+    exit->addArgument(builder.getI1Type(), location);
+    cf::BranchOp::create(builder, location, header, ValueRange{zero});
+    setCurrent(header);
+    Value ordinal = header->getArgument(0);
+    Value more = arith::CmpIOp::create(
+        builder, location, arith::CmpIPredicate::ult, ordinal, size);
+    cf::CondBranchOp::create(builder, location, more, body, ValueRange{}, exit,
+                             ValueRange{alwaysKnown});
+    setCurrent(body);
+    Value element = sim::SimContainerReadOp::create(
+        builder, location, elementType, value, ordinal);
+    FailureOr<Value> elementKnown = valueHasNoUnknown(element, location);
+    if (failed(elementKnown))
+      return failure();
+    Value next = arith::AddIOp::create(builder, location, ordinal, one);
+    Value falseVal = arith::ConstantIntOp::create(builder, location, 0, 1);
+    cf::CondBranchOp::create(builder, location, *elementKnown, header,
+                             ValueRange{next}, exit, ValueRange{falseVal});
+    setCurrent(exit);
+    return Value(exit->getArgument(0));
+  }
+  return alwaysKnown;
 }
 
-FailureOr<Value> UnitLowering::toContainerIndex(Value value, bool sourceSigned,
-                                                Location location,
-                                                bool saturate) {
-  FailureOr<Value> scalar = toPackedScalar(value, location);
-  if (failed(scalar))
-    return failure();
-
-  Value index = *scalar;
-  Value known;
-  if (isa<sim::LogicType>(index.getType()))
-    std::tie(index, known) = splitKnownBits(index, location);
-
-  FailureOr<Value> converted =
-      saturate ? convertIndexToI64(index, sourceSigned, location)
-               : convert(index, builder.getI64Type(), sourceSigned, location);
-  if (failed(converted))
-    return failure();
-  if (!known)
-    return *converted;
-
-  Value invalid = arith::ConstantOp::create(
-      builder, location, builder.getI64Type(), builder.getI64IntegerAttr(-1));
-  return arith::SelectOp::create(builder, location, known, *converted, invalid)
-      .getResult();
+LogicalResult UnitLowering::evaluateIndexEffectsOnly(Operation *index) {
+  if (capturedRawIndices.contains(index) || expressionCaptures.contains(index))
+    return success();
+  Operation *written = peelImplicitIndexSource(index);
+  if (capturedRawIndices.contains(written))
+    return success();
+  if (written->hasAttr(observableIndexCallAttrName)) {
+    llvm::SaveAndRestore resetReadWindow(selectionRecordsReadWindow, false);
+    if (failed(lowerExpression(written)))
+      return failure();
+  }
+  return success();
 }
 
-FailureOr<Value> UnitLowering::lowerIntegerArgumentIndex(Operation *actual,
-                                                         Location location) {
-  Operation *written = actual;
-  if (Operation *inner = stripImplicitConversions(actual);
-      inner && inner != actual) {
-    if (hasLiteralInvalidIndex(inner)) {
-      written = inner;
-    } else {
-      FailureOr<Type> source = getNormalizedSemanticType(inner);
-      if (succeeded(source) &&
-          isa_and_nonnull<sim::LogicType>(sim::getPackedScalarType(*source)))
-        written = inner;
+FailureOr<UnitLowering::CapturedRawIndex>
+UnitLowering::captureRawIndex(Operation *node) {
+  if (auto found = capturedRawIndices.find(node);
+      found != capturedRawIndices.end())
+    return found->second;
+  if (Value captured = expressionCaptures.lookup(node))
+    return CapturedRawIndex{captured, node, hasConstantInvalidIndex(node)};
+  Operation *written = peelImplicitIndexSource(node);
+  if (auto found = capturedRawIndices.find(written);
+      found != capturedRawIndices.end())
+    return found->second;
+  bool constantInvalid = hasConstantInvalidIndex(node);
+  auto emitObservableEffects = [&]() -> LogicalResult {
+    if (written->hasAttr(observableIndexCallAttrName)) {
+      llvm::SaveAndRestore resetReadWindow(selectionRecordsReadWindow, false);
+      if (failed(lowerExpression(written)))
+        return failure();
+    }
+    return success();
+  };
+  if (constantInvalid) {
+    if (failed(emitObservableEffects()))
+      return failure();
+    return CapturedRawIndex{Value{}, written, /*constantInvalid=*/true};
+  }
+  FailureOr<Value> raw = failure();
+  Operation *parent = node->getParentOp();
+  if (isa_and_nonnull<semantic::SVRangeSelectExpressionOp>(parent) &&
+      !isQueueSlice(parent) && node->getPrevNode() &&
+      getSelectIndex(parent) != node) {
+    if (auto spelling = getElaboratedConstantSpelling(node)) {
+      if (failed(emitObservableEffects()))
+        return failure();
+      raw = lowerLiteral(node, spelling);
     }
   }
-  FailureOr<Value> value = lowerSelectIndex(written);
-  if (failed(value))
+  if (failed(raw)) {
+    if (written->hasAttr(foldedConstantAttrName) &&
+        (getSelectIndex(parent) == node ||
+         written->hasAttr(observableIndexCallAttrName))) {
+      if (failed(emitObservableEffects()))
+        return failure();
+      raw = lowerLiteral(written);
+    } else {
+      raw = lowerExpression(written);
+    }
+  }
+  if (failed(raw))
     return failure();
-  FailureOr<Value> scalar = toPackedScalar(*value, location);
-  if (failed(scalar))
-    return failure();
-  Type integer = isa<sim::LogicType>((*scalar).getType())
-                     ? Type(sim::LogicType::get(function.getContext(), 32))
-                     : Type(builder.getI32Type());
-  FailureOr<Value> converted =
-      convert(*scalar, integer, isSignedNode(written), location);
-  if (failed(converted))
-    return failure();
-  return toContainerIndex(*converted, /*sourceSigned=*/true, location);
+  return CapturedRawIndex{*raw, written, /*constantInvalid=*/false};
 }
 
-FailureOr<Value> UnitLowering::toArrayIndex(Value value, bool sourceSigned,
-                                            Location location) {
-  FailureOr<Value> scalar = toPackedScalar(value, location);
+FailureOr<UnitLowering::EvaluatedIndex> UnitLowering::normalizeIndexValue(
+    Value raw, bool sourceSigned, bool fillsTarget, bool constantInvalid,
+    IndexKind kind, Location location, Type targetType, bool saturate) {
+  if (constantInvalid) {
+    switch (kind) {
+    case IndexKind::Container:
+    case IndexKind::IntegerArg: {
+      Value zero = arith::ConstantIntOp::create(builder, location, 0, 64);
+      return EvaluatedIndex{zero, Value{}, Value{}, /*constantInvalid=*/true};
+    }
+    case IndexKind::Array: {
+      unsigned width = targetType ? *sim::getPackedWidth(targetType) : 65u;
+      auto intType = IntegerType::get(function.getContext(), width);
+      Value zero = arith::ConstantOp::create(
+          builder, location, intType,
+          builder.getIntegerAttr(intType, APInt(width, 0)));
+      return EvaluatedIndex{zero, Value{}, Value{}, /*constantInvalid=*/true};
+    }
+    case IndexKind::AssocKey: {
+      auto array = cast<sim::AssocArrayType>(targetType);
+      Type keyType = array.getKeyType();
+      std::optional<unsigned> keyWidth;
+      if (auto integral = dyn_cast<IntegerType>(keyType))
+        keyWidth = integral.getWidth();
+      else if (auto logic = dyn_cast<sim::LogicType>(keyType))
+        keyWidth = logic.getWidth();
+      if (keyWidth) {
+        Type fourState = sim::LogicType::get(function.getContext(), *keyWidth);
+        Value invalid = createDefaultValue(builder, location, fourState);
+        if (!invalid)
+          return failure();
+        return EvaluatedIndex{invalid, Value{}, Value{},
+                              /*constantInvalid=*/true};
+      }
+      if (isa<sim::BoxType>(keyType)) {
+        Type unknownBitType = sim::LogicType::get(function.getContext(), 1);
+        Value unknownBit =
+            createDefaultValue(builder, location, unknownBitType);
+        if (!unknownBit)
+          return failure();
+        FailureOr<Value> boxed =
+            convert(unknownBit, keyType, false, location, array.getSignedKey());
+        if (failed(boxed))
+          return failure();
+        return EvaluatedIndex{*boxed, Value{}, unknownBit,
+                              /*constantInvalid=*/true};
+      }
+      Value dummy = createDefaultValue(builder, location, keyType);
+      if (!dummy)
+        return failure();
+      return EvaluatedIndex{dummy, Value{}, Value{}, /*constantInvalid=*/true};
+    }
+    }
+  }
+
+  bool effectiveSigned = sourceSigned || fillsTarget;
+  if (kind == IndexKind::AssocKey) {
+    auto array = cast<sim::AssocArrayType>(targetType);
+    Type keyType = array.getKeyType();
+    std::optional<unsigned> keyWidth;
+    if (auto integral = dyn_cast<IntegerType>(keyType))
+      keyWidth = integral.getWidth();
+    else if (auto logic = dyn_cast<sim::LogicType>(keyType))
+      keyWidth = logic.getWidth();
+    if (keyWidth) {
+      auto logic = dyn_cast_or_null<sim::LogicType>(
+          sim::getPackedScalarType(raw.getType()));
+      if (logic) {
+        FailureOr<Value> scalar = toPackedScalar(raw, location);
+        if (failed(scalar))
+          return failure();
+        auto fourState = sim::LogicType::get(function.getContext(), *keyWidth);
+        FailureOr<Value> converted =
+            convert(*scalar, fourState, effectiveSigned, location,
+                    array.getSignedKey());
+        if (failed(converted))
+          return failure();
+        if (logic.getWidth() <= *keyWidth)
+          return EvaluatedIndex{*converted, Value{}, *scalar, false};
+        // Truncating to the key width must not drop a high X or Z bit (7.8.4).
+        Value known = splitKnownBits(*scalar, location).second;
+        Value invalid = createDefaultValue(builder, location, fourState);
+        if (!invalid)
+          return failure();
+        Value selected = arith::SelectOp::create(builder, location, known,
+                                                 *converted, invalid);
+        return EvaluatedIndex{selected, Value{}, *scalar, false};
+      }
+      FailureOr<Value> converted = convert(raw, keyType, effectiveSigned,
+                                           location, array.getSignedKey());
+      if (failed(converted))
+        return failure();
+      return EvaluatedIndex{*converted, Value{}, raw, false};
+    }
+    if (isa<sim::BoxType>(keyType)) {
+      FailureOr<Value> converted = convert(raw, keyType, effectiveSigned,
+                                           location, array.getSignedKey());
+      if (failed(converted))
+        return failure();
+      return EvaluatedIndex{*converted, Value{}, raw, false};
+    }
+    Value valid;
+    if (sim::containsFourStateLeaf(raw.getType()) &&
+        !sim::containsFourStateLeaf(keyType)) {
+      FailureOr<Value> known = valueHasNoUnknown(raw, location);
+      if (failed(known))
+        return failure();
+      if (!matchPattern(*known, m_One()))
+        valid = *known;
+    }
+    FailureOr<Value> converted =
+        convert(raw, keyType, effectiveSigned, location, array.getSignedKey());
+    if (failed(converted))
+      return failure();
+    return EvaluatedIndex{*converted, valid, raw, false};
+  }
+
+  FailureOr<Value> scalar = toPackedScalar(raw, location);
   if (failed(scalar))
     return failure();
-  std::optional<unsigned> width = sim::getPackedWidth((*scalar).getType());
+
+  if (kind == IndexKind::Array &&
+      (!targetType || isa<sim::LogicType>(targetType))) {
+    std::optional<unsigned> width = sim::getPackedWidth(scalar->getType());
+    if (!width || *width > std::numeric_limits<unsigned>::max() - 1) {
+      emitError(location) << "array index is too wide to normalize";
+      return failure();
+    }
+    unsigned widenedWidth = std::max(*width, 64u) + 1;
+    Type widenedType =
+        targetType ? targetType
+                   : (isa<sim::LogicType>(scalar->getType())
+                          ? Type(sim::LogicType::get(function.getContext(),
+                                                     widenedWidth))
+                          : Type(IntegerType::get(function.getContext(),
+                                                  widenedWidth)));
+    FailureOr<Value> widened =
+        convert(*scalar, widenedType, effectiveSigned, location);
+    if (failed(widened))
+      return failure();
+    return EvaluatedIndex{*widened, Value{}, *scalar, false};
+  }
+
+  bool hasUnknownPlane = isa<sim::LogicType>(scalar->getType());
+  Value bits = *scalar;
+  Value valid;
+  if (hasUnknownPlane)
+    std::tie(bits, valid) = splitKnownBits(*scalar, location);
+
+  if (kind == IndexKind::IntegerArg) {
+    FailureOr<Value> int32 =
+        convert(bits, builder.getI32Type(), effectiveSigned, location);
+    if (failed(int32))
+      return failure();
+    FailureOr<Value> int64 =
+        convert(*int32, builder.getI64Type(), /*sourceSigned=*/true, location);
+    if (failed(int64))
+      return failure();
+    return EvaluatedIndex{*int64, valid, *scalar, false};
+  }
+
+  if (kind == IndexKind::Container) {
+    auto intBitsType = dyn_cast<IntegerType>(bits.getType());
+    if (!saturate || !intBitsType || intBitsType.getWidth() <= 64) {
+      FailureOr<Value> int64 =
+          convert(bits, builder.getI64Type(), effectiveSigned, location);
+      if (failed(int64))
+        return failure();
+      return EvaluatedIndex{*int64, valid, *scalar, false};
+    }
+    unsigned width = intBitsType.getWidth();
+    auto bound = [&](const APInt &value) -> Value {
+      return arith::ConstantOp::create(
+          builder, location, intBitsType,
+          builder.getIntegerAttr(intBitsType, value));
+    };
+    Value maximum = bound(APInt::getSignedMaxValue(64).sext(width));
+    Value above = arith::CmpIOp::create(
+        builder, location,
+        effectiveSigned ? arith::CmpIPredicate::sgt : arith::CmpIPredicate::ugt,
+        bits, maximum);
+    Value saturated =
+        arith::SelectOp::create(builder, location, above, maximum, bits);
+    if (effectiveSigned) {
+      Value minimum = bound(APInt::getSignedMinValue(64).sext(width));
+      Value below = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::slt, bits, minimum);
+      saturated =
+          arith::SelectOp::create(builder, location, below, minimum, saturated);
+    }
+    Value int64 = arith::TruncIOp::create(builder, location,
+                                          builder.getI64Type(), saturated);
+    return EvaluatedIndex{int64, valid, *scalar, false};
+  }
+
+  std::optional<unsigned> width = sim::getPackedWidth(bits.getType());
   if (!width || *width > std::numeric_limits<unsigned>::max() - 1) {
     emitError(location) << "array index is too wide to normalize";
     return failure();
   }
-  unsigned widenedWidth = std::max(*width, 64u) + 1;
-  Type widenedType =
-      isa<sim::LogicType>((*scalar).getType())
-          ? Type(sim::LogicType::get(function.getContext(), widenedWidth))
-          : Type(IntegerType::get(function.getContext(), widenedWidth));
-  return convert(*scalar, widenedType, sourceSigned, location);
+  FailureOr<Value> widened =
+      convert(bits, targetType, effectiveSigned, location);
+  if (failed(widened))
+    return failure();
+  return EvaluatedIndex{*widened, valid, *scalar, false};
+}
+
+FailureOr<UnitLowering::EvaluatedIndex>
+UnitLowering::evaluateIndex(Operation *node, IndexKind kind, Location location,
+                            Type targetType, bool saturate) {
+  FailureOr<CapturedRawIndex> raw = captureRawIndex(node);
+  if (failed(raw))
+    return failure();
+  bool fillsTarget = false;
+  if (!raw->constantInvalid) {
+    if (kind == IndexKind::IntegerArg)
+      fillsTarget = fillsWidened(raw->written, builder.getI32Type());
+    else if (kind == IndexKind::AssocKey)
+      fillsTarget = fillsWidened(
+          raw->written, cast<sim::AssocArrayType>(targetType).getKeyType());
+  }
+  return normalizeIndexValue(raw->value, isSignedNode(raw->written),
+                             fillsTarget, raw->constantInvalid, kind, location,
+                             targetType, saturate);
+}
+
+FailureOr<Value> UnitLowering::evaluateIndexOrSentinel(Operation *node,
+                                                       IndexKind kind,
+                                                       Location location,
+                                                       int64_t sentinel,
+                                                       bool saturate) {
+  FailureOr<EvaluatedIndex> evaluated =
+      evaluateIndex(node, kind, location, {}, saturate);
+  if (failed(evaluated))
+    return failure();
+  if (evaluated->isAlwaysValid())
+    return evaluated->value;
+  Value invalid = arith::ConstantIntOp::create(builder, location, sentinel, 64);
+  if (evaluated->isAlwaysInvalid())
+    return invalid;
+  return arith::SelectOp::create(builder, location, evaluated->valid,
+                                 evaluated->value, invalid)
+      .getResult();
+}
+
+Value UnitLowering::outOfRangeArraySentinel(IntegerType type,
+                                            Location location) {
+  unsigned width = type.getWidth();
+  APInt sentinel =
+      width > 64
+          ? APInt(width,
+                  static_cast<uint64_t>(std::numeric_limits<int64_t>::min()),
+                  /*isSigned=*/true) -
+                1
+          : APInt::getSignedMinValue(width);
+  return arith::ConstantOp::create(builder, location, type,
+                                   builder.getIntegerAttr(type, sentinel));
+}
+
+FailureOr<Value> UnitLowering::evaluateArrayIndex(Operation *node,
+                                                  Location location,
+                                                  Type targetType) {
+  FailureOr<EvaluatedIndex> evaluated =
+      evaluateIndex(node, IndexKind::Array, location, targetType);
+  if (failed(evaluated))
+    return failure();
+  if (evaluated->isAlwaysValid())
+    return evaluated->value;
+  Value sentinel = outOfRangeArraySentinel(
+      cast<IntegerType>(evaluated->value.getType()), location);
+  if (evaluated->isAlwaysInvalid())
+    return sentinel;
+  return arith::SelectOp::create(builder, location, evaluated->valid,
+                                 evaluated->value, sentinel)
+      .getResult();
 }
 
 FailureOr<Value> UnitLowering::formatTaggedUnionPattern(Value value,
@@ -8769,7 +9304,11 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
                                                 box.getElementType(), value,
                                                 zero);
       }
-      expressionCaptures[index] = value;
+      Operation *written = peelImplicitIndexSource(index);
+      capturedRawIndices[index] = {value, written,
+                                   hasConstantInvalidIndex(index)};
+      if (written == index)
+        expressionCaptures[index] = value;
     }
     // IEEE 1800-2023 9.4.2: an event expression or wait condition depends on
     // the managed values it reads now. Record them as the waiting process

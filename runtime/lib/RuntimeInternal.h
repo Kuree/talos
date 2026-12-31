@@ -987,6 +987,9 @@ struct ScheduledProcess {
   uint64_t token = 0;
   uint64_t readyBatchTicket = 0;
   uint64_t parent = 0;
+  // Outermost user procedure that spawned this child or deferred action, or 0
+  // if this process is itself a top-level procedure (9.2.2.2.1).
+  uint64_t originProcess = 0;
   uint64_t programOwner = 0;
   uint64_t initializationRandomScope = 0;
   uint64_t observedEpoch = 0;
@@ -1735,6 +1738,7 @@ struct PublicationBatch {
   uint32_t staticID = 0; // zero while the window is empty
   uint64_t logicalProcessToken = 0;
   uint64_t logicalProcessParent = 0;
+  uint64_t originProcess = 0;
   const talos_rt_context *aotContext = nullptr;
   uint64_t rootWidth = 0;
   uint64_t windowLow = 0;
@@ -1761,6 +1765,9 @@ struct ScheduledNBA {
   std::shared_ptr<const SAIFCause> saifCause;
   uint64_t saifInputTime = 0;
   UpdateNumber sequence;
+  // The top-level logical process whose statement or deferred action scheduled
+  // this update, for TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES (9.2.2.2.1).
+  uint64_t process = 0;
   uint64_t dueTime = 0;
   uint64_t clockingOutput = UINT64_MAX;
   uint32_t execRegion = TALOS_RT_REGION_NBA;
@@ -1950,6 +1957,7 @@ struct ScheduledDesignNBA {
   std::shared_ptr<const SAIFCause> saifCause;
   uint64_t saifInputTime = 0;
   UpdateNumber sequence;
+  uint64_t process = 0;
   uint64_t dueTime = 0;
   uint32_t execRegion = TALOS_RT_REGION_NBA;
   uint32_t handleKind = 0;
@@ -2024,6 +2032,7 @@ struct ScheduledDesignTask {
   ProcessSlotRuns slotRuns;
   uint64_t id = 0;
   uint64_t parent = 0;
+  uint64_t originProcess = 0;
   uint64_t programOwner = 0;
   uint64_t initializationRandomScope = 0;
   uint32_t function = 0;
@@ -4278,8 +4287,8 @@ struct talos_rt_context {
     const ResumingProcess *outer;
   };
   const ResumingProcess *resumingProcess = nullptr;
-  // While a managed nonblocking update commits, the logical process that made
-  // it (TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES).
+  // While a nonblocking update commits, the top-level logical process that
+  // scheduled it (TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES, 9.2.2.2.1).
   uint64_t updatingLogicalProcessToken = 0;
   uint64_t activeProgramOwner = 0;
   bool controlEscapePending = false;
@@ -4310,6 +4319,9 @@ struct talos_rt_context {
   // Preserve their logical parent so ancestor-directed process control can
   // still identify that the active activation belongs to the target tree.
   uint64_t activeLogicalProcessParent = 0;
+  // Outermost user procedure that spawned the active child or deferred action,
+  // or 0 when the active process is itself a top-level procedure.
+  uint64_t activeOriginProcess = 0;
   // Process tokens are never reused. Remember live logical processes known to
   // have owned a child so the overwhelmingly common childless termination can
   // skip a full native/design task scan. Natural termination erases the mark;
@@ -5751,6 +5763,24 @@ inline bool talos_rt_forks_unlocked(const talos_rt_context *context) {
   return indexed != context->scheduledProcessIndices.end() &&
          indexed->second < context->scheduledProcesses.size() &&
          !context->scheduledProcesses[indexed->second].rootProcess;
+}
+
+// Top-level logical process that originated the active execution, or 0 when no
+// user procedure is active.
+inline uint64_t
+talos_rt_active_origin_process_unlocked(const talos_rt_context *context) {
+  return context->activeOriginProcess != 0 ? context->activeOriginProcess
+                                           : context->activeLogicalProcessToken;
+}
+
+// Whether an update being published belongs to `logicalToken` (either directly,
+// via a forked/deferred child, or via a committing NBA it scheduled).
+inline bool
+talos_rt_is_own_suppressed_update_unlocked(const talos_rt_context *context,
+                                           uint64_t logicalToken) {
+  return logicalToken != 0 &&
+         (context->updatingLogicalProcessToken == logicalToken ||
+          talos_rt_active_origin_process_unlocked(context) == logicalToken);
 }
 
 // Whether the logical process waits at an Active handoff.

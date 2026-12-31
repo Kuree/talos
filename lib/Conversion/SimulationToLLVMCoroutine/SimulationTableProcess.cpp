@@ -109,6 +109,8 @@ analyzeTableProcess(sim::SimFuncOp function,
     if (schedule::has<schedule::metadata::topLevelWildcardWait>(op) ||
         schedule::has<schedule::metadata::proceduralEventWait>(op))
       wait.flags = TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF;
+    if (schedule::has<schedule::metadata::ownUpdatesIgnoredWait>(op))
+      wait.flags |= TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES;
     if (schedule::has<schedule::Field::ConditionWait>(op))
       wait.flags |= TALOS_RT_WAIT_CONDITION;
     for (auto [value, edge] : llvm::zip_equal(watched, edges)) {

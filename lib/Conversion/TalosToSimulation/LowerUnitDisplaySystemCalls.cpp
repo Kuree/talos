@@ -932,8 +932,10 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
 
     SmallVector<Operation *> capturedOperands;
     llvm::scope_exit releaseOperands([&] {
-      for (Operation *operand : capturedOperands)
+      for (Operation *operand : capturedOperands) {
+        capturedRawIndices.erase(operand);
         expressionCaptures.erase(operand);
+      }
     });
     const bool captured = expressionCaptures.contains(child);
     // %v uses the selection twice, for the value and for the net.

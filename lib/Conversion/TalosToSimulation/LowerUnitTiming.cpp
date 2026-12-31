@@ -778,19 +778,29 @@ LogicalResult UnitLowering::ClockingIndices::capture(Operation *expression) {
       unit.observedDependencies, nullptr);
   auto reads = getObserverReads(expression);
   for (Operation *index : reads.indices) {
-    FailureOr<Value> value = unit.lowerSelectIndex(index);
-    if (failed(value))
+    FailureOr<UnitLowering::CapturedRawIndex> raw = unit.captureRawIndex(index);
+    if (failed(raw))
       return failure();
-    Value capture = *value;
+    Value capture = raw->value;
+    if (!capture) {
+      FailureOr<Type> writtenType = getNormalizedSemanticType(raw->written);
+      if (failed(writtenType))
+        return failure();
+      capture = createDefaultValue(unit.builder, getSemanticLocation(index),
+                                   *writtenType);
+      if (!capture)
+        return failure();
+    }
+    Value overrideValue = capture;
     if (expression->getParentOfType<semantic::SVCovergroupTypeOp>()) {
-      auto box = unit.boxValue(capture, getSemanticLocation(index));
+      auto box = unit.boxValue(overrideValue, getSemanticLocation(index));
       if (failed(box))
         return failure();
-      capture = *box;
+      overrideValue = *box;
     }
     unit.observerCaptureOverrides[getClockingIndexPath(captured.size())] =
-        capture;
-    bool inserted = unit.expressionCaptures.try_emplace(index, *value).second;
+        overrideValue;
+    bool inserted = unit.capturedRawIndices.try_emplace(index, *raw).second;
     captured.push_back(inserted ? index : nullptr);
   }
   return success();
@@ -799,8 +809,10 @@ LogicalResult UnitLowering::ClockingIndices::capture(Operation *expression) {
 UnitLowering::ClockingIndices::~ClockingIndices() {
   for (auto [ordinal, index] : llvm::enumerate(captured)) {
     unit.observerCaptureOverrides.erase(getClockingIndexPath(ordinal));
-    if (index)
+    if (index) {
+      unit.capturedRawIndices.erase(index);
       unit.expressionCaptures.erase(index);
+    }
   }
 }
 
@@ -2888,31 +2900,32 @@ LogicalResult UnitLowering::bindMemberReads(ArrayAttr paths,
         }
         if (!source)
           return emitError(loc) << "cannot resolve the handle index";
-        auto value = lowerExpression(source);
-        if (failed(value))
-          return failure();
         Type type = receiver.getType();
         if (auto map = dyn_cast<sim::AssocArrayType>(type)) {
-          auto key =
-              convert(*value, map.getKeyType(), isSignedNode(source), loc);
+          auto key = evaluateIndex(source, IndexKind::AssocKey, loc, map);
           if (failed(key))
             return failure();
-          ref = sim::SimAssocReadOp::create(builder, loc, map.getElementType(),
-                                            receiver, *key, true);
-        } else {
-          auto offset =
-              isa<sim::UnpackedArrayType>(type)
-                  ? toArrayIndex(*value, isSignedNode(source), loc)
-                  : toContainerIndex(*value, isSignedNode(source), loc);
+          auto entry = readAssocWithKey(
+              receiver, map, *key, map.getElementType(), /*quiet=*/true, {},
+              loc, /*allocatesDefaultContainers=*/false,
+              /*warnOnInvalid=*/false);
+          if (failed(entry))
+            return failure();
+          ref = *entry;
+        } else if (auto array = dyn_cast<sim::UnpackedArrayType>(type)) {
+          auto offset = evaluateArrayIndex(source, loc);
           if (failed(offset))
             return failure();
-          if (auto array = dyn_cast<sim::UnpackedArrayType>(type))
-            ref = sim::SimArrayDynExtractOp::create(
-                builder, loc, array.getElementType(), receiver, *offset);
-          else if (Type element = sim::getContainerElement(type))
-            ref = readContainerElement(receiver, *offset, element, loc);
-          else
-            return emitError(loc) << "cannot index this receiver";
+          ref = sim::SimArrayDynExtractOp::create(
+              builder, loc, array.getElementType(), receiver, *offset);
+        } else if (Type element = sim::getContainerElement(type)) {
+          auto offset =
+              evaluateIndexOrSentinel(source, IndexKind::Container, loc);
+          if (failed(offset))
+            return failure();
+          ref = readContainerElement(receiver, *offset, element, loc);
+        } else {
+          return emitError(loc) << "cannot index this receiver";
         }
         continue;
       }
@@ -3030,6 +3043,11 @@ LogicalResult UnitLowering::emitInferredWait(Operation *control,
                                              bool callsSubroutine) {
   bool procedural = isa<semantic::SVAssignmentExpressionOp>(control);
   bool star = !procedural && control != function.getOperation();
+  auto clearOwnUpdates = llvm::scope_exit([&] {
+    if (!star && !procedural)
+      ::talos::schedule::remove<schedule::metadata::ownUpdatesIgnoredWait>(
+          function);
+  });
   Location location = star ? getSemanticLocation(control) : function.getLoc();
   auto names = sim::get<sim::metadata::InferredWait>(control);
   if (!star && !names)
@@ -3375,7 +3393,10 @@ LogicalResult UnitLowering::emitInferredWait(Operation *control,
       Operation *suspend = current->getTerminator();
       if (reports || !events.empty())
         sim::mark<sim::metadata::ReportsManagedReads>(suspend);
-      if (!star && !procedural && managed)
+      if (!star && !procedural &&
+          (managed ||
+           ::talos::schedule::has<schedule::metadata::ownUpdatesIgnoredWait>(
+               function)))
         ::talos::schedule::set<schedule::metadata::ownUpdatesIgnoredWait>(
             suspend, builder.getUnitAttr());
       if (star || callsSubroutine ||

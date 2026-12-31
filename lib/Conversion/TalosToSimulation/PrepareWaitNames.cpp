@@ -106,7 +106,7 @@ struct WaitNames {
   // summaries. Only the latter follows receivers and keeps written inputs.
   bool procedural = false;
   Plan *plan = nullptr;
-  bool silent = false, nba = false, widen = false;
+  bool silent = false, deferred = false, widen = false;
   sim::WaitSampleContext sampleContext = sim::WaitSampleContext::Live;
   Operation *sample = nullptr;
 
@@ -173,8 +173,8 @@ static bool knownExpression(Operation *op) {
            SVStructuredAssignmentPatternExpressionOp,
            SVReplicatedAssignmentPatternExpressionOp, SVIntegerLiteralOp,
            SVUnbasedUnsizedIntegerLiteralOp, SVNullLiteralOp, SVStringLiteralOp,
-           SVRealLiteralOp, SVTimeLiteralOp, SVEmptyArgumentExpressionOp,
-           SVLValueReferenceExpressionOp>(op))
+           SVRealLiteralOp, SVTimeLiteralOp, SVUnboundedLiteralOp,
+           SVEmptyArgumentExpressionOp, SVLValueReferenceExpressionOp>(op))
     return false;
   Type type = typeOf(op);
   if (!type)
@@ -182,7 +182,7 @@ static bool knownExpression(Operation *op) {
   AttrTypeWalker walker;
   walker.addWalk([](Type t) {
     if (isa<IntegralType, TimeType, RealType, RealtimeType, ShortRealType,
-            StringType, NullType, VoidType, ClassHandleType,
+            StringType, NullType, VoidType, UnboundedType, ClassHandleType,
             VirtualInterfaceType, EventType, IntegerType>(t))
       return WalkResult::skip();
     if (isa<EnumType, RangedPackedArrayType, RangedUnpackedArrayType,
@@ -467,9 +467,8 @@ void WaitNames::record(SourceName value, Role role, bool fixed) {
   }
   if (!procedural && !plan->star &&
       (role == Role::Target || role == Role::Update)) {
-    value.use = !fixed ? NameUse::PossibleWrite
-                : nba  ? NameUse::Nonblocking
-                       : NameUse::Write;
+    value.use = !fixed ? NameUse::PossibleWrite : NameUse::Write;
+    value.deferred = deferred;
     value.readKind = sim::WaitReadKind::Variable;
     value.sampleContext = sim::WaitSampleContext::Live;
     value.sample = nullptr;
@@ -518,9 +517,14 @@ void WaitNames::select(Operation *op, Role role) {
       }
       break;
     }
-    // Simple bounds and indexed widths are elaboration constants (11.5.1).
+    // Simple bounds and indexed widths are elaboration constants (11.5.1),
+    // except queue slice bounds which are run-time expressions (7.10.1).
     if (Operation *index = getSelectIndex(base))
       bounds.push_back(index);
+    else if (isQueueSlice(base) && children.size() == 3) {
+      bounds.push_back(children[2]);
+      bounds.push_back(children[1]);
+    }
     base = children.front();
   }
   if (!procedural && sim::has<sim::metadata::VirtualInterfaceStorage>(base))
@@ -814,7 +818,7 @@ void WaitNames::call(SVCallExpressionOp op) {
     if (!plan->star) {
       if (out)
         role = dir == Direction::InOut ? Role::Update : Role::Target;
-      else if (!procedural && mapped && ref && !instance)
+      else if (mapped && ref && (procedural || !instance))
         role = Role::Address;
       else if (arg == getMutatedReceiver(op))
         role = Role::Update;
@@ -894,14 +898,21 @@ void WaitNames::visit(Operation *op, Role role) {
   // The selected instance is behind the handle that the source names.
   if (!procedural && sim::has<sim::metadata::VirtualInterfaceStorage>(op))
     return omit(op);
-  if (procedural) {
+  if (auto block = dyn_cast<SVBlockStatementOp>(op);
+      block && block.getBlockKind() == SVStatementBlockKind::JoinNone) {
     // A process started by a function has its own inputs (4.9.2).
-    if (isa<SVProceduralAssignStatementOp, SVProceduralDeassignStatementOp>(op))
+    if (procedural)
       return;
-    if (auto block = dyn_cast<SVBlockStatementOp>(op);
-        block && block.getBlockKind() == SVStatementBlockKind::JoinNone)
-      return;
+    // Statements inside fork...join_none run after the enclosing procedure has
+    // suspended (9.3.2, 13.4.4), so their writes are deferred like NBAs.
+    llvm::SaveAndRestore deferredScope(deferred, true);
+    for (Operation *child : getChildren(op))
+      visit(child);
+    return;
   }
+  if (procedural &&
+      isa<SVProceduralAssignStatementOp, SVProceduralDeassignStatementOp>(op))
+    return;
   bool unknown =
       op->hasTrait<OpTrait::SemanticExpressionNode>() && !knownExpression(op);
   if (unknown)
@@ -969,8 +980,9 @@ void WaitNames::visit(Operation *op, Role role) {
       return visit(target, Role::Target);
     }
     {
-      llvm::SaveAndRestore deferred(nba, assign.getAssignmentKind() ==
-                                             SVAssignmentKind::Nonblocking);
+      llvm::SaveAndRestore deferredScope(
+          deferred, deferred || assign.getAssignmentKind() ==
+                                    SVAssignmentKind::Nonblocking);
       visit(target, assign.getOperatorKind() && (procedural || !statement)
                         ? Role::Update
                         : Role::Target);
@@ -991,8 +1003,16 @@ void WaitNames::visit(Operation *op, Role role) {
     unsigned i = 0;
     for (int64_t with : stream.getStreamWithFlags()) {
       visit(children[i++], role);
-      if (with)
-        visit(children[i++]);
+      if (with) {
+        // Streaming with-range bounds and widths are run-time expressions
+        // (11.4.14.4).
+        Operation *range = children[i++];
+        if (isa<SVElementSelectExpressionOp, SVRangeSelectExpressionOp>(range))
+          for (Operation *bound : llvm::drop_begin(getChildren(range)))
+            visit(bound);
+        else
+          visit(range);
+      }
     }
     return;
   }
@@ -1140,6 +1160,7 @@ ArrayAttr WaitNames::finish(Plan &control, PreparedCaptures &captures) {
     StringAttr path;
     VariableRead part;
     bool writes = false;
+    bool deferred = false;
     sim::WaitUse use = sim::WaitUse::Value;
     Operation *site = nullptr;
   };
@@ -1147,7 +1168,7 @@ ArrayAttr WaitNames::finish(Plan &control, PreparedCaptures &captures) {
   auto addEntry = [&](const SourceName &name, sim::WaitUse use) {
     const auto &spec = sim::waitUseSpec(use);
     entries.push_back({name.symbol, name.source, name.path, name.part,
-                       /*writes=*/false, use,
+                       /*writes=*/false, /*deferred=*/false, use,
                        spec.requiresSite ? name.sample : nullptr});
   };
   for (auto &name : control.names) {
@@ -1157,7 +1178,8 @@ ArrayAttr WaitNames::finish(Plan &control, PreparedCaptures &captures) {
       continue;
     if (name.writes()) {
       entries.push_back({name.symbol, name.source, name.path, name.part,
-                         /*writes=*/true, sim::WaitUse::Value, nullptr});
+                         /*writes=*/true, name.deferred, sim::WaitUse::Value,
+                         nullptr});
       continue;
     }
     if (control.locals.contains(name.symbol))
@@ -1257,6 +1279,7 @@ ArrayAttr WaitNames::finish(Plan &control, PreparedCaptures &captures) {
   // sorted range lists for O(log K) queries.
   struct LargeBucketIndex {
     analysis::Ranges rootWrites;
+    analysis::Ranges deferredRootWrites;
     analysis::Ranges triggerReads;
     llvm::DenseMap<std::pair<uint8_t, const void *>, analysis::Ranges> rawReads;
     SmallVector<size_t, 0> special;
@@ -1293,9 +1316,11 @@ ArrayAttr WaitNames::finish(Plan &control, PreparedCaptures &captures) {
       if (low >= end)
         continue;
       analysis::Range r{0, low, end - low};
-      if (other.writes)
+      if (other.writes) {
         idx.rootWrites.push_back(r);
-      else {
+        if (other.deferred)
+          idx.deferredRootWrites.push_back(r);
+      } else {
         if (!interval.toBits)
           idx.rawReads[{static_cast<uint8_t>(other.use), other.site}].push_back(
               r);
@@ -1304,6 +1329,7 @@ ArrayAttr WaitNames::finish(Plan &control, PreparedCaptures &captures) {
       }
     }
     analysis::normalize(idx.rootWrites);
+    analysis::normalize(idx.deferredRootWrites);
     analysis::normalize(idx.triggerReads);
     for (auto &rawEntry : idx.rawReads)
       analysis::normalize(rawEntry.second);
@@ -1331,6 +1357,7 @@ ArrayAttr WaitNames::finish(Plan &control, PreparedCaptures &captures) {
       width = readInfo.span;
     analysis::Ranges omitted;
     bool selfWritten = false;
+    bool selfWrittenDeferred = false;
     auto compareOther = [&](size_t otherIdx) {
       if (otherIdx == readIdx)
         return;
@@ -1367,8 +1394,10 @@ ArrayAttr WaitNames::finish(Plan &control, PreparedCaptures &captures) {
              (level == lhs.keys.size()
                   ? z + rhs.parts[0].offset >= a + last.offset &&
                         z + rhs.parts[0].offset - (a + last.offset) < width
-                  : a + lhs.parts[0].offset == z + rhs.parts[0].offset)))
+                  : a + lhs.parts[0].offset == z + rhs.parts[0].offset))) {
           selfWritten = true;
+          selfWrittenDeferred |= other.deferred;
+        }
         return;
       }
       if (!other.writes && level == lhs.keys.size() && common &&
@@ -1393,8 +1422,10 @@ ArrayAttr WaitNames::finish(Plan &control, PreparedCaptures &captures) {
         uint64_t relEnd = end - a;
         if (relLow <= last.offset && relEnd >= readEnd)
           omitted.push_back({0, 0, UINT64_MAX});
-        else if (other.writes && relLow < readEnd && relEnd > last.offset)
+        else if (other.writes && relLow < readEnd && relEnd > last.offset) {
           selfWritten = true;
+          selfWrittenDeferred |= other.deferred;
+        }
       } else
         omitted.push_back({0, low - a, end - low});
     };
@@ -1414,7 +1445,8 @@ ArrayAttr WaitNames::finish(Plan &control, PreparedCaptures &captures) {
             compareOther(otherIdx);
       }
       uint64_t a = storage ? storage->viewOffset : 0;
-      auto queryRanges = [&](const analysis::Ranges &ranges, bool isWrite) {
+      auto queryRanges = [&](const analysis::Ranges &ranges, bool isWrite,
+                             bool deferredWrite = false) {
         if (ranges.empty())
           return;
         if (!read.part.keys.empty()) {
@@ -1443,16 +1475,22 @@ ArrayAttr WaitNames::finish(Plan &control, PreparedCaptures &captures) {
           if (width == UINT64_MAX) {
             uint64_t relLow = low - a;
             uint64_t relEnd = end - a;
-            if (relLow <= last.offset && relEnd >= UINT64_MAX)
-              omitted.push_back({0, 0, UINT64_MAX});
-            else if (isWrite && relLow < UINT64_MAX && relEnd > last.offset)
+            if (relLow <= last.offset && relEnd >= UINT64_MAX) {
+              if (!deferredWrite)
+                omitted.push_back({0, 0, UINT64_MAX});
+            } else if (isWrite && relLow < UINT64_MAX && relEnd > last.offset) {
               selfWritten = true;
-          } else {
+              selfWrittenDeferred |= deferredWrite;
+            }
+          } else if (!deferredWrite) {
             omitted.push_back({0, low - a, end - low});
           }
         }
       };
       queryRanges(idx.rootWrites, /*isWrite=*/true);
+      if (!idx.deferredRootWrites.empty() && width == UINT64_MAX)
+        queryRanges(idx.deferredRootWrites, /*isWrite=*/true,
+                    /*deferredWrite=*/true);
       if (last.toBits || !read.part.keys.empty()) {
         auto rawIt =
             idx.rawReads.find({static_cast<uint8_t>(read.use), read.site});
@@ -1465,8 +1503,11 @@ ArrayAttr WaitNames::finish(Plan &control, PreparedCaptures &captures) {
     analysis::normalize(omitted);
     analysis::Ranges whole{{0, last.offset, width}};
     analysis::Ranges remaining = analysis::subtract(whole, omitted);
-    if (selfWritten && !remaining.empty() && control.owner)
+    if (selfWritten && !remaining.empty() && control.owner) {
       captures.passesWritableReference.insert(control.owner);
+      if (selfWrittenDeferred)
+        captures.ignoresOwnUpdates.insert(control.owner);
+    }
     const auto &spec = sim::waitUseSpec(read.use);
     auto site = spec.requiresSite && read.site
                     ? read.site->getAttrOfType<IntegerAttr>("node_id")
@@ -1522,15 +1563,26 @@ ArrayAttr WaitNames::finish(Plan &control, PreparedCaptures &captures) {
     return std::max(a + x.offset, z + y.offset) <
            std::min(end(a, x), end(z, y));
   };
-  if (!control.star &&
-      llvm::any_of(control.names, [&](const SourceName &write) {
-        return write.use == NameUse::PossibleWrite &&
-               !control.locals.contains(write.symbol) &&
-               llvm::any_of(result, [&](Attribute attr) {
-                 return overlapsWatch(write, cast<sim::WaitNameAttr>(attr));
-               });
-      }))
-    captures.passesWritableReference.insert(control.owner);
+  if (!control.star && !procedural && control.owner) {
+    bool overlapsBlocking = false, overlapsDeferred = false;
+    for (const SourceName &write : control.names) {
+      if (write.use != NameUse::PossibleWrite ||
+          control.locals.contains(write.symbol))
+        continue;
+      if (llvm::any_of(result, [&](Attribute attr) {
+            return overlapsWatch(write, cast<sim::WaitNameAttr>(attr));
+          })) {
+        if (write.deferred)
+          overlapsDeferred = true;
+        else
+          overlapsBlocking = true;
+      }
+    }
+    if (overlapsBlocking || overlapsDeferred)
+      captures.passesWritableReference.insert(control.owner);
+    if (overlapsDeferred)
+      captures.ignoresOwnUpdates.insert(control.owner);
+  }
   return b.getArrayAttr(result);
 }
 
@@ -1600,30 +1652,6 @@ prepareWaitNames(sim::SimDesignOp design, const PreparedUnits &units,
     if (!plan.owner)
       continue;
     auto names = analysis.finish(plan, captures);
-    // A possible write cannot exclude the input. Suppress the process's
-    // own stores when an override that writes it does run (9.2.2.2.1).
-    if (!plan.calls.empty()) {
-      llvm::SetVector<NameSummary *> reachable;
-      llvm::DenseSet<StringAttr> watchedRoots;
-      bool builtWatched = false;
-      reachable.insert(&plan);
-      for (unsigned i = 0; i < reachable.size(); ++i)
-        for (auto &dispatch : reachable[i]->calls)
-          for (auto &call : dispatch) {
-            reachable.insert(call.callee);
-            if (dispatch.size() > 1) {
-              if (!builtWatched) {
-                builtWatched = true;
-                for (auto read : names.getAsRange<sim::WaitNameAttr>())
-                  watchedRoots.insert(read.getRoot());
-              }
-              if (llvm::any_of(call.callee->names, [&](auto &write) {
-                    return write.writes() && watchedRoots.contains(write.path);
-                  }))
-                captures.passesWritableReference.insert(plan.owner);
-            }
-          }
-    }
     sim::set<sim::metadata::InferredWait>(plan.source, names);
     Attribute range = plan.source->getAttr("original_source_range");
     auto &warning = warnings[{range ? range : getSemanticLocation(plan.source),
@@ -1705,6 +1733,9 @@ ArrayAttr analyzeIsolatedWait(sim::SimFuncOp function) {
   ArrayAttr result = names.finish(*names.plan, captures);
   if (captures.passesWritableReference.contains(function))
     sim::mark<sim::metadata::PassesWritableReference>(function);
+  if (captures.ignoresOwnUpdates.contains(function))
+    ::talos::schedule::set<schedule::metadata::ownUpdatesIgnoredWait>(
+        function, OpBuilder(function).getUnitAttr());
   return result;
 }
 } // namespace talos::simlowering

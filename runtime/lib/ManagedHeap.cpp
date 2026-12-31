@@ -5412,7 +5412,7 @@ static talos_rt_status scheduleManagedNBA(talos_rt_context *context,
       return status;
     }
     update.sequence = order.next(context);
-    update.process = context->activeLogicalProcessToken;
+    update.process = talos_rt_active_origin_process_unlocked(context);
     update.dueTime = delay > UINT64_MAX - context->schedulerTime
                          ? UINT64_MAX
                          : context->schedulerTime + delay;
@@ -5459,8 +5459,9 @@ talos_rt_status talos_rt_apply_managed_nba(talos_rt_context *context,
     return TALOS_RT_INVALID_ARGUMENT;
   struct UpdatingProcess {
     talos_rt_context *context;
-    ~UpdatingProcess() { context->updatingLogicalProcessToken = 0; }
-  } updating{context};
+    uint64_t previous;
+    ~UpdatingProcess() { context->updatingLogicalProcessToken = previous; }
+  } updating{context, context->updatingLogicalProcessToken};
   context->updatingLogicalProcessToken = update.process;
   ObjectMetadata *destination = metadataFor(update.destination);
   talos_rt_status status = TALOS_RT_OK;

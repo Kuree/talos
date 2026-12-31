@@ -67,9 +67,9 @@ inline constexpr auto topLevelWildcardWait =
 /// process also writes (IEEE 1800-2023 9.2.2.2.1).
 inline constexpr auto proceduralEventWait =
     ::talos::schedule::Field::ProceduralEventWait;
-/// Marks an implicit wait of always_comb or always_latch that watches managed
-/// storage: the nonblocking updates that the process itself makes there do not
-/// wake it (IEEE 1800-2023 9.2.2.2.1).
+/// Marks an implicit wait of always_comb or always_latch whose own deferred
+/// writes (or writes to managed storage) do not wake it (IEEE 1800-2023
+/// 9.2.2.2.1).
 inline constexpr auto ownUpdatesIgnoredWait =
     ::talos::schedule::Field::OwnUpdatesIgnoredWait;
 /// Marks an outer explicit event control of a general-purpose `always`

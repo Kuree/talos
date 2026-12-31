@@ -1,9 +1,9 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
 // IEEE 1800-2023 6.16.2, 6.16.3: str[j] = x is str.putc(j, x), and str[j]
-// read is str.getc(j); both take an int index. A wider index is converted to
-// int as it is passed (10.8): its low 32 bits, sign-extended, so
-// s[40'h1_0000_0002] is s[2].
+// read is str.getc(j); both take an int index. Validity is checked on the
+// full four-state index before truncation to 32 bits, while known values use
+// their low 32 bits sign-extended (10.8), so s[40'h1_0000_0002] is s[2].
 //
 // module top;
 //   string s;
@@ -68,15 +68,17 @@ module {
 
 
 // CHECK-LABEL: simulation.func private @unit_0(
-// CHECK: %[[WRITE:.*]] = simulation.logic.extract %{{.*}} from 0 : !simulation.logic<40> -> !simulation.logic<32>
-// CHECK: %[[WRITE_BITS:.*]] = simulation.logic.to_bits %[[WRITE]] : !simulation.logic<32> -> i32
+// CHECK: %[[WRITE:.*]] = simulation.packed.flatten %{{.*}} -> !simulation.logic<40>
+// CHECK: %[[WRITE_BITS:.*]] = simulation.logic.to_bits %[[WRITE]] : !simulation.logic<40> -> i40
 // CHECK: %[[WRITE_KNOWN:.*]] = simulation.logic.compare case_eq %[[WRITE]]
-// CHECK: %[[WRITE_WIDE:.*]] = arith.extsi %[[WRITE_BITS]] : i32 to i64
+// CHECK: %[[WRITE_INT:.*]] = arith.trunci %[[WRITE_BITS]] : i40 to i32
+// CHECK: %[[WRITE_WIDE:.*]] = arith.extsi %[[WRITE_INT]] : i32 to i64
 // CHECK: %[[WRITE_INDEX:.*]] = arith.select %[[WRITE_KNOWN]], %[[WRITE_WIDE]], %{{.*}} : i64
 // CHECK: simulation.string.putc %{{.*}}, %[[WRITE_INDEX]], %{{.*}}
-// CHECK: %[[READ:.*]] = simulation.logic.extract %{{.*}} from 0 : !simulation.logic<40> -> !simulation.logic<32>
-// CHECK: %[[READ_BITS:.*]] = simulation.logic.to_bits %[[READ]] : !simulation.logic<32> -> i32
+// CHECK: %[[READ:.*]] = simulation.packed.flatten %{{.*}} -> !simulation.logic<40>
+// CHECK: %[[READ_BITS:.*]] = simulation.logic.to_bits %[[READ]] : !simulation.logic<40> -> i40
 // CHECK: %[[KNOWN:.*]] = simulation.logic.compare case_eq %[[READ]]
-// CHECK: %[[READ_WIDE:.*]] = arith.extsi %[[READ_BITS]] : i32 to i64
+// CHECK: %[[READ_INT:.*]] = arith.trunci %[[READ_BITS]] : i40 to i32
+// CHECK: %[[READ_WIDE:.*]] = arith.extsi %[[READ_INT]] : i32 to i64
 // CHECK: %[[READ_INDEX:.*]] = arith.select %[[KNOWN]], %[[READ_WIDE]], %{{.*}} : i64
 // CHECK: simulation.string.getc %{{.*}}, %[[READ_INDEX]]

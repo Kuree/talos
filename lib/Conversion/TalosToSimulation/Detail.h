@@ -76,6 +76,11 @@ inline constexpr ::mlir::StringLiteral elaboratedConstantAttrName =
 /// (IEEE 1800-2023 11.3.5, 11.5.3).
 inline constexpr ::mlir::StringLiteral observableIndexCallAttrName =
     "observable_index_call";
+/// Mark on a constant index or associative key expression whose four-state
+/// value contains an X or Z bit before implicit conversion (7.4.5, 7.8.4,
+/// 7.8.5, 7.10.1, 11.5.1). Written by the Slang importer and inventory pass.
+inline constexpr ::mlir::StringLiteral constantInvalidIndexAttrName =
+    "constant_invalid_index";
 /// Mark of a conversion of a signed operand to the unsigned type of the
 /// expression around it, which extends the operand with zeros (IEEE 1800-2023
 /// 11.8.2). Written by the Slang importer, so the spelling is fixed there as
@@ -486,6 +491,11 @@ getConstantSpelling(::mlir::Operation *operation);
 /// Strip implicit conversions inserted around an index or key operand.
 ::mlir::Operation *stripImplicitConversions(::mlir::Operation *operation);
 
+/// Peel implicit conversions around an index or key operand when the inner
+/// expression carries four-state bits, a constant invalid mark, or an
+/// observable constant index call that conversion would hide.
+::mlir::Operation *peelImplicitIndexSource(::mlir::Operation *node);
+
 /// Whether `range` is a queue slice Q[a:b], whose bounds are ordinary
 /// run-time expressions rather than constant expressions (7.10.1).
 bool isQueueSlice(::mlir::Operation *range);
@@ -494,10 +504,9 @@ bool isQueueSlice(::mlir::Operation *range);
 /// built-in container or string method (7.4.5, 7.8.4, 7.10.1, 11.5.1).
 bool isIndexOperand(::mlir::Operation *op);
 
-/// Under --two-state, only an index whose X or Z bits come from a literal (or
-/// constant symbol) written in the index itself stays invalid; calls and
-/// variables carry two-state values (6.3.1, 6.11.2, 7.4.5, 11.5.1).
-bool hasLiteralInvalidIndex(::mlir::Operation *index);
+/// Whether `index` is a constant index or key expression whose four-state
+/// value has an X or Z bit, recorded before two-state projection or inlining.
+bool hasConstantInvalidIndex(::mlir::Operation *index);
 
 /// Source-language constant needed for elaboration-only counts and bounds.
 /// In two-state mode this may differ from evaluating the expression at runtime.

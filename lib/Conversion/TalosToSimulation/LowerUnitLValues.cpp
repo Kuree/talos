@@ -559,7 +559,7 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
       if (reference)
         if (auto first =
                 getConstantElement(destination, sourceArray, resultArray)) {
-          if (failed(lowerSelectIndex(selection[1], /*fixedView=*/true)))
+          if (failed(evaluateIndexEffectsOnly(selection[1])))
             return failure();
           captured.kind = CapturedLValue::Kind::AggregateSlice;
           for (unsigned i = 0; i < count; ++i) {
@@ -673,28 +673,19 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
                                          : FailureOr<Value>(failure());
         if (failed(base) || failed(container))
           return failure();
-        // A wildcard key keeps its value as written for the validity check.
-        bool wildcard = isa<sim::BoxType>(array.getKeyType());
-        Value written;
-        FailureOr<Value> convertedKey = failure();
-        if (wildcard) {
-          FailureOr<Value> key = lowerSelectIndex(selection[1]);
-          if (failed(key))
-            return failure();
-          written = *key;
-          convertedKey =
-              convert(written, array.getKeyType(), isSignedNode(selection[1]),
-                      location, array.getSignedKey());
-        } else {
-          convertedKey = lowerAssocKey(selection[1], array, location);
-        }
-        if (failed(convertedKey))
+        FailureOr<EvaluatedIndex> key =
+            evaluateIndex(selection[1], IndexKind::AssocKey, location, array);
+        if (failed(key))
           return failure();
         captured.kind = CapturedLValue::Kind::AssociativeElement;
         captured.container = *container;
-        captured.index = *convertedKey;
-        if (wildcard)
-          captured.wildcardKey = written;
+        captured.index = key->value;
+        if (isa<sim::BoxType>(array.getKeyType()))
+          captured.wildcardKey = key->written;
+        if (key->needsExternalAssocValidity()) {
+          captured.indexValid = key->valid;
+          captured.indexConstantInvalid = key->constantInvalid;
+        }
         captured.children.push_back(std::move(*base));
         return captured;
       }
@@ -706,7 +697,8 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
             return failure();
           if (*coverage) {
             // The int argument of putc (6.16.2).
-            auto normalized = lowerIntegerArgumentIndex(selection[1], location);
+            auto normalized = evaluateIndexOrSentinel(
+                selection[1], IndexKind::IntegerArg, location);
             if (failed(normalized))
               return failure();
             captured.kind = CapturedLValue::Kind::StringValueCharacter;
@@ -722,8 +714,8 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
               captureLValue(selection.front(), location);
           if (failed(string))
             return failure();
-          FailureOr<Value> position =
-              lowerIntegerArgumentIndex(selection[1], location);
+          FailureOr<Value> position = evaluateIndexOrSentinel(
+              selection[1], IndexKind::IntegerArg, location);
           if (failed(position))
             return failure();
           captured.kind = CapturedLValue::Kind::StringValueCharacter;
@@ -741,8 +733,8 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
                         "place; assign the whole string instead",
                  failure();
         // str[j] = x is str.putc(j, x), whose index is an int (6.16.2).
-        FailureOr<Value> index64 =
-            lowerIntegerArgumentIndex(selection[1], location);
+        FailureOr<Value> index64 = evaluateIndexOrSentinel(
+            selection[1], IndexKind::IntegerArg, location);
         if (failed(index64))
           return failure();
         captured.kind = CapturedLValue::Kind::StringCharacter;
@@ -764,7 +756,7 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
               captureLValue(selection.front(), location);
           if (failed(base))
             return failure();
-          if (failed(lowerSelectIndex(selection[1], /*fixedView=*/true)))
+          if (failed(evaluateIndexEffectsOnly(selection[1])))
             return failure();
           captured.kind = CapturedLValue::Kind::AggregateElement;
           captured.ordinal = *ordinal;
@@ -787,11 +779,8 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
             captureLValue(selection.front(), location);
         if (failed(base))
           return failure();
-        FailureOr<Value> index = lowerSelectIndex(selection[1]);
-        if (failed(index))
-          return failure();
         FailureOr<Value> normalized =
-            toArrayIndex(*index, isSignedNode(selection[1]), location);
+            evaluateArrayIndex(selection[1], location);
         if (failed(normalized))
           return failure();
         captured.kind = CapturedLValue::Kind::AggregateDynamicElement;
@@ -940,7 +929,7 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
             return failure();
           }
           if (!continuousProjection && selection.size() >= 2 &&
-              failed(lowerSelectIndex(selection[1], /*fixedView=*/true)))
+              failed(evaluateIndexEffectsOnly(selection[1])))
             return failure();
           // Keep the original type for assignment conversion and concatenation
           // widths. Only the final store uses the narrower reference.
@@ -1478,8 +1467,16 @@ UnitLowering::loadCapturedLValue(const CapturedLValue &destination,
         loadCapturedLValue(destination.children.front(), location);
     if (failed(container))
       return failure();
-    return loadAssocEntry(*container, destination.index, destination.type,
-                          location);
+    if (!destination.indexValid && !destination.indexConstantInvalid)
+      return loadAssocEntry(*container, destination.index, destination.type,
+                            location);
+    return readAssocWithKey(
+        *container, cast<sim::AssocArrayType>(container->getType()),
+        {destination.index, destination.indexValid, destination.wildcardKey,
+         destination.indexConstantInvalid},
+        destination.type, /*quiet=*/true, {}, location,
+        /*allocatesDefaultContainers=*/true,
+        /*warnOnInvalid=*/false, /*lvalueRead=*/true);
   }
   case CapturedLValue::Kind::AggregateElement: {
     if (destination.children.size() != 1)
@@ -1857,7 +1854,7 @@ Value UnitLowering::referenceDenotesStorage(Value reference,
                    reference.getDefiningOp<sim::SimReferencePathIndexOp>()) {
       // A dynamic array index is below the size, and a queue index at most
       // the size, where a write appends (7.10.1); an unknown one is all ones
-      // (toContainerIndex).
+      // (evaluateIndexOrSentinel).
       Value size = sim::SimContainerSizeOp::create(
           builder, location, builder.getI64Type(), element.getContainer());
       valid = conjoin(builder, location, valid,
@@ -1976,23 +1973,36 @@ UnitLowering::containerLValueUsesAssocDefault(const CapturedLValue &base,
                                ValueRange{}, done, ValueRange{falseConst});
     }
     setCurrent(checkExists);
-    Value written = level->wildcardKey ? level->wildcardKey : level->index;
-    if (written && isa_and_nonnull<sim::LogicType>(
-                       sim::getPackedScalarType(written.getType()))) {
-      FailureOr<Value> key = toPackedScalar(written, location);
-      if (failed(key))
-        return failure();
-      Value known = splitKnownBits(*key, location).second;
-      Block *knownKey = addBlock();
-      cf::CondBranchOp::create(builder, location, known, knownKey, ValueRange{},
-                               done, ValueRange{trueConst});
-      setCurrent(knownKey);
+    if (level->indexConstantInvalid) {
+      cf::BranchOp::create(builder, location, done, ValueRange{trueConst});
+      setCurrent(done);
+    } else {
+      if (level->indexValid) {
+        Block *knownKey = addBlock();
+        cf::CondBranchOp::create(builder, location, level->indexValid, knownKey,
+                                 ValueRange{}, done, ValueRange{trueConst});
+        setCurrent(knownKey);
+      } else {
+        Value written = level->wildcardKey ? level->wildcardKey : level->index;
+        if (written && isa_and_nonnull<sim::LogicType>(
+                           sim::getPackedScalarType(written.getType()))) {
+          FailureOr<Value> key = toPackedScalar(written, location);
+          if (failed(key))
+            return failure();
+          Value known = splitKnownBits(*key, location).second;
+          Block *knownKey = addBlock();
+          cf::CondBranchOp::create(builder, location, known, knownKey,
+                                   ValueRange{}, done, ValueRange{trueConst});
+          setCurrent(knownKey);
+        }
+      }
+      Value exists = sim::SimAssocExistsOp::create(builder, location, i1,
+                                                   *array, level->index);
+      Value missing =
+          arith::XOrIOp::create(builder, location, exists, trueConst);
+      cf::BranchOp::create(builder, location, done, ValueRange{missing});
+      setCurrent(done);
     }
-    Value exists = sim::SimAssocExistsOp::create(builder, location, i1, *array,
-                                                 level->index);
-    Value missing = arith::XOrIOp::create(builder, location, exists, trueConst);
-    cf::BranchOp::create(builder, location, done, ValueRange{missing});
-    setCurrent(done);
     Value levelUsesDefault = done->getArgument(0);
     usesDefault = usesDefault ? Value(arith::OrIOp::create(
                                     builder, location, usesDefault,
@@ -2026,7 +2036,7 @@ UnitLowering::capturedLValueDenotesStorage(const CapturedLValue &destination,
         return valid;
       // A dynamic array index is below the size, and a queue index at most
       // the size, where a write appends (7.10.1); an unknown one is all ones
-      // (toContainerIndex).
+      // (evaluateIndexOrSentinel).
       FailureOr<Value> container =
           loadCapturedLValue(level->children.front(), location);
       if (failed(container))
@@ -2046,13 +2056,21 @@ UnitLowering::capturedLValueDenotesStorage(const CapturedLValue &destination,
         return valid;
       // A write through a key with X or Z bits is ignored (7.8.6). A
       // wildcard key is checked as written, before it was boxed.
-      Value written = level->wildcardKey ? level->wildcardKey : level->index;
-      if (written && isa_and_nonnull<sim::LogicType>(
-                         sim::getPackedScalarType(written.getType()))) {
-        FailureOr<Value> key = toPackedScalar(written, location);
-        if (failed(key))
-          return failure();
-        valid = both(valid, splitKnownBits(*key, location).second);
+      if (level->indexConstantInvalid) {
+        Value falseConst =
+            arith::ConstantIntOp::create(builder, location, 0, 1);
+        valid = both(valid, falseConst);
+      } else if (level->indexValid) {
+        valid = both(valid, level->indexValid);
+      } else {
+        Value written = level->wildcardKey ? level->wildcardKey : level->index;
+        if (written && isa_and_nonnull<sim::LogicType>(
+                           sim::getPackedScalarType(written.getType()))) {
+          FailureOr<Value> key = toPackedScalar(written, location);
+          if (failed(key))
+            return failure();
+          valid = both(valid, splitKnownBits(*key, location).second);
+        }
       }
       break;
     }
@@ -2159,17 +2177,16 @@ FailureOr<Value> UnitLowering::createAggregateElementPath(Value reference,
   std::optional<uint64_t> span = sim::getArrayElementStorageStride(array);
   if (failed(owner) || failed(descriptor) || !span || *span == 0)
     return failure();
-  FailureOr<Value> scalar = toPackedScalar(index, location);
-  if (failed(scalar))
+  FailureOr<EvaluatedIndex> normalized = normalizeIndexValue(
+      index, /*sourceSigned=*/true, /*fillsTarget=*/false,
+      /*constantInvalid=*/false, IndexKind::Container, location, {},
+      /*saturate=*/true);
+  if (failed(normalized))
     return failure();
-  auto [bits, known] = splitKnownBits(*scalar, location);
-  FailureOr<Value> position =
-      convertIndexToI64(bits, /*sourceSigned=*/true, location);
-  if (failed(position))
-    return failure();
+  Value position = normalized->value;
   // An index with an x or z bit selects no element (IEEE 1800-2023 7.4.5):
   // name a position outside the array.
-  if (isa<sim::LogicType>((*scalar).getType())) {
+  if (normalized->valid) {
     int64_t lower = std::min(array.getLeft(), array.getRight());
     int64_t outside = lower == std::numeric_limits<int64_t>::min()
                           ? std::numeric_limits<int64_t>::max()
@@ -2177,15 +2194,15 @@ FailureOr<Value> UnitLowering::createAggregateElementPath(Value reference,
     Value invalid =
         arith::ConstantOp::create(builder, location, builder.getI64Type(),
                                   builder.getI64IntegerAttr(outside));
-    position =
-        arith::SelectOp::create(builder, location, known, *position, invalid)
-            .getResult();
+    position = arith::SelectOp::create(builder, location, normalized->valid,
+                                       position, invalid)
+                   .getResult();
   }
   Type pathType = sim::ReferencePathType::get(function.getContext(),
                                               array.getElementType());
   return Value(sim::SimReferencePathAggregateElementOp::create(
       builder, location, pathType, function.getBody().front().getArgument(0),
-      *owner, *position, array.getLeft(), array.getRight(), *span,
+      *owner, position, array.getLeft(), array.getRight(), *span,
       descriptor->typeID, descriptor->kind, descriptor->flags,
       descriptor->valueSize, descriptor->alignment, descriptor->bitWidth,
       builder.getDenseI64ArrayAttr(descriptor->traceOffsets),
@@ -2399,25 +2416,40 @@ UnitLowering::getBitPositionInOwner(ArrayRef<const CapturedLValue *> levels,
       continue;
     }
     auto array = cast<sim::UnpackedArrayType>(parent);
-    FailureOr<Value> scalar = toPackedScalar(level->index, location);
-    if (failed(scalar))
+    FailureOr<EvaluatedIndex> normalized = normalizeIndexValue(
+        level->index, /*sourceSigned=*/true, /*fillsTarget=*/false,
+        /*constantInvalid=*/false, IndexKind::Array, location);
+    if (failed(normalized))
       return failure();
-    auto [bits, known] = splitKnownBits(*scalar, location);
-    FailureOr<Value> index =
-        convertIndexToI64(bits, /*sourceSigned=*/true, location);
-    if (failed(index))
-      return failure();
-    Value left = constant(array.getLeft());
-    Value ordinal =
+    Value idxBits = normalized->value;
+    Value idxValid = normalized->valid;
+    if (normalized->isAlwaysInvalid()) {
+      idxValid = arith::ConstantIntOp::create(builder, location, 0, 1);
+    } else if (isa<sim::LogicType>(idxBits.getType())) {
+      std::tie(idxBits, idxValid) = splitKnownBits(idxBits, location);
+    }
+    auto idxType = cast<IntegerType>(idxBits.getType());
+    auto wideConst = [&](int64_t number) -> Value {
+      return arith::ConstantOp::create(
+          builder, location, idxType,
+          builder.getIntegerAttr(
+              idxType,
+              APInt(idxType.getWidth(), static_cast<uint64_t>(number), true)));
+    };
+    Value left = wideConst(array.getLeft());
+    Value wideOrdinal =
         array.getLeft() <= array.getRight()
-            ? arith::SubIOp::create(builder, location, *index, left).getResult()
-            : arith::SubIOp::create(builder, location, left, *index)
+            ? arith::SubIOp::create(builder, location, idxBits, left)
+                  .getResult()
+            : arith::SubIOp::create(builder, location, left, idxBits)
                   .getResult();
     Value inside = arith::CmpIOp::create(
-        builder, location, arith::CmpIPredicate::ult, ordinal,
-        constant(sim::getAggregateNumElements(array)));
+        builder, location, arith::CmpIPredicate::ult, wideOrdinal,
+        wideConst(static_cast<int64_t>(sim::getAggregateNumElements(array))));
     valid = conjoin(builder, location, valid,
-                    conjoin(builder, location, known, inside));
+                    conjoin(builder, location, idxValid, inside));
+    Value ordinal =
+        arith::TruncIOp::create(builder, location, i64, wideOrdinal);
     Value distance = arith::MulIOp::create(
         builder, location, ordinal,
         constant(*sim::getArrayElementStorageStride(array)));
@@ -3118,19 +3150,29 @@ FailureOr<Value> UnitLowering::packedWritePath(const CapturedLValue &target,
       return failure();
     Value low;
     if (part->index) {
-      auto [bits, known] = splitKnownBits(part->index, location);
-      FailureOr<Value> index =
-          convertIndexToI64(bits, /*sourceSigned=*/true, location);
-      if (failed(index))
+      Value rawLow = part->index;
+      Value indexKnown;
+      if (isa<sim::LogicType>(rawLow.getType()))
+        std::tie(rawLow, indexKnown) = splitKnownBits(rawLow, location);
+      if (part->padding) {
+        if (auto wide = dyn_cast<IntegerType>(rawLow.getType())) {
+          Value padVal = arith::ConstantOp::create(
+              builder, location, wide,
+              builder.getIntegerAttr(
+                  wide, APInt(wide.getWidth(), part->padding, true)));
+          rawLow = arith::SubIOp::create(builder, location, rawLow, padVal);
+        }
+      }
+      FailureOr<EvaluatedIndex> normalized = normalizeIndexValue(
+          rawLow, /*sourceSigned=*/true, /*fillsTarget=*/false,
+          /*constantInvalid=*/false, IndexKind::Container, location);
+      if (failed(normalized))
         return failure();
-      low = *index;
-      if (part->padding)
-        low = arith::SubIOp::create(builder, location, low,
-                                    constant(part->padding));
+      low = normalized->value;
       // An unknown index selects no bits.
-      if (isa<sim::LogicType>(part->index.getType()))
+      if (indexKnown)
         low = arith::SelectOp::create(
-            builder, location, known, low,
+            builder, location, indexKnown, low,
             constant(std::numeric_limits<int64_t>::min()));
     } else if (part->kind == Kind::AggregateElement) {
       auto member =
@@ -4194,6 +4236,25 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
                 isSignedNode(destination.semanticNode));
     if (failed(converted))
       return failure();
+    if (destination.indexConstantInvalid) {
+      emitIgnoredAssocKeyWarning(location);
+      return success();
+    }
+    Block *doneInvalidGuard = nullptr;
+    if (destination.indexValid) {
+      Block *validBlock = addBlock();
+      Block *invalidBlock = addBlock();
+      doneInvalidGuard = addBlock();
+      doneInvalidGuard->addArgument(destination.container.getType(), location);
+      cf::CondBranchOp::create(builder, location, destination.indexValid,
+                               validBlock, ValueRange{}, invalidBlock,
+                               ValueRange{});
+      setCurrent(invalidBlock);
+      emitIgnoredAssocKeyWarning(location);
+      cf::BranchOp::create(builder, location, doneInvalidGuard,
+                           ValueRange{destination.container});
+      setCurrent(validBlock);
+    }
     CapturedLValue &base = destination.children.front();
     FailureOr<Value> currentContainer = loadCapturedLValue(base, location);
     if (failed(currentContainer))
@@ -4268,7 +4329,14 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
     if (current->empty() || !current->back().hasTrait<OpTrait::IsTerminator>())
       cf::BranchOp::create(builder, location, resume, ValueRange{toPublish});
     setCurrent(resume);
-    destination.container = resume->getArgument(0);
+    Value finalContainer = resume->getArgument(0);
+    if (doneInvalidGuard) {
+      cf::BranchOp::create(builder, location, doneInvalidGuard,
+                           ValueRange{finalContainer});
+      setCurrent(doneInvalidGuard);
+      finalContainer = doneInvalidGuard->getArgument(0);
+    }
+    destination.container = finalContainer;
     return success();
   }
   case CapturedLValue::Kind::AggregateElement: {
@@ -4662,6 +4730,8 @@ void UnitLowering::appendCapturedValues(const CapturedLValue &destination,
     values.push_back(destination.index);
     if (destination.wildcardKey)
       values.push_back(destination.wildcardKey);
+    if (destination.indexValid)
+      values.push_back(destination.indexValid);
   } else if (destination.kind == CapturedLValue::Kind::StringCharacter ||
              destination.kind == CapturedLValue::Kind::PackedDynamicSlice ||
              destination.kind ==
@@ -4707,13 +4777,16 @@ LogicalResult UnitLowering::replaceCapturedValues(CapturedLValue &destination,
   }
   if (destination.kind == CapturedLValue::Kind::ContainerElement ||
       destination.kind == CapturedLValue::Kind::AssociativeElement) {
-    if (next > values.size() ||
-        values.size() - next < (destination.wildcardKey ? 3u : 2u))
+    unsigned needed = 2u + (destination.wildcardKey ? 1u : 0u) +
+                      (destination.indexValid ? 1u : 0u);
+    if (next > values.size() || values.size() - next < needed)
       return failure();
     destination.container = values[next++];
     destination.index = values[next++];
     if (destination.wildcardKey)
       destination.wildcardKey = values[next++];
+    if (destination.indexValid)
+      destination.indexValid = values[next++];
   } else if (destination.kind == CapturedLValue::Kind::StringCharacter ||
              destination.kind == CapturedLValue::Kind::PackedDynamicSlice ||
              destination.kind ==
@@ -6942,7 +7015,7 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
       // endpoint of an indexed range before checking it against the array.
       unsigned indexWidth = std::numeric_limits<uint64_t>::digits;
       for (auto *bound : ArrayRef(children).drop_front()) {
-        auto type = getNormalizedSemanticType(bound);
+        auto type = getNormalizedSemanticType(peelImplicitIndexSource(bound));
         if (failed(type) || !sim::getPackedWidth(*type))
           return failure();
         indexWidth = std::max(indexWidth, *sim::getPackedWidth(*type));
@@ -6954,50 +7027,104 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
             builder, targetLocation, indexType,
             builder.getIntegerAttr(indexType, APInt(indexWidth, value, true)));
       };
-      auto lowerIndex = [&](Operation *index) -> FailureOr<Value> {
-        FailureOr<Value> value = lowerSelectIndex(index);
-        if (failed(value))
-          return failure();
-        FailureOr<Value> scalar = toPackedScalar(*value, targetLocation);
-        if (failed(scalar))
-          return failure();
-        return convert(*scalar, indexType, isSignedNode(index), targetLocation);
-      };
       auto compare = [&](arith::CmpIPredicate predicate, Value lhs,
                          Value rhs) -> Value {
         return arith::CmpIOp::create(builder, targetLocation, predicate, lhs,
                                      rhs);
       };
-      auto first = lowerIndex(children[1]);
-      if (failed(first))
+      auto firstEval =
+          evaluateIndex(children[1], IndexKind::Array,
+                        getSemanticLocation(children[1]), indexType);
+      if (failed(firstEval))
         return failure();
-      Value left = *first;
-      Value right = *first;
+      Value indexValid = firstEval->valid;
+      bool indexInvalid = firstEval->constantInvalid;
+      Value left = firstEval->value;
+      Value right = firstEval->value;
       Value indexOne = makeIndex(1);
+      Value secondVal;
       if (range) {
-        auto second = lowerIndex(children[2]);
-        if (failed(second))
+        auto secondEval =
+            evaluateIndex(children[2], IndexKind::Array,
+                          getSemanticLocation(children[2]), indexType);
+        if (failed(secondEval))
           return failure();
+        secondVal = secondEval->value;
+        indexInvalid |= secondEval->constantInvalid;
+        if (secondEval->valid)
+          indexValid =
+              indexValid
+                  ? Value(arith::AndIOp::create(builder, targetLocation,
+                                                indexValid, secondEval->valid))
+                  : secondEval->valid;
+      }
+      bool hadReordered = static_cast<bool>(reordered);
+      if (indexInvalid) {
+        if (!hadReordered &&
+            failed(reorderPrefix(i64Constant(subsequentFixed))))
+          return failure();
+        if (trial) {
+          FailureOr<Value> untouched = lowerExpression(info.node);
+          if (failed(untouched))
+            return failure();
+          trialValues[targetIndex] = *untouched;
+        }
+        continue;
+      }
+      Block *doneFixedRange = nullptr;
+      if (indexValid && !matchPattern(indexValid, m_One())) {
+        Block *validBlock = addBlock();
+        Block *invalidBlock = addBlock();
+        doneFixedRange = addBlock();
+        doneFixedRange->addArgument(builder.getI64Type(), targetLocation);
+        if (!hadReordered)
+          doneFixedRange->addArgument(generic->getType(), targetLocation);
+        if (trial)
+          doneFixedRange->addArgument(info.type, targetLocation);
+        cf::CondBranchOp::create(builder, targetLocation, indexValid,
+                                 validBlock, ValueRange{}, invalidBlock,
+                                 ValueRange{});
+        setCurrent(invalidBlock);
+        SmallVector<Value, 3> skipArgs{cursor};
+        if (!hadReordered) {
+          FailureOr<Value> skipStream = reorderBitStream(
+              *generic, destination.getSliceSize(), StreamOperation::Unpack,
+              location, i64Constant(subsequentFixed));
+          if (failed(skipStream))
+            return failure();
+          skipArgs.push_back(*skipStream);
+        }
+        if (trial) {
+          FailureOr<Value> untouched = lowerExpression(info.node);
+          if (failed(untouched))
+            return failure();
+          skipArgs.push_back(*untouched);
+        }
+        cf::BranchOp::create(builder, targetLocation, doneFixedRange, skipArgs);
+        setCurrent(validBlock);
+      }
+      if (range) {
         auto kind = range.getSelectionKind();
         if (kind == semantic::SVRangeSelectionKind::Simple) {
-          right = *second;
+          right = secondVal;
         } else {
           if (failed(requireRuntime(
-                  compare(arith::CmpIPredicate::sgt, *second, makeIndex(0)),
+                  compare(arith::CmpIPredicate::sgt, secondVal, makeIndex(0)),
                   "streaming with indexed range has a nonpositive width")))
             return failure();
-          Value distance =
-              arith::SubIOp::create(builder, targetLocation, *second, indexOne);
-          Value other = kind == semantic::SVRangeSelectionKind::IndexedUp
-                            ? Value(arith::AddIOp::create(
-                                  builder, targetLocation, *first, distance))
-                            : Value(arith::SubIOp::create(
-                                  builder, targetLocation, *first, distance));
+          Value distance = arith::SubIOp::create(builder, targetLocation,
+                                                 secondVal, indexOne);
+          Value other =
+              kind == semantic::SVRangeSelectionKind::IndexedUp
+                  ? Value(arith::AddIOp::create(builder, targetLocation,
+                                                firstEval->value, distance))
+                  : Value(arith::SubIOp::create(builder, targetLocation,
+                                                firstEval->value, distance));
           bool baseIsLeft =
               (kind == semantic::SVRangeSelectionKind::IndexedUp) ==
               (fixedArray.getLeft() <= fixedArray.getRight());
-          left = baseIsLeft ? *first : other;
-          right = baseIsLeft ? other : *first;
+          left = baseIsLeft ? firstEval->value : other;
+          right = baseIsLeft ? other : firstEval->value;
         }
       }
 
@@ -7054,6 +7181,22 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
         if (failed(value) ||
             failed(writeTarget(info.withRange, *value, targetLocation)))
           return failure();
+        if (doneFixedRange) {
+          SmallVector<Value, 3> validArgs{cursor};
+          if (!hadReordered)
+            validArgs.push_back(reordered);
+          if (trial)
+            validArgs.push_back(trialValues[targetIndex]);
+          cf::BranchOp::create(builder, targetLocation, doneFixedRange,
+                               validArgs);
+          setCurrent(doneFixedRange);
+          unsigned argIdx = 0;
+          cursor = doneFixedRange->getArgument(argIdx++);
+          if (!hadReordered)
+            reordered = doneFixedRange->getArgument(argIdx++);
+          if (trial)
+            trialValues[targetIndex] = doneFixedRange->getArgument(argIdx++);
+        }
         continue;
       }
       FailureOr<CapturedLValue> target =
@@ -7183,10 +7326,46 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
       }
       if (failed(checkBounds()))
         return failure();
-      cursor = arith::AddIOp::create(
+      Value nextCursor = arith::AddIOp::create(
           builder, targetLocation, cursor,
           arith::MulIOp::create(builder, targetLocation, narrowCount,
                                 elementWidth));
+      if (doneFixedRange) {
+        SmallVector<Value, 3> validArgs{nextCursor};
+        if (!hadReordered)
+          validArgs.push_back(reordered);
+        if (trial)
+          validArgs.push_back(trialValues[targetIndex]);
+        cf::BranchOp::create(builder, targetLocation, doneFixedRange,
+                             validArgs);
+        setCurrent(doneFixedRange);
+        unsigned argIdx = 0;
+        cursor = doneFixedRange->getArgument(argIdx++);
+        if (!hadReordered)
+          reordered = doneFixedRange->getArgument(argIdx++);
+        if (trial) {
+          trialValues[targetIndex] = doneFixedRange->getArgument(argIdx++);
+          // Gate the deferred trial write on indexValid so an invalid index
+          // never mutates the array.
+          auto rawPublish = std::move(publishTrial.back());
+          publishTrial.back() = [this, indexValid, targetLocation,
+                                 rawPublish = std::move(rawPublish)]() mutable {
+            Block *writeBlock = addBlock();
+            Block *skipBlock = addBlock();
+            cf::CondBranchOp::create(builder, targetLocation, indexValid,
+                                     writeBlock, ValueRange{}, skipBlock,
+                                     ValueRange{});
+            setCurrent(writeBlock);
+            if (failed(rawPublish()))
+              return failure();
+            cf::BranchOp::create(builder, targetLocation, skipBlock);
+            setCurrent(skipBlock);
+            return success();
+          };
+        }
+      } else {
+        cursor = nextCursor;
+      }
       continue;
     }
 
@@ -7196,6 +7375,9 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
     Value resizeSize;
     semantic::SVRangeSelectionKind rangeKind =
         semantic::SVRangeSelectionKind::IndexedUp;
+    bool hadContainerReordered = static_cast<bool>(reordered);
+    Value containerIndexValid;
+    Block *doneContainerRange = nullptr;
     if (info.withRange) {
       SmallVector<Operation *> rangeChildren = getChildren(info.withRange);
       bool elementRange =
@@ -7207,21 +7389,75 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
         return emitError(getSemanticLocation(info.withRange))
                    << "malformed streaming with range",
                failure();
-      auto lowerRangeIndex = [&](Operation *index) -> FailureOr<Value> {
-        FailureOr<Value> value = lowerSelectIndex(index);
-        if (failed(value))
-          return failure();
-        FailureOr<Value> scalar =
-            toPackedScalar(*value, getSemanticLocation(index));
-        if (failed(scalar))
-          return failure();
-        return convert(*scalar, builder.getI64Type(), isSignedNode(index),
-                       getSemanticLocation(index));
-      };
-      FailureOr<Value> first = lowerRangeIndex(rangeChildren[1]);
-      if (failed(first))
+      FailureOr<EvaluatedIndex> firstEval =
+          evaluateIndex(rangeChildren[1], IndexKind::Container,
+                        getSemanticLocation(rangeChildren[1]));
+      if (failed(firstEval))
         return failure();
-      rangeFirst = *first;
+      rangeFirst = firstEval->value;
+      containerIndexValid = firstEval->valid;
+      bool containerIndexInvalid = firstEval->constantInvalid;
+      Value secondVal;
+      if (!elementRange) {
+        rangeKind = range.getSelectionKind();
+        FailureOr<EvaluatedIndex> secondEval =
+            evaluateIndex(rangeChildren[2], IndexKind::Container,
+                          getSemanticLocation(rangeChildren[2]));
+        if (failed(secondEval))
+          return failure();
+        secondVal = secondEval->value;
+        containerIndexInvalid |= secondEval->constantInvalid;
+        if (secondEval->valid)
+          containerIndexValid =
+              containerIndexValid
+                  ? Value(arith::AndIOp::create(builder, location,
+                                                containerIndexValid,
+                                                secondEval->valid))
+                  : secondEval->valid;
+      }
+      if (containerIndexInvalid) {
+        if (!hadContainerReordered &&
+            failed(reorderPrefix(i64Constant(subsequentFixed))))
+          return failure();
+        if (trial) {
+          FailureOr<Value> untouched = lowerExpression(info.node);
+          if (failed(untouched))
+            return failure();
+          trialValues[targetIndex] = *untouched;
+        }
+        continue;
+      }
+      if (containerIndexValid && !matchPattern(containerIndexValid, m_One())) {
+        Block *validBlock = addBlock();
+        Block *invalidBlock = addBlock();
+        doneContainerRange = addBlock();
+        doneContainerRange->addArgument(builder.getI64Type(), location);
+        if (!hadContainerReordered)
+          doneContainerRange->addArgument(generic->getType(), location);
+        if (trial)
+          doneContainerRange->addArgument(info.type, location);
+        cf::CondBranchOp::create(builder, location, containerIndexValid,
+                                 validBlock, ValueRange{}, invalidBlock,
+                                 ValueRange{});
+        setCurrent(invalidBlock);
+        SmallVector<Value, 3> skipArgs{cursor};
+        if (!hadContainerReordered) {
+          FailureOr<Value> skipStream = reorderBitStream(
+              *generic, destination.getSliceSize(), StreamOperation::Unpack,
+              location, i64Constant(subsequentFixed));
+          if (failed(skipStream))
+            return failure();
+          skipArgs.push_back(*skipStream);
+        }
+        if (trial) {
+          FailureOr<Value> untouched = lowerExpression(info.node);
+          if (failed(untouched))
+            return failure();
+          skipArgs.push_back(*untouched);
+        }
+        cf::BranchOp::create(builder, location, doneContainerRange, skipArgs);
+        setCurrent(validBlock);
+      }
       Value firstNonnegative = arith::CmpIOp::create(
           builder, location, arith::CmpIPredicate::sge, rangeFirst, zero);
       if (failed(requireRuntime(
@@ -7232,30 +7468,25 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
         count = one;
         resizeSize = arith::AddIOp::create(builder, location, rangeFirst, one);
       } else {
-        rangeKind = range.getSelectionKind();
-        FailureOr<Value> second = lowerRangeIndex(rangeChildren[2]);
-        if (failed(second))
-          return failure();
         if (rangeKind == semantic::SVRangeSelectionKind::Simple) {
           Value secondNonnegative = arith::CmpIOp::create(
-              builder, location, arith::CmpIPredicate::sge, *second, zero);
+              builder, location, arith::CmpIPredicate::sge, secondVal, zero);
           if (failed(requireRuntime(
                   secondNonnegative,
                   "streaming with range has a negative second index")))
             return failure();
           rangeAscends = arith::CmpIOp::create(builder, location,
                                                arith::CmpIPredicate::slt,
-                                               rangeFirst, *second);
+                                               rangeFirst, secondVal);
           Value high = arith::SelectOp::create(builder, location, rangeAscends,
-                                               *second, rangeFirst);
+                                               secondVal, rangeFirst);
           Value low = arith::SelectOp::create(builder, location, rangeAscends,
-                                              rangeFirst, *second);
-          count = arith::AddIOp::create(
-              builder, location,
-              arith::SubIOp::create(builder, location, high, low), one);
+                                              rangeFirst, secondVal);
+          Value span = arith::SubIOp::create(builder, location, high, low);
+          count = arith::AddIOp::create(builder, location, span, one);
           resizeSize = arith::AddIOp::create(builder, location, high, one);
         } else {
-          count = *second;
+          count = secondVal;
           Value positive = arith::CmpIOp::create(
               builder, location, arith::CmpIPredicate::sgt, count, zero);
           if (failed(requireRuntime(
@@ -7468,10 +7699,43 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
     setCurrent(exit);
     if (failed(publish(targetIndex, container, getSemanticLocation(info.node))))
       return failure();
-    cursor =
-        arith::AddIOp::create(builder, location, cursor,
-                              arith::MulIOp::create(builder, location, count,
-                                                    i64Constant(info.elementWidth)));
+    Value elementBits = arith::MulIOp::create(builder, location, count,
+                                              i64Constant(info.elementWidth));
+    Value nextCursor =
+        arith::AddIOp::create(builder, location, cursor, elementBits);
+    if (doneContainerRange) {
+      SmallVector<Value, 3> validArgs{nextCursor};
+      if (!hadContainerReordered)
+        validArgs.push_back(reordered);
+      if (trial)
+        validArgs.push_back(trialValues[targetIndex]);
+      cf::BranchOp::create(builder, location, doneContainerRange, validArgs);
+      setCurrent(doneContainerRange);
+      unsigned argIdx = 0;
+      cursor = doneContainerRange->getArgument(argIdx++);
+      if (!hadContainerReordered)
+        reordered = doneContainerRange->getArgument(argIdx++);
+      if (trial) {
+        trialValues[targetIndex] = doneContainerRange->getArgument(argIdx++);
+        auto rawPublish = std::move(publishTrial.back());
+        publishTrial.back() = [this, containerIndexValid, location,
+                               rawPublish = std::move(rawPublish)]() mutable {
+          Block *writeBlock = addBlock();
+          Block *skipBlock = addBlock();
+          cf::CondBranchOp::create(builder, location, containerIndexValid,
+                                   writeBlock, ValueRange{}, skipBlock,
+                                   ValueRange{});
+          setCurrent(writeBlock);
+          if (failed(rawPublish()))
+            return failure();
+          cf::BranchOp::create(builder, location, skipBlock);
+          setCurrent(skipBlock);
+          return success();
+        };
+      }
+    } else {
+      cursor = nextCursor;
+    }
   }
   if (trial) {
     Block *selected = addBlock();

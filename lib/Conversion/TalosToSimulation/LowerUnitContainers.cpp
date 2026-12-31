@@ -5,6 +5,7 @@
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
+#include "mlir/IR/Matchers.h"
 #include "llvm/ADT/StringSwitch.h"
 
 #include <initializer_list>
@@ -858,8 +859,8 @@ FailureOr<Value> UnitLowering::lowerArrayMethod(semantic::SVCallExpressionOp op,
     if (!queue)
       return emitError(location) << "insert requires a queue receiver",
              failure();
-    FailureOr<Value> convertedIndex =
-        lowerIntegerArgumentIndex(children[1], location);
+    FailureOr<Value> convertedIndex = evaluateIndexOrSentinel(
+        children[1], IndexKind::IntegerArg, getSemanticLocation(children[1]));
     FailureOr<Value> value = lowerExpression(children[2]);
     FailureOr<Value> convertedValue =
         succeeded(value)
@@ -923,8 +924,8 @@ FailureOr<Value> UnitLowering::lowerArrayMethod(semantic::SVCallExpressionOp op,
         return emitError(location)
                    << "indexed delete requires a queue receiver",
                failure();
-      FailureOr<Value> converted =
-          lowerIntegerArgumentIndex(children[1], location);
+      FailureOr<Value> converted = evaluateIndexOrSentinel(
+          children[1], IndexKind::IntegerArg, getSemanticLocation(children[1]));
       if (failed(converted))
         return failure();
       sim::SimQueueDeleteOp::create(builder, location, *receiver, *converted);
@@ -1985,28 +1986,6 @@ UnitLowering::lowerAssociativeArrayMethod(semantic::SVCallExpressionOp op) {
       return failure();
     return convert(value, *resultType, false, location);
   };
-  auto lowerKey = [&](Operation *node) -> FailureOr<Value> {
-    return lowerAssocKey(node, arrayType, getSemanticLocation(node));
-  };
-  auto receiverValue = [&]() -> FailureOr<Value> {
-    FailureOr<Value> value = lowerExpression(children.front());
-    if (failed(value))
-      return failure();
-    return ensureAssocArray(*value, location);
-  };
-  // An array never written is stored as null, which size and traversal treat
-  // as empty. Exists and next/prev do too when their key cannot carry X or Z:
-  // such a key is invalid (IEEE 1800-2023 7.8.4) and the runtime warns about
-  // it even for an empty array (7.8.6). These queries then allocate nothing.
-  std::optional<sim::AssocKeyLayout> keyLayout =
-      sim::getAssocKeyLayout(arrayType);
-  bool keyAlwaysValid =
-      keyLayout && (keyLayout->kind == sim::AssocKeyKind::String ||
-                    keyLayout->kind == sim::AssocKeyKind::Class ||
-                    keyLayout->kind == sim::AssocKeyKind::Process ||
-                    ((keyLayout->kind == sim::AssocKeyKind::Signed ||
-                      keyLayout->kind == sim::AssocKeyKind::Unsigned) &&
-                     !sim::containsFourStateLeaf(arrayType.getKeyType())));
 
   if (method == ArrayMethod::Size || method == ArrayMethod::Num) {
     if (children.size() != 1)
@@ -2024,31 +2003,89 @@ UnitLowering::lowerAssociativeArrayMethod(semantic::SVCallExpressionOp op) {
     if (children.size() != 2)
       return emitError(location) << "exists takes one key argument", failure();
     FailureOr<Value> receiver = lowerExpression(children.front());
-    FailureOr<Value> key = lowerKey(children[1]);
+    Location keyLoc = getSemanticLocation(children[1]);
+    FailureOr<EvaluatedIndex> key =
+        evaluateIndex(children[1], IndexKind::AssocKey, keyLoc, arrayType);
     if (failed(receiver) || failed(key))
       return failure();
-    bool alwaysValid = keyAlwaysValid && !isa<sim::LogicType>(key->getType());
-    if (!alwaysValid) {
-      receiver = ensureAssocArray(*receiver, location);
-      if (failed(receiver))
-        return failure();
-    }
     recordContainerSizeRead(*receiver, location);
-    if (!alwaysValid)
-      return result(sim::SimAssocExistsOp::create(
-          builder, location, builder.getI1Type(), *receiver, *key));
+    Value absent = arith::ConstantIntOp::create(builder, location, 0, 1);
+    if (key->isAlwaysInvalid()) {
+      if (!readsSpeculatively)
+        emitIgnoredAssocKeyWarning(keyLoc);
+      return result(absent);
+    }
+    if (key->needsExternalAssocValidity()) {
+      Block *validBlock = addBlock();
+      Block *invalidBlock = addBlock();
+      Block *present = addBlock();
+      Block *resume = addBlock();
+      resume->addArgument(builder.getI1Type(), location);
+      cf::CondBranchOp::create(builder, location, key->valid, validBlock,
+                               ValueRange{}, invalidBlock, ValueRange{});
+      setCurrent(invalidBlock);
+      if (!readsSpeculatively)
+        emitIgnoredAssocKeyWarning(keyLoc);
+      cf::BranchOp::create(builder, location, resume, ValueRange{absent});
+      setCurrent(validBlock);
+      Value isNull = sim::SimManagedIsNullOp::create(
+          builder, location, builder.getI1Type(), *receiver);
+      cf::CondBranchOp::create(builder, location, isNull, resume,
+                               ValueRange{absent}, present, ValueRange{});
+      setCurrent(present);
+      Value exists = sim::SimAssocExistsOp::create(
+          builder, location, builder.getI1Type(), *receiver, key->value);
+      cf::BranchOp::create(builder, location, resume, ValueRange{exists});
+      setCurrent(resume);
+      return result(resume->getArgument(0));
+    }
+    // IEEE 1800-2023 7.8.4, 7.8.6, 7.9.3: probing an empty (null) associative
+    // array allocates nothing; if the key can hold X or Z bits, warn only when
+    // an unknown bit is actually present on the null path.
     Value isNull = sim::SimManagedIsNullOp::create(
         builder, location, builder.getI1Type(), *receiver);
+    bool keyMayHaveUnknown = isa<sim::LogicType>(key->value.getType()) ||
+                             isa<sim::BoxType>(key->value.getType()) ||
+                             sim::containsFourStateLeaf(key->value.getType());
+    if (!keyMayHaveUnknown) {
+      Block *present = addBlock();
+      Block *resume = addBlock();
+      resume->addArgument(builder.getI1Type(), location);
+      cf::CondBranchOp::create(builder, location, isNull, resume,
+                               ValueRange{absent}, present, ValueRange{});
+      setCurrent(present);
+      Value exists = sim::SimAssocExistsOp::create(
+          builder, location, builder.getI1Type(), *receiver, key->value);
+      cf::BranchOp::create(builder, location, resume, ValueRange{exists});
+      setCurrent(resume);
+      return result(resume->getArgument(0));
+    }
+    Block *nullBlock = addBlock();
     Block *present = addBlock();
     Block *resume = addBlock();
     resume->addArgument(builder.getI1Type(), location);
-    Value absent = arith::ConstantOp::create(
-        builder, location, builder.getI1Type(), builder.getBoolAttr(false));
-    cf::CondBranchOp::create(builder, location, isNull, resume,
-                             ValueRange{absent}, present, ValueRange{});
+    cf::CondBranchOp::create(builder, location, isNull, nullBlock, ValueRange{},
+                             present, ValueRange{});
+    setCurrent(nullBlock);
+    if (!readsSpeculatively) {
+      Value checkSource =
+          isa<sim::BoxType>(key->value.getType()) && key->written ? key->written
+                                                                  : key->value;
+      FailureOr<Value> known = valueHasNoUnknown(checkSource, keyLoc);
+      if (failed(known))
+        return failure();
+      if (!matchPattern(*known, m_One())) {
+        Block *warnBlock = addBlock();
+        cf::CondBranchOp::create(builder, keyLoc, *known, resume,
+                                 ValueRange{absent}, warnBlock, ValueRange{});
+        setCurrent(warnBlock);
+        emitIgnoredAssocKeyWarning(keyLoc);
+      }
+    }
+    cf::BranchOp::create(builder, location, resume, ValueRange{absent});
     setCurrent(present);
     Value exists = sim::SimAssocExistsOp::create(
-        builder, location, builder.getI1Type(), *receiver, *key);
+        builder, location, builder.getI1Type(), *receiver, key->value);
     cf::BranchOp::create(builder, location, resume, ValueRange{exists});
     setCurrent(resume);
     return result(resume->getArgument(0));
@@ -2064,6 +2101,34 @@ UnitLowering::lowerAssociativeArrayMethod(semantic::SVCallExpressionOp op) {
                                   : FailureOr<Value>(failure());
     if (failed(captured) || failed(loaded))
       return failure();
+    Value falseResult = arith::ConstantIntOp::create(builder, location, 0, 1);
+    std::optional<EvaluatedIndex> deleteKey;
+    Location keyLoc = location;
+    if (children.size() == 2) {
+      keyLoc = getSemanticLocation(children[1]);
+      FailureOr<EvaluatedIndex> key =
+          evaluateIndex(children[1], IndexKind::AssocKey, keyLoc, arrayType);
+      if (failed(key))
+        return failure();
+      deleteKey = *key;
+      if (deleteKey->needsExternalAssocValidity() &&
+          deleteKey->isAlwaysInvalid()) {
+        emitIgnoredAssocKeyWarning(keyLoc);
+        return falseResult;
+      }
+    }
+    Block *finishDelete = nullptr;
+    if (deleteKey && deleteKey->needsExternalAssocValidity()) {
+      Block *validBlock = addBlock();
+      Block *invalidBlock = addBlock();
+      finishDelete = addBlock();
+      cf::CondBranchOp::create(builder, location, deleteKey->valid, validBlock,
+                               ValueRange{}, invalidBlock, ValueRange{});
+      setCurrent(invalidBlock);
+      emitIgnoredAssocKeyWarning(keyLoc);
+      cf::BranchOp::create(builder, location, finishDelete);
+      setCurrent(validBlock);
+    }
     bool directStorage =
         captured->kind == CapturedLValue::Kind::Reference &&
         isa<sim::RefType, sim::ManagedRefType, sim::ArgumentRefType>(
@@ -2103,13 +2168,11 @@ UnitLowering::lowerAssociativeArrayMethod(semantic::SVCallExpressionOp op) {
     if (failed(allocated))
       return failure();
     updated = *allocated;
-    if (children.size() == 1) {
+    if (!deleteKey) {
       sim::SimContainerDeleteOp::create(builder, location, updated);
     } else {
-      FailureOr<Value> key = lowerKey(children[1]);
-      if (failed(key))
-        return failure();
-      sim::SimAssocDeleteOp::create(builder, location, updated, *key);
+      sim::SimAssocDeleteOp::create(builder, location, updated,
+                                    deleteKey->value);
     }
     if (!commitCondition) {
       // Deleting from an empty map need not publish its temporary storage.
@@ -2138,9 +2201,11 @@ UnitLowering::lowerAssociativeArrayMethod(semantic::SVCallExpressionOp op) {
         cf::BranchOp::create(builder, location, done);
       setCurrent(done);
     }
-    return arith::ConstantOp::create(builder, location, builder.getI1Type(),
-                                     builder.getBoolAttr(false))
-        .getResult();
+    if (finishDelete) {
+      cf::BranchOp::create(builder, location, finishDelete);
+      setCurrent(finishDelete);
+    }
+    return falseResult;
   }
   bool traversalMethod =
       method == ArrayMethod::First || method == ArrayMethod::Last ||
@@ -2150,12 +2215,9 @@ UnitLowering::lowerAssociativeArrayMethod(semantic::SVCallExpressionOp op) {
       return emitError(location)
                  << methodName << " takes one key output argument",
              failure();
-    // traverseAssoc finds nothing in a null array. first() and last() pass no
-    // key of their own.
+    // traverseAssoc finds nothing in a null array and allocates nothing.
     bool endpoint = method == ArrayMethod::First || method == ArrayMethod::Last;
-    FailureOr<Value> receiver = endpoint || keyAlwaysValid
-                                    ? lowerExpression(children.front())
-                                    : receiverValue();
+    FailureOr<Value> receiver = lowerExpression(children.front());
     // next() and prev() read the key they replace (7.9.6, 7.9.7). Under `@*`,
     // all four traversal methods add their key argument (9.4.2.2).
     FailureOr<Value> destination = [&] {
@@ -2165,30 +2227,62 @@ UnitLowering::lowerAssociativeArrayMethod(semantic::SVCallExpressionOp op) {
     }();
     if (failed(receiver) || failed(destination))
       return failure();
-    Value inputKey;
-    if (endpoint)
-      inputKey = createDefaultValue(builder, location, arrayType.getKeyType());
-    else {
-      FailureOr<Value> current = loadReference(*destination, location);
-      if (failed(current))
+    EvaluatedIndex inputKey;
+    if (endpoint) {
+      inputKey.value =
+          createDefaultValue(builder, location, arrayType.getKeyType());
+    } else {
+      FailureOr<Value> currentKey = loadReference(*destination, location);
+      if (failed(currentKey))
         return failure();
-      FailureOr<Value> converted =
-          convert(*current, arrayType.getKeyType(), isSignedNode(children[1]),
-                  location, arrayType.getSignedKey());
-      if (failed(converted))
+      FailureOr<EvaluatedIndex> normalized = normalizeIndexValue(
+          *currentKey, isSignedNode(children[1]), /*fillsTarget=*/false,
+          /*constantInvalid=*/false, IndexKind::AssocKey, location, arrayType);
+      if (failed(normalized))
         return failure();
-      inputKey = *converted;
+      inputKey = *normalized;
     }
     int32_t direction =
         method == ArrayMethod::First || method == ArrayMethod::Next ? 1 : -1;
+    Block *done = addBlock();
+    done->addArgument(builder.getI1Type(), location);
+    Value traverseKey = inputKey.value;
+    if (inputKey.needsExternalAssocValidity()) {
+      Block *validBlock = addBlock();
+      Block *invalidBlock = addBlock();
+      cf::CondBranchOp::create(builder, location, inputKey.valid, validBlock,
+                               ValueRange{}, invalidBlock, ValueRange{});
+      setCurrent(invalidBlock);
+      emitIgnoredAssocKeyWarning(location);
+      Value falseVal = arith::ConstantIntOp::create(builder, location, 0, 1);
+      cf::BranchOp::create(builder, location, done, ValueRange{falseVal});
+      setCurrent(validBlock);
+    } else if (traverseKey.getType() != arrayType.getKeyType() &&
+               isa<sim::LogicType>(traverseKey.getType())) {
+      auto [bits, known] = splitKnownBits(traverseKey, location);
+      Block *validBlock = addBlock();
+      Block *invalidBlock = addBlock();
+      cf::CondBranchOp::create(builder, location, known, validBlock,
+                               ValueRange{}, invalidBlock, ValueRange{});
+      setCurrent(invalidBlock);
+      emitIgnoredAssocKeyWarning(location);
+      Value falseVal = arith::ConstantIntOp::create(builder, location, 0, 1);
+      cf::BranchOp::create(builder, location, done, ValueRange{falseVal});
+      setCurrent(validBlock);
+      FailureOr<Value> convertedKey =
+          convert(bits, arrayType.getKeyType(), isSignedNode(children[1]),
+                  location, arrayType.getSignedKey());
+      if (failed(convertedKey))
+        return failure();
+      traverseKey = *convertedKey;
+    }
     FailureOr<std::pair<Value, Value>> traversed =
-        traverseAssoc(*receiver, inputKey, direction, endpoint, location);
+        traverseAssoc(*receiver, traverseKey, direction, endpoint, location);
     if (failed(traversed))
       return failure();
     Block *store = addBlock();
-    Block *done = addBlock();
     cf::CondBranchOp::create(builder, location, traversed->second, store,
-                             ValueRange{}, done, ValueRange{});
+                             ValueRange{}, done, ValueRange{traversed->second});
     setCurrent(store);
     FailureOr<Type> destinationType = getNormalizedSemanticType(children[1]);
     if (failed(destinationType))
@@ -2199,9 +2293,10 @@ UnitLowering::lowerAssociativeArrayMethod(semantic::SVCallExpressionOp op) {
     if (failed(converted) ||
         failed(storeReference(*destination, *converted, location)))
       return failure();
-    cf::BranchOp::create(builder, location, done);
+    cf::BranchOp::create(builder, location, done,
+                         ValueRange{traversed->second});
     setCurrent(done);
-    return result(traversed->second);
+    return result(done->getArgument(0));
   }
 
   bool expressionMethod =

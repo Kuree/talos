@@ -2581,9 +2581,11 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
       // Such waits use the same stable continuation and fanout records as the
       // one-handle change/edge forms.
       auto fragment = fragmentsByBlock.find(operation->getBlock());
-      bool fixed = any.getSiteAttr() && any.getSiteAttr().getId() != 0 &&
-                   any.getWatched().size() != 0 &&
-                   fragment != fragmentsByBlock.end();
+      bool fixed =
+          any.getSiteAttr() && any.getSiteAttr().getId() != 0 &&
+          any.getWatched().size() != 0 && fragment != fragmentsByBlock.end() &&
+          !::talos::schedule::has<schedule::metadata::ownUpdatesIgnoredWait>(
+              operation);
       unsigned watchCount = 0;
       if (fixed)
         for (Attribute effectAttribute : fragment->second.getEffects()) {
@@ -2648,6 +2650,11 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
         noteEventWatcher(operation, change.getWatched());
         requireBytecodeFragment(operation,
                                 "managed watch requires dynamic runtime state");
+        excludeBytecodeActor(operation);
+      } else if (::talos::schedule::has<
+                     schedule::metadata::ownUpdatesIgnoredWait>(operation)) {
+        requireBytecodeFragment(operation,
+                                "own-update suppression requires runtime wait");
         excludeBytecodeActor(operation);
       } else if (!operation->getAttrOfType<schedule::ContinuationSiteAttr>(
                      "site")) {

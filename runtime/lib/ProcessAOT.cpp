@@ -1896,6 +1896,7 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
         kNativeLogicalProcessTag | scheduled.token;
     context->activeProgramOwner = scheduled.programOwner;
     context->activeLogicalProcessParent = scheduled.parent;
+    context->activeOriginProcess = scheduled.originProcess;
     context->activeWaitOrderFailed = resuming && takeWaitFailure(scheduled);
     // A resume flushes pending reports (16.4.2). With none, the first
     // enqueue in this time step will initialize the report tables.
@@ -2029,6 +2030,7 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
     context->activeLogicalProcessToken = 0;
     context->activeProgramOwner = 0;
     context->activeLogicalProcessParent = 0;
+    context->activeOriginProcess = 0;
     context->activeWaitOrderFailed = false;
     terminationRequested =
         context->schedulerFinishRequested.load(std::memory_order_relaxed);

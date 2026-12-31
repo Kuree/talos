@@ -230,6 +230,89 @@ std::optional<std::string> foldTwoStatePattern(
   return formatConstant(value);
 }
 
+/// Whether an expression contains a variable, user call, unbounded literal,
+/// or SDF-annotated specparam, making it non-constant as an index or key.
+struct ConstantIndexBlocker
+    : slang::ast::ASTVisitor<ConstantIndexBlocker,
+                             slang::ast::VisitFlags::Expressions> {
+  explicit ConstantIndexBlocker(
+      llvm::function_ref<bool(const slang::ast::SpecparamSymbol &)> annotated)
+      : annotated(annotated) {}
+
+  llvm::function_ref<bool(const slang::ast::SpecparamSymbol &)> annotated;
+  bool found = false;
+
+  template <std::derived_from<slang::ast::Expression> T>
+  void handle(const T &node) {
+    if constexpr (std::same_as<T, slang::ast::CallExpression>) {
+      found |= !node.isSystemCall();
+    } else if constexpr (std::same_as<T, slang::ast::UnboundedLiteral> ||
+                         std::same_as<T, slang::ast::AssignmentExpression> ||
+                         std::same_as<T, slang::ast::NewClassExpression> ||
+                         std::same_as<T, slang::ast::NewArrayExpression>) {
+      found = true;
+    } else if constexpr (std::derived_from<T,
+                                           slang::ast::ValueExpressionBase>) {
+      auto kind = node.symbol.kind;
+      if (kind == slang::ast::SymbolKind::Specparam)
+        found |=
+            annotated(node.symbol.template as<slang::ast::SpecparamSymbol>());
+      else if (kind != slang::ast::SymbolKind::Parameter &&
+               kind != slang::ast::SymbolKind::EnumValue &&
+               kind != slang::ast::SymbolKind::Genvar)
+        found = true;
+    }
+    if (!found)
+      visitDefault(node);
+  }
+};
+
+bool constantValueHasUnknown(const slang::ConstantValue &value) {
+  if (value.isInteger())
+    return value.integer().hasUnknown();
+  if (value.isUnpacked())
+    return llvm::any_of(value.elements(), constantValueHasUnknown);
+  if (value.isQueue())
+    return llvm::any_of(*value.queue(), constantValueHasUnknown);
+  if (value.isMap())
+    return llvm::any_of(*value.map(), [](const auto &entry) {
+      return constantValueHasUnknown(entry.first) ||
+             constantValueHasUnknown(entry.second);
+    });
+  if (value.isUnion())
+    return constantValueHasUnknown(value.unionVal()->value);
+  return false;
+}
+
+/// Whether `expression` is a constant index or key expression whose four-state
+/// value contains any X or Z bit before implicit conversion (7.4.5, 7.8.4,
+/// 7.8.5, 7.10.1, 11.5.1).
+bool isConstantInvalidIndex(
+    const slang::ast::Expression &expression, const slang::ast::Scope &scope,
+    llvm::function_ref<bool(const slang::ast::SpecparamSymbol &)> annotated) {
+  const slang::ast::Expression *written = &expression;
+  while (const auto *conversion =
+             written->as_if<slang::ast::ConversionExpression>()) {
+    if (!conversion->isImplicit())
+      break;
+    written = &conversion->operand();
+  }
+  if (const auto *unbased =
+          written->as_if<slang::ast::UnbasedUnsizedIntegerLiteral>())
+    return unbased->getLiteralValue().isUnknown();
+  ConstantIndexBlocker blocker(annotated);
+  written->visit(blocker);
+  if (blocker.found)
+    return false;
+  if (const slang::ConstantValue *constant = written->getConstant())
+    return constantValueHasUnknown(*constant);
+  slang::ast::EvalContext context(
+      slang::ast::ASTContext(scope, slang::ast::LookupLocation::max),
+      slang::ast::EvalFlags::SpecparamsAllowed);
+  slang::ConstantValue value = written->eval(context);
+  return value && constantValueHasUnknown(value);
+}
+
 } // namespace
 
 std::string formatConstant(const slang::ConstantValue &value) {
@@ -2291,6 +2374,15 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
   constexpr bool carriesOwnLiteralValue =
       std::same_as<T, slang::ast::IntegerLiteral> ||
       std::same_as<T, slang::ast::UnbasedUnsizedIntegerLiteral>;
+  if constexpr (std::derived_from<T, slang::ast::Expression>) {
+    if (!currentScopes.empty() && indexExpressions.erase(&node))
+      if (isConstantInvalidIndex(
+              node, *currentScopes.back(),
+              [&](const slang::ast::SpecparamSymbol &specparam) {
+                return annotatedSpecparamValue(specparam).has_value();
+              }))
+        attrs.set("constant_invalid_index", builder.getUnitAttr());
+  }
   if constexpr (std::derived_from<T, slang::ast::Expression> &&
                 !carriesOwnLiteralValue) {
     const slang::ConstantValue *folded = node.getConstant();
@@ -3774,6 +3866,7 @@ void SlangASTImporter::importNode(const Node &node,
 
   slang::SourceRange range = getSourceRange(node);
   if constexpr (std::same_as<BareNode, slang::ast::ElementSelectExpression>) {
+    indexExpressions.insert(&node.selector());
     if (!node.selector().getConstant() &&
         node.selector().kind != slang::ast::ExpressionKind::IntegerLiteral)
       selectIndices.insert(&node.selector());
@@ -3790,9 +3883,37 @@ void SlangASTImporter::importNode(const Node &node,
     }
   }
   if constexpr (std::same_as<BareNode, slang::ast::RangeSelectExpression>) {
+    indexExpressions.insert({&node.left(), &node.right()});
     if (!node.left().getConstant() &&
         node.getSelectionKind() != slang::ast::RangeSelectionKind::Simple)
       selectIndices.insert(&node.left());
+  }
+  if constexpr (std::same_as<
+                    BareNode,
+                    slang::ast::StructuredAssignmentPatternExpression>) {
+    for (const auto &setter : node.indexSetters)
+      indexExpressions.insert(setter.index);
+  }
+  if constexpr (std::same_as<BareNode, slang::ast::CallExpression>) {
+    if (node.isSystemCall() && node.arguments().size() >= 2) {
+      const slang::ast::Type &receiver =
+          node.arguments()[0]->type->getCanonicalType();
+      std::string_view name = node.getSubroutineName();
+      if (receiver.isAssociativeArray() &&
+          (name == "exists" || name == "delete")) {
+        indexExpressions.insert(node.arguments()[1]);
+      } else if (receiver.isQueue() && (name == "delete" || name == "insert")) {
+        indexExpressions.insert(node.arguments()[1]);
+      } else if (receiver.isString()) {
+        if (name == "getc" || name == "putc") {
+          indexExpressions.insert(node.arguments()[1]);
+        } else if (name == "substr") {
+          indexExpressions.insert(node.arguments()[1]);
+          if (node.arguments().size() >= 3)
+            indexExpressions.insert(node.arguments()[2]);
+        }
+      }
+    }
   }
   if constexpr (std::same_as<BareNode, slang::ast::SequenceConcatExpr>) {
     if (!range.start().valid() && lexicalAssertionTiming) {

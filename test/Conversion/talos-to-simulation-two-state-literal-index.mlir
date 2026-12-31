@@ -80,7 +80,7 @@ module attributes {native.two_state} {
                 talos.sv.expression.named_value <{node_id = 34 : i64, referenced_path = "top.outb", referenced_symbol = @r::@top::@body::@outb, semantic_type = !bit}> {}
                 talos.sv.expression.element_select <{node_id = 35 : i64, semantic_type = !bit}> {
                   talos.sv.expression.named_value <{node_id = 36 : i64, referenced_path = "top.p4", referenced_symbol = @r::@top::@body::@p4, semantic_type = !w4}> {}
-                  talos.sv.expression.integer_literal <{constant_value = "4'b1", node_id = 37 : i64, semantic_type = !w4}> attributes {two_state_pattern = "4'b0x01"} {}
+                  talos.sv.expression.integer_literal <{constant_value = "4'b1", node_id = 37 : i64, semantic_type = !w4}> attributes {constant_invalid_index} {}
                 }
               }
             }
@@ -89,7 +89,7 @@ module attributes {native.two_state} {
                 talos.sv.expression.named_value <{node_id = 40 : i64, referenced_path = "top.outb", referenced_symbol = @r::@top::@body::@outb, semantic_type = !bit}> {}
                 talos.sv.expression.element_select <{node_id = 41 : i64, semantic_type = !bit}> {
                   talos.sv.expression.named_value <{node_id = 42 : i64, referenced_path = "top.p65", referenced_symbol = @r::@top::@body::@p65, semantic_type = !w65}> {}
-                  talos.sv.expression.integer_literal <{constant_value = "65'b1", node_id = 43 : i64, semantic_type = !w65}> attributes {two_state_pattern = "65'hz"} {}
+                  talos.sv.expression.integer_literal <{constant_value = "65'b1", node_id = 43 : i64, semantic_type = !w65}> attributes {constant_invalid_index} {}
                 }
               }
             }
@@ -98,7 +98,7 @@ module attributes {native.two_state} {
                 talos.sv.expression.named_value <{node_id = 46 : i64, referenced_path = "top.outb", referenced_symbol = @r::@top::@body::@outb, semantic_type = !bit}> {}
                 talos.sv.expression.element_select <{node_id = 47 : i64, semantic_type = !bit}> {
                   talos.sv.expression.named_value <{node_id = 48 : i64, referenced_path = "top.p129", referenced_symbol = @r::@top::@body::@p129, semantic_type = !w129}> {}
-                  talos.sv.expression.integer_literal <{constant_value = "129'b1", node_id = 49 : i64, semantic_type = !w129}> attributes {two_state_pattern = "129'hz000000000000000001"} {}
+                  talos.sv.expression.integer_literal <{constant_value = "129'b1", node_id = 49 : i64, semantic_type = !w129}> attributes {constant_invalid_index} {}
                 }
               }
             }
@@ -107,7 +107,7 @@ module attributes {native.two_state} {
                 talos.sv.expression.named_value <{node_id = 52 : i64, referenced_path = "top.outi", referenced_symbol = @r::@top::@body::@outi, semantic_type = !int}> {}
                 talos.sv.expression.element_select <{node_id = 53 : i64, semantic_type = !int}> {
                   talos.sv.expression.named_value <{node_id = 54 : i64, referenced_path = "top.u32", referenced_symbol = @r::@top::@body::@u32, semantic_type = !u32}> {}
-                  talos.sv.expression.integer_literal <{constant_value = "1'b0", node_id = 55 : i64, semantic_type = !bit}> attributes {two_state_pattern = "1'bx"} {}
+                  talos.sv.expression.integer_literal <{constant_value = "1'b0", node_id = 55 : i64, semantic_type = !bit}> attributes {constant_invalid_index} {}
                 }
               }
             }
@@ -116,7 +116,7 @@ module attributes {native.two_state} {
                 talos.sv.expression.named_value <{node_id = 58 : i64, referenced_path = "top.out65", referenced_symbol = @r::@top::@body::@out65, semantic_type = !w65}> {}
                 talos.sv.expression.element_select <{node_id = 59 : i64, semantic_type = !w65}> {
                   talos.sv.expression.named_value <{node_id = 60 : i64, referenced_path = "top.u65", referenced_symbol = @r::@top::@body::@u65, semantic_type = !u65}> {}
-                  talos.sv.expression.integer_literal <{constant_value = "1'b0", node_id = 61 : i64, semantic_type = !bit}> attributes {two_state_pattern = "1'bz"} {}
+                  talos.sv.expression.integer_literal <{constant_value = "1'b0", node_id = 61 : i64, semantic_type = !bit}> attributes {constant_invalid_index} {}
                 }
               }
             }
@@ -125,7 +125,7 @@ module attributes {native.two_state} {
                 talos.sv.expression.named_value <{node_id = 64 : i64, referenced_path = "top.out129", referenced_symbol = @r::@top::@body::@out129, semantic_type = !w129}> {}
                 talos.sv.expression.element_select <{node_id = 65 : i64, semantic_type = !w129}> {
                   talos.sv.expression.named_value <{node_id = 66 : i64, referenced_path = "top.u129", referenced_symbol = @r::@top::@body::@u129, semantic_type = !u129}> {}
-                  talos.sv.expression.integer_literal <{constant_value = "1'b0", node_id = 67 : i64, semantic_type = !bit}> attributes {two_state_pattern = "1'bx"} {}
+                  talos.sv.expression.integer_literal <{constant_value = "1'b0", node_id = 67 : i64, semantic_type = !bit}> attributes {constant_invalid_index} {}
                 }
               }
             }
@@ -163,7 +163,7 @@ module attributes {native.two_state} {
                 talos.sv.expression.named_value <{node_id = 84 : i64, referenced_path = "top.outi", referenced_symbol = @r::@top::@body::@outi, semantic_type = !int}> {}
                 talos.sv.expression.element_select <{node_id = 85 : i64, semantic_type = !int}> {
                   talos.sv.expression.named_value <{node_id = 86 : i64, referenced_path = "top.d", referenced_symbol = @r::@top::@body::@d, semantic_type = !dyn}> {}
-                  talos.sv.expression.integer_literal <{constant_value = "4'b1", node_id = 87 : i64, semantic_type = !w4}> attributes {two_state_pattern = "4'b0x01"} {}
+                  talos.sv.expression.integer_literal <{constant_value = "4'b1", node_id = 87 : i64, semantic_type = !w4}> attributes {constant_invalid_index} {}
                 }
               }
             }
@@ -172,7 +172,7 @@ module attributes {native.two_state} {
                 talos.sv.expression.named_value <{node_id = 90 : i64, referenced_path = "top.outq", referenced_symbol = @r::@top::@body::@outq, semantic_type = !queue}> {}
                 talos.sv.expression.range_select <{node_id = 91 : i64, selection_kind = 0 : i32, semantic_type = !queue}> {
                   talos.sv.expression.named_value <{node_id = 92 : i64, referenced_path = "top.q", referenced_symbol = @r::@top::@body::@q, semantic_type = !queue}> {}
-                  talos.sv.expression.integer_literal <{constant_value = "1'b0", node_id = 93 : i64, semantic_type = !bit}> attributes {two_state_pattern = "1'bx"} {}
+                  talos.sv.expression.integer_literal <{constant_value = "1'b0", node_id = 93 : i64, semantic_type = !bit}> attributes {constant_invalid_index} {}
                   talos.sv.expression.integer_literal <{constant_value = "0", node_id = 94 : i64, semantic_type = !int}> {}
                 }
               }
@@ -183,7 +183,7 @@ module attributes {native.two_state} {
                 talos.sv.expression.range_select <{node_id = 98 : i64, selection_kind = 0 : i32, semantic_type = !queue}> {
                   talos.sv.expression.named_value <{node_id = 99 : i64, referenced_path = "top.q", referenced_symbol = @r::@top::@body::@q, semantic_type = !queue}> {}
                   talos.sv.expression.integer_literal <{constant_value = "0", node_id = 100 : i64, semantic_type = !int}> {}
-                  talos.sv.expression.integer_literal <{constant_value = "1'b0", node_id = 101 : i64, semantic_type = !bit}> attributes {two_state_pattern = "1'bz"} {}
+                  talos.sv.expression.integer_literal <{constant_value = "1'b0", node_id = 101 : i64, semantic_type = !bit}> attributes {constant_invalid_index} {}
                 }
               }
             }
@@ -191,7 +191,7 @@ module attributes {native.two_state} {
               talos.sv.expression.call <{argument_count = 1 : i64, callee_name = "delete", constraint_restrictions = [], defaulted_arguments = array<i64>, has_inline_constraints = false, has_iterator_expression = false, has_output_arguments = false, has_this_class = true, is_super_class = false, is_system_call = true, node_id = 103 : i64, semantic_type = !talos.void, subroutine_kind = 0 : i32}> {
                 talos.sv.expression.named_value <{node_id = 104 : i64, referenced_path = "top.q", referenced_symbol = @r::@top::@body::@q, semantic_type = !queue}> {}
                 talos.sv.expression.conversion <{node_id = 105 : i64, semantic_type = !int}> attributes {is_implicit = true} {
-                  talos.sv.expression.integer_literal <{constant_value = "4'b1", node_id = 106 : i64, semantic_type = !w4}> attributes {two_state_pattern = "4'b0x01"} {}
+                  talos.sv.expression.integer_literal <{constant_value = "4'b1", node_id = 106 : i64, semantic_type = !w4}> attributes {constant_invalid_index} {}
                 }
               }
             }
@@ -199,7 +199,7 @@ module attributes {native.two_state} {
               talos.sv.expression.call <{argument_count = 2 : i64, callee_name = "insert", constraint_restrictions = [], defaulted_arguments = array<i64>, has_inline_constraints = false, has_iterator_expression = false, has_output_arguments = false, has_this_class = true, is_super_class = false, is_system_call = true, node_id = 108 : i64, semantic_type = !talos.void, subroutine_kind = 0 : i32}> {
                 talos.sv.expression.named_value <{node_id = 109 : i64, referenced_path = "top.q", referenced_symbol = @r::@top::@body::@q, semantic_type = !queue}> {}
                 talos.sv.expression.conversion <{node_id = 110 : i64, semantic_type = !int}> attributes {is_implicit = true} {
-                  talos.sv.expression.integer_literal <{constant_value = "4'b1", node_id = 111 : i64, semantic_type = !w4}> attributes {two_state_pattern = "4'b0z01"} {}
+                  talos.sv.expression.integer_literal <{constant_value = "4'b1", node_id = 111 : i64, semantic_type = !w4}> attributes {constant_invalid_index} {}
                 }
                 talos.sv.expression.integer_literal <{constant_value = "9", node_id = 112 : i64, semantic_type = !int}> {}
               }
@@ -209,7 +209,7 @@ module attributes {native.two_state} {
                 talos.sv.expression.named_value <{node_id = 115 : i64, referenced_path = "top.outbyte", referenced_symbol = @r::@top::@body::@outbyte, semantic_type = !byte}> {}
                 talos.sv.expression.element_select <{node_id = 116 : i64, semantic_type = !byte}> {
                   talos.sv.expression.named_value <{node_id = 117 : i64, referenced_path = "top.s", referenced_symbol = @r::@top::@body::@s, semantic_type = !str}> {}
-                  talos.sv.expression.integer_literal <{constant_value = "4'b1", node_id = 118 : i64, semantic_type = !w4}> attributes {two_state_pattern = "4'b0x01"} {}
+                  talos.sv.expression.integer_literal <{constant_value = "4'b1", node_id = 118 : i64, semantic_type = !w4}> attributes {constant_invalid_index} {}
                 }
               }
             }
@@ -217,7 +217,7 @@ module attributes {native.two_state} {
               talos.sv.expression.assignment <{assignment_kind = 0 : i32, node_id = 120 : i64, semantic_type = !byte}> {
                 talos.sv.expression.element_select <{node_id = 121 : i64, semantic_type = !byte}> {
                   talos.sv.expression.named_value <{node_id = 122 : i64, referenced_path = "top.s", referenced_symbol = @r::@top::@body::@s, semantic_type = !str}> {}
-                  talos.sv.expression.integer_literal <{constant_value = "4'b1", node_id = 123 : i64, semantic_type = !w4}> attributes {two_state_pattern = "4'b0x01"} {}
+                  talos.sv.expression.integer_literal <{constant_value = "4'b1", node_id = 123 : i64, semantic_type = !w4}> attributes {constant_invalid_index} {}
                 }
                 talos.sv.expression.integer_literal <{constant_value = "65", node_id = 124 : i64, semantic_type = !byte}> {}
               }
@@ -228,7 +228,7 @@ module attributes {native.two_state} {
                 talos.sv.expression.call <{argument_count = 1 : i64, callee_name = "getc", constraint_restrictions = [], defaulted_arguments = array<i64>, has_inline_constraints = false, has_iterator_expression = false, has_output_arguments = false, has_this_class = true, is_super_class = false, is_system_call = true, node_id = 128 : i64, semantic_type = !byte, subroutine_kind = 0 : i32}> {
                   talos.sv.expression.named_value <{node_id = 129 : i64, referenced_path = "top.s", referenced_symbol = @r::@top::@body::@s, semantic_type = !str}> {}
                   talos.sv.expression.conversion <{node_id = 130 : i64, semantic_type = !int}> attributes {is_implicit = true} {
-                    talos.sv.expression.integer_literal <{constant_value = "4'b1", node_id = 131 : i64, semantic_type = !w4}> attributes {two_state_pattern = "4'b0z01"} {}
+                    talos.sv.expression.integer_literal <{constant_value = "4'b1", node_id = 131 : i64, semantic_type = !w4}> attributes {constant_invalid_index} {}
                   }
                 }
               }
@@ -237,7 +237,7 @@ module attributes {native.two_state} {
               talos.sv.expression.call <{argument_count = 2 : i64, callee_name = "putc", constraint_restrictions = [], defaulted_arguments = array<i64>, has_inline_constraints = false, has_iterator_expression = false, has_output_arguments = false, has_this_class = true, is_super_class = false, is_system_call = true, node_id = 133 : i64, semantic_type = !talos.void, subroutine_kind = 0 : i32}> {
                 talos.sv.expression.named_value <{node_id = 134 : i64, referenced_path = "top.s", referenced_symbol = @r::@top::@body::@s, semantic_type = !str}> {}
                 talos.sv.expression.conversion <{node_id = 135 : i64, semantic_type = !int}> attributes {is_implicit = true} {
-                  talos.sv.expression.integer_literal <{constant_value = "4'b1", node_id = 136 : i64, semantic_type = !w4}> attributes {two_state_pattern = "4'b0x01"} {}
+                  talos.sv.expression.integer_literal <{constant_value = "4'b1", node_id = 136 : i64, semantic_type = !w4}> attributes {constant_invalid_index} {}
                 }
                 talos.sv.expression.integer_literal <{constant_value = "66", node_id = 137 : i64, semantic_type = !byte}> {}
               }
@@ -248,7 +248,7 @@ module attributes {native.two_state} {
                 talos.sv.expression.call <{argument_count = 2 : i64, callee_name = "substr", constraint_restrictions = [], defaulted_arguments = array<i64>, has_inline_constraints = false, has_iterator_expression = false, has_output_arguments = false, has_this_class = true, is_super_class = false, is_system_call = true, node_id = 141 : i64, semantic_type = !str, subroutine_kind = 0 : i32}> {
                   talos.sv.expression.named_value <{node_id = 142 : i64, referenced_path = "top.s", referenced_symbol = @r::@top::@body::@s, semantic_type = !str}> {}
                   talos.sv.expression.conversion <{node_id = 143 : i64, semantic_type = !int}> attributes {is_implicit = true} {
-                    talos.sv.expression.integer_literal <{constant_value = "4'b1", node_id = 144 : i64, semantic_type = !w4}> attributes {two_state_pattern = "4'b0x01"} {}
+                    talos.sv.expression.integer_literal <{constant_value = "4'b1", node_id = 144 : i64, semantic_type = !w4}> attributes {constant_invalid_index} {}
                   }
                   talos.sv.expression.integer_literal <{constant_value = "1", node_id = 145 : i64, semantic_type = !int}> {}
                 }
@@ -261,7 +261,7 @@ module attributes {native.two_state} {
                   talos.sv.expression.named_value <{node_id = 150 : i64, referenced_path = "top.s", referenced_symbol = @r::@top::@body::@s, semantic_type = !str}> {}
                   talos.sv.expression.integer_literal <{constant_value = "0", node_id = 151 : i64, semantic_type = !int}> {}
                   talos.sv.expression.conversion <{node_id = 152 : i64, semantic_type = !int}> attributes {is_implicit = true} {
-                    talos.sv.expression.integer_literal <{constant_value = "4'b1", node_id = 153 : i64, semantic_type = !w4}> attributes {two_state_pattern = "4'b0z01"} {}
+                    talos.sv.expression.integer_literal <{constant_value = "4'b1", node_id = 153 : i64, semantic_type = !w4}> attributes {constant_invalid_index} {}
                   }
                 }
               }
@@ -270,19 +270,17 @@ module attributes {native.two_state} {
         }
 
         // Associative arrays (int, >64 packed struct, >128 packed union,
-        // wildcard): literal X/Z passes a 4-state logic key; call passes 2-state.
+        // wildcard): constant invalid keys skip allocation/mutation and warn
+        // (or read user default via 4-state key); call passes 2-state.
         // CHECK-LABEL: simulation.func private @unit_3(
-        // CHECK: simulation.assoc.read {{.*}}!simulation.assoc_array<i32, i32, true, false>, !simulation.logic<32>
-        // CHECK: simulation.assoc.exists {{.*}}!simulation.assoc_array<i32, i32, true, false>, !simulation.logic<32>
-        // CHECK: simulation.assoc.delete {{.*}}!simulation.assoc_array<i32, i32, true, false>, !simulation.logic<32>
-        // CHECK: simulation.assoc.read {{.*}}!simulation.assoc_array<i65, i32, false, false>, !simulation.logic<65>
-        // CHECK: simulation.assoc.read {{.*}}!simulation.assoc_array<i129, i32, false, false>, !simulation.logic<129>
-        // CHECK: simulation.logic.constant false, true {{.*}}: !simulation.logic<1>
-        // CHECK: simulation.box.pack %{{.+}} : (!simulation.dynamic_array<!simulation.logic<1>>) -> !simulation.box
-        // CHECK: simulation.assoc.exists {{.*}}!simulation.assoc_array<!simulation.box, i32, false, true>, !simulation.box
-        // CHECK: simulation.call @unit_0(
-        // CHECK: simulation.box.pack %{{.+}} : (!simulation.dynamic_array<i32>) -> !simulation.box
-        // CHECK: simulation.assoc.exists {{.*}}!simulation.assoc_array<!simulation.box, i32, false, true>, !simulation.box
+        // CHECK-DAG: simulation.bytes.constant "warning: associative array operation ignored because the key contains X or Z bits"
+        // CHECK-DAG: simulation.assoc.read {{.*}}!simulation.assoc_array<i32, i32, true, false>, !simulation.logic<32>
+        // CHECK-DAG: simulation.assoc.delete {{.*}}!simulation.assoc_array<i32, i32, true, false>, !simulation.logic<32>
+        // CHECK-DAG: simulation.assoc.read {{.*}}!simulation.assoc_array<i65, i32, false, false>, !simulation.logic<65>
+        // CHECK-DAG: simulation.assoc.read {{.*}}!simulation.assoc_array<i129, i32, false, false>, !simulation.logic<129>
+        // CHECK-DAG: simulation.call @unit_0(
+        // CHECK-DAG: simulation.box.pack %{{.+}} : (!simulation.dynamic_array<i32>) -> !simulation.box
+        // CHECK-DAG: simulation.assoc.exists {{.*}}!simulation.assoc_array<!simulation.box, i32, false, true>, !simulation.box
         talos.sv.symbol.procedural_block @assocs <{hierarchical_name = "top", node_id = 160 : i64, procedure_kind = 0 : i32}> {
           talos.sv.statement.list <{node_id = 161 : i64}> {
             talos.sv.statement.expression_statement <{node_id = 162 : i64}> {
@@ -291,7 +289,7 @@ module attributes {native.two_state} {
                 talos.sv.expression.element_select <{node_id = 165 : i64, semantic_type = !int}> {
                   talos.sv.expression.named_value <{node_id = 166 : i64, referenced_path = "top.ai", referenced_symbol = @r::@top::@body::@ai, semantic_type = !aint}> {}
                   talos.sv.expression.conversion <{node_id = 167 : i64, semantic_type = !int}> attributes {is_implicit = true} {
-                    talos.sv.expression.integer_literal <{constant_value = "4'b1", node_id = 168 : i64, semantic_type = !w4}> attributes {two_state_pattern = "4'b0x01"} {}
+                    talos.sv.expression.integer_literal <{constant_value = "4'b1", node_id = 168 : i64, semantic_type = !w4}> attributes {constant_invalid_index} {}
                   }
                 }
               }
@@ -302,7 +300,7 @@ module attributes {native.two_state} {
                 talos.sv.expression.call <{argument_count = 1 : i64, callee_name = "exists", constraint_restrictions = [], defaulted_arguments = array<i64>, has_inline_constraints = false, has_iterator_expression = false, has_output_arguments = false, has_this_class = true, is_super_class = false, is_system_call = true, node_id = 172 : i64, semantic_type = !int, subroutine_kind = 0 : i32}> {
                   talos.sv.expression.named_value <{node_id = 173 : i64, referenced_path = "top.ai", referenced_symbol = @r::@top::@body::@ai, semantic_type = !aint}> {}
                   talos.sv.expression.conversion <{node_id = 174 : i64, semantic_type = !int}> attributes {is_implicit = true} {
-                    talos.sv.expression.integer_literal <{constant_value = "4'b1", node_id = 175 : i64, semantic_type = !w4}> attributes {two_state_pattern = "4'b0x01"} {}
+                    talos.sv.expression.integer_literal <{constant_value = "4'b1", node_id = 175 : i64, semantic_type = !w4}> attributes {constant_invalid_index} {}
                   }
                 }
               }
@@ -311,7 +309,7 @@ module attributes {native.two_state} {
               talos.sv.expression.call <{argument_count = 1 : i64, callee_name = "delete", constraint_restrictions = [], defaulted_arguments = array<i64>, has_inline_constraints = false, has_iterator_expression = false, has_output_arguments = false, has_this_class = true, is_super_class = false, is_system_call = true, node_id = 177 : i64, semantic_type = !talos.void, subroutine_kind = 0 : i32}> {
                 talos.sv.expression.named_value <{node_id = 178 : i64, referenced_path = "top.ai", referenced_symbol = @r::@top::@body::@ai, semantic_type = !aint}> {}
                 talos.sv.expression.conversion <{node_id = 179 : i64, semantic_type = !int}> attributes {is_implicit = true} {
-                  talos.sv.expression.integer_literal <{constant_value = "4'b1", node_id = 180 : i64, semantic_type = !w4}> attributes {two_state_pattern = "4'b0z01"} {}
+                  talos.sv.expression.integer_literal <{constant_value = "4'b1", node_id = 180 : i64, semantic_type = !w4}> attributes {constant_invalid_index} {}
                 }
               }
             }
@@ -321,7 +319,7 @@ module attributes {native.two_state} {
                 talos.sv.expression.element_select <{node_id = 184 : i64, semantic_type = !int}> {
                   talos.sv.expression.named_value <{node_id = 185 : i64, referenced_path = "top.as", referenced_symbol = @r::@top::@body::@as, semantic_type = !astruct}> {}
                   talos.sv.expression.conversion <{node_id = 186 : i64, semantic_type = !pstruct}> attributes {is_implicit = true} {
-                    talos.sv.expression.integer_literal <{constant_value = "129'b1", node_id = 187 : i64, semantic_type = !w129}> attributes {two_state_pattern = "129'hz000000000000000001"} {}
+                    talos.sv.expression.integer_literal <{constant_value = "129'b1", node_id = 187 : i64, semantic_type = !w129}> attributes {constant_invalid_index} {}
                   }
                 }
               }
@@ -332,7 +330,7 @@ module attributes {native.two_state} {
                 talos.sv.expression.element_select <{node_id = 191 : i64, semantic_type = !int}> {
                   talos.sv.expression.named_value <{node_id = 192 : i64, referenced_path = "top.au", referenced_symbol = @r::@top::@body::@au, semantic_type = !aunion}> {}
                   talos.sv.expression.conversion <{node_id = 193 : i64, semantic_type = !punion}> attributes {is_implicit = true} {
-                    talos.sv.expression.integer_literal <{constant_value = "129'b1", node_id = 194 : i64, semantic_type = !w129}> attributes {two_state_pattern = "129'hz000000000000000001"} {}
+                    talos.sv.expression.integer_literal <{constant_value = "129'b1", node_id = 194 : i64, semantic_type = !w129}> attributes {constant_invalid_index} {}
                   }
                 }
               }
@@ -343,7 +341,7 @@ module attributes {native.two_state} {
                 talos.sv.expression.call <{argument_count = 1 : i64, callee_name = "exists", constraint_restrictions = [], defaulted_arguments = array<i64>, has_inline_constraints = false, has_iterator_expression = false, has_output_arguments = false, has_this_class = true, is_super_class = false, is_system_call = true, node_id = 198 : i64, semantic_type = !int, subroutine_kind = 0 : i32}> {
                   talos.sv.expression.named_value <{node_id = 199 : i64, referenced_path = "top.aw", referenced_symbol = @r::@top::@body::@aw, semantic_type = !awild}> {}
                   talos.sv.expression.conversion <{node_id = 200 : i64, semantic_type = !int}> attributes {is_implicit = true} {
-                    talos.sv.expression.integer_literal <{constant_value = "4'b1", node_id = 201 : i64, semantic_type = !w4}> attributes {two_state_pattern = "4'b0x01"} {}
+                    talos.sv.expression.integer_literal <{constant_value = "4'b1", node_id = 201 : i64, semantic_type = !w4}> attributes {constant_invalid_index} {}
                   }
                 }
               }

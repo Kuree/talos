@@ -1309,6 +1309,12 @@ void DesignPreparation::materializeCodeUnits() {
         preparedCaptures.passesWritableReference.contains(unit.source))
       functionAttrs.push_back(sim::named<sim::metadata::PassesWritableReference>(
           builder.getUnitAttr()));
+    if ((unit.entryKind == sim::EntryKind::AlwaysComb ||
+         unit.entryKind == sim::EntryKind::AlwaysLatch) &&
+        preparedCaptures.ignoresOwnUpdates.contains(unit.source))
+      functionAttrs.push_back(
+          ::talos::schedule::named<schedule::metadata::ownUpdatesIgnoredWait>(
+              builder.getUnitAttr()));
     // A static function's return variable is captured as design storage rather
     // than bound as an activation-local, so name it for the return lowering.
     if (auto subroutine = dyn_cast<semantic::SVSubroutineSymbolOp>(unit.source))

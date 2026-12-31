@@ -487,6 +487,7 @@ static talos_rt_status schedulerNBA(
         context->activeHomeRegion == UINT32_MAX
             ? static_cast<uint32_t>(TALOS_RT_REGION_ACTIVE)
             : context->activeHomeRegion);
+    update.process = talos_rt_active_origin_process_unlocked(context);
     if (update.execRegion == UINT32_MAX) {
       context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
       return TALOS_RT_INVALID_LIFECYCLE;
@@ -1510,6 +1511,7 @@ enqueueGenericScalar(talos_rt_context *context, uint8_t *valuePlane,
     auto [value, unknown] = captured();
     auto &update = context->scheduledNBAs.emplace_back();
     update.sequence = UpdateOrder::withoutCaptures(context);
+    update.process = talos_rt_active_origin_process_unlocked(context);
     update.execRegion = region;
     update.dueTime = context->schedulerTime;
     update.valuePlane = valuePlane;
@@ -1840,8 +1842,10 @@ enqueuePowerNBA(talos_rt_context *context, uint8_t *valuePlane,
     // Prepare every payload before publishing any entry. Persistent roots
     // need no automatic-state lifetime bookkeeping.
     std::array<ScheduledNBA, 2> updates;
+    uint64_t origin = talos_rt_active_origin_process_unlocked(context);
     for (size_t index = 0; index != count; ++index) {
       auto &update = updates[index];
+      update.process = origin;
       update.valuePlane = valuePlane;
       update.unknownPlane = unknownPlane;
       update.planeBitCount = planeBitCount;
@@ -3351,6 +3355,7 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_procedural_path_store(
                                           planeBitCount))
       return TALOS_RT_INVALID_HANDLE;
     ScheduledNBA update;
+    update.process = talos_rt_active_origin_process_unlocked(context);
     update.valuePlane = valuePlane;
     update.unknownPlane = unknown ? unknownPlane : nullptr;
     update.planeBitCount = planeBitCount;

@@ -134,6 +134,7 @@ bool evaluateBoundObserver(talos_rt_context *context, uint64_t taskID,
   talos_rt_process_instance_v1 *producer = context->activeNativeProcess;
   uint64_t producerToken = context->activeLogicalProcessToken;
   uint64_t producerParent = context->activeLogicalProcessParent;
+  uint64_t producerOrigin = context->activeOriginProcess;
   uint64_t producerTask = context->activeDesignTaskID;
   bool producerWaitOrderFailed = context->activeWaitOrderFailed;
   bool producerExecuting = context->designTaskExecuting;
@@ -146,6 +147,7 @@ bool evaluateBoundObserver(talos_rt_context *context, uint64_t taskID,
   context->activeNativeProcess = nullptr;
   context->activeLogicalProcessToken = taskID;
   context->activeLogicalProcessParent = task->parent;
+  context->activeOriginProcess = task->originProcess;
   context->activeDesignTaskID = taskID;
   context->activeWaitOrderFailed = false;
   context->designTaskExecuting = true;
@@ -176,6 +178,7 @@ bool evaluateBoundObserver(talos_rt_context *context, uint64_t taskID,
   context->activeNativeProcess = producer;
   context->activeLogicalProcessToken = producerToken;
   context->activeLogicalProcessParent = producerParent;
+  context->activeOriginProcess = producerOrigin;
   context->activeDesignTaskID = producerTask;
   context->activeWaitOrderFailed = producerWaitOrderFailed;
   context->designTaskExecuting = producerExecuting;
@@ -599,10 +602,10 @@ bool talos_rt_evaluate_design_observers_unlocked(talos_rt_context *context,
     if (!task || !wait ||
         (!evaluating && task->signalTriggered &&
          !stillObserves(context, *task)) ||
+        ignoresOwnUpdate(*context, *wait, taskID) ||
         (dependencyKind == TALOS_RT_OBSERVER_DEPENDENCY_MANAGED &&
-         (ignoresOwnUpdate(*context, *wait, taskID) ||
-          (talos_rt_publishes_strobed_coverage(*context, publishedHandle) &&
-           task->homeRegion != TALOS_RT_REGION_POSTPONED))))
+         talos_rt_publishes_strobed_coverage(*context, publishedHandle) &&
+         task->homeRegion != TALOS_RT_REGION_POSTPONED))
       continue;
     auto *observers = computedWaitSpan<talos_rt_computed_observer_v1>(
         wait, wait->observers_offset, wait->observer_count);

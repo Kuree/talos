@@ -1,10 +1,9 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
 // IEEE 1800-2023 7.10.2.2, 7.10.2.3: the index of a queue's insert and
-// delete is an `input integer`. Passing a value to an input argument is an
-// assignment-like context (10.8), so a wider actual is truncated to 32 bits
-// (10.7) and then sign-extended to the queue index; its x and z bits in those
-// 32 bits make the index invalid.
+// delete is an `input integer`. Validity is checked on the full four-state
+// index before truncation to 32 bits; known values are truncated to 32 bits
+// (10.7, 10.8) and sign-extended to the queue index.
 //
 // module top;
 //   int q[$];
@@ -58,15 +57,17 @@ module {
 
 
 // CHECK-LABEL: simulation.func private @unit_0
-// CHECK: %[[INSERT:.*]] = simulation.logic.extract %{{.*}} from 0 : !simulation.logic<65> -> !simulation.logic<32>
-// CHECK: %[[INSERT_BITS:.*]] = simulation.logic.to_bits %[[INSERT]] : !simulation.logic<32> -> i32
+// CHECK: %[[INSERT:.*]] = simulation.packed.flatten %{{.*}} -> !simulation.logic<65>
+// CHECK: %[[INSERT_BITS:.*]] = simulation.logic.to_bits %[[INSERT]] : !simulation.logic<65> -> i65
 // CHECK: %[[INSERT_KNOWN:.*]] = simulation.logic.compare case_eq %[[INSERT]]
-// CHECK: %[[INSERT_WIDE:.*]] = arith.extsi %[[INSERT_BITS]] : i32 to i64
+// CHECK: %[[INSERT_INT:.*]] = arith.trunci %[[INSERT_BITS]] : i65 to i32
+// CHECK: %[[INSERT_WIDE:.*]] = arith.extsi %[[INSERT_INT]] : i32 to i64
 // CHECK: %[[INSERT_INDEX:.*]] = arith.select %[[INSERT_KNOWN]], %[[INSERT_WIDE]], %{{.*}} : i64
 // CHECK: simulation.queue.insert %{{.*}} into %{{.*}}[%[[INSERT_INDEX]]]
-// CHECK: %[[DELETE:.*]] = simulation.logic.extract %{{.*}} from 0 : !simulation.logic<65> -> !simulation.logic<32>
-// CHECK: %[[DELETE_BITS:.*]] = simulation.logic.to_bits %[[DELETE]] : !simulation.logic<32> -> i32
+// CHECK: %[[DELETE:.*]] = simulation.packed.flatten %{{.*}} -> !simulation.logic<65>
+// CHECK: %[[DELETE_BITS:.*]] = simulation.logic.to_bits %[[DELETE]] : !simulation.logic<65> -> i65
 // CHECK: %[[DELETE_KNOWN:.*]] = simulation.logic.compare case_eq %[[DELETE]]
-// CHECK: %[[DELETE_WIDE:.*]] = arith.extsi %[[DELETE_BITS]] : i32 to i64
+// CHECK: %[[DELETE_INT:.*]] = arith.trunci %[[DELETE_BITS]] : i65 to i32
+// CHECK: %[[DELETE_WIDE:.*]] = arith.extsi %[[DELETE_INT]] : i32 to i64
 // CHECK: %[[DELETE_INDEX:.*]] = arith.select %[[DELETE_KNOWN]], %[[DELETE_WIDE]], %{{.*}} : i64
 // CHECK: simulation.queue.delete %{{.*}}[%[[DELETE_INDEX]]]

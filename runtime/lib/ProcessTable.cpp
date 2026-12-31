@@ -40,8 +40,9 @@ validateTableProcess(const talos_rt_process_descriptor_v1 &descriptor) {
         (record.kind != TALOS_RT_SUSPEND_CHANGE &&
          record.kind != TALOS_RT_SUSPEND_EDGE) ||
         (record.kind == TALOS_RT_SUSPEND_CHANGE && record.count != 1) ||
-        (record.flags & ~kPlainSignalWaitFlags) || record.payload ||
-        record.auxiliary || !record.count || !wait.watches ||
+        (record.flags &
+         ~(kPlainSignalWaitFlags | TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES)) ||
+        record.payload || record.auxiliary || !record.count || !wait.watches ||
         uint64_t(record.count) * sizeof(talos_rt_wait_entry_v1) +
                 sizeof(talos_rt_wait_record_v1) >
             wait.frame_size)

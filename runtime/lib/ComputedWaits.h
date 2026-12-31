@@ -179,13 +179,13 @@ computedWaitCancelsAttempts(talos_rt_computed_wait_record_v1 &wait) {
          (clauses[0].flags & TALOS_RT_COMPUTED_CLAUSE_LEVEL_TRUE) != 0;
 }
 
-// Whether the change being published is a nonblocking update that the waiter,
-// logical process `logical`, made to managed storage and that does not wake it.
+// Whether the change being published is an update from the waiter itself (or a
+// deferred action it started) that does not wake it (IEEE 1800-2023 9.2.2.2.1).
 inline bool ignoresOwnUpdate(const talos_rt_context &context,
                              const talos_rt_computed_wait_record_v1 &wait,
                              uint64_t logical) {
-  return context.updatingLogicalProcessToken == logical &&
-         (wait.flags & TALOS_RT_COMPUTED_WAIT_SUPPRESS_OWN_UPDATES) != 0;
+  return (wait.flags & TALOS_RT_COMPUTED_WAIT_SUPPRESS_OWN_UPDATES) != 0 &&
+         talos_rt_is_own_suppressed_update_unlocked(&context, logical);
 }
 
 // Whether the waiter owes the evaluation of a clause.

@@ -3280,12 +3280,10 @@ static std::optional<int64_t> getConstantSourceIndex(Value value,
   std::optional<ConstantIndex> constant = getConstantIndex(value);
   if (!constant)
     return std::nullopt;
-  if (!constant->value) {
+  if (!constant->value || !constant->value->isSignedIntN(64)) {
     unknown = true;
     return std::nullopt;
   }
-  if (!constant->value->isSignedIntN(64))
-    return std::nullopt;
   return constant->value->getSExtValue();
 }
 

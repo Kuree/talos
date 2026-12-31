@@ -348,7 +348,8 @@ getRandomConstraintPath(Operation *expression,
       bool signedIndex =
           sourceType && isSignedSemanticType(sourceType.getValue());
       if (!parsed->unknown.isZero()) {
-        sim::mark<sim::metadata::RandomEvaluationError>(expression);
+        if (!sim::has<sim::metadata::RandomFunctionExpression>(expression))
+          sim::mark<sim::metadata::RandomEvaluationError>(expression);
         return std::optional<int64_t>{};
       }
       // No declared bound is as far away as these.

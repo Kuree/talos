@@ -355,7 +355,8 @@ UnitLowering::recordCalleeVirtualInterfaceReads(Operation *call,
 
 LogicalResult
 UnitLowering::recordCalleeReads(Operation *op, Location location,
-                                sim::VirtualInterfaceCalleeAttr candidate) {
+                                sim::VirtualInterfaceCalleeAttr candidate,
+                                bool reportingCall) {
   if (!calleeBodyReadsAreSensitive())
     return success();
   auto pathSet = [](ArrayAttr paths) {
@@ -369,9 +370,10 @@ UnitLowering::recordCalleeReads(Operation *op, Location location,
       pathSet(candidate ? candidate.getReads()
                         : sim::get<sim::metadata::CalleeReadCaptures>(op));
   // The dynamic arrays a read variable holds are watched for the function
-  // only when it may read into them.
+  // only when it may read into them. A reporting callee watches the containers
+  // it actually reads.
   llvm::StringSet<> containerReadCaptures;
-  if (!candidate)
+  if (!candidate && !reportingCall)
     containerReadCaptures =
         pathSet(sim::get<sim::metadata::CalleeContainerReadCaptures>(op));
   for (const auto &read : readCaptures) {
@@ -1250,15 +1252,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
 
     SmallVector<Value> loweredIndices;
     for (Operation *index : arrayIndices) {
-      FailureOr<Value> value = lowerSelectIndex(index);
-      auto sourceType = index->getAttrOfType<TypeAttr>("semantic_type");
-      FailureOr<Value> normalized =
-          succeeded(value)
-              ? toArrayIndex(*value,
-                             sourceType &&
-                                 isSignedSemanticType(sourceType.getValue()),
-                             location)
-              : FailureOr<Value>(failure());
+      FailureOr<Value> normalized = evaluateArrayIndex(index, location);
       if (failed(normalized))
         return failure();
       loweredIndices.push_back(*normalized);
@@ -2178,7 +2172,8 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
       auto stringIndex = [&](unsigned index) -> FailureOr<Value> {
         if (index >= children.size())
           return failure();
-        return lowerIntegerArgumentIndex(children[index], location);
+        return evaluateIndexOrSentinel(children[index], IndexKind::IntegerArg,
+                                       getSemanticLocation(children[index]));
       };
 
       if (name == "len" && children.size() == 1) {
@@ -3221,7 +3216,8 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
   }
 
   bool includeCalleeReadSensitivity = calleeBodyReadsAreSensitive();
-  if (!virtualCallees && failed(recordCalleeReads(op, location)))
+  if (!virtualCallees &&
+      failed(recordCalleeReads(op, location, {}, reportingCall)))
     return failure();
   if (!virtualCallees)
     if (auto captures = sim::get<sim::metadata::CalleeCaptures>(op))
@@ -3494,7 +3490,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
           candidateOperands.push_back(capture);
         }
         appendDrivers(candidate.getCallee(), candidateOperands);
-        if (failed(recordCalleeReads(op, location, candidate)))
+        if (failed(recordCalleeReads(op, location, candidate, reportingCall)))
           return failure();
         auto selected = retainCallSite(sim::SimCallOp::create(
             builder, location, callResultTypes, candidate.getCallee(),
@@ -3527,7 +3523,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
           candidateOperands.push_back(capture);
         }
         appendDrivers(candidate.getCallee(), candidateOperands);
-        if (failed(recordCalleeReads(op, location, candidate)))
+        if (failed(recordCalleeReads(op, location, candidate, reportingCall)))
           return failure();
         retainCallSite(sim::SimTaskCallOp::create(
             builder, location, candidate.getCallee(), candidateOperands,

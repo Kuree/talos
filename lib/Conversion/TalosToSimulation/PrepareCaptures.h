@@ -96,6 +96,10 @@ struct PreparedCaptures {
   // Transitive summary of the units that pass an actual to a ref formal the
   // subroutine may write (IEEE 1800-2023 13.5.2).
   llvm::DenseSet<mlir::Operation *> passesWritableReference;
+  // Combinational or latched blocks whose deferred (nonblocking or
+  // fork...join_none) writes may overlap a watched input (9.2.2.2.1, 10.4.2,
+  // 13.4.4).
+  llvm::DenseSet<mlir::Operation *> ignoresOwnUpdates;
   // The names of the ref arguments and modport ports that can refer to 2-state
   // bits whose storage holds X or Z bits (IEEE 1800-2023 6.11.2, 7.3).
   mlir::SmallVector<std::string> unknownBitReferences;

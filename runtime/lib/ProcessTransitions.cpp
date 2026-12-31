@@ -1699,12 +1699,18 @@ publishSignalOccurrenceUnlocked(talos_rt_context *context, uint64_t stableID,
            (talos_rt_is_change_wait(subscription->edge) &&
             subscription->latch->monitorChange == MonitorChange::Unused)))
         continue;
-      if (subscription->suppressActiveSelf && subscription->waiterToken != 0) {
+      if ((subscription->suppressActiveSelf ||
+           (subscription->latch && subscription->latch->suppressOwnUpdates)) &&
+          subscription->waiterToken != 0) {
         uint64_t logicalToken =
-            subscription->target == SignalSubscription::NativeDirectWait
+            (subscription->target == SignalSubscription::NativeDirectWait ||
+             subscription->target == SignalSubscription::NativeComputedWait)
                 ? kNativeLogicalProcessTag | subscription->waiterToken
                 : subscription->waiterToken;
-        if (context->activeLogicalProcessToken == logicalToken)
+        if ((subscription->suppressActiveSelf &&
+             context->activeLogicalProcessToken == logicalToken) ||
+            (subscription->latch && subscription->latch->suppressOwnUpdates &&
+             talos_rt_is_own_suppressed_update_unlocked(context, logicalToken)))
           continue;
       }
       if (!matches(*subscription))
@@ -4007,6 +4013,7 @@ BatchDeferral deferStaticTransitionUnlocked(
   if (!batch.merging || batch.flushing ||
       context->schedulerStatus != TALOS_RT_OK ||
       context->activeLogicalProcessToken != batch.logicalProcessToken ||
+      context->activeOriginProcess != batch.originProcess ||
       activeNativeAOTContext != batch.aotContext ||
       watchesConvertedBits(context, staticState) ||
       staticSignalObjectWatched(context, staticState) ||
@@ -4079,7 +4086,8 @@ void flushPublicationBatch(talos_rt_context *context) {
       changed |= batch.plane(PublicationBatch::Changed)[word] != 0;
     struct Reset {
       talos_rt_context *context;
-      uint64_t firstWord, lastWord, previousToken, previousParent;
+      uint64_t firstWord, lastWord, previousToken, previousParent,
+          previousOrigin;
       ~Reset() {
         PublicationBatch &batch = context->publicationBatch;
         for (unsigned plane = 0; plane != PublicationBatch::PlaneCount; ++plane)
@@ -4090,12 +4098,18 @@ void flushPublicationBatch(talos_rt_context *context) {
         batch.flushing = false;
         context->activeLogicalProcessToken = previousToken;
         context->activeLogicalProcessParent = previousParent;
+        context->activeOriginProcess = previousOrigin;
       }
-    } reset{context, firstWord, lastWord, context->activeLogicalProcessToken,
-            context->activeLogicalProcessParent};
+    } reset{context,
+            firstWord,
+            lastWord,
+            context->activeLogicalProcessToken,
+            context->activeLogicalProcessParent,
+            context->activeOriginProcess};
     batch.flushing = true;
     context->activeLogicalProcessToken = batch.logicalProcessToken;
     context->activeLogicalProcessParent = batch.logicalProcessParent;
+    context->activeOriginProcess = batch.originProcess;
     if (changed && context->schedulerStatus == TALOS_RT_OK) {
       auto bytes = [&](PublicationBatch::Plane plane) {
         return reinterpret_cast<const uint8_t *>(batch.plane(plane) +
@@ -4168,6 +4182,7 @@ talos_rt_v1_scheduler_publication_batch_begin(talos_rt_context *context) {
                          0);
     batch.logicalProcessToken = context->activeLogicalProcessToken;
     batch.logicalProcessParent = context->activeLogicalProcessParent;
+    batch.originProcess = context->activeOriginProcess;
     batch.aotContext = activeNativeAOTContext;
     publicationBatchContext = context;
     return TALOS_RT_OK;
@@ -4267,17 +4282,20 @@ static void publishAsNativeActor(talos_rt_context *context, uint32_t actorSlot,
   // the executing process must not wake its own inactive event control.
   struct PublicationScope {
     talos_rt_context *context;
-    uint64_t previous, previousParent;
+    uint64_t previous, previousParent, previousOrigin;
     ~PublicationScope() {
       context->activeLogicalProcessToken = previous;
       context->activeLogicalProcessParent = previousParent;
+      context->activeOriginProcess = previousOrigin;
     }
   } scope{context, context->activeLogicalProcessToken,
-          context->activeLogicalProcessParent};
+          context->activeLogicalProcessParent, context->activeOriginProcess};
   context->activeLogicalProcessToken =
       kNativeLogicalProcessTag | context->scheduledProcesses[index].token;
   context->activeLogicalProcessParent =
       context->scheduledProcesses[index].parent;
+  context->activeOriginProcess =
+      context->scheduledProcesses[index].originProcess;
   publish();
 }
 
@@ -4824,7 +4842,7 @@ static bool wakeRoutedDirectWaits(talos_rt_context *context, uint32_t stateID,
         sub->stableID != handle || sub->bitWidth != 1)
       return false;
     if (sub->edge != other) {
-      if (!sub->latch || !sub->waiterToken ||
+      if (!sub->latch || !sub->waiterToken || sub->latch->suppressOwnUpdates ||
           sub->edge > TALOS_RT_WAIT_EDGE_BOTH)
         return false;
       if (sub->latch->armed && !sub->latch->triggered &&

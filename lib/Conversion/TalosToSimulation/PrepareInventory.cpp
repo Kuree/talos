@@ -913,19 +913,21 @@ void SemanticInventory::run() {
     // (11.5.3). Its effects still belong to the enclosing expression. Under
     // --two-state, run-time calls execute in two states and never use Slang's
     // four-state fold (6.3.1, 6.11.2); mandatory elaboration-time targets
-    // keep their known elaborated constant (13.4.3).
+    // keep their elaborated constant, including X or Z (Table 10-1, 13.4.3).
     if (!staleFold && callFold && getSelectIndex(parent) == operation) {
       bool runtime = isEvaluatedAtRunTime(operation);
       auto folded =
           operation->getAttrOfType<StringAttr>(foldedConstantAttrName);
       if (!folded && twoState && !runtime)
-        if (auto elab = operation->getAttrOfType<StringAttr>(
-                elaboratedConstantAttrName);
-            elab && elab.getValue().find_first_of("xXzZ?") == StringRef::npos)
-          folded = elab;
+        folded =
+            operation->getAttrOfType<StringAttr>(elaboratedConstantAttrName);
       if (folded && (!twoState || !runtime) &&
           repeated.isConstantIndexExpression(operation)) {
         operation->setAttr(foldedConstantAttrName, folded);
+        if (!runtime &&
+            folded.getValue().find_first_of("xXzZ?") != StringRef::npos)
+          operation->setAttr(constantInvalidIndexAttrName,
+                             UnitAttr::get(context));
         if (runtime && !repeated.isPureExpression(operation)) {
           operation->setAttr(observableIndexCallAttrName,
                              UnitAttr::get(context));

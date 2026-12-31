@@ -8899,6 +8899,7 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
       context->activeProgramOwner = 0;
       context->controlEscapePending = false;
       context->activeLogicalProcessParent = 0;
+      context->activeOriginProcess = 0;
       context->activeWaitOrderFailed = false;
       context->designTaskExecuting = false;
     }
@@ -9306,6 +9307,7 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
       context->activeProgramOwner = task.programOwner;
       context->controlEscapePending = false;
       context->activeLogicalProcessParent = task.parent;
+      context->activeOriginProcess = task.originProcess;
       context->activeWaitOrderFailed = resuming && takeWaitFailure(task);
       if (resuming)
         talos_rt_flush_deferred_reports_at_resume(
@@ -9896,6 +9898,7 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
         context->activeProgramOwner = 0;
         context->controlEscapePending = false;
         context->activeLogicalProcessParent = 0;
+        context->activeOriginProcess = 0;
         context->activeWaitOrderFailed = false;
         context->designTaskExecuting = false;
         taskDequeued = false;
@@ -9960,6 +9963,7 @@ talos_rt_status talos_rt_prime_design_task(talos_rt_context *context,
     uint64_t logical = context->activeLogicalProcessToken;
     uint64_t programOwner = context->activeProgramOwner;
     uint64_t logicalParent = context->activeLogicalProcessParent;
+    uint64_t originProcess = context->activeOriginProcess;
     uint64_t design = context->activeDesignTaskID;
     ScheduledDesignTask *designTask = context->activeDesignTask;
     uint32_t phase = context->activeDesignTaskPhase;
@@ -9992,6 +9996,7 @@ talos_rt_status talos_rt_prime_design_task(talos_rt_context *context,
       context->activeLogicalProcessToken = logical;
       context->activeProgramOwner = programOwner;
       context->activeLogicalProcessParent = logicalParent;
+      context->activeOriginProcess = originProcess;
       context->activeDesignTaskID = design;
       context->activeDesignTask = designTask;
       context->activeDesignTaskPhase = phase;
@@ -10015,6 +10020,7 @@ talos_rt_status talos_rt_prime_design_task(talos_rt_context *context,
     context->activeLogicalProcessToken = 0;
     context->activeProgramOwner = 0;
     context->activeLogicalProcessParent = 0;
+    context->activeOriginProcess = 0;
     context->activeDesignTaskID = 0;
     context->activeDesignTask = nullptr;
     context->activeDesignTaskPhase = 0;

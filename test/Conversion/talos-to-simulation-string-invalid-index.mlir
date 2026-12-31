@@ -35,30 +35,30 @@ module {
         talos.sv.symbol.variable @outb <{hierarchical_name = "top.outb", lifetime = 1 : i32, name = "outb", node_id = 11 : i64, semantic_type = !byte}> {}
         talos.sv.symbol.variable @outs <{hierarchical_name = "top.outs", lifetime = 1 : i32, name = "outs", node_id = 12 : i64, semantic_type = !str}> {}
 
-        // Every index converts through 32-bit four-state integer (preserving
-        // X/Z through implicit casts to int) and selects -1 when unknown.
+        // Every index validates its full four-state width before truncating
+        // through 32-bit signed integer and selecting -1 when unknown.
         // CHECK-LABEL: simulation.func private @unit_0(
-        // CHECK: simulation.logic.compare case_eq %{{.+}}, %{{.+}} : (!simulation.logic<32>, !simulation.logic<32>) -> i1
+        // CHECK: simulation.logic.compare case_eq %{{.+}}, %{{.+}} : (!simulation.logic<4>, !simulation.logic<4>) -> i1
         // CHECK: %[[I4:.+]] = arith.select %{{.+}}, %{{.+}}, %c-1_i64
         // CHECK: simulation.string.getc %{{.+}}, %[[I4]]
-        // CHECK: simulation.logic.extract %{{.+}} from 0 : !simulation.logic<65> -> !simulation.logic<32>
-        // CHECK: simulation.logic.compare case_eq %{{.+}}, %{{.+}} : (!simulation.logic<32>, !simulation.logic<32>) -> i1
+        // CHECK: simulation.logic.compare case_eq %{{.+}}, %{{.+}} : (!simulation.logic<65>, !simulation.logic<65>) -> i1
+        // CHECK: arith.trunci %{{.+}} : i65 to i32
         // CHECK: %[[I65:.+]] = arith.select %{{.+}}, %{{.+}}, %c-1_i64
         // CHECK: simulation.string.putc %{{.+}}, %[[I65]],
-        // CHECK: simulation.logic.extract %{{.+}} from 0 : !simulation.logic<129> -> !simulation.logic<32>
-        // CHECK: simulation.logic.compare case_eq %{{.+}}, %{{.+}} : (!simulation.logic<32>, !simulation.logic<32>) -> i1
+        // CHECK: simulation.logic.compare case_eq %{{.+}}, %{{.+}} : (!simulation.logic<129>, !simulation.logic<129>) -> i1
+        // CHECK: arith.trunci %{{.+}} : i129 to i32
         // CHECK: %[[I129:.+]] = arith.select %{{.+}}, %{{.+}}, %c-1_i64
         // CHECK: simulation.string.getc %{{.+}}, %[[I129]]
-        // CHECK: simulation.logic.extract %{{.+}} from 0 : !simulation.logic<66> -> !simulation.logic<32>
-        // CHECK: simulation.logic.compare case_eq %{{.+}}, %{{.+}} : (!simulation.logic<32>, !simulation.logic<32>) -> i1
+        // CHECK: simulation.logic.compare case_eq %{{.+}}, %{{.+}} : (!simulation.logic<66>, !simulation.logic<66>) -> i1
+        // CHECK: arith.trunci %{{.+}} : i66 to i32
         // CHECK: %[[IS:.+]] = arith.select %{{.+}}, %{{.+}}, %c-1_i64
         // CHECK: simulation.string.putc %{{.+}}, %[[IS]],
-        // CHECK: simulation.logic.extract %{{.+}} from 0 : !simulation.logic<129> -> !simulation.logic<32>
-        // CHECK: simulation.logic.compare case_eq %{{.+}}, %{{.+}} : (!simulation.logic<32>, !simulation.logic<32>) -> i1
+        // CHECK: simulation.logic.compare case_eq %{{.+}}, %{{.+}} : (!simulation.logic<129>, !simulation.logic<129>) -> i1
+        // CHECK: arith.trunci %{{.+}} : i129 to i32
         // CHECK: %[[IU:.+]] = arith.select %{{.+}}, %{{.+}}, %c-1_i64
         // CHECK: simulation.string.substr %{{.+}}, %[[IU]],
-        // CHECK: simulation.logic.extract %{{.+}} from 0 : !simulation.logic<129> -> !simulation.logic<32>
-        // CHECK: simulation.logic.compare case_eq %{{.+}}, %{{.+}} : (!simulation.logic<32>, !simulation.logic<32>) -> i1
+        // CHECK: simulation.logic.compare case_eq %{{.+}}, %{{.+}} : (!simulation.logic<129>, !simulation.logic<129>) -> i1
+        // CHECK: arith.trunci %{{.+}} : i129 to i32
         // CHECK: %[[IQ:.+]] = arith.select %{{.+}}, %{{.+}}, %c-1_i64
         // CHECK: simulation.queue.delete %{{.+}}[%[[IQ]]]
         talos.sv.symbol.procedural_block @p <{hierarchical_name = "top", node_id = 20 : i64, procedure_kind = 0 : i32}> {

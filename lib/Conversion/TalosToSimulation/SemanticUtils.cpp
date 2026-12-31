@@ -690,22 +690,32 @@ bool isIndexOperand(Operation *op) {
   return false;
 }
 
-bool hasLiteralInvalidIndex(Operation *index) {
+Operation *peelImplicitIndexSource(Operation *node) {
+  Operation *inner = stripImplicitConversions(node);
+  if (!inner || inner == node)
+    return node;
+  if (hasConstantInvalidIndex(inner) ||
+      inner->hasAttr(observableIndexCallAttrName))
+    return inner;
+  FailureOr<Type> sourceType = queryNormalizedSemanticType(inner);
+  if (succeeded(sourceType) && sim::containsFourStateLeaf(*sourceType))
+    return inner;
+  return node;
+}
+
+bool hasConstantInvalidIndex(Operation *index) {
+  if (!index)
+    return false;
+  if (index->hasAttr(constantInvalidIndexAttrName))
+    return true;
   Operation *written = stripImplicitConversions(index);
-  return written && written->hasAttr("two_state_pattern") &&
-         !sim::has<sim::metadata::RandomFunctionExpression>(written);
+  return written && written != index &&
+         written->hasAttr(constantInvalidIndexAttrName);
 }
 
 std::optional<StringRef> getConstantSpelling(Operation *operation) {
-  if (isIndexOperand(operation)) {
-    if (hasLiteralInvalidIndex(operation))
-      return "1'bx";
-    Operation *written = stripImplicitConversions(operation);
-    if (written && written != operation)
-      if (auto spelling = getConstantSpelling(written))
-        if (spelling->find_first_of("xXzZ?") != StringRef::npos)
-          return "1'bx";
-  }
+  if (hasConstantInvalidIndex(operation))
+    return "1'bx";
   if (auto literal = dyn_cast<semantic::SVIntegerLiteralOp>(operation))
     return literal.getConstantValue();
   if (auto literal = dyn_cast<semantic::SVRealLiteralOp>(operation))
@@ -727,6 +737,8 @@ std::optional<StringRef> getConstantSpelling(Operation *operation) {
 }
 
 std::optional<StringRef> getElaboratedConstantSpelling(Operation *operation) {
+  if (hasConstantInvalidIndex(operation))
+    return "1'bx";
   if (auto constant =
           operation->getAttrOfType<StringAttr>(elaboratedConstantAttrName))
     return constant.getValue();

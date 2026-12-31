@@ -246,6 +246,8 @@ buildNativePeriodicAliasPlan(ModuleOp module,
     if (auto conversion = published.getDefiningOp<sim::SimLogicFromBitsOp>())
       published = conversion.getInput();
     sim::SimSuspendChangeOp wait = waits.front();
+    if (::talos::schedule::has<schedule::metadata::ownUpdatesIgnoredWait>(wait))
+      return WalkResult::advance();
     bool sourceNet = isa<sim::SimNetReadOp>(load);
     Value sourceReference =
         sourceNet ? Value(cast<sim::SimNetReadOp>(load).getNet())
@@ -1288,6 +1290,8 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
       auto any = dyn_cast<sim::SimSuspendAnyOp>(wait);
       rankedWait =
           actor != actorSlots.end() && !bytecodeBlock &&
+          !::talos::schedule::has<schedule::metadata::ownUpdatesIgnoredWait>(
+              wait) &&
           rankedActiveActors.contains(function) &&
           function.getHomeRegion() == sim::EventRegion::Active &&
           (isa<sim::SimSuspendChangeOp>(wait) ||
@@ -1305,6 +1309,12 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
       continue;
     }
     Operation *terminator = block->getTerminator();
+    if (::talos::schedule::has<schedule::metadata::ownUpdatesIgnoredWait>(
+            terminator)) {
+      disableExactFanout("wait ignores its own deferred updates", function,
+                         terminator, "unsupported-wait");
+      continue;
+    }
     schedule::ContinuationSiteAttr site;
     if (auto suspend = dyn_cast<sim::SimSuspendChangeOp>(terminator))
       site = suspend.getSiteAttr();

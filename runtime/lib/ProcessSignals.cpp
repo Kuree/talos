@@ -2192,8 +2192,7 @@ bool talos_rt_notify_managed_waiters_unlocked(talos_rt_context *context,
       if ((subscription->suppressActiveSelf &&
            context->activeLogicalProcessToken == logicalToken) ||
           (subscription->latch->suppressOwnUpdates &&
-           (context->activeLogicalProcessToken == logicalToken ||
-            context->updatingLogicalProcessToken == logicalToken)))
+           talos_rt_is_own_suppressed_update_unlocked(context, logicalToken)))
         continue;
     }
     if (subscription->conditional() &&
@@ -2336,7 +2335,8 @@ bool talos_rt_register_computed_signal_wait_unlocked(
     latch->armed = true;
     latch->disarmWhileRunning =
         (wait->flags & TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF) != 0;
-    latch->suppressOwnUpdates = false;
+    latch->suppressOwnUpdates =
+        (wait->flags & TALOS_RT_COMPUTED_WAIT_SUPPRESS_OWN_UPDATES) != 0;
     latch->parked = false;
     latch->conditionWidth = 0;
     const auto *dependencies =

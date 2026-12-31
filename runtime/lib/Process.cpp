@@ -2643,7 +2643,9 @@ static bool validProcessStart(const talos_rt_frame_layout_v1 &layout,
       record->version != TALOS_RT_VERSION ||
       (record->kind != TALOS_RT_SUSPEND_CHANGE &&
        record->kind != TALOS_RT_SUSPEND_EDGE) ||
-      (record->flags & ~kPlainSignalWaitFlags) != 0 || record->count == 0 ||
+      (record->flags &
+       ~(kPlainSignalWaitFlags | TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES)) != 0 ||
+      record->count == 0 ||
       (record->kind == TALOS_RT_SUSPEND_CHANGE && record->count != 1) ||
       record->payload != 0 || record->auxiliary != 0)
     return false;
@@ -2866,6 +2868,8 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_add_planned(
     if (process.parent != 0)
       context->logicalProcessParentsWithChildren.insert(process.parent);
     process.forked = talos_rt_forks_unlocked(context);
+    process.originProcess =
+        process.forked ? talos_rt_active_origin_process_unlocked(context) : 0;
     if (countsSlotRuns(context))
       if (talos_rt_status status = talos_rt_note_spawn_unlocked(
               context, instance->descriptor, 0, process.slotRuns);
@@ -4163,6 +4167,7 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_direct_fragment_enter(
   context->activeProgramOwner = scheduled.programOwner;
   context->controlEscapePending = false;
   context->activeLogicalProcessParent = scheduled.parent;
+  context->activeOriginProcess = scheduled.originProcess;
   context->activeWaitOrderFailed = false;
   talos_rt_flush_deferred_reports_at_resume(
       context, context->activeLogicalProcessToken, scheduled.suspendKind,
@@ -4203,6 +4208,7 @@ talos_rt_v1_scheduler_direct_fragment_leave(talos_rt_context *context,
   context->activeProgramOwner = 0;
   context->controlEscapePending = false;
   context->activeLogicalProcessParent = 0;
+  context->activeOriginProcess = 0;
   context->activeWaitOrderFailed = false;
   if (context->schedulerSlotProgress == UINT64_MAX) {
     context->schedulerStatus = TALOS_RT_OUT_OF_RESOURCES;
@@ -6751,7 +6757,8 @@ static size_t lastIdenticalHeldNBA(const std::vector<ScheduledNBA> &queue,
         next.packedPlaneBit != first.packedPlaneBit || !next.inlinePacked ||
         next.cancelled || next.retainedAutomaticID ||
         next.execRegion != first.execRegion || next.dueTime != first.dueTime ||
-        next.sequence != sequence + 1 || next.valuePlane != first.valuePlane ||
+        next.process != first.process || next.sequence != sequence + 1 ||
+        next.valuePlane != first.valuePlane ||
         next.unknownPlane != first.unknownPlane ||
         next.planeBitCount != first.planeBitCount)
       break;
@@ -8978,6 +8985,14 @@ talos_rt_status runScheduler(talos_rt_context *context,
         // retain the scalar shortcut and publish their own transitions.
         auto applyNative = [&](ScheduledNBA &update, bool *held = nullptr,
                                auto... collect) {
+          struct UpdatingProcess {
+            talos_rt_context *context;
+            uint64_t previous;
+            ~UpdatingProcess() {
+              context->updatingLogicalProcessToken = previous;
+            }
+          } updating{context, context->updatingLogicalProcessToken};
+          context->updatingLogicalProcessToken = update.process;
           if constexpr (sizeof...(collect) == 0)
             if (commitPackedScalarNBA(context, update, changed, held))
               return;
@@ -9149,16 +9164,16 @@ talos_rt_status runScheduler(talos_rt_context *context,
                             sizeof(replacementWord));
               }
             }
-              changed = true;
-              publicationChanged = true;
-              if (!talos_rt_publish_signal_occurrence_unlocked(
-                      context, update.bitOffset, 64, TALOS_RT_SIGNAL_CHANGE))
-                return;
-              talos_rt_invalidate_signal_snapshots_unlocked(
-                  context, update.bitOffset, 64);
-              if (!talos_rt_notify_observer_signal_unlocked(
-                      context, update.bitOffset, 64))
-                return;
+            changed = true;
+            publicationChanged = true;
+            if (!talos_rt_publish_signal_occurrence_unlocked(
+                    context, update.bitOffset, 64, TALOS_RT_SIGNAL_CHANGE))
+              return;
+            talos_rt_invalidate_signal_snapshots_unlocked(context,
+                                                          update.bitOffset, 64);
+            if (!talos_rt_notify_observer_signal_unlocked(context,
+                                                          update.bitOffset, 64))
+              return;
             return;
           }
           bool equalStringContents = false;
@@ -9644,6 +9659,14 @@ talos_rt_status runScheduler(talos_rt_context *context,
                  ((plane[bit / 64] >> (bit % 64)) & 1) != 0;
         };
         auto applyDesign = [&](const ScheduledDesignNBA &update) {
+          struct UpdatingProcess {
+            talos_rt_context *context;
+            uint64_t previous;
+            ~UpdatingProcess() {
+              context->updatingLogicalProcessToken = previous;
+            }
+          } updating{context, context->updatingLogicalProcessToken};
+          context->updatingLogicalProcessToken = update.process;
           SAIFExecutionScope activity(context, update.saifCause);
           if (update.handleKind != TALOS_RT_DESCRIPTOR_STORAGE)
             return false;
@@ -10392,6 +10415,8 @@ static talos_rt_status executeSelectedDescriptor(
     context->controlEscapePending = false;
     context->activeLogicalProcessParent =
         context->scheduledProcesses[selectedIndex].parent;
+    context->activeOriginProcess =
+        context->scheduledProcesses[selectedIndex].originProcess;
     context->activeWaitOrderFailed =
         selectedResuming &&
         takeWaitFailure(context->scheduledProcesses[selectedIndex]);
@@ -10479,6 +10504,7 @@ static talos_rt_status executeSelectedDescriptor(
     context->activeProgramOwner = 0;
     context->controlEscapePending = false;
     context->activeLogicalProcessParent = 0;
+    context->activeOriginProcess = 0;
     context->activeWaitOrderFailed = false;
     terminationRequested =
         context->schedulerFinishRequested.load(std::memory_order_relaxed);
@@ -10759,6 +10785,7 @@ runScheduledProcessNow(talos_rt_context *context,
     talos_rt_process_instance_v1 *native = context->activeNativeProcess;
     uint64_t logical = context->activeLogicalProcessToken;
     uint64_t logicalParent = context->activeLogicalProcessParent;
+    uint64_t originProcess = context->activeOriginProcess;
     uint64_t design = context->activeDesignTaskID;
     ScheduledDesignTask *designTask = context->activeDesignTask;
     uint32_t phase = context->activeDesignTaskPhase;
@@ -10786,6 +10813,7 @@ runScheduledProcessNow(talos_rt_context *context,
       context->activeNativeProcess = native;
       context->activeLogicalProcessToken = logical;
       context->activeLogicalProcessParent = logicalParent;
+      context->activeOriginProcess = originProcess;
       context->activeDesignTaskID = design;
       context->activeDesignTask = designTask;
       context->activeDesignTaskPhase = phase;
@@ -10849,6 +10877,7 @@ runScheduledProcessNow(talos_rt_context *context,
         context->activeLogicalProcessToken = kNativeLogicalProcessTag | token;
         context->controlEscapePending = false;
         context->activeLogicalProcessParent = scheduled.parent;
+        context->activeOriginProcess = scheduled.originProcess;
         context->activeHomeRegion = scheduled.homeRegion;
         context->activeExecRegion = scheduled.queuedRegion;
         context->activeWaitOrderFailed = false;
@@ -11040,6 +11069,7 @@ talos_rt_run_dpi_export_task_logical(talos_rt_context *context,
     talos_rt_process_instance_v1 *native = context->activeNativeProcess;
     uint64_t logical = context->activeLogicalProcessToken;
     uint64_t logicalParent = context->activeLogicalProcessParent;
+    uint64_t originProcess = context->activeOriginProcess;
     uint64_t design = context->activeDesignTaskID;
     ScheduledDesignTask *designTask = context->activeDesignTask;
     uint32_t phase = context->activeDesignTaskPhase;
@@ -11078,6 +11108,7 @@ talos_rt_run_dpi_export_task_logical(talos_rt_context *context,
       context->activeNativeProcess = native;
       context->activeLogicalProcessToken = logical;
       context->activeLogicalProcessParent = logicalParent;
+      context->activeOriginProcess = originProcess;
       context->activeDesignTaskID = design;
       context->activeDesignTask = designTask;
       context->activeDesignTaskPhase = phase;
@@ -11123,6 +11154,7 @@ talos_rt_run_dpi_export_task_logical(talos_rt_context *context,
     context->activeNativeProcess = nullptr;
     context->activeLogicalProcessToken = 0;
     context->activeLogicalProcessParent = 0;
+    context->activeOriginProcess = 0;
     context->activeDesignTaskID = 0;
     context->activeDesignTask = nullptr;
     context->activeDesignTaskPhase = 0;

@@ -1,10 +1,9 @@
 // RUN: talos -emit-slang %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// A never-written associative array is stored as null. Querying one whose key
-// cannot hold X or Z allocates no empty array: num() reads the null handle,
-// exists() answers 0 on it, and traversal finds nothing. A 4-state key still
-// reaches the runtime, which warns about an X or Z key even for an empty array
-// (IEEE 1800-2023 7.8.4, 7.8.6), so that array is materialized first.
+// A never-written associative array is stored as null. Querying one allocates
+// no empty array: num() reads the null handle, exists() answers 0 on it, and
+// traversal finds nothing. A 4-state key still warns about X or Z on an empty
+// array without allocating one (IEEE 1800-2023 7.8.4, 7.8.6).
 class pool;
   int by_int[int];
   int by_logic[logic [7:0]];
@@ -50,9 +49,13 @@ endmodule
 // CHECK-LABEL: simulation.func private @unit_1(
 // CHECK-NOT: simulation.assoc.create
 // CHECK: simulation.container.size
-// CHECK: simulation.assoc.create
+// CHECK-NOT: simulation.assoc.create
+// CHECK: simulation.managed.is_null
+// CHECK: simulation.logic.compare case_eq
 // CHECK: simulation.assoc.exists
 // CHECK-NOT: simulation.assoc.create
 // CHECK: simulation.assoc.traverse {{.*}}endpoint = true
-// CHECK: simulation.assoc.create
+// CHECK-NOT: simulation.assoc.create
+// CHECK: simulation.logic.compare case_eq
 // CHECK: simulation.assoc.traverse {{.*}}endpoint = false
+// CHECK-NOT: simulation.assoc.create

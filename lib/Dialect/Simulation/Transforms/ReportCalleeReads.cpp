@@ -55,6 +55,61 @@ bool readsStoredContainer(Operation *operation) {
              sim::SimUnionExtractOp>(operation);
 }
 
+/// Whether a loaded container handle is used only to store elements into it
+/// (e.g. `dst[i] = x`), never read, queried, or copied elsewhere.
+bool isWriteOnlyContainerLoad(Operation *read, Value container) {
+  Value sourceRef =
+      isa<sim::SimRefLoadOp, sim::SimArgumentRefLoadOp, sim::SimManagedLoadOp>(
+          read)
+          ? read->getOperand(0)
+          : Value{};
+  SmallVector<Value, 4> worklist{container};
+  SmallPtrSet<Value, 8> visited;
+  visited.insert(container);
+  bool hasWrite = false;
+  while (!worklist.empty()) {
+    Value current = worklist.pop_back_val();
+    for (OpOperand &use : current.getUses()) {
+      Operation *user = use.getOwner();
+      if (isa<sim::SimManagedIsNullOp>(user))
+        continue;
+      if (auto write = dyn_cast<sim::SimContainerWriteOp>(user);
+          write && use.getOperandNumber() == 0) {
+        hasWrite = true;
+        continue;
+      }
+      if (auto write = dyn_cast<sim::SimAssocWriteOp>(user);
+          write && use.getOperandNumber() == 0) {
+        hasWrite = true;
+        continue;
+      }
+      // Publishing a newly created container back into the exact reference it
+      // was loaded from does not read or expose its contents.
+      if (sourceRef &&
+          isa<sim::SimRefStoreOp, sim::SimArgumentRefStoreOp,
+              sim::SimManagedStoreOp>(user) &&
+          use.getOperandNumber() == 0 && user->getOperand(1) == sourceRef)
+        continue;
+      if (auto branch = dyn_cast<BranchOpInterface>(user)) {
+        for (unsigned succIdx = 0, e = branch->getNumSuccessors(); succIdx != e;
+             ++succIdx) {
+          SuccessorOperands ops = branch.getSuccessorOperands(succIdx);
+          unsigned start = ops.getProducedOperandCount();
+          for (unsigned i = 0, n = ops.size(); i != n; ++i)
+            if (ops[i] == current) {
+              Value arg = branch->getSuccessor(succIdx)->getArgument(start + i);
+              if (visited.insert(arg).second)
+                worklist.push_back(arg);
+            }
+        }
+        continue;
+      }
+      return false;
+    }
+  }
+  return hasWrite;
+}
+
 class TalosSimReportCalleeReadsPass final
     : public impl::TalosSimReportCalleeReadsPassBase<
           TalosSimReportCalleeReadsPass> {
@@ -414,10 +469,12 @@ private:
                 field.getFieldAttr());
         report(read->getLoc(), watched, sim::ManagedWatchKind::Field);
       }
-      // A container: any change to it may change what the callee reads.
+      // A container: any change to it may change what the callee reads, unless
+      // the handle was loaded solely to write an element into it.
       builder.setInsertionPointAfter(read);
       for (Value result : read->getResults())
-        if (isContainer(result.getType()))
+        if (isContainer(result.getType()) &&
+            !isWriteOnlyContainerLoad(read, result))
           report(read->getLoc(), result, sim::ManagedWatchKind::ContainerSize);
     }
     // A mailbox's messages change when one is put or taken, and a

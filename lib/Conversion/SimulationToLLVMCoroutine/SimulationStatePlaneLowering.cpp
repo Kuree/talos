@@ -175,6 +175,7 @@ struct DirectDynamicStateRange {
   bool inBounds;
   bool wholeOrInvalid;
   unsigned containerWidth;
+  bool rootFourState;
 };
 
 std::optional<DirectDynamicStateRange>
@@ -239,7 +240,8 @@ resolveDirectDynamicStateRange(Value handle, unsigned width,
         guarded,
         true,
         true,
-        bound->containerWidth};
+        bound->containerWidth,
+        bound->fourState};
   }
   // A guard-free handle is admitted only with the matching access proof.
   // Losing a certificate on a rewritten access must keep the generic path.
@@ -275,11 +277,12 @@ resolveDirectDynamicStateRange(Value handle, unsigned width,
                                    llvmConstant(builder, location, i64, 0));
     amount = arith::AddIOp::create(builder, location, amount, next);
   }
-  return DirectDynamicStateRange{valid,          amount,
-                                 bound->offset,  0,
-                                 bound->width,   decoded.id,
-                                 guarded,        false,
-                                 wholeOrInvalid, bound->containerWidth};
+  return DirectDynamicStateRange{valid,           amount,
+                                 bound->offset,   0,
+                                 bound->width,    decoded.id,
+                                 guarded,         false,
+                                 wholeOrInvalid,  bound->containerWidth,
+                                 bound->fourState};
 }
 
 // Canonical planes own an eight-byte guard after their logical extent (see
@@ -1034,7 +1037,8 @@ static void emitResolvedDynamicPackedStore(
   // restores it (IEEE 1800-2023 10.6.2). The retained unknown plane exists
   // only for a four-state store of a logic value.
   bool retain = continuous && layout->directContinuous;
-  bool retainUnknown = retain && logicValue && !twoState;
+  bool storeUnknown = !twoState && range.rootFourState;
+  bool retainUnknown = retain && logicValue && storeUnknown;
   auto allOnes = [&]() -> Value {
     return arith::ConstantOp::create(
         rewriter, location, inputType,
@@ -1252,7 +1256,7 @@ static void emitResolvedDynamicPackedStore(
     auto [oldValue, newValue] = store(schedule::StatePlane::Value, value);
     Value oldUnknown = llvmConstant(rewriter, location, inputType, 0);
     Value newUnknown = oldUnknown;
-    if (!twoState)
+    if (storeUnknown)
       std::tie(oldUnknown, newUnknown) =
           store(schedule::StatePlane::Unknown, unknown);
     if (needsNotification) {
@@ -1347,11 +1351,12 @@ static void emitResolvedDynamicPackedStore(
         arith::ShRUIOp::create(rewriter, location, extend(input), right);
     positioned = arith::ShLIOp::create(rewriter, location, positioned, left);
     Value previous = extend(old);
-    Value merged = arith::XOrIOp::create(
-        rewriter, location, previous,
-        arith::AndIOp::create(
-            rewriter, location, mask,
-            arith::XOrIOp::create(rewriter, location, previous, positioned)));
+    Value difference =
+        arith::XOrIOp::create(rewriter, location, previous, positioned);
+    Value selected =
+        arith::AndIOp::create(rewriter, location, mask, difference);
+    Value merged =
+        arith::XOrIOp::create(rewriter, location, previous, selected);
     return rootType == i64
                ? merged
                : LLVM::TruncOp::create(rewriter, location, rootType, merged)
@@ -1370,13 +1375,14 @@ static void emitResolvedDynamicPackedStore(
   }
   Value oldValue = load(schedule::StatePlane::Value);
   Value newValue = merge(oldValue, value);
-  Value oldUnknown = twoState ? llvmConstant(rewriter, location, rootType, 0)
-                              : load(schedule::StatePlane::Unknown);
-  Value newUnknown = twoState ? oldUnknown : merge(oldUnknown, unknown);
+  Value oldUnknown = storeUnknown
+                         ? load(schedule::StatePlane::Unknown)
+                         : llvmConstant(rewriter, location, rootType, 0);
+  Value newUnknown = storeUnknown ? merge(oldUnknown, unknown) : oldUnknown;
   storeDirectPackedPlane(rewriter, location, newValue,
                          schedule::StatePlane::Value, range.rootOffset, false,
                          range.containerWidth);
-  if (!twoState)
+  if (storeUnknown)
     storeDirectPackedPlane(rewriter, location, newUnknown,
                            schedule::StatePlane::Unknown, range.rootOffset,
                            false, range.containerWidth);
@@ -1465,7 +1471,8 @@ bool emitUnwatchedFrameStore(ConversionPatternRewriter &rewriter,
       false,
       true,
       true,
-      bound->containerWidth};
+      bound->containerWidth,
+      bound->fourState};
   emitResolvedDynamicPackedStore(rewriter, location, range, value, {}, layout,
                                  true, {}, std::nullopt, false, continuous,
                                  /*logicValue=*/false);

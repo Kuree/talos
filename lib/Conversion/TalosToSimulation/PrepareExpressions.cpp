@@ -104,10 +104,9 @@ VPIExpressionResolver::VPIExpressionResolver(
 
 // The value of a constant index of a select, without X or Z.
 static std::optional<int64_t> getKnownIndex(Operation *subscript) {
+  if (hasConstantInvalidIndex(subscript))
+    return std::nullopt;
   auto spelling = getElaboratedConstantSpelling(subscript);
-  // Preserve an authored X/Z index even in the two-state execution profile.
-  if (auto pattern = subscript->getAttrOfType<StringAttr>("two_state_pattern"))
-    spelling = pattern.getValue();
   auto sourceType = subscript->getAttrOfType<TypeAttr>("semantic_type");
   if (!spelling || !sourceType)
     return std::nullopt;

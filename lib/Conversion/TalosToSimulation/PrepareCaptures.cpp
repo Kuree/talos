@@ -1582,7 +1582,8 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       }
       auto reads = getObserverReads(unit.source);
       for (auto [ordinal, index] : llvm::enumerate(reads.indices)) {
-        FailureOr<Type> type = getNormalizedSemanticType(index);
+        FailureOr<Type> type =
+            getNormalizedSemanticType(peelImplicitIndexSource(index));
         if (failed(type))
           return failure();
         // A waiting process can supply a two-state word directly or a

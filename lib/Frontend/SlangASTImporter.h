@@ -1072,6 +1072,8 @@ private:
   llvm::SmallPtrSet<const slang::ast::Expression *, 8> twoStatePatternOperands;
   /// Select operands for which Slang may not have cached a constant.
   llvm::SmallPtrSet<const slang::ast::Expression *, 8> selectIndices;
+  /// Index and associative key operands checked for four-state constant X/Z.
+  llvm::SmallPtrSet<const slang::ast::Expression *, 8> indexExpressions;
   llvm::SmallVector<const slang::ast::Symbol *, 4> currentProcedures;
   unsigned assertionContextDepth = 0;
   llvm::SmallPtrSet<const slang::ast::TimingControl *, 4>

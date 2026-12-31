@@ -615,7 +615,37 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
                      semantic::SVRangeSelectExpressionOp>(expression) &&
                  !sim::has<sim::metadata::RandomArithmeticNode>(expression);
   auto caseComparison = dyn_cast<semantic::SVBinaryExpressionOp>(expression);
+  bool inlinedTwoStateVectorSelect = false;
+  if (isa<semantic::SVElementSelectExpressionOp,
+          semantic::SVRangeSelectExpressionOp>(expression) &&
+      sim::has<sim::metadata::RandomFunctionExpression>(expression) &&
+      !inputs.empty()) {
+    if (auto loweredBase = queryNormalizedSemanticType(inputs.front());
+        succeeded(loweredBase) && sim::getPackedWidth(*loweredBase) &&
+        isa<IntegerType>(sim::getPackedScalarType(*loweredBase)))
+      inlinedTwoStateVectorSelect = true;
+  }
+  bool consumesIndexSymbols =
+      inlinedTwoStateVectorSelect || isQueueSlice(expression);
+  if (!consumesIndexSymbols && inputs.size() >= 2) {
+    if (auto baseAttr =
+            inputs.front()->getAttrOfType<TypeAttr>("semantic_type")) {
+      Type baseSemantic = baseAttr.getValue();
+      if (isa<semantic::SVElementSelectExpressionOp>(expression)) {
+        consumesIndexSymbols =
+            isa<semantic::AssocArrayType, semantic::StringType>(baseSemantic);
+      } else if (auto call = dyn_cast<semantic::SVCallExpressionOp>(expression);
+                 call && call.getIsSystemCall()) {
+        StringRef name = call.getCalleeName();
+        consumesIndexSymbols =
+            (isa<semantic::AssocArrayType>(baseSemantic) && name == "exists") ||
+            (isa<semantic::StringType>(baseSemantic) &&
+             (name == "getc" || name == "substr"));
+      }
+    }
+  }
   bool consumesSymbols =
+      inlinedTwoStateVectorSelect ||
       sim::has<sim::metadata::RandomNativeFunction>(expression) ||
       isa<semantic::SVInsideExpressionOp>(expression) ||
       (caseComparison && (caseComparison.getOperatorKind() ==
@@ -634,6 +664,7 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
         isa<semantic::SVConditionalExpressionOp>(expression) &&
         getRandomRealElementType(*resultType);
     for (auto [index, input] : llvm::enumerate(inputs)) {
+      bool indexArg = index != 0 && isIndexOperand(input);
       // X/Z in an address is a structural evaluation error, even if a
       // surrounding two-state cast consumes unknown data bits. Bounds
       // checks need the original index symbols, rather than canonical
@@ -642,7 +673,7 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
           saved || consumesSymbols ||
           // IEEE data conditionals consume an ambiguous selector by
           // merging their arms; retain X/Z instead of its zero value plane.
-          (index == 0 && realConditional) ||
+          (index == 0 && realConditional) || indexArg ||
           (index != 0 && isa<semantic::SVElementSelectExpressionOp,
                              semantic::SVRangeSelectExpressionOp>(expression));
       bool relativeToLast =
@@ -651,21 +682,16 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
               semantic::SVRangeSelectExpressionOp>(expression) &&
           isa<sim::QueueType>(safeValues.front().value.getType()) &&
           (isUnboundedEndpoint(input) || containsUnboundedLiteral(input));
-      // An index of a string is the argument of getc(), an int (6.16).
-      bool selectsWith =
-          selects && index != 0 &&
-          !isa<sim::StringType>(safeValues.front().value.getType());
-      if (isIndexOperand(input) && hasLiteralInvalidIndex(input)) {
+      // Some selections have a value for an index with an x or z.
+      bool selectsWith = selects && index != 0 && !consumesIndexSymbols;
+      if (hasConstantInvalidIndex(input)) {
         Value invalid = createDefaultValue(
             builder, location, sim::LogicType::get(builder.getContext(), 1));
         Value empty = constantAssignment64(0);
         Value error = guardConstant(false);
         safeValues.push_back(
             {invalid, error, error, empty, empty, guardConstant(true)});
-        // The conversion to the index type of an associative array takes the x
-        // as 0 (6.11.2).
-        if (selectsWith &&
-            !isa<sim::AssocArrayType>(safeValues.front().value.getType()))
+        if (selectsWith)
           valid = errors = error;
         continue;
       }
@@ -680,9 +706,12 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
             {null, known, guardConstant(false), empty, empty, known});
         continue;
       }
+      Operation *evaluatedInput = (indexArg && !relativeToLast)
+                                      ? peelImplicitIndexSource(input)
+                                      : input;
       FailureOr<SafeConstraintValue> value =
           relativeToLast ? safeQueueIndexValue(input, safeValues.front().value)
-                         : safeConstraintValue(input);
+                         : safeConstraintValue(evaluatedInput);
       if (failed(value))
         return failure();
       safeValues.push_back(*value);
@@ -1024,16 +1053,26 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
     // Bits of a two-state vector that do not exist read as 0 (11.5.1), so any
     // address of one is good. An element that an unpacked array does not have
     // is an error (18.5.12), and so is an x (18.3), which bits of a four-state
-    // vector that do not exist read as.
+    // vector that do not exist read as. A two-state vector select inside an
+    // inlined constraint function returns 0 on X/Z (11.5.1, 18.5.11).
+    // The loop over the operands has tested the indices for x and z.
+    auto getIndexBits =
+        [&](const UnitLowering::EvaluatedIndex &index) -> Value {
+      if (isa<sim::LogicType>(index.value.getType()))
+        return unit.splitKnownBits(index.value, location).first;
+      return index.value;
+    };
     bool readsTwoStateVector = false;
-    if (isa<semantic::SVElementSelectExpressionOp,
+    if (!inlinedTwoStateVectorSelect &&
+        isa<semantic::SVElementSelectExpressionOp,
             semantic::SVRangeSelectExpressionOp>(expression) &&
         !safeValues.empty()) {
       Type base = safeValues[0].value.getType();
       readsTwoStateVector = sim::getPackedWidth(base) &&
                             isa<IntegerType>(sim::getPackedScalarType(base));
     }
-    if (isa<semantic::SVElementSelectExpressionOp>(expression) &&
+    if (!inlinedTwoStateVectorSelect &&
+        isa<semantic::SVElementSelectExpressionOp>(expression) &&
         safeValues.size() == 2 && !readsTwoStateVector) {
       Type baseType = safeValues[0].value.getType();
       Value left, right;
@@ -1055,13 +1094,16 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
         left = constant64(layout ? layout->left : *width - 1);
         right = constant64(layout ? layout->right : 0);
       }
-      auto sourceType =
-          inputs[1] ? inputs[1]->getAttrOfType<TypeAttr>("semantic_type")
-                    : TypeAttr{};
+      Operation *written =
+          inputs[1] ? peelImplicitIndexSource(inputs[1]) : nullptr;
+      auto sourceType = written
+                            ? written->getAttrOfType<TypeAttr>("semantic_type")
+                            : TypeAttr{};
       bool signedIndex =
           sourceType && isSignedSemanticType(sourceType.getValue());
       APInt constantIndex, leftBound, rightBound;
-      if (left && right && matchPattern(left, m_ConstantInt(&leftBound)) &&
+      if (left && right && !hasConstantInvalidIndex(inputs[1]) &&
+          matchPattern(left, m_ConstantInt(&leftBound)) &&
           matchPattern(right, m_ConstantInt(&rightBound)) &&
           matchPattern(safeValues[1].value, m_ConstantInt(&constantIndex))) {
         // A known constant address against static bounds is decided here,
@@ -1081,19 +1123,18 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
         requireSafeRead(
             guardConstant(address && *address >= low && *address <= high));
       } else if (left && right) {
-        FailureOr<Value> index =
-            unit.toArrayIndex(safeValues[1].value, signedIndex, location);
-        if (failed(index))
+        FailureOr<UnitLowering::EvaluatedIndex> normalized =
+            unit.normalizeIndexValue(safeValues[1].value, signedIndex,
+                                     /*fillsTarget=*/false,
+                                     hasConstantInvalidIndex(inputs[1]),
+                                     UnitLowering::IndexKind::Array, location);
+        if (failed(normalized))
           return failure();
-        if (auto logic = dyn_cast<sim::LogicType>((*index).getType()))
-          index = sim::SimLogicToBitsOp::create(
-                      builder, location,
-                      builder.getIntegerType(logic.getWidth()), *index)
-                      .getResult();
+        Value index = getIndexBits(*normalized);
         FailureOr<Value> lower =
-            unit.convert(left, (*index).getType(), true, location);
+            unit.convert(left, index.getType(), true, location);
         FailureOr<Value> upper =
-            unit.convert(right, (*index).getType(), true, location);
+            unit.convert(right, index.getType(), true, location);
         if (failed(lower) || failed(upper))
           return failure();
         Value ascending = arith::CmpIOp::create(
@@ -1103,9 +1144,9 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
         Value max = arith::SelectOp::create(builder, location, ascending,
                                             *upper, *lower);
         Value aboveMin = arith::CmpIOp::create(
-            builder, location, arith::CmpIPredicate::sge, *index, min);
+            builder, location, arith::CmpIPredicate::sge, index, min);
         Value belowMax = arith::CmpIOp::create(
-            builder, location, arith::CmpIPredicate::sle, *index, max);
+            builder, location, arith::CmpIPredicate::sle, index, max);
         Value inRange = guardAnd(aboveMin, belowMax);
         if (isa<sim::DynamicArrayType, sim::QueueType>(baseType))
           inRange =
@@ -1115,23 +1156,22 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
         requireSafeAddress(safeValues[1], inRange);
       }
     }
-    if (isa<semantic::SVRangeSelectExpressionOp>(expression) &&
+    if (!inlinedTwoStateVectorSelect && !isQueueSlice(expression) &&
+        isa<semantic::SVRangeSelectExpressionOp>(expression) &&
         safeValues.size() == 3 && !readsTwoStateVector &&
         !sim::has<sim::metadata::RandomEvaluationError>(expression)) {
       auto requireFixedIndex = [&](unsigned operand, int64_t first,
                                    int64_t last) -> LogicalResult {
-        auto index = unit.toArrayIndex(
-            safeValues[operand].value,
-            UnitLowering::isSignedNode(inputs[operand]), location);
-        if (failed(index))
+        Operation *written = peelImplicitIndexSource(inputs[operand]);
+        auto normalized = unit.normalizeIndexValue(
+            safeValues[operand].value, UnitLowering::isSignedNode(written),
+            /*fillsTarget=*/false, hasConstantInvalidIndex(inputs[operand]),
+            UnitLowering::IndexKind::Array, location);
+        if (failed(normalized))
           return failure();
-        if (auto logic = dyn_cast<sim::LogicType>((*index).getType()))
-          index = sim::SimLogicToBitsOp::create(
-                      builder, location,
-                      builder.getIntegerType(logic.getWidth()), *index)
-                      .getResult();
+        Value index = getIndexBits(*normalized);
         auto boundary = [&](int64_t value) -> Value {
-          auto type = cast<IntegerType>((*index).getType());
+          auto type = cast<IntegerType>(index.getType());
           return arith::ConstantOp::create(
               builder, location, type,
               builder.getIntegerAttr(
@@ -1140,10 +1180,10 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
         };
         Value aboveFirst =
             arith::CmpIOp::create(builder, location, arith::CmpIPredicate::sge,
-                                  *index, boundary(first));
+                                  index, boundary(first));
         Value belowLast =
             arith::CmpIOp::create(builder, location, arith::CmpIPredicate::sle,
-                                  *index, boundary(last));
+                                  index, boundary(last));
         Value inRange = guardAnd(aboveFirst, belowLast);
         requireSafeAddress(safeValues[operand], inRange);
         return success();
@@ -1173,18 +1213,28 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
             // coordinates, directions, element widths and indexed bases in
             // a widened arithmetic type. Reuse that exact address for bounds
             // validation.
-            SmallVector<std::pair<Operation *, Value>> previous;
+            SmallVector<std::pair<
+                Operation *, std::optional<UnitLowering::CapturedRawIndex>>>
+                previousRaw;
             for (unsigned index = 1; index < inputs.size(); ++index) {
-              previous.push_back(
-                  {inputs[index], expressionCaptures.lookup(inputs[index])});
-              expressionCaptures[inputs[index]] = safeValues[index].value;
+              auto found = unit.capturedRawIndices.find(inputs[index]);
+              previousRaw.push_back(
+                  {inputs[index],
+                   found != unit.capturedRawIndices.end()
+                       ? std::optional<UnitLowering::CapturedRawIndex>(
+                             found->second)
+                       : std::nullopt});
+              unit.capturedRawIndices[inputs[index]] = {
+                  safeValues[index].value,
+                  peelImplicitIndexSource(inputs[index]),
+                  hasConstantInvalidIndex(inputs[index])};
             }
             auto restore = llvm::scope_exit([&] {
-              for (auto [input, value] : llvm::reverse(previous)) {
-                if (value)
-                  expressionCaptures[input] = value;
+              for (auto &[input, saved] : llvm::reverse(previousRaw)) {
+                if (saved)
+                  unit.capturedRawIndices[input] = *saved;
                 else
-                  expressionCaptures.erase(input);
+                  unit.capturedRawIndices.erase(input);
               }
             });
             auto address = unit.lowerPackedSelectionAddress(
@@ -1193,10 +1243,6 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
               return failure();
             if (!address->constant) {
               Value low = address->dynamicLow;
-              if (auto logic = dyn_cast<sim::LogicType>(low.getType()))
-                low = sim::SimLogicToBitsOp::create(
-                    builder, location, builder.getIntegerType(logic.getWidth()),
-                    low);
               Value aboveFirst = arith::CmpIOp::create(
                   builder, location, arith::CmpIPredicate::sge, low,
                   constantLike(low, 0));
@@ -1253,10 +1299,28 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
           guardOr(chosen, guardOr(*baseNonzero, guardNot(negative))));
     }
     SmallVector<std::pair<Operation *, Value>> previous;
+    SmallVector<
+        std::pair<Operation *, std::optional<UnitLowering::CapturedRawIndex>>>
+        previousRaw;
     auto captureOperands = graphNode ? getChildren(expression) : inputs;
-    for (auto [input, value] : llvm::zip_equal(captureOperands, safeValues)) {
-      previous.push_back({input, expressionCaptures.lookup(input)});
-      expressionCaptures[input] = value.value;
+    for (auto [operandIndex, pair] :
+         llvm::enumerate(llvm::zip_equal(captureOperands, safeValues))) {
+      Operation *input = std::get<0>(pair);
+      const SafeConstraintValue &value = std::get<1>(pair);
+      if (operandIndex != 0 && isIndexOperand(input)) {
+        auto found = unit.capturedRawIndices.find(input);
+        previousRaw.push_back(
+            {input,
+             found != unit.capturedRawIndices.end()
+                 ? std::optional<UnitLowering::CapturedRawIndex>(found->second)
+                 : std::nullopt});
+        unit.capturedRawIndices[input] = {value.value,
+                                          peelImplicitIndexSource(input),
+                                          hasConstantInvalidIndex(input)};
+      } else {
+        previous.push_back({input, expressionCaptures.lookup(input)});
+        expressionCaptures[input] = value.value;
+      }
     }
     llvm::scope_exit restore([&] {
       for (auto [input, value] : llvm::reverse(previous)) {
@@ -1264,6 +1328,12 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
           expressionCaptures[input] = value;
         else
           expressionCaptures.erase(input);
+      }
+      for (auto &[input, saved] : llvm::reverse(previousRaw)) {
+        if (saved)
+          unit.capturedRawIndices[input] = *saved;
+        else
+          unit.capturedRawIndices.erase(input);
       }
     });
     // The clause is evaluated for each element, where it may read through a
@@ -2626,20 +2696,29 @@ FailureOr<Value> RandomizeLowering::selectedStorageInputs(Operation *source) {
         return failure();
       }
       auto index = safeConstraintValue(parts[1]);
-      auto address = succeeded(index)
-                         ? unit.toArrayIndex(
-                               index->value,
-                               UnitLowering::isSignedNode(parts[1]), location)
-                         : FailureOr<Value>(failure());
+      Operation *written = peelImplicitIndexSource(parts[1]);
+      auto address =
+          succeeded(index)
+              ? unit.normalizeIndexValue(
+                    index->value, UnitLowering::isSignedNode(written),
+                    /*fillsTarget=*/false, hasConstantInvalidIndex(parts[1]),
+                    UnitLowering::IndexKind::Array, location)
+              : FailureOr<UnitLowering::EvaluatedIndex>(failure());
       if (failed(address))
         return failure();
-      if (auto logic = dyn_cast<sim::LogicType>((*address).getType()))
-        address = sim::SimLogicToBitsOp::create(
-                      builder, location,
-                      builder.getIntegerType(logic.getWidth()), *address)
-                      .getResult();
-      auto type = cast<IntegerType>((*address).getType());
-      Value known = guardAnd(index->valid, index->errors);
+      Value addressBits = address->value;
+      Value addressValid =
+          address->isAlwaysInvalid()
+              ? guardConstant(false)
+              : (address->valid ? address->valid : guardConstant(true));
+      if (isa<sim::LogicType>(addressBits.getType())) {
+        auto [bits, isKnown] = unit.splitKnownBits(addressBits, location);
+        addressBits = bits;
+        addressValid = guardAnd(addressValid, isKnown);
+      }
+      auto type = cast<IntegerType>(addressBits.getType());
+      Value known =
+          guardAnd(guardAnd(index->valid, index->errors), addressValid);
       int64_t first = window->first, last = window->last;
       for (int64_t selected = first; first <= last; ++selected) {
         if (!remainingStorageMaskOperations) {
@@ -2657,7 +2736,7 @@ FailureOr<Value> RandomizeLowering::selectedStorageInputs(Operation *source) {
             builder.getIntegerAttr(
                 type, APInt(type.getWidth(), uint64_t(selected), true)));
         Value equal = arith::CmpIOp::create(
-            builder, location, arith::CmpIPredicate::eq, *address, expected);
+            builder, location, arith::CmpIPredicate::eq, addressBits, expected);
         step.choices.push_back({*offset, guardAnd(known, equal)});
         if (selected == last)
           break;

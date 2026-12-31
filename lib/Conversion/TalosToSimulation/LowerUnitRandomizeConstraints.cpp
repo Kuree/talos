@@ -44,28 +44,35 @@ LogicalResult RandomizeLowering::emitConstraintProgram() {
                     .first;
       }
       if (entry.index) {
-        auto address = unit.toArrayIndex(
+        auto address = unit.normalizeIndexValue(
             found->second.value, UnitLowering::isSignedNode(entry.condition),
-            location);
+            /*fillsTarget=*/false, /*constantInvalid=*/false,
+            UnitLowering::IndexKind::Array, location);
         if (failed(address))
           return failure();
-        if (auto logic = dyn_cast<sim::LogicType>((*address).getType()))
-          address = sim::SimLogicToBitsOp::create(
-                        builder, location,
-                        builder.getIntegerType(logic.getWidth()), *address)
-                        .getResult();
-        auto type = cast<IntegerType>((*address).getType());
+        Value addressBits = address->value;
+        Value addressValid =
+            address->isAlwaysInvalid()
+                ? guardConstant(false)
+                : (address->valid ? address->valid : guardConstant(true));
+        if (isa<sim::LogicType>(addressBits.getType())) {
+          auto [bits, known] = unit.splitKnownBits(addressBits, location);
+          addressBits = bits;
+          addressValid = guardAnd(addressValid, known);
+        }
+        auto type = cast<IntegerType>(addressBits.getType());
         Value expected = arith::ConstantOp::create(
             builder, location, type,
             builder.getIntegerAttr(
                 type, APInt(type.getWidth(),
                             static_cast<uint64_t>(*entry.index), true)));
         Value equal = arith::CmpIOp::create(
-            builder, location, arith::CmpIPredicate::eq, *address, expected);
-        Value selected =
-            guardAnd(found->second.errors,
-                     guardOr(found->second.random,
-                             guardAnd(found->second.valid, equal)));
+            builder, location, arith::CmpIPredicate::eq, addressBits, expected);
+        Value selected = guardAnd(
+            found->second.errors,
+            guardOr(
+                found->second.random,
+                guardAnd(guardAnd(found->second.valid, addressValid), equal)));
         priorityContextValues[index] =
             guardAnd(priorityContextValues[entry.parent], selected);
         continue;

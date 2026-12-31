@@ -26,8 +26,8 @@ void NameSummary::add(SourceName name) {
   if (name.part.nothing)
     return;
   size_t h = llvm::hash_combine(
-      name.symbol, name.path.getAsOpaquePointer(), name.use, name.readKind,
-      name.sampleContext, name.sample, name.part.parts.size(),
+      name.symbol, name.path.getAsOpaquePointer(), name.use, name.deferred,
+      name.readKind, name.sampleContext, name.sample, name.part.parts.size(),
       name.part.keys.size(), name.members.getAsOpaquePointer());
   for (const SensitivityRead &part : name.part.parts)
     h = llvm::hash_combine(h, part.offset, part.width, part.toBits);
@@ -76,9 +76,18 @@ SourceName substitute(NameSummary &caller, const NameSummary::Binding &binding,
       result.members = ArrayAttr::get(name.path.getContext(), steps);
     } else
       result.members = name.members;
+  } else if (result.members &&
+             isa<ArrayAttr, UnitAttr>(result.members.getValue().back())) {
+    auto steps = result.members.getValue();
+    while (!steps.empty() && isa<ArrayAttr, UnitAttr>(steps.back()))
+      steps = steps.drop_back();
+    result.members = steps.empty()
+                         ? ArrayAttr()
+                         : ArrayAttr::get(result.path.getContext(), steps);
   }
   result.use =
       name.writes() && !binding.fixed ? NameUse::PossibleWrite : name.use;
+  result.deferred = name.mayWrite() && name.deferred;
   if (name.mayWrite()) {
     result.readKind = sim::WaitReadKind::Variable;
     result.sampleContext = sim::WaitSampleContext::Live;
@@ -116,8 +125,7 @@ static std::optional<SourceName> commonWrite(const SourceName &x,
     return {};
   auto result = x.part.keys.size() >= y.part.keys.size() ? x : y;
   result.part.parts[depth] = {low, high - low};
-  if (x.use == NameUse::Nonblocking || y.use == NameUse::Nonblocking)
-    result.use = NameUse::Nonblocking;
+  result.deferred = x.deferred || y.deferred;
   return result;
 }
 
@@ -130,6 +138,9 @@ bool transfer(NameSummary &caller) {
     SmallVector<SourceName, 0> common;
     SmallVector<SourceName, 0> writes;
     unsigned alternative = 0;
+    bool multipleAlternatives =
+        llvm::any_of(llvm::drop_begin(dispatch),
+                     [](const auto &call) { return !call.sameAlternative; });
     for (size_t index = 0; index < dispatch.size(); ++index) {
       auto &call = dispatch[index];
       if (index && !call.sameAlternative) {
@@ -180,12 +191,21 @@ bool transfer(NameSummary &caller) {
               item.sample = call.history;
             }
             caller.add(std::move(item));
-          } else if (!alternative)
-            writes.push_back(std::move(item));
-          else
-            for (auto &previous : common)
-              if (auto part = commonWrite(previous, item))
-                writes.push_back(std::move(*part));
+          } else {
+            // A write made by only some dispatch alternatives does not exclude
+            // reads, but may still store to a watched input (9.2.2.2.1).
+            if (multipleAlternatives) {
+              SourceName possible = item;
+              possible.use = NameUse::PossibleWrite;
+              caller.add(std::move(possible));
+            }
+            if (!alternative)
+              writes.push_back(std::move(item));
+            else
+              for (auto &previous : common)
+                if (auto part = commonWrite(previous, item))
+                  writes.push_back(std::move(*part));
+          }
         };
         bool bound = false;
         for (const auto &binding : call.bindings) {
@@ -225,6 +245,7 @@ bool transfer(NameSummary &caller) {
             llvm::append_range(steps, name.members);
           receiver.members = ArrayAttr::get(name.path.getContext(), steps);
           receiver.use = name.use;
+          receiver.deferred = name.deferred;
           receiver.readKind = name.readKind;
           name = std::move(receiver);
         }

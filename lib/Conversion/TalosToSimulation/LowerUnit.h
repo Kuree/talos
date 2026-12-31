@@ -155,9 +155,12 @@ private:
     ::mlir::Value container;
     ::mlir::Value index;
     ::mlir::Value limit;
-    /// A wildcard associative array element's key as written, before it was
-    /// boxed into `index`: a write through a key with x or z bits is ignored.
+    /// Original pre-box key value for wildcard associative arrays.
     ::mlir::Value wildcardKey;
+    /// Whether an associative element key had no X or Z bits when the key type
+    /// cannot carry unknown bits itself (e.g. constant invalid composite keys).
+    ::mlir::Value indexValid;
+    bool indexConstantInvalid = false;
     /// Coverage members have logical storage in the runtime. Static members
     /// additionally retain their ordinary design reference for field reads.
     semantic::SVCovergroupTypeOp coverageGroup;
@@ -225,10 +228,9 @@ private:
   ::llvm::SmallPtrSet<::mlir::Operation *, 4> leftOutElements;
   ::mlir::FailureOr<::mlir::Value>
   readOperand(::mlir::Operation *op, ::llvm::ArrayRef<SensitivityRead> reads);
-  /// Compute the address once, including any observable call. A fixed view
-  /// already encodes the address and only needs the effects (11.5.1, 11.5.3).
-  ::mlir::FailureOr<::mlir::Value> lowerSelectIndex(::mlir::Operation *index,
-                                                    bool fixedView = false);
+  /// Execute any observable call in a constant select index whose address is
+  /// already encoded in a fixed view (11.3.5, 11.5.3).
+  ::mlir::LogicalResult evaluateIndexEffectsOnly(::mlir::Operation *index);
   ::mlir::LogicalResult visitBitOperands(
       ::mlir::Operation *node,
       ::llvm::function_ref<::mlir::WalkResult(::mlir::Operation *)> visit);
@@ -1698,7 +1700,8 @@ private:
   /// the functions that a call through a virtual interface can reach.
   ::mlir::LogicalResult
   recordCalleeReads(::mlir::Operation *op, ::mlir::Location location,
-                    sim::VirtualInterfaceCalleeAttr candidate = {});
+                    sim::VirtualInterfaceCalleeAttr candidate = {},
+                    bool reportingCall = false);
   /// Records a capture that a called function reads, with the dynamic arrays
   /// it holds when the function may read into them.
   ::mlir::LogicalResult recordCalleeRead(::mlir::Value capture, bool containers,
@@ -1736,12 +1739,90 @@ private:
   ::mlir::FailureOr<::mlir::Value>
   convert(::mlir::Value value, ::mlir::Type targetType, bool sourceSigned,
           ::mlir::Location location, bool targetSigned = false);
-  /// Lowers the index of an associative-array lookup to the array's key. A
-  /// four-state index of an integral key stays four-state and keeps every X
-  /// or Z bit, so that the lookup is invalid (IEEE 1800-2023 7.8.4).
-  ::mlir::FailureOr<::mlir::Value> lowerAssocKey(::mlir::Operation *node,
-                                                 sim::AssocArrayType array,
-                                                 ::mlir::Location location);
+  /// Target representation for the unified index and key evaluator.
+  enum class IndexKind {
+    /// Signed 64-bit container index (queues, dynamic arrays, streaming with).
+    Container,
+    /// Assignment-like 32-bit signed integer widened to i64 (string indices
+    /// and methods, queue insert/delete), so '1 fills all 32 bits to -1.
+    IntegerArg,
+    /// Signed integer wider than both source index and i64 (fixed arrays,
+    /// packed selects, unpacked slices, dynamic nets, rand_mode, constraints).
+    Array,
+    /// Associative array key converted to the array's declared key type.
+    AssocKey,
+  };
+  struct EvaluatedIndex {
+    ::mlir::Value value;
+    /// Non-null only when validity is tracked dynamically as an i1 outside of
+    /// `value` (null means statically valid unless `constantInvalid` is set, or
+    /// validity is carried inside a `!simulation.logic` value's unknown plane).
+    ::mlir::Value valid;
+    /// Original pre-conversion value (e.g. unboxed wildcard associative key).
+    ::mlir::Value written;
+    bool constantInvalid = false;
+
+    bool isAlwaysValid() const { return !constantInvalid && !valid; }
+    bool isAlwaysInvalid() const { return constantInvalid; }
+    bool needsExternalAssocValidity() const {
+      return (constantInvalid || valid) &&
+             !::mlir::isa<sim::LogicType>(value.getType()) &&
+             !::mlir::isa<sim::BoxType>(value.getType());
+    }
+  };
+  struct CapturedRawIndex {
+    ::mlir::Value value;
+    ::mlir::Operation *written = nullptr;
+    bool constantInvalid = false;
+  };
+  /// Whether `value` has no X or Z bits anywhere in its packed or composite
+  /// four-state leaves (7.4.5, 7.8.4, 7.8.5).
+  ::mlir::FailureOr<::mlir::Value> valueHasNoUnknown(::mlir::Value value,
+                                                     ::mlir::Location location);
+  /// Evaluate the peeled source of an index or key expression exactly once,
+  /// returning its pre-conversion value without losing four-state bits.
+  ::mlir::FailureOr<CapturedRawIndex> captureRawIndex(::mlir::Operation *node);
+  /// Validate a pre-conversion index or key value on its full four-state
+  /// representation, then convert it to the target index representation.
+  ::mlir::FailureOr<EvaluatedIndex>
+  normalizeIndexValue(::mlir::Value raw, bool sourceSigned, bool fillsTarget,
+                      bool constantInvalid, IndexKind kind,
+                      ::mlir::Location location, ::mlir::Type targetType = {},
+                      bool saturate = true);
+  /// Evaluate an index or associative key expression once and return both its
+  /// converted value and whether it has no X or Z bits before conversion.
+  ::mlir::FailureOr<EvaluatedIndex> evaluateIndex(::mlir::Operation *node,
+                                                  IndexKind kind,
+                                                  ::mlir::Location location,
+                                                  ::mlir::Type targetType = {},
+                                                  bool saturate = true);
+  /// Evaluate a container or integer-argument index once and replace an
+  /// invalid (X/Z) index with `sentinel` (-1).
+  ::mlir::FailureOr<::mlir::Value>
+  evaluateIndexOrSentinel(::mlir::Operation *node, IndexKind kind,
+                          ::mlir::Location location, int64_t sentinel = -1,
+                          bool saturate = true);
+  /// Signed out-of-range sentinel strictly below INT64_MIN for fixed-array and
+  /// packed-select dynamic indices.
+  ::mlir::Value outOfRangeArraySentinel(::mlir::IntegerType type,
+                                        ::mlir::Location location);
+  /// Evaluate a fixed-array index once and replace an invalid (X/Z) index with
+  /// an out-of-range sentinel strictly below INT64_MIN.
+  ::mlir::FailureOr<::mlir::Value>
+  evaluateArrayIndex(::mlir::Operation *node, ::mlir::Location location,
+                     ::mlir::Type targetType = {});
+  /// Emit the runtime warning for an associative array operation whose key
+  /// contains X or Z bits (7.8.6).
+  void emitIgnoredAssocKeyWarning(::mlir::Location location);
+  /// Read an associative array entry using a validated key. Invalid keys return
+  /// the user default without warning when present, or warn (unless quiet) and
+  /// return the nonexistent-entry default without allocating.
+  ::mlir::FailureOr<::mlir::Value>
+  readAssocWithKey(::mlir::Value container, sim::AssocArrayType array,
+                   EvaluatedIndex key, ::mlir::Type resultType, bool quiet,
+                   ::mlir::IntegerAttr site, ::mlir::Location location,
+                   bool allocatesDefaultContainers = true,
+                   bool warnOnInvalid = true, bool lvalueRead = false);
   ::mlir::FailureOr<::mlir::Value> convertContainerBitstream(
       ::mlir::Value value, ::mlir::Type targetType, ::mlir::Type targetScalar,
       ::mlir::Type sourceElement, ::mlir::Location location);
@@ -1783,37 +1864,10 @@ private:
   ::mlir::FailureOr<::mlir::Value> compareFloatMember(
       ::mlir::Value selector, ::mlir::Value candidate, bool signedCandidate,
       ::mlir::arith::CmpIPredicate integerPredicate, ::mlir::Location location);
-  /// The value of a `case` label or `inside` set member that is the literal
-  /// null, which has the type of the selector, or a null value for others.
+  /// The literal `null` as a value of `type`, or a null value when `type` has
+  /// no null (IEEE 1800-2023 5.15, 6.17, 8.4).
   ::mlir::Value createNullMember(::mlir::Operation *member,
                                  ::mlir::Type selectorType);
-  /// Convert an integral queue / dynamic-array index to the signed runtime
-  /// representation without conflating an X/Z-containing four-state index
-  /// with integer zero.  The container runtime already defines every negative
-  /// index as invalid, so -1 is the common sentinel for an unknown index.
-  ::mlir::FailureOr<::mlir::Value> toContainerIndex(::mlir::Value value,
-                                                    bool sourceSigned,
-                                                    ::mlir::Location location,
-                                                    bool saturate = true);
-  /// Lower an index passed to a queue method (`input integer`, 7.10.2.2,
-  /// 7.10.2.3) or a string index/method (`int`, 6.16.2, 6.16.3, 6.16.8,
-  /// 11.5.1). Any x or z bit before implicit conversion to `int` yields -1.
-  ::mlir::FailureOr<::mlir::Value>
-  lowerIntegerArgumentIndex(::mlir::Operation *actual,
-                            ::mlir::Location location);
-  /// Convert the two-state bits of an index to i64, saturating a wider value
-  /// so that one past the int64 range stays out of range.
-  ::mlir::FailureOr<::mlir::Value> convertIndexToI64(::mlir::Value bits,
-                                                     bool sourceSigned,
-                                                     ::mlir::Location location);
-  /// Widen a fixed-array index to the form the dynamic array operations take:
-  /// one bit wider than both the source index and the i64 the declared bounds
-  /// are compared in, so a source-range index can neither wrap nor lose its
-  /// sign. Four-state indices keep their unknown plane, which IEEE 1800-2023
-  /// 7.4.5 makes an invalid index.
-  ::mlir::FailureOr<::mlir::Value> toArrayIndex(::mlir::Value value,
-                                                bool sourceSigned,
-                                                ::mlir::Location location);
   ::mlir::FailureOr<::mlir::Value>
   formatTaggedUnionPattern(::mlir::Value value, ::mlir::Type semanticType,
                            ::mlir::ArrayAttr enumFormats,
@@ -2262,6 +2316,9 @@ private:
   /// The base an lvalue select was already captured from, which lowering the
   /// select uses instead of evaluating the base again.
   ::llvm::DenseMap<::mlir::Operation *, ::mlir::Value> capturedSelectionBases;
+  /// Pre-conversion index and associative key values captured once for
+  /// formatting, clocking events, and constraints.
+  ::llvm::DenseMap<::mlir::Operation *, CapturedRawIndex> capturedRawIndices;
   ::llvm::StringMap<uint64_t> descriptorIDs;
   ::llvm::DenseMap<uint64_t, ::mlir::Value> nodeLvalues;
   bool deferDriverResolution = false;

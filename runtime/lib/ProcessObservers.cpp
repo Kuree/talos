@@ -122,6 +122,7 @@ bool evaluateNativeBoundObserver(
   talos_rt_process_instance_v1 *producer = context->activeNativeProcess;
   uint64_t producerToken = context->activeLogicalProcessToken;
   uint64_t producerParent = context->activeLogicalProcessParent;
+  uint64_t producerOrigin = context->activeOriginProcess;
   uint64_t producerDesignTask = context->activeDesignTaskID;
   bool producerWaitOrderFailed = context->activeWaitOrderFailed;
   bool producerDesignExecuting = context->designTaskExecuting;
@@ -135,6 +136,7 @@ bool evaluateNativeBoundObserver(
   context->activeLogicalProcessToken =
       TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG | processToken;
   context->activeLogicalProcessParent = process->parent;
+  context->activeOriginProcess = process->originProcess;
   context->activeDesignTaskID = 0;
   context->activeWaitOrderFailed = false;
   context->designTaskExecuting = false;
@@ -191,6 +193,7 @@ bool evaluateNativeBoundObserver(
   context->activeNativeProcess = producer;
   context->activeLogicalProcessToken = producerToken;
   context->activeLogicalProcessParent = producerParent;
+  context->activeOriginProcess = producerOrigin;
   context->activeDesignTaskID = producerDesignTask;
   context->activeWaitOrderFailed = producerWaitOrderFailed;
   context->designTaskExecuting = producerDesignExecuting;
@@ -477,11 +480,10 @@ bool evaluateNativeComputedWaiters(talos_rt_context *context,
          !stillObserves(context, *process)))
       continue;
     talos_rt_computed_wait_record_v1 *wait = computedWait(*process);
-    if (!wait ||
+    if (!wait || ignoresOwnUpdate(*context, *wait, logical) ||
         (dependencyKind == TALOS_RT_OBSERVER_DEPENDENCY_MANAGED &&
-         (ignoresOwnUpdate(*context, *wait, logical) ||
-          (talos_rt_publishes_strobed_coverage(*context, publishedHandle) &&
-           process->homeRegion != TALOS_RT_REGION_POSTPONED))))
+         talos_rt_publishes_strobed_coverage(*context, publishedHandle) &&
+         process->homeRegion != TALOS_RT_REGION_POSTPONED))
       continue;
     auto *observers = computedWaitSpan<talos_rt_computed_observer_v1>(
         wait, wait->observers_offset, wait->observer_count);

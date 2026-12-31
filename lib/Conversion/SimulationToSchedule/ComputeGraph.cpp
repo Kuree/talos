@@ -2612,7 +2612,10 @@ private:
 schedule::ComputeNBAStorageKind
 getNBAStorageKind(sim::SimNBAEnqueueOp nba, sim::SimFuncOp function,
                   const SpawnMultiplicity &multiplicity,
-                  const HandleFact &destination) {
+                  const HandleFact &destination,
+                  bool preserveProcessOwnership) {
+  if (preserveProcessOwnership)
+    return schedule::ComputeNBAStorageKind::DynamicFrontier;
   bool fixed = function.getEntryKind() != sim::EntryKind::Function &&
                !multiplicity.isDynamicallySpawned(function) &&
                !multiplicity.mayReexecute(function, nba->getBlock());
@@ -3676,6 +3679,31 @@ LogicalResult ComputeGraphBuilder::buildSites(ComputeGraphResult &result) {
   // Sites are numbered in a deterministic walk over every function, including
   // zero-time ones: a nonblocking assignment inside a function is legal and
   // needs a site even though the function is not itself a graph node.
+  // Any storage root watched by a wait that ignores its own deferred updates
+  // must keep per-update process ownership instead of merging into a shared
+  // accumulator (9.2.2.2.1).
+  llvm::DenseSet<uint64_t> ownUpdatesIgnoredRoots;
+  bool anyUnknownOwnUpdatesIgnoredWatch = false;
+  for (const Fragment &fragment : fragments) {
+    Operation *terminator =
+        fragment.block->empty() ? nullptr : &fragment.block->back();
+    if (!terminator ||
+        !::talos::schedule::has<schedule::metadata::ownUpdatesIgnoredWait>(
+            terminator))
+      continue;
+    for (const ComputeEffect &effect : fragment.effects) {
+      if (effect.kind != schedule::ComputeEffectKind::Watch)
+        continue;
+      if (effect.target.resource == schedule::ComputeResourceKind::Storage &&
+          effect.target.descriptor)
+        ownUpdatesIgnoredRoots.insert(*effect.target.descriptor);
+      else if (effect.target.resource ==
+                   schedule::ComputeResourceKind::Storage ||
+               effect.target.resource == schedule::ComputeResourceKind::Unknown)
+        anyUnknownOwnUpdatesIgnoredWatch = true;
+    }
+  }
+
   for (const FunctionInfo &info : analysis.functions) {
     std::optional<analysis::ConstantTimeAnalysis> constantTimes;
     auto walkResult = info.getFunction().walk([&](Operation *operation)
@@ -3710,8 +3738,14 @@ LogicalResult ComputeGraphBuilder::buildSites(ComputeGraphResult &result) {
         if (!commit)
           return nba.emitOpError("has no generated commit node");
         uint64_t site = nbaSite++;
-        schedule::ComputeNBAStorageKind storage = getNBAStorageKind(
-            nba, info.getFunction(), multiplicity, destination);
+        bool preserveProcessOwnership =
+            anyUnknownOwnUpdatesIgnoredWatch ||
+            (!ownUpdatesIgnoredRoots.empty() &&
+             (!destination.descriptor ||
+              ownUpdatesIgnoredRoots.contains(*destination.descriptor)));
+        schedule::ComputeNBAStorageKind storage =
+            getNBAStorageKind(nba, info.getFunction(), multiplicity,
+                              destination, preserveProcessOwnership);
         switch (storage) {
         case schedule::ComputeNBAStorageKind::FixedSlot:
           nbaSlots[*commit].push_back(site);
