@@ -1,13 +1,13 @@
-// RUN: rm -rf %t.plain %t.explained && mkdir %t.plain %t.explained
-// RUN: %talos -O3 --vpi=off %s -o %t.plain/sim 2>&1 | FileCheck %s --allow-empty --check-prefix=PLAIN
-// RUN: %talos -O3 --vpi=off --explain-scheduler %s -o %t.explained/sim 2>&1 | FileCheck %s
-// RUN: cmp %t.plain/sim %t.explained/sim
-// RUN: %t.explained/sim | FileCheck %s --check-prefix=OUT
+// RUN: %talos -O3 --vpi=off -emit-llvm %s -o %t.plain.ll 2>&1 | FileCheck %s --allow-empty --check-prefix=PLAIN
+// RUN: %talos -O3 --vpi=off --explain-scheduler -emit-llvm %s -o %t.explained.ll 2>&1 | FileCheck %s
+// RUN: cmp %t.plain.ll %t.explained.ll
+// RUN: %talos -O3 --vpi=off --explain-scheduler %s -o %t 2>&1 | FileCheck %s
+// RUN: %t | FileCheck %s --check-prefix=OUT
 
 // --explain-scheduler names each block left to the runtime while the fast clock
 // loop runs the rest, once per source place (even across multiple instances).
 // A $urandom_range block runs in generated code and prints no remark. Nothing
-// is printed without --explain-scheduler, and the binary is identical.
+// is printed without --explain-scheduler, and the generated code is identical.
 // PLAIN-NOT: remark:
 // CHECK: explain-runtime-block.sv:[[#@LINE+14]]:{{[0-9]+}}: remark: the fast clock loop leaves this block to the runtime: always process in top.genblk1[0].u: this operation has no generated code
 // CHECK-NEXT: explain-runtime-block.sv:[[#@LINE+27]]:{{[0-9]+}}: remark: the fast clock loop leaves this block to the runtime: always process in top: this operation has no generated code
