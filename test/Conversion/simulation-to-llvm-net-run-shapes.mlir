@@ -2,9 +2,8 @@
 // RUN:   --convert-talos-sim-processes-to-llvm-coroutines --canonicalize --cse \
 // RUN:   | FileCheck %s
 
-// Run resolution tabulates every driver state combination, so a bit with more
-// contributions than the table bound keeps the scalar resolver: one strength
-// combination per contribution.
+// Strong wire drivers resolve word-wise from (~v, v ^ u) pairs even above
+// four contributions, without calling the per-bit strength resolver.
 module attributes {
   llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128",
   llvm.target_triple = "x86_64-unknown-linux-gnu"
@@ -32,7 +31,8 @@ module attributes {
 }
 
 // CHECK-LABEL: llvm.func @five_drivers
-// CHECK-COUNT-5: llvm.call @talos_rt_v1_strength_resolve_kind
+// CHECK-NOT: llvm.call @talos_rt_v1_strength_resolve_kind
+// CHECK: llvm.call @talos_rt_v1_scheduler_static_transition
 // CHECK-NOT: llvm.call @talos_rt_v1_strength_resolve_kind
 // CHECK: llvm.return
 

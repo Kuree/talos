@@ -9656,6 +9656,206 @@ TEST(DesignBytecode, ResolvesIEEEAmbiguousStrengthRangesBeforeFourState) {
   talos_rt_v1_context_destroy(context);
 }
 
+TEST(DesignBytecode, WordPlanResolvesMultiDriverKindsAndMixedStrengths) {
+  using namespace talos::designbytecode;
+  using talos::runtime::combineStrengthRanges;
+  using talos::runtime::driverBitStrengths;
+  using talos::runtime::implicitNetStrength;
+  using talos::runtime::resolvedBit;
+
+  constexpr uint64_t width = 65;
+  constexpr unsigned driverCount = 6;
+  const std::array<std::pair<uint8_t, uint8_t>, driverCount> uniformStrengths =
+      {{{6, 6}, {6, 6}, {6, 6}, {6, 6}, {6, 6}, {6, 6}}};
+  const std::array<std::pair<uint8_t, uint8_t>, driverCount> mixedStrengths = {
+      {{3, 5}, {5, 3}, {6, 0}, {0, 6}, {6, 6}, {7, 0}}};
+
+  for (uint8_t resolution : {0u, 3u, 4u, 5u, 6u, 7u, 8u}) {
+    for (bool mixed : {false, true}) {
+      SCOPED_TRACE(unsigned(resolution));
+      SCOPED_TRACE(mixed);
+      const auto &strengths = mixed ? mixedStrengths : uniformStrengths;
+      Fixture fixture;
+      fixture.bytecode = makeDriverBytecode();
+      auto &bytes = fixture.bytecode;
+      size_t stateOffset = get64(bytes, 168);
+      put32(bytes, stateOffset + 4, 1u | resolutionFlags(resolution, false));
+      put32(bytes, stateOffset + 32 + 4,
+            driverFlags(strengths[0].first, strengths[0].second) |
+                resolutionFlags(resolution, true));
+      for (unsigned d = 1; d != driverCount; ++d) {
+        size_t pos = bytes.size();
+        bytes.resize(pos + 32, 0);
+        put32(bytes, pos, UINT32_MAX);
+        uint32_t flags = driverFlags(strengths[d].first, strengths[d].second) |
+                         resolutionFlags(resolution, true);
+        if (mixed && d == 3)
+          flags |= uint32_t{1} << 11;
+        put32(bytes, pos + 4, flags);
+        put64(bytes, pos + 8, width * (d + 1));
+        put64(bytes, pos + 16, 0);
+        put64(bytes, pos + 24, width);
+      }
+      put64(bytes, 24, bytes.size());
+      put64(bytes, 176, 1 + driverCount);
+      put64(bytes, 184, bytes.size());
+      put64(bytes, 32, imageChecksum(bytes));
+      fixture.execution.bytecode = bytes.data();
+      fixture.execution.bytecode_size = bytes.size();
+      fixture.execution.checksum = imageChecksum(bytes);
+      fixture.execution.state_bit_count = width * (driverCount + 1);
+
+      talos_rt_context *context = nullptr;
+      ASSERT_EQ(
+          talos_rt_v1_context_create_for_design(&fixture.execution, &context),
+          TALOS_RT_OK);
+      std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+          owner(context, talos_rt_v1_context_destroy);
+      Image image;
+      ASSERT_TRUE(loadValidatedImage(fixture.entry, context, image));
+
+      auto setBit4 = [&](uint64_t off, unsigned code) {
+        setBit(context->stateValue, off, (code & 1) != 0);
+        setBit(context->stateUnknown, off, (code & 2) != 0);
+      };
+      // Populate diverse 4-state patterns across all 65 bits of all 6 drivers.
+      for (unsigned d = 0; d != driverCount; ++d)
+        for (uint64_t b = 0; b != width; ++b)
+          setBit4(width * (d + 1) + b,
+                  static_cast<unsigned>((b * 3 + d * 5 + (b >> 2)) & 3));
+
+      bool changed = false;
+      ASSERT_TRUE(resolveBytecodeDriverStore(image, context, width, 2 * width,
+                                             changed));
+      auto *cache = getNetAliasCache(image, context);
+      ASSERT_NE(cache, nullptr);
+      EXPECT_EQ(cache->drivers[0].directWire, DirectWire::General);
+      EXPECT_EQ(cache->drivers[0].wordPlanState, WordPlanState::Ready);
+
+      for (uint64_t b = 0; b != width; ++b) {
+        uint16_t expectedStrengths = implicitNetStrength(resolution);
+        for (unsigned d = 0; d != driverCount; ++d) {
+          uint64_t off = width * (d + 1) + b;
+          uint16_t ds = driverBitStrengths(bit(context->stateValue, off),
+                                           bit(context->stateUnknown, off),
+                                           strengths[d].first,
+                                           strengths[d].second);
+          expectedStrengths =
+              combineStrengthRanges(expectedStrengths, ds, resolution);
+        }
+        auto expected = resolvedBit(expectedStrengths);
+        EXPECT_EQ(bit(context->stateValue, b), expected.value)
+            << "res=" << unsigned(resolution) << " mixed=" << mixed
+            << " bit=" << b;
+        EXPECT_EQ(bit(context->stateUnknown, b), expected.unknown)
+            << "res=" << unsigned(resolution) << " mixed=" << mixed
+            << " bit=" << b;
+      }
+    }
+  }
+}
+
+TEST(DesignBytecode, WordPlanHandlesReversedAliasesAndFallbacks) {
+  using namespace talos::designbytecode;
+  // Reversed port alias: net 0 [0,65) connected reversed to net 1 [65,130),
+  // with two strong drivers on net 1 ([130,195) and [195,260)).
+  {
+    Fixture fixture;
+    fixture.bytecode = makeConnectedDriverBytecode();
+    auto &bytes = fixture.bytecode;
+    size_t secondDriver = bytes.size();
+    // Insert second driver before connectivity table.
+    size_t connOffset = get64(bytes, 184);
+    std::vector<uint8_t> conn(bytes.begin() + connOffset, bytes.end());
+    bytes.resize(connOffset + 32, 0);
+    put32(bytes, connOffset, UINT32_MAX);
+    put32(bytes, connOffset + 4, driverFlags(6, 6));
+    put64(bytes, connOffset + 8, 195);
+    put64(bytes, connOffset + 16, 65);
+    put64(bytes, connOffset + 24, 65);
+    size_t newConn = bytes.size();
+    bytes.insert(bytes.end(), conn.begin(), conn.end());
+    // Reversed connection: lhs 0..64 <-> rhs 129..65 (flags bit 0 = reversed).
+    put64(bytes, newConn + 8, 129);
+    bytes[newConn + 26] = 1;
+    put64(bytes, 24, bytes.size());
+    put64(bytes, 176, 4);
+    put64(bytes, 184, newConn);
+    put64(bytes, 32, imageChecksum(bytes));
+    (void)secondDriver;
+    fixture.execution.bytecode = bytes.data();
+    fixture.execution.bytecode_size = bytes.size();
+    fixture.execution.checksum = imageChecksum(bytes);
+    fixture.execution.state_bit_count = 260;
+
+    talos_rt_context *context = nullptr;
+    ASSERT_EQ(
+        talos_rt_v1_context_create_for_design(&fixture.execution, &context),
+        TALOS_RT_OK);
+    std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+        owner(context, talos_rt_v1_context_destroy);
+    Image image;
+    ASSERT_TRUE(loadValidatedImage(fixture.entry, context, image));
+    for (uint64_t b = 0; b != 65; ++b) {
+      // Driver 0 drives 1 on even bits, Z on odd; driver 1 drives 0 on bits
+      // divisible by 3, Z otherwise.
+      setBit(context->stateValue, 130 + b, true);
+      setBit(context->stateUnknown, 130 + b, (b % 2) != 0);
+      setBit(context->stateValue, 195 + b, (b % 3) != 0);
+      setBit(context->stateUnknown, 195 + b, (b % 3) != 0);
+    }
+    bool changed = false;
+    ASSERT_TRUE(resolveBytecodeDriverStore(image, context, 130, 195, changed));
+    EXPECT_TRUE(changed);
+    auto *cache = getNetAliasCache(image, context);
+    EXPECT_EQ(cache->drivers[0].wordPlanState, WordPlanState::Ready);
+    for (uint64_t b = 0; b != 65; ++b) {
+      bool has1 = (b % 2) == 0;
+      bool has0 = (b % 3) == 0;
+      bool expV = !has0;
+      bool expU = has0 == has1;
+      EXPECT_EQ(bit(context->stateValue, 65 + b), expV);
+      EXPECT_EQ(bit(context->stateUnknown, 65 + b), expU);
+      // Net 0 is reversed relative to net 1.
+      EXPECT_EQ(bit(context->stateValue, 64 - b), expV);
+      EXPECT_EQ(bit(context->stateUnknown, 64 - b), expU);
+    }
+  }
+
+  // Fallback check: trireg (resolution 9) must stay on scalar fallback.
+  {
+    Fixture fixture;
+    fixture.bytecode = makeDriverBytecode();
+    auto &bytes = fixture.bytecode;
+    size_t stateOffset = get64(bytes, 168);
+    put32(bytes, stateOffset + 4, 1u | resolutionFlags(9, false));
+    put32(bytes, stateOffset + 32 + 4,
+          driverFlags(6, 6) | resolutionFlags(9, true));
+    put64(bytes, 32, imageChecksum(bytes));
+    fixture.execution.bytecode = bytes.data();
+    fixture.execution.bytecode_size = bytes.size();
+    fixture.execution.checksum = imageChecksum(bytes);
+    fixture.execution.state_bit_count = 130;
+
+    talos_rt_context *context = nullptr;
+    ASSERT_EQ(
+        talos_rt_v1_context_create_for_design(&fixture.execution, &context),
+        TALOS_RT_OK);
+    std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+        owner(context, talos_rt_v1_context_destroy);
+    Image image;
+    ASSERT_TRUE(loadValidatedImage(fixture.entry, context, image));
+    setBit(context->stateValue, 65, true);
+    setBit(context->stateUnknown, 65, false);
+    bool changed = false;
+    ASSERT_TRUE(resolveBytecodeDriverStore(image, context, 65, 66, changed));
+    EXPECT_EQ(getNetAliasCache(image, context)->drivers[0].wordPlanState,
+              WordPlanState::Fallback);
+    EXPECT_TRUE(bit(context->stateValue, 0));
+    EXPECT_FALSE(bit(context->stateUnknown, 0));
+  }
+}
+
 // A generated native schedule owns the state planes its code reads. These
 // stand in for that ownership so a resolution can be observed reaching them.
 struct SchedulePlanState {

@@ -24,9 +24,12 @@
 #include "mlir/Transforms/DialectConversion.h"
 
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/StringSet.h"
 
 #include <algorithm>
 #include <limits>
+#include <map>
+#include <tuple>
 #include <type_traits>
 
 using namespace mlir;
@@ -53,6 +56,8 @@ using DriverByID = DenseMap<uint64_t, const NativeStateLayout::Driver *>;
 using DriversByNet =
     DenseMap<uint64_t, SmallVector<const NativeStateLayout::Driver *, 1>>;
 using ConnectedNets = DenseSet<uint64_t>;
+
+} // namespace
 
 struct DriverLookupIndex {
   explicit DriverLookupIndex(const NativeStateLayout &layout) {
@@ -139,6 +144,636 @@ private:
 
   DenseMap<uint64_t, SmallVector<DriverSegment, 1>> segmentsByNet;
 };
+
+enum class RunResolutionForm : uint8_t {
+  StrongWire,
+  WiredAnd,
+  WiredOr,
+  MultiStrength,
+};
+
+struct RunContribution {
+  const NativeStateLayout::Driver *driver;
+  unsigned member;
+  bool operator==(const RunContribution &other) const {
+    return driver->id == other.driver->id && member == other.member;
+  }
+};
+
+struct BitShape {
+  unsigned bit = 0;
+  SmallVector<analysis::NetBit, 2> members;
+  SmallVector<RunContribution, 2> contributions;
+  sim::NetResolutionKind resolution = sim::NetResolutionKind::Wire;
+  RunResolutionForm form = RunResolutionForm::MultiStrength;
+};
+
+struct BitRun {
+  BitShape first;
+  unsigned length = 0;
+  SmallVector<int, 2> directions;
+};
+
+bool hasSupplyContribution(ArrayRef<RunContribution> contributions) {
+  return llvm::any_of(contributions, [](const RunContribution &c) {
+    return c.driver->strength0 == sim::Strength::Supply ||
+           c.driver->strength1 == sim::Strength::Supply;
+  });
+}
+
+/// Select the word-wise resolution strategy from the net kind and driver
+/// strengths before any driver-count bound. Trireg charge storage keeps the
+/// scalar strength resolver (IEEE 1800-2023 6.6.4).
+std::optional<RunResolutionForm>
+classifyRunResolutionForm(const BitShape &shape) {
+  using Kind = sim::NetResolutionKind;
+  if (shape.resolution == Kind::TriReg)
+    return std::nullopt;
+  auto allUniformEqualStrength = [&]() -> bool {
+    if (shape.contributions.empty())
+      return true;
+    sim::Strength level = shape.contributions.front().driver->strength0;
+    if (level == sim::Strength::HighZ)
+      return false;
+    return llvm::all_of(shape.contributions, [&](const RunContribution &c) {
+      return c.driver->strength0 == level && c.driver->strength1 == level;
+    });
+  };
+  if (shape.resolution == Kind::WAnd && allUniformEqualStrength())
+    return RunResolutionForm::WiredAnd;
+  if (shape.resolution == Kind::WOr && allUniformEqualStrength())
+    return RunResolutionForm::WiredOr;
+  bool plainWire = shape.resolution == Kind::Wire ||
+                   shape.resolution == Kind::Tri ||
+                   shape.resolution == Kind::UWire;
+  if (plainWire && allUniformEqualStrength())
+    return RunResolutionForm::StrongWire;
+  bool wireOrPullOrSupply =
+      plainWire || shape.resolution == Kind::Tri0 ||
+      shape.resolution == Kind::Tri1 || shape.resolution == Kind::Supply0 ||
+      shape.resolution == Kind::Supply1;
+  if (wireOrPullOrSupply &&
+      llvm::all_of(shape.contributions, [](const RunContribution &c) {
+        sim::Strength s0 = c.driver->strength0;
+        sim::Strength s1 = c.driver->strength1;
+        return (s0 == sim::Strength::Strong && s1 == sim::Strength::Strong) ||
+               (s0 == sim::Strength::Pull && s1 == sim::Strength::Pull);
+      }))
+    return RunResolutionForm::StrongWire;
+  return RunResolutionForm::MultiStrength;
+}
+
+std::pair<uint64_t, uint64_t> canonicalBitOf(const NativeStateLayout &layout,
+                                             const NativeStateLayout::Net &net,
+                                             unsigned bit) {
+  std::pair<uint64_t, uint64_t> logical{net.id, bit};
+  auto found = layout.connectivityCanonical.find(logical);
+  return found == layout.connectivityCanonical.end() ? logical : found->second;
+}
+
+std::optional<BitShape> shapeBitForLayout(
+    const NativeStateLayout &layout, const DriverLookupIndex &lookup,
+    const NativeStateLayout::Net &net, unsigned bit,
+    std::pair<uint64_t, uint64_t> canonical) {
+  BitShape shape;
+  shape.bit = bit;
+  auto foundComponent = layout.connectivityComponents.find(canonical);
+  if (foundComponent == layout.connectivityComponents.end() ||
+      foundComponent->second.empty())
+    shape.members.push_back({net.id, bit});
+  else
+    shape.members.assign(foundComponent->second.begin(),
+                         foundComponent->second.end());
+  shape.resolution = net.resolution;
+  auto foundResolution = layout.connectivityResolutions.find(canonical);
+  if (foundResolution != layout.connectivityResolutions.end())
+    shape.resolution = foundResolution->second;
+  if (shape.resolution == sim::NetResolutionKind::TriReg)
+    return std::nullopt;
+  for (auto [memberIndex, member] : llvm::enumerate(shape.members)) {
+    const NativeStateLayout::Net *memberNet = lookup.netByID.lookup(member.net);
+    if (!memberNet || member.offset >= memberNet->width ||
+        member.offset > static_cast<uint64_t>(INT32_MAX))
+      return std::nullopt;
+    for (const NativeStateLayout::Driver *driver :
+         lookup.coveringDrivers(member.net, member.offset))
+      shape.contributions.push_back(
+          {driver, static_cast<unsigned>(memberIndex)});
+  }
+  std::optional<RunResolutionForm> form = classifyRunResolutionForm(shape);
+  if (!form)
+    return std::nullopt;
+  shape.form = *form;
+  // Strength combination is commutative and associative; a fixed order keeps
+  // generated IR deterministic across layouts and compile threads.
+  llvm::sort(shape.contributions,
+             [](const RunContribution &lhs, const RunContribution &rhs) {
+               return std::pair(lhs.driver->id, lhs.member) <
+                      std::pair(rhs.driver->id, rhs.member);
+             });
+  return shape;
+}
+
+// The next bit continues a run when its whole component is the previous bit's
+// component moved by one bit, each member in a fixed direction, with the same
+// contributions. A reversed port alias walks its member down.
+bool bitShapeContinues(const BitShape &previous, const BitShape &next,
+                       SmallVectorImpl<int> &directions) {
+  if (next.bit != previous.bit + 1 || next.resolution != previous.resolution ||
+      next.form != previous.form ||
+      next.members.size() != previous.members.size() ||
+      next.contributions != previous.contributions)
+    return false;
+  SmallVector<int, 2> steps;
+  for (auto [lhs, rhs] : llvm::zip_equal(previous.members, next.members)) {
+    if (rhs.net != lhs.net)
+      return false;
+    if (rhs.offset == lhs.offset + 1)
+      steps.push_back(1);
+    else if (lhs.offset != 0 && rhs.offset == lhs.offset - 1)
+      steps.push_back(-1);
+    else
+      return false;
+  }
+  if (directions.empty()) {
+    directions.assign(steps.begin(), steps.end());
+    return true;
+  }
+  return llvm::equal(steps, directions);
+}
+
+void collectBitRuns(
+    const NativeStateLayout &layout, const DriverLookupIndex &lookup,
+    const NativeStateLayout::Net &net, unsigned firstBit, unsigned endBit,
+    const std::optional<DenseSet<std::pair<uint64_t, uint64_t>>>
+        &affectedComponents,
+    DenseSet<std::pair<uint64_t, uint64_t>> &resolvedComponents,
+    SmallVectorImpl<BitRun> &runs) {
+  std::optional<BitShape> first, last;
+  unsigned length = 0;
+  SmallVector<int, 2> directions;
+  auto flush = [&]() {
+    if (first)
+      runs.push_back({std::move(*first), length, std::move(directions)});
+    first.reset();
+    last.reset();
+    length = 0;
+    directions.clear();
+  };
+  for (unsigned bit = firstBit; bit < endBit; ++bit) {
+    // Filter on the component before building its shape: a partial drive into
+    // a wide net touches only a few of its bits.
+    std::pair<uint64_t, uint64_t> canonical = canonicalBitOf(layout, net, bit);
+    if ((affectedComponents && !affectedComponents->contains(canonical)) ||
+        resolvedComponents.contains(canonical)) {
+      flush();
+      continue;
+    }
+    std::optional<BitShape> shape =
+        shapeBitForLayout(layout, lookup, net, bit, canonical);
+    if (!shape) {
+      flush();
+      continue;
+    }
+    if (last && !bitShapeContinues(*last, *shape, directions))
+      flush();
+    resolvedComponents.insert(canonical);
+    if (!first)
+      first = *shape;
+    last = std::move(shape);
+    ++length;
+  }
+  flush();
+}
+
+struct ContributionPlanes {
+  Value value;
+  Value unknown;
+  sim::Strength strength0;
+  sim::Strength strength1;
+};
+
+struct SharedDriverSlice {
+  uint32_t handleID;
+  uint64_t offset;
+  uint8_t strength0;
+  uint8_t strength1;
+  bool reversed;
+  bool directUnguarded;
+
+  bool operator<(const SharedDriverSlice &other) const {
+    return std::tie(handleID, offset, strength0, strength1, reversed,
+                    directUnguarded) <
+           std::tie(other.handleID, other.offset, other.strength0,
+                    other.strength1, other.reversed, other.directUnguarded);
+  }
+};
+
+struct SharedChunkKey {
+  uint32_t resolution;
+  uint8_t form;
+  unsigned width;
+  bool twoState;
+  SmallVector<SharedDriverSlice, 8> slices;
+
+  bool operator<(const SharedChunkKey &other) const {
+    return std::tie(resolution, form, width, twoState, slices) <
+           std::tie(other.resolution, other.form, other.width, other.twoState,
+                    other.slices);
+  }
+};
+
+std::optional<DirectStaticStateRange>
+resolveStaticSliceDirectRange(const NativeStateLayout &layout,
+                              uint32_t handleID, uint64_t offset,
+                              unsigned width) {
+  if (width == 0 || !layout.canAddress(handleID, /*allowGuarded=*/true))
+    return std::nullopt;
+  const NativeStateLayout::Bound *bound = layout.findBound(handleID);
+  if (!bound || offset > bound->width || width > bound->width - offset)
+    return std::nullopt;
+  bool guarded = layout.guardedHandles.contains(handleID);
+  return DirectStaticStateRange{
+      bound->offset + offset,
+      offset,
+      handleID,
+      guarded,
+      offset == 0 && width == bound->width ? bound->containerWidth : 0,
+      layout.packedStorage
+          ? layout.packedStorage->get(bound->type, bound->offset, offset, width)
+          : std::nullopt};
+}
+
+SharedChunkKey makeSharedChunkKey(const NativeStateLayout &layout,
+                                  const BitRun &run, unsigned delta,
+                                  unsigned width, bool twoState) {
+  SharedChunkKey key;
+  key.resolution = static_cast<uint32_t>(run.first.resolution);
+  key.form = static_cast<uint8_t>(run.first.form);
+  key.width = width;
+  key.twoState = twoState;
+  key.slices.reserve(run.first.contributions.size());
+  for (const RunContribution &contribution : run.first.contributions) {
+    bool rev =
+        !run.directions.empty() && run.directions[contribution.member] < 0;
+    uint64_t start = run.first.members[contribution.member].offset;
+    uint64_t offset = rev ? start - delta - (width - 1) : start + delta;
+    std::optional<DirectStaticStateRange> direct =
+        resolveStaticSliceDirectRange(layout, contribution.driver->handleID,
+                                      offset, width);
+    bool directUnguarded = direct && !direct->guarded;
+    key.slices.push_back({contribution.driver->handleID, offset,
+                          static_cast<uint8_t>(contribution.driver->strength0),
+                          static_cast<uint8_t>(contribution.driver->strength1),
+                          rev && width > 1, directUnguarded});
+  }
+  return key;
+}
+
+struct WordBitwiseBuilder {
+  OpBuilder &builder;
+  Location loc;
+  IntegerType type;
+  Value zero;
+  Value ones;
+  DenseMap<Value, Value> inverted;
+
+  WordBitwiseBuilder(OpBuilder &builder, Location loc, IntegerType type)
+      : builder(builder), loc(loc), type(type) {}
+
+  Value getZero() {
+    if (!zero)
+      zero = arith::ConstantOp::create(builder, loc, type,
+                                       builder.getIntegerAttr(type, 0));
+    return zero;
+  }
+
+  Value getOnes() {
+    if (!ones)
+      ones = arith::ConstantOp::create(
+          builder, loc, type,
+          builder.getIntegerAttr(type, APInt::getAllOnes(type.getWidth())));
+    return ones;
+  }
+
+  static std::optional<bool> constantOf(Value value) {
+    APInt bits;
+    if (!matchPattern(value, m_ConstantInt(&bits)))
+      return std::nullopt;
+    if (bits.isZero())
+      return false;
+    if (bits.isAllOnes())
+      return true;
+    return std::nullopt;
+  }
+
+  Value mkNot(Value value) {
+    if (auto known = constantOf(value))
+      return *known ? getZero() : getOnes();
+    Value &cached = inverted[value];
+    if (!cached)
+      cached = arith::XOrIOp::create(builder, loc, value, getOnes());
+    return cached;
+  }
+
+  Value mkAnd(Value lhs, Value rhs) {
+    if (auto c = constantOf(lhs))
+      return *c ? rhs : getZero();
+    if (auto c = constantOf(rhs))
+      return *c ? lhs : getZero();
+    if (lhs == rhs)
+      return lhs;
+    return arith::AndIOp::create(builder, loc, lhs, rhs);
+  }
+
+  Value mkOr(Value lhs, Value rhs) {
+    if (auto c = constantOf(lhs))
+      return *c ? getOnes() : rhs;
+    if (auto c = constantOf(rhs))
+      return *c ? getOnes() : lhs;
+    if (lhs == rhs)
+      return lhs;
+    return arith::OrIOp::create(builder, loc, lhs, rhs);
+  }
+
+  Value mkXor(Value lhs, Value rhs) {
+    if (auto c = constantOf(lhs))
+      return *c ? mkNot(rhs) : rhs;
+    if (auto c = constantOf(rhs))
+      return *c ? mkNot(lhs) : lhs;
+    if (lhs == rhs)
+      return getZero();
+    return arith::XOrIOp::create(builder, loc, lhs, rhs);
+  }
+};
+
+/// IEEE 1800-2023 6.6.1, 6.6.3, 6.6.5, 6.6.6, 28.10, 28.11, 28.12: word-wise
+/// resolution for all non-trireg net kinds and driver strength combinations.
+std::pair<Value, Value> emitWordResolution(
+    OpBuilder &builder, Location loc, IntegerType type,
+    sim::NetResolutionKind resolution, RunResolutionForm form,
+    ArrayRef<ContributionPlanes> inputs) {
+  WordBitwiseBuilder bw(builder, loc, type);
+  using Kind = sim::NetResolutionKind;
+
+  if (form == RunResolutionForm::StrongWire) {
+    if (resolution == Kind::Supply0)
+      return {bw.getZero(), bw.getZero()};
+    if (resolution == Kind::Supply1)
+      return {bw.getOnes(), bw.getZero()};
+    if (inputs.empty()) {
+      if (resolution == Kind::Tri0)
+        return {bw.getZero(), bw.getZero()};
+      if (resolution == Kind::Tri1)
+        return {bw.getOnes(), bw.getZero()};
+      return {bw.getOnes(), bw.getOnes()};
+    }
+    bool plainWire = resolution == Kind::Wire || resolution == Kind::Tri ||
+                     resolution == Kind::UWire;
+    bool allUniform = llvm::all_of(inputs, [&](const ContributionPlanes &in) {
+      return in.strength0 == inputs.front().strength0 &&
+             in.strength1 == inputs.front().strength1;
+    });
+    bool singleTier =
+        allUniform &&
+        (plainWire || inputs.front().strength0 == sim::Strength::Strong);
+    if (inputs.size() == 1 && singleTier) {
+      Value v = inputs.front().value;
+      Value u = inputs.front().unknown;
+      if (resolution == Kind::Tri0) {
+        Value notU = bw.mkNot(u);
+        Value resV = bw.mkAnd(notU, v);
+        Value notV = bw.mkNot(v);
+        Value resU = bw.mkAnd(u, notV);
+        return {resV, resU};
+      }
+      if (resolution == Kind::Tri1) {
+        Value notV = bw.mkNot(v);
+        Value resU = bw.mkAnd(u, notV);
+        return {v, resU};
+      }
+      return {v, u};
+    }
+
+    Value strongNotL = bw.getOnes();
+    Value strongH = bw.getZero();
+    bool hasExplicitPull = false;
+    Value pullNotL = resolution == Kind::Tri0 ? bw.getZero() : bw.getOnes();
+    Value pullH = resolution == Kind::Tri1 ? bw.getOnes() : bw.getZero();
+    for (const ContributionPlanes &in : inputs) {
+      Value high = bw.mkXor(in.value, in.unknown);
+      if (singleTier || in.strength0 == sim::Strength::Strong) {
+        strongNotL = bw.mkAnd(in.value, strongNotL);
+        strongH = bw.mkOr(high, strongH);
+      } else {
+        hasExplicitPull = true;
+        pullNotL = bw.mkAnd(in.value, pullNotL);
+        pullH = bw.mkOr(high, pullH);
+      }
+    }
+    if (!hasExplicitPull) {
+      if (resolution == Kind::Tri0) {
+        Value resV = bw.mkAnd(strongNotL, strongH);
+        Value strongL = bw.mkNot(strongNotL);
+        Value resU = bw.mkAnd(strongL, strongH);
+        return {resV, resU};
+      }
+      if (resolution == Kind::Tri1) {
+        Value strongL = bw.mkNot(strongNotL);
+        Value resU = bw.mkAnd(strongL, strongH);
+        return {strongNotL, resU};
+      }
+      Value resU = bw.mkXor(strongNotL, strongH);
+      return {strongNotL, resU};
+    }
+    Value strongL = bw.mkNot(strongNotL);
+    Value strongActive = bw.mkOr(strongL, strongH);
+    Value strongRelease = bw.mkNot(strongActive);
+    Value pullL = bw.mkNot(pullNotL);
+    Value remPullL = bw.mkAnd(strongRelease, pullL);
+    Value remPullH = bw.mkAnd(strongRelease, pullH);
+    Value totalL = bw.mkOr(strongL, remPullL);
+    Value totalH = bw.mkOr(strongH, remPullH);
+    Value notTotalL = bw.mkNot(totalL);
+    Value resU = bw.mkXor(notTotalL, totalH);
+    return {notTotalL, resU};
+  }
+
+  // IEEE 1800-2023 6.6.3 Table 6-3: uniform equal-strength wand/triand.
+  // V = AND(v_i) is 1 iff all drivers are 1 or z; U = AND(u_i) is 1 iff all
+  // are x or z; N0 = AND(v_i | u_i) is 0 iff any driver is a known 0.
+  if (form == RunResolutionForm::WiredAnd) {
+    if (inputs.empty())
+      return {bw.getOnes(), bw.getOnes()};
+    if (inputs.size() == 1)
+      return {inputs.front().value, inputs.front().unknown};
+    Value allV = bw.getOnes();
+    Value allU = bw.getOnes();
+    Value noZero = bw.getOnes();
+    for (const ContributionPlanes &in : inputs) {
+      allV = bw.mkAnd(in.value, allV);
+      allU = bw.mkAnd(in.unknown, allU);
+      Value notZero = bw.mkOr(in.value, in.unknown);
+      noZero = bw.mkAnd(notZero, noZero);
+    }
+    Value allZ = bw.mkAnd(allV, allU);
+    Value notV = bw.mkNot(allV);
+    Value onlyX = bw.mkAnd(notV, noZero);
+    Value resU = bw.mkOr(allZ, onlyX);
+    return {allV, resU};
+  }
+
+  // IEEE 1800-2023 6.6.3 Table 6-4: uniform equal-strength wor/trior.
+  // K1 = OR(v_i & ~u_i) is 1 iff any driver is a known 1; notL = AND(v_i) is 1
+  // iff all drivers are 1 or z; H = OR(v_i ^ u_i) is 1 iff any is 1 or x.
+  if (form == RunResolutionForm::WiredOr) {
+    if (inputs.empty())
+      return {bw.getOnes(), bw.getOnes()};
+    if (inputs.size() == 1)
+      return {inputs.front().value, inputs.front().unknown};
+    Value knownOne = bw.getZero();
+    Value notL = bw.getOnes();
+    Value high = bw.getZero();
+    for (const ContributionPlanes &in : inputs) {
+      Value notU = bw.mkNot(in.unknown);
+      Value dK1 = bw.mkAnd(in.value, notU);
+      knownOne = bw.mkOr(dK1, knownOne);
+      notL = bw.mkAnd(in.value, notL);
+      Value dH = bw.mkXor(in.value, in.unknown);
+      high = bw.mkOr(dH, high);
+    }
+    Value resV = bw.mkOr(knownOne, notL);
+    Value notK1 = bw.mkNot(knownOne);
+    Value unkNoOne = bw.mkXor(notL, high);
+    Value resU = bw.mkAnd(notK1, unkNoOne);
+    return {resV, resU};
+  }
+
+  // IEEE 1800-2023 28.11, 28.12: general multi-strength word resolution.
+  // Track per-level possible and known 0/1 masks across active strength levels
+  // 1..7, then scan from supply (7) down to small (1).
+  if (inputs.size() == 1 &&
+      (resolution == Kind::Wire || resolution == Kind::Tri ||
+       resolution == Kind::UWire || resolution == Kind::WAnd ||
+       resolution == Kind::WOr) &&
+      inputs.front().strength0 != sim::Strength::HighZ &&
+      inputs.front().strength1 != sim::Strength::HighZ)
+    return {inputs.front().value, inputs.front().unknown};
+
+  std::array<Value, 8> notP0, notK0, p1, k1;
+  for (unsigned s = 1; s <= 7; ++s) {
+    notP0[s] = bw.getOnes();
+    notK0[s] = bw.getOnes();
+    p1[s] = bw.getZero();
+    k1[s] = bw.getZero();
+  }
+  uint8_t activeLevels = 0;
+  uint8_t hasUnknown0 = 0;
+  uint8_t hasUnknown1 = 0;
+  for (const ContributionPlanes &in : inputs) {
+    std::optional<bool> unkConst = WordBitwiseBuilder::constantOf(in.unknown);
+    if (!unkConst || *unkConst) {
+      if (unsigned s0 = static_cast<unsigned>(in.strength0))
+        hasUnknown0 |= static_cast<uint8_t>(1u << s0);
+      if (unsigned s1 = static_cast<unsigned>(in.strength1))
+        hasUnknown1 |= static_cast<uint8_t>(1u << s1);
+    }
+  }
+  switch (resolution) {
+  case Kind::Tri0:
+    notP0[5] = bw.getZero();
+    notK0[5] = bw.getZero();
+    activeLevels |= (1u << 5);
+    break;
+  case Kind::Tri1:
+    p1[5] = bw.getOnes();
+    k1[5] = bw.getOnes();
+    activeLevels |= (1u << 5);
+    break;
+  case Kind::Supply0:
+    notP0[7] = bw.getZero();
+    notK0[7] = bw.getZero();
+    activeLevels |= (1u << 7);
+    break;
+  case Kind::Supply1:
+    p1[7] = bw.getOnes();
+    k1[7] = bw.getOnes();
+    activeLevels |= (1u << 7);
+    break;
+  default:
+    break;
+  }
+  for (const ContributionPlanes &in : inputs) {
+    unsigned s0 = static_cast<unsigned>(in.strength0);
+    unsigned s1 = static_cast<unsigned>(in.strength1);
+    if (s0 > 0) {
+      activeLevels |= static_cast<uint8_t>(1u << s0);
+      notP0[s0] = bw.mkAnd(in.value, notP0[s0]);
+      if ((hasUnknown0 & (1u << s0)) != 0) {
+        Value notZero = bw.mkOr(in.value, in.unknown);
+        notK0[s0] = bw.mkAnd(notZero, notK0[s0]);
+      }
+    }
+    if (s1 > 0) {
+      activeLevels |= static_cast<uint8_t>(1u << s1);
+      Value dP1 = bw.mkXor(in.value, in.unknown);
+      p1[s1] = bw.mkOr(dP1, p1[s1]);
+      if ((hasUnknown1 & (1u << s1)) != 0) {
+        Value notU = bw.mkNot(in.unknown);
+        Value dK1 = bw.mkAnd(in.value, notU);
+        k1[s1] = bw.mkOr(dK1, k1[s1]);
+      }
+    }
+  }
+  bool isWAnd = resolution == Kind::WAnd;
+  bool isWOr = resolution == Kind::WOr;
+  Value seenK0 = bw.getZero();
+  Value seenK1 = bw.getZero();
+  Value hasNeg = bw.getZero();
+  Value hasPos = bw.getZero();
+  for (int s = 7; s >= 1; --s) {
+    if ((activeLevels & (1u << s)) == 0)
+      continue;
+    Value lvP0 = bw.mkNot(notP0[s]);
+    Value lvK0 =
+        (hasUnknown0 & (1u << s)) != 0 ? bw.mkNot(notK0[s]) : lvP0;
+    Value lvK1 = (hasUnknown1 & (1u << s)) != 0 ? k1[s] : p1[s];
+    Value blockNeg = isWOr ? bw.mkOr(seenK1, lvK1) : seenK1;
+    Value blockPos = isWAnd ? bw.mkOr(seenK0, lvK0) : seenK0;
+    Value allowNeg = bw.mkNot(blockNeg);
+    Value allowPos = bw.mkNot(blockPos);
+    Value survNeg = bw.mkAnd(lvP0, allowNeg);
+    Value survPos = bw.mkAnd(p1[s], allowPos);
+    hasNeg = bw.mkOr(hasNeg, survNeg);
+    hasPos = bw.mkOr(hasPos, survPos);
+    seenK0 = bw.mkOr(seenK0, lvK0);
+    seenK1 = bw.mkOr(seenK1, lvK1);
+  }
+  Value anyKnown = bw.mkOr(seenK0, seenK1);
+  Value notHasNeg = bw.mkNot(hasNeg);
+  Value notHasPos = bw.mkNot(hasPos);
+  Value knownOrNoPos = bw.mkOr(anyKnown, notHasPos);
+  Value resV = bw.mkAnd(notHasNeg, knownOrNoPos);
+  Value oneSide = bw.mkXor(hasNeg, hasPos);
+  Value knownSide = bw.mkAnd(anyKnown, oneSide);
+  Value resU = bw.mkNot(knownSide);
+  return {resV, resU};
+}
+
+struct SharedDriverResolverTable {
+  const NativeStateLayout *stateLayout = nullptr;
+  const NativeStateLayout *cleanLayout = nullptr;
+  std::shared_ptr<const DriverLookupIndex> stateIndex;
+  std::shared_ptr<const DriverLookupIndex> cleanIndex;
+  std::map<SharedChunkKey, StringAttr> chunks;
+
+  StringAttr lookup(const SharedChunkKey &key) const {
+    auto found = chunks.find(key);
+    return found == chunks.end() ? StringAttr{} : found->second;
+  }
+};
+
+namespace {
 
 std::optional<SmallVector<const NativeStateLayout::Net *, 2>>
 getBulkConnectedDriverNets(
@@ -257,11 +892,16 @@ public:
       std::shared_ptr<const NativeStateLayout> cleanLayout,
       std::shared_ptr<const DriverLookupIndex> cleanIndex,
       std::shared_ptr<const DriverLookupIndex> resolutionIndex,
+      std::shared_ptr<const SharedDriverResolverTable> sharedResolvers,
+      std::shared_ptr<DenseMap<Operation *, Value>> deferredBankChanged,
       bool directState)
       : Base(converter, context), layout(layout),
         originalLayout(originalLayout), index(std::move(index)),
         cleanLayout(std::move(cleanLayout)), cleanIndex(std::move(cleanIndex)),
-        resolutionIndex(std::move(resolutionIndex)), directState(directState) {
+        resolutionIndex(std::move(resolutionIndex)),
+        sharedResolvers(std::move(sharedResolvers)),
+        deferredBankChanged(std::move(deferredBankChanged)),
+        directState(directState) {
     // Guard materialization creates two marked drives, each lowered once.
     this->setHasBoundedRewriteRecursion();
   }
@@ -568,6 +1208,50 @@ public:
     if constexpr (std::is_same_v<DriveOp, sim::SimDriverDriveDelayedNetOp>)
       deferResolution = op.getDeferResolution();
     if (deferResolution) {
+      // If the matching high bank of this strength pair follows in the same
+      // block without intervening side effects, pass this bank's change flag
+      // forward so the pair can skip resolution when neither bank changed.
+      if (!userRaw && !mirror && affectedDriver &&
+          affectedDriver->strengthBank == 0 && affectedDriver->strengthGroup &&
+          deferredBankChanged) {
+        auto isPairedHighDrive = [&](Operation *candidate) -> bool {
+          if (!isa<sim::SimDriverDriveOp, sim::SimDriverDriveChangedOp>(
+                  candidate))
+            return false;
+          if (schedule::has<schedule::Field::DeferNetResolution>(candidate) ||
+              sim::has<sim::metadata::UserNetRawDrive>(candidate))
+            return false;
+          const NativeStateLayout::Driver *pairDriver =
+              getDriver(native::get<native::DriverId>(candidate));
+          if (!pairDriver || pairDriver->strengthBank != 1 ||
+              pairDriver->strengthGroup != affectedDriver->strengthGroup)
+            return false;
+          std::optional<unsigned> pairWidth =
+              nativeStateWidth(candidate->getOperand(1).getType());
+          if (!pairWidth || *pairWidth != *sourceWidth)
+            return false;
+          std::optional<uint64_t> pairLow;
+          if (auto low = native::get<native::DriverLow>(candidate);
+              low && !low.getValue().isNegative() &&
+              low.getValue().getActiveBits() <= 64)
+            pairLow = low.getValue().getZExtValue();
+          if (updateLow != pairLow)
+            return false;
+          return true;
+        };
+        for (Operation *next = op->getNextNode(); next;
+             next = next->getNextNode()) {
+          if (isPairedHighDrive(next)) {
+            (*deferredBankChanged)[next] = rawChanged;
+            break;
+          }
+          if (!isMemoryEffectFree(next) &&
+              !isa<sim::SimPackedUnflattenOp, sim::SimPackedFlattenOp,
+                   sim::SimDriverExtractOp, sim::SimContextDriverOp,
+                   sim::SimLogicFromBitsOp, sim::SimLogicConstantOp>(next))
+            break;
+        }
+      }
       if (userRaw) {
         if (isa<FloatType>(sourceType)) {
           Type pointer = LLVM::LLVMPointerType::get(rewriter.getContext());
@@ -865,139 +1549,130 @@ public:
     };
     SmallVector<Publication> publications;
     DenseSet<std::pair<uint64_t, uint64_t>> resolvedComponents;
+    bool twoStateModule =
+        native::has<native::TwoState>(op->template getParentOfType<ModuleOp>());
 
-    // IEEE 1800-2017 6.7.1 and 28.12 resolve each net bit on its own, so bits
-    // whose drivers, strengths and net kind agree share one resolution
-    // function. Evaluate it once per run of such bits, as bitwise logic over
-    // word-sized slices of the driver and net planes, instead of emitting the
-    // scalar resolver below once per bit. Trireg charge and bits with more
-    // driver contributions than the table bound keep the scalar resolver.
-    struct Contribution {
-      const NativeStateLayout::Driver *driver;
-      unsigned member;
-      bool operator==(const Contribution &other) const {
-        return driver == other.driver && member == other.member;
+    // Reject before emitting anything for an earlier net.
+    if (exactDriver)
+      for (const NativeStateLayout::Net &net : layout.netLayouts)
+        if ((!affectedNet || net.id == *affectedNet) &&
+            exactDriver->drivenLow + exactDriver->drivenWidth > net.width)
+          return failure();
+
+    // Pre-collect word-resolvable runs and inspect whether any bit falls back
+    // to scalar strength resolution so we can guard unchanged multi-driver
+    // updates before emitting resolution IR.
+    SmallVector<BitRun, 4> collectedRuns;
+    bool hasScalarBits = false;
+    bool hasSupplyInTwoState = false;
+    unsigned maxContributions = 0;
+    {
+      DenseSet<std::pair<uint64_t, uint64_t>> seenComponents;
+      for (const NativeStateLayout::Net &net : layout.netLayouts) {
+        if (affectedNet && net.id != *affectedNet)
+          continue;
+        unsigned firstBit = exactDriver ? exactDriver->drivenLow : 0;
+        unsigned endBit =
+            exactDriver ? exactDriver->drivenLow + exactDriver->drivenWidth
+                        : net.width;
+        size_t before = collectedRuns.size();
+        collectBitRuns(layout, lookup, net, firstBit, endBit,
+                       affectedComponents, seenComponents, collectedRuns);
+        for (size_t i = before; i < collectedRuns.size(); ++i) {
+          const BitShape &first = collectedRuns[i].first;
+          maxContributions = std::max<unsigned>(maxContributions,
+                                                first.contributions.size());
+          if (twoStateModule &&
+              (first.resolution == sim::NetResolutionKind::Supply0 ||
+               first.resolution == sim::NetResolutionKind::Supply1))
+            hasSupplyInTwoState = true;
+        }
+        for (unsigned bit = firstBit; bit < endBit; ++bit) {
+          std::pair<uint64_t, uint64_t> canonical =
+              canonicalBitOf(layout, net, bit);
+          if (affectedComponents && !affectedComponents->contains(canonical))
+            continue;
+          if (!seenComponents.contains(canonical)) {
+            hasScalarBits = true;
+            break;
+          }
+        }
       }
-    };
-    struct BitShape {
-      unsigned bit;
-      SmallVector<analysis::NetBit, 2> members;
-      SmallVector<Contribution, 2> contributions;
-      sim::NetResolutionKind resolution;
-    };
-    auto canonicalOf = [&](const NativeStateLayout::Net &net, unsigned bit) {
-      std::pair<uint64_t, uint64_t> logical{net.id, bit};
-      auto found = layout.connectivityCanonical.find(logical);
-      return found == layout.connectivityCanonical.end() ? logical
-                                                         : found->second;
-    };
-    auto shapeBit = [&](const NativeStateLayout::Net &net, unsigned bit,
-                        std::pair<uint64_t, uint64_t> canonical)
-        -> std::optional<BitShape> {
-      BitShape shape;
-      shape.bit = bit;
-      auto foundComponent = layout.connectivityComponents.find(canonical);
-      if (foundComponent == layout.connectivityComponents.end() ||
-          foundComponent->second.empty())
-        shape.members.push_back({net.id, bit});
-      else
-        shape.members.assign(foundComponent->second.begin(),
-                             foundComponent->second.end());
-      shape.resolution = net.resolution;
-      auto foundResolution = layout.connectivityResolutions.find(canonical);
-      if (foundResolution != layout.connectivityResolutions.end())
-        shape.resolution = foundResolution->second;
-      if (shape.resolution == sim::NetResolutionKind::TriReg)
-        return std::nullopt;
-      for (auto [memberIndex, member] : llvm::enumerate(shape.members)) {
-        const NativeStateLayout::Net *memberNet =
-            lookup.netByID.lookup(member.net);
-        if (!memberNet || member.offset >= memberNet->width ||
-            member.offset > static_cast<uint64_t>(INT32_MAX))
-          return std::nullopt;
-        for (const NativeStateLayout::Driver *driver :
-             lookup.coveringDrivers(member.net, member.offset))
-          shape.contributions.push_back(
-              {driver, static_cast<unsigned>(memberIndex)});
+      resolvedComponents = std::move(seenComponents);
+    }
+
+    Value skipCondition = rawChanged;
+    bool hasPairedBank0 = false;
+    if (affectedDriver && affectedDriver->strengthBank == 1 &&
+        deferredBankChanged) {
+      if (Value bank0Changed = deferredBankChanged->lookup(op.getOperation())) {
+        skipCondition =
+            arith::OrIOp::create(rewriter, op.getLoc(), bank0Changed,
+                                 rawChanged);
+        hasPairedBank0 = true;
       }
-      if (shape.contributions.size() > maximumRunContributions)
-        return std::nullopt;
-      // Strength combination is commutative and associative; a fixed order
-      // keeps the generated IR deterministic.
-      llvm::sort(shape.contributions,
-                 [](const Contribution &lhs, const Contribution &rhs) {
-                   return std::pair(lhs.driver, lhs.member) <
-                          std::pair(rhs.driver, rhs.member);
-                 });
-      return shape;
-    };
-    // The next bit continues a run when its whole component is the previous
-    // bit's component moved by one bit, each member in a fixed direction, with
-    // the same contributions. A reversed port alias walks its member down.
-    auto continues = [](const BitShape &previous, const BitShape &next,
-                        SmallVectorImpl<int> &directions) {
-      if (next.bit != previous.bit + 1 ||
-          next.resolution != previous.resolution ||
-          next.members.size() != previous.members.size() ||
-          next.contributions != previous.contributions)
-        return false;
-      SmallVector<int, 2> steps;
-      for (auto [lhs, rhs] : llvm::zip_equal(previous.members, next.members)) {
-        if (rhs.net != lhs.net)
-          return false;
-        if (rhs.offset == lhs.offset + 1)
-          steps.push_back(1);
-        else if (lhs.offset != 0 && rhs.offset == lhs.offset - 1)
-          steps.push_back(-1);
-        else
-          return false;
+    }
+    bool rawAlwaysChanged = false;
+    {
+      APInt rawConst;
+      if (matchPattern(skipCondition, m_ConstantInt(&rawConst)) &&
+          rawConst.isAllOnes())
+        rawAlwaysChanged = true;
+    }
+    bool bankSafe =
+        affectedDriver && (!affectedDriver->strengthBank || hasPairedBank0);
+    bool skipIfUnchanged =
+        !mirror && !userRaw && bankSafe && !hasScalarBits &&
+        maxContributions > 2 && !hasSupplyInTwoState && !rawAlwaysChanged;
+    Block *skipContinuation = nullptr;
+    BlockArgument skipChangedArg = nullptr;
+    if (skipIfUnchanged) {
+      Block *head = rewriter.getInsertionBlock();
+      skipContinuation = rewriter.splitBlock(head, rewriter.getInsertionPoint());
+      Region *region = head->getParent();
+      Block *resolveBlock =
+          rewriter.createBlock(region, skipContinuation->getIterator());
+      rewriter.setInsertionPointToEnd(head);
+      SmallVector<Value, 1> skipArgs;
+      if constexpr (std::is_same_v<DriveOp, sim::SimDriverDriveChangedOp>) {
+        skipChangedArg = skipContinuation->addArgument(i1, op.getLoc());
+        skipArgs.push_back(boolean(false));
       }
-      if (directions.empty()) {
-        directions.assign(steps.begin(), steps.end());
-        return true;
-      }
-      return llvm::equal(steps, directions);
-    };
-    // Per-bit resolution of every driver state combination, using the
-    // runtime's strength algebra: table index bit 2c is contribution c's
-    // value plane and bit 2c+1 its unknown plane.
-    auto resolutionTables = [&](const BitShape &shape) {
-      unsigned entries = 1u << (2 * shape.contributions.size());
-      std::pair<APInt, APInt> tables{APInt::getZero(entries),
-                                     APInt::getZero(entries)};
-      auto kind = static_cast<uint8_t>(shape.resolution);
-      for (unsigned entry = 0; entry != entries; ++entry) {
-        uint16_t strengths = runtime::implicitNetStrength(kind);
-        for (auto [index, contribution] : llvm::enumerate(shape.contributions))
-          strengths = runtime::combineStrengthRanges(
-              strengths,
-              runtime::driverBitStrengths(
-                  (entry >> (2 * index)) & 1, (entry >> (2 * index + 1)) & 1,
-                  static_cast<unsigned>(contribution.driver->strength0),
-                  static_cast<unsigned>(contribution.driver->strength1)),
-              kind);
-        runtime::ResolvedBit resolved = runtime::resolvedBit(strengths);
-        if (resolved.value)
-          tables.first.setBit(entry);
-        if (resolved.unknown)
-          tables.second.setBit(entry);
-      }
-      return tables;
-    };
-    auto resolveRun = [&](const BitShape &first, unsigned length,
-                          ArrayRef<int> directions) {
-      auto [valueTable, unknownTable] = resolutionTables(first);
+      cf::CondBranchOp::create(rewriter, op.getLoc(), skipCondition,
+                               resolveBlock, ValueRange{}, skipContinuation,
+                               skipArgs);
+      rewriter.setInsertionPointToEnd(resolveBlock);
+    }
+
+    auto resolveRun = [&](const BitRun &run) {
+      const BitShape &first = run.first;
+      unsigned length = run.length;
+      ArrayRef<int> directions = run.directions;
+      bool supplyDominated =
+          (first.resolution == sim::NetResolutionKind::Supply0 ||
+           first.resolution == sim::NetResolutionKind::Supply1) &&
+          !hasSupplyContribution(first.contributions);
       auto reversed = [&](unsigned member) {
         return !directions.empty() && directions[member] < 0;
       };
       for (unsigned delta = 0; delta < length; delta += 64) {
         unsigned width = std::min(64u, length - delta);
         IntegerType type = rewriter.getIntegerType(width);
-        Value zero = arith::ConstantOp::create(
-            rewriter, op.getLoc(), type, rewriter.getIntegerAttr(type, 0));
-        Value ones = arith::ConstantOp::create(
-            rewriter, op.getLoc(), type,
-            rewriter.getIntegerAttr(type, APInt::getAllOnes(width)));
+        Value zero;
+        Value ones;
+        auto getZero = [&]() {
+          if (!zero)
+            zero = arith::ConstantOp::create(
+                rewriter, op.getLoc(), type, rewriter.getIntegerAttr(type, 0));
+          return zero;
+        };
+        auto getOnes = [&]() {
+          if (!ones)
+            ones = arith::ConstantOp::create(
+                rewriter, op.getLoc(), type,
+                rewriter.getIntegerAttr(type, APInt::getAllOnes(width)));
+          return ones;
+        };
         auto constantOf = [&](Value plane) -> std::optional<bool> {
           APInt bits;
           if (!matchPattern(plane, m_ConstantInt(&bits)))
@@ -1042,114 +1717,119 @@ public:
           return rewriter.createOrFold<arith::TruncIOp>(op.getLoc(), type,
                                                         shifted);
         };
-        SmallVector<Value> planes;
-        for (const Contribution &contribution : first.contributions) {
-          const NativeStateLayout::Driver &driver = *contribution.driver;
-          uint64_t offset = sliceLow(contribution.member);
-          if (&driver == affectedDriver && updateLow && offset >= *updateLow &&
-              offset + width <= *updateLow + *sourceWidth) {
-            planes.push_back(
-                inRunOrder(contribution.member, ownSlice(driveValue, offset)));
-            planes.push_back(inRunOrder(contribution.member,
-                                        ownSlice(driveUnknown, offset)));
-            continue;
-          }
-          readsMirrorSlot |= mirror && &driver == affectedDriver;
-          Value handle = handleAt(driver.handleID, offset);
-          planes.push_back(inRunOrder(
-              contribution.member,
-              loadStatePlane(rewriter, *this->getTypeConverter(), op.getLoc(),
-                             handle, type, schedule::StatePlane::Value, false,
-                             layout.bitCount, &layout)));
-          planes.push_back(inRunOrder(
-              contribution.member,
-              loadStatePlane(rewriter, *this->getTypeConverter(), op.getLoc(),
-                             handle, type, schedule::StatePlane::Unknown, true,
-                             layout.bitCount, &layout)));
-        }
-        // Project the constant planes out of the tables, so the expansion
-        // below sees every remaining independence: known inputs cost nothing.
-        SmallVector<Value> variables;
-        SmallVector<unsigned> positions;
-        unsigned fixedEntry = 0;
-        for (auto [position, plane] : llvm::enumerate(planes)) {
-          if (std::optional<bool> known = constantOf(plane)) {
-            if (*known)
-              fixedEntry |= 1u << position;
-            continue;
-          }
-          variables.push_back(plane);
-          positions.push_back(static_cast<unsigned>(position));
-        }
-        auto project = [&](const APInt &table) {
-          APInt projected = APInt::getZero(1u << variables.size());
-          for (unsigned entry = 0; entry != projected.getBitWidth(); ++entry) {
-            unsigned index = fixedEntry;
-            for (auto [variable, position] : llvm::enumerate(positions))
-              if ((entry >> variable) & 1)
-                index |= 1u << position;
-            if (table[index])
-              projected.setBit(entry);
-          }
-          return projected;
-        };
         DenseMap<Value, Value> inverted;
         auto invert = [&](Value value) {
           Value &result = inverted[value];
           if (!result)
-            result = arith::XOrIOp::create(rewriter, op.getLoc(), value, ones);
+            result =
+                arith::XOrIOp::create(rewriter, op.getLoc(), value, getOnes());
           return result;
         };
-        // Shannon expansion, most significant variable first.
-        DenseMap<std::pair<unsigned, APInt>, Value> memo;
-        auto synthesize = [&](auto &self, const APInt &table,
-                              unsigned count) -> Value {
-          if (table.isZero())
-            return zero;
-          if (table.isAllOnes())
-            return ones;
-          if (Value found = memo.lookup({count, table}))
-            return found;
-          unsigned half = 1u << (count - 1);
-          APInt low = table.trunc(half);
-          APInt high = table.lshr(half).trunc(half);
-          Value plane = variables[count - 1];
-          Value result;
-          if (low == high) {
-            result = self(self, low, count - 1);
-          } else {
-            Value set = self(self, high, count - 1);
-            Value clear = self(self, low, count - 1);
-            if (set == ones && clear == zero)
-              result = plane;
-            else if (set == zero && clear == ones)
-              result = invert(plane);
-            else if (clear == zero)
-              result = arith::AndIOp::create(rewriter, op.getLoc(), plane, set);
-            else if (set == zero)
-              result = arith::AndIOp::create(rewriter, op.getLoc(),
-                                             invert(plane), clear);
-            else if (set == ones)
-              result =
-                  arith::OrIOp::create(rewriter, op.getLoc(), plane, clear);
-            else if (clear == ones)
-              result = arith::OrIOp::create(rewriter, op.getLoc(),
-                                            invert(plane), set);
-            else
-              result = arith::OrIOp::create(
-                  rewriter, op.getLoc(),
-                  arith::AndIOp::create(rewriter, op.getLoc(), plane, set),
-                  arith::AndIOp::create(rewriter, op.getLoc(), invert(plane),
-                                        clear));
+
+        Value resolvedValue;
+        Value resolvedUnknown;
+        // Check constant-dominated outcomes before loading other drivers:
+        // supply0/supply1 without supply-strength drivers, or a known 0 on
+        // uniform wand / known 1 on uniform wor (IEEE 1800-2023 6.6.3, 6.6.6).
+        bool dominated = false;
+        if (supplyDominated) {
+          resolvedValue = first.resolution == sim::NetResolutionKind::Supply1
+                              ? getOnes()
+                              : getZero();
+          resolvedUnknown = getZero();
+          dominated = true;
+        } else if ((first.form == RunResolutionForm::WiredAnd ||
+                    first.form == RunResolutionForm::WiredOr) &&
+                   affectedDriver && updateLow) {
+          for (const RunContribution &contribution : first.contributions) {
+            if (contribution.driver != affectedDriver)
+              continue;
+            uint64_t offset = sliceLow(contribution.member);
+            if (offset < *updateLow ||
+                offset + width > *updateLow + *sourceWidth)
+              continue;
+            Value ownV = ownSlice(driveValue, offset);
+            Value ownU =
+                twoStateModule ? getZero() : ownSlice(driveUnknown, offset);
+            std::optional<bool> cv = constantOf(ownV);
+            std::optional<bool> cu = constantOf(ownU);
+            if (first.form == RunResolutionForm::WiredAnd && cv && !*cv && cu &&
+                !*cu) {
+              resolvedValue = getZero();
+              resolvedUnknown = getZero();
+              dominated = true;
+              break;
+            }
+            if (first.form == RunResolutionForm::WiredOr && cv && *cv && cu &&
+                !*cu) {
+              resolvedValue = getOnes();
+              resolvedUnknown = getZero();
+              dominated = true;
+              break;
+            }
           }
-          memo[{count, table}] = result;
-          return result;
-        };
-        unsigned count = static_cast<unsigned>(variables.size());
-        Value resolvedValue =
-            synthesize(synthesize, project(valueTable), count);
-        Value resolvedUnknown =
-            synthesize(synthesize, project(unknownTable), count);
+        }
+        if (!dominated) {
+          StringAttr helperName;
+          if (!mirror && first.contributions.size() > maximumRunContributions &&
+              sharedResolvers) {
+            SharedChunkKey key =
+                makeSharedChunkKey(layout, run, delta, width, twoStateModule);
+            helperName = sharedResolvers->lookup(key);
+          }
+          if (helperName) {
+            auto resultType = LLVM::LLVMStructType::getLiteral(
+                rewriter.getContext(), {type, type});
+            Value packed = LLVM::CallOp::create(rewriter, op.getLoc(),
+                                                TypeRange{resultType},
+                                                helperName, ValueRange{})
+                               .getResult();
+            resolvedValue =
+                LLVM::ExtractValueOp::create(rewriter, op.getLoc(), packed, 0);
+            resolvedUnknown =
+                LLVM::ExtractValueOp::create(rewriter, op.getLoc(), packed, 1);
+          } else {
+            SmallVector<ContributionPlanes, 4> inputs;
+            inputs.reserve(first.contributions.size());
+            for (const RunContribution &contribution : first.contributions) {
+              const NativeStateLayout::Driver &driver = *contribution.driver;
+              uint64_t offset = sliceLow(contribution.member);
+              Value v;
+              Value u;
+              if (&driver == affectedDriver && updateLow &&
+                  offset >= *updateLow &&
+                  offset + width <= *updateLow + *sourceWidth) {
+                v = inRunOrder(contribution.member,
+                               ownSlice(driveValue, offset));
+                u = twoStateModule
+                        ? getZero()
+                        : inRunOrder(contribution.member,
+                                     ownSlice(driveUnknown, offset));
+              } else {
+                readsMirrorSlot |= mirror && &driver == affectedDriver;
+                Value handle = handleAt(driver.handleID, offset);
+                Value loadedV = loadStatePlane(
+                    rewriter, *this->getTypeConverter(), op.getLoc(), handle,
+                    type, schedule::StatePlane::Value, false, layout.bitCount,
+                    &layout);
+                v = inRunOrder(contribution.member, loadedV);
+                if (twoStateModule) {
+                  u = getZero();
+                } else {
+                  Value loadedU = loadStatePlane(
+                      rewriter, *this->getTypeConverter(), op.getLoc(), handle,
+                      type, schedule::StatePlane::Unknown, true,
+                      layout.bitCount, &layout);
+                  u = inRunOrder(contribution.member, loadedU);
+                }
+              }
+              inputs.push_back({v, u, driver.strength0, driver.strength1});
+            }
+            std::tie(resolvedValue, resolvedUnknown) =
+                emitWordResolution(rewriter, op.getLoc(), type,
+                                   first.resolution, first.form, inputs);
+          }
+        }
         for (auto [memberIndex, member] : llvm::enumerate(first.members)) {
           const NativeStateLayout::Net &memberNet =
               *lookup.netByID.lookup(member.net);
@@ -1177,75 +1857,37 @@ public:
                                       op.getLoc(), netHandle, type,
                                       schedule::StatePlane::Unknown, true,
                                       layout.bitCount, &layout)
-                     : zero;
-          Value publishValue =
-              memberNet.fourState
-                  ? resolvedValue
-                  : arith::AndIOp::create(rewriter, op.getLoc(), resolvedValue,
-                                          invert(resolvedUnknown))
-                        .getResult();
-          Value publishUnknown = memberNet.fourState ? resolvedUnknown : zero;
+                     : getZero();
+          Value publishValue = resolvedValue;
+          if (!memberNet.fourState) {
+            Value invUnknown = invert(resolvedUnknown);
+            publishValue = arith::AndIOp::create(rewriter, op.getLoc(),
+                                                 resolvedValue, invUnknown);
+          }
+          Value publishUnknown =
+              memberNet.fourState ? resolvedUnknown : getZero();
           unsigned index = static_cast<unsigned>(memberIndex);
+          Value orderedValue = inRunOrder(index, publishValue);
+          Value orderedUnknown = inRunOrder(index, publishUnknown);
           publications.push_back(
-              {netHandle, oldValue, oldUnknown, inRunOrder(index, publishValue),
-               inRunOrder(index, publishUnknown), memberNet.fourState,
+              {netHandle, oldValue, oldUnknown, orderedValue, orderedUnknown,
+               memberNet.fourState,
                resolveDirectStaticStateRange(netHandle, width, &layout), width,
                !known});
         }
       }
     };
-    auto resolveRuns = [&](const NativeStateLayout::Net &net, unsigned firstBit,
-                           unsigned endBit) {
-      std::optional<BitShape> first, last;
-      unsigned length = 0;
-      SmallVector<int> directions;
-      auto flush = [&]() {
-        if (first)
-          resolveRun(*first, length, directions);
-        first.reset();
-        last.reset();
-        length = 0;
-        directions.clear();
-      };
-      for (unsigned bit = firstBit; bit < endBit; ++bit) {
-        // Filter on the component before building its shape: a partial drive
-        // into a wide net touches only a few of its bits.
-        std::pair<uint64_t, uint64_t> canonical = canonicalOf(net, bit);
-        if ((affectedComponents && !affectedComponents->contains(canonical)) ||
-            resolvedComponents.contains(canonical)) {
-          flush();
+    for (const BitRun &run : collectedRuns)
+      resolveRun(run);
+    if (hasScalarBits)
+      for (const NativeStateLayout::Net &net : layout.netLayouts) {
+        if (affectedNet && net.id != *affectedNet)
           continue;
-        }
-        std::optional<BitShape> shape = shapeBit(net, bit, canonical);
-        if (!shape) {
-          flush();
-          continue;
-        }
-        if (last && !continues(*last, *shape, directions))
-          flush();
-        resolvedComponents.insert(canonical);
-        if (!first)
-          first = *shape;
-        last = std::move(shape);
-        ++length;
-      }
-      flush();
-    };
-    // Reject before emitting anything for an earlier net.
-    if (exactDriver)
-      for (const NativeStateLayout::Net &net : layout.netLayouts)
-        if ((!affectedNet || net.id == *affectedNet) &&
-            exactDriver->drivenLow + exactDriver->drivenWidth > net.width)
-          return failure();
-    for (const NativeStateLayout::Net &net : layout.netLayouts) {
-      if (affectedNet && net.id != *affectedNet)
-        continue;
-      unsigned firstBit = exactDriver ? exactDriver->drivenLow : 0;
-      unsigned endBit = exactDriver
-                            ? exactDriver->drivenLow + exactDriver->drivenWidth
-                            : net.width;
-      resolveRuns(net, firstBit, endBit);
-      for (unsigned bit = firstBit; bit < endBit; ++bit) {
+        unsigned firstBit = exactDriver ? exactDriver->drivenLow : 0;
+        unsigned endBit =
+            exactDriver ? exactDriver->drivenLow + exactDriver->drivenWidth
+                        : net.width;
+        for (unsigned bit = firstBit; bit < endBit; ++bit) {
         std::pair<uint64_t, uint64_t> logical{net.id, bit};
         auto foundCanonical = layout.connectivityCanonical.find(logical);
         std::pair<uint64_t, uint64_t> canonical =
@@ -1596,6 +2238,16 @@ public:
         begin = end;
       }
     });
+    if (skipContinuation) {
+      SmallVector<Value, 1> resolvedArgs;
+      if constexpr (std::is_same_v<DriveOp, sim::SimDriverDriveChangedOp>)
+        resolvedArgs.push_back(changed);
+      cf::BranchOp::create(rewriter, op.getLoc(), skipContinuation,
+                           resolvedArgs);
+      rewriter.setInsertionPointToStart(skipContinuation);
+      if constexpr (std::is_same_v<DriveOp, sim::SimDriverDriveChangedOp>)
+        changed = skipChangedArg;
+    }
     if constexpr (std::is_same_v<DriveOp, sim::SimDriverDriveChangedOp>)
       rewriter.replaceOp(op, changed);
     else
@@ -1612,10 +2264,234 @@ private:
   // Indexes the unspecialized layout for run resolution even when no driver
   // qualifies for a bulk drive.
   std::shared_ptr<const DriverLookupIndex> resolutionIndex;
+  std::shared_ptr<const SharedDriverResolverTable> sharedResolvers;
+  std::shared_ptr<DenseMap<Operation *, Value>> deferredBankChanged;
   bool directState;
 };
 
 } // namespace
+
+std::shared_ptr<const SharedDriverResolverTable>
+prepareSharedDriverResolvers(ModuleOp module, const NativeStateLayout &layout,
+                             const NativeStateLayout *cleanLayout) {
+  auto table = std::make_shared<SharedDriverResolverTable>();
+  table->stateLayout = &layout;
+  table->cleanLayout = cleanLayout;
+  table->stateIndex = std::make_shared<DriverLookupIndex>(layout);
+  if (cleanLayout)
+    table->cleanIndex = std::make_shared<DriverLookupIndex>(*cleanLayout);
+  if (layout.hasPassSwitch ||
+      (layout.driverLayouts.size() <= maximumRunContributions &&
+       layout.connectivityComponents.empty()))
+    return table;
+
+  bool twoState = native::has<native::TwoState>(module);
+  std::map<SharedChunkKey, unsigned> useCounts;
+  SmallVector<SharedChunkKey> orderedKeys;
+  auto scanDrive = [&](auto drive) {
+    if (schedule::has<schedule::Field::DeferNetResolution>(drive) ||
+        sim::has<sim::metadata::UserNetRawDrive>(drive) ||
+        native::has<native::MirrorContribution>(drive))
+      return;
+    std::optional<unsigned> sourceWidth =
+        nativeStateWidth(drive.getValue().getType());
+    if (!sourceWidth)
+      return;
+    bool useClean =
+        cleanLayout &&
+        schedule::has<cleanEvalBodyAttr>(
+            drive->template getParentOfType<FunctionOpInterface>());
+    const NativeStateLayout &activeLayout = useClean ? *cleanLayout : layout;
+    const DriverLookupIndex &lookup =
+        useClean ? *table->cleanIndex : *table->stateIndex;
+    auto getDriver = [&](IntegerAttr id) -> const NativeStateLayout::Driver * {
+      if (!id)
+        return nullptr;
+      return lookup.driverByID.lookup(static_cast<uint64_t>(id.getInt()));
+    };
+    const NativeStateLayout::Driver *affectedDriver =
+        getDriver(native::get<native::DriverId>(drive));
+    if (affectedDriver && affectedDriver->drivenWidth == 0)
+      return;
+    std::optional<uint64_t> updateLow;
+    if (auto low = native::get<native::DriverLow>(drive);
+        low && !low.getValue().isNegative() &&
+        low.getValue().getActiveBits() <= 64)
+      updateLow = low.getValue().getZExtValue();
+    std::optional<uint64_t> affectedNet;
+    if (auto netID = native::get<native::NetId>(drive))
+      affectedNet = netID.getInt();
+    const NativeStateLayout::Driver *exactDriver = nullptr;
+    if (native::has<native::ExactDriverRange>(drive)) {
+      if (!affectedDriver || affectedDriver->drivenWidth != *sourceWidth)
+        return;
+      exactDriver = affectedDriver;
+    }
+    std::optional<DenseSet<std::pair<uint64_t, uint64_t>>> affectedComponents;
+    if (affectedDriver && updateLow && *updateLow <= affectedDriver->width &&
+        *sourceWidth <= affectedDriver->width - *updateLow) {
+      uint64_t drivenLow = affectedDriver->drivenLow;
+      uint64_t drivenEnd = drivenLow + affectedDriver->drivenWidth;
+      uint64_t updateEnd = *updateLow + *sourceWidth;
+      uint64_t begin = std::max(*updateLow, drivenLow);
+      uint64_t end = std::min(updateEnd, drivenEnd);
+      affectedComponents.emplace();
+      for (uint64_t bit = begin; bit < end; ++bit) {
+        std::pair<uint64_t, uint64_t> component{affectedDriver->netId, bit};
+        auto canonical = activeLayout.connectivityCanonical.find(component);
+        if (canonical != activeLayout.connectivityCanonical.end())
+          component = canonical->second;
+        affectedComponents->insert(component);
+      }
+    }
+    DenseSet<std::pair<uint64_t, uint64_t>> resolvedComponents;
+    SmallVector<BitRun, 4> runs;
+    for (const NativeStateLayout::Net &net : activeLayout.netLayouts) {
+      if (affectedNet && net.id != *affectedNet)
+        continue;
+      unsigned firstBit = exactDriver ? exactDriver->drivenLow : 0;
+      unsigned endBit =
+          exactDriver ? exactDriver->drivenLow + exactDriver->drivenWidth
+                      : net.width;
+      if (exactDriver && endBit > net.width)
+        return;
+      collectBitRuns(activeLayout, lookup, net, firstBit, endBit,
+                     affectedComponents, resolvedComponents, runs);
+    }
+    for (const BitRun &run : runs) {
+      if (run.first.contributions.size() <= maximumRunContributions)
+        continue;
+      if ((run.first.resolution == sim::NetResolutionKind::Supply0 ||
+           run.first.resolution == sim::NetResolutionKind::Supply1) &&
+          !hasSupplyContribution(run.first.contributions))
+        continue;
+      for (unsigned delta = 0; delta < run.length; delta += 64) {
+        unsigned width = std::min(64u, run.length - delta);
+        SharedChunkKey key =
+            makeSharedChunkKey(activeLayout, run, delta, width, twoState);
+        auto [it, inserted] = useCounts.try_emplace(key, 0u);
+        if (inserted)
+          orderedKeys.push_back(key);
+        ++it->second;
+      }
+    }
+  };
+  for (auto drive : analysis::collectInWalkOrder<sim::SimDriverDriveOp>(module))
+    scanDrive(drive);
+  for (auto drive :
+       analysis::collectInWalkOrder<sim::SimDriverDriveChangedOp>(module))
+    scanDrive(drive);
+
+  bool anyShared = llvm::any_of(orderedKeys, [&](const SharedChunkKey &key) {
+    return useCounts[key] >= 2;
+  });
+  if (!anyShared)
+    return table;
+
+  llvm::StringSet<> reservedSymbols;
+  for (Operation &op : *module.getBody())
+    if (StringAttr sym = SymbolTable::getSymbolName(&op))
+      reservedSymbols.insert(sym.getValue());
+  uint64_t nextOrdinal = 0;
+  OpBuilder builder(module.getContext());
+  Location loc = module.getLoc();
+  for (const SharedChunkKey &key : orderedKeys) {
+    if (useCounts[key] < 2)
+      continue;
+    std::string name;
+    do {
+      name = "__talos_resolve_net_chunk_" + std::to_string(nextOrdinal++);
+    } while (!reservedSymbols.insert(name).second);
+
+    IntegerType type = builder.getIntegerType(key.width);
+    auto resultType =
+        LLVM::LLVMStructType::getLiteral(builder.getContext(), {type, type});
+    auto funcType = LLVM::LLVMFunctionType::get(resultType, {});
+    builder.setInsertionPointToEnd(module.getBody());
+    auto func = LLVM::LLVMFuncOp::create(builder, loc, name, funcType,
+                                         LLVM::Linkage::Internal);
+    func.setNoInline(true);
+    Block *entry = func.addEntryBlock(builder);
+    builder.setInsertionPointToStart(entry);
+
+    Value zero = arith::ConstantOp::create(builder, loc, type,
+                                           builder.getIntegerAttr(type, 0));
+    auto loadDirectSlice = [&](const DirectStaticStateRange &direct,
+                               schedule::StatePlane statePlane) -> Value {
+      uint64_t firstByte = direct.offset / 8;
+      unsigned firstBit = static_cast<unsigned>(direct.offset % 8);
+      unsigned byteCount = direct.containerWidth
+                               ? direct.containerWidth / 8
+                               : (firstBit + key.width + 7) / 8;
+      if (direct.accessUnit && !direct.containerWidth) {
+        firstByte = (direct.offset - direct.accessUnit->bitOffset) / 8;
+        firstBit = direct.accessUnit->bitOffset;
+        byteCount = direct.accessUnit->width / 8;
+      }
+      IntegerType spanType = builder.getIntegerType(byteCount * 8);
+      Value span = schedule::NativeStateLoadOp::create(
+          builder, loc, spanType, statePlane, Value{}, firstByte, 1);
+      Value shifted = span;
+      if (firstBit != 0) {
+        Value shiftAmount = llvmConstant(builder, loc, spanType, firstBit);
+        shifted = arith::ShRUIOp::create(builder, loc, shifted, shiftAmount);
+      }
+      if (shifted.getType() == type)
+        return shifted;
+      return LLVM::TruncOp::create(builder, loc, type, shifted);
+    };
+    SmallVector<ContributionPlanes, 8> inputs;
+    inputs.reserve(key.slices.size());
+    for (const SharedDriverSlice &slice : key.slices) {
+      Value v;
+      Value u;
+      if (slice.directUnguarded) {
+        const NativeStateLayout &activeLayout =
+            cleanLayout ? *cleanLayout : layout;
+        std::optional<DirectStaticStateRange> direct =
+            resolveStaticSliceDirectRange(activeLayout, slice.handleID,
+                                          slice.offset, key.width);
+        v = loadDirectSlice(*direct, schedule::StatePlane::Value);
+        u = key.twoState
+                ? zero
+                : loadDirectSlice(*direct, schedule::StatePlane::Unknown);
+      } else {
+        Value handle = arith::ConstantOp::create(
+            builder, loc, builder.getI64Type(),
+            builder.getI64IntegerAttr(encodeNativeStaticHandle(
+                slice.handleID, static_cast<int32_t>(slice.offset))));
+        v = schedule::NativeStateLoadHandleOp::create(
+            builder, loc, type, schedule::StatePlane::Value, handle,
+            layout.bitCount);
+        if (key.twoState) {
+          u = zero;
+        } else {
+          u = schedule::NativeStateLoadHandleOp::create(
+              builder, loc, type, schedule::StatePlane::Unknown, handle,
+              layout.bitCount);
+        }
+      }
+      if (slice.reversed) {
+        v = LLVM::BitReverseOp::create(builder, loc, type, v);
+        if (!key.twoState)
+          u = LLVM::BitReverseOp::create(builder, loc, type, u);
+      }
+      inputs.push_back({v, u, static_cast<sim::Strength>(slice.strength0),
+                        static_cast<sim::Strength>(slice.strength1)});
+    }
+    auto [resolvedValue, resolvedUnknown] = emitWordResolution(
+        builder, loc, type, static_cast<sim::NetResolutionKind>(key.resolution),
+        static_cast<RunResolutionForm>(key.form), inputs);
+    Value undef = LLVM::UndefOp::create(builder, loc, resultType);
+    Value withVal = LLVM::InsertValueOp::create(
+        builder, loc, undef, resolvedValue, ArrayRef<int64_t>{0});
+    Value packed = LLVM::InsertValueOp::create(
+        builder, loc, withVal, resolvedUnknown, ArrayRef<int64_t>{1});
+    LLVM::ReturnOp::create(builder, loc, packed);
+    table->chunks.emplace(key, func.getSymNameAttr());
+  }
+  return table;
+}
 
 void annotateStaticDriverNets(ModuleOp module,
                               const NativeStateLayout &layout) {
@@ -1760,10 +2636,18 @@ public:
 void populateDriverToLLVMConversionPatterns(
     RewritePatternSet &patterns, TypeConverter &converter,
     const NativeStateLayout &layout, const NativeStateLayout &originalLayout,
-    bool directState) {
+    bool directState,
+    std::shared_ptr<const SharedDriverResolverTable> sharedResolvers) {
   patterns
       .add<MosAttachDelaySourceConversion, NetAttachDelayEvaluatorConversion>(
           converter, patterns.getContext());
+  std::shared_ptr<const DriverLookupIndex> prebuiltIndex;
+  if (sharedResolvers) {
+    if (&layout == sharedResolvers->stateLayout)
+      prebuiltIndex = sharedResolvers->stateIndex;
+    else if (&layout == sharedResolvers->cleanLayout)
+      prebuiltIndex = sharedResolvers->cleanIndex;
+  }
   std::shared_ptr<const DriverLookupIndex> index;
   // The bulk and clean-boundary forms access net planes directly.
   bool hasBulkCandidate =
@@ -1777,7 +2661,8 @@ void populateDriverToLLVMConversionPatterns(
                !layout.guardedHandles.contains(d.handleID);
       });
   if (hasBulkCandidate)
-    index = std::make_shared<DriverLookupIndex>(layout);
+    index = prebuiltIndex ? prebuiltIndex
+                          : std::make_shared<DriverLookupIndex>(layout);
   std::shared_ptr<const NativeStateLayout> cleanLayout;
   std::shared_ptr<const DriverLookupIndex> cleanIndex;
   if (directState && llvm::any_of(layout.netLayouts, [&](const auto &net) {
@@ -1785,15 +2670,22 @@ void populateDriverToLLVMConversionPatterns(
       })) {
     cleanLayout =
         std::make_shared<NativeStateLayout>(makeCleanEvalStateLayout(layout));
-    cleanIndex = std::make_shared<DriverLookupIndex>(*cleanLayout);
+    cleanIndex = (sharedResolvers && sharedResolvers->cleanIndex)
+                     ? sharedResolvers->cleanIndex
+                     : std::make_shared<DriverLookupIndex>(*cleanLayout);
   }
   std::shared_ptr<const DriverLookupIndex> resolutionIndex =
-      index ? index : std::make_shared<DriverLookupIndex>(layout);
+      index ? index
+            : (prebuiltIndex ? prebuiltIndex
+                             : std::make_shared<DriverLookupIndex>(layout));
+  auto deferredBankChanged =
+      std::make_shared<DenseMap<Operation *, Value>>();
   patterns.add<DriverDriveConversion<sim::SimDriverDriveOp>,
-               DriverDriveConversion<sim::SimDriverDriveDelayedNetOp>,
-               DriverDriveConversion<sim::SimDriverDriveChangedOp>>(
+               DriverDriveConversion<sim::SimDriverDriveChangedOp>,
+               DriverDriveConversion<sim::SimDriverDriveDelayedNetOp>>(
       converter, patterns.getContext(), layout, originalLayout, index,
-      cleanLayout, cleanIndex, resolutionIndex, directState);
+      cleanLayout, cleanIndex, resolutionIndex, std::move(sharedResolvers),
+      std::move(deferredBankChanged), directState);
 }
 
 } // namespace talos::detail

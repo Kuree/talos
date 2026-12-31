@@ -5423,6 +5423,7 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
               return context->schedulerStatus;
           }
         }
+        bool driverStoreChanged = changed;
         if (!local && !automatic && !isOverride &&
             instruction.opcode == TALOS_RT_DB_STORE_STATE &&
             descriptorKind == TALOS_RT_DESCRIPTOR_DRIVER && begin < end &&
@@ -5436,11 +5437,35 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
                 boundedStatic
                     ? static_cast<int64_t>(staticState->bitOffset) + end
                     : end,
-                changed))
+                changed, driverStoreChanged))
           return TALOS_RT_INVALID_HANDLE;
         if (!local && changed && !realNotified &&
             ++context->schedulerEpoch == 0)
           context->schedulerEpoch = 1;
+        if (!local && !automatic && !isOverride &&
+            instruction.opcode == TALOS_RT_DB_STORE_STATE &&
+            descriptorKind == TALOS_RT_DESCRIPTOR_DRIVER && begin >= 0 &&
+            begin < end &&
+            (instruction.flags &
+             TALOS_RT_DB_STORE_STATE_DEFER_NET_RESOLUTION) != 0) {
+          uint64_t defBegin = static_cast<uint64_t>(
+              boundedStatic
+                  ? static_cast<int64_t>(staticState->bitOffset) + begin
+                  : begin);
+          uint64_t defEnd = static_cast<uint64_t>(
+              boundedStatic
+                  ? static_cast<int64_t>(staticState->bitOffset) + end
+                  : end);
+          if (context->lastDeferredDriverBegin == defBegin &&
+              context->lastDeferredDriverEnd == defEnd) {
+            context->lastDeferredDriverChanged |= driverStoreChanged;
+          } else {
+            context->lastDeferredDriverBegin = defBegin;
+            context->lastDeferredDriverEnd = defEnd;
+            context->lastDeferredDriverChanged = driverStoreChanged;
+          }
+          context->lastDeferredDriverEpoch = context->schedulerEpoch;
+        }
       }
       if (instruction.opcode == TALOS_RT_DB_STORE_STATE &&
           (instruction.flags & TALOS_RT_DB_STORE_STATE_CHANGED) != 0) {

@@ -2680,6 +2680,9 @@ struct ManagedClassValidationCache;
 
 // Topology proof for an interpreted store, local to this alias cache.
 enum class DirectWire : uint8_t { Unchecked, General, TwoState, FourState };
+// Word-wise resolution plan state for a driver range (64-bit chunks).
+enum class WordPlanState : uint8_t { Unchecked, Fallback, Ready };
+struct DriverWordPlan;
 
 struct NetAliasRange {
   uint64_t valueOffset = 0;
@@ -2690,7 +2693,12 @@ struct NetAliasRange {
   // A driver range with TALOS_RT_DB_DRIVER_MIRRORS_NET: its contribution is
   // the net bits at `targetOffset`, and native drives leave the slot stale.
   bool mirrorsNet = false;
+  bool isStrengthPairHighBank = false;
+  uint64_t pairedLowOffset = UINT64_MAX;
   DirectWire directWire = DirectWire::Unchecked;
+  WordPlanState wordPlanState = WordPlanState::Unchecked;
+  bool hasFullResolvedOnce = false;
+  std::shared_ptr<const DriverWordPlan> wordPlan = nullptr;
 };
 
 struct NetDriverBit {
@@ -4593,6 +4601,12 @@ struct talos_rt_context {
   // Built once from the immutable execution image and shared by net
   // resolution, force/release, deposits, and reflection connectivity checks.
   NetAliasCache netAliases;
+  // Tracks the immediately preceding deferred low-bank driver store so a
+  // matching unchanged high-bank store can skip redundant net resolution.
+  uint64_t lastDeferredDriverBegin = UINT64_MAX;
+  uint64_t lastDeferredDriverEnd = 0;
+  uint64_t lastDeferredDriverEpoch = 0;
+  bool lastDeferredDriverChanged = false;
   // IEEE 1800-2023 D.7: the log file that copies standard output, when one is
   // open, and whether $nolog has paused it.
   std::FILE *logFile = nullptr;

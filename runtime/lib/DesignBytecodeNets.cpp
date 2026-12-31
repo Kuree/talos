@@ -56,6 +56,43 @@ struct SwitchNetRecord {
   Sample sample;
 };
 
+enum class BytecodeWordRunForm : uint8_t {
+  StrongWire,
+  WiredAnd,
+  WiredOr,
+  MultiStrength,
+};
+
+struct DriverWordMember {
+  uint64_t baseOffset = 0;
+  int8_t step = 1;
+  bool fourState = true;
+  uint64_t netBegin = 0;
+  uint64_t netWidth = 0;
+};
+
+struct DriverWordContribution {
+  uint64_t baseOffset = 0;
+  int8_t step = 1;
+  uint8_t strength0 = 6;
+  uint8_t strength1 = 6;
+};
+
+struct DriverWordRun {
+  uint64_t driverOffset = 0;
+  uint64_t width = 0;
+  uint8_t resolution = 0;
+  BytecodeWordRunForm form = BytecodeWordRunForm::StrongWire;
+  uint8_t activeLevels = 0;
+  bool supplyDominated = false;
+  std::vector<DriverWordMember> members;
+  std::vector<DriverWordContribution> contributions;
+};
+
+struct DriverWordPlan {
+  std::vector<DriverWordRun> runs;
+};
+
 namespace talos::designbytecode {
 
 using talos::runtime::combineStrengthRanges;
@@ -392,6 +429,8 @@ NetAliasCache *getNetAliasCache(const Image &image, talos_rt_context *context) {
                 record.valueOffset + bit, static_cast<uint8_t>(capacity - 1));
         }
     } else if (record.function == kDriverStateDescriptor) {
+      bool isHighBank = false;
+      uint64_t pairedLowOffset = UINT64_MAX;
       if ((record.argument & (uint32_t{1} << 11)) != 0 && !drivers.empty()) {
         const CaptureRecord &low = drivers.back();
         cache.strengthDriverPairs.push_back(
@@ -400,6 +439,8 @@ NetAliasCache *getNetAliasCache(const Image &image, talos_rt_context *context) {
              decodeDriverStrength(low.argument, 7),
              decodeDriverStrength(record.argument, 3),
              decodeDriverStrength(record.argument, 7)});
+        isHighBank = true;
+        pairedLowOffset = low.valueOffset;
       }
       drivers.push_back(record);
       NetAliasRange driver;
@@ -409,6 +450,8 @@ NetAliasCache *getNetAliasCache(const Image &image, talos_rt_context *context) {
       driver.fourState = true;
       driver.mirrorsNet =
           (record.argument & TALOS_RT_DB_DRIVER_MIRRORS_NET) != 0;
+      driver.isStrengthPairHighBank = isHighBank;
+      driver.pairedLowOffset = pairedLowOffset;
       cache.hasMirrorDrivers |= driver.mirrorsNet;
       cache.drivers.push_back(std::move(driver));
     }
@@ -2941,6 +2984,837 @@ bool resolveNetRoots(const NetAliasCache &cache, talos_rt_context *context,
   return resolved;
 }
 
+static inline uint64_t reverseWordBits(uint64_t value, unsigned count) {
+  if (count <= 1)
+    return value & packedWidthMask(count);
+#if defined(__has_builtin)
+#if __has_builtin(__builtin_bitreverse64)
+  return __builtin_bitreverse64(value) >> (64 - count);
+#endif
+#endif
+  value = ((value >> 1) & 0x5555555555555555ULL) |
+          ((value & 0x5555555555555555ULL) << 1);
+  value = ((value >> 2) & 0x3333333333333333ULL) |
+          ((value & 0x3333333333333333ULL) << 2);
+  value = ((value >> 4) & 0x0f0f0f0f0f0f0f0fULL) |
+          ((value & 0x0f0f0f0f0f0f0f0fULL) << 4);
+  value = ((value >> 8) & 0x00ff00ff00ff00ffULL) |
+          ((value & 0x00ff00ff00ff00ffULL) << 8);
+  value = ((value >> 16) & 0x0000ffff0000ffffULL) |
+          ((value & 0x0000ffff0000ffffULL) << 16);
+  value = (value >> 32) | (value << 32);
+  return value >> (64 - count);
+}
+
+static inline uint64_t loadContribWord(const CanonicalPlane &plane,
+                                       const DriverWordContribution &contrib,
+                                       uint64_t delta, unsigned count) {
+  if (contrib.step > 0)
+    return loadPackedBits(plane, contrib.baseOffset + delta, count);
+  uint64_t low = contrib.baseOffset - delta - (count - 1);
+  return reverseWordBits(loadPackedBits(plane, low, count), count);
+}
+
+static inline void wordToPackedBytes(uint64_t word, unsigned count,
+                                     uint8_t (&out)[8]) {
+  std::memset(out, 0, sizeof(out));
+  storePackedBytes(out, 0, count, word);
+}
+
+static void classifyWordRun(DriverWordRun &run) {
+  bool allUniformNonZero = !run.contributions.empty();
+  uint8_t uniformStrength =
+      run.contributions.empty() ? 0 : run.contributions.front().strength0;
+  bool anySupplyContrib = false;
+  uint8_t activeLevels = 0;
+  if (run.resolution == 5 || run.resolution == 6)
+    activeLevels |= uint8_t{1} << (5 - 1);
+  else if (run.resolution == 7 || run.resolution == 8)
+    activeLevels |= uint8_t{1} << (7 - 1);
+  for (const DriverWordContribution &contrib : run.contributions) {
+    if (contrib.strength0 == 0 || contrib.strength0 != contrib.strength1 ||
+        contrib.strength0 != uniformStrength)
+      allUniformNonZero = false;
+    if (contrib.strength0 == 7 || contrib.strength1 == 7)
+      anySupplyContrib = true;
+    if (contrib.strength0 != 0)
+      activeLevels |= uint8_t{1} << (contrib.strength0 - 1);
+    if (contrib.strength1 != 0)
+      activeLevels |= uint8_t{1} << (contrib.strength1 - 1);
+  }
+  run.activeLevels = activeLevels;
+  run.supplyDominated =
+      (run.resolution == 7 || run.resolution == 8) && !anySupplyContrib;
+  if (run.supplyDominated) {
+    run.form = BytecodeWordRunForm::StrongWire;
+  } else if ((run.resolution <= 2 && allUniformNonZero) ||
+             ((run.resolution == 5 || run.resolution == 6) &&
+              allUniformNonZero && uniformStrength > 5)) {
+    run.form = BytecodeWordRunForm::StrongWire;
+  } else if (run.resolution == 3 && allUniformNonZero) {
+    run.form = BytecodeWordRunForm::WiredAnd;
+  } else if (run.resolution == 4 && allUniformNonZero) {
+    run.form = BytecodeWordRunForm::WiredOr;
+  } else {
+    run.form = BytecodeWordRunForm::MultiStrength;
+  }
+}
+
+// Build a 64-bit word-wise resolution plan for a driver range (IEEE 1800-2023
+// 6.6.1, 6.6.3, 6.6.5, 6.6.6, 28.10, 28.12). Trireg (6.6.4), switches,
+// delayed nets, overlapping net/driver storage, and duplicate-root drivers
+// fall back to the scalar strength resolver.
+static std::shared_ptr<const DriverWordPlan>
+buildDriverWordPlan(const NetAliasCache &cache, const NetAliasRange &driver) {
+  auto netSlot = firstOverlappingRange(cache.nets, driver.valueOffset);
+  if (netSlot != cache.nets.end() &&
+      netSlot->valueOffset < driver.valueOffset + driver.width)
+    return nullptr;
+
+  auto plan = std::make_shared<DriverWordPlan>();
+  std::unordered_set<uint64_t> seenRoots;
+  uint64_t prevRoot = 0;
+  bool havePrevRoot = false;
+
+  for (uint64_t bitIndex = 0; bitIndex != driver.width; ++bitIndex) {
+    uint64_t targetBit = driver.targetOffset + bitIndex;
+    auto rootIt = cache.rootByBit.find(targetBit);
+    if (rootIt == cache.rootByBit.end())
+      return nullptr;
+    uint64_t root = rootIt->second;
+    if (havePrevRoot) {
+      if (!seenRoots.empty()) {
+        if (!seenRoots.insert(root).second)
+          return nullptr;
+      } else if (root <= prevRoot) {
+        seenRoots.reserve(static_cast<size_t>(driver.width));
+        for (uint64_t prior = 0; prior != bitIndex; ++prior)
+          seenRoots.insert(cache.rootByBit.at(driver.targetOffset + prior));
+        if (!seenRoots.insert(root).second)
+          return nullptr;
+      }
+    }
+    prevRoot = root;
+    havePrevRoot = true;
+
+    if (cache.passComponentByRoot.count(root) ||
+        cache.delayedMosBySource.count(root) ||
+        cache.delayedMosByDestination.count(root))
+      return nullptr;
+    uint8_t resolution = cache.resolutionByRoot.at(root);
+    if (resolution > 8)
+      return nullptr;
+    auto members = cache.members.at(root);
+    if (members.empty())
+      return nullptr;
+    auto contribBits = cache.driverBits.at(root);
+
+    bool extended = false;
+    if (!plan->runs.empty()) {
+      DriverWordRun &cur = plan->runs.back();
+      if (cur.resolution == resolution &&
+          cur.members.size() == members.size() &&
+          cur.contributions.size() == contribBits.size()) {
+        const uint64_t *memberPtr = members.begin();
+        const NetDriverBit *contribPtr = contribBits.begin();
+        bool matches = true;
+        for (size_t i = 0; matches && i != members.size(); ++i) {
+          uint64_t memberBit = memberPtr[i];
+          const NetAliasRange *net = cache.netContaining(memberBit);
+          const DriverWordMember &cm = cur.members[i];
+          if (!net || !net->propagationDelays.empty() ||
+              cm.fourState != net->fourState ||
+              cm.netBegin != net->valueOffset || cm.netWidth != net->width) {
+            matches = false;
+            break;
+          }
+          uint64_t prev =
+              cm.step > 0 ? cm.baseOffset + (cur.width - 1)
+                          : cm.baseOffset - (cur.width - 1);
+          if (cur.width == 1) {
+            if (memberBit != prev + 1 && (prev == 0 || memberBit != prev - 1))
+              matches = false;
+          } else {
+            uint64_t expected = cm.step > 0 ? prev + 1 : prev - 1;
+            if ((cm.step < 0 && prev == 0) || memberBit != expected)
+              matches = false;
+          }
+        }
+        for (size_t i = 0; matches && i != contribBits.size(); ++i) {
+          const NetDriverBit &db = contribPtr[i];
+          const DriverWordContribution &cc = cur.contributions[i];
+          if (cc.strength0 != db.strength0 || cc.strength1 != db.strength1) {
+            matches = false;
+            break;
+          }
+          uint64_t prev =
+              cc.step > 0 ? cc.baseOffset + (cur.width - 1)
+                          : cc.baseOffset - (cur.width - 1);
+          if (cur.width == 1) {
+            if (db.valueOffset != prev + 1 &&
+                (prev == 0 || db.valueOffset != prev - 1))
+              matches = false;
+          } else {
+            uint64_t expected = cc.step > 0 ? prev + 1 : prev - 1;
+            if ((cc.step < 0 && prev == 0) || db.valueOffset != expected)
+              matches = false;
+          }
+        }
+        if (matches) {
+          if (cur.width == 1) {
+            for (size_t i = 0; i != members.size(); ++i)
+              cur.members[i].step =
+                  memberPtr[i] == cur.members[i].baseOffset + 1 ? 1 : -1;
+            for (size_t i = 0; i != contribBits.size(); ++i)
+              cur.contributions[i].step =
+                  contribPtr[i].valueOffset ==
+                          cur.contributions[i].baseOffset + 1
+                      ? 1
+                      : -1;
+          }
+          ++cur.width;
+          extended = true;
+        }
+      }
+    }
+    if (extended)
+      continue;
+
+    DriverWordRun run;
+    run.driverOffset = bitIndex;
+    run.width = 1;
+    run.resolution = resolution;
+    run.members.reserve(members.size());
+    for (uint64_t memberBit : members) {
+      const NetAliasRange *net = cache.netContaining(memberBit);
+      if (!net || !net->propagationDelays.empty())
+        return nullptr;
+      run.members.push_back(
+          {memberBit, 1, net->fourState, net->valueOffset, net->width});
+    }
+    run.contributions.reserve(contribBits.size());
+    for (const NetDriverBit &db : contribBits)
+      run.contributions.push_back(
+          {db.valueOffset, 1, db.strength0, db.strength1});
+    plan->runs.push_back(std::move(run));
+  }
+
+  for (DriverWordRun &run : plan->runs)
+    classifyWordRun(run);
+  return plan;
+}
+
+static void resolveWordChunk(const talos_rt_context *context,
+                             const DriverWordRun &run, uint64_t delta,
+                             unsigned count, uint64_t &resV, uint64_t &resU) {
+  const uint64_t mask = packedWidthMask(count);
+  if (run.supplyDominated) {
+    resV = run.resolution == 8 ? mask : 0;
+    resU = 0;
+    return;
+  }
+  const bool twoState = context->twoState();
+  switch (run.form) {
+  case BytecodeWordRunForm::StrongWire: {
+    if (run.contributions.size() == 1 && run.resolution <= 2) {
+      resV = loadContribWord(context->stateValue, run.contributions.front(),
+                             delta, count) &
+             mask;
+      resU = twoState
+                 ? 0
+                 : (loadContribWord(context->stateUnknown,
+                                    run.contributions.front(), delta, count) &
+                    mask);
+      return;
+    }
+    uint64_t notLow = ~uint64_t{0};
+    uint64_t high = 0;
+    if (twoState) {
+      for (const DriverWordContribution &contrib : run.contributions) {
+        uint64_t v =
+            loadContribWord(context->stateValue, contrib, delta, count);
+        notLow &= v;
+        high |= v;
+      }
+    } else {
+      for (const DriverWordContribution &contrib : run.contributions) {
+        uint64_t v =
+            loadContribWord(context->stateValue, contrib, delta, count);
+        uint64_t u =
+            loadContribWord(context->stateUnknown, contrib, delta, count);
+        notLow &= v;
+        high |= (v ^ u);
+      }
+    }
+    if (run.resolution == 5) {
+      resV = (notLow & high) & mask;
+      resU = (~notLow & high) & mask;
+    } else if (run.resolution == 6) {
+      resV = notLow & mask;
+      resU = (~notLow & high) & mask;
+    } else {
+      resV = notLow & mask;
+      resU = (notLow ^ high) & mask;
+    }
+    return;
+  }
+  case BytecodeWordRunForm::WiredAnd: {
+    uint64_t notK0 = ~uint64_t{0};
+    uint64_t notP0 = ~uint64_t{0};
+    uint64_t anyP1 = 0;
+    if (twoState) {
+      for (const DriverWordContribution &contrib : run.contributions) {
+        uint64_t v =
+            loadContribWord(context->stateValue, contrib, delta, count);
+        notK0 &= v;
+        notP0 &= v;
+        anyP1 |= v;
+      }
+    } else {
+      for (const DriverWordContribution &contrib : run.contributions) {
+        uint64_t v =
+            loadContribWord(context->stateValue, contrib, delta, count);
+        uint64_t u =
+            loadContribWord(context->stateUnknown, contrib, delta, count);
+        notK0 &= (v | u);
+        notP0 &= v;
+        anyP1 |= (v ^ u);
+      }
+    }
+    resV = notP0 & mask;
+    resU = (notK0 & ~(notP0 & anyP1)) & mask;
+    return;
+  }
+  case BytecodeWordRunForm::WiredOr: {
+    uint64_t anyK1 = 0;
+    uint64_t anyP1 = 0;
+    uint64_t notP0 = ~uint64_t{0};
+    if (twoState) {
+      for (const DriverWordContribution &contrib : run.contributions) {
+        uint64_t v =
+            loadContribWord(context->stateValue, contrib, delta, count);
+        anyK1 |= v;
+        anyP1 |= v;
+        notP0 &= v;
+      }
+    } else {
+      for (const DriverWordContribution &contrib : run.contributions) {
+        uint64_t v =
+            loadContribWord(context->stateValue, contrib, delta, count);
+        uint64_t u =
+            loadContribWord(context->stateUnknown, contrib, delta, count);
+        anyK1 |= (v & ~u);
+        anyP1 |= (v ^ u);
+        notP0 &= v;
+      }
+    }
+    resV = (anyK1 | (notP0 & ~anyP1)) & mask;
+    resU = (~anyK1 & (anyP1 | notP0)) & mask;
+    return;
+  }
+  case BytecodeWordRunForm::MultiStrength: {
+    uint64_t notP0[8], notK0[8], p1[8], k1[8];
+    for (unsigned lvl = 1; lvl <= 7; ++lvl) {
+      if ((run.activeLevels & (1u << (lvl - 1))) == 0)
+        continue;
+      notP0[lvl] = ~uint64_t{0};
+      notK0[lvl] = ~uint64_t{0};
+      p1[lvl] = 0;
+      k1[lvl] = 0;
+    }
+    if (run.resolution == 5) {
+      notP0[5] = 0;
+      notK0[5] = 0;
+    } else if (run.resolution == 6) {
+      p1[5] = ~uint64_t{0};
+      k1[5] = ~uint64_t{0};
+    } else if (run.resolution == 7) {
+      notP0[7] = 0;
+      notK0[7] = 0;
+    } else if (run.resolution == 8) {
+      p1[7] = ~uint64_t{0};
+      k1[7] = ~uint64_t{0};
+    }
+    if (twoState) {
+      for (const DriverWordContribution &contrib : run.contributions) {
+        uint64_t v =
+            loadContribWord(context->stateValue, contrib, delta, count);
+        if (contrib.strength0 != 0)
+          notP0[contrib.strength0] &= v;
+        if (contrib.strength1 != 0)
+          p1[contrib.strength1] |= v;
+      }
+      for (unsigned lvl = 1; lvl <= 7; ++lvl) {
+        if ((run.activeLevels & (1u << (lvl - 1))) == 0)
+          continue;
+        notK0[lvl] = notP0[lvl];
+        k1[lvl] = p1[lvl];
+      }
+    } else {
+      for (const DriverWordContribution &contrib : run.contributions) {
+        uint64_t v =
+            loadContribWord(context->stateValue, contrib, delta, count);
+        uint64_t u =
+            loadContribWord(context->stateUnknown, contrib, delta, count);
+        if (contrib.strength0 != 0) {
+          notP0[contrib.strength0] &= v;
+          notK0[contrib.strength0] &= (v | u);
+        }
+        if (contrib.strength1 != 0) {
+          p1[contrib.strength1] |= (v ^ u);
+          k1[contrib.strength1] |= (v & ~u);
+        }
+      }
+    }
+    uint64_t hasNeg = 0;
+    uint64_t hasPos = 0;
+    uint64_t seenK0 = 0;
+    uint64_t seenK1 = 0;
+    const bool isWAnd = run.resolution == 3;
+    const bool isWOr = run.resolution == 4;
+    for (unsigned lvl = 7; lvl >= 1; --lvl) {
+      if ((run.activeLevels & (1u << (lvl - 1))) == 0)
+        continue;
+      uint64_t lvP0 = ~notP0[lvl];
+      uint64_t lvK0 = ~notK0[lvl];
+      uint64_t blockNeg = isWOr ? (seenK1 | k1[lvl]) : seenK1;
+      uint64_t blockPos = isWAnd ? (seenK0 | lvK0) : seenK0;
+      hasNeg |= lvP0 & ~blockNeg;
+      hasPos |= p1[lvl] & ~blockPos;
+      seenK0 |= lvK0;
+      seenK1 |= k1[lvl];
+    }
+    uint64_t anyKnown = seenK0 | seenK1;
+    resV = (~hasNeg & (anyKnown | ~hasPos)) & mask;
+    resU = ~(anyKnown & (hasNeg ^ hasPos)) & mask;
+    return;
+  }
+  }
+}
+
+struct WordMemberWrite {
+  uint64_t destStart;
+  unsigned count;
+  uint64_t netBegin;
+  uint64_t netWidth;
+  uint64_t oldV;
+  uint64_t oldU;
+  uint64_t pubV;
+  uint64_t pubU;
+  uint64_t diffMask;
+};
+
+enum class CanonicalChunkKind : uint8_t { Uniform, Split, Invalid };
+
+static CanonicalChunkKind resolveUniformCanonicalChunk(
+    const talos_rt_context *context, const WordMemberWrite &w,
+    uint64_t &signalHandle, uint64_t &observerHandle, uint64_t &observerWidth) {
+  signalHandle =
+      talos_rt_canonical_state_handle_unlocked(context, w.destStart, w.count);
+  if (signalHandle == UINT64_MAX)
+    return w.count == 1 ? CanonicalChunkKind::Invalid
+                        : CanonicalChunkKind::Split;
+  uint32_t staticID = 0;
+  int64_t staticOffset = 0;
+  const uint64_t wEnd = w.destStart + w.count;
+  if (decodeStaticHandle(signalHandle, staticID, staticOffset)) {
+    if (w.count > 1 &&
+        staticOffset > INT32_MAX - static_cast<int64_t>(w.count - 1))
+      return CanonicalChunkKind::Split;
+    auto state = context->nativeStaticStates.find(staticID);
+    if (state == context->nativeStaticStates.end())
+      return CanonicalChunkKind::Invalid;
+    if (w.count > 1) {
+      if (!context->nativeStaticStateRangesValid)
+        return CanonicalChunkKind::Split;
+      const auto &ranges = context->nativeStaticStateRanges;
+      auto upper = std::upper_bound(
+          ranges.begin(), ranges.end(), wEnd - 1,
+          [](uint64_t bit, const NativeStaticStateRange &range) {
+            return bit < range.bitOffset;
+          });
+      size_t idx = static_cast<size_t>(upper - ranges.begin());
+      while (idx != 0) {
+        const NativeStaticStateRange &range = ranges[--idx];
+        if (range.bitEnd > w.destStart && range.id < staticID)
+          return CanonicalChunkKind::Split;
+        if (idx == 0 || ranges[idx - 1].prefixEnd <= w.destStart)
+          break;
+      }
+    }
+    observerHandle = encodeStaticHandle(staticID, 0);
+    observerWidth = state->second.bitWidth;
+    return CanonicalChunkKind::Uniform;
+  }
+  if (w.count > 1 &&
+      wEnd - 1 >= TALOS_RT_STABLE_HANDLE_DYNAMIC_EVENT_TAG)
+    return CanonicalChunkKind::Split;
+  if (w.count > 1 && !context->nativeStaticStates.empty()) {
+    if (!context->nativeStaticStateRangesValid)
+      return CanonicalChunkKind::Split;
+    const auto &ranges = context->nativeStaticStateRanges;
+    auto upper = std::upper_bound(
+        ranges.begin(), ranges.end(), wEnd - 1,
+        [](uint64_t bit, const NativeStaticStateRange &range) {
+          return bit < range.bitOffset;
+        });
+    size_t idx = static_cast<size_t>(upper - ranges.begin());
+    while (idx != 0) {
+      const NativeStaticStateRange &range = ranges[--idx];
+      if (range.bitEnd > w.destStart)
+        return CanonicalChunkKind::Split;
+      if (idx == 0 || ranges[idx - 1].prefixEnd <= w.destStart)
+        break;
+    }
+  }
+  observerHandle = w.netBegin;
+  observerWidth = w.netWidth;
+  return CanonicalChunkKind::Uniform;
+}
+
+static bool routeWordWritesPerBit(talos_rt_context *context,
+                                  const WordMemberWrite *writes, size_t count) {
+  struct RoutedBit {
+    uint64_t observerHandle;
+    uint64_t observerWidth;
+    uint64_t signalHandle;
+    bool oldV, oldU, pubV, pubU, different;
+  };
+  std::vector<RoutedBit> routed;
+  for (size_t i = 0; i != count; ++i) {
+    const WordMemberWrite &w = writes[i];
+    for (unsigned b = 0; b != w.count; ++b) {
+      uint64_t dest = w.destStart + b;
+      bool oldV = ((w.oldV >> b) & 1) != 0;
+      bool oldU = ((w.oldU >> b) & 1) != 0;
+      bool pubV = ((w.pubV >> b) & 1) != 0;
+      bool pubU = ((w.pubU >> b) & 1) != 0;
+      bool different = oldV != pubV || oldU != pubU;
+      if (!different && !context->saif &&
+          context->signalValueSnapshots.empty() && dest <= INT32_MAX)
+        continue;
+      uint64_t signalHandle =
+          talos_rt_canonical_state_handle_unlocked(context, dest, 1);
+      if (signalHandle == UINT64_MAX)
+        return false;
+      uint64_t observerHandle = w.netBegin;
+      uint64_t observerWidth = w.netWidth;
+      uint32_t staticID = 0;
+      int64_t staticOffset = 0;
+      if (decodeStaticHandle(signalHandle, staticID, staticOffset)) {
+        auto state = context->nativeStaticStates.find(staticID);
+        if (state == context->nativeStaticStates.end())
+          return false;
+        observerHandle = encodeStaticHandle(staticID, 0);
+        observerWidth = state->second.bitWidth;
+      }
+      talos_rt_invalidate_signal_snapshots_unlocked(context, signalHandle, 1);
+      routed.push_back({observerHandle, observerWidth, signalHandle, oldV, oldU,
+                        pubV, pubU, different});
+    }
+  }
+  auto before = [](const RoutedBit &lhs, const RoutedBit &rhs) {
+    return std::tie(lhs.observerHandle, lhs.observerWidth) <
+           std::tie(rhs.observerHandle, rhs.observerWidth);
+  };
+  if (!std::is_sorted(routed.begin(), routed.end(), before))
+    std::stable_sort(routed.begin(), routed.end(), before);
+  for (size_t gBegin = 0; gBegin != routed.size();) {
+    size_t gEnd = gBegin + 1;
+    while (gEnd != routed.size() &&
+           routed[gEnd].observerHandle == routed[gBegin].observerHandle &&
+           routed[gEnd].observerWidth == routed[gBegin].observerWidth)
+      ++gEnd;
+    bool groupChanged = false;
+    for (size_t i = gBegin; i != gEnd; ++i)
+      groupChanged |= routed[i].different;
+    if (!groupChanged) {
+      gBegin = gEnd;
+      continue;
+    }
+    for (size_t i = gBegin; i != gEnd; ++i) {
+      const RoutedBit &r = routed[i];
+      if (!appendSignalEvent(context, r.signalHandle, r.oldV, r.oldU, r.pubV,
+                             r.pubU, false))
+        return false;
+    }
+    if (!talos_rt_notify_observer_signal_unlocked(
+            context, routed[gBegin].observerHandle,
+            routed[gBegin].observerWidth))
+      return false;
+    gBegin = gEnd;
+  }
+  return context->schedulerStatus == TALOS_RT_OK;
+}
+
+static bool resolveDriverWordPlan(talos_rt_context *context,
+                                  const NetAliasRange &driver,
+                                  const DriverWordPlan &plan, uint64_t begin,
+                                  uint64_t end, bool &changed) {
+  const uint64_t relBegin = begin - driver.valueOffset;
+  const uint64_t relEnd = end - driver.valueOffset;
+  constexpr size_t kInlineWrites = 8;
+  WordMemberWrite inlineWrites[kInlineWrites];
+  std::vector<WordMemberWrite> heapWrites;
+  size_t writeCount = 0;
+  auto pushWrite = [&](const WordMemberWrite &w) {
+    if (heapWrites.empty() && writeCount < kInlineWrites) {
+      inlineWrites[writeCount++] = w;
+      return;
+    }
+    if (heapWrites.empty()) {
+      heapWrites.reserve(kInlineWrites * 2);
+      heapWrites.insert(heapWrites.end(), inlineWrites,
+                        inlineWrites + writeCount);
+    }
+    heapWrites.push_back(w);
+    ++writeCount;
+  };
+
+  auto runIt = std::upper_bound(
+      plan.runs.begin(), plan.runs.end(), relBegin,
+      [](uint64_t bit, const DriverWordRun &run) {
+        return bit < run.driverOffset + run.width;
+      });
+  bool anyChanged = false;
+  uint64_t maxDest = 0;
+  uint64_t totalBits = 0;
+  const bool twoStateCtx = context->twoState();
+  for (; runIt != plan.runs.end() && runIt->driverOffset < relEnd; ++runIt) {
+    const DriverWordRun &run = *runIt;
+    uint64_t lo = std::max(relBegin, run.driverOffset);
+    uint64_t hi = std::min(relEnd, run.driverOffset + run.width);
+    for (uint64_t pos = lo; pos < hi;) {
+      unsigned count = static_cast<unsigned>(std::min<uint64_t>(64, hi - pos));
+      uint64_t delta = pos - run.driverOffset;
+      uint64_t resV = 0, resU = 0;
+      resolveWordChunk(context, run, delta, count, resV, resU);
+      const uint64_t mask = packedWidthMask(count);
+      for (const DriverWordMember &member : run.members) {
+        const bool publishFourState = member.fourState && !twoStateCtx;
+        uint64_t pubV = publishFourState ? resV : (resV & ~resU);
+        uint64_t pubU = publishFourState ? resU : 0;
+        uint64_t destStart =
+            member.step > 0 ? member.baseOffset + delta
+                            : member.baseOffset - delta - (count - 1);
+        if (member.step < 0) {
+          pubV = reverseWordBits(pubV, count);
+          pubU = reverseWordBits(pubU, count);
+        }
+        uint64_t oldV = loadPackedBits(context->stateValue, destStart, count);
+        uint64_t oldU =
+            twoStateCtx ? 0
+                        : loadPackedBits(context->stateUnknown, destStart, count);
+        uint64_t diffMask = ((oldV ^ pubV) | (oldU ^ pubU)) & mask;
+        anyChanged |= diffMask != 0;
+        maxDest = std::max(maxDest, destStart + count - 1);
+        totalBits += count;
+        pushWrite({destStart, count, member.netBegin, member.netWidth, oldV,
+                   oldU, pubV, pubU, diffMask});
+      }
+      pos += count;
+    }
+  }
+  if (writeCount == 0)
+    return true;
+  WordMemberWrite *writes =
+      heapWrites.empty() ? inlineWrites : heapWrites.data();
+
+  auto *feature = context->exactEvents.get();
+  std::optional<SnapshotCollection> collection;
+  if ((feature && !feature->collectingSnapshotNotifications) ||
+      (context->vpiState && totalBits > 1)) {
+    collection.emplace(context, !feature || anyChanged);
+    if (context->schedulerStatus != TALOS_RT_OK)
+      return false;
+  }
+
+  if (writeCount > 1)
+    std::sort(writes, writes + writeCount,
+              [](const WordMemberWrite &lhs, const WordMemberWrite &rhs) {
+                return lhs.destStart < rhs.destStart;
+              });
+
+  uint64_t packEnd = 0;
+  const bool hasMirror = context->nativeStateValue ||
+                         context->nativeStateUnknown ||
+                         context->nativeStateBitCount != 0;
+  if (!context->nativeSchedulePlan && !context->nativeUnknownSummary) {
+    if (context->nativeStateValue &&
+        (context->nativeStateUnknown || twoStateCtx))
+      packEnd = context->nativeStateBitCount;
+    else if (!hasMirror)
+      packEnd = UINT64_MAX;
+  }
+  for (size_t i = 0; i != writeCount; ++i) {
+    const WordMemberWrite &w = writes[i];
+    if (w.destStart + w.count <= packEnd) {
+      if (w.diffMask != 0) {
+        storePackedBits(context->stateValue, w.destStart, w.count, w.pubV);
+        if (!twoStateCtx)
+          storePackedBits(context->stateUnknown, w.destStart, w.count, w.pubU);
+      }
+      if (hasMirror) {
+        talos_rt_sync_native_state_range_unlocked(context, w.destStart,
+                                                  w.count);
+        if (!storeNativeScheduleStateUnlocked(context, w.destStart, w.count,
+                                              w.pubV, w.pubU, w.oldU))
+          return false;
+      }
+    } else {
+      for (unsigned b = 0; b != w.count; ++b) {
+        uint64_t dest = w.destStart + b;
+        uint64_t vBit = (w.pubV >> b) & 1;
+        uint64_t uBit = (w.pubU >> b) & 1;
+        uint64_t oldUBit = (w.oldU >> b) & 1;
+        storePackedBits(context->stateValue, dest, 1, vBit);
+        if (!twoStateCtx)
+          storePackedBits(context->stateUnknown, dest, 1, uBit);
+        talos_rt_sync_native_state_range_unlocked(context, dest, 1);
+        if (!storeNativeScheduleStateUnlocked(context, dest, 1, vBit, uBit,
+                                              oldUBit))
+          return false;
+      }
+    }
+  }
+  changed |= anyChanged;
+  if (!anyChanged && context->signalValueSnapshots.empty() &&
+      maxDest <= INT32_MAX) {
+    if (context->schedulerStatus != TALOS_RT_OK)
+      return false;
+    return !collection || collection->capture();
+  }
+
+  struct RoutedWord {
+    uint64_t observerHandle;
+    uint64_t observerWidth;
+    uint64_t signalHandle;
+    size_t writeIndex;
+  };
+  RoutedWord inlineRouted[kInlineWrites];
+  std::vector<RoutedWord> heapRouted;
+  size_t routedCount = 0;
+  auto pushRouted = [&](const RoutedWord &r) {
+    if (heapRouted.empty() && routedCount < kInlineWrites) {
+      inlineRouted[routedCount++] = r;
+      return;
+    }
+    if (heapRouted.empty()) {
+      heapRouted.reserve(kInlineWrites * 2);
+      heapRouted.insert(heapRouted.end(), inlineRouted,
+                        inlineRouted + routedCount);
+    }
+    heapRouted.push_back(r);
+    ++routedCount;
+  };
+
+  bool needPerBitFallback = false;
+  for (size_t i = 0; i != writeCount; ++i) {
+    const WordMemberWrite &w = writes[i];
+    if (w.diffMask == 0 && context->signalValueSnapshots.empty() &&
+        w.destStart + w.count - 1 <= INT32_MAX)
+      continue;
+    uint64_t signalHandle = 0, observerHandle = 0, observerWidth = 0;
+    CanonicalChunkKind kind = resolveUniformCanonicalChunk(
+        context, w, signalHandle, observerHandle, observerWidth);
+    if (kind == CanonicalChunkKind::Invalid)
+      return false;
+    if (kind == CanonicalChunkKind::Split) {
+      needPerBitFallback = true;
+      break;
+    }
+    pushRouted({observerHandle, observerWidth, signalHandle, i});
+  }
+
+  if (needPerBitFallback) {
+    if (!routeWordWritesPerBit(context, writes, writeCount))
+      return false;
+    return !collection || collection->capture();
+  }
+
+  RoutedWord *routed =
+      heapRouted.empty() ? inlineRouted : heapRouted.data();
+  auto before = [](const RoutedWord &lhs, const RoutedWord &rhs) {
+    return std::tie(lhs.observerHandle, lhs.observerWidth) <
+           std::tie(rhs.observerHandle, rhs.observerWidth);
+  };
+  if (routedCount > 1 && !std::is_sorted(routed, routed + routedCount, before))
+    std::stable_sort(routed, routed + routedCount, before);
+
+  for (size_t gBegin = 0; gBegin != routedCount;) {
+    size_t gEnd = gBegin + 1;
+    while (gEnd != routedCount &&
+           routed[gEnd].observerHandle == routed[gBegin].observerHandle &&
+           routed[gEnd].observerWidth == routed[gBegin].observerWidth)
+      ++gEnd;
+    bool groupChanged = false;
+    for (size_t i = gBegin; i != gEnd; ++i) {
+      const WordMemberWrite &w = writes[routed[i].writeIndex];
+      if (!context->signalValueSnapshots.empty())
+        talos_rt_invalidate_signal_snapshots_unlocked(
+            context, routed[i].signalHandle, w.count);
+      groupChanged |= w.diffMask != 0;
+    }
+    if (!groupChanged) {
+      gBegin = gEnd;
+      continue;
+    }
+    for (size_t i = gBegin; i != gEnd; ++i) {
+      const WordMemberWrite &w = writes[routed[i].writeIndex];
+      if (w.diffMask == 0)
+        continue;
+      const uint64_t mask = packedWidthMask(w.count);
+      const uint64_t oldZero = (~w.oldU & ~w.oldV) & mask;
+      const uint64_t oldOne = (~w.oldU & w.oldV) & mask;
+      const uint64_t newZero = (~w.pubU & ~w.pubV) & mask;
+      const uint64_t newOne = (~w.pubU & w.pubV) & mask;
+      const uint64_t changedWord = w.diffMask;
+      const uint64_t posedgeWord =
+          changedWord & ((oldZero & ~newZero) | (w.oldU & newOne));
+      const uint64_t negedgeWord =
+          changedWord & ((oldOne & ~newOne) | (w.oldU & newZero));
+      const uint64_t bitsChangedWord = (oldOne ^ newOne) & mask;
+      uint8_t changedBuf[8], posedgeBuf[8], negedgeBuf[8], bitsChangedBuf[8];
+      uint8_t oldVBuf[8], oldUBuf[8], newVBuf[8], newUBuf[8];
+      wordToPackedBytes(changedWord, w.count, changedBuf);
+      wordToPackedBytes(posedgeWord, w.count, posedgeBuf);
+      wordToPackedBytes(negedgeWord, w.count, negedgeBuf);
+      wordToPackedBytes(bitsChangedWord, w.count, bitsChangedBuf);
+      wordToPackedBytes(w.oldV, w.count, oldVBuf);
+      wordToPackedBytes(w.oldU, w.count, oldUBuf);
+      wordToPackedBytes(w.pubV, w.count, newVBuf);
+      wordToPackedBytes(w.pubU, w.count, newUBuf);
+      uint64_t sequence = 0;
+      if (!talos_rt_publish_signal_transition_batch_unlocked(
+              context, routed[i].signalHandle, w.count, changedBuf, posedgeBuf,
+              negedgeBuf, 0, &sequence, oldVBuf, oldUBuf, newVBuf, newUBuf,
+              bitsChangedBuf))
+        return false;
+      if (talos_rt_keeps_signal_snapshots(context)) {
+        uint64_t bits = changedWord;
+        while (bits != 0) {
+          unsigned bitIdx = static_cast<unsigned>(__builtin_ctzll(bits));
+          bits &= bits - 1;
+          uint64_t bitHandle = nativeHandleOffset(routed[i].signalHandle,
+                                                  static_cast<int64_t>(bitIdx));
+          if (bitHandle != UINT64_MAX)
+            context->signalValueSnapshots[bitHandle] = {
+                sequence, ((w.pubV >> bitIdx) & 1) != 0,
+                ((w.pubU >> bitIdx) & 1) != 0};
+        }
+      }
+    }
+    if (!talos_rt_notify_observer_signal_unlocked(
+            context, routed[gBegin].observerHandle,
+            routed[gBegin].observerWidth))
+      return false;
+    gBegin = gEnd;
+  }
+  if (context->schedulerStatus != TALOS_RT_OK)
+    return false;
+  return !collection || collection->capture();
+}
+
 bool resolveDrivenNets(const Image &image, talos_rt_context *context,
                        int64_t changedBegin, int64_t changedEnd, bool &changed,
                        bool useNativeState) {
@@ -2953,12 +3827,41 @@ bool resolveDrivenNets(const Image &image, talos_rt_context *context,
 bool resolveDrivenNets(const Image &image, talos_rt_context *context,
                        const DriverRange *ranges, size_t count, bool &changed,
                        bool useNativeState) {
+  context->lastDeferredDriverBegin = UINT64_MAX;
   NetAliasCache *cache = getNetAliasCache(image, context);
+  if (count == 1 && !useNativeState && ranges[0].begin < ranges[0].end &&
+      !context->saif && context->forceMask.empty() &&
+      context->assignMask.empty() && context->netDepositHolds.empty() &&
+      // Module path delays filter the value of each driver (30.4.1, 30.6).
+      !(context->proceduralSpecifyPaths &&
+        !context->proceduralSpecifyPaths->netSites.empty())) {
+    uint64_t begin = ranges[0].begin;
+    uint64_t end = ranges[0].end;
+    auto driver = firstOverlappingRange(cache->drivers, begin);
+    if (driver != cache->drivers.end() && begin >= driver->valueOffset &&
+        end <= driver->valueOffset + driver->width) {
+      if (driver->wordPlanState == WordPlanState::Unchecked) {
+        driver->wordPlan = buildDriverWordPlan(*cache, *driver);
+        driver->wordPlanState =
+            driver->wordPlan ? WordPlanState::Ready : WordPlanState::Fallback;
+      }
+      if (driver->wordPlanState == WordPlanState::Ready)
+        return resolveDriverWordPlan(context, *driver, *driver->wordPlan, begin,
+                                     end, changed);
+    }
+  }
   std::vector<uint64_t> affectedRoots;
+  std::unordered_set<uint64_t> seenRoots;
   auto affect = [&](uint64_t root) {
-    if (affectedRoots.empty() || root > affectedRoots.back() ||
-        std::find(affectedRoots.begin(), affectedRoots.end(), root) ==
-            affectedRoots.end())
+    if (seenRoots.empty() && affectedRoots.size() < 16) {
+      if (std::find(affectedRoots.begin(), affectedRoots.end(), root) ==
+          affectedRoots.end())
+        affectedRoots.push_back(root);
+      return;
+    }
+    if (seenRoots.empty())
+      seenRoots.insert(affectedRoots.begin(), affectedRoots.end());
+    if (seenRoots.insert(root).second)
       affectedRoots.push_back(root);
   };
   // IEEE 1800-2023 38.34: a put on a net holds while every driver of the net
@@ -3018,9 +3921,9 @@ bool resolveDrivenNets(const Image &image, talos_rt_context *context,
                          useNativeState);
 }
 
-// IEEE 1800-2023 Table 6-2 (L5352-5367). A lone strong wire contribution
-// resolves to itself, including X and Z, in every logical alias.
-// No slot may overlap net storage: that would seed additional roots.
+// IEEE 1800-2023 Table 6-2. A lone strong wire contribution resolves to
+// itself, including X and Z, in every logical alias. No slot may overlap net
+// storage: that would seed additional roots.
 static DirectWire classifyDirectWire(const NetAliasCache &cache,
                                      const NetAliasRange &driver) {
   auto slot = firstOverlappingRange(cache.nets, driver.valueOffset);
@@ -3055,7 +3958,12 @@ static DirectWire classifyDirectWire(const NetAliasCache &cache,
 
 bool resolveBytecodeDriverStore(const Image &image, talos_rt_context *context,
                                 int64_t changedBegin, int64_t changedEnd,
-                                bool &changed) {
+                                bool &changed, bool driverStoreChanged) {
+  uint64_t deferredBegin =
+      std::exchange(context->lastDeferredDriverBegin, UINT64_MAX);
+  uint64_t deferredEnd = context->lastDeferredDriverEnd;
+  bool deferredChanged = context->lastDeferredDriverChanged;
+  uint64_t deferredEpoch = context->lastDeferredDriverEpoch;
   auto resolve = [&] {
     return resolveDrivenNets(image, context, changedBegin, changedEnd, changed);
   };
@@ -3077,28 +3985,41 @@ bool resolveBytecodeDriverStore(const Image &image, talos_rt_context *context,
     return resolve();
   if (driver->directWire == DirectWire::Unchecked)
     driver->directWire = classifyDirectWire(*cache, *driver);
-  if (driver->directWire == DirectWire::General)
+  if (driver->wordPlanState == WordPlanState::Unchecked) {
+    driver->wordPlan = buildDriverWordPlan(*cache, *driver);
+    driver->wordPlanState =
+        driver->wordPlan ? WordPlanState::Ready : WordPlanState::Fallback;
+  }
+  if (driver->wordPlanState != WordPlanState::Ready)
     return resolve();
 
-  bool fourState = driver->directWire == DirectWire::FourState;
-  std::vector<NetPublication> publications;
-  publications.reserve(end - begin);
-  for (uint64_t source = begin; source != end; ++source) {
-    uint64_t dest = driver->targetOffset + (source - driver->valueOffset);
-    bool unknown = bit(context->stateUnknown, source);
-    bool value = bit(context->stateValue, source);
-    auto append = [&](uint64_t member) {
-      publications.push_back({member, bit(context->stateValue, member),
-                              bit(context->stateUnknown, member),
-                              value && (fourState || !unknown),
-                              fourState && unknown});
-    };
-    // A second bit of this slot in the same root would have counted as
-    // another driver. Each member is therefore committed just once.
-    for (uint64_t member : cache->members.at(cache->rootByBit.at(dest)))
-      append(member);
+  const bool pureBytecodeNoMirrors =
+      !context->nativeStateValue && !context->nativeStateUnknown &&
+      context->nativeStateBitCount == 0 && !context->nativeSchedulePlan &&
+      !context->nativeUnknownSummary && context->signalValueSnapshots.empty();
+  if (!driverStoreChanged && driver->hasFullResolvedOnce &&
+      pureBytecodeNoMirrors) {
+    bool canSkip = false;
+    if (!driver->isStrengthPairHighBank) {
+      canSkip = true;
+    } else if (driver->pairedLowOffset != UINT64_MAX) {
+      uint64_t relBegin = begin - driver->valueOffset;
+      uint64_t relEnd = end - driver->valueOffset;
+      canSkip = deferredBegin == driver->pairedLowOffset + relBegin &&
+                deferredEnd == driver->pairedLowOffset + relEnd &&
+                !deferredChanged && deferredEpoch == context->schedulerEpoch;
+    }
+    if (canSkip)
+      return context->schedulerStatus == TALOS_RT_OK;
   }
-  return publishNetBits(context, *cache, publications, changed);
+
+  if (!resolveDriverWordPlan(context, *driver, *driver->wordPlan, begin, end,
+                             changed))
+    return false;
+  if (begin == driver->valueOffset &&
+      end == driver->valueOffset + driver->width)
+    driver->hasFullResolvedOnce = true;
+  return true;
 }
 
 void refreshMirrorDriverSlots(const Image &image, talos_rt_context *context,

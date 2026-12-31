@@ -794,15 +794,21 @@ void populateStateReadWriteToLLVMConversionPatterns(
 void elideFreshConstructorStores(mlir::ModuleOp module);
 void specializePrivateClassFields(mlir::ModuleOp module);
 void materializeSmallValueTables(mlir::ModuleOp module);
+struct SharedDriverResolverTable;
 void annotateStaticDriverNets(mlir::ModuleOp module,
                               const NativeStateLayout &layout);
+std::shared_ptr<const SharedDriverResolverTable>
+prepareSharedDriverResolvers(mlir::ModuleOp module,
+                             const NativeStateLayout &layout,
+                             const NativeStateLayout *cleanLayout);
 /// Without `directState`, driver contributions go through the runtime state
 /// ABI even when capture specialization made the handle a constant (see the
 /// caller of lowerPackedSimulationOperations).
 void populateDriverToLLVMConversionPatterns(
     mlir::RewritePatternSet &patterns, mlir::TypeConverter &converter,
     const NativeStateLayout &layout, const NativeStateLayout &originalLayout,
-    bool directState);
+    bool directState,
+    std::shared_ptr<const SharedDriverResolverTable> sharedResolvers = nullptr);
 void materializeNativeSchedulerGlobals(mlir::ModuleOp module);
 void markLikelyTrue(mlir::cf::CondBranchOp branch);
 /// Marks `branch` as one that almost never takes its true arm.

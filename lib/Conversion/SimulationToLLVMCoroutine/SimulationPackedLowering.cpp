@@ -1709,6 +1709,8 @@ LogicalResult lowerPackedSimulationOperations(
   });
   auto holdConditions = staticNBAPlan ? collectNativeNBAHoldConditions(module)
                                       : NativeNBAHoldConditions{};
+  auto sharedDriverResolvers =
+      prepareSharedDriverResolvers(module, stateLayout, &cleanEvalLayout);
   auto populatePackedPatterns = [&](SimulationToStandardTypeConverter &c,
                                     RewritePatternSet &patterns,
                                     SmallVectorImpl<Value> &zeroUnknownPlanes,
@@ -1747,8 +1749,9 @@ LogicalResult lowerPackedSimulationOperations(
     populateManagedToLLVMConversionPatterns(
         patterns, c, dataLayout, stateLayout.bitCount, *classLowering,
         sampledOffsets, *privateQueueAccesses, covergroupSchemaTypes, locals);
-    populateDriverToLLVMConversionPatterns(patterns, c, selectedLayout,
-                                           stateLayout, directDriverStores);
+    populateDriverToLLVMConversionPatterns(
+        patterns, c, selectedLayout, stateLayout, directDriverStores,
+        sharedDriverResolvers);
     populateNBAToLLVMConversionPatterns(
         patterns, c, stateLayout.bitCount, staticNBAPlan, &selectedLayout,
         staticNBAPlan != nullptr, vpiAllowsWrite && !cleanEval,
