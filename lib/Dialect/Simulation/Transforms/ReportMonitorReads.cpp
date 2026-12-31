@@ -138,8 +138,19 @@ std::optional<Selection> sampledSelection(sim::SimSampledReadOp read,
                                           const HandleDataflowResult &handles) {
   Block *block = read->getBlock();
   auto branch = dyn_cast<cf::CondBranchOp>(block->getTerminator());
-  if (!branch ||
-      !llvm::is_contained(branch.getTrueDestOperands(), read.getResult())) {
+  // A read before the test may be shared by both edges, another receiver,
+  // or an unguarded expression. Only the true edge selects this instance.
+  auto onlyOnTrueEdge = [&] {
+    OperandRange args = branch.getTrueDestOperands();
+    if (args.empty() || read->use_empty())
+      return false;
+    unsigned first = args.getBeginOperandIndex();
+    return llvm::all_of(read->getUses(), [&](OpOperand &use) {
+      return use.getOwner() == branch && use.getOperandNumber() >= first &&
+             use.getOperandNumber() < first + args.size();
+    });
+  };
+  if (!branch || !onlyOnTrueEdge()) {
     Block *prev = block->getSinglePredecessor();
     if (!prev)
       return std::nullopt;

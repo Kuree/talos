@@ -5699,17 +5699,18 @@ def SimMonitorEnabledOp : SimOp<"monitor.enabled", [
 }
 
 def SimMonitorChangedOp : SimOp<"monitor.changed", [
-    MemoryEffects<[MemRead<SimSchedulerResource>]>
+    MemoryEffects<[MemRead<SimSchedulerResource>, MemWrite<SimProcessResource>]>
   ]> {
-  let summary = "test whether a change made the executing monitor run";
+  let summary = "test for a change wake-up with unchanged packed arguments";
   let description = [{
-    True if something that the arguments of the executing monitor read changed.
-    The monitor then displays them only if a value differs from the last line.
-    False for the first display and for that of $monitoron, which do not compare
-    (IEEE 1800-2023 21.2.3).
+    True if a change made this monitor run and each supplied argument matches
+    its previous value, including X and Z. Each position belongs to this
+    monitor and keeps the new value until its next evaluation. The first
+    display and $monitoron always return false (21.2.3).
   }];
+  let arguments = (ins Variadic<AnyTypeOf<[AnySignlessInteger, SimLogicType]>>:$values);
   let results = (outs I1:$changed);
-  let assemblyFormat = "prop-dict attr-dict";
+  let assemblyFormat = "(`values` `(` $values^ `:` type($values) `)`)? prop-dict attr-dict";
 }
 
 def SimMonitorReadOp : SimOp<"monitor.read", [

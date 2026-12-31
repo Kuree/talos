@@ -474,6 +474,7 @@ bool validIntrinsic(const Image &image, const Function &function,
       signature.id != TALOS_RT_INTRINSIC_V1_ASSERTION_CONTROL &&
       signature.id != TALOS_RT_INTRINSIC_V1_UPF_ASSERTION_CONTROL &&
       signature.id != TALOS_RT_INTRINSIC_V1_MONITOR_CONTROL &&
+      signature.id != TALOS_RT_INTRINSIC_V1_MONITOR_CHANGED &&
       signature.id != TALOS_RT_INTRINSIC_V1_MONITOR_READ &&
       signature.id != TALOS_RT_INTRINSIC_V1_MONITOR_REGISTER &&
       signature.id != TALOS_RT_INTRINSIC_V1_DUMP_CONTROL &&
@@ -951,8 +952,18 @@ bool validIntrinsic(const Image &image, const Function &function,
   case TALOS_RT_INTRINSIC_V1_MONITOR_CONTROL:
     return signature.flags <= 1 && site.inputCount == 0 &&
            site.outputCount == 0;
+  case TALOS_RT_INTRINSIC_V1_MONITOR_CHANGED: {
+    uint64_t words = 0;
+    for (uint32_t i = 0; i < site.inputCount; ++i) {
+      auto arg = input(i);
+      if (!numeric(arg))
+        return false;
+      words += arg->size / sizeof(uint64_t);
+    }
+    return words == signature.flags && site.outputCount == 1 &&
+           bits(output(0), 1);
+  }
   case TALOS_RT_INTRINSIC_V1_MONITOR_ENABLED:
-  case TALOS_RT_INTRINSIC_V1_MONITOR_CHANGED:
   case TALOS_RT_INTRINSIC_V1_MONITOR_CURRENT:
     return signature.flags == 0 && site.inputCount == 0 &&
            site.outputCount == 1 && bits(output(0), 1);

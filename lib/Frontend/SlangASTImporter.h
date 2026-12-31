@@ -280,13 +280,6 @@ public:
   void handle(const slang::ast::InvalidSymbol &node);
 
 private:
-  /// The number this type shares with every type it matches under IEEE
-  /// 1800-2017 6.22.1. Matching is not an equivalence Slang exposes as a key,
-  /// so representatives are collected and each new type is matched against
-  /// them. Cache exact AST type pointers so all members of the same enum and
-  /// repeated uses of a typedef pay for matching only once.
-  int64_t matchingTypeIdentity(const slang::ast::Type &type);
-
   /// slang represents code it deliberately never elaborates - the unselected
   /// arm of a generate condition, the body of an uninstantiated module, an
   /// unspecialized generic class - with Invalid* placeholders, and suppresses
@@ -1098,11 +1091,8 @@ private:
     size_t cached = 0;
   };
   mutable llvm::DenseMap<uint32_t, LineIndex> bufferLineIndices;
-  llvm::DenseMap<const slang::ast::Type *, int64_t> matchingTypeIdentities;
-  llvm::DenseMap<const slang::ast::EnumType *, int64_t> enumTypeIdentities;
-  llvm::SmallVector<const slang::ast::Type *, 4> matchingTypeRepresentatives;
-  llvm::DenseMap<std::pair<uint64_t, uint64_t>, llvm::SmallVector<int64_t, 2>>
-      matchingTypeBuckets;
+  llvm::DenseMap<const slang::ast::Type *, int64_t> vpiTypeIdentities;
+  const slang::ast::TypeReferenceExpression *typeSelector = nullptr;
   llvm::DenseMap<std::pair<uint32_t, size_t>, uint32_t> assocReadSites;
   int64_t nextNodeId = 0;
   uint64_t nextAnonymousSymbolId = 0;

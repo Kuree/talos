@@ -31,9 +31,7 @@ module {
 
 // CHECK: simulation.func private @[[CALLBACK:unit_0[.]fork[.0-9]+]]({{.*}}, %[[VARIABLE:[a-z0-9]+]]: !simulation.ref
 // CHECK: %[[VALUE:.*]] = simulation.ref.load
-// CHECK: %[[CHANGED:.*]] = simulation.monitor.changed
-// CHECK: %[[SAME:.*]] = simulation.logic.compare case_eq %[[VALUE]], %[[LAST:[a-z0-9]+]]
-// CHECK: %[[QUIET:.*]] = arith.andi %[[CHANGED]], %[[SAME]]
+// CHECK: %[[QUIET:.*]] = simulation.monitor.changed values(%[[VALUE]] : !simulation.logic<1>)
 // CHECK: cf.cond_br %[[QUIET]]
 // CHECK: simulation.display
 // CHECK: %[[OBSERVER:.*]] = simulation.observer.bind @{{.*}} values(%[[VARIABLE]] :

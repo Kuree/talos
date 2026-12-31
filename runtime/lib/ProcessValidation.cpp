@@ -778,7 +778,9 @@ bool talos_rt_validate_computed_wait_record(
   if (!observers || !captures || !dependencies || !clauses)
     return false;
 
-  std::vector<bool> usedConditions(wait->observer_count, false);
+  // A monitor has no condition observers. Only the trailing observers
+  // need marks for the one-to-one condition check.
+  std::vector<bool> usedConditions(wait->observer_count - wait->clause_count);
   uint64_t expectedPrevious = wait->previous_value_offset;
   for (uint32_t index = 0; index != wait->observer_count; ++index) {
     const talos_rt_computed_observer_v1 &observer = observers[index];
@@ -904,14 +906,14 @@ bool talos_rt_validate_computed_wait_record(
     if (clause.condition_observer != TALOS_RT_OBSERVER_CONDITION_NONE) {
       if (clause.condition_observer < wait->clause_count ||
           clause.condition_observer >= wait->observer_count ||
-          usedConditions[clause.condition_observer])
+          usedConditions[clause.condition_observer - wait->clause_count])
         return false;
-      usedConditions[clause.condition_observer] = true;
+      usedConditions[clause.condition_observer - wait->clause_count] = true;
     }
   }
   for (uint32_t index = wait->clause_count; index != wait->observer_count;
        ++index)
-    if (!usedConditions[index])
+    if (!usedConditions[index - wait->clause_count])
       return false;
   return true;
 }

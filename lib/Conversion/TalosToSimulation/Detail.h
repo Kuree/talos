@@ -102,9 +102,8 @@ inline constexpr ::mlir::StringLiteral modportPortNameAttrName =
 /// nesting (IEEE 1800-2017 20.7).
 inline constexpr ::mlir::StringLiteral arrayQueryDimensionsAttrName =
     "talos.array_query_dimensions";
-/// Identity a type reference shares with every reference to a matching type
-/// (IEEE 1800-2017 6.22.1). Written by the Slang importer, so the spelling is
-/// fixed there as well.
+/// Within one comparison or case, matching operands or labels share
+/// the left operand's or selector's number (6.22.1, 6.23).
 inline constexpr ::mlir::StringLiteral typeReferenceIdentityAttrName =
     "type_reference_identity";
 /// Ordered post-validation user-defined primitive declaration data.  The

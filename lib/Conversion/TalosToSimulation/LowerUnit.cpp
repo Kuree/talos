@@ -3688,6 +3688,11 @@ UnitLowering::lowerMonitorComparison(ArrayRef<Operation *> arguments) {
         value = sim::SimClassIdOp::create(builder, argumentLocation,
                                           builder.getI64Type(), *value)
                     .getResult();
+      else if (auto real = dyn_cast<FloatType>(type))
+        value = arith::BitcastOp::create(
+                    builder, argumentLocation,
+                    builder.getIntegerType(real.getWidth()), *value)
+                    .getResult();
       if (failed(value))
         return failure();
       current.push_back(*value);
@@ -3705,355 +3710,49 @@ UnitLowering::lowerMonitorComparison(ArrayRef<Operation *> arguments) {
   if (!reports)
     begin.erase();
 
-  // Compare with the values in the last line. The first line, and that of
-  // $monitoron, need no change.
-  struct ComparedItem {
-    Value value;
-    Location location;
-  };
-  SmallVector<ComparedItem> items;
-  if (current.size() <= 4) {
-    items.reserve(current.size());
-    for (auto [argument, value] : llvm::zip_equal(compared, current))
-      items.push_back({value, getSemanticLocation(argument)});
-  } else {
-    // Pack consecutive narrow scalars into words of at most 64 bits so long
-    // bit/byte lists compare and store in words instead of per-bit cells.
-    for (size_t index = 0; index < current.size();) {
-      Location itemLocation = getSemanticLocation(compared[index]);
-      Type type = current[index].getType();
-      if (auto integer = dyn_cast<IntegerType>(type);
-          integer && integer.isSignless() && integer.getWidth() > 0 &&
-          integer.getWidth() < 64) {
-        unsigned totalWidth = integer.getWidth();
-        size_t end = index + 1;
-        while (end < current.size()) {
-          auto next = dyn_cast<IntegerType>(current[end].getType());
-          if (!next || !next.isSignless() || next.getWidth() == 0 ||
-              totalWidth + next.getWidth() > 64)
-            break;
-          totalWidth += next.getWidth();
-          ++end;
-        }
-        if (end - index == 1) {
-          items.push_back({current[index], itemLocation});
-        } else {
-          Type wordType = builder.getIntegerType(totalWidth);
-          SmallVector<Value> terms;
-          terms.reserve(end - index);
-          unsigned offset = 0;
-          for (size_t member = index; member < end; ++member) {
-            Location memberLocation = getSemanticLocation(compared[member]);
-            Value term = arith::ExtUIOp::create(builder, memberLocation,
-                                                wordType, current[member]);
-            if (offset != 0) {
-              Value shift = arith::ConstantOp::create(
-                  builder, memberLocation, wordType,
-                  builder.getIntegerAttr(wordType, offset));
-              term =
-                  arith::ShLIOp::create(builder, memberLocation, term, shift);
-            }
-            terms.push_back(term);
-            offset += cast<IntegerType>(current[member].getType()).getWidth();
-          }
-          // Combine terms in a balanced tree so wide bit runs stay shallow.
-          while (terms.size() > 1) {
-            SmallVector<Value> nextTerms;
-            nextTerms.reserve((terms.size() + 1) / 2);
-            for (size_t k = 0; k < terms.size(); k += 2) {
-              if (k + 1 < terms.size())
-                nextTerms.push_back(arith::OrIOp::create(
-                    builder, itemLocation, terms[k], terms[k + 1]));
-              else
-                nextTerms.push_back(terms[k]);
-            }
-            terms = std::move(nextTerms);
-          }
-          items.push_back({terms.front(), itemLocation});
-        }
-        index = end;
-        continue;
-      }
-      if (auto logic = dyn_cast<sim::LogicType>(type);
-          logic && logic.getWidth() > 0 && logic.getWidth() < 64) {
-        unsigned totalWidth = logic.getWidth();
-        size_t end = index + 1;
-        while (end < current.size()) {
-          auto next = dyn_cast<sim::LogicType>(current[end].getType());
-          if (!next || next.getWidth() == 0 ||
-              totalWidth + next.getWidth() > 64)
-            break;
-          totalWidth += next.getWidth();
-          ++end;
-        }
-        if (end - index == 1) {
-          items.push_back({current[index], itemLocation});
-        } else {
-          SmallVector<Value> parts;
-          parts.reserve(end - index);
-          for (size_t member = index; member < end; ++member)
-            parts.push_back(current[member]);
-          Type wordType =
-              sim::LogicType::get(builder.getContext(), totalWidth);
-          Value word = sim::SimLogicConcatOp::create(builder, itemLocation,
-                                                     wordType, parts);
-          items.push_back({word, itemLocation});
-        }
-        index = end;
-        continue;
-      }
-      items.push_back({current[index], itemLocation});
-      ++index;
-    }
-  }
+  // The packed arguments have fixed places in this monitor. Compare and
+  // update them together, even on the first line and $monitoron (21.2.3).
+  SmallVector<Value> packed;
+  for (Value value : current)
+    if (isa<IntegerType, sim::LogicType>(value.getType()))
+      packed.push_back(value);
+  Value same = sim::SimMonitorChangedOp::create(builder, location,
+                                                builder.getI1Type(), packed);
 
-  constexpr size_t groupThreshold = 16;
-  // Save and compare a group of words as a single value (21.2.3).
-  // Array case equality compares both planes, including X and Z, and
-  // avoids loading and storing a subelement for each word.
-  if (items.size() > groupThreshold) {
-    for (Type word : {Type(builder.getI64Type()),
-                      Type(sim::LogicType::get(builder.getContext(), 64))}) {
-      SmallVector<Value> words;
-      for (const ComparedItem &item : items)
-        if (item.value.getType() == word)
-          words.push_back(item.value);
-      if (words.size() < 2 ||
-          words.size() > std::numeric_limits<int32_t>::max() / 64)
-        continue;
-      auto array = sim::UnpackedArrayType::get(builder.getContext(), word, 0,
-                                               words.size() - 1);
-      Location loc = words.front().getLoc();
-      Value group =
-          sim::SimAggregateConstructOp::create(builder, loc, array, words);
-      llvm::erase_if(items, [&](const ComparedItem &item) {
-        return item.value.getType() == word;
-      });
-      items.push_back({group, loc});
-    }
-  }
-
-  // Group saved values on longer lists into unpacked-array allocations (for
-  // repeated types) and chunked unpacked-struct allocations (for distinct
-  // types) so mem2reg does not turn each element into a loop-carried block
-  // argument across the monitor wait.
-  DenseMap<Type, unsigned> typeCounts;
-  if (items.size() > groupThreshold)
-    for (const ComparedItem &item : items)
-      ++typeCounts[item.value.getType()];
-
-  auto storageSpanAndAlign =
-      [&](Type type) -> std::optional<std::pair<uint64_t, uint64_t>> {
-    if (holdsContainerDefault(type))
-      return std::nullopt;
-    auto integer = dyn_cast<IntegerType>(type);
-    bool supported = (integer && integer.isSignless()) ||
-                     isa<FloatType, sim::LogicType, sim::EventType,
-                         sim::CovergroupHandleType, sim::VirtualInterfaceType,
-                         sim::ChandleType, sim::ProcessType>(type) ||
-                     sim::isManagedHandleType(type) ||
-                     sim::isAggregateType(type);
-    if (!supported)
-      return std::nullopt;
-    auto elementSpan = sim::getElementStorageSpan(type);
-    auto alignment = sim::getProvenanceAlignment(type);
-    if (!elementSpan || !alignment || *alignment == 0 || *elementSpan == 0)
-      return std::nullopt;
-    return std::make_pair(*elementSpan, *alignment);
-  };
-
-  auto canGroupInArray = [&](Type type, unsigned count) -> bool {
-    if (count < 2)
-      return false;
-    auto layout = storageSpanAndAlign(type);
-    if (!layout)
-      return false;
-    uint64_t stride = llvm::alignTo(layout->first, layout->second);
-    return stride != 0 &&
-           count <= static_cast<uint64_t>(std::numeric_limits<int32_t>::max()) /
-                        stride;
-  };
-
-  // Partition remaining eligible items into bounded unpacked-struct chunks so
-  // each struct layout and printed type stays O(1) while preventing per-item
-  // block arguments across the monitor wait.
-  constexpr unsigned kMaxStructChunkFields = 32;
-  constexpr uint64_t kMaxStructChunkBits = 1ull << 27; // 16 MiB
-  struct StructChunk {
-    SmallVector<Type> fieldTypes;
-    Location location;
-    Value reference;
-  };
-  SmallVector<StructChunk> structChunks;
-  SmallVector<std::pair<int, int64_t>> itemStructSlot(items.size(), {-1, -1});
-  if (items.size() > groupThreshold) {
-    uint64_t currentBits = 0;
-    for (auto [index, item] : llvm::enumerate(items)) {
-      Type type = item.value.getType();
-      unsigned count = typeCounts.lookup(type);
-      if (canGroupInArray(type, count))
-        continue;
-      auto layout = storageSpanAndAlign(type);
-      if (!layout || layout->first > kMaxStructChunkBits)
-        continue;
-      auto alignedEnd = [&](uint64_t startBits) -> std::optional<uint64_t> {
-        if (startBits > std::numeric_limits<uint64_t>::max() - layout->second)
-          return std::nullopt;
-        uint64_t aligned = llvm::alignTo(startBits, layout->second);
-        if (layout->first > std::numeric_limits<uint64_t>::max() - aligned)
-          return std::nullopt;
-        return aligned + layout->first;
-      };
-      std::optional<uint64_t> nextBits = alignedEnd(currentBits);
-      if (structChunks.empty() ||
-          structChunks.back().fieldTypes.size() >= kMaxStructChunkFields ||
-          !nextBits || *nextBits > kMaxStructChunkBits) {
-        structChunks.push_back({{}, item.location, Value{}});
-        currentBits = 0;
-        nextBits = alignedEnd(0);
-      }
-      int chunkIdx = static_cast<int>(structChunks.size()) - 1;
-      int64_t fieldIdx =
-          static_cast<int64_t>(structChunks.back().fieldTypes.size());
-      structChunks.back().fieldTypes.push_back(type);
-      currentBits = *nextBits;
-      itemStructSlot[index] = {chunkIdx, fieldIdx};
-    }
-    // Avoid leaving a 1-field trailing chunk when the previous chunk can absorb
-    // it without exceeding the chunk bit budget.
-    if (structChunks.size() >= 2 &&
-        structChunks.back().fieldTypes.size() == 1) {
-      Type trailingType = structChunks.back().fieldTypes.front();
-      auto trailingLayout = storageSpanAndAlign(trailingType);
-      uint64_t prevBits = 0;
-      for (Type member : structChunks[structChunks.size() - 2].fieldTypes) {
-        auto memberLayout = storageSpanAndAlign(member);
-        prevBits =
-            llvm::alignTo(prevBits, memberLayout->second) + memberLayout->first;
-      }
-      uint64_t mergedBits = llvm::alignTo(prevBits, trailingLayout->second) +
-                            trailingLayout->first;
-      if (mergedBits <= kMaxStructChunkBits) {
-        int prevChunk = static_cast<int>(structChunks.size()) - 2;
-        int64_t newField =
-            static_cast<int64_t>(structChunks[prevChunk].fieldTypes.size());
-        structChunks[prevChunk].fieldTypes.push_back(trailingType);
-        for (auto &slot : itemStructSlot)
-          if (slot.first == prevChunk + 1)
-            slot = {prevChunk, newField};
-        structChunks.pop_back();
-      }
-    }
-  }
-
+  // Values such as strings and containers need their own equality and
+  // lifetime rules. Keep a typed variable and replace it only on a change.
   llvm::SaveAndRestore change(comparison, Comparison::Change);
-  Value changed =
-      sim::SimMonitorChangedOp::create(builder, location, builder.getI1Type());
-  SmallVector<Value> equalities;
-  equalities.reserve(items.size() + 1);
-  equalities.push_back(changed);
   OpBuilder entry = OpBuilder::atBlockBegin(&function.getBody().front());
-  struct ArrayBacking {
-    Value reference;
-    int64_t nextIndex = 0;
-  };
-  DenseMap<Type, ArrayBacking> arrayBackings;
-  SmallVector<Value> cells;
-  cells.reserve(items.size());
-  for (auto [index, item] : llvm::enumerate(items)) {
-    Location itemLocation = item.location;
-    Type type = item.value.getType();
-    Value cell;
-    unsigned count = typeCounts.lookup(type);
-    if (canGroupInArray(type, count)) {
-      auto [it, inserted] = arrayBackings.try_emplace(type);
-      if (inserted) {
-        auto arrayType = sim::UnpackedArrayType::get(
-            entry.getContext(), type, 0, static_cast<int64_t>(count) - 1);
-        Value initial = createMissingElement(entry, itemLocation, arrayType);
-        if (!initial)
-          return emitError(itemLocation)
-                     << "'$monitor' does not support an argument of this type",
-                 failure();
-        auto alloc = sim::SimRefAllocOp::create(
-            entry, itemLocation,
-            sim::RefType::get(entry.getContext(), arrayType), initial);
-        monitorWait.lastVariable = alloc;
-        it->second.reference = alloc;
-      }
-      int64_t ordinal = it->second.nextIndex++;
-      cell = sim::SimRefSubelementOp::create(
-          builder, itemLocation, sim::RefType::get(builder.getContext(), type),
-          it->second.reference, builder.getDenseI64ArrayAttr({ordinal}));
-    } else if (auto [chunkIdx, fieldIdx] = itemStructSlot[index];
-               chunkIdx >= 0 && structChunks[chunkIdx].fieldTypes.size() >= 2) {
-      StructChunk &chunk = structChunks[chunkIdx];
-      if (!chunk.reference) {
-        SmallVector<Attribute> fields;
-        fields.reserve(chunk.fieldTypes.size());
-        for (auto [ord, fieldType] : llvm::enumerate(chunk.fieldTypes))
-          fields.push_back(sim::FieldAttr::get(
-              entry.getContext(), entry.getStringAttr("v" + Twine(ord)),
-              fieldType, static_cast<uint32_t>(ord), 0));
-        auto structType = sim::UnpackedStructType::get(
-            entry.getContext(), entry.getArrayAttr(fields));
-        Value initial = createMissingElement(entry, chunk.location, structType);
-        if (!initial)
-          return emitError(itemLocation)
-                     << "'$monitor' does not support an argument of this type",
-                 failure();
-        auto alloc = sim::SimRefAllocOp::create(
-            entry, chunk.location,
-            sim::RefType::get(entry.getContext(), structType), initial);
-        monitorWait.lastVariable = alloc;
-        chunk.reference = alloc;
-      }
-      cell = sim::SimRefSubelementOp::create(
-          builder, itemLocation, sim::RefType::get(builder.getContext(), type),
-          chunk.reference, builder.getDenseI64ArrayAttr({fieldIdx}));
-    } else {
-      Value initial = createDefaultValue(entry, itemLocation, type);
-      if (!initial)
-        return emitError(itemLocation)
-                   << "'$monitor' does not support an argument of this type",
-               failure();
-      auto alloc = sim::SimRefAllocOp::create(
-          entry, itemLocation, sim::RefType::get(entry.getContext(), type),
-          initial);
-      monitorWait.lastVariable = alloc;
-      cell = alloc;
-    }
-    cells.push_back(cell);
-    Value last =
-        sim::SimRefLoadOp::create(builder, itemLocation, type, cell);
+  for (auto [argument, value] : llvm::zip_equal(compared, current)) {
+    Type type = value.getType();
+    if (isa<IntegerType, sim::LogicType>(type))
+      continue;
+    Location loc = getSemanticLocation(argument);
+    Value initial = createDefaultValue(entry, loc, type);
+    if (!initial)
+      return emitError(loc)
+                 << "'$monitor' does not support an argument of this type",
+             failure();
+    auto cell = sim::SimRefAllocOp::create(
+        entry, loc, sim::RefType::get(entry.getContext(), type), initial);
+    monitorWait.lastVariable = cell;
+    Value last = sim::SimRefLoadOp::create(builder, loc, type, cell);
     FailureOr<Value> equal =
-        conditionalEqual(item.value, last, type, itemLocation,
-                         /*caseEquality=*/true);
+        conditionalEqual(value, last, type, loc, /*caseEquality=*/true);
     if (failed(equal))
       return failure();
-    equalities.push_back(*equal);
+    same = arith::AndIOp::create(builder, loc, same, *equal);
+    Block *save = addBlock(), *next = addBlock();
+    cf::CondBranchOp::create(builder, loc, *equal, next, save);
+    setCurrent(save);
+    Value copy = rereads ? cloneSequentialValue(value, loc) : value;
+    sim::SimRefStoreOp::create(builder, loc, copy, cell);
+    cf::BranchOp::create(builder, loc, next);
+    setCurrent(next);
   }
-  while (equalities.size() > 1) {
-    SmallVector<Value> next;
-    next.reserve((equalities.size() + 1) / 2);
-    for (size_t k = 0; k < equalities.size(); k += 2) {
-      if (k + 1 < equalities.size())
-        next.push_back(arith::AndIOp::create(builder, location, equalities[k],
-                                             equalities[k + 1]));
-      else
-        next.push_back(equalities[k]);
-    }
-    equalities = std::move(next);
-  }
-  Value same = equalities.front();
   Block *display = addBlock(), *wait = addBlock();
   cf::CondBranchOp::create(builder, location, same, wait, display);
   setCurrent(display);
-  for (auto [item, cell] : llvm::zip_equal(items, cells)) {
-    Value copy = rereads ? cloneSequentialValue(item.value, item.location)
-                         : Value(item.value);
-    sim::SimRefStoreOp::create(builder, item.location, copy, cell);
-  }
   for (auto [argument, value] : captured)
     expressionCaptures[argument] = value;
   return wait;

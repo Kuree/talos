@@ -1,7 +1,7 @@
 // RUN: talos-opt %s --talos-sim-prepare | FileCheck %s
 
-// A queue read with a user call for an index is evaluated in its
-// caller, never in a sampled_dynamic observer (16.5.1).
+// Calls and current time indices run in the caller. Only the container
+// and the static operands of the index are sampled (16.5.1).
 !i = !talos.integral<32, true, false, 31 : 0, int>
 !q = !talos.queue<!i, 0>
 !wide = !talos.ranged_packed_array<159 : 0 x !talos.integral<1, false, true, 0 : 0, logic>>
@@ -45,6 +45,14 @@ module {
               }
             }
           }
+          talos.sv.statement.expression_statement <{node_id = 26 : i64}> {
+            talos.sv.expression.call <{argument_count = 1 : i64, callee_name = "$sampled", constraint_restrictions = [], defaulted_arguments = array<i64: 0>, has_inline_constraints = false, has_iterator_expression = false, has_output_arguments = false, has_this_class = false, is_super_class = false, is_system_call = true, node_id = 27 : i64, semantic_type = !byte, subroutine_kind = 0 : i32}> {
+              talos.sv.expression.element_select <{node_id = 28 : i64, semantic_type = !byte}> {
+                talos.sv.expression.named_value <{node_id = 29 : i64, referenced_path = "top.s", referenced_symbol = @root::@u::@b::@s, semantic_type = !talos.string}> {}
+                talos.sv.expression.call <{argument_count = 0 : i64, callee_name = "$time", constraint_restrictions = [], defaulted_arguments = array<i64>, has_inline_constraints = false, has_iterator_expression = false, has_output_arguments = false, has_this_class = false, is_super_class = false, is_system_call = true, node_id = 30 : i64, semantic_type = !talos.time, subroutine_kind = 0 : i32}> {}
+              }
+            }
+          }
         }
       }
     }
@@ -52,5 +60,5 @@ module {
 }
 // CHECK: simulation.design
 // CHECK-NOT: sampled_dynamic
-// CHECK-COUNT-3: talos.sv.expression.element_select
+// CHECK-COUNT-4: talos.sv.expression.element_select
 // CHECK-NOT: sampled_dynamic

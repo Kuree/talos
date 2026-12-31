@@ -5147,8 +5147,26 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
   }
   case TALOS_RT_INTRINSIC_V1_MONITOR_CONTROL:
     return talos_rt_v1_monitor_control(context, signature.flags);
-  case TALOS_RT_INTRINSIC_V1_MONITOR_CHANGED:
-    return sentinel(0, talos_rt_v1_monitor_changed(context));
+  case TALOS_RT_INTRINSIC_V1_MONITOR_CHANGED: {
+    bool same = talos_rt_v1_monitor_changed(context);
+    if (!site.inputCount)
+      return sentinel(0, same);
+    // Registers hold whole words with zero padding. Compare both planes
+    // in place, even on the first display and after $monitoron (21.2.3).
+    uint64_t *saved = talos_rt_v1_monitor_values(context, signature.flags);
+    if (!saved)
+      return TALOS_RT_OUT_OF_MEMORY;
+    for (uint32_t i = 0; i < site.inputCount; ++i) {
+      Layout arg = layoutAt(image, frame.function, inputRegister(i));
+      const uint8_t *source = frame.data + arg.offset;
+      if (std::memcmp(saved, source, arg.size) != 0) {
+        std::memcpy(saved, source, arg.size);
+        same = false;
+      }
+      saved += arg.size / sizeof(uint64_t);
+    }
+    return sentinel(0, same);
+  }
   case TALOS_RT_INTRINSIC_V1_MONITOR_READ: {
     uint64_t source = UINT64_MAX, width = 0;
     if (site.inputCount == 1) {
@@ -5994,18 +6012,27 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     const char *scope = reinterpret_cast<const char *>(flags + flagsSize);
     const char *library = scope + scopeSize;
     uint32_t physical = stringOutput ? 1 : 2;
-    std::vector<Logic> values;
-    values.reserve(site.inputCount - physical);
-    std::vector<double> realValues;
-    realValues.reserve(itemCount);
-    std::vector<talos_rt_arg_v1> arguments;
+    // Argument descriptors are needed only until display returns. Borrow
+    // the buffer so a nested display cannot overwrite the outer arguments.
+    struct DisplayArguments {
+      std::vector<talos_rt_arg_v1> items;
+      std::vector<Logic> logic;
+      std::vector<double> reals;
+      std::vector<talos_rt_enum_arg_v1> enums;
+      std::vector<talos_rt_net_arg_v1> nets;
+      std::vector<talos_rt_raw_aggregate_arg_v1> raw;
+    };
+    static thread_local DisplayArguments spare;
+    DisplayArguments storage = std::move(spare);
+    auto &[arguments, values, realValues, enumArguments, netArguments,
+           rawAggregateArguments] = storage;
+    arguments.clear();
+    values.clear();
+    realValues.clear();
+    enumArguments.clear();
+    netArguments.clear();
+    rawAggregateArguments.clear();
     arguments.reserve(itemCount);
-    std::vector<talos_rt_enum_arg_v1> enumArguments;
-    enumArguments.reserve(itemCount);
-    std::vector<talos_rt_net_arg_v1> netArguments;
-    netArguments.reserve(itemCount);
-    std::vector<talos_rt_raw_aggregate_arg_v1> rawAggregateArguments;
-    rawAggregateArguments.reserve(itemCount);
     for (uint32_t index = 0; index != itemCount; ++index) {
       uint32_t itemFlags = read32(flags + uint64_t{index} * 4);
       if ((itemFlags & ~uint32_t{TALOS_RT_OUTPUT_ITEM_ALL}) != 0 ||
@@ -6036,10 +6063,12 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
         Layout nameLayout = layoutAt(image, frame.function, nameReg);
         if (nameLayout.kind != TALOS_RT_DBREG_STRING || nameLayout.size != 8)
           return TALOS_RT_INVALID_BYTECODE;
+        values.reserve(itemCount);
         values.push_back(readLogic(frame.data, layout));
         Logic &value = values.back();
         talos_rt_string_v1 name = 0;
         std::memcpy(&name, frame.data + nameLayout.offset, sizeof(name));
+        enumArguments.reserve(itemCount);
         enumArguments.push_back(
             {value.width,
              static_cast<uint32_t>((itemFlags & TALOS_RT_OUTPUT_ITEM_SIGNED)
@@ -6079,8 +6108,10 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
         uint64_t stable = UINT64_MAX;
         if (!encodeCanonicalHandle(frame.data + handleLayout.offset, stable))
           return TALOS_RT_INVALID_HANDLE;
+        values.reserve(itemCount);
         values.push_back(readLogic(frame.data, layout));
         Logic &value = values.back();
+        netArguments.reserve(itemCount);
         netArguments.push_back(
             {value.width,
              static_cast<uint32_t>((itemFlags & TALOS_RT_OUTPUT_ITEM_SIGNED)
@@ -6113,6 +6144,7 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
                       frame.data + stringLayouts[ordinal].offset,
                       sizeof(strings[ordinal]));
         }
+        rawAggregateArguments.reserve(itemCount);
         rawAggregateArguments.push_back({strings[0], strings[1], strings[2]});
         arguments.push_back({TALOS_RT_ARG_RAW_AGGREGATE, 0, 0,
                              &rawAggregateArguments.back(), nullptr});
@@ -6211,6 +6243,7 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
         } else {
           std::memcpy(&real, frame.data + layout.offset, sizeof(real));
         }
+        realValues.reserve(itemCount);
         realValues.push_back(real);
         arguments.push_back({TALOS_RT_ARG_REAL,
                              static_cast<talos_rt_arg_flags>(
@@ -6221,15 +6254,31 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
       } else {
         if (itemFlags != 0 && itemFlags != TALOS_RT_OUTPUT_ITEM_SIGNED)
           return TALOS_RT_INVALID_BYTECODE;
-        values.push_back(readLogic(frame.data, layout));
-        Logic &value = values.back();
+        // The display is synchronous and the register already holds
+        // consecutive word planes. A caller may supply an unaligned frame.
+        const uint8_t *address = frame.data + layout.offset;
+        const uint64_t *data;
+        const uint64_t *unknown;
+        if ((layout.kind == TALOS_RT_DBREG_BITS ||
+             layout.kind == TALOS_RT_DBREG_LOGIC) &&
+            reinterpret_cast<uintptr_t>(address) % alignof(uint64_t) == 0) {
+          data = reinterpret_cast<const uint64_t *>(address);
+          unknown = layout.kind == TALOS_RT_DBREG_LOGIC
+                        ? data + limbCount(layout.width)
+                        : nullptr;
+        } else {
+          values.reserve(itemCount);
+          values.push_back(readLogic(frame.data, layout));
+          Logic &value = values.back();
+          data = value.value.data();
+          unknown = value.fourState ? value.unknown.data() : nullptr;
+        }
         arguments.push_back(
             {TALOS_RT_ARG_LOGIC,
              static_cast<talos_rt_arg_flags>(
                  (itemFlags & TALOS_RT_OUTPUT_ITEM_SIGNED) ? TALOS_RT_ARG_SIGNED
                                                            : 0),
-             value.width, value.value.data(),
-             value.fourState ? value.unknown.data() : nullptr});
+             layout.width, data, unknown});
       }
     }
     if (physical != site.inputCount)
@@ -6237,15 +6286,19 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     talos_rt_format_env_v1 environment{scope,       scopeSize, library,
                                        librarySize, 0,         precision,
                                        nullptr,     0,         multiplier};
-    if (!stringOutput)
-      return talos_rt_v1_display(context, static_cast<uint32_t>(*descriptor),
-                                 newline, static_cast<talos_rt_radix>(radix),
-                                 arguments.data(), arguments.size(),
-                                 &environment);
+    if (!stringOutput) {
+      talos_rt_status status =
+          talos_rt_v1_display(context, static_cast<uint32_t>(*descriptor),
+                              newline, static_cast<talos_rt_radix>(radix),
+                              arguments.data(), arguments.size(), &environment);
+      spare = std::move(storage);
+      return status;
+    }
     talos_rt_string_v1 result = 0;
     talos_rt_status status = talos_rt_v1_string_output_format(
         context, static_cast<talos_rt_radix>(radix), arguments.data(),
         arguments.size(), &environment, &result);
+    spare = std::move(storage);
     if (status != TALOS_RT_OK)
       return status;
     return writeString(outputRegister(0), result) ? TALOS_RT_OK

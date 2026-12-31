@@ -11,16 +11,14 @@
 // CHECK-NEXT: ^[[END]]:
 // CHECK-NEXT: simulation.return
 // CHECK-NEXT: ^[[SHOW]]:
-// CHECK-NEXT: %[[CHANGED:.+]] = simulation.monitor.changed
-// CHECK-NEXT: %[[SAME:.+]] = arith.cmpi eq, %[[RESULT]], %[[LAST:.+]] : i32
-// CHECK-NEXT: %[[QUIET:.+]] = arith.andi %[[CHANGED]], %[[SAME]]
-// CHECK-NEXT: cf.cond_br %[[QUIET]], ^[[WAIT:bb[0-9]+]](%[[LAST]] : i32), ^[[LINE:bb[0-9]+]]
+// CHECK-NEXT: %[[QUIET:.+]] = simulation.monitor.changed values(%[[RESULT]] : i32)
+// CHECK-NEXT: cf.cond_br %[[QUIET]], ^[[WAIT:bb[0-9]+]], ^[[LINE:bb[0-9]+]]
 // CHECK-NEXT: ^[[LINE]]:
 // CHECK-NOT: arith.addi
 // CHECK: simulation.display {{.*}}, %[[RESULT]])
-// CHECK-NEXT: cf.br ^[[WAIT]](%[[RESULT]] : i32)
-// CHECK-NEXT: ^[[WAIT]](%[[NEXT:.+]]: i32):
-// CHECK: simulation.suspend.observe %{{.*}}, %[[NEXT]] conditions 0
+// CHECK-NEXT: cf.br ^[[WAIT]]
+// CHECK-NEXT: ^[[WAIT]]:
+// CHECK: simulation.suspend.observe %{{.*}} conditions 0
 module top;
   int sel = 1;
   function automatic int next(int x);

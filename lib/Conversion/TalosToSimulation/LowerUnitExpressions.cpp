@@ -5811,9 +5811,12 @@ UnitLowering::lowerMember(semantic::SVMemberAccessExpressionOp op,
     structMember =
         succeeded(baseType) && isa<sim::UnpackedStructType>(*baseType);
   }
-  FailureOr<Value> input = lowerExpression(
-      children.front(),
-      lvalue || selectsSampledReferences(children.front()) || structMember);
+  // As for an event control, taking the address to sample a member
+  // is a read through the modport (16.5.1, 25.5).
+  FailureOr<Value> input =
+      !lvalue && selectsSampledReferences(children.front())
+          ? lowerWatchedHandle(children.front(), /*lvalue=*/true)
+          : lowerExpression(children.front(), lvalue || structMember);
   if (failed(resultType) || failed(input))
     return failure();
   if (continuousProjection && lvalue && !*input)
@@ -7556,13 +7559,13 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue,
   } else if (Value captured =
                  lvalue ? capturedSelectionBases.lookup(op) : Value{}) {
     input = captured;
+  } else if (selectedNet) {
+    input = selectedNet;
+  } else if (!lvalue && selectsSampledReferences(children.front())) {
+    // The address selects the sample, including on an input (16.5.1, 25.5).
+    input = lowerWatchedHandle(children.front(), /*lvalue=*/true);
   } else {
-    input = selectedNet
-                ? FailureOr<Value>(selectedNet)
-                : lowerExpression(
-                      children.front(),
-                      lvalue || selectsSampledReferences(children.front()) ||
-                          fixedArrayElement);
+    input = lowerExpression(children.front(), lvalue || fixedArrayElement);
   }
   if (failed(resultType) || failed(input))
     return failure();

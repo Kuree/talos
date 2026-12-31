@@ -1302,9 +1302,16 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
   if (auto op = dyn_cast<sim::SimMonitorControlOp>(operation))
     return emitIntrinsic(plan, kIntrinsicMonitorControl, {}, {},
                          op.getEnabled() ? 1 : 0);
-  if (auto op = dyn_cast<sim::SimMonitorChangedOp>(operation))
-    return emitIntrinsic(plan, TALOS_RT_INTRINSIC_V1_MONITOR_CHANGED, {},
-                         {op.getChanged()});
+  if (auto op = dyn_cast<sim::SimMonitorChangedOp>(operation)) {
+    uint64_t words = 0;
+    for (Value value : op.getValues())
+      words += plan.layouts[reg(plan, value)].size / sizeof(uint64_t);
+    if (words > UINT32_MAX)
+      return op.emitOpError("monitor arguments exceed bytecode storage");
+    return emitIntrinsic(plan, TALOS_RT_INTRINSIC_V1_MONITOR_CHANGED,
+                         SmallVector<Value>(op.getValues()), {op.getChanged()},
+                         static_cast<uint32_t>(words));
+  }
   if (auto op = dyn_cast<sim::SimMonitorReadOp>(operation)) {
     SmallVector<uint32_t> inputs;
     if (Value source = op.getSource()) {

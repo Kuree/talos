@@ -8,8 +8,11 @@
 // RUN: %t.bc | FileCheck %s --check-prefix=OUT
 
 // SIM: simulation.func private @{{.*}} attributes {{{.*}}simulation.persistent_monitor{{.*}}}
-// SIM: simulation.ref.alloc {{.*}} : !simulation.unpacked_array<0 : 131 x !simulation.string> -> !simulation.ref<!simulation.unpacked_array<0 : 131 x !simulation.string>>
-// SIM: simulation.suspend.observe {{.*}} : !simulation.observer<i1>, i1, !simulation.ref<!simulation.unpacked_array<0 : 131 x !simulation.string>>
+// SIM-NOT: simulation.ref.subelement
+// SIM: simulation.string.compare
+// SIM: cf.cond_br
+// SIM: simulation.suspend.observe
+// SIM-SAME: !simulation.string, !simulation.string
 
 // LLVM: define internal void @{{.*}}fork{{.*}}.__talos_coro_ramp.resume(
 // LLVM-NOT: talos_rt_v1_scheduler_signal_transition

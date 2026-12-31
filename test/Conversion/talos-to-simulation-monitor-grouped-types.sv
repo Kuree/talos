@@ -1,8 +1,7 @@
 // RUN: talos -O3 -emit-sim %s | FileCheck %s
 
-// IEEE 1800-2023 21.2.3: distinct-width and heterogeneous saved monitor values
-// on long lists group into chunked unpacked-struct allocations instead of
-// creating one loop-carried continuation operand per argument.
+// Packed arguments use fixed slots. Values with type-specific comparisons
+// keep their own types across the wait (21.2.3).
 module top;
   typedef bit [1:0][15:0] parr2_t;
   typedef logic [2:0][47:0] parr4_wide_t;
@@ -40,20 +39,14 @@ module top;
   uunion_tagged_t uut;
 
   // CHECK-LABEL: simulation.func private @{{.*}}fork{{.*}} attributes {{{.*}}simulation.persistent_monitor
-  // CHECK: simulation.ref.alloc %{{.*}} : !simulation.unpacked_struct<[
-  // CHECK-SAME: type = i65
-  // CHECK-SAME: type = i129
-  // CHECK-SAME: type = i144
-  // CHECK-SAME: type = !simulation.logic<64>
-  // CHECK-SAME: type = !simulation.logic<65>
-  // CHECK-SAME: type = !simulation.logic<129>
-  // CHECK-SAME: type = f32
-  // CHECK-SAME: type = f64
-  // CHECK-SAME: type = !simulation.string
+  // CHECK-NOT: simulation.ref.alloc {{.*}} : !simulation.unpacked_struct
+  // CHECK: simulation.monitor.changed {{.*}} : i64, i65, i129, i144, !simulation.logic<64>, !simulation.logic<65>, !simulation.logic<129>, !simulation.logic<144>
+  // CHECK-SAME: i32, i64
+  // CHECK: simulation.string.compare
+  // CHECK: simulation.suspend.observe
+  // CHECK-SAME: !simulation.string
   // CHECK-SAME: !simulation.unpacked_union<{{.*}}isTagged = false>
   // CHECK-SAME: !simulation.unpacked_union<{{.*}}isTagged = true>
-  // CHECK: simulation.ref.subelement %{{.*}}{{\[\[0\]\]}}
-  // CHECK: simulation.suspend.observe %{{.*}}, %{{.*}} conditions 0
   initial begin
     $monitor("%0h %0h %0h %0h %0h %0h %0h %0h %.1f %.1f %s %0h %0h %0h %0h %0h %0h %p %p %p %p %p %p",
              b64, b65, b129, b144, l64, l65, l129, l144, sr, r, s,

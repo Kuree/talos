@@ -22783,6 +22783,34 @@ TEST(DesignBytecode, ValidatesComparisonResultDomains) {
             TALOS_RT_INVALID_BYTECODE);
 }
 
+TEST(DesignBytecode, MonitorStorageCoversEveryInputExactlyOnce) {
+  // Five one-word inputs, three of them the same register. Every argument
+  // has its own position even when two values happen to be identical.
+  using Header = talos_rt_design_bytecode_header_v1;
+  using talos::designbytecode::IntrinsicSignature;
+  Fixture fixture;
+  auto &bytes = fixture.bytecode;
+  bytes =
+      makeDynamicScanIntrinsicBytecode(TALOS_RT_INTRINSIC_V1_MONITOR_CHANGED);
+  bytes[shapeAt(bytes, 0)] = TALOS_RT_DBREG_BITS;
+  put32(bytes, shapeAt(bytes, 1) + 4, 1);
+  auto validate = [&](uint32_t words) {
+    size_t signature = get64(bytes, offsetof(Header, intrinsic_offset));
+    put32(bytes, signature + offsetof(IntrinsicSignature, flags), words);
+    put64(bytes, offsetof(Header, checksum), imageChecksum(bytes));
+    fixture.execution.bytecode = bytes.data();
+    fixture.execution.bytecode_size = bytes.size();
+    fixture.execution.checksum = imageChecksum(bytes);
+    return talos_rt_validate_design_bytecode(fixture.entry, nullptr, nullptr,
+                                             nullptr);
+  };
+  EXPECT_EQ(validate(5), TALOS_RT_OK);
+  EXPECT_EQ(validate(4), TALOS_RT_INVALID_BYTECODE);
+  EXPECT_EQ(validate(6), TALOS_RT_INVALID_BYTECODE);
+  bytes[shapeAt(bytes, 0)] = TALOS_RT_DBREG_STRING;
+  EXPECT_EQ(validate(5), TALOS_RT_INVALID_BYTECODE);
+}
+
 TEST(DesignBytecode, RejectsUserTaskSlotOutsideReflectionInventory) {
   using BytecodeHeader = talos_rt_design_bytecode_header_v1;
   using talos::designbytecode::IntrinsicSignature;

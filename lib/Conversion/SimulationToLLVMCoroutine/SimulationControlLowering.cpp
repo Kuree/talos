@@ -989,6 +989,95 @@ public:
   }
 };
 
+/// A monitor owns one word-aligned slot per argument plane. Use the
+/// lowered plane directly, including the storage of a wide packed value.
+class MonitorChangedConversion final
+    : public OpConversionPattern<sim::SimMonitorChangedOp> {
+public:
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(sim::SimMonitorChangedOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    Location loc = op.getLoc();
+    Value context = loadCurrentRuntimeContext(rewriter, loc);
+    Type i32 = rewriter.getI32Type();
+    Type i64 = rewriter.getI64Type();
+    auto call = [&](NativeRuntimeEntry entry, Type type, ValueRange args) {
+      return LLVM::CallOp::create(
+                 rewriter, loc, TypeRange{type},
+                 getNativeRuntimeCallee(rewriter.getContext(), entry), args)
+          .getResult();
+    };
+    Value flag = call(NativeRuntimeEntry::MonitorChanged, i32, context);
+    Value same =
+        arith::TruncIOp::create(rewriter, loc, rewriter.getI1Type(), flag);
+    if (op.getValues().empty()) {
+      rewriter.replaceOp(op, same);
+      return success();
+    }
+    uint64_t words = 0;
+    for (auto [arg, planes] :
+         llvm::zip_equal(op.getValues(), adaptor.getValues()))
+      words += llvm::divideCeil(*sim::getPackedWidth(arg.getType()), 64u) *
+               planes.size();
+    Value count = llvmConstant(rewriter, loc, i64, words);
+    Type pointer = LLVM::LLVMPointerType::get(rewriter.getContext());
+    Value base =
+        call(NativeRuntimeEntry::MonitorValues, pointer, {context, count});
+
+    // A failed allocation latches the scheduler error. Skip the accesses.
+    Block *head = rewriter.getInsertionBlock();
+    Block *done = rewriter.splitBlock(head, op->getIterator());
+    BlockArgument result = done->addArgument(same.getType(), loc);
+    Block *compare = rewriter.createBlock(done);
+    rewriter.setInsertionPointToEnd(head);
+    Value null = LLVM::ZeroOp::create(rewriter, loc, pointer);
+    Value ok = LLVM::ICmpOp::create(rewriter, loc, LLVM::ICmpPredicate::ne,
+                                    base, null);
+    LLVM::CondBrOp::create(rewriter, loc, ok, compare, ValueRange{}, done,
+                           ValueRange{same});
+    rewriter.setInsertionPointToEnd(compare);
+    uint64_t offset = 0;
+    for (auto [arg, planes] :
+         llvm::zip_equal(op.getValues(), adaptor.getValues())) {
+      unsigned width = *sim::getPackedWidth(arg.getType());
+      for (Value plane : planes) {
+        Value equal;
+        if (isa<IntegerType>(plane.getType()) && width <= 128) {
+          Value address = byteGEP(rewriter, loc, base, offset * 8);
+          Value old =
+              LLVM::LoadOp::create(rewriter, loc, plane.getType(), address, 8);
+          equal = LLVM::ICmpOp::create(rewriter, loc, LLVM::ICmpPredicate::eq,
+                                       plane, old);
+          Block *before = rewriter.getInsertionBlock();
+          Block *store = rewriter.createBlock(done);
+          Block *next = rewriter.createBlock(done);
+          rewriter.setInsertionPointToEnd(before);
+          LLVM::CondBrOp::create(rewriter, loc, equal, next, store);
+          rewriter.setInsertionPointToEnd(store);
+          LLVM::StoreOp::create(rewriter, loc, plane, address, 8);
+          LLVM::BrOp::create(rewriter, loc, ValueRange{}, next);
+          rewriter.setInsertionPointToEnd(next);
+        } else {
+          Value address =
+              getPlaneAddress(rewriter, loc, arg.getType(), plane, 1);
+          Value slot = llvmConstant(rewriter, loc, i64, offset);
+          Value bits = llvmConstant(rewriter, loc, i32, width);
+          Value match = call(NativeRuntimeEntry::MonitorSame, i32,
+                             {base, slot, address, bits});
+          equal = arith::TruncIOp::create(rewriter, loc, rewriter.getI1Type(),
+                                          match);
+        }
+        same = arith::AndIOp::create(rewriter, loc, same, equal);
+        offset += llvm::divideCeil(width, 64u);
+      }
+    }
+    LLVM::BrOp::create(rewriter, loc, ValueRange{same}, done);
+    rewriter.replaceOp(op, result);
+    return success();
+  }
+};
+
 /// Asks the runtime for a flag of the executing monitor.
 template <typename OpTy, NativeRuntimeEntry entry>
 class MonitorFlagConversion final : public OpConversionPattern<OpTy> {
@@ -1017,36 +1106,33 @@ public:
 void populateControlToLLVMConversionPatterns(RewritePatternSet &patterns,
                                              TypeConverter &converter) {
   MLIRContext *context = patterns.getContext();
-  patterns.add<VPIFrameObservationEndConversion,
-               VPIFrameConversion<sim::SimVPICallPrepareOp>,
-               VPIFrameConversion<sim::SimVPIResolutionPrepareOp>,
-               VPIFrameConversion<sim::SimVPIFrameEnterPreparedOp>,
-               VPIFrameConversion<sim::SimVPIFrameEnterForeignOp>,
-               VPIFrameConversion<sim::SimVPIFrameEnterOp>,
-               VPIFrameConversion<sim::SimVPIFrameCheckpointOp>,
-               VPIFrameConversion<sim::SimVPIFrameLeaveOp>,
-               VPIFrameConversion<sim::SimVPICallFinishOp>,
-               VPIFrameConversion<sim::SimVPIUserSystemTaskOp>,
-               DisableChildrenConversion, ControlEnterConversion,
-               ControlLeaveConversion, ControlDisableConversion,
-               ControlDisableSelectedConversion, ControlMatchConversion,
-               ControlEscapePendingConversion, VirtualInterfaceNullConversion,
-               ChandleNullConversion, ChandleEqualConversion,
-               VirtualInterfaceBindConversion, VirtualInterfaceCastConversion,
-               VirtualInterfaceScopeConversion, VirtualInterfaceEqualConversion,
-               ProcessNullConversion, ProcessCurrentConversion,
-               ProcessEqualConversion, ProcessStatusConversion,
-               ProcessEventPendingConversion, ProcessRandomStateConversion,
-               ProcessSetRandomStateConversion, MonitorRegisterConversion,
-               MonitorControlConversion, MonitorReadConversion,
-               MonitorFlagConversion<sim::SimMonitorChangedOp,
-                                     NativeRuntimeEntry::MonitorChanged>,
-               MonitorFlagConversion<sim::SimMonitorCurrentOp,
-                                     NativeRuntimeEntry::MonitorCurrent>,
-               MonitorFlagConversion<sim::SimMonitorEnabledOp,
-                                     NativeRuntimeEntry::MonitorEnabled>,
-               FileEpochConversion, FileBoundChannelsConversion>(converter,
-                                                                 context);
+  patterns.add<
+      VPIFrameObservationEndConversion,
+      VPIFrameConversion<sim::SimVPICallPrepareOp>,
+      VPIFrameConversion<sim::SimVPIResolutionPrepareOp>,
+      VPIFrameConversion<sim::SimVPIFrameEnterPreparedOp>,
+      VPIFrameConversion<sim::SimVPIFrameEnterForeignOp>,
+      VPIFrameConversion<sim::SimVPIFrameEnterOp>,
+      VPIFrameConversion<sim::SimVPIFrameCheckpointOp>,
+      VPIFrameConversion<sim::SimVPIFrameLeaveOp>,
+      VPIFrameConversion<sim::SimVPICallFinishOp>,
+      VPIFrameConversion<sim::SimVPIUserSystemTaskOp>,
+      DisableChildrenConversion, ControlEnterConversion, ControlLeaveConversion,
+      ControlDisableConversion, ControlDisableSelectedConversion,
+      ControlMatchConversion, ControlEscapePendingConversion,
+      VirtualInterfaceNullConversion, ChandleNullConversion,
+      ChandleEqualConversion, VirtualInterfaceBindConversion,
+      VirtualInterfaceCastConversion, VirtualInterfaceScopeConversion,
+      VirtualInterfaceEqualConversion, ProcessNullConversion,
+      ProcessCurrentConversion, ProcessEqualConversion, ProcessStatusConversion,
+      ProcessEventPendingConversion, ProcessRandomStateConversion,
+      ProcessSetRandomStateConversion, MonitorRegisterConversion,
+      MonitorControlConversion, MonitorReadConversion, MonitorChangedConversion,
+      MonitorFlagConversion<sim::SimMonitorCurrentOp,
+                            NativeRuntimeEntry::MonitorCurrent>,
+      MonitorFlagConversion<sim::SimMonitorEnabledOp,
+                            NativeRuntimeEntry::MonitorEnabled>,
+      FileEpochConversion, FileBoundChannelsConversion>(converter, context);
   patterns.add<OnceConversion<sim::SimStaticOnceOp>>(
       converter, context,
       getNativeRuntimeSymbol(NativeRuntimeEntry::StaticOnce));

@@ -1,7 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// Both state domains compare and save all words of the group together
-// (21.2.3). Repeated arguments keep the declarations small.
+// The wait carries no previous words, even for a long list (21.2.3).
 !two = !talos.integral<64, true, false, 63 : 0, longint>
 !four = !talos.integral<64, false, true, 63 : 0, logic>
 module {
@@ -39,9 +38,9 @@ module {
   }
 }
 
-// CHECK: %[[A:.*]] = simulation.aggregate.splat {{.*}} -> !simulation.unpacked_array<0 : 8 x i64>
-// CHECK: %[[B:.*]] = simulation.aggregate.splat {{.*}} -> !simulation.unpacked_array<0 : 7 x !simulation.logic<64>>
-// CHECK: simulation.array.compare case_eq %[[A]],
-// CHECK: simulation.array.compare case_eq %[[B]],
+// CHECK: simulation.monitor.current
+// CHECK-NOT: simulation.aggregate.
+// CHECK: %[[SAME:.*]] = simulation.monitor.changed {{.*}} : i64, i64, i64, i64, i64, i64, i64, i64, i64, !simulation.logic<64>
+// CHECK-NEXT: cf.cond_br %[[SAME]]
 // CHECK: simulation.display
-// CHECK-NEXT: cf.br ^{{.*}}(%[[A]], %[[B]] :
+// CHECK: simulation.suspend.observe {{.*}} : !simulation.observer<i1>, i1{{$}}

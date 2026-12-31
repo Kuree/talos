@@ -1455,6 +1455,10 @@ ABI_FUNCTION(talos_rt_v1_monitor_control,
 ABI_FUNCTION(talos_rt_v1_monitor_current, uint32_t (*)(talos_rt_context *));
 ABI_FUNCTION(talos_rt_v1_monitor_enabled, uint32_t (*)(talos_rt_context *));
 ABI_FUNCTION(talos_rt_v1_monitor_changed, uint32_t (*)(talos_rt_context *));
+ABI_FUNCTION(talos_rt_v1_monitor_values,
+             uint64_t *(*)(talos_rt_context *, uint64_t));
+ABI_FUNCTION(talos_rt_v1_monitor_same,
+             uint32_t (*)(uint64_t *, uint64_t, const void *, uint32_t));
 ABI_FUNCTION(talos_rt_v1_monitor_read,
              void (*)(talos_rt_context *, uint32_t, uint64_t, uint64_t));
 ABI_FUNCTION(talos_rt_v1_scheduler_finish,

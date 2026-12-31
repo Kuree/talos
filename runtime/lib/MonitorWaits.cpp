@@ -592,6 +592,54 @@ extern "C" uint32_t talos_rt_v1_monitor_changed(talos_rt_context *context) {
   return waiter && waiter->changed;
 }
 
+extern "C" uint64_t *talos_rt_v1_monitor_values(talos_rt_context *context,
+                                                uint64_t words) {
+  if (!context)
+    return nullptr;
+  ContextMutexLock lock(context);
+  const uint64_t logical = context->activeLogicalProcessToken;
+  TALOS_RT_TRY {
+    MonitorWaiter *waiter = talos_rt_monitor_waiter_unlocked(context, logical);
+    if (!waiter) {
+      // The first evaluation precedes the first wait (21.2.3).
+      waiter = &context->monitorWaiters.emplace_back();
+      waiter->logical = logical;
+      ++context->runningMonitors;
+    }
+    if (words > waiter->values.max_size())
+      talos_rt_out_of_memory();
+    if (words > waiter->values.size())
+      waiter->values.resize(words);
+    return waiter->values.data();
+  }
+  TALOS_RT_CATCH(const std::bad_alloc &) {
+    context->schedulerStatus = TALOS_RT_OUT_OF_MEMORY;
+    return nullptr;
+  }
+}
+
+extern "C" uint32_t talos_rt_v1_monitor_same(uint64_t *values, uint64_t offset,
+                                             const void *plane,
+                                             uint32_t width) {
+  if (!values || !plane)
+    return 0;
+  auto *saved = reinterpret_cast<uint8_t *>(values + offset);
+  const auto *source = static_cast<const uint8_t *>(plane);
+  // Native planes may end in a partial byte. Its padding is not a value.
+  const uint32_t bytes = width / 8;
+  bool same = std::memcmp(saved, source, bytes) == 0;
+  if (!same)
+    std::memcpy(saved, source, bytes);
+  if (unsigned tail = width % 8) {
+    uint8_t last = source[bytes] & ((1u << tail) - 1);
+    if (saved[bytes] != last) {
+      saved[bytes] = last;
+      same = false;
+    }
+  }
+  return same;
+}
+
 extern "C" void talos_rt_v1_monitor_read(talos_rt_context *context,
                                          uint32_t kind, uint64_t handle,
                                          uint64_t width) {

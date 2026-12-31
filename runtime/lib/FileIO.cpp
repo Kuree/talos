@@ -58,13 +58,21 @@ FileEntry *getFileUnlocked(talos_rt_context *context, uint32_t descriptor) {
   return &context->files[index];
 }
 
+// A file descriptor names one stream and an MCD at most 31 (21.3.1).
+struct Outputs {
+  FileEntry *files[31];
+  unsigned count = 0;
+  FileEntry **begin() { return files; }
+  FileEntry **end() { return files + count; }
+};
+
 bool getOutputsUnlocked(talos_rt_context *context, uint32_t descriptor,
-                        std::vector<FileEntry *> &outputs) {
+                        Outputs &outputs) {
   if (descriptor & kFDTag) {
     FileEntry *file = getFileUnlocked(context, descriptor);
     if (!file)
       return false;
-    outputs.push_back(file);
+    outputs.files[outputs.count++] = file;
     return true;
   }
   if (descriptor == 0)
@@ -74,9 +82,9 @@ bool getOutputsUnlocked(talos_rt_context *context, uint32_t descriptor,
       continue;
     if (!context->mcd[bit].stream)
       return false;
-    outputs.push_back(&context->mcd[bit]);
+    outputs.files[outputs.count++] = &context->mcd[bit];
   }
-  return !outputs.empty();
+  return outputs.count != 0;
 }
 
 // Marks that a descriptor now names another file, or none.
@@ -593,7 +601,7 @@ talos_rt_status writeUnlocked(talos_rt_context *context, uint32_t descriptor,
                               uint64_t *outWritten) {
   if (!validBytes(data, size) || size > std::numeric_limits<size_t>::max())
     return TALOS_RT_INVALID_ARGUMENT;
-  std::vector<FileEntry *> outputs;
+  Outputs outputs;
   if (!getOutputsUnlocked(context, descriptor, outputs)) {
     setLastErrorUnlocked(context, "invalid output descriptor");
     return TALOS_RT_INVALID_HANDLE;
@@ -1043,7 +1051,7 @@ extern "C" talos_rt_status talos_rt_v1_file_flush(talos_rt_context *context,
       }
       return TALOS_RT_OK;
     }
-    std::vector<FileEntry *> outputs;
+    Outputs outputs;
     if (!getOutputsUnlocked(context, descriptor, outputs)) {
       setLastErrorUnlocked(context, "invalid descriptor passed to flush");
       return TALOS_RT_INVALID_HANDLE;

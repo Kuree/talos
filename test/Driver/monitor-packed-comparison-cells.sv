@@ -6,7 +6,8 @@
 // RUN: %t.bc | FileCheck %s --check-prefix=OUT
 
 // SIM: simulation.func private @{{.*}} attributes {{{.*}}simulation.persistent_monitor{{.*}}}
-// SIM: simulation.suspend.observe {{.*}} : !simulation.observer<i1>, i1, i64, i2, !simulation.logic<64>, !simulation.logic<1>
+// SIM: simulation.monitor.changed {{.*}} : i1, i1, {{.*}}!simulation.logic<1>, !simulation.logic<1>
+// SIM: simulation.suspend.observe {{.*}} : !simulation.observer<i1>, i1{{$}}
 
 // OUT: !000000000000000000000000000000000000000000000000000000000000000000 00000000000000000000000000000000000000000000000000000000000000000
 // OUT-NEXT: !000000000000000000000000000000000000000000000000000000000000000010 00000000000000000000000000000000000000000000000000000000000000000

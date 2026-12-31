@@ -8,47 +8,9 @@
 
 #include "SlangASTImporter.h"
 
-#include "llvm/ADT/Hashing.h"
-
 using namespace mlir;
 
 namespace talos::frontend {
-
-int64_t SlangASTImporter::matchingTypeIdentity(const slang::ast::Type &type) {
-  if (auto found = matchingTypeIdentities.find(&type);
-      found != matchingTypeIdentities.end())
-    return found->second;
-  const slang::ast::Type &canonical = type.getCanonicalType();
-  // Matching recurses on array elements (6.22.1 f). The sign of a
-  // typedef element need not be the sign of its enclosing packed array.
-  const auto *element = &canonical;
-  while (element->isPackedArray())
-    element = &element->getArrayElementType()->getCanonicalType();
-  // getFixedRange gives a predefined integer its implicit [width-1:0]
-  // bounds, so it shares a key with its matching vector (6.22.1 e).
-  auto kind = canonical.isSimpleBitVector()
-                  ? slang::ast::SymbolKind::PackedArrayType
-                  : canonical.kind;
-  slang::ConstantRange range;
-  if (canonical.hasFixedRange())
-    range = canonical.getFixedRange();
-  const std::pair<uint64_t, uint64_t> bucketKey(
-      llvm::hash_combine(kind, canonical.getBitWidth(), element->isSigned(),
-                         canonical.isFourState()),
-      llvm::hash_combine(range.left, range.right));
-  auto &bucket = matchingTypeBuckets[bucketKey];
-  for (int64_t identity : bucket)
-    if (type.isMatching(*matchingTypeRepresentatives[identity])) {
-      matchingTypeIdentities.try_emplace(&type, identity);
-      return identity;
-    }
-  matchingTypeRepresentatives.push_back(&type);
-  int64_t identity =
-      static_cast<int64_t>(matchingTypeRepresentatives.size()) - 1;
-  bucket.push_back(identity);
-  matchingTypeIdentities.try_emplace(&type, identity);
-  return identity;
-}
 
 bool SlangASTImporter::isCompilerOwned(slang::SourceLocation location) const {
   if (!location.valid())

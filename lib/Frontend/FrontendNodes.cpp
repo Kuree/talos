@@ -11,6 +11,8 @@
 
 #include "SlangASTImporter.h"
 
+#include "llvm/Support/SaveAndRestore.h"
+
 using namespace mlir;
 
 namespace talos::frontend {
@@ -62,9 +64,8 @@ constexpr llvm::StringLiteral declaredTimePrecisionAttrName =
 constexpr llvm::StringLiteral arrayQueryDimensionsAttrName =
     "talos.array_query_dimensions";
 
-// Identity a type reference shares with every other reference to a matching
-// type (IEEE 1800-2017 6.22.1), so that the comparisons 6.23 allows can be
-// settled without re-implementing the matching rules downstream.
+// A comparison-local number shared by the selector and matching labels
+// or by matching operands (6.22.1, 6.23).
 constexpr llvm::StringLiteral typeReferenceIdentityAttrName =
     "type_reference_identity";
 
@@ -2239,24 +2240,18 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
     SET_OP_ATTR(FieldIndex, builder.getI64IntegerAttr(node.fieldIndex));
   }
 
-  // Elaboration already folds the expressions that SystemVerilog requires to
-  // be constant - a part-select bound, a replication count - and caches the
-  // result on the node. Carrying that value across means those reach lowering
-  // as the constants they are, instead of re-implementing constant evaluation
-  // against the imported tree. Nodes that carry their own literal value are
-  // left alone; the folded attribute is only for what is computed.
-  // IEEE 1800-2017 6.23: a type reference may be compared with another type
-  // reference, and 6.22.1 settles that comparison by whether the referenced
-  // types match. Number each distinct matching type so those comparisons can
-  // be resolved later by comparing numbers.
-  // A `type(type(...))` reference targets the type-reference type itself,
-  // which names no data type to match against, so it stays unnumbered and
-  // its comparisons are refused rather than silently resolved.
-  if constexpr (std::same_as<T, slang::ast::TypeReferenceExpression>)
-    if (node.targetType.kind != slang::ast::SymbolKind::TypeRefType)
-      attrs.set(
-          typeReferenceIdentityAttrName,
-          builder.getI64IntegerAttr(matchingTypeIdentity(node.targetType)));
+  // A vector can match another vector by its elements and a predefined
+  // integer by its own sign (6.22.1 e, f). The latter two need not match.
+  // Compare only the pairs required by 6.23, never through a third type.
+  // Leave type(type(...)) unnumbered because it names no data type.
+  if constexpr (std::same_as<T, slang::ast::TypeReferenceExpression>) {
+    if (typeSelector &&
+        node.targetType.kind != slang::ast::SymbolKind::TypeRefType) {
+      bool matches = typeSelector->targetType.isMatching(node.targetType);
+      attrs.set(typeReferenceIdentityAttrName,
+                builder.getI64IntegerAttr(matches));
+    }
+  }
 
   // IEEE 1800-2023 32.4.3 reevaluates every expression containing an SDF
   // annotated specparam; the frontend folds of such expressions are stale.
@@ -2287,6 +2282,12 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
       attrs.set("local_scope", builder.getUnitAttr());
   }
 
+  // Elaboration already folds the expressions that SystemVerilog requires to
+  // be constant - a part-select bound, a replication count - and caches the
+  // result on the node. Carrying that value across means those reach lowering
+  // as the constants they are, instead of re-implementing constant evaluation
+  // against the imported tree. Nodes that carry their own literal value are
+  // left alone; the folded attribute is only for what is computed.
   constexpr bool carriesOwnLiteralValue =
       std::same_as<T, slang::ast::IntegerLiteral> ||
       std::same_as<T, slang::ast::UnbasedUnsizedIntegerLiteral>;
@@ -3919,15 +3920,10 @@ void SlangASTImporter::importNode(const Node &node,
                     std::same_as<BareNode, slang::ast::EnumValueSymbol>)
         retainIdentity = true;
       if (retainIdentity) {
-        int64_t identity = 0;
-        if (auto *enumeration =
-                identityType.template as_if<slang::ast::EnumType>()) {
-          identity = enumTypeIdentities
-                         .try_emplace(enumeration, enumTypeIdentities.size())
-                         .first->second;
-        } else {
-          identity = matchingTypeIdentity(identityType);
-        }
+        int64_t identity =
+            vpiTypeIdentities
+                .try_emplace(&identityType, vpiTypeIdentities.size())
+                .first->second;
         attrs.set("vpi_source_type_identity",
                   builder.getI64IntegerAttr(identity));
       }
@@ -4135,6 +4131,15 @@ void SlangASTImporter::importNode(const Node &node,
         event->iffCondition->visit(*this);
       }
     }
+  } else if constexpr (std::same_as<T, slang::ast::BinaryExpression> ||
+                       std::same_as<T, slang::ast::CaseStatement>) {
+    llvm::SaveAndRestore guard(typeSelector);
+    using Ref = slang::ast::TypeReferenceExpression;
+    if constexpr (std::same_as<T, slang::ast::BinaryExpression>)
+      typeSelector = node.left().template as_if<Ref>();
+    else
+      typeSelector = node.expr.template as_if<Ref>();
+    this->visitDefault(node);
   } else if constexpr (std::same_as<T, slang::ast::MinTypMaxExpression>) {
     // Slang may wrap the active expression with a contextual conversion.
     // Its identity can differ from the authored operand in that slot.

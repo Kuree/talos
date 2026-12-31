@@ -56,8 +56,8 @@ bool talos_rt_expand_class_watch_group(talos_rt_context *context, uint64_t,
 
 namespace {
 
-/// At most this many released subscriptions, and as many emptied bucket
-/// nodes, are kept for reuse.
+/// Limit the spare subscriptions and empty bucket nodes, except for a
+/// monitor that rearms its full list after each display (21.2.3).
 constexpr size_t kPooledSignalSubscriptions = 256;
 
 bool appendSignalSubscriptionUnlocked(
@@ -1653,6 +1653,7 @@ void talos_rt_unregister_signal_wait_unlocked(
     subscriptions.clear();
     return;
   }
+  size_t poolLimit = kPooledSignalSubscriptions;
   if (waiterToken != 0) {
     bool *computedRegistered = nullptr;
     bool *postponedWait = nullptr;
@@ -1681,6 +1682,7 @@ void talos_rt_unregister_signal_wait_unlocked(
       postponedWait = &process->postponedObserverWait;
     }
     if (postponedWait && *postponedWait) {
+      poolLimit = std::max(poolLimit, subscriptions.size());
       *postponedWait = false;
       // A monitor without subscriptions was never counted as a computed waiter.
       if (!talos_rt_end_monitor_wait_unlocked(
@@ -1782,11 +1784,9 @@ void talos_rt_unregister_signal_wait_unlocked(
         // Keep the emptied node for the next bucket when there is room; the
         // reservation makes the push below unable to throw.
         bool kept = false;
-        if (context->signalSubscriptionNodes.size() <
-            kPooledSignalSubscriptions) {
+        if (context->signalSubscriptionNodes.size() < poolLimit) {
           TALOS_RT_TRY {
-            context->signalSubscriptionNodes.reserve(
-                kPooledSignalSubscriptions);
+            context->signalSubscriptionNodes.reserve(poolLimit);
             kept = true;
           }
           TALOS_RT_CATCH_ALL {}
@@ -1803,8 +1803,7 @@ void talos_rt_unregister_signal_wait_unlocked(
       --context->signalDiagnostics.subscriptionsCurrent;
   }
   for (std::unique_ptr<SignalSubscription> &owned : subscriptions)
-    if (owned &&
-        context->signalSubscriptionPool.size() < kPooledSignalSubscriptions) {
+    if (owned && context->signalSubscriptionPool.size() < poolLimit) {
       TALOS_RT_TRY {
         context->signalSubscriptionPool.push_back(std::move(owned));
       }

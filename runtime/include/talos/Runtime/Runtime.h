@@ -4996,6 +4996,11 @@ uint32_t talos_rt_v1_monitor_enabled(talos_rt_context *context);
 // Whether a change made the executing monitor run. It then displays its
 // arguments only if a value differs from the last line (IEEE 1800-2023 21.2.3).
 uint32_t talos_rt_v1_monitor_changed(talos_rt_context *context);
+// Storage for the current monitor's packed arguments, valid until it waits.
+// Compare one plane at its word offset and save it if it differs (21.2.3).
+uint64_t *talos_rt_v1_monitor_values(talos_rt_context *context, uint64_t words);
+uint32_t talos_rt_v1_monitor_same(uint64_t *values, uint64_t offset,
+                                  const void *plane, uint32_t width);
 // What an evaluation of its arguments tells the monitor beyond the variables
 // and nets that its wait names: the signal that a virtual interface selects, a
 // net whose strength it shows (21.2.1.4), a signal whose sampled value it reads

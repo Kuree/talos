@@ -242,6 +242,9 @@ struct MonitorWaiter {
   // event ends with the step (15.5.3), and sampled values follow in the next
   // time step (16.5.1).
   uint64_t dueAfter = UINT64_MAX;
+  // Packed arguments of the last evaluation, in display-list order. Each
+  // plane occupies whole words, whatever its declared width (21.2.3).
+  std::vector<uint64_t> values;
   std::vector<MonitorWord> words;
   // The live state words of $sampled reads (16.5.1).
   std::vector<MonitorWord> sampledWords;

@@ -579,6 +579,8 @@ void declareProcessSpawnRuntimeABI(ModuleOp module) {
                          NativeRuntimeEntry::MonitorCurrent,
                          NativeRuntimeEntry::MonitorEnabled,
                          NativeRuntimeEntry::MonitorChanged,
+                         NativeRuntimeEntry::MonitorValues,
+                         NativeRuntimeEntry::MonitorSame,
                          NativeRuntimeEntry::MonitorRead,
                          NativeRuntimeEntry::FileEpoch,
                          NativeRuntimeEntry::FileBoundChannels,

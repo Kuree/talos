@@ -1903,6 +1903,126 @@ TEST(RuntimeInternals, AMonitorThatWaitsAgainKeepsTheListOfItsWords) {
   talos_rt_v1_context_destroy(context);
 }
 
+TEST(RuntimeInternals, MonitorKeepsEachPlaneAcrossEvaluations) {
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_monitor_register(context, 21, 1), TALOS_RT_OK);
+  context->activeLogicalProcessToken = 21;
+  uint64_t *values = talos_rt_v1_monitor_values(context, 5);
+  ASSERT_NE(values, nullptr);
+  const uint64_t word = 9;
+  uint64_t wide[3] = {17, 8, 1};
+  EXPECT_FALSE(talos_rt_v1_monitor_same(values, 0, &word, 33));
+  EXPECT_FALSE(talos_rt_v1_monitor_same(values, 1, wide, 129));
+  EXPECT_FALSE(talos_rt_v1_monitor_same(values, 4, &word, 64));
+  // Changes in padding are silent. The top value bit is significant.
+  wide[2] = UINT64_MAX;
+  allocationsBeforeFailure = 0;
+  auto *again = talos_rt_v1_monitor_values(context, 5);
+  bool same = talos_rt_v1_monitor_same(again, 1, wide, 129);
+  wide[2] = 0;
+  bool changed = !talos_rt_v1_monitor_same(again, 1, wide, 129);
+  allocationsBeforeFailure = -1;
+  ASSERT_EQ(again, values);
+  EXPECT_TRUE(same);
+  EXPECT_TRUE(changed);
+  EXPECT_EQ(values[0], word);
+  EXPECT_EQ(values[3], 0u);
+  EXPECT_EQ(values[4], word);
+  context->activeLogicalProcessToken = 0;
+  talos_rt_v1_context_destroy(context);
+}
+
+TEST(RuntimeInternals, MonitorReusesAllSignalSubscriptions) {
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  constexpr unsigned count = 300;
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.state_bit_count = 64 * count;
+  context->execution = &execution;
+  uint64_t state[count] = {};
+  context->stateValue.bind(reinterpret_cast<uint8_t *>(state), count);
+  struct Wait {
+    talos_rt_computed_wait_record_v1 record;
+    talos_rt_computed_observer_v1 observer;
+    talos_rt_computed_dependency_v1 dependencies[count];
+  } wait{};
+  wait.record.total_size = sizeof(wait);
+  wait.record.observer_count = 1;
+  wait.record.observers_offset = offsetof(Wait, observer);
+  wait.record.dependency_count = count;
+  wait.record.dependencies_offset = offsetof(Wait, dependencies);
+  wait.observer.dependency_count = count;
+  for (unsigned i = 0; i < count; ++i)
+    wait.dependencies[i] = {64 * i, TALOS_RT_OBSERVER_DEPENDENCY_SIGNAL, 64};
+  ASSERT_EQ(talos_rt_v1_monitor_register(context, 21, 1), TALOS_RT_OK);
+  ScheduledDesignTask task;
+  task.id = 21;
+  context->activeDesignTask = &task;
+  context->activeDesignTaskID = task.id;
+  std::vector<std::vector<uint64_t>> extra;
+  auto arm = [&] {
+    return talos_rt_register_computed_signal_wait_unlocked(
+        context, &wait.record, task.id, true, task.signalSubscriptions,
+        task.signalLatch, extra);
+  };
+  auto disarm = [&] {
+    talos_rt_unregister_signal_wait_unlocked(context, task.signalSubscriptions,
+                                             task.id, true);
+  };
+  ASSERT_TRUE(arm());
+  ASSERT_EQ(task.signalSubscriptions.size(), count);
+  disarm();
+  allocationsBeforeFailure = 0;
+  bool ok = arm();
+  allocationsBeforeFailure = -1;
+  EXPECT_TRUE(ok);
+  EXPECT_EQ(task.signalSubscriptions.size(), count);
+  disarm();
+  context->activeDesignTask = nullptr;
+  context->execution = nullptr;
+  talos_rt_v1_context_destroy(context);
+}
+
+TEST(RuntimeInternals, MonitorReusesTheDisplayBuffer) {
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_monitor_register(context, 21, 1), TALOS_RT_OK);
+  context->activeLogicalProcessToken = 21;
+  std::string path =
+      (std::filesystem::temp_directory_path() / "talos-monitor-buffer.txt")
+          .string();
+  uint32_t fd = 0;
+  ASSERT_EQ(
+      talos_rt_v1_file_open(context, path.data(), path.size(), "wb", 2, &fd),
+      TALOS_RT_OK);
+  uint64_t value[] = {UINT64_MAX, 0, 0};
+  const std::string format = "current value %0d";
+  talos_rt_arg_v1 items[] = {
+      {TALOS_RT_ARG_STRING, TALOS_RT_ARG_FORMAT_STRING, format.size(),
+       format.data(), nullptr},
+      {TALOS_RT_ARG_LOGIC, TALOS_RT_ARG_SIGNED, 129, value, nullptr}};
+  auto display = [&] {
+    return talos_rt_v1_display(context, fd, 1, TALOS_RT_RADIX_DECIMAL, items, 2,
+                               nullptr);
+  };
+  ASSERT_EQ(display(), TALOS_RT_OK);
+  value[0] = 42;
+  allocationsBeforeFailure = 0;
+  auto status = display();
+  allocationsBeforeFailure = -1;
+  EXPECT_EQ(status, TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_file_close(context, fd), TALOS_RT_OK);
+  std::ifstream written(path, std::ios::binary);
+  std::string contents((std::istreambuf_iterator<char>(written)),
+                       std::istreambuf_iterator<char>());
+  EXPECT_EQ(contents, "current value 18446744073709551615\ncurrent value 42\n");
+  written.close();
+  std::filesystem::remove(path);
+  context->activeLogicalProcessToken = 0;
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(RuntimeInternals, AMonitorWatchesTheSignalThatItsEvaluationReports) {
   // IEEE 1800-2023 21.2.3, 25.9: the second observer of a monitor names the
   // signals of all instances. Only the one that the evaluation read makes the
@@ -27282,7 +27402,11 @@ TEST(RuntimeInternals, OnlyDynamicReadsAllowAnAbsentSignalDependency) {
     return talos_rt_validate_computed_wait_record(
         &execution, wait, plan.size() * sizeof(uint64_t));
   };
-  ASSERT_TRUE(valid());
+  // A wait with no iff clauses needs no temporary condition marks.
+  allocationsBeforeFailure = 0;
+  bool accepted = valid();
+  allocationsBeforeFailure = -1;
+  ASSERT_TRUE(accepted);
   dependency->stable_id = UINT64_MAX;
   EXPECT_FALSE(valid());
   dependency[1] = {0, TALOS_RT_OBSERVER_DEPENDENCY_MANAGED, 1};

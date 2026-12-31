@@ -321,10 +321,17 @@ void multiplyWords(std::vector<uint64_t> &words, uint64_t multiplier) {
 }
 
 std::string knownDecimal(const LogicView &view, uint64_t multiplier = 1) {
-  if (view.width && view.width <= 64) {
-    uint64_t mask = finalWordMask(view.width);
+  // A wide positive value whose high words are clear also fits to_chars.
+  uint64_t count = wordCount(view.width);
+  bool fits =
+      count == 1 ||
+      (count > 1 && !(view.value[count - 1] & finalWordMask(view.width)) &&
+       std::all_of(view.value + 1, view.value + count - 1,
+                   [](uint64_t word) { return word == 0; }));
+  if (fits) {
+    uint64_t mask = count == 1 ? finalWordMask(view.width) : UINT64_MAX;
     uint64_t value = view.value[0] & mask;
-    bool negative = view.isSigned && (value >> (view.width - 1));
+    bool negative = count == 1 && view.isSigned && (value >> (view.width - 1));
     uint64_t magnitude = negative ? (-value & mask) : value;
     if (multiplier == 1 || !magnitude || multiplier <= UINT64_MAX / magnitude) {
       char digits[21];
@@ -1669,7 +1676,11 @@ talos_rt_v1_display(talos_rt_context *context, uint32_t descriptor,
         return TALOS_RT_OK;
       timeFormat = snapshotTimeFormatUnlocked(context);
     }
+    // Borrow the line buffer for this call only. A recursive display gets
+    // a separate buffer, and successive lines reuse their capacity.
+    static thread_local std::string spare;
     std::string output;
+    output.swap(spare);
     std::string error;
     std::vector<std::string> warnings;
     talos_rt_status status =
@@ -1689,6 +1700,8 @@ talos_rt_v1_display(talos_rt_context *context, uint32_t descriptor,
     std::lock_guard<TalosContextMutex> lock(context->mutex);
     talos_rt_status written = writeUnlocked(context, descriptor, output.data(),
                                             output.size(), nullptr);
+    output.clear();
+    output.swap(spare);
     if (written != TALOS_RT_INVALID_HANDLE)
       return written;
     uint64_t active = context->activeLogicalProcessToken;

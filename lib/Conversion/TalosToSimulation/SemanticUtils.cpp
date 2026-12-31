@@ -370,17 +370,29 @@ static bool readsContainer(Operation *expression, bool sampling) {
   };
   if (!reaches(expression))
     return false;
-  // A call anywhere in the selection, including an index, runs once at
-  // the point of use (16.5.1). Sample its operands and the container
-  // separately so that watching the selection cannot invoke the call.
-  return !sampling ||
-         !expression
-              ->walk([](semantic::SVCallExpressionOp call) {
-                return !call.getIsSystemCall() && !call.getIsBuiltinMethod()
-                           ? WalkResult::interrupt()
-                           : WalkResult::advance();
-              })
-              .wasInterrupted();
+  // A selection with a current operand cannot be sampled as a unit.
+  // Sample the container and ordinary index operands separately, then
+  // evaluate calls and current properties at the point of use (16.5.1).
+  if (!sampling)
+    return true;
+  auto needsEvaluation = [](Operation *op) {
+    if (isConstCast(op) || op->hasAttr("talos.current_sampled_value"))
+      return WalkResult::interrupt();
+    // A sampler starts before the first statement. Only the actual access
+    // may check a virtual interface for null (25.9). Sample the receiver
+    // and its member separately, as for a fixed array.
+    if (auto type = op->getAttrOfType<TypeAttr>("semantic_type");
+        type && isa<semantic::VirtualInterfaceType>(type.getValue()))
+      return WalkResult::interrupt();
+    if (auto call = dyn_cast<semantic::SVCallExpressionOp>(op))
+      if ((!call.getIsSystemCall() && !call.getIsBuiltinMethod()) ||
+          llvm::is_contained(
+              {"triggered", "matched", "$time", "$stime", "$realtime"},
+              call.getCalleeName()))
+        return WalkResult::interrupt();
+    return WalkResult::advance();
+  };
+  return !expression->walk(needsEvaluation).wasInterrupted();
 }
 
 bool readsDynamicContainerValue(Operation *expression) {

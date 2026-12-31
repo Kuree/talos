@@ -7406,6 +7406,7 @@ talos_rt_status runScheduler(talos_rt_context *context,
   struct ReadyStorage {
     std::vector<CachedNativeReady> ready;
     std::vector<uint64_t> tokens;
+    std::vector<uint64_t> slowCandidates;
   };
   static thread_local ReadyStorage spare;
   struct PublicationBatchScope {
@@ -7413,10 +7414,12 @@ talos_rt_status runScheduler(talos_rt_context *context,
     NativeReadyPublicationBatch *previous;
     NativeReadyPublicationBatch batch;
     std::vector<CachedNativeReady> ready;
+    std::vector<uint64_t> slowCandidates;
     explicit PublicationBatchScope(talos_rt_context *context)
         : context(context) {
       ready.swap(spare.ready);
       batch.tokens.swap(spare.tokens);
+      slowCandidates.swap(spare.slowCandidates);
       ContextMutexLock lock(context);
       previous = context->nativeReadyPublicationBatch;
       if (previous)
@@ -7428,8 +7431,10 @@ talos_rt_status runScheduler(talos_rt_context *context,
       context->nativeReadyPublicationBatch = previous;
       ready.clear();
       batch.tokens.clear();
+      slowCandidates.clear();
       ready.swap(spare.ready);
       batch.tokens.swap(spare.tokens);
+      slowCandidates.swap(spare.slowCandidates);
     }
   } publicationScope(context);
   auto &publications = publicationScope.batch;
@@ -7439,7 +7444,7 @@ talos_rt_status runScheduler(talos_rt_context *context,
   size_t firstReady = 0;
   bool cachedNativeReadyIsHeap = false;
   bool activeWaitsForStartup = false;
-  std::vector<uint64_t> cachedNativeSlowCandidates;
+  auto &cachedNativeSlowCandidates = publicationScope.slowCandidates;
   CachedNativeReadyLater cachedNativeReadyLater;
   auto pushCachedNativeReady = [&](const CachedNativeReady &ready) {
     ContextMutexLock lock(context);

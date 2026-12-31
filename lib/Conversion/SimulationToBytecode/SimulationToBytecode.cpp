@@ -105,7 +105,27 @@ collectSampledAccesses(sim::SimDesignOp design) {
   };
   sim::forEachDesignOp(design, [&](sim::SimFuncOp function) {
     std::optional<analysis::HandleFacts> provenance;
-    function.walk([&](sim::SimSampledReadOp sampled) {
+    function.walk([&](Operation *sampled) {
+      Value source;
+      Type resultType;
+      if (auto read = dyn_cast<sim::SimSampledReadOp>(sampled)) {
+        source = read.getSource();
+        resultType = read.getResult().getType();
+      } else if (auto report = dyn_cast<sim::SimMonitorReadOp>(sampled)) {
+        // The initial comparison reads the Preponed image of the reported
+        // range. A conditional or interface access can report the whole
+        // signal even when the expression samples one bit (16.5.1, 21.2.3).
+        source = report.getSource();
+        if (report.getKind() != sim::MonitorReadKind::Sampled || !source ||
+            source.getType().isSignlessInteger(64))
+          return;
+        auto ref = dyn_cast<sim::RefType>(source.getType());
+        resultType =
+            ref ? ref.getElementType()
+                : cast<sim::NetType>(source.getType()).getElementType();
+      } else {
+        return;
+      }
       // Sampling is opt-in. Derive value provenance only for a body that
       // actually samples, and share the immutable driver-to-net index across
       // those bodies. Unsampled designs must not pay a design scan per actor.
@@ -114,8 +134,7 @@ collectSampledAccesses(sim::SimDesignOp design) {
           provenanceAnalysis.emplace(design);
         provenance.emplace(provenanceAnalysis->derive(function));
       }
-      auto found = provenance->find(sampled.getSource());
-      Type resultType = sampled.getResult().getType();
+      auto found = provenance->find(source);
       std::optional<unsigned> width = sim::getSampledValueWidth(resultType);
       if (uint32_t mask = managedKindMask(resultType)) {
         if (!staticManagedStorages) {
@@ -131,17 +150,17 @@ collectSampledAccesses(sim::SimDesignOp design) {
         if (found == provenance->end() || !found->second.descriptor ||
             found->second.resource != schedule::ComputeResourceKind::Storage ||
             !staticManagedStorages->contains(*found->second.descriptor)) {
-          sampled.emitOpError(mask == TALOS_RT_MANAGED_ROOT_KIND_STRING
-                                  ? "sampled strings require static storage"
-                                  : "sampled managed values require static "
-                                    "storage");
+          sampled->emitOpError(mask == TALOS_RT_MANAGED_ROOT_KIND_STRING
+                                   ? "sampled strings require static storage"
+                                   : "sampled managed values require static "
+                                     "storage");
           invalidSampledRange = true;
           return;
         }
       }
       if (found == provenance->end() || !found->second.descriptor || !width) {
-        sampled.emitOpError("requires a proven canonical descriptor and a "
-                            "fixed-width sampled result");
+        sampled->emitOpError("requires a proven canonical descriptor and a "
+                             "fixed-width sampled result");
         invalidSampledRange = true;
         return;
       }
@@ -157,14 +176,14 @@ collectSampledAccesses(sim::SimDesignOp design) {
       uint64_t rangeWidth =
           found->second.dynamic ? found->second.rootWidth : found->second.width;
       if (rangeWidth == 0 || *width > rangeWidth) {
-        sampled.emitOpError("has no bounded canonical sampled range");
+        sampled->emitOpError("has no bounded canonical sampled range");
         invalidSampledRange = true;
         return;
       }
       auto resource = found->second.resource;
       if (resource != schedule::ComputeResourceKind::Storage &&
           resource != schedule::ComputeResourceKind::Net) {
-        sampled.emitOpError("references an unknown canonical state object");
+        sampled->emitOpError("references an unknown canonical state object");
         invalidSampledRange = true;
         return;
       }
