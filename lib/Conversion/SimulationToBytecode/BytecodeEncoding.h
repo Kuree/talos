@@ -99,6 +99,8 @@ constexpr uint32_t kIntrinsicProcessRandomSet =
 constexpr uint32_t kIntrinsicNBA = TALOS_RT_INTRINSIC_V1_NBA;
 constexpr uint32_t kIntrinsicStaticNBA = TALOS_RT_INTRINSIC_V1_STATIC_NBA;
 constexpr uint32_t kIntrinsicClockingNBA = TALOS_RT_INTRINSIC_V1_CLOCKING_NBA;
+constexpr uint32_t kIntrinsicRealAggregateNBA =
+    TALOS_RT_INTRINSIC_V1_REAL_AGGREGATE_NBA;
 constexpr uint32_t kIntrinsicInertialDriver =
     TALOS_RT_INTRINSIC_V1_INERTIAL_DRIVER;
 constexpr uint32_t kIntrinsicInertialDriverStrengthPair =
@@ -213,6 +215,8 @@ constexpr uint32_t kIntrinsicManagedReleaseOverride =
 constexpr uint32_t kIntrinsicManagedNBA = TALOS_RT_INTRINSIC_V1_MANAGED_NBA;
 constexpr uint32_t kIntrinsicManagedNBAMasked =
     TALOS_RT_INTRINSIC_V1_MANAGED_NBA_MASKED;
+constexpr uint32_t kIntrinsicManagedRealAggregateNBA =
+    TALOS_RT_INTRINSIC_V1_MANAGED_REAL_AGGREGATE_NBA;
 constexpr uint32_t kIntrinsicWeakCreate = TALOS_RT_INTRINSIC_V1_WEAK_CREATE;
 constexpr uint32_t kIntrinsicWeakGet = TALOS_RT_INTRINSIC_V1_WEAK_GET;
 constexpr uint32_t kIntrinsicWeakClear = TALOS_RT_INTRINSIC_V1_WEAK_CLEAR;
@@ -436,7 +440,6 @@ constexpr uint32_t kIntrinsicAggregateCreateStrings =
     TALOS_RT_INTRINSIC_V1_AGGREGATE_CREATE_STRINGS;
 constexpr uint32_t kIntrinsicAssocCreate = TALOS_RT_INTRINSIC_V1_ASSOC_CREATE;
 constexpr uint32_t kIntrinsicAssocRead = TALOS_RT_INTRINSIC_V1_ASSOC_READ;
-constexpr uint32_t kIntrinsicAssocWrite = TALOS_RT_INTRINSIC_V1_ASSOC_WRITE;
 constexpr uint32_t kIntrinsicAssocExists = TALOS_RT_INTRINSIC_V1_ASSOC_EXISTS;
 constexpr uint32_t kIntrinsicAssocDelete = TALOS_RT_INTRINSIC_V1_ASSOC_DELETE;
 constexpr uint32_t kIntrinsicAssocDefault = TALOS_RT_INTRINSIC_V1_ASSOC_DEFAULT;

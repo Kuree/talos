@@ -2,6 +2,7 @@
 
 #include "DesignBytecodeImage.h"
 #include "DesignBytecodeLogic.h"
+#include "DesignBytecodeRealSpans.h"
 #include "RuntimeInternal.h"
 #include "talos/Runtime/StableHash.h"
 
@@ -483,7 +484,6 @@ bool validIntrinsic(const Image &image, const Function &function,
       signature.id != TALOS_RT_INTRINSIC_V1_CONTAINER_EXPORT_BITSTREAM &&
       signature.id != TALOS_RT_INTRINSIC_V1_CONTAINER_WRITE &&
       signature.id != TALOS_RT_INTRINSIC_V1_ASSOC_READ &&
-      signature.id != TALOS_RT_INTRINSIC_V1_ASSOC_WRITE &&
       signature.id != TALOS_RT_INTRINSIC_V1_CLOCK_OCCURRENCE_CONSUME &&
       signature.id != TALOS_RT_INTRINSIC_V1_VPI_USER_SYSTEM_TASK &&
       signature.id != TALOS_RT_INTRINSIC_V1_CLOCKING_OUTPUT_TRACK &&
@@ -637,6 +637,16 @@ bool validIntrinsic(const Image &image, const Function &function,
            (numeric(input(0)) || floating(input(0)) || string(input(0)) ||
             managed(input(0)) || event(input(0))) &&
            handle(input(1)) && bits(input(2), 64);
+  case TALOS_RT_INTRINSIC_V1_REAL_AGGREGATE_NBA: {
+    if (signature.flags != 0 || site.outputCount != 0 || site.inputCount < 7 ||
+        (site.inputCount - 4) % 3 != 0 || !numeric(input(0)) ||
+        !handle(input(1)) || !bits(input(2), 64) || !bits(input(3), 64))
+      return false;
+    for (uint32_t i = 4; i < site.inputCount; ++i)
+      if (!twoStateBits(input(i), 64))
+        return false;
+    return true;
+  }
   case TALOS_RT_INTRINSIC_V1_CONTINUOUS_UPDATE: {
     // Target/value/flag triples precede any comparison-only samples.
     if (signature.flags || site.outputCount || site.inputCount < 6 ||
@@ -1102,9 +1112,13 @@ bool validIntrinsic(const Image &image, const Function &function,
            site.outputCount == 1 && managedRef(input(0)) &&
            twoStateBits(input(1), 64) && managedValue(output(0));
   case TALOS_RT_INTRINSIC_V1_MANAGED_STORE:
-    return signature.flags == 0 && site.inputCount == 3 &&
-           site.outputCount == 0 && managedRef(input(0)) &&
-           managedValue(input(1)) && twoStateBits(input(2), 64);
+    if (signature.flags || site.inputCount < 3 || site.inputCount % 3 ||
+        site.outputCount || !managedRef(input(0)) || !managedValue(input(1)))
+      return false;
+    for (uint32_t i = 2; i < site.inputCount; ++i)
+      if (!twoStateBits(input(i), 64))
+        return false;
+    return true;
   case TALOS_RT_INTRINSIC_V1_MANAGED_OVERRIDE:
     return signature.flags == 0 && site.inputCount == 5 &&
            site.outputCount == 0 && managedRef(input(0)) &&
@@ -1128,6 +1142,18 @@ bool validIntrinsic(const Image &image, const Function &function,
            (managedRef(input(0)) || managed(input(0))) && numeric(input(1)) &&
            twoStateBits(input(2), 64) && numeric(input(3)) &&
            input(3)->width == input(1)->width && twoStateBits(input(4), 64);
+  case TALOS_RT_INTRINSIC_V1_MANAGED_REAL_AGGREGATE_NBA: {
+    if (signature.flags != 0 || site.outputCount != 0 || site.inputCount < 7 ||
+        (site.inputCount - 4) % 3 != 0 ||
+        (!managedRef(input(0)) && !managed(input(0))) ||
+        !managedValue(input(1)) || !twoStateBits(input(2), 64) ||
+        !twoStateBits(input(3), 64))
+      return false;
+    for (uint32_t i = 4; i < site.inputCount; ++i)
+      if (!twoStateBits(input(i), 64))
+        return false;
+    return true;
+  }
   case TALOS_RT_INTRINSIC_V1_ARGUMENT_REF_FROM_REF:
     return signature.flags == 0 && site.inputCount == 1 &&
            site.outputCount == 1 && handle(input(0)) && argumentRef(output(0));
@@ -1189,10 +1215,15 @@ bool validIntrinsic(const Image &image, const Function &function,
            site.outputCount == 1 && managed(input(0)) &&
            twoStateBits(input(1), 64) &&
            (managedValue(output(0)) || argumentRef(output(0)));
-  case TALOS_RT_INTRINSIC_V1_CONTAINER_WRITE:
-    return signature.flags <= 1 && site.inputCount == 3 &&
+  case TALOS_RT_INTRINSIC_V1_CONTAINER_WRITE: {
+    bool assoc = (signature.flags & 2u) != 0;
+    return signature.flags <= 3u &&
+           (site.inputCount == 3 ||
+            (site.inputCount == 4 && twoStateBits(input(3), 1))) &&
            site.outputCount == 0 && managed(input(0)) &&
-           twoStateBits(input(1), 64) && managedValue(input(2));
+           (assoc ? assocKey(input(1)) : twoStateBits(input(1), 64)) &&
+           managedValue(input(2));
+  }
   case TALOS_RT_INTRINSIC_V1_CONTAINER_CREATE:
     if (signature.flags != 0 ||
         (site.inputCount != 10 && site.inputCount != 11) ||
@@ -1208,8 +1239,7 @@ bool validIntrinsic(const Image &image, const Function &function,
   case TALOS_RT_INTRINSIC_V1_CONTAINER_CLONE:
     return signature.flags == 0 &&
            (site.inputCount == 1 ||
-            (site.inputCount == 2 && managed(input(1))) ||
-            (site.inputCount == 3 && managed(input(1)) && bytes(input(2)))) &&
+            (site.inputCount == 2 && managed(input(1)))) &&
            site.outputCount == 1 && managed(input(0)) && managed(output(0));
   case TALOS_RT_INTRINSIC_V1_CONTAINER_IMPORT_FIXED:
     if (signature.flags != 0 || site.inputCount != 7 || site.outputCount != 0 ||
@@ -1668,10 +1698,6 @@ bool validIntrinsic(const Image &image, const Function &function,
            (site.outputCount == 1 ||
             (site.outputCount == 2 && twoStateBits(output(1), 1))) &&
            managed(input(0)) && assocKey(input(1)) && managedValue(output(0));
-  case TALOS_RT_INTRINSIC_V1_ASSOC_WRITE:
-    return signature.flags <= 1 && site.inputCount == 3 &&
-           site.outputCount == 0 && managed(input(0)) && assocKey(input(1)) &&
-           managedValue(input(2));
   case TALOS_RT_INTRINSIC_V1_ASSOC_EXISTS:
     return signature.flags == 0 && site.inputCount == 2 &&
            site.outputCount == 1 && managed(input(0)) && assocKey(input(1)) &&
@@ -3095,11 +3121,12 @@ bool validateFunctionCode(const Image &image, uint32_t functionIndex,
                  TALOS_RT_DBREG_MANAGED &&
              layoutAt(image, function, instruction.source1).kind !=
                  TALOS_RT_DBREG_STRING))) ||
-          instruction.source2 || instruction.auxiliary ||
-          instruction.immediate >
-              ((instruction.flags & TALOS_RT_DB_STORE_STATE_VPI_GATE_SITE)
-                   ? UINT32_MAX
-                   : 0) ||
+          instruction.source2 ||
+          (!instruction.auxiliary &&
+           instruction.immediate >
+               ((instruction.flags & TALOS_RT_DB_STORE_STATE_VPI_GATE_SITE)
+                    ? UINT32_MAX
+                    : 0)) ||
           !reg(instruction.source0) ||
           (!numeric(instruction.source1) && !floating(instruction.source1) &&
            (!reg(instruction.source1) ||
@@ -3117,6 +3144,16 @@ bool validateFunctionCode(const Image &image, uint32_t functionIndex,
               TALOS_RT_DBREG_HANDLE)
         return reject(__LINE__, "invalid instruction encoding or operands",
                       functionIndex, pc, instruction.opcode);
+      if (instruction.auxiliary) {
+        std::vector<talos_rt_real_span_v1> spans;
+        if ((instruction.flags & ~TALOS_RT_DB_STORE_STATE_CONTINUOUS) ||
+            !numeric(instruction.source1) ||
+            !decodeStoreRealSpans(
+                image, instruction,
+                layoutAt(image, function, instruction.source1).width, spans))
+          return reject(__LINE__, "invalid real field layout", functionIndex,
+                        pc, instruction.opcode);
+      }
       break;
     case TALOS_RT_DB_OVERRIDE_STATE:
       if ((instruction.flags & ~TALOS_RT_DB_OVERRIDE_FLAG_MASK) != 0 ||

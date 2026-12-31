@@ -41,4 +41,4 @@ endmodule
 // CHECK-NEXT: run 5
 // CHECK-NEXT: run 6
 // CHECK-NEXT: run 7
-// CHECK: end 10 6 5
+// CHECK-NEXT: end 10 6 5

@@ -66,6 +66,19 @@ talos_rt_status ensureAssocOrdered(talos_rt_gc_lane_v1 *lane,
 talos_rt_status ensureAssocOrderedWithoutSafepoint(talos_rt_gc_lane_v1 *lane,
                                                    talos_rt_object_v1 *array);
 
+// A fixed aggregate path can end in a class field. Keep the NBA's
+// comparison layout until the path resolves to that storage (9.4.2, 10.4.2).
+talos_rt_status storeReferencePath(talos_rt_gc_lane_v1 *lane,
+                                   talos_rt_object_v1 *path, const void *value,
+                                   const void *unknown,
+                                   const talos_rt_real_span_v1 *spans,
+                                   uint32_t count);
+talos_rt_status
+writeObjectSlice(talos_rt_object_v1 *object, uint64_t fieldOffset,
+                 uint64_t fieldSize, uint64_t bitOffset, uint64_t bitWidth,
+                 const void *value, const void *unknown, uint32_t fourState,
+                 const talos_rt_real_span_v1 *spans, uint32_t count);
+
 } // namespace talos::runtime_detail
 
 #endif // TALOS_RUNTIME_LIB_CONTAINERSTORAGEINTERNAL_H

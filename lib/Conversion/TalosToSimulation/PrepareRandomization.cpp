@@ -31,21 +31,49 @@ using namespace mlir;
 
 namespace talos::simlowering {
 
-// Each interface instance elaborates its own class declarations. A call
-// through a virtual interface selects the instance at run time (25.9).
-// Select between the method results so each receiver keeps the class type
-// of its own storage, including inside the constraint function checker.
+// Each instance elaborates its own classes. Keep each concrete receiver
+// inside its branch and select between the results (25.9).
 LogicalResult DesignPreparation::bindInterfaceObjectCalls(
     SmallVectorImpl<semantic::SVCallExpressionOp> &calls) {
   bool changed = false;
   SmallVector<semantic::SVInstanceBodySymbolOp> instances;
-  for (auto call : calls) {
-    if (!call.getHasThisClass() || call.getIsSystemCall() ||
-        !isa_and_nonnull<semantic::SVMemberAccessExpressionOp>(
-            getFirstChild(call)) ||
-        !call->getParentOfType<semantic::SVExpressionConstraintOp>())
+  SmallVector<Operation *> accesses;
+  auto property = [&](Operation *op) {
+    auto ref = op->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+    return ref && isa_and_nonnull<semantic::SVClassPropertySymbolOp>(
+                      semanticSymbols.lookup(ref.getLeafReference()));
+  };
+  semanticRoot->walk([&](Operation *op) {
+    if (auto body = dyn_cast<semantic::SVInstanceBodySymbolOp>(op)) {
+      if (body->hasAttr("virtual_interface_identity") &&
+          !isCompileTimeOnlyInstanceMember(body))
+        instances.push_back(body);
+      return;
+    }
+    if (auto call = dyn_cast<semantic::SVCallExpressionOp>(op)) {
+      if (!call.getHasThisClass() || call.getIsSystemCall())
+        return;
+      Type result = call.getSemanticType();
+      if (call->getParentOfType<semantic::SVExpressionConstraintOp>() ||
+          (result && (isPackedIntegralSemanticType(result) ||
+                      isRealSemanticType(result))))
+        accesses.push_back(op);
+    } else if (isa<semantic::SVMemberAccessExpressionOp>(op) &&
+               op->getParentOfType<semantic::SVConstraintListOp>() &&
+               property(op) && !property(op->getParentOp()))
+      accesses.push_back(op);
+  });
+  for (Operation *access : accesses) {
+    auto call = dyn_cast<semantic::SVCallExpressionOp>(access);
+    Operation *member = call ? getFirstChild(access) : access;
+    SmallVector<Operation *> steps;
+    while (isa_and_nonnull<semantic::SVMemberAccessExpressionOp>(member) &&
+           property(member)) {
+      steps.push_back(member);
+      member = getFirstChild(member);
+    }
+    if (!isa_and_nonnull<semantic::SVMemberAccessExpressionOp>(member))
       continue;
-    Operation *member = getFirstChild(call);
     Operation *base = getFirstChild(member);
     auto type =
         base ? base->getAttrOfType<TypeAttr>("semantic_type") : TypeAttr{};
@@ -53,6 +81,12 @@ LogicalResult DesignPreparation::bindInterfaceObjectCalls(
         type ? dyn_cast<semantic::VirtualInterfaceType>(type.getValue())
              : semantic::VirtualInterfaceType{};
     if (!interface)
+      continue;
+    // A procedural dispatch can repeat the test of a plain interface
+    // variable. An expression with effects must be evaluated only once.
+    if (call && !call->getParentOfType<semantic::SVConstraintListOp>() &&
+        !isa<semantic::SVNamedValueExpressionOp,
+             semantic::SVHierarchicalValueExpressionOp>(base))
       continue;
     auto declared = member->getAttrOfType<TypeAttr>("semantic_type");
     auto handle = declared
@@ -68,15 +102,10 @@ LogicalResult DesignPreparation::bindInterfaceObjectCalls(
     struct Target {
       Operation *instance;
       Operation *storage;
-      Operation *method;
+      SmallVector<Operation *> fields;
+      Operation *method = nullptr;
     };
     SmallVector<Target> targets;
-    if (!changed)
-      semanticRoot->walk([&](semantic::SVInstanceBodySymbolOp body) {
-        if (body->hasAttr("virtual_interface_identity") &&
-            !isCompileTimeOnlyInstanceMember(body))
-          instances.push_back(body);
-      });
     for (auto body : instances) {
       if (body->getAttr("virtual_interface_identity") !=
           interface.getInterfaceName())
@@ -94,37 +123,97 @@ LogicalResult DesignPreparation::bindInterfaceObjectCalls(
                           : semantic::SVClassTypeOp{};
         if (!cls)
           continue;
-        // The nearest declaration wins (8.13, 8.14). Virtual overrides
-        // are resolved by the ordinary constraint helper dispatch (8.20).
-        SmallVector<semantic::SVClassTypeOp> hierarchy;
-        if (failed(collectClassHierarchy(cls, hierarchy,
-                                         "virtual interface class method")))
-          return failure();
-        semantic::SVSubroutineSymbolOp method;
-        for (auto type : llvm::reverse(hierarchy)) {
-          for (Operation *child : getChildren(type))
-            if (auto candidate = getClassMethod(child);
-                candidate && candidate.getName() == call.getCalleeName()) {
-              method = candidate;
-              break;
-            }
-          if (method)
-            break;
+        Target target{body->getParentOp(), field, {}};
+        // Follow the same declaration in the concrete hierarchy. A
+        // derived declaration may hide a field of a base class.
+        for (Operation *step : llvm::reverse(steps)) {
+          SmallVector<semantic::SVClassTypeOp> hierarchy;
+          if (!cls || failed(collectClassHierarchy(
+                          cls, hierarchy, "virtual interface class field")))
+            return failure();
+          auto symbol = step->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+          Operation *decl = semanticSymbols.lookup(symbol.getLeafReference());
+          auto proto = cast<semantic::SVClassTypeOp>(decl->getParentOp());
+          auto receiver =
+              getFirstChild(step)->getAttrOfType<TypeAttr>("semantic_type");
+          auto handle = cast<semantic::ClassHandleType>(receiver.getValue());
+          auto prototype =
+              semanticClasses.lookup(handle.getClassName().getLeafReference());
+          SmallVector<semantic::SVClassTypeOp> parents;
+          if (!prototype ||
+              failed(collectClassHierarchy(prototype, parents,
+                                           "virtual interface class field")))
+            return failure();
+          auto owner = llvm::find(parents, proto);
+          if (owner == parents.end() || hierarchy.size() != parents.size())
+            return emitError(getSemanticLocation(step))
+                   << "class hierarchy in interface instance does not match "
+                      "virtual interface";
+          auto fields = [](Operation *type) {
+            SmallVector<Operation *> result;
+            for (auto *child : getChildren(type))
+              if (isa<semantic::SVClassPropertySymbolOp>(child))
+                result.push_back(child);
+            return result;
+          };
+          auto original = fields(proto);
+          auto concrete = fields(hierarchy[owner - parents.begin()]);
+          auto ordinal = llvm::find(original, decl) - original.begin();
+          if (size_t(ordinal) >= concrete.size() ||
+              concrete[ordinal]->getAttr("name") != decl->getAttr("name"))
+            return emitError(getSemanticLocation(step))
+                   << "class property in interface instance does not match "
+                      "virtual interface";
+          Operation *resolved = concrete[ordinal];
+          target.fields.push_back(resolved);
+          auto next = dyn_cast<semantic::ClassHandleType>(
+              resolved->getAttrOfType<TypeAttr>("semantic_type").getValue());
+          cls = next ? semanticClasses.lookup(
+                           next.getClassName().getLeafReference())
+                     : semantic::SVClassTypeOp{};
         }
-        if (!method)
-          return emitError(getSemanticLocation(call))
-                 << "virtual interface class has no method "
-                 << call.getCalleeName();
-        targets.push_back({body->getParentOp(), field, method});
+        if (call) {
+          SmallVector<semantic::SVClassTypeOp> hierarchy;
+          if (!cls || failed(collectClassHierarchy(
+                          cls, hierarchy, "virtual interface class method")))
+            return failure();
+          for (auto type : llvm::reverse(hierarchy)) {
+            for (Operation *child : getChildren(type))
+              if (auto candidate = getClassMethod(child);
+                  candidate && candidate.getName() == call.getCalleeName()) {
+                target.method = candidate;
+                break;
+              }
+            if (target.method)
+              break;
+          }
+          if (!target.method)
+            return emitError(getSemanticLocation(call))
+                   << "virtual interface class has no method "
+                   << call.getCalleeName();
+        }
+        targets.push_back(std::move(target));
       }
     }
     if (targets.empty())
-      return emitError(getSemanticLocation(call))
-             << "virtual interface class method has no matching instance";
+      return emitError(getSemanticLocation(access))
+             << "no interface instance matches this virtual interface class "
+                "access";
+    // Interface instances have distinct class types (25.9). Compare a
+    // handle with null in its own instance and select between the bits.
+    Operation *replace = access;
+    if (auto comparison =
+            dyn_cast<semantic::SVBinaryExpressionOp>(access->getParentOp())) {
+      auto operands = getChildren(comparison);
+      if (operands.size() == 2 &&
+          isa<semantic::SVNullLiteralOp>(
+              operands.front() == access ? operands.back() : operands.front()))
+        replace = comparison;
+    }
     auto make = [&](StringRef kind, TypeAttr result, ArrayRef<Operation *> args,
                     Operation *symbol = nullptr) {
-      OperationState state(call.getLoc(), kind);
-      state.addAttribute("node_id", call->getAttr("node_id"));
+      OperationState state(getSemanticLocation(access), kind);
+      state.addAttribute("node_id", access->getAttr("node_id"));
       state.addAttribute("semantic_type", result);
       state.addAttribute("is_signed", builder.getBoolAttr(isSignedSemanticType(
                                           result.getValue())));
@@ -172,20 +261,41 @@ LogicalResult DesignPreparation::bindInterfaceObjectCalls(
         auto *null = make(
             semantic::SVNullLiteralOp::getOperationName(),
             TypeAttr::get(semantic::NullType::get(builder.getContext())), {});
+        sim::mark<sim::metadata::RandomEvaluationError>(null);
         receiver = select(test, receiver, null);
       }
-      Operation *invoke = call->clone();
-      invoke->setAttr(
-          "referenced_symbol",
-          FlatSymbolRefAttr::get(SymbolTable::getSymbolName(target.method)));
-      invoke->setAttr("referenced_path",
-                      builder.getStringAttr(getHierarchyName(target.method)));
-      getFirstChild(invoke)->erase();
-      invoke->getRegion(0).front().push_front(receiver);
-      result = result ? select(test, invoke, result) : invoke;
+      for (auto *field : target.fields) {
+        receiver = make(
+            semantic::SVMemberAccessExpressionOp::getOperationName(),
+            field->getAttrOfType<TypeAttr>("semantic_type"), {receiver}, field);
+        receiver->setAttr("member_name", field->getAttr("name"));
+      }
+      if (call) {
+        Operation *invoke = call->clone();
+        invoke->setAttr(
+            "referenced_symbol",
+            FlatSymbolRefAttr::get(SymbolTable::getSymbolName(target.method)));
+        invoke->setAttr("referenced_path",
+                        builder.getStringAttr(getHierarchyName(target.method)));
+        getFirstChild(invoke)->erase();
+        invoke->getRegion(0).front().push_front(receiver);
+        receiver = invoke;
+      }
+      if (replace != access) {
+        Operation *compare = replace->clone();
+        auto operands = getChildren(compare);
+        Operation *original = isa<semantic::SVNullLiteralOp>(operands.front())
+                                  ? operands.back()
+                                  : operands.front();
+        original->getBlock()->getOperations().insert(original->getIterator(),
+                                                     receiver);
+        original->erase();
+        receiver = compare;
+      }
+      result = result ? select(test, receiver, result) : receiver;
     }
-    call->getBlock()->getOperations().insert(call->getIterator(), result);
-    call->erase();
+    replace->getBlock()->getOperations().insert(replace->getIterator(), result);
+    replace->erase();
     changed = true;
   }
   if (changed) {

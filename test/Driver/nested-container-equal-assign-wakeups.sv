@@ -3,11 +3,11 @@
 // RUN: %talos -O3 --execution-tier=bytecode %s -o %t.bc && %t.bc | FileCheck %s
 // RUN: %talos -O3 --debug-check-wakeups %s -o %t.wk && %t.wk | FileCheck %s
 
-// IEEE 1800-2023 7.6, 7.10.3, 9.4.2, 9.4.2.2, 13.5.2:
+// IEEE 1800-2023 6.12, 7.6, 7.10.3, 9.4.2, 9.4.2.2, 11.4.5, 13.5.2:
 // Whole-container assignments of nested containers that preserve every size,
-// key, default and element value do not wake @* when no inner element has a
-// live reference, while still outdating live inner references and treating
-// real NaN leaves as unequal.
+// key, default and element value do not wake @* even with live inner
+// references while still outdating them; direct real element/member NaN writes
+// wake @* while whole-struct NaN assignments compare by bytes.
 
 module top;
   typedef int IntQ[$];
@@ -20,6 +20,7 @@ module top;
   typedef int IntMap[int];
   typedef struct { real r; } RealBox;
   typedef struct { RealBox q[$]; } RealRow;
+  typedef real RealQ[$];
 
   IntQ q2[$];
   Row qr[$];
@@ -27,7 +28,9 @@ module top;
   IntMap maps[];
   IntQ qref[$];
   RealRow qnan[$];
+  RealQ rqnan[$];
   int nanHits = 0;
+  int realNanHits = 0;
 
   task automatic insertval(ref int x);
     x = 7;
@@ -44,6 +47,10 @@ module top;
   always @* begin
     if (qnan.size())
       nanHits++;
+  end
+  always @* begin
+    if (rqnan.size())
+      realNanHits++;
   end
 
   initial begin
@@ -69,14 +76,18 @@ module top;
     #1 qref = '{'{4, 7}};
     #2;
 
-    // Nested real NaN leaf still wakes @* on each equal-bits NaN assignment.
+    // Whole-struct NaN assignment compares by bytes, while direct real member
+    // and nested real-element NaN writes wake @*.
     begin
       bit [63:0] nanBits = 64'h7ff8_0000_0000_0001;
       RealRow nr;
       nr.q = '{'{$bitstoreal(nanBits)}};
       #1 qnan = '{nr};
       #1 qnan = '{nr};
-      #1 $display("nan %0d", nanHits);
+      #1 qnan[0].q[0].r = $bitstoreal(nanBits);
+      #1 rqnan = '{'{$bitstoreal(nanBits)}};
+      #1 rqnan = '{'{$bitstoreal(nanBits)}};
+      #1 $display("nan %0d %0d", nanHits, realNanHits);
     end
   end
 endmodule
@@ -88,4 +99,4 @@ endmodule
 // CHECK-NEXT: map 7 0
 // CHECK-NEXT: map 9 1
 // CHECK-NEXT: ref 99 4
-// CHECK-NEXT: nan 2
+// CHECK-NEXT: nan 2 2

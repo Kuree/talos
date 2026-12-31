@@ -345,6 +345,61 @@ FailureOr<Value> UnitLowering::lowerBinary(semantic::SVBinaryExpressionOp op) {
     return convert(result, *resultType, false, location);
   }
 
+  // Comparing an interface-local class handle reached through a virtual
+  // interface (e.g. `w.obj == null` or `w.obj == w.obj2`) compares the
+  // resolved object identities without escaping the per-instance class type
+  // (IEEE 1800-2023 8.4, 25.9).
+  if (kind == Binary::Equality || kind == Binary::Inequality ||
+      kind == Binary::CaseEquality || kind == Binary::CaseInequality) {
+    auto isClassHandleOperand = [&](Operation *operand) {
+      FailureOr<Type> type = queryNormalizedSemanticType(operand);
+      return succeeded(type) && isa<sim::ClassHandleType>(*type);
+    };
+    auto path = [&](Operation *operand) -> std::optional<InterfaceObject> {
+      return isClassHandleOperand(operand)
+                 ? matchVirtualInterfaceObject(operand)
+                 : std::nullopt;
+    };
+    auto left = path(children[0]), right = path(children[1]);
+    if (left || right) {
+      auto lowerObjectID = [&](Operation *operand,
+                               const std::optional<InterfaceObject> &object)
+          -> FailureOr<Value> {
+        if (isa<semantic::SVNullLiteralOp>(operand))
+          return Value(arith::ConstantIntOp::create(builder, location, 0, 64));
+        auto identity = [&](Value handle) -> FailureOr<Value> {
+          if (getReferenceElementType(handle)) {
+            auto value = loadReference(handle, location);
+            if (failed(value))
+              return failure();
+            handle = *value;
+          }
+          if (!isa<sim::ClassHandleType>(handle.getType()))
+            return failure();
+          return Value(sim::SimClassIdOp::create(builder, location, handle));
+        };
+        if (object)
+          return projectInterfaceObject(*object, builder.getI64Type(), false,
+                                        identity);
+        auto value = lowerExpression(operand);
+        return succeeded(value) ? identity(*value)
+                                : FailureOr<Value>(failure());
+      };
+      FailureOr<Value> lhsID = lowerObjectID(children[0], left);
+      if (failed(lhsID))
+        return failure();
+      FailureOr<Value> rhsID = lowerObjectID(children[1], right);
+      if (failed(rhsID))
+        return failure();
+      bool equalOp = kind == Binary::Equality || kind == Binary::CaseEquality;
+      Value cmp = arith::CmpIOp::create(
+          builder, location,
+          equalOp ? arith::CmpIPredicate::eq : arith::CmpIPredicate::ne, *lhsID,
+          *rhsID);
+      return convert(cmp, *resultType, false, location);
+    }
+  }
+
   // IEEE 1800-2017 11.4.7: `a <-> b` is `(a -> b) && (b -> a)`, and each of
   // its two operands is evaluated exactly once, so neither side is skipped.
   if (kind == Binary::LogicalEquivalence) {
@@ -2371,6 +2426,11 @@ UnitLowering::lowerConditionalExpression(semantic::SVConditionalExpressionOp op,
 
   auto lowerArm = [&](Operation *expression) -> FailureOr<Value> {
     if (isa<semantic::SVNullLiteralOp>(expression)) {
+      // The missing arm of an interface dispatch is fatal when executed
+      // (25.9). Constraints check the same arm under their own guards.
+      if (sim::has<sim::metadata::RandomEvaluationError>(expression) &&
+          !expression->getParentOfType<semantic::SVConstraintListOp>())
+        return emitNullVirtualInterfaceAccess(resultType, location);
       Value value = createDefaultValue(builder, getSemanticLocation(expression),
                                        resultType);
       return value ? FailureOr<Value>(value) : FailureOr<Value>(failure());

@@ -367,20 +367,35 @@ void refreshStaticNBAAccumulatorsPending(talos_rt_context *context) {
 }
 
 namespace {
-/// What an NBA's value holds: packed bits, or one managed word that the queued
-/// record keeps as a precise root until its commit (IEEE 1800-2023 4.5, 8.29).
-enum class NBAPayload : uint8_t { Packed, Path, String, Object };
+/// What an NBA's value holds: packed bits, one managed word that the queued
+/// record keeps as a precise root until its commit (IEEE 1800-2023 4.5, 8.29),
+/// an IEEE 754 real/shortreal scalar, or an unpacked aggregate whose real
+/// subfields can contain NaNs (6.12, 9.4.2).
+enum class NBAPayload : uint8_t {
+  Packed,
+  Path,
+  String,
+  Object,
+  Real,
+  RealAggregate
+};
 } // namespace
 
+template <bool RealValue = false, bool RealAggregate = false>
 static talos_rt_status schedulerNBA(
     talos_rt_context *context, uint8_t *valuePlane, uint8_t *unknownPlane,
     uint64_t planeBitCount, uint64_t bitOffset, uint64_t bitWidth,
     uint64_t delay, const uint8_t *value, const uint8_t *unknown,
     NBAPayload payload, uint64_t staticSite = UINT64_MAX, bool driver = false,
-    uint64_t clockingOutput = UINT64_MAX, uint64_t sourceBitOffset = 0) {
+    uint64_t clockingOutput = UINT64_MAX, uint64_t sourceBitOffset = 0,
+    const talos_rt_real_span_v1 *realSpans = nullptr,
+    uint32_t realSpanCount = 0) {
   const bool stringValue = payload == NBAPayload::String;
   // A managed word never takes a packed fast path: those keep no root.
-  const bool managedWord = stringValue || payload == NBAPayload::Object;
+  const bool managedWord =
+      payload == NBAPayload::String || payload == NBAPayload::Object;
+  constexpr bool realValue = RealValue;
+  constexpr bool realAggregate = RealAggregate;
   if (context && context->saifReferenceModel)
     delay = 0;
   if (!context)
@@ -394,6 +409,16 @@ static talos_rt_status schedulerNBA(
       (managedWord &&
        (bitWidth != 64 || unknownPlane || sourceBitOffset != 0 || driver)))
     return fail(TALOS_RT_INVALID_ARGUMENT);
+  if constexpr (realValue) {
+    if ((bitWidth != 32 && bitWidth != 64) || unknownPlane ||
+        sourceBitOffset != 0 || driver)
+      return fail(TALOS_RT_INVALID_ARGUMENT);
+  }
+  if constexpr (realAggregate) {
+    if (realSpanCount == 0 || driver || sourceBitOffset != 0 ||
+        !validateRealSpans(realSpans, realSpanCount, bitWidth))
+      return fail(TALOS_RT_INVALID_ARGUMENT);
+  }
   if (bitOffset == UINT64_MAX)
     return TALOS_RT_OK;
   ContextTransaction transaction(context);
@@ -441,6 +466,8 @@ static talos_rt_status schedulerNBA(
     update.planeBitCount = planeBitCount;
     update.bitOffset = bitOffset;
     update.bitWidth = bitWidth;
+    if constexpr (realValue)
+      update.realWidth = static_cast<uint8_t>(bitWidth);
     update.clockingOutput = clockingOutput;
     if (payload == NBAPayload::Path)
       update.commitGuard = NBACommitGuard::ProceduralPath;
@@ -448,7 +475,12 @@ static talos_rt_status schedulerNBA(
     update.driver = driver;
     update.rootedString = queuedString;
     update.managedValue = payload == NBAPayload::Object;
-    update.rootedManaged = queuedObject;
+    if constexpr (realAggregate) {
+      update.realSpans = realSpans;
+      update.realSpanCount = realSpanCount;
+    } else if (update.managedValue) {
+      update.rootedManaged = queuedObject;
+    }
     ContextMutexLock lock(context);
     const NativeStaticState *staticState = nullptr;
     if (automatic) {
@@ -535,7 +567,8 @@ static talos_rt_status schedulerNBA(
     // publishes each update (10.6.2, 38.34); staging changes no state value.
     const auto *bridge = plan ? plan->nba_ordered_bridge : nullptr;
     if (bridge && bridge->queue && bridge->roots && !driver && !managedWord &&
-        staticSite != UINT64_MAX && boundedStatic && delay == 0 &&
+        !realValue && !realAggregate && staticSite != UINT64_MAX &&
+        boundedStatic && delay == 0 &&
         update.execRegion == TALOS_RT_REGION_NBA) {
       const auto *begin = context->nativeScheduleNBASites;
       const auto *end = begin + context->nativeScheduleNBASiteCount;
@@ -586,8 +619,8 @@ static talos_rt_status schedulerNBA(
       }
     }
     if (!driver && staticSite != UINT64_MAX && boundedStatic && !managedWord &&
-        delay == 0 && context->nativeSchedulePlan &&
-        !context->nativeScheduleDeoptimized &&
+        !realValue && !realAggregate && delay == 0 &&
+        context->nativeSchedulePlan && !context->nativeScheduleDeoptimized &&
         context->nativeScheduleNBASiteCount != 0) {
       uint32_t staticRoot = UINT32_MAX;
       if (staticSite < context->nativeScheduleNBASiteIndex.size()) {
@@ -727,8 +760,8 @@ static talos_rt_status schedulerNBA(
         return TALOS_RT_OK;
       }
     }
-    if (boundedStatic && !managedWord && delay == 0 &&
-        context->nativeSchedulePlan) {
+    if (boundedStatic && !managedWord && !realValue && !realAggregate &&
+        delay == 0 && context->nativeSchedulePlan) {
       auto markSlowRoot = [&](uint32_t root) -> talos_rt_status {
         if (root >= context->staticNBASlowRoots.size())
           return fail(TALOS_RT_INVALID_DESIGN);
@@ -770,7 +803,8 @@ static talos_rt_status schedulerNBA(
         update.inlineUnknown =
             loadPackedBytes(unknown, sourceBitOffset, bitWidth);
       if (!watched && !automatic && boundedStatic && !managedWord &&
-          delay == 0 && bitWidth <= 64 && offset >= 0 && staticState &&
+          !realValue && !realAggregate && delay == 0 && bitWidth <= 64 &&
+          offset >= 0 && staticState &&
           static_cast<uint64_t>(offset) <= staticState->bitWidth &&
           bitWidth <= staticState->bitWidth - static_cast<uint64_t>(offset) &&
           context->nativeSchedulePlan && !context->nativeScheduleDeoptimized &&
@@ -1453,16 +1487,19 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_nba_if_changed(
   return TALOS_RT_OK;
 }
 
-template <bool path = false, typename Captured>
+template <bool path = false, bool Wide = false, typename Captured>
 static std::optional<talos_rt_status>
-enqueueGenericScalar(talos_rt_context *context, uint8_t *valuePlane,
-                     uint8_t *unknownPlane, uint64_t planeBitCount,
-                     uint64_t bitOffset, uint64_t bitWidth, Captured captured) {
-  // All ordinary scalar updates use the same ordered queue when there
+enqueueImmediateNBA(talos_rt_context *context, uint8_t *valuePlane,
+                    uint8_t *unknownPlane, uint64_t planeBitCount,
+                    uint64_t bitOffset, uint64_t bitWidth, Captured captured,
+                    uint32_t realWidth = 0,
+                    const talos_rt_real_span_v1 *realSpans = nullptr,
+                    uint32_t realSpanCount = 0) {
+  // All ordinary immediate updates use the same ordered queue when there
   // are no generated captures to hand over (IEEE 1800-2023 4.6, 10.4.2).
   // The evaluator already holds the lock. For an ordinary process take
   // the same locks as schedulerNBA before looking up the static bounds.
-  if (!context || !valuePlane || !bitWidth || bitWidth > 64)
+  if (!context || !valuePlane || !bitWidth || (bitWidth > 64) != Wide)
     return std::nullopt;
   // Keep the capture inline on the locked evaluator path. Passing both
   // closures out of line spills the scalar and its destination on every
@@ -1508,7 +1545,12 @@ enqueueGenericScalar(talos_rt_context *context, uint8_t *valuePlane,
     update.planeBitCount = planeBitCount;
     update.bitOffset = bitOffset;
     update.bitWidth = bitWidth;
-    update.inlinePacked = true;
+    if (realWidth)
+      update.realWidth = realWidth;
+    if (realSpanCount) {
+      update.realSpans = realSpans;
+      update.realSpanCount = realSpanCount;
+    }
     if constexpr (path) {
       // Retain the validated root address without enabling packed replay.
       // A path assignment always goes through its ordered commit (4.9.4).
@@ -1516,12 +1558,18 @@ enqueueGenericScalar(talos_rt_context *context, uint8_t *valuePlane,
       update.inertialPathBit = state->bitOffset;
     } else {
       update.packedPlaneBit = state->bitOffset + uint64_t(offset);
-      if (plan && id < context->scalarNBAFanoutMasks.size() &&
+    }
+    if constexpr (Wide) {
+      update.value = std::move(value);
+      update.unknown = std::move(unknown);
+    } else {
+      update.inlinePacked = true;
+      if (!path && plan && id < context->scalarNBAFanoutMasks.size() &&
           state == &context->nativeScheduleStaticStateIndex[id])
         update.packedStaticState = id;
+      update.inlineValue = value;
+      update.inlineUnknown = unknown;
     }
-    update.inlineValue = value;
-    update.inlineUnknown = unknown;
     context->recordNBAEnqueue();
     return TALOS_RT_OK;
   };
@@ -1550,7 +1598,7 @@ talos_rt_v1_scheduler_nba(talos_rt_context *context, uint8_t *valuePlane,
                           uint64_t bitOffset, uint64_t bitWidth, uint64_t delay,
                           const uint8_t *value, const uint8_t *unknown) {
   if (!delay && value && (!unknownPlane || unknown))
-    if (auto status = enqueueGenericScalar(
+    if (auto status = enqueueImmediateNBA(
             context, valuePlane, unknownPlane, planeBitCount, bitOffset,
             bitWidth, [&] {
               return std::pair{
@@ -1573,7 +1621,7 @@ talos_rt_v1_scheduler_nba_scalar(talos_rt_context *context, uint8_t *valuePlane,
     return;
   }
   uint64_t mask = packedWidthMask(bitWidth);
-  if (auto status = enqueueGenericScalar(
+  if (auto status = enqueueImmediateNBA(
           context, valuePlane, unknownPlane, planeBitCount, bitOffset, bitWidth,
           [&] {
             return std::pair{value & mask, unknownPlane ? unknown & mask : 0};
@@ -3836,7 +3884,7 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_procedural_path_store(
   // Capture target and data even for an apparently redundant NBA (4.9.4).
   // No static site, accumulator, equality shortcut or merging is valid here.
   if (nonblocking && !nbaDelay)
-    if (auto status = enqueueGenericScalar<true>(
+    if (auto status = enqueueImmediateNBA<true>(
             context, valuePlane, unknown ? unknownPlane : nullptr,
             planeBitCount, bitOffset, bitWidth, [&] {
               return std::pair{loadPackedBytes(value, source, bitWidth),
@@ -5694,6 +5742,98 @@ talos_rt_v1_scheduler_object_nba(talos_rt_context *context, uint8_t *valuePlane,
                       64, delay, reinterpret_cast<const uint8_t *>(&word),
                       nullptr, NBAPayload::Object, UINT64_MAX, false,
                       clockingOutput);
+}
+
+extern "C" talos_rt_status
+talos_rt_v1_scheduler_real_nba(talos_rt_context *context, uint8_t *valuePlane,
+                               uint64_t planeBitCount, uint64_t bitOffset,
+                               uint32_t bitWidth, uint64_t delay, uint64_t bits,
+                               uint64_t clockingOutput) {
+  if (!delay && clockingOutput == UINT64_MAX &&
+      (bitWidth == 32 || bitWidth == 64)) {
+    uint64_t masked = bits & packedWidthMask(bitWidth);
+    uint32_t specialWidth = realBitsSpecial(masked, bitWidth) ? bitWidth : 0;
+    if (auto status = enqueueImmediateNBA(
+            context, valuePlane, nullptr, planeBitCount, bitOffset, bitWidth,
+            [&] { return std::pair{masked, uint64_t{0}}; }, specialWidth))
+      return *status;
+  }
+  bits = packedLittleEndian(bits);
+  return schedulerNBA<true, false>(
+      context, valuePlane, nullptr, planeBitCount, bitOffset, bitWidth, delay,
+      reinterpret_cast<const uint8_t *>(&bits), nullptr, NBAPayload::Real,
+      UINT64_MAX, false, clockingOutput);
+}
+
+extern "C" talos_rt_status talos_rt_v1_scheduler_real_aggregate_nba(
+    talos_rt_context *context, uint8_t *valuePlane, uint8_t *unknownPlane,
+    uint64_t planeBitCount, uint64_t bitOffset, uint64_t bitWidth,
+    uint64_t delay, const uint8_t *value, const uint8_t *unknown,
+    const talos_rt_real_span_v1 *realSpans, uint32_t realSpanCount,
+    uint64_t clockingOutput) {
+  if (!delay && clockingOutput == UINT64_MAX && value &&
+      (!unknownPlane || unknown) && realSpanCount != 0 && realSpans &&
+      bitWidth <= UINT64_MAX - 7) {
+    // Validate plain fields while checking the captured value. Without a
+    // NaN every change is already visible in the packed transition mask.
+    // Repetitions and unions keep their full layout through commit.
+    uint32_t i = 0;
+    for (; i < realSpanCount; ++i) {
+      const auto &span = realSpans[i];
+      uint64_t bit = span.bit_offset;
+      uint32_t width = span.bit_width;
+      if (span.flags || span.repeat_count != 1 ||
+          (width != 32 && width != 64) || bit > bitWidth ||
+          width > bitWidth - bit)
+        break;
+      uint64_t leafBits = 0;
+      if ((bit & 7) == 0) {
+        if (width == 64) {
+          std::memcpy(&leafBits, value + bit / 8, 8);
+        } else {
+          uint32_t v = 0;
+          std::memcpy(&v, value + bit / 8, 4);
+          leafBits = v;
+        }
+      } else {
+        leafBits = loadPackedBytes(value, bit, width);
+      }
+      if (realBitsSpecial(leafBits, width))
+        break;
+    }
+    uint32_t count = i == realSpanCount ? 0 : realSpanCount;
+    if (count && !validateRealSpans(realSpans, count, bitWidth))
+      return TALOS_RT_INVALID_ARGUMENT;
+    if (bitWidth <= 64) {
+      if (auto status = enqueueImmediateNBA(
+              context, valuePlane, unknownPlane, planeBitCount, bitOffset,
+              bitWidth,
+              [&] {
+                return std::pair{
+                    loadPackedBytes(value, 0, bitWidth),
+                    unknownPlane ? loadPackedBytes(unknown, 0, bitWidth) : 0};
+              },
+              0, realSpans, count))
+        return *status;
+    } else if (bitWidth % 8 == 0 && bitWidth / 8 <= SIZE_MAX) {
+      // Capture both complete planes before reserving a single FIFO entry.
+      if (auto status = enqueueImmediateNBA<false, true>(
+              context, valuePlane, unknownPlane, planeBitCount, bitOffset,
+              bitWidth,
+              [&] {
+                std::vector<uint8_t> v(value, value + bitWidth / 8), u;
+                if (unknownPlane)
+                  u.assign(unknown, unknown + bitWidth / 8);
+                return std::pair{std::move(v), std::move(u)};
+              },
+              0, realSpans, count))
+        return *status;
+    }
+  }
+  return schedulerNBA<false, true>(
+      context, valuePlane, unknownPlane, planeBitCount, bitOffset, bitWidth,
+      delay, value, unknown, NBAPayload::RealAggregate, UINT64_MAX, false,
+      clockingOutput, 0, realSpans, realSpanCount);
 }
 
 #if defined(__x86_64__) || defined(_M_X64)
@@ -7629,8 +7769,10 @@ talos_rt_status resolveClockingDriveConflictsUnlocked(talos_rt_context *context,
             lhs.stringValue != rhs.stringValue ||
             lhs.managedValue != rhs.managedValue)
           return TALOS_RT_INVALID_HANDLE;
-        lhs.rootedString = rhs.rootedString;
-        lhs.rootedManaged = rhs.rootedManaged;
+        if (lhs.stringValue)
+          lhs.rootedString = rhs.rootedString;
+        if (lhs.managedValue)
+          lhs.rootedManaged = rhs.rootedManaged;
         lhs.value = rhs.value;
         continue;
       }

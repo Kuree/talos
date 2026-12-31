@@ -211,36 +211,10 @@ public:
       return failure();
     Location loc = op.getLoc();
     Type pointer = LLVM::LLVMPointerType::get(rewriter.getContext());
-    Type i64 = rewriter.getI64Type();
     auto [context, lane] = managedContextAndLane(rewriter, loc);
     Value output = entryAlloca(rewriter, loc, pointer, 1, 8);
-    Value nullPointer = LLVM::ZeroOp::create(rewriter, loc, pointer);
-    LLVM::StoreOp::create(rewriter, loc, nullPointer, output, 8);
-
-    Value planPointer;
-    Value planSize;
-    if (assigns) {
-      Type element = sim::getContainerElement(op.getInput().getType());
-      if (element && !isa<FloatType>(element) && containsRealLeaf(element)) {
-        auto descriptor = sim::getElementDescriptor(element);
-        auto plan = sim::getArrayUniqueKeyPlan(element);
-        if (!descriptor || !plan) {
-          // Conservatively clone unconditionally when real leaves cannot be
-          // described by a plan (IEEE 1800-2023 6.12, 9.4.2, 11.4.5).
-          assigns = false;
-        } else {
-          auto programName = getArrayUniqueKeyPlanGlobalName(descriptor->typeID);
-          planPointer =
-              LLVM::AddressOfOp::create(rewriter, loc, pointer, programName);
-          planSize =
-              llvmConstant(rewriter, loc, i64, plan->size() * sizeof(uint64_t));
-        }
-      } else {
-        planPointer = nullPointer;
-        planSize = llvmConstant(rewriter, loc, i64, 0);
-      }
-    }
-
+    LLVM::StoreOp::create(
+        rewriter, loc, LLVM::ZeroOp::create(rewriter, loc, pointer), output, 8);
     Value inputPointer =
         managedObjectPointer(rewriter, loc, adaptor.getInput().front());
     SmallVector<Value> arguments{lane, inputPointer};
@@ -248,8 +222,6 @@ public:
       Value currentPointer =
           managedObjectPointer(rewriter, loc, adaptor.getCurrent().front());
       arguments.push_back(currentPointer);
-      arguments.push_back(planPointer);
-      arguments.push_back(planSize);
     }
     arguments.push_back(output);
     auto callee = getNativeRuntimeCallee(
@@ -2491,42 +2463,65 @@ public:
     if (adaptor.getContainer().size() != 1 || adaptor.getValue().empty() ||
         adaptor.getValue().size() > 2)
       return failure();
-    Value position;
+    Location loc = op.getLoc();
+    SmallVector<Value> storage;
+    for (Value value : adaptor.getValue())
+      storage.push_back(
+          getPlaneAddress(rewriter, loc, op.getValue().getType(), value, 8));
+    Type pointer = LLVM::LLVMPointerType::get(rewriter.getContext());
+    Value unknown =
+        storage.size() == 2
+            ? storage[1]
+            : Value(LLVM::ZeroOp::create(rewriter, loc, pointer));
+    auto [context, lane] = managedContextAndLane(rewriter, loc);
+    Value container =
+        managedObjectPointer(rewriter, loc, adaptor.getContainer().front());
     FlatSymbolRefAttr callee;
+    SmallVector<Value> arguments{lane, container};
     if constexpr (std::is_same_v<Op, sim::SimQueuePushBackOp>) {
       callee = getContainerCallee(op, op.getContainer(),
                                   NativeRuntimeEntry::QueuePush, accesses);
       if (!callee)
         return failure();
-      position = llvmConstant(rewriter, op.getLoc(), rewriter.getI32Type(), 0);
+      Value front = llvmConstant(rewriter, loc, rewriter.getI32Type(), 0);
+      arguments.append({front, storage.front(), unknown});
     } else {
-      if (adaptor.getIndex().size() != 1)
+      if (adaptor.getIndex().size() != 1 || adaptor.getRenewed().size() > 1)
         return failure();
       callee = getNativeRuntimeCallee(
-          rewriter.getContext(), op.getOwned()
-                                     ? NativeRuntimeEntry::ContainerWriteOwned
-                                     : NativeRuntimeEntry::ContainerWrite);
-      position = adaptor.getIndex().front();
+          rewriter.getContext(), NativeRuntimeEntry::ContainerWriteElement);
+      Value index = adaptor.getIndex().front();
+      Value nullKey = LLVM::ZeroOp::create(rewriter, loc, pointer);
+      Value renewed =
+          adaptor.getRenewed().empty() ? Value{} : adaptor.getRenewed().front();
+      Type i32 = rewriter.getI32Type();
+      Type i64 = rewriter.getI64Type();
+      uint32_t staticFlags =
+          op.getOwned() ? TALOS_RT_CONTAINER_WRITE_OWNED : 0u;
+      uint64_t bytes = 0;
+      if (renewed) {
+        bytes = getStoredValueSize(op.getValue().getType());
+        if (bytes == 0)
+          return failure();
+        staticFlags |=
+            TALOS_RT_CONTAINER_WRITE_PART | TALOS_RT_CONTAINER_WRITE_CHECKED;
+      }
+      Value planeSize = llvmConstant(rewriter, loc, i64, bytes);
+      Value flags = llvmConstant(rewriter, loc, i32, staticFlags);
+      if (renewed) {
+        Value bit = LLVM::ZExtOp::create(rewriter, loc, i32, renewed);
+        Value shift = llvmConstant(rewriter, loc, i32, 2);
+        Value shifted = LLVM::ShlOp::create(rewriter, loc, bit, shift);
+        flags = LLVM::OrOp::create(rewriter, loc, flags, shifted);
+      }
+      arguments.append(
+          {index, nullKey, storage.front(), unknown, planeSize, flags});
     }
-    SmallVector<Value> storage;
-    for (Value value : adaptor.getValue())
-      storage.push_back(getPlaneAddress(rewriter, op.getLoc(),
-                                        op.getValue().getType(), value, 8));
-    Type pointer = LLVM::LLVMPointerType::get(rewriter.getContext());
-    Value unknown =
-        storage.size() == 2
-            ? storage[1]
-            : Value(LLVM::ZeroOp::create(rewriter, op.getLoc(), pointer));
-    auto [context, lane] = managedContextAndLane(rewriter, op.getLoc());
-    Value status =
-        LLVM::CallOp::create(
-            rewriter, op.getLoc(), TypeRange{rewriter.getI32Type()}, callee,
-            ValueRange{lane,
-                       managedObjectPointer(rewriter, op.getLoc(),
-                                            adaptor.getContainer().front()),
-                       position, storage.front(), unknown})
-            .getResult();
-    reportManagedStatus(rewriter, op.getLoc(), context, status);
+    Value status = LLVM::CallOp::create(rewriter, loc,
+                                        TypeRange{rewriter.getI32Type()},
+                                        callee, arguments)
+                       .getResult();
+    reportManagedStatus(rewriter, loc, context, status);
     rewriter.eraseOp(op);
     return success();
   }

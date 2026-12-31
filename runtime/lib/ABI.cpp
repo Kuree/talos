@@ -2104,6 +2104,16 @@ ABI_FUNCTION(talos_rt_v1_scheduler_object_nba,
              talos_rt_status (*)(talos_rt_context *, uint8_t *, uint64_t,
                                  uint64_t, uint64_t, talos_rt_object_v1 *,
                                  uint64_t));
+ABI_FUNCTION(talos_rt_v1_scheduler_real_nba,
+             talos_rt_status (*)(talos_rt_context *, uint8_t *, uint64_t,
+                                 uint64_t, uint32_t, uint64_t, uint64_t,
+                                 uint64_t));
+ABI_FUNCTION(talos_rt_v1_scheduler_real_aggregate_nba,
+             talos_rt_status (*)(talos_rt_context *, uint8_t *, uint8_t *,
+                                 uint64_t, uint64_t, uint64_t, uint64_t,
+                                 const uint8_t *, const uint8_t *,
+                                 const talos_rt_real_span_v1 *, uint32_t,
+                                 uint64_t));
 ABI_FUNCTION(talos_rt_v1_scheduler_managed_nba,
              talos_rt_status (*)(talos_rt_context *, talos_rt_object_v1 *,
                                  uint64_t, const void *, const void *, uint64_t,
@@ -2112,6 +2122,11 @@ ABI_FUNCTION(talos_rt_v1_scheduler_managed_nba_masked,
              talos_rt_status (*)(talos_rt_context *, talos_rt_object_v1 *,
                                  uint64_t, const void *, const void *,
                                  const void *, uint64_t, uint64_t));
+ABI_FUNCTION(talos_rt_v1_scheduler_managed_real_nba,
+             talos_rt_status (*)(talos_rt_context *, talos_rt_object_v1 *,
+                                 uint64_t, const void *, const void *, uint64_t,
+                                 uint64_t, const talos_rt_real_span_v1 *,
+                                 uint32_t));
 ABI_FUNCTION(talos_rt_v1_scheduler_signal,
              void (*)(talos_rt_context *, uint64_t, uint64_t, uint32_t));
 ABI_FUNCTION(talos_rt_v1_scheduler_signal_transition,
@@ -2561,27 +2576,17 @@ ABI_FUNCTION(talos_rt_v1_container_read,
 ABI_FUNCTION(talos_rt_v1_container_read_checked,
              talos_rt_status (*)(talos_rt_object_v1 *, int64_t, void *,
                                  uint64_t, void *, uint64_t));
-ABI_FUNCTION(talos_rt_v1_container_write,
+ABI_FUNCTION(talos_rt_v1_container_write_element,
              talos_rt_status (*)(talos_rt_gc_lane_v1 *, talos_rt_object_v1 *,
-                                 int64_t, const void *, const void *));
-ABI_FUNCTION(talos_rt_v1_container_write_checked,
-             talos_rt_status (*)(talos_rt_gc_lane_v1 *, talos_rt_object_v1 *,
-                                 int64_t, const void *, uint64_t, const void *,
-                                 uint64_t));
-ABI_FUNCTION(talos_rt_v1_container_write_owned,
-             talos_rt_status (*)(talos_rt_gc_lane_v1 *, talos_rt_object_v1 *,
-                                 int64_t, const void *, const void *));
-ABI_FUNCTION(talos_rt_v1_container_write_owned_checked,
-             talos_rt_status (*)(talos_rt_gc_lane_v1 *, talos_rt_object_v1 *,
-                                 int64_t, const void *, uint64_t, const void *,
-                                 uint64_t));
+                                 int64_t, const talos_rt_assoc_key_v1 *,
+                                 const void *, const void *, uint64_t,
+                                 uint32_t));
 ABI_FUNCTION(talos_rt_v1_container_clone,
              talos_rt_status (*)(talos_rt_gc_lane_v1 *, talos_rt_object_v1 *,
                                  talos_rt_object_v1 **));
 ABI_FUNCTION(talos_rt_v1_container_clone_changed,
              talos_rt_status (*)(talos_rt_gc_lane_v1 *, talos_rt_object_v1 *,
-                                 talos_rt_object_v1 *, const uint8_t *,
-                                 uint64_t, talos_rt_object_v1 **));
+                                 talos_rt_object_v1 *, talos_rt_object_v1 **));
 ABI_FUNCTION(talos_rt_v1_container_equal,
              uint32_t (*)(talos_rt_object_v1 *, talos_rt_object_v1 *,
                           uint32_t));
@@ -2697,22 +2702,6 @@ ABI_FUNCTION(talos_rt_v1_assoc_read_quiet,
              talos_rt_status (*)(talos_rt_object_v1 *,
                                  const talos_rt_assoc_key_v1 *, void *,
                                  uint64_t, void *, uint64_t, uint32_t *));
-ABI_FUNCTION(talos_rt_v1_assoc_write,
-             talos_rt_status (*)(talos_rt_gc_lane_v1 *, talos_rt_object_v1 *,
-                                 const talos_rt_assoc_key_v1 *, const void *,
-                                 const void *));
-ABI_FUNCTION(talos_rt_v1_assoc_write_checked,
-             talos_rt_status (*)(talos_rt_gc_lane_v1 *, talos_rt_object_v1 *,
-                                 const talos_rt_assoc_key_v1 *, const void *,
-                                 uint64_t, const void *, uint64_t));
-ABI_FUNCTION(talos_rt_v1_assoc_write_owned,
-             talos_rt_status (*)(talos_rt_gc_lane_v1 *, talos_rt_object_v1 *,
-                                 const talos_rt_assoc_key_v1 *, const void *,
-                                 const void *));
-ABI_FUNCTION(talos_rt_v1_assoc_write_owned_checked,
-             talos_rt_status (*)(talos_rt_gc_lane_v1 *, talos_rt_object_v1 *,
-                                 const talos_rt_assoc_key_v1 *, const void *,
-                                 uint64_t, const void *, uint64_t));
 ABI_FUNCTION(talos_rt_v1_assoc_set_default,
              talos_rt_status (*)(talos_rt_gc_lane_v1 *, talos_rt_object_v1 *,
                                  const void *, const void *));

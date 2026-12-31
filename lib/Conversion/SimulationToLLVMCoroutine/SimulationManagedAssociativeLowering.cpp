@@ -135,6 +135,22 @@ Value makeNativeAssocKey(OpBuilder &builder, Location location,
   return storage;
 }
 
+uint64_t getStoredValueSize(Type type) {
+  if (auto width = sim::getPackedWidth(type))
+    return (*width + 7) / 8;
+  if (sim::isManagedHandleType(type))
+    return sizeof(talos_rt_managed_word_v1);
+  if (isa<sim::EventType>(type))
+    return sizeof(uint64_t);
+  if (auto floating = dyn_cast<FloatType>(type))
+    return floating.getWidth() / 8;
+  // An element is stored with its tag when it is a tagged union, as the
+  // array's element descriptor sizes it.
+  if (auto span = sim::getElementStorageSpan(type))
+    return (*span + 7) / 8;
+  return 0;
+}
+
 namespace {
 
 static SmallVector<Value> makeNativeValueStorage(OpBuilder &builder,
@@ -463,45 +479,48 @@ lowerAssocValueMutation(Op op, Adaptor adaptor,
       storage.size() == 2
           ? storage[1]
           : Value(LLVM::ZeroOp::create(rewriter, op.getLoc(), pointer));
-  uint64_t bytes = 0;
-  if (auto width = sim::getPackedWidth(op.getValue().getType()))
-    bytes = (*width + 7) / 8;
-  else if (sim::isManagedHandleType(op.getValue().getType()))
-    bytes = sizeof(talos_rt_managed_word_v1);
-  else if (isa<sim::EventType>(op.getValue().getType()))
-    bytes = sizeof(uint64_t);
-  else if (auto floating = dyn_cast<FloatType>(op.getValue().getType()))
-    bytes = floating.getWidth() / 8;
-  // An element is stored with its tag when it is a tagged union, as the
-  // array's element descriptor sizes it.
-  else if (auto span = sim::getElementStorageSpan(op.getValue().getType()))
-    bytes = (*span + 7) / 8;
+  uint64_t bytes = getStoredValueSize(op.getValue().getType());
   if (bytes == 0)
     return failure();
-  Value size =
-      llvmConstant(rewriter, op.getLoc(), rewriter.getI64Type(), bytes);
-  Value unknownSize =
-      storage.size() == 2
-          ? size
-          : llvmConstant(rewriter, op.getLoc(), rewriter.getI64Type(), 0);
-  SmallVector<Value> arguments{
-      managedContextAndLane(rewriter, op.getLoc()).second,
-      managedObjectPointer(rewriter, op.getLoc(), adaptor.getArray().front())};
+  Location loc = op.getLoc();
+  Type i64 = rewriter.getI64Type();
+  Value size = llvmConstant(rewriter, loc, i64, bytes);
+  auto [context, lane] = managedContextAndLane(rewriter, loc);
+  Value arrayPtr = managedObjectPointer(rewriter, loc, adaptor.getArray().front());
+  SmallVector<Value> arguments{lane, arrayPtr};
   if constexpr (std::is_same_v<Op, sim::SimAssocWriteOp>) {
-    if (adaptor.getKey().empty() || adaptor.getKey().size() > 2)
+    if (adaptor.getKey().empty() || adaptor.getKey().size() > 2 ||
+        adaptor.getRenewed().size() > 1)
       return failure();
-    arguments.push_back(makeNativeAssocKey(
-        rewriter, op.getLoc(), op.getArray().getType(), adaptor.getKey()));
+    Value zeroIndex = llvmConstant(rewriter, loc, i64, 0);
+    Value keyPtr = makeNativeAssocKey(rewriter, loc, op.getArray().getType(),
+                                      adaptor.getKey());
+    Type i32 = rewriter.getI32Type();
+    Value renewed =
+        adaptor.getRenewed().empty() ? Value{} : adaptor.getRenewed().front();
+    uint32_t staticFlags = TALOS_RT_CONTAINER_WRITE_CHECKED |
+                           (op.getOwned() ? TALOS_RT_CONTAINER_WRITE_OWNED : 0u) |
+                           (renewed ? TALOS_RT_CONTAINER_WRITE_PART : 0u);
+    Value flags = llvmConstant(rewriter, loc, i32, staticFlags);
+    if (renewed) {
+      Value bit = LLVM::ZExtOp::create(rewriter, loc, i32, renewed);
+      Value shift = llvmConstant(rewriter, loc, i32, 2);
+      Value shifted = LLVM::ShlOp::create(rewriter, loc, bit, shift);
+      flags = LLVM::OrOp::create(rewriter, loc, flags, shifted);
+    }
+    arguments.append(
+        {zeroIndex, keyPtr, storage.front(), unknown, size, flags});
+  } else {
+    Value unknownSize =
+        storage.size() == 2 ? size : llvmConstant(rewriter, loc, i64, 0);
+    arguments.append({storage.front(), size, unknown, unknownSize});
   }
-  arguments.append({storage.front(), size, unknown, unknownSize});
-  auto [context, lane] = managedContextAndLane(rewriter, op.getLoc());
-  (void)lane;
   Value status =
       LLVM::CallOp::create(
-          rewriter, op.getLoc(), TypeRange{rewriter.getI32Type()},
+          rewriter, loc, TypeRange{rewriter.getI32Type()},
           SymbolRefAttr::get(rewriter.getContext(), callee), arguments)
           .getResult();
-  reportManagedStatus(rewriter, op.getLoc(), context, status);
+  reportManagedStatus(rewriter, loc, context, status);
   rewriter.eraseOp(op);
   return success();
 }
@@ -515,9 +534,7 @@ public:
                   ConversionPatternRewriter &rewriter) const override {
     return lowerAssocValueMutation(
         op, adaptor, rewriter,
-        getNativeRuntimeSymbol(op.getOwned()
-                                   ? NativeRuntimeEntry::AssocWriteOwnedChecked
-                                   : NativeRuntimeEntry::AssocWriteChecked));
+        getNativeRuntimeSymbol(NativeRuntimeEntry::ContainerWriteElement));
   }
 };
 

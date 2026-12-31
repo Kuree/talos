@@ -670,6 +670,51 @@ DenseElementsAttr integerArrayAttr(IntegerType elementType,
       elements);
 }
 
+Value emitRealSpanTableGlobal(ModuleOp module, Location location,
+                              ArrayRef<sim::RealFieldSpan> spans,
+                              OpBuilder &builder) {
+  MLIRContext *context = module.getContext();
+  Type i64 = IntegerType::get(context, 64);
+  Type i32 = IntegerType::get(context, 32);
+  Type i16 = IntegerType::get(context, 16);
+  auto spanType =
+      LLVM::LLVMStructType::getLiteral(context, {i64, i64, i32, i16, i16});
+  auto tableType = LLVM::LLVMArrayType::get(spanType, spans.size());
+  SmallVector<Attribute> entries;
+  entries.reserve(spans.size());
+  uint64_t hash = UINT64_C(14695981039346656037);
+  auto mix = [&](uint64_t v) {
+    hash ^= v;
+    hash *= UINT64_C(1099511628211);
+  };
+  mix(spans.size());
+  for (const sim::RealFieldSpan &span : spans) {
+    mix(span.bitOffset);
+    mix(span.bitStride);
+    mix((uint64_t(span.repeatCount) << 32) | (uint64_t(span.flags) << 16) |
+        span.bitWidth);
+    entries.push_back(integerStructAttr(
+        spanType, {span.bitOffset, span.bitStride, span.repeatCount,
+                   span.bitWidth, span.flags}));
+  }
+  ArrayAttr initializer = ArrayAttr::get(context, entries);
+  std::string baseName = "__talos_real_spans_" + std::to_string(hash);
+  std::string symbolName = baseName;
+  for (unsigned suffix = 0;; ++suffix) {
+    if (suffix != 0)
+      symbolName = baseName + "_" + std::to_string(suffix);
+    if (auto existing = module.lookupSymbol<LLVM::GlobalOp>(symbolName)) {
+      if (existing.getGlobalType() == tableType &&
+          existing.getValueAttr() == initializer)
+        return LLVM::AddressOfOp::create(builder, location, existing);
+      continue;
+    }
+    auto global = makeConstantGlobal(module, location, tableType, symbolName,
+                                     LLVM::Linkage::Internal, 8, initializer);
+    return LLVM::AddressOfOp::create(builder, location, global);
+  }
+}
+
 LLVM::LLVMFuncOp getOrDeclareGeneratedFunction(ModuleOp module, StringRef name,
                                                Type result,
                                                ArrayRef<Type> arguments) {

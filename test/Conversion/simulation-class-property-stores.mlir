@@ -1,8 +1,8 @@
 // RUN: talos-opt %s --convert-talos-sim-processes-to-llvm-coroutines | FileCheck %s
 
 // A real property holds no managed word. While the object's write-hooks word
-// is zero, the store goes in place; once a watch or an override has set it,
-// the runtime writes the property. The load reads it in place. A handle
+// is zero, the store goes in place. Once a watch or an override has set it,
+// the runtime checks for repeated NaNs. The load reads in place. A handle
 // property is written by the runtime, which validates the handle, unless the
 // store leaves its bits as they are (IEEE 1800-2023 9.4.2: no value change).
 
@@ -68,7 +68,7 @@ module attributes {
 // CHECK-NEXT: llvm.br ^[[RESUME:bb[0-9]+]]
 // CHECK-NEXT: ^[[WRITE]]:
 // CHECK: llvm.store %[[NEGATIVE_ZERO]], %[[BUFFER:[0-9]+]] {alignment = 8 : i64} : f64, !llvm.ptr
-// CHECK: llvm.call @talos_rt_v1_object_write(%[[OBJECT]], %{{[0-9]+}}, %[[BUFFER]], %{{[0-9]+}})
+// CHECK: llvm.call @talos_rt_v1_object_write_real(%[[OBJECT]], %{{[0-9]+}}, %[[BUFFER]], %{{[0-9]+}}, %{{[0-9]+}}, %{{[0-9]+}}, %{{[0-9]+}})
 // CHECK: ^[[RESUME]]:
 // CHECK-NOT: llvm.call @talos_rt_v1_object_read
 // CHECK: %[[LOADED:[0-9]+]] = llvm.load %{{[0-9]+}} {alignment = 8 : i64} : !llvm.ptr -> f64
@@ -77,7 +77,7 @@ module attributes {
 // CHECK-NEXT: llvm.cond_br
 // CHECK-NEXT: ^{{bb[0-9]+}}:
 // CHECK-NEXT: llvm.store %[[LOADED]], %{{[0-9]+}} {alignment = 8 : i64} : f64, !llvm.ptr
-// CHECK: llvm.call @talos_rt_v1_object_write
+// CHECK: llvm.call @talos_rt_v1_object_write_real(
 // CHECK-NOT: llvm.getelementptr {{.*}}[-4]
 // CHECK: %[[NEXT:[0-9]+]] = llvm.getelementptr %{{[0-9]+}}[%{{[0-9]+}}] : (!llvm.ptr, i64) -> !llvm.ptr, i8
 // CHECK-NEXT: %[[OLD_HANDLE:[0-9]+]] = llvm.load %[[NEXT]] {alignment = 8 : i64} : !llvm.ptr -> i64

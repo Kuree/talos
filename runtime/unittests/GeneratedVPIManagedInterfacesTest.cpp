@@ -163,27 +163,30 @@ TEST(GeneratedDesignDatabase, ManagedVirtualInterfaceArrays) {
          TALOS_RT_CONTAINER_DYNAMIC_ARRAY, 1);
   create(5, interfaceType, TALOS_RT_CONTAINER_DYNAMIC_ARRAY, 0);
   uint64_t firstID = 2, secondID = 3, nullID = 0;
-  ASSERT_EQ(talos_rt_v1_container_write(lane, objects[0], 0, &firstID, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, objects[0], 0, nullptr,
+                                                &firstID, nullptr, 0, 0),
             TALOS_RT_OK);
-  ASSERT_EQ(
-      talos_rt_v1_container_write(lane, objects[0], 1, &secondID, nullptr),
-      TALOS_RT_OK);
-  ASSERT_EQ(
-      talos_rt_v1_container_write(lane, objects[2], 0, &secondID, nullptr),
-      TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, objects[0], 1, nullptr,
+                                                &secondID, nullptr, 0, 0),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, objects[2], 0, nullptr,
+                                                &secondID, nullptr, 0, 0),
+            TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_queue_push(lane, objects[1], 0, &secondID, nullptr),
             TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_queue_push(lane, objects[1], 0, &firstID, nullptr),
             TALOS_RT_OK);
   uint64_t fixed0[] = {firstID, secondID}, fixed1[] = {secondID, nullID};
-  ASSERT_EQ(talos_rt_v1_container_write(lane, objects[3], 0, fixed0, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, objects[3], 0, nullptr,
+                                                fixed0, nullptr, 0, 0),
             TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_container_write(lane, objects[3], 1, fixed1, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, objects[3], 1, nullptr,
+                                                fixed1, nullptr, 0, 0),
             TALOS_RT_OK);
   uint64_t queueWord = reinterpret_cast<uintptr_t>(objects[1]);
-  ASSERT_EQ(
-      talos_rt_v1_container_write(lane, objects[4], 0, &queueWord, nullptr),
-      TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, objects[4], 0, nullptr,
+                                                &queueWord, nullptr, 0, 0),
+            TALOS_RT_OK);
   uint64_t words[] = {reinterpret_cast<uintptr_t>(objects[0]),
                       reinterpret_cast<uintptr_t>(objects[2])};
   assign("top.dynamic", words, 64);
@@ -340,7 +343,8 @@ TEST(GeneratedDesignDatabase, ManagedVirtualInterfaceArrays) {
   EXPECT_EQ(vpi_handle(vpiRightRange, dynamicRanges[0]), nullptr);
   EXPECT_EQ(vpi_iterate(vpiReg, dynamic), nullptr);
   ASSERT_EQ(talos_rt_v1_dynamic_array_resize(lane, objects[2], 1), TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_container_write(lane, objects[2], 0, &firstID, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, objects[2], 0, nullptr,
+                                                &firstID, nullptr, 0, 0),
             TALOS_RT_OK);
   actual(d0, first);
 

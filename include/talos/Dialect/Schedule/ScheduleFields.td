@@ -485,6 +485,9 @@ def ConcurrentAbortLevelTrue : ScheduleField<"ConcurrentAbortLevelTrue", "schedu
 // resumed after it was suspended in the wait goes on if the condition is met
 // then (IEEE 1800-2023 9.7).
 def ConditionWait : ScheduleField<"ConditionWait", "schedule.condition_wait", "::mlir::UnitAttr">;
+// A direct wait whose body observes real bit representations, so a sign flip
+// between 0.0 and -0.0 wakes it (IEEE 1800-2023 6.12, 9.4.2, 20.5).
+def RealBitsWait : ScheduleField<"RealBitsWait", "schedule.real_bits_wait", "::mlir::UnitAttr">;
 // The clauses of an observer wait that are clocking block events: the process
 // resumes for one after the Observed region, unless another clause occurs
 // before then (IEEE 1800-2023 9.4.2.1, 14.10).

@@ -2374,9 +2374,9 @@ def SimContainerCloneOp : SimOp<"container.clone", [
   let summary = "deep-clone a dynamic array or queue value";
   let description = [{
     `current` is the array that the variable holds to which the copy is
-    assigned. If it has the value of `input` already and nothing refers to an
-    element of it, it is the result: the assignment is then no event
-    (IEEE 1800-2023 9.4.2) and outdates no reference (7.10.3).
+    assigned. If it has the value of `input` already, it is the result, since
+    the assignment is then no event (IEEE 1800-2023 9.4.2). References to its
+    elements are outdated all the same (7.10.3).
     `owned` tells that nothing else uses `input`, so that without `current`
     it needs no copy.
   }];
@@ -2926,12 +2926,23 @@ def SimContainerWriteOp : SimOp<"container.write", [
   ]> {
   let summary = "typed write to a dynamic array or queue";
   let description = [{
-    Writes an element to a dynamic array or queue. When `owned` is set, an
-    existing slot preserves unchanged sibling containers in place and takes
-    direct ownership of any replaced containers (IEEE 1800-2023 7.10.3, 13.5.2).
+    Writes an element to a dynamic array or queue. A write of the value that
+    the element already has changes nothing, unless the element is a real
+    holding NaN (IEEE 1800-2023 6.12, 9.4.2, 11.4.5). When a real member of an
+    aggregate element is assigned directly, `renewed` says whether that
+    assigned real is a NaN and in bounds. When `owned` is set, an existing slot
+    preserves unchanged sibling containers in place and takes direct ownership
+    of any replaced containers (7.10.3, 13.5.2).
   }];
   let arguments = (ins AnyType:$container, I64:$index, AnyType:$value,
-                   UnitAttr:$owned);
+                       Optional<I1>:$renewed, UnitAttr:$owned);
+  let builders = [
+    OpBuilder<(ins "::mlir::Value":$container, "::mlir::Value":$index,
+                   "::mlir::Value":$value, CArg<"bool", "false">:$owned), [{
+      build($_builder, $_state, container, index, value, ::mlir::Value{},
+            owned);
+    }]>
+  ];
   let hasVerifier = 1;
 }
 
@@ -3012,12 +3023,17 @@ def SimAssocWriteOp : SimOp<"assoc.write", [
   ]> {
   let summary = "insert or replace an explicit associative entry";
   let description = [{
-    Inserts or replaces an associative entry. When `owned` is set, an existing
-    entry preserves unchanged sibling containers in place and takes direct
-    ownership of any replaced containers (IEEE 1800-2023 7.10.3, 13.5.2).
+    Inserts or replaces an associative entry. `renewed` and `owned` are as in
+    `container.write`.
   }];
   let arguments = (ins SimAssocArrayType:$array, AnyType:$key, AnyType:$value,
-                   UnitAttr:$owned);
+                       Optional<I1>:$renewed, UnitAttr:$owned);
+  let builders = [
+    OpBuilder<(ins "::mlir::Value":$array, "::mlir::Value":$key,
+                   "::mlir::Value":$value, CArg<"bool", "false">:$owned), [{
+      build($_builder, $_state, array, key, value, ::mlir::Value{}, owned);
+    }]>
+  ];
   let hasVerifier = 1;
 }
 

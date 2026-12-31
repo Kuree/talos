@@ -234,14 +234,18 @@ UnitLoweringInputs::Design::Design(sim::SimDesignOp design)
     else if (auto scope = dyn_cast<sim::SimScopeDeclOp>(op)) {
       if (scope.getInterfaceTypeAttr())
         addInterfaceMember(op);
-      if (auto name = scope.getHierarchicalNameAttr())
+      if (auto name = scope.getHierarchicalNameAttr()) {
+        scopeHierarchies.try_emplace(scope.getId(), name);
         scopes.try_emplace(name, Scope{scope.getId(), !scope.getParent(),
                                        scope->getAttrOfType<IntegerAttr>(
                                            "dpi_unit_femtoseconds"),
                                        scope->getAttrOfType<IntegerAttr>(
                                            "dpi_precision_femtoseconds")});
+      }
     } else if (auto storage = dyn_cast<sim::SimStorageDeclOp>(op)) {
       storageTypes.try_emplace(storage.getId(), storage.getType());
+      if (auto name = storage.getHierarchicalNameAttr())
+        storagesByHierarchy.try_emplace(name, storage.getId());
       if (sim::has<sim::metadata::VirtualInterfaceMember>(storage)) {
         addInterfaceMember(op);
         interfaceStorage.insert(storage.getId());
@@ -250,6 +254,10 @@ UnitLoweringInputs::Design::Design(sim::SimDesignOp design)
                    sim::SimDriverDeclOp>(op)) {
       if (sim::has<sim::metadata::VirtualInterfaceMember>(&op))
         addInterfaceMember(op);
+    } else if (auto member = dyn_cast<sim::SimVPIClassMemberDeclOp>(op)) {
+      if (auto storage = member.getStaticStorage())
+        staticFieldStorages.try_emplace(member.getFieldAttr().getAttr(),
+                                        *storage);
     } else if (auto function = dyn_cast<sim::SimFuncOp>(op)) {
       if (function.getEntryKind() == sim::EntryKind::RootInitializer) {
         function.walk([&](sim::SimProceduralPathRegisterOp reg) {
@@ -288,11 +296,96 @@ UnitLoweringInputs::Design::Design(sim::SimDesignOp design)
       Operation *copy = op.clone();
       declarations.push_back(copy);
       symbols.try_emplace(SymbolTable::getSymbolName(copy), copy);
-      if (auto field = dyn_cast<sim::SimClassFieldDeclOp>(copy))
+      if (auto field = dyn_cast<sim::SimClassFieldDeclOp>(copy)) {
         fields.push_back(field);
+        classFieldsByOrdinal.try_emplace(
+            {field.getOwnerAttr().getAttr(), field.getOrdinal()}, field);
+      }
     }
   }
   outputs.resize(functions.size());
+
+  // Compute transitive real-bit observation (IEEE 1800-2023 6.12, 20.5) before
+  // parallel unit lowering mutates function bodies. Only functions and tasks
+  // can be invoked as callees.
+  llvm::DenseMap<StringAttr, SmallVector<StringAttr, 2>> reverseCallers;
+  SmallVector<StringAttr, 8> worklist;
+  SmallVector<StringAttr, 4> virtualCallers;
+  for (sim::SimFuncOp function : functions) {
+    sim::EntryKind kind = function.getEntryKind();
+    if (kind != sim::EntryKind::Function && kind != sim::EntryKind::Task)
+      continue;
+    StringAttr callerName = function.getSymNameAttr();
+    bool direct = false;
+    function.walk([&](semantic::SVCallExpressionOp call) {
+      if (call.getIsSystemCall()) {
+        StringRef name = call.getCalleeName();
+        if (name == "$realtobits" || name == "$shortrealtobits")
+          direct = true;
+        return;
+      }
+      if (dpi::has<dpi::ImportId>(call)) {
+        direct = true;
+        return;
+      }
+      if (sim::has<sim::metadata::ClassVirtual>(call))
+        virtualCallers.push_back(callerName);
+      if (auto callee = sim::get<sim::metadata::Callee>(call))
+        reverseCallers[callee.getAttr()].push_back(callerName);
+      if (auto vcallees =
+              sim::get<sim::metadata::VirtualInterfaceCallees>(call))
+        for (auto vc : vcallees.getAsRange<sim::VirtualInterfaceCalleeAttr>())
+          reverseCallers[vc.getCallee().getAttr()].push_back(callerName);
+    });
+    if (direct) {
+      auto it = callables.find(callerName);
+      if (it != callables.end() && !it->second.observesRealBits) {
+        it->second.observesRealBits = true;
+        worklist.push_back(callerName);
+      }
+    }
+  }
+  if (!worklist.empty()) {
+    auto drainWorklist = [&] {
+      while (!worklist.empty()) {
+        StringAttr callee = worklist.pop_back_val();
+        auto found = reverseCallers.find(callee);
+        if (found == reverseCallers.end())
+          continue;
+        for (StringAttr caller : found->second) {
+          auto it = callables.find(caller);
+          if (it != callables.end() && !it->second.observesRealBits) {
+            it->second.observesRealBits = true;
+            worklist.push_back(caller);
+          }
+        }
+      }
+    };
+    drainWorklist();
+    for (Operation &op : declarations) {
+      auto method = dyn_cast<sim::SimClassMethodDeclOp>(op);
+      if (!method || !method.getIsVirtual())
+        continue;
+      auto impl = method.getImplementationAttr();
+      if (!impl)
+        continue;
+      auto it = callables.find(impl.getAttr());
+      if (it != callables.end() && it->second.observesRealBits) {
+        anyVirtualMethodObservesRealBits = true;
+        break;
+      }
+    }
+    if (anyVirtualMethodObservesRealBits) {
+      for (StringAttr caller : virtualCallers) {
+        auto it = callables.find(caller);
+        if (it != callables.end() && !it->second.observesRealBits) {
+          it->second.observesRealBits = true;
+          worklist.push_back(caller);
+        }
+      }
+      drainWorklist();
+    }
+  }
 }
 
 void UnitLoweringInputs::saveOutlines(sim::SimFuncOp function,

@@ -804,7 +804,7 @@ LogicalResult RandomizeLowering::emitConstraintProgram() {
                                          ? getChildren(root)
                                          : SmallVector<Operation *>{root};
     for (Operation *item : items) {
-      if (failed(rejectContainerObjects(item, constraintBlock)))
+      if (failed(rejectInvalidReads(item, constraintBlock)))
         return failure();
       FailureOr<Value> valid = constraintCreationValid(item);
       if (failed(valid))

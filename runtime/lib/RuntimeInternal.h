@@ -1203,21 +1203,132 @@ struct InertialDriverSiteHash {
   }
 };
 
-// Compare real values numerically, so signed zeros match and NaNs never do.
-inline bool equalInertialBits(uint64_t a, uint64_t b, uint32_t realWidth) {
-  if (!realWidth)
-    return a == b;
-  if (realWidth == 32) {
-    float x, y;
-    uint32_t lowA = a, lowB = b;
-    std::memcpy(&x, &lowA, sizeof(x));
-    std::memcpy(&y, &lowB, sizeof(y));
-    return x == y;
+// IEEE 1800-2023 6.12, 9.4.2, 20.5: dependents can observe every bit,
+// including the sign of zero. Even identical NaNs need a publication.
+inline bool realBitsAreNaN(uint64_t bits, uint32_t width) {
+  if (width == 32)
+    return (bits & UINT32_C(0x7fffffff)) > UINT32_C(0x7f800000);
+  return (bits & UINT64_C(0x7fffffffffffffff)) > UINT64_C(0x7ff0000000000000);
+}
+
+inline bool realBitsAreZero(uint64_t bits, uint32_t width) {
+  uint64_t mask =
+      width == 32 ? UINT32_C(0x7fffffff) : UINT64_C(0x7fffffffffffffff);
+  return (bits & mask) == 0;
+}
+
+inline bool realBitsBothZero(uint64_t a, uint64_t b, uint32_t width) {
+  uint64_t mask =
+      width == 32 ? UINT32_C(0x7fffffff) : UINT64_C(0x7fffffffffffffff);
+  return ((a | b) & mask) == 0;
+}
+
+// True iff `bits` is +0.0, -0.0, or any NaN. For every other IEEE 754 value,
+// numeric equality matches bitwise equality against all possible old values.
+inline bool realBitsSpecial(uint64_t bits, uint32_t width) {
+  if (width == 32) {
+    uint32_t absBits = static_cast<uint32_t>(bits) & UINT32_C(0x7fffffff);
+    return absBits - UINT32_C(1) >= UINT32_C(0x7f800000);
   }
-  double x, y;
-  std::memcpy(&x, &a, sizeof(x));
-  std::memcpy(&y, &b, sizeof(y));
-  return x == y;
+  uint64_t absBits = bits & UINT64_C(0x7fffffffffffffff);
+  return absBits - UINT64_C(1) >= UINT64_C(0x7ff0000000000000);
+}
+
+inline bool equalInertialBits(uint64_t a, uint64_t b, uint32_t realWidth) {
+  return a == b && (!realWidth || !realBitsAreNaN(b, realWidth));
+}
+
+inline bool validateRealSpansRange(const talos_rt_real_span_v1 *spans,
+                                   uint32_t begin, uint32_t end,
+                                   uint64_t baseOffset, uint64_t totalBitWidth,
+                                   unsigned depth) {
+  if (depth > 64)
+    return false;
+  for (uint32_t index = begin; index < end;) {
+    const talos_rt_real_span_v1 &span = spans[index];
+    if (span.repeat_count == 0 ||
+        (span.flags & ~TALOS_RT_REAL_SPAN_UNION) != 0)
+      return false;
+    uint64_t maxStep = 0;
+    if (span.repeat_count > 1) {
+      if (span.bit_stride >
+          UINT64_MAX / static_cast<uint64_t>(span.repeat_count - 1))
+        return false;
+      maxStep = span.bit_stride * static_cast<uint64_t>(span.repeat_count - 1);
+    }
+    if (span.bit_width == 0) {
+      if (span.flags != 0 || span.bit_offset == 0 ||
+          span.bit_offset > end - index - 1)
+        return false;
+      uint32_t subEnd = index + 1 + static_cast<uint32_t>(span.bit_offset);
+      if (baseOffset > UINT64_MAX - maxStep)
+        return false;
+      if (!validateRealSpansRange(spans, index + 1, subEnd,
+                                  baseOffset + maxStep, totalBitWidth,
+                                  depth + 1))
+        return false;
+      index = subEnd;
+      continue;
+    }
+    if (span.bit_width != 32 && span.bit_width != 64)
+      return false;
+    if (span.bit_offset > UINT64_MAX - baseOffset ||
+        baseOffset + span.bit_offset > UINT64_MAX - maxStep)
+      return false;
+    uint64_t lastStart = baseOffset + span.bit_offset + maxStep;
+    if (lastStart > totalBitWidth || span.bit_width > totalBitWidth - lastStart)
+      return false;
+    ++index;
+  }
+  return true;
+}
+
+inline bool validateRealSpans(const talos_rt_real_span_v1 *spans,
+                              uint32_t count, uint64_t totalBitWidth) {
+  if (count == 0)
+    return true;
+  if (!spans)
+    return false;
+  if (count == 1 && spans[0].bit_width != 0 && spans[0].repeat_count == 1)
+      [[likely]] {
+    const auto &s = spans[0];
+    return (s.bit_width == 32 || s.bit_width == 64) &&
+           (s.flags & ~TALOS_RT_REAL_SPAN_UNION) == 0 &&
+           s.bit_offset <= totalBitWidth &&
+           s.bit_width <= totalBitWidth - s.bit_offset;
+  }
+  return validateRealSpansRange(spans, 0, count, 0, totalBitWidth, 0);
+}
+
+template <typename Fn>
+inline void forEachRealSpanRange(const talos_rt_real_span_v1 *spans,
+                                 uint32_t begin, uint32_t end,
+                                 uint64_t baseOffset, Fn &&fn) {
+  for (uint32_t index = begin; index < end;) {
+    const talos_rt_real_span_v1 &span = spans[index];
+    if (span.bit_width == 0) {
+      uint32_t subEnd = index + 1 + static_cast<uint32_t>(span.bit_offset);
+      for (uint32_t iter = 0; iter < span.repeat_count; ++iter)
+        forEachRealSpanRange(spans, index + 1, subEnd,
+                             baseOffset + static_cast<uint64_t>(iter) *
+                                              span.bit_stride,
+                             fn);
+      index = subEnd;
+      continue;
+    }
+    uint64_t bit = baseOffset + span.bit_offset;
+    for (uint32_t iter = 0; iter < span.repeat_count; ++iter) {
+      fn(bit, static_cast<uint32_t>(span.bit_width), span.flags);
+      bit += span.bit_stride;
+    }
+    ++index;
+  }
+}
+
+template <typename Fn>
+inline void forEachRealSpan(const talos_rt_real_span_v1 *spans, uint32_t count,
+                            Fn &&fn) {
+  forEachRealSpanRange(spans, 0, count, 0, std::forward<Fn>(fn));
 }
 
 enum class InertialDecision { Keep, Replace, Reject, Schedule };
@@ -1625,14 +1736,20 @@ struct ScheduledNBA {
   bool deferDriverResolution = false;
   bool forceDriverResolution = false;
   bool publishDriverTransition = false;
-  uint32_t realWidth = 0;
+  uint8_t realWidth = 0;
   bool managedValue = false;
   bool inlinePacked = false;
   // Set only for an immediate scalar captured against the installed shared
   // image. Releasing that plan clears the binding on every remaining record.
   uint32_t packedStaticState = 0;
+  uint32_t realSpanCount = 0;
   talos_rt_string_v1 rootedString = 0;
-  talos_rt_object_v1 *rootedManaged = nullptr;
+  // Mutually exclusive: managedValue uses rootedManaged; realSpanCount != 0
+  // uses realSpans.
+  union {
+    talos_rt_object_v1 *rootedManaged = nullptr;
+    const talos_rt_real_span_v1 *realSpans;
+  };
   uint64_t inlineValue = 0;
   uint64_t inlineUnknown = 0;
   std::vector<uint8_t> value;
@@ -1773,6 +1890,8 @@ struct ScheduledManagedNBA {
   talos_rt_object_v1 *destination = nullptr;
   uint64_t offset = 0;
   uint64_t planeSize = 0;
+  const talos_rt_real_span_v1 *realSpans = nullptr;
+  uint32_t realSpanCount = 0;
   bool referencePath = false;
   std::vector<uint8_t> value;
   std::vector<uint8_t> unknown;
@@ -1792,8 +1911,15 @@ struct ScheduledDesignNBA {
   int64_t start = 0;
   int64_t end = 0;
   uint64_t bitWidth = 0;
+  uint32_t realSpanCount = 0;
+  uint8_t realWidth = 0;
   bool stringValue = false;
-  talos_rt_string_v1 rootedString = 0;
+  // Mutually exclusive: stringValue uses rootedString; realSpanCount != 0
+  // uses realSpans.
+  union {
+    talos_rt_string_v1 rootedString = 0;
+    const talos_rt_real_span_v1 *realSpans;
+  };
   std::vector<uint64_t> value;
   std::vector<uint64_t> unknown;
 };
@@ -2059,7 +2185,7 @@ struct SignalSubscription {
   uint64_t bitWidth = 0;
   uint64_t lastExaminedSequence = 0;
   uint64_t waiterToken = 0;
-  uint32_t edge = 0;
+  uint16_t edge = 0;
   Target target = NativeDirectWait;
   bool suppressActiveSelf = false;
   bool outsideStaticFanout = false;
@@ -2067,6 +2193,8 @@ struct SignalSubscription {
   // is disarmed and a bucket holding only parked entries is left out of the
   // static watched index until the next identical event control re-arms it.
   bool parked = false;
+  // Set for waits with TALOS_RT_WAIT_REAL_BITS (IEEE 1800-2023 6.12, 20.5).
+  bool observesRealBits = false;
   SignalWaitLatch *latch = nullptr;
   std::vector<SignalSubscriptionBucketSlot> bucketSlots;
 
@@ -4317,6 +4445,11 @@ struct talos_rt_context {
   // waits in endedPrograms for talos_rt_end_programs, which kills them once
   // the ending activation has returned, before any other process runs.
   std::unordered_map<uint64_t, std::unordered_set<uint64_t>> programRoots;
+  // Interned real-span tables for bytecode real-aggregate NBA sites, keyed by
+  // (image pointer, site index) so queued NBA records store only raw pointers.
+  std::map<std::pair<const void *, uint32_t>,
+           std::vector<talos_rt_real_span_v1>>
+      bytecodeRealSpans;
   std::vector<uint64_t> endedPrograms;
   std::atomic<bool> programsEnded{false};
   uint64_t liveProgramInstances = 0;
@@ -5815,10 +5948,17 @@ struct talos_rt_reference_path_watch {
   talos_rt_object_v1 *object = nullptr;
   uint64_t payload = 0;
   uint64_t width = 0;
+  bool elementRef = false;
 };
 talos_rt_status
 talos_rt_reference_path_watch_target(talos_rt_object_v1 *path,
                                      talos_rt_reference_path_watch &watch);
+// Watch token for waits through live references to elements of `container`,
+// distinct from container-wide waits so an equal assignment can move it to the
+// outdated copy without waking array readers (IEEE 1800-2023 7.10.3, 13.5.2).
+uint64_t talos_rt_managed_ref_watch(talos_rt_object_v1 *container);
+void talos_rt_transfer_managed_ref_watch(talos_rt_object_v1 *from,
+                                         talos_rt_object_v1 *to, bool move);
 // Reads `container`'s current epoch and nested-container metadata for
 // copy-on-change Preponed snapshotting. Returns false for null, non-container
 // objects, or mailbox handles (which keep object identity).
@@ -6527,7 +6667,8 @@ void talos_rt_unpark_signal_wait_unlocked(
     std::vector<std::unique_ptr<SignalSubscription>> &subscriptions);
 bool talos_rt_notify_managed_waiters_unlocked(talos_rt_context *context,
                                               uint64_t token,
-                                              bool urgent = false);
+                                              bool urgent = false,
+                                              bool realSignOnly = false);
 bool talos_rt_notify_observer_event_unlocked(talos_rt_context *context,
                                              uint64_t stableID);
 /// Evaluates the computed waits that read functional coverage, where `status`
@@ -6554,6 +6695,17 @@ bool talos_rt_notify_event_order_waiters_unlocked(talos_rt_context *context,
 bool talos_rt_notify_observer_signal_unlocked(talos_rt_context *context,
                                               uint64_t stableID,
                                               uint64_t width);
+bool talos_rt_queue_computed_waiters_unlocked(talos_rt_context *context,
+                                              uint64_t stableID,
+                                              uint64_t bitWidth);
+bool talos_rt_publish_real_sign_occurrence_unlocked(talos_rt_context *context,
+                                                    uint64_t stableID,
+                                                    uint64_t bitWidth);
+bool talos_rt_publish_real_sign_change_unlocked(talos_rt_context *context,
+                                                uint64_t stableID,
+                                                uint64_t bitWidth);
+void talos_rt_signal_real_sign_change(talos_rt_context *context,
+                                      uint64_t bitOffset, uint64_t bitWidth);
 bool talos_rt_notify_observer_managed_unlocked(talos_rt_context *context,
                                                uint64_t token);
 // Lists a native process under the events and managed watches its observer
@@ -6568,14 +6720,16 @@ bool talos_rt_evaluate_covergroup_event_clock_events_unlocked(
     talos_rt_context *context, uint64_t stableID);
 void talos_rt_notify_managed_watch(talos_rt_object_v1 *object,
                                    talos_rt_managed_watch_kind kind,
-                                   uint64_t selector, uint64_t size = 0);
+                                   uint64_t selector, uint64_t size = 0,
+                                   bool realSignOnly = false);
 void talos_rt_set_container_nested(talos_rt_object_v1 *container, bool nested);
 // Notifies watches on `container` itself and reports whether its ancestors
 // must also be walked (it is nested inside a parent container and the context
 // holds at least one container watch).
 // `index` names the only element that may differ, if one is known.
 bool talos_rt_notify_container_watch(talos_rt_object_v1 *container,
-                                     const int64_t *index = nullptr);
+                                     const int64_t *index = nullptr,
+                                     bool realSignOnly = false);
 // Makes the mutations of `container` compare its watched elements.
 void talos_rt_watch_container_elements(talos_rt_object_v1 *container);
 // Wakes the processes that wait for an element of `container` that differs.
@@ -6591,7 +6745,8 @@ bool talos_rt_element_container_replaced_unlocked(talos_rt_context *context,
 // that is nonzero.
 void talos_rt_notify_managed_slice(talos_rt_object_v1 *object, uint64_t field,
                                    uint64_t offset, uint64_t size,
-                                   uint64_t unknownDistance);
+                                   uint64_t unknownDistance,
+                                   bool realSignOnly = false);
 // Evaluates the computed waiters of both tiers that a change reaches, or
 // leaves that to the running observer that made it (ObserverPublications).
 bool talos_rt_evaluate_computed_waiters_unlocked(talos_rt_context *context,

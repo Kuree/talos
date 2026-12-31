@@ -178,7 +178,8 @@ TEST(GeneratedDesignDatabase, UntypedMailboxMessages) {
   key.kind = TALOS_RT_ASSOC_KEY_SIGNED;
   key.width = 32;
   key.value = static_cast<uint32_t>(-4);
-  ASSERT_EQ(talos_rt_v1_assoc_write(lane, objects[10], &key, &second, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, objects[10], 0, &key,
+                                                &second, nullptr, 0, 0),
             TALOS_RT_OK);
   const auto *classLayout = layouts->lookup(1);
   ASSERT_NE(classLayout, nullptr);
@@ -217,8 +218,9 @@ TEST(GeneratedDesignDatabase, UntypedMailboxMessages) {
       &number, &number,       &number,     wide.data(),
       &string, record.data(), &sparseWord, &classWord};
   for (size_t i = 0; i != messageCount; ++i) {
-    ASSERT_EQ(talos_rt_v1_container_write(lane, objects[i + 1], 0, values[i],
-                                          i == 3 ? unknown.data() : nullptr),
+    ASSERT_EQ(talos_rt_v1_container_write_element(
+                  lane, objects[i + 1], 0, nullptr, values[i],
+                  i == 3 ? unknown.data() : nullptr, 0, 0),
               TALOS_RT_OK);
     // Mailbox puts copy value containers; cloning each outer box explicitly
     // also verifies that its source descriptor follows ordinary value copies.
@@ -341,7 +343,8 @@ TEST(GeneratedDesignDatabase, UntypedMailboxMessages) {
                 word.alignment, word.bitWidth, nullptr, 0, 1, UINT64_MAX,
                 &objects[12]),
             TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_container_write(lane, objects[12], 0, &number, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, objects[12], 0, nullptr,
+                                                &number, nullptr, 0, 0),
             TALOS_RT_OK);
   const uint64_t unbound = talos_rt_managed_word_from_object(objects[12]);
   uint32_t inserted = 0;

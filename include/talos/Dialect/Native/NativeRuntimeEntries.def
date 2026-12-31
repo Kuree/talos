@@ -485,11 +485,6 @@ TALOS_NATIVE_RUNTIME(AssocTryRead, talos_rt_v1_assoc_try_read,
 TALOS_NATIVE_RUNTIME(AssocSetDefaultChecked,
                      talos_rt_v1_assoc_set_default_checked,
                      SIG(I32, Ptr, Ptr, Ptr, I64, Ptr, I64), None)
-TALOS_NATIVE_RUNTIME(AssocWriteChecked, talos_rt_v1_assoc_write_checked,
-                     SIG(I32, Ptr, Ptr, Ptr, Ptr, I64, Ptr, I64), None)
-TALOS_NATIVE_RUNTIME(AssocWriteOwnedChecked,
-                     talos_rt_v1_assoc_write_owned_checked,
-                     SIG(I32, Ptr, Ptr, Ptr, Ptr, I64, Ptr, I64), None)
 TALOS_NATIVE_RUNTIME(BoxBindType, talos_rt_v1_box_bind_type,
                      SIG(I32, Ptr, Ptr, I64), None)
 TALOS_NATIVE_RUNTIME(BoxIsType, talos_rt_v1_box_is_type, SIG(I32, Ptr, I64),
@@ -527,9 +522,8 @@ TALOS_NATIVE_RUNTIME(ClockingOutputTrack, talos_rt_v1_clocking_output_track,
                      SIG(I32, Ptr, I64, I64, I32), None)
 TALOS_NATIVE_RUNTIME(ContainerClone, talos_rt_v1_container_clone,
                      SIG(I32, Ptr, Ptr, Ptr), None)
-TALOS_NATIVE_RUNTIME(ContainerCloneChanged,
-                     talos_rt_v1_container_clone_changed,
-                     SIG(I32, Ptr, Ptr, Ptr, Ptr, I64, Ptr), None)
+TALOS_NATIVE_RUNTIME(ContainerCloneChanged, talos_rt_v1_container_clone_changed,
+                     SIG(I32, Ptr, Ptr, Ptr, Ptr), None)
 TALOS_NATIVE_RUNTIME(ContainerCreateLike, talos_rt_v1_container_create_like,
                      SIG(I32, Ptr, Ptr, Ptr, I64, Ptr), None)
 TALOS_NATIVE_RUNTIME(ContainerCreateTyped, talos_rt_v1_container_create_typed,
@@ -568,10 +562,8 @@ TALOS_NATIVE_RUNTIME(ContainerNotifyOwner, talos_rt_v1_container_notify_owner,
                      SIG(I32, Ptr, Ptr, I64, Ptr, I64, I32), None)
 TALOS_NATIVE_RUNTIME(ContainerSwap, talos_rt_v1_container_swap,
                      SIG(I32, Ptr, I64, I64), None)
-TALOS_NATIVE_RUNTIME(ContainerWrite, talos_rt_v1_container_write,
-                     SIG(I32, Ptr, Ptr, I64, Ptr, Ptr), None)
-TALOS_NATIVE_RUNTIME(ContainerWriteOwned, talos_rt_v1_container_write_owned,
-                     SIG(I32, Ptr, Ptr, I64, Ptr, Ptr), None)
+TALOS_NATIVE_RUNTIME(ContainerWriteElement, talos_rt_v1_container_write_element,
+                     SIG(I32, Ptr, Ptr, I64, Ptr, Ptr, Ptr, I64, I32), None)
 TALOS_NATIVE_RUNTIME(ContextConfigureArgv, talos_rt_v1_context_configure_argv,
                      SIG(I32, Ptr, I32, Ptr), None)
 TALOS_NATIVE_RUNTIME(ContextCheckWakeups, talos_rt_v1_context_check_wakeups,
@@ -1065,6 +1057,8 @@ TALOS_NATIVE_RUNTIME(ObjectShallowCopy, talos_rt_v1_object_shallow_copy,
                      SIG(I32, Ptr, Ptr, Ptr, Ptr), None)
 TALOS_NATIVE_RUNTIME(ObjectWrite, talos_rt_v1_object_write,
                      SIG(I32, Ptr, I64, Ptr, I64), None)
+TALOS_NATIVE_RUNTIME(ObjectWriteReal, talos_rt_v1_object_write_real,
+                     SIG(I32, Ptr, I64, Ptr, Ptr, I64, Ptr, I32), None)
 TALOS_NATIVE_RUNTIME(ObjectWritePlanes, talos_rt_v1_object_write_planes,
                      SIG(I32, Ptr, I64, Ptr, Ptr, I64), None)
 TALOS_NATIVE_RUNTIME(PassSwitchControl, talos_rt_v1_pass_switch_control,
@@ -1349,6 +1343,10 @@ TALOS_NATIVE_RUNTIME(SchedulerManagedNba, talos_rt_v1_scheduler_managed_nba,
 TALOS_NATIVE_RUNTIME(SchedulerManagedNbaMasked,
                      talos_rt_v1_scheduler_managed_nba_masked,
                      SIG(I32, Ptr, Ptr, I64, Ptr, Ptr, Ptr, I64, I64), None)
+TALOS_NATIVE_RUNTIME(SchedulerManagedRealNba,
+                     talos_rt_v1_scheduler_managed_real_nba,
+                     SIG(I32, Ptr, Ptr, I64, Ptr, Ptr, I64, I64, Ptr, I32),
+                     None)
 TALOS_NATIVE_RUNTIME(SchedulerPeriodicRoutedTransition,
                      talos_rt_v1_scheduler_periodic_routed_transition,
                      SIG(V, Ptr, I32, I64, I64, I64), None)
@@ -1390,6 +1388,16 @@ TALOS_NATIVE_RUNTIME(SchedulerPublicationBatchEnd,
 TALOS_NATIVE_RUNTIME(SchedulerQueueAotCheckpoint,
                      talos_rt_v1_scheduler_queue_aot_checkpoint,
                      SIG(I32, Ptr, I32, I32, Ptr), None)
+TALOS_NATIVE_RUNTIME(SchedulerRealNba, talos_rt_v1_scheduler_real_nba,
+                     SIG(I32, Ptr, Ptr, I64, I64, I32, I64, I64, I64), None)
+TALOS_NATIVE_RUNTIME(SchedulerRealAggregateNba,
+                     talos_rt_v1_scheduler_real_aggregate_nba,
+                     SIG(I32, Ptr, Ptr, Ptr, I64, I64, I64, I64, Ptr, Ptr, Ptr,
+                         I32, I64),
+                     None)
+TALOS_NATIVE_RUNTIME(SchedulerRealAggregateTransition,
+                     talos_rt_v1_scheduler_real_aggregate_transition,
+                     SIG(V, Ptr, I64, I64, Ptr, Ptr, Ptr, Ptr, Ptr, I32), None)
 TALOS_NATIVE_RUNTIME(SchedulerRealTransition,
                      talos_rt_v1_scheduler_real_transition,
                      SIG(V, Ptr, I64, I32, Ptr, Ptr), None)

@@ -141,10 +141,27 @@ Encoder::encodeStateOperation(FunctionPlan &plan, Operation *operation) {
                        entryKind == sim::EntryKind::Continuous ||
                        entryKind == sim::EntryKind::PortInput ||
                        entryKind == sim::EntryKind::PortOutput);
-    emit({StoreState,
-          static_cast<uint16_t>(continuous ? TALOS_RT_DB_STORE_STATE_CONTINUOUS
-                                           : 0),
-          0, reference, value});
+    Instruction store{StoreState,
+                      static_cast<uint16_t>(
+                          continuous ? TALOS_RT_DB_STORE_STATE_CONTINUOUS : 0),
+                      0, reference, value};
+    Type type = op.getValue().getType();
+    if (!isa<FloatType>(type) && sim::containsRealType(type)) {
+      SmallVector<sim::RealFieldSpan, 4> spans;
+      if (!sim::collectRealFieldSpans(type, spans) || spans.size() > UINT32_MAX)
+        return op.emitOpError("cannot compute real-field layout");
+      SmallVector<uint8_t> table;
+      for (const auto &span : spans) {
+        append64(table, span.bitOffset);
+        append64(table, span.bitStride);
+        append32(table, span.repeatCount);
+        append16(table, span.bitWidth);
+        append16(table, span.flags);
+      }
+      store.auxiliary = static_cast<uint32_t>(spans.size());
+      store.immediate = addRawConstant(table);
+    }
+    emit(store);
     return success();
   }
   if (auto op = dyn_cast<sim::SimNetWriteOp>(operation)) {

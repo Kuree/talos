@@ -155,7 +155,8 @@ TEST(GeneratedDesignDatabase, MailboxAssociativeMessages) {
     key.width = 130;
     key.value_data = wide.data();
     const int32_t value = entry == 0 ? 30 : entry == 1 ? 10 : 20;
-    ASSERT_EQ(talos_rt_v1_assoc_write(lane, objects[5], &key, &value, nullptr),
+    ASSERT_EQ(talos_rt_v1_container_write_element(lane, objects[5], 0, &key,
+                                                  &value, nullptr, 0, 0),
               TALOS_RT_OK);
   }
   for (size_t entry = 0; entry != 2; ++entry) {
@@ -166,7 +167,8 @@ TEST(GeneratedDesignDatabase, MailboxAssociativeMessages) {
     if (entry)
       ASSERT_EQ(talos_rt_v1_string_create(lane, "aaa", 3, &key.string),
                 TALOS_RT_OK);
-    ASSERT_EQ(talos_rt_v1_assoc_write(lane, objects[6], &key, &value, nullptr),
+    ASSERT_EQ(talos_rt_v1_container_write_element(lane, objects[6], 0, &key,
+                                                  &value, nullptr, 0, 0),
               TALOS_RT_OK);
     std::array<uint8_t, 16> record{};
     const int32_t number = entry ? 1 : 2;
@@ -176,7 +178,8 @@ TEST(GeneratedDesignDatabase, MailboxAssociativeMessages) {
     key.kind = TALOS_RT_ASSOC_KEY_ELEMENT;
     key.width = record.size() * 8;
     key.value_data = record.data();
-    ASSERT_EQ(talos_rt_v1_assoc_write(lane, objects[7], &key, &value, nullptr),
+    ASSERT_EQ(talos_rt_v1_container_write_element(lane, objects[7], 0, &key,
+                                                  &value, nullptr, 0, 0),
               TALOS_RT_OK);
     ASSERT_EQ(talos_rt_v1_container_create_typed(
                   lane, TALOS_RT_CONTAINER_DYNAMIC_ARRAY, boxedWord.type_id,
@@ -185,13 +188,15 @@ TEST(GeneratedDesignDatabase, MailboxAssociativeMessages) {
                   UINT64_MAX, &objects[10 + entry]),
               TALOS_RT_OK);
     const uint64_t wildcard = entry ? 1 : 256;
-    ASSERT_EQ(talos_rt_v1_container_write(lane, objects[10 + entry], 0,
-                                          &wildcard, nullptr),
+    ASSERT_EQ(talos_rt_v1_container_write_element(lane, objects[10 + entry], 0,
+                                                  nullptr, &wildcard, nullptr,
+                                                  0, 0),
               TALOS_RT_OK);
     key = {};
     key.kind = TALOS_RT_ASSOC_KEY_WILDCARD;
     key.object = objects[10 + entry];
-    ASSERT_EQ(talos_rt_v1_assoc_write(lane, objects[8], &key, &value, nullptr),
+    ASSERT_EQ(talos_rt_v1_container_write_element(lane, objects[8], 0, &key,
+                                                  &value, nullptr, 0, 0),
               TALOS_RT_OK);
     key = {};
     key.kind = TALOS_RT_ASSOC_KEY_SIGNED;
@@ -199,9 +204,9 @@ TEST(GeneratedDesignDatabase, MailboxAssociativeMessages) {
     key.value = static_cast<uint32_t>(entry ? -3 : 7);
     const std::array<int32_t, 2> pair =
         entry ? std::array<int32_t, 2>{10, 11} : std::array<int32_t, 2>{20, 21};
-    ASSERT_EQ(
-        talos_rt_v1_assoc_write(lane, objects[9], &key, pair.data(), nullptr),
-        TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_container_write_element(lane, objects[9], 0, &key,
+                                                  pair.data(), nullptr, 0, 0),
+              TALOS_RT_OK);
   }
   const int32_t defaultValue = 99;
   ASSERT_EQ(

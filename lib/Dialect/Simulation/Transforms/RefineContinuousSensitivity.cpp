@@ -408,12 +408,14 @@ struct TalosSimRefineContinuousSensitivityPass
         auto change = cast<sim::SimSuspendChangeOp>(wait);
         SmallVector<Value> values(watched);
         llvm::append_range(values, change.getContinuationOperands());
-        sim::SimSuspendAnyOp::create(
+        auto rebuilt = sim::SimSuspendAnyOp::create(
             builder, wait->getLoc(), values,
             builder.getDenseI32ArrayAttr(
                 SmallVector<int32_t>(watched.size(), 0)),
             change.getSiteAttr(), change.getResumeRegionAttr(),
             change.getContinuation());
+        for (NamedAttribute attr : change->getDiscardableAttrs())
+          rebuilt->setDiscardableAttr(attr.getName(), attr.getValue());
         change.erase();
       }
       ++refined;

@@ -26,23 +26,6 @@ struct StorageLocation {
   uint64_t end = 0;
 };
 
-static bool containsRealLeaf(Type type) {
-  if (isa<FloatType>(type))
-    return true;
-  if (Type nested = sim::getContainerElement(type))
-    return !isa<FloatType>(nested) && containsRealLeaf(nested);
-  if (isa<sim::PackedArrayType, sim::UnpackedArrayType>(type))
-    return sim::getAggregateNumElements(type) &&
-           containsRealLeaf(sim::getAggregateElementType(type, 0));
-  if (!sim::isAggregateType(type))
-    return false;
-  for (unsigned index = 0, count = sim::getAggregateNumElements(type);
-       index != count; ++index)
-    if (containsRealLeaf(sim::getAggregateElementType(type, index)))
-      return true;
-  return false;
-}
-
 class ContainerLocations {
 public:
   explicit ContainerLocations(sim::SimDesignOp design) : design(design) {}
@@ -321,13 +304,6 @@ public:
     // Remove copies whose destination is watched; the remaining ones drop
     // their comparison operand and dead destination load.
     llvm::erase_if(copies, [&](sim::SimContainerCloneOp copy) {
-      // An aggregate with real leaves that has no equality plan cannot safely
-      // suppress notifications for NaN elements (IEEE 1800-2023 6.12, 9.4.2).
-      Type element = sim::getContainerElement(copy.getType());
-      if (element && !isa<FloatType>(element) && containsRealLeaf(element) &&
-          !sim::getArrayUniqueKeyPlan(element))
-        return false;
-
       const Watched &watched = assigned.find(copy.getType())->second;
       Value current = copy.getCurrent();
       if (auto load = current.getDefiningOp<sim::SimRefLoadOp>()) {

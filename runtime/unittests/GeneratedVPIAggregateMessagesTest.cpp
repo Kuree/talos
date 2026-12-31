@@ -134,9 +134,10 @@ TEST(GeneratedDesignDatabase, MailboxAggregateMessages) {
     values[index * 24 + 16] = 5;
     unknown[index * 24 + 16] = 6;
     for (size_t container = 3; container != 5; ++container)
-      ASSERT_EQ(talos_rt_v1_container_write(lane, objects[container], index,
-                                            values.data() + index * 24,
-                                            unknown.data() + index * 24),
+      ASSERT_EQ(talos_rt_v1_container_write_element(
+                    lane, objects[container], index, nullptr,
+                    values.data() + index * 24, unknown.data() + index * 24, 0,
+                    0),
                 TALOS_RT_OK);
   }
   uint32_t success = 0;

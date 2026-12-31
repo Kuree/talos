@@ -6,6 +6,7 @@
 #include "LoopWindows.h"
 #include "PrepareTopology.h"
 
+#include "talos/Analysis/NativeStorageLayout.h"
 #include "talos/Analysis/SourceAssignmentAnalysis.h"
 #include "talos/Dialect/ForeachLoopMetadata.h"
 
@@ -1197,6 +1198,15 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
     automaticPrefix.insert(automaticPrefix.size() - 1, 1, '$');
   llvm::DenseMap<Operation *, std::string> automaticKeys;
 
+  // A fresh automatic handle used only to select properties cannot name
+  // an object of the design, even if the resolver reads other handles (6.6.7).
+  llvm::DenseSet<Operation *> privateObjects;
+  const bool hasResolver =
+      !classSources.empty() &&
+      llvm::any_of(design.getOps<sim::SimNetDeclOp>(), [](auto net) {
+        return sim::has<sim::metadata::ResolutionFunctionSymbol>(net);
+      });
+
   // The initializer of an automatic variable runs where the variable is
   // declared (IEEE 1800-2023 6.21), but it stays on the symbol, which may be
   // outside the source of the unit that executes the declaration.
@@ -1208,8 +1218,19 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
     unit.source->walk([&](semantic::SVVariableDeclStatementOp declaration) {
       auto symbol = semanticSymbols.find(
           declaration.getReferencedSymbol().getLeafReference());
-      if (symbol == semanticSymbols.end() ||
-          unit.source->isAncestor(symbol->second) ||
+      if (symbol == semanticSymbols.end())
+        return;
+      if (hasResolver) {
+        auto variable = dyn_cast<semantic::SVVariableSymbolOp>(symbol->second);
+        if (variable &&
+            variable.getLifetime() == semantic::SVVariableLifetime::Automatic) {
+          auto init = getChildren(variable);
+          if (init.size() == 1 &&
+              isa<semantic::SVNewClassExpressionOp>(init[0]))
+            privateObjects.insert(variable);
+        }
+      }
+      if (unit.source->isAncestor(symbol->second) ||
           !isAutomaticLocalSymbol(symbol->second))
         return;
       for (Operation *initializer : getChildren(symbol->second))
@@ -1857,6 +1878,10 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
           reference ? sourceSymbols.lookupSymbolIn(
                           unit.source->getParentOfType<ModuleOp>(), reference)
                     : nullptr;
+      if (!privateObjects.empty() && referencedSymbol &&
+          !isa<semantic::SVVariableDeclStatementOp>(nested) &&
+          !isa<semantic::SVMemberAccessExpressionOp>(nested->getParentOp()))
+        privateObjects.erase(referencedSymbol);
       // Function formals are already represented by public argument bindings.
       // Static tasks retain their descriptor capture because overlapping
       // activations copy each formal into shared task storage. Production
@@ -2618,6 +2643,31 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
         }
       });
     });
+    if (hasResolver)
+      walkExecutedCode(unit, [&](Operation *expression) {
+        if (!isa<semantic::SVNamedValueExpressionOp,
+                 semantic::SVMemberAccessExpressionOp>(expression))
+          return;
+        auto reference =
+            expression->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+        auto property = dyn_cast_or_null<semantic::SVClassPropertySymbolOp>(
+            reference ? semanticSymbols.lookup(reference.getLeafReference())
+                      : nullptr);
+        if (!property ||
+            property.getLifetime() == semantic::SVVariableLifetime::Static ||
+            !mayWriteProperty(expression, writesActual))
+          return;
+        // A local alias, input, function result or implicit this can
+        // reach an object without a descriptor for the handle (6.6.7).
+        if (isa<semantic::SVMemberAccessExpressionOp>(expression)) {
+          auto base = getBindingReference(getChildren(expression).front());
+          if (base && base->symbol &&
+              privateObjects.contains(
+                  semanticSymbols.lookup(base->symbol.getLeafReference())))
+            return;
+        }
+        result.writesThroughHandle.insert(unit.source);
+      });
   }
   // A member reached through a virtual interface handle is the member of
   // whichever instance the handle selects (IEEE 1800-2023 25.9). A caller of
@@ -2763,6 +2813,7 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
           SmallVector<Operation *> selection = getChildren(node);
           if (selection.empty())
             break;
+          Operation *child = node;
           node = selection.front();
           FailureOr<Type> base = queryNormalizedSemanticType(node);
           if (succeeded(base) &&
@@ -2770,6 +2821,17 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
                   sim::ClassHandleType, sim::VirtualInterfaceType>(*base)) {
             result.indirectRefTasks.insert(target);
             return;
+          }
+          // An out-of-bounds element of an unpacked array whose element type
+          // has an explicit default reads as that default through ref too
+          // (IEEE 1800-2023 7.2.2, 7.4.5 Table 7-1, 13.5.2).
+          if (isa<semantic::SVElementSelectExpressionOp>(child) &&
+              succeeded(base) && isa<sim::UnpackedArrayType>(*base)) {
+            FailureOr<Type> element = queryNormalizedSemanticType(child);
+            if (succeeded(element) && analysis::hasExplicitDefault(*element)) {
+              result.indirectRefTasks.insert(target);
+              return;
+            }
           }
           if (twoState && succeeded(base))
             if (auto choice = dyn_cast<sim::UnpackedUnionType>(*base);
@@ -3648,6 +3710,9 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       addPaths(sourceVirtualNonblockingWrites,
                virtualNonblockingWrittenPaths[destination],
                dependency.virtualNonblockingWrittenCursor);
+      if (result.writesThroughHandle.contains(source) &&
+          result.writesThroughHandle.insert(destination).second)
+        changed = true;
       if (result.mayPublishSchedulerState.contains(source) &&
           result.mayPublishSchedulerState.insert(destination).second)
         changed = true;

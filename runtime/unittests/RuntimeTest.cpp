@@ -5280,6 +5280,68 @@ protected:
   talos_rt_gc_lane_v1 *lane = nullptr;
 };
 
+TEST(Scheduler, PeriodicHandoffSeesCoverageAtMaximumTime) {
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  ASSERT_NE(talos_rt_v1_coverage_watch(context), 0u);
+  context->schedulerTime = UINT64_MAX;
+  context->activeExecRegion = TALOS_RT_REGION_POSTPONED;
+  EXPECT_EQ(talos_rt_v1_scheduler_handoff_pending(context), 0u);
+  ASSERT_EQ(talos_rt_publish_coverage(context, TALOS_RT_OK), TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_scheduler_handoff_pending(context), 1u);
+  talos_rt_v1_context_destroy(context);
+}
+
+TEST_F(ManagedHeapTest, RealNBAThroughArrayPathPublishesSignAndNaN) {
+  ManagedExecutionScope scope(context);
+  ASSERT_EQ(scope.getStatus(), TALOS_RT_OK);
+  talos_rt_object_v1 *object = nullptr;
+  ASSERT_EQ(talos_rt_v1_object_allocate(lane, &nodeDescriptor, &object),
+            TALOS_RT_OK);
+  uint64_t watch = talos_rt_v1_managed_watch(
+      object, TALOS_RT_MANAGED_WATCH_FIELD, kNodeValueOffset);
+  ASSERT_NE(watch, 0u);
+  talos_rt_object_v1 *path = nullptr;
+  ASSERT_EQ(talos_rt_v1_reference_path_aggregate_element_create(
+                lane, object, kNodeValueOffset, 1, nullptr, nullptr, 0, 1, 0, 1,
+                32, 64, 8, 0, 12345, TALOS_RT_ELEMENT_REAL, 0, 4, 4, 32,
+                nullptr, 0, &path),
+            TALOS_RT_OK);
+  SignalWaitLatch numericLatch;
+  SignalSubscription numericWait;
+  numericWait.latch = &numericLatch;
+  numericWait.target = SignalSubscription::NativeManagedWait;
+  context->managedWatchWaiters[watch].insert(&numericWait);
+  SignalWaitLatch bitsLatch;
+  SignalSubscription bitsWait;
+  bitsWait.latch = &bitsLatch;
+  bitsWait.target = SignalSubscription::NativeManagedWait;
+  bitsWait.observesRealBits = true;
+  context->managedWatchWaiters[watch].insert(&bitsWait);
+  constexpr talos_rt_real_span_v1 span{0, 0, 1, 32, 0};
+  auto write = [&](uint32_t bits, bool expectedNumeric, bool expectedBits) {
+    numericLatch.triggered = false;
+    bitsLatch.triggered = false;
+    ASSERT_EQ(talos_rt_v1_scheduler_managed_real_nba(context, path, UINT64_MAX,
+                                                     &bits, nullptr,
+                                                     sizeof(bits), 0, &span, 1),
+              TALOS_RT_OK);
+    auto update = context->scheduledManagedNBAs.pop(TALOS_RT_REGION_NBA);
+    ASSERT_EQ(talos_rt_apply_managed_nba(context, update), TALOS_RT_OK);
+    EXPECT_EQ(numericLatch.triggered, expectedNumeric);
+    EXPECT_EQ(bitsLatch.triggered, expectedBits);
+    uint32_t stored = 0;
+    ASSERT_EQ(talos_rt_v1_object_read(object, kNodeValueOffset + 4, &stored, 4),
+              TALOS_RT_OK);
+    EXPECT_EQ(stored, bits);
+  };
+  write(0x80000000, false, true);
+  write(0x80000000, false, false);
+  write(0x7fc00002, true, true);
+  write(0x7fc00002, true, true);
+  context->managedWatchWaiters.erase(watch);
+}
+
 TEST_F(ManagedHeapTest, PlusargsPreservePrefixOrderAndReplaceTheirIndex) {
   const char *arguments[] = {"sim", "+ABfirst", "+Asecond",
                              "+",   "+ABthird", "+case"};
@@ -6259,7 +6321,8 @@ TEST_F(ManagedHeapTest,
     talos_rt_assoc_key_v1 key{TALOS_RT_ASSOC_KEY_CLASS, 0, 0, {}, {}, 0};
     key.object = expectedKeys[index];
     uint64_t value = index + 10;
-    ASSERT_EQ(talos_rt_v1_assoc_write(lane, array, &key, &value, nullptr),
+    ASSERT_EQ(talos_rt_v1_container_write_element(lane, array, 0, &key, &value,
+                                                  nullptr, 0, 0),
               TALOS_RT_OK);
   }
 
@@ -6659,7 +6722,8 @@ TEST_F(ManagedHeapTest, ShallowCopiesContainerPropertiesAsValues) {
       talos_rt_v1_object_write(object, kSlot, &arrayWord, sizeof(arrayWord)),
       TALOS_RT_OK);
   const uint64_t value = 7;
-  ASSERT_EQ(talos_rt_v1_container_write(lane, array, 0, &value, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, array, 0, nullptr, &value,
+                                                nullptr, 0, 0),
             TALOS_RT_OK);
 
   ASSERT_EQ(talos_rt_v1_object_shallow_copy(lane, &descriptor, object, &copy),

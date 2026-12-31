@@ -214,23 +214,25 @@ TEST(GeneratedDesignDatabase, AssociativeVirtualInterfaceArrays) {
   negativeKey.kind = TALOS_RT_ASSOC_KEY_SIGNED;
   negativeKey.width = 130;
   negativeKey.value_data = negative.data();
-  ASSERT_EQ(talos_rt_v1_assoc_write(lane, objects[0], &negativeKey, &firstID,
-                                    nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, objects[0], 0,
+                                                &negativeKey, &firstID, nullptr,
+                                                0, 0),
             TALOS_RT_OK);
   std::array<uint8_t, 17> positive{};
   positive[0] = 1;
   talos_rt_assoc_key_v1 positiveKey = negativeKey;
   positiveKey.value_data = positive.data();
-  ASSERT_EQ(talos_rt_v1_assoc_write(lane, objects[0], &positiveKey, &secondID,
-                                    nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, objects[0], 0,
+                                                &positiveKey, &secondID,
+                                                nullptr, 0, 0),
             TALOS_RT_OK);
   std::array<uint8_t, 17> wide{};
   wide[12] = 16;
   auto wideKey = negativeKey;
   wideKey.value_data = wide.data();
-  ASSERT_EQ(
-      talos_rt_v1_assoc_write(lane, objects[0], &wideKey, &firstID, nullptr),
-      TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, objects[0], 0, &wideKey,
+                                                &firstID, nullptr, 0, 0),
+            TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_assoc_set_default(lane, objects[0], &secondID, nullptr),
             TALOS_RT_OK);
   for (size_t entry = 0; entry != 2; ++entry) {
@@ -241,7 +243,8 @@ TEST(GeneratedDesignDatabase, AssociativeVirtualInterfaceArrays) {
     if (!entry)
       ASSERT_EQ(talos_rt_v1_string_create(lane, "aaa", 3, &key.string),
                 TALOS_RT_OK);
-    ASSERT_EQ(talos_rt_v1_assoc_write(lane, objects[1], &key, &actual, nullptr),
+    ASSERT_EQ(talos_rt_v1_container_write_element(lane, objects[1], 0, &key,
+                                                  &actual, nullptr, 0, 0),
               TALOS_RT_OK);
     std::array<uint8_t, 16> record{};
     const int32_t number = entry + 1;
@@ -251,7 +254,8 @@ TEST(GeneratedDesignDatabase, AssociativeVirtualInterfaceArrays) {
     key.kind = TALOS_RT_ASSOC_KEY_ELEMENT;
     key.width = record.size() * 8;
     key.value_data = record.data();
-    ASSERT_EQ(talos_rt_v1_assoc_write(lane, objects[2], &key, &actual, nullptr),
+    ASSERT_EQ(talos_rt_v1_container_write_element(lane, objects[2], 0, &key,
+                                                  &actual, nullptr, 0, 0),
               TALOS_RT_OK);
     ASSERT_EQ(talos_rt_v1_container_create_typed(
                   lane, TALOS_RT_CONTAINER_DYNAMIC_ARRAY, 8123,
@@ -259,36 +263,41 @@ TEST(GeneratedDesignDatabase, AssociativeVirtualInterfaceArrays) {
                   &objects[8 + entry]),
               TALOS_RT_OK);
     const uint64_t wildcard = entry ? 256 : 1;
-    ASSERT_EQ(talos_rt_v1_container_write(lane, objects[8 + entry], 0,
-                                          &wildcard, nullptr),
+    ASSERT_EQ(talos_rt_v1_container_write_element(lane, objects[8 + entry], 0,
+                                                  nullptr, &wildcard, nullptr,
+                                                  0, 0),
               TALOS_RT_OK);
     key = {};
     key.kind = TALOS_RT_ASSOC_KEY_WILDCARD;
     key.object = objects[8 + entry];
-    ASSERT_EQ(talos_rt_v1_assoc_write(lane, objects[3], &key, &actual, nullptr),
+    ASSERT_EQ(talos_rt_v1_container_write_element(lane, objects[3], 0, &key,
+                                                  &actual, nullptr, 0, 0),
               TALOS_RT_OK);
     key = {};
     key.kind = TALOS_RT_ASSOC_KEY_SIGNED;
     key.width = 32;
     key.value = static_cast<uint32_t>(entry ? 7 : -3);
     const uint64_t pair[] = {actual, entry ? uint64_t{0} : secondID};
-    ASSERT_EQ(talos_rt_v1_assoc_write(lane, objects[4], &key, pair, nullptr),
+    ASSERT_EQ(talos_rt_v1_container_write_element(lane, objects[4], 0, &key,
+                                                  pair, nullptr, 0, 0),
               TALOS_RT_OK);
     key = {};
     key.kind = TALOS_RT_ASSOC_KEY_CLASS;
     key.object = entry ? objects[10] : nullptr;
-    ASSERT_EQ(talos_rt_v1_assoc_write(lane, objects[5], &key, &actual, nullptr),
+    ASSERT_EQ(talos_rt_v1_container_write_element(lane, objects[5], 0, &key,
+                                                  &actual, nullptr, 0, 0),
               TALOS_RT_OK);
   }
   talos_rt_assoc_key_v1 processKey{};
   processKey.kind = TALOS_RT_ASSOC_KEY_PROCESS;
-  ASSERT_EQ(talos_rt_v1_assoc_write(lane, objects[6], &processKey, &secondID,
-                                    nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, objects[6], 0,
+                                                &processKey, &secondID, nullptr,
+                                                0, 0),
             TALOS_RT_OK);
   // Container assignment copies its associative value after entries exist.
-  ASSERT_EQ(
-      talos_rt_v1_container_write(lane, objects[7], 0, &stringArray, nullptr),
-      TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, objects[7], 0, nullptr,
+                                                &stringArray, nullptr, 0, 0),
+            TALOS_RT_OK);
   for (size_t slot = 0; slot != names.size(); ++slot) {
     uint64_t word = talos_rt_managed_word_from_object(objects[slot]);
     assign(std::string("top.") + names[slot], &word, 64);
@@ -368,8 +377,9 @@ TEST(GeneratedDesignDatabase, AssociativeVirtualInterfaceArrays) {
   sameRecordKey.kind = TALOS_RT_ASSOC_KEY_ELEMENT;
   sameRecordKey.width = sameRecord.size() * 8;
   sameRecordKey.value_data = sameRecord.data();
-  ASSERT_EQ(talos_rt_v1_assoc_write(lane, objects[2], &sameRecordKey, &secondID,
-                                    nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, objects[2], 0,
+                                                &sameRecordKey, &secondID,
+                                                nullptr, 0, 0),
             TALOS_RT_OK);
   actual(elements[2][0], second);
   auto recordElements = children(arrays[2], vpiReg);
@@ -419,8 +429,9 @@ TEST(GeneratedDesignDatabase, AssociativeVirtualInterfaceArrays) {
   actual(keep(vpi_scan(pending)), second);
   actual(keep(vpi_scan(pending)), first);
   EXPECT_EQ(vpi_scan(pending), nullptr);
-  ASSERT_EQ(talos_rt_v1_assoc_write(lane, objects[0], &negativeKey, &secondID,
-                                    nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, objects[0], 0,
+                                                &negativeKey, &secondID,
+                                                nullptr, 0, 0),
             TALOS_RT_OK);
   actual(negativeSelected, second);
   uint64_t emptyStrings = talos_rt_managed_word_from_object(objects[11]);
@@ -435,9 +446,10 @@ TEST(GeneratedDesignDatabase, AssociativeVirtualInterfaceArrays) {
   talos_rt_assoc_key_v1 copiedKey{};
   copiedKey.kind = TALOS_RT_ASSOC_KEY_STRING;
   copiedKey.string = copiedText;
-  ASSERT_EQ(
-      talos_rt_v1_assoc_write(lane, objects[11], &copiedKey, &firstID, nullptr),
-      TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, objects[11], 0,
+                                                &copiedKey, &firstID, nullptr,
+                                                0, 0),
+            TALOS_RT_OK);
   actual(elements[1][1], first);
   EXPECT_EQ(
       vpi_compare_objects(children(arrays[1], vpiReg).at(0), elements[1][1]),

@@ -1,7 +1,10 @@
 //===- ManagedHeap.cpp - Precise SystemVerilog class heap ----------------===//
 
 #include "BitRange.h"
+#include "ContainerStorageInternal.h"
 #include "NativeWriterScope.h"
+#include "ProcessPacking.h"
+#include "RealTransitions.h"
 #include "RuntimeInternal.h"
 #include "talos/Runtime/DescriptorMap.h"
 
@@ -2495,8 +2498,10 @@ private:
           ObjectMetadata::kManagedWatchDirect) {
         auto it = context->managedWatchTokens.find(metadata.identity);
         if (it != context->managedWatchTokens.end()) {
-          if (it->second.count(UINT64_MAX))
-            context->containerWatchCount.fetch_sub(1,
+          uint64_t removed = it->second.count(UINT64_MAX) +
+                             it->second.count(UINT64_MAX - 1);
+          if (removed)
+            context->containerWatchCount.fetch_sub(removed,
                                                    std::memory_order_relaxed);
           context->managedWatchTokens.erase(it);
         }
@@ -4240,7 +4245,18 @@ talos_rt_status talos_rt_mutate_owned_container(talos_rt_gc_lane_v1 *lane,
     status = access(environment, static_cast<uint8_t *>(metadata->object),
                     metadata->extent);
   }
-  watched = metadata->hasManagedWatch.load(std::memory_order_acquire) != 0;
+  uint8_t watchFlags =
+      metadata->hasManagedWatch.load(std::memory_order_acquire);
+  if (watchFlags == 0) [[likely]] {
+    watched = false;
+  } else if (watchFlags & (ObjectMetadata::kManagedWatchDirect |
+                           ObjectMetadata::kManagedWatchElement)) {
+    watched = true;
+  } else {
+    talos_rt_context *context = lane->heap->ownerContext();
+    watched = context != nullptr &&
+              context->containerWatchCount.load(std::memory_order_acquire) != 0;
+  }
   return status;
 }
 
@@ -4355,6 +4371,28 @@ talos_rt_v1_object_write_slice(talos_rt_object_v1 *object, uint64_t fieldOffset,
                                uint64_t fieldSize, uint64_t bitOffset,
                                uint64_t bitWidth, const void *value,
                                const void *unknown, uint32_t fourState) {
+  return talos::runtime_detail::writeObjectSlice(
+      object, fieldOffset, fieldSize, bitOffset, bitWidth, value, unknown,
+      fourState, nullptr, 0);
+}
+
+extern "C" talos_rt_status
+talos_rt_v1_object_write_real(talos_rt_object_v1 *object, uint64_t offset,
+                              const void *value, const void *unknown,
+                              uint64_t size, const talos_rt_real_span_v1 *spans,
+                              uint32_t count) {
+  if (size > UINT64_MAX / 8 || !validateRealSpans(spans, count, size * 8))
+    return TALOS_RT_INVALID_ARGUMENT;
+  return talos::runtime_detail::writeObjectSlice(
+      object, offset, size, 0, size * 8, value, unknown, unknown != nullptr,
+      spans, count);
+}
+
+talos_rt_status talos::runtime_detail::writeObjectSlice(
+    talos_rt_object_v1 *object, uint64_t fieldOffset, uint64_t fieldSize,
+    uint64_t bitOffset, uint64_t bitWidth, const void *value,
+    const void *unknown, uint32_t fourState, const talos_rt_real_span_v1 *spans,
+    uint32_t count) {
   ObjectMetadata *metadata = metadataFor(object);
   if (!metadata || metadata->kind != TALOS_RT_MANAGED_CLASS || !value ||
       fourState > 1 || (unknown && !fourState) || bitWidth == 0 ||
@@ -4378,14 +4416,27 @@ talos_rt_v1_object_write_slice(talos_rt_object_v1 *object, uint64_t fieldOffset,
   if (managedOverrideActive(metadata, fieldOffset, fieldSize * (1 + fourState)))
     return TALOS_RT_OK;
   bool changed = false;
+  bool realSignOnly = false;
   {
     ObjectLock lock(metadata);
     uint8_t *plane = reinterpret_cast<uint8_t *>(object) + fieldOffset;
     changed = bitRangeDiffers(plane, bitOffset, newValue, bitWidth);
+    if (count && metadata->hasManagedWatch.load(std::memory_order_acquire)) {
+      if (!validateRealSpans(spans, count, bitWidth))
+        return TALOS_RT_INVALID_ARGUMENT;
+      RealSliceChange diff = classifyRealSliceChange(
+          plane, bitOffset, newValue, bitWidth, changed, spans, count);
+      changed = diff.changed;
+      realSignOnly = diff.realSignOnly;
+    }
     copyBitRange(plane, bitOffset, newValue, 0, bitWidth);
     if (fourState) {
       plane += fieldSize;
-      changed |= bitRangeDiffers(plane, bitOffset, newUnknown, bitWidth);
+      bool unknownChanged =
+          bitRangeDiffers(plane, bitOffset, newUnknown, bitWidth);
+      changed |= unknownChanged;
+      if (unknownChanged)
+        realSignOnly = false;
       if (newUnknown)
         copyBitRange(plane, bitOffset, newUnknown, 0, bitWidth);
       else
@@ -4394,7 +4445,7 @@ talos_rt_v1_object_write_slice(talos_rt_object_v1 *object, uint64_t fieldOffset,
   }
   if (changed && metadata->hasManagedWatch.load(std::memory_order_acquire))
     talos_rt_notify_managed_slice(object, fieldOffset, offset, size,
-                                  fourState ? fieldSize : 0);
+                                  fourState ? fieldSize : 0, realSignOnly);
   return TALOS_RT_OK;
 }
 
@@ -4656,11 +4707,12 @@ talos_rt_v1_object_release_override(talos_rt_object_v1 *object, uint64_t offset,
   TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_DESIGN; }
 }
 
-static talos_rt_status scheduleManagedNBA(talos_rt_context *context,
-                                          talos_rt_object_v1 *destination,
-                                          uint64_t offset, const void *value,
-                                          const void *unknown, const void *mask,
-                                          uint64_t planeSize, uint64_t delay) {
+static talos_rt_status scheduleManagedNBA(
+    talos_rt_context *context, talos_rt_object_v1 *destination, uint64_t offset,
+    const void *value, const void *unknown, const void *mask,
+    uint64_t planeSize, uint64_t delay,
+    const talos_rt_real_span_v1 *realSpans = nullptr,
+    uint32_t realSpanCount = 0) {
   ManagedHeap *heap = heapFor(context);
   ObjectMetadata *destinationMetadata = metadataFor(destination);
   bool referencePath =
@@ -4752,6 +4804,8 @@ static talos_rt_status scheduleManagedNBA(talos_rt_context *context,
     update.destination = destination;
     update.offset = offset;
     update.planeSize = planeSize;
+    update.realSpans = realSpans;
+    update.realSpanCount = realSpanCount;
     update.referencePath = referencePath;
     update.value.assign(static_cast<const uint8_t *>(value),
                         static_cast<const uint8_t *>(value) +
@@ -4835,6 +4889,18 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_managed_nba_masked(
                             planeSize, delay);
 }
 
+extern "C" talos_rt_status talos_rt_v1_scheduler_managed_real_nba(
+    talos_rt_context *context, talos_rt_object_v1 *destination, uint64_t offset,
+    const void *value, const void *unknown, uint64_t planeSize, uint64_t delay,
+    const talos_rt_real_span_v1 *realSpans, uint32_t realSpanCount) {
+  if (planeSize == 0 || planeSize > UINT64_MAX / 8 || realSpanCount == 0 ||
+      !validateRealSpans(realSpans, realSpanCount, planeSize * 8))
+    return TALOS_RT_INVALID_ARGUMENT;
+  return scheduleManagedNBA(context, destination, offset, value, unknown,
+                            nullptr, planeSize, delay, realSpans,
+                            realSpanCount);
+}
+
 talos_rt_status talos_rt_apply_managed_nba(talos_rt_context *context,
                                            const ScheduledManagedNBA &update) {
   ManagedExecutionScope managedExecution(context);
@@ -4891,9 +4957,17 @@ talos_rt_status talos_rt_apply_managed_nba(talos_rt_context *context,
       }
     }
     if (status == TALOS_RT_OK)
-      status = lane ? talos_rt_v1_reference_path_store(lane, update.destination,
-                                                       value, unknown)
+      status = lane ? talos::runtime_detail::storeReferencePath(
+                          lane, update.destination, value, unknown,
+                          update.realSpans, update.realSpanCount)
                     : TALOS_RT_INVALID_LIFECYCLE;
+  } else if (update.realSpanCount && update.mask.empty()) {
+    // Publish the whole property once, just as for a blocking store. Its
+    // members may occupy several disjoint runs of changed bytes (9.4.2).
+    status = talos_rt_v1_object_write_real(
+        update.destination, update.offset, update.value.data(),
+        update.unknown.empty() ? nullptr : update.unknown.data(),
+        update.planeSize, update.realSpans, update.realSpanCount);
   } else {
     bool changed = false;
     {
@@ -5094,16 +5168,88 @@ extern "C" uint64_t talos_rt_v1_object_id(const talos_rt_object_v1 *object) {
 
 namespace {
 
+constexpr uint64_t kContainerSizeSelector = UINT64_MAX;
+constexpr uint64_t kContainerRefSelector = UINT64_MAX - 1;
+
 std::optional<uint64_t> managedWatchSelector(talos_rt_managed_watch_kind kind,
                                              uint64_t selector) {
   if (kind == TALOS_RT_MANAGED_WATCH_FIELD)
     return selector;
   if (kind == TALOS_RT_MANAGED_WATCH_CONTAINER_SIZE)
-    return UINT64_MAX;
+    return kContainerSizeSelector;
   return std::nullopt;
 }
 
+uint64_t registerManagedWatchToken(ObjectMetadata *metadata, uint64_t key) {
+  if (!metadata || !metadata->heap)
+    return 0;
+  talos_rt_context *context = metadata->heap->ownerContext();
+  if (!context || metadata->identity == 0)
+    return 0;
+  std::lock_guard<TalosContextMutex> lock(context->mutex);
+  auto &token = context->managedWatchTokens[metadata->identity][key];
+  if (token != 0)
+    return token;
+  if (context->nextManagedWatchToken == 0 ||
+      context->nextManagedWatchToken >= kClassWatchGroupBit)
+    return 0;
+  token = context->nextManagedWatchToken++;
+  if (key == kContainerSizeSelector || key == kContainerRefSelector)
+    context->containerWatchCount.fetch_add(1, std::memory_order_release);
+  // Range watches also register their base selector here. Publish the hint
+  // before returning the token. Writers test it after committing their bytes;
+  // generated code stops storing properties in place.
+  metadata->hasManagedWatch.fetch_or(ObjectMetadata::kManagedWatchDirect,
+                                     std::memory_order_release);
+  slotPrefix(metadata->object)->writeHooks = 1;
+  return token;
+}
+
 } // namespace
+
+uint64_t talos_rt_managed_ref_watch(talos_rt_object_v1 *container) {
+  return registerManagedWatchToken(metadataFor(container),
+                                   kContainerRefSelector);
+}
+
+void talos_rt_transfer_managed_ref_watch(talos_rt_object_v1 *from,
+                                         talos_rt_object_v1 *to, bool move) {
+  if (from == to)
+    return;
+  ObjectMetadata *fromMeta = metadataFor(from);
+  if (!fromMeta ||
+      (fromMeta->hasManagedWatch.load(std::memory_order_acquire) &
+       ObjectMetadata::kManagedWatchDirect) == 0 ||
+      !fromMeta->heap || fromMeta->identity == 0)
+    return;
+  ObjectMetadata *toMeta = metadataFor(to);
+  if (!toMeta || toMeta->heap != fromMeta->heap || toMeta->identity == 0)
+    return;
+  talos_rt_context *context = fromMeta->heap->ownerContext();
+  if (!context)
+    return;
+  std::lock_guard<TalosContextMutex> lock(context->mutex);
+  auto fromWatches = context->managedWatchTokens.find(fromMeta->identity);
+  if (fromWatches == context->managedWatchTokens.end())
+    return;
+  auto refWatch = fromWatches->second.find(kContainerRefSelector);
+  if (refWatch == fromWatches->second.end() || refWatch->second == 0)
+    return;
+  uint64_t token = refWatch->second;
+  if (move)
+    fromWatches->second.erase(refWatch);
+  auto &toToken =
+      context->managedWatchTokens[toMeta->identity][kContainerRefSelector];
+  bool toExisted = toToken != 0;
+  toToken = token;
+  if (!move && !toExisted)
+    context->containerWatchCount.fetch_add(1, std::memory_order_release);
+  else if (move && toExisted)
+    context->containerWatchCount.fetch_sub(1, std::memory_order_release);
+  toMeta->hasManagedWatch.fetch_or(ObjectMetadata::kManagedWatchDirect,
+                                   std::memory_order_release);
+  slotPrefix(toMeta->object)->writeHooks = 1;
+}
 
 extern "C" uint64_t talos_rt_v1_managed_watch(talos_rt_object_v1 *object,
                                               talos_rt_managed_watch_kind kind,
@@ -5117,30 +5263,10 @@ extern "C" uint64_t talos_rt_v1_managed_watch(talos_rt_object_v1 *object,
         talos_rt_builtin_class_payload(object, builtin, &object) != TALOS_RT_OK)
       return 0;
   }
-  ObjectMetadata *metadata = metadataFor(object);
   std::optional<uint64_t> key = managedWatchSelector(kind, selector);
-  if (!metadata || !metadata->heap || !key)
+  if (!key)
     return 0;
-  talos_rt_context *context = metadata->heap->ownerContext();
-  if (!context || metadata->identity == 0)
-    return 0;
-  std::lock_guard<TalosContextMutex> lock(context->mutex);
-  auto &token = context->managedWatchTokens[metadata->identity][*key];
-  if (token != 0)
-    return token;
-  if (context->nextManagedWatchToken == 0 ||
-      context->nextManagedWatchToken >= kClassWatchGroupBit)
-    return 0;
-  token = context->nextManagedWatchToken++;
-  if (kind == TALOS_RT_MANAGED_WATCH_CONTAINER_SIZE)
-    context->containerWatchCount.fetch_add(1, std::memory_order_release);
-  // Range watches also register their base selector here. Publish the hint
-  // before returning the token. Writers test it after committing their bytes;
-  // generated code stops storing properties in place.
-  metadata->hasManagedWatch.fetch_or(ObjectMetadata::kManagedWatchDirect,
-                                     std::memory_order_release);
-  slotPrefix(metadata->object)->writeHooks = 1;
-  return token;
+  return registerManagedWatchToken(metadataFor(object), *key);
 }
 
 void talos_rt_set_container_nested(talos_rt_object_v1 *container, bool nested) {
@@ -5166,7 +5292,8 @@ void talos_rt_watch_container_elements(talos_rt_object_v1 *container) {
 }
 
 bool talos_rt_notify_container_watch(talos_rt_object_v1 *container,
-                                     const int64_t *index) {
+                                     const int64_t *index,
+                                     bool realSignOnly) {
   ObjectMetadata *metadata = metadataFor(container);
   if (!metadata)
     return false;
@@ -5189,14 +5316,24 @@ bool talos_rt_notify_container_watch(talos_rt_object_v1 *container,
     std::lock_guard<TalosContextMutex> lock(context->mutex);
     auto objectWatch = context->managedWatchTokens.find(metadata->identity);
     if (objectWatch != context->managedWatchTokens.end()) {
-      auto watched = objectWatch->second.find(UINT64_MAX);
-      if (watched != objectWatch->second.end() && watched->second != 0 &&
-          (!talos_rt_notify_managed_waiters_unlocked(context,
-                                                     watched->second) ||
-           !talos_rt_notify_observer_managed_unlocked(context,
-                                                      watched->second)) &&
-          context->schedulerStatus == TALOS_RT_OK)
-        context->schedulerStatus = TALOS_RT_INVALID_ARGUMENT;
+      auto notifyToken = [&](uint64_t token) {
+        if (token != 0 &&
+            (!talos_rt_notify_managed_waiters_unlocked(
+                 context, token, /*urgent=*/false, realSignOnly) ||
+             !talos_rt_notify_observer_managed_unlocked(context, token)) &&
+            context->schedulerStatus == TALOS_RT_OK)
+          context->schedulerStatus = TALOS_RT_INVALID_ARGUMENT;
+      };
+      uint64_t sizeToken = 0;
+      uint64_t refToken = 0;
+      for (const auto &[watchKey, token] : objectWatch->second) {
+        if (watchKey == kContainerSizeSelector)
+          sizeToken = token;
+        else if (watchKey == kContainerRefSelector)
+          refToken = token;
+      }
+      notifyToken(sizeToken);
+      notifyToken(refToken);
     }
   }
   return (flags & ObjectMetadata::kManagedWatchNested) != 0 &&
@@ -5208,7 +5345,8 @@ bool talos_rt_notify_container_watch(talos_rt_object_v1 *container,
 static void notifyManagedWatch(talos_rt_object_v1 *object,
                                talos_rt_managed_watch_kind kind,
                                uint64_t selector, uint64_t offset,
-                               uint64_t size, uint64_t unknownDistance) {
+                               uint64_t size, uint64_t unknownDistance,
+                               bool realSignOnly = false) {
   ObjectMetadata *metadata = metadataFor(object);
   std::optional<uint64_t> key = managedWatchSelector(kind, selector);
   if (!metadata ||
@@ -5233,26 +5371,46 @@ static void notifyManagedWatch(talos_rt_object_v1 *object,
   auto objectWatch = context->managedWatchTokens.find(metadata->identity);
   if (objectWatch == context->managedWatchTokens.end())
     return;
-  auto watched = objectWatch->second.find(*key);
-  if (watched == objectWatch->second.end() || watched->second == 0)
+  auto notifyToken = [&](uint64_t token) {
+    if (token != 0 &&
+        (!talos_rt_notify_managed_waiters_unlocked(
+             context, token, /*urgent=*/false, realSignOnly) ||
+         !talos_rt_notify_observer_managed_unlocked(context, token)) &&
+        context->schedulerStatus == TALOS_RT_OK)
+      context->schedulerStatus = TALOS_RT_INVALID_ARGUMENT;
+  };
+  if (kind == TALOS_RT_MANAGED_WATCH_CONTAINER_SIZE) {
+    uint64_t sizeToken = 0;
+    uint64_t refToken = 0;
+    for (const auto &[watchKey, token] : objectWatch->second) {
+      if (watchKey == kContainerSizeSelector)
+        sizeToken = token;
+      else if (watchKey == kContainerRefSelector)
+        refToken = token;
+    }
+    notifyToken(sizeToken);
+    notifyToken(refToken);
     return;
-  if ((!talos_rt_notify_managed_waiters_unlocked(context, watched->second) ||
-       !talos_rt_notify_observer_managed_unlocked(context, watched->second)) &&
-      context->schedulerStatus == TALOS_RT_OK)
-    context->schedulerStatus = TALOS_RT_INVALID_ARGUMENT;
+  }
+  auto watched = objectWatch->second.find(*key);
+  if (watched == objectWatch->second.end())
+    return;
+  notifyToken(watched->second);
 }
 
 void talos_rt_notify_managed_watch(talos_rt_object_v1 *object,
                                    talos_rt_managed_watch_kind kind,
-                                   uint64_t selector, uint64_t size) {
-  notifyManagedWatch(object, kind, selector, selector, size, 0);
+                                   uint64_t selector, uint64_t size,
+                                   bool realSignOnly) {
+  notifyManagedWatch(object, kind, selector, selector, size, 0, realSignOnly);
 }
 
 void talos_rt_notify_managed_slice(talos_rt_object_v1 *object, uint64_t field,
                                    uint64_t offset, uint64_t size,
-                                   uint64_t unknownDistance) {
+                                   uint64_t unknownDistance,
+                                   bool realSignOnly) {
   notifyManagedWatch(object, TALOS_RT_MANAGED_WATCH_FIELD, field, offset, size,
-                     unknownDistance);
+                     unknownDistance, realSignOnly);
 }
 
 extern "C" talos_rt_status

@@ -639,12 +639,14 @@ private:
   /// Whether `member` reads a variable that this call randomizes in an object
   /// of a random container.
   mlir::FailureOr<mlir::Value> namesContainerObject(mlir::Operation *member);
-  /// Whether `constraint` has such a read whose value can matter.
-  mlir::FailureOr<mlir::Value>
-  readsContainerObject(mlir::Operation *constraint);
-  /// End the simulation if `constraint` does so and is enabled.
-  mlir::LogicalResult rejectContainerObjects(mlir::Operation *constraint,
-                                             uint32_t block);
+  /// Evaluate only reads not excluded by a constraint guard (18.5.12).
+  mlir::FailureOr<mlir::Value> activeConstraintRead(
+      mlir::Operation *constraint,
+      llvm::function_ref<bool(mlir::Operation *)> matches,
+      llvm::function_ref<mlir::FailureOr<mlir::Value>(mlir::Operation *)>
+          check);
+  mlir::LogicalResult rejectInvalidReads(mlir::Operation *constraint,
+                                         uint32_t block);
   mlir::LogicalResult emitProgramExpression(mlir::Operation *expression);
   mlir::LogicalResult emitProgramNode(mlir::Operation *expression);
   mlir::LogicalResult

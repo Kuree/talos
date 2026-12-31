@@ -56,6 +56,8 @@ struct PreparedCaptures {
   // readDescriptors.
   llvm::DenseMap<mlir::Operation *, llvm::StringSet<>> containerReadDescriptors;
   llvm::DenseMap<mlir::Operation *, llvm::StringSet<>> writtenDescriptors;
+  // Units that write an object's properties, directly or in a call.
+  llvm::DenseSet<mlir::Operation *> writesThroughHandle;
   // Written descriptors that some write names through a select, so that it
   // writes a part of them, those that some write is known to cover whole, and
   // those written with a nonblocking assignment. All are transitive through

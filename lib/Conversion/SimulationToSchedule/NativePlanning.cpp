@@ -1331,9 +1331,12 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
             terminator) ||
         ::talos::schedule::has<schedule::metadata::topLevelWildcardWait>(
             terminator);
+    const bool realBitsWait =
+        ::talos::schedule::has<schedule::metadata::realBitsWait>(terminator);
     const uint32_t flags =
         (suppressActiveSelf ? TALOS_RT_FANOUT_SUPPRESS_ACTIVE_SELF : 0) |
-        (rankedWait ? TALOS_RT_FANOUT_RANKED_WAIT : 0);
+        (rankedWait ? TALOS_RT_FANOUT_RANKED_WAIT : 0) |
+        (realBitsWait ? TALOS_RT_FANOUT_REAL_BITS : 0);
     // Waits that resume in one block share its continuation, by which alone a
     // row finds the process asleep: the rows of one arm of a branch would also
     // end the wait of the other. The rows of equal waits are the same.

@@ -3056,6 +3056,17 @@ FailureOr<Value> UnitLowering::packedWritePath(const CapturedLValue &target,
   return reference;
 }
 
+Value UnitLowering::assignsPartNaN(const CapturedLValue &destination,
+                                   Location location) {
+  if (!assignedPart.realValue || assignedPart.target == &destination ||
+      isa<FloatType>(destination.type))
+    return {};
+  Value isNaN = arith::CmpFOp::create(
+      builder, location, arith::CmpFPredicate::UNE, assignedPart.realValue,
+      assignedPart.realValue);
+  return conjoin(builder, location, assignedPart.valid, isNaN);
+}
+
 LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
                                                 Value value, bool sourceSigned,
                                                 bool nonblocking,
@@ -3066,6 +3077,23 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
   if (const CapturedLValue *level = findOperandIndex(destination))
     return writeIndexedOperand(destination, *level, value, sourceSigned,
                                nonblocking, location, delay, stored);
+  auto nextAssignedPart = [&]() -> AssignedPart {
+    if (assignedPart.target)
+      return assignedPart;
+    Value realValue;
+    if (isa<FloatType>(destination.type) && isa<FloatType>(value.getType())) {
+      Operation *def = value.getDefiningOp();
+      Attribute constant;
+      bool finiteConstant = matchPattern(value, m_Constant(&constant)) &&
+                            isa<FloatAttr>(constant) &&
+                            !cast<FloatAttr>(constant).getValue().isNaN();
+      if (!finiteConstant &&
+          (!def || !isa<arith::SIToFPOp, arith::UIToFPOp>(def)))
+        realValue = value;
+    }
+    return AssignedPart{&destination, realValue, Value{}};
+  };
+  llvm::SaveAndRestore<AssignedPart> assigned(assignedPart, nextAssignedPart());
   llvm::SaveAndRestore<bool> writing(writingCapturedLValue, true);
   llvm::SaveAndRestore<bool> recorded(
       writtenBitsRecorded,
@@ -3202,10 +3230,7 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
     if (failed(converted))
       return failure();
     // The value that the variable already has is no event (9.4.2).
-    Type element = sim::getContainerElement(destination.type);
-    bool compared = stored == StoredValue::New
-                        ? static_cast<bool>(element)
-                        : stored == StoredValue::Borrowed;
+    bool compared = stored != StoredValue::Owned;
     Value current;
     if (compared && !nonblocking && !continuousProjection)
       current = loadAssignedContainer(destination, location);
@@ -4342,8 +4367,9 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
                         ? containerEpoch(ownerReference, *currentContainer,
                                          location)
                         : Value{};
+      Value renewed = assignsPartNaN(destination, location);
       sim::SimContainerWriteOp::create(builder, location, mutableContainer,
-                                       destination.index, *converted,
+                                       destination.index, *converted, renewed,
                                        /*owned=*/stored == StoredValue::Owned);
       if (epoch) {
         Block *notify = addBlock();
@@ -4371,8 +4397,9 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
       Value cloned = cloneSequentialValue(mutableContainer, location);
       // Do not mark owned here: any nested container handles inside *converted
       // came from the associative default rather than from `cloned`.
+      Value renewed = assignsPartNaN(destination, location);
       sim::SimContainerWriteOp::create(builder, location, cloned,
-                                       destination.index, *converted,
+                                       destination.index, *converted, renewed,
                                        /*owned=*/false);
       cf::BranchOp::create(builder, location, publish, ValueRange{cloned});
 
@@ -4383,9 +4410,12 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
     }
     setCurrent(publish);
     Value toPublish = publish->getArgument(0);
-    if (failed(writeCapturedLValue(base, toPublish, false, false, location,
-                                   Value{}, StoredValue::Owned)))
-      return failure();
+    {
+      llvm::SaveAndRestore<AssignedPart> clearPart(assignedPart, {});
+      if (failed(writeCapturedLValue(base, toPublish, false, false, location,
+                                     Value{}, StoredValue::Owned)))
+        return failure();
+    }
     if (current->empty() || !current->back().hasTrait<OpTrait::IsTerminator>())
       cf::BranchOp::create(builder, location, resume, ValueRange{toPublish});
     setCurrent(resume);
@@ -4556,9 +4586,12 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
         cf::BranchOp::create(builder, location, done);
       }
       setCurrent(publish);
-      if (failed(writeCapturedLValue(base, targetQueue, false, false, location,
-                                     Value{}, StoredValue::Owned)))
-        return failure();
+      {
+        llvm::SaveAndRestore<AssignedPart> clearPart(assignedPart, {});
+        if (failed(writeCapturedLValue(base, targetQueue, false, false,
+                                       location, Value{}, StoredValue::Owned)))
+          return failure();
+      }
       if (current->empty() ||
           !current->back().hasTrait<OpTrait::IsTerminator>())
         cf::BranchOp::create(builder, location, done);
@@ -4616,8 +4649,9 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
                         ? containerEpoch(ownerReference, *currentContainer,
                                          location)
                         : Value{};
+      Value renewed = assignsPartNaN(destination, location);
       sim::SimAssocWriteOp::create(builder, location, *currentContainer,
-                                   destination.index, *converted,
+                                   destination.index, *converted, renewed,
                                    /*owned=*/stored == StoredValue::Owned);
       if (epoch)
         sim::SimContainerNotifyOwnerOp::create(builder, location,
@@ -4636,8 +4670,9 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
           builder, location, (*currentContainer).getType(), *currentContainer);
       // Do not mark owned here: any nested container handles inside *converted
       // came from the associative default rather than from `cloned`.
+      Value renewed = assignsPartNaN(destination, location);
       sim::SimAssocWriteOp::create(builder, location, cloned, destination.index,
-                                   *converted, /*owned=*/false);
+                                   *converted, renewed, /*owned=*/false);
       cf::BranchOp::create(builder, location, publish, ValueRange{cloned});
 
       setCurrent(inPlaceBlock);
@@ -4647,9 +4682,12 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
     }
     setCurrent(publish);
     Value toPublish = publish->getArgument(0);
-    if (failed(writeCapturedLValue(base, toPublish, false, false, location,
-                                   Value{}, StoredValue::Owned)))
-      return failure();
+    {
+      llvm::SaveAndRestore<AssignedPart> clearPart(assignedPart, {});
+      if (failed(writeCapturedLValue(base, toPublish, false, false, location,
+                                     Value{}, StoredValue::Owned)))
+        return failure();
+    }
     if (current->empty() || !current->back().hasTrait<OpTrait::IsTerminator>())
       cf::BranchOp::create(builder, location, resume, ValueRange{toPublish});
     setCurrent(resume);
@@ -4859,6 +4897,12 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
     Value updated = sim::SimArrayDynInsertOp::create(
         builder, location, (*aggregate).getType(), *aggregate, *replacement,
         destination.index);
+    Value valid = assignedPart.valid;
+    if (assignedPart.realValue)
+      valid = conjoin(
+          builder, location, valid,
+          arrayIndexDenotesStorage(destination.index, base.type, location));
+    llvm::SaveAndRestore<Value> guard(assignedPart.valid, valid);
     return writeCapturedLValue(base, updated, false, nonblocking, location,
                                delay, StoredValue::Owned);
   }
@@ -4950,6 +4994,8 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
           sim::getAggregateElementType(destination.type, ordinal);
       Value element = sim::SimAggregateExtractOp::create(
           builder, location, elementType, *converted, ordinal);
+      // Each child is a target of its own.
+      llvm::SaveAndRestore<AssignedPart> target(assignedPart, {});
       if (failed(writeCapturedLValue(child, element, false, nonblocking,
                                      location, delay, StoredValue::Owned)))
         return failure();
@@ -5300,13 +5346,77 @@ LogicalResult UnitLowering::writeLValue(Operation *destination, Value value,
     return writeHighZDriver(
         [&] { return captureWriteTarget(destination, location); }, value,
         location);
-  FailureOr<CapturedLValue> captured = captureWriteTarget(destination, location);
-  if (failed(captured))
-    return failure();
-  if (captured->kind == CapturedLValue::Kind::Reference && captured->reference)
-    recordWholeContainerWrite(captured->reference, nonblocking);
-  return writeCapturedLValue(*captured, value, sourceSigned, nonblocking,
-                             location, delay, stored);
+  return withWriteTarget(
+      destination, value, location, [&](CapturedLValue &captured, Value rhs) {
+        if (captured.kind == CapturedLValue::Kind::Reference &&
+            captured.reference)
+          recordWholeContainerWrite(captured.reference, nonblocking);
+        return writeCapturedLValue(captured, rhs, sourceSigned, nonblocking,
+                                   location, delay, stored);
+      });
+}
+
+LogicalResult UnitLowering::withWriteTarget(
+    Operation *destination, Value value, Location location,
+    function_ref<LogicalResult(CapturedLValue &, Value)> write) {
+  auto store = [&](Value rhs) -> LogicalResult {
+    auto captured = captureWriteTarget(destination, location);
+    if (failed(captured))
+      return failure();
+    // A container selected through the interface holds the concrete
+    // instance's class, even when the source spells the prototype.
+    if (rhs.getDefiningOp<sim::SimClassNullOp>() && captured->container) {
+      Type element = sim::getContainerElement(captured->container.getType());
+      if (isa_and_nonnull<sim::ClassHandleType>(element) &&
+          element != rhs.getType()) {
+        captured->type = element;
+        rhs = sim::SimClassNullOp::create(builder, location, element);
+      }
+    }
+    return write(*captured, rhs);
+  };
+  // An NBA needs the concrete owning reference, including for a masked
+  // update. Capture the rest of the lvalue in the selected branch (10.4.2).
+  // A null assignment likewise takes its type from the concrete slot.
+  bool null = static_cast<bool>(value.getDefiningOp<sim::SimClassNullOp>());
+  Operation *field = destination;
+  while (isa<semantic::SVElementSelectExpressionOp,
+             semantic::SVRangeSelectExpressionOp,
+             semantic::SVMemberAccessExpressionOp>(field)) {
+    if (isa<semantic::SVMemberAccessExpressionOp>(field) &&
+        (sim::has<sim::metadata::ClassField>(field) ||
+         sim::has<sim::metadata::StaticClassProperty>(field) || null)) {
+      if (auto path = matchVirtualInterfaceObject(field)) {
+        auto done = projectInterfaceObject(
+            *path, Type{}, true, [&](Value reference) -> FailureOr<Value> {
+              Value rhs = value;
+              Type actual = getReferenceElementType(reference);
+              if (field == destination && isa<sim::ClassHandleType>(actual) &&
+                  actual != value.getType()) {
+                if (!null)
+                  return emitError(location)
+                             << "cannot assign a class handle declared in an "
+                                "interface through a virtual interface",
+                         failure();
+                rhs = sim::SimClassNullOp::create(builder, location, actual);
+              }
+              lvalueExpressionCaptures[field] = reference;
+              auto status = store(rhs);
+              lvalueExpressionCaptures.erase(field);
+              if (failed(status))
+                return failure();
+              return Value{};
+            });
+        return success(succeeded(done));
+      }
+      break;
+    }
+    auto children = getChildren(field);
+    if (children.empty())
+      break;
+    field = children.front();
+  }
+  return store(value);
 }
 
 FailureOr<Value> UnitLowering::lowerClockingOutputTarget(
@@ -8805,10 +8915,6 @@ UnitLowering::lowerAssignment(semantic::SVAssignmentExpressionOp op) {
   }
 
   if (nonblocking) {
-    FailureOr<CapturedLValue> destinationCapture =
-        captureWriteTarget(destination, location);
-    if (failed(destinationCapture))
-      return failure();
     // The helper process that waits for the event control makes the update,
     // but it is this process's assignment: an always_comb or always_latch
     // does not watch what it writes (IEEE 1800-2023 9.2.2.2.1, 9.2.2.3).
@@ -8830,11 +8936,16 @@ UnitLowering::lowerAssignment(semantic::SVAssignmentExpressionOp op) {
       }
       return success();
     };
-    if (observeNonblockingWrites && !memberWriteRecorded &&
-        failed(recordWritten(recordWritten, *destinationCapture)))
-      return failure();
-    if (failed(emitDeferredNBAEvent(op, control, std::move(*destinationCapture),
-                                    *value, location)))
+    auto status = withWriteTarget(
+        destination, *value, location,
+        [&](CapturedLValue &captured, Value rhs) -> LogicalResult {
+          if (observeNonblockingWrites && !memberWriteRecorded &&
+              failed(recordWritten(recordWritten, captured)))
+            return failure();
+          return emitDeferredNBAEvent(op, control, std::move(captured), rhs,
+                                      location);
+        });
+    if (failed(status))
       return failure();
     return *value;
   }

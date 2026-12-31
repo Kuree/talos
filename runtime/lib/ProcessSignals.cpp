@@ -63,7 +63,8 @@ bool appendSignalSubscriptionUnlocked(
     talos_rt_context *context, uint64_t stableID, uint64_t bitWidth,
     uint32_t edge, SignalSubscription::Target target, uint64_t waiterToken,
     bool suppressActiveSelf, SignalWaitLatch *latch,
-    std::vector<std::unique_ptr<SignalSubscription>> &subscriptions) {
+    std::vector<std::unique_ptr<SignalSubscription>> &subscriptions,
+    bool observesRealBits = false) {
   uint32_t kind = 0;
   uint32_t objectID = 0;
   int64_t firstPage = 0;
@@ -98,6 +99,7 @@ bool appendSignalSubscriptionUnlocked(
   subscription->target = target;
   subscription->waiterToken = waiterToken;
   subscription->suppressActiveSelf = suppressActiveSelf;
+  subscription->observesRealBits = observesRealBits;
   subscription->latch = latch;
   subscription->bucketSlots.reserve(wide ? 1 : static_cast<size_t>(pageCount));
   subscriptions.push_back(std::move(subscription));
@@ -397,7 +399,8 @@ bool appendManagedSubscriptionUnlocked(
     talos_rt_context *context, uint64_t token,
     SignalSubscription::Target target, uint64_t waiterToken,
     bool suppressActiveSelf, SignalWaitLatch *latch,
-    std::vector<std::unique_ptr<SignalSubscription>> &subscriptions) {
+    std::vector<std::unique_ptr<SignalSubscription>> &subscriptions,
+    bool observesRealBits = false) {
   if (target != SignalSubscription::NativeManagedWait &&
       target != SignalSubscription::DesignManagedWait) {
     context->schedulerStatus = TALOS_RT_INVALID_HANDLE;
@@ -434,16 +437,18 @@ bool appendManagedSubscriptionUnlocked(
       SignalSubscription::Target target;
       uint64_t waiterToken;
       bool suppressActiveSelf;
+      bool observesRealBits;
       SignalWaitLatch *latch;
       std::vector<std::unique_ptr<SignalSubscription>> *subscriptions;
-    } environment{context, target,        waiterToken, suppressActiveSelf,
-                  latch,   &subscriptions};
+    } environment{context,          target, waiterToken,   suppressActiveSelf,
+                  observesRealBits, latch,  &subscriptions};
     auto append = [](void *opaque, uint64_t member) {
       auto &environment = *static_cast<Environment *>(opaque);
       return appendManagedSubscriptionUnlocked(
           environment.context, member, environment.target,
           environment.waiterToken, environment.suppressActiveSelf,
-          environment.latch, *environment.subscriptions);
+          environment.latch, *environment.subscriptions,
+          environment.observesRealBits);
     };
     if (!expand(context, token, append, &environment)) {
       if (context->schedulerStatus == TALOS_RT_OK)
@@ -459,6 +464,7 @@ bool appendManagedSubscriptionUnlocked(
   subscription->target = target;
   subscription->waiterToken = waiterToken;
   subscription->suppressActiveSelf = suppressActiveSelf;
+  subscription->observesRealBits = observesRealBits;
   subscription->latch = latch;
   subscriptions.push_back(std::move(subscription));
   SignalSubscription *stored = subscriptions.back().get();
@@ -879,8 +885,11 @@ bool argumentRefWatch(talos_rt_context *context,
       return true;
     }
     token = target.container
-                ? talos_rt_v1_managed_watch(
-                      target.container, TALOS_RT_MANAGED_WATCH_CONTAINER_SIZE, 0)
+                ? (target.elementRef
+                       ? talos_rt_managed_ref_watch(target.container)
+                       : talos_rt_v1_managed_watch(
+                             target.container,
+                             TALOS_RT_MANAGED_WATCH_CONTAINER_SIZE, 0))
                 : talos_rt_v1_managed_watch(
                       target.object, TALOS_RT_MANAGED_WATCH_FIELD,
                       target.payload);
@@ -1909,6 +1918,7 @@ bool talos_rt_register_signal_wait_unlocked(
       wait->flags &
       ~(TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF |
         TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES | TALOS_RT_WAIT_CONDITION |
+        TALOS_RT_WAIT_REAL_BITS |
         TALOS_RT_WAIT_CLOCK_OCCURRENCE_SLOT_FINAL |
         TALOS_RT_WAIT_CLOCK_OCCURRENCE_OBSERVERS);
   if (behaviorFlags == TALOS_RT_WAIT_CLOCK_OCCURRENCE) {
@@ -1998,6 +2008,7 @@ bool talos_rt_register_signal_wait_unlocked(
     return true;
   bool suppressActiveSelf =
       (wait->flags & TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF) != 0;
+  bool observesRealBits = (wait->flags & TALOS_RT_WAIT_REAL_BITS) != 0;
   TALOS_RT_TRY {
     if (!latch)
       latch = std::make_unique<SignalWaitLatch>();
@@ -2026,7 +2037,8 @@ bool talos_rt_register_signal_wait_unlocked(
                 context, entries[index].stable_id,
                 designWaiter ? SignalSubscription::DesignManagedWait
                              : SignalSubscription::NativeManagedWait,
-                waiterToken, suppressActiveSelf, latch.get(), subscriptions)) {
+                waiterToken, suppressActiveSelf, latch.get(), subscriptions,
+                observesRealBits)) {
           talos_rt_unregister_signal_wait_unlocked(context, subscriptions,
                                                    waiterToken, designWaiter);
           return false;
@@ -2046,7 +2058,8 @@ bool talos_rt_register_signal_wait_unlocked(
               entries[index].edge,
               designWaiter ? SignalSubscription::DesignDirectWait
                            : SignalSubscription::NativeDirectWait,
-              waiterToken, suppressActiveSelf, latch.get(), subscriptions)) {
+              waiterToken, suppressActiveSelf, latch.get(), subscriptions,
+              observesRealBits)) {
         talos_rt_unregister_signal_wait_unlocked(context, subscriptions,
                                                  waiterToken, designWaiter);
         return false;
@@ -2166,7 +2179,8 @@ bool talos_rt_same_clock_occurrence_wait_unlocked(
 }
 
 bool talos_rt_notify_managed_waiters_unlocked(talos_rt_context *context,
-                                              uint64_t token, bool urgent) {
+                                              uint64_t token, bool urgent,
+                                              bool realSignOnly) {
   if (!context || token == 0)
     return context != nullptr;
   auto found = context->managedWatchWaiters.find(token);
@@ -2175,6 +2189,8 @@ bool talos_rt_notify_managed_waiters_unlocked(talos_rt_context *context,
   for (SignalSubscription *subscription : found->second) {
     if (!subscription || !subscription->latch ||
         !subscription->latch->armed || subscription->latch->triggered)
+      continue;
+    if (realSignOnly && !subscription->observesRealBits)
       continue;
     if ((subscription->suppressActiveSelf ||
          subscription->latch->suppressOwnUpdates) &&

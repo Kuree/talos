@@ -2559,9 +2559,7 @@ LogicalResult UnitLowering::lowerRandSequenceProduction(
         if (failed(recordReferenceRead(argument.reference, location)))
           return failure();
       } else {
-        if (failed(allocateReferencedEntry(argument.reference, location)))
-          return failure();
-        reference = toArgumentReference(argument.reference, *type, location);
+        reference = bindReferenceArgument(argument.reference, *type, location);
       }
       if (failed(reference))
         return emitError(location)

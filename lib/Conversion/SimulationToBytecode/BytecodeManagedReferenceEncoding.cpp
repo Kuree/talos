@@ -231,28 +231,50 @@ Encoder::encodeManagedReferenceOperation(FunctionPlan &plan,
                                   {reg(plan, op.getReference()), size},
                                   {reg(plan, op.getResult())});
   }
-  if (auto op = dyn_cast<sim::SimManagedStoreOp>(operation)) {
+  auto store = [&](Operation *op, Value destination, Value value, bool nba,
+                   Value delay) -> LogicalResult {
+    Type valueType = value.getType();
     FailureOr<ManagedValueStorage> storage =
-        getManagedValueStorage(op.getValue().getType(), dataLayout);
+        getManagedValueStorage(valueType, dataLayout);
     if (failed(storage))
-      return op.emitOpError("managed value has no bytecode field layout");
-    uint32_t size = emitU64Constant(plan, storage->planeSize);
-    return emitIntrinsicRegisters(
-        plan, kIntrinsicManagedStore,
-        {reg(plan, op.getReference()), reg(plan, op.getValue()), size}, {});
-  }
-  if (auto op = dyn_cast<sim::SimManagedNBAEnqueueOp>(operation)) {
-    FailureOr<ManagedValueStorage> storage =
-        getManagedValueStorage(op.getValue().getType(), dataLayout);
-    if (failed(storage))
-      return op.emitOpError("managed NBA value has no bytecode field layout");
-    SmallVector<uint32_t> inputs{reg(plan, op.getDestination()),
-                                 reg(plan, op.getValue()),
+      return op->emitOpError("managed value has no bytecode field layout");
+    SmallVector<uint32_t> inputs{reg(plan, destination), reg(plan, value),
                                  emitU64Constant(plan, storage->planeSize)};
-    if (op.getDelay())
-      inputs.push_back(reg(plan, op.getDelay()));
-    return emitIntrinsicRegisters(plan, kIntrinsicManagedNBA, inputs, {});
-  }
+    SmallVector<sim::RealFieldSpan, 4> realSpans;
+    if (sim::containsRealType(valueType) &&
+        !sim::collectRealFieldSpans(valueType, realSpans))
+      return op->emitOpError("cannot compute real-field layout");
+    bool encodeSpans = !realSpans.empty() && !isa<FloatType>(valueType);
+    if (delay)
+      inputs.push_back(reg(plan, delay));
+    else if (nba && encodeSpans)
+      inputs.push_back(emitU64Constant(plan, 0));
+    if (encodeSpans) {
+      for (const sim::RealFieldSpan &span : realSpans) {
+        uint64_t meta = (static_cast<uint64_t>(span.repeatCount) << 32) |
+                        (static_cast<uint64_t>(span.flags) << 16) |
+                        span.bitWidth;
+        inputs.push_back(emitU64Constant(plan, span.bitOffset));
+        inputs.push_back(emitU64Constant(plan, span.bitStride));
+        inputs.push_back(emitU64Constant(plan, meta));
+      }
+      if (llvm::is_contained(inputs, kInvalidRegister))
+        return op->emitOpError("cannot encode managed real fields");
+    }
+    uint32_t intrinsic = !nba          ? kIntrinsicManagedStore
+                         : encodeSpans ? kIntrinsicManagedRealAggregateNBA
+                                       : kIntrinsicManagedNBA;
+    return emitIntrinsicRegisters(plan, intrinsic, inputs, {});
+  };
+  if (auto op = dyn_cast<sim::SimManagedStoreOp>(operation))
+    return store(op, op.getReference(), op.getValue(), false, {});
+  auto enqueue = [&](auto op) {
+    return store(op, op.getDestination(), op.getValue(), true, op.getDelay());
+  };
+  if (auto op = dyn_cast<sim::SimManagedNBAEnqueueOp>(operation))
+    return enqueue(op);
+  if (auto op = dyn_cast<sim::SimReferencePathNBAEnqueueOp>(operation))
+    return enqueue(op);
   if (auto op = dyn_cast<sim::SimManagedNBAEnqueueMaskedOp>(operation)) {
     FailureOr<ManagedValueStorage> storage =
         getManagedValueStorage(op.getValue().getType(), dataLayout);
@@ -264,19 +286,6 @@ Encoder::encodeManagedReferenceOperation(FunctionPlan &plan,
          emitU64Constant(plan, storage->planeSize), reg(plan, op.getMask()),
          op.getDelay() ? reg(plan, op.getDelay()) : emitU64Constant(plan, 0)},
         {});
-  }
-  if (auto op = dyn_cast<sim::SimReferencePathNBAEnqueueOp>(operation)) {
-    FailureOr<ManagedValueStorage> storage =
-        getManagedValueStorage(op.getValue().getType(), dataLayout);
-    if (failed(storage))
-      return op.emitOpError(
-          "reference-path NBA value has no bytecode field layout");
-    SmallVector<uint32_t> inputs{reg(plan, op.getDestination()),
-                                 reg(plan, op.getValue()),
-                                 emitU64Constant(plan, storage->planeSize)};
-    if (op.getDelay())
-      inputs.push_back(reg(plan, op.getDelay()));
-    return emitIntrinsicRegisters(plan, kIntrinsicManagedNBA, inputs, {});
   }
   if (auto op = dyn_cast<sim::SimWeakGetOp>(operation))
     return emitIntrinsic(plan, kIntrinsicWeakGet, {op.getWeak()},

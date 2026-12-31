@@ -86,37 +86,8 @@ Encoder::encodeContainerOperation(FunctionPlan &plan, Operation *operation) {
   }
   if (auto op = dyn_cast<sim::SimContainerCloneOp>(operation)) {
     SmallVector<uint32_t> inputs{reg(plan, op.getInput())};
-    if (op.getCurrent()) {
-      auto containsRealLeaf = [](auto &&self, Type type) -> bool {
-        if (isa<FloatType>(type))
-          return true;
-        if (Type nested = sim::getContainerElement(type))
-          return !isa<FloatType>(nested) && self(self, nested);
-        if (isa<sim::PackedArrayType, sim::UnpackedArrayType>(type))
-          return sim::getAggregateNumElements(type) &&
-                 self(self, sim::getAggregateElementType(type, 0));
-        if (!sim::isAggregateType(type))
-          return false;
-        for (unsigned i = 0, n = sim::getAggregateNumElements(type); i < n; ++i)
-          if (self(self, sim::getAggregateElementType(type, i)))
-            return true;
-        return false;
-      };
-      Type element = sim::getContainerElement(op.getInput().getType());
-      if (element && !isa<FloatType>(element) &&
-          containsRealLeaf(containsRealLeaf, element)) {
-        if (auto keyPlan = sim::getArrayUniqueKeyPlan(element)) {
-          SmallVector<uint8_t> planBytes;
-          planBytes.reserve(keyPlan->size() * sizeof(uint64_t));
-          for (uint64_t word : *keyPlan)
-            append64(planBytes, word);
-          inputs.push_back(reg(plan, op.getCurrent()));
-          inputs.push_back(emitBytesConstant(plan, planBytes));
-        }
-      } else {
-        inputs.push_back(reg(plan, op.getCurrent()));
-      }
-    }
+    if (op.getCurrent())
+      inputs.push_back(reg(plan, op.getCurrent()));
     return emitIntrinsicRegisters(plan, kIntrinsicContainerClone, inputs,
                                   {reg(plan, op.getResult())});
   }
@@ -532,7 +503,7 @@ Encoder::encodeContainerOperation(FunctionPlan &plan, Operation *operation) {
                          {op.getContainer(), op.getIndex()}, {op.getResult()});
   if (auto op = dyn_cast<sim::SimContainerWriteOp>(operation))
     return emitIntrinsic(plan, kIntrinsicContainerWrite,
-                         {op.getContainer(), op.getIndex(), op.getValue()}, {},
+                         SmallVector<Value>(op.getOperands()), {},
                          op.getOwned() ? 1u : 0u);
   if (auto op = dyn_cast<sim::SimArrayUniqueKeyOp>(operation)) {
     auto keyPlan = sim::getArrayUniqueKeyPlan(op.getInput().getType());
@@ -643,9 +614,9 @@ Encoder::encodeContainerOperation(FunctionPlan &plan, Operation *operation) {
                          SmallVector<Value>(operation->getResults()), flags);
   }
   if (auto op = dyn_cast<sim::SimAssocWriteOp>(operation))
-    return emitIntrinsic(plan, kIntrinsicAssocWrite,
-                         {op.getArray(), op.getKey(), op.getValue()}, {},
-                         op.getOwned() ? 1u : 0u);
+    return emitIntrinsic(plan, kIntrinsicContainerWrite,
+                         SmallVector<Value>(op.getOperands()), {},
+                         (op.getOwned() ? 1u : 0u) | 2u);
   if (auto op = dyn_cast<sim::SimAssocExistsOp>(operation))
     return emitIntrinsic(plan, kIntrinsicAssocExists,
                          {op.getArray(), op.getKey()}, {op.getResult()});

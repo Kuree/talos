@@ -769,8 +769,11 @@ WakeupCheckCommit::WakeupCheckCommit(talos_rt_context *context, uint32_t root,
       if (watch.before.empty())
         continue;
       const uint64_t low = static_cast<uint64_t>(decoded.offset);
+      const bool numericReal =
+          (wait->flags & TALOS_RT_WAIT_REAL_BITS) == 0 &&
+          watchesReal(context, entry);
       watch.pulsed = changesBetween(pulsed, entry, low, watch.before,
-                                    watchesReal(context, entry));
+                                    numericReal);
       watch.due = isDue(entry, low, watch.before);
       watches.push_back(std::move(watch));
     }
@@ -820,10 +823,14 @@ bool WakeupCheckCommit::finish() {
     const auto &task = context->scheduledDesignTasks[found->second];
     if (signalWaitWoken(task))
       continue;
-    const auto &entry = waitEntries(designTaskWait(task))[watch.entry];
-    if (watch.due || commitImpliesEvent(
-                         entry.edge, watch.pulsed, watchesReal(context, entry),
-                         watch.before, readEntry(context, entry))) {
+    const talos_rt_wait_record_v1 *wait = designTaskWait(task);
+    const auto &entry = waitEntries(wait)[watch.entry];
+    const bool numericReal =
+        (wait->flags & TALOS_RT_WAIT_REAL_BITS) == 0 &&
+        watchesReal(context, entry);
+    if (watch.due ||
+        commitImpliesEvent(entry.edge, watch.pulsed, numericReal, watch.before,
+                           readEntry(context, entry))) {
       reportDesignWait(context, task, staticState,
                        "and a <= to it did not wake the process");
       return false;
@@ -1171,7 +1178,11 @@ static bool checkClockingEvents(talos_rt_context *context) {
     const bool seen = tracker->clockingOutputSeen &&
                       tracker->lastClockingOutputTime == context->schedulerTime;
     auto [before, first] = noted.try_emplace(key, now);
-    if (!first && !seen && impliesEvent(edge, before->second, now)) {
+    const bool sameZero =
+        edge == TALOS_RT_WAIT_EDGE_CHANGE &&
+        watchesReal(context, {id, edge, static_cast<uint32_t>(width)}) &&
+        isRealZero(before->second) && isRealZero(now);
+    if (!first && !seen && !sameZero && impliesEvent(edge, before->second, now)) {
       sound = false;
       std::fprintf(stderr,
                    "talos: internal error: at time %" PRIu64
@@ -1365,8 +1376,10 @@ bool talos_rt_check_wakeups_unlocked(talos_rt_context *context) {
                          found->second[index], read);
       const auto edge = waitEntries(wait)[index].edge;
       // The two zeros of a real are equal. All bits decide here: a value that
-      // differs from zero in a bit that nothing reads is no zero.
+      // differs from zero in a bit that nothing reads is no zero. A wait that
+      // observes real bits ($realtobits or continuous real copy) must wake.
       const bool sameZero = edge == TALOS_RT_WAIT_EDGE_CHANGE &&
+                            (wait->flags & TALOS_RT_WAIT_REAL_BITS) == 0 &&
                             watchesReal(context, waitEntries(wait)[index]) &&
                             isRealZero(found->second[index]) && isRealZero(now);
       if (!sameZero && impliesEvent(edge, found->second[index], read))

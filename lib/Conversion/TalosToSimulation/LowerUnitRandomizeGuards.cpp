@@ -1758,19 +1758,19 @@ FailureOr<Value> RandomizeLowering::namesContainerObject(Operation *member) {
   return named;
 }
 
-FailureOr<Value>
-RandomizeLowering::readsContainerObject(Operation *constraint) {
+FailureOr<Value> RandomizeLowering::activeConstraintRead(
+    Operation *constraint, function_ref<bool(Operation *)> matches,
+    function_ref<FailureOr<Value>(Operation *)> check) {
   Value found = guardConstant(false);
   if (!constraint
-           ->walk([](Operation *member) {
-             return sim::has<sim::metadata::RandomExcludedContainers>(member)
-                        ? WalkResult::interrupt()
-                        : WalkResult::advance();
+           ->walk([&](Operation *member) {
+             return matches(member) ? WalkResult::interrupt()
+                                    : WalkResult::advance();
            })
            .wasInterrupted())
     return found;
   auto visit = [&](Operation *nested, Value inactive) -> LogicalResult {
-    FailureOr<Value> next = readsContainerObject(nested);
+    FailureOr<Value> next = activeConstraintRead(nested, matches, check);
     if (succeeded(next))
       found = guardOr(found, guardAnd(guardNot(inactive), *next));
     return success(succeeded(next));
@@ -1840,7 +1840,7 @@ RandomizeLowering::readsContainerObject(Operation *constraint) {
           SafeValueScope scope(*this);
           FailureOr<Value> body = failure();
           if (failed(withIterator(loop, array->value, index, [&] {
-                body = readsContainerObject(nested.back());
+                body = activeConstraintRead(nested.back(), matches, check);
                 return success(succeeded(body));
               })))
             return failure();
@@ -1852,8 +1852,8 @@ RandomizeLowering::readsContainerObject(Operation *constraint) {
   for (Operation *item : nested)
     if (failed(visit(item, guardConstant(false))))
       return failure();
-  if (sim::has<sim::metadata::RandomExcludedContainers>(constraint)) {
-    FailureOr<Value> named = namesContainerObject(constraint);
+  if (matches(constraint)) {
+    FailureOr<Value> named = check(constraint);
     if (failed(named))
       return failure();
     found = guardOr(found, *named);
@@ -1861,47 +1861,70 @@ RandomizeLowering::readsContainerObject(Operation *constraint) {
   return found;
 }
 
-LogicalResult RandomizeLowering::rejectContainerObjects(Operation *constraint,
-                                                        uint32_t block) {
-  // randomize(null) solves nothing.
-  if (checkerOnly)
+LogicalResult RandomizeLowering::rejectInvalidReads(Operation *constraint,
+                                                    uint32_t block) {
+  auto reject = [&](FailureOr<Value> found,
+                    StringRef message) -> LogicalResult {
+    if (failed(found))
+      return failure();
+    Value rejected = *found;
+    if (block != TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1) {
+      Value disabled =
+          arith::AndIOp::create(builder, location, relevantConstraintMode,
+                                constant64(uint64_t{1} << block));
+      rejected =
+          guardAnd(rejected, arith::CmpIOp::create(builder, location,
+                                                   arith::CmpIPredicate::eq,
+                                                   disabled, constant64(0)));
+    }
+    Block *fatal = unit.addBlock();
+    Block *proceed = unit.addBlock();
+    cf::CondBranchOp::create(builder, location, rejected, fatal, ValueRange{},
+                             proceed, ValueRange{});
+    unit.setCurrent(fatal);
+    if (failed(unit.emitRuntimeFatal(getSemanticLocation(constraint), message)))
+      return failure();
+    unit.setCurrent(proceed);
     return success();
+  };
+  // A null literal with an evaluation error is the missing instance arm
+  // of an interface dispatch. A live access is fatal (25.9), even if the
+  // solver could otherwise report an unsatisfiable constraint.
+  auto invalidInterface = [](Operation *op) {
+    return isa<semantic::SVNullLiteralOp>(op) &&
+           sim::has<sim::metadata::RandomEvaluationError>(op);
+  };
+  bool hasInvalidInterface = false;
   SmallVector<sim::RandomClassElementPlanAttr> containers;
   constraint->walk([&](Operation *member) {
+    hasInvalidInterface |= invalidInterface(member);
     llvm::append_range(containers, excludedContainers(member));
   });
-  if (containers.empty())
+  if (hasInvalidInterface) {
+    auto found = activeConstraintRead(
+        constraint, invalidInterface,
+        [&](Operation *) -> FailureOr<Value> { return guardConstant(true); });
+    if (failed(reject(
+            found,
+            "virtual interface member access used a null or invalid handle.")))
+      return failure();
+  }
+  if (checkerOnly || containers.empty())
     return success();
-  // Outside of any loop, so that later constraints can use them too.
   for (sim::RandomClassElementPlanAttr container : containers)
     if (failed(collectContainerObjects(container)))
       return failure();
-  FailureOr<Value> found = readsContainerObject(constraint);
-  if (failed(found))
-    return failure();
-  Value rejected = *found;
-  if (block != TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1) {
-    Value disabled =
-        arith::AndIOp::create(builder, location, relevantConstraintMode,
-                              constant64(uint64_t{1} << block));
-    rejected =
-        guardAnd(rejected, arith::CmpIOp::create(builder, location,
-                                                 arith::CmpIPredicate::eq,
-                                                 disabled, constant64(0)));
-  }
-  Block *fatal = unit.addBlock();
-  Block *proceed = unit.addBlock();
-  cf::CondBranchOp::create(builder, location, rejected, fatal, ValueRange{},
-                           proceed, ValueRange{});
-  unit.setCurrent(fatal);
-  if (failed(unit.emitRuntimeFatal(
-          getSemanticLocation(constraint),
-          "a constraint reads a random variable of an object in a random "
-          "dynamic array, queue or associative array through another handle, "
-          "and no value that is known before the call rules the read out")))
-    return failure();
-  unit.setCurrent(proceed);
-  return success();
+  auto found = activeConstraintRead(
+      constraint,
+      [](Operation *op) {
+        return sim::has<sim::metadata::RandomExcludedContainers>(op);
+      },
+      [&](Operation *op) { return namesContainerObject(op); });
+  return reject(
+      found,
+      "a constraint reads a random variable of an object in a random "
+      "dynamic array, queue or associative array through another handle, "
+      "and no value that is known before the call rules the read out");
 }
 
 FailureOr<Value>

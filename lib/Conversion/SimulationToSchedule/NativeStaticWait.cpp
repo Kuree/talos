@@ -35,6 +35,8 @@ uint32_t signalWaitFlags(Operation *operation) {
   if (::talos::schedule::has<::talos::schedule::Field::ConditionWait>(
           operation))
     flags |= TALOS_RT_WAIT_CONDITION;
+  if (::talos::schedule::has<schedule::metadata::realBitsWait>(operation))
+    flags |= TALOS_RT_WAIT_REAL_BITS;
   return flags;
 }
 

@@ -80,6 +80,7 @@ public:
     unsigned ordinal;
     /// The parameters' attributes, such as the descriptor a capture binds.
     mlir::ArrayAttr argAttrs;
+    bool observesRealBits = false;
   };
 
   struct CodeUnit {
@@ -112,6 +113,9 @@ public:
     llvm::DenseMap<uint64_t, CodeUnit> codeUnits;
     llvm::DenseMap<mlir::StringAttr, Scope> scopes;
     llvm::DenseMap<uint64_t, mlir::Type> storageTypes;
+    llvm::DenseMap<uint64_t, mlir::StringAttr> scopeHierarchies;
+    llvm::DenseMap<mlir::StringAttr, uint64_t> storagesByHierarchy;
+    llvm::DenseMap<mlir::StringAttr, uint64_t> staticFieldStorages;
     // A detached copy keeps typed declaration accessors (including constraint
     // template regions) usable without reading any sibling operation.
     mlir::Block declarations;
@@ -119,7 +123,11 @@ public:
     llvm::DenseSet<uint64_t> interfaceStorage;
     llvm::DenseMap<mlir::StringAttr, mlir::Operation *> symbols;
     llvm::SmallVector<sim::SimClassFieldDeclOp> fields;
+    llvm::DenseMap<std::pair<mlir::StringAttr, uint64_t>,
+                   sim::SimClassFieldDeclOp>
+        classFieldsByOrdinal;
     llvm::DenseMap<mlir::StringAttr, Callable> callables;
+    bool anyVirtualMethodObservesRealBits = false;
     const Callable *getCallable(mlir::FlatSymbolRefAttr symbol) const;
     /// Storage descriptor IDs targeted by a procedural specify path.
     llvm::DenseSet<uint64_t> proceduralTimingPathStorages;

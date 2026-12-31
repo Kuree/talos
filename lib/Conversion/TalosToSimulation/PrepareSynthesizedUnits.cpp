@@ -795,6 +795,12 @@ void DesignPreparation::synthesizeCodeUnits() {
     std::string hierarchy =
         (getHierarchyName(classType) + Twine("::new")).str();
     uint64_t codeUnitID = stableCodeUnitID(hierarchy);
+    // Distinguish prototypes as for explicit class methods (25.9).
+    if (isCompileTimeOnlyInstanceMember(classType->getParentOp()))
+      codeUnitID =
+          stableCodeUnitID((Twine(hierarchy) + ".$" +
+                            SymbolTable::getSymbolName(classType).getValue())
+                               .str());
     sim::SimCodeUnitDeclOp::create(
         builder, getSemanticLocation(classType), codeUnitID, uint64_t{0},
         sim::EntryKind::Function, builder.getStringAttr(hierarchy),

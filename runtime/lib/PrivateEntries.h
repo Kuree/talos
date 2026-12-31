@@ -19,6 +19,18 @@
 extern "C" {
 #endif
 
+void talos_rt_v1_scheduler_real_aggregate_transition(
+    talos_rt_context *context, uint64_t handle, uint64_t width,
+    const uint8_t *old_value, const uint8_t *old_unknown,
+    const uint8_t *new_value, const uint8_t *new_unknown,
+    const talos_rt_real_span_v1 *spans, uint32_t count);
+
+talos_rt_status
+talos_rt_v1_object_write_real(talos_rt_object_v1 *object, uint64_t offset,
+                              const void *value, const void *unknown,
+                              uint64_t size, const talos_rt_real_span_v1 *spans,
+                              uint32_t count);
+
 talos_rt_status talos_rt_v1_string_scan_source_packed(
     talos_rt_gc_lane_v1 *lane, const void *value, const void *unknown,
     uint64_t bit_width, talos_rt_string_v1 *out_string);

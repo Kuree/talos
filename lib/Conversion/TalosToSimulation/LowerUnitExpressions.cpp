@@ -3981,11 +3981,12 @@ LogicalResult
 UnitLowering::dispatchInterface(Value handle, Block *valid,
                                 ArrayRef<std::pair<uint64_t, uint64_t>> targets,
                                 function_ref<ValueRange(unsigned)> arguments,
-                                Location location, bool clocked) {
+                                Location location, bool clocked,
+                                InstanceProjection project) {
   Value scope = sim::SimVirtualInterfaceScopeOp::create(
       builder, location, builder.getI64Type(), handle);
   // Keep the short comparisons recognized by SpecializeWaits.
-  if (!clocked && targets.size() > 8) {
+  if (!clocked && !project && targets.size() > 8) {
     Block *invalid = addBlock();
     SmallVector<APInt> cases;
     SmallVector<Block *> destinations(targets.size(), valid);
@@ -4008,7 +4009,15 @@ UnitLowering::dispatchInterface(Value handle, Block *valid,
       cf::CondBranchOp::create(builder, location, equal, matched, ValueRange{},
                                next, ValueRange{});
       setCurrent(matched);
-      cf::BranchOp::create(builder, location, valid, arguments(index));
+      if (project) {
+        FailureOr<Value> value = project(index, equal);
+        if (failed(value))
+          return failure();
+        cf::BranchOp::create(builder, location, valid,
+                             *value ? ValueRange{*value} : ValueRange{});
+      } else {
+        cf::BranchOp::create(builder, location, valid, arguments(index));
+      }
       setCurrent(next);
     }
   }
@@ -4176,10 +4185,286 @@ FailureOr<SmallVector<Value>> UnitLowering::getVirtualInterfaceReadTargets(
     return handles;
   for (auto [scopeID, descriptorID] : *targets) {
     (void)scopeID;
-    handles.push_back(getVirtualInterfaceHandle(descriptorID, handleType,
+    Type actualHandleType = handleType;
+    if (isa<sim::RefType>(handleType))
+      if (Type storageType = virtualInterfaceStorageTypes.lookup(descriptorID))
+        actualHandleType =
+            sim::RefType::get(function.getContext(), storageType);
+    handles.push_back(getVirtualInterfaceHandle(descriptorID, actualHandleType,
                                                 getSemanticLocation(op)));
   }
   return handles;
+}
+
+std::optional<UnitLowering::InterfaceObject>
+UnitLowering::matchVirtualInterfaceObject(Operation *op) {
+  InterfaceObject path;
+  while (isa_and_nonnull<semantic::SVElementSelectExpressionOp,
+                         semantic::SVMemberAccessExpressionOp>(op)) {
+    auto children = getChildren(op);
+    if (children.empty())
+      break;
+    if (auto member = dyn_cast<semantic::SVMemberAccessExpressionOp>(op)) {
+      if (member->hasAttr("virtual_interface_clocking"))
+        break;
+      auto lookup = lookupVirtualInterfaceReadTargets(member);
+      if (failed(lookup))
+        return std::nullopt;
+      if (auto targets = lookup->first) {
+        auto ref = dyn_cast<sim::RefType>(lookup->second);
+        if (!ref || !llvm::any_of(*targets, [&](auto &target) {
+              Type type = virtualInterfaceStorageTypes.lookup(target.second);
+              return type && type != ref.getElementType();
+            }))
+          break;
+        path.base = member;
+        std::reverse(path.steps.begin(), path.steps.end());
+        return path;
+      }
+    }
+    path.steps.push_back(op);
+    op = children.front();
+  }
+  return std::nullopt;
+}
+
+sim::SimClassFieldDeclOp UnitLowering::resolveConcreteClassField(
+    FlatSymbolRefAttr concreteClass, FlatSymbolRefAttr prototypeClass,
+    FlatSymbolRefAttr prototypeField) {
+  auto protoFieldDecl = lookupNearestSymbolFrom<sim::SimClassFieldDeclOp>(
+      function, prototypeField);
+  if (!protoFieldDecl)
+    return {};
+  FlatSymbolRefAttr protoOwner = protoFieldDecl.getOwnerAttr();
+  unsigned hops = 0;
+  FlatSymbolRefAttr current = prototypeClass;
+  while (current && current != protoOwner && hops < 64) {
+    auto decl =
+        lookupNearestSymbolFrom<sim::SimClassDeclOp>(function, current);
+    if (!decl || !decl.getBaseAttr())
+      return {};
+    current = decl.getBaseAttr();
+    ++hops;
+  }
+  if (current != protoOwner)
+    return {};
+  FlatSymbolRefAttr concreteOwner = concreteClass;
+  for (unsigned step = 0; step != hops; ++step) {
+    auto decl =
+        lookupNearestSymbolFrom<sim::SimClassDeclOp>(function, concreteOwner);
+    if (!decl || !decl.getBaseAttr())
+      return {};
+    concreteOwner = decl.getBaseAttr();
+  }
+  auto found = snapshot.classFieldsByOrdinal.find(
+      {concreteOwner.getAttr(), protoFieldDecl.getOrdinal()});
+  if (found == snapshot.classFieldsByOrdinal.end())
+    return {};
+  sim::SimClassFieldDeclOp concreteField = found->second;
+  if (concreteField.getDebugName() != protoFieldDecl.getDebugName())
+    return {};
+  return concreteField;
+}
+
+std::optional<uint64_t> UnitLowering::resolveConcreteStaticClassStorage(
+    uint64_t scopeID, FlatSymbolRefAttr concreteClass,
+    FlatSymbolRefAttr prototypeClass, Operation *memberOp) {
+  StringAttr memberName = memberOp->getAttrOfType<StringAttr>("member_name");
+  StringAttr refPath = memberOp->getAttrOfType<StringAttr>("referenced_path");
+  if (!memberName || !refPath)
+    return std::nullopt;
+  // Find which class along the prototype hierarchy declares this static field.
+  unsigned hops = 0;
+  FlatSymbolRefAttr protoOwner = prototypeClass;
+  sim::SimClassFieldDeclOp prototypeField;
+  while (protoOwner && hops < 64) {
+    for (sim::SimClassFieldDeclOp field : snapshot.fields) {
+      if (field.getOwnerAttr() == protoOwner && field.getIsStatic() &&
+          field.getDebugName() == memberName.getValue()) {
+        prototypeField = field;
+        break;
+      }
+    }
+    if (prototypeField)
+      break;
+    auto decl =
+        lookupNearestSymbolFrom<sim::SimClassDeclOp>(function, protoOwner);
+    if (!decl || !decl.getBaseAttr())
+      break;
+    protoOwner = decl.getBaseAttr();
+    ++hops;
+  }
+  if (!prototypeField)
+    return std::nullopt;
+  FlatSymbolRefAttr concreteOwner = concreteClass;
+  for (unsigned step = 0; step != hops; ++step) {
+    auto decl =
+        lookupNearestSymbolFrom<sim::SimClassDeclOp>(function, concreteOwner);
+    if (!decl || !decl.getBaseAttr())
+      return std::nullopt;
+    concreteOwner = decl.getBaseAttr();
+  }
+  // A parameterized class has the same debug name in every specialization.
+  // Use the elaborated field's storage binding when one is available.
+  auto field = snapshot.classFieldsByOrdinal.find(
+      {concreteOwner.getAttr(), prototypeField.getOrdinal()});
+  if (field != snapshot.classFieldsByOrdinal.end()) {
+    sim::SimClassFieldDeclOp concrete = field->second;
+    auto binding = snapshot.staticFieldStorages.find(concrete.getSymNameAttr());
+    if (binding != snapshot.staticFieldStorages.end() &&
+        concrete.getDebugName() == memberName.getValue())
+      return binding->second;
+  }
+  // A base class declared outside the interface shares one static storage.
+  if (concreteOwner == protoOwner) {
+    auto storage = snapshot.storagesByHierarchy.find(refPath);
+    if (storage != snapshot.storagesByHierarchy.end())
+      return storage->second;
+    return std::nullopt;
+  }
+  StringAttr scopeHierarchy = snapshot.scopeHierarchies.lookup(scopeID);
+  auto ownerDecl =
+      lookupNearestSymbolFrom<sim::SimClassDeclOp>(function, concreteOwner);
+  std::optional<StringRef> ownerName =
+      ownerDecl ? ownerDecl.getDebugName() : std::nullopt;
+  if (!scopeHierarchy || !ownerName)
+    return std::nullopt;
+  std::string candidate = (Twine(scopeHierarchy.getValue()) + "." + *ownerName +
+                           "::" + memberName.getValue())
+                              .str();
+  auto storage = snapshot.storagesByHierarchy.find(
+      StringAttr::get(function.getContext(), candidate));
+  if (storage != snapshot.storagesByHierarchy.end())
+    return storage->second;
+  // Support classes nested inside generate blocks of an interface by matching
+  // the suffix after the owner class name within the selected scope.
+  StringRef prefix = scopeHierarchy.getValue();
+  std::string suffix =
+      ("." + ownerName->str() + "::" + memberName.getValue().str());
+  for (const auto &entry : snapshot.storagesByHierarchy) {
+    StringRef hierarchy = entry.first.getValue();
+    if (hierarchy.starts_with(prefix) && hierarchy.ends_with(suffix))
+      return entry.second;
+  }
+  return std::nullopt;
+}
+
+FailureOr<Value> UnitLowering::projectInterfaceObject(
+    const InterfaceObject &path, Type resultType, bool write,
+    function_ref<FailureOr<Value>(Value)> use) {
+  auto base = path.base;
+  Location location = getSemanticLocation(base);
+  auto type = getNormalizedSemanticType(base);
+  FailureOr<Value> receiver =
+      lowerVirtualInterfaceBase(base, /*resetReadWindow=*/true);
+  if (failed(type) || failed(receiver))
+    return failure();
+  // Static members have ordinary storage, even when the receiver classes
+  // differ. Join the references before the use so an inherited property
+  // shared by all instances has a single update (8.9, 8.13, 25.9).
+  bool joinStatic =
+      !path.steps.empty() &&
+      sim::has<sim::metadata::StaticClassProperty>(path.steps.back());
+  Type projectedType = resultType;
+  if (joinStatic) {
+    auto property = getNormalizedSemanticType(path.steps.back());
+    if (failed(property))
+      return failure();
+    // A class handle or a container of them may itself be instance-specific.
+    joinStatic = sim::getPackedWidth(*property) || isa<FloatType>(*property);
+    if (joinStatic)
+      projectedType = sim::RefType::get(function.getContext(), *property);
+  }
+  auto selectedField = lowerVirtualInterfaceMember(
+      base, *receiver, *type, write && path.steps.empty(), projectedType,
+      [&](uint64_t scope, Value current, Value) -> FailureOr<Value> {
+        for (Operation *step : path.steps) {
+          if (isa<semantic::SVElementSelectExpressionOp>(step)) {
+            auto element = lowerSelection(step, false, current);
+            if (failed(element))
+              return failure();
+            current = *element;
+            continue;
+          }
+          Type actual = getReferenceElementType(current);
+          if (!actual)
+            actual = current.getType();
+          auto handle = dyn_cast<sim::ClassHandleType>(actual);
+          auto field = sim::get<sim::metadata::ClassField>(step);
+          bool isStatic = sim::has<sim::metadata::StaticClassProperty>(step);
+          if (field || isStatic) {
+            auto prototype =
+                queryNormalizedSemanticType(getChildren(step).front());
+            if (!handle || failed(prototype) ||
+                !isa<sim::ClassHandleType>(*prototype))
+              return failure();
+            auto concrete = FlatSymbolRefAttr::get(
+                handle.getClassName().getLeafReference());
+            auto proto =
+                FlatSymbolRefAttr::get(cast<sim::ClassHandleType>(*prototype)
+                                           .getClassName()
+                                           .getLeafReference());
+            if (isStatic) {
+              auto id = resolveConcreteStaticClassStorage(scope, concrete,
+                                                          proto, step);
+              if (!id)
+                return emitError(location)
+                           << "static class property declared in an interface "
+                              "is unavailable through this virtual interface",
+                       failure();
+              auto ref = sim::RefType::get(function.getContext(),
+                                           snapshot.storageTypes.lookup(*id));
+              // Reuse the ordinary capture when this is the very property
+              // named in the source, including a shared inherited field.
+              auto path = step->getAttrOfType<StringAttr>("referenced_path");
+              Value storage;
+              auto bound = snapshot.storagesByHierarchy.find(path);
+              if (bound != snapshot.storagesByHierarchy.end() &&
+                  bound->second == *id)
+                storage = values.lookup(path.getValue());
+              if (!storage || storage.getType() != ref)
+                storage = getVirtualInterfaceHandle(*id, ref, location);
+              current = storage;
+              continue;
+            }
+            auto decl = resolveConcreteClassField(concrete, proto, field);
+            if (!decl)
+              return emitError(location)
+                         << "class property declared in an interface is "
+                            "unavailable through this virtual interface",
+                     failure();
+            if (getReferenceElementType(current)) {
+              auto object = loadReference(current, location);
+              if (failed(object))
+                return failure();
+              current = *object;
+            }
+            auto ref = sim::ManagedRefType::get(
+                function.getContext(), decl.getType(), handle.getClassName());
+            current = sim::SimClassFieldRefOp::create(
+                builder, location, ref, current, decl.getSymNameAttr());
+            continue;
+          }
+          auto ordinal = step->getAttrOfType<IntegerAttr>("field_ordinal");
+          if (!ordinal || ordinal.getValue().getActiveBits() > 32)
+            return failure();
+          unsigned index = ordinal.getValue().getZExtValue();
+          Type member = sim::getAggregateElementType(actual, index);
+          if (!member)
+            return failure();
+          if (getReferenceElementType(current)) {
+            auto loaded = loadReference(current, location);
+            if (failed(loaded))
+              return failure();
+            current = *loaded;
+          }
+          current = readMember(current, index, member, location);
+        }
+        return joinStatic ? FailureOr<Value>(current) : use(current);
+      });
+  if (failed(selectedField) || !joinStatic)
+    return selectedField;
+  return use(*selectedField);
 }
 
 bool UnitLowering::hasVirtualInterfaceInstance(
@@ -4237,7 +4522,7 @@ bool UnitLowering::isReferenceActualBase(Operation *operation) const {
 
 FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
     semantic::SVMemberAccessExpressionOp op, Value interface, Type elementType,
-    bool lvalue) {
+    bool lvalue, Type projectedType, InterfaceProjection project) {
   ensureVirtualInterfaceInventory();
   Location location = getSemanticLocation(op);
   auto interfaceType = dyn_cast<sim::VirtualInterfaceType>(interface.getType());
@@ -4427,8 +4712,21 @@ FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
   }
   if (!compositeClockedRead) {
     for (auto [scopeID, descriptorID] : *targets) {
+      Type targetType = selectedType;
+      if (isa<sim::RefType>(selectedType)) {
+        Type actualType = virtualInterfaceStorageTypes.lookup(descriptorID);
+        if (project && actualType)
+          targetType = sim::RefType::get(function.getContext(), actualType);
+        else if (actualType && actualType != elementType)
+          return emitError(location)
+                     << "cannot access class handle '"
+                     << selectedMember.getValue()
+                     << "' declared in an interface directly through a virtual "
+                        "interface",
+                 failure();
+      }
       Value selected =
-          getVirtualInterfaceHandle(descriptorID, selectedType, location);
+          getVirtualInterfaceHandle(descriptorID, targetType, location);
       staticTargets.push_back(selected);
       if (publications.contains(scopeID))
         continue;
@@ -4630,20 +4928,31 @@ FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
     }
   }
 
-  Value selected = modport ? modport->items.lookup(op) : Value{};
+  Value selected =
+      modport && !project ? modport->items.lookup(op) : Value{};
   if (!selected) {
     Block *merge = addBlock();
-    selected =
-        merge->addArgument(clockedRead ? elementType : selectedType, location);
+    Type mergedType =
+        project ? projectedType : (clockedRead ? elementType : selectedType);
+    if (mergedType)
+      selected = merge->addArgument(mergedType, location);
     auto arguments = [&](unsigned index) {
       return ValueRange(clockedRead ? clockedSamples : staticTargets)
           .slice(index, 1);
     };
+    auto projected = [&](unsigned index, Value equal) {
+      return project((*targets)[index].first, arguments(index).front(), equal);
+    };
+    InstanceProjection select;
+    if (project)
+      select = projected;
     if (failed(dispatchInterface(interface, merge, *targets, arguments,
-                                 location, clockedRead)))
+                                 location, clockedRead, select)))
       return failure();
+    if (!mergedType)
+      return Value{};
   }
-  if (clockedRead)
+  if (clockedRead || project)
     return selected;
   if (lvalue) {
     if (writesSelection && !staticTargets.empty())
@@ -5404,6 +5713,43 @@ UnitLowering::lowerMember(semantic::SVMemberAccessExpressionOp op,
       return failure();
     if (*option)
       return **option;
+  }
+  if (sim::has<sim::metadata::ClassField>(op) ||
+      sim::has<sim::metadata::StaticClassProperty>(op)) {
+    if (auto path = matchVirtualInterfaceObject(op)) {
+      auto type = getNormalizedSemanticType(op);
+      if (failed(type))
+        return failure();
+      bool directStatic =
+          lvalue && sim::has<sim::metadata::StaticClassProperty>(op) &&
+          (sim::getPackedWidth(*type) || isa<FloatType>(*type));
+      Type result =
+          directStatic
+              ? Type(sim::RefType::get(function.getContext(), *type))
+          : lvalue
+              ? Type(sim::ArgumentRefType::get(function.getContext(), *type))
+              : *type;
+      return projectInterfaceObject(
+          *path, result, lvalue, [&](Value ref) -> FailureOr<Value> {
+            Type actual = getReferenceElementType(ref);
+            if (actual != *type && isa<sim::ClassHandleType>(actual))
+              return emitError(location)
+                         << "cannot access a class handle declared in an "
+                            "interface directly through a virtual interface",
+                     failure();
+            if (lvalue) {
+              if (sensitiveImplicitEventWriteTarget && observesImplicitEvent())
+                recordManagedRead(ref, location);
+              if (directStatic && isa<sim::RefType>(ref.getType()) &&
+                  actual == *type)
+                return ref;
+              return toArgumentReference(ref, *type, location);
+            }
+            auto value = loadReference(ref, location);
+            return succeeded(value) ? convert(*value, *type, false, location)
+                                    : FailureOr<Value>(failure());
+          });
+    }
   }
   if (getConstantSpelling(op)) {
     if (lvalue) {
@@ -7190,7 +7536,8 @@ bool UnitLowering::recordPrefixOfRunTimeIndex(Operation *op) {
   });
 }
 
-FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
+FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue,
+                                              Value selectedBase) {
   bool recordsWindow = !lvalue && recordStaticReadWindow(op);
   if (!lvalue && !recordsWindow) {
     auto selected = readBitPieces(op);
@@ -7252,7 +7599,26 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
             selectedNet = bound;
         }
   FailureOr<Value> input;
-  if (Value captured = lvalue ? capturedSelectionBases.lookup(op) : Value{}) {
+  if (selectedBase) {
+    // The element type can name a class local to the selected instance.
+    Type container = getReferenceElementType(selectedBase);
+    if (!container)
+      container = selectedBase.getType();
+    if (auto array = dyn_cast<sim::UnpackedArrayType>(container))
+      resultType = array.getElementType();
+    else if (auto array = dyn_cast<sim::DynamicArrayType>(container))
+      resultType = array.getElementType();
+    else if (auto queue = dyn_cast<sim::QueueType>(container))
+      resultType = queue.getElementType();
+    else if (auto assoc = dyn_cast<sim::AssocArrayType>(container))
+      resultType = assoc.getElementType();
+    else
+      return emitError(location)
+                 << "cannot index this member through a virtual interface",
+             failure();
+    input = selectedBase;
+  } else if (Value captured =
+                 lvalue ? capturedSelectionBases.lookup(op) : Value{}) {
     input = captured;
   } else {
     input = selectedNet

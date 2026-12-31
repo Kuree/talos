@@ -853,6 +853,8 @@ FailureOr<PreparedSuspendableProcess> prepareSuspendableProcess(
         wait.flags = TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF;
       if (schedule::has<schedule::Field::ConditionWait>(op))
         wait.flags |= TALOS_RT_WAIT_CONDITION;
+      if (schedule::has<schedule::metadata::realBitsWait>(op))
+        wait.flags |= TALOS_RT_WAIT_REAL_BITS;
     });
     if (!valid || !llvm::all_of(seen, [](bool value) { return value; }))
       tableProcess.reset();

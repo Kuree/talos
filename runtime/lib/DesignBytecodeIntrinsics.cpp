@@ -7,6 +7,7 @@
 #include "OwnerRevocation.h"
 #include "ProcessPacking.h"
 #include "ProcessShared.h"
+#include "ProcessSignals.h"
 #include "ProcessValidation.h"
 #include "RuntimeInternal.h"
 #include "SlotConvergence.h"
@@ -474,6 +475,471 @@ static talos_rt_status scheduleContinuousUpdate(const Image &image,
       context, value, unknown, context->execution->state_bit_count, *codeUnit,
       *component, functionHomeRegion(frame.function), *delay,
       one ? &single : multiple.data(), one ? 1 : multiple.size());
+}
+
+// Out-of-line real-aggregate NBA enqueue so the hot integer NBA/STATIC_NBA
+// switch arm retains minimal stack frame and register pressure.
+[[gnu::noinline]] static talos_rt_status
+invokeRealAggregateNBA(const Image &image, Frame &frame,
+                       talos_rt_context *context, const IntrinsicSite &site,
+                       uint32_t siteIndex) {
+  if (!context || !context->execution)
+    return TALOS_RT_INVALID_ARGUMENT;
+  auto inputRegister = [&](uint32_t index) {
+    return operandAt(image, site.firstOperand + index).second;
+  };
+  auto scalar = [&](uint32_t index) -> std::optional<uint64_t> {
+    uint32_t reg = inputRegister(index);
+    Layout layout = layoutAt(image, frame.function, reg);
+    if (layout.kind == TALOS_RT_DBREG_BITS && layout.size >= 8) {
+      uint64_t v = 0;
+      std::memcpy(&v, frame.data + layout.offset, 8);
+      return v;
+    }
+    return readScalar(image, frame, reg);
+  };
+  Layout destination = layoutAt(image, frame.function, inputRegister(1));
+  uint32_t kind = 0;
+  int64_t begin = 0, start = kInvalidHandleStart, end = 0;
+  const uint8_t *address = frame.data + destination.offset;
+  std::memcpy(&kind, address, 4);
+  std::memcpy(&start, address + 16, 8);
+  std::memcpy(&end, address + 24, 8);
+  bool automatic = (kind & kAutomaticHandleKind) != 0;
+  uint32_t descriptorKind = kind & ~kAutomaticHandleKind;
+  uint64_t objectBase = 0;
+  uint32_t objectID = 0;
+  std::memcpy(&objectBase, address + 8, 8);
+  bool boundedStatic =
+      !automatic && decodeStaticHandle(objectBase, objectID, begin);
+  if (automatic) {
+    if (!decodeAutomaticHandle(objectBase, objectID, begin))
+      return TALOS_RT_INVALID_HANDLE;
+  } else if (!boundedStatic) {
+    begin = static_cast<int64_t>(objectBase);
+  }
+  bool driver = descriptorKind == TALOS_RT_DESCRIPTOR_DRIVER;
+  if ((descriptorKind != TALOS_RT_DESCRIPTOR_STORAGE && !driver) ||
+      begin > end)
+    return TALOS_RT_INVALID_HANDLE;
+  if (start == kInvalidHandleStart)
+    return TALOS_RT_OK;
+  Layout valueLayout = layoutAt(image, frame.function, inputRegister(0));
+  auto encodedDelay = scalar(2);
+  auto encodedClocking = scalar(3);
+  if (!encodedDelay || !encodedClocking)
+    return TALOS_RT_INVALID_BYTECODE;
+  uint64_t delay = *encodedDelay;
+  uint64_t clockingOutput = *encodedClocking;
+
+  auto internSpans = [&](const talos_rt_real_span_v1 *&ptr, uint32_t &count,
+                         uint64_t totalWidth) -> talos_rt_status {
+    auto &cached = context->bytecodeRealSpans[{&image, siteIndex}];
+    if (cached.empty()) {
+      std::vector<talos_rt_real_span_v1> decoded;
+      decoded.reserve((site.inputCount - 4) / 3);
+      for (uint32_t i = 4; i < site.inputCount; i += 3) {
+        auto off = scalar(i);
+        auto stride = scalar(i + 1);
+        auto meta = scalar(i + 2);
+        if (!off || !stride || !meta)
+          return TALOS_RT_INVALID_BYTECODE;
+        decoded.push_back({*off, *stride, static_cast<uint32_t>(*meta >> 32),
+                           static_cast<uint16_t>(*meta & 0xffffu),
+                           static_cast<uint16_t>((*meta >> 16) & 0xffffu)});
+      }
+      if (!validateRealSpans(decoded.data(),
+                             static_cast<uint32_t>(decoded.size()), totalWidth))
+        return TALOS_RT_INVALID_BYTECODE;
+      cached = std::move(decoded);
+    }
+    ptr = cached.data();
+    count = static_cast<uint32_t>(cached.size());
+    return TALOS_RT_OK;
+  };
+
+  // Fast path for 2-state packed real aggregates targeting a bounded static or
+  // automatic variable: read raw bytes directly from the bytecode frame and
+  // avoid constructing a temporary Logic buffer.
+  if (valueLayout.kind == TALOS_RT_DBREG_BITS && (automatic || boundedStatic) &&
+      !driver) {
+    int64_t first = start < begin ? begin - start : 0;
+    int64_t last = static_cast<int64_t>(valueLayout.width);
+    if (start > end || end - start < last)
+      last = end - start;
+    if (first >= last)
+      return TALOS_RT_OK;
+    uint64_t selectedWidth = static_cast<uint64_t>(last - first);
+    if (first == 0 && selectedWidth == valueLayout.width &&
+        (selectedWidth & 7) == 0 && valueLayout.size >= selectedWidth / 8) {
+      const uint8_t *raw = frame.data + valueLayout.offset;
+      bool needsRealSpans = false;
+      for (uint32_t i = 4; i < site.inputCount; i += 3) {
+        auto off = scalar(i);
+        auto meta = scalar(i + 2);
+        if (!off || !meta)
+          return TALOS_RT_INVALID_BYTECODE;
+        uint32_t repeat = static_cast<uint32_t>(*meta >> 32);
+        uint16_t width = static_cast<uint16_t>(*meta & 0xffffu);
+        uint16_t flags = static_cast<uint16_t>((*meta >> 16) & 0xffffu);
+        if (flags != 0 || repeat != 1 || (width != 32 && width != 64) ||
+            *off > selectedWidth || width > selectedWidth - *off) {
+          needsRealSpans = true;
+          break;
+        }
+        uint64_t leafBits = 0;
+        if ((*off & 7) == 0) {
+          if (width == 64) {
+            std::memcpy(&leafBits, raw + *off / 8, 8);
+          } else {
+            uint32_t v = 0;
+            std::memcpy(&v, raw + *off / 8, 4);
+            leafBits = v;
+          }
+        } else {
+          leafBits = loadPackedBytes(raw, *off, width);
+        }
+        if (realBitsSpecial(leafBits, width)) {
+          needsRealSpans = true;
+          break;
+        }
+      }
+      uint64_t stable = automatic ? encodeAutomaticHandle(objectID, start)
+                                  : encodeStaticHandle(objectID, start);
+      if (stable == UINT64_MAX)
+        return TALOS_RT_INVALID_HANDLE;
+      ScheduledNBA update;
+      update.planeBitCount = automatic ? static_cast<uint64_t>(end)
+                                       : context->execution->state_bit_count;
+      update.bitOffset = stable;
+      update.bitWidth = selectedWidth;
+      update.clockingOutput = clockingOutput;
+      if (boundedStatic && selectedWidth <= 64) {
+        update.inlinePacked = true;
+        std::memcpy(&update.inlineValue, raw, selectedWidth / 8);
+      } else {
+        update.value.assign(raw, raw + selectedWidth / 8);
+      }
+      std::lock_guard<TalosContextMutex> lock(context->mutex);
+      if (needsRealSpans) {
+        if (talos_rt_status st =
+                internSpans(update.realSpans, update.realSpanCount,
+                            selectedWidth);
+            st != TALOS_RT_OK)
+          return st;
+      }
+      if (context->nextSchedulerSequence == 0)
+        return TALOS_RT_OUT_OF_RESOURCES;
+      update.execRegion = talos_rt_commit_region(
+          context->activeHomeRegion == UINT32_MAX
+              ? static_cast<uint32_t>(TALOS_RT_REGION_ACTIVE)
+              : context->activeHomeRegion);
+      if (update.execRegion == UINT32_MAX)
+        return TALOS_RT_INVALID_LIFECYCLE;
+      const bool watched = boundedStatic && context->observedWriters &&
+                           context->observedWriters->rootUsers.count(objectID);
+      UpdateOrder order;
+      if (talos_rt_status status =
+              UpdateOrder::ask(context, update.execRegion, delay,
+                               watched ? UpdateOrder::Target::Watched
+                                       : UpdateOrder::Target::Variable,
+                               order);
+          status != TALOS_RT_OK)
+        return status;
+      if (automatic) {
+        auto found = context->nativeAutomaticStates.find(objectID);
+        if (found == context->nativeAutomaticStates.end())
+          return TALOS_RT_INVALID_HANDLE;
+        if (found->second.referenceCount == UINT64_MAX)
+          return TALOS_RT_OUT_OF_RESOURCES;
+        update.retainedAutomaticID = objectID;
+      } else if (update.inlinePacked && !context->nativeSchedulePlan &&
+                 clockingOutput == UINT64_MAX && !context->saif &&
+                 !context->powerNBAs && !context->wakeupCheck &&
+                 !context->vpiState && start >= 0 &&
+                 !staticSignalObjectWatched(context, objectID)) {
+        if (const NativeStaticState *state =
+                findNativeStaticState(context, objectID);
+            state && static_cast<uint64_t>(start) <= state->bitWidth &&
+            selectedWidth <= state->bitWidth - static_cast<uint64_t>(start) &&
+            state->bitOffset <= update.planeBitCount &&
+            state->bitWidth <= update.planeBitCount - state->bitOffset)
+          update.packedPlaneBit =
+              state->bitOffset + static_cast<uint64_t>(start);
+      }
+      update.sequence = order.next(context);
+      update.dueTime = delay > UINT64_MAX - context->schedulerTime
+                           ? UINT64_MAX
+                           : context->schedulerTime + delay;
+      if (context->saif)
+        talos_rt_saif_event_issued_unlocked(context, update);
+      if (!delay && watched)
+        context->postponedSlotHooks |= kVPIWriterSlotHook;
+      context->enqueueNBA(std::move(update));
+      if (automatic)
+        ++context->nativeAutomaticStates.find(objectID)->second.referenceCount;
+      return TALOS_RT_OK;
+    }
+  }
+
+  Logic value = readLogic(frame.data, valueLayout);
+  bool needsRealSpans = false;
+  for (uint32_t i = 4; i < site.inputCount; i += 3) {
+    auto off = scalar(i);
+    auto meta = scalar(i + 2);
+    if (!off || !meta)
+      return TALOS_RT_INVALID_BYTECODE;
+    uint32_t repeat = static_cast<uint32_t>(*meta >> 32);
+    uint16_t width = static_cast<uint16_t>(*meta & 0xffffu);
+    uint16_t flags = static_cast<uint16_t>((*meta >> 16) & 0xffffu);
+    if (flags != 0 || repeat != 1 || (width != 32 && width != 64) ||
+        *off > value.width || width > value.width - *off ||
+        realBitsSpecial(extractScalarBits(value.value, *off, width), width)) {
+      needsRealSpans = true;
+      break;
+    }
+  }
+  if (automatic || boundedStatic) {
+    if (driver && (automatic || !boundedStatic))
+      return TALOS_RT_INVALID_HANDLE;
+    int64_t first = start < begin ? begin - start : 0;
+    int64_t last = static_cast<int64_t>(value.width);
+    if (start > end || end - start < last)
+      last = end - start;
+    if (first >= last)
+      return TALOS_RT_OK;
+    int64_t selectedStart = start + first;
+    uint64_t stable = automatic ? encodeAutomaticHandle(objectID, selectedStart)
+                                : encodeStaticHandle(objectID, selectedStart);
+    if (stable == UINT64_MAX)
+      return TALOS_RT_INVALID_HANDLE;
+    uint64_t selectedWidth = static_cast<uint64_t>(last - first);
+    ScheduledNBA update;
+    update.planeBitCount = automatic ? static_cast<uint64_t>(end)
+                                     : context->execution->state_bit_count;
+    update.bitOffset = stable;
+    update.bitWidth = selectedWidth;
+    update.clockingOutput = clockingOutput;
+    update.driver = driver;
+    if (boundedStatic && !driver && selectedWidth <= 64) {
+      update.inlinePacked = true;
+      update.inlineValue = extractScalarBits(value.value, first, selectedWidth);
+      if (value.fourState)
+        update.inlineUnknown =
+            extractScalarBits(value.unknown, first, selectedWidth);
+    } else {
+      uint64_t bytes = (update.bitWidth + 7) / 8;
+      update.value.assign(static_cast<size_t>(bytes), 0);
+      if (value.fourState)
+        update.unknown.assign(static_cast<size_t>(bytes), 0);
+      for (uint64_t offset = 0; offset < update.bitWidth; offset += 64) {
+        uint64_t count = std::min<uint64_t>(64, update.bitWidth - offset);
+        uint64_t source = static_cast<uint64_t>(first) + offset;
+        storePackedBytes(update.value.data(), offset, count,
+                         extractScalarBits(value.value, source, count));
+        if (value.fourState)
+          storePackedBytes(update.unknown.data(), offset, count,
+                           extractScalarBits(value.unknown, source, count));
+      }
+    }
+    std::lock_guard<TalosContextMutex> lock(context->mutex);
+    if (needsRealSpans && first == 0 && selectedWidth == value.width) {
+      if (talos_rt_status st = internSpans(
+              update.realSpans, update.realSpanCount, value.width);
+          st != TALOS_RT_OK)
+        return st;
+    }
+    if (context->nextSchedulerSequence == 0)
+      return TALOS_RT_OUT_OF_RESOURCES;
+    update.execRegion = talos_rt_commit_region(
+        context->activeHomeRegion == UINT32_MAX
+            ? static_cast<uint32_t>(TALOS_RT_REGION_ACTIVE)
+            : context->activeHomeRegion);
+    if (update.execRegion == UINT32_MAX)
+      return TALOS_RT_INVALID_LIFECYCLE;
+    const bool watched = boundedStatic && context->observedWriters &&
+                         context->observedWriters->rootUsers.count(objectID);
+    UpdateOrder order;
+    if (talos_rt_status status =
+            UpdateOrder::ask(context, update.execRegion, delay,
+                             watched ? UpdateOrder::Target::Watched
+                                     : UpdateOrder::Target::Variable,
+                             order);
+        status != TALOS_RT_OK)
+      return status;
+    if (automatic) {
+      auto found = context->nativeAutomaticStates.find(objectID);
+      if (found == context->nativeAutomaticStates.end())
+        return TALOS_RT_INVALID_HANDLE;
+      if (found->second.referenceCount == UINT64_MAX)
+        return TALOS_RT_OUT_OF_RESOURCES;
+      update.retainedAutomaticID = objectID;
+    }
+    update.sequence = order.next(context);
+    update.dueTime = delay > UINT64_MAX - context->schedulerTime
+                         ? UINT64_MAX
+                         : context->schedulerTime + delay;
+    if (context->saif)
+      talos_rt_saif_event_issued_unlocked(context, update);
+    if (!delay && watched)
+      context->postponedSlotHooks |= kVPIWriterSlotHook;
+    context->enqueueNBA(std::move(update));
+    if (automatic)
+      ++context->nativeAutomaticStates.find(objectID)->second.referenceCount;
+    return TALOS_RT_OK;
+  }
+  if (clockingOutput != UINT64_MAX)
+    return TALOS_RT_INVALID_HANDLE;
+  ScheduledDesignNBA update;
+  update.handleKind = kind;
+  update.begin = begin;
+  update.start = start;
+  update.end = end;
+  update.bitWidth = value.width;
+  update.value = std::move(value.value).takeVector();
+  update.unknown = std::move(value.unknown).takeVector();
+  {
+    std::lock_guard<TalosContextMutex> lock(context->mutex);
+    if (needsRealSpans) {
+      if (talos_rt_status st = internSpans(
+              update.realSpans, update.realSpanCount, value.width);
+          st != TALOS_RT_OK)
+        return st;
+    }
+    if (context->nextSchedulerSequence == 0)
+      return TALOS_RT_OUT_OF_RESOURCES;
+    update.execRegion = talos_rt_commit_region(
+        context->activeHomeRegion == UINT32_MAX
+            ? static_cast<uint32_t>(TALOS_RT_REGION_ACTIVE)
+            : context->activeHomeRegion);
+    if (update.execRegion == UINT32_MAX)
+      return TALOS_RT_INVALID_LIFECYCLE;
+    UpdateOrder order;
+    if (talos_rt_status status =
+            UpdateOrder::ask(context, update.execRegion, delay,
+                             UpdateOrder::Target::Other, order);
+        status != TALOS_RT_OK)
+      return status;
+    update.sequence = order.next(context);
+    update.dueTime = delay > UINT64_MAX - context->schedulerTime
+                         ? UINT64_MAX
+                         : context->schedulerTime + delay;
+    if (context->saif) {
+      update.saifCause = talos_rt_saif_capture_cause_unlocked(context);
+      update.saifInputTime = context->schedulerTime;
+    }
+    context->scheduledDesignNBAs.push_back(std::move(update));
+  }
+  return TALOS_RT_OK;
+}
+
+// Out-of-line real and real-aggregate managed object store / NBA helper so
+// integer object stores and NBAs keep minimal stack and register pressure.
+[[gnu::noinline]] static talos_rt_status invokeManagedRealStoreOrNBA(
+    const Image &image, Frame &frame, talos_rt_context *context,
+    const IntrinsicSite &site, uint32_t siteIndex, bool blocking,
+    bool realAggregate) {
+  auto inputRegister = [&](uint32_t index) {
+    return operandAt(image, site.firstOperand + index).second;
+  };
+  auto scalar = [&](uint32_t index) {
+    return readScalar(image, frame, inputRegister(index));
+  };
+  auto readManaged = [&](uint32_t reg) {
+    Layout layout = layoutAt(image, frame.function, reg);
+    talos_rt_managed_word_v1 word = 0;
+    std::memcpy(&word, frame.data + layout.offset, sizeof(word));
+    return talos_rt_object_from_managed_word(word);
+  };
+  auto readManagedRef = [&](uint32_t reg, talos_rt_object_v1 *&object,
+                            uint64_t &offset) {
+    Layout layout = layoutAt(image, frame.function, reg);
+    if (layout.kind != TALOS_RT_DBREG_MANAGED_REF || layout.size < 16)
+      return false;
+    talos_rt_managed_word_v1 word = 0;
+    std::memcpy(&word, frame.data + layout.offset, sizeof(word));
+    std::memcpy(&offset, frame.data + layout.offset + 8, sizeof(offset));
+    object = talos_rt_object_from_managed_word(word);
+    return word == talos_rt_managed_word_from_object(object);
+  };
+  talos_rt_object_v1 *object = nullptr;
+  uint64_t offset = 0;
+  auto planeSize = scalar(2);
+  Layout destination = layoutAt(image, frame.function, inputRegister(0));
+  bool path = destination.kind == TALOS_RT_DBREG_MANAGED;
+  if (path) {
+    object = readManaged(inputRegister(0));
+  } else if (!readManagedRef(inputRegister(0), object, offset)) {
+    return TALOS_RT_INVALID_BYTECODE;
+  }
+  if (!planeSize || *planeSize == 0)
+    return TALOS_RT_INVALID_BYTECODE;
+  if (path)
+    offset = UINT64_MAX;
+  uint64_t delay = 0;
+  if (!blocking && (realAggregate || site.inputCount == 4)) {
+    auto encodedDelay = scalar(3);
+    if (!encodedDelay)
+      return TALOS_RT_INVALID_BYTECODE;
+    delay = *encodedDelay;
+  }
+  Layout input = layoutAt(image, frame.function, inputRegister(1));
+  const void *value = frame.data + input.offset;
+  const void *unknown = nullptr;
+  uint64_t scratchPlaneSize = managedScratchPlaneSize(input);
+  bool fourState = input.kind == TALOS_RT_DBREG_LOGIC;
+  if (*planeSize > scratchPlaneSize ||
+      input.size != scratchPlaneSize * (fourState ? 2 : 1))
+    return TALOS_RT_INVALID_BYTECODE;
+  if (fourState)
+    unknown = frame.data + input.offset + scratchPlaneSize;
+  auto writeRealField = [&](const talos_rt_real_span_v1 *spans,
+                            uint32_t count) {
+    if (blocking)
+      return talos_rt_v1_object_write_real(object, offset, value, unknown,
+                                           *planeSize, spans, count);
+    return talos_rt_v1_scheduler_managed_real_nba(
+        context, object, offset, value, unknown, *planeSize, delay, spans,
+        count);
+  };
+  if (realAggregate) {
+    if (*planeSize > UINT64_MAX / 8)
+      return TALOS_RT_INVALID_BYTECODE;
+    const talos_rt_real_span_v1 *spanPtr = nullptr;
+    uint32_t spanCount = 0;
+    {
+      std::lock_guard<TalosContextMutex> lock(context->mutex);
+      auto &cached = context->bytecodeRealSpans[{&image, siteIndex}];
+      if (cached.empty()) {
+        std::vector<talos_rt_real_span_v1> decoded;
+        uint32_t first = blocking ? 3 : 4;
+        decoded.reserve((site.inputCount - first) / 3);
+        for (uint32_t i = first; i < site.inputCount; i += 3) {
+          auto off = scalar(i);
+          auto stride = scalar(i + 1);
+          auto meta = scalar(i + 2);
+          if (!off || !stride || !meta)
+            return TALOS_RT_INVALID_BYTECODE;
+          decoded.push_back({*off, *stride, static_cast<uint32_t>(*meta >> 32),
+                             static_cast<uint16_t>(*meta & 0xffffu),
+                             static_cast<uint16_t>((*meta >> 16) & 0xffffu)});
+        }
+        if (!validateRealSpans(decoded.data(),
+                               static_cast<uint32_t>(decoded.size()),
+                               *planeSize * 8))
+          return TALOS_RT_INVALID_BYTECODE;
+        cached = std::move(decoded);
+      }
+      spanPtr = cached.data();
+      spanCount = static_cast<uint32_t>(cached.size());
+    }
+    return writeRealField(spanPtr, spanCount);
+  }
+  static constexpr talos_rt_real_span_v1 kReal32Span = {0, 0, 1, 32, 0};
+  static constexpr talos_rt_real_span_v1 kReal64Span = {0, 0, 1, 64, 0};
+  const talos_rt_real_span_v1 *span =
+      input.kind == TALOS_RT_DBREG_REAL32 ? &kReal32Span : &kReal64Span;
+  return writeRealField(span, 1);
 }
 
 talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
@@ -996,31 +1462,49 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     return status;
   }
   case TALOS_RT_INTRINSIC_V1_CONTAINER_WRITE: {
-    auto index = scalar(1);
+    talos_rt_object_v1 *container = readManaged(inputRegister(0));
     talos_rt_gc_lane_v1 *lane = talos_rt_v1_gc_current_lane(context);
-    if (!index)
-      return TALOS_RT_INVALID_BYTECODE;
     if (!lane)
       return TALOS_RT_INVALID_LIFECYCLE;
-    auto write = (signature.flags & 1u)
-                     ? talos_rt_v1_container_write_owned_checked
-                     : talos_rt_v1_container_write_checked;
+    bool assoc = (signature.flags & 2u) != 0;
+    int64_t index = 0;
+    talos_rt_assoc_key_v1 key{};
+    if (assoc) {
+      if (!readAssocKey(container, inputRegister(1), key))
+        return TALOS_RT_INVALID_BYTECODE;
+    } else {
+      auto rawIndex = scalar(1);
+      if (!rawIndex)
+        return TALOS_RT_INVALID_BYTECODE;
+      index = static_cast<int64_t>(*rawIndex);
+    }
+    uint32_t flags = TALOS_RT_CONTAINER_WRITE_CHECKED;
+    if (signature.flags & 1u)
+      flags |= TALOS_RT_CONTAINER_WRITE_OWNED;
+    if (site.inputCount == 4) {
+      auto renewed = scalar(3);
+      if (!renewed)
+        return TALOS_RT_INVALID_BYTECODE;
+      flags |= TALOS_RT_CONTAINER_WRITE_PART;
+      if (*renewed)
+        flags |= TALOS_RT_CONTAINER_WRITE_RENEWED;
+    }
     Layout input = layoutAt(image, frame.function, inputRegister(2));
     if (input.kind == TALOS_RT_DBREG_HANDLE) {
       int64_t event = kInvalidHandleStart;
       std::memcpy(&event, frame.data + input.offset + 16, sizeof(event));
-      return write(lane, readManaged(inputRegister(0)),
-                   static_cast<int64_t>(*index), &event, sizeof(event), nullptr,
-                   0);
+      return talos_rt_v1_container_write_element(
+          lane, container, index, assoc ? &key : nullptr, &event, nullptr,
+          sizeof(event), flags);
     }
-    uint64_t storagePlaneSize =
+    uint64_t planeSize =
         input.kind == TALOS_RT_DBREG_LOGIC ? input.size / 2 : input.size;
     const void *unknown = input.kind == TALOS_RT_DBREG_LOGIC
-                              ? frame.data + input.offset + storagePlaneSize
+                              ? frame.data + input.offset + planeSize
                               : nullptr;
-    return write(lane, readManaged(inputRegister(0)),
-                 static_cast<int64_t>(*index), frame.data + input.offset,
-                 storagePlaneSize, unknown, unknown ? storagePlaneSize : 0);
+    return talos_rt_v1_container_write_element(
+        lane, container, index, assoc ? &key : nullptr,
+        frame.data + input.offset, unknown, planeSize, flags);
   }
   case TALOS_RT_INTRINSIC_V1_CONTAINER_CREATE: {
     bool hasPattern = site.inputCount == 11;
@@ -1078,19 +1562,11 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     talos_rt_object_v1 *result = nullptr;
     talos_rt_object_v1 *source = readManaged(inputRegister(0));
     talos_rt_status status = TALOS_RT_OK;
-    if (site.inputCount == 1) {
+    if (site.inputCount == 1)
       status = talos_rt_v1_container_clone(lane, source, &result);
-    } else if (site.inputCount == 2) {
+    else
       status = talos_rt_v1_container_clone_changed(
-          lane, source, readManaged(inputRegister(1)), nullptr, 0, &result);
-    } else {
-      std::optional<ByteSpan> plan = bytes(2);
-      if (!plan)
-        return TALOS_RT_INVALID_BYTECODE;
-      status = talos_rt_v1_container_clone_changed(
-          lane, source, readManaged(inputRegister(1)), plan->data, plan->size,
-          &result);
-    }
+          lane, source, readManaged(inputRegister(1)), &result);
     return status == TALOS_RT_OK && !writeManaged(outputRegister(0), result)
                ? TALOS_RT_INVALID_BYTECODE
                : status;
@@ -1587,30 +2063,6 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
                         ? frame.data + output.offset + planeSize
                         : nullptr;
     return read(frame.data + output.offset, planeSize, unknown);
-  }
-  case TALOS_RT_INTRINSIC_V1_ASSOC_WRITE: {
-    talos_rt_object_v1 *array = readManaged(inputRegister(0));
-    talos_rt_assoc_key_v1 key{};
-    if (!readAssocKey(array, inputRegister(1), key))
-      return TALOS_RT_INVALID_BYTECODE;
-    Layout input = layoutAt(image, frame.function, inputRegister(2));
-    talos_rt_gc_lane_v1 *lane = talos_rt_v1_gc_current_lane(context);
-    if (!lane)
-      return TALOS_RT_INVALID_LIFECYCLE;
-    auto write = (signature.flags & 1u) ? talos_rt_v1_assoc_write_owned_checked
-                                        : talos_rt_v1_assoc_write_checked;
-    if (input.kind == TALOS_RT_DBREG_HANDLE) {
-      int64_t event = kInvalidHandleStart;
-      std::memcpy(&event, frame.data + input.offset + 16, sizeof(event));
-      return write(lane, array, &key, &event, sizeof(event), nullptr, 0);
-    }
-    uint64_t planeSize =
-        input.kind == TALOS_RT_DBREG_LOGIC ? input.size / 2 : input.size;
-    const void *unknown = input.kind == TALOS_RT_DBREG_LOGIC
-                              ? frame.data + input.offset + planeSize
-                              : nullptr;
-    return write(lane, array, &key, frame.data + input.offset, planeSize,
-                 unknown, unknown ? planeSize : 0);
   }
   case TALOS_RT_INTRINSIC_V1_ASSOC_EXISTS: {
     talos_rt_object_v1 *array = readManaged(inputRegister(0));
@@ -3478,45 +3930,6 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     return talos_rt_v1_object_read(object, offset, frame.data + output.offset,
                                    *planeSize);
   }
-  case TALOS_RT_INTRINSIC_V1_MANAGED_STORE: {
-    talos_rt_object_v1 *object = nullptr;
-    uint64_t offset = 0;
-    auto planeSize = scalar(2);
-    if (!readManagedRef(inputRegister(0), object, offset) || !planeSize ||
-        *planeSize == 0)
-      return TALOS_RT_INVALID_BYTECODE;
-    Layout input = layoutAt(image, frame.function, inputRegister(1));
-    if (input.kind == TALOS_RT_DBREG_MANAGED) {
-      if (*planeSize != sizeof(talos_rt_managed_word_v1))
-        return TALOS_RT_INVALID_BYTECODE;
-      talos_rt_managed_word_v1 value =
-          talos_rt_managed_word_from_object(readManaged(inputRegister(1)));
-      return talos_rt_v1_object_write(object, offset, &value, sizeof(value));
-    }
-    if (input.kind == TALOS_RT_DBREG_HANDLE) {
-      if (*planeSize != sizeof(uint64_t) || input.size < 32)
-        return TALOS_RT_INVALID_BYTECODE;
-      uint32_t kind = 0;
-      uint64_t stableID = UINT64_MAX;
-      std::memcpy(&kind, frame.data + input.offset, sizeof(kind));
-      std::memcpy(&stableID, frame.data + input.offset + 16, sizeof(stableID));
-      if (kind != TALOS_RT_DESCRIPTOR_EVENT)
-        return TALOS_RT_INVALID_BYTECODE;
-      return talos_rt_v1_object_write(object, offset, &stableID,
-                                      sizeof(stableID));
-    }
-    uint64_t scratchPlaneSize = managedScratchPlaneSize(input);
-    bool fourState = input.kind == TALOS_RT_DBREG_LOGIC;
-    if (*planeSize > scratchPlaneSize ||
-        input.size != scratchPlaneSize * (fourState ? 2 : 1))
-      return TALOS_RT_INVALID_BYTECODE;
-    if (fourState)
-      return talos_rt_v1_object_write_planes(
-          object, offset, frame.data + input.offset,
-          frame.data + input.offset + scratchPlaneSize, *planeSize);
-    return talos_rt_v1_object_write(object, offset, frame.data + input.offset,
-                                    *planeSize);
-  }
   case TALOS_RT_INTRINSIC_V1_MANAGED_OVERRIDE: {
     talos_rt_object_v1 *object = nullptr;
     uint64_t offset = 0;
@@ -3555,7 +3968,61 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
                                                (*flags & 8) != 0 ? 1 : 0,
                                                (*flags & 1) != 0 ? 1 : 0);
   }
+  case TALOS_RT_INTRINSIC_V1_MANAGED_REAL_AGGREGATE_NBA:
+    return invokeManagedRealStoreOrNBA(image, frame, context, site, siteIndex,
+                                       /*blocking=*/false,
+                                       /*realAggregate=*/true);
+  case TALOS_RT_INTRINSIC_V1_MANAGED_STORE: {
+    Layout input = layoutAt(image, frame.function, inputRegister(1));
+    if (site.inputCount > 3 || input.kind == TALOS_RT_DBREG_REAL32 ||
+        input.kind == TALOS_RT_DBREG_REAL64) [[unlikely]]
+      return invokeManagedRealStoreOrNBA(image, frame, context, site, siteIndex,
+                                         /*blocking=*/true,
+                                         /*realAggregate=*/site.inputCount > 3);
+    talos_rt_object_v1 *object = nullptr;
+    uint64_t offset = 0;
+    auto planeSize = scalar(2);
+    if (!readManagedRef(inputRegister(0), object, offset) || !planeSize ||
+        *planeSize == 0)
+      return TALOS_RT_INVALID_BYTECODE;
+    if (input.kind == TALOS_RT_DBREG_MANAGED) {
+      if (*planeSize != sizeof(talos_rt_managed_word_v1))
+        return TALOS_RT_INVALID_BYTECODE;
+      talos_rt_managed_word_v1 value =
+          talos_rt_managed_word_from_object(readManaged(inputRegister(1)));
+      return talos_rt_v1_object_write(object, offset, &value, sizeof(value));
+    }
+    if (input.kind == TALOS_RT_DBREG_HANDLE) {
+      if (*planeSize != sizeof(uint64_t) || input.size < 32)
+        return TALOS_RT_INVALID_BYTECODE;
+      uint32_t kind = 0;
+      uint64_t stableID = UINT64_MAX;
+      std::memcpy(&kind, frame.data + input.offset, sizeof(kind));
+      std::memcpy(&stableID, frame.data + input.offset + 16, sizeof(stableID));
+      if (kind != TALOS_RT_DESCRIPTOR_EVENT)
+        return TALOS_RT_INVALID_HANDLE;
+      return talos_rt_v1_object_write(object, offset, &stableID,
+                                      sizeof(stableID));
+    }
+    uint64_t scratchPlaneSize = managedScratchPlaneSize(input);
+    bool fourState = input.kind == TALOS_RT_DBREG_LOGIC;
+    if (*planeSize > scratchPlaneSize ||
+        input.size != scratchPlaneSize * (fourState ? 2 : 1))
+      return TALOS_RT_INVALID_BYTECODE;
+    if (fourState)
+      return talos_rt_v1_object_write_planes(
+          object, offset, frame.data + input.offset,
+          frame.data + input.offset + scratchPlaneSize, *planeSize);
+    return talos_rt_v1_object_write(object, offset, frame.data + input.offset,
+                                    *planeSize);
+  }
   case TALOS_RT_INTRINSIC_V1_MANAGED_NBA: {
+    Layout input = layoutAt(image, frame.function, inputRegister(1));
+    if (input.kind == TALOS_RT_DBREG_REAL32 ||
+        input.kind == TALOS_RT_DBREG_REAL64) [[unlikely]]
+      return invokeManagedRealStoreOrNBA(image, frame, context, site, siteIndex,
+                                         /*blocking=*/false,
+                                         /*realAggregate=*/false);
     talos_rt_object_v1 *object = nullptr;
     uint64_t offset = 0;
     auto planeSize = scalar(2);
@@ -3576,7 +4043,6 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
         return TALOS_RT_INVALID_BYTECODE;
       delay = *encodedDelay;
     }
-    Layout input = layoutAt(image, frame.function, inputRegister(1));
     const void *value = frame.data + input.offset;
     const void *unknown = nullptr;
     uint64_t eventWord = UINT64_MAX;
@@ -4531,6 +4997,8 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
         *delay, bits.data(), value.fourState ? unknown.data() : nullptr,
         &guard);
   }
+  case TALOS_RT_INTRINSIC_V1_REAL_AGGREGATE_NBA:
+    return invokeRealAggregateNBA(image, frame, context, site, siteIndex);
   case TALOS_RT_INTRINSIC_V1_NBA:
   case TALOS_RT_INTRINSIC_V1_STATIC_NBA:
   case TALOS_RT_INTRINSIC_V1_CLOCKING_NBA: {
@@ -4580,6 +5048,13 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
       value = {64, false, {eventWord}, {0}};
     } else {
       value = readLogic(frame.data, valueLayout);
+    }
+    uint8_t realWidth = 0;
+    if (valueLayout.kind == TALOS_RT_DBREG_REAL32 ||
+        valueLayout.kind == TALOS_RT_DBREG_REAL64) [[unlikely]] {
+      realWidth = valueLayout.kind == TALOS_RT_DBREG_REAL32 ? 32 : 64;
+      if (!realBitsSpecial(value.value[0] & finalMask(realWidth), realWidth))
+        realWidth = 0;
     }
     uint64_t delay = 0;
     bool staticSite = signature.id == TALOS_RT_INTRINSIC_V1_STATIC_NBA;
@@ -4634,7 +5109,7 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
         return TALOS_RT_INVALID_HANDLE;
       uint64_t selectedWidth = static_cast<uint64_t>(last - first);
       if (!driver && staticSiteID != UINT64_MAX && !stringValue &&
-          !managedValue && boundedStatic && selectedWidth <= 64 &&
+          !managedValue && !realWidth && boundedStatic && selectedWidth <= 64 &&
           context->nativeSchedulePlan && !context->nativeScheduleDeoptimized) {
         uint64_t packedValue = extractScalarBits(
             value.value, static_cast<uint64_t>(first), selectedWidth);
@@ -4663,12 +5138,14 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
                                        : context->execution->state_bit_count;
       update.bitOffset = stable;
       update.bitWidth = selectedWidth;
+      update.realWidth = realWidth;
       update.clockingOutput = clockingOutput;
       update.stringValue = stringValue;
       update.managedValue = managedValue;
       update.driver = driver;
       update.rootedString = rootedString;
-      update.rootedManaged = rootedManaged;
+      if (managedValue)
+        update.rootedManaged = rootedManaged;
       // Use the scheduler's scalar NBA payload for ordinary packed state.
       // Each enqueue keeps its own sequence and both captured planes.
       if (boundedStatic && !driver && !stringValue && !managedValue &&
@@ -4695,8 +5172,8 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
         }
       }
       if (!driver && staticSiteID != UINT64_MAX && !stringValue &&
-          !managedValue && boundedStatic && context->nativeSchedulePlan &&
-          !context->nativeScheduleDeoptimized) {
+          !managedValue && !realWidth && boundedStatic &&
+          context->nativeSchedulePlan && !context->nativeScheduleDeoptimized) {
         uint8_t *valuePlane = queuedValuePlane();
         uint8_t *unknownPlane =
             value.fourState ? queuedUnknownPlane() : nullptr;
@@ -4734,6 +5211,20 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
         if (found->second.referenceCount == UINT64_MAX)
           return TALOS_RT_OUT_OF_RESOURCES;
         update.retainedAutomaticID = objectID;
+      } else if (update.inlinePacked && !context->nativeSchedulePlan &&
+                 clockingOutput == UINT64_MAX && !context->saif &&
+                 !context->powerNBAs && !context->wakeupCheck &&
+                 !context->vpiState && selectedStart >= 0 &&
+                 !staticSignalObjectWatched(context, objectID)) {
+        if (const NativeStaticState *state =
+                findNativeStaticState(context, objectID);
+            state && static_cast<uint64_t>(selectedStart) <= state->bitWidth &&
+            selectedWidth <=
+                state->bitWidth - static_cast<uint64_t>(selectedStart) &&
+            state->bitOffset <= update.planeBitCount &&
+            state->bitWidth <= update.planeBitCount - state->bitOffset)
+          update.packedPlaneBit =
+              state->bitOffset + static_cast<uint64_t>(selectedStart);
       }
       update.sequence = order.next(context);
       update.dueTime = delay > UINT64_MAX - context->schedulerTime
@@ -4748,7 +5239,7 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
         ++context->nativeAutomaticStates.find(objectID)->second.referenceCount;
       return TALOS_RT_OK;
     }
-    if (clocking)
+    if (clocking || clockingOutput != UINT64_MAX)
       return TALOS_RT_INVALID_HANDLE;
     if (stringValue && (value.width != 64 || start < begin || start < 0 ||
                         end < start || end - start < 64))
@@ -4759,8 +5250,10 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     update.start = start;
     update.end = end;
     update.bitWidth = value.width;
+    update.realWidth = realWidth;
     update.stringValue = stringValue;
-    update.rootedString = rootedString;
+    if (stringValue)
+      update.rootedString = rootedString;
     update.value = std::move(value.value).takeVector();
     update.unknown = std::move(value.unknown).takeVector();
     {

@@ -2278,8 +2278,9 @@ TEST_F(CoverageRuntimeDesignTest,
     ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &root, &queue), TALOS_RT_OK);
     const std::vector<uint8_t> selected{0, 4, 8, 12, 1, 5, 9, 13};
     for (size_t ordinal = 0; ordinal != selected.size(); ++ordinal)
-      ASSERT_EQ(talos_rt_v1_container_write(lane, queue, ordinal,
-                                            &selected[ordinal], nullptr),
+      ASSERT_EQ(talos_rt_v1_container_write_element(
+                    lane, queue, ordinal, nullptr, &selected[ordinal], nullptr,
+                    0, 0),
                 TALOS_RT_OK);
     talos_rt_functional_value_v1 encoded{};
     encoded.id = 100;
@@ -2293,9 +2294,9 @@ TEST_F(CoverageRuntimeDesignTest,
     // snapshot.
     const std::vector<uint8_t> remaining{2, 6, 10, 14, 3, 7, 11, 15};
     for (size_t ordinal = 0; ordinal != remaining.size(); ++ordinal)
-      ASSERT_EQ(talos_rt_v1_container_write(lane, queue,
-                                            selected.size() + ordinal,
-                                            &remaining[ordinal], nullptr),
+      ASSERT_EQ(talos_rt_v1_container_write_element(
+                    lane, queue, selected.size() + ordinal, nullptr,
+                    &remaining[ordinal], nullptr, 0, 0),
                 TALOS_RT_OK);
     CoverageTupleQueueSnapshot values;
     ASSERT_EQ(
@@ -3495,7 +3496,8 @@ TEST_F(CoverageRuntimeDesignTest, StringConstructorValuesAndRefPathsSurviveGc) {
   ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &arrayRoot, &array), TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_dynamic_array_create(lane, &element, 1, &array),
             TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_container_write(lane, array, 0, &strings[1], nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, array, 0, nullptr,
+                                                &strings[1], nullptr, 0, 0),
             TALOS_RT_OK);
   talos_rt_object_v1 *path = nullptr;
   ASSERT_EQ(talos_rt_v1_reference_path_index_create(
@@ -3514,7 +3516,8 @@ TEST_F(CoverageRuntimeDesignTest, StringConstructorValuesAndRefPathsSurviveGc) {
   ASSERT_EQ(talos_rt_v1_string_create(lane, updatedText.data(),
                                       updatedText.size(), &strings[1]),
             TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_container_write(lane, array, 0, &strings[1], nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, array, 0, nullptr,
+                                                &strings[1], nullptr, 0, 0),
             TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_gc_managed_root_range_pop(lane, &stringRoots),
             TALOS_RT_OK);
@@ -3594,7 +3597,8 @@ TEST_F(CoverageRuntimeDesignTest,
   ASSERT_EQ(talos_rt_v1_dynamic_array_create(lane, &element, 1, &frozen),
             TALOS_RT_OK);
   uint32_t initial = 3;
-  ASSERT_EQ(talos_rt_v1_container_write(lane, frozen, 0, &initial, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, frozen, 0, nullptr,
+                                                &initial, nullptr, 0, 0),
             TALOS_RT_OK);
   uint64_t word = talos_rt_managed_word_from_object(frozen), storage = 0;
   const talos_rt_managed_root_slot_v1 root{
@@ -3633,7 +3637,8 @@ TEST_F(CoverageRuntimeDesignTest,
   ASSERT_EQ(talos_rt_v1_dynamic_array_create(lane, &element, 1, &updated),
             TALOS_RT_OK);
   initial = 7;
-  ASSERT_EQ(talos_rt_v1_container_write(lane, updated, 0, &initial, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, updated, 0, nullptr,
+                                                &initial, nullptr, 0, 0),
             TALOS_RT_OK);
   word = talos_rt_managed_word_from_object(updated);
   uint8_t dummy = 0;
@@ -4809,12 +4814,14 @@ TEST_F(CoverageRuntimeDesignTest,
   ASSERT_EQ(talos_rt_v1_dynamic_array_create(lane, &nestedElement, 1, &nested),
             TALOS_RT_OK);
   uint32_t initial = 11;
-  ASSERT_EQ(talos_rt_v1_container_write(lane, nested, 0, &initial, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, nested, 0, nullptr,
+                                                &initial, nullptr, 0, 0),
             TALOS_RT_OK);
   record.array = talos_rt_managed_word_from_object(nested);
   ASSERT_EQ(talos_rt_v1_dynamic_array_create(lane, &element, 1, &array),
             TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_container_write(lane, array, 0, &record, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, array, 0, nullptr,
+                                                &record, nullptr, 0, 0),
             TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_reference_path_index_create(
                 lane, array, 0, nullptr, 0, 0, nullptr, nullptr, 0, &snapshot),
@@ -4846,7 +4853,8 @@ TEST_F(CoverageRuntimeDesignTest,
   ASSERT_EQ(talos_rt_v1_dynamic_array_create(lane, &nestedElement, 1, &nested),
             TALOS_RT_OK);
   initial = 22;
-  ASSERT_EQ(talos_rt_v1_container_write(lane, nested, 0, &initial, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, nested, 0, nullptr,
+                                                &initial, nullptr, 0, 0),
             TALOS_RT_OK);
   record.array = talos_rt_managed_word_from_object(nested);
   uint8_t dummy = 0;

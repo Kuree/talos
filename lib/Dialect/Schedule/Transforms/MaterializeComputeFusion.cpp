@@ -3165,6 +3165,13 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
         return candidate.combinationalBody.has_value() != rankedCombinational;
       }))
     return reject("region: mixed activation kinds");
+  bool realBitsWait = ::talos::schedule::has<schedule::metadata::realBitsWait>(
+      candidates.front().suspend);
+  if (llvm::any_of(candidates, [&](const Candidate &candidate) {
+        return ::talos::schedule::has<schedule::metadata::realBitsWait>(
+                   candidate.suspend) != realBitsWait;
+      }))
+    return reject("region: mixed real-bits wait");
   for (Candidate &candidate : candidates) {
     if (!candidate.combinationalBody)
       continue;
@@ -3780,6 +3787,9 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
     auto unionWait = sim::SimSuspendAnyOp::create(
         builder, kernel.getLoc(), watched, builder.getDenseI32ArrayAttr(edges),
         ownerSite, sim::EventRegionAttr{}, body);
+    if (realBitsWait)
+      ::talos::schedule::set<schedule::metadata::realBitsWait>(
+          unionWait, builder.getUnitAttr());
     if (ordered) {
       if (failed(simplifyKernel(kernel)))
         return bail("region: kernel simplification");
@@ -3917,9 +3927,12 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
     cf::BranchOp::create(builder, kernel.getLoc(), wait);
 
     builder.setInsertionPointToStart(wait);
-    sim::SimSuspendAnyOp::create(
+    auto unionWait = sim::SimSuspendAnyOp::create(
         builder, kernel.getLoc(), watched, builder.getDenseI32ArrayAttr(edges),
         ownerSite, sim::EventRegionAttr{}, body);
+    if (realBitsWait)
+      ::talos::schedule::set<schedule::metadata::realBitsWait>(
+          unionWait, builder.getUnitAttr());
 
     builder.setInsertionPoint(insertionSpawn);
     sim::SimSpawnOp::create(builder, kernel.getLoc(), kernel.getSymNameAttr(),
@@ -4590,9 +4603,13 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
     waitOperands.push_back(snapshot);
   }
   llvm::append_range(waitOperands, currentStates);
-  sim::SimSuspendAnyOp::create(builder, kernel.getLoc(), waitOperands,
-                               builder.getDenseI32ArrayAttr(edges),
-                               ownerSite, sim::EventRegionAttr{}, body);
+  auto unionWait = sim::SimSuspendAnyOp::create(
+      builder, kernel.getLoc(), waitOperands,
+      builder.getDenseI32ArrayAttr(edges), ownerSite, sim::EventRegionAttr{},
+      body);
+  if (realBitsWait)
+    ::talos::schedule::set<schedule::metadata::realBitsWait>(
+        unionWait, builder.getUnitAttr());
 
   builder.setInsertionPoint(insertionSpawn);
   sim::SimSpawnOp::create(builder, kernel.getLoc(), kernel.getSymNameAttr(),
@@ -4802,6 +4819,14 @@ FailureOr<sim::SimFuncOp> materializeFusion(
   }
 
   sim::SimFuncOp first = candidates.front().function;
+  bool firstRealBitsWait =
+      ::talos::schedule::has<schedule::metadata::realBitsWait>(
+          candidates.front().wait->getTerminator());
+  if (llvm::any_of(candidates, [&](const BodyFusionCandidate &candidate) {
+        return ::talos::schedule::has<schedule::metadata::realBitsWait>(
+                   candidate.wait->getTerminator()) != firstRealBitsWait;
+      }))
+    return rejectEval("mixed real-bits wait");
   unsigned symbolCounter = 0;
   SmallString<32> symbolBase;
   ("__talos_fused_" + Twine(fusion.getId())).toVector(symbolBase);

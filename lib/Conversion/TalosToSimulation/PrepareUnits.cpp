@@ -638,6 +638,14 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
     }
     std::string codeUnitHierarchy = getCodeUnitHierarchy(source);
     uint64_t id = stableCodeUnitID(codeUnitHierarchy);
+    // A class prototype has the same lexical name in different parameter
+    // specializations (25.9). Keep that name for VPI and distinguish the
+    // code units by the elaborated class symbol.
+    if (auto owner = source->getParentOfType<semantic::SVClassTypeOp>();
+        owner && isCompileTimeOnlyInstanceMember(owner->getParentOp()))
+      id = stableCodeUnitID((Twine(codeUnitHierarchy) + ".$" +
+                             SymbolTable::getSymbolName(owner).getValue())
+                                .str());
     auto [collision, inserted] = codeUnitIDs.try_emplace(id, source);
     if (!inserted) {
       emitError(getSemanticLocation(source))

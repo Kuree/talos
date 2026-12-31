@@ -1394,17 +1394,6 @@ LogicalResult lowerPackedSimulationOperations(
       return reserve(getArrayUniqueKeyPlanGlobalName(descriptor->typeID),
                      encodeUnsignedPlan(*plan));
     }
-    if (auto clone = dyn_cast<sim::SimContainerCloneOp>(operation);
-        clone && clone.getCurrent()) {
-      Type element = sim::getContainerElement(clone.getInput().getType());
-      if (element && !isa<FloatType>(element) && containsRealLeaf(element)) {
-        auto descriptor = sim::getElementDescriptor(element);
-        auto plan = sim::getArrayUniqueKeyPlan(element);
-        if (descriptor && plan)
-          return reserve(getArrayUniqueKeyPlanGlobalName(descriptor->typeID),
-                         encodeUnsignedPlan(*plan));
-      }
-    }
     if (isa<sim::SimAssocReadOp, sim::SimAssocTryReadOp>(operation) &&
         !isQuietAssocRead(operation)) {
       if (!sim::has<sim::metadata::AssocReadSite>(operation))

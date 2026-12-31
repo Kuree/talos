@@ -537,30 +537,10 @@ mlir::Value makeNativeAssocKey(mlir::OpBuilder &builder,
                                mlir::ValueRange values);
 /// The byte global holding the equality plan of element key type `typeID`.
 std::string getArrayUniqueKeyPlanGlobalName(uint64_t typeID);
-/// Whether `type` is a floating type or an aggregate that contains one.
-inline bool containsRealLeaf(mlir::Type type) {
-  if (mlir::isa<mlir::FloatType>(type))
-    return true;
-  if (auto array = mlir::dyn_cast<sim::DynamicArrayType>(type))
-    return !mlir::isa<mlir::FloatType>(array.getElementType()) &&
-           containsRealLeaf(array.getElementType());
-  if (auto queue = mlir::dyn_cast<sim::QueueType>(type))
-    return !mlir::isa<mlir::FloatType>(queue.getElementType()) &&
-           containsRealLeaf(queue.getElementType());
-  if (auto assoc = mlir::dyn_cast<sim::AssocArrayType>(type))
-    return !mlir::isa<mlir::FloatType>(assoc.getElementType()) &&
-           containsRealLeaf(assoc.getElementType());
-  if (mlir::isa<sim::PackedArrayType, sim::UnpackedArrayType>(type))
-    return sim::getAggregateNumElements(type) &&
-           containsRealLeaf(sim::getAggregateElementType(type, 0));
-  if (!sim::isAggregateType(type))
-    return false;
-  for (unsigned i = 0, n = sim::getAggregateNumElements(type); i < n; ++i)
-    if (containsRealLeaf(sim::getAggregateElementType(type, i)))
-      return true;
-  return false;
-}
 std::string getAssocKeyPlanGlobalName(uint64_t typeID);
+/// The bytes of one plane of a value of `type` as the runtime stores it in a
+/// container, or 0 if it cannot hold one.
+uint64_t getStoredValueSize(mlir::Type type);
 /// The byte global with the plan by which %p prints elements of the fixed array
 /// type `typeID`.
 std::string getElementPatternGlobalName(uint64_t typeID);
@@ -1043,6 +1023,13 @@ struct PollCallers {
 /// Fills in the callers of the functions that `callers` names.
 void collectPollCallers(mlir::ModuleOp module,
                         llvm::StringMap<PollCallers> &callers);
+
+/// Emits or reuses a deduplicated internal constant LLVM global array of
+/// `talos_rt_real_span_v1` records for an NBA containing reals.
+mlir::Value emitRealSpanTableGlobal(mlir::ModuleOp module,
+                                    mlir::Location location,
+                                    llvm::ArrayRef<sim::RealFieldSpan> spans,
+                                    mlir::OpBuilder &builder);
 
 } // namespace talos::detail
 

@@ -129,9 +129,11 @@ TEST_F(DPIOpenArrayManagedTest,
     bool reverse = mode == TALOS_RT_DPI_SHAPE_SIZED_REVERSE;
     uint8_t first = 0x12;
     uint8_t second = 0x34;
-    ASSERT_EQ(talos_rt_v1_container_write(lane, array, 0, &first, nullptr),
+    ASSERT_EQ(talos_rt_v1_container_write_element(lane, array, 0, nullptr,
+                                                  &first, nullptr, 0, 0),
               TALOS_RT_OK);
-    ASSERT_EQ(talos_rt_v1_container_write(lane, array, 1, &second, nullptr),
+    ASSERT_EQ(talos_rt_v1_container_write_element(lane, array, 1, nullptr,
+                                                  &second, nullptr, 0, 0),
               TALOS_RT_OK);
 
     const std::array<int64_t, 8> shapePlan{1, 0, 1, 0, 0, 8, 0, mode};

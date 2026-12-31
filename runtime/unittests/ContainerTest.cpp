@@ -491,8 +491,7 @@ TEST_F(ManagedValueTest, PrintsAggregatesOnlyWithTheirConversions) {
             TALOS_RT_OK);
   const int8_t values[] = {'A', 'B'};
   for (int64_t index = 0; index != 2; ++index)
-    ASSERT_EQ(talos_rt_v1_container_write(lane, bytes, index, &values[index],
-                                          nullptr),
+    ASSERT_EQ(talos_rt_v1_container_write_element(lane, bytes, index, nullptr, &values[index], nullptr, 0, 0),
               TALOS_RT_OK);
   const struct {
     talos_rt_arg_v1 argument;
@@ -549,7 +548,7 @@ TEST_F(ManagedValueTest, FormatsByteContainersAsStrings) {
   const uint8_t text[] = {'h', 0, 'i'};
   for (int64_t index = 0; index != 3; ++index)
     ASSERT_EQ(
-        talos_rt_v1_container_write(lane, bytes, index, &text[index], nullptr),
+        talos_rt_v1_container_write_element(lane, bytes, index, nullptr, &text[index], nullptr, 0, 0),
         TALOS_RT_OK);
   talos_rt_arg_v1 argument{TALOS_RT_ARG_MANAGED_CONTAINER, 0, 0, &bytes,
                            nullptr};
@@ -594,9 +593,9 @@ TEST_F(ManagedValueTest, CreatesTypedContainersAndFormatsPatterns) {
             TALOS_RT_OK);
   uint32_t first = 3;
   uint32_t second = 1;
-  ASSERT_EQ(talos_rt_v1_container_write(lane, array, 0, &first, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, array, 0, nullptr, &first, nullptr, 0, 0),
             TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_container_write(lane, array, 1, &second, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, array, 1, nullptr, &second, nullptr, 0, 0),
             TALOS_RT_OK);
 
   talos_rt_arg_v1 argument{TALOS_RT_ARG_MANAGED_CONTAINER, 0, 0, &array,
@@ -618,7 +617,7 @@ TEST_F(ManagedValueTest, CreatesTypedContainersAndFormatsPatterns) {
   talos_rt_object_v1 *clone = nullptr;
   ASSERT_EQ(talos_rt_v1_container_clone(lane, array, &clone), TALOS_RT_OK);
   uint32_t replacement = 9;
-  ASSERT_EQ(talos_rt_v1_container_write(lane, clone, 0, &replacement, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, clone, 0, nullptr, &replacement, nullptr, 0, 0),
             TALOS_RT_OK);
   uint32_t observed = 0;
   ASSERT_EQ(talos_rt_v1_container_read(array, 0, &observed, nullptr),
@@ -641,7 +640,7 @@ TEST_F(ManagedValueTest, CreatesTypedContainersAndFormatsPatterns) {
 
 // IEEE 1800-2023 9.4.2: a variable that is assigned the value that it has does
 // not change, so it keeps its array. The assignment outdates references to
-// elements (7.10.3), so with one the variable gets a copy.
+// elements all the same (7.10.3).
 TEST_F(ManagedValueTest, KeepsAnAssignedArrayOfTheSameValue) {
   talos_rt_object_v1 *queues[2] = {};
   talos_rt_gc_root_v1 roots[2]{};
@@ -656,9 +655,9 @@ TEST_F(ManagedValueTest, KeepsAnAssignedArrayOfTheSameValue) {
   talos_rt_object_v1 *&assigned = queues[1];
   auto assign = [&] {
     talos_rt_object_v1 *result = nullptr;
-    EXPECT_EQ(talos_rt_v1_container_clone_changed(lane, assigned, current,
-                                                  nullptr, 0, &result),
-              TALOS_RT_OK);
+    EXPECT_EQ(
+        talos_rt_v1_container_clone_changed(lane, assigned, current, &result),
+        TALOS_RT_OK);
     return result;
   };
   EXPECT_EQ(assign(), current);
@@ -680,9 +679,107 @@ TEST_F(ManagedValueTest, KeepsAnAssignedArrayOfTheSameValue) {
   ASSERT_EQ(talos_rt_v1_reference_path_index_create(
                 lane, current, 0, nullptr, 0, 0, nullptr, nullptr, 0, &path),
             TALOS_RT_OK);
-  EXPECT_NE(assign(), current);
+  talos_rt_gc_root_v1 pathRoot{};
+  ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &pathRoot, &path), TALOS_RT_OK);
+  EXPECT_EQ(assign(), current);
+  uint64_t value = 9, read = 0;
+  uint32_t present = 0;
+  ASSERT_EQ(talos_rt_v1_reference_path_store(lane, path, &value, nullptr),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_container_read(current, 0, &read, nullptr),
+            TALOS_RT_OK);
+  EXPECT_NE(read, value);
+  ASSERT_EQ(talos_rt_v1_reference_path_load(path, &read, nullptr, &present),
+            TALOS_RT_OK);
+  EXPECT_EQ(read, value);
+  EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &pathRoot), TALOS_RT_OK);
+
+  // An unallocated array has the value of an empty one.
+  talos_rt_object_v1 *none = nullptr, *result = nullptr;
+  ASSERT_EQ(talos_rt_v1_queue_create(lane, &wordElement, UINT64_MAX, &assigned),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_container_clone_changed(lane, assigned, none, &result),
+            TALOS_RT_OK);
+  EXPECT_EQ(result, nullptr);
+  ASSERT_EQ(talos_rt_v1_container_clone_changed(lane, none, assigned, &result),
+            TALOS_RT_OK);
+  EXPECT_EQ(result, assigned);
   EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &roots[1]), TALOS_RT_OK);
   EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &roots[0]), TALOS_RT_OK);
+}
+
+// The entries of associative arrays compare by index, whatever the order in
+// which they were written and however many an array had before (IEEE 1800-2023
+// 7.8, 9.4.2).
+TEST_F(ManagedValueTest, KeepsAnAssignedAssociativeArrayOfTheSameEntries) {
+  ASSERT_EQ(talos_rt_v1_gc_set_threshold(context, UINT64_MAX), TALOS_RT_OK);
+  auto check = [&](talos_rt_assoc_key_kind_v1 kind, uint64_t width,
+                   auto makeKey) {
+    talos_rt_object_v1 *current = nullptr, *assigned = nullptr;
+    for (talos_rt_object_v1 **array : {&current, &assigned})
+      ASSERT_EQ(
+          talos_rt_v1_assoc_create(lane, &wordElement, kind, width, array),
+          TALOS_RT_OK);
+    auto write = [&](talos_rt_object_v1 *array, uint64_t index,
+                     uint64_t value) {
+      talos_rt_assoc_key_v1 key = makeKey(index);
+      ASSERT_EQ(talos_rt_v1_container_write_element(lane, array, 0, &key,
+                                                    &value, nullptr, 0, 0),
+                TALOS_RT_OK);
+    };
+    auto keeps = [&] {
+      talos_rt_object_v1 *result = nullptr;
+      EXPECT_EQ(
+          talos_rt_v1_container_clone_changed(lane, assigned, current, &result),
+          TALOS_RT_OK);
+      return result == current;
+    };
+    EXPECT_TRUE(keeps());
+    for (uint64_t index = 0; index != 20; ++index) {
+      write(current, index, index);
+      write(assigned, 19 - index, 19 - index);
+    }
+    EXPECT_TRUE(keeps());
+    talos_rt_object_v1 *selfResult = nullptr;
+    EXPECT_EQ(talos_rt_v1_container_clone_changed(lane, current, current,
+                                                  &selfResult),
+              TALOS_RT_OK);
+    EXPECT_EQ(selfResult, current);
+    write(assigned, 7, 8);
+    EXPECT_FALSE(keeps());
+    write(assigned, 7, 7);
+    EXPECT_TRUE(keeps());
+    write(current, 20, 0);
+    EXPECT_FALSE(keeps());
+    write(assigned, 21, 0);
+    EXPECT_FALSE(keeps());
+  };
+  check(TALOS_RT_ASSOC_KEY_UNSIGNED, 32, [](uint64_t index) {
+    talos_rt_assoc_key_v1 key{};
+    key.kind = TALOS_RT_ASSOC_KEY_UNSIGNED;
+    key.width = 32;
+    key.value = index;
+    return key;
+  });
+  std::array<uint64_t, 2> wide{};
+  check(TALOS_RT_ASSOC_KEY_UNSIGNED, 100, [&](uint64_t index) {
+    wide = {1, index};
+    talos_rt_assoc_key_v1 key{};
+    key.kind = TALOS_RT_ASSOC_KEY_UNSIGNED;
+    key.width = 100;
+    key.value_data = wide.data();
+    return key;
+  });
+  check(TALOS_RT_ASSOC_KEY_STRING, 0, [&](uint64_t index) {
+    // Longer than an inline string: equal keys are different objects.
+    std::string text = "a long index " + std::to_string(index);
+    talos_rt_assoc_key_v1 key{};
+    key.kind = TALOS_RT_ASSOC_KEY_STRING;
+    EXPECT_EQ(
+        talos_rt_v1_string_create(lane, text.data(), text.size(), &key.string),
+        TALOS_RT_OK);
+    return key;
+  });
 }
 
 // IEEE 1800-2023 6.12, 9.4.2, 11.4.5: a real NaN compares unequal even to
@@ -694,45 +791,24 @@ TEST_F(ManagedValueTest, RealAssignedArrayKeepsFiniteAndReplacesNaNOrZeroSign) {
   const talos_rt_element_type_v1 shortRealElem{
       TALOS_RT_VERSION, TALOS_RT_ELEMENT_REAL, 9802, 0, 0,
       sizeof(float),    alignof(float),        32,   nullptr, nullptr};
-  struct Rec {
-    double v;
-    uint32_t id;
-    uint32_t pad;
-  };
-  const talos_rt_element_type_v1 recElem{
-      TALOS_RT_VERSION, TALOS_RT_ELEMENT_AGGREGATE, 9803, 0, 0,
-      sizeof(Rec),      alignof(Rec),               sizeof(Rec) * 8,
-      nullptr,          nullptr};
-  const uint64_t recPlan[] = {
-      uint64_t{TALOS_RT_ASSOC_KEY_PLAN_MAGIC} |
-          (uint64_t{TALOS_RT_ASSOC_KEY_PLAN_VERSION} << 32),
-      2,
-      TALOS_RT_ASSOC_KEY_PLAN_REAL,
-      0,
-      64,
-      0,
-      TALOS_RT_ASSOC_KEY_PLAN_BITS,
-      64,
-      32,
-      0,
-  };
 
   auto checkQueue = [&](const talos_rt_element_type_v1 *elem,
                         const void *finiteA, const void *negZero,
-                        const void *posZero, const void *nanVal,
-                        const uint8_t *planBytes, uint64_t planSize) {
+                        const void *posZero, const void *nanVal) {
     talos_rt_object_v1 *queues[2] = {};
     talos_rt_gc_root_v1 roots[2]{};
     for (unsigned i = 0; i != 2; ++i) {
-      ASSERT_EQ(talos_rt_v1_queue_create(lane, elem, UINT64_MAX, &queues[i]),
+      ASSERT_EQ(talos_rt_v1_container_create_typed(
+                    lane, TALOS_RT_CONTAINER_QUEUE, elem->type_id, elem->kind,
+                    elem->flags, elem->value_size, elem->alignment,
+                    elem->bit_width, nullptr, 0, 0, UINT64_MAX, &queues[i]),
                 TALOS_RT_OK);
       ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &roots[i], &queues[i]),
                 TALOS_RT_OK);
     }
     auto assign = [&](talos_rt_object_v1 *src, talos_rt_object_v1 *cur) {
       talos_rt_object_v1 *result = nullptr;
-      EXPECT_EQ(talos_rt_v1_container_clone_changed(lane, src, cur, planBytes,
-                                                    planSize, &result),
+      EXPECT_EQ(talos_rt_v1_container_clone_changed(lane, src, cur, &result),
                 TALOS_RT_OK);
       return result;
     };
@@ -743,16 +819,20 @@ TEST_F(ManagedValueTest, RealAssignedArrayKeepsFiniteAndReplacesNaNOrZeroSign) {
     EXPECT_EQ(assign(queues[1], queues[0]), queues[0]);
     EXPECT_EQ(assign(queues[0], queues[0]), queues[0]);
 
-    ASSERT_EQ(talos_rt_v1_container_write(lane, queues[0], 0, posZero, nullptr),
+    ASSERT_EQ(talos_rt_v1_container_write_element(lane, queues[0], 0, nullptr,
+                                                  posZero, nullptr, 0, 0),
               TALOS_RT_OK);
-    ASSERT_EQ(talos_rt_v1_container_write(lane, queues[1], 0, negZero, nullptr),
+    ASSERT_EQ(talos_rt_v1_container_write_element(lane, queues[1], 0, nullptr,
+                                                  negZero, nullptr, 0, 0),
               TALOS_RT_OK);
     EXPECT_NE(assign(queues[1], queues[0]), queues[0]);
     EXPECT_EQ(assign(queues[1], queues[1]), queues[1]);
 
-    ASSERT_EQ(talos_rt_v1_container_write(lane, queues[0], 0, nanVal, nullptr),
+    ASSERT_EQ(talos_rt_v1_container_write_element(lane, queues[0], 0, nullptr,
+                                                  nanVal, nullptr, 0, 0),
               TALOS_RT_OK);
-    ASSERT_EQ(talos_rt_v1_container_write(lane, queues[1], 0, nanVal, nullptr),
+    ASSERT_EQ(talos_rt_v1_container_write_element(lane, queues[1], 0, nullptr,
+                                                  nanVal, nullptr, 0, 0),
               TALOS_RT_OK);
     EXPECT_NE(assign(queues[1], queues[0]), queues[0]);
     EXPECT_NE(assign(queues[0], queues[0]), queues[0]);
@@ -764,17 +844,12 @@ TEST_F(ManagedValueTest, RealAssignedArrayKeepsFiniteAndReplacesNaNOrZeroSign) {
   double dFinite = 1.0, dPosZero = 0.0, dNegZero = -0.0, dNan = 0.0;
   uint64_t dNanBits = UINT64_C(0x7ff8000000000001);
   std::memcpy(&dNan, &dNanBits, sizeof(dNan));
-  checkQueue(&realElem, &dFinite, &dNegZero, &dPosZero, &dNan, nullptr, 0);
+  checkQueue(&realElem, &dFinite, &dNegZero, &dPosZero, &dNan);
 
   float fFinite = 1.0f, fPosZero = 0.0f, fNegZero = -0.0f, fNan = 0.0f;
   uint32_t fNanBits = UINT32_C(0x7fc00001);
   std::memcpy(&fNan, &fNanBits, sizeof(fNan));
-  checkQueue(&shortRealElem, &fFinite, &fNegZero, &fPosZero, &fNan, nullptr, 0);
-
-  Rec rFinite{dFinite, 5, 0}, rNegZero{dNegZero, 5, 0},
-      rPosZero{dPosZero, 5, 0}, rNan{dNan, 5, 0};
-  checkQueue(&recElem, &rFinite, &rNegZero, &rPosZero, &rNan,
-             reinterpret_cast<const uint8_t *>(recPlan), sizeof(recPlan));
+  checkQueue(&shortRealElem, &fFinite, &fNegZero, &fPosZero, &fNan);
 }
 
 TEST_F(ManagedValueTest, CreatesEventsAtBitOffsetsOfAValue) {
@@ -1134,7 +1209,7 @@ TEST_F(ManagedValueTest, FormatsFixedArrayElementsAsNestedPatterns) {
                 nullptr, 0, pattern, sizeof(words), 1, 0, &array),
             TALOS_RT_OK);
   std::array<uint32_t, 2> value{1, 2};
-  ASSERT_EQ(talos_rt_v1_container_write(lane, array, 0, value.data(), nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, array, 0, nullptr, value.data(), nullptr, 0, 0),
             TALOS_RT_OK);
 
   talos_rt_arg_v1 argument{TALOS_RT_ARG_MANAGED_CONTAINER, 0, 0, &array,
@@ -1208,7 +1283,7 @@ TEST_F(ManagedValueTest, FormatsFixedArrayLeavesOfEveryKind) {
               TALOS_RT_OK);
     if (!array)
       return std::string();
-    EXPECT_EQ(talos_rt_v1_container_write(lane, array, 0, value.data(), nullptr),
+    EXPECT_EQ(talos_rt_v1_container_write_element(lane, array, 0, nullptr, value.data(), nullptr, 0, 0),
               TALOS_RT_OK);
     return text(array);
   };
@@ -1254,7 +1329,7 @@ TEST_F(ManagedValueTest, FormatsFixedArrayLeavesOfEveryKind) {
   key.width = 32;
   key.value = 7;
   const uint32_t value[] = {3, 4};
-  ASSERT_EQ(talos_rt_v1_assoc_write(lane, keyed, &key, value, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, keyed, 0, &key, value, nullptr, 0, 0),
             TALOS_RT_OK);
   EXPECT_EQ(text(keyed), "'{7:'{3, 4}}");
 }
@@ -1274,7 +1349,7 @@ TEST_F(ManagedValueTest, FormatsDeeplyNestedContainers) {
                   0, &outer),
               TALOS_RT_OK);
     talos_rt_managed_word_v1 word = talos_rt_managed_word_from_object(nested);
-    ASSERT_EQ(talos_rt_v1_container_write(lane, outer, 0, &word, nullptr),
+    ASSERT_EQ(talos_rt_v1_container_write_element(lane, outer, 0, nullptr, &word, nullptr, 0, 0),
               TALOS_RT_OK);
     ASSERT_EQ(talos_rt_v1_gc_root_pop(lane, &root), TALOS_RT_OK);
     nested = outer;
@@ -1641,7 +1716,7 @@ TEST_F(ManagedValueTest, StoredSemaphoresKeepTheirIdentity) {
       TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &arrayRoot, &array), TALOS_RT_OK);
   talos_rt_managed_word_v1 word = talos_rt_managed_word_from_object(semaphore);
-  ASSERT_EQ(talos_rt_v1_container_write(lane, array, 0, &word, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, array, 0, nullptr, &word, nullptr, 0, 0),
             TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_container_clone(lane, array, &copy), TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &copyRoot, &copy), TALOS_RT_OK);
@@ -1676,9 +1751,9 @@ TEST_F(ManagedValueTest, DynamicArraysResizeAndCloneWithValueSemantics) {
   ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &arrayRoot, &array), TALOS_RT_OK);
   uint64_t first = 11;
   uint64_t second = 22;
-  ASSERT_EQ(talos_rt_v1_container_write(lane, array, 0, &first, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, array, 0, nullptr, &first, nullptr, 0, 0),
             TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_container_write(lane, array, 1, &second, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, array, 1, nullptr, &second, nullptr, 0, 0),
             TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_dynamic_array_resize(lane, array, 5), TALOS_RT_OK);
   EXPECT_EQ(talos_rt_v1_container_size(array), 5u);
@@ -1696,7 +1771,7 @@ TEST_F(ManagedValueTest, DynamicArraysResizeAndCloneWithValueSemantics) {
   talos_rt_gc_root_v1 copyRoot{};
   ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &copyRoot, &copy), TALOS_RT_OK);
   uint64_t replacement = 77;
-  ASSERT_EQ(talos_rt_v1_container_write(lane, copy, 0, &replacement, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, copy, 0, nullptr, &replacement, nullptr, 0, 0),
             TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_container_read(array, 0, &value, nullptr), TALOS_RT_OK);
   EXPECT_EQ(value, first);
@@ -1715,7 +1790,7 @@ TEST_F(ManagedValueTest, FourStateElementsPreserveBothPlanes) {
             TALOS_RT_OK);
   uint8_t value = 0xa;
   uint8_t unknown = 0x4;
-  ASSERT_EQ(talos_rt_v1_container_write(lane, array, 0, &value, &unknown),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, array, 0, nullptr, &value, &unknown, 0, 0),
             TALOS_RT_OK);
   value = 0;
   unknown = 0;
@@ -1730,7 +1805,7 @@ TEST_F(ManagedValueTest, FourStateElementsPreserveBothPlanes) {
             TALOS_RT_OK);
   talos_rt_assoc_key_v1 xKey{TALOS_RT_ASSOC_KEY_UNSIGNED, 0, 8, {3}, {1}, 0};
   uint64_t stored = 12;
-  ASSERT_EQ(talos_rt_v1_assoc_write(lane, assoc, &xKey, &stored, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, assoc, 0, &xKey, &stored, nullptr, 0, 0),
             TALOS_RT_OK);
   EXPECT_EQ(talos_rt_v1_container_size(assoc), 0u);
 }
@@ -1748,8 +1823,7 @@ TEST_F(ManagedValueTest, EqualityOfFourStateContainers) {
               TALOS_RT_OK);
   }
   auto write = [&](int side, int64_t index, uint8_t value, uint8_t unknown) {
-    ASSERT_EQ(talos_rt_v1_container_write(lane, arrays[side], index, &value,
-                                          &unknown),
+    ASSERT_EQ(talos_rt_v1_container_write_element(lane, arrays[side], index, nullptr, &value, &unknown, 0, 0),
               TALOS_RT_OK);
   };
   auto equal = [&](uint32_t caseEquality) {
@@ -1788,13 +1862,15 @@ TEST_F(ManagedValueTest, CheckedContainerAccessRejectsMismatchedPlanes) {
             TALOS_RT_INVALID_ARGUMENT);
   EXPECT_EQ(undersized[0], 0xa5);
   EXPECT_EQ(undersized[1], 0x5a);
-  EXPECT_EQ(talos_rt_v1_container_write_checked(lane, words, 0, undersized,
-                                                sizeof(undersized), nullptr, 0),
+  EXPECT_EQ(talos_rt_v1_container_write_element(
+                lane, words, 0, nullptr, undersized, nullptr,
+                sizeof(undersized), TALOS_RT_CONTAINER_WRITE_CHECKED),
             TALOS_RT_INVALID_ARGUMENT);
 
   uint64_t word = 42;
-  ASSERT_EQ(talos_rt_v1_container_write_checked(lane, words, 0, &word,
-                                                sizeof(word), nullptr, 0),
+  ASSERT_EQ(talos_rt_v1_container_write_element(
+                lane, words, 0, nullptr, &word, nullptr, sizeof(word),
+                TALOS_RT_CONTAINER_WRITE_CHECKED),
             TALOS_RT_OK);
   word = 0;
   ASSERT_EQ(talos_rt_v1_container_read_checked(words, 0, &word, sizeof(word),
@@ -1802,8 +1878,9 @@ TEST_F(ManagedValueTest, CheckedContainerAccessRejectsMismatchedPlanes) {
             TALOS_RT_OK);
   EXPECT_EQ(word, 42u);
   uint64_t paddedWord[2] = {84, UINT64_C(0xfeedfacecafebeef)};
-  ASSERT_EQ(talos_rt_v1_container_write_checked(lane, words, 0, paddedWord,
-                                                sizeof(paddedWord), nullptr, 0),
+  ASSERT_EQ(talos_rt_v1_container_write_element(
+                lane, words, 0, nullptr, paddedWord, nullptr,
+                sizeof(paddedWord), TALOS_RT_CONTAINER_WRITE_CHECKED),
             TALOS_RT_OK);
   paddedWord[0] = 0;
   ASSERT_EQ(talos_rt_v1_container_read_checked(words, 0, paddedWord,
@@ -1817,15 +1894,16 @@ TEST_F(ManagedValueTest, CheckedContainerAccessRejectsMismatchedPlanes) {
             TALOS_RT_OK);
   uint8_t value = 0xa;
   uint8_t unknown = 0x4;
-  EXPECT_EQ(talos_rt_v1_container_write_checked(lane, logic, 0, &value,
-                                                sizeof(value), nullptr, 0),
+  EXPECT_EQ(talos_rt_v1_container_write_element(
+                lane, logic, 0, nullptr, &value, nullptr, sizeof(value),
+                TALOS_RT_CONTAINER_WRITE_CHECKED),
             TALOS_RT_INVALID_ARGUMENT);
   EXPECT_EQ(talos_rt_v1_container_read_checked(logic, 0, &value, sizeof(value),
                                                &unknown, 0),
             TALOS_RT_INVALID_ARGUMENT);
-  ASSERT_EQ(talos_rt_v1_container_write_checked(lane, logic, 0, &value,
-                                                sizeof(value), &unknown,
-                                                sizeof(unknown)),
+  ASSERT_EQ(talos_rt_v1_container_write_element(
+                lane, logic, 0, nullptr, &value, &unknown, sizeof(value),
+                TALOS_RT_CONTAINER_WRITE_CHECKED),
             TALOS_RT_OK);
 }
 
@@ -1888,7 +1966,7 @@ TEST_F(ManagedValueTest, CreateLikePreservesSequentialContainerMetadata) {
       TALOS_RT_OK);
   EXPECT_EQ(talos_rt_v1_container_size(created), 3u);
   uint64_t value = 17;
-  ASSERT_EQ(talos_rt_v1_container_write(lane, created, 2, &value, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, created, 2, nullptr, &value, nullptr, 0, 0),
             TALOS_RT_OK);
   value = 0;
   ASSERT_EQ(talos_rt_v1_container_read(created, 2, &value, nullptr),
@@ -1916,7 +1994,7 @@ TEST_F(ManagedValueTest, ContainersTraceStringsAndRecursivelyCloneContainers) {
   talos_rt_gc_root_v1 stringsRoot{};
   ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &stringsRoot, &strings),
             TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_container_write(lane, strings, 0, &text, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, strings, 0, nullptr, &text, nullptr, 0, 0),
             TALOS_RT_OK);
   EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &stringsRoot), TALOS_RT_OK);
   EXPECT_EQ(talos_rt_v1_gc_managed_root_pop(lane, &textRoot), TALOS_RT_OK);
@@ -1938,7 +2016,7 @@ TEST_F(ManagedValueTest, ContainersTraceStringsAndRecursivelyCloneContainers) {
   talos_rt_gc_root_v1 innerRoot{};
   ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &innerRoot, &inner), TALOS_RT_OK);
   uint64_t original = 12;
-  ASSERT_EQ(talos_rt_v1_container_write(lane, inner, 0, &original, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, inner, 0, nullptr, &original, nullptr, 0, 0),
             TALOS_RT_OK);
   talos_rt_object_v1 *outer = nullptr;
   ASSERT_EQ(
@@ -1946,10 +2024,10 @@ TEST_F(ManagedValueTest, ContainersTraceStringsAndRecursivelyCloneContainers) {
       TALOS_RT_OK);
   talos_rt_gc_root_v1 outerRoot{};
   ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &outerRoot, &outer), TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_container_write(lane, outer, 0, &inner, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, outer, 0, nullptr, &inner, nullptr, 0, 0),
             TALOS_RT_OK);
   uint64_t changed = 34;
-  ASSERT_EQ(talos_rt_v1_container_write(lane, inner, 0, &changed, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, inner, 0, nullptr, &changed, nullptr, 0, 0),
             TALOS_RT_OK);
   talos_rt_object_v1 *stored = nullptr;
   ASSERT_EQ(talos_rt_v1_container_read(outer, 0, &stored, nullptr),
@@ -2053,7 +2131,7 @@ TEST_F(ManagedValueTest,
   talos_rt_gc_root_v1 innerRoot{};
   ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &innerRoot, &inner), TALOS_RT_OK);
   uint64_t original = 12;
-  ASSERT_EQ(talos_rt_v1_container_write(lane, inner, 0, &original, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, inner, 0, nullptr, &original, nullptr, 0, 0),
             TALOS_RT_OK);
 
   talos_rt_string_v1 text = 0;
@@ -2062,11 +2140,11 @@ TEST_F(ManagedValueTest,
   ASSERT_EQ(talos_rt_v1_gc_managed_root_push(lane, &textRoot, &text),
             TALOS_RT_OK);
   Aggregate input{text, inner, 7};
-  ASSERT_EQ(talos_rt_v1_container_write(lane, outer, 0, &input, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, outer, 0, nullptr, &input, nullptr, 0, 0),
             TALOS_RT_OK);
 
   uint64_t changed = 34;
-  ASSERT_EQ(talos_rt_v1_container_write(lane, inner, 0, &changed, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, inner, 0, nullptr, &changed, nullptr, 0, 0),
             TALOS_RT_OK);
   EXPECT_EQ(talos_rt_v1_gc_managed_root_pop(lane, &textRoot), TALOS_RT_OK);
   text = 0;
@@ -2096,7 +2174,7 @@ TEST_F(ManagedValueTest,
   ASSERT_EQ(talos_rt_v1_container_read(copy, 0, &copied, nullptr), TALOS_RT_OK);
   EXPECT_NE(copied.nested, stored.nested);
   ASSERT_EQ(
-      talos_rt_v1_container_write(lane, copied.nested, 0, &changed, nullptr),
+      talos_rt_v1_container_write_element(lane, copied.nested, 0, nullptr, &changed, nullptr, 0, 0),
       TALOS_RT_OK);
   storedValue = 0;
   ASSERT_EQ(talos_rt_v1_container_read(stored.nested, 0, &storedValue, nullptr),
@@ -2124,8 +2202,7 @@ TEST_F(ManagedValueTest, QueueGrowsAcrossCapacitiesOnEveryInsertPath) {
   for (uint64_t value = 0; value != 70; ++value) {
     switch ((value / 5) % 4) {
     case 0:
-      ASSERT_EQ(talos_rt_v1_container_write(lane, queue, reference.size(),
-                                            &value, nullptr),
+      ASSERT_EQ(talos_rt_v1_container_write_element(lane, queue, reference.size(), nullptr, &value, nullptr, 0, 0),
                 TALOS_RT_OK);
       reference.push_back(value);
       break;
@@ -2167,7 +2244,7 @@ TEST_F(ManagedValueTest, ShortQueuePreservesAllocationOrderAcrossGrowth) {
   talos_rt_gc_statistics_v1 before{}, after{};
   ASSERT_EQ(talos_rt_v1_gc_statistics(context, &before), TALOS_RT_OK);
   for (uint8_t i = 0; i < 4; ++i)
-    ASSERT_EQ(talos_rt_v1_container_write(lane, queue, i, &i, nullptr),
+    ASSERT_EQ(talos_rt_v1_container_write_element(lane, queue, i, nullptr, &i, nullptr, 0, 0),
               TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_gc_statistics(context, &after), TALOS_RT_OK);
   EXPECT_EQ(after.allocated_objects, before.allocated_objects);
@@ -2222,9 +2299,7 @@ TEST_F(ManagedValueTest, QueueRingOperationsPreserveLogicalOrder) {
     EXPECT_EQ(value, expected[index]);
   }
   uint64_t appended = 6;
-  ASSERT_EQ(talos_rt_v1_container_write(lane, queue,
-                                        talos_rt_v1_container_size(queue),
-                                        &appended, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, queue, talos_rt_v1_container_size(queue), nullptr, &appended, nullptr, 0, 0),
             TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_queue_pop(queue, 0, &value, nullptr, &present),
             TALOS_RT_OK);
@@ -2326,9 +2401,7 @@ TEST_F(ManagedValueTest, CoverageSetSnapshotPreservesLogicAndRealValues) {
   const uint8_t logicValues[] = {0x5, 0xa};
   const uint8_t logicUnknown[] = {0x2, 0x4};
   for (int64_t index = 0; index != 2; ++index)
-    ASSERT_EQ(talos_rt_v1_container_write(lane, logic, index,
-                                          &logicValues[index],
-                                          &logicUnknown[index]),
+    ASSERT_EQ(talos_rt_v1_container_write_element(lane, logic, index, nullptr, &logicValues[index], &logicUnknown[index], 0, 0),
               TALOS_RT_OK);
 
   CoverageSetSnapshot snapshot;
@@ -2350,8 +2423,7 @@ TEST_F(ManagedValueTest, CoverageSetSnapshotPreservesLogicAndRealValues) {
   ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &realRoot, &reals), TALOS_RT_OK);
   const double realValues[] = {1.25, -2.5};
   for (int64_t index = 0; index != 2; ++index)
-    ASSERT_EQ(talos_rt_v1_container_write(lane, reals, index,
-                                          &realValues[index], nullptr),
+    ASSERT_EQ(talos_rt_v1_container_write_element(lane, reals, index, nullptr, &realValues[index], nullptr, 0, 0),
               TALOS_RT_OK);
   ASSERT_EQ(talos_rt_coverage_set_snapshot(
                 context, reals, 64, TALOS_RT_ELEMENT_REAL, false, 2, snapshot),
@@ -2372,8 +2444,7 @@ TEST_F(ManagedValueTest, CoverageSetSnapshotPreservesLogicAndRealValues) {
             TALOS_RT_OK);
   const float shortRealValues[] = {3.5f, -4.5f};
   for (int64_t index = 0; index != 2; ++index)
-    ASSERT_EQ(talos_rt_v1_container_write(lane, shortReals, index,
-                                          &shortRealValues[index], nullptr),
+    ASSERT_EQ(talos_rt_v1_container_write_element(lane, shortReals, index, nullptr, &shortRealValues[index], nullptr, 0, 0),
               TALOS_RT_OK);
   ASSERT_EQ(talos_rt_coverage_set_snapshot(context, shortReals, 32,
                                            TALOS_RT_ELEMENT_REAL, false, 2,
@@ -2423,9 +2494,7 @@ TEST_F(ManagedValueTest, QueueBoundsAreMaximumLegalIndices) {
       EXPECT_EQ(value, index);
     }
     uint64_t replacement = 99;
-    ASSERT_EQ(talos_rt_v1_container_write(lane, queue,
-                                          static_cast<int64_t>(bound + 1),
-                                          &replacement, nullptr),
+    ASSERT_EQ(talos_rt_v1_container_write_element(lane, queue, static_cast<int64_t>(bound + 1), nullptr, &replacement, nullptr, 0, 0),
               TALOS_RT_OK);
     EXPECT_EQ(talos_rt_v1_container_size(queue), bound + 1);
     EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &root), TALOS_RT_OK);
@@ -2472,7 +2541,7 @@ TEST_F(ManagedValueTest,
     talos_rt_assoc_key_v1 key{TALOS_RT_ASSOC_KEY_SIGNED,          0,   16,
                               {static_cast<uint16_t>(sourceKey)}, {0}, 0};
     uint64_t value = static_cast<uint64_t>(sourceKey + 1000);
-    ASSERT_EQ(talos_rt_v1_assoc_write(lane, array, &key, &value, nullptr),
+    ASSERT_EQ(talos_rt_v1_container_write_element(lane, array, 0, &key, &value, nullptr, 0, 0),
               TALOS_RT_OK);
   }
   EXPECT_EQ(talos_rt_v1_container_size(array), std::size(keys));
@@ -2547,7 +2616,7 @@ TEST_F(ManagedValueTest,
   talos_rt_assoc_key_v1 changed{TALOS_RT_ASSOC_KEY_SIGNED, 0, 16, {7}, {0}, 0};
   uint64_t replacement = 12345;
   ASSERT_EQ(
-      talos_rt_v1_assoc_write(lane, copy, &changed, &replacement, nullptr),
+      talos_rt_v1_container_write_element(lane, copy, 0, &changed, &replacement, nullptr, 0, 0),
       TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_assoc_read(array, &changed, &value, nullptr, &present),
             TALOS_RT_OK);
@@ -2576,7 +2645,7 @@ TEST_F(ManagedValueTest, AssociativeExtremaSurviveInsertionsWithoutSorting) {
     talos_rt_assoc_key_v1 key{TALOS_RT_ASSOC_KEY_SIGNED,      0,   16,
                               {static_cast<uint16_t>(index)}, {0}, 0};
     uint64_t value = 0;
-    ASSERT_EQ(talos_rt_v1_assoc_write(lane, array, &key, &value, nullptr),
+    ASSERT_EQ(talos_rt_v1_container_write_element(lane, array, 0, &key, &value, nullptr, 0, 0),
               TALOS_RT_OK);
   };
   auto expectEnds = [&](int16_t first, int16_t last) {
@@ -2647,7 +2716,7 @@ TEST_F(ManagedValueTest,
     talos_rt_assoc_key_v1 key{TALOS_RT_ASSOC_KEY_SIGNED, 0, width, {}, {}, 0};
     key.value_data = keys[index].data();
     uint64_t value = index + 100;
-    ASSERT_EQ(talos_rt_v1_assoc_write(lane, array, &key, &value, nullptr),
+    ASSERT_EQ(talos_rt_v1_container_write_element(lane, array, 0, &key, &value, nullptr, 0, 0),
               TALOS_RT_OK);
   }
 
@@ -2708,11 +2777,11 @@ TEST_F(ManagedValueTest,
   unknown[16] = 0x80; // Padding above bit 128 is not part of the index.
   lookup.unknown_data = unknown.data();
   value = 77;
-  ASSERT_EQ(talos_rt_v1_assoc_write(lane, array, &lookup, &value, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, array, 0, &lookup, &value, nullptr, 0, 0),
             TALOS_RT_OK);
   EXPECT_EQ(talos_rt_v1_container_size(array), 1u);
   unknown[16] = 1; // Bit 128 is X/Z and therefore invalid.
-  ASSERT_EQ(talos_rt_v1_assoc_write(lane, array, &lookup, &value, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, array, 0, &lookup, &value, nullptr, 0, 0),
             TALOS_RT_OK);
   EXPECT_EQ(talos_rt_v1_container_size(array), 1u);
 
@@ -2762,8 +2831,9 @@ TEST_F(ManagedValueTest,
                                   std::pair<int16_t, uint64_t>{-2, 5}}) {
     talos_rt_assoc_key_v1 key{TALOS_RT_ASSOC_KEY_SIGNED,         0,   12,
                               {static_cast<uint16_t>(keyValue)}, {0}, 0};
-    ASSERT_EQ(talos_rt_v1_assoc_write_checked(lane, array, &key, &stored,
-                                              sizeof(stored), nullptr, 0),
+    ASSERT_EQ(talos_rt_v1_container_write_element(
+                  lane, array, 0, &key, &stored, nullptr, sizeof(stored),
+                  TALOS_RT_CONTAINER_WRITE_CHECKED),
               TALOS_RT_OK);
   }
   talos_rt_arg_v1 argument{TALOS_RT_ARG_MANAGED_CONTAINER, 0, 0, &array,
@@ -2819,7 +2889,7 @@ TEST_F(ManagedValueTest,
   talos_rt_gc_root_v1 innerRoot{};
   ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &innerRoot, &inner), TALOS_RT_OK);
   uint64_t stored = 91;
-  ASSERT_EQ(talos_rt_v1_container_write(lane, inner, 0, &stored, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, inner, 0, nullptr, &stored, nullptr, 0, 0),
             TALOS_RT_OK);
 
   talos_rt_object_v1 *outer = nullptr;
@@ -2864,7 +2934,7 @@ TEST_F(ManagedValueTest, AssociativeSlotsPreserveAlignmentForByteElements) {
     talos_rt_assoc_key_v1 key{
         TALOS_RT_ASSOC_KEY_UNSIGNED, 0, 32, {index * 17}, {0}, 0};
     uint8_t value = static_cast<uint8_t>(index + 1);
-    ASSERT_EQ(talos_rt_v1_assoc_write(lane, array, &key, &value, nullptr),
+    ASSERT_EQ(talos_rt_v1_container_write_element(lane, array, 0, &key, &value, nullptr, 0, 0),
               TALOS_RT_OK);
   }
   for (uint64_t index = 0; index != 40; ++index) {
@@ -2895,7 +2965,7 @@ TEST_F(ManagedValueTest, AssociativeStringKeysRemainTracedByValue) {
   ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &arrayRoot, &array), TALOS_RT_OK);
   talos_rt_assoc_key_v1 key{TALOS_RT_ASSOC_KEY_STRING, 0, 0, {0}, {0}, keyText};
   uint64_t stored = 55;
-  ASSERT_EQ(talos_rt_v1_assoc_write(lane, array, &key, &stored, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, array, 0, &key, &stored, nullptr, 0, 0),
             TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_gc_root_pop(lane, &arrayRoot), TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_gc_managed_root_pop(lane, &keyRoot), TALOS_RT_OK);
@@ -2949,7 +3019,7 @@ TEST_F(ManagedValueTest, AssociativeTraversalRootsStringCursorDuringRebuild) {
     talos_rt_assoc_key_v1 key{
         TALOS_RT_ASSOC_KEY_STRING, 0, 0, {0}, {0}, keyString};
     uint64_t value = std::strlen(text);
-    ASSERT_EQ(talos_rt_v1_assoc_write(lane, array, &key, &value, nullptr),
+    ASSERT_EQ(talos_rt_v1_container_write_element(lane, array, 0, &key, &value, nullptr, 0, 0),
               TALOS_RT_OK);
     ASSERT_EQ(talos_rt_v1_gc_managed_root_pop(lane, &keyRoot), TALOS_RT_OK);
   }
@@ -3000,12 +3070,12 @@ TEST_F(ManagedValueTest, ManagedWritesRejectCrossContextHandles) {
   ASSERT_EQ(talos_rt_v1_gc_lane_enter(lane), TALOS_RT_OK);
 
   EXPECT_EQ(
-      talos_rt_v1_container_write(lane, values, 0, &foreignString, nullptr),
+      talos_rt_v1_container_write_element(lane, values, 0, nullptr, &foreignString, nullptr, 0, 0),
       TALOS_RT_INVALID_HANDLE);
   talos_rt_assoc_key_v1 key{
       TALOS_RT_ASSOC_KEY_STRING, 0, 0, {0}, {0}, foreignString};
   uint64_t value = 1;
-  EXPECT_EQ(talos_rt_v1_assoc_write(lane, keys, &key, &value, nullptr),
+  EXPECT_EQ(talos_rt_v1_container_write_element(lane, keys, 0, &key, &value, nullptr, 0, 0),
             TALOS_RT_INVALID_HANDLE);
   talos_rt_object_v1 *clone = nullptr;
   EXPECT_EQ(talos_rt_v1_container_clone(lane, foreignArray, &clone),
@@ -3037,7 +3107,7 @@ TEST_F(ManagedValueTest, RealReferencePathsPreservePrecisionAndPayloads) {
     ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &arrayRoot, &array), TALOS_RT_OK);
     std::array<uint8_t, sizeof(double)> bits{};
     bits[size - 1] = 0x80;
-    ASSERT_EQ(talos_rt_v1_container_write(lane, array, 0, bits.data(), nullptr),
+    ASSERT_EQ(talos_rt_v1_container_write_element(lane, array, 0, nullptr, bits.data(), nullptr, 0, 0),
               TALOS_RT_OK);
     talos_rt_object_v1 *path = nullptr;
     ASSERT_EQ(talos_rt_v1_reference_path_index_create(
@@ -3302,7 +3372,8 @@ TEST_F(ManagedValueTest, PackedWindowStopsAtEachElementBoundary) {
   // Write two 3-bit windows at [-1 +: 3] and [3 +: 3] of a 4-bit value.
   // Bit 2 stays unknown. The source bit below the low end is discarded.
   uint8_t bits = 0, unknown = 15;
-  ASSERT_EQ(talos_rt_v1_container_write(lane, array, 0, &bits, &unknown),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, array, 0, nullptr, &bits,
+                                                &unknown, 0, 0),
             TALOS_RT_OK);
   for (int low : {-1, 3}) {
     ASSERT_EQ(talos_rt_v1_reference_path_aggregate_element_create(
@@ -3519,7 +3590,7 @@ TEST_F(ManagedValueTest, AssociativeElementKeysCompareThroughTheirPlan) {
   StructKey inserted(5, text);
   uint64_t stored = 10;
   ASSERT_EQ(
-      talos_rt_v1_assoc_write(lane, array, &inserted.key, &stored, nullptr),
+      talos_rt_v1_container_write_element(lane, array, 0, &inserted.key, &stored, nullptr, 0, 0),
       TALOS_RT_OK);
   // The array keeps its own key: the caller's string may be collected.
   ASSERT_EQ(talos_rt_v1_gc_managed_root_pop(lane, &textRoot), TALOS_RT_OK);
@@ -3556,7 +3627,7 @@ TEST_F(ManagedValueTest, AssociativeElementKeysCompareThroughTheirPlan) {
   unknownKey.unknown[0] = 0x01;
   testing::internal::CaptureStderr();
   ASSERT_EQ(
-      talos_rt_v1_assoc_write(lane, array, &unknownKey.key, &stored, nullptr),
+      talos_rt_v1_container_write_element(lane, array, 0, &unknownKey.key, &stored, nullptr, 0, 0),
       TALOS_RT_OK);
   EXPECT_NE(testing::internal::GetCapturedStderr().find("X or Z"),
             std::string::npos);
@@ -3618,7 +3689,7 @@ TEST_F(ManagedValueTest, AssociativeElementKeysOwnTheirDynamicMembers) {
   ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &keyRoot, &keyArray), TALOS_RT_OK);
   auto setElement = [&](int64_t index, uint64_t element) {
     ASSERT_EQ(
-        talos_rt_v1_container_write(lane, keyArray, index, &element, nullptr),
+        talos_rt_v1_container_write_element(lane, keyArray, index, nullptr, &element, nullptr, 0, 0),
         TALOS_RT_OK);
   };
   auto keyFor = [](talos_rt_object_v1 *const &handle) {
@@ -3632,12 +3703,12 @@ TEST_F(ManagedValueTest, AssociativeElementKeysOwnTheirDynamicMembers) {
   setElement(1, 2);
   talos_rt_assoc_key_v1 key = keyFor(keyArray);
   uint64_t stored = 12;
-  ASSERT_EQ(talos_rt_v1_assoc_write(lane, array, &key, &stored, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, array, 0, &key, &stored, nullptr, 0, 0),
             TALOS_RT_OK);
   talos_rt_object_v1 *none = nullptr;
   talos_rt_assoc_key_v1 nullKey = keyFor(none);
   uint64_t empty = 3;
-  ASSERT_EQ(talos_rt_v1_assoc_write(lane, array, &nullKey, &empty, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, array, 0, &nullKey, &empty, nullptr, 0, 0),
             TALOS_RT_OK);
 
   // Changing the caller's array leaves the stored key '{1, 2} intact.
@@ -3777,7 +3848,7 @@ TEST_F(ManagedValueTest, AssociativeElementKeysCompareActiveTaggedMembers) {
     key.kind = TALOS_RT_ASSOC_KEY_ELEMENT;
     key.width = 72;
     key.value_data = value.data();
-    EXPECT_EQ(talos_rt_v1_assoc_write(lane, array, &key, &stored, nullptr),
+    EXPECT_EQ(talos_rt_v1_container_write_element(lane, array, 0, &key, &stored, nullptr, 0, 0),
               TALOS_RT_OK);
   };
   // The inactive member's stale bits are not part of the value.
@@ -4218,8 +4289,7 @@ TEST_F(ManagedValueTest, SequentialElementSnapshotsTrackResizeAndQueueOrder) {
       uint8_t value = i + 1, unknown = i & 1;
       ASSERT_EQ(queueKind ? talos_rt_v1_queue_push(lane, container, 0, &value,
                                                    &unknown)
-                          : talos_rt_v1_container_write(lane, container, i,
-                                                        &value, &unknown),
+                          : talos_rt_v1_container_write_element(lane, container, i, nullptr, &value, &unknown, 0, 0),
                 TALOS_RT_OK);
     }
     if (queueKind) {
@@ -4362,7 +4432,7 @@ TEST_F(ManagedValueTest, AssocTryReadTellsWhatSuppliedTheValue) {
   talos_rt_assoc_key_v1 missing{TALOS_RT_ASSOC_KEY_UNSIGNED, 0, 4, {6}, {0}, 0};
   talos_rt_assoc_key_v1 unknown{TALOS_RT_ASSOC_KEY_UNSIGNED, 0, 4, {0}, {2}, 0};
   uint64_t entry = 42, fallback = 17;
-  ASSERT_EQ(talos_rt_v1_assoc_write(lane, array, &stored, &entry, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, array, 0, &stored, &entry, nullptr, 0, 0),
             TALOS_RT_OK);
 
   auto read = [&](const talos_rt_assoc_key_v1 &key, const char *location,
@@ -4417,11 +4487,11 @@ TEST_F(ManagedValueTest, StoringAnEmptyArrayAllocatesIt) {
   talos_rt_assoc_key_v1 key{TALOS_RT_ASSOC_KEY_UNSIGNED, 0, 4, {5}, {0}, 0};
   talos_rt_managed_word_v1 none = 0,
                            word = talos_rt_managed_word_from_object(empty);
-  ASSERT_EQ(talos_rt_v1_assoc_write(lane, map, &key, &none, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, map, 0, &key, &none, nullptr, 0, 0),
             TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_assoc_write(lane, map, &key, &word, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, map, 0, &key, &word, nullptr, 0, 0),
             TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_container_write(lane, rows, 0, &word, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, rows, 0, nullptr, &word, nullptr, 0, 0),
             TALOS_RT_OK);
   talos_rt_managed_word_v1 entry = 0, row = 0;
   uint32_t present = 0;
@@ -4481,9 +4551,9 @@ TEST_F(ManagedValueTest, PublishingEmptyContainerPreservesSiblingSlot) {
   talos_rt_assoc_key_v1 key{TALOS_RT_ASSOC_KEY_UNSIGNED, 0, 4, {1}, {0}, 0};
   talos_rt_managed_word_v1 initial[2]{
       talos_rt_managed_word_from_object(live), 0};
-  ASSERT_EQ(talos_rt_v1_container_write(lane, rows, 0, initial, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, rows, 0, nullptr, initial, nullptr, 0, 0),
             TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_assoc_write(lane, map, &key, initial, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, map, 0, &key, initial, nullptr, 0, 0),
             TALOS_RT_OK);
   talos_rt_managed_word_v1 beforeRow[2]{}, beforeEntry[2]{};
   uint32_t present = 0;
@@ -4502,9 +4572,9 @@ TEST_F(ManagedValueTest, PublishingEmptyContainerPreservesSiblingSlot) {
   talos_rt_managed_word_v1 updated[2]{
       talos_rt_managed_word_from_object(live),
       talos_rt_managed_word_from_object(empty)};
-  ASSERT_EQ(talos_rt_v1_container_write(lane, rows, 0, updated, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, rows, 0, nullptr, updated, nullptr, 0, 0),
             TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_assoc_write(lane, map, &key, updated, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, map, 0, &key, updated, nullptr, 0, 0),
             TALOS_RT_OK);
 
   talos_rt_managed_word_v1 afterRow[2]{}, afterEntry[2]{};
@@ -4551,7 +4621,7 @@ TEST_F(ManagedValueTest, ContainerEpochTracksValueChanges) {
   uint64_t afterPush = talos_rt_v1_container_epoch(queue);
   EXPECT_GT(afterPush, epoch);
 
-  ASSERT_EQ(talos_rt_v1_container_write(lane, queue, 0, &value, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, queue, 0, nullptr, &value, nullptr, 0, 0),
             TALOS_RT_OK);
   EXPECT_EQ(talos_rt_v1_container_epoch(queue), afterPush);
 
@@ -4563,7 +4633,7 @@ TEST_F(ManagedValueTest, ContainerEpochTracksValueChanges) {
   EXPECT_EQ(talos_rt_v1_container_epoch(queue), afterSecondPush);
 
   uint64_t other = 22;
-  ASSERT_EQ(talos_rt_v1_container_write(lane, queue, 1, &other, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, queue, 1, nullptr, &other, nullptr, 0, 0),
             TALOS_RT_OK);
   uint64_t afterWrite = talos_rt_v1_container_epoch(queue);
   EXPECT_GT(afterWrite, afterSecondPush);
@@ -4584,7 +4654,7 @@ TEST_F(ManagedValueTest, ContainerEpochTracksValueChanges) {
   uint64_t beforeAssoc = talos_rt_v1_container_epoch(assoc);
   ASSERT_EQ(talos_rt_v1_assoc_delete(assoc, &key), TALOS_RT_OK);
   EXPECT_EQ(talos_rt_v1_container_epoch(assoc), beforeAssoc);
-  ASSERT_EQ(talos_rt_v1_assoc_write(lane, assoc, &key, &other, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, assoc, 0, &key, &other, nullptr, 0, 0),
             TALOS_RT_OK);
   uint64_t afterAssocWrite = talos_rt_v1_container_epoch(assoc);
   EXPECT_GT(afterAssocWrite, beforeAssoc);
@@ -4651,7 +4721,7 @@ TEST_F(ManagedValueTest, OwnedContainerWritePreservesSiblingAndUpdatesParents) {
 
   Rec initRec{talos_rt_managed_word_from_object(qA),
               talos_rt_managed_word_from_object(qB), 1};
-  ASSERT_EQ(talos_rt_v1_container_write(lane, outerQueue, 0, &initRec, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, outerQueue, 0, nullptr, &initRec, nullptr, 0, 0),
             TALOS_RT_OK);
 
   // Read back the owned copies held by outerQueue[0].
@@ -4679,9 +4749,10 @@ TEST_F(ManagedValueTest, OwnedContainerWritePreservesSiblingAndUpdatesParents) {
 
   // Owned write updating only `x` must keep heldA and heldB in place.
   Rec updatedX{stored.a, stored.b, 99};
-  ASSERT_EQ(
-      talos_rt_v1_container_write_owned(lane, outerQueue, 0, &updatedX, nullptr),
-      TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_container_write_element(
+                lane, outerQueue, 0, nullptr, &updatedX, nullptr, 0,
+                TALOS_RT_CONTAINER_WRITE_OWNED),
+            TALOS_RT_OK);
   Rec afterX{};
   ASSERT_EQ(talos_rt_v1_container_read(outerQueue, 0, &afterX, nullptr),
             TALOS_RT_OK);
@@ -4690,7 +4761,7 @@ TEST_F(ManagedValueTest, OwnedContainerWritePreservesSiblingAndUpdatesParents) {
   EXPECT_EQ(afterX.x, 99u);
 
   uint64_t nextA = 11;
-  ASSERT_EQ(talos_rt_v1_container_write(lane, heldA, 0, &nextA, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, heldA, 0, nullptr, &nextA, nullptr, 0, 0),
             TALOS_RT_OK);
   uint64_t loaded = 0;
   uint32_t present = 0;
@@ -4715,8 +4786,9 @@ TEST_F(ManagedValueTest, OwnedContainerWritePreservesSiblingAndUpdatesParents) {
   }
 
   Rec replaceA{talos_rt_managed_word_from_object(qA2), stored.b, 99};
-  ASSERT_EQ(talos_rt_v1_container_write_owned(lane, outerQueue, 0, &replaceA,
-                                              nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(
+                lane, outerQueue, 0, nullptr, &replaceA, nullptr, 0,
+                TALOS_RT_CONTAINER_WRITE_OWNED),
             TALOS_RT_OK);
   Rec afterReplace{};
   ASSERT_EQ(talos_rt_v1_container_read(outerQueue, 0, &afterReplace, nullptr),
@@ -4727,33 +4799,34 @@ TEST_F(ManagedValueTest, OwnedContainerWritePreservesSiblingAndUpdatesParents) {
   // Old heldA was detached: mutating it must not wake outerQueue's watch.
   latch.triggered = false;
   uint64_t staleWrite = 55;
-  ASSERT_EQ(talos_rt_v1_container_write(lane, heldA, 0, &staleWrite, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, heldA, 0, nullptr, &staleWrite, nullptr, 0, 0),
             TALOS_RT_OK);
   EXPECT_FALSE(latch.triggered);
 
   // New qA2 is now owned by outerQueue: mutating it must wake outerQueue.
   uint64_t liveWrite = 77;
-  ASSERT_EQ(talos_rt_v1_container_write(lane, qA2, 0, &liveWrite, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, qA2, 0, nullptr, &liveWrite, nullptr, 0, 0),
             TALOS_RT_OK);
   EXPECT_TRUE(latch.triggered);
 
-  // Check talos_rt_v1_assoc_write_owned preserves sibling handles as well.
+  // Check TALOS_RT_CONTAINER_WRITE_OWNED preserves assoc sibling handles as well.
   int32_t assocKeyVal = 5;
   talos_rt_assoc_key_v1 assocKey{};
   assocKey.kind = TALOS_RT_ASSOC_KEY_SIGNED;
   assocKey.width = 32;
   assocKey.value = static_cast<uint64_t>(static_cast<uint32_t>(assocKeyVal));
-  ASSERT_EQ(
-      talos_rt_v1_assoc_write(lane, outerAssoc, &assocKey, &initRec, nullptr),
-      TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, outerAssoc, 0, &assocKey,
+                                                &initRec, nullptr, 0, 0),
+            TALOS_RT_OK);
   Rec assocStored{};
   ASSERT_EQ(talos_rt_v1_assoc_read(outerAssoc, &assocKey, &assocStored, nullptr,
                                    &present),
             TALOS_RT_OK);
   ASSERT_EQ(present, 1u);
   Rec assocUpdated{assocStored.a, assocStored.b, 123};
-  ASSERT_EQ(talos_rt_v1_assoc_write_owned(lane, outerAssoc, &assocKey,
-                                          &assocUpdated, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(
+                lane, outerAssoc, 0, &assocKey, &assocUpdated, nullptr, 0,
+                TALOS_RT_CONTAINER_WRITE_OWNED),
             TALOS_RT_OK);
   Rec assocAfter{};
   ASSERT_EQ(talos_rt_v1_assoc_read(outerAssoc, &assocKey, &assocAfter, nullptr,
@@ -4828,12 +4901,12 @@ TEST_F(ManagedValueTest, NestedContainerMutationsNotifyParentWatch) {
 
   // Same-value write does not trigger; distinct write, push, swap, pop do.
   latch.triggered = false;
-  ASSERT_EQ(talos_rt_v1_container_write(lane, storedLeaf, 0, &v1, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, storedLeaf, 0, nullptr, &v1, nullptr, 0, 0),
             TALOS_RT_OK);
   EXPECT_FALSE(latch.triggered);
 
   uint64_t v9 = 9;
-  ASSERT_EQ(talos_rt_v1_container_write(lane, storedLeaf, 0, &v9, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, storedLeaf, 0, nullptr, &v9, nullptr, 0, 0),
             TALOS_RT_OK);
   EXPECT_TRUE(latch.triggered);
 
@@ -4919,16 +4992,16 @@ TEST_F(ManagedValueTest, PublishedEmptyContainerLinksParentWatch) {
   talos_rt_assoc_key_v1 key{TALOS_RT_ASSOC_KEY_UNSIGNED, 0, 4, {1}, {0}, 0};
   talos_rt_managed_word_v1 initial[2]{talos_rt_managed_word_from_object(live),
                                       0};
-  ASSERT_EQ(talos_rt_v1_container_write(lane, rows, 0, initial, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, rows, 0, nullptr, initial, nullptr, 0, 0),
             TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_assoc_write(lane, map, &key, initial, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, map, 0, &key, initial, nullptr, 0, 0),
             TALOS_RT_OK);
 
   talos_rt_managed_word_v1 updated[2]{talos_rt_managed_word_from_object(live),
                                       talos_rt_managed_word_from_object(empty)};
-  ASSERT_EQ(talos_rt_v1_container_write(lane, rows, 0, updated, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, rows, 0, nullptr, updated, nullptr, 0, 0),
             TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_assoc_write(lane, map, &key, updated, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, map, 0, &key, updated, nullptr, 0, 0),
             TALOS_RT_OK);
 
   talos_rt_managed_word_v1 afterRow[2]{}, afterEntry[2]{};
@@ -5037,9 +5110,9 @@ TEST_F(ManagedValueTest, EqualReplacementOutdatesRefWithoutAdvancingEpoch) {
   talos_rt_assoc_key_v1 key{TALOS_RT_ASSOC_KEY_UNSIGNED, 0, 4, {1}, {0}, 0};
   talos_rt_managed_word_v1 initial[2]{talos_rt_managed_word_from_object(live),
                                       0};
-  ASSERT_EQ(talos_rt_v1_container_write(lane, rows, 0, initial, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, rows, 0, nullptr, initial, nullptr, 0, 0),
             TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_assoc_write(lane, map, &key, initial, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, map, 0, &key, initial, nullptr, 0, 0),
             TALOS_RT_OK);
 
   talos_rt_managed_word_v1 beforeRow[2]{}, beforeEntry[2]{};
@@ -5068,12 +5141,14 @@ TEST_F(ManagedValueTest, EqualReplacementOutdatesRefWithoutAdvancingEpoch) {
       beforeRow[0], talos_rt_managed_word_from_object(empty)};
   talos_rt_managed_word_v1 siblingEntry[2]{
       beforeEntry[0], talos_rt_managed_word_from_object(empty)};
-  ASSERT_EQ(talos_rt_v1_container_write_owned(lane, rows, 0, siblingRow,
-                                              nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(
+                lane, rows, 0, nullptr, siblingRow, nullptr, 0,
+                TALOS_RT_CONTAINER_WRITE_OWNED),
             TALOS_RT_OK);
-  ASSERT_EQ(
-      talos_rt_v1_assoc_write_owned(lane, map, &key, siblingEntry, nullptr),
-      TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_container_write_element(
+                lane, map, 0, &key, siblingEntry, nullptr, 0,
+                TALOS_RT_CONTAINER_WRITE_OWNED),
+            TALOS_RT_OK);
   talos_rt_managed_word_v1 midRow[2]{}, midEntry[2]{};
   ASSERT_EQ(talos_rt_v1_container_read(rows, 0, midRow, nullptr), TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_assoc_read(map, &key, midEntry, nullptr, &present),
@@ -5086,10 +5161,12 @@ TEST_F(ManagedValueTest, EqualReplacementOutdatesRefWithoutAdvancingEpoch) {
   // Equal write that replaces slot 0 outdates its handle without bumping epoch.
   talos_rt_managed_word_v1 replaceOwned[2]{
       talos_rt_managed_word_from_object(fresh), midRow[1]};
-  ASSERT_EQ(talos_rt_v1_container_write_owned(lane, rows, 0, replaceOwned,
-                                              nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(
+                lane, rows, 0, nullptr, replaceOwned, nullptr, 0,
+                TALOS_RT_CONTAINER_WRITE_OWNED),
             TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_assoc_write(lane, map, &key, replaceOwned, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, map, 0, &key,
+                                                replaceOwned, nullptr, 0, 0),
             TALOS_RT_OK);
   talos_rt_managed_word_v1 afterRow[2]{}, afterEntry[2]{};
   ASSERT_EQ(talos_rt_v1_container_read(rows, 0, afterRow, nullptr),
@@ -5106,8 +5183,8 @@ TEST_F(ManagedValueTest, EqualReplacementOutdatesRefWithoutAdvancingEpoch) {
 }
 
 // IEEE 1800-2023 7.6, 7.10.3, 9.4.2, 13.5.2: clone_changed keeps an equal
-// nested container when no container in its tree has live references, and
-// clones it once any nested container holds a live element reference.
+// nested container (waking nobody) while outdating any live inner element
+// references onto an isolated copy.
 TEST_F(ManagedValueTest, CloneChangedUsesNestedLiveReferenceRule) {
   const talos_rt_trace_entry_v1 handleEntry{
       0, 0, 1, TALOS_RT_TRACE_STRONG, TALOS_RT_MANAGED_SLOT_CONTAINER, nullptr};
@@ -5157,12 +5234,12 @@ TEST_F(ManagedValueTest, CloneChangedUsesNestedLiveReferenceRule) {
   ASSERT_EQ(talos_rt_v1_queue_push(lane, outer2, 0, &w2, nullptr), TALOS_RT_OK);
 
   // Without live references, assigning an equal nested queue keeps outer1.
-  ASSERT_EQ(talos_rt_v1_container_clone_changed(lane, outer2, outer1, nullptr,
-                                                0, &result),
+  ASSERT_EQ(talos_rt_v1_container_clone_changed(lane, outer2, outer1, &result),
             TALOS_RT_OK);
   EXPECT_EQ(result, outer1);
 
-  // With a live reference inside outer1[0], assigning outer2 replaces outer1.
+  // With a live reference inside outer1[0], assigning outer2 keeps outer1
+  // (waking nobody) while outdating innerRef onto a detached copy.
   talos_rt_managed_word_v1 storedInner = 0;
   ASSERT_EQ(talos_rt_v1_container_read(outer1, 0, &storedInner, nullptr),
             TALOS_RT_OK);
@@ -5171,16 +5248,142 @@ TEST_F(ManagedValueTest, CloneChangedUsesNestedLiveReferenceRule) {
                 nullptr, 0, 0, nullptr, nullptr, 0, &innerRef),
             TALOS_RT_OK);
   result = nullptr;
-  ASSERT_EQ(talos_rt_v1_container_clone_changed(lane, outer2, outer1, nullptr,
-                                                0, &result),
+  ASSERT_EQ(talos_rt_v1_container_clone_changed(lane, outer2, outer1, &result),
             TALOS_RT_OK);
-  EXPECT_NE(result, outer1);
-  talos_rt_managed_word_v1 clonedInner = 0;
-  ASSERT_EQ(talos_rt_v1_container_read(result, 0, &clonedInner, nullptr),
+  EXPECT_EQ(result, outer1);
+  uint64_t updated = 99, read = 0;
+  uint32_t present = 0;
+  ASSERT_EQ(talos_rt_v1_reference_path_store(lane, innerRef, &updated, nullptr),
             TALOS_RT_OK);
-  EXPECT_NE(clonedInner, storedInner);
+  ASSERT_EQ(talos_rt_v1_container_read(
+                talos_rt_object_from_managed_word(storedInner), 0, &read,
+                nullptr),
+            TALOS_RT_OK);
+  EXPECT_EQ(read, 7u);
+  ASSERT_EQ(talos_rt_v1_reference_path_load(innerRef, &read, nullptr, &present),
+            TALOS_RT_OK);
+  EXPECT_EQ(read, 99u);
 
   for (unsigned i = 6; i-- != 0;)
+    EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &roots[i]), TALOS_RT_OK);
+}
+
+// Unified container_write_element entry point: validates flags and combines
+// OWNED, PART, RENEWED, and CHECKED for both sequential and associative arrays
+// (IEEE 1800-2023 6.12, 7.6, 7.10.3, 9.4.2, 11.4.5, 13.5.2).
+TEST_F(ManagedValueTest, ContainerWriteElementCombinesOwnedPartRenewedChecked) {
+  struct Rec {
+    talos_rt_managed_word_v1 q;
+    double r;
+  };
+  const talos_rt_trace_entry_v1 recTrace{
+      0, 0, 1, TALOS_RT_TRACE_STRONG, TALOS_RT_MANAGED_SLOT_CONTAINER, nullptr};
+  const talos_rt_trace_layout_v1 recLayout{
+      TALOS_RT_VERSION, 0, sizeof(Rec), alignof(Rec), &recTrace, 1};
+  const talos_rt_element_type_v1 recElement{
+      TALOS_RT_VERSION, TALOS_RT_ELEMENT_AGGREGATE, 91020, 0, 0,
+      sizeof(Rec),      alignof(Rec),               sizeof(Rec) * 8,
+      &recLayout,       nullptr};
+
+  talos_rt_object_v1 *objects[4] = {};
+  auto &[inner, rows, map, elemRef] = objects;
+  talos_rt_gc_root_v1 roots[4]{};
+  for (unsigned i = 0; i != 4; ++i)
+    ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &roots[i], &objects[i]),
+              TALOS_RT_OK);
+
+  ASSERT_EQ(talos_rt_v1_queue_create(lane, &wordElement, UINT64_MAX, &inner),
+            TALOS_RT_OK);
+  uint64_t five = 5;
+  ASSERT_EQ(talos_rt_v1_queue_push(lane, inner, 0, &five, nullptr),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_dynamic_array_create(lane, &recElement, 1, &rows),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_assoc_create(lane, &recElement,
+                                     TALOS_RT_ASSOC_KEY_UNSIGNED, 32, &map),
+            TALOS_RT_OK);
+
+  double nanVal = 0.0;
+  uint64_t nanBits = UINT64_C(0x7ff8000000000001);
+  std::memcpy(&nanVal, &nanBits, sizeof(nanVal));
+  Rec init{talos_rt_managed_word_from_object(inner), nanVal};
+  talos_rt_assoc_key_v1 key{TALOS_RT_ASSOC_KEY_UNSIGNED, 0, 32, {1}, {0}, 0};
+
+  // Reject unknown flags and RENEWED without PART.
+  EXPECT_EQ(talos_rt_v1_container_write_element(
+                lane, rows, 0, nullptr, &init, nullptr, sizeof(Rec),
+                TALOS_RT_CONTAINER_WRITE_RENEWED),
+            TALOS_RT_INVALID_ARGUMENT);
+  EXPECT_EQ(talos_rt_v1_container_write_element(lane, rows, 0, nullptr, &init,
+                                                nullptr, sizeof(Rec), 1u << 10),
+            TALOS_RT_INVALID_ARGUMENT);
+  EXPECT_EQ(talos_rt_v1_container_write_element(
+                lane, map, 0, &key, &init, nullptr, sizeof(Rec) - 1,
+                TALOS_RT_CONTAINER_WRITE_CHECKED),
+            TALOS_RT_INVALID_ARGUMENT);
+
+  ASSERT_EQ(talos_rt_v1_container_write_element(
+                lane, rows, 0, nullptr, &init, nullptr, sizeof(Rec),
+                TALOS_RT_CONTAINER_WRITE_CHECKED),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_container_write_element(
+                lane, map, 0, &key, &init, nullptr, sizeof(Rec),
+                TALOS_RT_CONTAINER_WRITE_CHECKED),
+            TALOS_RT_OK);
+
+  Rec storedRow{}, storedMap{};
+  uint32_t present = 0;
+  ASSERT_EQ(talos_rt_v1_container_read(rows, 0, &storedRow, nullptr),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_assoc_read(map, &key, &storedMap, nullptr, &present),
+            TALOS_RT_OK);
+  ASSERT_EQ(present, 1u);
+
+  // Owned part write without RENEWED keeps the sibling queue handle and stays
+  // quiet even when the struct holds a NaN in another field.
+  uint64_t rowEpoch = talos_rt_v1_container_epoch(rows);
+  uint64_t mapEpoch = talos_rt_v1_container_epoch(map);
+  uint32_t partFlags = TALOS_RT_CONTAINER_WRITE_OWNED |
+                       TALOS_RT_CONTAINER_WRITE_PART |
+                       TALOS_RT_CONTAINER_WRITE_CHECKED;
+  ASSERT_EQ(talos_rt_v1_container_write_element(
+                lane, rows, 0, nullptr, &storedRow, nullptr, sizeof(Rec),
+                partFlags),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_container_write_element(
+                lane, map, 0, &key, &storedMap, nullptr, sizeof(Rec),
+                partFlags),
+            TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_container_epoch(rows), rowEpoch);
+  EXPECT_EQ(talos_rt_v1_container_epoch(map), mapEpoch);
+
+  // Owned part write WITH RENEWED advances epoch while preserving sibling queue
+  // handle (and any live reference into it).
+  ASSERT_EQ(talos_rt_v1_reference_path_index_create(
+                lane, talos_rt_object_from_managed_word(storedRow.q), 0,
+                nullptr, 0, 0, nullptr, nullptr, 0, &elemRef),
+            TALOS_RT_OK);
+  uint32_t renewedFlags = partFlags | TALOS_RT_CONTAINER_WRITE_RENEWED;
+  ASSERT_EQ(talos_rt_v1_container_write_element(
+                lane, rows, 0, nullptr, &storedRow, nullptr, sizeof(Rec),
+                renewedFlags),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_container_write_element(
+                lane, map, 0, &key, &storedMap, nullptr, sizeof(Rec),
+                renewedFlags),
+            TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_container_epoch(rows), rowEpoch + 1);
+  EXPECT_EQ(talos_rt_v1_container_epoch(map), mapEpoch + 1);
+
+  Rec afterRow{}, afterMap{};
+  ASSERT_EQ(talos_rt_v1_container_read(rows, 0, &afterRow, nullptr),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_assoc_read(map, &key, &afterMap, nullptr, &present),
+            TALOS_RT_OK);
+  EXPECT_EQ(afterRow.q, storedRow.q);
+  EXPECT_EQ(afterMap.q, storedMap.q);
+
+  for (unsigned i = 4; i-- != 0;)
     EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &roots[i]), TALOS_RT_OK);
 }
 
@@ -5319,9 +5522,7 @@ TEST_F(ManagedValueTest, InvalidAssocKeyReferenceIsolatesDefaultContainer) {
   EXPECT_EQ(present, 0u);
   ASSERT_NE(loadedWord, 0u);
   uint64_t eighteen = 18;
-  ASSERT_EQ(talos_rt_v1_container_write(
-                lane, talos_rt_object_from_managed_word(loadedWord), 0,
-                &eighteen, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, talos_rt_object_from_managed_word(loadedWord), 0, nullptr, &eighteen, nullptr, 0, 0),
             TALOS_RT_OK);
 
   // Wildcard key boxed as a 1-element 4-state dynamic array with X bit.
@@ -5330,7 +5531,7 @@ TEST_F(ManagedValueTest, InvalidAssocKeyReferenceIsolatesDefaultContainer) {
       TALOS_RT_OK);
   uint8_t valByte = 1, unkByte = 8;
   ASSERT_EQ(
-      talos_rt_v1_container_write(lane, wildBox, 0, &valByte, &unkByte),
+      talos_rt_v1_container_write_element(lane, wildBox, 0, nullptr, &valByte, &unkByte, 0, 0),
       TALOS_RT_OK);
   talos_rt_assoc_key_v1 badWild{};
   badWild.kind = TALOS_RT_ASSOC_KEY_WILDCARD;
@@ -5346,9 +5547,7 @@ TEST_F(ManagedValueTest, InvalidAssocKeyReferenceIsolatesDefaultContainer) {
       TALOS_RT_OK);
   EXPECT_EQ(present, 0u);
   ASSERT_NE(loadedWord, 0u);
-  ASSERT_EQ(talos_rt_v1_container_write(
-                lane, talos_rt_object_from_managed_word(loadedWord), 0,
-                &eighteen, nullptr),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, talos_rt_object_from_managed_word(loadedWord), 0, nullptr, &eighteen, nullptr, 0, 0),
             TALOS_RT_OK);
 
   // Both maps' defaults must still hold 7, with 0 entries allocated.
@@ -5369,8 +5568,7 @@ TEST_F(ManagedValueTest, InvalidAssocKeyReferenceIsolatesDefaultContainer) {
   EXPECT_EQ(talos_rt_v1_container_size(map4), 0u);
 
   uint8_t goodValByte = 3, goodUnkByte = 0;
-  ASSERT_EQ(talos_rt_v1_container_write(lane, wildBox, 0, &goodValByte,
-                                        &goodUnkByte),
+  ASSERT_EQ(talos_rt_v1_container_write_element(lane, wildBox, 0, nullptr, &goodValByte, &goodUnkByte, 0, 0),
             TALOS_RT_OK);
   talos_rt_managed_word_v1 defaultQWild = 0;
   ASSERT_EQ(talos_rt_v1_assoc_read(mapWild, &badWild, &defaultQWild, nullptr,
@@ -5432,7 +5630,8 @@ TEST(ElementWatchTest, WakesOnlyForTheWatchedBits) {
     context->managedWatchWaiters[token].insert(&waiter);
   }
   auto write = [&](talos_rt_object_v1 *array, int64_t index, uint64_t value) {
-    EXPECT_EQ(talos_rt_v1_container_write(lane, array, index, &value, nullptr),
+    EXPECT_EQ(talos_rt_v1_container_write_element(lane, array, index, nullptr,
+                                                  &value, nullptr, 0, 0),
               TALOS_RT_OK);
   };
   auto woken = [&] { return std::exchange(latch.triggered, false); };

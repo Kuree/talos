@@ -5,12 +5,14 @@
 #include "DesignBytecodeImage.h"
 #include "DesignBytecodeLogic.h"
 #include "DesignBytecodeNets.h"
+#include "DesignBytecodeRealSpans.h"
 #include "DesignBytecodeRoots.h"
 #include "ProcessObservers.h"
 #include "ProcessPacking.h"
 #include "ProcessShared.h"
 #include "ProcessSignals.h"
 #include "ProcessValidation.h"
+#include "RealTransitions.h"
 #include "RuntimeInternal.h"
 #include "SlotConvergence.h"
 #include "WakeupCheck.h"
@@ -66,6 +68,7 @@ bool hasSameDirectSignalWait(const ScheduledDesignTask &task,
       (wait->flags & TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES) != 0;
   if (task.signalLatch->suppressOwnUpdates != suppressOwnUpdates)
     return false;
+  bool observesRealBits = (wait->flags & TALOS_RT_WAIT_REAL_BITS) != 0;
   if (conditional != (task.signalLatch->conditionWidth != 0))
     return false;
   // The second entry of an `iff` wait is its condition.
@@ -89,6 +92,7 @@ bool hasSameDirectSignalWait(const ScheduledDesignTask &task,
           subscription->bitWidth != TALOS_RT_WAIT_WIDTH_MANAGED ||
           subscription->edge != entries[index].edge ||
           subscription->suppressActiveSelf != suppressActiveSelf ||
+          subscription->observesRealBits != observesRealBits ||
           subscription->target != SignalSubscription::DesignManagedWait)
         return false;
       continue;
@@ -102,6 +106,7 @@ bool hasSameDirectSignalWait(const ScheduledDesignTask &task,
         subscription->bitWidth != entries[index].reserved ||
         subscription->edge != entries[index].edge ||
         subscription->suppressActiveSelf != suppressActiveSelf ||
+        subscription->observesRealBits != observesRealBits ||
         subscription->target != SignalSubscription::DesignDirectWait)
       return false;
   }
@@ -698,6 +703,7 @@ struct Loop {
   StaticView *views;
   const uint32_t *runs;
   const Instruction *instructions;
+  const uint8_t *constants = nullptr;
   bool plainReads = false, plainWrites = false, mirror = false;
   bool fullPlanes = false;
   bool restored = false, boundReads = false, boundWrites = false;
@@ -1353,6 +1359,51 @@ inline Cursor storeWide(Cursor p, uint8_t *data, Loop *loop) {
       return nullptr;
   }
   return p + 1;
+}
+
+// Fast wide store for real-bearing aggregates whose real leaves are all
+// ordinary non-zero, non-NaN values (where IEEE 754 numeric equality matches
+// bitwise equality). Any +/-0.0 or NaN leaf declines before writing and falls
+// back to the general interpreter's real-span reconciliation.
+template <bool Four, bool Continuous>
+inline Cursor storeWideReal(Cursor p, uint8_t *data, Loop *loop) {
+  auto *c = loop->context;
+  // When nothing in the context can observe transitions, bitwise storage
+  // already writes the exact IEEE 754 bit pattern of every real leaf.
+  bool unwatched = !c->liveSignalSubscriptions && !c->nativeSchedulePlan &&
+                   !c->signalDiagnosticsEnabled && !c->wakeupCheck &&
+                   staticOnlyPublicationEnvironment(c);
+  if (!unwatched) {
+    const uint8_t *entry = loop->constants + p->destination;
+    const uint8_t *valueBytes = data + p->state.value;
+    for (uint32_t i = 0, n = p->sourceWidth; i != n; ++i, entry += 24) {
+      uint64_t offset = 0, stride = 0;
+      uint32_t repeat = 0;
+      uint16_t width = 0;
+      std::memcpy(&offset, entry, 8);
+      std::memcpy(&stride, entry + 8, 8);
+      std::memcpy(&repeat, entry + 16, 4);
+      std::memcpy(&width, entry + 20, 2);
+      for (uint32_t r = 0; r < repeat; ++r) {
+        uint64_t bit = offset + uint64_t{r} * stride;
+        uint64_t bits = 0;
+        if ((bit & 7) == 0) {
+          if (width == 64) {
+            std::memcpy(&bits, valueBytes + bit / 8, 8);
+          } else {
+            uint32_t v = 0;
+            std::memcpy(&v, valueBytes + bit / 8, 4);
+            bits = v;
+          }
+        } else {
+          bits = loadPackedBytes(valueBytes, bit, width);
+        }
+        if (realBitsSpecial(bits, width))
+          return nullptr;
+      }
+    }
+  }
+  return storeWide<Four, Continuous>(p, data, loop);
 }
 
 template <bool Four, bool Publish, bool Continuous, bool Bound = false,
@@ -2167,6 +2218,33 @@ FastOp decodeFastOp(const Image &image, const Function &function,
     }
     break;
   case TALOS_RT_DB_STORE_STATE:
+    if (i.auxiliary) {
+      if (!publish && handle(a) && numeric(b) && b.width > 64 &&
+          b.width <= UINT8_MAX && i.auxiliary <= UINT8_MAX &&
+          i.immediate <= UINT32_MAX &&
+          !(i.flags & ~TALOS_RT_DB_STORE_STATE_CONTINUOUS)) {
+        const uint8_t *entry = image.data + image.constants + i.immediate;
+        bool flatSpans = true;
+        for (uint32_t s = 0; s != i.auxiliary; ++s, entry += 24) {
+          uint16_t spanWidth = read16(entry + 20);
+          if (spanWidth != 32 && spanWidth != 64) {
+            flatSpans = false;
+            break;
+          }
+        }
+        if (flatSpans) {
+          op.width = b.width;
+          op.sourceWidth = static_cast<uint8_t>(i.auxiliary);
+          op.destination = static_cast<uint32_t>(i.immediate);
+          op.state = {lhs, rhs, cache(), i.flags, false};
+          op.kind = i.flags ? (rightFour ? Kind::ContinuousWideReal4
+                                         : Kind::ContinuousWideReal2)
+                            : (rightFour ? Kind::StoreWideReal4
+                                         : Kind::StoreWideReal2);
+        }
+      }
+      break;
+    }
     if (handle(a) && scalar(b) &&
         (!(i.flags & TALOS_RT_DB_STORE_STATE_CHANGED) || scalar(dst)) &&
         !(i.flags & ~(TALOS_RT_DB_STORE_STATE_CHANGED |
@@ -3019,6 +3097,92 @@ static double realMath(talos_rt_design_float_math_kind function, double x,
   __builtin_unreachable();
 }
 
+struct StorePendingTransition {
+  uint64_t bitIndex;
+  uint64_t handle;
+  bool oldValue;
+  bool oldUnknown;
+  bool newValue;
+  bool newUnknown;
+};
+
+[[gnu::noinline]] static talos_rt_status
+publishBytecodeRealAggregateStoreUnlocked(
+    const Image &image, talos_rt_context *context,
+    const Instruction &instruction, uint64_t handle, const Logic &value,
+    bool packedStore, PackedSignalTransitionBuffer &packedTransitions,
+    std::vector<StorePendingTransition> &transitions, bool &packedTransition,
+    bool &changed) {
+  const void *spanKeyPtr = image.data + image.constants + instruction.immediate;
+  auto &spans =
+      context->bytecodeRealSpans[{spanKeyPtr, instruction.auxiliary}];
+  if (spans.empty()) {
+    std::vector<talos_rt_real_span_v1> decoded;
+    if (!decodeStoreRealSpans(image, instruction, value.width, decoded))
+      return TALOS_RT_INVALID_BYTECODE;
+    spans = std::move(decoded);
+  }
+  auto readNew = [&](uint64_t b, uint32_t w) {
+    return loadPackedBits(value.value, b, w);
+  };
+  RealSpanAdjustment realAdj;
+  bool needsReconcile =
+      !packedStore || packedTransition ||
+      realSpansHaveNaN(spans.data(), instruction.auxiliary, readNew);
+  if (needsReconcile) {
+    std::vector<uint8_t> stored;
+    if (!packedStore) {
+      // A partial override leaves holes in the assignment. Keep their
+      // positions relative to the entire aggregate.
+      stored.resize((uint64_t{value.width} + 7) / 8);
+      for (const auto &t : transitions) {
+        setByteBit(stored.data(), t.bitIndex, true);
+        auto edges =
+            transitionEdges(t.oldValue, t.oldUnknown, t.newValue, t.newUnknown);
+        if (edges)
+          packedTransitions.record(t.bitIndex, edges);
+      }
+      transitions.clear();
+      packedTransition = changed;
+    }
+    realAdj = reconcileRealTransitionSpans(
+        spans.data(), instruction.auxiliary, readNew,
+        stored.empty() ? nullptr : stored.data(), packedTransitions.changed(),
+        packedTransitions.posedge(), packedTransitions.negedge());
+    if (realAdj.clearedSignZero)
+      packedTransition =
+          anyPackedBits(packedTransitions.changed(), 0, value.width);
+    else
+      packedTransition |= realAdj.addedNaN;
+    if (realAdj.hasExtras()) {
+      if (!publishRealSpanExtrasUnlocked(
+              context, handle, spans.data(), instruction.auxiliary, readNew,
+              stored.empty() ? nullptr : stored.data(),
+              packedTransitions.changed(), realAdj))
+        return context->schedulerStatus;
+    }
+    changed |= packedTransition || realAdj.hasExtras();
+  }
+  if (packedTransition) {
+    uint64_t sequence = 0;
+    if (!talos_rt_publish_signal_transition_batch_unlocked(
+            context, handle, value.width, packedTransitions.changed(),
+            packedTransitions.posedge(), packedTransitions.negedge(), 0,
+            &sequence))
+      return context->schedulerStatus;
+    talos_rt_invalidate_signal_snapshots_unlocked(context, handle, value.width);
+    if (!talos_rt_notify_observer_signal_unlocked(context, handle, value.width))
+      return context->schedulerStatus;
+  } else if (realAdj.hasExtras()) {
+    talos_rt_invalidate_signal_snapshots_unlocked(context, handle, value.width);
+    if (!talos_rt_notify_observer_signal_unlocked(context, handle, value.width))
+      return context->schedulerStatus;
+    if (++context->schedulerEpoch == 0)
+      context->schedulerEpoch = 1;
+  }
+  return TALOS_RT_OK;
+}
+
 /// The context's validated image when `entry` names one of its functions,
 /// without validatedImage's consistency checks: context creation validated
 /// that image against this same, immutable execution descriptor. Otherwise
@@ -3095,7 +3259,7 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
             compiled
                 ? context->designBytecodeCopyRuns[frame.functionIndex].data()
                 : nullptr,
-            instructions};
+            instructions, image.data + image.constants};
   loop.publicationFences = publicationFences;
   while (pc >= begin && pc < end) {
     if (!budget.consume())
@@ -4688,14 +4852,7 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
               enabled ? plane[index / 8] | mask
                       : plane[index / 8] & static_cast<uint8_t>(~mask);
         };
-        struct PendingTransition {
-          uint64_t bitIndex;
-          uint64_t handle;
-          bool oldValue;
-          bool oldUnknown;
-          bool newValue;
-          bool newUnknown;
-        };
+        using PendingTransition = StorePendingTransition;
         std::vector<PendingTransition> transitions;
         if (isOverride) {
           // A Tier-3 force/assign can be followed immediately by a native
@@ -4923,8 +5080,25 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
                   context->stateUnknown.size() * 64 &&
               !overlaps(context->forceMask) && !overlaps(context->assignMask);
         }
-        PackedSignalTransitionBuffer packedTransitions(packedStore ? value.width
-                                                                   : 0);
+        bool realAggregate = !isLoad && !isOverride && !local &&
+                             instruction.auxiliary && start >= begin &&
+                             start >= 0 && start <= end &&
+                             value.width <= static_cast<uint64_t>(end - start);
+        bool unwatchedStaticStore =
+            realAggregate && packedStore && boundedStatic && !automatic &&
+            !isOverride && descriptorKind == TALOS_RT_DESCRIPTOR_STORAGE &&
+            !context->overridesActive() && !context->signalDiagnosticsEnabled &&
+            !context->wakeupCheck &&
+            staticOnlyPublicationEnvironment(context) &&
+            !staticSignalObjectWatched(context, staticID) &&
+            (!context->nativeSchedulePlan ||
+             staticID >= context->nativeScheduleFanoutRanges.size() ||
+             context->nativeScheduleFanoutRanges[staticID].first ==
+                 context->nativeScheduleFanoutRanges[staticID].second);
+        PackedSignalTransitionBuffer packedTransitions(
+            !unwatchedStaticStore && (packedStore || realAggregate)
+                ? value.width
+                : 0);
         bool packedTransition = false;
         if (packedStore) {
           for (uint64_t bitIndex = 0; bitIndex < value.width; bitIndex += 64) {
@@ -4959,6 +5133,8 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
             if (differs == 0)
               continue;
             changed = true;
+            if (unwatchedStaticStore)
+              continue;
             packedTransition = true;
             // transitionEdges, a word at a time.
             uint64_t oldZero = ~oldUnknown & ~oldValue;
@@ -5128,21 +5304,10 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
         }
         bool realNotified = false;
         if (realValue && !isLoad && !local) {
-          if (valueLayout.kind == TALOS_RT_DBREG_REAL32) {
-            float oldValue = 0.0f;
-            float newValue = 0.0f;
-            std::memcpy(&oldValue, oldReal.value.data(), sizeof(oldValue));
-            std::memcpy(&newValue, value.value.data(), sizeof(newValue));
-            changed =
-                storesReal && (oldValue != newValue || std::isnan(newValue));
-          } else {
-            double oldValue = 0.0;
-            double newValue = 0.0;
-            std::memcpy(&oldValue, oldReal.value.data(), sizeof(oldValue));
-            std::memcpy(&newValue, value.value.data(), sizeof(newValue));
-            changed =
-                storesReal && (oldValue != newValue || std::isnan(newValue));
-          }
+          uint32_t rw = static_cast<uint32_t>(value.width);
+          uint64_t oldBits = oldReal.value[0];
+          uint64_t newBits = value.value[0];
+          changed = storesReal && !equalInertialBits(oldBits, newBits, rw);
           if (changed &&
               !(automatic &&
                 context->activeExecRegion == TALOS_RT_REGION_POSTPONED)) {
@@ -5151,25 +5316,46 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
                                       static_cast<uint32_t>(start)
                 : boundedStatic ? encodeStaticHandle(staticID, start)
                                 : static_cast<uint64_t>(start);
-            if (!talos_rt_publish_signal_occurrence_unlocked(
-                    context, realHandle, value.width, TALOS_RT_SIGNAL_CHANGE))
-              return context->schedulerStatus;
-            talos_rt_invalidate_signal_snapshots_unlocked(context, realHandle,
-                                                          value.width);
-            if (!talos_rt_notify_observer_signal_unlocked(context, realHandle,
-                                                          value.width))
-              return context->schedulerStatus;
-            if (++context->schedulerEpoch == 0)
-              context->schedulerEpoch = 1;
+            if (oldBits != newBits && realBitsBothZero(oldBits, newBits, rw)) {
+              if (!talos_rt_publish_real_sign_change_unlocked(
+                      context, realHandle, value.width))
+                return context->schedulerStatus;
+            } else {
+              if (!talos_rt_publish_signal_occurrence_unlocked(
+                      context, realHandle, value.width, TALOS_RT_SIGNAL_CHANGE))
+                return context->schedulerStatus;
+              talos_rt_invalidate_signal_snapshots_unlocked(context, realHandle,
+                                                            value.width);
+              if (!talos_rt_notify_observer_signal_unlocked(context, realHandle,
+                                                            value.width))
+                return context->schedulerStatus;
+              if (++context->schedulerEpoch == 0)
+                context->schedulerEpoch = 1;
+            }
             realNotified = true;
           }
         }
         // A blocking assignment publishes its complete packed value before
         // any observer samples it. Preserve per-bit edges in one range batch
         // instead of repeating the subscription lookup for every packed bit.
-        if (packedTransition &&
+        if (realAggregate && !unwatchedStaticStore &&
+            (packedStore || !transitions.empty()) &&
             !(automatic &&
-              context->activeExecRegion == TALOS_RT_REGION_POSTPONED)) {
+              context->activeExecRegion == TALOS_RT_REGION_POSTPONED))
+            [[unlikely]] {
+          uint64_t handle =
+              automatic       ? (automaticBase & ~uint64_t{UINT32_MAX}) |
+                                    static_cast<uint32_t>(start)
+              : boundedStatic ? encodeStaticHandle(staticID, start)
+                              : static_cast<uint64_t>(start);
+          if (talos_rt_status st = publishBytecodeRealAggregateStoreUnlocked(
+                  image, context, instruction, handle, value, packedStore,
+                  packedTransitions, transitions, packedTransition, changed);
+              st != TALOS_RT_OK)
+            return st;
+        } else if (packedTransition &&
+                   !(automatic &&
+                     context->activeExecRegion == TALOS_RT_REGION_POSTPONED)) {
           uint64_t handle =
               automatic       ? (automaticBase & ~uint64_t{UINT32_MAX}) |
                                     static_cast<uint32_t>(start)
@@ -9483,11 +9669,13 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
         uint32_t behaviorFlags =
             wait->flags & ~(TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF |
                             TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES |
+                            TALOS_RT_WAIT_REAL_BITS |
                             TALOS_RT_WAIT_CLOCK_OCCURRENCE_SLOT_FINAL |
                             TALOS_RT_WAIT_CLOCK_OCCURRENCE_OBSERVERS);
         bool suppressSelf =
             (wait->flags & (TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF |
-                            TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES)) != 0;
+                            TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES |
+                            TALOS_RT_WAIT_REAL_BITS)) != 0;
         bool slotFinal =
             (wait->flags & TALOS_RT_WAIT_CLOCK_OCCURRENCE_SLOT_FINAL) != 0;
         bool mailboxWait = action.suspend_kind == TALOS_RT_SUSPEND_MAILBOX;
@@ -9501,6 +9689,7 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
                 : (wait->flags & ~(TALOS_RT_WAIT_EDGE_IFF |
                                    TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF |
                                    TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES |
+                                   TALOS_RT_WAIT_REAL_BITS |
                                    TALOS_RT_WAIT_CLOCK_OCCURRENCE |
                                    TALOS_RT_WAIT_CLOCK_OCCURRENCE_SLOT_FINAL |
                                    TALOS_RT_WAIT_CLOCK_OCCURRENCE_OBSERVERS |

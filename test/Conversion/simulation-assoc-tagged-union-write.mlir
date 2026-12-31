@@ -47,6 +47,6 @@ module attributes {
 
 // CHECK: llvm.call @talos_rt_v1_assoc_create_typed
 // CHECK: %[[WRITE_SIZE:.+]] = llvm.mlir.constant(9 : i64) : i64
-// CHECK: llvm.call @talos_rt_v1_assoc_write_checked({{.*}}, %[[WRITE_SIZE]], {{.*}})
+// CHECK: llvm.call @talos_rt_v1_container_write_element({{.*}}, %[[WRITE_SIZE]], {{.*}})
 // CHECK: %[[DEFAULT_SIZE:.+]] = llvm.mlir.constant(9 : i64) : i64
 // CHECK: llvm.call @talos_rt_v1_assoc_set_default_checked({{.*}}, %[[DEFAULT_SIZE]], {{.*}})

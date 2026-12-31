@@ -14,7 +14,6 @@
 #include "Detail.h"
 #include "PrepareDeclarations.h"
 #include "PrepareRandomFunctions.h"
-#include "PrepareRandomTemplates.h"
 #include "PrepareTopology.h"
 #include "PrepareValidation.h"
 #include "talos/Analysis/SourcePurityAnalysis.h"
@@ -622,10 +621,6 @@ void DesignPreparation::buildDesignShell() {
   if (failed(preparedDescriptors))
     return abort();
   descriptors = std::move(*preparedDescriptors);
-
-  if (failed(materializeRandomConstraintTemplates(
-          design, classes, semanticSymbols, descriptors)))
-    return abort();
 
   // A static randc property shares one cycle across every object. Its source
   // value already has class-wide storage; materialize compiler-owned cycle

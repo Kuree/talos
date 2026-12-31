@@ -128,7 +128,7 @@ module attributes {
 // NATIVE: llvm.call @talos_rt_v1_container_size
 // NATIVE: llvm.call @talos_rt_v1_container_create_like
 // NATIVE: llvm.call @talos_rt_v1_container_read
-// NATIVE: llvm.call @talos_rt_v1_container_write
+// NATIVE: llvm.call @talos_rt_v1_container_write_element
 // NATIVE: llvm.call @talos_rt_v1_container_create_typed
-// NATIVE: llvm.call @talos_rt_v1_container_write
+// NATIVE: llvm.call @talos_rt_v1_container_write_element
 // NATIVE: llvm.call @talos_rt_v1_container_create_typed

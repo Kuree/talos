@@ -814,11 +814,12 @@ talos_rt_v1_covergroup_candidates(talos_rt_context *context, uint64_t token,
     if (status != TALOS_RT_OK)
       return status;
     for (uint64_t ordinal = 0; ordinal != values.count; ++ordinal) {
-      status = talos_rt_v1_container_write(
-          execution.getLane(), queue, ordinal,
+      status = talos_rt_v1_container_write_element(
+          execution.getLane(), queue, static_cast<int64_t>(ordinal), nullptr,
           values.value.data() + ordinal * values.valueSize,
           values.fourState ? values.unknown.data() + ordinal * values.valueSize
-                           : nullptr);
+                           : nullptr,
+          0, 0);
       if (status != TALOS_RT_OK)
         break;
     }

@@ -231,11 +231,16 @@ private:
   };
   ::mlir::LogicalResult bindModport(::mlir::Operation *access,
                                     ModportAccess &binding);
+  /// Makes the value that instance `index` passes to the common block, from the
+  /// i1 value that says that the handle names this instance.
+  using InstanceProjection = ::llvm::function_ref<::mlir::FailureOr<
+      ::mlir::Value>(unsigned index, ::mlir::Value equal)>;
   ::mlir::LogicalResult dispatchInterface(
       ::mlir::Value handle, ::mlir::Block *valid,
       ::llvm::ArrayRef<std::pair<uint64_t, uint64_t>> targets,
       ::llvm::function_ref<::mlir::ValueRange(unsigned)> arguments,
-      ::mlir::Location location, bool clocked = false);
+      ::mlir::Location location, bool clocked = false,
+      InstanceProjection project = {});
   /// Evaluates or reuses the virtual-interface receiver expression of `op`.
   ::mlir::FailureOr<::mlir::Value>
   lowerVirtualInterfaceBase(semantic::SVMemberAccessExpressionOp op,
@@ -348,10 +353,33 @@ private:
                           ::mlir::Location location);
   ::mlir::FailureOr<::mlir::Value>
   lowerMember(semantic::SVMemberAccessExpressionOp op, bool lvalue);
+  using InterfaceProjection =
+      ::llvm::function_ref<::mlir::FailureOr<::mlir::Value>(
+          uint64_t, ::mlir::Value, ::mlir::Value)>;
   ::mlir::FailureOr<::mlir::Value>
   lowerVirtualInterfaceMember(semantic::SVMemberAccessExpressionOp op,
                               ::mlir::Value interface, ::mlir::Type elementType,
-                              bool lvalue);
+                              bool lvalue, ::mlir::Type projected = {},
+                              InterfaceProjection project = {});
+  // Only the selected instance can supply the concrete class type. Project
+  // to a common value or reference before leaving its branch (25.9).
+  struct InterfaceObject {
+    semantic::SVMemberAccessExpressionOp base;
+    ::mlir::SmallVector<::mlir::Operation *> steps;
+  };
+  std::optional<InterfaceObject>
+  matchVirtualInterfaceObject(::mlir::Operation *op);
+  ::mlir::FailureOr<::mlir::Value> projectInterfaceObject(
+      const InterfaceObject &path, ::mlir::Type resultType, bool write,
+      ::llvm::function_ref<::mlir::FailureOr<::mlir::Value>(::mlir::Value)>
+          use);
+  sim::SimClassFieldDeclOp
+  resolveConcreteClassField(::mlir::FlatSymbolRefAttr concreteClass,
+                            ::mlir::FlatSymbolRefAttr prototypeClass,
+                            ::mlir::FlatSymbolRefAttr prototypeField);
+  std::optional<uint64_t> resolveConcreteStaticClassStorage(
+      uint64_t scopeID, ::mlir::FlatSymbolRefAttr concreteClass,
+      ::mlir::FlatSymbolRefAttr prototypeClass, ::mlir::Operation *memberOp);
   ::mlir::FailureOr<::mlir::Value> lowerVirtualInterfaceInstanceMember(
       ::mlir::Value interface, sim::VirtualInterfaceType selectedInterface,
       ::mlir::StringAttr member, ::mlir::Location location);
@@ -407,8 +435,9 @@ private:
   ::mlir::FailureOr<::mlir::Value> lowerPatternElement(::mlir::Operation *node,
                                                        ::mlir::Type target);
   ::mlir::FailureOr<::mlir::Value> lowerNewArray(::mlir::Operation *op);
-  ::mlir::FailureOr<::mlir::Value> lowerSelection(::mlir::Operation *op,
-                                                  bool lvalue);
+  ::mlir::FailureOr<::mlir::Value>
+  lowerSelection(::mlir::Operation *op, bool lvalue,
+                 ::mlir::Value selectedBase = {});
   /// Lower one dynamic-array or queue index. Queue `$` expressions observe
   /// `container`'s current last index for reads and captured lvalues alike.
   ::mlir::FailureOr<::mlir::Value> lowerSequentialContainerIndex(
@@ -570,6 +599,10 @@ private:
   /// wait for it. This load is no read of the process.
   ::mlir::Value loadAssignedContainer(const CapturedLValue &destination,
                                       ::mlir::Location location);
+  /// Whether the assignment being lowered assigns a NaN directly to a real
+  /// member of the container element `destination`, or null otherwise.
+  ::mlir::Value assignsPartNaN(const CapturedLValue &destination,
+                               ::mlir::Location location);
   ::mlir::LogicalResult writeCapturedLValue(CapturedLValue &destination,
                                             ::mlir::Value value,
                                             bool sourceSigned, bool nonblocking,
@@ -598,6 +631,12 @@ private:
   ::mlir::LogicalResult replaceCapturedValues(CapturedLValue &destination,
                                               ::mlir::ValueRange values,
                                               unsigned &next);
+  ::mlir::LogicalResult
+  withWriteTarget(::mlir::Operation *destination, ::mlir::Value value,
+                  ::mlir::Location location,
+                  ::llvm::function_ref<::mlir::LogicalResult(CapturedLValue &,
+                                                             ::mlir::Value)>
+                      write);
   ::mlir::LogicalResult writeLValue(::mlir::Operation *destination,
                                     ::mlir::Value value, bool sourceSigned,
                                     bool nonblocking, ::mlir::Location location,
@@ -1498,7 +1537,8 @@ private:
   bindObserver(::mlir::Operation *expression,
                ::mlir::ValueRange dynamicDependencies = {},
                bool includeStaticDependencies = true,
-               const ::llvm::StringMap<::mlir::Value> *overrides = nullptr);
+               const ::llvm::StringMap<::mlir::Value> *overrides = nullptr,
+               bool narrowStaticDependencies = false);
   /// Whether an addressable event expression also lowers to a handle the
   /// scheduler can watch. A net is viewed only through packed windows of its
   /// storage, so selecting an element of an unpacked array of nets has to be
@@ -1544,6 +1584,15 @@ private:
   /// Whether the observer expression `root` calls a subroutine that reports
   /// what it reads.
   static bool callsReportingSubroutine(::mlir::Operation *root);
+  /// Whether `root` (or any subroutine it calls) reads the bit representation
+  /// of a real value, such as through $realtobits, $shortrealtobits, or a DPI
+  /// import (IEEE 1800-2023 6.12, 20.5).
+  bool observesRealBits(::mlir::Operation *root) const;
+  /// Whether any watched dependency carries a real/shortreal type.
+  static bool watchesRealType(::mlir::ValueRange values);
+  /// Whether any watched dependency selects non-real bits from an untagged
+  /// union that shares storage with a real/shortreal member (6.12, 7.3).
+  static bool watchesUnionRealBits(::mlir::ValueRange values);
   /// Before the waiting process evaluates `roots`, the expressions of the
   /// computed wait it makes next, starts the reports of the subroutines they
   /// call, which that wait watches.
@@ -2498,6 +2547,13 @@ private:
   bool memberWriteRecorded = false;
   /// Set while a write is lowered whose exact bits are recorded already.
   bool writtenBitsRecorded = false;
+  /// The target and scalar real value of the assignment being lowered, if it
+  /// assigns a real directly. `valid` gates it on in-bounds fixed-array steps.
+  struct AssignedPart {
+    const CapturedLValue *target = nullptr;
+    ::mlir::Value realValue;
+    ::mlir::Value valid;
+  } assignedPart;
   /// Whether a write is loading the destination it updates.
   bool writingCapturedLValue = false;
   /// Whether the target of a plain assignment, which only writes it, is

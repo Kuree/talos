@@ -32,6 +32,69 @@ struct Dependency {
   bool write = false;
 };
 
+static bool realSpansOverlapRange(ArrayRef<sim::RealFieldSpan> spans,
+                                  uint64_t baseOffset, uint64_t low,
+                                  uint64_t width) {
+  if (width == 0)
+    return true;
+  uint64_t rangeEnd = low <= UINT64_MAX - width ? low + width : UINT64_MAX;
+  for (size_t index = 0; index < spans.size();) {
+    const sim::RealFieldSpan &span = spans[index];
+    if (span.bitWidth == 0) {
+      size_t childCount = static_cast<size_t>(span.bitOffset);
+      if (childCount == 0 || childCount > spans.size() - (index + 1))
+        return true;
+      ArrayRef<sim::RealFieldSpan> children =
+          spans.slice(index + 1, childCount);
+      index += 1 + childCount;
+      if (span.repeatCount == 0 || rangeEnd <= baseOffset)
+        continue;
+      if (span.repeatCount == 1 || span.bitStride == 0) {
+        if (realSpansOverlapRange(children, baseOffset, low, width))
+          return true;
+        continue;
+      }
+      uint64_t first = low > baseOffset ? (low - baseOffset) / span.bitStride
+                                        : 0;
+      if (first >= span.repeatCount)
+        continue;
+      uint64_t startK = first > 0 ? first - 1 : 0;
+      uint64_t maxK = std::min<uint64_t>(span.repeatCount - 1, first + 1);
+      for (uint64_t k = startK; k <= maxK; ++k) {
+        if (k > (UINT64_MAX - baseOffset) / span.bitStride)
+          return true;
+        if (realSpansOverlapRange(children, baseOffset + k * span.bitStride,
+                                  low, width))
+          return true;
+      }
+      continue;
+    }
+    ++index;
+    if (span.repeatCount == 0)
+      continue;
+    if (span.bitOffset > UINT64_MAX - baseOffset)
+      return true;
+    uint64_t start = baseOffset + span.bitOffset;
+    if (span.bitWidth > UINT64_MAX - start)
+      return true;
+    if (span.repeatCount == 1 || span.bitStride == 0) {
+      if (start < rangeEnd && low < start + span.bitWidth)
+        return true;
+      continue;
+    }
+    uint64_t leafEnd0 = start + span.bitWidth;
+    uint64_t iteration =
+        leafEnd0 <= low ? (low - leafEnd0) / span.bitStride + 1 : 0;
+    if (iteration >= span.repeatCount)
+      continue;
+    if (iteration > (UINT64_MAX - start) / span.bitStride)
+      continue;
+    if (start + iteration * span.bitStride < rangeEnd)
+      return true;
+  }
+  return false;
+}
+
 class TalosSimSpecializeStaticStateNBAPass
     : public impl::TalosSimSpecializeStaticStateNBAPassBase<
           TalosSimSpecializeStaticStateNBAPass> {
@@ -117,14 +180,48 @@ void TalosSimSpecializeStaticStateNBAPass::runOnOperation() {
   // the root here also covers bytecode's static-site specialization.
   llvm::SmallDenseSet<uint64_t, 8> delayedNBARoots;
   bool unknownDelayedNBARoot = false;
-  design.walk([&](sim::SimNBAEnqueueOp enqueue) {
-    if (!enqueue.getDelay() ||
-        !isa<sim::RefType>(enqueue.getDestination().getType()))
+  // IEEE 1800-2023 6.12, 9.4.2: a real/shortreal NBA compares values
+  // numerically at commit. Keep roots on the ordered runtime queue when a
+  // real-bearing NBA writes them and any real bit of that root may be observed
+  // (by a watch, force/override, dump/monitor, or VPI), so overlapping
+  // whole/partial writes stay ordered (4.6(b), 10.4.2), while unwatched real
+  // roots and structs whose only watched sibling is non-real retain static NBA
+  // specialization.
+  llvm::SmallDenseSet<uint64_t, 8> realNBAWrittenRoots;
+  llvm::SmallDenseSet<uint64_t, 8> realNBARoots;
+  bool unknownRealNBARoot = false;
+  bool observeAllReal = vpi.allowsRead() || vpi.requiresPublicationGuards() ||
+                        guardAllRoots;
+  design.walk([&](Operation *operation) {
+    if (isa<sim::SimDumpVarsOp, sim::SimDumpPortsOp, sim::SimDynamicOverrideOp,
+            sim::SimMonitorRegisterOp, sim::SimPowerNBAOp,
+            sim::SimPowerNBAViewOp, sim::SimProceduralPathRegisterOp>(
+            operation)) {
+      observeAllReal = true;
       return;
-    if (auto descriptor = resolveStorageRoot(enqueue.getDestination()))
-      delayedNBARoots.insert(*descriptor);
-    else
-      unknownDelayedNBARoot = true;
+    }
+    auto enqueue = dyn_cast<sim::SimNBAEnqueueOp>(operation);
+    if (!enqueue || !isa<sim::RefType>(enqueue.getDestination().getType()))
+      return;
+    bool delayed = static_cast<bool>(enqueue.getDelay());
+    bool hasReal = sim::containsRealType(enqueue.getValue().getType());
+    if (!delayed && !hasReal)
+      return;
+    auto descriptor = resolveStorageRoot(enqueue.getDestination());
+    if (delayed) {
+      if (descriptor)
+        delayedNBARoots.insert(*descriptor);
+      else
+        unknownDelayedNBARoot = true;
+    }
+    if (hasReal) {
+      if (!descriptor)
+        unknownRealNBARoot = true;
+      else if (enqueue.getClockingOutputAttr())
+        realNBARoots.insert(*descriptor);
+      else
+        realNBAWrittenRoots.insert(*descriptor);
+    }
   });
   // The delay of a module path has the same effect (30.4, 30.5).
   design.walk([&](sim::SimRefStoreInertialPathOp store) {
@@ -142,10 +239,12 @@ void TalosSimSpecializeStaticStateNBAPass::runOnOperation() {
   // collector root until its commit; the runtime NBA queue roots it.
   llvm::SmallDenseSet<uint64_t, 16> managedStorage;
   DenseMap<uint64_t, unsigned> storageRootWidths;
+  DenseMap<uint64_t, Type> storageRootTypes;
   SmallVector<sim::SimStorageDeclOp> storages;
   for (sim::SimStorageDeclOp storage :
        design.getBody().front().getOps<sim::SimStorageDeclOp>()) {
     storages.push_back(storage);
+    storageRootTypes.try_emplace(storage.getId(), storage.getType());
     std::optional<unsigned> storageWidth =
         analysis::getSimulationStorageBitWidth(storage.getType());
     if (storageWidth)
@@ -168,6 +267,54 @@ void TalosSimSpecializeStaticStateNBAPass::runOnOperation() {
                          "packed integer or logic root");
   }
 
+  if (!realNBAWrittenRoots.empty()) {
+    DenseMap<uint64_t, SmallVector<std::pair<uint64_t, uint64_t>, 4>>
+        watchedRanges;
+    if (!observeAllReal) {
+      for (Attribute node : graph.getNodes()) {
+        auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(node);
+        if (!fragment)
+          continue;
+        for (Attribute effectAttribute : fragment.getEffects()) {
+          auto effect = cast<schedule::ComputeEffectAttr>(effectAttribute);
+          if (effect.getEffect() != schedule::ComputeEffectKind::Watch)
+            continue;
+          if (effect.getResource() == schedule::ComputeResourceKind::Unknown) {
+            observeAllReal = true;
+            break;
+          }
+          if (effect.getResource() != schedule::ComputeResourceKind::Storage)
+            continue;
+          if (effect.getTarget() != schedule::ComputeTargetKind::Descriptor ||
+              effect.getDynamic() || effect.getDeferred()) {
+            observeAllReal = true;
+            break;
+          }
+          watchedRanges[effect.getDescriptor()].push_back(
+              {effect.getLow(), effect.getWidth()});
+        }
+        if (observeAllReal)
+          break;
+      }
+    }
+    for (uint64_t descriptor : realNBAWrittenRoots) {
+      if (observeAllReal || overrideRoots.contains(descriptor)) {
+        realNBARoots.insert(descriptor);
+        continue;
+      }
+      auto watched = watchedRanges.find(descriptor);
+      if (watched == watchedRanges.end())
+        continue;
+      Type type = storageRootTypes.lookup(descriptor);
+      SmallVector<sim::RealFieldSpan, 4> spans;
+      if (!type || !sim::collectRealFieldSpans(type, spans) || spans.empty() ||
+          llvm::any_of(watched->second, [&](auto range) {
+            return realSpansOverlapRange(spans, 0, range.first, range.second);
+          }))
+        realNBARoots.insert(descriptor);
+    }
+  }
+
   // A commit with no single root other than a clocking-block drive may write
   // any root out of order, so no root is planned beside it.
   llvm::DenseSet<int64_t> clockingDriveSites =
@@ -186,7 +333,9 @@ void TalosSimSpecializeStaticStateNBAPass::runOnOperation() {
     if (effect.getResource() != schedule::ComputeResourceKind::Storage ||
         effect.getTarget() != schedule::ComputeTargetKind::Descriptor ||
         effect.getDynamic() || effect.getDeferred() || unknownDelayedNBARoot ||
-        unrootedNBACommit || delayedNBARoots.contains(effect.getDescriptor()) ||
+        unknownRealNBARoot || unrootedNBACommit ||
+        delayedNBARoots.contains(effect.getDescriptor()) ||
+        realNBARoots.contains(effect.getDescriptor()) ||
         managedStorage.contains(effect.getDescriptor()) ||
         !storageRootWidths.contains(effect.getDescriptor()) ||
         !commit.getFrontierSites().empty()) {

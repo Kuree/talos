@@ -97,7 +97,7 @@ module attributes {
 // NATIVE: %[[KEY_TRACE:.*]] = llvm.mlir.addressof @__talos_element_trace_[[KEY]]
 // NATIVE: %[[PLAN:.*]] = llvm.mlir.addressof @__talos_assoc_key_plan_[[KEY]]
 // NATIVE: llvm.call @talos_rt_v1_assoc_create_element_keyed({{.*}}, %[[KEY_TRACE]], %{{.*}}, %[[PLAN]], %{{.*}}, %{{.*}})
-// NATIVE: llvm.call @talos_rt_v1_assoc_write_checked
+// NATIVE: llvm.call @talos_rt_v1_container_write_element
 // NATIVE: llvm.call @talos_rt_v1_assoc_read_at
 // NATIVE: llvm.call @talos_rt_v1_assoc_exists
 // NATIVE: llvm.call @talos_rt_v1_assoc_next

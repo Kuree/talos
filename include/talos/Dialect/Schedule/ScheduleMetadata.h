@@ -72,6 +72,9 @@ inline constexpr auto proceduralEventWait =
 /// wake it (IEEE 1800-2023 9.2.2.2.1).
 inline constexpr auto ownUpdatesIgnoredWait =
     ::talos::schedule::Field::OwnUpdatesIgnoredWait;
+/// Marks a direct wait whose body observes the bit representation of a real
+/// value (IEEE 1800-2023 6.12, 9.4.2, 20.5).
+inline constexpr auto realBitsWait = ::talos::schedule::Field::RealBitsWait;
 /// Marks an outer explicit event control of a general-purpose `always`
 /// procedure. The procedure returns to this wait after every iteration, so an
 /// event enabled by its body can enqueue the next iteration.

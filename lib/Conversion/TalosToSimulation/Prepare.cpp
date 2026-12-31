@@ -16,6 +16,7 @@
 #include "Detail.h"
 #include "PrepareDeclarations.h"
 #include "PrepareDesign.h"
+#include "PrepareRandomTemplates.h"
 #include "talos/Dialect/SAIF/SAIFOps.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Simulation/SimulationVPI.h"
@@ -197,14 +198,21 @@ void DesignPreparation::run() {
   if (hasFailed())
     return;
 
-  // Each instance-specific method in an inline constraint needs its own
-  // receiver type and call target (18.7, 25.9). Bind them before recording
-  // procedural call sites so the alternatives have distinct declarations.
+  // Each interface instance has its own class types and methods (25.9).
+  // Bind the calls before recording procedural call sites so the alternatives
+  // have distinct declarations.
   SmallVector<semantic::SVCallExpressionOp> semanticCalls;
   semanticRoot->walk([&](semantic::SVCallExpressionOp call) {
     semanticCalls.push_back(call);
   });
   if (failed(bindInterfaceObjectCalls(semanticCalls)))
+    return abort();
+
+  // A static property accessed through a virtual interface can designate
+  // different storage in each instance. Build templates from the bound
+  // expressions so they cannot capture the prototype's storage (25.9).
+  if (failed(materializeRandomConstraintTemplates(
+          design, classes, semanticSymbols, descriptors)))
     return abort();
 
   inventoryCodeUnits();

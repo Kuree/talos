@@ -1030,6 +1030,10 @@ public:
     // TALOS_RT_OBJECT_WRITE_HOOKS_OFFSET for good. Until then a property that
     // holds no managed word needs none of that, and is stored in place.
     Block *resume = nullptr;
+    SmallVector<sim::RealFieldSpan, 4> realSpans;
+    if (sim::containsRealType(op.getValue().getType()) &&
+        !sim::collectRealFieldSpans(op.getValue().getType(), realSpans))
+      return failure();
     if (holdsNoManagedWord(op.getValue().getType())) {
       Value address =
           checkedFieldAddress(rewriter, location, object, baseOffset);
@@ -1045,7 +1049,8 @@ public:
         storePlane(address, plane, value);
       cf::BranchOp::create(rewriter, location, resume);
       rewriter.setInsertionPointToStart(write);
-    } else if (llvm::all_of(adaptor.getValue(), [](Value value) {
+    } else if (realSpans.empty() &&
+               llvm::all_of(adaptor.getValue(), [](Value value) {
                  auto integer = dyn_cast<IntegerType>(value.getType());
                  return integer && integer.getWidth() <= 128;
                })) {
@@ -1093,7 +1098,20 @@ public:
         object, baseOffset, inputs.front(),
         llvmConstant(rewriter, op.getLoc(), i64, storage->size)};
     StringRef callee = getNativeRuntimeSymbol(NativeRuntimeEntry::ObjectWrite);
-    if (inputs.size() == 2) {
+    if (!realSpans.empty()) {
+      callee = getNativeRuntimeSymbol(NativeRuntimeEntry::ObjectWriteReal);
+      Value unknown = inputs.size() == 2
+                          ? inputs[1]
+                          : LLVM::ZeroOp::create(rewriter, location,
+                                                 LLVM::LLVMPointerType::get(
+                                                     rewriter.getContext()));
+      arguments.insert(arguments.end() - 1, unknown);
+      Value table = emitRealSpanTableGlobal(op->getParentOfType<ModuleOp>(),
+                                            location, realSpans, rewriter);
+      arguments.push_back(table);
+      arguments.push_back(llvmConstant(
+          rewriter, location, rewriter.getI32Type(), realSpans.size()));
+    } else if (inputs.size() == 2) {
       callee = getNativeRuntimeSymbol(NativeRuntimeEntry::ObjectWritePlanes);
       arguments.insert(arguments.end() - 1, inputs[1]);
     }
@@ -1171,6 +1189,33 @@ public:
     Value offset = path ? llvmConstant(rewriter, location, i64, UINT64_MAX)
                         : adaptor.getDestination()[1];
     Value size = llvmConstant(rewriter, location, i64, storage->size);
+    if constexpr (!std::is_same_v<EnqueueOp,
+                                  sim::SimManagedNBAEnqueueMaskedOp>) {
+      SmallVector<sim::RealFieldSpan, 4> realSpans;
+      if (sim::containsRealType(op.getValue().getType()) &&
+          !sim::collectRealFieldSpans(op.getValue().getType(), realSpans))
+        return failure();
+      if (!realSpans.empty()) {
+        Value spanTable = emitRealSpanTableGlobal(
+            op.getOperation()->template getParentOfType<ModuleOp>(), location,
+            realSpans, rewriter);
+        Value status =
+            LLVM::CallOp::create(
+                rewriter, location, TypeRange{rewriter.getI32Type()},
+                getNativeRuntimeCallee(
+                    rewriter.getContext(),
+                    NativeRuntimeEntry::SchedulerManagedRealNba),
+                ValueRange{
+                    context, object, offset, value, unknown, size, delay,
+                    spanTable,
+                    llvmConstant(rewriter, location, rewriter.getI32Type(),
+                                 static_cast<uint32_t>(realSpans.size()))})
+                .getResult();
+        reportManagedStatus(rewriter, location, context, status);
+        rewriter.eraseOp(op);
+        return success();
+      }
+    }
     SmallVector<Value, 8> operands{context, object, offset, value, unknown};
     StringRef callee =
         getNativeRuntimeSymbol(NativeRuntimeEntry::SchedulerManagedNba);
@@ -1189,73 +1234,6 @@ public:
         LLVM::CallOp::create(
             rewriter, location, TypeRange{rewriter.getI32Type()},
             SymbolRefAttr::get(rewriter.getContext(), callee), operands)
-            .getResult();
-    reportManagedStatus(rewriter, location, context, status);
-    rewriter.eraseOp(op);
-    return success();
-  }
-
-private:
-  const llvm::DataLayout &dataLayout;
-};
-
-class ReferencePathNBAConversion final
-    : public OpConversionPattern<sim::SimReferencePathNBAEnqueueOp> {
-public:
-  ReferencePathNBAConversion(const TypeConverter &converter,
-                             MLIRContext *context,
-                             const llvm::DataLayout &dataLayout)
-      : OpConversionPattern(converter, context), dataLayout(dataLayout) {}
-
-  LogicalResult
-  matchAndRewrite(sim::SimReferencePathNBAEnqueueOp op, OneToNOpAdaptor adaptor,
-                  ConversionPatternRewriter &rewriter) const override {
-    if (adaptor.getDestination().size() != 1 || adaptor.getValue().empty())
-      return failure();
-    llvm::DataLayout local(dataLayout.getStringRepresentation());
-    llvm::LLVMContext llvmContext;
-    FailureOr<analysis::SimulationStorageProperties> storage =
-        analysis::getSimulationStorageProperties(op.getValue().getType(), local,
-                                                 llvmContext);
-    if (failed(storage) ||
-        adaptor.getValue().size() !=
-            analysis::getSimulationPhysicalStorageCount(*storage))
-      return failure();
-
-    Location location = op.getLoc();
-    Type pointer = LLVM::LLVMPointerType::get(rewriter.getContext());
-    Type i64 = rewriter.getI64Type();
-    auto savePlane = [&](Value value, uint32_t alignment) {
-      return getPlaneAddress(rewriter, location, op.getValue().getType(), value,
-                             alignment);
-    };
-
-    Value value;
-    if (isa<sim::ClassHandleType>(op.getValue().getType()))
-      value = savePlane(
-          managedObjectPointer(rewriter, location, adaptor.getValue().front()),
-          storage->alignment);
-    else
-      value = savePlane(adaptor.getValue().front(), storage->alignment);
-    Value unknown = LLVM::ZeroOp::create(rewriter, location, pointer);
-    if (storage->fourState)
-      unknown = savePlane(adaptor.getValue()[1], storage->alignment);
-    Value delay = adaptor.getDelay().empty()
-                      ? llvmConstant(rewriter, location, i64, 0)
-                      : adaptor.getDelay().front();
-    Value context = managedContext(rewriter, location);
-    Value status =
-        LLVM::CallOp::create(
-            rewriter, location, TypeRange{rewriter.getI32Type()},
-            getNativeRuntimeCallee(rewriter.getContext(),
-                                   NativeRuntimeEntry::SchedulerManagedNba),
-            ValueRange{context,
-                       managedObjectPointer(rewriter, location,
-                                            adaptor.getDestination().front()),
-                       llvmConstant(rewriter, location, i64, UINT64_MAX), value,
-                       unknown,
-                       llvmConstant(rewriter, location, i64, storage->size),
-                       delay})
             .getResult();
     reportManagedStatus(rewriter, location, context, status);
     rewriter.eraseOp(op);
@@ -1392,7 +1370,8 @@ void populateManagedReferenceToLLVMConversionPatterns(
   patterns.add<ManagedStoreConversion,
                ManagedNBAConversion<sim::SimManagedNBAEnqueueOp>,
                ManagedNBAConversion<sim::SimManagedNBAEnqueueMaskedOp>,
-               ReferencePathNBAConversion>(converter, context, dataLayout);
+               ManagedNBAConversion<sim::SimReferencePathNBAEnqueueOp>>(
+      converter, context, dataLayout);
 }
 
 } // namespace talos::detail

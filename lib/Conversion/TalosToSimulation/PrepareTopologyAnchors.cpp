@@ -429,7 +429,10 @@ void DesignDescriptorMaterializer::collectAnchorSources() {
     // must not become traversable vpiInterface objects.  Their typespecs are
     // retained by emitInterfaceTypespecs and owned by the nearest persistent
     // lexical anchor.
-    if (isCompileTimeOnlyInstanceMember(operation))
+    // The class specializations retained for an interface type need their
+    // lexical class definition, just like nonparameterized classes.
+    if (isCompileTimeOnlyInstanceMember(operation) &&
+        !isa<semantic::SVGenericClassDefSymbolOp>(operation))
       return std::nullopt;
     if (isa<semantic::SVCompilationUnitSymbolOp, semantic::SVPackageSymbolOp>(
             operation))

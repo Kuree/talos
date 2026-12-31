@@ -264,8 +264,8 @@ TEST(GeneratedDesignDatabase, LiveUnionMembers) {
                                   firstInterface),
               1);
     EXPECT_EQ(vpi_chk_error(nullptr), 0);
-    ASSERT_EQ(talos_rt_v1_container_write(lane.getLane(), queue, 0, &secondID,
-                                          nullptr),
+    ASSERT_EQ(talos_rt_v1_container_write_element(
+                  lane.getLane(), queue, 0, nullptr, &secondID, nullptr, 0, 0),
               TALOS_RT_OK);
     EXPECT_EQ(vpi_compare_objects(keep(vpi_handle(vpiActual, selected)),
                                   secondInterface),
