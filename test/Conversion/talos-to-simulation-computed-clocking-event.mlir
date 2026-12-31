@@ -54,7 +54,9 @@ module {
 
 // A computed event expression is evaluated once by a shared monitor. All
 // consumers wait on the event descriptor published by that monitor.
-// CHECK: simulation.func private @unit_0({{.*}}simulation.clocking_event_monitor_path = "top.cb"
+// The design has no process that waits for a clocking event, so this one takes
+// no seed from it (IEEE 1800-2023 18.14.1).
+// CHECK: simulation.func private @unit_0({{.*}}schedule.detached_random{{.*}}simulation.clocking_event_monitor_path = "top.cb"
 // CHECK: simulation.observer.bind
 // CHECK: simulation.suspend.observe %{{.*}} conditions 0 edges [1] indices [-1]
 // CHECK: simulation.event.trigger %{{.*}} nonblocking = false

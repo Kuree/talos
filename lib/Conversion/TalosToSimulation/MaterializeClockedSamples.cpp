@@ -500,6 +500,24 @@ template <> struct DenseMapInfo<talos::ClockedPubKey> {
 namespace talos {
 namespace {
 
+/// Where a process of the compiler starts in `root`, ahead of the first process
+/// of the design. This is in front of the initialization stream that the first
+/// process takes its seed from, which belongs to that process alone (IEEE
+/// 1800-2023 18.14.1).
+static Operation *firstProcessStart(sim::SimFuncOp root) {
+  Block &body = root.getBody().front();
+  auto spawns = body.getOps<sim::SimSpawnOp>();
+  if (spawns.empty())
+    return body.getTerminator();
+  Operation *spawn = *spawns.begin();
+  for (Operation *before = spawn->getPrevNode();
+       before && !isa<sim::SimRandomInitializationLeaveOp>(before);
+       before = before->getPrevNode())
+    if (isa<sim::SimRandomInitializationEnterOp>(before))
+      return before;
+  return spawn;
+}
+
 /// A managed history must keep its handles reachable by the collector.
 /// Use ordinary managed storage for each stage. Initialize from the
 /// declaration and shift from Preponed values, so even repeated edges in
@@ -1117,10 +1135,7 @@ materializeSampledWakeups(sim::SimDesignOp design, sim::SimFuncOp root,
   OpBuilder declarationBuilder(&design.getBody().front(),
                                design.getBody().front().begin());
   OpBuilder funcBuilder(design.getBody().front().getTerminator());
-  OpBuilder rootBuilder(root.getBody().front().getTerminator());
-  auto spawns = root.getBody().front().getOps<sim::SimSpawnOp>();
-  if (!spawns.empty())
-    rootBuilder.setInsertionPoint(*spawns.begin());
+  OpBuilder rootBuilder(firstProcessStart(root));
   Value rootCtx = root.getBody().front().getArgument(0);
   Type ctxType = sim::ContextType::get(context);
   Type i64Type = IntegerType::get(context, 64);
@@ -2184,9 +2199,7 @@ public:
       if (!planGroups.empty()) {
         // A sampler waits before any other process runs, so that it also
         // samples at a clocking event of time zero (IEEE 1800-2023 14.13).
-        auto spawns = root.getBody().front().getOps<sim::SimSpawnOp>();
-        if (!spawns.empty())
-          rootBuilder.setInsertionPoint(*spawns.begin());
+        rootBuilder.setInsertionPoint(firstProcessStart(root));
         llvm::DenseMap<int64_t, StringAttr> sampleBlocks;
         for (auto storage :
              design.getBody().front().getOps<sim::SimStorageDeclOp>())
@@ -2257,6 +2270,10 @@ public:
           for (sim::SimFuncOp duplicate : duplicates.drop_front())
             duplicate.erase();
           sampler->setAttr("code_unit_id", id);
+          // The design has no such process, so it takes no seed from the design
+          // (18.14.1).
+          schedule::set<schedule::Field::DetachedRandom>(
+              sampler, UnitAttr::get(design.getContext()));
           ::talos::schedule::remove<
               ::talos::schedule::Field::ClockedSamplePlan>(sampler);
           sim::SimCodeUnitDeclOp::create(

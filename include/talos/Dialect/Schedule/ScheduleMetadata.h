@@ -153,8 +153,6 @@ inline bool pinsOperationBoundary(Field field) {
   case Field::InheritHome:
   case Field::PrimeOnSpawn:
   case Field::DetachedControls:
-  case Field::DetachedRandom:
-  case Field::NoRandomStream:
   case Field::PrioritySignalResume:
   case Field::ProgramOwnerId:
   case Field::ConcurrentCancel:
@@ -198,6 +196,9 @@ inline bool requiresOperationScope(Field field) {
   if (pinsOperationBoundary(field))
     return true;
   switch (field) {
+  // These say how a process uses random numbers, not what its arguments are.
+  case Field::DetachedRandom:
+  case Field::NoRandomStream:
   case Field::ComputeKernels:
   case Field::StaticBodyFusion:
   case Field::StaticFusion:

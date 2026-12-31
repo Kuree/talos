@@ -63,6 +63,7 @@ module {
 }
 
 // CHECK: simulation.func private
+// CHECK-SAME: schedule.detached_random
 // CHECK-SAME: simulation.timing_check_coordinator
 // CHECK: cf.br ^{{.*}}({{.*}} : i64, i1)
 // CHECK: simulation.suspend.clock_set

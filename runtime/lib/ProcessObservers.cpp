@@ -152,6 +152,7 @@ bool evaluateNativeBoundObserver(
   ObserverPublications publications(context);
   {
     ManagedReadFrame reads(context, managedReads);
+    ActiveProcessRandomScope random(context);
     ContextCallbackUnlock unlock(context);
     TALOS_RT_TRY {
       if ((waiter->tier == TALOS_RT_TIER_BYTECODE ||

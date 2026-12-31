@@ -161,6 +161,7 @@ bool evaluateBoundObserver(talos_rt_context *context, uint64_t taskID,
   ObserverPublications publications(context);
   {
     ManagedReadFrame reads(context, managedReads);
+    ActiveProcessRandomScope random(context);
     ContextCallbackUnlock unlock(context);
     status = talos_rt_execute_design_observer(
         *context->execution, context, descriptor->bytecode_function,

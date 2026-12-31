@@ -342,18 +342,21 @@ void DesignPreparation::fillRootInitializer() {
         materializeRootOperands(unit, rootBuilder, simContext);
     if (failed(operands))
       return failure();
-    Value initializationActivation =
-        sim::SimRandomInitializationEnterOp::create(
-            rootBuilder, unit.function.getLoc(), simContext,
-            rootBuilder.getI64IntegerAttr(
-                scopes.lookupInitializationRandomScope(unit.source)));
+    // A process that the compiler made starts outside the initialization stream
+    // of its scope (18.14.1).
+    Value stream;
+    if (!schedule::has<schedule::Field::DetachedRandom>(unit.function))
+      stream = sim::SimRandomInitializationEnterOp::create(
+          rootBuilder, unit.function.getLoc(), simContext,
+          rootBuilder.getI64IntegerAttr(
+              scopes.lookupInitializationRandomScope(unit.source)));
     sim::SimSpawnOp::create(rootBuilder, unit.function.getLoc(),
                             sim::ProcessType::get(context),
                             FlatSymbolRefAttr::get(context, unit.symbol),
                             *operands, ArrayAttr{}, ArrayAttr{});
-    sim::SimRandomInitializationLeaveOp::create(
-        rootBuilder, unit.function.getLoc(), simContext,
-        initializationActivation);
+    if (stream)
+      sim::SimRandomInitializationLeaveOp::create(
+          rootBuilder, unit.function.getLoc(), simContext, stream);
     return success();
   };
   auto isRootSpawned = [](const PreparedUnit &unit) {

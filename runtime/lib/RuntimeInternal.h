@@ -5381,6 +5381,29 @@ struct talos_rt_context {
   std::vector<uint64_t> postponedCovergroups;
 };
 
+/// While it lives, random numbers come from the generator of the active
+/// process. The expression that a process waits for is part of that process,
+/// also when the change of another process, or its activation, has it evaluated
+/// (IEEE 1800-2023 18.14.1, 18.14.2).
+class ActiveProcessRandomScope {
+public:
+  explicit ActiveProcessRandomScope(talos_rt_context *context)
+      : context(context), random(std::exchange(context->activeRandom, nullptr)),
+        actorSlot(std::exchange(context->activeRandomActorSlot, UINT32_MAX)) {}
+  ~ActiveProcessRandomScope() {
+    context->activeRandom = random;
+    context->activeRandomActorSlot = actorSlot;
+  }
+  ActiveProcessRandomScope(const ActiveProcessRandomScope &) = delete;
+  ActiveProcessRandomScope &
+  operator=(const ActiveProcessRandomScope &) = delete;
+
+private:
+  talos_rt_context *context;
+  RandomStream *random;
+  uint32_t actorSlot;
+};
+
 // A process collects reads only while it evaluates an expression (4.9.2,
 // 9.4.2). Returning from the activation drops every unfinished collection,
 // including on kill, disable, $finish or a failed read. An observer invoked

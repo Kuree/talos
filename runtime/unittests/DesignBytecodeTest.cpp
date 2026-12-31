@@ -7636,7 +7636,7 @@ TEST(DesignBytecode, FailInstructionAcceptsFatalStatus) {
 uint32_t designWriteObserverCalls = 0;
 uint32_t designWriteDirectExecutions = 0;
 
-talos_rt_status designWriteObserverEvaluator(talos_rt_context *,
+talos_rt_status designWriteObserverEvaluator(talos_rt_context *context,
                                              const uint64_t *, uint32_t,
                                              uint64_t *value, uint64_t *unknown,
                                              uint32_t limbs) {
@@ -7645,7 +7645,8 @@ talos_rt_status designWriteObserverEvaluator(talos_rt_context *,
   ++designWriteObserverCalls;
   value[0] = 1;
   unknown[0] = 0;
-  return TALOS_RT_OK;
+  uint64_t random = 0;
+  return talos_rt_v1_random_next(context, &random);
 }
 
 talos_rt_status designWriteWaitRequirements(uint64_t *size,
@@ -7841,9 +7842,18 @@ TEST(DesignBytecode, DesignWritePublishesToComputedObservers) {
   context->signalValueSnapshots[0] = {1, false, false};
   context->signalValueSnapshots[64] = {1, false, false};
   designWriteObserverCalls = 0;
+  // The expression draws from the generator of the process that waits, not from
+  // that of the process that writes (IEEE 1800-2023 18.14.1).
+  RandomStream writer;
+  talos_rt_v1_random_state_seed(&writer, 1, 1);
+  const uint64_t writerState = writer.state;
+  context->activeRandom = &writer;
   ASSERT_EQ(talos_rt_v1_design_write(context, cursor, value.data(),
                                      unknown.data(), 65),
             TALOS_RT_OK);
+  EXPECT_EQ(context->activeRandom, &writer);
+  context->activeRandom = nullptr;
+  EXPECT_EQ(writer.state, writerState);
   EXPECT_EQ(designWriteObserverCalls, 1u);
   EXPECT_TRUE(context->signalValueSnapshots.empty());
   talos_rt_v1_context_destroy(context);

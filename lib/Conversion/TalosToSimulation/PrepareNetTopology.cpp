@@ -671,7 +671,19 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
       result.truncate(before);
     return width == 0;
   };
-  auto appendLeaf = [&](Operation *expression, SmallVectorImpl<NetRun> &runs) {
+  // An input port in `valueInputPorts` has a variable in place of its net. With
+  // `valuePort`, it counts as a net, and is reported there.
+  auto isNet = [&](const DescriptorInfo &descriptor, StringRef path,
+                   bool *valuePort) {
+    if (descriptor.kind == DescriptorInfo::Kind::Net)
+      return true;
+    if (!valuePort || !ports.valueInputPorts.contains(path))
+      return false;
+    *valuePort = true;
+    return true;
+  };
+  auto appendLeaf = [&](Operation *expression, SmallVectorImpl<NetRun> &runs,
+                        bool *valuePort) {
     auto path = sim::get<sim::metadata::InterconnectLeafPath>(expression);
     if (!path && isa<semantic::SVNamedValueExpressionOp,
                      semantic::SVHierarchicalValueExpressionOp>(expression))
@@ -681,7 +693,7 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
     auto descriptor = descriptors.find(path.getValue());
     if (descriptor == descriptors.end())
       return appendInterconnectLeaves(path.getValue(), runs);
-    if (descriptor->second.kind != DescriptorInfo::Kind::Net)
+    if (!isNet(descriptor->second, path.getValue(), valuePort))
       return false;
     std::optional<uint64_t> nodeId;
     if (auto id = expression->getAttrOfType<IntegerAttr>("node_id"))
@@ -691,14 +703,14 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
   // A connection between nets must map every bit. A driver can also have
   // variables and missing bits among its destinations (11.5.1, 25.5.4).
   auto flattenNetExpr = [&](Operation *expression,
-                            SmallVectorImpl<NetRun> &runs,
-                            bool driver = false) -> bool {
+                            SmallVectorImpl<NetRun> &runs, bool driver = false,
+                            bool *valuePort = nullptr) -> bool {
     if (!expression)
       return false;
     if (isa<semantic::SVNamedValueExpressionOp,
             semantic::SVHierarchicalValueExpressionOp>(expression) ||
         sim::has<sim::metadata::InterconnectLeafPath>(expression))
-      return appendLeaf(expression, runs);
+      return appendLeaf(expression, runs, valuePort);
     // Collapsing a port connection would skip evaluation of its index
     // on every change of the source (4.9.1, 23.3.3).
     if (!driver && hasObservableIndexCall(expression))
@@ -718,7 +730,7 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
       if (piece.kind == BitPiece::Kind::Missing)
         continue;
       SmallVector<NetRun> operand;
-      if (!appendLeaf(piece.operand, operand)) {
+      if (!appendLeaf(piece.operand, operand, valuePort)) {
         if (driver &&
             isa<semantic::SVNamedValueExpressionOp,
                 semantic::SVHierarchicalValueExpressionOp>(piece.operand))
@@ -1057,14 +1069,15 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
     SmallVector<NetRun> lhs, rhs;
     Operation *internalExpression =
         getSingleRegionRoot(connection.getInternal());
-    bool internalNet = false;
+    bool internalNet = false, valuePort = false;
     if (internalExpression) {
-      internalNet = flattenNetExpr(internalExpression, lhs);
+      internalNet =
+          flattenNetExpr(internalExpression, lhs, /*driver=*/false, &valuePort);
     } else if (hasImplicitInternalLeaves) {
       lhs = std::move(implicitInternalLeaves);
       internalNet = true;
     } else if (internalDescriptor != descriptors.end() &&
-               internalDescriptor->second.kind == DescriptorInfo::Kind::Net) {
+               isNet(internalDescriptor->second, internalPath, &valuePort)) {
       internalNet = appendNetRun(internalDescriptor->second, internalPath,
                                  std::nullopt, lhs);
     }
@@ -1098,7 +1111,8 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
         }
       }
     }
-    bool actualNet = flattenNetExpr(staticActual, rhs);
+    bool actualNet =
+        flattenNetExpr(staticActual, rhs, /*driver=*/false, &valuePort);
     bool hasUWireSide =
         (internalDescriptor != descriptors.end() &&
          internalDescriptor->second.kind == DescriptorInfo::Kind::Net &&
@@ -1111,6 +1125,15 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
     // even if both endpoints are nets (IEEE 1801-2018 9.8, upf.txt:14929-14951).
     bool isolated = ports.isolationConnections.contains(connection);
     const bool interconnect = connection->hasAttr("sdf_interconnect");
+    // Two nets that are connected can be one net (23.3.3.7), and then their
+    // connection has no process. In some modes it has one, since a net is a
+    // variable here or a value needs a conversion. That process takes no seed,
+    // so that the others draw the same values in all modes (18.14.1).
+    if (internalNet && actualNet && !isolated && !interconnect)
+      schedule::set<schedule::Field::DetachedRandom>(connection,
+                                                     builder.getUnitAttr());
+    if (valuePort)
+      internalNet = actualNet = false;
     if (interconnect && names && actualNet) {
       uint64_t low = 0;
       for (const NetRun &run : rhs) {

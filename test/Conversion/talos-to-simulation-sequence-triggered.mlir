@@ -93,6 +93,7 @@ module attributes {coverage.language_version = 2023 : i32} {
 
 // CHECK: simulation.code_unit.decl {{[0-9]+}} in 1 always hierarchy "top.s.$sequence_endpoint"
 
+// CHECK: simulation.func private @unit_0({{.*}}schedule.detached_random
 // CHECK-LABEL: simulation.func private @unit_1(
 // CHECK-SAME: %[[ENDPOINT:[a-z0-9]+]]: !simulation.event
 // CHECK: %[[TRIGGERED:.*]] = simulation.event.triggered %[[ENDPOINT]]

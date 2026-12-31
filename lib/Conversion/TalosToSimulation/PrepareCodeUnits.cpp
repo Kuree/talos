@@ -1457,6 +1457,15 @@ void DesignPreparation::materializeCodeUnits() {
           sim::named<sim::metadata::ClockingEventMonitorPath>(
               builder.getStringAttr(getHierarchyName(unit.source))));
     }
+    // These wait for a sequence, a clocking event or a timing check. The design
+    // has no such process, so it takes no seed from the design (IEEE 1800-2023
+    // 18.14.1). The mark says the same of an assignment to a port.
+    if (sim::has<sim::metadata::SequenceEndpointEvent>(unit.source) ||
+        clockingEventMonitor || timingCheckCoordinator ||
+        schedule::has<schedule::Field::DetachedRandom>(unit.source))
+      functionAttrs.push_back(
+          ::talos::schedule::named<::talos::schedule::Field::DetachedRandom>(
+              builder.getUnitAttr()));
     StringRef hierarchy = isa<semantic::SVPortConnectionOp>(unit.source)
                               ? getHierarchyName(unit.source->getParentOp())
                               : getHierarchyName(unit.source);

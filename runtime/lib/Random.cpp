@@ -161,10 +161,8 @@ RandomStream *findActiveStream(talos_rt_context *context) {
     token &= ~TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG;
     if (auto *process = findScheduledProcess(context, token))
       return &process->random;
-  } else {
-    for (ScheduledDesignTask &task : context->scheduledDesignTasks)
-      if (task.id == token)
-        return &task.random;
+  } else if (ScheduledDesignTask *task = findDesignTask(context, token)) {
+    return &task->random;
   }
   return &context->random;
 }
