@@ -569,6 +569,8 @@ WaiterLoadAnalysis::WaiterLoadAnalysis(sim::SimDesignOp design) {
   for (auto &[block, event] : events) {
     auto *state =
         solver.lookupState<WaveState>(solver.getProgramPointAfter(block));
+    if (state && !state->waves.unknown && state->waves.edges.empty())
+      quietWaits.insert(block);
     // A waiter can rearm before its own update is committed, even
     // repeatedly in one slot (IEEE 1800-2023 4.5, 9.4.2, 10.4.2).
     // Reject it, but keep the rate of its independently clocked writes
@@ -605,6 +607,22 @@ WaiterLoadAnalysis::WaiterLoadAnalysis(sim::SimDesignOp design) {
       }
     }
   }
+}
+
+bool WaiterLoadAnalysis::mayFollowClock(sim::SimFuncOp function) const {
+  return llvm::any_of(function.getBody(), [&](Block &block) {
+    Operation *end = block.getTerminator();
+    if (!sim::isSuspensionOp(end) ||
+        isa<sim::SimSuspendDelayOp, sim::SimSuspendForeverOp>(end))
+      return false;
+    // An initial procedure starts once (IEEE 1800-2023 9.2.1), so a wait
+    // outside of its loops ends at most once.
+    if (function.getEntryKind() == sim::EntryKind::Initial &&
+        llvm::none_of(end->getSuccessors(),
+                      [&](Block *next) { return next->isReachable(&block); }))
+      return false;
+    return !quietWaits.contains(&block);
+  });
 }
 
 std::optional<WaiterLoad>

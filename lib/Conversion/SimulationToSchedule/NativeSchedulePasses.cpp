@@ -25,6 +25,7 @@
 #include "talos/Analysis/StaticSpecializationAnalysis.h"
 #include "talos/Analysis/StorageWriteAnalysis.h"
 #include "talos/Analysis/SymbolUses.h"
+#include "talos/Analysis/WaiterLoadAnalysis.h"
 #include "talos/Conversion/Passes.h"
 #include "talos/Dialect/Coverage/CoverageDialect.h"
 #include "talos/Dialect/DPI/DPIDialect.h"
@@ -1057,6 +1058,16 @@ void collectWatchedRanges(NativeStaticFanoutPlan &fanout,
   ranges.truncate(count);
 }
 
+/// The place of an exported subroutine of the design, if there is one.
+std::optional<Location> findExportLocation(ModuleOp module) {
+  std::optional<Location> location;
+  sim::forEachDesignOp(module, [&](sim::SimFuncOp function) {
+    if (!location && dpi::has<dpi::Export>(function))
+      location = function.getLoc();
+  });
+  return location;
+}
+
 /// Constant parameter queries cannot reach design state through an export
 /// (IEEE 1800-2023 35.5.1.3, 35.5.3). Keep the ordinary context/scope and VPI
 /// instrumentation: this proves only that the export body needs no publication
@@ -1237,8 +1248,11 @@ static bool isInlineEvalOperation(Operation *op) {
 // before either generated copy executes (IEEE 1800-2023 4.6). At a cut it
 // returns the checkpoint answer and the scheduler executes the intact
 // source actor once, with its own process token and NBA order (10.4.2).
-static bool cutProcessPaths(sim::SimFuncOp actor, sim::SimFuncOp body,
-                            ArrayRef<Operation *> blockers, bool guardIdle) {
+// Returns the blocks to cut, or nothing if the activation has to stay whole.
+static DenseSet<Block *> findProcessCuts(sim::SimFuncOp actor,
+                                         sim::SimFuncOp body,
+                                         ArrayRef<Operation *> blockers,
+                                         bool guardIdle) {
   auto owners = schedule::get<schedule::Field::EvalSourceOwners>(body);
   auto owner = owners && owners.size() == 1
                    ? dyn_cast<schedule::SourceOwnerAttr>(owners[0])
@@ -1254,7 +1268,7 @@ static bool cutProcessPaths(sim::SimFuncOp actor, sim::SimFuncOp body,
       schedule::has<schedule::Field::ClockedControl>(actor) ||
       body.getFunctionType().getNumResults() ||
       body.getEntryKind() != sim::EntryKind::Function)
-    return false;
+    return {};
 
   // A nested operation may be conditional within its containing block.
   // Stop at the outer operation, before evaluating any of its regions.
@@ -1263,7 +1277,7 @@ static bool cutProcessPaths(sim::SimFuncOp actor, sim::SimFuncOp body,
   for (Operation *op : blockers) {
     Operation *outer = region.findAncestorOpInRegion(*op);
     if (!outer)
-      return false;
+      return {};
     cuts.insert(outer->getBlock());
   }
   DenseSet<Block *> reachable;
@@ -1287,8 +1301,13 @@ static bool cutProcessPaths(sim::SimFuncOp actor, sim::SimFuncOp body,
   // is no longer armed (9.2.1). Keep the wrapper's guard when these
   // paths are the only alternatives to a process checkpoint.
   if (!direct || (guardIdle && !work))
-    return false;
+    return {};
+  return cuts;
+}
 
+static void cutProcessPaths(sim::SimFuncOp body,
+                            const DenseSet<Block *> &cuts) {
+  Region &region = body.getBody();
   // Leave all SSA uses intact until the complete unreachable subgraph
   // can be erased, including loop-carried uses in successor blocks.
   IRRewriter builder(body.getContext());
@@ -1309,7 +1328,6 @@ static bool cutProcessPaths(sim::SimFuncOp actor, sim::SimFuncOp body,
   }
   (void)eraseUnreachableBlocks(builder, region, /*recurse=*/false);
   discardable::mark<schedule::ProcessCheckpoint>(body);
-  return true;
 }
 
 // Active processes can run in either order (IEEE 1800-2023 4.7). A net
@@ -1954,6 +1972,7 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
     AssertionInputs assertionInputs;
     bool hasStartupDelay = false;
     bool hasInactiveDelay = false;
+    bool hasComputedDelay = false;
     unsigned explainedObservers = 0, explainedDelays = 0;
     const auto monitors =
         analysis::MonitorWatchAnalysis::compute(metadataDesign);
@@ -2024,6 +2043,7 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
       auto role = analysis::classifyDelay(delay, aotEligibility);
       if (role.mayBeZero) {
         hasStartupDelay |= role.startup;
+        hasComputedDelay |= !role.constant;
         staticFanoutPlan.computedFrameDelay |=
             role.runtimeFrame && !role.constant;
         hasInactiveDelay |= role.unshared;
@@ -2085,7 +2105,8 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
       unsharedCauses.push_back({"wait-on-an-expression", unsharedObserver,
                                 unsharedObserver.getLoc()});
     if (callableExports && !constantDPIQueryExports)
-      unsharedCauses.push_back({"exported-dpi-subroutine", {}, std::nullopt});
+      unsharedCauses.push_back(
+          {"exported-dpi-subroutine", {}, findExportLocation(module)});
     if (coverageBlocksSharing)
       unsharedCauses.push_back({"coverage", {}, std::nullopt});
     if (!cleanSuperstep)
@@ -2238,15 +2259,6 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
                                      unsharedCauses.front().reason.str()};
         break;
       }
-    if (detailedTiming)
-      llvm::errs() << "talos eval runtime-calendar eligibility: island="
-                   << staticEvalIsland << " exact=" << staticFanoutPlan.exact
-                   << " observers=" << hasObserver
-                   << " inactive-delay=" << hasInactiveDelay
-                   << " dpi-exports=" << callableExports
-                   << " constant-query-exports=" << constantDPIQueryExports
-                   << " coverage=" << coverage
-                   << " eligible=" << runtimeCalendar << '\n';
     bool directNetsWithOverrides =
         hasLanguageOverride &&
         llvm::any_of(stateLayout->netLayouts, [&](const auto &net) {
@@ -2292,17 +2304,8 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
     // generated activation, never a route probe. Keep task/managed frames,
     // NBA prefixes, and designs with a foreign observation boundary on the
     // ordinary checkpoint path.
-    bool inlineWordImports =
-        runtimeCalendar && !vpi.allowsRead() && !callableExports &&
-        native::has<native::ClosedExecutable>(module) &&
-        !metadataDesign
-             .walk([](Operation *op) {
-               return analysis::mayRunForeignDesignCode(op,
-                                                        /*contextOnly=*/true)
-                          ? WalkResult::interrupt()
-                          : WalkResult::advance();
-             })
-             .wasInterrupted();
+    // Set once it is known whether the calendar is shared.
+    bool inlineWordImports = false;
     auto hotFor =
         [&](sim::SimFuncOp function) -> analysis::NativeHotPathReachability & {
       auto &entry = hotPaths[function];
@@ -2310,34 +2313,41 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
         entry = std::make_unique<analysis::NativeHotPathReachability>(function);
       return *entry;
     };
-    // Admit `function`, which runs an activation of `actor`: one of its eval
-    // bodies (its activation entry, or the continuation of one of its Active
-    // handoffs), or the actor itself when the generated evaluator runs its
-    // own body. Returns whether the activation needs the runtime, which then
-    // runs it at a checkpoint.
-    auto admitBody = [&](sim::SimFuncOp actor, sim::SimFuncOp function) {
+    struct ActivationNeeds {
+      bool runtime = false;
+      bool rejected = false;
+      bool observedEnd = false;
+      Operation *operation = nullptr;
+      // The function and everything that it can call.
+      SmallVector<sim::SimFuncOp> closure;
+      // The blocks to cut if only the paths through them need the runtime.
+      DenseSet<Block *> cuts;
+    };
+    // What `function` needs, which runs an activation of `actor`: one of its
+    // eval bodies (its activation entry, or the continuation of one of its
+    // Active handoffs), or the actor itself when the generated evaluator runs
+    // its own body. The answer depends on runtimeCalendar; the caches have to
+    // be cleared when that changes.
+    auto classifyActivation = [&](sim::SimFuncOp actor,
+                                  sim::SimFuncOp function) {
       bool evalBody = function != actor;
-      if (inlineWordImports && evalBody)
-        markInlineWordImports(function);
+      ActivationNeeds needs;
       // IEEE 1800-2023 9.7: only the runtime can end a process for status()
       // and await().
-      bool observedEnd =
+      needs.observedEnd =
           aotEligibility.getObservedEndActors().contains(actor.getOperation());
-      bool runtimeLocal = observedEnd;
-      bool rejected = false;
-      Operation *runtimeOperation = nullptr;
+      needs.runtime = needs.observedEnd;
       DenseMap<Operation *, SmallVector<sim::SimCallOp, 2>> callers;
       SmallVector<Operation *> blockedHelpers;
       SmallVector<sim::SimFuncOp> pending{function};
       llvm::SmallPtrSet<Operation *, 8> visited;
-      SmallVector<sim::SimFuncOp> closure;
       while (!pending.empty()) {
         sim::SimFuncOp current = pending.pop_back_val();
         if (!visited.insert(current.getOperation()).second)
           continue;
-        closure.push_back(current);
+        needs.closure.push_back(current);
         auto &cache = current == function ? runtimeBodies : runtimeHelpers;
-        rejected |=
+        needs.rejected |=
             schedule::has<schedule::Field::EvalClosureRejected>(current);
         auto [classification, inserted] = cache.try_emplace(current);
         if (inserted) {
@@ -2677,9 +2687,9 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
           });
         }
         if (!classification->second.empty()) {
-          runtimeLocal = true;
-          if (!runtimeOperation)
-            runtimeOperation = classification->second.front();
+          needs.runtime = true;
+          if (!needs.operation)
+            needs.operation = classification->second.front();
           if (current != function)
             blockedHelpers.push_back(current);
         }
@@ -2693,8 +2703,8 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
           }
         });
       }
-      runtimeLocal |= rejected;
-      if (runtimeLocal && evalBody && !rejected && !observedEnd &&
+      needs.runtime |= needs.rejected;
+      if (needs.runtime && evalBody && !needs.rejected && !needs.observedEnd &&
           !aotEligibility.getRuntimeCheckpointActors().contains(actor) &&
           !orderedOutput.contains(*aotActorSlotFor(actor)) &&
           !schedule::has<schedule::Field::EvalCheckpointOnly>(function)) {
@@ -2727,16 +2737,27 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
             (runtimeCalendar && !vpi.allowsRead() &&
              native::has<native::ClosedExecutable>(module));
         if (!cuts.empty() &&
-            !calledFunctions->contains(function.getSymNameAttr()) &&
-            cutProcessPaths(actor, function, cuts, guardIdle)) {
-          runtimeBodies.erase(function);
-          return false;
-        }
+            !calledFunctions->contains(function.getSymNameAttr()))
+          needs.cuts = findProcessCuts(actor, function, cuts, guardIdle);
       }
-      if (runtimeLocal) {
+      return needs;
+    };
+    // Admit `function`, which runs an activation of `actor`. Returns whether
+    // it needs the runtime, which then runs it at a checkpoint.
+    auto admitBody = [&](sim::SimFuncOp actor, sim::SimFuncOp function) {
+      bool evalBody = function != actor;
+      if (inlineWordImports && evalBody)
+        markInlineWordImports(function);
+      ActivationNeeds needs = classifyActivation(actor, function);
+      if (!needs.cuts.empty()) {
+        cutProcessPaths(function, needs.cuts);
+        runtimeBodies.erase(function);
+        return false;
+      }
+      if (needs.runtime) {
         // With no periodic clock, a coordinator that can only dispatch
         // checkpoints sends every activation straight back to the runtime.
-        checkDirectWork |= rejected || periodicClocks.empty();
+        checkDirectWork |= needs.rejected || periodicClocks.empty();
         if (evalBody)
           ::talos::schedule::set<::talos::schedule::Field::EvalCheckpointOnly>(
               function, UnitAttr::get(module.getContext()));
@@ -2746,11 +2767,11 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
           // List every runtime-requiring operation, not only the first: one
           // is enough to demote the body, so each one is a blocker.
           SmallVector<Operation *> blockers;
-          for (sim::SimFuncOp reached : closure) {
+          for (sim::SimFuncOp reached : needs.closure) {
             auto &cache = reached == function ? runtimeBodies : runtimeHelpers;
             llvm::append_range(blockers, cache.find(reached)->second);
           }
-          if (observedEnd)
+          if (needs.observedEnd)
             native::reportFallback(module,
                                    {"checkpoint", "process-end-observed",
                                     actor.getSymName(), actor.getLoc(),
@@ -2772,21 +2793,117 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
                        << *aotActorSlotFor(actor)
                        << " function=" << actor.getSymName()
                        << " body=" << function.getSymName() << " reason="
-                       << (observedEnd ? "process-end-observed"
-                                       : "runtime-state-access");
-          if (runtimeOperation)
-            llvm::errs() << " operation=" << runtimeOperation->getName()
-                         << " source=" << runtimeOperation->getLoc();
+                       << (needs.observedEnd ? "process-end-observed"
+                                             : "runtime-state-access");
+          if (needs.operation)
+            llvm::errs() << " operation=" << needs.operation->getName()
+                         << " source=" << needs.operation->getLoc();
           llvm::errs() << '\n';
         }
       }
-      return runtimeLocal;
+      return needs.runtime;
     };
     auto lookupBody = [&](FlatSymbolRefAttr body) {
       return body ? planningSymbols.lookupSymbolIn<sim::SimFuncOp>(
                         metadataDesign, body)
                   : sim::SimFuncOp{};
     };
+    // A generated region kernel without an eval body is its own direct
+    // activation (materializeDirectFragments).
+    auto runsOwnBody = [&](sim::SimFuncOp actor) {
+      return ::talos::schedule::has<schedule::metadata::nativeRegionBody>(
+                 actor) &&
+             ::talos::schedule::has<
+                 schedule::metadata::evalReconstructsContinuationArgs>(actor);
+    };
+    // Whether an admitted process has to run in the runtime as a whole. A body
+    // of which only some paths do hands over just those, and a process without
+    // a generated body is not part of the loop.
+    auto runsInRuntime = [&](sim::SimFuncOp actor) {
+      if (aotEligibility.getRuntimeCheckpointActors().contains(actor))
+        return true;
+      SmallVector<sim::SimFuncOp> functions;
+      if (auto body = schedule::get<schedule::Field::EvalBody>(actor))
+        functions.push_back(lookupBody(body));
+      if (auto handoffs =
+              schedule::get<schedule::Field::EvalHandoffBodies>(actor))
+        for (Attribute handoff : handoffs)
+          functions.push_back(lookupBody(cast<FlatSymbolRefAttr>(handoff)));
+      if (functions.empty() && runsOwnBody(actor))
+        functions.push_back(actor);
+      return llvm::any_of(functions, [&](sim::SimFuncOp function) {
+        if (!function ||
+            schedule::has<schedule::Field::EvalCheckpointOnly>(function))
+          return true;
+        ActivationNeeds needs = classifyActivation(actor, function);
+        return needs.runtime && needs.cuts.empty();
+      });
+    };
+    // With a computed delay or an event-triggered watch the loop is exclusive
+    // so far. It ends whenever a process needs the runtime, which costs far
+    // more than sharing if it happens at the edges of a clock. So share it if
+    // an admitted process runs in the runtime, unless its waits provably do
+    // not follow a clock. A deadline still ends in a time slot of its own
+    // (IEEE 1800-2023 4.5, 9.4.1).
+    if (!runtimeCalendar && !periodicClocks.empty() && cleanSuperstep &&
+        staticFanoutPlan.exact &&
+        (hasComputedDelay || (canShare && staticEvalIsland))) {
+      DenseSet<uint32_t> clockSlots;
+      for (auto clock : periodicClocks)
+        clockSlots.insert(clock.getActorSlot());
+      std::optional<analysis::WaiterLoadAnalysis> loads;
+      for (auto actor : metadataDesign.getOps<sim::SimFuncOp>()) {
+        std::optional<uint32_t> slot = aotActorSlotFor(actor);
+        if (slot && clockSlots.contains(*slot))
+          continue;
+        // The runtime also takes over an edge at which such a deadline falls.
+        staticFanoutPlan.runtimeAtEdges |=
+            actor
+                .walk([&](sim::SimSuspendDelayOp delay) {
+                  bool once = actor.getEntryKind() == sim::EntryKind::Initial &&
+                              analysis::classifyInitialBootstrapWait(delay) ==
+                                  analysis::InitialBootstrap::Once;
+                  return once ? WalkResult::advance() : WalkResult::interrupt();
+                })
+                .wasInterrupted();
+        if (!slot || !runsInRuntime(actor))
+          continue;
+        if (!loads)
+          loads.emplace(metadataDesign);
+        if (!loads->mayFollowClock(actor))
+          continue;
+        if (canShare) {
+          staticEvalIsland = runtimeCalendar = true;
+          staticFanoutPlan.runtimeAtEdges = false;
+          runtimeBodies.clear();
+          runtimeHelpers.clear();
+          hotPaths.clear();
+        } else {
+          staticFanoutPlan.runtimeAtEdges = true;
+        }
+        break;
+      }
+    }
+    if (detailedTiming)
+      llvm::errs() << "talos eval runtime-calendar eligibility: island="
+                   << staticEvalIsland << " exact=" << staticFanoutPlan.exact
+                   << " observers=" << hasObserver
+                   << " inactive-delay=" << hasInactiveDelay
+                   << " dpi-exports=" << callableExports
+                   << " constant-query-exports=" << constantDPIQueryExports
+                   << " coverage=" << coverage
+                   << " eligible=" << runtimeCalendar << '\n';
+    inlineWordImports =
+        runtimeCalendar && !vpi.allowsRead() && !callableExports &&
+        native::has<native::ClosedExecutable>(module) &&
+        !metadataDesign
+             .walk([](Operation *op) {
+               return analysis::mayRunForeignDesignCode(op,
+                                                        /*contextOnly=*/true)
+                          ? WalkResult::interrupt()
+                          : WalkResult::advance();
+             })
+             .wasInterrupted();
     auto admitActor = [&](sim::SimFuncOp actor) -> LogicalResult {
       if (!aotActorSlotFor(actor))
         return success();
@@ -2805,16 +2922,11 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
           if (sim::SimFuncOp function =
                   lookupBody(cast<FlatSymbolRefAttr>(handoff)))
             (void)admitBody(actor, function);
-      // A generated region kernel without an eval body is its own direct
-      // activation (materializeDirectFragments). One whose activation needs
-      // the runtime, such as a drive of a net that a runtime waiter observes
-      // (runtimeStore), runs every continuation at an exact runtime
-      // checkpoint, as an eval body that needs it does.
-      if (body || handoffs ||
-          !::talos::schedule::has<schedule::metadata::nativeRegionBody>(
-              actor) ||
-          !::talos::schedule::has<
-              schedule::metadata::evalReconstructsContinuationArgs>(actor))
+      // A region kernel whose activation needs the runtime, such as a drive of
+      // a net that a runtime waiter observes (runtimeStore), runs every
+      // continuation at an exact runtime checkpoint, as an eval body that needs
+      // it does.
+      if (body || handoffs || !runsOwnBody(actor))
         return success();
       if (!admitBody(actor, actor)) {
         directCandidates.push_back(actor);

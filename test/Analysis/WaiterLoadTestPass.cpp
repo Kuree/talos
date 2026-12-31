@@ -18,6 +18,13 @@ class WaiterLoadTestPass
                          OperationPass<talos::sim::SimDesignOp>> {
 public:
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(WaiterLoadTestPass)
+  WaiterLoadTestPass() = default;
+  WaiterLoadTestPass(const WaiterLoadTestPass &other) : PassWrapper(other) {}
+
+  Option<bool> follows{
+      *this, "follows",
+      llvm::cl::desc("print whether each process can follow a clock instead"),
+      llvm::cl::init(false)};
 
   StringRef getArgument() const final { return "test-talos-waiter-load"; }
   StringRef getDescription() const final {
@@ -27,6 +34,13 @@ public:
   void runOnOperation() final {
     talos::analysis::WaiterLoadAnalysis loads(getOperation());
     for (auto function : getOperation().getOps<talos::sim::SimFuncOp>()) {
+      if (follows) {
+        llvm::errs() << "@" << function.getSymName()
+                     << (loads.mayFollowClock(function) ? ": may follow a clock"
+                                                        : ": follows no clock")
+                     << "\n";
+        continue;
+      }
       if (function.getEntryKind() != talos::sim::EntryKind::Always)
         continue;
       llvm::errs() << "@" << function.getSymName() << ": ";

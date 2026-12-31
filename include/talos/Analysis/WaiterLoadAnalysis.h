@@ -7,6 +7,7 @@
 #include "talos/Dialect/Simulation/SimulationOps.h"
 
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
 
 #include <cstdint>
@@ -49,6 +50,11 @@ public:
   /// cannot be bounded between activations.
   std::optional<WaiterLoad> compute(sim::SimFuncOp function) const;
 
+  /// Whether a clock edge can lead to an activation of `function`. False only
+  /// if every wait that it can reach again is for a delay or for signals that
+  /// no clock changes, directly or through other processes.
+  bool mayFollowClock(sim::SimFuncOp function) const;
+
 private:
   using Edge = std::pair<uint64_t, unsigned>;
   // One publication for each watched net and driver on each source edge.
@@ -62,6 +68,8 @@ private:
     llvm::SmallVector<VariablePublication, 2> variables;
   };
   llvm::DenseMap<mlir::Block *, Wait> clockWaits;
+  // Blocks that wait for signals that no clock changes.
+  llvm::DenseSet<mlir::Block *> quietWaits;
   llvm::DenseMap<uint64_t, uint64_t> cycles;
 };
 

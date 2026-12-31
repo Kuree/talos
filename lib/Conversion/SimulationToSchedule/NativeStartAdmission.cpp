@@ -352,7 +352,7 @@ LogicalResult NativePipelineAnalysis::admitStartedOwners() {
   bool keepNativeBody =
       !periodicClocks.empty() &&
       !schedule::has<schedule::Field::EvalRuntimeCalendar>(module) &&
-      (staticFanoutPlan.computedFrameDelay ||
+      (staticFanoutPlan.computedFrameDelay || staticFanoutPlan.runtimeAtEdges ||
        !staticFanoutPlan.runtimeWatches.empty());
   // A generated body that was cut at a process checkpoint hands that path to
   // its source process, on any edge. Native code of the process stages its

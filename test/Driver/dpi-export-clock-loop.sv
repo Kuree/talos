@@ -8,7 +8,7 @@
 // 4.4.2.4). A read link keeps the export callable even if it elides VPI
 // reflection because no application is linked (35.5.3).
 // OFF-NOT: C code can call an exported subroutine
-// READ: C code can call an exported subroutine
+// READ: dpi-export-clock-loop.sv:[[#@LINE+12]]:{{[0-9]+}}: remark: the fast clock loop stops while other processes wait: C code can call an exported subroutine
 // CHECK-DAG: count=160 seen=10
 // CHECK-DAG: periodic_slot_drains={{[1-9][0-9]*}}
 module top;

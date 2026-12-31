@@ -81,6 +81,10 @@ struct NativeStaticFanoutPlan {
   // A computed delay on a runtime frame can put deadlines between edges
   // or resume in Inactive (IEEE 1800-2023 4.4.2.3, 9.4.1).
   bool computedFrameDelay = false;
+  // The clock loop is exclusive, but the runtime has to run whole edges again
+  // and again: a process that follows a clock needs it, or a deadline recurs
+  // and can fall on an edge.
+  bool runtimeAtEdges = false;
   // Members of runtimeTransitionStates whose only runtime observers are
   // static fanout entries left without a generated owner.
   llvm::DenseSet<uint32_t> runtimeRoutedTransitionStates;
