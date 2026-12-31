@@ -5170,11 +5170,15 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
   }
   case TALOS_RT_INTRINSIC_V1_MONITOR_READ: {
     uint64_t source = UINT64_MAX, width = 0;
-    if (site.inputCount == 1) {
+    const bool ring = signature.flags == TALOS_RT_MONITOR_READ_CLOCKED ||
+                      signature.flags == TALOS_RT_MONITOR_READ_PAST;
+    if (ring || site.inputCount == 1) {
       auto id = scalar(0);
-      if (!id)
+      auto age = ring ? scalar(1) : std::optional<uint64_t>(0);
+      if (!id || !age)
         return TALOS_RT_INVALID_BYTECODE;
       source = *id;
+      width = *age;
     } else if (site.inputCount == 2) {
       auto bits = scalar(1);
       if (!bits)

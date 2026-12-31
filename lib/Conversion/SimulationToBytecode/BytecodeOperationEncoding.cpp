@@ -1318,6 +1318,9 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
       if (source.getType().isSignlessInteger(64) ||
           isa<sim::ProcessType>(source.getType())) {
         inputs = {reg(plan, source)};
+        if (op.getKind() == sim::MonitorReadKind::Clocked ||
+            op.getKind() == sim::MonitorReadKind::Past)
+          inputs.push_back(emitU64Constant(plan, op.getAge()));
       } else {
         auto reference = dyn_cast<sim::RefType>(source.getType());
         std::optional<uint32_t> width = simulationWidth(

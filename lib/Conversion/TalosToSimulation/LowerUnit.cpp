@@ -3903,13 +3903,20 @@ UnitLowering::lowerMonitorComparison(ArrayRef<Operation *> arguments) {
 
 LogicalResult UnitLowering::bindMonitorReads(ArrayRef<Operation *> arguments,
                                              Location location) {
-  // The parameters of this process. talos-sim-report-monitor-reads adds what
-  // only the called functions read, and static variables.
+  // The parameters of this process that the list reads. The variable and the
+  // clock that $past names are read by their sampler, and the list takes at
+  // most the initial value of the variable (IEEE 1800-2023 16.9.3).
+  // talos-sim-report-monitor-reads adds what only the called functions read,
+  // and static variables.
+  auto reads = [](Operation *user) {
+    return !isa<sim::SimSampledDefaultOp>(user) && !isOpTriviallyDead(user);
+  };
   SmallVector<Value> watched;
   llvm::copy_if(function.getArguments(), std::back_inserter(watched),
-                [](Value value) {
+                [&](Value value) {
                   return isa<sim::RefType, sim::ArgumentRefType, sim::NetType,
-                             sim::EventType>(value.getType());
+                             sim::EventType>(value.getType()) &&
+                         llvm::any_of(value.getUsers(), reads);
                 });
   monitorWait.observers.push_back(bindReads(".$monitor", watched));
   // A virtual interface selects one instance at a time (25.9). The evaluation

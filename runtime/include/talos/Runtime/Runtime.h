@@ -5005,15 +5005,21 @@ uint32_t talos_rt_v1_monitor_same(uint64_t *values, uint64_t offset,
 // What an evaluation of its arguments tells the monitor beyond the variables
 // and nets that its wait names: the signal that a virtual interface selects, a
 // net whose strength it shows (21.2.1.4), a signal whose sampled value it reads
-// (16.5.1), that a value may differ in each time step, or a process whose
-// random state it reads (18.13.4).
+// (16.5.1), that a value may differ in each time step, a process whose random
+// state it reads (18.13.4), the sample of a ring that it reads, counted from
+// the last one (14.13) or from the last one before this time step (16.9.3), or
+// a variable whose value of the previous time step it reads.
 #define TALOS_RT_MONITOR_READ_SIGNAL UINT32_C(0)
 #define TALOS_RT_MONITOR_READ_STRENGTH UINT32_C(1)
 #define TALOS_RT_MONITOR_READ_SAMPLED UINT32_C(2)
 #define TALOS_RT_MONITOR_READ_TIME UINT32_C(3)
 #define TALOS_RT_MONITOR_READ_RANDOM UINT32_C(4)
+#define TALOS_RT_MONITOR_READ_CLOCKED UINT32_C(5)
+#define TALOS_RT_MONITOR_READ_PAST UINT32_C(6)
+#define TALOS_RT_MONITOR_READ_DELAYED UINT32_C(7)
 // Has no effect in a process that is no monitor. An invalid selection has the
-// handle UINT64_MAX and names nothing.
+// handle UINT64_MAX and names nothing. For a ring `width` is the
+// age of the sample.
 void talos_rt_v1_monitor_read(talos_rt_context *context, uint32_t kind,
                               uint64_t handle, uint64_t width);
 // Dynamic named-block activations are inherited by spawned logical

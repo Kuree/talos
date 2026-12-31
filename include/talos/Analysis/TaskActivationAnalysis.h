@@ -66,9 +66,8 @@ public:
     /// that is not known, itself or through a subroutine it calls.
     Writes = 1 << 7,
     /// May give another result in a later time step although nothing that it
-    /// reads has changed: it uses the time, a past value (IEEE
-    /// 1800-2023 16.9.3) or the status of a process (9.7), itself or through a
-    /// subroutine it calls, for more than a display.
+    /// reads has changed: it uses the time, itself or through a subroutine it
+    /// calls, for more than a display.
     FollowsTime = 1 << 8,
   };
   static constexpr uint16_t allFacts = UINT16_MAX;

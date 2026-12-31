@@ -20,8 +20,9 @@
 // (talos_rt_v1_monitor_read): the signal that a virtual interface selects, the
 // nets whose strength is shown, which can change alone (21.2.1.4), sampled
 // values, which follow a variable a step later (16.5.1), values that may differ
-// in each time step, such as `x + $time`, and the random states of processes,
-// which each time step compares (18.13.4).
+// in each time step, such as `x + $time`, the random states of processes, which
+// each time step compares (18.13.4), and the samples of clocking events, whose
+// samplers tell of a new value (14.13, 16.9.3).
 //
 //===----------------------------------------------------------------------===//
 
@@ -225,6 +226,9 @@ bool randomStatesDiffer(talos_rt_context *context,
 void refreshWords(talos_rt_context *context, const StatePlanes &planes,
                   MonitorWaiter &waiter) {
   size_t next = waiter.firstEntry;
+  if (!waiter.delayedWords.empty())
+    refreshWordList(context, planes, waiter.delayedWords, waiter.compared,
+                    next);
   if (!waiter.words.empty())
     refreshWordList(context, planes, waiter.words,
                     waiter.compared && !waiter.subscribed, next);
@@ -259,7 +263,7 @@ void updateSlotWatches(talos_rt_context *context) {
         (latch && latch->monitorChange > MonitorChange::None))
       slot.pending |= kMonitorPendingDue;
     if (!planes.value) {
-      if (!waiter.strengthWords.empty() ||
+      if (!waiter.strengthWords.empty() || !waiter.delayedWords.empty() ||
           (!waiter.subscribed && !waiter.words.empty()))
         slot.pending |= kMonitorPendingRead;
       continue;
@@ -279,6 +283,7 @@ void updateSlotWatches(talos_rt_context *context) {
                planes.unknown ? word.mask : 0, word.unknown & word.mask});
       }
     };
+    compare(waiter.delayedWords, planes);
     if (!waiter.subscribed)
       compare(waiter.words, planes);
     if (!waiter.strengthWords.empty())
@@ -406,6 +411,7 @@ talos_rt_status collectStrength(talos_rt_context *context,
 void collectWords(talos_rt_context *context, MonitorWaiter &waiter) {
   waiter.words.clear();
   waiter.sampledWords.clear();
+  waiter.delayedWords.clear();
   waiter.strengthWords.clear();
   waiter.strengthBits.clear();
   waiter.randomStates.clear();
@@ -437,7 +443,9 @@ void collectWords(talos_rt_context *context, MonitorWaiter &waiter) {
       } else if (read.handle == 0) {
         waiter.hasSampledObject = true;
       }
-    } else if (read.kind == TALOS_RT_MONITOR_READ_STRENGTH)
+    } else if (read.kind == TALOS_RT_MONITOR_READ_DELAYED)
+      collectInto(waiter.delayedWords, read.handle, read.width);
+    else if (read.kind == TALOS_RT_MONITOR_READ_STRENGTH)
       if (talos_rt_status status = collectStrength(context, waiter, read);
           status != TALOS_RT_OK)
         context->schedulerStatus = status;
@@ -447,6 +455,7 @@ void collectWords(talos_rt_context *context, MonitorWaiter &waiter) {
   }
   mergeWords(waiter.words);
   mergeWords(waiter.sampledWords);
+  mergeWords(waiter.delayedWords);
   mergeWords(waiter.strengthWords);
   waiter.comparesWords = known;
   // A single $fmonitor site can run repeatedly. Count the other active
@@ -467,13 +476,39 @@ void collectWords(talos_rt_context *context, MonitorWaiter &waiter) {
                   });
 }
 
+// Whether the last tick changed the sample of `age` in `history`. A place
+// without a sample holds the default value.
+bool samplesDiffer(const SampledHistoryState &history, uint64_t age) {
+  // The ring no longer has the sample that the tick replaced.
+  if (age + 1 >= history.depth)
+    return true;
+  const size_t current =
+      (history.next + 2 * history.depth - 1 - age) % history.depth;
+  const size_t before = (current + history.depth - 1) % history.depth;
+  auto differ = [&](const std::vector<uint8_t> &plane) {
+    const size_t bytes = plane.size() / history.depth;
+    return !plane.empty() &&
+           std::memcmp(plane.data() + current * bytes,
+                       plane.data() + before * bytes, bytes) != 0;
+  };
+  return differ(history.value) || differ(history.unknown);
+}
+
 // Whether a sampled value may already differ from its Preponed snapshot on
 // initial registration, $monitoron, or a changed read set (16.5.1).
 bool initialSampledFollows(talos_rt_context *context, const StatePlanes &planes,
                            const MonitorWaiter &waiter) {
   bool follow = false, hasDynamicSite = false;
   for (const MonitorRead &read : waiter.reads) {
-    if (read.kind != TALOS_RT_MONITOR_READ_SAMPLED)
+    if (read.kind == TALOS_RT_MONITOR_READ_PAST) {
+      auto found = context->clockedSampleHistories.find(read.handle);
+      follow |= found != context->clockedSampleHistories.end() &&
+                found->second.updateTime == context->schedulerTime &&
+                samplesDiffer(found->second, read.width);
+      continue;
+    }
+    if (read.kind != TALOS_RT_MONITOR_READ_SAMPLED &&
+        read.kind != TALOS_RT_MONITOR_READ_DELAYED)
       continue;
     if (read.width == 0) {
       if (read.handle != 0) {
@@ -790,21 +825,41 @@ void talos_rt_refresh_slot_watches_unlocked(talos_rt_context *context) {
     updateSlotWatches(context);
 }
 
-void talos_rt_notify_clocked_sample_monitors_unlocked(talos_rt_context *context,
-                                                      uint64_t siteID) {
-  for (MonitorWaiter &waiter : context->monitorWaiters)
-    if (waiter.waiting &&
-        std::any_of(waiter.reads.begin(), waiter.reads.end(),
-                    [&](const MonitorRead &read) {
-                      return read.kind == TALOS_RT_MONITOR_READ_SAMPLED &&
-                             read.width == 0 && read.handle == siteID;
-                    })) {
-      // A change makes both this step and the next time step due without losing
-      // an evaluation already owed for this step (16.5.1, 21.2.3).
-      waiter.dueNow = true;
-      waiter.dueAfter = context->schedulerTime;
-      context->slotWatches.pending |= kMonitorPendingDue;
+void talos_rt_notify_clocked_sample_monitors_unlocked(
+    talos_rt_context *context, uint64_t siteID,
+    const SampledHistoryState &history) {
+  for (MonitorWaiter &waiter : context->monitorWaiters) {
+    if (!waiter.waiting)
+      continue;
+    bool now = false, next = false;
+    for (const MonitorRead &read : waiter.reads) {
+      if (read.handle != siteID)
+        continue;
+      if (read.kind == TALOS_RT_MONITOR_READ_SAMPLED && read.width == 0) {
+        // A change of a sampled variable makes both this step and the next time
+        // step due (16.5.1, 21.2.3). Its sampler first fills the ring.
+        const bool changed = history.count > history.depth;
+        now |= changed;
+        next |= changed;
+      } else if (read.kind == TALOS_RT_MONITOR_READ_CLOCKED ||
+                 read.kind == TALOS_RT_MONITOR_READ_PAST) {
+        // The last sample of a clocking event shows at once (14.13), a past
+        // one in the next time step (16.9.3).
+        const bool differs = samplesDiffer(history, read.width);
+        now |= differs && read.kind == TALOS_RT_MONITOR_READ_CLOCKED;
+        next |= differs && read.kind == TALOS_RT_MONITOR_READ_PAST;
+      }
     }
+    if (next) {
+      // An evaluation that is already owed for this step still runs in it.
+      now |= waiter.dueAfter != UINT64_MAX &&
+             waiter.dueAfter != context->schedulerTime;
+      waiter.dueAfter = context->schedulerTime;
+    }
+    waiter.dueNow |= now;
+    if (now || next)
+      context->slotWatches.pending |= kMonitorPendingDue;
+  }
 }
 
 bool anyWatchDiffers(talos_rt_context *context, const StatePlanes &planes) {
@@ -814,6 +869,7 @@ bool anyWatchDiffers(talos_rt_context *context, const StatePlanes &planes) {
         [&](const MonitorWaiter &waiter) {
           return !suspended(context, waiter) &&
                  (wordsDiffer(context, planes, waiter.words) ||
+                  wordsDiffer(context, planes, waiter.delayedWords) ||
                   (!waiter.strengthWords.empty() &&
                    wordsDiffer(context, strengthPlanes(context, waiter),
                                waiter.strengthWords)));
@@ -887,8 +943,8 @@ bool talos_rt_evaluate_postponed_observers_unlocked(talos_rt_context *context,
       const MonitorChange change =
           latch ? latch->monitorChange : MonitorChange::None;
       bool changed = waiter.dueNow || change == MonitorChange::Object;
-      bool sampledChanged = waiter.dueNow || (change == MonitorChange::Object &&
-                                              waiter.hasSampledObject);
+      bool sampledChanged =
+          change == MonitorChange::Object && waiter.hasSampledObject;
       if (!sampledChanged && !waiter.sampledWords.empty() &&
           (!waiter.subscribed || change > MonitorChange::None) &&
           wordsDiffer(context, planes, waiter.sampledWords)) {
@@ -910,6 +966,16 @@ bool talos_rt_evaluate_postponed_observers_unlocked(talos_rt_context *context,
           refreshWords(context, planes, waiter);
       }
       changed |= !changed && randomStatesDiffer(context, waiter);
+      // A delayed value changes in the next time step only (16.9.3). An
+      // evaluation already owed for this step still runs now.
+      if (wordsDiffer(context, planes, waiter.delayedWords)) {
+        size_t next = waiter.firstEntry;
+        refreshWordList(context, planes, waiter.delayedWords, waiter.compared,
+                        next);
+        changed |= waiter.dueAfter != UINT64_MAX &&
+                   waiter.dueAfter != context->schedulerTime;
+        waiter.dueAfter = context->schedulerTime;
+      }
       // A change of a sampled source makes both this step and the next time
       // step due (16.5.1, 21.2.3). Because `changed` is true, an evaluation
       // already owed for this step still runs now.

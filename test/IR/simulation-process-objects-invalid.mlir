@@ -59,6 +59,14 @@ module {
 // -----
 
 module {
+  %ring = arith.constant 3 : i32
+  // expected-error @below {{'simulation.monitor.read' op a sample ring has a 64-bit ID}}
+  simulation.monitor.read past %ring : i32
+}
+
+// -----
+
+module {
   simulation.design @observer_control {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 observer hierarchy "top.observer"
@@ -130,4 +138,20 @@ module {
       simulation.return
     }
   }
+}
+
+// -----
+
+module {
+  %ring = arith.constant 3 : i64
+  // expected-error @below {{'simulation.monitor.read' op only a variable is read one time step later}}
+  simulation.monitor.read delayed %ring : i64
+}
+
+// -----
+
+module {
+  %process = arith.constant 3 : i64
+  // expected-error @below {{'simulation.monitor.read' op only a sample of a ring has an age}}
+  simulation.monitor.read sampled %process : i64 age 1
 }

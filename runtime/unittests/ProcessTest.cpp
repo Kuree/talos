@@ -2310,6 +2310,183 @@ TEST(RuntimeInternals, ConsecutiveSampledChangesKeepBothCurrentAndNextStepDue) {
   talos_rt_v1_context_destroy(context);
 }
 
+TEST(RuntimeInternals, AMonitorFollowsTheSamplesOfAClockingEvent) {
+  // IEEE 1800-2023 14.13, 16.9.3, 21.2.3: a new sample of a clocking event
+  // shows at once in a monitor that reads the last sample, and one time step
+  // later in a monitor that reads a past value. A time step without a tick, or
+  // a tick that samples the same value again, evaluates neither.
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.state_bit_count = 64;
+  context->execution = &execution;
+  alignas(8) uint64_t value = 0, unknown = 0;
+  context->stateValue.bind(reinterpret_cast<uint8_t *>(&value), 1);
+  context->stateUnknown.bind(reinterpret_cast<uint8_t *>(&unknown), 1);
+  talos_rt_computed_wait_record_v1 wait{};
+  wait.total_size = sizeof(wait);
+  auto tick = [&](uint8_t sample) {
+    ASSERT_EQ(talos_rt_v1_clocked_sample_update(context, 77, 8, 1, 0, 1,
+                                                &sample, &sample),
+              TALOS_RT_OK);
+  };
+  for (bool past : {false, true}) {
+    SCOPED_TRACE(past);
+    ASSERT_EQ(talos_rt_v1_file_monitor_register_logical(context, 21, 1, 0),
+              TALOS_RT_OK);
+    auto evaluate = [&] {
+      context->activeLogicalProcessToken = 21;
+      talos_rt_v1_monitor_read(context,
+                               past ? TALOS_RT_MONITOR_READ_PAST
+                                    : TALOS_RT_MONITOR_READ_CLOCKED,
+                               77, 0);
+      context->activeLogicalProcessToken = 0;
+      ASSERT_EQ(talos_rt_begin_monitor_wait_unlocked(context, wait, 21, {}),
+                MonitorWaitKind::Watched);
+    };
+    auto isDue = [&] {
+      bool triggered = false;
+      if (talos_rt_monitor_due_unlocked(context))
+        EXPECT_TRUE(
+            talos_rt_evaluate_postponed_observers_unlocked(context, triggered));
+      return triggered;
+    };
+    evaluate();
+    ++context->schedulerTime;
+    EXPECT_FALSE(isDue());
+    tick(past ? 9 : 5);
+    EXPECT_EQ(isDue(), !past);
+    if (!past)
+      evaluate();
+    ++context->schedulerTime;
+    EXPECT_EQ(isDue(), past);
+    if (past)
+      evaluate();
+    ++context->schedulerTime;
+    EXPECT_FALSE(isDue());
+    tick(past ? 9 : 5);
+    EXPECT_FALSE(isDue());
+    ++context->schedulerTime;
+    EXPECT_FALSE(isDue());
+    context->monitorWaiters.clear();
+  }
+  context->execution = nullptr;
+  talos_rt_v1_context_destroy(context);
+}
+
+TEST(RuntimeInternals, AMonitorReadsOneAgeOfASampleRing) {
+  // IEEE 1800-2023 16.9.3, 21.2.3: a monitor that reads the sample before the
+  // last one evaluates only after a tick that changes that sample.
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.state_bit_count = 64;
+  context->execution = &execution;
+  alignas(8) uint64_t value = 0, unknown = 0;
+  context->stateValue.bind(reinterpret_cast<uint8_t *>(&value), 1);
+  context->stateUnknown.bind(reinterpret_cast<uint8_t *>(&unknown), 1);
+  talos_rt_computed_wait_record_v1 wait{};
+  wait.total_size = sizeof(wait);
+  ASSERT_EQ(talos_rt_v1_file_monitor_register_logical(context, 21, 1, 0),
+            TALOS_RT_OK);
+  auto evaluate = [&] {
+    context->activeLogicalProcessToken = 21;
+    talos_rt_v1_monitor_read(context, TALOS_RT_MONITOR_READ_PAST, 77, 1);
+    context->activeLogicalProcessToken = 0;
+    ASSERT_EQ(talos_rt_begin_monitor_wait_unlocked(context, wait, 21, {}),
+              MonitorWaitKind::Watched);
+  };
+  auto isDue = [&] {
+    bool triggered = false;
+    if (talos_rt_monitor_due_unlocked(context))
+      EXPECT_TRUE(
+          talos_rt_evaluate_postponed_observers_unlocked(context, triggered));
+    return triggered;
+  };
+  evaluate();
+  // The sample of each tick, and whether the monitor evaluates in the next
+  // step.
+  const std::pair<uint8_t, bool> ticks[] = {
+      {5, false}, {5, true}, {7, false}, {7, true}, {7, false}};
+  for (const auto &tick : ticks) {
+    SCOPED_TRACE(&tick - ticks);
+    ++context->schedulerTime;
+    ASSERT_EQ(talos_rt_v1_clocked_sample_update(context, 77, 8, 2, 0, 1,
+                                                &tick.first, &tick.first),
+              TALOS_RT_OK);
+    EXPECT_FALSE(isDue());
+    ++context->schedulerTime;
+    EXPECT_EQ(isDue(), tick.second);
+    if (tick.second)
+      evaluate();
+  }
+  context->monitorWaiters.clear();
+  context->execution = nullptr;
+  talos_rt_v1_context_destroy(context);
+}
+
+TEST(RuntimeInternals, AMonitorReadsAVariableOneStepLater) {
+  // IEEE 1800-2023 16.9.3, 21.2.3: a monitor that reads the value of a variable
+  // in the previous time step evaluates in the step after a change and not in
+  // that of the change, also if the variable changed before the monitor began.
+  talos_rt_sampled_range_v1 sampledRange{0, 0, 8};
+  struct {
+    talos_rt_execution_descriptor_v1 execution{};
+    talos_rt_execution_extension_v1 extension{};
+  } storage;
+  storage.extension.version = TALOS_RT_EXECUTION_EXTENSION_VERSION;
+  storage.extension.size = sizeof(talos_rt_execution_extension_v1);
+  storage.extension.sampled_ranges = &sampledRange;
+  storage.extension.sampled_range_count = 1;
+  storage.execution.version = TALOS_RT_VERSION;
+  storage.execution.flags = TALOS_RT_EXECUTION_PREPONED_SNAPSHOT;
+  storage.execution.reserved = offsetof(decltype(storage), extension);
+  storage.execution.state_bit_count = 64;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&storage.execution, &context),
+            TALOS_RT_OK);
+  alignas(8) uint64_t value = 0, unknown = 0;
+  context->stateValue.bind(reinterpret_cast<uint8_t *>(&value), 1);
+  context->stateUnknown.bind(reinterpret_cast<uint8_t *>(&unknown), 1);
+  talos_rt_computed_wait_record_v1 wait{};
+  wait.total_size = sizeof(wait);
+  ASSERT_EQ(talos_rt_v1_file_monitor_register_logical(context, 21, 1, 0),
+            TALOS_RT_OK);
+  auto evaluate = [&] {
+    context->activeLogicalProcessToken = 21;
+    talos_rt_v1_monitor_read(context, TALOS_RT_MONITOR_READ_DELAYED, 0, 8);
+    context->activeLogicalProcessToken = 0;
+    ASSERT_EQ(talos_rt_begin_monitor_wait_unlocked(context, wait, 21, {}),
+              MonitorWaitKind::Watched);
+  };
+  auto isDue = [&] {
+    bool triggered = false;
+    if (talos_rt_monitor_due_unlocked(context))
+      EXPECT_TRUE(
+          talos_rt_evaluate_postponed_observers_unlocked(context, triggered));
+    return triggered;
+  };
+  ASSERT_EQ(talos_rt_capture_preponed_unlocked(context), TALOS_RT_OK);
+  value = 4;
+  evaluate();
+  // For each time step the new value, and whether the monitor evaluates. The
+  // last value differs only outside the variable.
+  const std::pair<uint64_t, bool> steps[] = {
+      {4, true}, {5, false}, {5, true},  {5, false},       {6, false},
+      {7, true}, {7, true},  {7, false}, {7 | 256, false}, {7 | 256, false}};
+  for (const auto &step : steps) {
+    SCOPED_TRACE(&step - steps);
+    ++context->schedulerTime;
+    ASSERT_EQ(talos_rt_capture_preponed_unlocked(context), TALOS_RT_OK);
+    value = step.first;
+    EXPECT_EQ(isDue(), step.second);
+    if (step.second)
+      evaluate();
+  }
+  context->monitorWaiters.clear();
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(Scheduler, ScheduledFramesStayRootedBeforeTheirFirstActivation) {
   // A task's caller writes the task's arguments into its frame when it
   // spawns it. Collection points can come before the task's first activation

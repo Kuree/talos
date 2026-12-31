@@ -5735,11 +5735,21 @@ def SimMonitorReadOp : SimOp<"monitor.read", [
       variable one time step later (16.5.1).
     - `time`: a value that may differ in each time step.
     - `random`: a process whose random state is read (18.13.4).
+    - `clocked`: the ID of a sample ring, and the age of its sample that is
+      read, where 0 is the last one (14.13).
+    - `past`: the same for the samples of earlier time steps (16.9.3). A new
+      sample shows one time step later.
+    - `delayed`: a variable whose value of the previous time step is read, such
+      as a register of a history. A change shows one time step later, and only
+      then.
 
     In a process that is no monitor it has no effect.
   }];
-  let arguments = (ins SimMonitorReadKind:$kind, Optional<AnyType>:$source);
-  let assemblyFormat = "$kind ($source^ `:` type($source))? attr-dict";
+  let arguments = (ins SimMonitorReadKind:$kind, Optional<AnyType>:$source,
+                       DefaultValuedAttr<I64Attr, "0">:$age);
+  let assemblyFormat = [{
+    $kind ($source^ `:` type($source))? (`age` $age^)? attr-dict
+  }];
   let hasVerifier = 1;
 }
 

@@ -10,6 +10,7 @@
 
 struct talos_rt_context;
 struct MonitorWaiter;
+struct SampledHistoryState;
 
 enum class MonitorWaitKind {
   // The waiter is no monitor.
@@ -39,8 +40,9 @@ bool talos_rt_monitor_due_unlocked(talos_rt_context *context);
 void talos_rt_update_slot_watches_unlocked(talos_rt_context *context);
 // The image that holds the state may have changed.
 void talos_rt_refresh_slot_watches_unlocked(talos_rt_context *context);
-// A Preponed dynamic sampler updated `siteID` in this time step.
-void talos_rt_notify_clocked_sample_monitors_unlocked(talos_rt_context *context,
-                                                      uint64_t siteID);
+// The sampler of the ring `siteID` took a sample in this time step.
+void talos_rt_notify_clocked_sample_monitors_unlocked(
+    talos_rt_context *context, uint64_t siteID,
+    const SampledHistoryState &history);
 
 #endif // TALOS_RUNTIME_LIB_MONITORWAITS_H

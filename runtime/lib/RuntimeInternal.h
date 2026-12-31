@@ -228,8 +228,8 @@ struct MonitorWaiter {
   bool subscribed = false;
   // `words` has every signal that the arguments read.
   bool comparesWords = false;
-  // slotWatchEntries has the comparisons of `words`, unless it subscribes, and
-  // of `strengthWords`, from `firstEntry` on.
+  // slotWatchEntries has the comparisons of `delayedWords`, of `words`, unless
+  // it subscribes, and of `strengthWords`, from `firstEntry` on.
   bool compared = false;
   // A value may differ in each time step.
   bool readsTime = false;
@@ -237,7 +237,7 @@ struct MonitorWaiter {
   bool comparesStrengths = false;
   // A change made it run (talos_rt_v1_monitor_changed).
   bool changed = false;
-  // A dynamic sampled source changed in this step, so this step is due.
+  // The sampler of a ring that it reads makes this step due.
   bool dueNow = false;
   // A sampled read accesses a container or class object, so a managed object
   // change also makes the next time step due.
@@ -246,8 +246,8 @@ struct MonitorWaiter {
   // The time step that last evaluated the arguments.
   uint64_t evaluatedAt = UINT64_MAX;
   // The time step after which a follow-up evaluation is due: the state of an
-  // event ends with the step (15.5.3), and sampled values follow in the next
-  // time step (16.5.1).
+  // event ends with the step (15.5.3), and sampled and past values follow in
+  // the next time step (16.5.1, 16.9.3).
   uint64_t dueAfter = UINT64_MAX;
   // Packed arguments of the last evaluation, in display-list order. Each
   // plane occupies whole words, whatever its declared width (21.2.3).
@@ -255,6 +255,9 @@ struct MonitorWaiter {
   std::vector<MonitorWord> words;
   // The live state words of $sampled reads (16.5.1).
   std::vector<MonitorWord> sampledWords;
+  // The variables whose value of the previous time step is read. A change shows
+  // in the next time step and not in its own (16.9.3).
+  std::vector<MonitorWord> delayedWords;
   // The bits of the nets whose strength is shown, their strengths at the last
   // evaluation, and the words that decide these.
   std::vector<uint64_t> strengthBits;

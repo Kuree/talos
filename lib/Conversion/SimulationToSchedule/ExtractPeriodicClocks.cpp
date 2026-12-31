@@ -20,6 +20,7 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/IR/IRMapping.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
@@ -869,9 +870,27 @@ void TalosSimExtractPeriodicClocksPass::extractClocks(sim::SimDesignOp design,
 
     // Index all clocked sample reads by site ID across the design.
     DenseMap<uint64_t, SmallVector<sim::SimClockedSampleReadOp, 2>> readsByID;
+    // The reports of the monitors that read each history (21.2.3).
+    DenseMap<uint64_t, SmallVector<sim::SimMonitorReadOp, 1>> reportsByID;
+    bool unknownReport = false;
+    auto hasContext = [](Operation *op) {
+      auto fn = op->getParentOfType<sim::SimFuncOp>();
+      return fn && fn.getNumArguments() != 0 &&
+             isa<sim::ContextType>(fn.getArgument(0).getType());
+    };
     for (sim::SimFuncOp fn : design.getBody().front().getOps<sim::SimFuncOp>())
-      fn.walk([&](sim::SimClockedSampleReadOp read) {
-        readsByID[read.getId()].push_back(read);
+      fn.walk([&](Operation *op) {
+        if (auto read = dyn_cast<sim::SimClockedSampleReadOp>(op))
+          readsByID[read.getId()].push_back(read);
+        else if (auto report = dyn_cast<sim::SimMonitorReadOp>(op);
+                 report && report.getKind() == sim::MonitorReadKind::Past &&
+                 report.getSource().getType().isInteger(64)) {
+          APInt id;
+          if (matchPattern(report.getSource(), m_ConstantInt(&id)))
+            reportsByID[id.getZExtValue()].push_back(report);
+          else
+            unknownReport = true;
+        }
       });
 
     auto getShiftRegType = [](Type t) -> Type {
@@ -1185,7 +1204,7 @@ void TalosSimExtractPeriodicClocksPass::extractClocks(sim::SimDesignOp design,
                            schedule::NativeSchedulerMode::Generic
               ? 8
               : 16;
-      bool allEligible = true;
+      bool allEligible = !unknownReport;
       DenseMap<uint64_t, std::pair<uint64_t, Type>> updateMeta;
       for (sim::SimClockedSampleUpdateOp u : updates) {
         uint64_t depth = u.getDepth();
@@ -1200,11 +1219,16 @@ void TalosSimExtractPeriodicClocksPass::extractClocks(sim::SimDesignOp design,
           allEligible = false;
           break;
         }
+        if (!llvm::all_of(reportsByID.lookup(u.getId()),
+                          [&](sim::SimMonitorReadOp report) {
+                            return report.getAge() < depth &&
+                                   hasContext(report);
+                          })) {
+          allEligible = false;
+          break;
+        }
         for (sim::SimClockedSampleReadOp r : readsByID.lookup(u.getId())) {
-          auto readerFn = r->getParentOfType<sim::SimFuncOp>();
-          if (!r.getStrictlyPrior() || r.getAge() >= depth || !readerFn ||
-              readerFn.getNumArguments() == 0 ||
-              !isa<sim::ContextType>(readerFn.getArgument(0).getType())) {
+          if (!r.getStrictlyPrior() || r.getAge() >= depth || !hasContext(r)) {
             allEligible = false;
             break;
           }
@@ -1431,24 +1455,33 @@ void TalosSimExtractPeriodicClocksPass::extractClocks(sim::SimDesignOp design,
 
       DenseMap<std::pair<Operation *, uint64_t>, Value> readerRegRefs;
       DenseSet<Operation *> modifiedReaders;
+      auto getRegRef = [&](Operation *user, uint64_t regID,
+                           Type regType) -> Value {
+        auto readerFn = user->getParentOfType<sim::SimFuncOp>();
+        auto [it, inserted] =
+            readerRegRefs.try_emplace({readerFn.getOperation(), regID});
+        if (it->second)
+          return it->second;
+        Value bound = bindStorageToFunc(readerFn, regID, regType, user);
+        if (inserted && isa<BlockArgument>(bound))
+          it->second = bound;
+        return bound;
+      };
       for (const auto &[siteID, regs] : shiftRegsByID) {
         Type regType = updateMeta.at(siteID).second;
+        // A register changes at the tick, and the past value that a monitor
+        // reads in the next time step (16.9.3, 21.2.3).
+        for (sim::SimMonitorReadOp report : reportsByID.lookup(siteID)) {
+          Value regRef = getRegRef(report, regs[report.getAge()], regType);
+          OpBuilder b(report);
+          sim::SimMonitorReadOp::create(b, report.getLoc(),
+                                        sim::MonitorReadKind::Delayed, regRef);
+          modifiedReaders.insert(report->getParentOfType<sim::SimFuncOp>());
+          report.erase();
+        }
         for (sim::SimClockedSampleReadOp r : readsByID.lookup(siteID)) {
           auto readerFn = r->getParentOfType<sim::SimFuncOp>();
-          uint64_t regID = regs[r.getAge()];
-          Value regRef;
-          auto [it, inserted] =
-              readerRegRefs.try_emplace({readerFn.getOperation(), regID});
-          if (inserted) {
-            Value bound = bindStorageToFunc(readerFn, regID, regType, r);
-            if (isa<BlockArgument>(bound))
-              it->second = bound;
-            regRef = bound;
-          } else if (it->second) {
-            regRef = it->second;
-          } else {
-            regRef = bindStorageToFunc(readerFn, regID, regType, r);
-          }
+          Value regRef = getRegRef(r, regs[r.getAge()], regType);
           OpBuilder b(r);
           Value loaded;
           if (isSameEdgePreNBAReader(readerFn))

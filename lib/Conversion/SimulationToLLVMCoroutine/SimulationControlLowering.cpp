@@ -956,7 +956,7 @@ public:
                   ConversionPatternRewriter &rewriter) const override {
     Location location = operation.getLoc();
     ValueRange source = adaptor.getSource();
-    std::optional<uint64_t> width = 0;
+    std::optional<uint64_t> width = operation.getAge();
     if (Value reported = operation.getSource()) {
       if (reported.getType().isSignlessInteger(64) ||
           isa<sim::ProcessType>(reported.getType())) {

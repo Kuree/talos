@@ -430,6 +430,7 @@ public:
     for (auto &[operation, reads] : functions) {
       auto function = cast<sim::SimFuncOp>(operation);
       const HandleDataflowResult handle = handles.analyze(function);
+      const llvm::SetVector<int64_t> &dynamicSites = reads.sampledDynamicSites;
       auto foundSelected = selectedForFunction.find(operation);
       const DenseSet<Signal> *selected =
           foundSelected != selectedForFunction.end() ? &foundSelected->second
@@ -482,6 +483,18 @@ public:
           }
         } else if (auto random = dyn_cast<sim::SimProcessRandomStateOp>(read)) {
           report(sim::MonitorReadKind::Random, random.getProcess());
+        } else if (auto clocked = dyn_cast<sim::SimClockedSampleReadOp>(read)) {
+          // The reports before `compares` name the rings of dynamic samplers.
+          if (dynamicSites.contains(clocked.getId()))
+            return;
+          OpBuilder builder(read);
+          Value ring = arith::ConstantIntOp::create(builder, read->getLoc(),
+                                                    clocked.getId(), 64);
+          sim::SimMonitorReadOp::create(builder, read->getLoc(),
+                                        clocked.getStrictlyPrior()
+                                            ? sim::MonitorReadKind::Past
+                                            : sim::MonitorReadKind::Clocked,
+                                        ring, clocked.getAge());
         } else if (isa<sim::SimRefLoadOp, sim::SimRefCopyOp, sim::SimNetReadOp,
                        sim::SimNetCountDriversOp, sim::SimArgumentRefFromRefOp>(
                        read)) {

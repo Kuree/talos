@@ -3,8 +3,9 @@
 // IEEE 1800-2023 16.5.1, 21.2.3: $sampled of a dynamic container expression
 // reports its sampler site ID unconditionally in the monitor so the sampler's
 // notifications wake both this step and the next time step without re-running
-// the evaluator or marking the monitor time-dependent, while $past still
-// follows each time step.
+// the evaluator or marking the monitor time-dependent. A past value and the
+// value of a clocking input report the sample ring of their clocking event, in
+// the function that reads it (14.13, 16.9.3).
 
 !ctx = !simulation.context
 !q = !simulation.queue<i32, 0>
@@ -22,6 +23,7 @@ module {
     simulation.code_unit.decl 4 in 0 observer hierarchy "eval_q"
     simulation.code_unit.decl 5 in 0 always hierarchy "sampler"
     simulation.code_unit.decl 6 in 0 function hierarchy "get_sampled"
+    simulation.code_unit.decl 7 in 0 function hierarchy "clocking_input"
 
     simulation.func private @reads(%ctx: !ctx {simulation.capture_kind = 0 : i32}) -> i1
         <{entry_kind = 14 : i32, code_unit_id = 3 : i64}>
@@ -72,6 +74,16 @@ module {
       simulation.return %v : i32
     }
 
+    // CHECK-LABEL: simulation.func private @clocking_input
+    // CHECK: %[[INPUT:.*]] = arith.constant 303 : i64
+    // CHECK-NEXT: simulation.monitor.read clocked %[[INPUT]] : i64
+    // CHECK-NEXT: simulation.assert.clocked_sample_read {{.*}} id 303
+    simulation.func private @clocking_input(%ctx: !ctx {simulation.capture_kind = 0 : i32}) -> i32
+        <{entry_kind = 8 : i32, code_unit_id = 7 : i64}> {
+      %v = simulation.assert.clocked_sample_read %ctx id 303 depth 1 age 0 : (!ctx) -> i32
+      simulation.return %v : i32
+    }
+
     // CHECK-LABEL: simulation.func private @sampled_mon
     // CHECK-NOT: simulation.monitor.read time
     // CHECK-NOT: simulation.observer.reads_begin
@@ -95,16 +107,21 @@ module {
     }
 
     // CHECK-LABEL: simulation.func private @past_mon
-    // CHECK: simulation.monitor.read time
-    // CHECK-NEXT: simulation.monitor.changed
+    // CHECK-NOT: simulation.monitor.read
+    // CHECK: %[[RING:.*]] = arith.constant 202 : i64
+    // CHECK-NEXT: simulation.monitor.read past %[[RING]] : i64 age 1
+    // CHECK-NEXT: simulation.assert.clocked_sample_read {{.*}} id 202
+    // CHECK-NEXT: simulation.call @clocking_input
+    // CHECK-NOT: simulation.monitor.read
+    // CHECK: simulation.monitor.changed
     simulation.func private @past_mon(%ctx: !ctx {simulation.capture_kind = 0 : i32})
         <{entry_kind = 13 : i32, code_unit_id = 2 : i64}>
         attributes {simulation.persistent_monitor} {
       cf.br ^wait
     ^wait:
-      %v = simulation.assert.clocked_sample_read %ctx id 202 depth 1 age 0 strictly_prior : (!ctx) -> i32
-      %zero = arith.constant 0 : i32
-      %eq = arith.cmpi eq, %v, %zero : i32
+      %v = simulation.assert.clocked_sample_read %ctx id 202 depth 2 age 1 strictly_prior : (!ctx) -> i32
+      %w = simulation.call @clocking_input(%ctx) : (!ctx) -> i32
+      %eq = arith.cmpi eq, %v, %w : i32
       %changed = simulation.monitor.changed
       %same = arith.andi %changed, %eq : i1
       %one = simulation.observer.bind @reads values() captures 0 : !run

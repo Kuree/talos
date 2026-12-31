@@ -249,41 +249,9 @@ bool onlyDisplayed(Value value) {
   return true;
 }
 
-/// Clocked-sample site IDs produced by a Preponed dynamic sampler (IEEE
-/// 1800-2023 16.5.1): its entry block seeds the ring of depth 1, and a
-/// Postponed observer wait updates the same site whenever its source changes.
-DenseSet<int64_t> collectSampledDynamicSites(Region &body) {
-  DenseSet<int64_t> sites;
-  for (sim::SimFuncOp function : body.getOps<sim::SimFuncOp>()) {
-    if (function.getBody().empty())
-      continue;
-    DenseSet<int64_t> initialized;
-    for (Operation &operation : function.getBody().front())
-      if (auto update = dyn_cast<sim::SimClockedSampleUpdateOp>(operation);
-          update && update.getDepth() == 1)
-        initialized.insert(update.getId());
-    if (initialized.empty())
-      continue;
-    function.walk([&](sim::SimSuspendObserveOp wait) {
-      if (!wait.getConditions().empty() || wait.getPrimaries().size() != 1)
-        return;
-      auto region = wait.getResumeRegion();
-      if (!region || *region != sim::EventRegion::Postponed)
-        return;
-      for (Operation &operation : *wait.getContinuation())
-        if (auto update = dyn_cast<sim::SimClockedSampleUpdateOp>(operation);
-            update && update.getDepth() == 1 &&
-            initialized.contains(update.getId()))
-          sites.insert(update.getId());
-    });
-  }
-  return sites;
-}
-
 /// Whether a result of `operation` may differ from one time step to the next
 /// while no state that it names changes. Calls pass on what their callees do.
-bool mayFollowTime(Operation *operation,
-                   const DenseSet<int64_t> &sampledDynamicSites) {
+bool mayFollowTime(Operation *operation) {
   if (operation->getNumResults() == 0 || isa<CallOpInterface>(operation))
     return false;
   // These name the activation or what it watches, or attempt an action.
@@ -296,19 +264,15 @@ bool mayFollowTime(Operation *operation,
           sim::SimSpawnOp>(operation))
     return false;
   // The event is a dependency: a monitor looks again in the time step after a
-  // trigger, when the state has ended (15.5.3). It follows sampled values,
-  // strengths, random states, and process status changes on its own
-  // (simulation.monitor.read, managed process_state watches; IEEE 1800-2023
-  // 9.7, 18.13.4, 21.2.3).
+  // trigger, when the state has ended (15.5.3). It follows sampled values, the
+  // samples of clocking events, strengths, random states, and process status
+  // changes on its own (simulation.monitor.read, managed process_state watches;
+  // IEEE 1800-2023 9.7, 14.13, 16.9.3, 18.13.4, 21.2.3).
   if (isa<sim::SimEventTriggeredOp, sim::SimSampledReadOp,
-          sim::SimProcessStatusOp, sim::SimProcessRandomStateOp,
-          sim::SimStringOutputFormatOp, sim::SimObserverBindOp,
-          sim::SimMonitorCurrentOp, sim::SimMonitorEnabledOp,
-          sim::SimMonitorChangedOp>(operation))
-    return false;
-  if (auto read = dyn_cast<sim::SimClockedSampleReadOp>(operation);
-      read && read.getStrictlyPrior() && read.getDepth() == 1 &&
-      read.getAge() == 0 && sampledDynamicSites.contains(read.getId()))
+          sim::SimClockedSampleReadOp, sim::SimProcessStatusOp,
+          sim::SimProcessRandomStateOp, sim::SimStringOutputFormatOp,
+          sim::SimObserverBindOp, sim::SimMonitorCurrentOp,
+          sim::SimMonitorEnabledOp, sim::SimMonitorChangedOp>(operation))
     return false;
   auto effects = dyn_cast<MemoryEffectOpInterface>(operation);
   if (!effects)
@@ -324,8 +288,7 @@ bool mayFollowTime(Operation *operation,
 
 /// The facts `operation` gives the subroutine that contains it.
 uint16_t localFacts(Operation *operation,
-                    llvm::function_ref<bool(sim::SimDPICallOp)> dpiMayReenter,
-                    const DenseSet<int64_t> &sampledDynamicSites) {
+                    llvm::function_ref<bool(sim::SimDPICallOp)> dpiMayReenter) {
   uint16_t facts = 0;
   if (isa<sim::SimTaskCallOp>(operation))
     facts |= Fact::EnablesTask;
@@ -376,7 +339,7 @@ uint16_t localFacts(Operation *operation,
     facts |= Fact::ControlsProcesses;
   if (mayWriteState(operation))
     facts |= Fact::Writes;
-  if (mayFollowTime(operation, sampledDynamicSites))
+  if (mayFollowTime(operation))
     facts |= Fact::FollowsTime;
   return facts;
 }
@@ -412,8 +375,6 @@ TaskActivationAnalysis::TaskActivationAnalysis(
   Subroutines subroutines;
   subroutines.symbolTable = symbolTable;
   auto &summaries = subroutines.summaries;
-  const DenseSet<int64_t> sampledDynamicSites =
-      collectSampledDynamicSites(body);
   DenseMap<Operation *, SmallVector<Operation *>> enables;
   SmallVector<Operation *> functions;
   for (auto function : body.getOps<sim::SimFuncOp>()) {
@@ -422,8 +383,7 @@ TaskActivationAnalysis::TaskActivationAnalysis(
     Summary &summary = summaries[function];
     functions.push_back(function);
     function.getBody().walk([&](Operation *operation) {
-      summary.local |=
-          localFacts(operation, dpiMayReenter, sampledDynamicSites);
+      summary.local |= localFacts(operation, dpiMayReenter);
       if (auto call = dyn_cast<sim::SimTaskCallOp>(operation)) {
         // An enable the design cannot resolve suspends like a time control.
         if (Operation *task = resolve(call.getCallee(), /*task=*/true))

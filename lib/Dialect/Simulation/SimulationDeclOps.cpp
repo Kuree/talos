@@ -4256,13 +4256,24 @@ bool SimManagedWatchOp::coversVariable(ValueRange watched, size_t index) {
 
 LogicalResult SimMonitorReadOp::verify() {
   Value source = getSource();
+  const bool ring = getKind() == MonitorReadKind::Clocked ||
+                    getKind() == MonitorReadKind::Past;
   if ((getKind() == MonitorReadKind::Time) != !source)
     return emitOpError("reads either a signal or the time");
+  if (ring ? static_cast<int64_t>(getAge()) < 0 : getAge() != 0)
+    return emitOpError("only a sample of a ring has an age");
   if (getKind() == MonitorReadKind::Random) {
     if (!isa<ProcessType>(source.getType()))
       return emitOpError("only a process has a random state");
     return success();
   }
+  if (ring) {
+    if (!source.getType().isSignlessInteger(64))
+      return emitOpError("a sample ring has a 64-bit ID");
+    return success();
+  }
+  if (getKind() == MonitorReadKind::Delayed && !isa<RefType>(source.getType()))
+    return emitOpError("only a variable is read one time step later");
   if (source &&
       !(isa<RefType, NetType>(source.getType()) ||
         (getKind() == MonitorReadKind::Sampled &&

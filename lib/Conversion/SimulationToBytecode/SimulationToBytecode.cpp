@@ -115,8 +115,9 @@ collectSampledAccesses(sim::SimDesignOp design) {
         // range. A conditional or interface access can report the whole
         // signal even when the expression samples one bit (16.5.1, 21.2.3).
         source = report.getSource();
-        if (report.getKind() != sim::MonitorReadKind::Sampled || !source ||
-            source.getType().isSignlessInteger(64))
+        if ((report.getKind() != sim::MonitorReadKind::Sampled &&
+             report.getKind() != sim::MonitorReadKind::Delayed) ||
+            !source || source.getType().isSignlessInteger(64))
           return;
         auto ref = dyn_cast<sim::RefType>(source.getType());
         resultType =
