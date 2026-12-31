@@ -627,6 +627,10 @@ def TalosSimulationDialect : Dialect {
     "::mlir::SymbolRefAttr":$initialize_type_option_owner,
     "::mlir::UnitAttr":$is_task,
     "::mlir::UnitAttr":$lowered,
+    // On a store that makes what a reference to an element names: the empty
+    // container of a variable that has none yet, or the missing entry of an
+    // associative array (7.8.7).
+    "::mlir::UnitAttr":$makes_referenced_element,
     "::mlir::IntegerAttr":$nba_event_code_unit_id,
     "::mlir::UnitAttr":$nba_event_action,
     // A process that samples a clocking input at the edge that its skew names.

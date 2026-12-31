@@ -4869,42 +4869,74 @@ UnitLowering::captureSelectOperands(Operation *op,
   return success();
 }
 
-FailureOr<Value> UnitLowering::lowerStrengthNet(Operation *op, Value value) {
-  if (sim::getPackedWidth(value.getType()) != 1u || sampleAssertionValues ||
-      clockedHistoryRead || sampleAssertionDefaults)
+FailureOr<Value> UnitLowering::lowerScalarNet(Operation *op, Value value) {
+  if (value &&
+      (sim::getPackedWidth(value.getType()) != 1u || sampleAssertionValues ||
+       clockedHistoryRead || sampleAssertionDefaults))
     return Value{};
   SmallVector<Operation *> chain;
   Operation *base = getSelectChain(op, chain);
-  if (chain.empty())
+  if (value && chain.empty())
     return Value{};
   // The read of the value has recorded what a process is sensitive to.
-  llvm::SaveAndRestore recorded(sensitivityExcluded, true);
-  FailureOr<Value> whole = lowerExpression(base);
+  // $countdrivers reads no value, only the net.
+  llvm::SaveAndRestore recorded(sensitivityExcluded,
+                                sensitivityExcluded || value);
+  FailureOr<Value> whole = lowerExpression(base, /*lvalue=*/!value);
   if (failed(whole))
     return failure();
-  auto read = (*whole).getDefiningOp<sim::SimNetReadOp>();
-  if (!read)
-    return Value{};
+  Value view = *whole;
+  if (value) {
+    auto read = view.getDefiningOp<sim::SimNetReadOp>();
+    if (!read)
+      return Value{};
+    view = read.getNet();
+  } else {
+    if (!isa<sim::NetType>(view.getType()))
+      return Value{};
+    recordSensitivity(view);
+  }
   Location location = getSemanticLocation(op);
-  Value view = read.getNet();
+  Value valid;
   for (Operation *select : llvm::reverse(chain)) {
+    bool fixed = llvm::all_of(ArrayRef(getChildren(select)).drop_front(),
+                              getConstantSpelling);
     FailureOr<Value> selected =
-        llvm::all_of(ArrayRef(getChildren(select)).drop_front(),
-                     getConstantSpelling)
-            ? lowerNetView(view, select, location, /*taggedMembers=*/true)
-            : lowerVariableNetView(view, select, location);
+        fixed ? lowerNetView(view, select, location, /*taggedMembers=*/true)
+              : lowerVariableNetView(view, select, valid, location);
     if (failed(selected))
       return failure();
-    if (!*selected)
+    if (!*selected) {
+      // A constant element or part outside of the net (7.4.5, 11.5.1).
+      if (fixed &&
+          (isa<semantic::SVElementSelectExpressionOp>(select) ||
+           (isa<semantic::SVRangeSelectExpressionOp>(select) &&
+            sim::getPackedWidth(
+                cast<sim::NetType>(view.getType()).getElementType())))) {
+        FailureOr<Type> type = getNormalizedSemanticType(op);
+        if (failed(type))
+          return failure();
+        return sim::SimNetNullOp::create(
+                   builder, location,
+                   sim::NetType::get(function.getContext(), *type))
+            .getResult();
+      }
       return emitError(location)
-                 << "the strength of this select of a net is not supported",
+                 << "this select of a net is not supported here",
              failure();
+    }
     view = *selected;
   }
-  return view;
+  if (!valid)
+    return view;
+  // An unknown index, or one out of range, selects no element (7.4.5, 11.5.1).
+  Value missing = sim::SimNetNullOp::create(builder, location, view.getType());
+  return arith::SelectOp::create(builder, location, valid, view, missing)
+      .getResult();
 }
 
 FailureOr<Value> UnitLowering::lowerVariableNetView(Value net, Operation *op,
+                                                    Value &valid,
                                                     Location location) {
   // A part-select of a scalar net selects one element too.
   Type source = cast<sim::NetType>(net.getType()).getElementType();
@@ -4943,29 +4975,37 @@ FailureOr<Value> UnitLowering::lowerVariableNetView(Value net, Operation *op,
   }
   if (count == 0)
     return Value{};
-  // The position of the element in the net. An unknown index or one out of
-  // range ends at some element: the value is x then, which the formatter
-  // prints.
+  // Test the whole index: its low 64 bits alone can name an element.
   FailureOr<Value> index = lowerExpression(indexNode);
-  if (succeeded(index))
-    index = toArrayIndex(*index, isSignedNode(indexNode), location);
-  if (succeeded(index))
-    index = convert(*index, builder.getI64Type(), true, location);
   if (failed(index))
     return failure();
-  auto constant = [&](int64_t value) -> Value {
-    return arith::ConstantOp::create(builder, location, builder.getI64Type(),
-                                     builder.getI64IntegerAttr(value));
+  FailureOr<Value> wide =
+      toArrayIndex(*index, isSignedNode(indexNode), location);
+  if (failed(wide))
+    return failure();
+  auto [bits, known] = splitKnownBits(*wide, location);
+  auto type = cast<IntegerType>(bits.getType());
+  auto wideConstant = [&](int64_t number) -> Value {
+    return arith::ConstantIntOp::create(builder, location, type, number);
   };
   // Element zero is the leftmost of an unpacked array and the rightmost of a
   // packed one.
-  int64_t zero = array ? left : right;
+  Value zero = wideConstant(array ? left : right);
   bool upwards = array ? left <= right : left >= right;
-  Value position = upwards
-                       ? Value(arith::SubIOp::create(builder, location, *index,
-                                                     constant(zero)))
-                       : Value(arith::SubIOp::create(builder, location,
-                                                     constant(zero), *index));
+  Value ordinal = upwards
+                      ? arith::SubIOp::create(builder, location, bits, zero)
+                      : arith::SubIOp::create(builder, location, zero, bits);
+  Value inside =
+      arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ult,
+                            ordinal, wideConstant(static_cast<int64_t>(count)));
+  inside = arith::AndIOp::create(builder, location, known, inside);
+  valid =
+      valid ? arith::AndIOp::create(builder, location, valid, inside) : inside;
+  Value position =
+      arith::TruncIOp::create(builder, location, builder.getI64Type(), ordinal);
+  auto constant = [&](int64_t number) -> Value {
+    return arith::ConstantIntOp::create(builder, location, number, 64);
+  };
   // Halve the net until one element is left. The halves may overlap.
   Value view = net;
   while (count > 1) {

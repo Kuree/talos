@@ -253,13 +253,14 @@ module {
       %argument = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       simulation.ref.store %b to %argument : i8, !simulation.ref<i8>
       %v = simulation.context.storage %ctx[1] : !simulation.ref<i8>
-      // expected-error @below {{is not permitted in a read-only postponed code unit}}
+      // expected-note @below {{it happens here}}
       simulation.ref.store %b to %v : i8, !simulation.ref<i8>
       simulation.return
     }
     simulation.func @strobe(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
         <{code_unit_id = 2 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
       %one = arith.constant 1 : i8
+      // expected-error @below {{this changes 'top.v', which is not allowed in the Postponed region}}
       simulation.call @f(%ctx, %one) : (!simulation.context, i8) -> ()
       simulation.return
     }
@@ -556,7 +557,7 @@ module {
     simulation.func private @mutate(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %v: !simulation.argument_ref<i32> {simulation.capture_kind = 1 : i32})
         <{code_unit_id = 2 : i64, entry_kind = 8 : i32}> {
       %c9 = arith.constant 9 : i32
-      // expected-error @below {{'simulation.argument_ref.store' op is not permitted in a read-only postponed code unit}}
+      // expected-note @below {{it happens here}}
       simulation.argument_ref.store %c9 to %v : i32, !simulation.argument_ref<i32>
       simulation.return
     }
@@ -570,6 +571,7 @@ module {
     }
     simulation.func @strobe(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
         <{code_unit_id = 4 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
+      // expected-error @below {{this changes 'top.f.k', which is not allowed in the Postponed region}}
       simulation.call @bad(%ctx) : (!simulation.context) -> ()
       simulation.return
     }
@@ -643,6 +645,97 @@ module {
       %slot = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.class_handle<@Base>>
       %obj = simulation.ref.load %slot : !simulation.ref<!simulation.class_handle<@Base>> -> !simulation.class_handle<@Base>
       %v = simulation.class.virtual_call %obj[@Base_get] slot 0 signature_id 11() : (!simulation.class_handle<@Base>) -> i32
+      simulation.return
+    }
+  }
+}
+
+// -----
+
+// A reference to an entry of an associative array makes the entry (7.8.7). For
+// a $strobe the function makes it in a private copy of the variable, directly
+// in the array (4.4.2.9). An initial process makes it in the variable.
+
+!ctx = !simulation.context
+!assoc = !simulation.assoc_array<i32, i32, true, false>
+module {
+  simulation.design @made_entry {
+    simulation.scope.decl 0
+    simulation.storage.decl 0 in 0 : !assoc design hierarchy "top.map"
+    simulation.code_unit.decl 1 in 0 function hierarchy "top.get"
+    simulation.code_unit.decl 2 in 0 initial hierarchy "top.strobe"
+    simulation.code_unit.decl 3 in 0 initial hierarchy "top.initial"
+    // CHECK-LABEL: simulation.design @made_entry
+    // CHECK-LABEL: simulation.func private @get(
+    // CHECK: simulation.argument_ref.store
+    // CHECK-NOT: makes_referenced_element
+    // CHECK-LABEL: simulation.func private @get.__private(
+    // CHECK-SAME: %[[MAP:[^ :]+]]: !simulation.ref<!simulation.assoc_array
+    // CHECK: %[[ARRAY:.+]] = simulation.ref.load %[[MAP]]
+    // CHECK-NOT: simulation.argument_ref.store
+    // CHECK: simulation.assoc.write %[[ARRAY]]
+    // CHECK-NOT: simulation.argument_ref.store
+    simulation.func private @get(%ctx: !ctx {simulation.capture_kind = 0 : i32}, %key: i32 {simulation.capture_kind = 1 : i32}) -> i32
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
+      %zero = arith.constant 0 : i32
+      %map = simulation.context.storage %ctx[0] : !simulation.ref<!assoc>
+      %array = simulation.ref.load %map : !simulation.ref<!assoc> -> !assoc
+      %owner = simulation.argument_ref.from_ref %map : !simulation.ref<!assoc> -> !simulation.argument_ref<!assoc>
+      %path = simulation.reference_path.assoc %ctx, %array[%key] watching %owner : (!ctx, !assoc, i32, !simulation.argument_ref<!assoc>) -> !simulation.reference_path<i32>
+      %entry = simulation.argument_ref.from_path %path : !simulation.reference_path<i32> -> !simulation.argument_ref<i32>
+      simulation.argument_ref.store %zero to %entry {simulation.makes_referenced_element} : i32, !simulation.argument_ref<i32>
+      %value = simulation.argument_ref.load %entry : !simulation.argument_ref<i32> -> i32
+      simulation.return %value : i32
+    }
+    // CHECK-LABEL: simulation.func @strobe(
+    // CHECK: %[[COPY:.+]] = simulation.ref.alloc
+    // CHECK: simulation.call @get.__private(%{{.+}}, %{{.+}}, %[[COPY]])
+    simulation.func @strobe(%ctx: !ctx {simulation.capture_kind = 0 : i32})
+        <{code_unit_id = 2 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
+      %key = arith.constant 3 : i32
+      %value = simulation.call @get(%ctx, %key) : (!ctx, i32) -> i32
+      simulation.return
+    }
+    // CHECK-LABEL: simulation.func @initial(
+    // CHECK: simulation.call @get(
+    simulation.func @initial(%ctx: !ctx {simulation.capture_kind = 0 : i32})
+        <{code_unit_id = 3 : i64, entry_kind = 1 : i32}> {
+      %key = arith.constant 3 : i32
+      %value = simulation.call @get(%ctx, %key) : (!ctx, i32) -> i32
+      simulation.return
+    }
+  }
+}
+
+// -----
+
+// Through the reference argument it is not known which variable needs a copy.
+
+!ctx = !simulation.context
+!assoc = !simulation.assoc_array<i32, i32, true, false>
+module {
+  simulation.design @made_entry_refused {
+    simulation.scope.decl 0
+    simulation.storage.decl 0 in 0 : !assoc design hierarchy "top.map"
+    simulation.code_unit.decl 1 in 0 function hierarchy "top.get"
+    simulation.code_unit.decl 2 in 0 initial hierarchy "top.strobe"
+    simulation.func private @get(%ctx: !ctx {simulation.capture_kind = 0 : i32}, %owner: !simulation.argument_ref<!assoc> {simulation.capture_kind = 1 : i32}, %key: i32 {simulation.capture_kind = 1 : i32})
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
+      %zero = arith.constant 0 : i32
+      %array = simulation.argument_ref.load %owner : !simulation.argument_ref<!assoc> -> !assoc
+      %path = simulation.reference_path.assoc %ctx, %array[%key] watching %owner : (!ctx, !assoc, i32, !simulation.argument_ref<!assoc>) -> !simulation.reference_path<i32>
+      %entry = simulation.argument_ref.from_path %path : !simulation.reference_path<i32> -> !simulation.argument_ref<i32>
+      // expected-note @below {{it happens here}}
+      simulation.argument_ref.store %zero to %entry {simulation.makes_referenced_element} : i32, !simulation.argument_ref<i32>
+      simulation.return
+    }
+    simulation.func @strobe(%ctx: !ctx {simulation.capture_kind = 0 : i32})
+        <{code_unit_id = 2 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
+      %key = arith.constant 3 : i32
+      %map = simulation.context.storage %ctx[0] : !simulation.ref<!assoc>
+      %owner = simulation.argument_ref.from_ref %map : !simulation.ref<!assoc> -> !simulation.argument_ref<!assoc>
+      // expected-error @below {{this may make an element of 'top.map', which is not allowed in the Postponed region}}
+      simulation.call @get(%ctx, %owner, %key) : (!ctx, !simulation.argument_ref<!assoc>, i32) -> ()
       simulation.return
     }
   }

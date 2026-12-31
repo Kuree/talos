@@ -4412,18 +4412,33 @@ LogicalResult SimReferencePathStringCharacterOp::verify() {
 }
 
 LogicalResult SimReferencePathAggregateElementOp::verify() {
-  auto array = dyn_cast<UnpackedArrayType>(
-      getOwnerReference().getType().getElementType());
-  if (!array)
-    return emitOpError("owner reference must refer to a fixed unpacked array");
-  if (array.getElementType() != getResult().getType().getElementType())
-    return emitOpError("result element must match the array element");
-  if (static_cast<int64_t>(getLeft()) != array.getLeft() ||
-      static_cast<int64_t>(getRight()) != array.getRight())
-    return emitOpError("declared bounds do not match the owner array");
-  std::optional<uint64_t> span = getArrayElementStorageStride(array);
-  if (!span || getElementSpan() != *span || getElementSpan() == 0)
-    return emitOpError("element span does not match the owner array layout");
+  Type owner = getOwnerReference().getType().getElementType();
+  Type element = getResult().getType().getElementType();
+  if (auto width = getPackedWidth(owner)) {
+    // A packed window uses bit offsets from the low end. Its index may
+    // extend past either end of the owner (11.5.1).
+    auto descriptor = getElementDescriptor(element);
+    if (getLeft() || getRight() != *width - 1 || getElementSpan() != 1 ||
+        !getPackedWidth(element) || !descriptor ||
+        getElementKind() != descriptor->kind ||
+        getElementFlags() != descriptor->flags ||
+        getBitWidth() != descriptor->bitWidth ||
+        getValueSize() != descriptor->valueSize || !getTraceOffsets().empty())
+      return emitOpError("packed selection does not match the bit layout");
+  } else {
+    auto array = dyn_cast<UnpackedArrayType>(owner);
+    if (!array)
+      return emitOpError(
+          "owner reference must refer to a fixed unpacked array");
+    if (array.getElementType() != element)
+      return emitOpError("result element must match the array element");
+    if (static_cast<int64_t>(getLeft()) != array.getLeft() ||
+        static_cast<int64_t>(getRight()) != array.getRight())
+      return emitOpError("declared bounds do not match the owner array");
+    std::optional<uint64_t> span = getArrayElementStorageStride(array);
+    if (!span || getElementSpan() != *span || getElementSpan() == 0)
+      return emitOpError("element span does not match the owner array layout");
+  }
   if (getTypeId() == 0 || getValueSize() == 0 || getAlignment() == 0 ||
       getValueSize() % getAlignment() != 0)
     return emitOpError("element metadata is invalid");

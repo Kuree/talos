@@ -13,4 +13,4 @@ module top;
   initial assert final (1) report(7);
 endmodule
 
-// CHECK: error: 'simulation.ref.store' op is not permitted in a read-only postponed code unit
+// CHECK: error: this changes 'top.unused', which is not allowed in the Postponed region

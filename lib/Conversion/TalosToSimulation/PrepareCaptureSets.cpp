@@ -654,8 +654,17 @@ void DesignPreparation::computeCaptureSets() {
         // actual is rejected.
         if (isConstantSizeQueryCall(call))
           return WalkResult::skip();
-        if (!call.getIsBuiltinMethod() &&
-            isRealRandomSystemFunction(call.getCalleeName()))
+        // Functions that only compute from their arguments change nothing
+        // either. An array that changes its size can be replaced, and the
+        // registration would still watch the old one.
+        StringRef name = call.getCalleeName();
+        bool readsContainer =
+            llvm::any_of(getChildren(call), [](Operation *argument) {
+              FailureOr<Type> type = getNormalizedSemanticType(argument);
+              return failed(type) || sim::containsSequentialContainer(*type);
+            });
+        if (!call.getIsBuiltinMethod() && !readsContainer &&
+            (isRealRandomSystemFunction(name) || isPureSystemFunction(name)))
           return WalkResult::advance();
         mayPublish = true;
         return WalkResult::interrupt();
@@ -693,11 +702,8 @@ void DesignPreparation::computeCaptureSets() {
         for (Operation *expression : getChildren(control))
           if (eventCallMayPublish(expression)) {
             emitError(getSemanticLocation(expression))
-                << "covergroup clocking-event primary and iff calls must be "
-                   "transitively read-only with statically materializable "
-                   "dependencies; this expression may write, publish "
-                   "scheduler-visible state, or read through a method "
-                   "receiver";
+                << "this covergroup event uses a function or method that is "
+                   "not supported there";
             invalid = true;
           }
       break;

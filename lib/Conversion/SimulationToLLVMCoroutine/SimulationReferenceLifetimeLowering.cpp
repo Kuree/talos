@@ -74,6 +74,28 @@ llvm::SetVector<Value> collectReferenceFamily(Value root) {
   return family;
 }
 
+// The references to elements that name one of the references `family` as the
+// owner of the array. The array must outlive them (IEEE 1800-2023 6.21,
+// 13.5.2).
+llvm::SetVector<Value> collectElementReferences(ArrayRef<Value> family) {
+  llvm::SetVector<Value> elements;
+  auto follow = [&](Value reference) {
+    for (Operation *user : reference.getUsers())
+      if (isa<sim::SimReferencePathIndexOp, sim::SimReferencePathAssocOp,
+              sim::SimReferencePathStringCharacterOp,
+              sim::SimReferencePathAggregateElementOp,
+              sim::SimReferencePathAggregateSliceOp,
+              sim::SimArgumentRefFromPathOp, sim::SimArgumentRefRetypeOp>(user))
+        if (!llvm::is_contained(family, user->getResult(0)))
+          elements.insert(user->getResult(0));
+  };
+  for (Value reference : family)
+    follow(reference);
+  for (size_t index = 0; index != elements.size(); ++index)
+    follow(elements[index]);
+  return elements;
+}
+
 void insertAutomaticOwnerRelease(OpBuilder &builder, Location location,
                                  Value handle, bool bytecodeOnly) {
   auto release = sim::SimRefReleaseOwnerOp::create(builder, location, handle);
@@ -257,6 +279,7 @@ void hoistSuspendedActivationOwners(sim::SimFuncOp function,
     llvm::sort(enclosing, llvm::less_first());
     llvm::SetVector<Value> family =
         collectReferenceFamily(allocation.getResult());
+    family.set_union(collectElementReferences(family.getArrayRef()));
     for (auto &[depth, boundary] : enclosing) {
       Block *entry = boundary.getBody();
       auto inActivation = [&](Block *block) {
@@ -403,16 +426,25 @@ LogicalResult insertAutomaticOwnerReleases(sim::SimFuncOp function,
       }
     }
 
+    llvm::SetVector<Value> elements =
+        collectElementReferences(family.getArrayRef());
+    auto elementLiveInto = [&](Block *block) {
+      return llvm::any_of(elements, [&](Value reference) {
+        return liveness.isLiveIn(reference, block);
+      });
+    };
+
     // An owner live into an activation, or into the block a disable resumes
     // at, stays owned until the activation ends: a release inside it would
     // precede the resume edge's release, or a use after the block, after a
     // disable.
     auto reaches = [&](Block *block) {
-      return llvm::any_of(family, [&](Value reference) {
-        auto argument = dyn_cast<BlockArgument>(reference);
-        return liveness.isLiveIn(reference, block) ||
-               (argument && argument.getOwner() == block);
-      });
+      return elementLiveInto(block) ||
+             llvm::any_of(family, [&](Value reference) {
+               auto argument = dyn_cast<BlockArgument>(reference);
+               return liveness.isLiveIn(reference, block) ||
+                      (argument && argument.getOwner() == block);
+             });
     };
     llvm::SmallPtrSet<Block *, 16> owningActivation;
     for (Activation &activation : activations)
@@ -420,7 +452,7 @@ LogicalResult insertAutomaticOwnerReleases(sim::SimFuncOp function,
         owningActivation.insert(activation.blocks.begin(),
                                 activation.blocks.end());
     auto isLiveInto = [&](Block *block) {
-      if (owningActivation.contains(block))
+      if (owningActivation.contains(block) || elementLiveInto(block))
         return true;
       for (Value reference : family) {
         if (liveness.isLiveIn(reference, block))
@@ -469,8 +501,9 @@ LogicalResult insertAutomaticOwnerReleases(sim::SimFuncOp function,
       // owner can be released only on those edges.
       bool terminatorUses =
           terminator->getNumSuccessors() != 0 &&
-          llvm::any_of(terminator->getOperands(),
-                       [&](Value operand) { return family.contains(operand); });
+          llvm::any_of(terminator->getOperands(), [&](Value operand) {
+            return family.contains(operand) || elements.contains(operand);
+          });
       if (!anyLive && !terminatorUses) {
         auto [found, inserted] = blockReleases.try_emplace(terminator);
         if (inserted)

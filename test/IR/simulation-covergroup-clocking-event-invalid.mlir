@@ -258,7 +258,7 @@ module {
           simulation.covergroup_strobe_sample_evaluator
         } {
       %false = arith.constant false
-      // expected-error @below {{is not permitted in a read-only postponed code unit}}
+      // expected-error @below {{this changes a variable or net, which is not allowed in the Postponed region}}
       simulation.ref.store %false to %clock : i1, !simulation.ref<i1>
       %true = arith.constant true
       simulation.return %true : i1

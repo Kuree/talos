@@ -26,12 +26,13 @@ module {
     simulation.code_unit.decl 1 in 0 task hierarchy "report"
     simulation.code_unit.decl 2 in 0 task hierarchy "show"
     simulation.func @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 12 : i32, code_unit_id = 1 : i64, home_region = 16 : i32}> {
+      // expected-error @below {{this waits, which is not allowed in the Postponed region}}
       simulation.task.call @show(%ctx) arguments 1 to ^done : !simulation.context
     ^done:
       simulation.return
     }
     simulation.func private @show(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 12 : i32, code_unit_id = 2 : i64}> {
-      // expected-error @below {{is not permitted in a read-only postponed code unit}}
+      // expected-note @below {{it happens here}}
       simulation.suspend.forever to ^done
     ^done:
       simulation.return

@@ -21,7 +21,10 @@ namespace talos::sim {
 mlir::LogicalResult verifyVPIInterfaceDispatch(SimDesignOp design);
 
 /// Verifies that a postponed-region function reads state without writing it.
-mlir::LogicalResult verifyPostponedReadOnly(SimFuncOp root);
+/// `makesElements` admits the stores that make an element for a reference to
+/// it: they go to private copies where talos-sim-private-argument-copies can.
+mlir::LogicalResult verifyPostponedReadOnly(SimFuncOp root,
+                                            bool makesElements = true);
 
 /// Whether every incoming reference is a local allocation.
 bool isLocalAllocation(mlir::Value reference);

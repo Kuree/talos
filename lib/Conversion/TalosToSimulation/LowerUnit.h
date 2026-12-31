@@ -238,14 +238,17 @@ private:
   ::mlir::FailureOr<::mlir::Value>
   lowerNetView(::mlir::Value net, ::mlir::ArrayRef<::mlir::Operation *> selects,
                ::mlir::Location location, bool taggedMembers = false);
-  /// The element of `net` that `op` selects with a variable index.
+  /// The element of `net` that `op` selects with a variable index. `valid`,
+  /// null at first, becomes whether this and the selects before name an
+  /// element.
   ::mlir::FailureOr<::mlir::Value>
   lowerVariableNetView(::mlir::Value net, ::mlir::Operation *op,
-                       ::mlir::Location location);
-  /// The scalar net that `op`, whose value is `value`, selects, for its
-  /// strength (IEEE 1800-2023 21.2.1.4). Null when `op` selects no net.
-  ::mlir::FailureOr<::mlir::Value> lowerStrengthNet(::mlir::Operation *op,
-                                                    ::mlir::Value value);
+                       ::mlir::Value &valid, ::mlir::Location location);
+  /// The scalar net that `op` selects, for $countdrivers, or for %v if `value`
+  /// is the value of `op` (IEEE 1800-2023 21.2.1.4, D.2). A null handle where
+  /// the select names no element. Null when `op` selects no net.
+  ::mlir::FailureOr<::mlir::Value> lowerScalarNet(::mlir::Operation *op,
+                                                  ::mlir::Value value = {});
   /// Evaluates the operands of the selects of `op` that have side effects, so
   /// that `op` can be lowered twice. The caller drops the `captured` ones from
   /// expressionCaptures.
@@ -714,6 +717,12 @@ private:
   ::mlir::FailureOr<::mlir::Value>
   createFixedBitConstant(::mlir::Type type, bool ones,
                          ::mlir::Location location);
+  /// The bits that a write to `target`, a part of a packed value or the value
+  /// itself, assigns through a reference whose storage is not known here. Null
+  /// where another way to write them suffices.
+  ::mlir::FailureOr<::mlir::Value> packedWritePath(const CapturedLValue &target,
+                                                   bool nonblocking,
+                                                   ::mlir::Location location);
   /// Reference path to the element of the unpacked-array storage `base` at
   /// source index `index`.
   ::mlir::FailureOr<::mlir::Value>

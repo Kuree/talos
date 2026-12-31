@@ -829,33 +829,29 @@ talos_rt_status formatArgument(talos_rt_context *context, std::string &output,
     }
     return formatInteger(output, view, spec, options);
   case 'v': {
+    if (!getLogicView(argument, view) || view.width != 1)
+      return TALOS_RT_ARGUMENT_MISMATCH;
     uint16_t strengths = 0;
-    if (argument.kind == TALOS_RT_ARG_NET) {
-      if (!context || !getLogicView(argument, view) || view.width != 1)
+    const auto *net =
+        argument.kind == TALOS_RT_ARG_NET
+            ? static_cast<const talos_rt_net_arg_v1 *>(argument.data)
+            : nullptr;
+    if (net && net->handle != UINT64_MAX) {
+      if (!context)
         return TALOS_RT_ARGUMENT_MISMATCH;
-      const auto *net = static_cast<const talos_rt_net_arg_v1 *>(argument.data);
       talos_rt_status status = talos_rt_design_net_strength(
           context, net->handle, &strengths, net->native_state != 0);
       if (status != TALOS_RT_OK)
         return status;
-      // An index that names no element of a net reads x: it has no strength
-      // of its own, and `net` is another element.
-      constexpr uint16_t highZ = uint16_t{1} << 7;
-      bool drives0 = (strengths & (highZ - 1)) != 0;
-      bool drives1 = (strengths & 0x7fff & ~(2 * highZ - 1)) != 0;
-      bool ambiguous =
-          (drives0 && drives1) || ((drives0 || drives1) && (strengths & highZ));
-      if (unknownBit(view, 0) && !valueBit(view, 0) && !ambiguous)
-        strengths = static_cast<uint16_t>(((uint16_t{1} << 13) - 1) << 1);
+    } else if (!net && !unknownBit(view, 0)) {
+      strengths = uint16_t{1} << (valueBit(view, 0) ? 7 + 6 : 7 - 6);
+    } else if (!net && valueBit(view, 0)) {
+      strengths = uint16_t{1} << 7;
     } else {
-      if (!getLogicView(argument, view) || view.width != 1)
-        return TALOS_RT_ARGUMENT_MISMATCH;
-      if (!unknownBit(view, 0))
-        strengths = uint16_t{1} << (valueBit(view, 0) ? 7 + 6 : 7 - 6);
-      else if (valueBit(view, 0))
-        strengths = uint16_t{1} << 7;
-      else
-        strengths = static_cast<uint16_t>(((uint16_t{1} << 13) - 1) << 1);
+      // A select outside of the net names no element. It reads x (IEEE
+      // 1800-2023 7.4.5, 11.5.1), also where the values of nets have two
+      // states: their strengths still show x and z.
+      strengths = static_cast<uint16_t>(((uint16_t{1} << 13) - 1) << 1);
     }
     std::string rendered = talos_rt_format_strength_range(strengths);
     if (rendered.empty())

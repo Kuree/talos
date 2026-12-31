@@ -1053,7 +1053,7 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
       if (auto read = (*value).getDefiningOp<sim::SimNetReadOp>())
         return read.getNet();
       if (!captured && (consumingSpecifier == 'v' || consumingSpecifier == '?'))
-        return lowerStrengthNet(child, scalar);
+        return lowerScalarNet(child, scalar);
       return Value{};
     };
     // Adds a packed value with the text that %p prints for it. As an extension,

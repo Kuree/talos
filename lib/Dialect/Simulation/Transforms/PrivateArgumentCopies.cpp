@@ -1,5 +1,6 @@
 //===- PrivateArgumentCopies.cpp - Calls that must not write --------------===//
 
+#include "../SimulationVerifiers.h"
 #include "talos/Analysis/ClassDispatchAnalysis.h"
 #include "talos/Analysis/ReferenceWriteAnalysis.h"
 #include "talos/Dialect/DPI/DPIDialect.h"
@@ -177,6 +178,69 @@ bool isSchedulerWatchUse(Operation *user) {
              sim::SimSuspendAnyOp, sim::SimSuspendObserveOp>(user);
 }
 
+/// The variable that holds what `reference` refers to, or a reference that
+/// this function cannot look behind.
+Value getReferencedStorage(Value reference) {
+  while (Operation *source = reference.getDefiningOp()) {
+    if (auto path = dyn_cast<sim::SimReferencePathAssocOp>(source))
+      reference = path.getOwnerReference();
+    else if (auto path = dyn_cast<sim::SimReferencePathIndexOp>(source);
+             path && path.getOwnerReference())
+      reference = path.getOwnerReference();
+    else if (isa<sim::SimArgumentRefFromRefOp, sim::SimArgumentRefFromPathOp,
+                 sim::SimArgumentRefRetypeOp, sim::SimRefSubelementOp>(source))
+      reference = source->getOperand(0);
+    else
+      break;
+  }
+  return reference;
+}
+
+/// The reference that a store writes through that makes a container or an entry
+/// for a reference to an element, or null for any other operation.
+Value getMadeElement(Operation *op) {
+  if (!sim::has<sim::metadata::MakesReferencedElement>(op))
+    return {};
+  if (auto store = dyn_cast<sim::SimRefStoreOp>(op))
+    return store.getReference();
+  if (auto store = dyn_cast<sim::SimArgumentRefStoreOp>(op))
+    return store.getReference();
+  return {};
+}
+
+/// Makes the elements that references to local variables and to the private
+/// copies `copies` need directly in the containers, as an assignment of an
+/// element does. A store through a reference counts as one to the design.
+void makeElementsInCopies(sim::SimFuncOp function,
+                          const DenseSet<Value> &copies) {
+  SmallVector<sim::SimArgumentRefStoreOp> stores;
+  function.walk([&](sim::SimArgumentRefStoreOp store) {
+    Value element = getMadeElement(store);
+    if (!element)
+      return;
+    Value storage = getReferencedStorage(element);
+    if (copies.contains(storage) || storage.getDefiningOp<sim::SimRefAllocOp>())
+      stores.push_back(store);
+  });
+  for (sim::SimArgumentRefStoreOp store : stores) {
+    auto view =
+        store.getReference().getDefiningOp<sim::SimArgumentRefFromPathOp>();
+    Operation *path = view ? view.getInput().getDefiningOp() : nullptr;
+    OpBuilder builder(store);
+    if (auto entry = dyn_cast_or_null<sim::SimReferencePathAssocOp>(path))
+      sim::SimAssocWriteOp::create(builder, store.getLoc(), entry.getArray(),
+                                   entry.getKey(), store.getValue());
+    else if (auto element =
+                 dyn_cast_or_null<sim::SimReferencePathIndexOp>(path))
+      sim::SimContainerWriteOp::create(builder, store.getLoc(),
+                                       element.getContainer(),
+                                       element.getIndex(), store.getValue());
+    else
+      continue;
+    store.erase();
+  }
+}
+
 /// Whether `storage` may be written through directly, via a `ref` callee, or
 /// (for sequential containers) by in-place mutation of a loaded container
 /// handle (IEEE 1800-2023 4.4.2.9, 13.5.2).
@@ -196,6 +260,10 @@ bool mutatesOrEscapesStorage(Value storage, bool checkContainerMutation,
       Value ref = refs.pop_back_val();
       for (OpOperand &use : ref.getUses()) {
         Operation *user = use.getOwner();
+        // Making the element that a reference needs (7.8.7) is no write of the
+        // source. A write through that reference is.
+        if (sim::has<sim::metadata::MakesReferencedElement>(user))
+          continue;
         if (auto load = dyn_cast<sim::SimRefLoadOp>(user)) {
           if (checkContainerMutation &&
               sim::containsSequentialContainer(load.getResult().getType()))
@@ -246,13 +314,16 @@ bool mutatesOrEscapesStorage(Value storage, bool checkContainerMutation,
     }
     while (!loadedValues.empty()) {
       Value value = loadedValues.pop_back_val();
-      if (!seenValues.insert(value).second)
+      // A number holds no container.
+      if (sim::getPackedWidth(value.getType()) ||
+          !seenValues.insert(value).second)
         continue;
       for (OpOperand &use : value.getUses()) {
         Operation *user = use.getOwner();
         if (isa<sim::SimContainerCloneOp, sim::SimManagedIsNullOp,
                 sim::SimManagedWatchOp, sim::SimReturnOp, sim::SimDisplayOp>(
-                user))
+                user) ||
+            sim::has<sim::metadata::MakesReferencedElement>(user))
           continue;
         if (isa<sim::SimReferencePathIndexOp, sim::SimReferencePathAssocOp>(
                 user)) {
@@ -586,6 +657,9 @@ struct FunctionSummary {
   DenseSet<uint64_t> ownStaticArgs;
   DenseSet<uint64_t> writtenStaticArgs;
   DenseSet<uint64_t> nonOwnMutated;
+  // Variables with containers in which the function makes elements for
+  // references to them.
+  DenseSet<uint64_t> madeElements;
   DenseMap<uint64_t, sim::RefType> storageTypes;
   DenseSet<uint64_t> capturedDescriptors;
   DenseSet<uint64_t> mismatchedDescriptors;
@@ -616,7 +690,16 @@ class TalosSimPrivateArgumentCopiesPass final
               .wasInterrupted() &&
           failed(function.verifySymbolUses(symbols)))
         return signalPassFailure();
-    if (llvm::none_of(functions, [](sim::SimFuncOp function) {
+    bool makesElements = llvm::any_of(functions, [](sim::SimFuncOp function) {
+      return function
+          .walk([](Operation *op) {
+            return sim::has<sim::metadata::MakesReferencedElement>(op)
+                       ? WalkResult::interrupt()
+                       : WalkResult::advance();
+          })
+          .wasInterrupted();
+    });
+    if (!makesElements && llvm::none_of(functions, [](sim::SimFuncOp function) {
           return sim::has<sim::metadata::StaticArguments>(function);
         }))
       return;
@@ -654,13 +737,25 @@ class TalosSimPrivateArgumentCopiesPass final
       CallGraph calls(getOperation(), table, dispatch);
       DenseSet<Operation *> readOnlyRoots = getReadOnlyRoots(table);
       if (!readOnlyRoots.empty() &&
-          failed(createCopies(calls, table, readOnlyRoots)))
+          failed(createCopies(calls, table, readOnlyRoots, makesElements)))
         return signalPassFailure();
     }
     // From here on each store is one like any other, which the verifier refuses
     // where nothing may be written.
     for (sim::SimFuncOp function : functions)
       sim::remove<sim::metadata::StaticArguments>(function);
+    if (!makesElements)
+      return;
+    for (sim::SimFuncOp function : functions)
+      if (hasReadOnlyRoot &&
+          function.getHomeRegion() == sim::EventRegion::Postponed &&
+          failed(sim::verifyPostponedReadOnly(function,
+                                              /*makesElements=*/false)))
+        return signalPassFailure();
+    for (sim::SimFuncOp function : functions)
+      function.walk([](Operation *op) {
+        sim::remove<sim::metadata::MakesReferencedElement>(op);
+      });
   }
 
   /// The functions that must not write: what runs in the Postponed region,
@@ -695,7 +790,8 @@ class TalosSimPrivateArgumentCopiesPass final
   }
 
   LogicalResult createCopies(CallGraph &calls, SymbolTable &table,
-                             const DenseSet<Operation *> &readOnlyRoots) {
+                             const DenseSet<Operation *> &readOnlyRoots,
+                             bool makesElements) {
     // Collect roots in deterministic design order.
     SmallVector<sim::SimFuncOp> roots;
     for (auto function : getOperation().getOps<sim::SimFuncOp>())
@@ -738,6 +834,14 @@ class TalosSimPrivateArgumentCopiesPass final
           }
         }
       }
+      function.walk([&](Operation *op) {
+        if (Value element = getMadeElement(op)) {
+          Value storage = getReferencedStorage(element);
+          if (isa<sim::RefType>(storage.getType()))
+            if (auto id = sim::getNamedDescriptor(storage))
+              summary.madeElements.insert(*id);
+        }
+      });
       function.walk([&](sim::SimContextStorageOp storage) {
         uint64_t id = storage.getId();
         if (auto refType = dyn_cast<sim::RefType>(storage.getType())) {
@@ -921,6 +1025,38 @@ class TalosSimPrivateArgumentCopiesPass final
           privSet.insert(id);
           writerOf.try_emplace(id, callee);
         }
+      }
+
+      // A reference to an element of a container can make the element
+      // (7.8.7). It does so in a private copy too, unless something else keeps
+      // the variable from having one.
+      SmallVector<sim::SimFuncOp> reached(directList);
+      reached.push_back(root);
+      DenseSet<uint64_t> made;
+      if (makesElements)
+        for (sim::SimFuncOp function : reached)
+          makeElementsInCopies(function, {});
+      for (sim::SimFuncOp function : reached)
+        for (uint64_t id : getSummary(function).madeElements)
+          if (!privSet.contains(id))
+            made.insert(id);
+      if (!made.empty())
+        ensureOverridesScanned();
+      for (uint64_t id : made) {
+        DenseSet<Type> types;
+        bool blocked = unknownOverride || overrides.contains(id);
+        for (sim::SimFuncOp function : reached) {
+          const FunctionSummary &summary = getSummary(function);
+          blocked |=
+              summary.nonOwnMutated.contains(id) ||
+              summary.mismatchedDescriptors.contains(id) ||
+              (function != root && summary.capturedDescriptors.contains(id));
+          if (auto type = summary.storageTypes.find(id);
+              type != summary.storageTypes.end())
+            types.insert(type->second);
+        }
+        if (!blocked && types.size() == 1)
+          privSet.insert(id);
       }
 
       // Impure DPI calls cannot receive private copy parameters across the
@@ -1165,6 +1301,10 @@ class TalosSimPrivateArgumentCopiesPass final
               paramOf.lookup(storage.getId()));
           storage.erase();
         }
+        DenseSet<Value> copies;
+        for (auto &[id, parameter] : paramOf)
+          copies.insert(parameter);
+        makeElementsInCopies(copy, copies);
         for (Operation *callOp : callsToRewrite) {
           sim::SimFuncOp callee = calls.getDirectCallee(callOp);
           const SmallVector<uint64_t> &calleeNeeded = neededSorted[callee];
@@ -1303,6 +1443,11 @@ class TalosSimPrivateArgumentCopiesPass final
                  dominance.dominates(evalBlock, user->getBlock());
         });
       }
+
+      DenseSet<Value> copies;
+      for (auto &[id, local] : rootLocals)
+        copies.insert(local);
+      makeElementsInCopies(root, copies);
 
       for (Operation *callOp : rootCalls) {
         sim::SimFuncOp callee = calls.getDirectCallee(callOp);

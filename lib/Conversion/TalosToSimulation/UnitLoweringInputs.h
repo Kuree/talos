@@ -58,6 +58,10 @@ public:
   SemanticTypeIndex semanticTypes;
   bool powerIntent = false;
   bool hasImplicitEvent = false;
+  /// Whether the source names a member of an untagged union with members of
+  /// both state domains. A reference to 2-state bits may then refer to storage
+  /// that holds X and Z bits (IEEE 1800-2023 6.11.2, 7.3).
+  bool unionsShareUnknownBits = false;
   bool waitsThroughArgument = false;
   llvm::DenseSet<uint64_t> implicitEventStorage;
   /// Whether the source calls a method named suspend, so that a process may be

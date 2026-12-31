@@ -391,14 +391,133 @@ static bool writesLocalPostponedReference(Operation *operation,
   return target && isLocalPostponedReference(target, localArgs);
 }
 
-LogicalResult verifyPostponedReadOnly(SimFuncOp root) {
+namespace {
+
+/// A function that a Postponed evaluation reaches.
+struct PostponedCallee {
+  /// The parameters that refer to storage of the evaluation at all calls.
+  llvm::BitVector localArgs;
+  /// The call that led here first, null for the evaluation itself.
+  Operation *call = nullptr;
+
+  /// What `call` passes for the parameter `index`.
+  Value getActual(unsigned index) const {
+    auto at = [&](ValueRange arguments, unsigned first) {
+      return index >= first && index - first < arguments.size()
+                 ? arguments[index - first]
+                 : Value{};
+    };
+    // The arguments of a method follow the context and the object.
+    return llvm::TypeSwitch<Operation *, Value>(call)
+        .Case([&](SimCallOp op) { return at(op.getOperands(), 0); })
+        .Case([&](SimTaskCallOp op) { return at(op.getArguments(), 0); })
+        .Case<SimClassDirectCallOp, SimClassVirtualCallOp,
+              SimClassVirtualTaskCallOp>(
+            [&](auto op) { return at(op.getArguments(), 2); })
+        .Default([](Operation *) { return Value{}; });
+  }
+};
+
+using PostponedCallees = llvm::DenseMap<Operation *, PostponedCallee>;
+
+} // namespace
+
+/// The source name of the variable that `reference` refers to, or of the one
+/// that holds the element or the object's property. Empty if it has none.
+static std::string getReferencedName(Value reference,
+                                     const PostponedCallees &callees) {
+  auto nameOf = [](auto declaration) -> std::string {
+    std::optional<StringRef> name = declaration.getHierarchicalName();
+    if (!name)
+      name = declaration.getDebugName();
+    return name ? name->str() : std::string();
+  };
+  auto isReference = [](Type type) {
+    return isa<RefType, ManagedRefType, ArgumentRefType, ReferencePathType,
+               DriverType>(type);
+  };
+  auto design = reference.getParentRegion()->getParentOfType<SimDesignOp>();
+  std::optional<uint64_t> id = isa<RefType>(reference.getType())
+                                   ? getNamedDescriptor(reference)
+                                   : std::nullopt;
+  if (id && design)
+    for (auto storage : design.getOps<SimStorageDeclOp>())
+      if (storage.getId() == *id)
+        return nameOf(storage);
+  if (Operation *source = reference.getDefiningOp()) {
+    if (auto field = dyn_cast<SimClassFieldRefOp>(source)) {
+      auto declaration =
+          SymbolTable::lookupNearestSymbolFrom<SimClassFieldDeclOp>(
+              field, field.getFieldAttr());
+      std::optional<StringRef> name =
+          declaration ? declaration.getDebugName() : std::nullopt;
+      return name ? name->str() : std::string();
+    }
+    if (auto driver = dyn_cast<SimContextDriverOp>(source); driver && design)
+      for (auto declaration : design.getOps<SimDriverDeclOp>())
+        if (declaration.getId() == driver.getId())
+          return nameOf(declaration);
+    for (Value operand : source->getOperands())
+      if (isReference(operand.getType()))
+        return getReferencedName(operand, callees);
+    return {};
+  }
+  auto argument = cast<BlockArgument>(reference);
+  auto callee = callees.find(argument.getOwner()->getParentOp());
+  if (!argument.getOwner()->isEntryBlock() || callee == callees.end() ||
+      !callee->second.call)
+    return {};
+  Value actual = callee->second.getActual(argument.getArgNumber());
+  return actual && isReference(actual.getType())
+             ? getReferencedName(actual, callees)
+             : std::string();
+}
+
+/// What `operation` does that the Postponed region does not allow.
+static std::string describePostponedEffect(Operation *operation,
+                                           const PostponedCallees &callees) {
+  if (isa<SimEventTriggerOp>(operation))
+    return "triggers an event";
+  if (isa<SimSpawnOp>(operation))
+    return "starts a process";
+  if (isa<SimProcessControlOp>(operation))
+    return "controls a process";
+  if (isTypedSuspensionOp(operation) || isa<SimSuspendDelayOp>(operation))
+    return "waits";
+  Value target;
+  if (auto store = dyn_cast<SimRefStoreOp>(operation))
+    target = store.getReference();
+  else if (auto copy = dyn_cast<SimRefCopyOp>(operation))
+    target = copy.getDestination();
+  else
+    for (Value operand : operation->getOperands())
+      if (isa<RefType, ManagedRefType, ArgumentRefType, ReferencePathType,
+              DriverType>(operand.getType()))
+        target = operand;
+  std::string name = target ? getReferencedName(target, callees) : "";
+  // The generator of an object is a hidden property (18.14).
+  if (isa<SimProcessSetRandomStateOp, SimRandomSetStateOp>(operation) ||
+      StringRef(name).starts_with("__talos_rng"))
+    return "changes the state of a random number generator";
+  if (has<metadata::MakesReferencedElement>(operation))
+    return "may make an element of " +
+           (name.empty() ? "an array" : "'" + name + "'");
+  if (!name.empty())
+    return "changes '" + name + "'";
+  return target && isa<ManagedRefType>(target.getType())
+             ? "changes a property of an object"
+             : "changes a variable or net";
+}
+
+LogicalResult verifyPostponedReadOnly(SimFuncOp root, bool makesElements) {
   SmallVector<SimFuncOp> pending{root};
   // Track, per reachable function, which entry arguments are guaranteed to
   // refer only to activation-local storage across all call sites reached from
   // `root` (IEEE 1800-2023 4.4.2.9).
-  llvm::DenseMap<Operation *, llvm::BitVector> analyzedLocalArgs;
-  analyzedLocalArgs.try_emplace(root.getOperation(),
-                                llvm::BitVector(root.getNumArguments(), false));
+  PostponedCallees analyzed;
+  analyzed.try_emplace(
+      root.getOperation(),
+      PostponedCallee{llvm::BitVector(root.getNumArguments(), false)});
   // The methods a virtual call may select have its signature.
   std::optional<llvm::DenseMap<uint64_t, SmallVector<SimClassMethodDeclOp>>>
       families;
@@ -416,24 +535,43 @@ LogicalResult verifyPostponedReadOnly(SimFuncOp root) {
     }
     return false;
   };
-  auto enqueueCallee = [&](SimFuncOp callee,
-                           const llvm::BitVector &incomingLocal) {
-    auto [it, inserted] =
-        analyzedLocalArgs.try_emplace(callee.getOperation(), incomingLocal);
+  auto enqueueCallee = [&](SimFuncOp callee, Operation *call,
+                           llvm::BitVector incomingLocal) {
+    auto [it, inserted] = analyzed.try_emplace(
+        callee.getOperation(), PostponedCallee{incomingLocal, call});
     if (inserted) {
       pending.push_back(callee);
       return;
     }
-    llvm::BitVector intersected = it->second;
-    intersected &= incomingLocal;
-    if (intersected != it->second) {
-      it->second = std::move(intersected);
+    incomingLocal &= it->second.localArgs;
+    if (incomingLocal != it->second.localArgs) {
+      it->second.localArgs = std::move(incomingLocal);
       pending.push_back(callee);
     }
   };
   while (!pending.empty()) {
     SimFuncOp function = pending.pop_back_val();
-    llvm::BitVector localArgs = analyzedLocalArgs.lookup(function.getOperation());
+    llvm::BitVector localArgs =
+        analyzed.lookup(function.getOperation()).localArgs;
+    // Reports at the call that the evaluation itself makes (4.4.2.9).
+    auto refuse = [&](Operation *operation, const Twine &effect) {
+      Operation *source = operation;
+      while (Operation *call =
+                 analyzed.lookup(source->getParentOfType<SimFuncOp>()).call)
+        source = call;
+      // An inlined call stands at the call site.
+      Location outer = source->getLoc(), inner = operation->getLoc();
+      while (auto site = dyn_cast<CallSiteLoc>(outer))
+        outer = site.getCaller();
+      while (auto site = dyn_cast<CallSiteLoc>(inner))
+        inner = site.getCallee();
+      InFlightDiagnostic error =
+          emitError(outer) << "this " << effect
+                           << ", which is not allowed in the Postponed region";
+      if (outer != inner)
+        error.attachNote(inner) << "it happens here";
+      return WalkResult::interrupt();
+    };
     WalkResult readOnly = function.getBody().walk([&](Operation *operation) {
       if (isa<SimFuncOp>(operation))
         return WalkResult::skip();
@@ -457,7 +595,8 @@ LogicalResult verifyPostponedReadOnly(SimFuncOp root) {
         // Stores to activation-local storage (including per-evaluation private
         // copies of static subroutine variables) do not modify design state.
         if (writesLocalPostponedReference(operation, localArgs) ||
-            writesStaticArgument(operation))
+            writesStaticArgument(operation) ||
+            (makesElements && has<metadata::MakesReferencedElement>(operation)))
           return WalkResult::advance();
         // A monitor can save its selector in private storage without
         // changing any design variable (4.4.2.9, 21.2.3).
@@ -466,44 +605,31 @@ LogicalResult verifyPostponedReadOnly(SimFuncOp root) {
             has<metadata::PersistentMonitor>(root) &&
             isLocalAllocation(store.getReference()))
           return WalkResult::advance();
-        operation->emitOpError(
-            "is not permitted in a read-only postponed code unit");
-        return WalkResult::interrupt();
+        return refuse(operation, describePostponedEffect(operation, analyzed));
       }
       auto checkCall = [&](auto call) {
         auto callee = SymbolTable::lookupNearestSymbolFrom<SimFuncOp>(
             call, call.getCalleeAttr());
-        if (!callee || callee.isExternal()) {
-          call.emitOpError(
-              "cannot prove external call is read-only in a postponed code "
-              "unit");
-          return WalkResult::interrupt();
-        }
+        if (!callee || callee.isExternal())
+          return refuse(call, "calls a subroutine that may change variables");
         llvm::BitVector incoming(callee.getNumArguments(), false);
+        auto bind = [&](unsigned index, Value operand) {
+          if (index < incoming.size() &&
+              isa<RefType, ArgumentRefType>(operand.getType()) &&
+              isLocalPostponedReference(operand, localArgs))
+            incoming.set(index);
+        };
         if constexpr (std::is_same_v<decltype(call), SimCallOp>) {
           for (auto [index, operand] : llvm::enumerate(call.getOperands()))
-            if (index < incoming.size() &&
-                isa<RefType, ArgumentRefType>(operand.getType()) &&
-                isLocalPostponedReference(operand, localArgs))
-              incoming.set(index);
-        } else if constexpr (std::is_same_v<decltype(call), SimTaskCallOp>) {
+            bind(index, operand);
+        } else {
+          // The arguments of a method follow the context and the object.
+          unsigned first =
+              std::is_same_v<decltype(call), SimClassDirectCallOp> ? 2 : 0;
           for (auto [index, operand] : llvm::enumerate(call.getArguments()))
-            if (index < incoming.size() &&
-                isa<RefType, ArgumentRefType>(operand.getType()) &&
-                isLocalPostponedReference(operand, localArgs))
-              incoming.set(index);
-        } else if constexpr (std::is_same_v<decltype(call),
-                                            SimClassDirectCallOp>) {
-          // Callee arguments are (%ctx, %receiver, arguments...).
-          for (auto [index, operand] : llvm::enumerate(call.getArguments())) {
-            unsigned argIndex = index + 2;
-            if (argIndex < incoming.size() &&
-                isa<RefType, ArgumentRefType>(operand.getType()) &&
-                isLocalPostponedReference(operand, localArgs))
-              incoming.set(argIndex);
-          }
+            bind(first + index, operand);
         }
-        enqueueCallee(callee, incoming);
+        enqueueCallee(callee, call, std::move(incoming));
         return WalkResult::advance();
       };
       auto checkVirtual = [&](auto call) {
@@ -533,13 +659,9 @@ LogicalResult verifyPostponedReadOnly(SimFuncOp root) {
             continue;
           auto callee = SymbolTable::lookupNearestSymbolFrom<SimFuncOp>(
               method, method.getImplementationAttr());
-          if (!callee || callee.isExternal()) {
-            call.emitOpError(
-                "cannot prove method call is read-only in a postponed code "
-                "unit");
-            return WalkResult::interrupt();
-          }
-          enqueueCallee(callee,
+          if (!callee || callee.isExternal())
+            return refuse(call, "calls a method that may change variables");
+          enqueueCallee(callee, call,
                         llvm::BitVector(callee.getNumArguments(), false));
         }
         return WalkResult::advance();
@@ -555,12 +677,9 @@ LogicalResult verifyPostponedReadOnly(SimFuncOp root) {
       if (auto call = dyn_cast<SimClassVirtualTaskCallOp>(operation))
         return checkVirtual(call);
       if (auto call = dyn_cast<SimDPICallOp>(operation);
-          call && !call.getIsPure()) {
-        call.emitOpError(
-            "impure DPI calls are not permitted in a read-only postponed code "
-            "unit");
-        return WalkResult::interrupt();
-      }
+          call && !call.getIsPure())
+        return refuse(call, "calls '" + call.getCIdentifier() +
+                                "', an import that is not pure");
       return WalkResult::advance();
     });
     if (readOnly.wasInterrupted())
@@ -846,9 +965,8 @@ struct TalosSimulationInlinerInterface final : public DialectInlinerInterface {
 /// Payload checks of the declared simulation attributes.
 static const llvm::StringMap<discardable::PayloadCheck> &declarations() {
   return discardable::declarations<
-      metadata::AssocReadSite,
-      metadata::IntegerRange, metadata::ResultRanges, metadata::ResultExprs,
-      metadata::KnownLogicResult, metadata::GCPolled,
+      metadata::AssocReadSite, metadata::IntegerRange, metadata::ResultRanges,
+      metadata::ResultExprs, metadata::KnownLogicResult, metadata::GCPolled,
       metadata::SnapshotPublications, metadata::TransitionObservable,
       metadata::InlineLegalityCache, metadata::PulseRejectPercent,
       metadata::PulseErrorPercent, metadata::PulseOnDetect,
@@ -1090,9 +1208,9 @@ static const llvm::StringMap<discardable::PayloadCheck> &declarations() {
       metadata::InitializeSampleDefault, metadata::InitializeStatic,
       metadata::InitializeSubelement, metadata::InitializeTypeOptionKind,
       metadata::InitializeTypeOptionOwner, metadata::IsTask, metadata::Lowered,
-      metadata::NbaEventAction, metadata::ClockingEdgeSampler,
-      metadata::ImplicitEventWait, metadata::ImplicitWrites,
-      metadata::NoImplicitSensitivity,
+      metadata::MakesReferencedElement, metadata::NbaEventAction,
+      metadata::ClockingEdgeSampler, metadata::ImplicitEventWait,
+      metadata::ImplicitWrites, metadata::NoImplicitSensitivity,
       metadata::NbaEventCodeUnitId, metadata::NbaEventHierarchy,
       metadata::ClockingIndex, metadata::Observer, metadata::ObserverCaptures,
       metadata::ObserverCoercedType, metadata::ObserverDependencies,

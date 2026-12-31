@@ -706,6 +706,8 @@ using InitializeTypeOptionOwner =
     TalosSimulationDialect::InitializeTypeOptionOwnerAttrHelper;
 using IsTask = TalosSimulationDialect::IsTaskAttrHelper;
 using Lowered = TalosSimulationDialect::LoweredAttrHelper;
+using MakesReferencedElement =
+    TalosSimulationDialect::MakesReferencedElementAttrHelper;
 using NbaEventCodeUnitId = TalosSimulationDialect::NbaEventCodeUnitIdAttrHelper;
 using NbaEventAction = TalosSimulationDialect::NbaEventActionAttrHelper;
 using ClockingEdgeSampler =

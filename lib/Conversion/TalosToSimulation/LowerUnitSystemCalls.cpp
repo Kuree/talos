@@ -2602,13 +2602,14 @@ UnitLowering::lowerSystemCallBody(semantic::SVCallExpressionOp op) {
       emitError(location) << "$countdrivers requires one to six arguments";
       return failure();
     }
-    FailureOr<Value> net = lowerExpression(children.front(), true);
-    auto netType = succeeded(net) ? dyn_cast<sim::NetType>((*net).getType())
-                                  : sim::NetType{};
+    FailureOr<Value> net = lowerScalarNet(children.front());
+    if (failed(net))
+      return failure();
+    auto netType =
+        *net ? dyn_cast<sim::NetType>(net->getType()) : sim::NetType{};
     if (!netType || sim::getPackedWidth(netType.getElementType()) != 1) {
       emitError(getSemanticLocation(children.front()))
-          << "$countdrivers requires a scalar net or a bit-select of a "
-             "vector net";
+          << "$countdrivers requires a scalar net or a net bit";
       return failure();
     }
     auto counts = sim::SimNetCountDriversOp::create(

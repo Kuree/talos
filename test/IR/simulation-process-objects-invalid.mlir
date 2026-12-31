@@ -70,7 +70,7 @@ module {
         <{entry_kind = 12 : i32, home_region = 16 : i32,
                     code_unit_id = 1 : i64}> {
       %current = simulation.process.current
-      // expected-error @below {{'simulation.process.control' op is not permitted in a read-only postponed code unit}}
+      // expected-error @below {{this controls a process, which is not allowed in the Postponed region}}
       simulation.process.control resume %current to ^continued
     ^continued:
       simulation.return
@@ -109,7 +109,7 @@ module {
                     code_unit_id = 1 : i64}> {
       %current = simulation.process.current
       %seed = arith.constant 1 : i64
-      // expected-error @below {{'simulation.process.set_random_state' op is not permitted in a read-only postponed code unit}}
+      // expected-error @below {{this changes the state of a random number generator, which is not allowed in the Postponed region}}
       simulation.process.set_random_state %current, %seed, %seed
       simulation.return
     }

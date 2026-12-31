@@ -12,9 +12,7 @@ using namespace mlir;
 
 namespace talos::simlowering {
 
-/// Whether the result of a system function depends only on its arguments and it
-/// has no other effect.
-static bool isPureSystemFunction(StringRef name) {
+bool isPureSystemFunction(StringRef name) {
   return llvm::StringSwitch<bool>(name)
       .Cases({"$signed", "$unsigned", "$bits", "$clog2"}, true)
       .Cases({"$countones", "$countbits", "$onehot", "$onehot0", "$isunknown"},

@@ -2698,7 +2698,7 @@ module {
           home_region = 16 : i32
         }> {
       %one = arith.constant 1 : i8
-      // expected-error @+1 {{is not permitted in a read-only postponed code unit}}
+      // expected-error @+1 {{this changes 'top.value', which is not allowed in the Postponed region}}
       simulation.ref.store %one to %value : i8, !simulation.ref<i8>
       simulation.return
     }

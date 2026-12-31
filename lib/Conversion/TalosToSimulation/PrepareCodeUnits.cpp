@@ -377,15 +377,16 @@ void DesignPreparation::inventoryCodeUnits() {
     if (base == argument)
       return drivers.size() == 1;
     // An unknown or out-of-range index has no driver of its own: %v shows StX
-    // for its x (21.2.1.4), as for an x that strong drivers supply.
+    // for its x (21.2.1.4), as for an x that strong drivers supply. A 2-state
+    // net shows the same StX, but its value is 0.
     sim::SimDriverDeclOp driver = drivers.front();
     const sim::Strength strength0 = driver.getStrength0();
     const sim::Strength strength1 = driver.getStrength1();
-    return uniform &&
-           (inRange ? strength0 != sim::Strength::HighZ &&
-                          strength1 != sim::Strength::HighZ
-                    : strength0 == sim::Strength::Strong &&
-                          strength1 == sim::Strength::Strong);
+    return uniform && (inRange ? strength0 != sim::Strength::HighZ &&
+                                     strength1 != sim::Strength::HighZ
+                               : sim::containsFourStateLeaf(net->type) &&
+                                     strength0 == sim::Strength::Strong &&
+                                     strength1 == sim::Strength::Strong);
   };
   FailureOr<PreparedUnits> materializedUnits = materializeCodeUnitDeclarations(
       module, semanticRoot, sourceUnits, semanticSymbols, scopes, builder,

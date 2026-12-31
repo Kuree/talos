@@ -399,6 +399,13 @@ UnitLoweringInputs::UnitLoweringInputs(Operation *module)
       auto [entry, inserted] = aggregateMembers.try_emplace(type);
       if (!inserted)
         return WalkResult::advance();
+      if (auto choice = dyn_cast<sim::UnpackedUnionType>(type))
+        unionsShareUnknownBits |=
+            !choice.getIsTagged() && sim::containsFourStateLeaf(choice) &&
+            llvm::any_of(choice.getFields().getAsRange<sim::FieldAttr>(),
+                         [](sim::FieldAttr field) {
+                           return hasTwoStateBits(field.getType());
+                         });
       auto owner = describeContainerElement(type, member.getLoc());
       if (failed(owner))
         return WalkResult::advance();

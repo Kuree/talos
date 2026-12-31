@@ -3202,6 +3202,9 @@ talos_rt_status talos_rt_count_design_drivers(
       !outOne || !outUnknown)
     return TALOS_RT_INVALID_ARGUMENT;
   *outForced = *outTotal = *outZero = *outOne = *outUnknown = 0;
+  // An invalid select names no net to force or drive (7.4.5, 11.5.1, D.2).
+  if (netHandle == UINT64_MAX)
+    return TALOS_RT_OK;
   TALOS_RT_TRY {
     talos_rt_design_bytecode_entry_v1 entry{context->execution, 0, 0};
     Image image;

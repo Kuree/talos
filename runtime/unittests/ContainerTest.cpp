@@ -3287,6 +3287,41 @@ TEST_F(ManagedValueTest, AggregateReferencesAcceptPartialFinalBytes) {
             TALOS_RT_ARGUMENT_MISMATCH);
 }
 
+TEST_F(ManagedValueTest, PackedWindowStopsAtEachElementBoundary) {
+  talos_rt_object_v1 *array = nullptr, *element = nullptr, *part = nullptr;
+  ASSERT_EQ(talos_rt_v1_dynamic_array_create(lane, &logicElement, 1, &array),
+            TALOS_RT_OK);
+  talos_rt_gc_root_v1 arrayRoot{}, elementRoot{};
+  ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &arrayRoot, &array), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_reference_path_index_create(
+                lane, array, 0, nullptr, 0, 0, nullptr, nullptr, 0, &element),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &elementRoot, &element),
+            TALOS_RT_OK);
+
+  // Write two 3-bit windows at [-1 +: 3] and [3 +: 3] of a 4-bit value.
+  // Bit 2 stays unknown. The source bit below the low end is discarded.
+  uint8_t bits = 0, unknown = 15;
+  ASSERT_EQ(talos_rt_v1_container_write(lane, array, 0, &bits, &unknown),
+            TALOS_RT_OK);
+  for (int low : {-1, 3}) {
+    ASSERT_EQ(talos_rt_v1_reference_path_aggregate_element_create(
+                  lane, element, 0, 2, nullptr, nullptr, 0, low, 0, 3, 1, 4, 1,
+                  1, 9303, TALOS_RT_ELEMENT_LOGIC, TALOS_RT_ELEMENT_FOUR_STATE,
+                  1, 1, 3, nullptr, 0, &part),
+              TALOS_RT_OK);
+    bits = 5;
+    unknown = 2;
+    ASSERT_EQ(talos_rt_v1_reference_path_store(lane, part, &bits, &unknown),
+              TALOS_RT_OK);
+  }
+  ASSERT_EQ(talos_rt_v1_container_read(array, 0, &bits, &unknown), TALOS_RT_OK);
+  EXPECT_EQ(bits, 10u);
+  EXPECT_EQ(unknown, 5u);
+  EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &elementRoot), TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &arrayRoot), TALOS_RT_OK);
+}
+
 TEST_F(ManagedValueTest, AggregateWindowsPreservePlanesAndDetachedAliases) {
   const talos_rt_element_type_v1 recordElement{TALOS_RT_VERSION,
                                                TALOS_RT_ELEMENT_AGGREGATE,

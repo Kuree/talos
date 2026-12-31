@@ -874,6 +874,8 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
     if (isContainerElementSubvalue(destination) ||
         isClassPropertySubvalue(destination) ||
         sim::isManagedHandleType(*destinationType) || indirectReference ||
+        (sim::getPackedWidth(*memberBaseType) &&
+         isBorrowedAggregate(members.front())) ||
         (unpackedUnion && !unpackedUnion.getIsTagged())) {
       FailureOr<CapturedLValue> base = captureLValue(members.front(), location);
       if (failed(base))
@@ -1191,6 +1193,9 @@ Value UnitLowering::extractScalarBits(Value scalar, uint64_t low,
                                  builder.getIntegerType(width), scalar);
 }
 
+static Value viewUnknownStorageBits(OpBuilder &builder, Location location,
+                                    Value reference, Type type);
+
 LogicalResult UnitLowering::storePartSelect(const CapturedLValue &selection,
                                             Value value, Value scalar,
                                             Location location, Value delay) {
@@ -1266,6 +1271,10 @@ LogicalResult UnitLowering::storePartSelect(const CapturedLValue &selection,
   setCurrent(boundary);
   auto [window, offset] =
       selectBoundaryWindow(selection, bounds, width, location);
+  // The storage of 2-state bits can hold X and Z bits (6.11.2, 7.3).
+  if (Value storage = viewUnknownStorageBits(builder, location, window,
+                                             getReferenceElementType(window)))
+    window = storage;
   FailureOr<Value> bits = loadReference(window, location);
   if (failed(bits))
     return failure();
@@ -2309,13 +2318,13 @@ LogicalResult UnitLowering::positionInParent(const CapturedLValue &level,
   return success();
 }
 
-// The 4-state bits of the 2-state unpacked storage `reference` names in an
-// untagged union with 4-state members, or null.
+// The 4-state bits of the 2-state storage `reference` names in an untagged
+// union with 4-state members, or null.
 static Value viewUnknownStorageBits(OpBuilder &builder, Location location,
                                     Value reference, Type type) {
   if (!reference || !isa<sim::RefType>(reference.getType()) ||
-      sim::getPackedWidth(type) || !holdsOnlyBits(type) ||
-      sim::containsFourStateLeaf(type) || !findFourStateUnionStorage(reference))
+      !holdsOnlyBits(type) || sim::containsFourStateLeaf(type) ||
+      !findFourStateUnionStorage(reference))
     return {};
   sim::UnpackedUnionType view =
       getStorageBitsViewType(type, /*unknownBits=*/true);
@@ -3010,6 +3019,90 @@ LogicalResult UnitLowering::writeIndexedOperand(
   return success();
 }
 
+FailureOr<Value> UnitLowering::packedWritePath(const CapturedLValue &target,
+                                               bool nonblocking,
+                                               Location location) {
+  using Kind = CapturedLValue::Kind;
+  const CapturedLValue *base = &target;
+  SmallVector<const CapturedLValue *, 4> parts;
+  while ((base->kind == Kind::PackedValueSlice ||
+          base->kind == Kind::AggregateElement) &&
+         base->children.size() == 1 &&
+         sim::getPackedWidth(base->children.front().type)) {
+    parts.push_back(base);
+    base = &base->children.front();
+  }
+  if (base->kind != Kind::Reference || !base->reference ||
+      !isa<sim::ArgumentRefType, sim::ReferencePathType>(
+          base->reference.getType()))
+    return Value{};
+  Value reference = base->reference;
+  Type parent = getReferenceElementType(reference);
+  if (!parent || !sim::getPackedWidth(parent))
+    return Value{};
+  if (nonblocking) {
+    // The other bits keep the value that they have when the update is made
+    // (IEEE 1800-2023 10.4.2). A path takes an update of the whole value.
+    if (parts.empty()) {
+      if (!isa<sim::ArgumentRefType>(reference.getType()))
+        return Value{};
+      parts.push_back(base);
+    }
+  } else if (parts.empty() || !loweringInputs.unionsShareUnknownBits ||
+             !hasTwoStateBits(parent)) {
+    // A blocking write can replace the whole value, unless that would clear
+    // the X and Z bits under its 2-state bits (6.11.2, 7.3).
+    return Value{};
+  }
+  auto constant = [&](int64_t number) -> Value {
+    return arith::ConstantIntOp::create(builder, location, number, 64);
+  };
+  // Each path names bits of one packed value, so that a part-select over an end
+  // of the value cannot reach what is next to it (11.5.1).
+  for (const CapturedLValue *part : llvm::reverse(parts)) {
+    FailureOr<Value> owner = toArgumentReference(reference, parent, location);
+    auto descriptor = describeContainerElement(part->type, location);
+    if (failed(owner) || failed(descriptor))
+      return failure();
+    Value low;
+    if (part->index) {
+      auto [bits, known] = splitKnownBits(part->index, location);
+      FailureOr<Value> index =
+          convertIndexToI64(bits, /*sourceSigned=*/true, location);
+      if (failed(index))
+        return failure();
+      low = *index;
+      if (part->padding)
+        low = arith::SubIOp::create(builder, location, low,
+                                    constant(part->padding));
+      // An unknown index selects no bits.
+      if (isa<sim::LogicType>(part->index.getType()))
+        low = arith::SelectOp::create(
+            builder, location, known, low,
+            constant(std::numeric_limits<int64_t>::min()));
+    } else if (part->kind == Kind::AggregateElement) {
+      auto member =
+          sim::getAggregateProvenanceSubelement(parent, part->ordinal);
+      if (!member)
+        return failure();
+      low = constant(member->first);
+    } else {
+      low = constant(static_cast<int64_t>(part->lowBit) - part->padding);
+    }
+    reference = sim::SimReferencePathAggregateElementOp::create(
+        builder, location,
+        sim::ReferencePathType::get(builder.getContext(), part->type),
+        function.getBody().front().getArgument(0), *owner, low, /*left=*/0,
+        /*right=*/*sim::getPackedWidth(parent) - 1, /*elementSpan=*/1,
+        descriptor->typeID, descriptor->kind, descriptor->flags,
+        descriptor->valueSize, descriptor->alignment, descriptor->bitWidth,
+        builder.getDenseI64ArrayAttr(descriptor->traceOffsets),
+        builder.getDenseI32ArrayAttr(descriptor->traceKinds));
+    parent = part->type;
+  }
+  return reference;
+}
+
 LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
                                                 Value value, bool sourceSigned,
                                                 bool nonblocking,
@@ -3032,7 +3125,7 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
     SmallVector<const CapturedLValue *> levels;
     CapturedLValue *base = nullptr, bits;
     CapturedLValue *owner = getUnknownBitsOwner(destination, levels, &base);
-    if (!owner && base)
+    if (!owner && base && !sim::getPackedWidth(base->type))
       if (Value storage = viewUnknownStorageBits(builder, location,
                                                  base->reference, base->type)) {
         bits.semanticNode = base->semanticNode;
@@ -3047,6 +3140,19 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
       if (failed(converted))
         return failure();
       return mergeIntoUnknownBitsOwner(*owner, levels, *converted, location);
+    }
+  }
+  if (!continuousProjection) {
+    FailureOr<Value> path = packedWritePath(destination, nonblocking, location);
+    if (failed(path))
+      return failure();
+    if (*path) {
+      CapturedLValue part;
+      part.semanticNode = destination.semanticNode;
+      part.type = destination.type;
+      part.reference = *path;
+      return writeCapturedLValue(part, value, sourceSigned, nonblocking,
+                                 location, delay, stored);
     }
   }
   switch (destination.kind) {
@@ -3448,7 +3554,7 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
     } else if (isa<sim::ArgumentRefType>(referenceType)) {
       if (nonblocking) {
         emitError(location)
-            << "nonblocking assignment cannot target a ref formal";
+            << "nonblocking assignment to this ref argument is not supported";
         return failure();
       }
       sim::SimArgumentRefStoreOp::create(builder, location, published,
@@ -4106,7 +4212,9 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
     CapturedLValue &base = destination.children.front();
     if (nonblocking) {
       if (base.kind != CapturedLValue::Kind::Reference)
-        return failure();
+        return emitError(location) << "nonblocking assignment to an element of "
+                                      "this array is not supported",
+               failure();
       FailureOr<Value> owner = toArgumentReference(
           base.reference, destination.container.getType(), location);
       if (failed(owner))
@@ -4759,7 +4867,10 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
       // zeros, so writing it whole would clear them in the other elements.
       if (!nonblocking && base.kind == CapturedLValue::Kind::Reference &&
           hasTwoStateBits(base.type) &&
-          isFourStateUnionPart(base.semanticNode)) {
+          (isFourStateUnionPart(base.semanticNode) ||
+           (loweringInputs.unionsShareUnknownBits &&
+            isa<sim::ArgumentRefType, sim::ReferencePathType>(
+                base.reference.getType())))) {
         for (auto [ordinal, index] : llvm::enumerate(destination.indices)) {
           Value element = sim::SimAggregateExtractOp::create(
               builder, location,
@@ -5125,6 +5236,9 @@ bool UnitLowering::hasReference(Operation *destination) {
       return false;
     node = children.front();
   }
+  // A reference argument names no storage that has a view of some bits.
+  if (selectsBits && isBorrowedAggregate(node))
+    return false;
   // A method names a property without its object.
   return !selectsBits || !sim::get<sim::metadata::ClassField>(node);
 }

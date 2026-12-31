@@ -23,10 +23,10 @@
 // Every clocking-event primary or iff call must be transitively read-only:
 // a direct write, a write through a method receiver, a write through a ref
 // argument, and a method receiver read are each rejected at their covergroup.
-// ERROR-DAG: error: covergroup clocking-event primary and iff calls must be transitively read-only{{([^@]|[[:space:]])*}}@(posedge read_and_write_clock());
-// ERROR-DAG: error: covergroup clocking-event primary and iff calls must be transitively read-only{{([^@]|[[:space:]])*}}@(posedge object.read_and_write_clock());
-// ERROR-DAG: error: covergroup clocking-event primary and iff calls must be transitively read-only{{([^@]|[[:space:]])*}}@(posedge mutate_and_read_clock());
-// ERROR-DAG: error: covergroup clocking-event primary and iff calls must be transitively read-only with statically materializable dependencies; {{([^@]|[[:space:]])*}}@(posedge object.read_clock());
+// ERROR-DAG: error: this covergroup event uses a function or method that is not supported there{{([^@]|[[:space:]])*}}@(posedge read_and_write_clock());
+// ERROR-DAG: error: this covergroup event uses a function or method that is not supported there{{([^@]|[[:space:]])*}}@(posedge object.read_and_write_clock());
+// ERROR-DAG: error: this covergroup event uses a function or method that is not supported there{{([^@]|[[:space:]])*}}@(posedge mutate_and_read_clock());
+// ERROR-DAG: error: this covergroup event uses a function or method that is not supported there{{([^@]|[[:space:]])*}}@(posedge object.read_clock());
 
 //--- block.sv
 module block_event;

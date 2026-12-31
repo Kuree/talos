@@ -11541,6 +11541,17 @@ static bool aggregateReferenceOffset(const ReferencePathHeader &path,
          width <= path.aggregate.ownerBitWidth - offset;
 }
 
+// Whether `path` selects bits of a packed value, at an offset from its lowest
+// bit.
+static bool isPackedWindow(const ReferencePathHeader &path) {
+  return path.selector == ReferenceSelector::AggregateElement &&
+         path.aggregate.elementSpan == 1 && path.aggregate.left == 0 &&
+         static_cast<uint64_t>(path.aggregate.right) ==
+             path.aggregate.ownerBitWidth - 1 &&
+         (path.element->kind == TALOS_RT_ELEMENT_BITS ||
+          path.element->kind == TALOS_RT_ELEMENT_LOGIC);
+}
+
 // Whether each fixed-array element that holds the path's element is at a
 // valid index: an element of an element at an invalid index is at an invalid
 // index too, and reads the default value and ignores writes (IEEE 1800-2023
@@ -12026,6 +12037,15 @@ static talos_rt_status accessReferenceWindow(
   auto status = snapshotReferencePath(owner, path);
   if (status != TALOS_RT_OK)
     return status;
+  // A part of a covergroup option.
+  if (path.selector == ReferenceSelector::CovergroupOption && store &&
+      path.coverage.fieldWidth == ownerWidth && ownerWidth <= 32 &&
+      !ownerFourState) {
+    uint64_t bits = 0;
+    copyBitRange(reinterpret_cast<uint8_t *>(&bits), offset, value, 0, width);
+    path.coverage.mask &= ((uint64_t{1} << width) - 1) << offset;
+    return storeCoverageOptionReference(lane, path, &bits);
+  }
   if (path.element->value_size != ownerSize ||
       referenceElementBitWidth(path.element) != ownerWidth ||
       bool(path.element->flags & TALOS_RT_ELEMENT_FOUR_STATE) != ownerFourState)
@@ -12528,6 +12548,56 @@ extern "C" talos_rt_status talos_rt_v1_container_notify_owner(
   return TALOS_RT_OK;
 }
 
+namespace {
+/// The bits that a store through packed selections writes. A selection can
+/// reach outside of the packed value that it selects from: the bits outside do
+/// not exist (IEEE 1800-2023 11.5.1).
+struct PackedWindow {
+  /// Where the bits are in the owner, and in the stored value.
+  uint64_t offset = 0;
+  uint64_t source = 0;
+  uint64_t width = 0;
+
+  /// Clips the selection that `path` names to the value that it selects from,
+  /// and so on outwards. `path` ends as the outermost selection.
+  talos_rt_status resolve(ReferencePathHeader &path) {
+    width = referenceElementBitWidth(path.element);
+    for (;;) {
+      __int128 start = static_cast<__int128>(path.index) + offset;
+      const uint64_t ownerWidth = path.aggregate.ownerBitWidth;
+      if (start >= ownerWidth || start + width <= 0) {
+        width = 0;
+        return TALOS_RT_OK;
+      }
+      if (start < 0) {
+        const uint64_t missing = static_cast<uint64_t>(-start);
+        source += missing;
+        width -= missing;
+        start = 0;
+      }
+      offset = static_cast<uint64_t>(start);
+      width = std::min(width, ownerWidth - offset);
+      if (path.ownerManaged != 2)
+        return TALOS_RT_OK;
+      ReferencePathHeader parent;
+      talos_rt_status status = snapshotReferencePath(path.watchOwner, parent);
+      if (status != TALOS_RT_OK || !isPackedWindow(parent) || parent.detached)
+        return status;
+      path = parent;
+    }
+  }
+
+  /// The written bits of a plane of the stored value, from its first bit on.
+  uint8_t *select(uint8_t *plane, std::vector<uint8_t> &bits) const {
+    if (source == 0)
+      return plane;
+    bits.resize(static_cast<size_t>((width + 7) / 8));
+    copyBitRange(bits.data(), 0, plane, source, width);
+    return bits.data();
+  }
+};
+} // namespace
+
 static talos_rt_status referencePathStoreImpl(talos_rt_gc_lane_v1 *lane,
                                               talos_rt_object_v1 *path,
                                               const void *value,
@@ -12577,29 +12647,38 @@ static talos_rt_status referencePathStoreImpl(talos_rt_gc_lane_v1 *lane,
     return status;
   }
   if (snapshot.selector == ReferenceSelector::AggregateElement) {
-    uint64_t offset = 0;
-    if (!aggregateReferenceOffset(snapshot, offset) ||
-        !aggregateAncestorsPresent(snapshot))
+    const talos_rt_element_type_v1 *element = snapshot.element;
+    PackedWindow window;
+    if (isPackedWindow(snapshot)) {
+      status = window.resolve(snapshot);
+      if (status != TALOS_RT_OK || window.width == 0)
+        return status;
+    } else {
+      window.width = referenceElementBitWidth(element);
+      if (!aggregateReferenceOffset(snapshot, window.offset))
+        return TALOS_RT_OK;
+    }
+    if (!aggregateAncestorsPresent(snapshot))
       return TALOS_RT_OK;
     std::vector<uint8_t> prepared;
-    status = owned ? prepareOwnedElementValue(context, snapshot.element, value,
-                                              unknown, prepared)
-                   : prepareElementValue(lane, context, snapshot.element, value,
-                                         unknown, prepared);
+    status = owned ? prepareOwnedElementValue(context, element, value, unknown,
+                                              prepared)
+                   : prepareElementValue(lane, context, element, value, unknown,
+                                         prepared);
     if (status != TALOS_RT_OK)
       return status;
     TALOS_RT_TRY {
+      const bool fourState = element->flags & TALOS_RT_ELEMENT_FOUR_STATE;
+      std::vector<uint8_t> data, bval;
       return accessReferenceWindow(
           context, lane, snapshot.stateValue, snapshot.stateUnknown,
           snapshot.stateBitCount, snapshot.watchOwner, snapshot.ownerPayload,
           snapshot.ownerManaged, snapshot.aggregate.ownerBitWidth,
           snapshot.aggregate.ownerPlaneSize, snapshot.aggregate.ownerFourState,
-          offset, referenceElementBitWidth(snapshot.element),
-          snapshot.element->flags & TALOS_RT_ELEMENT_FOUR_STATE,
-          prepared.data(),
-          snapshot.element->flags & TALOS_RT_ELEMENT_FOUR_STATE
-              ? prepared.data() + snapshot.element->value_size
-              : nullptr,
+          window.offset, window.width, fourState,
+          window.select(prepared.data(), data),
+          fourState ? window.select(prepared.data() + element->value_size, bval)
+                    : nullptr,
           true);
     }
     TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }

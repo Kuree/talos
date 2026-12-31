@@ -1983,6 +1983,7 @@ FailureOr<Value> UnitLowering::loadOwningContainer(Value reference,
   if (failed(value) ||
       failed(storeReference(entry.getResult(), *value, location)))
     return failure();
+  sim::mark<sim::metadata::MakesReferencedElement>(&current->back());
   FailureOr<Value> allocated = loadReference(reference, location);
   if (failed(allocated))
     return failure();
@@ -2045,6 +2046,7 @@ LogicalResult UnitLowering::allocateReferencedEntry(Value actual,
   if (failed(value) ||
       failed(storeReference(entry.getResult(), *value, location)))
     return failure();
+  sim::mark<sim::metadata::MakesReferencedElement>(&current->back());
   cf::BranchOp::create(builder, location, resume);
   setCurrent(resume);
   return success();
@@ -2064,7 +2066,10 @@ LogicalResult UnitLowering::publishContainer(Value reference, Value container,
   // (IEEE 1800-2023 9.2.2.2.1).
   llvm::SaveAndRestore<decltype(observedWrites)> unobserved(observedWrites,
                                                             nullptr);
-  return storeReference(reference, container, location);
+  if (failed(storeReference(reference, container, location)))
+    return failure();
+  sim::mark<sim::metadata::MakesReferencedElement>(&current->back());
+  return success();
 }
 
 LogicalResult UnitLowering::storeReference(Value reference, Value value,
