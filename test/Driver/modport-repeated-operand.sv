@@ -7,7 +7,9 @@
 interface Bus;
   bit [3:0] a = 5, b = 0;
   logic [3:0] row[2] = '{1, 2};
-  modport m(output .o({a, b, a}), .e({b, row[1]}), input .p({a, b, a}), .r({2{a, {3{b[1]}}}}));
+  logic [1:0] c = 2, d = 1;
+  modport m(output .o({a, b, a}), .e({b, row[1]}), input .p({a, b, a}), .r({2{a, {3{b[1]}}}}),
+            .g({c, {4{c[4]}}, d}), .z({c, {4{a[7]}}, d}));
 endinterface
 module top;
   Bus i();
@@ -24,6 +26,9 @@ module top;
     $display("%b %b", x.r, x.r[9:2]);
     k = 3; x.e[k+:2] = 2'b11;
     $display("%h %h %h", i.b, i.row[0], i.row[1]);
+    // Copies of a bit that does not exist.
+    $display("%b %b %b", x.g, x.g[7:0], x.g[6:1]);
+    $display("%b %b %b", x.z, x.z[7:0], x.z[5:2]);
   end
 endmodule
 
@@ -33,3 +38,5 @@ endmodule
 // CHECK-NEXT: b1b
 // CHECK-NEXT: 10111111011111 11110111
 // CHECK-NEXT: 3 1 a
+// CHECK-NEXT: 10xxxx01 10xxxx01 0xxxx0
+// CHECK-NEXT: 10000001 10000001 0000

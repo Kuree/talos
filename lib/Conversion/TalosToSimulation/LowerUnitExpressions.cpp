@@ -5274,8 +5274,10 @@ FailureOr<Value> UnitLowering::readBitPieces(Operation *op) {
     if (!piece.operand) {
       if (integer)
         continue;
-      Type missing = piece.toBits ? Type(builder.getIntegerType(piece.width))
-                                  : bitType(*type, piece.width);
+      // Every copy of a missing bit takes its place (11.4.12.1, 11.5.1).
+      uint64_t width = piece.width * piece.count;
+      Type missing = piece.toBits ? Type(builder.getIntegerType(width))
+                                  : bitType(*type, width);
       inputs.push_back(createDefaultValue(builder, location, missing));
       continue;
     }
