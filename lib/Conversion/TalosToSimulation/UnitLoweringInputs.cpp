@@ -9,6 +9,7 @@
 #include "talos/Dialect/Simulation/SimulationResources.h"
 #include "talos/Dialect/Simulation/WaitReadTable.h"
 #include "talos/Dialect/Talos/TalosOps.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Support/MathExtras.h"
@@ -61,24 +62,36 @@ reportUnsatisfiableRandomize(ArrayRef<UnsatisfiableRandomize> proofs) {
   llvm::DenseMap<StringAttr, bool> proven;
   std::function<bool(const UnsatisfiableRandomize &)> holds =
       [&](const UnsatisfiableRandomize &proof) {
-        return llvm::all_of(proof.helpers, [&](StringAttr name) {
-          if (auto known = proven.find(name); known != proven.end())
-            return known->second;
-          auto helper = helpers.find(name);
-          bool result = helper != helpers.end() && holds(*helper->second);
-          proven[name] = result;
-          return result;
-        });
+        return proof.proven &&
+               llvm::all_of(proof.helpers, [&](StringAttr name) {
+                 if (auto known = proven.find(name); known != proven.end())
+                   return known->second;
+                 auto helper = helpers.find(name);
+                 bool result =
+                     helper != helpers.end() && holds(*helper->second);
+                 proven[name] = result;
+                 return result;
+               });
       };
-  // A production can be lowered at several uses, and a helper can serve
-  // several source calls. Join both kinds of proof here, in unit order.
+  // A production can be lowered at several uses, a module or class with
+  // several parameter values, and a helper can serve several source calls. The
+  // warning is about the source line, so the proof must hold for each of them.
   // The original call location includes the column, even after cloning.
-  llvm::DenseSet<Location> reported;
-  for (const UnsatisfiableRandomize &proof : proofs)
-    if (!proof.helper && holds(proof) &&
-        (isa<UnknownLoc>(proof.location) ||
-         reported.insert(proof.location).second))
-      warnUnsatisfiableRandomize(proof.location);
+  llvm::MapVector<Location, bool> places;
+  for (const UnsatisfiableRandomize &proof : proofs) {
+    if (proof.helper)
+      continue;
+    bool never = holds(proof);
+    if (isa<UnknownLoc>(proof.location)) {
+      if (never)
+        warnUnsatisfiableRandomize(proof.location);
+      continue;
+    }
+    places.try_emplace(proof.location, true).first->second &= never;
+  }
+  for (auto [location, never] : places)
+    if (never)
+      warnUnsatisfiableRandomize(location);
 }
 
 void warnUnsatisfiableRandomize(Location location) {

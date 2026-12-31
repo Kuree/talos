@@ -9,6 +9,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/SaveAndRestore.h"
+#include <array>
 #include <limits>
 #include <optional>
 
@@ -65,8 +66,10 @@ struct RandomArithmetic::Impl {
   llvm::DenseMap<Operation *, SmallVector<Operation *>> edges;
   llvm::DenseMap<Operation *, unsigned> uses;
   llvm::DenseMap<Operation *, bool> needs;
-  llvm::DenseMap<Operation *, RandomArithmeticPlanes> planes;
-  llvm::DenseMap<Operation *, Operation *> knownPredicates;
+  /// The planes of an expression, first as an operand of a constraint and then
+  /// where its x and z bits are data.
+  std::array<llvm::DenseMap<Operation *, RandomArithmeticPlanes>, 2> planes;
+  llvm::DenseMap<Operation *, Operation *> validity;
   llvm::DenseMap<Operation *, Operation *> realExpressions;
   llvm::DenseMap<std::pair<Operation *, unsigned>, Operation *> realLeaves;
   llvm::DenseMap<Operation *, std::optional<APInt>> constants;
@@ -83,7 +86,8 @@ struct RandomArithmetic::Impl {
   };
   llvm::FoldingSet<CanonicalExpression> canonicalExpressions;
   SmallVector<std::unique_ptr<CanonicalExpression>> canonicalNodes;
-  llvm::DenseMap<Operation *, Operation *> canonicalValues;
+  /// By expression, first for canonical() and then for stateKey().
+  std::array<llvm::DenseMap<Operation *, Operation *>, 2> canonicalValues;
 
   SmallVector<Operation *> operands(Operation *expression) {
     if (auto found = edges.find(expression); found != edges.end())
@@ -91,19 +95,28 @@ struct RandomArithmetic::Impl {
     return getChildren(expression);
   }
 
-  Operation *canonical(Operation *expression) {
+  Operation *canonical(Operation *expression, bool acrossSource = false) {
     // A native function capture is evaluated only while its source atom is
     // active. Distinct occurrences can have different enclosing state guards.
     if (sim::has<sim::metadata::RandomNativeFunction>(expression))
       return expression;
-    if (auto found = canonicalValues.find(expression);
-        found != canonicalValues.end())
+    auto &values = canonicalValues[acrossSource];
+    if (auto found = values.find(expression); found != values.end())
       return found->second;
     auto node = std::make_unique<CanonicalExpression>();
     node->expression = expression;
     node->attributes = expression->getAttrDictionary();
+    // Each call in the source is a call of its own.
+    if (acrossSource && !isa<semantic::SVCallExpressionOp>(expression)) {
+      NamedAttrList attributes(node->attributes);
+      for (StringRef name :
+           {"node_id", "original_source_range", "source_range", "source_file",
+            "source_end_line", "source_end_column"})
+        attributes.erase(name);
+      node->attributes = attributes.getDictionary(expression->getContext());
+    }
     for (Operation *child : operands(expression))
-      node->children.push_back(canonical(child));
+      node->children.push_back(canonical(child, acrossSource));
     llvm::FoldingSetNodeID id;
     node->Profile(id);
     void *position;
@@ -114,7 +127,7 @@ struct RandomArithmetic::Impl {
       canonicalExpressions.InsertNode(node.get(), position);
       canonicalNodes.push_back(std::move(node));
     }
-    canonicalValues[expression] = value;
+    values[expression] = value;
     return value;
   }
 
@@ -265,6 +278,10 @@ struct RandomArithmetic::Impl {
     auto bits = expression ? constant(expression) : std::nullopt;
     return bits && bits->isAllOnes();
   }
+  /// Set while an expression is built whose x and z bits a function reads.
+  /// Elsewhere such a bit of an operand is an error of the constraint, which
+  /// fails before the solver runs (IEEE 1800-2023 18.3).
+  bool symbolsAreData = false;
   /// Set while the planes of a logical operator are built.
   bool logicalPlanes = false;
   Operation *binary(Operation *source, Binary kind, Operation *left,
@@ -508,8 +525,25 @@ struct RandomArithmetic::Impl {
     return {value, bitAnd(source, noOne, hasUnknown, 1)};
   }
 
+  /// What the body of a function computes is not a value of the constraint
+  /// (IEEE 1800-2023 18.5.11).
+  bool isFunctionBody(Operation *expression) const {
+    return expressionIsFunction(expression) ||
+           sim::has<sim::metadata::RandomEvaluationInputs>(expression);
+  }
+
   FailureOr<RandomArithmeticPlanes> get(Operation *expression) {
+    // A conversion to two states and the other system functions read the bits
+    // too.
+    auto call = dyn_cast<semantic::SVCallExpressionOp>(expression);
+    bool converts = isa<semantic::SVConversionExpressionOp>(expression) &&
+                    !fourState(expression);
+    llvm::SaveAndRestore data(symbolsAreData,
+                              symbolsAreData || converts ||
+                                  isFunctionBody(expression) ||
+                                  (call && !isSignConversion(call)));
     Operation *key = canonical(expression);
+    auto &planes = this->planes[symbolsAreData];
     if (auto found = planes.find(key); found != planes.end())
       return found->second;
     auto result = build(expression);
@@ -521,6 +555,11 @@ struct RandomArithmetic::Impl {
       planes[key] = *result;
     }
     return result;
+  }
+
+  static bool isSignConversion(semantic::SVCallExpressionOp call) {
+    return call.getIsSystemCall() && (call.getCalleeName() == "$signed" ||
+                                      call.getCalleeName() == "$unsigned");
   }
 
   /// Expand a fixed random value path over its legal state-selected indices.
@@ -1405,7 +1444,7 @@ struct RandomArithmetic::Impl {
                                                         unsigned precision) {
     auto capture = [&]() -> RandomArithmeticPlanes {
       Operation *unknown =
-          fourState(expression)
+          symbolsAreData && fourState(expression)
               ? projection(expression, precision, Plane::Unknown)
               : nullptr;
       return {mask(expression, projection(expression, precision, Plane::Value),
@@ -1440,7 +1479,7 @@ struct RandomArithmetic::Impl {
       sim::set<sim::metadata::RandomVariableBitOffset>(
           value, builder.getI64IntegerAttr(**offset));
       Operation *unknown =
-          frozenVariables && fourState(expression)
+          symbolsAreData && frozenVariables && fourState(expression)
               ? projection(reference, precision, Plane::FrozenUnknown)
               : nullptr;
       return RandomArithmeticPlanes{
@@ -1623,11 +1662,11 @@ struct RandomArithmetic::Impl {
     if (sim::has<sim::metadata::RandomVariable>(expression) ||
         sim::has<sim::metadata::RandomVariableBitOffset>(expression)) {
       // Random candidates are two-state. Disabled property bits are state,
-      // and their pre-solve unknown symbols survive until consumed by an
-      // admitted conversion or absorbing operator. FrozenUnknown masks stored
-      // unknown bits with the current inactive-bit inventory before capture.
+      // and a function can read their unknown symbols from before the call.
+      // FrozenUnknown masks stored unknown bits with the current inactive-bit
+      // inventory before capture.
       Operation *unknown =
-          frozenVariables && fourState(expression)
+          symbolsAreData && frozenVariables && fourState(expression)
               ? projection(expression, precision, Plane::FrozenUnknown)
               : nullptr;
       Operation *highImpedance =
@@ -1649,6 +1688,11 @@ struct RandomArithmetic::Impl {
     if (!needed(expression))
       return RandomArithmeticPlanes{
           cast(expression, expression, precision, signedResult), nullptr};
+    // A state operand without an x or z is its value bits. One with them is an
+    // error, or its value does not count (18.5.12).
+    if (!symbolsAreData && !candidate(expression))
+      return RandomArithmeticPlanes{
+          projection(expression, precision, Plane::Value), nullptr};
     if (sim::has<sim::metadata::RandomNativeFunction>(expression))
       return RandomArithmeticPlanes{
           projection(expression, precision, Plane::Value),
@@ -2203,22 +2247,194 @@ struct RandomArithmetic::Impl {
     return failure();
   }
 
-  FailureOr<Operation *> known(Operation *expression) {
+  /// Whether the result of `expression` has no x or z. Null means that it never
+  /// has one.
+  FailureOr<Operation *> resultKnown(Operation *expression) {
     if (!needed(expression))
       return static_cast<Operation *>(nullptr);
-    Operation *key = canonical(expression);
-    if (auto found = knownPredicates.find(key); found != knownPredicates.end())
-      return found->second;
+    llvm::SaveAndRestore data(symbolsAreData, true);
     auto result = get(expression);
     if (failed(result))
       return failure();
-    Operation *predicate =
-        result->unknown
-            ? notBool(expression, nonzero(expression, result->unknown,
-                                          *width(result->value)))
-            : nullptr;
-    knownPredicates[key] = predicate;
-    return predicate;
+    if (!result->unknown)
+      return static_cast<Operation *>(nullptr);
+    return notBool(expression,
+                   nonzero(expression, result->unknown, *width(result->value)));
+  }
+
+  /// The truth value of an operand, or null if only its error is of use.
+  FailureOr<Operation *> truthValue(Operation *source, Operation *operand) {
+    auto type = operand->getAttrOfType<TypeAttr>("semantic_type");
+    if (type && (getSemanticPackedWidth(type.getValue()) ||
+                 isa<semantic::TimeType>(type.getValue()))) {
+      auto planes = get(operand);
+      if (failed(planes))
+        return failure();
+      return truth(source, *planes).value;
+    }
+    if (candidate(operand))
+      return static_cast<Operation *>(nullptr);
+    Operation *negated = unary(source, Unary::LogicalNot, operand, 1);
+    return unary(source, Unary::LogicalNot, negated, 1);
+  }
+
+  /// The conjunction of two predicates, each null if it always holds.
+  Operation *both(Operation *source, Operation *left, Operation *right) {
+    if (!left || !right)
+      return left ? left : right;
+    return bitAnd(source, left, right, 1);
+  }
+
+  FailureOr<Operation *> valid(Operation *expression) {
+    if (!candidate(expression) ||
+        sim::has<sim::metadata::RandomArithmeticNode>(expression))
+      return static_cast<Operation *>(nullptr);
+    Operation *key = canonical(expression);
+    if (auto found = validity.find(key); found != validity.end())
+      return found->second;
+    auto result = buildValid(expression);
+    if (succeeded(result))
+      validity[key] = *result;
+    return result;
+  }
+
+  FailureOr<Operation *> buildValid(Operation *expression) {
+    Operation *none = nullptr;
+    if (sim::has<sim::metadata::RandomVariable>(expression) ||
+        sim::has<sim::metadata::RandomVariableBitOffset>(expression) ||
+        sim::has<sim::metadata::RandomEvaluationError>(expression))
+      return none;
+    auto parts = operands(expression);
+    auto allValid = [&](ArrayRef<Operation *> parts) -> FailureOr<Operation *> {
+      Operation *result = nullptr;
+      for (Operation *part : parts) {
+        auto next = valid(part);
+        if (failed(next))
+          return failure();
+        result = both(expression, result, *next);
+      }
+      return result;
+    };
+    auto withResult = [&](FailureOr<Operation *> parts) {
+      auto known = succeeded(parts) ? resultKnown(expression) : parts;
+      return succeeded(known)
+                 ? FailureOr<Operation *>(both(expression, *parts, *known))
+                 : FailureOr<Operation *>(failure());
+    };
+    // A function reads the bits of its arguments as they are. Only the value
+    // that it returns is an operand of the constraint (18.5.11).
+    auto call = dyn_cast<semantic::SVCallExpressionOp>(expression);
+    if (isFunctionBody(expression) || (call && !isSignConversion(call)))
+      return resultKnown(expression);
+    if (isa<semantic::SVElementSelectExpressionOp,
+            semantic::SVRangeSelectExpressionOp,
+            semantic::SVMemberAccessExpressionOp>(expression)) {
+      // Only the selected bits are an operand, and the indices.
+      Operation *result = nullptr, *path = expression;
+      bool chosen = false;
+      while (isa<semantic::SVElementSelectExpressionOp,
+                 semantic::SVRangeSelectExpressionOp,
+                 semantic::SVMemberAccessExpressionOp>(path) &&
+             !sim::has<sim::metadata::RandomVariable>(path) &&
+             !sim::has<sim::metadata::RandomVariableBitOffset>(path)) {
+        auto selection = operands(path);
+        if (selection.empty())
+          break;
+        auto indices = ArrayRef(selection).drop_front();
+        chosen |= llvm::any_of(indices, candidate);
+        auto next = allValid(indices);
+        if (failed(next))
+          return failure();
+        result = both(expression, result, *next);
+        path = selection.front();
+      }
+      bool variable = sim::has<sim::metadata::RandomVariable>(path) ||
+                      sim::has<sim::metadata::RandomVariableBitOffset>(path);
+      if (chosen || (candidate(path) && !variable))
+        return withResult(result);
+      return result;
+    }
+    if (isa<semantic::SVConversionExpressionOp>(expression) &&
+        parts.size() == 1) {
+      // A conversion to two states takes an x or z as 0 (6.11.2).
+      if (fourState(parts.front()) && !fourState(expression))
+        return none;
+      auto input = queryNormalizedSemanticType(parts.front());
+      auto result = valid(parts.front());
+      return succeeded(input) && isa<FloatType>(*input) ? withResult(result)
+                                                        : result;
+    }
+    if (auto conditional =
+            dyn_cast<semantic::SVConditionalExpressionOp>(expression);
+        conditional && conditional.getConditionCount() == 1 &&
+        parts.size() == 3) {
+      auto condition = valid(parts[0]), yes = valid(parts[1]),
+           no = valid(parts[2]);
+      if (failed(condition) || failed(yes) || failed(no))
+        return failure();
+      if (!*yes && !*no)
+        return *condition;
+      auto selector = truthValue(expression, parts[0]);
+      if (failed(selector))
+        return failure();
+      Operation *always = ones(expression, 1);
+      Operation *selected =
+          *selector ? select(expression, *selector, *yes ? *yes : always,
+                             *no ? *no : always, 1)
+                    : both(expression, *yes, *no);
+      return both(expression, *condition, selected);
+    }
+    if (isa<semantic::SVInsideExpressionOp>(expression)) {
+      SmallVector<Operation *> members;
+      for (Operation *part : parts) {
+        if (!isa<semantic::SVValueRangeExpressionOp>(part)) {
+          members.push_back(part);
+          continue;
+        }
+        for (Operation *bound : getChildren(part))
+          if (!isUnboundedEndpoint(bound))
+            members.push_back(bound);
+      }
+      return allValid(members);
+    }
+    if (auto op = dyn_cast<semantic::SVBinaryExpressionOp>(expression);
+        op && parts.size() == 2) {
+      Binary kind = op.getOperatorKind();
+      if (kind == Binary::Divide || kind == Binary::Mod ||
+          kind == Binary::Power)
+        return withResult(allValid(parts));
+      if (kind != Binary::LogicalAnd && kind != Binary::LogicalOr &&
+          kind != Binary::LogicalImplication)
+        return allValid(parts);
+      // An operand without an error can decide the result (18.5.12).
+      auto left = valid(parts[0]), right = valid(parts[1]);
+      if (failed(left) || failed(right))
+        return failure();
+      if (!*left && !*right)
+        return none;
+      auto decides = [&](Operation *operand, bool value) {
+        auto truth = truthValue(expression, operand);
+        if (succeeded(truth) && !*truth)
+          return FailureOr<Operation *>(zero(expression, 1));
+        return failed(truth) || value
+                   ? truth
+                   : FailureOr<Operation *>(notBool(expression, *truth));
+      };
+      auto first = decides(parts[0], kind == Binary::LogicalOr);
+      auto second = decides(parts[1], kind != Binary::LogicalAnd);
+      if (failed(first) || failed(second))
+        return failure();
+      // It must be free of errors itself.
+      Operation *absorbed = bitOr(expression, both(expression, *left, *first),
+                                  both(expression, *right, *second), 1);
+      return bitOr(expression, both(expression, *left, *right), absorbed, 1);
+    }
+    if (isa<semantic::SVBinaryExpressionOp, semantic::SVUnaryExpressionOp,
+            semantic::SVConcatenationExpressionOp,
+            semantic::SVReplicationExpressionOp>(expression) ||
+        call)
+      return allValid(parts);
+    return withResult(allValid(parts));
   }
 };
 
@@ -2231,6 +2447,9 @@ RandomArithmetic::RandomArithmetic(MLIRContext *context, Width width,
 RandomArithmetic::~RandomArithmetic() = default;
 Operation *RandomArithmetic::canonical(Operation *expression) {
   return impl->canonical(expression);
+}
+Operation *RandomArithmetic::stateKey(Operation *expression) {
+  return impl->canonical(expression, /*acrossSource=*/true);
 }
 SmallVector<Operation *> RandomArithmetic::operands(Operation *expression) {
   return impl->operands(expression);
@@ -2250,8 +2469,11 @@ FailureOr<RandomArithmeticPlanes> RandomArithmetic::get(Operation *expression) {
 FailureOr<Operation *> RandomArithmetic::realExpression(Operation *expression) {
   return impl->realExpression(expression);
 }
-FailureOr<Operation *> RandomArithmetic::known(Operation *expression) {
-  return impl->known(expression);
+FailureOr<Operation *> RandomArithmetic::valid(Operation *expression) {
+  return impl->valid(expression);
+}
+FailureOr<Operation *> RandomArithmetic::resultKnown(Operation *expression) {
+  return impl->resultKnown(expression);
 }
 
 } // namespace talos::simlowering

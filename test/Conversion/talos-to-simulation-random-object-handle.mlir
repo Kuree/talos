@@ -78,7 +78,8 @@ module {
 // parent.y and is gated by both objects' rand_mode state.
 // IEEE 1800-2023 18.6.2 additionally invokes the enabled, non-null child's
 // lifecycle hooks. The child pre hook precedes sampling its modes and values;
-// the child post hook follows a successful commit and is absent on failure.
+// the child post hook follows a successful commit and is absent on failure. It
+// is called on the object of the solve if its mode is enabled at that time.
 // CHECK-DAG: simulation.class.field @__talos_class_s3_Leaf_field_0 {{.*}}simulation.random_mode_index = 0 : i64{{.*}}simulation.random_variable_kind = 1 : i32{{.*}}simulation.random_variable_signed = true
 // CHECK-DAG: simulation.class.field @__talos_class_s6_Parent_field_0 {{.*}}simulation.random_mode_index = 0 : i64{{.*}}simulation.random_variable_kind = 1 : i32{{.*}}simulation.random_variable_signed = true
 // CHECK-DAG: simulation.class.field @__talos_class_s6_Parent_field_1 {{.*}}simulation.random_mode_index = 1 : i64{{.*}}simulation.random_object_edge
@@ -86,18 +87,19 @@ module {
 // CHECK-DAG: simulation.func private @[[LEAF_PRE:unit_[0-9]+]]{{.*}}simulation.hierarchical_name = "Leaf::pre_randomize"
 // CHECK-DAG: simulation.func private @[[LEAF_POST:unit_[0-9]+]]{{.*}}simulation.hierarchical_name = "Leaf::post_randomize"
 // CHECK-LABEL: simulation.func private @{{unit_[0-9]+}}{{.*}}simulation.hierarchical_name = "top"
+// CHECK: %[[RAND_MODES:.*]] = simulation.class.field_ref {{.*}}[@__talos_class_s6_Parent_field___talos_rand_mode]
 // CHECK: %[[LEAF_REF:.*]] = simulation.class.field_ref {{.*}}[@__talos_class_s6_Parent_field_1]
 // CHECK: %[[HOOK_LEAF:.*]] = simulation.managed.load %[[LEAF_REF]] : {{.*}} -> !simulation.class_handle<@__talos_class_s3_Leaf>
 // CHECK: %[[HOOK_NULL:.*]] = simulation.managed.is_null %[[HOOK_LEAF]]
 // CHECK: %[[HOOK_NONNULL:.*]] = arith.xori %[[HOOK_NULL]], {{%true[^ ]*}}
 // CHECK: %[[HOOK_ENABLED:.*]] = arith.andi {{.*}}, %[[HOOK_NONNULL]]
-// CHECK: cf.cond_br %[[HOOK_ENABLED]], ^[[PRE:bb[0-9]+]], ^[[AFTER_PRE:bb[0-9]+]]
+// CHECK: cf.cond_br %[[HOOK_ENABLED]], ^[[PRE:bb[0-9]+]], ^[[AFTER_PRE:bb[0-9]+]](
+// CHECK: ^[[AFTER_PRE]](%{{.*}}: i1):
+// CHECK: %[[LEAF2_REF:.*]] = simulation.class.field_ref {{.*}}[@__talos_class_s6_Parent_field_2]
 // CHECK: ^[[PRE]]:
 // CHECK-NEXT: simulation.class.direct_call @[[LEAF_PRE]] %[[HOOK_LEAF]]({{.*}})
 // CHECK-NEXT: %[[PRE_STOP:.*]] = simulation.termination.requested
-// CHECK-NEXT: cf.cond_br %[[PRE_STOP]], ^{{bb[0-9]+}}, ^[[AFTER_PRE]]
-// CHECK: ^[[AFTER_PRE]]:
-// CHECK: %[[LEAF2_REF:.*]] = simulation.class.field_ref {{.*}}[@__talos_class_s6_Parent_field_2]
+// CHECK: cf.cond_br %[[PRE_STOP]], ^{{bb[0-9]+}}, ^[[AFTER_PRE]](
 // CHECK: %[[MODE_LEAF:.*]] = simulation.managed.load %[[LEAF_REF]] : {{.*}} -> !simulation.class_handle<@__talos_class_s3_Leaf>
 // CHECK: %[[MODE_NULL:.*]] = simulation.managed.is_null %[[MODE_LEAF]]
 // CHECK: %[[MODE_DISABLED:.*]] = arith.cmpi ne, {{.*}}, {{.*}} : i64
@@ -148,7 +150,8 @@ module {
 // CHECK: %[[EXTENDED_CAPTURE2:.*]] = arith.extui %[[CAPTURE2]] : i32 to i64
 // CHECK: simulation.random.solve_wide {{.*}}, %[[EXTENDED_CAPTURE]], %[[EXTENDED_CAPTURE2]], {{.*}} <{program =
 // CHECK: ^[[POST_DISPATCH:bb[0-9]+]]:  // 3 preds:
-// CHECK-NEXT: cf.cond_br %[[HOOK_ENABLED]], ^[[POST:bb[0-9]+]], ^[[AFTER_POST:bb[0-9]+]]
+// CHECK-NEXT: simulation.managed.load %[[RAND_MODES]]
+// CHECK: cf.cond_br {{.*}}, ^[[POST:bb[0-9]+]], ^[[AFTER_POST:bb[0-9]+]](
 // CHECK: %[[COMMIT_X_REF:.*]] = simulation.class.field_ref {{.*}}[@__talos_class_s3_Leaf_field_0]
 // CHECK: simulation.managed.store {{.*}} to %[[COMMIT_X_REF]]
 // CHECK-NEXT: cf.br ^[[NEXT_CHILD:bb[0-9]+]]
@@ -159,9 +162,9 @@ module {
 // CHECK: simulation.managed.store {{.*}} to %[[COMMIT_X2_REF]]
 // CHECK-NEXT: cf.br ^[[POST_DISPATCH]]
 // CHECK: ^[[POST]]:
-// CHECK-NEXT: simulation.class.direct_call @[[LEAF_POST]] %[[HOOK_LEAF]]()
+// CHECK-NEXT: simulation.class.direct_call @[[LEAF_POST]] %[[MODE_LEAF]]()
 // CHECK-NEXT: %[[POST_STOP:.*]] = simulation.termination.requested
-// CHECK-NEXT: cf.cond_br %[[POST_STOP]], ^{{bb[0-9]+}}, ^[[AFTER_POST]]
+// CHECK: cf.cond_br %[[POST_STOP]], ^{{bb[0-9]+}}, ^[[AFTER_POST]](
 // CHECK-NOT: simulation.managed.store {{.*}} to %[[LEAF_REF]]
 // Constructor property initialization is outside the randomize helper.
 // CHECK-LABEL: simulation.func private @__talos_class_

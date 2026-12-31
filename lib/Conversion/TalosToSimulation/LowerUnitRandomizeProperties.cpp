@@ -780,8 +780,159 @@ RandomizeLowering::loadNestedRoot(RandomObjectSlot slot, Type storage) {
   return root;
 }
 
+FailureOr<RandomizeLowering::NestedHookRuntime>
+RandomizeLowering::findHookObject(sim::RandomNestedHooksAttr hooks,
+                                  bool beforeSolve) {
+  sim::RandomNestedObjectAttr nested = hooks.getObject();
+  SmallVector<ObjectPathElement> path;
+  if (failed(parseNestedObjectPath(nested.getPath(), path)))
+    return failure();
+  // A hook can replace the handles that the next one is looked up in. The solve
+  // and the hooks after it use the handles that they are left with.
+  if (beforeSolve)
+    nestedRoots.clear();
+  auto root = loadNestedRoot(RandomObjectSlot(nested), nested.getStorage());
+  if (failed(root))
+    return failure();
+  auto isPresent = [&](Value handle) {
+    Value isNull = sim::SimManagedIsNullOp::create(builder, location,
+                                                   builder.getI1Type(), handle);
+    return guardNot(isNull);
+  };
+  auto cast = [&](Value handle, Type type) -> Value {
+    if (handle.getType() == type)
+      return handle;
+    return sim::SimClassCastOp::create(builder, location, type, handle);
+  };
+  NestedHookRuntime runtime;
+  runtime.modeIndex = nested.getOuterModeIndex();
+  runtime.present = guardNot(root->second);
+  runtime.object = cast(root->first, nested.getConcrete());
+  if (!path.empty()) {
+    Block *merge = unit.addBlock();
+    SmallVector<Value> absent, found;
+    auto addResult = [&](Type type) -> Value {
+      Value none = createDefaultValue(builder, location, type);
+      absent.push_back(none);
+      return merge->addArgument(type, location);
+    };
+    // Disabled links are followed too. Their modes may still change.
+    Type type = nested.getConcrete();
+    for (const ObjectPathElement &element : path) {
+      runtime.links.push_back(
+          {addResult(type), findModeField(type), element.modeIndex});
+      if (!runtime.links.back().modeField) {
+        emitError(location) << "nested hook path has no rand_mode field";
+        return failure();
+      }
+      type = element.concreteType;
+    }
+    Value target = addResult(type);
+    absent.push_back(guardConstant(false));
+    Value present = merge->addArgument(builder.getI1Type(), location);
+
+    Value object = runtime.object;
+    Value linkPresent = runtime.present;
+    for (const ObjectPathElement &element : path) {
+      Block *linkBlock = unit.addBlock();
+      cf::CondBranchOp::create(builder, location, linkPresent, linkBlock,
+                               ValueRange{}, merge, absent);
+      unit.setCurrent(linkBlock);
+      found.push_back(object);
+      FailureOr<Value> next = unit.loadRandomObject(
+          object, element.slot, element.storageType, location);
+      if (failed(next))
+        return failure();
+      linkPresent = isPresent(*next);
+      object = cast(*next, element.concreteType);
+    }
+    found.push_back(object);
+    found.push_back(linkPresent);
+    cf::BranchOp::create(builder, location, merge, found);
+    unit.setCurrent(merge);
+    runtime.object = target;
+    runtime.present = present;
+  }
+  runtime.objectID =
+      sim::SimClassIdOp::create(builder, location, runtime.object);
+  return runtime;
+}
+
+FlatSymbolRefAttr RandomizeLowering::findModeField(Type objectType) {
+  auto declaration = unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+      function, cast<sim::ClassHandleType>(objectType).getClassName());
+  while (declaration && !sim::has<sim::metadata::RandomModeField>(declaration))
+    declaration = declaration.getBaseAttr()
+                      ? unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+                            function, declaration.getBaseAttr())
+                      : sim::SimClassDeclOp{};
+  return declaration ? sim::get<sim::metadata::RandomModeField>(declaration)
+                     : FlatSymbolRefAttr{};
+}
+
+LogicalResult
+RandomizeLowering::callNestedHook(sim::RandomizeHookAttr hook,
+                                  NestedHookRuntime &runtime,
+                                  ArrayRef<NestedHookRuntime> visited) {
+  auto isEnabled = [&](Value modes, unsigned index) -> Value {
+    Value bit = arith::AndIOp::create(builder, location, modes,
+                                      constant64(uint64_t{1} << index));
+    return arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                                 bit, constant64(0));
+  };
+  Value modes = modeReference
+                    ? unit.loadRandomizationMode(modeReference, location)
+                    : mode;
+  Value enabled =
+      guardAnd(isEnabled(modes, runtime.modeIndex), runtime.present);
+  Block *merge = unit.addBlock();
+  Value called = merge->addArgument(builder.getI1Type(), location);
+  Value skipped = guardConstant(false);
+  if (!runtime.links.empty()) {
+    Block *links = unit.addBlock();
+    cf::CondBranchOp::create(builder, location, enabled, links, ValueRange{},
+                             merge, ValueRange{skipped});
+    unit.setCurrent(links);
+    enabled = guardConstant(true);
+    for (const auto &link : runtime.links) {
+      auto owner = cast<sim::ClassHandleType>(link.owner.getType());
+      Type referenceType = sim::ManagedRefType::get(function.getContext(), i64,
+                                                    owner.getClassName());
+      Value reference = sim::SimClassFieldRefOp::create(
+          builder, location, referenceType, link.owner, link.modeField);
+      Value linkModes = unit.loadRandomizationMode(reference, location);
+      enabled = guardAnd(enabled, isEnabled(linkModes, link.modeIndex));
+    }
+  }
+  // An object in several places has one call. The hooks of the receiver itself
+  // are called without a plan here.
+  Value repeated = guardConstant(false);
+  if (runtime.object.getType() == receiver.getType())
+    repeated = arith::CmpIOp::create(
+        builder, location, arith::CmpIPredicate::eq, runtime.objectID,
+        sim::SimClassIdOp::create(builder, location, receiver));
+  for (const NestedHookRuntime &previous : visited) {
+    Value same =
+        arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                              runtime.objectID, previous.objectID);
+    repeated = guardOr(repeated, guardAnd(previous.called, same));
+  }
+  Value first = guardAnd(enabled, guardNot(repeated));
+  Block *call = unit.addBlock();
+  cf::CondBranchOp::create(builder, location, first, call, ValueRange{}, merge,
+                           ValueRange{skipped});
+  unit.setCurrent(call);
+  if (failed(callHook(hook, runtime.object)))
+    return failure();
+  Value done = guardConstant(true);
+  cf::BranchOp::create(builder, location, merge, ValueRange{done});
+  unit.setCurrent(merge);
+  runtime.called = called;
+  return success();
+}
+
 LogicalResult RandomizeLowering::planNestedObjects() {
-  Value incrementReference, modeReference, constraintModeReference;
+  Value incrementReference, constraintModeReference;
   if (!scopeRandomize && !elementBindings) {
     sim::SimClassDeclOp declaration =
         unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
@@ -945,158 +1096,23 @@ LogicalResult RandomizeLowering::planNestedObjects() {
       return failure();
     unit.setCurrent(continueBlock);
   }
-  for (auto hooks : nestedHooks.getAsRange<sim::RandomNestedHooksAttr>()) {
-    sim::RandomNestedObjectAttr nested = hooks.getObject();
-    ArrayAttr pathAttr = nested.getPath();
-    SmallVector<ObjectPathElement> path;
-    if (failed(parseNestedObjectPath(pathAttr, path)))
-      return failure();
-    FailureOr<Value> loadedObject = unit.loadRandomObject(
-        receiver, RandomObjectSlot(nested), nested.getStorage(), location);
-    if (failed(loadedObject))
-      return failure();
-    Value object = *loadedObject;
-    Value isNull = sim::SimManagedIsNullOp::create(builder, location,
-                                                   builder.getI1Type(), object);
-    uint64_t outerModeIndex = nested.getOuterModeIndex();
-    Value outerModeBit = arith::AndIOp::create(
-        builder, location, mode, constant64(uint64_t{1} << outerModeIndex));
-    Value outerEnabled =
-        arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
-                              outerModeBit, constant64(0));
-    Value nonNull = arith::XOrIOp::create(
-        builder, location, isNull,
-        arith::ConstantOp::create(builder, location, builder.getI1Type(),
-                                  builder.getBoolAttr(true)));
-    Value enabled =
-        arith::AndIOp::create(builder, location, outerEnabled, nonNull);
-    if (object.getType() != nested.getConcrete())
-      object = sim::SimClassCastOp::create(builder, location,
-                                           nested.getConcrete(), object);
-    if (!path.empty()) {
-      Type targetType = path.back().concreteType;
-      Block *missingBlock = unit.addBlock();
-      Block *rootPresentBlock = unit.addBlock();
-      Block *pathMergeBlock = unit.addBlock();
-      pathMergeBlock->addArgument(targetType, location);
-      pathMergeBlock->addArgument(builder.getI1Type(), location);
-      cf::CondBranchOp::create(builder, location, enabled, rootPresentBlock,
-                               ValueRange{}, missingBlock, ValueRange{});
-
-      unit.setCurrent(missingBlock);
-      Value missingObject = createDefaultValue(builder, location, targetType);
-      if (!missingObject)
+  // A child can change the receiver's rand_mode, including the mode of the
+  // next child, and can replace the handles of the next one. Each child is
+  // visited as it is after the hooks before it (18.6.2, 18.8).
+  SmallVector<NestedHookRuntime> visited;
+  for (auto hooks : nestedHooks.getAsRange<sim::RandomNestedHooksAttr>())
+    if (hooks.getPre()) {
+      auto runtime = findHookObject(hooks, /*beforeSolve=*/true);
+      if (failed(runtime) ||
+          failed(callNestedHook(hooks.getPre(), *runtime, visited)))
         return failure();
-      Value falseValue = arith::ConstantOp::create(
-          builder, location, builder.getI1Type(), builder.getBoolAttr(false));
-      cf::BranchOp::create(builder, location, pathMergeBlock,
-                           ValueRange{missingObject, falseValue});
-
-      unit.setCurrent(rootPresentBlock);
-      auto currentType = nested.getConcrete();
-      for (const ObjectPathElement &element : path) {
-        sim::SimClassDeclOp currentDeclaration =
-            unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
-                function, currentType.getClassName());
-        while (currentDeclaration &&
-               !sim::has<sim::metadata::RandomModeField>(currentDeclaration)) {
-          if (!currentDeclaration.getBaseAttr())
-            break;
-          currentDeclaration =
-              unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
-                  function, currentDeclaration.getBaseAttr());
-        }
-        auto currentModeField =
-            currentDeclaration
-                ? sim::get<sim::metadata::RandomModeField>(currentDeclaration)
-                : FlatSymbolRefAttr{};
-        if (!currentModeField) {
-          emitError(location) << "nested hook path has no rand_mode field";
-          return failure();
-        }
-        Type modeReferenceType = sim::ManagedRefType::get(
-            function.getContext(), i64, currentType.getClassName());
-        Value currentModeReference = sim::SimClassFieldRefOp::create(
-            builder, location, modeReferenceType, object, currentModeField);
-        Value currentMode =
-            unit.loadRandomizationMode(currentModeReference, location);
-        Value edgeModeBit =
-            arith::AndIOp::create(builder, location, currentMode,
-                                  constant64(uint64_t{1} << element.modeIndex));
-        Value edgeEnabled =
-            arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
-                                  edgeModeBit, constant64(0));
-        FailureOr<Value> loadedEdge = unit.loadRandomObject(
-            object, element.slot, element.storageType, location);
-        if (failed(loadedEdge))
-          return failure();
-        Value edgeNull = sim::SimManagedIsNullOp::create(
-            builder, location, builder.getI1Type(), *loadedEdge);
-        Value edgeNonNull = arith::XOrIOp::create(
-            builder, location, edgeNull,
-            arith::ConstantOp::create(builder, location, builder.getI1Type(),
-                                      builder.getBoolAttr(true)));
-        Value edgeActive =
-            arith::AndIOp::create(builder, location, edgeEnabled, edgeNonNull);
-        Block *edgePresentBlock = unit.addBlock();
-        cf::CondBranchOp::create(builder, location, edgeActive,
-                                 edgePresentBlock, ValueRange{}, missingBlock,
-                                 ValueRange{});
-        unit.setCurrent(edgePresentBlock);
-        object = *loadedEdge;
-        if (object.getType() != element.concreteType)
-          object = sim::SimClassCastOp::create(builder, location,
-                                               element.concreteType, object);
-        currentType = cast<sim::ClassHandleType>(element.concreteType);
-      }
-      Value trueValue = arith::ConstantOp::create(
-          builder, location, builder.getI1Type(), builder.getBoolAttr(true));
-      cf::BranchOp::create(builder, location, pathMergeBlock,
-                           ValueRange{object, trueValue});
-      unit.setCurrent(pathMergeBlock);
-      object = pathMergeBlock->getArgument(0);
-      enabled = pathMergeBlock->getArgument(1);
+      visited.push_back(std::move(*runtime));
     }
-    Value objectID = sim::SimClassIdOp::create(builder, location, object);
-    Value alreadyVisited = arith::ConstantOp::create(
-        builder, location, builder.getI1Type(), builder.getBoolAttr(false));
-    // The hooks of the receiver itself are called without a plan here.
-    if (object.getType() == receiver.getType())
-      alreadyVisited = arith::CmpIOp::create(
-          builder, location, arith::CmpIPredicate::eq, objectID,
-          sim::SimClassIdOp::create(builder, location, receiver));
-    for (const NestedHookRuntime &previous : nestedHookRuntimes) {
-      Value sameID =
-          arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
-                                objectID, previous.objectID);
-      Value previousMatch =
-          arith::AndIOp::create(builder, location, previous.enabled, sameID);
-      alreadyVisited = arith::OrIOp::create(builder, location, alreadyVisited,
-                                            previousMatch);
-    }
-    Value firstVisit = arith::XOrIOp::create(
-        builder, location, alreadyVisited,
-        arith::ConstantOp::create(builder, location, builder.getI1Type(),
-                                  builder.getBoolAttr(true)));
-    Value callEnabled =
-        arith::AndIOp::create(builder, location, enabled, firstVisit);
-    Block *callBlock = unit.addBlock();
-    Block *mergeBlock = unit.addBlock();
-    cf::CondBranchOp::create(builder, location, callEnabled, callBlock,
-                             ValueRange{}, mergeBlock, ValueRange{});
-    unit.setCurrent(callBlock);
-    if (failed(callHook(hooks.getPre(), object)))
-      return failure();
-    cf::BranchOp::create(builder, location, mergeBlock);
-    unit.setCurrent(mergeBlock);
-    nestedHookRuntimes.push_back({hooks, object, callEnabled, objectID});
-    // A child can change the receiver's rand_mode, including the mode of
-    // the next child. Use the new mask for traversal and solving (18.6.2,
-    // 18.8). A skipped hook reaches this same merge with unchanged modes.
-    if (hooks.getPre() && modeReference)
+  if (!visited.empty()) {
+    nestedRoots.clear();
+    if (modeReference)
       mode = unit.loadRandomizationMode(modeReference, location);
   }
-  // Only the mode used to visit the children is needed before their hooks.
   // A child may change the receiver's constraints or reseed it (18.6.2,
   // 18.9, 18.14.1).
   if (constraintModeReference) {

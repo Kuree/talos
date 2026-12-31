@@ -1,14 +1,15 @@
 // RUN: %talos --std=1800-2023 -O0 -o %t %s
 // RUN: not --status=19 %t --seed=13 2> %t.err | FileCheck %s
 // RUN: FileCheck %s --check-prefix=SYMBOLS --implicit-check-not='error:' < %t.err
-// SYMBOLS: error: constraint state contains X or Z
+// SYMBOLS: :[[@LINE+20]]:{{[0-9]+}}: error: constraint state contains X or Z
+// SYMBOLS-NEXT: :[[@LINE+20]]:{{[0-9]+}}: error: constraint state contains X or Z
 // REQUIRES: compiled-sampler
 
 // IEEE 1800-2023 18.8: a property with rand_mode(0) is a state variable, so
 // randomize() leaves its stored X/Z untouched and the compiled solver sees it
-// as a constant. Two-state casts and known-absorbing operators (6.11.2,
-// Clause 11) consume the stored unknown bits; the active candidate stays
-// two-state.
+// as a constant. A two-state cast (6.11.2) consumes the stored unknown bits.
+// Any other operand with one is an error (18.3), also where a known bit decides
+// the result of the operator. The active candidate stays two-state.
 
 typedef bit [3:0] B4;
 typedef bit [129:0] B130;
@@ -54,12 +55,11 @@ module top;
     $display("absorb ok=%0d q=%0d x=%b", ok, c.q, c.x);
     // CHECK-NEXT: absorb ok=1 q=12 x=10xz
 
-    // x & 4'b100 = 0 in the known bit and X/Z elsewhere; no unknown survives
-    // an unconstrained-zero comparison against a known 0.
+    // x & 4'b100 is 0, but x itself is an operand with X/Z.
     c.mode = 3;
     ok = c.randomize();
     $display("known ok=%0d q=%0d x=%b", ok, c.q, c.x);
-    // CHECK-NEXT: known ok=1 q=0 x=10xz
+    // CHECK-NEXT: known ok=0 q=12 x=10xz
 
     // q == x with x unknown is not satisfiable by a two-state q (11.4.5); the
     // failed call leaves q unchanged (18.6.3).

@@ -418,7 +418,8 @@ static unsigned countNonlinearProducts(const z3::expr &root) {
 RandomProgramAnalysis analyzeRandomProgram(
     const uint8_t *program, size_t programSize, uint64_t resourceLimit,
     bool preferGlobalAssignmentTable, const RandomFixedModes *fixedModes,
-    llvm::ArrayRef<std::optional<llvm::APInt>> constantCaptures) {
+    llvm::ArrayRef<std::optional<llvm::APInt>> constantCaptures,
+    llvm::ArrayRef<uint8_t> captureDefinitions) {
   RandomProgramAnalysis analysis;
   analysis.backend = "z3-4.13.4";
   std::optional<RandomProgramSMT> smt =
@@ -471,7 +472,11 @@ RandomProgramAnalysis analyzeRandomProgram(
     solver.push();
     solver.add(*hard);
     z3::check_result result = solver.check();
-    auto addConstantCaptures = [&](z3::solver &target) -> bool {
+    std::optional<RandomProgramSMT> captureMeaning;
+    if (!captureDefinitions.empty())
+      captureMeaning = buildRandomProgramSMT(captureDefinitions.data(),
+                                             captureDefinitions.size());
+    auto addKnownCaptures = [&](z3::solver &target) -> bool {
       bool added = false;
       for (size_t index = 0, limit = std::min(constantCaptures.size(),
                                               smt->captures.size());
@@ -487,14 +492,29 @@ RandomProgramAnalysis analyzeRandomProgram(
                                   constantCaptures[index]->zextOrTrunc(width)));
         added = true;
       }
-      return added;
+      if (!captureMeaning)
+        return added;
+      std::optional<z3::expr> meaning = shim.translate(captureMeaning->hard);
+      if (!meaning)
+        return added;
+      target.add(*meaning);
+      for (auto [capture, defined] :
+           llvm::zip(smt->captures, captureMeaning->captures)) {
+        std::optional<z3::expr> left = shim.translate(capture);
+        std::optional<z3::expr> right = shim.translate(defined);
+        if (!left || !right)
+          continue;
+        unsigned width =
+            std::min(left->get_sort().bv_size(), right->get_sort().bv_size());
+        target.add(left->extract(width - 1, 0) == right->extract(width - 1, 0));
+      }
+      return true;
     };
-    if (result != z3::unsat && !constantCaptures.empty()) {
-      z3::solver constantSolver(context);
-      constantSolver.set(parameters);
-      constantSolver.add(*hard);
-      if (addConstantCaptures(constantSolver) &&
-          constantSolver.check() == z3::unsat)
+    if (result != z3::unsat && (!constantCaptures.empty() || captureMeaning)) {
+      z3::solver knownSolver(context);
+      knownSolver.set(parameters);
+      knownSolver.add(*hard);
+      if (addKnownCaptures(knownSolver) && knownSolver.check() == z3::unsat)
         result = z3::unsat;
     }
     switch (result) {
@@ -534,8 +554,7 @@ RandomProgramAnalysis analyzeRandomProgram(
         hasPredicate |= !constraint.domainGroup;
         solver.add(*predicate);
       }
-      if (!constantCaptures.empty())
-        addConstantCaptures(solver);
+      addKnownCaptures(solver);
       analysis.unsatisfiableInEveryMode =
           hasPredicate && solver.check() == z3::unsat;
     }

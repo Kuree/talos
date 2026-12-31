@@ -26,8 +26,8 @@ using namespace mlir;
 
 namespace talos::simlowering {
 
-/// The loop variable of a foreach over one runtime dimension, or null.
-static DictionaryAttr getRuntimeIterator(semantic::SVForeachConstraintOp loop) {
+DictionaryAttr
+RandomizeLowering::getRuntimeIterator(semantic::SVForeachConstraintOp loop) {
   ArrayAttr dimensions = loop.getLoopDimensions();
   auto dimension = dimensions.size() == 1
                        ? dyn_cast<DictionaryAttr>(dimensions[0])
@@ -482,6 +482,9 @@ RandomizeLowering::emitForeachRows(Operation *root, Operation *target,
     if (loops.empty()) {
       if (failed(emitBody()))
         return failure();
+      // The solver counts the iterations by their rows.
+      if (activeRowLoop->words.empty())
+        activeRowLoop->words.push_back(constant64(0));
       pushRow(*rows);
       return success();
     }
@@ -561,20 +564,10 @@ RandomizeLowering::emitForeachConstraint(semantic::SVForeachConstraintOp loop,
   if (activeRowLoop->target != loop)
     return emitProgramConstraint(body, softTarget);
   activeRowLoop->inBody = true;
-  if (softTarget) {
-    // The hard constraint of the same item rejects an error in the body.
-    LogicalResult emitted = emitProgramConstraint(body, softTarget);
-    activeRowLoop->inBody = false;
-    return emitted;
-  }
-  FailureOr<Value> valid = constraintCreationValid(body);
-  uint32_t word;
-  if (failed(valid) || failed(captureRowValue(*valid, 1, false, word)) ||
-      failed(emitProgramConstraint(body, softTarget)))
-    return failure();
-  instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
+  // constraintCreationValid rejects an error of the state in the body.
+  LogicalResult emitted = emitProgramConstraint(body, softTarget);
   activeRowLoop->inBody = false;
-  return success();
+  return emitted;
 }
 
 } // namespace talos::simlowering

@@ -53,6 +53,9 @@ struct UnsatisfiableRandomize {
   /// The function that solves the call for others, or null for a call that
   /// gets a warning.
   mlir::StringAttr helper;
+  /// False for a call that no proof was found for. One source line can stand
+  /// for calls with different parameters or classes.
+  bool proven = true;
 };
 
 /// Warns that a call of randomize() returns 0 in every mode.

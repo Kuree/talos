@@ -43,7 +43,7 @@
 // WIDE-TABLE: arith.cmpi eq, {{.*}} : i64
 // WIDE-TABLE: %[[ALL_CONSTRAINTS:.*]] = arith.cmpi eq, {{.*}} : i64
 // WIDE-TABLE: %[[USE_PLAN:.*]] = arith.andi %[[ALL_CONSTRAINTS]], %[[ALL_RAND]] : i1
-// WIDE-TABLE: cf.cond_br %[[USE_PLAN]],
+// WIDE-TABLE: cf.cond_br %[[USE_PLAN]] weights([1024, 1]),
 // WIDE-TABLE: arith.trunci {{.*}} : i128 to i64
 // WIDE-TABLE: arith.remui {{.*}}, {{.*}} : i64
 // WIDE-TABLE: arith.cmpi ult, {{.*}} : i64

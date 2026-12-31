@@ -766,7 +766,20 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                              const RandomElementBindings *elementBindings) {
   llvm::SaveAndRestore<RandomUnsatProof *> suppressElementUnsat(
       randomUnsatProof, elementBindings ? nullptr : randomUnsatProof);
-  return RandomizeLowering(*this, op, receiverOverride, elementBindings).run();
+  Location location = getSemanticLocation(op);
+  size_t firstProof = outlines.unsatisfiable.size();
+  auto result =
+      RandomizeLowering(*this, op, receiverOverride, elementBindings).run();
+  // Alternatives and helpers count through the call that uses them, and a plan
+  // for elements has no proof.
+  if (succeeded(result) && !elementBindings && !randomUnsatProof &&
+      !sim::has<sim::metadata::RandomizeHelperReceiver>(op) &&
+      llvm::none_of(ArrayRef(outlines.unsatisfiable).drop_front(firstProof),
+                    [&](const UnsatisfiableRandomize &proof) {
+                      return !proof.helper && proof.location == location;
+                    }))
+    outlines.unsatisfiable.push_back({location, {}, {}, /*proven=*/false});
+  return result;
 }
 
 } // namespace talos::simlowering

@@ -19,7 +19,7 @@
 // CHECK-NEXT: arith.ori %[[A1]], %[[A2]] : i1
 // CHECK: cf.cond_br %{{.*}}, ^bb{{[0-9]+}}(%[[A]] : i65), ^bb
 
-// CHECK: cf.br ^[[TRY2:bb[0-9]+]](%{{[^:]*}} : i130, i64)
+// CHECK: cf.br ^[[TRY2:bb[0-9]+]](%{{[^:]*}} : i64)
 // CHECK-NEXT: ^[[TRY2]](
 // CHECK-NOT: cf.cond_br
 // CHECK: %[[B1:.*]] = arith.cmpi eq, %[[B:.*]], %c1_i130{{.*}} : i130

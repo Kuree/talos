@@ -84,10 +84,9 @@ checkRandomDomainOverlap(llvm::ArrayRef<RandomDomainPattern> patterns,
 }
 
 #ifndef TALOS_ENABLE_Z3
-RandomProgramAnalysis
-analyzeRandomProgram(const uint8_t *, size_t, uint64_t, bool,
-                     const RandomFixedModes *,
-                     llvm::ArrayRef<std::optional<llvm::APInt>>) {
+RandomProgramAnalysis analyzeRandomProgram(
+    const uint8_t *, size_t, uint64_t, bool, const RandomFixedModes *,
+    llvm::ArrayRef<std::optional<llvm::APInt>>, llvm::ArrayRef<uint8_t>) {
   return {};
 }
 #endif

@@ -1,5 +1,7 @@
 // RUN: %talos --std=1800-2023 -O0 -o %t %s
-// RUN: %t --seed=13 | FileCheck %s
+// RUN: not --status=19 %t --seed=13 2> %t.err | FileCheck %s
+// RUN: FileCheck %s --check-prefix=SYMBOLS --implicit-check-not='error:' < %t.err
+// SYMBOLS: :[[@LINE+28]]:27: error: constraint state contains X or Z
 // RUN: %talos --std=1800-2023 -O0 -emit-sim %s | FileCheck %s --check-prefix=PLAN
 // REQUIRES: compiled-sampler
 
@@ -117,7 +119,8 @@ module top;
     valid &= c.randomize() && c.x == 1.5 && real'(c.y) == 1.5;
     c.truncation.constraint_mode(1);
 
-    // A NaN payload in a frozen real is preserved by a failed solve.
+    // A NaN payload in a frozen real is preserved by a failed solve. $rtoi()
+    // of it is x, an error in a constraint (18.3).
     c.truncated = 1;
     valid &= c.randomize(null);
     c.x = $bitstoreal(64'h7ff8000000000042);

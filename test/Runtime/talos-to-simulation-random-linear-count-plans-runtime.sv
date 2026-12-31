@@ -5,11 +5,11 @@
 
 // IEEE 1800-2023 18.3, 18.8 and 20.9: a live $countones target is compared
 // with one shared prefix sum instead of enumerating every possible count. The
-// SAMP header of the live CountPlan solve (65 random bits 'A', three captures)
+// SAMP header of the live CountPlan solve (65 random bits 'A', two captures)
 // is bound by its node count: the low byte, then a high byte below 0x10 means
 // fewer than 4096 nodes, so an enumeration of all 66 cardinalities cannot
 // return unnoticed.
-// PLAN: simulation.random.solve{{.*}}SAMP\01\00\00\00{{(\\[0-9A-Fa-f]{2}|[^"\\])}}\0{{[0-9A-Fa-f]}}\00\00\01\00\00\00A\00\00\00\03\00\00\00
+// PLAN: simulation.random.solve{{.*}}SAMP\01\00\00\00{{(\\[0-9A-Fa-f]{2}|[^"\\])}}\0{{[0-9A-Fa-f]}}\00\00\01\00\00\00A\00\00\00\02\00\00\00
 
 // Equality and inequality cover zero, singleton, central and full counts,
 // their neighbors, the signed targets -1 and 66 that no input satisfies, and

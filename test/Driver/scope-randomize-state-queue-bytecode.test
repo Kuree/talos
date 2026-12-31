@@ -1,2 +1,3 @@
 # RUN: talos --execution-tier=bytecode %S/scope-randomize-state-queue.sv -o %t
-# RUN: %t --seed=13 | FileCheck %S/scope-randomize-state-queue.sv
+# RUN: not --status=19 %t --seed=13 2> %t.err | FileCheck %S/scope-randomize-state-queue.sv
+# RUN: FileCheck %S/scope-randomize-state-queue.sv --check-prefix=ERROR --implicit-check-not=error: < %t.err

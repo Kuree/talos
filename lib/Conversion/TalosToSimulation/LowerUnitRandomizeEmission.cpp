@@ -448,6 +448,15 @@ FailureOr<Value> RandomizeLowering::emitStagesAndWriteback() {
         arith::AndIOp::create(builder, location, *proposal, mutableMask);
     return arith::OrIOp::create(builder, location, drawn, fixedAssignment);
   };
+  // One comparison of the mode masks, and on a frozen field one check of the
+  // proposal, decide the usual calls. All that only the search needs is
+  // computed after them. The state of the generator is stored on each way out,
+  // so that no value has to stay alive across the store.
+  Block *settled = commit;
+  if (proposalInputsActive) {
+    settled = unit.addBlock();
+    settled->addArgument(assignmentType, location);
+  }
   Value assignment;
   if (exactProposal) {
     // Whole fields have guarded stores. A partially enabled array, however,
@@ -455,9 +464,14 @@ FailureOr<Value> RandomizeLowering::emitStagesAndWriteback() {
     if (hasArrayElementModes)
       assignment = restoreFrozen();
     Block *partialCheck = unit.addBlock();
-    cf::CondBranchOp::create(builder, location, proposalInputsEnabled, commit,
-                             ValueRange{assignment ? assignment : *proposal},
-                             partialCheck, ValueRange{});
+    Value stands =
+        proposalInputsActive ? proposalInputsActive : proposalInputsEnabled;
+    auto decision = cf::CondBranchOp::create(
+        builder, location, stands, settled,
+        ValueRange{assignment ? assignment : *proposal}, partialCheck,
+        ValueRange{});
+    if (proposalInputsActive)
+      decision.setBranchWeights(likelyWeights);
     unit.setCurrent(partialCheck);
   }
   if (!assignment)
@@ -478,11 +492,31 @@ FailureOr<Value> RandomizeLowering::emitStagesAndWriteback() {
         builder, location, arith::CmpIPredicate::eq, relevant, zeroAssignment);
     accepted = arith::AndIOp::create(builder, location, accepted, matches);
   }
-  if (exactProposal && proposalInputsEnabled != randomizationEnabled)
-    cf::CondBranchOp::create(builder, location, accepted, commit,
-                             ValueRange{assignment}, modeFallbackBlock,
-                             ValueRange{modeStart});
-  else
+  if (exactProposal && proposalInputsEnabled != randomizationEnabled) {
+    Block *restart = unit.addBlock();
+    cf::CondBranchOp::create(builder, location, accepted, settled,
+                             ValueRange{assignment}, restart, ValueRange{})
+        .setBranchWeights(likelyWeights);
+    unit.setCurrent(restart);
+    if (proposalInputsActive) {
+      // The proposal also stands if only null handles leave fields out.
+      Value stands = areProposalInputsAvailable();
+      Block *search = unit.addBlock();
+      cf::CondBranchOp::create(builder, location, stands, settled,
+                               ValueRange{*proposal}, search, ValueRange{});
+      unit.setCurrent(search);
+      storeRandomState(plannedState);
+    }
+    Value restarted = getModeStart();
+    cf::BranchOp::create(builder, location, modeFallbackBlock,
+                         ValueRange{restarted});
+    if (settled != commit) {
+      unit.setCurrent(settled);
+      storeRandomState(plannedState);
+      cf::BranchOp::create(builder, location, commit,
+                           ValueRange{settled->getArgument(0)});
+    }
+  } else
     cf::CondBranchOp::create(builder, location, accepted, commit,
                              ValueRange{assignment}, advance, ValueRange{});
   unit.setCurrent(advance);
@@ -565,12 +599,15 @@ FailureOr<Value> RandomizeLowering::emitStagesAndWriteback() {
                          ValueRange{modeState});
   else if (!hasRuntimeForeachConstraint &&
            (hasRealProgram || weightedRequiresRuntime || hasSolveBefore ||
-            hasFiniteDomains || !discardAwareSizes.empty()))
+            hasFiniteDomains || !discardAwareSizes.empty())) {
+    Value restarted = getModeStart();
     cf::BranchOp::create(builder, location, modeFallbackBlock,
-                         ValueRange{modeStart});
-  else
+                         ValueRange{restarted});
+  } else {
+    Value restarted = getModeStart();
     cf::BranchOp::create(builder, location, modeLoop,
-                         ValueRange{modeStart, constant64(0)});
+                         ValueRange{restarted, constant64(0)});
+  }
 
   unit.setCurrent(modeLoop);
   FailureOr<ConstraintCheck> modeCheck =
@@ -1261,19 +1298,12 @@ FailureOr<Value> RandomizeLowering::emitStagesAndWriteback() {
 
   if (failed(callHook(sim::get<sim::metadata::RandomPostHook>(op), receiver)))
     return failure();
-  for (const NestedHookRuntime &runtime : nestedHookRuntimes) {
-    if (!runtime.hooks.getPost())
-      continue;
-    Block *callBlock = unit.addBlock();
-    Block *mergeBlock = unit.addBlock();
-    cf::CondBranchOp::create(builder, location, runtime.enabled, callBlock,
-                             ValueRange{}, mergeBlock, ValueRange{});
-    unit.setCurrent(callBlock);
-    if (failed(callHook(runtime.hooks.getPost(), runtime.object)))
+  // The solve used the objects of nestedHookRuntimes. Whether one is enabled is
+  // decided when its hook is due, after the hooks before it (18.6.2, 18.8).
+  for (auto [index, runtime] : llvm::enumerate(nestedHookRuntimes))
+    if (failed(callNestedHook(runtime.hook, runtime,
+                              ArrayRef(nestedHookRuntimes).take_front(index))))
       return failure();
-    cf::BranchOp::create(builder, location, mergeBlock);
-    unit.setCurrent(mergeBlock);
-  }
   Value success = arith::ConstantOp::create(
       builder, location, builder.getI1Type(), builder.getBoolAttr(true));
   cf::BranchOp::create(builder, location, doneBlock, ValueRange{success});

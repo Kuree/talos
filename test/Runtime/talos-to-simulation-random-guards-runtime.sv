@@ -1,6 +1,8 @@
 // REQUIRES: compiled-sampler
 // RUN: %talos --std=1800-2023 -O0 -o %t %s
-// RUN: %t --seed=13 | FileCheck %s
+// RUN: not --status=19 %t --seed=13 2> %t.err | FileCheck %s
+// RUN: FileCheck %s --check-prefix=SYMBOLS --implicit-check-not='error:' < %t.err
+// SYMBOLS: :[[@LINE+83]]:5: error: constraint state contains X or Z
 
 // IEEE 1800-2023 18.5.12 and Figure 18-3: all 16 conjunctions,
 // 16 disjunctions, and four negations of FALSE/TRUE/ERROR/RANDOM.

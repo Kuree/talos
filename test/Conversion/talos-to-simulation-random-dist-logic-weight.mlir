@@ -13,8 +13,10 @@
 //   endmodule
 
 // CHECK: simulation.random.solve:
-// CHECK: PUSH_CAPTURE width 64 operand 2{{$}}
-// CHECK: dist group 0 {{.*}} lower 1 cardinality 1 item 1 capture 2
+// CHECK: PUSH_CAPTURE width 64 operand 1{{$}}
+// CHECK: PUSH_CAPTURE width 1 operand 2{{$}}
+// CHECK-NEXT: END_HARD
+// CHECK: dist group 0 {{.*}} lower 1 cardinality 1 item 1 capture 1
 
 !int = !talos.integral<32, true, false, 31 : 0, int>
 !bit = !talos.integral<1, false, false, 0 : 0, bit>

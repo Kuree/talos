@@ -26,6 +26,43 @@
 using namespace mlir;
 
 namespace talos::simlowering {
+
+Value RandomizeLowering::drawStart(Value &streamState, Value &draw) {
+  draw = hasRealProgram || useCyclicPlan ? currentAssignment
+                                         : nextAssignment(streamState);
+  Value drawn = arith::AndIOp::create(builder, location, draw, mutableMask);
+  return arith::OrIOp::create(builder, location, drawn, fixedAssignment);
+}
+
+Value RandomizeLowering::getModeStart() {
+  if (modeStart)
+    return modeStart;
+  Value drawState = modeDrawState;
+  Value draw;
+  return drawStart(drawState, draw);
+}
+
+Value RandomizeLowering::areProposalInputsAvailable() {
+  Value result = randomizationEnabled;
+  for (auto [index, property] : llvm::enumerate(planned)) {
+    if (!property.nestedObjectReference ||
+        !proposalInputs.intersects(propertyMasks[index]))
+      continue;
+    Value active = property.nestedEnabled;
+    if (Value bitmap = property.disabledElements) {
+      Value zero =
+          arith::ConstantOp::create(builder, location, bitmap.getType(),
+                                    builder.getZeroAttr(bitmap.getType()));
+      Value allActive = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::eq, bitmap, zero);
+      active = arith::AndIOp::create(builder, location, active, allActive);
+    }
+    Value available = guardOr(active, property.nestedAbsent);
+    result = guardAnd(result, available);
+  }
+  return result;
+}
+
 StringAttr RandomizeLowering::getSamplerProgram() {
   if (!samplerProgram)
     samplerProgram = builder.getStringAttr(StringRef(
@@ -281,22 +318,12 @@ void RandomizeLowering::emitSampler() {
                            disabledCheckBlock, ValueRange{},
                            enabledSamplingBlock, ValueRange{});
   unit.setCurrent(enabledSamplingBlock);
-  Value randomDraw = (hasRealProgram || useCyclicPlan) ? currentAssignment
-                                                       : nextAssignment(state);
-  start = arith::OrIOp::create(
-      builder, location,
-      arith::AndIOp::create(builder, location, randomDraw, mutableMask),
-      fixedAssignment);
-  modeStart = start;
-  modeState = state;
-  modeSamplingDispatchBlock = unit.addBlock();
-  Block *plannedSamplingBlock = unit.addBlock();
   // A frozen field outside the formula cannot change its solutions (18.5.8,
   // 18.8). Its own enum domain constrains only draws, never a kept value.
   // The program includes template slices and alias equalities. A runtime
   // foreach or native stage can read additional fields outside the program.
-  proposalInputsEnabled = randomizationEnabled;
   proposalInputs = APInt::getZero(assignmentWidth);
+  APInt nestedInputs = proposalInputs;
   // A single field with one mode reaches this block only when active.
   bool canBePartial =
       planned.size() > 1 || !plannedContainers.empty() || hasArrayElementModes;
@@ -311,25 +338,51 @@ void RandomizeLowering::emitSampler() {
       for (auto [index, child] : llvm::enumerate(children))
         if (!isReceiverChild(index))
           proposalInputs |= sourceReferences(child);
-    for (auto [index, property] : llvm::enumerate(planned)) {
-      if (!property.nestedObjectReference ||
-          !proposalInputs.intersects(propertyMasks[index]))
-        continue;
-      Value active = property.nestedEnabled;
-      if (Value bitmap = property.disabledElements) {
-        Value zero =
-            arith::ConstantOp::create(builder, location, bitmap.getType(),
-                                      builder.getZeroAttr(bitmap.getType()));
-        Value allActive = arith::CmpIOp::create(
-            builder, location, arith::CmpIPredicate::eq, bitmap, zero);
-        active = arith::AndIOp::create(builder, location, active, allActive);
-      }
-      Value available = guardOr(active, property.nestedAbsent);
-      proposalInputsEnabled = guardAnd(proposalInputsEnabled, available);
-    }
+    for (auto [index, property] : llvm::enumerate(planned))
+      if (property.nestedObjectReference &&
+          proposalInputs.intersects(propertyMasks[index]))
+        nestedInputs |= propertyMasks[index];
+  }
+  // A plain proposal can be checked with the frozen fields restored.
+  // Ordering, weighting and preferences depend on the active relation
+  // itself (18.5.9), so retain the masked solver for those inputs.
+  bool needsActiveInputs = hasSolveBefore || !distPlans.empty() ||
+                           hasSoftConstraint || hasRandC || hasRealProgram;
+  bool provesFailure =
+      analysis.satisfiability == solver::Satisfiability::Unsatisfiable;
+  // A function of a constraint may read the state of the generator.
+  auto hasCall = [](Operation *child) {
+    return child
+        ->walk([](semantic::SVCallExpressionOp) {
+          return WalkResult::interrupt();
+        })
+        .wasInterrupted();
+  };
+  bool testsModesOnce = exactProposal && !provesFailure && !needsActiveInputs &&
+                        !nestedInputs.isZero() && assignmentWidth <= 64 &&
+                        llvm::none_of(children, hasCall);
+  modeDrawState = state;
+  Value randomDraw;
+  modeStart = {};
+  if (testsModesOnce)
+    nextAssignment(state);
+  else
+    modeStart = start = drawStart(state, randomDraw);
+  modeState = state;
+  modeSamplingDispatchBlock = unit.addBlock();
+  Block *plannedSamplingBlock = unit.addBlock();
+  proposalInputsEnabled = nestedInputs.isZero() ? randomizationEnabled
+                                                : areProposalInputsAvailable();
+  proposalInputsActive = {};
+  if (testsModesOnce) {
+    Value inputs = constantAssignment(nestedInputs);
+    Value active =
+        arith::AndIOp::create(builder, location, mutableMask, inputs);
+    proposalInputsActive = arith::CmpIOp::create(
+        builder, location, arith::CmpIPredicate::eq, active, inputs);
   }
   Value usePlannedSampling = allConstraintsEnabled;
-  if (analysis.satisfiability == solver::Satisfiability::Unsatisfiable) {
+  if (provesFailure) {
     // The plan fails at once.
     provenFailure = createProvenFailure();
     usePlannedSampling = provenFailure;
@@ -342,11 +395,6 @@ void RandomizeLowering::emitSampler() {
              !proposalDomains.empty() || !proposalFiniteDomains.empty() ||
              !proposalCaptureDomains.empty() || !proposalAliases.empty() ||
              !proposalDefinitions.empty()) {
-    // A plain proposal can be checked with the frozen fields restored.
-    // Ordering, weighting and preferences depend on the active relation
-    // itself (18.5.9), so retain the masked solver for those inputs.
-    bool needsActiveInputs = hasSolveBefore || !distPlans.empty() ||
-                             hasSoftConstraint || hasRandC || hasRealProgram;
     usePlannedSampling = arith::AndIOp::create(
         builder, location, usePlannedSampling,
         needsActiveInputs ? proposalInputsEnabled : randomizationEnabled);
@@ -359,8 +407,13 @@ void RandomizeLowering::emitSampler() {
   } else
     cf::CondBranchOp::create(builder, location, usePlannedSampling,
                              plannedSamplingBlock, ValueRange{},
-                             modeSamplingDispatchBlock, ValueRange{});
+                             modeSamplingDispatchBlock, ValueRange{})
+        .setBranchWeights(likelyWeights);
   unit.setCurrent(plannedSamplingBlock);
+  if (testsModesOnce) {
+    Value drawState = modeDrawState;
+    start = drawStart(drawState, randomDraw);
+  }
 
   struct MaterializedDistPlan {
     const DistPlan *plan;
@@ -647,7 +700,9 @@ void RandomizeLowering::emitSampler() {
     }
   }
   sampledDomainIndices = sampleProposalDomainIndices(state);
-  storeRandomState(state);
+  plannedState = state;
+  if (!proposalInputsActive)
+    storeRandomState(state);
 
   dispatchBlock = current;
   loop = unit.addBlock();
@@ -858,9 +913,14 @@ RandomizeLowering::materializeConstraintCheck(Value assignment) {
                   builder, location, arith::CmpIPredicate::sle, *target, high);
               return guardAnd(above, below);
             };
-            Value endpointsValid = guardAnd(first->valid, last->valid);
             Value inRange = orderedMatch(*firstBound, *lastBound);
-            matches = guardAnd(endpointsValid, inRange);
+            for (Operation *endpoint : {interval.first, interval.last}) {
+              auto valid = requireArithmeticValidity(endpoint, inRange);
+              if (failed(valid))
+                return failure();
+              inRange = *valid;
+            }
+            matches = inRange;
           } else if (range.intervalFlags &
                      TALOS_RT_RANDOM_DIST_CAPTURED_INTERVAL) {
             Value atOrAbove = arith::CmpIOp::create(builder, location,
@@ -922,17 +982,11 @@ RandomizeLowering::materializeConstraintCheck(Value assignment) {
             if (failed(converted))
               return failure();
             weight = *converted;
-            weightValid = safe->valid;
-            if (Operation *valid = arithmeticValidity(
-                    expressionWeightSources[weightCapture])) {
-              auto known = safeConstraintValue(valid);
-              auto predicate = succeeded(known)
-                                   ? unit.truthValue(known->value, location)
-                                   : FailureOr<Value>(failure());
-              if (failed(predicate))
-                return failure();
-              weightValid = guardAnd(weightValid, *predicate);
-            }
+            auto valid = requireArithmeticValidity(
+                expressionWeightSources[weightCapture], guardConstant(true));
+            if (failed(valid))
+              return failure();
+            weightValid = *valid;
             if (expressionWeightScales[weightCapture]) {
               auto scale = unit.convert(
                   programCaptures[*expressionWeightScales[weightCapture]],
@@ -1136,7 +1190,8 @@ RandomizeLowering::materializeConstraintCheck(Value assignment) {
                "array dimension";
         return failure();
       }
-      // constraintCreationValid rejects one that cannot be read.
+      // constraintCreationValid rejects one that cannot be read, and an error
+      // of the state in the body.
       FailureOr<SafeConstraintValue> safe = safeConstraintValue(nested.front());
       if (failed(safe))
         return failure();
@@ -1156,11 +1211,9 @@ RandomizeLowering::materializeConstraintCheck(Value assignment) {
             if (failed(withIterator(foreach, collection, index, [&] {
                   FailureOr<Value> item =
                       lowerConstraint(nested.back(), softTarget);
-                  FailureOr<Value> valid =
-                      constraintCreationValid(nested.back());
-                  if (failed(item) || failed(valid))
+                  if (failed(item))
                     return failure();
-                  result = guardAnd(carried.front(), guardAnd(*item, *valid));
+                  result = guardAnd(carried.front(), *item);
                   return success();
                 })))
               return failure();
@@ -1177,16 +1230,8 @@ RandomizeLowering::materializeConstraintCheck(Value assignment) {
   Value satisfied = arith::ConstantOp::create(
       builder, location, builder.getI1Type(), builder.getBoolAttr(true));
   for (const CreationCheck &check : creationChecks) {
-    Value valid = check.valid;
-    if (check.block != TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1) {
-      Value selected =
-          arith::AndIOp::create(builder, location, relevantConstraintMode,
-                                constant64(uint64_t{1} << check.block));
-      Value disabled = arith::CmpIOp::create(
-          builder, location, arith::CmpIPredicate::ne, selected, constant64(0));
-      valid = guardOr(disabled, valid);
-    }
-    satisfied = guardAnd(satisfied, valid);
+    Value enabled = isBlockEnabled(check.block);
+    satisfied = guardAnd(satisfied, guardOr(guardNot(enabled), check.valid));
   }
   // The solver program equates the fields of active aliases (18.5.8: one
   // variable per object); the checker must accept exactly those candidates.

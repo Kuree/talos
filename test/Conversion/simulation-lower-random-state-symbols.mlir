@@ -1,7 +1,8 @@
 // RUN: talos-opt %s --pass-pipeline='builtin.module(talos-sim-prepare-unit-lowering,simulation.design(simulation.func(talos-sim-lower-unit)))' | FileCheck %s
 
 // IEEE 1800-2023 18.3. The state input of a scope constraint is checked
-// before sampling, including when it is wider than two words.
+// before sampling, including when it is wider than two words. A known value
+// needs one comparison and one branch, and the message is outside of its path.
 !logic = !talos.integral<1, false, true, 0 : 0, logic>
 !wide = !talos.ranged_packed_array<129 : 0 x !logic>
 !word = !simulation.packed_array<129 : 0 x !simulation.logic<1>>
@@ -10,7 +11,13 @@ simulation.design @symbols {
   simulation.storage.decl 0 in 0 : !word design hierarchy "top.v"
   simulation.code_unit.decl 1 in 0 initial hierarchy "top"
   // CHECK-LABEL: simulation.func private @check
-  // CHECK: simulation.logic.case_difference_mask
+  // CHECK: %[[BITS:.*]] = simulation.logic.to_bits %[[VALUE:.*]] : !simulation.logic<130> -> i130
+  // CHECK: %[[KNOWN:.*]] = simulation.logic.from_bits %[[BITS]]
+  // CHECK: %[[VALID:.*]] = simulation.logic.compare case_eq %[[VALUE]], %[[KNOWN]]
+  // CHECK-NOT: cf.cond_br
+  // CHECK: cf.cond_br %[[VALID]] weights([1024, 1]), ^[[SOLVE:bb[0-9]+]], ^[[REPORT:bb[0-9]+]]
+  // CHECK: ^[[REPORT]]:
+  // CHECK: ^[[SOLVE]]:
   // CHECK: %[[FIRST:.*]] = simulation.static.once
   // CHECK-NEXT: cf.cond_br %[[FIRST]], ^[[ERROR:bb[0-9]+]], ^[[NEXT:bb[0-9]+]]
   // CHECK: ^[[ERROR]]:

@@ -786,6 +786,7 @@ LogicalResult RandomizeLowering::emitConstraintProgram() {
       }
     }
   }
+  Value creationValid = guardConstant(true);
   for (auto [index, root] : llvm::enumerate(children)) {
     if (isReceiverChild(index))
       continue;
@@ -806,10 +807,17 @@ LogicalResult RandomizeLowering::emitConstraintProgram() {
     for (Operation *item : items) {
       if (failed(rejectInvalidReads(item, constraintBlock)))
         return failure();
+      creationBlock = constraintBlock;
       FailureOr<Value> valid = constraintCreationValid(item);
       if (failed(valid))
         return failure();
       if (!matchPattern(*valid, m_One())) {
+        Value enabled = isBlockEnabled(constraintBlock);
+        creationValid =
+            guardAnd(creationValid, guardOr(guardNot(enabled), *valid));
+      }
+      // The errors of a stage only count where its functions are called.
+      if (hasFunctionPriority && !matchPattern(*valid, m_One())) {
         creationChecks.push_back({*valid, constraintBlock});
         uint32_t capture = static_cast<uint32_t>(programCaptures.size());
         programCaptures.push_back(
@@ -938,6 +946,22 @@ LogicalResult RandomizeLowering::emitConstraintProgram() {
         emittedSoft = true;
         activeSoftDistSource = nullptr;
       }
+    }
+  }
+  // One test for all constraints together. The solver takes it as one more.
+  if (!matchPattern(creationValid, m_One())) {
+    if (failed(reportSymbolErrors(creationValid)))
+      return failure();
+    if (!hasFunctionPriority) {
+      creationChecks.push_back(
+          {creationValid, TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1});
+      uint32_t capture = static_cast<uint32_t>(programCaptures.size());
+      programCaptures.push_back(
+          arith::ExtUIOp::create(builder, location, i64, creationValid));
+      instruction(TALOS_RT_RANDOM_PUSH_CAPTURE_V1, 1, false, capture);
+      instruction(TALOS_RT_RANDOM_END_HARD_V1, 1, false,
+                  TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1);
+      emittedHard = true;
     }
   }
   for (auto [index, property] : llvm::enumerate(planned)) {

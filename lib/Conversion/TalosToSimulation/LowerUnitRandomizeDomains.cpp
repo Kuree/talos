@@ -405,6 +405,14 @@ LogicalResult RandomizeLowering::planPropertyDomains() {
   // An element plan may have called user code since the mode snapshot.
   if (!elementPlans.empty())
     nestedRoots.clear();
+  for (auto hooks : nestedHooks.getAsRange<sim::RandomNestedHooksAttr>())
+    if (sim::RandomizeHookAttr post = hooks.getPost()) {
+      auto runtime = findHookObject(hooks, /*beforeSolve=*/false);
+      if (failed(runtime))
+        return failure();
+      runtime->hook = post;
+      nestedHookRuntimes.push_back(std::move(*runtime));
+    }
   llvm::MapVector<SmallVector<Attribute>, SmallVector<Property *>> groups;
   for (Property &property : planned) {
     if (!property.nestedObjectReference)

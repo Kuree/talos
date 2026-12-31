@@ -1,13 +1,15 @@
-// RUN: talos -O0 %s -o %t.o0 && %t.o0 2>/dev/null | FileCheck %s --check-prefix=CHECK --check-prefix=FOUR
-// RUN: talos -O3 %s -o %t.o3 && %t.o3 2>/dev/null | FileCheck %s --check-prefix=CHECK --check-prefix=FOUR
-// RUN: talos -O3 --two-state %s -o %t.two && %t.two 2>/dev/null | FileCheck %s --check-prefix=CHECK --check-prefix=TWO
-// RUN: talos -O3 --native-scheduler=generic %s -o %t.gen && %t.gen 2>/dev/null | FileCheck %s --check-prefix=CHECK --check-prefix=FOUR
-// RUN: talos -O3 --execution-tier=bytecode %s -o %t.bc && %t.bc 2>/dev/null | FileCheck %s --check-prefix=CHECK --check-prefix=FOUR
-// RUN: talos -O3 --debug-check-wakeups %s -o %t.chk && %t.chk 2>/dev/null | FileCheck %s --check-prefix=CHECK --check-prefix=FOUR
+// RUN: talos -O0 %s -o %t.o0 && not --status=19 %t.o0 2>/dev/null | FileCheck %s --check-prefix=CHECK --check-prefix=FOUR
+// RUN: talos -O3 %s -o %t.o3 && not --status=19 %t.o3 2>/dev/null | FileCheck %s --check-prefix=CHECK --check-prefix=FOUR
+// RUN: talos -O3 --two-state %s -o %t.two && not --status=19 %t.two 2>/dev/null | FileCheck %s --check-prefix=CHECK --check-prefix=TWO
+// RUN: talos -O3 --native-scheduler=generic %s -o %t.gen && not --status=19 %t.gen 2>/dev/null | FileCheck %s --check-prefix=CHECK --check-prefix=FOUR
+// RUN: talos -O3 --execution-tier=bytecode %s -o %t.bc && not --status=19 %t.bc 2>/dev/null | FileCheck %s --check-prefix=CHECK --check-prefix=FOUR
+// RUN: talos -O3 --debug-check-wakeups %s -o %t.chk && not --status=19 %t.chk 2>/dev/null | FileCheck %s --check-prefix=CHECK --check-prefix=FOUR
 
 // 6.3.1, 6.11.2, 7.4.5, 11.5.1, 18.5.12. A literal invalid index in a
-// constraint selects no element in both four-state and --two-state modes,
-// while a call index returns a two-state value under --two-state.
+// constraint selects no element and is an error, in four-state and in
+// --two-state modes. An index of an associative array or of a string and the
+// argument of exists() convert to a two-state type first (6.16, 7.8.4), and a
+// call index returns a two-state value under --two-state.
 class C;
   rand int ra[2];
   rand int t;

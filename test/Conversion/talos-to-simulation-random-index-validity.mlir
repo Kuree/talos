@@ -72,4 +72,6 @@ module attributes {coverage.language_version = 2023 : i32} {
 // CHECK: [[HIGH:%.+]] = arith.cmpi sle, [[OLD]], {{%.+}} : i65
 // CHECK-NEXT: [[INRANGE:%.+]] = arith.andi [[LOW]], [[HIGH]] : i1
 // CHECK-NEXT: [[VALID:%.+]] = arith.ori [[CHOSEN]], [[INRANGE]] : i1
-// CHECK-NEXT: arith.extui [[VALID]] : i1 to i64
+// CHECK: [[DISABLED:%.+]] = arith.cmpi ne, {{%.+}}, {{%.+}} : i64
+// CHECK-NEXT: [[COUNTS:%.+]] = arith.ori [[DISABLED]], [[VALID]] : i1
+// CHECK-NEXT: arith.extui [[COUNTS]] : i1 to i64

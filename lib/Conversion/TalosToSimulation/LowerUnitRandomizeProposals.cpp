@@ -55,6 +55,66 @@ unsigned RandomizeLowering::buildSolveBeforeTable(ArrayRef<APInt> rows,
   return node;
 }
 
+SmallVector<uint8_t> RandomizeLowering::serializeStateDefinitions() {
+  // Predicates that share no state cannot contradict each other.
+  bool shared = stateDefinitions.reads > stateDefinitions.states.size();
+  for (auto [key, index] : stateDefinitions.states)
+    shared |= programExpressionCaptures.contains(key);
+  SmallVector<uint8_t> bytes;
+  if (!shared)
+    return bytes;
+  auto append = [&](uint64_t value, unsigned size) {
+    for (unsigned index = 0; index != size; ++index)
+      bytes.push_back(static_cast<uint8_t>(value >> (index * 8)));
+  };
+  SmallVector<uint32_t> captures;
+  uint32_t captureCount = static_cast<uint32_t>(programCaptures.size());
+  for (auto [key, index] : stateDefinitions.states) {
+    auto found = programExpressionCaptures.find(key);
+    captures.push_back(found == programExpressionCaptures.end()
+                           ? captureCount++
+                           : found->second);
+  }
+  SmallVector<uint64_t> literals;
+  SmallVector<uint32_t> literalIndices;
+  for (const EncodedInstruction &encoded : stateDefinitions.instructions) {
+    literalIndices.push_back(static_cast<uint32_t>(literals.size()));
+    if (encoded.opcode != TALOS_RT_RANDOM_PUSH_LITERAL_V1) {
+      literalIndices.back() = 0;
+      continue;
+    }
+    APInt literal =
+        encoded.literal.value_or(APInt(encoded.width, encoded.immediate));
+    literals.append(literal.getRawData(),
+                    literal.getRawData() + literal.getNumWords());
+  }
+  append(TALOS_RT_RANDOM_PROGRAM_MAGIC, 4);
+  append(TALOS_RT_RANDOM_PROGRAM_VERSION_V2, 2);
+  append(TALOS_RT_RANDOM_PROGRAM_HEADER_SIZE_V2, 2);
+  append(totalWidth, 4);
+  append(stateDefinitions.instructions.size(), 4);
+  append(captureCount, 4);
+  append(0, 4);
+  append(literals.size(), 4);
+  append(0, 4);
+  for (auto [encoded, literal] :
+       llvm::zip_equal(stateDefinitions.instructions, literalIndices)) {
+    uint32_t operand = encoded.operand;
+    if (encoded.opcode == TALOS_RT_RANDOM_PUSH_CAPTURE_V1 &&
+        (operand & StateDefinitions::stateFlag))
+      operand = captures[operand & ~StateDefinitions::stateFlag];
+    append(encoded.opcode, 1);
+    append(encoded.flags, 1);
+    append(0, 2);
+    append(encoded.width, 4);
+    append(operand, 4);
+    append(literal, 4);
+  }
+  for (uint64_t word : literals)
+    append(word, 8);
+  return bytes;
+}
+
 LogicalResult RandomizeLowering::serializeProgram() {
   if (hasNativeFunctionStages) {
     nativeSample = unit.addBlock();
@@ -403,81 +463,43 @@ LogicalResult RandomizeLowering::serializeProgram() {
         fixedDomains.append(property.domains.size(), true);
       fixedModes.domainGroups = fixedDomains;
     }
-    // Fold pure compile-time constant captures (such as casts or localparam
-    // arithmetic that bypassed frontend folding in --two-state mode) so Z3 can
-    // prove unsatisfiability without changing runtime capture layouts.
-    auto evaluateConstantCapture = [](Value root) -> std::optional<APInt> {
-      if (!isa<IntegerType>(root.getType()))
-        return std::nullopt;
-      DenseMap<Value, std::optional<APInt>> memo;
-      unsigned visited = 0;
+    // Z3 also takes the value of a capture that is constant, such as a cast or
+    // arithmetic with localparams that the frontend did not fold. The layout of
+    // the captures at run time stays the same.
+    DenseMap<Value, Attribute> foldedValues;
+    unsigned foldedNodes = 0;
+    std::function<Attribute(Value)> foldValue = [&](Value value) -> Attribute {
+      if (auto found = foldedValues.find(value); found != foldedValues.end())
+        return found->second;
       constexpr unsigned maxNodes = 256;
-      auto eval = [&](auto &self, Value value) -> std::optional<APInt> {
-        if (auto found = memo.find(value); found != memo.end())
-          return found->second;
-        if (++visited > maxNodes)
-          return std::nullopt;
-        Operation *defining = value.getDefiningOp();
-        if (!defining || defining->getNumRegions() != 0 ||
-            defining->getNumResults() != 1)
-          return memo[value] = std::nullopt;
-        if (auto constant = dyn_cast<arith::ConstantOp>(defining)) {
-          if (auto integer = dyn_cast<IntegerAttr>(constant.getValue()))
-            return memo[value] = integer.getValue();
-          return memo[value] = std::nullopt;
-        }
-        if (auto logicBits = dyn_cast<sim::SimLogicToBitsOp>(defining)) {
-          if (auto lc =
-                  logicBits.getInput().getDefiningOp<sim::SimLogicConstantOp>())
-            return memo[value] = lc.getValue() & ~lc.getUnknown();
-          if (auto fromBits =
-                  logicBits.getInput().getDefiningOp<sim::SimLogicFromBitsOp>())
-            return memo[value] = self(self, fromBits.getInput());
-          return memo[value] = std::nullopt;
-        }
-        if (auto isTrue = dyn_cast<sim::SimLogicIsTrueOp>(defining)) {
-          if (auto lc =
-                  isTrue.getInput().getDefiningOp<sim::SimLogicConstantOp>())
-            return memo[value] =
-                       APInt(1, !(lc.getValue() & ~lc.getUnknown()).isZero());
-          if (auto fromBits =
-                  isTrue.getInput().getDefiningOp<sim::SimLogicFromBitsOp>())
-            if (auto bits = self(self, fromBits.getInput()))
-              return memo[value] = APInt(1, !bits->isZero());
-          return memo[value] = std::nullopt;
-        }
-        if (auto flatten = dyn_cast<sim::SimPackedFlattenOp>(defining)) {
-          if (auto unflatten =
-                  flatten.getInput().getDefiningOp<sim::SimPackedUnflattenOp>())
-            return memo[value] = self(self, unflatten.getInput());
-          return memo[value] = std::nullopt;
-        }
-        if (!isMemoryEffectFree(defining))
-          return memo[value] = std::nullopt;
-        SmallVector<Attribute> operands;
-        operands.reserve(defining->getNumOperands());
-        for (Value operand : defining->getOperands()) {
-          auto evaluated = self(self, operand);
-          if (!evaluated)
-            return memo[value] = std::nullopt;
-          auto intType = dyn_cast<IntegerType>(operand.getType());
-          if (!intType)
-            return memo[value] = std::nullopt;
-          operands.push_back(IntegerAttr::get(intType, *evaluated));
-        }
-        SmallVector<OpFoldResult> folded;
-        if (failed(defining->fold(operands, folded)) || folded.size() != 1)
-          return memo[value] = std::nullopt;
-        if (auto attr = dyn_cast<Attribute>(folded.front())) {
-          if (auto integer = dyn_cast<IntegerAttr>(attr))
-            return memo[value] = integer.getValue();
-        } else if (auto foldedValue = dyn_cast<Value>(folded.front());
-                   foldedValue && foldedValue != value) {
-          return memo[value] = self(self, foldedValue);
-        }
-        return memo[value] = std::nullopt;
-      };
-      return eval(eval, root);
+      Operation *defining = value.getDefiningOp();
+      if (!defining || ++foldedNodes > maxNodes ||
+          defining->getNumRegions() != 0 || defining->getNumResults() != 1 ||
+          !isMemoryEffectFree(defining))
+        return {};
+      foldedValues[value] = {};
+      // The scalar of an enum or structure that was built from one.
+      if (auto flatten = dyn_cast<sim::SimPackedFlattenOp>(defining))
+        if (auto unflatten =
+                flatten.getInput().getDefiningOp<sim::SimPackedUnflattenOp>())
+          return foldedValues[value] = foldValue(unflatten.getInput());
+      SmallVector<Attribute> operands;
+      for (Value operand : defining->getOperands())
+        operands.push_back(foldValue(operand));
+      SmallVector<OpFoldResult> folded;
+      if (failed(defining->fold(operands, folded)) || folded.size() != 1)
+        return {};
+      auto result = dyn_cast<Attribute>(folded.front());
+      if (auto same = dyn_cast<Value>(folded.front()); same && same != value)
+        result = foldValue(same);
+      return foldedValues[value] = result;
+    };
+    auto evaluateConstantCapture = [&](Value root) -> std::optional<APInt> {
+      foldedNodes = 0;
+      auto integer = isa<IntegerType>(root.getType())
+                         ? dyn_cast_or_null<IntegerAttr>(foldValue(root))
+                         : IntegerAttr{};
+      return integer ? std::optional<APInt>(integer.getValue()) : std::nullopt;
     };
     SmallVector<std::optional<APInt>> constantCaptures(programCaptures.size());
     bool anyConstantCapture = false;
@@ -490,6 +512,7 @@ LogicalResult RandomizeLowering::serializeProgram() {
         anyConstantCapture = true;
       }
     }
+    SmallVector<uint8_t> definitions = serializeStateDefinitions();
     // A plan for the elements of a container runs once for each element, and
     // not at all without one.
     analysis = solver::analyzeRandomProgram(
@@ -497,7 +520,8 @@ LogicalResult RandomizeLowering::serializeProgram() {
         /*preferGlobalAssignmentTable=*/hasSolveBefore,
         elementBindings ? nullptr : &fixedModes,
         anyConstantCapture ? ArrayRef(constantCaptures)
-                           : ArrayRef<std::optional<APInt>>());
+                           : ArrayRef<std::optional<APInt>>(),
+        definitions);
   }
   softProposalExact = !hasSoftConstraint || analysis.softPreferencesResolved;
 

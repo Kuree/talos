@@ -18,7 +18,7 @@
 // SOLVE-BEFORE: %[[RELEVANT_CONSTRAINT_MODES:.*]] = arith.andi %[[CONSTRAINT_MODES]], {{.*}} : i64
 // SOLVE-BEFORE: %[[ALL_CONSTRAINTS_ENABLED:.*]] = arith.cmpi eq, %[[RELEVANT_CONSTRAINT_MODES]], {{.*}} : i64
 // SOLVE-BEFORE: %[[USE_COMPILE_PLAN:.*]] = arith.andi %[[ALL_CONSTRAINTS_ENABLED]], %[[ALL_PROPERTIES_ENABLED]] : i1
-// SOLVE-BEFORE: cf.cond_br %[[USE_COMPILE_PLAN]], ^[[COMPILE_PLAN:bb[0-9]+]],
+// SOLVE-BEFORE: cf.cond_br %[[USE_COMPILE_PLAN]] weights([1024, 1]), ^[[COMPILE_PLAN:bb[0-9]+]],
 // SOLVE-BEFORE: ^[[COMPILE_PLAN]]:
 // SOLVE-BEFORE: %[[FIRST_INDEX:.*]] = arith.andi {{.*}}, {{.*}} : i64
 // SOLVE-BEFORE: %[[FIRST_ZERO:.*]] = arith.cmpi eq, %[[FIRST_INDEX]], {{.*}} : i64

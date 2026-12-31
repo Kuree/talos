@@ -199,20 +199,27 @@ module {
 // CHECK-LABEL: simulation.func private @{{unit_[0-9]+}}{{.*}}simulation.hierarchical_name = "top"
 // CHECK: %[[STATE:.*]] = simulation.class.field_ref {{.*}}[@__talos_class_s37_root_field___talos_rng_state]
 // CHECK: %[[MODE:.*]] = simulation.class.field_ref {{.*}}[@__talos_class_s37_root_field___talos_rand_mode]
+// CHECK: %[[MIDDLE_REF:.*]] = simulation.class.field_ref {{.*}}[@__talos_class_s37_root_field_0]
+// CHECK: simulation.managed.load %[[MIDDLE_REF]]
+// CHECK: simulation.managed.is_null
 // CHECK: simulation.managed.load %[[MODE]]
-// CHECK: simulation.managed.is_null
 // CHECK: arith.cmpi eq
-// CHECK: cf.cond_br
-// CHECK: simulation.class.direct_call @[[MIDDLE_PRE]]
+// CHECK: cf.cond_br {{.*}}, ^[[CALL_MIDDLE:bb[0-9]+]], ^[[VISIT_LEAF:bb[0-9]+]](
+// CHECK: ^[[VISIT_LEAF]](
+// CHECK: simulation.managed.load %[[MIDDLE_REF]]
+// CHECK: ^[[CALL_MIDDLE]]:
+// CHECK-NEXT: simulation.class.direct_call @[[MIDDLE_PRE]]
+// CHECK: ^{{bb[0-9]+}}(%[[OWNER:.*]]: {{.*}}, %[[LEAF:.*]]: {{.*}}, %{{.*}}: i1):
 // CHECK: simulation.managed.load %[[MODE]]
-// CHECK: simulation.managed.is_null
-// CHECK: simulation.class.field_ref {{.*}}[@__talos_class_s20_middle_field___talos_rand_mode]
-// CHECK: arith.cmpi eq
-// CHECK: simulation.managed.is_null
-// CHECK: cf.cond_br
-// CHECK: simulation.class.direct_call @[[LEAF_PRE]]
 // CHECK: simulation.managed.load %[[MODE]]
 // CHECK: simulation.managed.load %[[STATE]]
+// CHECK: simulation.class.field_ref %[[OWNER]][@__talos_class_s20_middle_field___talos_rand_mode]
+// CHECK: simulation.class.direct_call @[[LEAF_PRE]] %[[LEAF]]
+// The post hooks take the objects after the pre hooks and the modes at the end.
+// CHECK: ^{{bb[0-9]+}}(%[[OWNER:.*]]: {{.*}}, %[[LEAF:.*]]: {{.*}}, %{{.*}}: i1):
 // CHECK: simulation.class.field_ref {{.*}}[@__talos_class_s3_leaf_field_0]
+// CHECK: simulation.managed.load %[[MODE]]
+// CHECK: simulation.managed.load %[[MODE]]
 // CHECK: simulation.class.direct_call @[[MIDDLE_POST]]
-// CHECK: simulation.class.direct_call @[[LEAF_POST]]
+// CHECK: simulation.class.field_ref %[[OWNER]][@__talos_class_s20_middle_field___talos_rand_mode]
+// CHECK: simulation.class.direct_call @[[LEAF_POST]] %[[LEAF]]

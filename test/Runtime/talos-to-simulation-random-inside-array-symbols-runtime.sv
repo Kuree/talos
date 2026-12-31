@@ -4,7 +4,9 @@
 // REQUIRES: compiled-sampler
 
 // IEEE 1800-2023 11.4.13, 12.5.4 and 18.5.11: native function execution and
-// expanded constraint plans agree on nested array membership. RHS wildcard
+// expanded constraint plans agree on nested array membership. A function may
+// compare with X/Z, which a set of the constraint itself may not have (18.3).
+// RHS wildcard
 // bits may consume frozen X/Z; unmatched left unknowns yield X. A known match
 // absorbs X, a two-state return coerces X, and case-inside takes only known
 // true comparisons before considering its next label.
@@ -37,7 +39,7 @@ class C;
   endfunction
 
   constraint plan {
-    v inside {frozen};
+    v inside {[8:11], 5, 1, 9, 15};
     hit == member2(v);
     pick == label(v);
   }

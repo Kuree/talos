@@ -82,9 +82,9 @@ module top;
     `UNDEF_BOTH(b4_t'((n / d) & 4'd8), b4_t'((n / cap_d) & 4'd8), 0, "two-state cast invented AND bits")
     `UNDEF_BOTH(b4_t'(~((n / d) | 4'd8)), b4_t'(~((n / cap_d) | 4'd8)), 0, "two-state cast inverted unknown bits into ones")
     ok = randomize(n, q, d) with { n == 11; q == 4'd15; d == 0; q == ((n / d) | 4'd15); };
-    if (!(ok == 1 && q == 15)) $fatal(1, "known bitwise operand failed to absorb unknown arithmetic");
+    if (ok != 0) $fatal(1, "a known bit hid the undefined operand of an OR");
     ok = randomize(n, q) with { n == 11; q == 4'd15; q == ((n / cap_d) | 4'd15); };
-    if (!(ok == 1 && q == 15)) $fatal(1, "known bitwise operand failed to absorb unknown arithmetic");
+    if (ok != 0) $fatal(1, "a known bit hid the undefined operand of an OR");
     `UNDEF_BOTH(b4_t'(|((n / d) | 4'd8)), b4_t'(|((n / cap_d) | 4'd8)), 1, "reduction OR ignored a known one")
     `UNDEF_BOTH(b4_t'(&((n / d) & 4'd7)), b4_t'(&((n / cap_d) & 4'd7)), 0, "reduction AND ignored a known zero")
     `UNDEF_BOTH(b4_t'($countones((n / d) | 4'd8)), b4_t'($countones((n / cap_d) | 4'd8)), 1, "countones counted unknown arithmetic bits")

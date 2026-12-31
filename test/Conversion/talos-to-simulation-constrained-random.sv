@@ -54,12 +54,14 @@
 // CHECK: simulation.ref.load %[[LIMIT_ARG]]
 // CHECK: cf.cond_br %[[ALL_DISABLED]]
 // CHECK: arith.muli
-// The creation guard has already excluded the all-frozen path, so the
-// optimized proposal needs only the live constraint-block check here.
+// The proposal is one of the three values that the hard constraints leave, if
+// they and the variable are enabled.
 // The acceptance test conjoins the constraints: the implication is
 // `value != 1 || value < 2` (18.5.5), the if-else selects either branch's
 // constraint (18.5.6), and inside is a range test (11.4.13).
-// CHECK: cf.cond_br %[[ALL_BLOCKS_ENABLED]]
+// CHECK: %[[PLANNED:.*]] = arith.andi %[[ALL_BLOCKS_ENABLED]], %[[ALL_PROPERTIES_ENABLED]]
+// CHECK: cf.cond_br %[[PLANNED]]
+// CHECK: arith.remui %{{.*}}, %{{c3_i64.*}}
 // CHECK: %[[LT4:.*]] = arith.cmpi slt, %[[VALUE:.*]], %{{c4_i32.*}}
 // CHECK: %[[LT2:.*]] = arith.cmpi slt, %[[VALUE]], %{{c2_i32.*}}
 // CHECK: %[[NE1:.*]] = arith.cmpi ne, %[[VALUE]], %{{c1_i32.*}}

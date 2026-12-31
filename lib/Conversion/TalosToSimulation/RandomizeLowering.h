@@ -13,6 +13,8 @@
 #include "RandomArithmetic.h"
 
 #include "talos/Solver/ConstraintSolver.h"
+#include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/MapVector.h"
 
 #include <optional>
 
@@ -244,6 +246,8 @@ private:
   mlir::Value state;
   mlir::Value increment;
   mlir::Value mode;
+  /// Null if the call has no receiver with modes of its own.
+  mlir::Value modeReference;
   mlir::Value constraintMode;
 
   mlir::LogicalResult callHook(sim::RandomizeHookAttr hook, mlir::Value object);
@@ -259,12 +263,31 @@ private:
 
   // Nested random objects: their hooks, and the constraints of null ones.
   struct NestedHookRuntime {
-    sim::RandomNestedHooksAttr hooks;
-    mlir::Value object;
-    mlir::Value enabled;
-    mlir::Value objectID;
+    /// An object on the way to `object`, and its mode for the next link.
+    struct Link {
+      mlir::Value owner;
+      mlir::FlatSymbolRefAttr modeField;
+      unsigned modeIndex;
+    };
+    sim::RandomizeHookAttr hook;
+    mlir::Value object, objectID;
+    /// Whether no handle on the way is null.
+    mlir::Value present;
+    /// The mode of the first handle in the receiver.
+    unsigned modeIndex;
+    mlir::SmallVector<Link> links;
+    mlir::Value called;
   };
+  /// The objects with a post_randomize() hook that take part in the solve.
   mlir::SmallVector<NestedHookRuntime> nestedHookRuntimes;
+  mlir::FailureOr<NestedHookRuntime>
+  findHookObject(sim::RandomNestedHooksAttr hooks, bool beforeSolve);
+  mlir::FlatSymbolRefAttr findModeField(mlir::Type objectType);
+  /// Call the hook if the object is enabled now and none of `visited` had the
+  /// call. Sets runtime.called.
+  mlir::LogicalResult callNestedHook(sim::RandomizeHookAttr hook,
+                                     NestedHookRuntime &runtime,
+                                     mlir::ArrayRef<NestedHookRuntime> visited);
   mlir::Value nullNestedConstraintMask;
 
   mlir::Value loadRandomState();
@@ -279,7 +302,16 @@ private:
   mlir::Value domainMaskConstant;
   mlir::Value relevantMode;
   mlir::Value randomizationEnabled;
+  /// Whether an exact proposal is a solution: each nested field that it depends
+  /// on is active or has no object.
   mlir::Value proposalInputsEnabled;
+  /// Whether all these fields are active, as one comparison of the mode masks.
+  /// Null if the separate flags are as good. If set, the paths that end the
+  /// planned sampling store plannedState.
+  mlir::Value proposalInputsActive;
+  /// The state of the generator after the planned sampling.
+  mlir::Value plannedState;
+  mlir::Value areProposalInputsAvailable();
   mlir::APInt proposalInputs;
   mlir::Value allPropertiesDisabled;
   mlir::Value relevantConstraintMode;
@@ -338,6 +370,16 @@ private:
   mlir::Value next32(mlir::Value &streamState);
   mlir::Value next64(mlir::Value &streamState);
   mlir::Value nextAssignment(mlir::Value &streamState);
+  /// The first assignment to try: the kept values and a draw for the others.
+  /// Sets `draw` to the whole draw.
+  mlir::Value drawStart(mlir::Value &streamState, mlir::Value &draw);
+  /// The first assignment for the search with modes. If proposalInputsActive is
+  /// set, it is computed where the search begins, because the usual call then
+  /// only moves the generator on.
+  mlir::Value getModeStart();
+  /// For a branch to the successful path. The search for a solution that the
+  /// other side may do is long, and would else count as the busy part.
+  static constexpr int32_t likelyWeights[] = {1 << 10, 1};
   static unsigned countBits(uint64_t bits);
   uint64_t propertyDomainMask(const Property &property);
   uint64_t propertyDomainCardinality(const Property &property);
@@ -443,6 +485,21 @@ private:
   mlir::SmallVector<EncodedInstruction> programInstructions;
   mlir::SmallVector<mlir::Value> programCaptures;
   llvm::DenseMap<mlir::Operation *, uint32_t> programExpressionCaptures;
+  /// What each captured predicate over state means, as constraints over the
+  /// state that it reads. Only the proof that a call never succeeds uses them:
+  /// the program of the call keeps one bit for each predicate.
+  struct StateDefinitions {
+    /// Set in the operand of a capture that numbers an entry of `states`.
+    static constexpr uint32_t stateFlag = uint32_t{1} << 31;
+    mlir::SmallVector<EncodedInstruction> instructions;
+    llvm::DenseMap<mlir::Operation *, uint32_t> temporaries;
+    uint64_t temporaryCount = 0;
+    llvm::MapVector<mlir::Operation *, uint32_t> states;
+    llvm::DenseSet<uint32_t> captures;
+    size_t reads = 0;
+  } stateDefinitions;
+  /// Set while a definition is emitted.
+  bool definesState = false;
   llvm::DenseMap<unsigned, std::pair<uint32_t, uint32_t>> realPropertyCaptures;
   bool hasRealProgram;
   bool hasSequenceQueries = false;
@@ -563,18 +620,32 @@ private:
   mlir::SmallVector<uint64_t> arithmeticPropertyWidths;
   std::optional<RandomArithmetic> arithmetic;
   bool arithmeticFailure = false;
+  /// The value and the error of an expression before the solver chooses (IEEE
+  /// 1800-2023 18.5.12).
   struct SafeConstraintValue {
     mlir::Value value;
+    /// Whether it has no error: no operand is x or z (18.3), every read that it
+    /// needs is possible, and no divisor of the state is zero. Operators pass
+    /// an error on by the truth tables of 18.5.12.
     mlir::Value valid;
+    /// Whether it depends on a variable that the call still chooses.
     mlir::Value random;
     mlir::Value inputs;
     mlir::Value arguments;
+    /// Whether it can be evaluated: every read that it needs is possible.
     mlir::Value errors;
     // A state-selected arm or element has a live dependency mask rather than
     // the union of every syntactically referenced random property bit.
     bool dynamicInputs = false;
     // The expression that a kept state value was read for.
     mlir::Operation *reader = nullptr;
+    /// Whether an error is an x or z that is read, and nothing else. Null if
+    /// that is `errors`.
+    mlir::Value defined = {};
+    /// `valid` leaves out x and z bits of an array or a structure, which most
+    /// expressions only select from. operandValid tests them.
+    bool untested = false;
+    mlir::Value isDefined() const { return defined ? defined : errors; }
   };
   llvm::DenseMap<mlir::Operation *, uint32_t> emittedArithmeticValues;
   mlir::Operation *priorityHardTarget = nullptr;
@@ -631,6 +702,13 @@ private:
   mlir::Operation *arithmeticValidity(mlir::Operation *expression);
   mlir::FailureOr<SafeConstraintValue>
   safeConstraintValue(mlir::Operation *expression);
+  /// Whether no bit of `value`, or of an element of it, is x or z.
+  mlir::FailureOr<mlir::Value> isKnown(mlir::Value value);
+  /// Whether `expression` is state that the check before the solve has tested
+  /// for x and z bits. A candidate cannot change them.
+  bool isStateTested(mlir::Operation *expression);
+  /// Whether `operand` has no error as an operand of a constraint.
+  mlir::FailureOr<mlir::Value> operandValid(SafeConstraintValue operand);
   /// Whether the guards of the constraint that `expression` is in include it
   /// (IEEE 1800-2023 18.5.12).
   mlir::FailureOr<mlir::Value> readIsIncluded(mlir::Operation *expression);
@@ -652,8 +730,37 @@ private:
   /// Evaluate an index of `queue` that may name its last element with `$`.
   mlir::FailureOr<SafeConstraintValue>
   safeQueueIndexValue(mlir::Operation *index, mlir::Value queue);
+  /// Whether `constraint` has no error that is there before the solver
+  /// chooses. Adds the places that can read an x or z to symbolErrors.
   mlir::FailureOr<mlir::Value>
   constraintCreationValid(mlir::Operation *constraint);
+  /// The variable of a loop over one dimension of an array whose size only the
+  /// run knows, or null for every other loop.
+  static mlir::DictionaryAttr
+  getRuntimeIterator(semantic::SVForeachConstraintOp loop);
+  mlir::FailureOr<mlir::Value>
+  foreachCreationValid(semantic::SVForeachConstraintOp constraint);
+  /// A place in the constraints that fails if it reads an x or z.
+  struct SymbolError {
+    mlir::Location source;
+    uint32_t block;
+    /// The guards around it, each with the value that includes it.
+    mlir::SmallVector<std::pair<SafeConstraintValue, bool>> guards;
+    /// As in SafeConstraintValue.
+    mlir::Value defined, valid;
+  };
+  mlir::SmallVector<SymbolError> symbolErrors;
+  /// The guards and the block of the constraint that constraintCreationValid
+  /// is at.
+  mlir::SmallVector<std::pair<SafeConstraintValue, bool>> creationGuards;
+  uint32_t creationBlock = 0;
+  /// Set for reads that another evaluation of the same expression reports.
+  bool quietReads = false;
+  mlir::FailureOr<mlir::Value> symbolFailure(const SymbolError &error);
+  /// Whether constraint_mode() leaves `block` on.
+  mlir::Value isBlockEnabled(uint32_t block);
+  /// Continues where `valid`, and reports symbolErrors on another path.
+  mlir::LogicalResult reportSymbolErrors(mlir::Value valid);
   /// The identities of the objects in random containers of this object.
   llvm::DenseMap<sim::RandomClassElementPlanAttr, mlir::Value> containerObjects;
   mlir::LogicalResult
@@ -670,6 +777,14 @@ private:
   mlir::LogicalResult rejectInvalidReads(mlir::Operation *constraint,
                                          uint32_t block);
   mlir::LogicalResult emitProgramExpression(mlir::Operation *expression);
+  /// Whether `expression` compares or joins integral state values, so that a
+  /// definition can state it in terms of them.
+  bool isStatePredicate(mlir::Operation *expression);
+  mlir::LogicalResult defineStatePredicate(mlir::Operation *expression,
+                                           uint32_t capture);
+  /// The definitions as a random program, or nothing if no two predicates read
+  /// the same state.
+  mlir::SmallVector<uint8_t> serializeStateDefinitions();
   mlir::LogicalResult emitProgramNode(mlir::Operation *expression);
   mlir::LogicalResult
   emitOrderedEndpoint(mlir::Operation *endpoint,
@@ -933,7 +1048,10 @@ private:
   mlir::Block *cyclicPlanEntry;
   mlir::Block *disabledCheckBlock;
   mlir::Value start;
+  /// The first assignment to try. Null if getModeStart() computes it.
   mlir::Value modeStart;
+  /// The state of the generator before the draw of the first assignment.
+  mlir::Value modeDrawState;
   mlir::Value modeState;
   mlir::Block *modeSamplingDispatchBlock;
   mlir::SmallVector<mlir::Value> sampledDomainIndices;

@@ -1,11 +1,14 @@
 // RUN: rm -rf %t && mkdir -p %t
 // RUN: talos --execution-tier=native -O3 %s -o %t/native
-// RUN: %t/native | FileCheck %s
+// RUN: not --status=19 %t/native 2> %t/errors | FileCheck %s
+// RUN: FileCheck %s --check-prefix=ERROR --implicit-check-not=error: < %t/errors
+// ERROR: random-state-associative.sv:[[@LINE+24]]:33: error: constraint state contains X or Z
 // REQUIRES: compiled-sampler
 
 // A constraint may loop over an associative array that randomize() does not
 // change, or test for membership in one. The loop goes from the first index to
-// the last (IEEE 1800-2023 7.9.4, 11.4.13, 12.7.3, 18.5.7.1).
+// the last (IEEE 1800-2023 7.9.4, 11.4.13, 12.7.3, 18.5.7.1). An element with
+// an X or Z bit is an error (18.3).
 module top;
   class Holder;
     logic [3:0] v[int];
@@ -69,12 +72,16 @@ module top;
     // CHECK: guarded 0
     $display("guarded %0d", guarded.randomize());
     guarded.h.v[3] = 4'b1x00;
+    guarded.h.v[5] = 4'b0001;
+    // CHECK: guarded unknown 0
+    $display("guarded unknown %0d", guarded.randomize());
+    guarded.h.v[3] = 4'b1100;
     seen = 0;
     repeat (60) begin
       void'(guarded.randomize());
       seen[guarded.y] = 1;
     end
-    // CHECK: guarded 1100
+    // CHECK: guarded 1002
     $display("guarded %0h", seen);
     nested.selected[7] = 1;
     nested.selected[9] = 1;

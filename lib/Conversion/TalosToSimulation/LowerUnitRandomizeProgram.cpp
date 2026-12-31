@@ -683,7 +683,7 @@ RandomizeLowering::arithmeticBinding(Operation *expression) {
 Operation *RandomizeLowering::arithmeticValidity(Operation *expression) {
   if (isa<semantic::SVDistExpressionOp>(expression))
     return nullptr;
-  auto known = arithmetic->known(expression);
+  auto known = arithmetic->valid(expression);
   if (failed(known)) {
     arithmeticFailure = true;
     return nullptr;
@@ -704,6 +704,13 @@ LogicalResult RandomizeLowering::emitProgramExpression(Operation *expression) {
   }
   if (failed(emitProgramNode(expression)))
     return failure();
+  if (!definesState && !programInstructions.empty()) {
+    const EncodedInstruction &last = programInstructions.back();
+    if (last.opcode == TALOS_RT_RANDOM_PUSH_CAPTURE_V1 && last.width == 1 &&
+        isStatePredicate(expression) &&
+        failed(defineStatePredicate(expression, last.operand)))
+      return failure();
+  }
   if (arithmetic->isNode(expression) && arithmetic->isShared(expression) &&
       !sim::has<sim::metadata::RandomArithmeticPlane>(expression)) {
     auto width = expressionWidth(expression);
@@ -721,6 +728,93 @@ LogicalResult RandomizeLowering::emitProgramExpression(Operation *expression) {
   return success();
 }
 
+bool RandomizeLowering::isStatePredicate(Operation *expression) {
+  // A row loop captures one value per row and predicate.
+  if (activeRowLoop || dependsOnCandidate(expression) ||
+      !dependenciesForExpression(expression).runtimeInput)
+    return false;
+  // x and z are data in a function and in a conversion to two states. There
+  // the planes of the operands decide.
+  using Binary = semantic::SVBinaryOperator;
+  Operation *user = expression->getParentOp();
+  while (user) {
+    auto unary = dyn_cast<semantic::SVUnaryExpressionOp>(user);
+    auto binary = dyn_cast<semantic::SVBinaryExpressionOp>(user);
+    bool joins =
+        (unary &&
+         unary.getOperatorKind() == semantic::SVUnaryOperator::LogicalNot) ||
+        (binary && llvm::is_contained({Binary::LogicalAnd, Binary::LogicalOr,
+                                       Binary::LogicalImplication,
+                                       Binary::LogicalEquivalence},
+                                      binary.getOperatorKind()));
+    if (!joins)
+      break;
+    user = user->getParentOp();
+  }
+  if (!isa_and_nonnull<semantic::SVExpressionConstraintOp,
+                       semantic::SVImplicationConstraintOp,
+                       semantic::SVConditionalConstraintOp>(user))
+    return false;
+  auto isIntegral = [](Operation *operand) {
+    auto type = queryNormalizedSemanticType(operand);
+    return succeeded(type) && sim::getPackedWidth(*type).has_value();
+  };
+  SmallVector<Operation *> nested = arithmetic->operands(expression);
+  if (auto unary = dyn_cast<semantic::SVUnaryExpressionOp>(expression))
+    return unary.getOperatorKind() == semantic::SVUnaryOperator::LogicalNot &&
+           llvm::all_of(nested, isIntegral);
+  if (auto binary = dyn_cast<semantic::SVBinaryExpressionOp>(expression)) {
+    switch (binary.getOperatorKind()) {
+    case Binary::Equality:
+    case Binary::Inequality:
+    case Binary::GreaterThanEqual:
+    case Binary::GreaterThan:
+    case Binary::LessThanEqual:
+    case Binary::LessThan:
+    case Binary::LogicalAnd:
+    case Binary::LogicalOr:
+    case Binary::LogicalImplication:
+    case Binary::LogicalEquivalence:
+      return llvm::all_of(nested, isIntegral);
+    default:
+      return false;
+    }
+  }
+  if (!isa<semantic::SVInsideExpressionOp>(expression) ||
+      sim::has<sim::metadata::RandomSequenceMatch>(expression))
+    return false;
+  return llvm::all_of(nested, [&](Operation *item) {
+    auto range = dyn_cast<semantic::SVValueRangeExpressionOp>(item);
+    if (!range)
+      return isIntegral(item);
+    return range.getRangeKind() == semantic::SVValueRangeKind::Simple &&
+           llvm::all_of(getChildren(range), [&](Operation *endpoint) {
+             return isUnboundedEndpoint(endpoint) || isIntegral(endpoint);
+           });
+  });
+}
+
+LogicalResult RandomizeLowering::defineStatePredicate(Operation *expression,
+                                                      uint32_t capture) {
+  if (!stateDefinitions.captures.insert(capture).second)
+    return success();
+  auto exchange = [&] {
+    std::swap(programInstructions, stateDefinitions.instructions);
+    std::swap(emittedArithmeticValues, stateDefinitions.temporaries);
+    std::swap(programTemporaryCount, stateDefinitions.temporaryCount);
+  };
+  exchange();
+  llvm::scope_exit restore(exchange);
+  llvm::SaveAndRestore defining(definesState, true);
+  instruction(TALOS_RT_RANDOM_PUSH_CAPTURE_V1, 1, false, capture);
+  if (failed(emitProgramNode(expression)))
+    return failure();
+  instruction(TALOS_RT_RANDOM_LOGICAL_EQUIV_V1, 1);
+  instruction(TALOS_RT_RANDOM_END_HARD_V1, 1, false,
+              TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1);
+  return success();
+}
+
 LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
   if (arithmeticFailure)
     return failure();
@@ -729,8 +823,11 @@ LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
     return failure();
   if (*realSelection)
     return emitProgramExpression(*realSelection);
+  // A definition is about known values: x and z in a state predicate are an
+  // error, which the check before the solve finds.
   if (!isa<semantic::SVDistExpressionOp>(expression) &&
-      arithmetic->needed(expression)) {
+      arithmetic->needed(expression) &&
+      !(definesState && isStatePredicate(expression))) {
     auto planes = arithmetic->get(expression);
     if (failed(planes))
       return failure();
@@ -1885,7 +1982,8 @@ LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
     // Consult the bank before lowering the source. In particular, a shared
     // frozen-plane projection must not rematerialize its address, snapshot
     // and active-bit mask once for every graph edge that reads the capture.
-    Operation *key = arithmetic->canonical(expression);
+    Operation *key = activeRowLoop ? arithmetic->canonical(expression)
+                                   : arithmetic->stateKey(expression);
     if (activeRowLoop)
       if (auto found = activeRowLoop->captures.find(key);
           found != activeRowLoop->captures.end()) {
@@ -1894,8 +1992,19 @@ LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
         markReal();
         return success();
       }
+    auto readState = [&] {
+      auto state = stateDefinitions.states.try_emplace(
+          key, static_cast<uint32_t>(stateDefinitions.states.size()));
+      ++stateDefinitions.reads;
+      instruction(TALOS_RT_RANDOM_PUSH_CAPTURE_V1, *width,
+                  UnitLowering::isSignedNode(expression),
+                  StateDefinitions::stateFlag | state.first->second);
+      return success();
+    };
+    if (definesState && dependenciesForExpression(expression).runtimeInput)
+      return readState();
     if (auto found = programExpressionCaptures.find(key);
-        found != programExpressionCaptures.end()) {
+        !definesState && found != programExpressionCaptures.end()) {
       instruction(TALOS_RT_RANDOM_PUSH_CAPTURE_V1, *width,
                   UnitLowering::isSignedNode(expression), found->second);
       markReal();
@@ -1925,8 +2034,9 @@ LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
     }
     // Inline and scope constraints use the same literal encoding as class
     // templates. A folded comparison has no run-time input (18.6.1).
-    if ((*width == 1 || isa_and_nonnull<semantic::SVExpressionConstraintOp>(
-                            expression->getParentOp())) &&
+    if ((*width == 1 || definesState ||
+         isa_and_nonnull<semantic::SVExpressionConstraintOp>(
+             expression->getParentOp())) &&
         !dependenciesForExpression(expression).runtimeInput)
       if (auto constant =
               dyn_cast_or_null<IntegerAttr>(foldConstantValue(*scalar))) {
@@ -1935,6 +2045,8 @@ LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
         markReal();
         return success();
       }
+    if (definesState)
+      return readState();
     // The capture is a pre-solve parameter, even when a frozen symbol plane
     // originates in an active property. Repeated projections of the same
     // immutable state value must reuse one program input, rather than grow
@@ -2011,6 +2123,7 @@ LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
   // are constant or state-only. Only the original state leaves and raw
   // unknown-plane projections become parameters of the Z3 plan.
   if (!dependsOnCandidate(expression) &&
+      !(definesState && isStatePredicate(expression)) &&
       (!sim::has<sim::metadata::RandomArithmeticNode>(expression) ||
        (floating && isa<semantic::SVElementSelectExpressionOp>(expression))))
     return captureExpression();

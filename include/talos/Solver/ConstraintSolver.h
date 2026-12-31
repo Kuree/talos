@@ -173,7 +173,9 @@ struct RandomProgramAnalysis {
 /// `constantCaptures` supplies known compile-time bit-vector values for
 /// individual capture slots, unsatisfiability analysis also checks whether the
 /// hard constraints (and fixed-mode constraints) are unsatisfiable for those
-/// fixed capture values. Reported
+/// fixed capture values. `captureDefinitions` is a second program whose hard
+/// constraints relate the same capture slots to each other and to further slots
+/// after them; the same analysis assumes them.
 /// Capture-free soft constraints are resolved in priority order; when that is
 /// possible, the effective formula below means the hard constraints plus the
 /// selected satisfiable preferences. Reported variable domains conservatively
@@ -196,7 +198,8 @@ RandomProgramAnalysis analyzeRandomProgram(
     const uint8_t *program, size_t programSize, uint64_t resourceLimit = 100000,
     bool preferGlobalAssignmentTable = false,
     const RandomFixedModes *fixedModes = nullptr,
-    llvm::ArrayRef<std::optional<llvm::APInt>> constantCaptures = {});
+    llvm::ArrayRef<std::optional<llvm::APInt>> constantCaptures = {},
+    llvm::ArrayRef<uint8_t> captureDefinitions = {});
 
 /// Compile the residual's exact arithmetic into a parameterized Boolean plan.
 /// Z3 bit blasting preserves the explicitly named random/capture/mode inputs;

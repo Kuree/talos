@@ -60,12 +60,24 @@ public:
   /// Intern immutable expression graphs without rewalking shared subgraphs.
   /// Safe captures can reuse a value across copies of the same expression.
   mlir::Operation *canonical(mlir::Operation *expression);
+  /// The same expression for each place in the source that reads the same
+  /// state, which does not change during the solve.
+  mlir::Operation *stateKey(mlir::Operation *expression);
   mlir::FailureOr<RandomArithmeticPlanes> get(mlir::Operation *expression);
   /// Typed scalar lookups and elementwise IEEE array comparisons. Null means
   /// the source needs no expansion. Shared operands keep their source identity.
   mlir::FailureOr<mlir::Operation *>
   realExpression(mlir::Operation *expression);
-  mlir::FailureOr<mlir::Operation *> known(mlir::Operation *expression);
+  /// Whether the chosen values of the random variables make `expression` free
+  /// of errors: an operand that is x, such as a missing element, or the result
+  /// of a division by zero. The operators pass an error on as in IEEE
+  /// 1800-2023 18.5.12, where a random operand without an error that decides
+  /// the result excuses it. Errors of the state are not part of this, since
+  /// they fail the call before the solver runs. Null means always.
+  mlir::FailureOr<mlir::Operation *> valid(mlir::Operation *expression);
+  /// Whether the result has no x or z, with those of the state. Null means
+  /// always.
+  mlir::FailureOr<mlir::Operation *> resultKnown(mlir::Operation *expression);
 
 private:
   struct Impl;
