@@ -3359,7 +3359,8 @@ LogicalResult UnitLowering::collectVirtualInterfaceReads(
 
 FailureOr<Value> UnitLowering::bindObserver(
     Operation *expression, ValueRange dynamicDependencies,
-    bool includeStaticDependencies, const llvm::StringMap<Value> *overrides) {
+    bool includeStaticDependencies, const llvm::StringMap<Value> *overrides,
+    bool proceduralWait) {
   Location location = getSemanticLocation(expression);
   auto evaluator = sim::get<sim::metadata::Observer>(expression);
   auto capturePaths = sim::get<sim::metadata::ObserverCaptures>(expression);
@@ -3496,6 +3497,9 @@ FailureOr<Value> UnitLowering::bindObserver(
       dependencies.push_back(*value);
     }
   if (includeStaticDependencies) {
+    // A sampled clock binds whole descriptors for its sampling plan.
+    if (proceduralWait)
+      narrowWaitDependencies(expression, dependencies);
     llvm::SetVector<Value> targets;
     if (failed(collectVirtualInterfaceReads(expression, location, targets)))
       return failure();
@@ -3922,7 +3926,8 @@ UnitLowering::bindDifferenceObserver(Operation *expression, Value current,
     compared[displayedValuePath] = cloneSequentialValue(current, location);
   }
   return bindObserver(expression, dynamicDependencies,
-                      /*includeStaticDependencies=*/true, &compared);
+                      /*includeStaticDependencies=*/true, &compared,
+                      /*proceduralWait=*/true);
 }
 
 //===----------------------------------------------------------------------===//
@@ -7376,6 +7381,80 @@ LogicalResult UnitLowering::lowerStatement(Operation *op) {
   else if (!failedStatement)
     failedStatement = getSemanticLocation(op);
   return result;
+}
+
+using ReadSpan = std::pair<uint64_t, uint64_t>;
+
+// The parts of a declaration of `span` bits that `windows` name.
+static SmallVector<ReadSpan> merged(ArrayRef<ReadSpan> windows, uint64_t span) {
+  SmallVector<std::pair<uint64_t, uint64_t>> spans;
+  for (auto [offset, width] : windows)
+    if (offset < span)
+      spans.push_back({offset, width < span - offset ? offset + width : span});
+  llvm::sort(spans);
+  SmallVector<std::pair<uint64_t, uint64_t>> result;
+  for (auto part : spans)
+    if (!result.empty() && part.first <= result.back().second)
+      result.back().second = std::max(result.back().second, part.second);
+    else
+      result.push_back(part);
+  return result;
+}
+
+// The evaluator keeps its original arguments. A computed event or wait
+// depends only on the parts it reads (9.4.2, 9.4.3). Descend past dynamic
+// selects to visit both the fixed prefix and the index. A user call can
+// also read storage outside its operands, so keep its full dependencies.
+void UnitLowering::narrowWaitDependencies(
+    Operation *expression, SmallVectorImpl<Value> &dependencies) {
+  if (dependencies.empty())
+    return;
+  llvm::DenseMap<Value, ReferenceWindows> parts;
+  // Selecting many parts costs more than watching the whole variable.
+  constexpr unsigned maxViews = 64;
+  auto *root = getObserverReads(expression).root;
+  auto walk = root->walk<WalkOrder::PreOrder>([&](Operation *op) {
+    if (auto call = dyn_cast<semantic::SVCallExpressionOp>(op);
+        call && !call.getIsSystemCall())
+      return WalkResult::interrupt();
+    auto window = getStaticReadWindow(op, /*nets=*/true);
+    if (!window || !window->reference)
+      return WalkResult::advance();
+    parts[window->reference].emplace_back(window->offset, window->width);
+    return WalkResult::skip();
+  });
+  if (walk.wasInterrupted() || parts.empty())
+    return;
+  OpBuilder entry = OpBuilder::atBlockBegin(&function.getBody().front());
+  Location location = getSemanticLocation(expression);
+  SmallVector<Value> narrowed;
+  for (Value dependency : dependencies) {
+    auto found = parts.find(dependency);
+    if (found == parts.end()) {
+      narrowed.push_back(dependency);
+      continue;
+    }
+    auto net = dyn_cast<sim::NetType>(dependency.getType());
+    Type stored =
+        net ? net.getElementType() : getReferenceElementType(dependency);
+    auto span = sim::getProvenanceSpan(stored);
+    SmallVector<sim::StorageView> views;
+    auto plan = [&](ReadSpan range) {
+      auto [low, end] = range;
+      return end - low < *span &&
+             sim::planStorageViews(stored, low, end - low, maxViews, views);
+    };
+    if (!span || sim::holdsUnionTag(stored) ||
+        sim::containsSequentialContainer(stored) ||
+        !llvm::all_of(merged(found->second, *span), plan) || views.empty()) {
+      narrowed.push_back(dependency);
+      continue;
+    }
+    for (const auto &view : views)
+      narrowed.push_back(
+          sim::createStorageView(entry, location, dependency, view));
+  }
+  dependencies.assign(narrowed.begin(), narrowed.end());
 }
 
 // Driver and override expressions watch both stored and converted bits

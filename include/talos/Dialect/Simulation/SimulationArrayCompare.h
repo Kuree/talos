@@ -12,6 +12,13 @@
 
 namespace talos::sim {
 
+/// Copy the containers in a value for assignment. A leaf equal to its
+/// counterpart in current retains its handle but outdates element references
+/// (7.10.3, 9.4.2). An owned value can be moved if comparison is unnecessary.
+mlir::Value copyAssignedValue(mlir::OpBuilder &builder, mlir::Location location,
+                              mlir::Value value, mlir::Value current,
+                              bool owned);
+
 /// Flat storage geometry of a fixed unpacked array (possibly nested) whose
 /// leaf elements are plain packed integral values (IEEE 1800-2023 7.4.6,
 /// 11.4.5). Elements are stored in declaration order, so two arrays with

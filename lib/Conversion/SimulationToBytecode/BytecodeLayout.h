@@ -75,6 +75,7 @@ struct StateLayout {
     std::optional<sim::Strength> chargeStrength;
     std::optional<uint32_t> chargeCapacity;
     llvm::SmallVector<std::optional<std::array<uint64_t, 3>>> propagationDelays;
+    bool userDefined = false;
   };
   struct Driver {
     uint64_t id;

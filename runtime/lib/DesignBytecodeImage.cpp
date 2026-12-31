@@ -4,6 +4,7 @@
 #include "DesignBytecodeLogic.h"
 #include "RuntimeInternal.h"
 #include "talos/Runtime/StableHash.h"
+#include "talos/Runtime/StrengthResolution.h"
 
 #include <algorithm>
 #include <cassert>
@@ -3514,7 +3515,8 @@ bool validateImage(const Image &image, bool validateCode) {
       return reject(__LINE__, "invalid bitwise net-delay size");
     // Bits 16 to 24 hold a `default_trireg_strength plus one, on a trireg.
     uint32_t capacity = (net.argument >> 16) & 0x1ff;
-    if ((net.argument & ~(uint32_t{511} | (uint32_t{0x1ff} << 16))) != 0 ||
+    if ((net.argument & ~(uint32_t{511} | runtime::userDefinedNetFlag |
+                          (uint32_t{0x1ff} << 16))) != 0 ||
         capacity > 251 ||
         (capacity != 0 && decodeNetResolution(net.argument) != 9) ||
         decodeNetResolution(net.argument) > 9 || net.planeSize == 0 ||

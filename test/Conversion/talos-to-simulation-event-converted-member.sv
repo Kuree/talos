@@ -21,7 +21,9 @@ module top;
 endmodule
 
 // CHECK-LABEL: simulation.func private @unit_1(
-// CHECK: %[[A:.*]] = simulation.observer.bind @{{observer_[0-9_]+}} values(%arg1, %arg1 :
+// CHECK: simulation.logic.to_bits
+// CHECK: %[[BIT:.*]] = simulation.ref.extract %arg1 from 3 {{.*}} -> !simulation.ref<!simulation.logic<1>>
+// CHECK-NEXT: %[[A:.*]] = simulation.observer.bind @{{observer_[0-9_]+}} values(%arg1, %[[BIT]] :
 // CHECK: simulation.suspend.observe %[[A]], %{{.*}} conditions 0 edges [1] {{.*}} : !simulation.observer<i1>, i1
 // CHECK-LABEL: simulation.func private @unit_2(
 // CHECK: %[[B:.*]] = simulation.ref.extract %arg1 from 1 : {{.*}} -> !simulation.ref<!simulation.logic<2>>

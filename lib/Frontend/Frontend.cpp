@@ -165,6 +165,41 @@ public:
   SmallVector<slang::SourceLocation> locations;
 };
 
+// Slang keeps the statement but diagnoses even a whole user-defined net.
+// Only selects are excluded by 6.6.7 and 10.6.2.
+class WholeNetOverrides
+    : public slang::ast::ASTVisitor<WholeNetOverrides,
+                                    slang::ast::VisitFlags::AllGood |
+                                        slang::ast::VisitFlags::Bad> {
+  void collect(const slang::ast::Expression &target) {
+    using namespace slang::ast;
+    if (auto *concat = target.as_if<ConcatenationExpression>()) {
+      for (const auto *part : concat->operands())
+        collect(*part);
+    } else if (target.kind == ExpressionKind::NamedValue ||
+               target.kind == ExpressionKind::HierarchicalValue) {
+      locations.push_back(target.sourceRange.start());
+    }
+  }
+
+public:
+  void handle(const slang::ast::InvalidStatement &statement) {
+    if (statement.child)
+      statement.child->visit(*this);
+  }
+  void handle(const slang::ast::ProceduralAssignStatement &statement) {
+    if (statement.isForce)
+      if (auto *assignment =
+              statement.assignment.as_if<slang::ast::AssignmentExpression>())
+        collect(assignment->left());
+  }
+  void handle(const slang::ast::ProceduralDeassignStatement &statement) {
+    if (statement.isRelease)
+      collect(statement.lvalue);
+  }
+  SmallVector<slang::SourceLocation> locations;
+};
+
 /// A static formal argument of a static subroutine is a static variable that
 /// `$dumpvars` may name directly (IEEE 1800-2023 13.4.2, 21.7.1.2). Slang
 /// accepts only `SymbolKind::Variable` there and wraps the call and enclosing
@@ -1383,15 +1418,27 @@ endpackage
                             diag.code == slang::diag::ExpectedNetRef;
                    }))
     compilation->getRoot().visit(systemArgs);
+  WholeNetOverrides wholeNets;
+  if (llvm::any_of(compilation->getAllDiagnostics(), [](const auto &diag) {
+        return diag.code == slang::diag::BadForceNetType;
+      }))
+    compilation->getRoot().visit(wholeNets);
+  driver.diagEngine.setMessage(
+      slang::diag::BadForceNetType,
+      "cannot force or release a select of a user-defined net");
   // A pulse style must precede every path to the output (30.7.4.1).
   driver.diagEngine.setSeverity(slang::diag::InvalidPulseStyle,
                                 slang::DiagnosticSeverity::Error);
   driver.diagEngine.setMessage(slang::diag::InvalidPulseStyle,
                                "declare {0} before the module path to '{1}'");
-  if (sampling.locations.empty() && systemArgs.locations.empty()) {
+  if (sampling.locations.empty() && systemArgs.locations.empty() &&
+      wholeNets.locations.empty()) {
     driver.reportCompilation(*compilation, /*quiet=*/true);
   } else {
     for (const auto &diag : compilation->getAllDiagnostics()) {
+      if (diag.code == slang::diag::BadForceNetType &&
+          llvm::is_contained(wholeNets.locations, diag.location))
+        continue;
       if (diag.code == slang::diag::TimingInFuncNotAllowed &&
           llvm::is_contained(sampling.locations, diag.location))
         continue;

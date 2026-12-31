@@ -7,6 +7,31 @@
 
 namespace talos::runtime_detail {
 
+// A byte range in a validated layout may be updated directly when it
+// cannot overwrite a traced handle.
+inline bool layoutOverlapsHandle(const talos_rt_trace_layout_v1 *layout,
+                                 uint64_t baseOffset, uint64_t offset,
+                                 uint64_t size) {
+  if (!layout)
+    return false;
+  for (uint64_t index = 0; index != layout->entry_count; ++index) {
+    const talos_rt_trace_entry_v1 &entry = layout->entries[index];
+    for (uint64_t item = 0; item != entry.count; ++item) {
+      uint64_t fieldOffset = baseOffset + entry.offset + item * entry.stride;
+      if (entry.kind == TALOS_RT_TRACE_EMBEDDED) {
+        if (layoutOverlapsHandle(entry.child_layout, fieldOffset, offset, size))
+          return true;
+        continue;
+      }
+      uint64_t fieldEnd = fieldOffset + sizeof(talos_rt_managed_word_v1);
+      uint64_t end = offset + size;
+      if (offset < fieldEnd && fieldOffset < end)
+        return true;
+    }
+  }
+  return false;
+}
+
 // Physical associative-slot prefix shared with the cold bit-stream exporter.
 // Keeping it beside the container header prevents the ordinary and feature
 // runtimes from silently disagreeing about the value-plane offset.

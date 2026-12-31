@@ -188,6 +188,26 @@ void DesignPreparation::materializeNetsAndTimers() {
       }
     }
 
+    // A release must reveal the latest resolved value, even if the drivers
+    // changed under force (6.6.7, 10.6.2). Keep that value in the same
+    // contribution planes as a continuous assignment to a variable.
+    llvm::DenseSet<uint64_t> released;
+    if (llvm::any_of(netDeclarations, [](auto entry) {
+          return sim::has<sim::metadata::UserDefinedNet>(entry.second);
+        }))
+      semanticRoot.walk([&](semantic::SVProceduralDeassignStatementOp op) {
+        if (!op.getIsRelease())
+          return;
+        op.walk([&](Operation *target) {
+          if (auto path = getStaticNamedPath(target)) {
+            auto it = descriptors.find(*path);
+            if (it != descriptors.end() &&
+                it->second.kind == DescriptorInfo::Kind::Net)
+              released.insert(it->second.id);
+          }
+        });
+      });
+
     uint64_t generatedOrdinal = 0;
     SmallVector<PreparedUnit> generatedUnits;
     for (auto &[componentRoot, members] : componentMembers) {
@@ -377,6 +397,26 @@ void DesignPreparation::materializeNetsAndTimers() {
         net.emitError() << "unresolved user-defined net has multiple drivers";
         invalid = true;
         continue;
+      }
+      bool retain =
+          enableVPITimingWrites || llvm::any_of(members, [&](uint64_t id) {
+            return released.contains(id);
+          });
+      if (retain) {
+        // A release can precede the first resolution. An undriven net
+        // without a resolver keeps this default for its lifetime (6.7.3).
+        auto &root = rootInitializer.getBody().front();
+        OpBuilder init = OpBuilder::atBlockEnd(&root);
+        for (uint64_t member : members) {
+          Value handle = sim::SimContextNetOp::create(
+              init, net.getLoc(), sim::NetType::get(context, net.getType()),
+              root.getArgument(0), member);
+          Value initial = sim::SimNetReadOp::create(init, net.getLoc(),
+                                                    net.getType(), handle);
+          auto store =
+              sim::SimNetWriteOp::create(init, net.getLoc(), handle, initial);
+          sim::mark<sim::metadata::ContinuousStore>(store);
+        }
       }
       if (!resolutionFunction && drivers.empty())
         continue;
@@ -593,9 +633,12 @@ void DesignPreparation::materializeNetsAndTimers() {
               call, resolverBuilder.getI64IntegerAttr(net.getId()));
         resolved = call.getResult(0);
       }
-      for (Value netHandle : netHandles)
-        sim::SimNetWriteOp::create(resolverBuilder, net.getLoc(), netHandle,
-                                   resolved);
+      for (Value netHandle : netHandles) {
+        auto store = sim::SimNetWriteOp::create(resolverBuilder, net.getLoc(),
+                                                netHandle, resolved);
+        if (retain)
+          sim::mark<sim::metadata::ContinuousStore>(store);
+      }
       if (driverHandles.empty()) {
         sim::SimReturnOp::create(resolverBuilder, net.getLoc(), ValueRange{});
       } else if (driverHandles.size() == 1) {

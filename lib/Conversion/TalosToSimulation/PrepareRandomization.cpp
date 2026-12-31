@@ -23,6 +23,7 @@
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/ADT/StringSwitch.h"
+#include "llvm/ADT/TypeSwitch.h"
 
 #include <functional>
 #include <optional>
@@ -53,12 +54,7 @@ LogicalResult DesignPreparation::bindInterfaceObjectCalls(
     if (auto call = dyn_cast<semantic::SVCallExpressionOp>(op)) {
       if (!call.getHasThisClass() || call.getIsSystemCall())
         return;
-      Type result = call.getSemanticType();
-      if (call->getParentOfType<semantic::SVExpressionConstraintOp>() ||
-          (result && (isa<semantic::VoidType>(result) ||
-                      isPackedIntegralSemanticType(result) ||
-                      isRealSemanticType(result))))
-        accesses.push_back(op);
+      accesses.push_back(op);
     } else if (isa<semantic::SVMemberAccessExpressionOp>(op) &&
                op->getParentOfType<semantic::SVConstraintListOp>()) {
       // Keep the receiver and its method together. Selecting a handle
@@ -75,12 +71,26 @@ LogicalResult DesignPreparation::bindInterfaceObjectCalls(
         accesses.push_back(op);
     }
   });
+  auto elementType = [](Type type) {
+    return llvm::TypeSwitch<Type, Type>(type)
+        .Case<semantic::RangedUnpackedArrayType, semantic::UnpackedArrayType,
+              semantic::DynArrayType, semantic::QueueType,
+              semantic::AssocArrayType>(
+            [](auto array) { return array.getElementType(); })
+        .Default(Type{});
+  };
+  auto selectedClass = [&](Type type) {
+    while (Type element = elementType(type))
+      type = element;
+    return dyn_cast<semantic::ClassHandleType>(type);
+  };
   for (Operation *access : accesses) {
     auto call = dyn_cast<semantic::SVCallExpressionOp>(access);
     Operation *member = call ? getFirstChild(access) : access;
     SmallVector<Operation *> steps;
-    while (isa_and_nonnull<semantic::SVMemberAccessExpressionOp>(member) &&
-           property(member)) {
+    while (isa_and_nonnull<semantic::SVElementSelectExpressionOp>(member) ||
+           (isa_and_nonnull<semantic::SVMemberAccessExpressionOp>(member) &&
+            property(member))) {
       steps.push_back(member);
       member = getFirstChild(member);
     }
@@ -95,9 +105,8 @@ LogicalResult DesignPreparation::bindInterfaceObjectCalls(
     if (!interface)
       continue;
     auto declared = member->getAttrOfType<TypeAttr>("semantic_type");
-    auto handle = declared
-                      ? dyn_cast<semantic::ClassHandleType>(declared.getValue())
-                      : semantic::ClassHandleType{};
+    auto handle = declared ? selectedClass(declared.getValue())
+                           : semantic::ClassHandleType{};
     Operation *owner =
         handle
             ? semanticSymbols.lookup(handle.getClassName().getLeafReference())
@@ -121,9 +130,8 @@ LogicalResult DesignPreparation::bindInterfaceObjectCalls(
             field->getAttr("name") != name)
           continue;
         auto attr = field->getAttrOfType<TypeAttr>("semantic_type");
-        auto actual = attr
-                          ? dyn_cast<semantic::ClassHandleType>(attr.getValue())
-                          : semantic::ClassHandleType{};
+        auto actual =
+            attr ? selectedClass(attr.getValue()) : semantic::ClassHandleType{};
         auto cls = actual ? semanticClasses.lookup(
                                 actual.getClassName().getLeafReference())
                           : semantic::SVClassTypeOp{};
@@ -133,6 +141,10 @@ LogicalResult DesignPreparation::bindInterfaceObjectCalls(
         // Follow the same declaration in the concrete hierarchy. A
         // derived declaration may hide a field of a base class.
         for (Operation *step : llvm::reverse(steps)) {
+          if (isa<semantic::SVElementSelectExpressionOp>(step)) {
+            target.fields.push_back(step);
+            continue;
+          }
           SmallVector<semantic::SVClassTypeOp> hierarchy;
           if (!cls || failed(collectClassHierarchy(
                           cls, hierarchy, "virtual interface class field")))
@@ -172,7 +184,7 @@ LogicalResult DesignPreparation::bindInterfaceObjectCalls(
                       "virtual interface";
           Operation *resolved = concrete[ordinal];
           target.fields.push_back(resolved);
-          auto next = dyn_cast<semantic::ClassHandleType>(
+          auto next = selectedClass(
               resolved->getAttrOfType<TypeAttr>("semantic_type").getValue());
           cls = next ? semanticClasses.lookup(
                            next.getClassName().getLeafReference())
@@ -205,6 +217,21 @@ LogicalResult DesignPreparation::bindInterfaceObjectCalls(
       return emitError(getSemanticLocation(access))
              << "no interface instance matches this virtual interface class "
                 "access";
+    // Only a result with the same type in every instance can leave the
+    // dispatch. In particular, a method can return a string, but a handle
+    // to its instance-local class cannot escape (25.9).
+    if (call && !call->getParentOfType<semantic::SVExpressionConstraintOp>() &&
+        !isa<semantic::VoidType>(call.getSemanticType()) &&
+        llvm::any_of(targets, [&](const Target &target) {
+          auto method = cast<semantic::SVSubroutineSymbolOp>(target.method);
+          auto signature = dyn_cast_or_null<semantic::SubroutineType>(
+              method.getSemanticType().value_or(Type{}));
+          auto fn = signature ? dyn_cast<FunctionType>(signature.getSignature())
+                              : FunctionType{};
+          return !fn || fn.getNumResults() != 1 ||
+                 fn.getResult(0) != call.getSemanticType();
+        }))
+      continue;
     // Interface instances have distinct class types (25.9). Compare a
     // handle with null in its own instance and select between the bits.
     Operation *replace = access;
@@ -265,16 +292,37 @@ LogicalResult DesignPreparation::bindInterfaceObjectCalls(
       Operation *receiver =
           make(semantic::SVHierarchicalValueExpressionOp::getOperationName(),
                actual, {}, target.storage);
-      // No selected instance means a null receiver. The usual constraint
-      // guards decide whether the access is evaluated (18.5.12).
-      if (!result) {
+      // Keep subscripts inside the selected branch. The null guard goes
+      // on the first class handle, after any subscripts of the array.
+      bool guard = !result;
+      auto guardReceiver = [&] {
+        if (!guard ||
+            !isa<semantic::ClassHandleType>(
+                receiver->getAttrOfType<TypeAttr>("semantic_type").getValue()))
+          return;
         auto *null = make(
             semantic::SVNullLiteralOp::getOperationName(),
             TypeAttr::get(semantic::NullType::get(builder.getContext())), {});
         sim::mark<sim::metadata::RandomEvaluationError>(null);
         receiver = select(test, receiver, null);
-      }
+        guard = false;
+      };
+      guardReceiver();
       for (auto *field : target.fields) {
+        if (isa<semantic::SVElementSelectExpressionOp>(field)) {
+          Type array =
+              receiver->getAttrOfType<TypeAttr>("semantic_type").getValue();
+          Type element = elementType(array);
+          if (!element)
+            return emitError(getSemanticLocation(field))
+                   << "interface instance has a different array type";
+          Operation *index = getChildren(field).back()->clone();
+          receiver =
+              make(semantic::SVElementSelectExpressionOp::getOperationName(),
+                   TypeAttr::get(element), {receiver, index});
+          guardReceiver();
+          continue;
+        }
         receiver = make(
             semantic::SVMemberAccessExpressionOp::getOperationName(),
             field->getAttrOfType<TypeAttr>("semantic_type"), {receiver}, field);

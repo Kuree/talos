@@ -1969,8 +1969,11 @@ bool DatabaseValidator::checkNormalizedTypes() {
   auto normalizeName = [&](uint32_t relative) -> uint64_t {
     if (relative == 0)
       return 0;
+    // checkSemanticTypes has validated each spelling. A virtual interface
+    // without a modport (25.9) has a present but empty modport string.
     std::string_view name;
-    if (!getRelativeString(relative, name))
+    if (relative >= database.stringSize ||
+        !getString(database, database.strings + relative, name))
       return UINT64_MAX;
     return normalizedNames.emplace(name, normalizedNames.size() + 1)
         .first->second;

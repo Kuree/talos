@@ -148,7 +148,11 @@ Encoder::encodeStateOperation(FunctionPlan &plan, Operation *operation) {
     return success();
   }
   if (auto op = dyn_cast<sim::SimNetWriteOp>(operation)) {
-    emit({StoreState, 0, 0, reg(plan, op.getNet()), reg(plan, op.getValue())});
+    uint16_t flags = sim::has<sim::metadata::ContinuousStore>(op)
+                         ? TALOS_RT_DB_STORE_STATE_CONTINUOUS
+                         : 0;
+    emit({StoreState, flags, 0, reg(plan, op.getNet()),
+          reg(plan, op.getValue())});
     return success();
   }
   if (auto op = dyn_cast<sim::SimOverrideOp>(operation)) {

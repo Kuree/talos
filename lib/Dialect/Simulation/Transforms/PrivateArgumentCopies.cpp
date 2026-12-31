@@ -47,8 +47,13 @@ void reportOriginalContainers(OpBuilder &builder, Location location,
     Type elementType = sim::getAggregateElementType(type, index);
     if (!sim::containsSequentialContainer(elementType))
       continue;
-    Value element = sim::SimAggregateExtractOp::create(
-        builder, location, elementType, value, index);
+    Value element;
+    if (isa<sim::UnpackedUnionType>(type))
+      element = sim::SimUnionExtractOp::create(builder, location, elementType,
+                                               value, index);
+    else
+      element = sim::SimAggregateExtractOp::create(builder, location,
+                                                   elementType, value, index);
     reportOriginalContainers(builder, location, context, element);
   }
 }

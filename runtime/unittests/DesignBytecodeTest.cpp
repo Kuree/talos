@@ -10007,6 +10007,38 @@ talos_rt_status planSnapshot(void *, talos_rt_context *context,
   return talos_rt_v1_scheduler_snapshot_aot(context, snapshot);
 }
 
+TEST(DesignBytecode, ReleaseRevealsRetainedResolution) {
+  using namespace talos::designbytecode;
+  Fixture fixture;
+  fixture.bytecode = makeDriverBytecode();
+  put32(fixture.bytecode, get64(fixture.bytecode, 168) + 4,
+        1 | talos::runtime::userDefinedNetFlag);
+  put64(fixture.bytecode, 32, imageChecksum(fixture.bytecode));
+  fixture.execution.bytecode = fixture.bytecode.data();
+  fixture.execution.bytecode_size = fixture.bytecode.size();
+  fixture.execution.state_bit_count = 130;
+  fixture.execution.checksum = imageChecksum(fixture.bytecode);
+  talos_rt_context *c = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&fixture.execution, &c),
+            TALOS_RT_OK);
+  std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+      owner(c, talos_rt_v1_context_destroy);
+  uint8_t zeros[9] = {};
+  ASSERT_EQ(talos_rt_force_design_nets(c, 0, 65, zeros, nullptr), TALOS_RT_OK);
+  // The raw driver stays at Z. The resolver returns X at bit 0 and 1 at
+  // bit 64 while the force holds the visible value at zero (6.6.7).
+  c->ensureContinuousHistory();
+  for (unsigned i = 0; i != 65; ++i)
+    setBit(c->continuousMask, i, true);
+  setBit(c->continuousUnknown, 0, true);
+  setBit(c->continuousValue, 64, true);
+  ASSERT_EQ(talos_rt_release_design_nets(c, 0, 65), TALOS_RT_OK);
+  EXPECT_EQ(c->stateValue[0], 0u);
+  EXPECT_EQ(c->stateUnknown[0], 1u);
+  EXPECT_TRUE(bit(c->stateValue, 64));
+  EXPECT_FALSE(bit(c->stateUnknown, 64));
+}
+
 TEST(DesignBytecode, ResolvedNetsReachGeneratedSchedulePlanes) {
   // IEEE 1800-2017 10.3.3: the value a delayed continuous assignment finally
   // publishes has to be the one the design reads. A generated schedule reads

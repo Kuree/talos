@@ -2575,6 +2575,7 @@ struct NetAliasRange {
   uint64_t width = 0;
   bool fourState = false;
   std::vector<std::optional<std::array<uint64_t, 3>>> propagationDelays{};
+  bool userDefined = false;
   // A driver range with TALOS_RT_DB_DRIVER_MIRRORS_NET: its contribution is
   // the net bits at `targetOffset`, and native drives leave the slot stale.
   bool mirrorsNet = false;

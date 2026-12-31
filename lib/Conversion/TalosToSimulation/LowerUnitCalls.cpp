@@ -206,7 +206,8 @@ LogicalResult UnitLowering::copyOutToActual(Operation *actual,
   if (scopeObject)
     thisObject = scopeObject;
   llvm::scope_exit restoreThisObject([&] { thisObject = savedThisObject; });
-  if (!unpackDPIArray && !hasReference(actual))
+  if (!unpackDPIArray && (!hasReference(actual) ||
+                          sim::containsSequentialContainer(value.getType())))
     return writeLValue(actual, value, formalSigned, /*nonblocking=*/false,
                        location);
   FailureOr<Value> destination = lowerWriteTarget(actual);

@@ -2,6 +2,7 @@
 
 #include "talos/Runtime/Runtime.h"
 
+#include "../lib/ContainerStorageInternal.h"
 #include "../lib/PrivateEntries.h"
 #include "../lib/RuntimeInternal.h"
 
@@ -3598,6 +3599,87 @@ TEST(PostponedChangeTest, PathStoreLeavesAStaticArray) {
     EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &arrayRoot), TALOS_RT_OK);
   }
   talos_rt_v1_context_destroy(context);
+}
+
+TEST_F(ManagedValueTest, MemberStoresAdvanceOnlyOnChangedBits) {
+  // A window that ends at a traced word is plain. A window extending into
+  // that word needs the full store's validation.
+  const talos_rt_trace_entry_v1 slot{
+      8, 0, 1, TALOS_RT_TRACE_STRONG, TALOS_RT_MANAGED_SLOT_STRING, nullptr};
+  const talos_rt_trace_layout_v1 trace{TALOS_RT_VERSION, 0, 16, 8, &slot, 1};
+  using talos::runtime_detail::layoutOverlapsHandle;
+  EXPECT_FALSE(layoutOverlapsHandle(&trace, 0, 0, 8));
+  EXPECT_TRUE(layoutOverlapsHandle(&trace, 0, 7, 2));
+  const talos_rt_element_type_v1 record{TALOS_RT_VERSION,
+                                        TALOS_RT_ELEMENT_AGGREGATE,
+                                        9350,
+                                        0,
+                                        0,
+                                        16,
+                                        8,
+                                        128,
+                                        &trace,
+                                        nullptr};
+  talos_rt_assoc_key_v1 key{};
+  key.kind = TALOS_RT_ASSOC_KEY_UNSIGNED;
+  key.width = 32;
+  key.value = 5;
+  for (int kind = 0; kind != 3; ++kind) {
+    talos_rt_object_v1 *array = nullptr, *entry = nullptr, *member = nullptr;
+    talos_rt_gc_root_v1 roots[3]{};
+    ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &roots[0], &array), TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &roots[1], &entry), TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &roots[2], &member), TALOS_RT_OK);
+    if (kind == 0)
+      ASSERT_EQ(talos_rt_v1_queue_create(lane, &record, UINT64_MAX, &array),
+                TALOS_RT_OK);
+    else if (kind == 1)
+      ASSERT_EQ(talos_rt_v1_dynamic_array_create(lane, &record, 1, &array),
+                TALOS_RT_OK);
+    else
+      ASSERT_EQ(talos_rt_v1_assoc_create(lane, &record, key.kind, 32, &array),
+                TALOS_RT_OK);
+    uint64_t words[2]{};
+    ASSERT_EQ(talos_rt_v1_string_create(lane, "s", 1, &words[1]), TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_container_write_element(lane, array, 0,
+                                                  kind == 2 ? &key : nullptr,
+                                                  words, nullptr, 0, 0),
+              TALOS_RT_OK);
+    if (kind == 2)
+      ASSERT_EQ(talos_rt_v1_reference_path_assoc_create(lane, array, &key,
+                                                        nullptr, 0, 0, nullptr,
+                                                        nullptr, 0, &entry),
+                TALOS_RT_OK);
+    else
+      ASSERT_EQ(talos_rt_v1_reference_path_index_create(
+                    lane, array, 0, nullptr, 0, 0, nullptr, nullptr, 0, &entry),
+                TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_reference_path_aggregate_element_create(
+                  lane, entry, 0, 2, nullptr, nullptr, 0, 0, 0, 1, 64, 128, 16,
+                  0, 9351, TALOS_RT_ELEMENT_REAL, 0, 8, 8, 64, nullptr, 0,
+                  &member),
+              TALOS_RT_OK);
+    uint64_t epoch = talos_rt_v1_container_epoch(array);
+    uint64_t nan = UINT64_C(0x7ff8000000000005);
+    uint64_t sign = UINT64_C(1) << 63;
+    for (uint64_t value : {sign, sign, nan, nan, nan + 1, uint64_t{0}}) {
+      ASSERT_EQ(talos_rt_v1_reference_path_store(lane, member, &value, nullptr),
+                TALOS_RT_OK);
+      epoch += words[0] != value;
+      words[0] = value;
+      EXPECT_EQ(talos_rt_v1_container_epoch(array), epoch);
+      uint64_t actual[2]{};
+      uint32_t present = 0;
+      ASSERT_EQ(
+          talos_rt_v1_reference_path_load(entry, actual, nullptr, &present),
+          TALOS_RT_OK);
+      EXPECT_EQ(present, 1u);
+      EXPECT_EQ(actual[0], value);
+      EXPECT_EQ(actual[1], words[1]);
+    }
+    for (int i = 2; i >= 0; --i)
+      ASSERT_EQ(talos_rt_v1_gc_root_pop(lane, &roots[i]), TALOS_RT_OK);
+  }
 }
 
 TEST_F(ManagedValueTest, AggregateWindowsPreservePlanesAndDetachedAliases) {

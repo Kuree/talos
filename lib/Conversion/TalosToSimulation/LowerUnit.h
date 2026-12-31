@@ -1519,11 +1519,15 @@ private:
   bindDifferenceObserver(::mlir::Operation *expression, ::mlir::Value current,
                          ::mlir::ValueRange dynamicDependencies,
                          ::mlir::Location location);
+  void
+  narrowWaitDependencies(::mlir::Operation *expression,
+                         ::mlir::SmallVectorImpl<::mlir::Value> &dependencies);
   ::mlir::FailureOr<::mlir::Value>
   bindObserver(::mlir::Operation *expression,
                ::mlir::ValueRange dynamicDependencies = {},
                bool includeStaticDependencies = true,
-               const ::llvm::StringMap<::mlir::Value> *overrides = nullptr);
+               const ::llvm::StringMap<::mlir::Value> *overrides = nullptr,
+               bool proceduralWait = false);
   /// Whether an addressable event expression also lowers to a handle the
   /// scheduler can watch. A net is viewed only through packed windows of its
   /// storage, so selecting an element of an unpacked array of nets has to be

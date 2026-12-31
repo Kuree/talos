@@ -306,19 +306,18 @@ static bool isWrittenReferenceUse(Operation *reference) {
 }
 
 /// Whether the property of an object that `property` names, or a part of it, is
-/// the target of a write. `writesActual` tells whether a call may write the
-/// storage that an argument names.
-static bool mayWriteProperty(
-    Operation *property,
-    llvm::function_ref<bool(semantic::SVCallExpressionOp)> writesActual) {
+/// the target of a write, including through a writable ref argument.
+static bool
+mayWriteProperty(Operation *property,
+                 const llvm::DenseSet<Operation *> &writableActuals) {
   Operation *target = property;
   for (Operation *parent = target->getParentOp(); parent;
        target = parent, parent = parent->getParentOp()) {
     if (getMutatedReceiver(parent) == target)
       return true;
     SmallVector<Operation *> children = getChildren(parent);
-    if (auto call = dyn_cast<semantic::SVCallExpressionOp>(parent))
-      return writesActual(call);
+    if (isa<semantic::SVCallExpressionOp>(parent))
+      return writableActuals.contains(target);
     if (auto assignment = dyn_cast<semantic::SVAssignmentExpressionOp>(parent))
       return target == children[assignment.getHasTimingControl() ? 1 : 0];
     if (auto unary = dyn_cast<semantic::SVUnaryExpressionOp>(parent)) {
@@ -1218,9 +1217,22 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
     automaticPrefix.insert(automaticPrefix.size() - 1, 1, '$');
   llvm::DenseMap<Operation *, std::string> automaticKeys;
 
-  // An automatic handle assigned only new objects stays private. A
-  // method call by itself does not rebind the handle (6.6.7).
+  // Copies of an automatic handle stay private if every source is local
+  // and none of the handles can be rebound from outside (6.6.7).
   llvm::DenseSet<Operation *> privateObjects, rebound;
+  llvm::DenseMap<Operation *, SmallVector<Operation *, 1>> aliases;
+  auto recordSource = [&](Operation *variable, Operation *source) {
+    if (isa<semantic::SVNewClassExpressionOp>(source))
+      return;
+    if (auto named = dyn_cast<semantic::SVNamedValueExpressionOp>(source))
+      if (auto binding = getBindingReference(named); binding && binding->symbol)
+        if (Operation *other =
+                semanticSymbols.lookup(binding->symbol.getLeafReference())) {
+          aliases[variable].push_back(other);
+          return;
+        }
+    rebound.insert(variable);
+  };
   const bool hasResolver =
       !classSources.empty() &&
       llvm::any_of(design.getOps<sim::SimNetDeclOp>(), [](auto net) {
@@ -1243,11 +1255,13 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       if (hasResolver) {
         auto variable = dyn_cast<semantic::SVVariableSymbolOp>(symbol->second);
         if (variable &&
+            isa_and_nonnull<semantic::ClassHandleType>(
+                variable.getSemanticType().value_or(Type{})) &&
             variable.getLifetime() == semantic::SVVariableLifetime::Automatic) {
+          privateObjects.insert(variable);
           auto init = getChildren(variable);
-          if (init.empty() || (init.size() == 1 &&
-                               isa<semantic::SVNewClassExpressionOp>(init[0])))
-            privateObjects.insert(variable);
+          for (Operation *source : init)
+            recordSource(variable, source);
         }
       }
       if (unit.source->isAncestor(symbol->second) ||
@@ -1893,9 +1907,9 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
           !selectsThroughHandle(nested) && isWrittenReferenceUse(nested)) {
         auto assignment =
             dyn_cast<semantic::SVAssignmentExpressionOp>(nested->getParentOp());
-        if (!assignment || !privateObjects.contains(referencedSymbol) ||
-            !isa<semantic::SVNewClassExpressionOp>(
-                getChildren(assignment).back()))
+        if (assignment && privateObjects.contains(referencedSymbol))
+          recordSource(referencedSymbol, getChildren(assignment).back());
+        else
           rebound.insert(referencedSymbol);
       }
       // Function formals are already represented by public argument bindings.
@@ -2508,11 +2522,13 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
     Operation *formal, *caller, *actual;
   };
   llvm::DenseMap<Operation *, SmallVector<RefBinding, 1>> refBindings;
+  llvm::DenseSet<Operation *> writableActuals;
   auto bindReferences = [&](Operation *caller, Operation *target,
                             semantic::SVCallExpressionOp call) {
     auto formals = getFormals(target);
     auto actuals = getChildren(call);
-    // The receiver, if present, precedes the actual arguments.
+    // The receiver precedes the actuals. Named and defaulted arguments
+    // are already in formal order.
     auto arguments =
         ArrayRef(actuals).take_back(std::min(formals.size(), actuals.size()));
     for (auto [index, formal] : llvm::enumerate(formals)) {
@@ -2520,6 +2536,8 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
           formal.getIsConst().value_or(false))
         continue;
       Operation *base = index < arguments.size() ? arguments[index] : nullptr;
+      if (hasResolver && base)
+        writableActuals.insert(base);
       while (isa_and_nonnull<semantic::SVElementSelectExpressionOp,
                              semantic::SVRangeSelectExpressionOp,
                              semantic::SVMemberAccessExpressionOp>(base) &&
@@ -2554,15 +2572,6 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
   // For each randomize() call of a unit, the own hooks of each class that the
   // object may have. What each class's hooks write, the call writes.
   RandomizeHooks randomizeHooks;
-  // Whether a call may write the storage that its argument names.
-  auto writesActual = [&](semantic::SVCallExpressionOp call) {
-    if (hasWritableReference(
-            analysisUnits.resolveDirectCallee(call, semanticSymbols)))
-      return true;
-    auto candidates = analysisUnits.resolveVirtualInterfaceCallees(call);
-    return !candidates.empty() &&
-           hasWritableReference(candidates.front()->source);
-  };
   // A virtual interface formal names the instance selected by its actual
   // argument (25.9). Keep the caller so separate expressions calling the
   // same function do not inherit each other's bindings.
@@ -2583,6 +2592,19 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
     return getOwningClass(subroutine) &&
            !subroutine.getIsStatic().value_or(false);
   };
+  auto isPrivateObject = [&](Operation *symbol) {
+    SmallVector<Operation *> sources{symbol};
+    llvm::SmallDenseSet<Operation *> visited;
+    while (!sources.empty()) {
+      Operation *source = sources.pop_back_val();
+      if (!privateObjects.contains(source) || rebound.contains(source))
+        return false;
+      auto it = aliases.find(source);
+      if (it != aliases.end() && visited.insert(source).second)
+        llvm::append_range(sources, it->second);
+    }
+    return true;
+  };
   auto recordObjectWrite = [&](Operation *unit, Operation *base) {
     auto method = dyn_cast<semantic::SVSubroutineSymbolOp>(unit);
     if (!base && method && isInstanceMethod(method))
@@ -2598,7 +2620,7 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
               ? semanticSymbols.lookup(binding->symbol.getLeafReference())
               : nullptr;
       if (symbol && !rebound.contains(symbol)) {
-        if (privateObjects.contains(symbol))
+        if (isPrivateObject(symbol))
           return false;
         if (auto merged = getMergedFormalVariable(symbol))
           symbol = merged;
@@ -2803,7 +2825,7 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
                       : nullptr);
         if (!property ||
             property.getLifetime() == semantic::SVVariableLifetime::Static ||
-            !mayWriteProperty(expression, writesActual))
+            !mayWriteProperty(expression, writableActuals))
           return;
         recordObjectWrite(unit.source,
                           isa<semantic::SVMemberAccessExpressionOp>(expression)

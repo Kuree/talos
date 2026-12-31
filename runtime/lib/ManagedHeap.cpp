@@ -1163,28 +1163,6 @@ bool validateRandomLayout(const talos_rt_class_descriptor_v1 *descriptor,
   return true;
 }
 
-bool layoutOverlapsHandle(const talos_rt_trace_layout_v1 *layout,
-                          uint64_t baseOffset, uint64_t offset, uint64_t size) {
-  if (!layout)
-    return false;
-  for (uint64_t index = 0; index != layout->entry_count; ++index) {
-    const talos_rt_trace_entry_v1 &entry = layout->entries[index];
-    for (uint64_t item = 0; item != entry.count; ++item) {
-      uint64_t fieldOffset = baseOffset + entry.offset + item * entry.stride;
-      if (entry.kind == TALOS_RT_TRACE_EMBEDDED) {
-        if (layoutOverlapsHandle(entry.child_layout, fieldOffset, offset, size))
-          return true;
-        continue;
-      }
-      uint64_t fieldEnd = fieldOffset + sizeof(talos_rt_managed_word_v1);
-      uint64_t end = offset + size;
-      if (offset < fieldEnd && fieldOffset < end)
-        return true;
-    }
-  }
-  return false;
-}
-
 // Whether `word` may be stored in a handle slot of `slotKind`: null, a
 // candidate, an immediate string, or an object of this heap of the slot's
 // kind. Admitted referents are appended to `referents` when given.
@@ -4330,8 +4308,8 @@ talos_rt_v1_object_bits_insert(talos_rt_object_v1 *object, uint64_t offset,
       replacementWidth == 0 || replacementWidth > 64 || valid > 1 ||
       !checkedRange(offset, (fieldBitWidth + 7) / 8,
                     metadata->descriptor->instance_size) ||
-      layoutOverlapsHandle(metadata->descriptor->layout, 0, offset,
-                           (fieldBitWidth + 7) / 8))
+      talos::runtime_detail::layoutOverlapsHandle(
+          metadata->descriptor->layout, 0, offset, (fieldBitWidth + 7) / 8))
     return invalidObjectStatus(object);
   if (!valid)
     return TALOS_RT_OK;
@@ -4407,8 +4385,8 @@ talos_rt_v1_object_write_slice(talos_rt_object_v1 *object, uint64_t fieldOffset,
   if ((bitOffset | bitWidth) % 8 == 0
           ? !validateHandleSlice(*metadata, offset, size, newValue)
           : metadata->mayWriteHandle(offset, size) &&
-                layoutOverlapsHandle(metadata->descriptor->layout, 0, offset,
-                                     size))
+                talos::runtime_detail::layoutOverlapsHandle(
+                    metadata->descriptor->layout, 0, offset, size))
     return TALOS_RT_INVALID_ARGUMENT;
   if (managedOverrideActive(metadata, fieldOffset, fieldSize * (1 + fourState)))
     return TALOS_RT_OK;

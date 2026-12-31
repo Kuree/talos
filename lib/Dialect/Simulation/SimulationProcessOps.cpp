@@ -2193,7 +2193,8 @@ bool containsSequentialContainer(Type type) {
     return true;
   if (auto array = dyn_cast<UnpackedArrayType>(type))
     return containsSequentialContainer(array.getElementType());
-  if (isa<UnpackedStructType>(type))
+  auto choice = dyn_cast<UnpackedUnionType>(type);
+  if (isa<UnpackedStructType>(type) || (choice && choice.getIsTagged()))
     for (unsigned index = 0, count = getAggregateNumElements(type);
          index != count; ++index)
       if (containsSequentialContainer(getAggregateElementType(type, index)))
@@ -2202,11 +2203,57 @@ bool containsSequentialContainer(Type type) {
 }
 
 Value cloneSequentialValue(OpBuilder &builder, Location location, Value value) {
+  return copyAssignedValue(builder, location, value, {}, false);
+}
+
+Value copyAssignedValue(OpBuilder &builder, Location location, Value value,
+                        Value current, bool owned) {
   Type type = value.getType();
   if (isa<DynamicArrayType, QueueType, AssocArrayType>(type))
-    return SimContainerCloneOp::create(builder, location, type, value);
+    return SimContainerCloneOp::create(builder, location, type, value, current,
+                                       owned);
   if (!containsSequentialContainer(type))
     return value;
+
+  auto copyElement = [&](Value element, unsigned index) {
+    Value previous;
+    if (current && containsSequentialContainer(element.getType())) {
+      if (isa<UnpackedUnionType>(type))
+        previous = SimUnionExtractOp::create(builder, location,
+                                             element.getType(), current, index);
+      else
+        previous = SimAggregateExtractOp::create(
+            builder, location, element.getType(), current, index);
+    }
+    return copyAssignedValue(builder, location, element, previous, owned);
+  };
+
+  // A tagged value copies its active member by value (7.3.2, 7.6, 11.9).
+  // The disjoint slots of inactive alternatives hold null handles. Keep
+  // the original bits for a scalar alternative or an uninitialized tag.
+  if (isa<UnpackedUnionType>(type)) {
+    if (auto construct = value.getDefiningOp<SimUnionConstructOp>()) {
+      Value copy = copyElement(construct.getValue(), construct.getIndex());
+      return SimUnionConstructOp::create(builder, location, type, copy,
+                                         construct.getIndex());
+    }
+    Value result = value;
+    for (unsigned i = 0, n = getAggregateNumElements(type); i < n; ++i) {
+      Type member = getAggregateElementType(type, i);
+      if (!containsSequentialContainer(member))
+        continue;
+      Value active = SimUnionIsActiveOp::create(builder, location,
+                                                builder.getI1Type(), value, i);
+      Value slot =
+          SimUnionExtractOp::create(builder, location, member, value, i);
+      Value copy = copyElement(slot, i);
+      Value tagged =
+          SimUnionConstructOp::create(builder, location, type, copy, i);
+      result =
+          arith::SelectOp::create(builder, location, active, tagged, result);
+    }
+    return result;
+  }
 
   SmallVector<Value> elements;
   unsigned count = getAggregateNumElements(type);
@@ -2215,7 +2262,7 @@ Value cloneSequentialValue(OpBuilder &builder, Location location, Value value) {
     Type elementType = getAggregateElementType(type, index);
     Value element = SimAggregateExtractOp::create(builder, location,
                                                   elementType, value, index);
-    elements.push_back(cloneSequentialValue(builder, location, element));
+    elements.push_back(copyElement(element, index));
   }
   return SimAggregateConstructOp::create(builder, location, type, elements);
 }

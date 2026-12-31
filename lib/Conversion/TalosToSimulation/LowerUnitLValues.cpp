@@ -4,6 +4,7 @@
 #include "PrepareTopology.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
+#include "talos/Dialect/Simulation/SimulationArrayCompare.h"
 #include "talos/Dialect/UPF/UPFOps.h"
 #include "talos/Runtime/Runtime.h"
 #include "talos/Runtime/TimingPathDelays.h"
@@ -2667,6 +2668,34 @@ Value UnitLowering::nonblockingPartReference(const CapturedLValue &captured,
 void UnitLowering::enqueueNonblockingStore(Value value, Value reference,
                                            Value delay, Location location) {
   Type type = value.getType();
+  // The tag and payload change together (7.3.2, 11.9). A reference path
+  // carries the trace for every embedded handle until the update commits.
+  // Its window ends at the last tag bit, before any byte padding.
+  if (auto choice = dyn_cast<sim::UnpackedUnionType>(type);
+      choice && choice.getIsTagged() &&
+      sim::containsSequentialContainer(type)) {
+    auto descriptor = sim::getElementDescriptor(type);
+    if (descriptor) {
+      uint64_t width = *sim::getElementStorageSpan(type);
+      // A container of the same type uses a byte-rounded descriptor.
+      uint64_t pathID = sim::getStableStorageTypeID(type, width % 8);
+      Value owner = sim::SimArgumentRefFromRefOp::create(
+          builder, location,
+          sim::ArgumentRefType::get(builder.getContext(), type), reference);
+      Value path = sim::SimReferencePathAggregateSliceOp::create(
+          builder, location,
+          sim::ReferencePathType::get(builder.getContext(), type),
+          function.getBody().front().getArgument(0), owner, /*bitOffset=*/0,
+          width, descriptor->valueSize, sim::containsFourStateLeaf(type),
+          pathID, descriptor->kind, descriptor->flags, descriptor->valueSize,
+          descriptor->alignment, width,
+          builder.getDenseI64ArrayAttr(descriptor->traceOffsets),
+          builder.getDenseI32ArrayAttr(descriptor->traceKinds));
+      sim::SimReferencePathNBAEnqueueOp::create(builder, location, value, path,
+                                                delay);
+      return;
+    }
+  }
   SmallVector<sim::ManagedHandleSlot> slots;
   if (!isa<sim::UnpackedStructType, sim::UnpackedArrayType>(type) ||
       !sim::getManagedHandleSlots(type, slots) || slots.empty()) {
@@ -2726,13 +2755,15 @@ void UnitLowering::enqueueNonblockingStore(Value value, Value reference,
 Value UnitLowering::loadAssignedContainer(const CapturedLValue &destination,
                                           Location location) {
   Value reference = destination.reference;
-  if (!isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType>(
-          destination.type) ||
+  if (!sim::containsSequentialContainer(destination.type) ||
       getReferenceElementType(reference) != destination.type)
     return {};
   if (isa<sim::ManagedRefType>(reference.getType()))
     return sim::SimManagedLoadOp::create(builder, location, destination.type,
                                          reference);
+  if (isa<sim::ArgumentRefType>(reference.getType()))
+    return sim::SimArgumentRefLoadOp::create(builder, location,
+                                             destination.type, reference);
   // Nothing waits for an automatic variable of the activation.
   if (!isa<sim::RefType>(reference.getType()) ||
       getReferenceWindow(reference).root.getDefiningOp<sim::SimRefAllocOp>())
@@ -3206,6 +3237,15 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
                                  location, delay, stored);
     }
   }
+  // Only the part assigned by the statement outdates its element
+  // references. Enclosing write-backs preserve the other members (7.10.3).
+  bool comparePart = destination.type && !nonblocking &&
+                     !continuousProjection && stored != StoredValue::Owned &&
+                     sim::containsSequentialContainer(destination.type);
+  auto copyPart = [&](Value next, Value previous) {
+    return sim::copyAssignedValue(builder, location, next, previous,
+                                  stored == StoredValue::New);
+  };
   // A blocking store names just the part of the property it assigns.
   // Keep each subscript so an invalid one suppresses the store (7.4.5).
   if (!continuousProjection && !nonblocking && isPropertyPart(destination)) {
@@ -3227,10 +3267,23 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
                                isSignedNode(destination.semanticNode));
     if (failed(replacement))
       return failure();
-    if (stored == StoredValue::Borrowed)
-      replacement = cloneSequentialValue(*replacement, location);
-    if (failed(replacement))
-      return failure();
+    if (comparePart) {
+      // This load is for comparison only. It adds no implicit read.
+      Value previous = loadAssignedContainer(*root, location);
+      unsigned dynamic = 0;
+      for (int64_t step : path) {
+        Type type = previous.getType();
+        if (step == ShapedType::kDynamic)
+          previous = sim::SimArrayDynExtractOp::create(
+              builder, location, sim::getAggregateElementType(type, 0),
+              previous, indices[dynamic++]);
+        else
+          previous = sim::SimAggregateExtractOp::create(
+              builder, location, sim::getAggregateElementType(type, step),
+              previous, step);
+      }
+      replacement = copyPart(*replacement, previous);
+    }
     sim::SimManagedElementStoreOp::create(builder, location, *replacement,
                                           root->reference, indices, path);
     return success();
@@ -3302,9 +3355,8 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
       current = loadAssignedContainer(destination, location);
     Value published = *converted;
     if (current)
-      published = sim::SimContainerCloneOp::create(
-          builder, location, current.getType(), *converted, current,
-          /*owned=*/stored == StoredValue::New);
+      published = sim::copyAssignedValue(builder, location, *converted, current,
+                                         stored == StoredValue::New);
     else if (stored == StoredValue::Borrowed)
       published = cloneSequentialValue(*converted, location);
     if (continuousProjection) {
@@ -3436,6 +3488,8 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
             sim::getPackedWidth(published.getType());
         if (auto floating = dyn_cast<FloatType>(published.getType()))
           drivenWidth = floating.getWidth();
+        if (userRaw && !drivenWidth)
+          drivenWidth = sim::getElementStorageSpan(published.getType());
         if (!drivenWidth)
           return function.emitError(
               "delayed drive value has no fixed packed width");
@@ -4333,7 +4387,18 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
         sim::getAggregateElementType((*aggregate).getType(),
                                      destination.ordinal) != destination.type)
       return failure();
-    if (stored == StoredValue::Borrowed)
+    if (comparePart) {
+      Value previous;
+      if (isa<sim::UnpackedUnionType>(base.type))
+        previous =
+            sim::SimUnionExtractOp::create(builder, location, destination.type,
+                                           *aggregate, destination.ordinal);
+      else
+        previous = sim::SimAggregateExtractOp::create(
+            builder, location, destination.type, *aggregate,
+            destination.ordinal);
+      replacement = copyPart(*replacement, previous);
+    } else if (stored == StoredValue::Borrowed)
       replacement = cloneSequentialValue(*replacement, location);
     Value updated;
     // A tagged union member is assigned only while it is active (11.9).
@@ -4383,7 +4448,7 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
                 isSignedNode(destination.semanticNode));
     if (failed(replacement))
       return failure();
-    if (stored == StoredValue::Borrowed)
+    if (!comparePart && stored == StoredValue::Borrowed)
       replacement = cloneSequentialValue(*replacement, location);
     if (nonblocking && base.kind == CapturedLValue::Kind::Reference) {
       FailureOr<Value> path =
@@ -4411,6 +4476,11 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
         sim::getAggregateElementType((*aggregate).getType(), 0) !=
             destination.type)
       return failure();
+    if (comparePart) {
+      Value previous = sim::SimArrayDynExtractOp::create(
+          builder, location, destination.type, *aggregate, destination.index);
+      replacement = copyPart(*replacement, previous);
+    }
     Value updated = sim::SimArrayDynInsertOp::create(
         builder, location, (*aggregate).getType(), *aggregate, *replacement,
         destination.index);
@@ -4423,7 +4493,12 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
                 isSignedNode(destination.semanticNode));
     if (failed(converted))
       return failure();
-    if (stored == StoredValue::Borrowed)
+    if (comparePart) {
+      auto previous = loadCapturedLValue(destination, location);
+      if (failed(previous))
+        return failure();
+      converted = copyPart(*converted, *previous);
+    } else if (stored == StoredValue::Borrowed)
       converted = cloneSequentialValue(*converted, location);
     if (!destination.indices.empty()) {
       if (destination.children.size() != 1 ||

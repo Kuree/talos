@@ -1428,13 +1428,16 @@ public:
     Value newUnknown = adaptor.getValue().size() == 2 && !twoState
                            ? adaptor.getValue()[1]
                            : Value{};
+    // A forced user-defined net retains the resolver's output until release.
+    bool retain = sim::has<sim::metadata::ContinuousStore>(op);
+    const NativeStateLayout *layout = retain ? nullptr : directLayout;
     (void)storeStatePlane(rewriter, op.getLoc(), handle, newValue,
-                          schedule::StatePlane::Value, stateBitCount,
-                          directLayout);
+                          schedule::StatePlane::Value, stateBitCount, layout,
+                          {}, false, false, retain);
     if (containsLogic(valueType) && !twoState)
       (void)storeStatePlane(rewriter, op.getLoc(), handle, newUnknown,
                             schedule::StatePlane::Unknown, stateBitCount,
-                            directLayout);
+                            layout, {}, false, false, retain);
 
     notifySignal(
         rewriter, op.getLoc(), handle, *width, oldValue, oldUnknown, newValue,

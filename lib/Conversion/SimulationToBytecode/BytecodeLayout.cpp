@@ -216,6 +216,11 @@ FailureOr<StateLayout> buildStateLayout(sim::SimDesignOp design) {
                                  net.resolution, net.chargeStrength,
                                  net.chargeCapacity, net.propagationDelays});
   }
+  for (auto net : design.getOps<sim::SimNetDeclOp>())
+    if (sim::has<sim::metadata::UserDefinedNet>(net) ||
+        isa<FloatType>(net.getType()))
+      result.netLayouts[netLayoutIndices.lookup(net.getId())].userDefined =
+          true;
   llvm::DenseSet<uint64_t> mirrorDrivers;
   for (auto declaration :
        design.getBody().front().getOps<sim::SimDriverDeclOp>())

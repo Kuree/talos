@@ -5974,7 +5974,11 @@ TEST(GeneratedDesignDatabase, VirtualInterfaceActual) {
   auto fields = inventory(vpiVariables, receiver);
   auto declaredFields = inventory(vpiVariables, canonical);
   auto lexicalFields = inventory(vpiVariables, definition);
-  EXPECT_EQ(variables.size(), 4u);
+  EXPECT_EQ(variables.size(), 5u);
+  vpiHandle mailbox = vpi_handle(vpiClassTypespec, variables.at("mb"));
+  ASSERT_NE(mailbox, nullptr);
+  EXPECT_EQ(vpi_get(vpiClassType, mailbox), vpiMailboxClass);
+  vpi_release_handle(mailbox);
   ASSERT_EQ(fields.size(), 4u);
   ASSERT_EQ(declaredFields.size(), 4u);
   ASSERT_EQ(lexicalFields.size(), 1u);

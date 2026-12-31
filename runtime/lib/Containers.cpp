@@ -12148,8 +12148,7 @@ static talos_rt_status accessReferenceWindow(
         if (fourState)
           copyBitRange(bval, offset, unknown, 0, width);
         else
-          for (uint64_t bit = offset; bit != offset + width; ++bit)
-            bval[bit / 8] &= static_cast<uint8_t>(~(uint8_t{1} << (bit & 7)));
+          talos::runtime::clearBitRange(bval, offset, width);
       }
     } else {
       std::memset(value, 0, static_cast<size_t>(size));
@@ -12258,10 +12257,13 @@ static talos_rt_status accessReferenceWindow(
         path.aggregate.ownerFourState, parentOffset + offset, width, fourState,
         value, unknown, store);
   }
-  // Read under the slot lock. For a write, patch a private image and give
-  // it to the ordinary element store after releasing the lock. The selected
-  // member already owns any new containers. Its siblings must keep theirs
-  // (7.10.3, 13.5.2).
+  // A plain member can be compared and written under the slot lock. Keep
+  // the whole-element ownership checks when the window can replace a
+  // managed handle (7.10.3, 13.5.2).
+  bool direct = store && !talos::runtime_detail::layoutOverlapsHandle(
+                             path.element->trace, 0, offset / 8,
+                             (offset % 8 + width + 7) / 8);
+  bool changed = false, watched = false, mailbox = false;
   SmallBytes image;
   auto accessSlot = [&](uint8_t *data, uint64_t extent,
                         uint64_t start) -> talos_rt_status {
@@ -12269,7 +12271,14 @@ static talos_rt_status accessReferenceWindow(
     if (start > extent || stride > extent - start || stride > SIZE_MAX)
       return TALOS_RT_INVALID_HANDLE;
     uint8_t *slot = data + start;
-    if (store) {
+    if (direct) {
+      changed = bitRangeDiffers(slot, offset, value, width) ||
+                (ownerFourState &&
+                 bitRangeDiffers(slot + ownerSize, offset,
+                                 fourState ? unknown : nullptr, width));
+      if (!changed)
+        return TALOS_RT_OK;
+    } else if (store) {
       image.resize(static_cast<size_t>(stride));
       std::memcpy(image.data(), slot, image.size());
       slot = image.data();
@@ -12279,6 +12288,40 @@ static talos_rt_status accessReferenceWindow(
   auto finish = [&](talos_rt_status result) -> talos_rt_status {
     if (!store || result != TALOS_RT_OK)
       return result;
+    if (direct) {
+      if (!changed)
+        return result;
+      if (path.detached) {
+        signalDetachedElement(path);
+        return result;
+      }
+      if (watched || mailbox) {
+        // Hand the committed element to the watches of single elements. An
+        // associative array compares every element that is watched.
+        ElementChange change{uint64_t(path.index), nullptr, ownerSize};
+        if (watched && path.selector == ReferenceSelector::Index)
+          withContainerHeader(path.owner, [&](ContainerHeader &header) {
+            if (path.index < 0 || uint64_t(path.index) >= header.size)
+              return TALOS_RT_OK;
+            uint64_t stride = elementStride(path.element);
+            uint64_t start =
+                physicalIndex(header, uint64_t(path.index)) * stride;
+            return accessSequentialStorage(
+                header, [&](uint8_t *data, uint64_t extent) {
+                  if (start > extent || stride > extent - start)
+                    return TALOS_RT_INVALID_HANDLE;
+                  image.resize(static_cast<size_t>(stride));
+                  std::memcpy(image.data(), data + start, image.size());
+                  change.planes = image.data();
+                  return TALOS_RT_OK;
+                });
+          });
+        finishQueueMutation(path.owner, mailbox, TALOS_RT_OK,
+                            change.planes ? &change : nullptr);
+      }
+      signalReferenceOwners(lane, path, true);
+      return result;
+    }
     return talos::runtime_detail::storeReferencePath(
         lane, owner, image.data(),
         ownerFourState ? image.data() + ownerSize : nullptr,
@@ -12290,11 +12333,13 @@ static talos_rt_status accessReferenceWindow(
           return accessSlot(data, extent, 0);
         }));
   ContainerHeader container;
-  status = snapshotHeader(path.owner, container);
-  if (status != TALOS_RT_OK)
-    return status;
-  if (container.element != path.element)
-    return TALOS_RT_ARGUMENT_MISMATCH;
+  if (!direct || path.selector != ReferenceSelector::Index) {
+    status = snapshotHeader(path.owner, container);
+    if (status != TALOS_RT_OK)
+      return status;
+    if (container.element != path.element)
+      return TALOS_RT_ARGUMENT_MISMATCH;
+  }
   auto accessAbsent = [&]() -> talos_rt_status {
     if (!store)
       return accessBuffer(path.detachedValue,
@@ -12327,34 +12372,41 @@ static talos_rt_status accessReferenceWindow(
         ownerFourState ? prepared.data() + ownerSize : nullptr);
   };
   if (path.selector == ReferenceSelector::Index) {
-    if (hasInlineQueueStorage(container)) {
-      // Write into the live header, never into the snapshot. Queue mutations
-      // lock the header before adjusting its element references (7.10.3).
-      bool accessed = false;
-      status = withContainerHeader(
-          path.owner, [&](ContainerHeader &current) -> talos_rt_status {
-            auto status = snapshotReferencePath(owner, path);
-            if (status != TALOS_RT_OK)
-              return status;
-            if (path.detached) {
-              accessed = true;
-              return accessBuffer(path.detachedValue,
-                                  [&](uint8_t *data, uint64_t size) {
-                                    return accessSlot(data, size, 0);
-                                  });
-            }
-            if (path.index < 0 || uint64_t(path.index) >= current.size) {
-              container = current;
-              return TALOS_RT_OK;
-            }
-            accessed = true;
-            uint64_t start = physicalIndex(current, uint64_t(path.index)) *
-                             elementStride(path.element);
-            return accessSequentialStorage(
-                current, [&](uint8_t *data, uint64_t size) {
-                  return accessSlot(data, size, start);
-                });
-          });
+    if (direct || hasInlineQueueStorage(container)) {
+      // Queue mutations lock the header before adjusting references. Read
+      // the current index under the same lock, including for a moved slot.
+      bool accessed = true;
+      auto access = [&](ContainerHeader &current) -> talos_rt_status {
+        if (current.element != path.element)
+          return TALOS_RT_ARGUMENT_MISMATCH;
+        if (current.kind == TALOS_RT_CONTAINER_QUEUE) {
+          auto status = snapshotReferencePath(owner, path);
+          if (status != TALOS_RT_OK)
+            return status;
+          if (path.detached)
+            return accessBuffer(path.detachedValue,
+                                [&](uint8_t *data, uint64_t size) {
+                                  return accessSlot(data, size, 0);
+                                });
+        }
+        if (path.index < 0 || uint64_t(path.index) >= current.size) {
+          container = current;
+          accessed = false;
+          return TALOS_RT_OK;
+        }
+        mailbox = current.isMailbox;
+        uint64_t start = physicalIndex(current, uint64_t(path.index)) *
+                         elementStride(path.element);
+        auto result =
+            accessSequentialStorage(current, [&](uint8_t *data, uint64_t size) {
+              return accessSlot(data, size, start);
+            });
+        if (result == TALOS_RT_OK && changed)
+          ++current.epoch;
+        return result;
+      };
+      status = direct ? mutateContainerHeader(lane, path.owner, watched, access)
+                      : withContainerHeader(path.owner, access);
       if (status != TALOS_RT_OK || accessed)
         return finish(status);
     }
@@ -12397,17 +12449,24 @@ static talos_rt_status accessReferenceWindow(
       return accessAbsent();
     }
     bool absent = false;
-    status =
-        accessBuffer(container.buffer, [&](uint8_t *data, uint64_t extent) {
-          auto found = findAssocSlot(container, data, extent, normalized);
-          if (!found) {
-            absent = true;
-            return TALOS_RT_OK;
-          }
-          uint64_t start = *found * assocSlotStride(path.element) +
-                           assocValueOffset(path.element);
-          return accessSlot(data, extent, start);
-        });
+    auto access = [&](ContainerHeader &header) {
+      auto result =
+          accessBuffer(header.buffer, [&](uint8_t *data, uint64_t extent) {
+            auto found = findAssocSlot(header, data, extent, normalized);
+            if (!found) {
+              absent = true;
+              return TALOS_RT_OK;
+            }
+            uint64_t start = *found * assocSlotStride(path.element) +
+                             assocValueOffset(path.element);
+            return accessSlot(data, extent, start);
+          });
+      if (result == TALOS_RT_OK && changed)
+        ++header.epoch;
+      return result;
+    };
+    status = direct ? mutateContainerHeader(lane, path.owner, watched, access)
+                    : access(container);
     if (status == TALOS_RT_OK && absent)
       return accessAbsent();
     return finish(status);

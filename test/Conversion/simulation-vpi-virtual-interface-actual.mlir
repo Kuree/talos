@@ -11,6 +11,9 @@
 #port = #simulation.vpi_type<kind = virtual_interface, isSigned = false, isFourState = false, name = "@bus", symbol = @port_type, modport = "m.dot", range = [], children = [], childNames = []>
 #ports = #simulation.vpi_type<kind = unpacked_array, isSigned = false, isFourState = false, range = [-1, 1], children = [#port], childNames = []>
 
+#mailbox = #simulation.vpi_type<kind = mailbox, isSigned = false, isFourState = false,
+    range = [], children = [#plain], childNames = []>
+
 module attributes {
   llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128",
   llvm.target_triple = "x86_64-unknown-linux-gnu"
@@ -119,6 +122,11 @@ module attributes {
     }>
     simulation.storage.decl 4 in 1 : !port design
         hierarchy "top.Node.shared" <{vpi_type = #port}>
+    // A mailbox specialization normalizes its message's empty modport.
+    simulation.vpi_object.anchor @std id 18 type 600 in 0 ordinal 1 hierarchy "std" debug "std"
+    simulation.vpi_typespec.decl @mb id 4 in 0 owner @std hierarchy "std::mailbox#(bus)" debug "mailbox" <{
+      origin = 4 : i32, target_type = #mailbox, message_type = !plain}>
+    simulation.storage.decl 5 in 1 : !simulation.mailbox<!plain> design hierarchy "top.mb" <{vpi_type = #mailbox}>
     simulation.code_unit.decl 1 in 1 initial hierarchy "top.initial"
     simulation.statement.decl 1 in 1 scope 1 type 13
     simulation.statement_site.decl 1 on 1 phase 0

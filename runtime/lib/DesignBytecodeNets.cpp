@@ -414,9 +414,10 @@ NetAliasCache *getNetAliasCache(const Image &image, talos_rt_context *context) {
               rise, read64(triple + 8), read64(triple + 16)};
         }
       }
-      cache.nets.push_back({record.valueOffset, record.valueOffset,
-                            record.planeSize, (record.argument & 1) != 0,
-                            std::move(propagationDelays)});
+      cache.nets.push_back(
+          {record.valueOffset, record.valueOffset, record.planeSize,
+           (record.argument & 1) != 0, std::move(propagationDelays),
+           (record.argument & runtime::userDefinedNetFlag) != 0});
       uint8_t resolution = decodeNetResolution(record.argument);
       if (resolution == 1)
         resolution = 0; // tri and wire have identical resolution.
@@ -3160,6 +3161,27 @@ static bool resolveNetRootsFromDrivers(
     auto members = cache.members.find(root);
     if (members == cache.members.end())
       return false;
+    // The resolution function has already combined the drivers of a
+    // user-defined net. Release reveals its retained result, including
+    // through collapsed ports, without applying wire strengths (6.6.7).
+    if (releasedRoots && !context->continuousMask.empty()) {
+      auto resolved =
+          std::find_if(members->second.begin(), members->second.end(),
+                       [&](uint64_t bitIndex) {
+                         const auto *net = cache.netContaining(bitIndex);
+                         return net && net->userDefined &&
+                                bit(context->continuousMask, bitIndex);
+                       });
+      if (resolved != members->second.end()) {
+        for (uint64_t destination : members->second)
+          publications.push_back({destination,
+                                  bit(context->stateValue, destination),
+                                  bit(context->stateUnknown, destination),
+                                  bit(context->continuousValue, *resolved),
+                                  bit(context->continuousUnknown, *resolved)});
+        continue;
+      }
+    }
     // A wire driven only by a module's resolved output already has its
     // final strength range (6.6.1, 28.12). While a change is pending the
     // raw slots can change without publishing the net again.

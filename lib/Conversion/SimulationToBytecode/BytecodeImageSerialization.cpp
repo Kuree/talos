@@ -11,6 +11,7 @@
 
 #include "talos/Conversion/SimulationRuntime.h"
 #include "talos/Runtime/Runtime.h"
+#include "talos/Runtime/StrengthResolution.h"
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/Hashing.h"
@@ -362,13 +363,14 @@ SmallVector<uint8_t> serializeBytecodeImage(
   for (auto [index, net] : llvm::enumerate(state.netLayouts)) {
     append32(output, UINT32_MAX - 1);
     bool delayed = netDelayOffsets[index] != UINT64_MAX;
-    append32(output, (net.fourState ? 1u : 0u) |
-                         encodeResolution(net.resolution, false) |
-                         (delayed ? uint32_t{1} << 3 : 0) |
-                         (netDelayBitwise[index] ? uint32_t{1} << 4 : 0) |
-                         (encodeChargeStrength(net.chargeStrength) << 7) |
-                         (net.chargeCapacity ? (*net.chargeCapacity + 1) << 16
-                                             : 0));
+    append32(output,
+             (net.fourState ? 1u : 0u) |
+                 encodeResolution(net.resolution, false) |
+                 (net.userDefined ? talos::runtime::userDefinedNetFlag : 0) |
+                 (delayed ? uint32_t{1} << 3 : 0) |
+                 (netDelayBitwise[index] ? uint32_t{1} << 4 : 0) |
+                 (encodeChargeStrength(net.chargeStrength) << 7) |
+                 (net.chargeCapacity ? (*net.chargeCapacity + 1) << 16 : 0));
     append64(output, net.offset);
     append64(output, netDelayOffsets[index]);
     append64(output, net.width);

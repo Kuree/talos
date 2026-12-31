@@ -11,6 +11,7 @@
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleOps.h"
 #include "talos/Dialect/Simulation/SimulationDesignOps.h"
+#include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/SimulationVPI.h"
 #include "talos/LLVM/ClockedGuardLayout.h"
@@ -200,6 +201,22 @@ void materializeNativeStatePlanes(ModuleOp module,
   llvm::DenseSet<uint64_t> storageOffsets;
   for (const auto &[id, offset] : layout.storageOffsets)
     storageOffsets.insert(offset);
+  // A user-defined net and each contribution read by its resolver start
+  // with the data type's default, including member initializers (6.7.3).
+  // A real has no Z representation. A delay leaves the default in place
+  // until the first delivery.
+  llvm::DenseSet<uint64_t> typedNets;
+  for (auto design : module.getOps<sim::SimDesignOp>())
+    for (auto net : design.getOps<sim::SimNetDeclOp>())
+      if (sim::has<sim::metadata::UserDefinedNet>(net) ||
+          isa<FloatType>(net.getType()))
+        typedNets.insert(net.getId());
+  for (const auto &net : layout.netLayouts)
+    if (typedNets.contains(net.id))
+      storageOffsets.insert(net.offset);
+  for (const auto &driver : layout.driverLayouts)
+    if (typedNets.contains(driver.netId))
+      storageOffsets.insert(driver.offset);
   for (const auto &bound : layout.bounds) {
     if (!storageOffsets.contains(bound.offset))
       continue;
@@ -265,6 +282,8 @@ void materializeNativeStatePlanes(ModuleOp module,
     }
   }
   for (const auto &driver : layout.driverLayouts) {
+    if (typedNets.contains(driver.netId))
+      continue;
     auto &initial = roots.at(driver.offset);
     initial.value = !driver.initialX;
     // A released integer low bank holds 1 because its one strength is highz.
@@ -305,6 +324,8 @@ void materializeNativeStatePlanes(ModuleOp module,
       overrides[logical.first].push_back({logical.second, found->second});
   }
   for (const auto &net : layout.netLayouts) {
+    if (typedNets.contains(net.id))
+      continue;
     Initial base = roots.at(net.offset);
     base.value = net.fourState;
     Initial ordinary = resolve(base, net.resolution);
@@ -353,7 +374,8 @@ void materializeNativeStatePlanes(ModuleOp module,
       resolutions.try_emplace(net.id, net.resolution);
     for (const auto &driver : layout.driverLayouts) {
       auto net = resolutions.find(driver.netId);
-      if (driver.strengthBank || driver.initialX || net == resolutions.end())
+      if (driver.strengthBank || driver.initialX || net == resolutions.end() ||
+          typedNets.contains(driver.netId))
         continue;
       roots.erase(driver.offset);
       auto append = [&](uint64_t low, uint64_t high, bool value) {

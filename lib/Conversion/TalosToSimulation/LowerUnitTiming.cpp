@@ -1020,7 +1020,9 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
                                       builder.getBoolAttr(false))
                 .getResult();
       } else {
-        primary = bindObserver(children.front(), dynamicDependencies);
+        primary = bindObserver(children.front(), dynamicDependencies,
+                               /*includeStaticDependencies=*/true,
+                               /*overrides=*/nullptr, /*proceduralWait=*/true);
       }
       if (failed(primary))
         return failure();
@@ -1517,7 +1519,9 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
           evaluateInitial(clockingChildren[0], dynamicDependencies);
       reserveCalleeReads(clockingChildren[0], dynamicDependencies);
       FailureOr<Value> primary =
-          bindObserver(clockingChildren[0], dynamicDependencies);
+          bindObserver(clockingChildren[0], dynamicDependencies,
+                       /*includeStaticDependencies=*/true,
+                       /*overrides=*/nullptr, /*proceduralWait=*/true);
       FailureOr<Value> condition = bindObserver(clockingChildren[1]);
       if (failed(initial) || failed(primary) || failed(condition))
         return failure();
@@ -1559,9 +1563,12 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
         return failure();
       SmallVector<Value> watches = watchManagedPath(*handle, location);
       FailureOr<Value> observer =
-          difference ? bindDifferenceObserver(children.front(), *initial,
-                                              watches, location)
-                     : bindObserver(children.front(), watches);
+          difference
+              ? bindDifferenceObserver(children.front(), *initial, watches,
+                                       location)
+              : bindObserver(children.front(), watches,
+                             /*includeStaticDependencies=*/true,
+                             /*overrides=*/nullptr, /*proceduralWait=*/true);
       if (failed(observer))
         return failure();
       SmallVector<Value> values{*observer, *scalar};
@@ -3486,8 +3493,10 @@ LogicalResult UnitLowering::lowerWait(semantic::SVWaitStatementOp op) {
     if (covered && !writes && !calls && !reportedWhereMade &&
         !stableDependencies.empty() &&
         !selectsAmongVirtualInterfaceTargets(children[0]) &&
-        llvm::all_of(stableDependencies, knownAtWait))
+        llvm::all_of(stableDependencies, knownAtWait)) {
+      narrowWaitDependencies(children[0], stableDependencies);
       return waitForChange(stableDependencies);
+    }
     if (!sim::has<sim::metadata::Observer>(children[0])) {
       unsupported(op) << " (computed wait condition requires an observer)";
       return failure();
@@ -3517,7 +3526,9 @@ LogicalResult UnitLowering::lowerWait(semantic::SVWaitStatementOp op) {
         }))
       managedDependencies.push_back(
           sim::SimManagedWatchNullOp::create(builder, location));
-    FailureOr<Value> observer = bindObserver(children[0], managedDependencies);
+    FailureOr<Value> observer = bindObserver(
+        children[0], managedDependencies, /*includeStaticDependencies=*/true,
+        /*overrides=*/nullptr, /*proceduralWait=*/true);
     if (failed(observer))
       return failure();
     SmallVector<Value> values{*observer, *condition};

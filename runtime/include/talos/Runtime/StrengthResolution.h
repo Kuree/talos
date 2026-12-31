@@ -17,6 +17,10 @@
 
 namespace talos::runtime {
 
+// Net state descriptor bit. A user-defined net has an atomic resolution
+// result, independent of the strengths of its raw drivers (6.6.7).
+inline constexpr uint32_t userDefinedNetFlag = uint32_t{1} << 9;
+
 inline constexpr unsigned strengthCount = 15;
 
 inline uint16_t strengthBit(int strength) {
