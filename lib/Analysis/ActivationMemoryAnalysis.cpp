@@ -16,6 +16,7 @@
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Simulation/ElementWatchTable.h"
 #include "talos/Runtime/OutputItemFlags.h"
+#include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/IntrusiveRefCntPtr.h"
 #include "llvm/ADT/MapVector.h"
@@ -25,6 +26,7 @@
 #include <algorithm>
 #include <cassert>
 #include <limits>
+#include <map>
 #include <memory>
 #include <numeric>
 #include <set>
@@ -500,75 +502,82 @@ public:
     os << "activation SSA lane " << getValue()->id;
   }
 };
+/// The nodes to visit, by rank. The lowest rank comes first.
 struct LaneWorklist {
-  ProgramPoint *point;
-  DataFlowAnalysis *analysis;
-  llvm::SetVector<unsigned> pending;
+  ProgramPoint *point = nullptr;
+  DataFlowAnalysis *analysis = nullptr;
+  std::set<unsigned> pending;
 
-  void enqueue(unsigned id, DataFlowSolver *solver) {
-    bool wasEmpty = pending.empty();
-    pending.insert(id);
-    if (wasEmpty)
+  void enqueue(unsigned rank, DataFlowSolver *solver) {
+    if (pending.empty())
       solver->enqueue({point, analysis});
+    pending.insert(rank);
   }
 };
 class LaneState final : public AnalysisState {
 public:
   using AnalysisState::AnalysisState;
+  /// A state with more relations than this is widened.
+  static constexpr size_t maximumRelations = 256;
+  /// The relations of a state that is not widened.
   Influences influences;
-  SmallVector<std::pair<LaneWorklist *, unsigned>> consumers;
+  /// In a widened state each lane depends on all of these source lanes. A value
+  /// that a loop accumulates over an array depends on one more element in each
+  /// iteration. The sets of the iterations share their common part.
+  RangeSet wideSources;
   bool widened = false;
-  ChangeResult join(ArrayRef<Influence> inputs, uint64_t width,
-                    ArrayRef<Range> logical) {
+  LaneWorklist *work = nullptr;
+  /// The ranks of the nodes that read this state.
+  SmallVector<unsigned> consumers;
+  /// Joins relations into a state that is not widened.
+  ChangeResult join(ArrayRef<Influence> inputs, ArrayRef<Range> logical) {
+    assert(!widened && "a widened state has no relations");
     Influences next(influences);
     llvm::append_range(next, inputs);
     normalize(next);
-    // Widening is sticky. Otherwise repeatedly joining an exact relation into
-    // a widened relation could oscillate around the correlation-size limit.
-    bool nextWidened = widened || next.size() > 256;
-    if (nextWidened)
-      next = spread(sources(next), width);
+    if (next.size() > maximumRelations) {
+      RangeSet incoming;
+      incoming.unite(sources(inputs));
+      return widen(incoming);
+    }
     keepLogicalLanes(next, logical);
-    return update(std::move(next), nextWidened);
+    if (next == influences)
+      return ChangeResult::NoChange;
+    influences = std::move(next);
+    return ChangeResult::Change;
   }
-  /// `join` into a widened state, given the union of the source ranges of
-  /// the joined relations. The widened state holds only spread, non-identity
-  /// relations, so its result is the spread of all source ranges involved.
-  /// Normalizing merges a non-identity relation only
-  /// with one of the same source, and two identity relations of one map into
-  /// one whose source range is the union of theirs, because each spans as many
-  /// source lanes as lanes. Normalization thus keeps the union of the source
-  /// ranges, which is all that spreading a widened relation reads.
-  ChangeResult joinSources(Ranges inputs, uint64_t width,
-                           ArrayRef<Range> logical) {
-    assert(widened && "only a widened relation forgets lane correspondence");
-    unite(inputs, sources(influences));
-    Influences next = spread(inputs, width);
-    keepLogicalLanes(next, logical);
-    return update(std::move(next), /*nextWidened=*/true);
+  /// Joins `incoming` into the state and widens it. Widening is sticky.
+  /// Otherwise repeatedly joining an exact relation into a widened one could
+  /// oscillate around the limit.
+  ChangeResult widen(const RangeSet &incoming) {
+    bool changed = !widened;
+    widened = true;
+    wideSources.unite(sources(influences));
+    influences.clear();
+    changed |= wideSources.uniteWith(incoming);
+    return changed ? ChangeResult::Change : ChangeResult::NoChange;
   }
   void print(raw_ostream &os) const override {
-    os << influences.size() << " lane relations";
+    os << influences.size() << " lane relations"
+       << (widened ? ", widened" : "");
   }
 
 protected:
   void onUpdate(DataFlowSolver *solver) const override {
     AnalysisState::onUpdate(solver);
-    for (auto [work, id] : consumers)
-      work->enqueue(id, solver);
-  }
-
-private:
-  ChangeResult update(Influences next, bool nextWidened) {
-    if (next == influences && nextWidened == widened)
-      return ChangeResult::NoChange;
-    influences = std::move(next);
-    widened = nextWidened;
-    return ChangeResult::Change;
+    for (unsigned rank : consumers)
+      work->enqueue(rank, solver);
   }
 };
 /// Solves the lanes of every representative node. A forwarding node shares
 /// its representative's anchor and state.
+///
+/// One MLIR program point holds a node for each iteration of a bounded loop,
+/// and a value that the loop accumulates passes from one iteration to the
+/// next. Visiting the nodes point by point would move it on by one iteration
+/// per round and visit all iterations in each round. The nodes are therefore
+/// visited in reverse post-order of their links, sources first, so a graph
+/// without cycles is solved in one round.
 class SparseLaneDataflow final : public DataFlowAnalysis {
 public:
   SparseLaneDataflow(DataFlowSolver &solver,
@@ -578,81 +587,138 @@ public:
         representatives(representatives) {
     registerAnchorKind<LaneAnchor>();
   }
-  LogicalResult initialize(Operation *) override {
-    anchors.resize(nodes.size());
+  LogicalResult initialize(Operation *top) override {
     states.resize(nodes.size());
     for (const auto &node : nodes)
-      if (isRepresentative(*node)) {
-        anchors[node->id] = getLatticeAnchor<LaneAnchor>(node.get());
-        states[node->id] = getOrCreate<LaneState>(anchors[node->id]);
-      }
+      if (isRepresentative(*node))
+        states[node->id] =
+            getOrCreate<LaneState>(getLatticeAnchor<LaneAnchor>(node.get()));
     for (const auto &node : nodes)
-      if (!isRepresentative(*node)) {
-        anchors[node->id] = anchors[representatives[node->id]];
-        states[node->id] = states[representatives[node->id]];
-      }
-    for (const auto &node : nodes) {
       if (!isRepresentative(*node))
-        continue;
-      auto *point = node->operation ? getProgramPointAfter(node->operation)
-                                    : getProgramPointBefore(node->block);
-      auto &work = targets[point];
-      if (!work)
-        work = std::make_unique<LaneWorklist>(LaneWorklist{point, this, {}});
-      work->pending.insert(node->id);
-      // Links are normalized by source. Register each node-to-node dependency
-      // once, even when several lane projections read the same source.
-      unsigned previous = std::numeric_limits<unsigned>::max();
-      for (const auto &link : node->links) {
-        if (link.source != previous)
-          states[link.source]->consumers.emplace_back(work.get(), node->id);
-        previous = link.source;
-      }
+        states[node->id] = states[representatives[node->id]];
+    // Register each node-to-node dependency once, even when several lane
+    // projections read the same source.
+    SmallVector<SmallVector<unsigned, 2>> readers(nodes.size());
+    for (const auto &node : nodes)
+      if (isRepresentative(*node))
+        for (const auto &link : node->links)
+          if (readers[link.source].empty() ||
+              readers[link.source].back() != node->id)
+            readers[link.source].push_back(node->id);
+    order = reversePostOrder(readers);
+    SmallVector<unsigned> ranks(nodes.size());
+    for (auto [rank, id] : llvm::enumerate(order))
+      ranks[id] = rank;
+    work.point = getProgramPointBefore(&top->getRegion(0).front());
+    work.analysis = this;
+    for (unsigned id : order) {
+      states[id]->work = &work;
+      for (unsigned reader : readers[id])
+        states[id]->consumers.push_back(ranks[reader]);
+      work.pending.insert(work.pending.end(), ranks[id]);
     }
     for (const auto &node : nodes) {
       if (!isRepresentative(*node))
         continue;
       auto *state = states[node->id];
-      propagateIfChanged(state,
-                         state->join(node->seed, node->width, node->logical));
+      propagateIfChanged(state, state->join(node->seed, node->logical));
     }
-    for (const auto &[point, work] : targets)
-      if (failed(visit(point)))
-        return failure();
-    return success();
+    return visit(work.point);
   }
-  LogicalResult visit(ProgramPoint *point) override {
-    // Many induction contexts share one MLIR program point. A changed source
-    // only invalidates its actual consumers, not every context at that point.
-    auto &work = *targets.at(point);
-    SmallVector<unsigned> pending(work.pending.begin(), work.pending.end());
-    work.pending.clear();
-    for (unsigned id : pending) {
+  LogicalResult visit(ProgramPoint *) override {
+    while (!work.pending.empty()) {
+      unsigned id = order[*work.pending.begin()];
+      work.pending.erase(work.pending.begin());
+      ++visits;
       auto &node = *nodes[id];
       auto *state = states[id];
       // A widened state keeps only source ranges; skip the relations.
-      if (state->widened) {
-        propagateIfChanged(state, state->joinSources(incomingSources(node),
-                                                     node.width, node.logical));
+      if (state->widened || llvm::any_of(node.links, [&](const auto &link) {
+            return carriesTooMany(link);
+          })) {
+        propagateIfChanged(state, state->widen(incomingSources(node)));
         continue;
       }
       Influences next;
       for (const auto &link : node.links)
         llvm::append_range(next, carried(link));
-      propagateIfChanged(state, state->join(next, node.width, node.logical));
+      propagateIfChanged(state, state->join(next, node.logical));
     }
     return success();
   }
-  SmallVector<LaneAnchor *> anchors;
+  const LaneState &getState(unsigned id) const { return *states[id]; }
+  unsigned getVisitCount() const { return visits; }
+  /// The lanes of a node in `window`, without the padding.
+  Ranges getLanes(unsigned id, Range window) const {
+    const LaneNode &node = *nodes[representatives[id]];
+    if (node.logical.empty())
+      return intersect({{0, 0, node.width}}, {window});
+    return intersect(node.logical, {window});
+  }
 
 private:
   bool isRepresentative(const LaneNode &node) const {
     return representatives[node.id] == node.id;
   }
+  /// The representative nodes, each before its readers except on a cycle.
+  SmallVector<unsigned>
+  reversePostOrder(ArrayRef<SmallVector<unsigned, 2>> readers) const {
+    SmallVector<unsigned> result;
+    BitVector visited(nodes.size());
+    // A node on the current path, and the number of its readers followed.
+    SmallVector<std::pair<unsigned, unsigned>> path;
+    for (const auto &node : nodes) {
+      if (!isRepresentative(*node) || visited.test(node->id))
+        continue;
+      visited.set(node->id);
+      path.push_back({node->id, 0});
+      while (!path.empty()) {
+        auto &[id, followed] = path.back();
+        if (followed == readers[id].size()) {
+          result.push_back(id);
+          path.pop_back();
+          continue;
+        }
+        unsigned reader = readers[id][followed++];
+        if (visited.test(reader))
+          continue;
+        visited.set(reader);
+        path.push_back({reader, 0});
+      }
+    }
+    std::reverse(result.begin(), result.end());
+    return result;
+  }
+  /// Whether the source of `link` is widened and `link` carries one of its
+  /// lanes, and so all that the source depends on.
+  bool carriesWidened(const LaneLink &link) const {
+    if (!states[link.source]->widened || !link.width)
+      return false;
+    uint64_t width = link.mapping == LaneMapping::AllToAll
+                         ? link.sourceWidth
+                         : std::min(link.sourceWidth, link.width);
+    return !getLanes(link.source, {0, link.sourceLow, width}).empty();
+  }
+  /// Whether `link` alone carries more relations than a node keeps. Relations
+  /// with different sources never merge.
+  bool carriesTooMany(const LaneLink &link) const {
+    return carriesWidened(link) &&
+           states[link.source]->wideSources.hasMoreRangesThan(
+               LaneState::maximumRelations);
+  }
   /// The relations `link` carries into its node's lanes.
   Influences carried(const LaneLink &link) const {
     const auto *source = states[link.source];
     auto part = project(source->influences, link.sourceLow, link.sourceWidth);
+    // Each lane of a widened source depends on all of its source lanes.
+    if (source->widened) {
+      Ranges lanes =
+          getLanes(link.source, {0, link.sourceLow, link.sourceWidth});
+      for (Range from : source->wideSources.toRanges())
+        for (Range lane : lanes)
+          part.push_back({lane.low - link.sourceLow, lane.width, from,
+                          /*identity=*/false});
+    }
     if (link.mapping == LaneMapping::AllToAll)
       part = spread(sources(part), link.width);
     else if (!link.copy)
@@ -660,57 +726,28 @@ private:
         influence.copy = false;
     return project(part, 0, link.width, link.low);
   }
-  /// The source ranges of every relation the links of `node` carry. A wide
-  /// node can read the same widened source through hundreds of links, so
-  /// unite such a source's ranges once instead of materializing its relations
-  /// per link.
-  Ranges incomingSources(const LaneNode &node) const {
-    struct SourceFacts {
-      // Every relation overlaps [low, low + width) iff low < minHigh and
-      // maxLow < low + width.
-      uint64_t maxLow = 0, minHigh = std::numeric_limits<uint64_t>::max();
-      // An identity relation's source depends on the window, and a
-      // zero-width one overlaps no window.
-      bool identityOrZeroWidth = false;
-      bool united = false;
-    };
-    llvm::SmallDenseMap<unsigned, SourceFacts> facts;
-    Ranges result;
+  /// The source ranges of every relation the links of `node` carry.
+  RangeSet incomingSources(const LaneNode &node) const {
+    RangeSet result;
+    // A wide node can read the same widened source through hundreds of links,
+    // which are next to each other.
+    std::optional<unsigned> united;
     for (const auto &link : node.links) {
-      const auto &influences = states[link.source]->influences;
-      auto [entry, inserted] = facts.try_emplace(link.source);
-      SourceFacts &source = entry->second;
-      if (inserted)
-        for (const Influence &influence : influences) {
-          source.identityOrZeroWidth |= influence.identity || !influence.width;
-          source.maxLow = std::max(source.maxLow, influence.low);
-          source.minHigh =
-              std::min(source.minHigh, influence.low + influence.width);
-        }
-      // Projecting a non-identity relation keeps or drops it with its source
-      // range unchanged. The window keeps every relation of this source when
-      // it overlaps each of them. A spread then covers the whole destination;
-      // an identity link moves them to [0, sourceWidth), which the
-      // destination keeps whole when it is at least that wide.
-      bool whole = !source.identityOrZeroWidth && link.width &&
-                   link.sourceWidth && link.sourceLow < source.minHigh &&
-                   source.maxLow < link.sourceLow + link.sourceWidth &&
-                   (link.mapping == LaneMapping::AllToAll ||
-                    link.width >= link.sourceWidth);
-      if (!whole) {
-        unite(result, sources(carried(link)));
-        continue;
+      if (!states[link.source]->widened) {
+        result.unite(sources(carried(link)));
+      } else if (united != link.source && carriesWidened(link)) {
+        result.uniteWith(states[link.source]->wideSources);
+        united = link.source;
       }
-      if (!source.united)
-        unite(result, sources(influences));
-      source.united = true;
     }
     return result;
   }
   ArrayRef<std::unique_ptr<LaneNode>> nodes;
   ArrayRef<unsigned> representatives;
   SmallVector<LaneState *> states;
-  llvm::MapVector<ProgramPoint *, std::unique_ptr<LaneWorklist>> targets;
+  SmallVector<unsigned> order;
+  LaneWorklist work;
+  unsigned visits = 0;
 };
 
 // The dense pass records memory definitions and feasible CFG edges. SSA facts
@@ -789,6 +826,7 @@ public:
     currentScope = &scopeOf(block, context);
   }
   unsigned size() const { return nodes.size(); }
+  unsigned getVisitCount() const { return visits; }
   /// Blocks whose context key is always empty: they belong to no proven
   /// loop and carry no live control values, so each executes in one context.
   void setSingleContextBlocks(DenseSet<Block *> blocks) {
@@ -1008,20 +1046,30 @@ public:
     auto *flow = solver.load<SparseLaneDataflow>(nodes, representatives);
     if (failed(solver.initializeAndRun(function)))
       return failure();
-    auto facts = [&](unsigned node) -> const Influences & {
-      return solver.lookupState<LaneState>(flow->anchors[node])->influences;
-    };
-    for (unsigned node : sinks)
-      unite(inputs, sources(facts(node)));
+    visits = flow->getVisitCount();
+    RangeSet wideInputs, wideFinalInputs;
+    for (unsigned node : sinks) {
+      const LaneState &state = flow->getState(node);
+      if (state.widened)
+        wideInputs.uniteWith(state.wideSources);
+      else
+        unite(inputs, sources(state.influences));
+    }
+    unite(inputs, wideInputs.toRanges());
     if (inputsOnly)
       return success();
     for (unsigned node : finalSinks) {
-      unite(finalInputs, sources(facts(node)));
+      const LaneState &state = flow->getState(node);
+      if (state.widened) {
+        wideFinalInputs.uniteWith(state.wideSources);
+        continue;
+      }
+      unite(finalInputs, sources(state.influences));
       // A lane may end with its incoming value only as an unchanged copy of
       // that same lane. Every other influence, including each control that
       // selects between the incoming and a new value, is a state input.
       auto lanes = finalLanes.find(node);
-      for (const Influence &influence : facts(node))
+      for (const Influence &influence : state.influences)
         if (lanes == finalLanes.end() || !influence.copy ||
             !(influence.source == Range{lanes->second.root,
                                         lanes->second.low + influence.low,
@@ -1029,59 +1077,101 @@ public:
           finalStateInputs.push_back(influence.source);
     }
     normalize(finalStateInputs);
+    unite(finalInputs, wideFinalInputs.toRanges());
+    unite(finalStateInputs, wideFinalInputs.toRanges());
     // Influences are per written root: a store of a collapsed net publishes
     // the same value to every member, each at its own offsets.
-    DenseMap<std::pair<Operation *, uint64_t>, Influences> stored;
+    struct Stored {
+      Influences relations;
+      /// The sources of widened values by the lanes that they are stored to,
+      /// as an offset and a width.
+      std::map<std::pair<uint64_t, uint64_t>, RangeSet> wide;
+      /// The number of relations at which to normalize them again.
+      size_t limit = 0;
+    };
+    DenseMap<std::pair<Operation *, uint64_t>, Stored> stored;
     DenseMap<Operation *, Ranges> written;
     for (const auto &record : records) {
-      auto inputs = facts(record.node);
+      Stored &output = stored[{record.operation, record.output.root}];
+      const LaneState &state = flow->getState(record.node);
+      uint64_t lane = record.exact ? record.lane : 0;
+      unite(written[record.operation], {record.output});
+      if (state.widened) {
+        Ranges parts{{0, lane, record.output.width}};
+        if (record.exact)
+          parts = flow->getLanes(record.node, parts.front());
+        for (Range part : parts)
+          output.wide[{record.output.low + part.low - lane, part.width}]
+              .uniteWith(state.wideSources);
+        continue;
+      }
+      Influences inputs = state.influences;
       if (!record.exact)
         inputs = spread(sources(inputs), record.output.width);
-      auto &output = stored[{record.operation, record.output.root}];
-      llvm::append_range(output,
-                         project(inputs, record.exact ? record.lane : 0,
-                                 record.output.width, record.output.low));
-      normalize(output);
-      unite(written[record.operation], {record.output});
+      llvm::append_range(output.relations,
+                         project(inputs, lane, record.output.width,
+                                 record.output.low));
+      // A store in a loop has a record for each iteration. Sorting all earlier
+      // relations again for each of them would be quadratic.
+      constexpr size_t few = 1024;
+      if (output.relations.size() <= few ||
+          output.relations.size() >= output.limit) {
+        normalize(output.relations);
+        output.limit = std::max(few, 2 * output.relations.size());
+      }
     }
+    for (auto &[key, output] : stored)
+      normalize(output.relations);
     for (const auto &[operation, ranges] : written) {
       auto &lanes = publications[operation];
       for (Range output : ranges) {
-        const auto &influences = stored.at({operation, output.root});
+        const Stored &store = stored.at({operation, output.root});
         SmallVector<uint64_t> bounds{output.low, output.low + output.width};
-        for (const auto &influence : influences) {
-          uint64_t low = std::max(output.low, influence.low);
-          uint64_t high = std::min(output.low + output.width,
-                                   influence.low + influence.width);
+        auto addBounds = [&](uint64_t low, uint64_t width) {
+          uint64_t high = std::min(output.low + output.width, low + width);
+          low = std::max(output.low, low);
           if (low < high) {
             bounds.push_back(low);
             bounds.push_back(high);
           }
-        }
+        };
+        for (const auto &influence : store.relations)
+          addBounds(influence.low, influence.width);
+        for (const auto &[part, from] : store.wide)
+          addBounds(part.first, part.second);
         llvm::sort(bounds);
         bounds.erase(std::unique(bounds.begin(), bounds.end()), bounds.end());
         // Hand each influence to the lanes it covers. Projecting all of them
         // onto each lane would be quadratic in the root's lanes.
         SmallVector<Influences> laneInfluences(bounds.size() - 1);
-        for (const auto &influence : influences) {
-          size_t first =
-              llvm::upper_bound(bounds, influence.low) - bounds.begin();
+        SmallVector<RangeSet> laneSources(bounds.size() - 1);
+        auto forEachLane = [&](uint64_t low, uint64_t width, auto visit) {
+          size_t first = llvm::upper_bound(bounds, low) - bounds.begin();
           for (size_t i = first ? first - 1 : 0;
-               i + 1 < bounds.size() &&
-               bounds[i] < influence.low + influence.width;
-               ++i)
+               i + 1 < bounds.size() && bounds[i] < low + width; ++i)
+            visit(i);
+        };
+        for (const auto &influence : store.relations)
+          forEachLane(influence.low, influence.width, [&](size_t i) {
             projectInto(laneInfluences[i], influence, bounds[i],
                         bounds[i + 1] - bounds[i], 0);
-        }
+          });
+        for (const auto &[part, from] : store.wide)
+          forEachLane(part.first, part.second, [&, &from = from](size_t i) {
+            laneSources[i].uniteWith(from);
+          });
         for (size_t i = 1; i < bounds.size(); ++i) {
           Range lane{output.root, bounds[i - 1], bounds[i] - bounds[i - 1]};
           const Influences &projected = laneInfluences[i - 1];
+          Ranges from = laneSources[i - 1].toRanges();
           std::optional<Range> identity;
-          if (projected.size() == 1 && projected.front().identity &&
+          if (from.empty() && projected.size() == 1 &&
+              projected.front().identity &&
               projected.front().width == lane.width &&
               projected.front().source.width == lane.width)
             identity = projected.front().source;
-          lanes.push_back({lane, sources(projected), identity});
+          unite(from, sources(projected));
+          lanes.push_back({lane, std::move(from), identity});
         }
       }
     }
@@ -1200,6 +1290,7 @@ private:
   SmallVector<std::unique_ptr<LaneNode>> nodes;
   llvm::SetVector<unsigned> sinks, finalSinks;
   SmallVector<Record> records;
+  unsigned visits = 0;
 };
 
 void ActivationValueGraph::pure(Operation *op,
@@ -3141,6 +3232,7 @@ ActivationMemoryAnalysis::ActivationMemoryAnalysis(
       dependencyFailure = {};
     }
     valueNodes = values->size();
+    valueVisits = values->getVisitCount();
   }
 }
 bool ActivationMemoryAnalysis::hasIdempotentFinalState() const {

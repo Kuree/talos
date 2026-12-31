@@ -72,10 +72,13 @@ TEST(RangeSet, MatchesBitVectors) {
       forEachBit([&](unsigned bit) { state.model[bit] = false; });
       break;
     case 5: {
+      Ranges joined = toRanges(before);
+      talos::analysis::unite(joined, toRanges(other.model));
       bool changed = state.set.uniteWith(other.set);
       for (unsigned bit = 0; bit != before.size(); ++bit)
         state.model[bit] = before[bit] || other.model[bit];
       ASSERT_EQ(changed, state.model != before) << "step " << step;
+      ASSERT_TRUE(joined == toRanges(state.model)) << "step " << step;
       break;
     }
     case 6: {
@@ -98,6 +101,8 @@ TEST(RangeSet, MatchesBitVectors) {
     ASSERT_TRUE(state.set.toRanges() == expected);
     ASSERT_TRUE(state.set == rebuilt);
     ASSERT_EQ(state.set.empty(), expected.empty());
+    size_t count = random() % (expected.size() + 2);
+    ASSERT_EQ(state.set.hasMoreRangesThan(count), expected.size() > count);
     ASSERT_EQ(state.set == other.set, state.model == other.model);
     ASSERT_EQ(state.set.covers(range), width && present == width);
     ASSERT_EQ(state.set.overlaps(range), present != 0);

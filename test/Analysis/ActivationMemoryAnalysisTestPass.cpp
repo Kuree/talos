@@ -243,6 +243,9 @@ public:
         if (values) {
           llvm::errs() << "  values valid=" << memory.hasValueDependencies()
                        << '\n';
+          if (visits)
+            llvm::errs() << "  value visits = " << memory.getValueVisitCount()
+                         << '\n';
           print("value-input", memory.getValueInputs());
           function.walk([&](talos::sim::SimRefStoreOp store) {
             auto found = memory.getPublications().find(store);

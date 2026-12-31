@@ -64,18 +64,24 @@ inline void appendRange(Ranges &result, Range range) {
   } else
     result.push_back(range);
 }
+/// Adds `incoming`, which must not be a part of `target`. The ranges in front of
+/// the first incoming one stay in place, so a loop that adds one array element
+/// after the other does not copy all earlier ones each time.
 inline void unite(Ranges &target, llvm::ArrayRef<Range> incoming) {
-  Ranges result;
-  result.reserve(target.size() + incoming.size());
+  if (incoming.empty())
+    return;
+  auto starts = [](const Range &a, const Range &b) {
+    return std::tie(a.root, a.low) < std::tie(b.root, b.low);
+  };
+  auto *split = llvm::lower_bound(target, incoming.front(), starts);
+  Ranges rest(split, target.end());
+  target.erase(split, target.end());
   size_t a = 0, b = 0;
-  while (a != target.size() || b != incoming.size()) {
-    bool takeA =
-        b == incoming.size() ||
-        (a != target.size() && std::tie(target[a].root, target[a].low) <
-                                   std::tie(incoming[b].root, incoming[b].low));
-    appendRange(result, takeA ? target[a++] : incoming[b++]);
+  while (a != rest.size() || b != incoming.size()) {
+    bool takeA = b == incoming.size() ||
+                 (a != rest.size() && starts(rest[a], incoming[b]));
+    appendRange(target, takeA ? rest[a++] : incoming[b++]);
   }
-  target = std::move(result);
 }
 /// The ranges from the first one that reaches past the start of `start`. A
 /// client that asks for one object after the other does not walk all ranges in
@@ -380,12 +386,15 @@ class RangeSet {
       return node.contains(root, low);
     return node.root == root && node.low <= last && low <= node.last();
   }
-  static void append(const Node *node, Ranges &result) {
-    if (!node)
+  /// Appends the ranges of a subtree. Stops when `result` has more than `limit`
+  /// ranges.
+  static void append(const Node *node, Ranges &result,
+                     size_t limit = ~size_t(0)) {
+    if (!node || result.size() > limit)
       return;
     if (!node->isLeaf()) {
-      append(node->left.get(), result);
-      append(node->right.get(), result);
+      append(node->left.get(), result, limit);
+      append(node->right.get(), result, limit);
       return;
     }
     // A full leaf never spans 2^64 bits: no root is that wide.
@@ -503,6 +512,12 @@ public:
     Ranges result;
     append(root.get(), result);
     return result;
+  }
+  /// Whether toRanges() has more than `count` ranges.
+  bool hasMoreRangesThan(size_t count) const {
+    Ranges result;
+    append(root.get(), result, count);
+    return result.size() > count;
   }
   /// Whether `range` is not empty and all of it is in the set.
   bool covers(const Range &range) const {
