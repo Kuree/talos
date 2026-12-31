@@ -2203,10 +2203,42 @@ static talos_rt_status nativeStateStorePlane(
         context->continuousMask[destination / 64] |= destinationMask;
       }
       // IEEE 1800-2023 38.34: a held put on a net also keeps its bits until
-      // a driver of the net changes.
-      bool held = canonical && !context->netDepositHolds.empty() &&
-                  talos_rt_net_deposit_holds_unlocked(context, destination,
-                                                      storeBegin, storeEnd);
+      // a driver of the net changes. Releasing a wider put commits this
+      // store's slice before publishing other released bits; track whether
+      // either plane of the slice changed and recheck overrides in case a
+      // callback forced this bit.
+      bool held = false;
+      if (canonical && !context->netDepositHolds.empty() &&
+          destination / 64 < context->netDepositWatchMask.size() &&
+          (context->netDepositWatchMask[destination / 64] & destinationMask) !=
+              0) {
+        const uint64_t width = storeEnd - storeBegin;
+        const size_t words = static_cast<size_t>((width + 63) / 64);
+        std::vector<uint64_t> preVal(words), preUnk(words);
+        for (size_t word = 0; word != words; ++word) {
+          const uint64_t low = storeBegin + uint64_t{word} * 64;
+          const uint64_t chunk = std::min<uint64_t>(64, storeEnd - low);
+          preVal[word] = loadPackedBits(context->stateValue, low, chunk);
+          if (!context->twoState())
+            preUnk[word] = loadPackedBits(context->stateUnknown, low, chunk);
+        }
+        held = talos_rt_net_deposit_holds_unlocked(context, destination,
+                                                   storeBegin, storeEnd);
+        for (size_t word = 0; word != words && !*outChanged; ++word) {
+          const uint64_t low = storeBegin + uint64_t{word} * 64;
+          const uint64_t chunk = std::min<uint64_t>(64, storeEnd - low);
+          if (loadPackedBits(context->stateValue, low, chunk) != preVal[word] ||
+              (!context->twoState() &&
+               loadPackedBits(context->stateUnknown, low, chunk) !=
+                   preUnk[word]))
+            *outChanged = 1;
+        }
+        forced = destination / 64 < context->forceMask.size() &&
+                 (context->forceMask[destination / 64] & destinationMask) != 0;
+        assigned =
+            destination / 64 < context->assignMask.size() &&
+            (context->assignMask[destination / 64] & destinationMask) != 0;
+      }
       if (canonical && (forced || assigned || held))
         continue;
       bool old =

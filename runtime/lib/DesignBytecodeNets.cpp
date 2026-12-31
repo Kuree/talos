@@ -863,8 +863,11 @@ bool SnapshotCollection::capture() {
   return captureEventSnapshotsUnlocked(context, occurrences, nullptr);
 }
 
-bool publishNetBits(talos_rt_context *context, const NetAliasCache &cache,
-                    std::vector<NetPublication> &publications, bool &changed) {
+static bool publishNetBitsImpl(talos_rt_context *context,
+                               const NetAliasCache &cache,
+                               std::vector<NetPublication> &publications,
+                               bool &changed,
+                               const std::vector<uint64_t> *quietRoots) {
   auto *feature = context->exactEvents.get();
   std::optional<SnapshotCollection> collection;
   // A callback on one alias can write another before its watch is captured.
@@ -906,6 +909,13 @@ bool publishNetBits(talos_rt_context *context, const NetAliasCache &cache,
   routed.reserve(publications.size());
   for (size_t index = 0; index != publications.size(); ++index) {
     const NetPublication &publication = publications[index];
+    if (quietRoots) {
+      auto found = cache.rootByBit.find(publication.destination);
+      if (found != cache.rootByBit.end() &&
+          std::binary_search(quietRoots->begin(), quietRoots->end(),
+                             found->second))
+        continue;
+    }
     bool different = publication.oldValue != publication.value ||
                      publication.oldUnknown != publication.unknown;
     // An equal bit cannot contribute an edge. It can still owe a snapshot
@@ -977,6 +987,11 @@ bool publishNetBits(talos_rt_context *context, const NetAliasCache &cache,
   if (context->schedulerStatus != TALOS_RT_OK)
     return false;
   return !collection || collection->capture();
+}
+
+bool publishNetBits(talos_rt_context *context, const NetAliasCache &cache,
+                    std::vector<NetPublication> &publications, bool &changed) {
+  return publishNetBitsImpl(context, cache, publications, changed, nullptr);
 }
 
 void cancelNetBit(talos_rt_context *context, uint64_t destination) {
@@ -5352,7 +5367,7 @@ static bool resolveNetRootsFromDrivers(
     std::vector<uint64_t> affectedRoots, bool &changed, bool useNativeState,
     const std::vector<uint64_t> *releasedRoots, bool receiversOnly = false,
     bool pathsUpdated = false, bool initializing = false,
-    bool expandRoots = true);
+    bool expandRoots = true, const std::vector<uint64_t> *quietRoots = nullptr);
 
 // Ends the simulation at a net with more routes to it than a record can hold.
 static void reportTooManyRoutes(talos_rt_context *context, uint64_t root) {
@@ -5747,7 +5762,8 @@ static bool resolveNetRootsFromDrivers(
     const NetAliasCache &cache, talos_rt_context *context,
     std::vector<uint64_t> affectedRoots, bool &changed, bool useNativeState,
     const std::vector<uint64_t> *releasedRoots, bool receiversOnly,
-    bool pathsUpdated, bool initializing, bool expandRoots) {
+    bool pathsUpdated, bool initializing, bool expandRoots,
+    const std::vector<uint64_t> *quietRoots) {
   const ScheduledProcess *active =
       !context->programTrackingSealed && context->activeNativeProcess
           ? findScheduledProcess(context, context->activeLogicalProcessToken &
@@ -5810,10 +5826,10 @@ static bool resolveNetRootsFromDrivers(
     }
     if (!components.empty()) {
       if (!affectedRoots.empty() &&
-          !resolveNetRootsFromDrivers(cache, context, std::move(affectedRoots),
-                                      changed, useNativeState, releasedRoots,
-                                      receiversOnly, /*pathsUpdated=*/true,
-                                      initializing, /*expandRoots=*/false))
+          !resolveNetRootsFromDrivers(
+              cache, context, std::move(affectedRoots), changed, useNativeState,
+              releasedRoots, receiversOnly, /*pathsUpdated=*/true, initializing,
+              /*expandRoots=*/false, quietRoots))
         return false;
       for (uint64_t component : components)
         if (!settlePathNetwork(cache, context,
@@ -6154,7 +6170,7 @@ static bool resolveNetRootsFromDrivers(
   }
   if (publications.empty())
     return finishDelays();
-  if (!publishNetBits(context, cache, publications, changed))
+  if (!publishNetBitsImpl(context, cache, publications, changed, quietRoots))
     return false;
   return finishDelays();
 }
@@ -6336,27 +6352,38 @@ bool passOnDelayedNets(const NetAliasCache &cache, talos_rt_context *context,
                                           changed, useNativeState);
 }
 
-// Resolving a root from its drivers ends any deposit hold on it.
-bool resolveNetRoots(const NetAliasCache &cache, talos_rt_context *context,
-                     std::vector<uint64_t> affectedRoots, bool &changed,
-                     bool useNativeState,
-                     const std::vector<uint64_t> *releasedRoots) {
+static bool resolveNetRootsImpl(const NetAliasCache &cache,
+                                talos_rt_context *context,
+                                std::vector<uint64_t> affectedRoots,
+                                bool &changed, bool useNativeState,
+                                const std::vector<uint64_t> *releasedRoots,
+                                const std::vector<uint64_t> *quietRoots) {
   if (context->netDepositHolds.empty())
     return resolveNetRootsFromDrivers(cache, context, std::move(affectedRoots),
-                                      changed, useNativeState, releasedRoots);
+                                      changed, useNativeState, releasedRoots,
+                                      false, false, false, true, quietRoots);
   if (affectedRoots.empty())
     return false;
   expandResolutionRoots(cache, affectedRoots);
   std::vector<uint64_t> released;
   endDepositHolds(cache, context, affectedRoots, released);
-  bool resolved =
-      resolveNetRootsFromDrivers(cache, context, std::move(affectedRoots),
-                                 changed, useNativeState, releasedRoots);
+  bool resolved = resolveNetRootsFromDrivers(
+      cache, context, std::move(affectedRoots), changed, useNativeState,
+      releasedRoots, false, false, false, true, quietRoots);
   // As after a release, the bits return to the clean native path only once
   // their drivers' value is published.
   for (uint64_t bit : released)
     talos_rt_aot_release_range_unlocked(context, bit, 1);
   return resolved;
+}
+
+// Resolving a root from its drivers ends any deposit hold on it.
+bool resolveNetRoots(const NetAliasCache &cache, talos_rt_context *context,
+                     std::vector<uint64_t> affectedRoots, bool &changed,
+                     bool useNativeState,
+                     const std::vector<uint64_t> *releasedRoots) {
+  return resolveNetRootsImpl(cache, context, std::move(affectedRoots), changed,
+                             useNativeState, releasedRoots, nullptr);
 }
 
 static inline uint64_t reverseWordBits(uint64_t value, unsigned count) {
@@ -9122,7 +9149,10 @@ bool talos_rt_net_deposit_holds_unlocked(talos_rt_context *context,
       return false;
     const bool useNativeState = context->nativeStateValue != nullptr;
     // The store publishes its own roots; resolving them here too would
-    // announce the same transition twice.
+    // announce the same transition twice. When other roots of the same put
+    // also release now, commit the stored roots' resolved bits before
+    // notifying those other roots so callbacks and observers never read a
+    // torn mix of resolved and deposited bits (IEEE 1800-2023 38.34, 38.36.1).
     std::vector<uint64_t> stored, others;
     for (uint64_t group : context->netDepositWatchers.at(root->second))
       if (!netDepositDriversUnchanged(cache, context, group, useNativeState))
@@ -9136,14 +9166,20 @@ bool talos_rt_net_deposit_holds_unlocked(talos_rt_context *context,
         }
     if (stored.empty() && others.empty())
       return context->netDepositHolds.count(root->second) != 0;
-    std::vector<uint64_t> released;
-    endDepositHolds(cache, context, stored, released);
-    for (uint64_t releasedBit : released)
-      talos_rt_aot_release_range_unlocked(context, releasedBit, 1);
+    if (others.empty()) {
+      std::vector<uint64_t> released;
+      endDepositHolds(cache, context, stored, released);
+      for (uint64_t releasedBit : released)
+        talos_rt_aot_release_range_unlocked(context, releasedBit, 1);
+      return context->netDepositHolds.count(root->second) != 0;
+    }
+    std::sort(stored.begin(), stored.end());
+    stored.erase(std::unique(stored.begin(), stored.end()), stored.end());
+    std::vector<uint64_t> all = stored;
+    all.insert(all.end(), others.begin(), others.end());
     bool changed = false;
-    if (!others.empty() &&
-        !resolveNetRoots(cache, context, std::move(others), changed,
-                         useNativeState) &&
+    if (!resolveNetRootsImpl(cache, context, std::move(all), changed,
+                             useNativeState, nullptr, &stored) &&
         context->schedulerStatus == TALOS_RT_OK)
       context->schedulerStatus = TALOS_RT_INVALID_HANDLE;
     if (changed && ++context->schedulerEpoch == 0)

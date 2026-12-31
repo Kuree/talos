@@ -9534,6 +9534,130 @@ TEST(DesignBytecode, DirectWireCallbackSeesEachCompletedValueOnce) {
   talos_rt_v1_context_destroy(context);
 }
 
+TEST(DesignBytecode, WideNetDepositReleaseDoesNotPublishTornValue) {
+  // IEEE 1800-2023 38.34, 38.36.1: when a chunked native net store releases a
+  // vpiNoDelay deposit on a net wider than 64 bits, VPI value-change callbacks
+  // must see the resolved vector rather than a mix of newly resolved high bits
+  // and stale deposited low bits.
+  using namespace talos::designbytecode;
+  Fixture fixture;
+  fixture.bytecode = makeDriverBytecode();
+  put32(fixture.database, 240,
+        designRecordKind(TALOS_RT_DESIGN_RECORD_NET, vpiNet));
+  put64(fixture.database, 32, imageChecksum(fixture.database));
+  fixture.execution.flags |= TALOS_RT_EXECUTION_REQUIRE_BYTECODE;
+  fixture.execution.bytecode = fixture.bytecode.data();
+  fixture.execution.bytecode_size = fixture.bytecode.size();
+  fixture.execution.checksum = imageChecksum(fixture.bytecode);
+  fixture.execution.state_bit_count = 130;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&fixture.execution, &context),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 65),
+            TALOS_RT_OK);
+  Image image;
+  ASSERT_TRUE(loadValidatedImage(fixture.entry, context, image));
+  ASSERT_EQ(talos_rt_v1_vpi_startup(context, nullptr, 0), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_end_compile(context), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_start_simulation(context), TALOS_RT_OK);
+
+  char name[] = "top.value";
+  std::vector<std::string> values;
+  s_vpi_time now{};
+  now.type = vpiSimTime;
+  s_vpi_value format{};
+  format.format = vpiBinStrVal;
+  s_cb_data cb{};
+  cb.reason = cbValueChange;
+  cb.obj = vpi_handle_by_name(name, nullptr);
+  ASSERT_NE(cb.obj, nullptr);
+  cb.time = &now;
+  cb.value = &format;
+  cb.user_data = reinterpret_cast<PLI_BYTE8 *>(&values);
+  cb.cb_rtn = [](p_cb_data data) -> PLI_INT32 {
+    reinterpret_cast<std::vector<std::string> *>(data->user_data)
+        ->emplace_back(data->value->value.str);
+    return 0;
+  };
+  ASSERT_NE(vpi_register_cb(&cb), nullptr);
+
+  // Drive initial value 65'h0_0000_0000_0000_0002 onto the net.
+  {
+    ContextTransaction transaction(context);
+    ContextMutexLock lock(context);
+    context->stateValue[1] = uint64_t{2} << 1;
+    context->stateValue[2] = 0;
+    context->stateUnknown[1] = 0;
+    context->stateUnknown[2] = 0;
+    bool changed = false;
+    ASSERT_TRUE(resolveBytecodeDriverStore(image, context, 65, 130, changed));
+    ASSERT_TRUE(talos_rt_vpi_deliver_changes_unlocked(context));
+  }
+  values.clear();
+
+  // Deposit alternating 1010...101 (65 bits) onto the net.
+  const std::array<uint8_t, 9> deposited{
+      {0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x01}};
+  const std::array<uint8_t, 9> zeroMask{};
+  ASSERT_EQ(talos_rt_deposit_design_nets(context, 0, 65, 0, 65,
+                                         deposited.data(), zeroMask.data()),
+            TALOS_RT_OK);
+  {
+    ContextMutexLock lock(context);
+    ASSERT_TRUE(talos_rt_vpi_deliver_changes_unlocked(context));
+  }
+  ASSERT_EQ(values.size(), 1u);
+  values.clear();
+
+  // Change the driver to bit 64 = x and bits [63:0] = 64'h0000_0000_0000_0003
+  // with bits [1:0] unknown (x), then commit the net in two 64-bit native
+  // plane chunks as the generic native driver lowering does.
+  {
+    ContextMutexLock lock(context);
+    // Driver occupies bits [65, 130): bit 65 is word 1 bit 1, bit 129 is
+    // word 2 bit 1.
+    context->stateValue[1] = 0;
+    context->stateValue[2] = 0;
+    context->stateUnknown[1] = uint64_t{3} << 1;
+    context->stateUnknown[2] = uint64_t{1} << 1;
+  }
+  alignas(uint64_t) std::array<uint8_t, 17> globalValue{}, globalUnknown{};
+  const uint64_t netLow = talos_rt_v1_native_state_static_handle(1);
+  const uint64_t netHigh = talos_rt_v1_native_handle_offset(netLow, 64);
+  const uint64_t lowVal = 0, lowUnk = 3;
+  const uint8_t highVal = 0, highUnk = 1;
+  uint8_t changedLowV = 0, changedLowU = 0, changedHighV = 0, changedHighU = 0;
+  ASSERT_EQ(talos_rt_v1_native_state_store_plane(
+                context, globalValue.data(), 130, netLow, 64, 0,
+                reinterpret_cast<const uint8_t *>(&lowVal), &changedLowV),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_store_plane(
+                context, globalUnknown.data(), 130, netLow, 64, 1,
+                reinterpret_cast<const uint8_t *>(&lowUnk), &changedLowU),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_store_plane(context, globalValue.data(),
+                                                 130, netHigh, 1, 0, &highVal,
+                                                 &changedHighV),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_store_plane(context, globalUnknown.data(),
+                                                 130, netHigh, 1, 1, &highUnk,
+                                                 &changedHighU),
+            TALOS_RT_OK);
+  EXPECT_EQ(changedLowV | changedLowU, 1u);
+  talos_rt_v1_scheduler_static_transition(
+      context, 1, 0, 64, UINT64_C(0x5555555555555555), 0, lowVal, lowUnk);
+  talos_rt_v1_scheduler_static_transition(context, 1, 64, 1, 1, 0, highVal,
+                                          highUnk);
+  {
+    ContextMutexLock lock(context);
+    ASSERT_TRUE(talos_rt_vpi_deliver_changes_unlocked(context));
+  }
+  const std::string resolved = "x" + std::string(62, '0') + "xx";
+  EXPECT_EQ(values, std::vector<std::string>{resolved});
+  talos_rt_v1_vpi_shutdown(context);
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(DesignBytecode, DirectWireRangesUseDestinationStateKind) {
   using namespace talos::designbytecode;
   for (unsigned width : {1u, 64u, 65u, 4096u}) {
