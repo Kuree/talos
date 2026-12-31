@@ -977,8 +977,10 @@ public:
         unprovedPredicate = value;
       return found->second;
     }
-    if (depth == 128 || ++work > 4096)
+    if (depth == 128 || ++work > 4096) {
+      sawUnmodeled = true;
       return std::nullopt;
+    }
     cache[key] = std::nullopt;
     bool prevUnmodeled = sawUnmodeled;
     sawUnmodeled = false;
@@ -989,9 +991,7 @@ public:
     if (!result) {
       if (!unprovedPredicate)
         unprovedPredicate = value;
-      Operation *op = value.getDefiningOp();
-      if (!op || !isa<sim::SimRefLoadOp, sim::SimNetReadOp>(op))
-        localUnmodeled = true;
+      localUnmodeled = true;
     }
     if (localUnmodeled)
       unmodeledCache.insert(key);
@@ -1000,15 +1000,19 @@ public:
     return result;
   }
   PulseGuards edgeGuards(Operation *term, unsigned index) {
-    if (pathDepth == 128 || ++work > 4096)
+    if (pathDepth == 128 || ++work > 4096) {
+      sawUnmodeled = true;
       return {};
+    }
     ++pathDepth;
     llvm::scope_exit restoreDepth([&] { --pathDepth; });
     if (auto found = cyclicBlocks.find(term->getBlock());
         found != cyclicBlocks.end()) {
       const auto &loop = loops[found->second];
-      if (!loop.entry || term->getSuccessor(index) != loop.exit)
+      if (!loop.entry || term->getSuccessor(index) != loop.exit) {
+        sawUnmodeled = true;
         return {};
+      }
       // Valid activations already have a finite-control-flow proof. A
       // single-entry, single-exit loop therefore reaches its common exit
       // whenever its entry executes. This contracts only reachability;
@@ -1053,8 +1057,10 @@ public:
     return result;
   }
   PulseGuards pathGuards(Block *block) {
-    if (cyclicBlocks.contains(block) || pathDepth == 128 || ++work > 4096)
+    if (cyclicBlocks.contains(block) || pathDepth == 128 || ++work > 4096) {
+      sawUnmodeled = true;
       return {};
+    }
     if (auto found = blockGuards.find(block); found != blockGuards.end()) {
       if (unmodeledBlocks.contains(block))
         sawUnmodeled = true;
@@ -1671,8 +1677,10 @@ classifyPulseCycle(ArrayRef<const ActivationRegionAnalysis *> activations,
         continue;
       }
       Range range = ranges.front();
-      if (!guardAnalysis.hasExactStoreTarget(store, range))
+      if (!guardAnalysis.hasExactStoreTarget(store, range)) {
+        unite(unmodeledPulses[owner], repeatedHere);
         continue;
+      }
       const auto *node = activation->getNode(store);
       guardAnalysis.clearUnprovedPredicate();
       PulseGuards guards = node && !node->isRegion()
@@ -1716,10 +1724,10 @@ classifyPulseCycle(ArrayRef<const ActivationRegionAnalysis *> activations,
       for (unsigned j = i + 1;
            j < stores.size() && stores[j].range == stores[i].range; ++j) {
         if (++comparisons > std::max(size_t{65536}, stores.size() * 64))
-          return PulseCycleKind::None;
+          return PulseCycleKind::UnprovedCycle;
         auto guards = combineGuards(stores[i].guards, stores[j].guards);
         if (!guards)
-          return PulseCycleKind::None;
+          return PulseCycleKind::UnprovedCycle;
         APInt different(stores[i].range.width, 0);
         if (stores[i].bits && stores[j].bits)
           different = (*stores[j].bits ^ *stores[i].bits) |
@@ -1727,6 +1735,7 @@ classifyPulseCycle(ArrayRef<const ActivationRegionAnalysis *> activations,
         else {
           PulseGuards unequal;
           bool modeled = true;
+          guardAnalysis.saveAndClearUnmodeled();
           for (bool first : {false, true}) {
             auto left = guardAnalysis.predicate(stores[i].value, first);
             auto right = guardAnalysis.predicate(stores[j].value, !first);
@@ -1736,13 +1745,13 @@ classifyPulseCycle(ArrayRef<const ActivationRegionAnalysis *> activations,
             auto witness =
                 condition ? combineGuards(*guards, *condition) : std::nullopt;
             if (witness && !PulseGuardAnalysis::append(unequal, *witness))
-              return PulseCycleKind::None;
+              return PulseCycleKind::UnprovedCycle;
           }
-          // Two values that the guards cannot express may differ.
-          if (!modeled) {
+          // Two values that the guards cannot express may differ. The guards
+          // know no x or z, which a four-state bit can also have.
+          if (!modeled || guardAnalysis.hasUnmodeled() ||
+              !isa<IntegerType>(stores[i].value.getType()))
             unite(unmodeledPulses[owner], {stores[i].range});
-            continue;
-          }
           guards = std::move(unequal);
           different.setBit(0);
         }
@@ -1756,7 +1765,7 @@ classifyPulseCycle(ArrayRef<const ActivationRegionAnalysis *> activations,
             ++bit;
           for (const auto &guard : *guards) {
             if (pulses[owner].size() == 4096)
-              return PulseCycleKind::None;
+              return PulseCycleKind::UnprovedCycle;
             pulses[owner].push_back({{stores[i].range.root,
                                       stores[i].range.low + begin, bit - begin},
                                      guard});
@@ -1778,7 +1787,7 @@ classifyPulseCycle(ArrayRef<const ActivationRegionAnalysis *> activations,
         for (const auto &pulse : pulses[from])
           if (!watches.intersectWith({pulse.range}).empty())
             if (!PulseGuardAnalysis::append(edges[from][to], {pulse.guard}))
-              return PulseCycleKind::None;
+              return PulseCycleKind::UnprovedCycle;
         bool elemOverlap = false;
         const auto &elemRepeated =
             activations[from]->getMemory().getElementRepeatedWrites();
@@ -1823,7 +1832,7 @@ classifyPulseCycle(ArrayRef<const ActivationRegionAnalysis *> activations,
           continue;
         for (const auto &cube : edges[witness.last][to]) {
           if (++work > 4096)
-            return PulseCycleKind::None;
+            return PulseCycleKind::UnprovedCycle;
           auto joined = combineGuards({witness.guard}, {cube});
           if (!joined || joined->empty())
             continue;
