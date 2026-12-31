@@ -1,6 +1,8 @@
 """Lit test format for the Talos regression suite."""
 
+import os
 import re
+import shutil
 
 import lit.formats
 import lit.Test
@@ -15,6 +17,11 @@ class TalosShTest(lit.formats.ShTest):
     or in `// -----` sections under --split-input-file. Inputs are written as
     checked-in files or split-file sections, never generated or edited with
     shell tools, and binary blobs are printed by talos-opt test passes.
+
+    A test that succeeds leaves no files: the linked simulators of the whole
+    suite would fill tens of gigabytes. The files of a failed test stay. To
+    keep all files, pass -Dkeep_temps to lit, for example with
+    `LIT_OPTS=-Dkeep_temps cmake --build build --target check-talos`.
     """
 
     MAX_RUN_COMMANDS = 8
@@ -22,6 +29,8 @@ class TalosShTest(lit.formats.ShTest):
         r"(?:^|[|;&(]|\s)(sed|awk|perl|grep|echo|printf|%python|python3?|"
         r"(?:/bin/)?(?:ba)?sh\s+-c)(?=\s|$)"
     )
+    # CI uploads the LTO phase timings after the run.
+    KEPT_SUFFIX = ".lto.timing"
 
     def execute(self, test, litConfig):
         commands = []
@@ -50,6 +59,49 @@ class TalosShTest(lit.formats.ShTest):
                 problems.append(
                     "RUN command uses '{}': {}".format(match.group(1), command)
                 )
+        # The files of `a.sv` start with `a.sv.tmp`, and so would those of a
+        # test named `a.sv.tmp.sv`.
+        if ".tmp" in os.path.basename(test.getSourcePath()):
+            problems.append("the name of a test must not contain '.tmp'")
         if problems:
             return lit.Test.Result(lit.Test.FAIL, "\n".join(problems) + "\n")
-        return super().execute(test, litConfig)
+        result = super().execute(test, litConfig)
+        if self.succeeded(test, result) and "keep_temps" not in litConfig.params:
+            self.removeTemporaryFiles(test)
+        return result
+
+    @staticmethod
+    def succeeded(test, result):
+        """Whether lit will count the result as a success."""
+        try:
+            expectedToFail = test.isExpectedToFail()
+        except ValueError:
+            # lit reports the malformed XFAIL line.
+            return False
+        if expectedToFail:
+            return result.code is lit.Test.FAIL
+        return result.code in (lit.Test.PASS, lit.Test.FLAKYPASS)
+
+    def removeTemporaryFiles(self, test):
+        """Delete the files and folders of the test whose names start with %t.
+
+        What cannot be deleted stays, for example a program that Windows still
+        has open: it does not make the test fail.
+        """
+        directory, base = lit.TestRunner.getTempPaths(test)
+        prefix = os.path.basename(base) + ".tmp"
+        try:
+            names = os.listdir(directory)
+        except OSError:
+            return
+        for name in names:
+            if not name.startswith(prefix) or name.endswith(self.KEPT_SUFFIX):
+                continue
+            path = os.path.join(directory, name)
+            if os.path.isdir(path) and not os.path.islink(path):
+                shutil.rmtree(path, ignore_errors=True)
+                continue
+            try:
+                os.remove(path)
+            except OSError:
+                pass
