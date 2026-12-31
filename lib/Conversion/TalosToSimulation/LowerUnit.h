@@ -210,8 +210,15 @@ private:
     /// `reference` is null.
     ::mlir::Operation *virtualMember = nullptr;
   };
-  std::optional<StaticReadWindow> getStaticReadWindow(::mlir::Operation *op);
+  /// `nets` also gives the window of a net that is read by its simple name.
+  std::optional<StaticReadWindow> getStaticReadWindow(::mlir::Operation *op,
+                                                      bool nets = false);
+  /// Adds `window` to implicit sensitivity.
+  bool recordReadWindow(const StaticReadWindow &window);
   bool recordStaticReadWindow(::mlir::Operation *op);
+  /// Lowers the whole value of `op`, but adds only `part` to sensitivity.
+  ::mlir::FailureOr<::mlir::Value> lowerSensitiveOperand(::mlir::Operation *op,
+                                                         SelectedOperand part);
   /// Reads the part of a built-in net that a chain of constant member and
   /// element selects names through one view for each select, and watches only
   /// that part. Null when `op` is not such a chain.
@@ -2412,6 +2419,10 @@ private:
   /// Set while lowering the root of a constant selection, which records its
   /// own read window instead of the whole reference.
   bool selectionRecordsReadWindow = false;
+  /// The operands of a concatenation that add only a part of what they read to
+  /// implicit sensitivity, while a constant select of it is lowered.
+  ::llvm::SmallDenseMap<::mlir::Operation *, SelectedOperand, 4>
+      operandSensitivity;
   ::mlir::Operation *topLevelWildcardControl = nullptr;
   ::mlir::Operation *topLevelAlwaysControl = nullptr;
   ::mlir::Operation *activeSampledClock = nullptr;

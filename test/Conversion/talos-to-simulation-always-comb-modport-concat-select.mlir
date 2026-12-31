@@ -12,16 +12,18 @@
 // module top; I i(); sub s(i); endmodule
 //
 // IEEE 1800-2023 9.2.2.2.1, 11.5.3, 25.5.4: a constant select of a modport
-// concatenation watches only the overlapping bits of its parts.
+// concatenation waits only for the overlapping bits of its parts. The value
+// still comes from the whole concatenation, so that no operand is skipped.
 
 // CHECK-LABEL: simulation.func private @unit_0(
 // CHECK: %[[LO:.+]] = simulation.net.extract %arg2 from 2 : !simulation.net<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> -> !simulation.net<!simulation.packed_array<3 : 2 x !simulation.logic<1>>>
-// CHECK-NOT: simulation.net.extract %arg2 from 5
 // CHECK: simulation.suspend.change %[[LO]] to
 
 // CHECK-LABEL: simulation.func private @unit_1(
-// CHECK-DAG: %[[HI_BIT:.+]] = simulation.net.extract %arg2 from 5 : !simulation.net<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> -> !simulation.net<!simulation.packed_array<5 : 5 x !simulation.logic<1>>>
-// CHECK-DAG: %[[LO_BIT:.+]] = simulation.net.extract %arg2 from 3 : !simulation.net<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> -> !simulation.net<!simulation.packed_array<3 : 3 x !simulation.logic<1>>>
+// CHECK: %[[HI_BIT:.+]] = simulation.net.extract %arg2 from 5 : !simulation.net<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> -> !simulation.net<!simulation.logic<1>>
+// CHECK: %[[HI:.+]] = simulation.net.extract %arg2 from 5 : !simulation.net<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> -> !simulation.net<!simulation.packed_array<6 : 5 x !simulation.logic<1>>>
+// CHECK: simulation.net.read %[[HI]] :
+// CHECK: %[[LO_BIT:.+]] = simulation.net.extract %arg2 from 3 : !simulation.net<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> -> !simulation.net<!simulation.logic<1>>
 // CHECK: simulation.suspend.any %[[HI_BIT]], %[[LO_BIT]] edges [0, 0] to
 
 !int = !talos.integral<32, true, false, 31 : 0, int>

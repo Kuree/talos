@@ -1181,6 +1181,9 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
   // object adds nothing to its sensitivity (IEEE 1800-2023 9.2.2.2.1, 11.5.3).
   using ReadWindows = PreparedCaptures::ReadWindows;
   llvm::DenseMap<Operation *, llvm::StringMap<ReadWindows>> readWindows;
+  // The result of getSelectedOperands() for each select, by operand.
+  llvm::DenseMap<Operation *, llvm::DenseMap<Operation *, SelectedOperand>>
+      selectedOperands;
   const bool hasImplicitProcess =
       llvm::any_of(analysisUnits.units, [](const PreparedUnit &unit) {
         return unit.entryKind == sim::EntryKind::AlwaysComb ||
@@ -1207,10 +1210,44 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
           isSampledValueFunction(call.getCalleeName()))
         return;
     }
+    // What a constant select of a concatenation names of the operand that
+    // `op` is, or is a part of.
+    auto findSelectedOperand =
+        [&](Operation *op) -> std::optional<SelectedOperand> {
+      for (Operation *parent = op->getParentOp(); parent && parent != source;
+           op = parent, parent = parent->getParentOp()) {
+        if (isa<semantic::SVConcatenationExpressionOp,
+                semantic::SVReplicationExpressionOp>(op)) {
+          auto [parts, inserted] = selectedOperands.try_emplace(parent);
+          if (inserted)
+            for (const SelectedOperand &part : getSelectedOperands(parent))
+              parts->second[part.operand] = part;
+          if (!parts->second.empty())
+            for (Operation *nested = reader; nested != parent;
+                 nested = nested->getParentOp())
+              if (auto part = parts->second.find(nested);
+                  part != parts->second.end())
+                return part->second;
+        }
+        if (!isa<semantic::SVConcatenationExpressionOp,
+                 semantic::SVReplicationExpressionOp,
+                 semantic::SVConversionExpressionOp,
+                 semantic::SVMemberAccessExpressionOp,
+                 semantic::SVElementSelectExpressionOp,
+                 semantic::SVRangeSelectExpressionOp>(parent))
+          break;
+      }
+      return std::nullopt;
+    };
+    std::optional<SelectedOperand> part = findSelectedOperand(reader);
+    if (part && part->width == 0)
+      return;
     std::pair<uint64_t, uint64_t> window{0, UINT64_MAX};
-    if (isa<semantic::SVNamedValueExpressionOp,
-            semantic::SVHierarchicalValueExpressionOp,
-            semantic::SVMemberAccessExpressionOp>(reader))
+    if (part && part->operand == reader)
+      window = {part->low, part->width};
+    else if (isa<semantic::SVNamedValueExpressionOp,
+                 semantic::SVHierarchicalValueExpressionOp,
+                 semantic::SVMemberAccessExpressionOp>(reader))
       for (Operation *value = reader, *select = reader->getParentOp();
            select && select != source && !getChildren(select).empty() &&
            getChildren(select).front() == value;
@@ -1219,6 +1256,10 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
         if (!selected)
           break;
         window = {window.first + selected->first, selected->second};
+        if (part && part->operand == select) {
+          window = {window.first + part->low, part->width};
+          break;
+        }
       }
     if (!llvm::is_contained(windows, window))
       windows.push_back(window);

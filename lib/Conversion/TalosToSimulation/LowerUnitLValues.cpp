@@ -2626,6 +2626,12 @@ UnitLowering::splitConcatenationSelection(const CapturedLValue &selection,
           builder, location,
           sim::RefType::get(function.getContext(), part.type),
           operand.reference, builder.getI64IntegerAttr(first - base));
+    } else if (operand.kind == CapturedLValue::Kind::Reference &&
+               isa<sim::DriverType>(operand.reference.getType())) {
+      part.reference = sim::SimDriverExtractOp::create(
+          builder, location,
+          sim::DriverType::get(function.getContext(), part.type),
+          operand.reference, first - base);
     } else {
       part.kind = CapturedLValue::Kind::PackedValueSlice;
       part.lowBit = first - base;
@@ -3498,9 +3504,12 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
     if (failed(replacement))
       return failure();
 
-    if (nonblocking && isConcatenationSelection(destination)) {
-      // The other bits keep the value that they have when the update is made
-      // (IEEE 1800-2023 10.4.2), so write only the parts of the operands.
+    if (isConcatenationSelection(destination) &&
+        (nonblocking || !destination.index)) {
+      // The other bits keep the value that they have when a nonblocking update
+      // is made (IEEE 1800-2023 10.4.2), and always_comb still waits for them
+      // where a constant select leaves them out (9.2.2.2.1, 11.5.3). So write
+      // only the parts of the operands.
       auto parts = splitConcatenationSelection(destination, location);
       if (failed(parts))
         return failure();
@@ -3508,8 +3517,8 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
         Value bits = extractScalarBits(*replacement, part.sourceLow, part.width,
                                        location);
         if (failed(writeCapturedLValue(part.target, bits,
-                                       /*sourceSigned=*/false,
-                                       /*nonblocking=*/true, location, delay)))
+                                       /*sourceSigned=*/false, nonblocking,
+                                       location, delay)))
           return failure();
       }
       return success();

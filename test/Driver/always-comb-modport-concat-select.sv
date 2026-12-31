@@ -10,9 +10,8 @@
 // IEEE 1800-2023 9.2.2.2.1, 11.5.3, 25.5.4: a constant select of a modport
 // concatenation or replication wakes always_comb only when the selected bits
 // change, including across part boundaries, through functions and virtual
-// interfaces, and for variables and ascending ranges. An operand that is a
-// packed array of vectors stays whole. A function call in an operand is made
-// once for each read.
+// interfaces, and for variables, ascending ranges and packed arrays of vectors.
+// A function call in an operand is made once for each read.
 // CHECK: net=2:1,3:3,5:0,
 // CHECK-NEXT: mid=3:1,4:3,
 // CHECK-NEXT: fn=2:1,3:3,5:0,

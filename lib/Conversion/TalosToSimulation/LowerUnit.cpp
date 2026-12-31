@@ -5970,6 +5970,13 @@ void UnitLowering::advanceReleaseEpochs(Operation *node) {
 }
 
 FailureOr<Value> UnitLowering::lowerExpression(Operation *op, bool lvalue) {
+  if (!operandSensitivity.empty() && !lvalue)
+    if (auto found = operandSensitivity.find(op);
+        found != operandSensitivity.end()) {
+      SelectedOperand part = found->second;
+      operandSensitivity.erase(found);
+      return lowerSensitiveOperand(op, part);
+    }
   // IEEE 1800-2023 9.2.2.2.1, 9.4.2.2: neither always_comb nor @* waits for a
   // handle that only selects the object that an assignment writes, but both do
   // for an index in the target. @* leaves out only targets of assignments.

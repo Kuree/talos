@@ -946,6 +946,136 @@ getConstantPackedSelectionLow(Operation *op, Type sourceType, Type resultType) {
   return low.getZExtValue();
 }
 
+/// Whether `expression` only reads variables, nets and constants with a packed
+/// value.
+static bool readsOnlyPackedValues(Operation *expression) {
+  return !expression
+              ->walk<WalkOrder::PreOrder>([](Operation *node) {
+                if (getConstantSpelling(node))
+                  return WalkResult::skip();
+                if (isa<semantic::SVMemberAccessExpressionOp,
+                        semantic::SVElementSelectExpressionOp,
+                        semantic::SVRangeSelectExpressionOp>(node)) {
+                  if (node->hasAttr("virtual_interface_modport"))
+                    return WalkResult::skip();
+                  FailureOr<Type> source =
+                      queryNormalizedSemanticType(getChildren(node).front());
+                  return succeeded(source) && hasFixedBitLayout(*source)
+                             ? WalkResult::advance()
+                             : WalkResult::interrupt();
+                }
+                return isa<semantic::SVNamedValueExpressionOp,
+                           semantic::SVHierarchicalValueExpressionOp,
+                           semantic::SVConcatenationExpressionOp,
+                           semantic::SVReplicationExpressionOp,
+                           semantic::SVConversionExpressionOp>(node)
+                           ? WalkResult::advance()
+                           : WalkResult::interrupt();
+              })
+              .wasInterrupted();
+}
+
+/// Whether `expression` reads an item through a virtual interface.
+static bool readsVirtualInterface(Operation *expression) {
+  return expression
+      ->walk([](semantic::SVMemberAccessExpressionOp access) {
+        return access->hasAttr("virtual_interface_modport")
+                   ? WalkResult::interrupt()
+                   : WalkResult::advance();
+      })
+      .wasInterrupted();
+}
+
+/// The width of an operand of a concatenation. A replication with the count
+/// zero has none (IEEE 1800-2023 11.4.12.1).
+static std::optional<uint64_t> getOperandWidth(Operation *operand) {
+  auto type = operand->getAttrOfType<TypeAttr>("semantic_type");
+  if (!type)
+    return std::nullopt;
+  if (isa<semantic::VoidType>(type.getValue()))
+    return 0;
+  FailureOr<Type> normalized = queryNormalizedSemanticType(operand);
+  if (failed(normalized))
+    return std::nullopt;
+  return sim::getPackedWidth(*normalized);
+}
+
+/// Adds the operands of `expression` for a select of its bits
+/// [low, low + width).
+static void collectSelectedOperands(Operation *expression, uint64_t low,
+                                    uint64_t width,
+                                    SmallVectorImpl<SelectedOperand> &parts) {
+  SmallVector<Operation *> children = getChildren(expression);
+  if (isa<semantic::SVConcatenationExpressionOp>(expression)) {
+    std::optional<uint64_t> base = getOperandWidth(expression);
+    SmallVector<uint64_t> widths;
+    uint64_t total = 0;
+    for (Operation *child : children) {
+      std::optional<uint64_t> childWidth = getOperandWidth(child);
+      if (!childWidth)
+        break;
+      total += widths.emplace_back(*childWidth);
+    }
+    if (widths.size() == children.size() && base == total) {
+      for (auto [child, childWidth] : llvm::zip_equal(children, widths)) {
+        *base -= childWidth;
+        uint64_t first = std::max(low, *base);
+        uint64_t end = std::min(low + width, *base + childWidth);
+        if (first < end) {
+          collectSelectedOperands(child, first - *base, end - first, parts);
+          continue;
+        }
+        if (!readsOnlyPackedValues(child))
+          continue;
+        // The operand of a replication with the count zero is evaluated alone.
+        if (childWidth == 0 && getChildren(child).size() == 2)
+          child = getChildren(child).back();
+        parts.push_back({child, 0, 0});
+      }
+      return;
+    }
+  }
+  // A select within one copy of a replication names bits of its operand.
+  if (isa<semantic::SVReplicationExpressionOp>(expression) &&
+      children.size() == 2) {
+    std::optional<uint64_t> copy = getOperandWidth(children[1]);
+    if (copy && *copy && low / *copy == (low + width - 1) / *copy)
+      return collectSelectedOperands(children[1], low % *copy, width, parts);
+  }
+  parts.push_back({expression, low, width});
+}
+
+SmallVector<SelectedOperand> getSelectedOperands(Operation *select) {
+  SmallVector<SelectedOperand> parts;
+  if (!isa<semantic::SVElementSelectExpressionOp,
+           semantic::SVRangeSelectExpressionOp>(select))
+    return parts;
+  SmallVector<Operation *> children = getChildren(select);
+  if (children.empty() ||
+      !isa<semantic::SVConcatenationExpressionOp,
+           semantic::SVReplicationExpressionOp>(children.front()))
+    return parts;
+  auto window = getStaticSelectWindow(select);
+  if (!window || window->second == 0)
+    return parts;
+  collectSelectedOperands(children.front(), window->first, window->second,
+                          parts);
+  // The value also depends on the handle of a virtual interface, so one of the
+  // selected operands has to read it.
+  auto readsHandle = [&](bool selected) {
+    return llvm::any_of(parts, [&](const SelectedOperand &part) {
+      return (part.width != 0) == selected &&
+             readsVirtualInterface(part.operand);
+    });
+  };
+  if (readsHandle(false) && !readsHandle(true))
+    parts.clear();
+  llvm::erase_if(parts, [](const SelectedOperand &part) {
+    return part.width != 0 && part.width == getOperandWidth(part.operand);
+  });
+  return parts;
+}
+
 Operation *getMutatedReceiver(Operation *operation) {
   auto call = dyn_cast<semantic::SVCallExpressionOp>(operation);
   if (!call || !call.getIsBuiltinMethod() ||

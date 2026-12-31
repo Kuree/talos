@@ -843,6 +843,21 @@ std::optional<unsigned> getConstantElement(::mlir::Operation *op,
 /// from: one step of a longest static prefix (IEEE 1800-2023 11.5.3).
 std::optional<std::pair<uint64_t, uint64_t>>
 getStaticSelectWindow(::mlir::Operation *op);
+/// The bits [low, low + width) of an operand of a concatenation or replication
+/// that a constant select of it names; none for a width of 0.
+struct SelectedOperand {
+  ::mlir::Operation *operand = nullptr;
+  uint64_t low = 0;
+  uint64_t width = 0;
+};
+/// The operands of which `select` names no bit or only a part, if it is a
+/// constant select of a concatenation or replication, such as a modport
+/// expression (IEEE 1800-2023 9.2.2.2.1, 11.5.3, 25.5.4). All operands are
+/// evaluated, but implicit sensitivity needs only these bits. An operand that
+/// can depend on more than variables and nets with a packed value is named
+/// only if some of its bits are selected.
+::llvm::SmallVector<SelectedOperand>
+getSelectedOperands(::mlir::Operation *select);
 /// The receiver of a built-in array method that changes it in place, or null
 /// (IEEE 1800-2023 7.5.3, 7.9.2, 7.10.2, 7.12.2).
 ::mlir::Operation *getMutatedReceiver(::mlir::Operation *operation);

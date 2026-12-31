@@ -4587,7 +4587,7 @@ FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
 }
 
 std::optional<UnitLowering::StaticReadWindow>
-UnitLowering::getStaticReadWindow(Operation *op) {
+UnitLowering::getStaticReadWindow(Operation *op, bool nets) {
   if (getConstantSpelling(op))
     return std::nullopt;
   if (isa<semantic::SVNamedValueExpressionOp,
@@ -4605,7 +4605,7 @@ UnitLowering::getStaticReadWindow(Operation *op) {
     Type type = reference.getType();
     if (!isa<sim::RefType>(type) &&
         !(isa<sim::NetType>(type) &&
-          isa<semantic::SVHierarchicalValueExpressionOp>(op) &&
+          (nets || isa<semantic::SVHierarchicalValueExpressionOp>(op)) &&
           !op->hasAttr(clockingVariableAttrName)))
       return std::nullopt;
     auto width = sim::getProvenanceSpan(type);
@@ -4642,7 +4642,7 @@ UnitLowering::getStaticReadWindow(Operation *op) {
       return std::nullopt;
     return StaticReadWindow{Value{}, 0, *width, op};
   }
-  auto base = getStaticReadWindow(children.front());
+  auto base = getStaticReadWindow(children.front(), nets);
   if (!base)
     return std::nullopt;
   // A net member access also checks the current tag (11.9). Keep the
@@ -4668,24 +4668,61 @@ bool UnitLowering::recordStaticReadWindow(Operation *op) {
       sampleAssertionValues || sampleAssertionDefaults)
     return false;
   auto window = getStaticReadWindow(op);
-  if (!window)
-    return false;
-  if (window->virtualMember) {
+  return window && recordReadWindow(*window);
+}
+
+bool UnitLowering::recordReadWindow(const StaticReadWindow &window) {
+  if (window.virtualMember) {
     FailureOr<SmallVector<Value>> targets = getVirtualInterfaceReadTargets(
-        cast<semantic::SVMemberAccessExpressionOp>(window->virtualMember));
+        cast<semantic::SVMemberAccessExpressionOp>(window.virtualMember));
     if (failed(targets))
       return false;
     for (Value target : *targets) {
       virtualInterfaceReadSensitivity.insert(target);
-      sensitivityReadWindows[target].push_back({window->offset, window->width});
+      sensitivityReadWindows[target].push_back({window.offset, window.width});
     }
     return true;
   }
   llvm::SaveAndRestore recordsWindow(selectionRecordsReadWindow, true);
-  recordSensitivity(window->reference);
-  sensitivityReadWindows[window->reference].push_back(
-      {window->offset, window->width});
+  recordSensitivity(window.reference);
+  sensitivityReadWindows[window.reference].push_back(
+      {window.offset, window.width});
   return true;
+}
+
+FailureOr<Value> UnitLowering::lowerSensitiveOperand(Operation *op,
+                                                     SelectedOperand part) {
+  if (part.width == 0) {
+    llvm::SaveAndRestore excluded(sensitivityExcluded, true);
+    return lowerExpression(op);
+  }
+  std::optional<StaticReadWindow> window =
+      getStaticReadWindow(op, /*nets=*/true);
+  // @* waits for the whole variable (IEEE 1800-2023 9.4.2.2).
+  if (!window || sensitivityExcluded || observesImplicitEvent())
+    return lowerExpression(op);
+  window->offset += part.low;
+  window->width = part.width;
+  if (window->reference && isa<sim::NetType>(window->reference.getType())) {
+    // Nets have a view for each part that is read.
+    Type stored =
+        cast<sim::NetType>(window->reference.getType()).getElementType();
+    SmallVector<sim::StorageView> views;
+    if (!sim::planStorageViews(stored, window->offset, window->width, UINT_MAX,
+                               views))
+      return lowerExpression(op);
+    for (const sim::StorageView &view : views)
+      recordNetViewSensitivity(sim::createStorageView(builder,
+                                                      getSemanticLocation(op),
+                                                      window->reference, view),
+                               window->reference);
+    llvm::SaveAndRestore excluded(sensitivityExcluded, true);
+    return lowerExpression(op);
+  }
+  if (!recordReadWindow(*window))
+    return lowerExpression(op);
+  llvm::SaveAndRestore recordsWindow(selectionRecordsReadWindow, true);
+  return lowerExpression(op);
 }
 
 /// The element type of a view into a net holding `storage` that selects a
@@ -6780,6 +6817,18 @@ FailureOr<Value> UnitLowering::lowerSequentialContainerIndex(
 
 FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
   bool recordsWindow = !lvalue && recordStaticReadWindow(op);
+  SmallVector<Operation *> plannedOperands;
+  if (!lvalue && !recordsWindow && !selectionRecordsReadWindow &&
+      !sensitivityExcluded && !sampleAssertionValues &&
+      !sampleAssertionDefaults && !clockedHistoryRead)
+    for (const SelectedOperand &part : getSelectedOperands(op)) {
+      operandSensitivity[part.operand] = part;
+      plannedOperands.push_back(part.operand);
+    }
+  llvm::scope_exit forgetOperands([&] {
+    for (Operation *operand : plannedOperands)
+      operandSensitivity.erase(operand);
+  });
   llvm::SaveAndRestore recordsReadWindow(
       selectionRecordsReadWindow, selectionRecordsReadWindow || recordsWindow);
   Location location = getSemanticLocation(op);
