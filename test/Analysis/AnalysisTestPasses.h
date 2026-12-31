@@ -33,6 +33,7 @@ void registerSimulationScheduleAnalysisTestPass();
 void registerSimulationVPIAnalysisTestPass();
 void registerStaticSpecializationAnalysisTestPass();
 void registerSourceAssignmentAnalysisTestPass();
+void registerSourcePurityAnalysisTestPass();
 void registerStateDomainTestPasses();
 void registerStorageWriteAnalysisTestPass();
 void registerTaskActivationAnalysisTestPass();

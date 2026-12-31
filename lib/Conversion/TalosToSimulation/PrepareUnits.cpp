@@ -982,6 +982,9 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
   auto readsOnlyStatics = [&](Operation *expression) {
     return !expression
                 ->walk([&](Operation *nested) {
+                  if (isa<semantic::SVAssertionInstanceExpressionOp>(nested) &&
+                      nested->hasAttr("referenced_path"))
+                    return WalkResult::skip();
                   if (isConstCast(nested) ||
                       sim::has<sim::metadata::ClassField>(nested) ||
                       nested->hasAttr("virtual_interface_clocking") ||
@@ -1009,6 +1012,23 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
                 })
                 .wasInterrupted();
   };
+  // IEEE 1800-2023 16.5.1, 16.9.3: past values of event .triggered and
+  // sequence .triggered/.matched are sampled in the Postponed region of the
+  // prior clock tick, not in Active or Observed.
+  auto isPostponedEventProperty = [](semantic::SVCallExpressionOp call) {
+    if (!call.getIsBuiltinMethod() && !call.getIsSystemCall())
+      return false;
+    StringRef callee = call.getCalleeName();
+    return callee == "triggered" || callee == "matched";
+  };
+  auto readsPostponedEventProperty = [&](Operation *expression) {
+    return expression
+        ->walk([&](semantic::SVCallExpressionOp call) {
+          return isPostponedEventProperty(call) ? WalkResult::interrupt()
+                                                : WalkResult::advance();
+        })
+        .wasInterrupted();
+  };
   // IEEE 1800-2023 16.9.3: the history of an expression has its sampled value
   // at each tick of the clock, whether or not the procedure evaluates the call
   // there. Operators apply to the histories of their operands. A call may read
@@ -1021,7 +1041,11 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
               nested->hasAttr(clockingVariableAttrName))
             return WalkResult::interrupt();
           auto call = dyn_cast<semantic::SVCallExpressionOp>(nested);
-          if (!call || call.getIsBuiltinMethod())
+          if (!call)
+            return WalkResult::advance();
+          if (isPostponedEventProperty(call))
+            return WalkResult::interrupt();
+          if (call.getIsBuiltinMethod())
             return WalkResult::advance();
           return !call.getIsSystemCall() ||
                          (isSampledFn(call.getCalleeName()) &&
@@ -1432,13 +1456,26 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
         }
         if (isSampledFn(name)) {
           SmallVector<Operation *> args = getChildren(call);
-          if (!args.empty() && name != "$sampled" &&
-              !isGlobalSampledFunction(name) &&
-              needsTickEvaluation(args.front()) &&
-              readsOnlyStatics(args.front()) && !isAssertionPredicate(call))
-            observerCandidates.push_back({args.front(), ObserverResult::Value,
-                                          "sampled_expression", unit.id,
-                                          unit.hierarchy, /*sampled=*/true});
+          if (!args.empty() && name != "$sampled") {
+            bool postponedProperty = readsPostponedEventProperty(args.front());
+            if ((!isGlobalSampledFunction(name) ||
+                 (postponedProperty && isGlobalPastSampledFunction(name))) &&
+                needsTickEvaluation(args.front())) {
+              if (readsOnlyStatics(args.front()) &&
+                  (!isAssertionPredicate(call) || postponedProperty)) {
+                observerCandidates.push_back(
+                    {args.front(), ObserverResult::Value, "sampled_expression",
+                     unit.id, unit.hierarchy, /*sampled=*/true});
+              } else if (postponedProperty) {
+                args.front()->walk([&](semantic::SVCallExpressionOp sub) {
+                  if (isPostponedEventProperty(sub) && readsOnlyStatics(sub))
+                    observerCandidates.push_back(
+                        {sub, ObserverResult::Value, "sampled_expression",
+                         unit.id, unit.hierarchy, /*sampled=*/true});
+                });
+              }
+            }
+          }
           if (!args.empty())
             outlineSampledDynamic(args.front(), unit.id, unit.hierarchy,
                                   /*requireStaticOnly=*/true);

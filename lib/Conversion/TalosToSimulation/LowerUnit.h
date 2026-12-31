@@ -938,7 +938,7 @@ private:
   lowerUserSystemTask(semantic::SVCallExpressionOp op);
   ::mlir::FailureOr<::mlir::Value>
   lowerSampledValue(::mlir::Operation *expression, ::mlir::Location location,
-                    bool allowString = false);
+                    bool allowString = false, bool allowAnySampled = false);
   ::mlir::FailureOr<::mlir::Value>
   lowerAlternateClockSample(::mlir::Operation *expression,
                             ::mlir::Operation *gateExpression,
@@ -984,6 +984,14 @@ private:
   ::mlir::FailureOr<::mlir::Value>
   lowerClockedHistoryOperand(::mlir::Operation *operand,
                              ::mlir::Location location);
+  ::mlir::FailureOr<::mlir::Value>
+  lowerSampledExternalRead(::mlir::DictionaryAttr read,
+                           ::mlir::Location location);
+  ::mlir::FailureOr<::mlir::Value>
+  emitSampleExternalDefault(::mlir::OpBuilder &targetBuilder,
+                            ::mlir::Value context,
+                            ::mlir::DictionaryAttr read,
+                            ::mlir::Location location);
   struct SampledDynamicSource {
     uint64_t siteID;
     std::string key;
@@ -2463,13 +2471,41 @@ private:
   /// While set, a sampled static variable reads its sample from a strictly
   /// prior tick of `clock` instead of the current time slot (IEEE 1800-2023
   /// 16.9.3), so an expression over it denotes its past sampled value.
-  struct ClockedHistoryRead {
+  struct ClockedHistoryStage {
     ::mlir::Operation *clock;
     ::mlir::Operation *gate;
     uint64_t depth;
     uint64_t age;
   };
+  struct ClockedHistoryRead {
+    ::mlir::SmallVector<ClockedHistoryStage, 2> stages;
+  };
   std::optional<ClockedHistoryRead> clockedHistoryRead;
+  struct ChainedClockedSource {
+    uint64_t siteID;
+    std::string key;
+    uint64_t depth;
+    uint64_t age;
+    ::mlir::Type type;
+    bool needsDefault = false;
+    ::mlir::Operation *defaultExpression = nullptr;
+    ::mlir::DictionaryAttr externalDescriptor = {};
+  };
+  struct PreparedClockedSample {
+    uint64_t siteID;
+    std::string key;
+    ::mlir::Type type;
+    bool needsDefault = false;
+    bool stringHistory = false;
+  };
+  ::mlir::FailureOr<PreparedClockedSample> prepareAlternateClockSample(
+      ::mlir::Operation *expression, ::mlir::DictionaryAttr externalDescriptor,
+      const ChainedClockedSource *chainedSource,
+      ::mlir::Operation *gateExpression, ::mlir::Operation *clock,
+      uint64_t depth, ::mlir::Location location);
+  ::mlir::FailureOr<::mlir::Value> lowerClockedHistoryStages(
+      ::mlir::Operation *operand, ::mlir::DictionaryAttr externalDescriptor,
+      ::llvm::ArrayRef<ClockedHistoryStage> stages, ::mlir::Location location);
   /// Whether a sampled rvalue selection addresses its base by reference, so
   /// that only the selected state range is sampled. A clocked sampler records
   /// whole variables, so clocked history selects from their values instead.
@@ -2484,6 +2520,7 @@ private:
     ::mlir::Type type;
   };
   ::llvm::StringMap<AlternateClockSamplePlan> alternateClockSamplePlans;
+  ::llvm::StringMap<::mlir::FlatSymbolRefAttr> sampledCallStubs;
   ::mlir::SmallVector<::mlir::Value> randomizeCandidateValues;
   std::string returnPath;
   ::mlir::SmallVector<std::string> copyOutPaths;

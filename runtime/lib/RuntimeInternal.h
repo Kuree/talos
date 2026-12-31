@@ -4355,12 +4355,24 @@ struct talos_rt_context {
     uint64_t source, destination;
     uint8_t shift, mask;
   };
+  struct SampledManagedRoot {
+    uint64_t snapshotBitOffset = 0;
+    uint32_t kindMask = 0;
+  };
+  struct SampledContainerSlot {
+    uint64_t snapshotBitOffset = 0;
+    uint64_t liveIdentity = 0;
+    uint64_t liveEpoch = 0;
+    talos_rt_object_v1 *snapshotObject = nullptr;
+  };
   struct SampledCapturePlan {
     std::vector<SampledByteCopy> bytes;
     std::vector<talos_rt_sampled_range_v1> ranges;
-    // Canonical offsets of scalar static strings in this snapshot.
+    // Resolved snapshot offsets of managed handles in this snapshot.
     // Capture, registration and tracing use the scheduler context mutex.
-    std::vector<uint64_t> stringRootOffsets;
+    std::vector<SampledManagedRoot> managedRoots;
+    // Value-semantics container slots snapshotted on change at Preponed.
+    std::vector<SampledContainerSlot> containerSlots;
   };
   std::unique_ptr<SampledCapturePlan> sampledCapturePlan;
   // Snapshot-bit fills applied only when capturing the time-0 Preponed image
@@ -5698,6 +5710,8 @@ TALOS_RT_FEATURE_HELPER talos_rt_status talos_rt_managed_object_acquire(
 talos_rt_managed_kind_v1
 talos_rt_managed_object_kind(const talos_rt_object_v1 *object) noexcept;
 uint64_t
+talos_rt_managed_object_identity(const talos_rt_object_v1 *object) noexcept;
+uint64_t
 talos_rt_managed_object_extent(const talos_rt_object_v1 *object) noexcept;
 talos_rt_context *
 talos_rt_managed_object_context(const talos_rt_object_v1 *object) noexcept;
@@ -5786,6 +5800,15 @@ struct talos_rt_reference_path_watch {
 talos_rt_status
 talos_rt_reference_path_watch_target(talos_rt_object_v1 *path,
                                      talos_rt_reference_path_watch &watch);
+// Reads `container`'s current epoch and nested-container metadata for
+// copy-on-change Preponed snapshotting. Returns false for null, non-container
+// objects, or mailbox handles (which keep object identity).
+bool talos_rt_container_snapshot_info(talos_rt_object_v1 *container,
+                                      uint64_t &epoch,
+                                      bool &hasNestedContainers,
+                                      bool &isEmpty) noexcept;
+talos_rt_managed_word_v1 talos_rt_sampled_managed_root_at(
+    const talos_rt_context *context, uint64_t snapshotBitOffset) noexcept;
 talos_rt_managed_word_v1 talos_rt_sampled_string_root(
     const talos_rt_context *context,
     uint64_t canonicalBitOffset) noexcept;
@@ -6887,12 +6910,15 @@ inline constexpr uint8_t kHandoffSlotHook = 16;
 // Waits on coverage wake as the next time step begins
 // (talos_rt_context::coverageStep).
 inline constexpr uint8_t kCoverageSlotHook = 64;
+// The bit that changes as the next time step begins, for one step only. A
+// generated clock loop does not know who waits for it, so the loop hands that
+// step to the runtime. Grouped contiguously with kHandoffSlotHook,
+// kTriggeredSlotHook, kCoverageSlotHook and kPendingStrobeHook so the periodic
+// handoff check tests them with one immediate bitmask.
+inline constexpr uint16_t kNextStepSlotHook = 256;
 // The bit that changes as each time step begins
 // (talos_rt_context::timeStepBit).
-inline constexpr uint16_t kTimeStepSlotHook = 256;
-// The same bit, for the next time step only. A generated clock loop does not
-// know who waits for it, so the loop hands that step to the runtime.
-inline constexpr uint16_t kNextStepSlotHook = 512;
+inline constexpr uint16_t kTimeStepSlotHook = 512;
 
 /// Keeps kHandoffSlotHook. A synchronization point made due inside a step
 /// comes from a VPI call, which refreshes this; one that falls due as time

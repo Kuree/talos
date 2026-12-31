@@ -23,8 +23,8 @@
 //
 // IEEE 1800-2023 9.2.2.2.1, 11.3.5, 11.5.3, 25.5.4: a virtual-interface index
 // with side effects is evaluated once per modport expression in always_comb,
-// reads, blocking, nonblocking, and compound writes, while always_comb still
-// waits only for the selected bits, the handle array, and the index input.
+// reads, blocking, nonblocking, and compound writes, while always_comb
+// waits only for the handle array and the index input (25.9).
 
 // CHECK-LABEL: simulation.func private @unit_6(
 // CHECK-SAME: %arg0: !simulation.context
@@ -34,9 +34,7 @@
 // CHECK-NOT: simulation.context.storage %arg0[2]
 // CHECK: simulation.call @unit_5(%arg0)
 // CHECK-NOT: simulation.call @unit_5(
-// CHECK: %[[D0_LO:.+]] = simulation.ref.extract %{{.+}} from 0 : !simulation.ref<!simulation.packed_array<3 : 0 x !simulation.logic<1>>> -> !simulation.ref<!simulation.logic<2>>
-// CHECK: %[[D1_LO:.+]] = simulation.ref.extract %{{.+}} from 0 : !simulation.ref<!simulation.packed_array<3 : 0 x !simulation.logic<1>>> -> !simulation.ref<!simulation.logic<2>>
-// CHECK: simulation.suspend.any %[[VIFS]], %[[IDX]], %[[D0_LO]], %[[D1_LO]], {{.*}} edges [0, 0, 0, 0] to
+// CHECK: simulation.suspend.any %[[VIFS]], %[[IDX]], %{{.*}} edges [0, 0] to
 
 // CHECK-LABEL: simulation.func private @unit_7(
 // CHECK: simulation.call @unit_4(%arg0)

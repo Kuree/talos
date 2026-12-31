@@ -24,6 +24,15 @@ module top;
     foreach (rows[i]) sum += rows[i][2];
     return sum;
   endfunction
+  function automatic int streamed(input int value);
+    return int'({>>{value}});
+  endfunction
+  function automatic int reduced(input int value);
+    int a[2];
+    a[0] = value;
+    a[1] = $size(a);
+    return a.sum();
+  endfunction
   function int assigned_first(input int value);
     int scaled;
     scaled = value * 2;
@@ -74,15 +83,22 @@ module top;
   import "DPI-C" function int foreign(input int value);
 
   int sameA, sameB, sameC, sameD, sameE, sameF, sameG,
-      sameH, sameI;
+      sameH, sameI, sameJ, sameK, sameL, sameM;
   assign sameA = nested(data);
   assign sameB = assigned_first(data);
   assign sameC = foreign_pure(data) + pure_sum(data);
   assign sameD = data;
   assign sameH = fixed_rows(data);
+  assign sameJ = streamed(data);
+  assign sameL = reduced(data);
+
+  int extQueue[$];
+  function automatic int reads_ext_queue(input int value);
+    return value + extQueue.size();
+  endfunction
 
   int contGlobal, contState, contResult, contWrite, contTime, contRecursive,
-      contOther, contChecked, contForeign, contLoop, contQueue;
+      contOther, contChecked, contForeign, contLoop, contQueue, contExtQueue;
   assign contGlobal = reads_global(data);
   assign contState = keeps_state(data);
   assign contResult = keeps_result(data);
@@ -94,20 +110,24 @@ module top;
   assign contForeign = foreign(data);
   assign contLoop = writes_in_loop(data);
   assign contQueue = queue_rows(data);
+  assign contExtQueue = reads_ext_queue(data);
 
-  int procWrite;
+  int procWrite, procExtQueue;
   initial begin
     assign sameE = nested(data);
     assign sameF = reads_global(data);
     assign sameG = assigned_first(data);
     assign sameI = fixed_rows(data);
+    assign sameK = streamed(data);
+    assign sameM = reduced(data);
     assign procWrite = writes_global(data);
+    assign procExtQueue = reads_ext_queue(data);
     release {sameA, sameB, sameC, sameD, sameE, sameF, sameG, sameH,
-             sameI};
+             sameI, sameJ, sameK, sameL, sameM};
     release {contGlobal, contState, contResult, contWrite, contTime,
              contRecursive, contOther, contChecked, contForeign, contLoop,
-             contQueue};
-    release procWrite;
+             contQueue, contExtQueue};
+    release {procWrite, procExtQueue};
   end
 endmodule
 
@@ -122,9 +142,15 @@ endmodule
 // CHECK-DAG: hierarchy "top.contForeign.$release_epoch"
 // CHECK-DAG: hierarchy "top.contLoop.$release_epoch"
 // CHECK-DAG: hierarchy "top.contQueue.$release_epoch"
+// CHECK-DAG: hierarchy "top.contExtQueue.$release_epoch"
 // CHECK-DAG: hierarchy "top.procWrite.$release_epoch"
 // CHECK-DAG: hierarchy "top.procWrite.$release_owner"
+// CHECK-DAG: hierarchy "top.procExtQueue.$release_epoch"
+// CHECK-DAG: hierarchy "top.procExtQueue.$release_owner"
 
 // VPI-DAG: hierarchy "top.contGlobal.$release_epoch"
+// VPI-DAG: hierarchy "top.contExtQueue.$release_epoch"
 // VPI-DAG: hierarchy "top.procWrite.$release_epoch"
 // VPI-DAG: hierarchy "top.procWrite.$release_owner"
+// VPI-DAG: hierarchy "top.procExtQueue.$release_epoch"
+// VPI-DAG: hierarchy "top.procExtQueue.$release_owner"

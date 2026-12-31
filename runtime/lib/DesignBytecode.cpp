@@ -4567,6 +4567,7 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
               managed = previous;
             } else {
               slot = managed;
+              talos_rt_sync_native_state_range_unlocked(context, absolute, 64);
             }
           }
         }

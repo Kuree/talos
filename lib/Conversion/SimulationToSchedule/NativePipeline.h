@@ -89,6 +89,7 @@ struct NativePipelineAnalysis {
   schedule::StaticSuperstepAttr staticSuperstep;
   llvm::SmallVector<schedule::ComputeNBACommitAttr> staticNBACommits;
   sim::SimDesignOp metadataDesign;
+  SampledManagedRootDemand sampledManagedDemand;
   bool bytecodeOnly = false;
   analysis::SimulationVPIAnalysis vpi;
   bool hasLanguageObserver = false;

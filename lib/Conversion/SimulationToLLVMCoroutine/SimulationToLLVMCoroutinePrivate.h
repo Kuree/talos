@@ -949,10 +949,15 @@ mlir::LogicalResult makeProcessDescriptor(
     bool tableProcess = false, bool bytecodeFallbackOnly = false);
 mlir::LogicalResult prepareManagedLowering(mlir::ModuleOp module,
                                            const llvm::DataLayout &dataLayout);
-mlir::LogicalResult makeSchedulerMain(mlir::ModuleOp module,
-                                      const NativeStateLayout &stateLayout,
-                                      bool useAOT, bool directEval,
-                                      bool hasObserver);
+struct SampledManagedRootDemand {
+  bool hasSampledReadOps = false;
+  llvm::DenseMap<uint64_t, uint32_t> byStorageOffset;
+  uint32_t unknownMask = 0;
+};
+mlir::LogicalResult
+makeSchedulerMain(mlir::ModuleOp module, const NativeStateLayout &stateLayout,
+                  bool useAOT, bool directEval, bool hasObserver,
+                  const SampledManagedRootDemand &sampledManagedDemand);
 void declareNativeRuntimeABI(mlir::ModuleOp module);
 mlir::FailureOr<NativeStateLayout>
 buildNativeStateLayout(mlir::ModuleOp module,

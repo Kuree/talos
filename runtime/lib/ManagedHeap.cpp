@@ -3111,6 +3111,12 @@ talos_rt_managed_object_kind(const talos_rt_object_v1 *object) noexcept {
 }
 
 uint64_t
+talos_rt_managed_object_identity(const talos_rt_object_v1 *object) noexcept {
+  ObjectMetadata *metadata = metadataFor(object);
+  return metadata ? metadata->identity : 0;
+}
+
+uint64_t
 talos_rt_managed_object_extent(const talos_rt_object_v1 *object) noexcept {
   ObjectMetadata *metadata = metadataFor(object);
   return metadata ? metadata->extent : 0;

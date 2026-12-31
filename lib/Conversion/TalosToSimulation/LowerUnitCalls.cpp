@@ -3482,9 +3482,101 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
       return failure();
   } else if (!directTask) {
     if (!virtualCallees) {
+      FlatSymbolRefAttr targetCallee = callee;
+      SmallVector<Value> callOperands(operands);
+      if (auto sampledReads = sim::get<sim::metadata::SampledExternalReads>(op);
+          sampledReads && !sampledReads.empty() &&
+          (clockedHistoryRead || sampleAssertionDefaults)) {
+        SmallVector<Type> extraTypes;
+        SmallVector<DictionaryAttr> extraArgAttrs;
+        std::string stubKey = callee.getValue().str();
+        for (Attribute entryAttr : sampledReads) {
+          auto entry = cast<DictionaryAttr>(entryAttr);
+          FailureOr<Value> sampledVal =
+              lowerSampledExternalRead(entry, location);
+          if (failed(sampledVal))
+            return failure();
+          callOperands.push_back(*sampledVal);
+          extraTypes.push_back((*sampledVal).getType());
+          extraArgAttrs.push_back(
+              captureMetadata(builder, sim::CaptureKind::Value));
+          auto id = entry.getAs<IntegerAttr>("id").getValue().getZExtValue();
+          bool isNet = entry.getAs<BoolAttr>("is_net").getValue();
+          stubKey += (isNet ? "|n:" : "|s:") + std::to_string(id);
+        }
+        auto existingStub = sampledCallStubs.find(stubKey);
+        if (existingStub != sampledCallStubs.end()) {
+          targetCallee = existingStub->second;
+        } else {
+          MLIRContext *context = function.getContext();
+          uint64_t stubID = stableCodeUnitID(
+              (Twine("$sampled_call|") + stubKey).str());
+          std::string stubSym =
+              (function.getSymName() + ".$sampled_call." + Twine(stubID)).str();
+          SmallVector<Type> stubInputs;
+          for (Value operand : operands)
+            stubInputs.push_back(operand.getType());
+          llvm::append_range(stubInputs, extraTypes);
+          SmallVector<DictionaryAttr> stubArgAttrs;
+          const auto *callableInfo = snapshot.getCallable(callee);
+          if (callableInfo && callableInfo->argAttrs &&
+              callableInfo->argAttrs.size() == operands.size()) {
+            for (Attribute attr : callableInfo->argAttrs)
+              stubArgAttrs.push_back(cast<DictionaryAttr>(attr));
+          } else {
+            for (size_t idx = 0; idx < operands.size(); ++idx)
+              stubArgAttrs.push_back(captureMetadata(
+                  builder,
+                  idx == 0 ? sim::CaptureKind::Context
+                           : sim::CaptureKind::Value));
+          }
+          llvm::append_range(stubArgAttrs, extraArgAttrs);
+          OpBuilder outlineBuilder = getOutlineBuilder();
+          uint64_t codeUnitID = stableCodeUnitID(
+              (Twine("$sampled_call_fn|") + stubSym).str());
+          sim::SimCodeUnitDeclOp::create(
+              outlineBuilder, location, codeUnitID, getCodeUnit().scopeID,
+              sim::EntryKind::Function, outlineBuilder.getStringAttr(stubSym),
+              outlineBuilder.getStringAttr("sampled call"),
+              outlineBuilder.getUnitAttr());
+          SmallVector<NamedAttribute> stubAttrs{
+              outlineBuilder.getNamedAttr("internal",
+                                          outlineBuilder.getUnitAttr()),
+              outlineBuilder.getNamedAttr(
+                  "code_unit_id",
+                  outlineBuilder.getI64IntegerAttr(codeUnitID)),
+              outlineBuilder.getNamedAttr(
+                  "home_region",
+                  sim::EventRegionAttr::get(context, sim::EventRegion::Active)),
+              outlineBuilder.getNamedAttr(
+                  "domain", sim::ExecutionDomainAttr::get(
+                                context, sim::ExecutionDomain::Design)),
+              sim::named<sim::metadata::HierarchicalName>(
+                  outlineBuilder.getStringAttr(stubSym)),
+              sim::named<sim::metadata::SampledCallTarget>(callee),
+              sim::named<sim::metadata::SampledCallReads>(sampledReads),
+          };
+          if (sim::has<sim::metadata::VoidFunction>(op))
+            stubAttrs.push_back(sim::named<sim::metadata::VoidFunction>(
+                outlineBuilder.getUnitAttr()));
+          sim::SimFuncOp stub = sim::SimFuncOp::create(
+              outlineBuilder, location, stubSym,
+              FunctionType::get(context, stubInputs, callResultTypes),
+              sim::EntryKind::Function, stubAttrs, stubArgAttrs);
+          SymbolTable::setSymbolVisibility(stub,
+                                           SymbolTable::Visibility::Private);
+          stub.getBody().getBlocks().clear();
+          sim::mark<sim::metadata::Lowered>(stub);
+          targetCallee = FlatSymbolRefAttr::get(stub.getSymNameAttr());
+          sampledCallStubs[stubKey] = targetCallee;
+        }
+      }
       auto call = retainCallSite(
-          sim::SimCallOp::create(builder, location, callResultTypes, callee,
-                                 operands, ArrayAttr{}, ArrayAttr{}));
+          sim::SimCallOp::create(builder, location, callResultTypes,
+                                 targetCallee, callOperands, ArrayAttr{},
+                                 ArrayAttr{}));
+      if (targetCallee != callee)
+        sim::remove<sim::metadata::VpiCallSite>(call);
       llvm::append_range(callResults, call.getResults());
     } else {
       auto emitFunction = [&](sim::VirtualInterfaceCalleeAttr candidate)

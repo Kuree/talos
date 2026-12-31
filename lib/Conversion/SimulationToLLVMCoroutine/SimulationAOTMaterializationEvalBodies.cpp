@@ -873,6 +873,53 @@ FailureOr<bool> NativeEvalPlanBuilder::normalizeClockKernelEvalBodies() {
                                                                : origin->second;
     };
     for (sim::SimFuncOp function : evalClosure) {
+      // A generated eval body executes within one activation without
+      // suspending, so a live Preponed snapshot plane address is invariant
+      // across the body (IEEE 1800-2023 16.5.1). Share one lookup per plane
+      // selector to avoid repeating the call and null-check diamond on every
+      // sampled read (e.g. multi-stage shift registers under --vpi=full).
+      if (!function.getBody().empty() &&
+          function.getBody().front().getNumArguments() > 0) {
+        Block &entry = function.getBody().front();
+        Value rootArg = entry.getArgument(0);
+        SmallVector<LLVM::CallOp> planeCalls[2];
+        function.walk([&](LLVM::CallOp call) {
+          APInt selector;
+          if (!callsNativeRuntime(call, NativeRuntimeEntry::SampledPlane) ||
+              call.getArgOperands().size() != 2 ||
+              !matchPattern(call.getArgOperands()[1], m_ConstantInt(&selector)) ||
+              !selector.ule(1))
+            return;
+          Value ctxArg = call.getArgOperands()[0];
+          bool fromEntry = ctxArg == rootArg;
+          if (!fromEntry)
+            if (auto nativeCtx = ctxArg.getDefiningOp<schedule::NativeContextOp>())
+              fromEntry = nativeCtx->getOperand(0) == rootArg;
+          if (fromEntry)
+            planeCalls[selector.getZExtValue()].push_back(call);
+        });
+        for (size_t selector = 0; selector < 2; ++selector) {
+          auto &calls = planeCalls[selector];
+          if (calls.size() < 2)
+            continue;
+          OpBuilder b = OpBuilder::atBlockBegin(&entry);
+          Location loc = function.getLoc();
+          Value ctxVal =
+              isa<LLVM::LLVMPointerType>(rootArg.getType())
+                  ? rootArg
+                  : schedule::NativeContextOp::create(b, loc, pointer, rootArg)
+                        .getResult();
+          Value index = llvmConstant(b, loc, i32, selector);
+          Value shared = LLVM::CallOp::create(b, loc, TypeRange{pointer},
+                                              calls.front().getCalleeAttr(),
+                                              ValueRange{ctxVal, index})
+                             .getResult();
+          for (LLVM::CallOp call : calls) {
+            call.getResult().replaceAllUsesWith(shared);
+            call.erase();
+          }
+        }
+      }
       if (!::talos::schedule::has<::talos::schedule::Field::EvalDirectFragment>(
               function))
         continue;

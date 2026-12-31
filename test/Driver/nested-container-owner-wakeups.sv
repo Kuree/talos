@@ -10,9 +10,9 @@
 // IEEE 1800-2023 7.8.6, 7.10.3, 9.2.2.2.1, 9.4.2, 9.4.2.2, 13.5.2:
 // direct in-place mutations to nested containers keep live sibling references
 // attached and wake @* and always_comb once per real change without waking on
-// unchanged writes or invalid associative keys.
+// unchanged writes or invalid associative keys. @* does not wait for the
+// properties of an object, so the write at time 3 wakes nothing.
 // CHECK: W1
-// CHECK-NEXT: W3
 // CHECK-NEXT: W4
 // CHECK-NEXT: W5
 // CHECK-NEXT: W7

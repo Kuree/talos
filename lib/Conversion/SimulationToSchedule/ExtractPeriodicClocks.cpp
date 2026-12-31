@@ -257,11 +257,29 @@ bool hasUniformCadence(sim::SimFuncOp function,
   return visited == predecessors.size();
 }
 
-// The process that a new time step wakes runs before any other of the step
-// (simulation.time_step.notify). What no blocking assignment writes later than
-// time 0 then still has its value from before the step (IEEE 1800-2023 4.4.2.4,
-// 16.5.1). That process reads it from the variable, without the snapshot that
-// sampled reads otherwise need.
+/// Containers can be mutated in place through a loaded handle without a direct
+/// store to the storage variable, so their Preponed snapshot cannot be
+/// replaced with a plain load.
+static bool holdsMutableContainers(Type type) {
+  SmallVector<sim::ManagedHandleSlot, 2> slots;
+  if (!sim::getManagedHandleSlots(type, slots))
+    return true;
+  return llvm::any_of(slots, [](const sim::ManagedHandleSlot &slot) {
+    return (slot.kindMask &
+            static_cast<uint32_t>(sim::ManagedHandleKind::Container)) != 0 &&
+           slot.builtinKind == sim::ManagedBuiltinKind::None;
+  });
+}
+
+// Replaces sampled reads that are guaranteed to match live storage with plain
+// loads (IEEE 1800-2023 4.4.2.4, 16.5.1):
+// 1. In a process woken at time-step entry (simulation.time_step.notify), any
+//    variable with no blocking write later than time 0 still holds its
+//    Preponed value.
+// 2. Anywhere after root initialization, an unpacked aggregate in a static
+//    variable with no writes at all (blocking, nonblocking, or opaque) always
+//    holds its Preponed value, avoiding wide snapshot copies for unwritten
+//    array/struct rows.
 void readStepSamplesInPlace(sim::SimDesignOp design) {
   auto functions = design.getBody().front().getOps<sim::SimFuncOp>();
   sim::SimFuncOp root;
@@ -275,8 +293,21 @@ void readStepSamplesInPlace(sim::SimDesignOp design) {
           steps.insert(step.getId());
       });
     }
-  if (steps.empty())
-    return;
+
+  SymbolTable symbols(design);
+  DenseMap<StringAttr, unsigned> uses;
+  if (auto all = SymbolTable::getSymbolUses(&design.getBody()))
+    for (const SymbolTable::SymbolUse &use : *all)
+      ++uses[use.getSymbolRef().getRootReference()];
+  DenseSet<StringAttr> rootCalls, rootSpawns;
+  if (root) {
+    root.walk([&](Operation *op) {
+      if (auto call = dyn_cast<sim::SimCallOp>(op))
+        rootCalls.insert(call.getCalleeAttr().getAttr());
+      else if (auto spawn = dyn_cast<sim::SimSpawnOp>(op))
+        rootSpawns.insert(spawn.getCalleeAttr().getAttr());
+    });
+  }
 
   analysis::HandleDataflowAnalysis handles(design);
   auto getStorage = [](const analysis::HandleFacts &facts,
@@ -287,86 +318,116 @@ void readStepSamplesInPlace(sim::SimDesignOp design) {
       return std::nullopt;
     return fact->second.descriptor;
   };
-  SmallVector<std::pair<sim::SimSampledReadOp, uint64_t>> reads;
-  DenseSet<uint64_t> sources;
+  SmallVector<std::pair<sim::SimSampledReadOp, uint64_t>> stepReads;
+  SmallVector<std::pair<sim::SimSampledReadOp, uint64_t>> unwrittenReads;
+  DenseSet<uint64_t> stepSources;
+  DenseSet<uint64_t> unwrittenSources;
   for (sim::SimFuncOp function : functions) {
-    if (function.isExternal() ||
-        !sim::has<sim::metadata::ClockingEdgeSampler>(function))
+    if (function.isExternal())
+      continue;
+    StringAttr name = function.getSymNameAttr();
+    const bool isRootInit =
+        function == root ||
+        (uses.lookup(name) == 1 && rootCalls.contains(name));
+    if (isRootInit)
+      continue;
+    bool hasSampledRead =
+        function
+            .walk([](sim::SimSampledReadOp) { return WalkResult::interrupt(); })
+            .wasInterrupted();
+    if (!hasSampledRead)
       continue;
     analysis::HandleFacts facts = handles.derive(function);
-    bool first = llvm::all_of(function.getBody(), [&](Block &block) {
-      if (!sim::isSuspensionOp(block.getTerminator()))
-        return true;
-      auto wait = dyn_cast<sim::SimSuspendChangeOp>(block.getTerminator());
-      auto step = wait ? getStorage(facts, wait.getWatched())
-                       : std::optional<uint64_t>{};
-      return step && steps.contains(*step);
-    });
-    if (first)
-      function.walk([&](sim::SimSampledReadOp read) {
-        if (std::optional<uint64_t> id = getStorage(facts, read.getSource())) {
-          reads.push_back({read, *id});
-          sources.insert(*id);
+    bool isStepFirst =
+        !steps.empty() &&
+        sim::has<sim::metadata::ClockingEdgeSampler>(function) &&
+        llvm::all_of(function.getBody(), [&](Block &block) {
+          if (!sim::isSuspensionOp(block.getTerminator()))
+            return true;
+          auto wait = dyn_cast<sim::SimSuspendChangeOp>(block.getTerminator());
+          auto step = wait ? getStorage(facts, wait.getWatched())
+                           : std::optional<uint64_t>{};
+          return step && steps.contains(*step);
+        });
+    function.walk([&](sim::SimSampledReadOp read) {
+      if (!isa<sim::RefType>(read.getSource().getType()) ||
+          holdsMutableContainers(read.getType()))
+        return;
+      if (std::optional<uint64_t> id = getStorage(facts, read.getSource())) {
+        if (isStepFirst) {
+          stepReads.push_back({read, *id});
+          stepSources.insert(*id);
         }
-      });
+        if (isa<sim::UnpackedArrayType, sim::UnpackedStructType>(
+                read.getType())) {
+          unwrittenReads.push_back({read, *id});
+          unwrittenSources.insert(*id);
+        }
+      }
+    });
   }
-  if (reads.empty())
+  if (stepReads.empty() && unwrittenReads.empty())
     return;
 
   // What only __talos_root calls runs before every process. A process that
   // only __talos_root creates runs up to its first wait at time 0.
-  SymbolTable symbols(design);
-  DenseMap<StringAttr, unsigned> uses;
-  if (auto all = SymbolTable::getSymbolUses(&design.getBody()))
-    for (const SymbolTable::SymbolUse &use : *all)
-      ++uses[use.getSymbolRef().getRootReference()];
   DenseMap<StringAttr, analysis::HandleFacts> calleeFacts;
-  DenseSet<StringAttr> rootCalls, rootSpawns;
-  root.walk([&](Operation *op) {
-    if (auto call = dyn_cast<sim::SimCallOp>(op))
-      rootCalls.insert(call.getCalleeAttr().getAttr());
-    else if (auto spawn = dyn_cast<sim::SimSpawnOp>(op))
-      rootSpawns.insert(spawn.getCalleeAttr().getAttr());
-  });
+  auto isRefLike = [](Type type) {
+    return isa<sim::RefType, sim::ArgumentRefType, sim::ReferencePathType>(
+        type);
+  };
   for (sim::SimFuncOp function : functions) {
+    if (stepSources.empty() && unwrittenSources.empty())
+      break;
     StringAttr name = function.getSymNameAttr();
     const bool once = uses.lookup(name) == 1;
     if (function.isExternal() || function == root ||
         (once && rootCalls.contains(name)))
       continue;
     DenseSet<Block *> later;
-    SmallVector<Block *> pending;
-    for (Block &block : function.getBody()) {
-      if (!once || !rootSpawns.contains(name))
-        pending.push_back(&block);
-      else if (sim::isSuspensionOp(block.getTerminator()))
-        llvm::append_range(pending, block.getSuccessors());
+    if (!stepSources.empty()) {
+      SmallVector<Block *> pending;
+      for (Block &block : function.getBody()) {
+        if (!once || !rootSpawns.contains(name))
+          pending.push_back(&block);
+        else if (sim::isSuspensionOp(block.getTerminator()))
+          llvm::append_range(pending, block.getSuccessors());
+      }
+      while (!pending.empty())
+        if (Block *block = pending.pop_back_val(); later.insert(block).second)
+          llvm::append_range(pending, block->getSuccessors());
     }
-    while (!pending.empty())
-      if (Block *block = pending.pop_back_val(); later.insert(block).second)
-        llvm::append_range(pending, block->getSuccessors());
 
     analysis::HandleFacts facts = handles.derive(function);
     // A reference argument stands for what the callers pass, which counts as
     // written there.
-    auto addWrite = [&](Value reference) {
+    auto addWriteTo = [&](DenseSet<uint64_t> &target, Value reference) {
+      if (target.empty())
+        return;
       auto fact = facts.find(reference);
-      if (fact == facts.end())
-        sources.clear();
-      else if (fact->second.descriptor)
-        sources.erase(*fact->second.descriptor);
-      else if (fact->second.resource != schedule::ComputeResourceKind::Local &&
-               !fact->second.formal)
-        sources.clear();
+      if (fact == facts.end()) {
+        target.clear();
+      } else if (fact->second.descriptor) {
+        target.erase(*fact->second.descriptor);
+      } else if (fact->second.resource !=
+                     schedule::ComputeResourceKind::Local &&
+                 !fact->second.formal) {
+        target.clear();
+      }
     };
-    auto addArguments = [&](StringAttr name, ValueRange operands,
-                            unsigned firstArgument) {
-      auto callee = symbols.lookup<sim::SimFuncOp>(name);
-      auto [formals, fresh] = calleeFacts.try_emplace(name);
+    auto addWrite = [&](Value reference, bool inLater, bool isNBA) {
+      addWriteTo(unwrittenSources, reference);
+      if (inLater && !isNBA)
+        addWriteTo(stepSources, reference);
+    };
+    auto addArguments = [&](StringAttr calleeName, ValueRange operands,
+                            unsigned firstArgument, bool inLater) {
+      auto callee = symbols.lookup<sim::SimFuncOp>(calleeName);
+      auto [formals, fresh] = calleeFacts.try_emplace(calleeName);
       if (fresh && callee && !callee.isExternal())
         formals->second = handles.derive(callee);
       for (auto [index, operand] : llvm::enumerate(operands)) {
-        if (!isa<sim::RefType>(operand.getType()))
+        if (!isRefLike(operand.getType()))
           continue;
         const unsigned argument = index + firstArgument;
         if (callee && !callee.isExternal() &&
@@ -374,50 +435,65 @@ void readStepSamplesInPlace(sim::SimDesignOp design) {
             getStorage(formals->second,
                        callee.getBody().front().getArgument(argument)))
           continue;
-        addWrite(operand);
+        addWrite(operand, inLater, /*isNBA=*/false);
       }
     };
     function.walk([&](Operation *op) {
-      if (!later.contains(
-              function.getBody().findAncestorBlockInRegion(*op->getBlock())))
+      if (stepSources.empty() && unwrittenSources.empty())
+        return;
+      const bool inLater =
+          !stepSources.empty() &&
+          later.contains(
+              function.getBody().findAncestorBlockInRegion(*op->getBlock()));
+      if (!inLater && unwrittenSources.empty())
+        return;
+      if (isa<sim::SimRefLoadOp, sim::SimSampledReadOp, sim::SimRefSubelementOp,
+              sim::SimRefExtractOp, sim::SimRefArrayElementOp,
+              sim::SimRefDynExtractOp, sim::SimSuspendChangeOp,
+              sim::SimSuspendEdgeOp, sim::SimSuspendEdgeIffOp,
+              sim::SimSuspendAnyOp, sim::SimSuspendObserveOp, cf::BranchOp,
+              cf::CondBranchOp>(op))
         return;
       // Updates of nonblocking assignments follow the whole Active region
-      // (4.4.2.4).
-      if (isa<sim::SimRefLoadOp, sim::SimSampledReadOp, sim::SimNBAEnqueueOp,
-              sim::SimRefSubelementOp, sim::SimRefExtractOp,
-              sim::SimRefArrayElementOp, sim::SimRefDynExtractOp,
-              sim::SimSuspendChangeOp, sim::SimSuspendEdgeOp,
-              sim::SimSuspendEdgeIffOp, sim::SimSuspendAnyOp,
-              sim::SimSuspendObserveOp, cf::BranchOp, cf::CondBranchOp>(op))
-        return;
+      // (4.4.2.4), so they invalidate arbitrary-region reads but not step-entry
+      // reads.
+      if (auto nba = dyn_cast<sim::SimNBAEnqueueOp>(op))
+        return addWrite(nba.getDestination(), inLater, /*isNBA=*/true);
       if (auto store = dyn_cast<sim::SimRefStoreOp>(op))
-        return addWrite(store.getReference());
+        return addWrite(store.getReference(), inLater, /*isNBA=*/false);
       if (auto spawn = dyn_cast<sim::SimSpawnOp>(op))
         return addArguments(spawn.getCalleeAttr().getAttr(),
-                            spawn.getOperands(), 0);
+                            spawn.getOperands(), 0, inLater);
       if (auto call = dyn_cast<sim::SimCallOp>(op))
         return addArguments(call.getCalleeAttr().getAttr(), call.getOperands(),
-                            0);
+                            0, inLater);
       if (auto bind = dyn_cast<sim::SimObserverBindOp>(op))
         return addArguments(bind.getEvaluatorAttr().getAttr(),
-                            bind.getCaptures(), 1);
+                            bind.getCaptures(), 1, inLater);
       for (Value operand : op->getOperands())
-        if (isa<sim::RefType>(operand.getType()))
-          addWrite(operand);
+        if (isRefLike(operand.getType()))
+          addWrite(operand, inLater, /*isNBA=*/false);
     });
   }
 
-  for (auto [read, id] : reads) {
-    if (!sources.contains(id))
-      continue;
-    auto function = read->getParentOfType<sim::SimFuncOp>();
-    OpBuilder builder(read);
-    Value value = sim::SimRefLoadOp::create(builder, read.getLoc(),
-                                            read.getType(), read.getSource());
-    read.replaceAllUsesWith(value);
-    read.erase();
-    function.removeEffectSummaryAttr();
-  }
+  DenseSet<Operation *> rewritten;
+  auto replaceReads =
+      [&](ArrayRef<std::pair<sim::SimSampledReadOp, uint64_t>> candidates,
+          const DenseSet<uint64_t> &allowed) {
+        for (auto [read, id] : candidates) {
+          if (!allowed.contains(id) || !rewritten.insert(read).second)
+            continue;
+          auto function = read->getParentOfType<sim::SimFuncOp>();
+          OpBuilder builder(read);
+          Value value = sim::SimRefLoadOp::create(
+              builder, read.getLoc(), read.getType(), read.getSource());
+          read.replaceAllUsesWith(value);
+          read.erase();
+          function.removeEffectSummaryAttr();
+        }
+      };
+  replaceReads(stepReads, stepSources);
+  replaceReads(unwrittenReads, unwrittenSources);
 }
 
 void TalosSimExtractPeriodicClocksPass::runOnOperation() {
@@ -1209,7 +1285,8 @@ void TalosSimExtractPeriodicClocksPass::extractClocks(sim::SimDesignOp design,
         doUpdateBlock->walk(
             [&](sim::SimSampledReadOp sr) { sampledReads.push_back(sr); });
         for (sim::SimSampledReadOp sr : sampledReads) {
-          if (!isa<sim::RefType>(sr.getSource().getType()))
+          if (!isa<sim::RefType>(sr.getSource().getType()) ||
+              holdsMutableContainers(sr.getResult().getType()))
             continue;
           auto srcID = resolveRootStorageID(sr.getSource(), sampler);
           if (!srcID || hasBlockingWrite.contains(*srcID))
@@ -1295,7 +1372,13 @@ void TalosSimExtractPeriodicClocksPass::extractClocks(sim::SimDesignOp design,
             alwaysEnabled ? OpBuilder(u) : OpBuilder::atBlockEnd(emitBlock);
         if (isa<FloatType>(curVal.getType()))
           curVal = arith::BitcastOp::create(nbaB, u.getLoc(), regType, curVal);
-        for (size_t k = regRefs.size(); k-- > 1;) {
+        // Emit all shift-stage reads before enqueueing NBAs so consecutive
+        // sampled reads share one snapshot-plane lookup without intervening
+        // NBA-queue calls.
+        SmallVector<Value, 16> shiftedValues;
+        shiftedValues.reserve(regRefs.size());
+        shiftedValues.push_back(curVal);
+        for (size_t k = 1; k < regRefs.size(); ++k) {
           // A client that writes the clock can make a second edge in a step.
           // Shifting the values from before the step counts it once (16.9.3).
           Value prev =
@@ -1306,13 +1389,12 @@ void TalosSimExtractPeriodicClocksPass::extractClocks(sim::SimDesignOp design,
                   : sim::SimRefLoadOp::create(nbaB, u.getLoc(), regType,
                                               regRefs[k - 1])
                         .getResult();
-          sim::SimNBAEnqueueOp::create(nbaB, u.getLoc(), prev, regRefs[k],
-                                       Value{}, schedule::NBASiteAttr{},
-                                       IntegerAttr{});
+          shiftedValues.push_back(prev);
         }
-        sim::SimNBAEnqueueOp::create(nbaB, u.getLoc(), curVal, regRefs[0],
-                                     Value{}, schedule::NBASiteAttr{},
-                                     IntegerAttr{});
+        for (size_t k = regRefs.size(); k-- > 0;)
+          sim::SimNBAEnqueueOp::create(nbaB, u.getLoc(), shiftedValues[k],
+                                       regRefs[k], Value{},
+                                       schedule::NBASiteAttr{}, IntegerAttr{});
         if (contBlock)
           cf::BranchOp::create(nbaB, u.getLoc(), contBlock);
         u.erase();
@@ -1377,7 +1459,8 @@ void TalosSimExtractPeriodicClocksPass::extractClocks(sim::SimDesignOp design,
                        analysis::ClockFact::Kind::Periodic)
         continue;
       fn.walk([&](sim::SimSampledReadOp read) {
-        if (!isa<sim::RefType>(read.getSource().getType()))
+        if (!isa<sim::RefType>(read.getSource().getType()) ||
+            holdsMutableContainers(read.getType()))
           return;
         auto id = resolveRootStorageID(read.getSource(), fn);
         if (id && !hasBlockingWrite.contains(*id))

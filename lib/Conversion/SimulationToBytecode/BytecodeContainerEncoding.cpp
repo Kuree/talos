@@ -365,9 +365,12 @@ Encoder::encodeContainerOperation(FunctionPlan &plan, Operation *operation) {
   if (auto op = dyn_cast<sim::SimRandomSetStateOp>(operation))
     return emitIntrinsic(plan, kIntrinsicRandomSetState,
                          {op.getState(), op.getIncrement()}, {});
-  if (auto op = dyn_cast<sim::SimSampledReadOp>(operation))
-    return emitIntrinsic(plan, kIntrinsicSampledRead, {op.getSource()},
-                         {op.getResult()});
+  if (auto op = dyn_cast<sim::SimSampledReadOp>(operation)) {
+    if (failed(emitIntrinsic(plan, kIntrinsicSampledRead, {op.getSource()},
+                             {op.getResult()})))
+      return failure();
+    return normalizeAggregateRegister(plan, op.getResult());
+  }
   if (auto op = dyn_cast<sim::SimSampledHistoryOp>(operation))
     return emitIntrinsicRegisters(plan, kIntrinsicSampledHistory,
                                   {emitU64Constant(plan, op.getId()),

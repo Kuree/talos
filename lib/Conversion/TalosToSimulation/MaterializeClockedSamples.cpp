@@ -656,13 +656,17 @@ collectSampledSources(sim::SimFuncOp evaluator,
 
 /// Replaces an event control on any change of an expression that only reads
 /// sampled values (9.4.2) by a comparison at the beginning of a time step. A
-/// sampled value differs in the next step only if its source changes in this
-/// one (16.5.1), so the process sleeps until a source changes, and only then
-/// asks for the next step.
+/// sampled value differs in the next step only if its expression evaluates to a
+/// different value on the current state (16.5.1), so the process sleeps until a
+/// source changes, re-evaluates the expression on live values, and only asks
+/// for the next step when the result actually differs.
 static bool testAtStep(
     sim::SimObserverBindOp bind, Value step,
     const llvm::StringMap<sim::SimFuncOp> &functionsByName,
-    function_ref<Value(sim::SimFuncOp, const SampledWakeSource &)> bindSource) {
+    function_ref<Value(sim::SimFuncOp, const SampledWakeSource &)> bindSource,
+    function_ref<Value(OpBuilder &, Location, sim::SimFuncOp,
+                       sim::SimObserverBindOp)>
+        evaluatePresent) {
   if (!bind->hasOneUse())
     return false;
   auto wait = dyn_cast<sim::SimSuspendObserveOp>(*bind->user_begin());
@@ -691,22 +695,11 @@ static bool testAtStep(
   cf::BranchOp::create(b, loc, sleep, old);
   b.setInsertionPointToEnd(sleep);
   SmallVector<Value> watched;
-  Value changed;
-  for (const SampledWakeSource &source : *sources) {
-    Value handle = bindSource(owner, source);
-    Value now = source.kind == sim::CaptureKind::Net
-                    ? sim::SimNetReadOp::create(b, loc, source.leafType, handle)
-                          .getResult()
-                    : sim::SimRefLoadOp::create(b, loc, source.leafType, handle)
-                          .getResult();
-    Value sampled = sim::SimSampledReadOp::create(b, loc, source.leafType,
-                                                  owner.getArgument(0), handle);
-    Value differs = sim::createValuesDiffer(b, loc, now, sampled);
-    changed = changed
-                  ? arith::OrIOp::create(b, loc, changed, differs).getResult()
-                  : differs;
-    watched.push_back(handle);
-  }
+  for (const SampledWakeSource &source : *sources)
+    watched.push_back(bindSource(owner, source));
+  Value present = evaluatePresent(b, loc, owner, bind);
+  Value changed =
+      sim::createValuesDiffer(b, loc, present, sleep->getArgument(0));
   cf::CondBranchOp::create(b, loc, changed, untilStep, sleep->getArguments(),
                            untilChange, sleep->getArguments());
 
@@ -715,14 +708,14 @@ static bool testAtStep(
     sim::SimSuspendChangeOp::create(b, loc, watched.front(),
                                     untilChange->getArguments(),
                                     schedule::ContinuationSiteAttr{},
-                                    wait.getResumeRegionAttr(), untilStep);
+                                    wait.getResumeRegionAttr(), sleep);
   } else {
     SmallVector<int32_t> edges(watched.size(),
                                static_cast<int32_t>(sim::EdgeKind::Change));
     llvm::append_range(watched, untilChange->getArguments());
     sim::SimSuspendAnyOp::create(b, loc, watched, b.getDenseI32ArrayAttr(edges),
                                  schedule::ContinuationSiteAttr{},
-                                 wait.getResumeRegionAttr(), untilStep);
+                                 wait.getResumeRegionAttr(), sleep);
   }
 
   b.setInsertionPointToEnd(untilStep);
@@ -1889,10 +1882,118 @@ materializeSampledWakeups(sim::SimDesignOp design, sim::SimFuncOp root,
     }
     return replayProjection(b, owner.getLoc(), handle, source.projections);
   };
+  llvm::DenseMap<Operation *, FlatSymbolRefAttr> presentEvaluators;
+  std::function<FlatSymbolRefAttr(sim::SimFuncOp)> getPresentFunction =
+      [&](sim::SimFuncOp fn) -> FlatSymbolRefAttr {
+    if (auto found = presentEvaluators.find(fn.getOperation());
+        found != presentEvaluators.end())
+      return found->second;
+    std::string name = (Twine(fn.getSymName()) + ".$present").str();
+    uint64_t unitID = simlowering::stableCodeUnitID(name);
+    while (codeUnitIDs.contains(unitID))
+      unitID = simlowering::stableCodeUnitID(
+          (Twine(name) + "." + Twine(unitID)).str());
+    while (functionsByName.contains(name))
+      name += "_";
+    sim::SimCodeUnitDeclOp::create(declarationBuilder, fn.getLoc(), unitID,
+                                   uint64_t{0}, fn.getEntryKind(),
+                                   declarationBuilder.getStringAttr(name),
+                                   declarationBuilder.getStringAttr(""),
+                                   declarationBuilder.getUnitAttr());
+    OpBuilder cloneBuilder(design.getContext());
+    cloneBuilder.setInsertionPointAfter(fn);
+    auto cloned = cast<sim::SimFuncOp>(cloneBuilder.clone(*fn.getOperation()));
+    cloned.setSymName(name);
+    cloned->setAttr("code_unit_id", cloneBuilder.getI64IntegerAttr(unitID));
+    cloned->setAttr("internal", cloneBuilder.getUnitAttr());
+    sim::set<sim::metadata::HierarchicalName>(
+        cloned, cloneBuilder.getStringAttr(name));
+    cloned.removeEffectSummaryAttr();
+    cloned.removeFragmentAbiAttr();
+    SymbolTable::setSymbolVisibility(cloned, SymbolTable::Visibility::Private);
+    sim::mark<sim::metadata::Lowered>(cloned);
+    codeUnitIDs.try_emplace(unitID, cloned.getOperation());
+    functionsByName[name] = cloned;
+    FlatSymbolRefAttr symRef = FlatSymbolRefAttr::get(context, name);
+    presentEvaluators.try_emplace(fn.getOperation(), symRef);
+
+    SmallVector<sim::SimSampledReadOp> sampledReads;
+    SmallVector<sim::SimCallOp> calls;
+    cloned.walk([&](Operation *op) {
+      if (auto read = dyn_cast<sim::SimSampledReadOp>(op))
+        sampledReads.push_back(read);
+      else if (auto call = dyn_cast<sim::SimCallOp>(op))
+        calls.push_back(call);
+    });
+    for (sim::SimSampledReadOp read : sampledReads) {
+      OpBuilder rb(read);
+      Value src = read.getSource();
+      Value live = isa<sim::NetType>(src.getType())
+                       ? sim::SimNetReadOp::create(rb, read.getLoc(),
+                                                   read.getType(), src)
+                             .getResult()
+                       : sim::SimRefLoadOp::create(rb, read.getLoc(),
+                                                   read.getType(), src)
+                             .getResult();
+      read.replaceAllUsesWith(live);
+      read.erase();
+    }
+    for (sim::SimCallOp call : calls) {
+      sim::SimFuncOp callee = functionsByName.lookup(call.getCallee());
+      if (callee && observesOnlySamples(callee, functionsByName))
+        call.setCalleeAttr(getPresentFunction(callee));
+    }
+    return symRef;
+  };
+  auto evaluatePresent = [&](OpBuilder &b, Location loc, sim::SimFuncOp owner,
+                             sim::SimObserverBindOp bind) -> Value {
+    sim::SimFuncOp evaluator = functionsByName.lookup(bind.getEvaluator());
+    bool canInline =
+        evaluator.getBody().hasOneBlock() &&
+        evaluator.getNumArguments() == 1 + bind.getCaptures().size() &&
+        llvm::none_of(evaluator.getBody().front(),
+                      [](Operation &op) { return isa<sim::SimCallOp>(op); });
+    if (canInline) {
+      IRMapping mapping;
+      mapping.map(evaluator.getArgument(0), owner.getArgument(0));
+      for (auto [arg, capture] :
+           llvm::zip(evaluator.getArguments().drop_front(), bind.getCaptures()))
+        mapping.map(arg, capture);
+      Value result;
+      for (Operation &op : evaluator.getBody().front()) {
+        if (auto read = dyn_cast<sim::SimSampledReadOp>(op)) {
+          Value src = mapping.lookupOrDefault(read.getSource());
+          Value live = isa<sim::NetType>(src.getType())
+                           ? sim::SimNetReadOp::create(b, loc, read.getType(),
+                                                       src)
+                                 .getResult()
+                           : sim::SimRefLoadOp::create(b, loc, read.getType(),
+                                                       src)
+                                 .getResult();
+          mapping.map(read.getResult(), live);
+          continue;
+        }
+        if (auto ret = dyn_cast<sim::SimReturnOp>(op)) {
+          result = mapping.lookupOrDefault(ret.getOperands().front());
+          break;
+        }
+        b.clone(op, mapping);
+      }
+      if (result)
+        return result;
+    }
+    FlatSymbolRefAttr presentSym = getPresentFunction(evaluator);
+    SmallVector<Value> args{owner.getArgument(0)};
+    llvm::append_range(args, bind.getCaptures());
+    return sim::SimCallOp::create(b, loc, bind.getType().getResultType(),
+                                  presentSym, args, ArrayAttr{}, ArrayAttr{})
+        .getResult(0);
+  };
   for (sim::SimObserverBindOp bind : stepObservers) {
     auto owner = bind->getParentOfType<sim::SimFuncOp>();
     Value step = getPubRef(owner, stepID, i1Type);
-    if (testAtStep(bind, step, functionsByName, bindSampledSource))
+    if (testAtStep(bind, step, functionsByName, bindSampledSource,
+                   evaluatePresent))
       continue;
     needsEveryStep = true;
     SmallVector<Value> values(bind.getCaptures());

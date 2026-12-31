@@ -738,6 +738,12 @@ using ReportsManagedReads =
     TalosSimulationDialect::ReportsManagedReadsAttrHelper;
 using ReportsCalleeReads = TalosSimulationDialect::ReportsCalleeReadsAttrHelper;
 using RepeatableCall = TalosSimulationDialect::RepeatableCallAttrHelper;
+using SampledExternalReads =
+    TalosSimulationDialect::SampledExternalReadsAttrHelper;
+using SampledCallTarget = TalosSimulationDialect::SampledCallTargetAttrHelper;
+using SampledCallReads = TalosSimulationDialect::SampledCallReadsAttrHelper;
+using AlwaysTrueGate = TalosSimulationDialect::AlwaysTrueGateAttrHelper;
+using UnwrittenTrueGate = TalosSimulationDialect::UnwrittenTrueGateAttrHelper;
 using SampledObserver = TalosSimulationDialect::SampledObserverAttrHelper;
 using StaticClassProperty =
     TalosSimulationDialect::StaticClassPropertyAttrHelper;

@@ -26,6 +26,7 @@ add_mlir_library(TalosAnalysisTestPasses
   SimulationVPIAnalysisTestPass.cpp
   StaticSpecializationAnalysisTestPass.cpp
   SourceAssignmentAnalysisTestPass.cpp
+  SourcePurityAnalysisTestPass.cpp
   StateDomainTestPass.cpp
   StorageWriteAnalysisTestPass.cpp
   TaskActivationAnalysisTestPass.cpp

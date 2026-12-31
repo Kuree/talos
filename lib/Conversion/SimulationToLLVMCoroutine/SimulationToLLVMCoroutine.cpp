@@ -7,6 +7,7 @@
 #include "SimulationEvalNBAQueue.h"
 #include "SimulationEvalReadySet.h"
 #include "talos/Analysis/DPIEffectAnalysis.h"
+#include "talos/Analysis/HandleDataflowAnalysis.h"
 #include "talos/Dialect/DPI/DPIDialect.h"
 #include "talos/Dialect/Native/FallbackReport.h"
 #include "talos/Dialect/Native/NativeDialect.h"
@@ -2058,6 +2059,40 @@ LogicalResult NativePipelineAnalysis::initialize() {
     staticSuperstep =
         ::talos::schedule::get<schedule::metadata::staticSuperstep>(design);
   });
+  sampledManagedDemand.hasSampledReadOps = false;
+  sampledManagedDemand.byStorageOffset.clear();
+  sampledManagedDemand.unknownMask = 0;
+  if (runtime::has<runtime::SampledRanges>(module) && metadataDesign) {
+    std::optional<analysis::HandleDataflowAnalysis> provenanceAnalysis;
+    sim::forEachDesignOp(metadataDesign, [&](sim::SimFuncOp function) {
+      std::optional<analysis::HandleFacts> provenance;
+      function.walk([&](sim::SimSampledReadOp read) {
+        sampledManagedDemand.hasSampledReadOps = true;
+        SmallVector<sim::ManagedHandleSlot, 2> slots;
+        if (!sim::getManagedHandleSlots(read.getType(), slots) || slots.empty())
+          return;
+        uint32_t mask = 0;
+        for (const sim::ManagedHandleSlot &slot : slots)
+          mask |= slot.kindMask;
+        if (!provenance) {
+          if (!provenanceAnalysis)
+            provenanceAnalysis.emplace(metadataDesign);
+          provenance.emplace(provenanceAnalysis->derive(function));
+        }
+        auto found = provenance->find(read.getSource());
+        if (found != provenance->end() && found->second.descriptor &&
+            found->second.resource == schedule::ComputeResourceKind::Storage) {
+          auto offset =
+              stateLayout->storageOffsets.find(*found->second.descriptor);
+          if (offset != stateLayout->storageOffsets.end()) {
+            sampledManagedDemand.byStorageOffset[offset->second] |= mask;
+            return;
+          }
+        }
+        sampledManagedDemand.unknownMask |= mask;
+      });
+    });
+  }
   bytecodeOnly =
       runtime::bitEnumContainsAll(runtime::getExecutionFlags(module),
                                   runtime::ExecutionFlags::RequireBytecode);
@@ -2126,7 +2161,8 @@ LogicalResult NativePipelineAnalysis::initialize() {
     if (!rootSpawn)
       return module.emitError("bytecode-only root spawn helper is missing");
     rootSpawn->moveBefore(metadataDesign);
-    if (failed(makeSchedulerMain(module, *stateLayout, false, false, false)))
+    if (failed(makeSchedulerMain(module, *stateLayout, false, false, false,
+                                 sampledManagedDemand)))
       return failure();
 
     // The executable bodies are frozen in the design image. Keep only the
@@ -2733,7 +2769,7 @@ LogicalResult NativePipelineAnalysis::materialize() {
     return failure();
   markTiming("native schedule plan materialization");
   if (failed(makeSchedulerMain(module, *stateLayout, useAOT, evalScheduler,
-                               hasLanguageObserver)))
+                               hasLanguageObserver, sampledManagedDemand)))
     return failure();
   markTiming("process helpers and scheduler main");
 
@@ -4970,13 +5006,13 @@ LogicalResult materializeEvalFunctionRoutes(ModuleOp module) {
 }
 
 /// Give the barrier of the promoted clock loop its own code of the ordered
-/// queue drain. Every cycle of the steady state enters it, where a call costs
-/// as much as the commit of several records. The other barriers share the
-/// drain.
+/// queue drain when the drain is compact. Every cycle of the steady state
+/// enters it, where a call costs as much as the commit of several records; a
+/// large switch table is kept shared to avoid duplicating codegen work.
 static void inlineOrderedNBADrain(ModuleOp module, LLVM::LLVMFuncOp barrier) {
   auto drain =
       module.lookupSymbol<LLVM::LLVMFuncOp>(detail::orderedNBADrainName);
-  if (!drain)
+  if (!drain || drain.getBody().getBlocks().size() > 32)
     return;
   SmallVector<LLVM::CallOp> calls;
   barrier.walk([&](LLVM::CallOp call) {

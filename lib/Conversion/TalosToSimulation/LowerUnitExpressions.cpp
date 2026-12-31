@@ -260,11 +260,12 @@ FailureOr<Value> UnitLowering::emitPreponedSampleRead(OpBuilder &builder,
     return emitError(location)
                << "can't sample a net of this type",
            failure();
-  // The snapshot has no dynamic containers and no class objects.
+  // The snapshot holds fixed-size values, handles, and dynamic containers
+  // snapshotted at Preponed (IEEE 1800-2023 16.5.1). Other unsampleable
+  // aggregate members (such as events or chandles) are rejected here.
   if (isa<sim::UnpackedArrayType, sim::UnpackedStructType,
           sim::UnpackedUnionType>(type))
-    return emitError(location) << "can't sample a value with members of "
-                                  "dynamic size or class type",
+    return emitError(location) << "can't sample a value of this type",
            failure();
   return sim::SimRefLoadOp::create(builder, location, type, source).getResult();
 }
@@ -859,9 +860,13 @@ UnitLowering::lowerReferencedValue(Operation *op, StringRef path, bool lvalue) {
           !isa<FloatType, sim::StringType>(ref.getElementType())) {
         if (!isClockedSampleAggregate(ref.getElementType()))
           recordSensitivity(value);
+        bool directHandle = isa<sim::ClassHandleType, sim::MailboxType,
+                                sim::SemaphoreType>(ref.getElementType());
+        if (directHandle && !clockedHistoryRead)
+          return loadStorage(value, location);
         return (isClockedSampleAggregate(ref.getElementType()) ||
-                isa<sim::QueueType, sim::DynamicArrayType, sim::AssocArrayType>(
-                    ref.getElementType())) &&
+                isa<sim::QueueType, sim::DynamicArrayType, sim::AssocArrayType,
+                    sim::UnpackedUnionType>(ref.getElementType())) &&
                        !clockedHistoryRead && !isSelectedFrom(op)
                    ? loadStorage(value, location)
                    : FailureOr<Value>(value);

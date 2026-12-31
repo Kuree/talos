@@ -91,13 +91,15 @@ collectSampledAccesses(sim::SimDesignOp design) {
   SmallVector<SampledAccess> accesses;
   bool invalidSampledRange = false;
   std::optional<analysis::HandleDataflowAnalysis> provenanceAnalysis;
-  std::optional<llvm::DenseSet<uint64_t>> staticStringStorages;
-  auto holdsStrings = [](Type type) {
+  std::optional<llvm::DenseSet<uint64_t>> staticManagedStorages;
+  auto managedKindMask = [](Type type) -> uint32_t {
     SmallVector<sim::ManagedHandleSlot> slots;
-    return sim::getManagedHandleSlots(type, slots) &&
-           llvm::any_of(slots, [](auto slot) {
-             return slot.kindMask & TALOS_RT_MANAGED_ROOT_KIND_STRING;
-           });
+    if (!sim::getManagedHandleSlots(type, slots))
+      return 0;
+    uint32_t mask = 0;
+    for (const auto &slot : slots)
+      mask |= slot.kindMask;
+    return mask;
   };
   sim::forEachDesignOp(design, [&](sim::SimFuncOp function) {
     std::optional<analysis::HandleFacts> provenance;
@@ -113,20 +115,24 @@ collectSampledAccesses(sim::SimDesignOp design) {
       auto found = provenance->find(sampled.getSource());
       Type resultType = sampled.getResult().getType();
       std::optional<unsigned> width = sim::getSampledValueWidth(resultType);
-      if (holdsStrings(resultType)) {
-        if (!staticStringStorages) {
-          staticStringStorages.emplace();
-          // The scheduler registers every string slot inside a sampled
-          // range as a GC root, including those of arrays and structures.
+      if (uint32_t mask = managedKindMask(resultType)) {
+        if (!staticManagedStorages) {
+          staticManagedStorages.emplace();
+          // The scheduler registers every sampled managed slot as a GC root
+          // (and snapshots container values on change), including those of
+          // arrays and structures.
           for (auto decl : design.getOps<sim::SimStorageDeclOp>())
             if (decl.getLifetime() != sim::Lifetime::Automatic &&
-                holdsStrings(decl.getType()))
-              staticStringStorages->insert(decl.getId());
+                managedKindMask(decl.getType()) != 0)
+              staticManagedStorages->insert(decl.getId());
         }
         if (found == provenance->end() || !found->second.descriptor ||
             found->second.resource != schedule::ComputeResourceKind::Storage ||
-            !staticStringStorages->contains(*found->second.descriptor)) {
-          sampled.emitOpError("sampled strings require static storage");
+            !staticManagedStorages->contains(*found->second.descriptor)) {
+          sampled.emitOpError(mask == TALOS_RT_MANAGED_ROOT_KIND_STRING
+                                  ? "sampled strings require static storage"
+                                  : "sampled managed values require static "
+                                    "storage");
           invalidSampledRange = true;
           return;
         }

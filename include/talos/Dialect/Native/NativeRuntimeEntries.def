@@ -1200,6 +1200,9 @@ TALOS_NATIVE_RUNTIME(SampledPlane, talos_rt_v1_sampled_plane,
 TALOS_NATIVE_RUNTIME(SampledStringRootsRegister,
                      talos_rt_v1_sampled_string_roots_register,
                      SIG(I32, Ptr, Ptr, I64), Cold)
+TALOS_NATIVE_RUNTIME(SampledManagedRootsRegister,
+                     talos_rt_v1_sampled_managed_roots_register,
+                     SIG(I32, Ptr, Ptr, I64), Cold)
 TALOS_NATIVE_RUNTIME(SampledRead, talos_rt_v1_sampled_read,
                      SIG(I32, Ptr, I64, I64, Ptr, Ptr),
                      EvalInline | PendingTransparent | ReadinessTransparent |

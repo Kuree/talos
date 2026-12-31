@@ -686,10 +686,15 @@ LogicalResult lowerFinalReturn(sim::SimReturnOp operation,
 // including a handoff from bytecode (IEEE 1800-2023 4.5, 16.5.1).
 void shareObservedSampledPlanes(
     sim::SimFuncOp function, const SimulationProcessFrameAnalysis &analysis) {
-  if (function.getHomeRegion() != sim::EventRegion::Observed ||
+  if ((function.getHomeRegion() != sim::EventRegion::Observed &&
+       function.getHomeRegion() != sim::EventRegion::Active) ||
       analysis.getSuspensions().size() != 1 ||
       analysis.getEntryCaptureLayout().empty() ||
       analysis.getEntryCaptureLayout().front().hasValueStorage())
+    return;
+  if (function
+          .walk([](sim::SimTaskCallOp) { return WalkResult::interrupt(); })
+          .wasInterrupted())
     return;
   Block &entry = function.getBody().front();
   if (entry.getNumArguments() == 0)

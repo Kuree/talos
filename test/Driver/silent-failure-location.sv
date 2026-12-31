@@ -1,11 +1,12 @@
 // RUN: not talos %s -o %t 2>&1 | FileCheck %s
 
-// A comparison of a class handle in a concurrent assertion is not supported yet,
-// and nothing says so. The message then gives the place of the statement.
+// A comparison of a virtual interface handle in a concurrent assertion is not
+// supported yet, and nothing says so. The message then gives the place of the
+// statement.
+interface ifc;
+endinterface
 module top;
-  class node;
-  endclass
-  node object;
+  virtual ifc object;
   bit clk;
 
   assert property (@(posedge clk) object == null);

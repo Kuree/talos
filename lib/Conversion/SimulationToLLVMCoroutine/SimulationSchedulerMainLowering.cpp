@@ -328,10 +328,10 @@ static void noteReals(ModuleOp module, OpBuilder &builder, Value runtimeContext,
   });
 }
 
-LogicalResult makeSchedulerMain(ModuleOp module,
-                                const NativeStateLayout &stateLayout,
-                                bool useAOT, bool directEval,
-                                bool hasObserver) {
+LogicalResult
+makeSchedulerMain(ModuleOp module, const NativeStateLayout &stateLayout,
+                  bool useAOT, bool directEval, bool hasObserver,
+                  const SampledManagedRootDemand &sampledManagedDemand) {
   if (module.lookupSymbol("main"))
     return success();
   sim::SimFuncOp root;
@@ -940,11 +940,24 @@ LogicalResult makeSchedulerMain(ModuleOp module,
     auto sampled = getSampledRangeLayout(module, stateLayout.bitCount);
     if (mlir::failed(sampled))
       return failure();
-    SmallVector<uint64_t> offsets;
-    constexpr uint64_t width = sizeof(talos_rt_string_v1) * 8;
+    struct SampledRootEntry {
+      uint64_t bitOffset;
+      uint32_t kindMask;
+      uint32_t flags;
+    };
+    SmallVector<SampledRootEntry> roots;
+    constexpr uint64_t width = sizeof(talos_rt_managed_word_v1) * 8;
     for (const NativeStateLayout::Bound &bound : stateLayout.bounds) {
+      uint32_t neededMask =
+          sampledManagedDemand.hasSampledReadOps
+              ? (sampledManagedDemand.unknownMask |
+                 sampledManagedDemand.byStorageOffset.lookup(bound.offset))
+              : TALOS_RT_MANAGED_ROOT_KIND_STRING;
+      if (neededMask == 0)
+        continue;
       for (const sim::ManagedHandleSlot &root : bound.managedRootSlots) {
-        if (!(root.kindMask & TALOS_RT_MANAGED_ROOT_KIND_STRING))
+        uint32_t mask = root.kindMask & neededMask;
+        if (mask == 0)
           continue;
         uint64_t bit = bound.offset + root.bitOffset;
         auto next = llvm::upper_bound(*sampled, bit,
@@ -955,27 +968,49 @@ LogicalResult makeSchedulerMain(ModuleOp module,
           continue;
         const auto &range = *std::prev(next);
         uint64_t relative = bit - range.sourceBitOffset;
-        if (relative <= range.bitWidth && width <= range.bitWidth - relative)
-          offsets.push_back(bit);
+        if (relative <= range.bitWidth && width <= range.bitWidth - relative) {
+          uint32_t flags =
+              ((mask & TALOS_RT_MANAGED_ROOT_KIND_CONTAINER) != 0 &&
+               root.builtinKind == sim::ManagedBuiltinKind::None)
+                  ? TALOS_RT_SAMPLED_MANAGED_ROOT_CONTAINER_VALUE
+                  : 0;
+          roots.push_back({bit, mask, flags});
+        }
       }
     }
-    if (!offsets.empty()) {
-      llvm::sort(offsets);
-      offsets.erase(std::unique(offsets.begin(), offsets.end()), offsets.end());
-      constexpr StringLiteral name = "__talos_sampled_string_offsets_v1";
+    if (!roots.empty()) {
+      llvm::sort(roots, [](const SampledRootEntry &lhs,
+                           const SampledRootEntry &rhs) {
+        return lhs.bitOffset < rhs.bitOffset;
+      });
+      SmallVector<SampledRootEntry> merged;
+      merged.reserve(roots.size());
+      for (const SampledRootEntry &entry : roots) {
+        if (!merged.empty() && merged.back().bitOffset == entry.bitOffset) {
+          merged.back().kindMask |= entry.kindMask;
+          merged.back().flags |= entry.flags;
+        } else {
+          merged.push_back(entry);
+        }
+      }
+      auto rootType = LLVM::LLVMStructType::getLiteral(context, {i64, i32, i32});
+      constexpr StringLiteral name = "__talos_sampled_managed_roots_v1";
       SmallVector<Attribute> rows;
-      for (uint64_t offset : offsets)
-        rows.push_back(builder.getI64IntegerAttr(offset));
+      rows.reserve(merged.size());
+      for (const SampledRootEntry &entry : merged)
+        rows.push_back(integerStructAttr(
+            rootType, {entry.bitOffset, entry.kindMask, entry.flags}));
       makeConstantGlobal(module, location,
-                         LLVM::LLVMArrayType::get(i64, rows.size()), name,
+                         LLVM::LLVMArrayType::get(rootType, rows.size()), name,
                          LLVM::Linkage::Internal, 8,
-                         builder.getArrayAttr(rows));
-      declareNativeRuntime(module, NativeRuntimeEntry::SampledStringRootsRegister);
+                         ArrayAttr::get(context, rows));
+      declareNativeRuntime(module,
+                           NativeRuntimeEntry::SampledManagedRootsRegister);
       Value table = LLVM::AddressOfOp::create(builder, location, pointer, name);
       Value status = LLVM::CallOp::create(
           builder, location, TypeRange{i32},
-          getNativeRuntimeCallee(context,
-                                 NativeRuntimeEntry::SampledStringRootsRegister),
+          getNativeRuntimeCallee(
+              context, NativeRuntimeEntry::SampledManagedRootsRegister),
           ValueRange{runtimeContext, table,
                      llvmConstant(builder, location, i64, rows.size())})
                          .getResult();

@@ -1704,10 +1704,7 @@ FailureOr<Value> UnitLowering::loadRandomObject(Value owner,
 FailureOr<Value> UnitLowering::loadStorage(Value reference, Location location) {
   if (auto type = dyn_cast<sim::RefType>(reference.getType())) {
     if (sampleAssertionValues && isSampledReference(reference) &&
-        (sim::getPackedWidth(type.getElementType()) ||
-         isa<FloatType, sim::StringType, sim::UnpackedArrayType,
-             sim::UnpackedStructType, sim::UnpackedUnionType>(
-             type.getElementType()))) {
+        sim::getSampledValueWidth(type.getElementType())) {
       // Clocked samplers record whole variables. canLowerClockedHistory
       // admits only operands that read one before any selection.
       if (clockedHistoryRead)
@@ -1718,11 +1715,6 @@ FailureOr<Value> UnitLowering::loadStorage(Value reference, Location location) {
                                     function.getBody().front().getArgument(0),
                                     reference, type.getElementType());
     }
-    // The snapshot has no class objects (16.5.1).
-    if (sampleAssertionValues && isSampledReference(reference) &&
-        isa<sim::ClassHandleType>(type.getElementType()))
-      return emitError(location) << "can't sample a value of class type",
-             failure();
     return sim::SimRefLoadOp::create(builder, location, type.getElementType(),
                                      reference)
         .getResult();

@@ -8,7 +8,9 @@
 #include "talos/Dialect/Talos/TalosOps.h"
 #include "llvm/Support/MathExtras.h"
 
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/IRMapping.h"
 
 using namespace mlir;
 
@@ -499,6 +501,314 @@ public:
   }
 };
 
+static void materializeSampledCallStubs(sim::SimDesignOp design) {
+  SmallVector<sim::SimFuncOp> stubs;
+  for (auto fn : design.getOps<sim::SimFuncOp>())
+    if (sim::has<sim::metadata::SampledCallTarget>(fn))
+      stubs.push_back(fn);
+  if (stubs.empty())
+    return;
+
+  SymbolTable symTable(design);
+  llvm::DenseMap<std::pair<StringAttr, ArrayAttr>, FlatSymbolRefAttr>
+      materialized;
+  for (sim::SimFuncOp stub : stubs) {
+    auto target = sim::get<sim::metadata::SampledCallTarget>(stub);
+    auto reads = sim::get<sim::metadata::SampledCallReads>(stub);
+    if (target && reads)
+      materialized.try_emplace({target.getAttr(), reads},
+                               FlatSymbolRefAttr::get(stub.getSymNameAttr()));
+  }
+
+  auto usesBoundDescriptor = [&](sim::SimFuncOp fn,
+                                 const llvm::DenseMap<uint64_t, Value> &storages,
+                                 const llvm::DenseMap<uint64_t, Value> &nets) {
+    llvm::DenseSet<Operation *> visited;
+    SmallVector<sim::SimFuncOp> worklist{fn};
+    while (!worklist.empty()) {
+      sim::SimFuncOp cur = worklist.pop_back_val();
+      if (!visited.insert(cur).second || cur.getBody().empty())
+        continue;
+      for (BlockArgument arg : cur.getBody().front().getArguments()) {
+        DictionaryAttr attrs = cur.getArgAttrDict(arg.getArgNumber());
+        if (!attrs)
+          continue;
+        auto kind = dyn_cast_or_null<sim::CaptureKindAttr>(
+            attrs.get(sim::metadata::CaptureKind::getNameStr()));
+        auto id = attrs.getAs<IntegerAttr>(
+            sim::metadata::DescriptorId::getNameStr());
+        if (!kind || !id)
+          continue;
+        uint64_t descID = id.getValue().getZExtValue();
+        if (kind.getValue() == sim::CaptureKind::Storage &&
+            storages.contains(descID))
+          return true;
+        if (kind.getValue() == sim::CaptureKind::Net && nets.contains(descID))
+          return true;
+      }
+      bool found = false;
+      cur.walk([&](Operation *op) {
+        if (auto st = dyn_cast<sim::SimContextStorageOp>(op);
+            st && storages.contains(st.getId())) {
+          found = true;
+          return WalkResult::interrupt();
+        }
+        if (auto net = dyn_cast<sim::SimContextNetOp>(op);
+            net && nets.contains(net.getId())) {
+          found = true;
+          return WalkResult::interrupt();
+        }
+        if (auto call = dyn_cast<sim::SimCallOp>(op))
+          if (auto callee =
+                  symTable.lookup<sim::SimFuncOp>(call.getCalleeAttr().getAttr()))
+            worklist.push_back(callee);
+        return WalkResult::advance();
+      });
+      if (found)
+        return true;
+    }
+    return false;
+  };
+
+  auto rewriteBody = [&](auto &&self, sim::SimFuncOp stub,
+                         sim::SimFuncOp target, ArrayAttr reads) -> void {
+    IRMapping mapping;
+    target.getBody().cloneInto(&stub.getBody(), mapping);
+    Block &entry = stub.getBody().front();
+    Location loc = stub.getLoc();
+
+    llvm::DenseMap<uint64_t, Value> boundStorages;
+    llvm::DenseMap<uint64_t, Value> boundNets;
+    SmallVector<Value> extraArgs;
+    for (Attribute entryAttr : reads) {
+      auto dict = cast<DictionaryAttr>(entryAttr);
+      uint64_t id = dict.getAs<IntegerAttr>("id").getValue().getZExtValue();
+      bool isNet = dict.getAs<BoolAttr>("is_net").getValue();
+      Type elemType = cast<TypeAttr>(dict.get("type")).getValue();
+      BlockArgument arg = entry.addArgument(elemType, loc);
+      extraArgs.push_back(arg);
+      if (isNet)
+        boundNets[id] = arg;
+      else
+        boundStorages[id] = arg;
+    }
+
+    llvm::DenseMap<uint64_t, Value> localRefs;
+    auto getLocalRef = [&](uint64_t id, Type refType, Value initialVal) -> Value {
+      auto [it, inserted] = localRefs.try_emplace(id, Value{});
+      if (inserted) {
+        OpBuilder entryBuilder = OpBuilder::atBlockBegin(&entry);
+        it->second =
+            sim::SimRefAllocOp::create(entryBuilder, loc, refType, initialVal)
+                .getResult();
+      }
+      return it->second;
+    };
+
+    auto replaceStorageHandle = [&](uint64_t id, Value handle,
+                                    Value replacementVal, bool eraseHandle) {
+      bool loadsOnly = llvm::all_of(handle.getUsers(), [](Operation *user) {
+        return isa<sim::SimRefLoadOp>(user);
+      });
+      if (loadsOnly) {
+        for (Operation *user : llvm::make_early_inc_range(handle.getUsers())) {
+          user->getResult(0).replaceAllUsesWith(replacementVal);
+          user->erase();
+        }
+      } else {
+        Value localRef = getLocalRef(id, handle.getType(), replacementVal);
+        handle.replaceAllUsesWith(localRef);
+      }
+      if (eraseHandle && handle.use_empty())
+        if (Operation *def = handle.getDefiningOp())
+          def->erase();
+    };
+
+    auto replaceNetHandle = [&](Value handle, Value replacementVal,
+                                bool eraseHandle) {
+      for (Operation *user : llvm::make_early_inc_range(handle.getUsers())) {
+        if (auto read = dyn_cast<sim::SimNetReadOp>(user)) {
+          read.replaceAllUsesWith(replacementVal);
+          read.erase();
+        } else if (auto extract = dyn_cast<sim::SimNetExtractOp>(user)) {
+          uint64_t lowBit = extract.getLowBit();
+          for (Operation *subUser :
+               llvm::make_early_inc_range(extract.getResult().getUsers())) {
+            auto subRead = dyn_cast<sim::SimNetReadOp>(subUser);
+            if (!subRead)
+              continue;
+            OpBuilder b(subRead);
+            Value extracted;
+            if (isa<sim::LogicType>(replacementVal.getType())) {
+              extracted = sim::SimLogicExtractOp::create(
+                  b, subRead.getLoc(), subRead.getType(), replacementVal,
+                  lowBit);
+            } else if (auto intType =
+                           dyn_cast<IntegerType>(replacementVal.getType())) {
+              Value shifted = replacementVal;
+              if (lowBit != 0) {
+                Value shiftAmt = arith::ConstantOp::create(
+                    b, subRead.getLoc(), intType,
+                    b.getIntegerAttr(intType, lowBit));
+                shifted = arith::ShRUIOp::create(b, subRead.getLoc(),
+                                                 replacementVal, shiftAmt);
+              }
+              extracted = shifted.getType() == subRead.getType()
+                              ? shifted
+                              : Value(arith::TruncIOp::create(
+                                    b, subRead.getLoc(), subRead.getType(),
+                                    shifted));
+            }
+            if (extracted) {
+              subRead.replaceAllUsesWith(extracted);
+              subRead.erase();
+            }
+          }
+          if (extract.use_empty())
+            extract.erase();
+        }
+      }
+      if (eraseHandle && handle.use_empty())
+        if (Operation *def = handle.getDefiningOp())
+          def->erase();
+    };
+
+    // Replace captured original arguments that refer to bound descriptors.
+    unsigned originalArgCount = target.getNumArguments();
+    for (unsigned idx = 0; idx < originalArgCount; ++idx) {
+      DictionaryAttr attrs = target.getArgAttrDict(idx);
+      if (!attrs)
+        continue;
+      auto kind = dyn_cast_or_null<sim::CaptureKindAttr>(
+          attrs.get(sim::metadata::CaptureKind::getNameStr()));
+      auto id = attrs.getAs<IntegerAttr>(
+          sim::metadata::DescriptorId::getNameStr());
+      if (!kind || !id)
+        continue;
+      uint64_t descID = id.getValue().getZExtValue();
+      if (kind.getValue() == sim::CaptureKind::Storage) {
+        if (Value val = boundStorages.lookup(descID))
+          replaceStorageHandle(descID, entry.getArgument(idx), val,
+                               /*eraseHandle=*/false);
+      } else if (kind.getValue() == sim::CaptureKind::Net) {
+        if (Value val = boundNets.lookup(descID))
+          replaceNetHandle(entry.getArgument(idx), val, /*eraseHandle=*/false);
+      }
+    }
+
+    SmallVector<sim::SimContextStorageOp> ctxStorages;
+    SmallVector<sim::SimContextNetOp> ctxNets;
+    SmallVector<sim::SimCallOp> nestedCalls;
+    stub.walk([&](Operation *op) {
+      if (auto st = dyn_cast<sim::SimContextStorageOp>(op);
+          st && boundStorages.contains(st.getId()))
+        ctxStorages.push_back(st);
+      else if (auto net = dyn_cast<sim::SimContextNetOp>(op);
+               net && boundNets.contains(net.getId()))
+        ctxNets.push_back(net);
+      else if (auto call = dyn_cast<sim::SimCallOp>(op))
+        nestedCalls.push_back(call);
+    });
+    for (sim::SimContextStorageOp st : ctxStorages)
+      replaceStorageHandle(st.getId(), st.getResult(),
+                           boundStorages.lookup(st.getId()),
+                           /*eraseHandle=*/true);
+    for (sim::SimContextNetOp net : ctxNets)
+      replaceNetHandle(net.getResult(), boundNets.lookup(net.getId()),
+                       /*eraseHandle=*/true);
+
+    // Specialize any transitive direct callees that also read bound descriptors.
+    for (sim::SimCallOp call : nestedCalls) {
+      auto calleeFn =
+          symTable.lookup<sim::SimFuncOp>(call.getCalleeAttr().getAttr());
+      if (!calleeFn || calleeFn.getBody().empty() ||
+          !usesBoundDescriptor(calleeFn, boundStorages, boundNets))
+        continue;
+      auto key = std::make_pair(calleeFn.getSymNameAttr(), reads);
+      FlatSymbolRefAttr specializedSym = materialized.lookup(key);
+      if (!specializedSym) {
+        OpBuilder b(stub);
+        b.setInsertionPointAfter(stub);
+        SmallVector<Type> inputs(calleeFn.getArgumentTypes());
+        SmallVector<DictionaryAttr> argAttrs;
+        for (unsigned i = 0; i < calleeFn.getNumArguments(); ++i)
+          argAttrs.push_back(calleeFn.getArgAttrDict(i)
+                                 ? calleeFn.getArgAttrDict(i)
+                                 : b.getDictionaryAttr({}));
+        for (Value extra : extraArgs) {
+          inputs.push_back(extra.getType());
+          argAttrs.push_back(
+              simlowering::captureMetadata(b, sim::CaptureKind::Value));
+        }
+        std::string childName =
+            (stub.getSymName() + "." + calleeFn.getSymName()).str();
+        unsigned suffix = 0;
+        while (symTable.lookup(childName))
+          childName = (stub.getSymName() + "." + calleeFn.getSymName() + "." +
+                       Twine(++suffix))
+                          .str();
+        uint64_t childCodeUnitID = simlowering::stableCodeUnitID(
+            (Twine("$sampled_call_fn|") + childName).str());
+        sim::SimCodeUnitDeclOp::create(
+            b, calleeFn.getLoc(), childCodeUnitID, uint64_t{0},
+            sim::EntryKind::Function, b.getStringAttr(childName),
+            b.getStringAttr("sampled call"), b.getUnitAttr());
+        SmallVector<NamedAttribute> attrs{
+            b.getNamedAttr("internal", b.getUnitAttr()),
+            b.getNamedAttr("code_unit_id",
+                           b.getI64IntegerAttr(childCodeUnitID)),
+            b.getNamedAttr("home_region",
+                           sim::EventRegionAttr::get(b.getContext(),
+                                                     sim::EventRegion::Active)),
+            b.getNamedAttr("domain",
+                           sim::ExecutionDomainAttr::get(
+                               b.getContext(), sim::ExecutionDomain::Design)),
+            sim::named<sim::metadata::HierarchicalName>(
+                b.getStringAttr(childName)),
+        };
+        if (sim::has<sim::metadata::VoidFunction>(calleeFn))
+          attrs.push_back(
+              sim::named<sim::metadata::VoidFunction>(b.getUnitAttr()));
+        sim::SimFuncOp child = sim::SimFuncOp::create(
+            b, calleeFn.getLoc(), childName,
+            FunctionType::get(b.getContext(), inputs,
+                              calleeFn.getResultTypes()),
+            sim::EntryKind::Function, attrs, argAttrs);
+        SymbolTable::setSymbolVisibility(child,
+                                         SymbolTable::Visibility::Private);
+        child.getBody().getBlocks().clear();
+        sim::mark<sim::metadata::Lowered>(child);
+        symTable.insert(child);
+        specializedSym = FlatSymbolRefAttr::get(child.getSymNameAttr());
+        materialized[key] = specializedSym;
+        self(self, child, calleeFn, reads);
+      }
+      SmallVector<Value> newOperands(call.getOperands());
+      llvm::append_range(newOperands, extraArgs);
+      OpBuilder b(call);
+      auto updated = sim::SimCallOp::create(
+          b, call.getLoc(), call.getResultTypes(), specializedSym, newOperands,
+          call.getArgAttrsAttr(), call.getResAttrsAttr());
+      call.replaceAllUsesWith(updated.getResults());
+      call.erase();
+    }
+
+    sim::remove<sim::metadata::SampledCallTarget>(stub);
+    sim::remove<sim::metadata::SampledCallReads>(stub);
+  };
+
+  for (sim::SimFuncOp stub : stubs) {
+    auto targetSym = sim::get<sim::metadata::SampledCallTarget>(stub);
+    auto reads = sim::get<sim::metadata::SampledCallReads>(stub);
+    if (!targetSym || !reads)
+      continue;
+    auto targetFn = symTable.lookup<sim::SimFuncOp>(targetSym.getAttr());
+    if (!targetFn || targetFn.getBody().empty())
+      continue;
+    rewriteBody(rewriteBody, stub, targetFn, reads);
+  }
+}
+
 class TalosSimMergeUnitOutlinesPass
     : public impl::TalosSimMergeUnitOutlinesPassBase<
           TalosSimMergeUnitOutlinesPass> {
@@ -511,6 +821,7 @@ public:
       return signalPassFailure();
     }
     inputs->get().mergeOutlines(getOperation());
+    materializeSampledCallStubs(getOperation());
   }
 };
 

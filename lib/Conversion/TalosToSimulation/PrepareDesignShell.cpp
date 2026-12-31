@@ -16,6 +16,7 @@
 #include "PrepareRandomTemplates.h"
 #include "PrepareTopology.h"
 #include "PrepareValidation.h"
+#include "talos/Analysis/SourcePurityAnalysis.h"
 #include "talos/Dialect/SAIF/SAIFOps.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Simulation/SimulationVPI.h"
@@ -642,6 +643,55 @@ void DesignPreparation::buildDesignShell() {
   // Nonconstant declaration initializers must execute exactly once. Retain
   // their result only for variables reached by sampled-value expressions;
   // unrelated static state acquires no extra storage or initialization work.
+  analysis::SourcePurityAnalysis purity(
+      [&](SymbolRefAttr ref) -> Operation * {
+        return ref ? semanticSymbols.lookup(ref.getLeafReference().getValue())
+                   : nullptr;
+      });
+  auto ensureSampleDefaultSnapshot = [&](Operation *source) {
+    if (!source || sampleDefaultSnapshots.count(source))
+      return;
+    auto variable = dyn_cast<semantic::SVVariableSymbolOp>(source);
+    auto property = dyn_cast<semantic::SVClassPropertySymbolOp>(source);
+    if ((!variable ||
+         variable.getLifetime() != semantic::SVVariableLifetime::Static) &&
+        (!property ||
+         property.getLifetime() != semantic::SVVariableLifetime::Static))
+      return;
+    auto initializer = getChildren(source);
+    auto found = descriptors.find(getHierarchyName(source));
+    if (found == descriptors.end() ||
+        found->second.kind != DescriptorInfo::Kind::Storage)
+      return;
+    if (initializer.empty() ||
+        (sim::getPackedWidth(found->second.type) && initializer.size() == 1 &&
+         getConstantSpelling(initializer.front())))
+      return;
+    DescriptorInfo snapshot = found->second;
+    if (nextStorageId == UINT64_MAX) {
+      emitError(getSemanticLocation(source))
+          << "sample default storage exceeds descriptor space";
+      invalid = true;
+      return;
+    }
+    std::string path = (getHierarchyName(source) + ".$sample_default").str();
+    if (descriptors.count(path)) {
+      emitError(getSemanticLocation(source))
+          << "sample default storage conflicts with design object";
+      invalid = true;
+      return;
+    }
+    snapshot.id = nextStorageId++;
+    snapshot.vpiType = {};
+    descriptors[path] = snapshot;
+    sampleDefaultSnapshots[source] = snapshot.id;
+    sim::SimStorageDeclOp::create(
+        builder, getSemanticLocation(source), snapshot.id, snapshot.scopeId,
+        snapshot.type, sim::Lifetime::Design, builder.getStringAttr(path),
+        builder.getStringAttr("__talos_sample_default"),
+        schedule::ComputeObservabilityKindAttr{},
+        sim::VPITypeSemanticsAttr{});
+  };
   semanticRoot.walk([&](semantic::SVCallExpressionOp call) {
     if (call.getSdfRuntimeAttr())
       runtimeSDFCalls.push_back(call);
@@ -654,6 +704,15 @@ void DesignPreparation::buildDesignShell() {
     if (callChildren.empty())
       return;
     callChildren.front()->walk([&](Operation *operand) {
+      if (auto nestedCall = dyn_cast<semantic::SVCallExpressionOp>(operand);
+          nestedCall && !nestedCall.getIsSystemCall() &&
+          !nestedCall.getIsBuiltinMethod()) {
+        SmallVector<Operation *, 4> externalReads;
+        if (purity.getCallExternalReads(nestedCall, externalReads))
+          for (Operation *decl : externalReads)
+            ensureSampleDefaultSnapshot(decl);
+        return;
+      }
       SymbolRefAttr reference;
       if (auto named = dyn_cast<semantic::SVNamedValueExpressionOp>(operand))
         reference = named.getReferencedSymbol();
@@ -663,50 +722,8 @@ void DesignPreparation::buildDesignShell() {
       else
         return;
       auto symbol = semanticSymbols.find(reference.getLeafReference());
-      if (symbol == semanticSymbols.end() ||
-          sampleDefaultSnapshots.count(symbol->second))
-        return;
-      Operation *source = symbol->second;
-      auto variable = dyn_cast<semantic::SVVariableSymbolOp>(source);
-      auto property = dyn_cast<semantic::SVClassPropertySymbolOp>(source);
-      if ((!variable ||
-           variable.getLifetime() != semantic::SVVariableLifetime::Static) &&
-          (!property ||
-           property.getLifetime() != semantic::SVVariableLifetime::Static))
-        return;
-      auto initializer = getChildren(source);
-      auto found = descriptors.find(getHierarchyName(source));
-      if (found == descriptors.end() ||
-          found->second.kind != DescriptorInfo::Kind::Storage)
-        return;
-      if (initializer.empty() ||
-          (sim::getPackedWidth(found->second.type) && initializer.size() == 1 &&
-           getConstantSpelling(initializer.front())))
-        return;
-      DescriptorInfo snapshot = found->second;
-      if (nextStorageId == UINT64_MAX) {
-        emitError(getSemanticLocation(source))
-            << "sample default storage exceeds descriptor space";
-        invalid = true;
-        return;
-      }
-      std::string path = (getHierarchyName(source) + ".$sample_default").str();
-      if (descriptors.count(path)) {
-        emitError(getSemanticLocation(source))
-            << "sample default storage conflicts with design object";
-        invalid = true;
-        return;
-      }
-      snapshot.id = nextStorageId++;
-      snapshot.vpiType = {};
-      descriptors[path] = snapshot;
-      sampleDefaultSnapshots[source] = snapshot.id;
-      sim::SimStorageDeclOp::create(
-          builder, getSemanticLocation(source), snapshot.id, snapshot.scopeId,
-          snapshot.type, sim::Lifetime::Design, builder.getStringAttr(path),
-          builder.getStringAttr("__talos_sample_default"),
-          schedule::ComputeObservabilityKindAttr{},
-          sim::VPITypeSemanticsAttr{});
+      if (symbol != semanticSymbols.end())
+        ensureSampleDefaultSnapshot(symbol->second);
     });
   });
   if (invalid)
@@ -897,7 +914,6 @@ void DesignPreparation::buildDesignShell() {
             disable, builder.getI64IntegerAttr(epoch->second));
     });
   prepareReleases();
-  markRepeatableCalls();
   if (invalid)
     return abort();
   for (semantic::SVClassTypeOp classType : classSources)

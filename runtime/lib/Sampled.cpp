@@ -7,6 +7,7 @@
 
 #include <cstring>
 #include <limits>
+#include <optional>
 
 namespace {
 
@@ -47,6 +48,29 @@ void copyPackedRange(uint8_t *destination, const uint8_t *source,
   }
   if (bitWidth % 8 != 0)
     destination[bytes - 1] &= static_cast<uint8_t>((1u << (bitWidth % 8)) - 1);
+}
+
+void writePackedRange(uint8_t *destination, uint64_t destinationBytes,
+                      uint64_t destinationBit, const uint8_t *source,
+                      uint64_t bitWidth) {
+  size_t bytes = static_cast<size_t>((bitWidth + 7) / 8);
+  unsigned shift = static_cast<unsigned>(destinationBit % 8);
+  uint64_t destinationByte = destinationBit / 8;
+  if (shift == 0 && bitWidth % 8 == 0) {
+    std::memcpy(destination + destinationByte, source, bytes);
+    return;
+  }
+  for (uint64_t bit = 0; bit != bitWidth; ++bit) {
+    uint64_t dstBit = destinationBit + bit;
+    uint64_t dstByte = dstBit / 8;
+    if (dstByte >= destinationBytes)
+      break;
+    uint8_t dstMask = static_cast<uint8_t>(1u << (dstBit % 8));
+    if ((source[bit / 8] >> (bit % 8)) & 1u)
+      destination[dstByte] |= dstMask;
+    else
+      destination[dstByte] &= static_cast<uint8_t>(~dstMask);
+  }
 }
 
 bool resolveCanonicalRange(const talos_rt_context *context, uint64_t handle,
@@ -102,8 +126,9 @@ bool resolveSnapshotRange(const talos_rt_context *context,
 } // namespace
 
 static void prepareSampledCapturePlanUnlocked(
-    talos_rt_context *context, const uint64_t *offsets = nullptr,
-    size_t count = 0) {
+    talos_rt_context *context,
+    std::vector<talos_rt_context::SampledManagedRoot> managedRoots = {},
+    std::vector<talos_rt_context::SampledContainerSlot> containerSlots = {}) {
   const talos_rt_execution_extension_v1 &extension =
       *executionExtension(*context->execution);
   auto plan = std::make_unique<talos_rt_context::SampledCapturePlan>();
@@ -142,8 +167,8 @@ static void prepareSampledCapturePlanUnlocked(
   context->preponedPlanes = {context->preponedValue.data(),
                              context->preponedUnknown.data()};
 
-  if (count)
-    plan->stringRootOffsets.assign(offsets, offsets + count);
+  plan->managedRoots = std::move(managedRoots);
+  plan->containerSlots = std::move(containerSlots);
   context->sampledCapturePlan = std::move(plan);
 }
 
@@ -160,13 +185,54 @@ extern "C" talos_rt_status talos_rt_v1_sampled_string_roots_register(
     if (context->sampledCapturePlan)
       return TALOS_RT_INVALID_LIFECYCLE;
     constexpr uint64_t width = sizeof(talos_rt_string_v1) * 8;
+    std::vector<talos_rt_context::SampledManagedRoot> resolved;
+    resolved.reserve(static_cast<size_t>(count));
     for (size_t index = 0; index != count; ++index) {
       uint64_t snapshot = 0;
       if ((index && offsets[index - 1] >= offsets[index]) ||
           !resolveSnapshotRange(context, offsets[index], width, snapshot))
         return TALOS_RT_INVALID_DESIGN;
+      resolved.push_back({snapshot, TALOS_RT_MANAGED_ROOT_KIND_STRING});
     }
-    prepareSampledCapturePlanUnlocked(context, offsets, count);
+    prepareSampledCapturePlanUnlocked(context, std::move(resolved));
+    return TALOS_RT_OK;
+  }
+  TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
+  TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_ARGUMENT; }
+}
+
+extern "C" talos_rt_status talos_rt_v1_sampled_managed_roots_register(
+    talos_rt_context *context, const talos_rt_sampled_managed_root_v1 *roots,
+    uint64_t count) {
+  if (!context || !roots || count == 0 ||
+      count > std::numeric_limits<size_t>::max())
+    return TALOS_RT_INVALID_ARGUMENT;
+  TALOS_RT_TRY {
+    std::lock_guard<TalosContextMutex> lock(context->mutex);
+    if (!context->execution ||
+        !(context->execution->flags & TALOS_RT_EXECUTION_PREPONED_SNAPSHOT))
+      return TALOS_RT_INVALID_DESIGN;
+    if (context->sampledCapturePlan)
+      return TALOS_RT_INVALID_LIFECYCLE;
+    constexpr uint64_t width = sizeof(talos_rt_managed_word_v1) * 8;
+    std::vector<talos_rt_context::SampledManagedRoot> managedRoots;
+    std::vector<talos_rt_context::SampledContainerSlot> containerSlots;
+    managedRoots.reserve(static_cast<size_t>(count));
+    for (size_t index = 0; index != count; ++index) {
+      const auto &root = roots[index];
+      uint64_t snapshot = 0;
+      if ((index && roots[index - 1].bit_offset >= root.bit_offset) ||
+          root.kind_mask == 0 ||
+          (root.kind_mask & ~TALOS_RT_MANAGED_ROOT_KIND_ALL) != 0 ||
+          (root.flags & ~TALOS_RT_SAMPLED_MANAGED_ROOT_CONTAINER_VALUE) != 0 ||
+          !resolveSnapshotRange(context, root.bit_offset, width, snapshot))
+        return TALOS_RT_INVALID_DESIGN;
+      managedRoots.push_back({snapshot, root.kind_mask});
+      if (root.flags & TALOS_RT_SAMPLED_MANAGED_ROOT_CONTAINER_VALUE)
+        containerSlots.push_back({snapshot, 0, 0, nullptr});
+    }
+    prepareSampledCapturePlanUnlocked(context, std::move(managedRoots),
+                                      std::move(containerSlots));
     return TALOS_RT_OK;
   }
   TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
@@ -211,20 +277,30 @@ extern "C" talos_rt_status talos_rt_v1_sampled_defaults_register(
   TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_ARGUMENT; }
 }
 
-talos_rt_managed_word_v1 talos_rt_sampled_string_root(
-    const talos_rt_context *context, uint64_t canonicalBitOffset) noexcept {
+talos_rt_managed_word_v1 talos_rt_sampled_managed_root_at(
+    const talos_rt_context *context, uint64_t snapshotBitOffset) noexcept {
   if (context->preponedValue.empty())
     return 0;
+  constexpr uint64_t width = sizeof(talos_rt_managed_word_v1) * 8;
+  const auto &plane = context->preponedValue;
+  uint64_t planeBytes = plane.size() * sizeof(uint64_t);
+  if (snapshotBitOffset > planeBytes * 8 ||
+      width > planeBytes * 8 - snapshotBitOffset)
+    return 0;
+  talos_rt_managed_word_v1 saved = 0;
+  copyPackedRange(reinterpret_cast<uint8_t *>(&saved),
+                  reinterpret_cast<const uint8_t *>(plane.data()), planeBytes,
+                  snapshotBitOffset, width);
+  return saved;
+}
+
+talos_rt_managed_word_v1 talos_rt_sampled_string_root(
+    const talos_rt_context *context, uint64_t canonicalBitOffset) noexcept {
   constexpr uint64_t width = sizeof(talos_rt_string_v1) * 8;
   uint64_t snapshotStart = 0;
   if (!resolveSnapshotRange(context, canonicalBitOffset, width, snapshotStart))
     return 0;
-  talos_rt_managed_word_v1 saved = 0;
-  const auto &plane = context->preponedValue;
-  copyPackedRange(reinterpret_cast<uint8_t *>(&saved),
-                  reinterpret_cast<const uint8_t *>(plane.data()),
-                  plane.size() * sizeof(uint64_t), snapshotStart, width);
-  return saved;
+  return talos_rt_sampled_managed_root_at(context, snapshotStart);
 }
 
 talos_rt_status
@@ -283,6 +359,64 @@ talos_rt_capture_preponed_unlocked(talos_rt_context *context,
         if (sampledUnknown)
           copyPackedRange(sampledUnknown + range.snapshot_byte_offset, unknown,
                           stateBytes, range.source_bit_offset, range.bit_width);
+      }
+    }
+    if (!context->sampledCapturePlan->containerSlots.empty()) {
+      constexpr uint64_t wordBits = sizeof(talos_rt_managed_word_v1) * 8;
+      uint64_t planeBytes = context->preponedValue.size() * sizeof(uint64_t);
+      std::optional<ManagedExecutionScope> managedExecution;
+      for (auto &slot : context->sampledCapturePlan->containerSlots) {
+        talos_rt_managed_word_v1 rawWord = 0;
+        copyPackedRange(reinterpret_cast<uint8_t *>(&rawWord), sampledValue,
+                        planeBytes, slot.snapshotBitOffset, wordBits);
+        talos_rt_managed_word_v1 candidate = talos_rt_v1_gc_candidate_root(
+            context, rawWord, TALOS_RT_MANAGED_ROOT_KIND_CONTAINER);
+        if (candidate == 0) {
+          slot.liveIdentity = 0;
+          slot.liveEpoch = 0;
+          slot.snapshotObject = nullptr;
+          continue;
+        }
+        talos_rt_object_v1 *live =
+            talos_rt_object_from_managed_word(candidate);
+        uint64_t epoch = 0;
+        bool hasNested = false, isEmpty = false;
+        if (!talos_rt_container_snapshot_info(live, epoch, hasNested,
+                                              isEmpty)) {
+          slot.liveIdentity = 0;
+          slot.liveEpoch = 0;
+          slot.snapshotObject = nullptr;
+          continue;
+        }
+        uint64_t identity = talos_rt_managed_object_identity(live);
+        if (identity != 0 && slot.snapshotObject &&
+            slot.liveIdentity == identity && slot.liveEpoch == epoch &&
+            (!hasNested || isEmpty)) {
+          talos_rt_managed_word_v1 cached =
+              talos_rt_managed_word_from_object(slot.snapshotObject);
+          writePackedRange(sampledValue, planeBytes, slot.snapshotBitOffset,
+                           reinterpret_cast<const uint8_t *>(&cached),
+                           wordBits);
+          continue;
+        }
+        if (!managedExecution) {
+          managedExecution.emplace(context);
+          if (managedExecution->getStatus() != TALOS_RT_OK)
+            return managedExecution->getStatus();
+        }
+        talos_rt_object_v1 *cloned = nullptr;
+        talos_rt_status status = talos_rt_v1_container_clone(
+            managedExecution->getLane(), live, &cloned);
+        if (status != TALOS_RT_OK)
+          return status;
+        slot.liveIdentity = identity;
+        slot.liveEpoch = epoch;
+        slot.snapshotObject = cloned;
+        talos_rt_managed_word_v1 snapshotWord =
+            talos_rt_managed_word_from_object(cloned);
+        writePackedRange(sampledValue, planeBytes, slot.snapshotBitOffset,
+                         reinterpret_cast<const uint8_t *>(&snapshotWord),
+                         wordBits);
       }
     }
     if (context->schedulerTime == 0 &&

@@ -29204,6 +29204,158 @@ TEST(SampledValues, SkipsSnapshotAllocationWithoutConsumers) {
   talos_rt_v1_context_destroy(context);
 }
 
+TEST(SampledValues, SnapshotsContainersOnChangeAndRootsHandles) {
+  talos_rt_sampled_range_v1 range{0, 0, 128};
+  struct DescriptorWithExtension {
+    talos_rt_execution_descriptor_v1 execution{};
+    talos_rt_execution_extension_v1 extension{};
+  } storage{};
+  storage.extension = {TALOS_RT_EXECUTION_EXTENSION_VERSION,
+                       sizeof(talos_rt_execution_extension_v1),
+                       &range,
+                       1,
+                       nullptr,
+                       0,
+                       nullptr,
+                       0,
+                       nullptr,
+                       0};
+  auto &execution = storage.execution;
+  execution.version = TALOS_RT_VERSION;
+  execution.flags = TALOS_RT_EXECUTION_PREPONED_SNAPSHOT;
+  execution.reserved = offsetof(DescriptorWithExtension, extension);
+  execution.state_bit_count = 128;
+
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+
+  const talos_rt_sampled_managed_root_v1 roots[] = {
+      {0, TALOS_RT_MANAGED_ROOT_KIND_CONTAINER,
+       TALOS_RT_SAMPLED_MANAGED_ROOT_CONTAINER_VALUE},
+      {64, TALOS_RT_MANAGED_ROOT_KIND_CLASS, 0},
+  };
+  ASSERT_EQ(talos_rt_v1_sampled_managed_roots_register(context, roots, 2),
+            TALOS_RT_OK);
+
+  talos_rt_trace_layout_v1 emptyTrace{};
+  emptyTrace.version = TALOS_RT_VERSION;
+  emptyTrace.size = 16;
+  emptyTrace.alignment = 8;
+  talos_rt_class_descriptor_v1 classDesc{};
+  classDesc.version = TALOS_RT_VERSION;
+  classDesc.class_id = 1;
+  classDesc.instance_size = 16;
+  classDesc.instance_alignment = 8;
+  classDesc.layout = &emptyTrace;
+  ASSERT_EQ(talos_rt_v1_class_register(context, &classDesc), TALOS_RT_OK);
+
+  talos_rt_element_type_v1 elemDesc{};
+  elemDesc.version = TALOS_RT_VERSION;
+  elemDesc.type_id = 1;
+  elemDesc.kind = TALOS_RT_ELEMENT_BITS;
+  elemDesc.value_size = sizeof(int32_t);
+  elemDesc.alignment = alignof(int32_t);
+  elemDesc.bit_width = 32;
+  ASSERT_EQ(talos_rt_v1_element_type_register(context, &elemDesc), TALOS_RT_OK);
+
+  talos_rt_object_v1 *liveQueue = nullptr;
+  talos_rt_object_v1 *liveObj = nullptr;
+  {
+    talos_rt_gc_lane_v1 *lane = nullptr;
+    ASSERT_EQ(talos_rt_v1_gc_lane_create(context, &lane), TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_gc_lane_enter(lane), TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_queue_create(lane, &elemDesc, UINT64_MAX, &liveQueue),
+              TALOS_RT_OK);
+    int32_t eleven = 11;
+    ASSERT_EQ(talos_rt_v1_queue_push(lane, liveQueue, /*front=*/0, &eleven, nullptr),
+              TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_object_allocate(lane, &classDesc, &liveObj),
+              TALOS_RT_OK);
+    context->stateValue[0] = talos_rt_managed_word_from_object(liveQueue);
+    context->stateValue[1] = talos_rt_managed_word_from_object(liveObj);
+    ASSERT_EQ(talos_rt_v1_gc_lane_leave(lane), TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_gc_lane_destroy(lane), TALOS_RT_OK);
+  }
+
+  // First capture clones the live queue and captures the class handle.
+  ASSERT_EQ(talos_rt_capture_preponed_unlocked(context), TALOS_RT_OK);
+  uint64_t qHandle =
+      talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_GLOBAL, 0, 0);
+  uint64_t cHandle =
+      talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_GLOBAL, 0, 64);
+  talos_rt_managed_word_v1 snap1 = 0, snapObj = 0, unk = 0;
+  ASSERT_EQ(talos_rt_v1_sampled_read(
+                context, qHandle, 64, reinterpret_cast<uint8_t *>(&snap1),
+                reinterpret_cast<uint8_t *>(&unk)),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_sampled_read(
+                context, cHandle, 64, reinterpret_cast<uint8_t *>(&snapObj),
+                reinterpret_cast<uint8_t *>(&unk)),
+            TALOS_RT_OK);
+  talos_rt_object_v1 *snapQueue1 = talos_rt_object_from_managed_word(snap1);
+  ASSERT_NE(snapQueue1, nullptr);
+  EXPECT_NE(snapQueue1, liveQueue);
+  EXPECT_EQ(talos_rt_v1_container_size(snapQueue1), 1u);
+  EXPECT_EQ(talos_rt_object_from_managed_word(snapObj), liveObj);
+
+  // Second capture with no change reuses the exact cached snapshot container.
+  ASSERT_EQ(talos_rt_capture_preponed_unlocked(context), TALOS_RT_OK);
+  talos_rt_managed_word_v1 snap2 = 0;
+  ASSERT_EQ(talos_rt_v1_sampled_read(
+                context, qHandle, 64, reinterpret_cast<uint8_t *>(&snap2),
+                reinterpret_cast<uint8_t *>(&unk)),
+            TALOS_RT_OK);
+  EXPECT_EQ(snap2, snap1);
+
+  // Mutating the live queue in place does not alter the existing snapshot.
+  {
+    talos_rt_gc_lane_v1 *lane = nullptr;
+    ASSERT_EQ(talos_rt_v1_gc_lane_create(context, &lane), TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_gc_lane_enter(lane), TALOS_RT_OK);
+    int32_t twentyTwo = 22;
+    ASSERT_EQ(talos_rt_v1_queue_push(lane, liveQueue, /*front=*/0, &twentyTwo, nullptr),
+              TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_gc_lane_leave(lane), TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_gc_lane_destroy(lane), TALOS_RT_OK);
+  }
+  EXPECT_EQ(talos_rt_v1_container_size(snapQueue1), 1u);
+
+  // Next capture observes the epoch change and clones the updated queue.
+  ASSERT_EQ(talos_rt_capture_preponed_unlocked(context), TALOS_RT_OK);
+  talos_rt_managed_word_v1 snap3 = 0;
+  ASSERT_EQ(talos_rt_v1_sampled_read(
+                context, qHandle, 64, reinterpret_cast<uint8_t *>(&snap3),
+                reinterpret_cast<uint8_t *>(&unk)),
+            TALOS_RT_OK);
+  talos_rt_object_v1 *snapQueue3 = talos_rt_object_from_managed_word(snap3);
+  ASSERT_NE(snapQueue3, nullptr);
+  EXPECT_NE(snapQueue3, snapQueue1);
+  EXPECT_NE(snapQueue3, liveQueue);
+  EXPECT_EQ(talos_rt_v1_container_size(snapQueue3), 2u);
+
+  // Dropping live handles and running GC keeps sampled snapshots alive.
+  context->stateValue[0] = 0;
+  context->stateValue[1] = 0;
+  {
+    talos_rt_gc_lane_v1 *lane = nullptr;
+    ASSERT_EQ(talos_rt_v1_gc_lane_create(context, &lane), TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_gc_lane_enter(lane), TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_gc_collect(lane), TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_gc_lane_leave(lane), TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_gc_lane_destroy(lane), TALOS_RT_OK);
+  }
+  EXPECT_EQ(talos_rt_v1_container_size(snapQueue3), 2u);
+  int32_t elem = 0;
+  ASSERT_EQ(talos_rt_v1_container_read(snapQueue3, 1, &elem, nullptr),
+            TALOS_RT_OK);
+  EXPECT_EQ(elem, 22);
+  EXPECT_NE(talos_rt_v1_object_id(talos_rt_object_from_managed_word(snapObj)),
+            0u);
+
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(SampledValues, UsesBoundedGatedPerProcessHistory) {
   talos_rt_context *context = nullptr;
   ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
@@ -29966,6 +30118,36 @@ TEST(Scheduler, DynamicWatchStaticFanoutFiltersByCurrentWait) {
   context->nativeScheduleActors.clear();
   context->nativeScheduleActorIndices.clear();
   context->scheduledProcesses.clear();
+  talos_rt_v1_context_destroy(context);
+}
+
+TEST(PeriodicHandoff, TestedSlotHookBitsAreContiguousAndDistinct) {
+  constexpr uint16_t allHooks[] = {
+      kPreponedObserverSlotHook, kVPISignalSlotHook, kPreponedSnapshotSlotHook,
+      kVPINextTimeSlotHook,      kHandoffSlotHook,   kTriggeredSlotHook,
+      kCoverageSlotHook,         kPendingStrobeHook, kNextStepSlotHook,
+      kTimeStepSlotHook};
+  uint16_t combined = 0;
+  for (uint16_t bit : allHooks) {
+    ASSERT_NE(bit, 0u);
+    ASSERT_EQ(bit & static_cast<uint16_t>(bit - 1u), 0u);
+    ASSERT_EQ(combined & bit, 0u);
+    combined |= bit;
+  }
+  constexpr uint32_t pending = kTriggeredSlotHook | kCoverageSlotHook |
+                               kPendingStrobeHook | kNextStepSlotHook;
+  constexpr uint32_t tested = pending | kHandoffSlotHook;
+  EXPECT_EQ((tested + (tested & (~tested + 1u))) & tested, 0u);
+  EXPECT_EQ((pending + (pending & (~pending + 1u))) & pending, 0u);
+  EXPECT_EQ(kTimeStepSlotHook & tested, 0u);
+
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_periodic_handoff_pending(context), 0u);
+  context->preponedSlotHooks = kTimeStepSlotHook;
+  EXPECT_EQ(talos_rt_v1_periodic_handoff_pending(context), 0u);
+  context->preponedSlotHooks = kNextStepSlotHook;
+  EXPECT_EQ(talos_rt_v1_periodic_handoff_pending(context), 1u);
   talos_rt_v1_context_destroy(context);
 }
 

@@ -3211,6 +3211,14 @@ talos_rt_v1_periodic_handoff_pending(talos_rt_context *context) {
     return 1;
   constexpr uint16_t pending = kPendingStrobeHook | kCoverageSlotHook |
                                kTriggeredSlotHook | kNextStepSlotHook;
+  constexpr uint32_t pendingMask = pending;
+  constexpr uint32_t testedMask = pending | kHandoffSlotHook;
+  static_assert(
+      ((testedMask + (testedMask & (~testedMask + 1u))) & testedMask) == 0,
+      "periodic handoff flags must form one contiguous bitmask");
+  static_assert(
+      ((pendingMask + (pendingMask & (~pendingMask + 1u))) & pendingMask) == 0,
+      "pending handoff flags must form one contiguous bitmask");
   uint16_t hooks = context->preponedSlotHooks;
   if (hooks & (pending | kHandoffSlotHook)) [[unlikely]]
     return (hooks & pending) || vpiHandoffPendingUnlocked(context);

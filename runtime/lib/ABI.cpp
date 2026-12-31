@@ -229,6 +229,10 @@ ABI_SIZE_ALIGN(talos_rt_sampled_range_v1, 24, 8);
 ABI_OFFSET(talos_rt_sampled_range_v1, source_bit_offset, 0);
 ABI_OFFSET(talos_rt_sampled_range_v1, snapshot_byte_offset, 8);
 ABI_OFFSET(talos_rt_sampled_range_v1, bit_width, 16);
+ABI_SIZE_ALIGN(talos_rt_sampled_managed_root_v1, 16, 8);
+ABI_OFFSET(talos_rt_sampled_managed_root_v1, bit_offset, 0);
+ABI_OFFSET(talos_rt_sampled_managed_root_v1, kind_mask, 8);
+ABI_OFFSET(talos_rt_sampled_managed_root_v1, flags, 12);
 ABI_SIZE_ALIGN(talos_rt_export_descriptor_v1, 64, 8);
 ABI_OFFSET(talos_rt_export_descriptor_v1, export_id, 0);
 ABI_OFFSET(talos_rt_export_descriptor_v1, flags, 4);
@@ -1336,6 +1340,10 @@ ABI_FUNCTION(talos_rt_v1_sampled_word,
              uint64_t (*)(talos_rt_context *, uint64_t, uint32_t));
 ABI_FUNCTION(talos_rt_v1_sampled_string_roots_register,
              talos_rt_status (*)(talos_rt_context *, const uint64_t *, uint64_t));
+ABI_FUNCTION(talos_rt_v1_sampled_managed_roots_register,
+             talos_rt_status (*)(talos_rt_context *,
+                                 const talos_rt_sampled_managed_root_v1 *,
+                                 uint64_t));
 ABI_FUNCTION(talos_rt_v1_sampled_defaults_register,
              talos_rt_status (*)(talos_rt_context *,
                                  const talos_rt_native_state_fill_v1 *,

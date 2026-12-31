@@ -158,7 +158,8 @@ module nested_container_ref_modes;
     $display("watch %0d %0d %0d %0d %0d %0d %0d %0d %0d",
              same_q3, same_rq, same_box, diff_q3, diff_rq, diff_box,
              v_q3, v_rq, v_box);
-    // CHECK: watch 0 0 0 1 1 1 37 21 10
+    // always_comb does not wait for the properties of box (9.2.2.2.1).
+    // CHECK: watch 0 0 0 1 1 0 37 21 9
 
     check_outer_refs(oq[0].inner.a[1], oq[0].inner.b[0],
                      s1, s2, w_stale, w_live);

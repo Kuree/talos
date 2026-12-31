@@ -12282,6 +12282,30 @@ extern "C" uint64_t talos_rt_v1_container_epoch(talos_rt_object_v1 *container) {
   return epoch;
 }
 
+bool talos_rt_container_snapshot_info(talos_rt_object_v1 *container,
+                                      uint64_t &epoch,
+                                      bool &hasNestedContainers,
+                                      bool &isEmpty) noexcept {
+  epoch = 0;
+  hasNestedContainers = false;
+  isEmpty = false;
+  if (!container ||
+      talos_rt_managed_object_kind(container) != TALOS_RT_MANAGED_CONTAINER)
+    return false;
+  bool ok = false;
+  (void)withContainerHeader(container, [&](const ContainerHeader &header) {
+    if (header.isMailbox)
+      return TALOS_RT_OK;
+    epoch = header.epoch;
+    isEmpty = header.size == 0 && !header.hasDefault;
+    hasNestedContainers =
+        header.element && holdsContainers(header.element->trace);
+    ok = true;
+    return TALOS_RT_OK;
+  });
+  return ok;
+}
+
 extern "C" talos_rt_status talos_rt_v1_container_notify_owner(
     talos_rt_context *context, talos_rt_object_v1 *container,
     uint64_t previousEpoch, talos_rt_object_v1 *owner, uint64_t payload,

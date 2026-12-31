@@ -5980,8 +5980,21 @@ uint64_t talos_rt_v1_sampled_word(talos_rt_context *context, uint64_t word,
 // Read one packed value from the once-per-time-slot Preponed snapshot. The
 // stable handle and width are compiler-resolved; automatic storage is rejected
 // because its lifetime is not part of the canonical design plane.
+#define TALOS_RT_SAMPLED_MANAGED_ROOT_CONTAINER_VALUE UINT32_C(1)
+typedef struct talos_rt_sampled_managed_root_v1 {
+  uint64_t bit_offset;
+  uint32_t kind_mask;
+  uint32_t flags;
+} talos_rt_sampled_managed_root_v1;
 talos_rt_status talos_rt_v1_sampled_string_roots_register(
     talos_rt_context *context, const uint64_t *canonical_bit_offsets,
+    uint64_t count);
+// Register managed handles (strings, class handles, and value-semantics
+// containers) that lie inside sampled Preponed ranges. Slots carrying
+// TALOS_RT_SAMPLED_MANAGED_ROOT_CONTAINER_VALUE snapshot their container value
+// on change at Preponed capture (IEEE 1800-2023 16.5.1).
+talos_rt_status talos_rt_v1_sampled_managed_roots_register(
+    talos_rt_context *context, const talos_rt_sampled_managed_root_v1 *roots,
     uint64_t count);
 // Register time-0 default sampled value overrides for sampled nets (IEEE
 // 1800-2023 16.5.1, 6.8 Table 6-7). Each fill's bit_offset is canonical and

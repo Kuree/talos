@@ -188,8 +188,11 @@ std::optional<unsigned> getSampledValueWidth(Type type) {
     return width;
   if (auto real = dyn_cast<FloatType>(type))
     return real.getWidth();
-  // A string is stored as the 64-bit handle of an immutable object.
-  if (isa<StringType>(type))
+  // Strings, class handles, mailboxes, semaphores, and dynamic containers
+  // are stored as 64-bit managed handles. At Preponed the runtime roots every
+  // sampled handle and snapshots each sampled container value (16.5.1).
+  if (isa<StringType, ClassHandleType, QueueType, DynamicArrayType,
+          AssocArrayType, MailboxType, SemaphoreType>(type))
     return 64;
   if (auto array = dyn_cast<UnpackedArrayType>(type)) {
     if (!getSampledValueWidth(array.getElementType()))

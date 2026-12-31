@@ -178,8 +178,9 @@ private:
   void prepareReleases();
 
   /// Marks the calls in the arguments of sampled value functions that can be
-  /// evaluated on the past values of their arguments (IEEE 1800-2023 16.9.3).
-  /// Part of buildDesignShell().
+  /// evaluated on the past values of their arguments (and external static
+  /// reads), plus provably true $past gates (IEEE 1800-2023 16.5.1, 16.9.3).
+  /// Runs after computeCaptureSets() inside materializeCodeUnits().
   void markRepeatableCalls();
 
   /// Materializes the continuous driver map and prepares specify-block timing:

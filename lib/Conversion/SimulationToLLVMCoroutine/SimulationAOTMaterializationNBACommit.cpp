@@ -62,8 +62,29 @@ void NativeEvalPlanBuilder::beginNBACommitFunction() {
       (!guardedSpecializationEnabled || generatedEvalPlan) &&
       staticNBAPlan.generatedOffsets.size() == nbaRoots.size();
   scalarRootsByWord = SmallVector<SmallVector<uint32_t>>(nbaDirtyWordCount);
+  llvm::DenseSet<StringRef> stagedAccumulators;
+  if (generateScalarCommits && !orderedNBARoots.empty()) {
+    module.walk([&](schedule::NativeNBAAccumulatorAddressOp address) {
+      stagedAccumulators.insert(address.getGlobal());
+    });
+  }
+  // When every scalar-addressable root is routed exclusively through the
+  // ordered NBA queue (no generated accumulator staging exists in the module,
+  // as under --vpi=full), omit the dead scalar commit and known-probe loops.
+  bool allOrderedOnly =
+      generateScalarCommits && !orderedNBARoots.empty() &&
+      llvm::all_of(llvm::enumerate(nbaRoots), [&](auto indexed) {
+        uint32_t rootIndex = indexed.index();
+        const talos_rt_static_nba_root &root = indexed.value();
+        if (root.bit_width == 0 || root.bit_width > 64 ||
+            staticNBAPlan.generatedAccumulators[rootIndex].empty())
+          return true;
+        return orderedNBARoots.contains(rootIndex) &&
+               !stagedAccumulators.contains(
+                   staticNBAPlan.generatedAccumulators[rootIndex]);
+      });
   uint64_t planeBytes = (stateLayout.bitCount + 7) / 8 + sizeof(uint64_t);
-  if (generateScalarCommits)
+  if (generateScalarCommits && !allOrderedOnly)
     for (auto [rootIndex, root, accumulator, offset] :
          llvm::enumerate(nbaRoots, staticNBAPlan.generatedAccumulators,
                          staticNBAPlan.generatedOffsets)) {
@@ -104,8 +125,10 @@ void NativeEvalPlanBuilder::beginNBACommitFunction() {
                                    .empty();
                      });
                    }) ||
-      llvm::any_of(nbaRoots, [&](const talos_rt_static_nba_root &root) {
-        return root.bit_width > 64 &&
+      llvm::any_of(llvm::enumerate(nbaRoots), [&](auto indexed) {
+        uint32_t rootIndex = indexed.index();
+        const talos_rt_static_nba_root &root = indexed.value();
+        return (root.bit_width > 64 || orderedNBARoots.contains(rootIndex)) &&
                llvm::any_of(fanoutIndicesOf(root.static_state),
                             [&](uint32_t fanoutIndex) {
                               const auto &entry = fanoutEntries[fanoutIndex];
@@ -2099,8 +2122,29 @@ void NativeEvalPlanBuilder::emitNBAKnownProbe() {
   }
 
   for (uint32_t word = 0; word != nbaDirtyWordCount; ++word) {
-    if (scalarRootsByWord[word].empty())
+    if (scalarRootsByWord[word].empty()) {
+      // Even when no scalar root in this word is staged by generated code,
+      // reject the fast path if any dirty bit is set for this word.
+      builder.setInsertionPointToStart(wordCursor);
+      Value dirty =
+          loadNBAIndex(builder, location, schedule::NBAIndex::DirtyRoots, word);
+      Value taintedRoots = loadMaskWord(
+          builder, location, schedule::EvalMask::StepFourStateNBARoots, word);
+      taintedRoots = arith::SelectOp::create(
+          builder, location, knownEntry->getArgument(1),
+          llvmConstant(builder, location, i64, UINT64_MAX), taintedRoots);
+      dirty = arith::AndIOp::create(builder, location, dirty, taintedRoots);
+      Block *nextWord = new Block;
+      nbaKnown.getBody().getBlocks().insert(Region::iterator(knownTrue),
+                                            nextWord);
+      Value emptyWord =
+          arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                                dirty, llvmConstant(builder, location, i64, 0));
+      cf::CondBranchOp::create(builder, location, emptyWord, nextWord,
+                               ValueRange{}, knownFalse, ValueRange{});
+      wordCursor = nextWord;
       continue;
+    }
     builder.setInsertionPointToStart(wordCursor);
     Value dirty =
         loadNBAIndex(builder, location, schedule::NBAIndex::DirtyRoots, word);

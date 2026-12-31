@@ -489,6 +489,8 @@ void DesignPreparation::inventoryCodeUnits() {
 }
 
 void DesignPreparation::materializeCodeUnits() {
+  markRepeatableCalls();
+
   // Freeze virtual dispatch before materializing code units can erase their
   // semantic source operations.  The complete candidate set, ABI, and capture
   // paths are immutable attributes copied along with every later call clone.

@@ -687,6 +687,19 @@ def TalosSimulationDialect : Dialect {
     // only on its arguments and which has no other effect. It can be evaluated
     // on the past values of its arguments (IEEE 1800-2023 16.9.3).
     "::mlir::UnitAttr":$repeatable_call,
+    // External static variables or nets read by a read-only call inside a
+    // sampled value function, when they may change after initialization
+    // (IEEE 1800-2023 16.5.1, 16.9.3).
+    "::mlir::ArrayAttr":$sampled_external_reads,
+    // Private specialized function stub for a read-only call evaluated on
+    // sampled or past external values: original callee and bound descriptors.
+    "::mlir::FlatSymbolRefAttr":$sampled_call_target,
+    "::mlir::ArrayAttr":$sampled_call_reads,
+    // A $past gate expression proven true at every tick (IEEE 1800-2023 16.9.3).
+    "::mlir::UnitAttr":$always_true_gate,
+    // A $past gate expression naming a static variable with a constant true
+    // initializer and no SystemVerilog writes, which VPI may still write.
+    "::mlir::UnitAttr":$unwritten_true_gate,
     "::mlir::UnitAttr":$sampled_observer,
     "::mlir::UnitAttr":$static_class_property,
     "::mlir::UnitAttr":$static_class_receiver,
