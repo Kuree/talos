@@ -141,10 +141,16 @@ struct ComputeEffect {
   HandleFact target{};
   schedule::ComputeTriggerKind trigger = schedule::ComputeTriggerKind::None;
   bool deferred = false;
+  /// A write through a reference argument that may target a procedural
+  /// specify-path destination and schedule a delayed update (IEEE 1800-2023
+  /// 13.5.2, 30.4.3, 30.5). Expanded into a deferred write once targets
+  /// resolve; never serialized.
+  bool mayDeferPath = false;
 
   bool operator==(const ComputeEffect &other) const {
     return kind == other.kind && target == other.target &&
-           trigger == other.trigger && deferred == other.deferred;
+           trigger == other.trigger && deferred == other.deferred &&
+           mayDeferPath == other.mayDeferPath;
   }
 };
 
@@ -156,7 +162,9 @@ bool effectLess(const ComputeEffect &lhs, const ComputeEffect &rhs) {
   if (lhs.trigger != rhs.trigger)
     return static_cast<unsigned>(lhs.trigger) <
            static_cast<unsigned>(rhs.trigger);
-  return lhs.deferred < rhs.deferred;
+  if (lhs.deferred != rhs.deferred)
+    return lhs.deferred < rhs.deferred;
+  return lhs.mayDeferPath < rhs.mayDeferPath;
 }
 
 /// What an operation reads besides what it watches, such as an iff condition,
@@ -194,6 +202,7 @@ void normalizeEffects(SmallVectorImpl<ComputeEffect> &effects) {
            left.kind != schedule::ComputeEffectKind::NBA &&
            left.kind != schedule::ComputeEffectKind::Trigger &&
            left.trigger == right.trigger && left.deferred == right.deferred &&
+           left.mayDeferPath == right.mayDeferPath &&
            lhs.resource == rhs.resource && lhs.descriptor == rhs.descriptor &&
            lhs.formal == rhs.formal && lhs.rootWidth == rhs.rootWidth &&
            !lhs.dynamic && !rhs.dynamic && lhs.width != 0 && rhs.width != 0 &&
@@ -415,6 +424,7 @@ struct FunctionInfo : Summary {
   SmallVector<FunctionCall> calls;
   bool inExportClosure = false;
   SmallVector<sim::SimObserverBindOp> observerBindings;
+  SmallVector<sim::SimProceduralPathRegisterOp> proceduralPathRegs;
   /// The processes each resolved `process.event_pending` query may name.
   /// Indices into `ProgramAnalysis::functions`; unresolved queries are absent.
   DenseMap<Operation *, SmallVector<unsigned>> pendingTargets;
@@ -458,7 +468,7 @@ void appendEffect(
     const FunctionInfo &info, schedule::ComputeEffectKind kind, Value handle,
     SmallVectorImpl<ComputeEffect> &effects,
     schedule::ComputeTriggerKind trigger = schedule::ComputeTriggerKind::None,
-    bool deferred = false) {
+    bool deferred = false, bool mayDeferPath = false) {
   if (handle && kind != schedule::ComputeEffectKind::NBA) {
     if (info.nullHandles.contains(handle))
       return;
@@ -466,7 +476,7 @@ void appendEffect(
         cands != info.candidates.end()) {
       for (const HandleFact &cand : cands->second)
         if (accessesDesignState(kind, cand))
-          effects.push_back({kind, cand, trigger, deferred});
+          effects.push_back({kind, cand, trigger, deferred, mayDeferPath});
       return;
     }
   }
@@ -478,11 +488,12 @@ void appendEffect(
     HandleFact target;
     if (handle && isa<sim::ManagedWatchType>(handle.getType()))
       target.resource = schedule::ComputeResourceKind::Object;
-    effects.push_back({kind, target, trigger, deferred});
+    effects.push_back({kind, target, trigger, deferred, mayDeferPath});
     return;
   }
   if (accessesDesignState(kind, provenance->second))
-    effects.push_back({kind, provenance->second, trigger, deferred});
+    effects.push_back(
+        {kind, provenance->second, trigger, deferred, mayDeferPath});
 }
 
 SmallVector<ComputeEffect> collectDirectEffects(const FunctionInfo &info,
@@ -505,7 +516,9 @@ SmallVector<ComputeEffect> collectDirectEffects(const FunctionInfo &info,
         })
         .Case<sim::SimArgumentRefStoreOp>([&](auto op) {
           appendEffect(info, schedule::ComputeEffectKind::Write,
-                       op.getReference(), effects);
+                       op.getReference(), effects,
+                       schedule::ComputeTriggerKind::None, /*deferred=*/false,
+                       /*mayDeferPath=*/true);
         })
         .Case<sim::SimContainerNotifyOwnerOp>([&](auto op) {
           if (!isa<sim::ManagedRefType>(op.getReference().getType()))
@@ -531,6 +544,15 @@ SmallVector<ComputeEffect> collectDirectEffects(const FunctionInfo &info,
                        effects, schedule::ComputeTriggerKind::None,
                        /*deferred=*/true);
         })
+        // A procedural module path delays qualified writes to a later time
+        // slot (IEEE 1800-2023 30.4.3, 30.5).
+        .Case<sim::SimRefStoreInertialPathOp, sim::SimRefStoreProceduralPathOp>(
+            [&](auto op) {
+              appendEffect(info, schedule::ComputeEffectKind::Write,
+                           op.getReference(), effects,
+                           schedule::ComputeTriggerKind::None,
+                           /*deferred=*/true);
+            })
         .Case<sim::SimNetReadOp>([&](auto op) {
           appendEffect(info, schedule::ComputeEffectKind::Read, op.getNet(),
                        effects);
@@ -796,21 +818,25 @@ ComputeEffect substituteEffect(const ComputeEffect &effect,
   // itself continued to name the unknown commit.
   if (effect.kind == schedule::ComputeEffectKind::NBA ||
       (effect.kind == schedule::ComputeEffectKind::Trigger && effect.deferred))
-    return {effect.kind, HandleFact{}, effect.trigger, effect.deferred};
+    return {effect.kind, HandleFact{}, effect.trigger, effect.deferred,
+            effect.mayDeferPath};
   unsigned formal = *effect.target.formal;
   if (formal < call.firstFormal ||
       formal - call.firstFormal >= call.actuals.size())
-    return {effect.kind, HandleFact{}, effect.trigger, effect.deferred};
+    return {effect.kind, HandleFact{}, effect.trigger, effect.deferred,
+            effect.mayDeferPath};
   auto actual = caller.provenance.find(call.actuals[formal - call.firstFormal]);
   if (actual == caller.provenance.end())
-    return {effect.kind, HandleFact{}, effect.trigger, effect.deferred};
+    return {effect.kind, HandleFact{}, effect.trigger, effect.deferred,
+            effect.mayDeferPath};
   HandleFact target = effect.target.dynamic || actual->second.dynamic
                           ? widenDynamic(actual->second)
                       : wholeActual
                           ? actual->second
                           : narrowProvenance(actual->second, effect.target.low,
                                              effect.target.width);
-  return {effect.kind, target, effect.trigger, effect.deferred};
+  return {effect.kind, target, effect.trigger, effect.deferred,
+          effect.mayDeferPath};
 }
 
 /// Append the effects of a callee, as the caller sees them. An actual that is
@@ -933,6 +959,45 @@ struct ProgramAnalysis {
   DenseMap<std::pair<unsigned, unsigned>,
            std::optional<SmallVector<HandleFact>>>
       captureTargets;
+
+  /// Storage descriptors registered as procedural specify-path outputs.
+  DenseSet<uint64_t> proceduralPathStorage;
+  bool hasUnknownProceduralPathStorage = false;
+
+  bool hasProceduralPaths() const {
+    return !proceduralPathStorage.empty() || hasUnknownProceduralPathStorage;
+  }
+
+  /// Reference-argument stores to a procedural specify-path destination select
+  /// active module paths at run time and may schedule delayed updates
+  /// (IEEE 1800-2023 13.5.2, 30.4.3, 30.5). Expand them once targets resolve,
+  /// or conservatively on unresolved task/process formals (`expandFormals`).
+  void expandProceduralPathWrites(SmallVectorImpl<ComputeEffect> &effects,
+                                  bool expandFormals) const {
+    bool hasPaths = hasProceduralPaths();
+    SmallVector<ComputeEffect> extra;
+    for (ComputeEffect &effect : effects) {
+      if (!effect.mayDeferPath)
+        continue;
+      if (!hasPaths) {
+        effect.mayDeferPath = false;
+        continue;
+      }
+      if (effect.target.formal && !expandFormals)
+        continue;
+      bool matches =
+          effect.target.formal.has_value() || hasUnknownProceduralPathStorage ||
+          effect.target.resource == schedule::ComputeResourceKind::Unknown ||
+          (effect.target.resource == schedule::ComputeResourceKind::Storage &&
+           effect.target.descriptor &&
+           proceduralPathStorage.contains(*effect.target.descriptor));
+      if (matches)
+        extra.push_back({effect.kind, effect.target, effect.trigger,
+                         /*deferred=*/true, /*mayDeferPath=*/false});
+      effect.mayDeferPath = false;
+    }
+    llvm::append_range(effects, extra);
+  }
 
   /// The implementations that a virtual call can run: those that an object of
   /// the static class of the handle, or of a class derived from it, selects
@@ -1136,7 +1201,8 @@ struct ProgramAnalysis {
                                    ? widenDynamic(actual)
                                    : narrowProvenance(actual, effect.target.low,
                                                       effect.target.width),
-                               effect.trigger, effect.deferred});
+                               effect.trigger, effect.deferred,
+                               effect.mayDeferPath});
     }
     effects.assign(substituted.begin(), substituted.end());
   }
@@ -1367,6 +1433,10 @@ bool summarize(ProgramAnalysis &analysis, unsigned node,
       for (unsigned target : targets)
         appendPendingReads(analysis.functions[target], effects);
     analysis.resolveCaptures(node, effects);
+    bool expandFormals =
+        info.getFunction().getEntryKind() != sim::EntryKind::Function &&
+        info.getFunction().getEntryKind() != sim::EntryKind::Observer;
+    analysis.expandProceduralPathWrites(effects, expandFormals);
     analysis.expandConnectivity(effects);
   }
   normalizeEffects(effects);
@@ -1466,11 +1536,19 @@ void summarizeRecursion(ProgramAnalysis &analysis, ArrayRef<unsigned> members,
     }
   }
 
+  analysis.expandProceduralPathWrites(shared, /*expandFormals=*/false);
   analysis.expandConnectivity(shared);
   normalizeEffects(shared);
   for (unsigned member : members) {
     SmallVector<ComputeEffect> effects = shared;
     llvm::append_range(effects, formalEffects[member]);
+    bool expandFormals =
+        member < analysis.functions.size() &&
+        analysis.functions[member].getFunction().getEntryKind() !=
+            sim::EntryKind::Function &&
+        analysis.functions[member].getFunction().getEntryKind() !=
+            sim::EntryKind::Observer;
+    analysis.expandProceduralPathWrites(effects, expandFormals);
     normalizeEffects(effects);
     Summary &summary = analysis.getSummary(member);
     summary.setEffects(std::move(effects));
@@ -1568,6 +1646,7 @@ ProgramAnalysis analyzeProgram(sim::SimDesignOp design,
                      dyn_cast<sim::SimProceduralPathRegisterOp>(operation)) {
         if (Value cond = reg.getCondition())
           addBinding(viewBindings, cond);
+        info.proceduralPathRegs.push_back(reg);
       }
     });
     for (auto *bindings : {&observeBindings, &clockBindings, &powerBindings,
@@ -1586,6 +1665,17 @@ ProgramAnalysis analyzeProgram(sim::SimDesignOp design,
       analysis.expandConnectivity(info.baseEffects);
     }
   });
+
+  for (const FunctionInfo &info : analysis.functions)
+    for (sim::SimProceduralPathRegisterOp reg : info.proceduralPathRegs) {
+      auto found = info.provenance.find(reg.getDestination());
+      if (found != info.provenance.end() &&
+          found->second.resource == schedule::ComputeResourceKind::Storage &&
+          found->second.descriptor)
+        analysis.proceduralPathStorage.insert(*found->second.descriptor);
+      else
+        analysis.hasUnknownProceduralPathStorage = true;
+    }
 
   analysis.resolveDispatch();
   unsigned numNodes = analysis.getNumCallees();
@@ -1745,6 +1835,7 @@ collectFragmentEffects(const ProgramAnalysis &analysis,
   analysis.substituteCaptures(
       analysis.indexForFunction.lookup(info.getFunction().getOperation()),
       effects);
+  analysis.expandProceduralPathWrites(effects, /*expandFormals=*/true);
   analysis.expandConnectivity(effects);
   normalizeEffects(effects);
   return effects;

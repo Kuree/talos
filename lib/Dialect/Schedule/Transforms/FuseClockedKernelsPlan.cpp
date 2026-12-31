@@ -700,9 +700,13 @@ void ClockedKernelFusion::planKernel(
     // the two never share a slot, so @(posedge clk iff gate) keeps the NBA of
     // gate in such a design (9.4.2.3).
     auto landsWithNBAs = [&](const Writer &write) {
-      return write.kind == schedule::ComputeEffectKind::NBA &&
-             (write.deferred ||
-              meetsPhases(write.function, write.block, edgeKernelPhases));
+      if (write.kind == schedule::ComputeEffectKind::NBA)
+        return write.deferred ||
+               meetsPhases(write.function, write.block, edgeKernelPhases);
+      // A deferred storage write may be a procedural specify-path NBA that
+      // commits in any slot's NBA region (IEEE 1800-2023 10.4.2, 30.5).
+      return write.deferred &&
+             write.kind == schedule::ComputeEffectKind::Write;
     };
     bool unknownLands = llvm::any_of(unknownWriters, landsWithNBAs);
     auto eventMayFollow = [&](uint64_t root) {
@@ -879,7 +883,8 @@ void ClockedKernelFusion::planKernel(
       // force it before a member, as the kernel's own order and values do.
       bool unknownBlocking = llvm::any_of(unknownWriters, [&](const Writer &w) {
         return w.kind != schedule::ComputeEffectKind::NBA &&
-               meetsPhases(w.function, w.block, edgeKernelPhases);
+               (w.deferred ||
+                meetsPhases(w.function, w.block, edgeKernelPhases));
       });
       DenseMap<uint64_t, bool> blockingWritten;
       auto writtenInPhase = [&](uint64_t root) {
@@ -889,7 +894,8 @@ void ClockedKernelFusion::planKernel(
               llvm::any_of(writers.lookup(root), [&](const Writer &w) {
                 return w.kind != schedule::ComputeEffectKind::NBA &&
                        w.function != rootInitializer.getSymNameAttr() &&
-                       meetsPhases(w.function, w.block, edgeKernelPhases);
+                       (w.deferred ||
+                        meetsPhases(w.function, w.block, edgeKernelPhases));
               });
         return found->second;
       };
@@ -1007,7 +1013,8 @@ void ClockedKernelFusion::planKernel(
       auto landsWithKernel = [&](const Writer &write,
                                  DenseSet<StringAttr> *trailed = nullptr) {
         if (write.kind != schedule::ComputeEffectKind::NBA)
-          return meetsPhases(write.function, write.block, edgeKernelPhases);
+          return write.deferred ||
+                 meetsPhases(write.function, write.block, edgeKernelPhases);
         if (write.deferred ||
             analysis::ActivationPhaseAnalysis::afterNBA(
                 phases->getPhases(write.function, write.block))
@@ -1159,11 +1166,14 @@ void ClockedKernelFusion::planKernel(
   DenseSet<StringAttr> steadyTrailing;
   const auto &best = useDeferred ? *deferred : *immediate;
   const auto &reasons = deferred ? deferredReasons : immediateReasons;
-  // Only a kernel that exists without the guard can use it. A kernel for the
-  // guard alone costs more in every cycle in which a reader still waits, and
-  // also later if its members rarely write.
+  // A kernel that already exists without the guard can add guarded roots;
+  // when deferral alone still leaves startup readers, a guard-only deferred
+  // kernel must either fuse multiple members with multiple direct roots, or
+  // eliminate every NBA of a group that writes unconditionally with at least
+  // one root per guarded reader.
   bool exists = !best.empty() || (readable && members.size() > 1);
-  if (exists && reasons.count("root accessed by event activation")) {
+  if ((exists || (!readable && deferred.has_value())) &&
+      reasons.count("root accessed by event activation")) {
     Mode mode = deferred ? Mode::Deferred : Mode::Immediate;
     DenseSet<uint64_t> pending;
     for (Member &member : members)
@@ -1201,9 +1211,27 @@ void ClockedKernelFusion::planKernel(
       // hold up stores on an unrelated event that never happens. Prove the
       // new plan without assuming arming, and keep every old direct root.
       steady = planRoots(real, mode, steadyReasons, steadyTrailing, &returned);
-      if (steady && steady->size() > best.size() &&
-          llvm::all_of(best,
-                       [&](uint64_t root) { return steady->contains(root); }))
+      auto paysOff = [&]() {
+        if (!steady || steady->size() <= best.size() ||
+            !llvm::all_of(best, [&](uint64_t root) {
+              return steady->contains(root);
+            }))
+          return false;
+        if (exists)
+          return true;
+        if (members.size() > 1 && steady->size() >= 2)
+          return true;
+        if (steady->size() != pending.size() ||
+            steady->size() < plan.readers.size() ||
+            llvm::any_of(members, [](const Member &member) {
+              return member.unresolvedUpdate;
+            }))
+          return false;
+        return llvm::any_of(members, [&](const Member &member) {
+          return !member.body->getOps<sim::SimNBAEnqueueOp>().empty();
+        });
+      };
+      if (paysOff())
         useDeferred = deferred.has_value();
       else {
         plan.readers.clear();
