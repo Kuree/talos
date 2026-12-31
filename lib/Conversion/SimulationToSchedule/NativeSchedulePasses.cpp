@@ -52,6 +52,8 @@
 #include "llvm/ADT/StringSet.h"
 #include "llvm/ADT/TypeSwitch.h"
 
+#include <array>
+
 using namespace mlir;
 namespace talos::detail {
 namespace {
@@ -2248,7 +2250,9 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
     // A shared helper cannot publish under a calling actor's identity.
     // Keep the sites for path probes as well as fallback reports.
     using Blockers = SmallVector<Operation *, 2>;
-    DenseMap<Operation *, Blockers> runtimeBodies, runtimeHelpers;
+    DenseMap<Operation *, Blockers> runtimeBodies;
+    // By whether an eval body or a region kernel's own body calls the helper.
+    std::array<DenseMap<Operation *, Blockers>, 2> runtimeHelpers;
     std::optional<DenseSet<StringAttr>> calledFunctions;
     bool reportFallbacks = native::isFallbackReportEnabled(module);
     // Values with managed handles (strings, queues, mailboxes, semaphores,
@@ -2307,7 +2311,8 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
         if (!visited.insert(current.getOperation()).second)
           continue;
         needs.closure.push_back(current);
-        auto &cache = current == function ? runtimeBodies : runtimeHelpers;
+        auto &cache =
+            current == function ? runtimeBodies : runtimeHelpers[evalBody];
         needs.rejected |=
             schedule::has<schedule::Field::EvalClosureRejected>(current);
         auto [classification, inserted] = cache.try_emplace(current);
@@ -2319,13 +2324,14 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
           // Whether a static state handle has a direct-state certificate
           // (planState), which the generated evaluator's loads require.
           auto certified = [&](const auto &handles, uint64_t descriptor,
-                               bool allowGuarded) {
+                               bool allowGuarded, bool anyStatic = false) {
             auto handle = handles.find(descriptor);
             talos_rt_stable_handle_v1 decoded{};
             return handle != handles.end() &&
                    talos_rt_stable_handle_decode(handle->second, &decoded) &&
                    decoded.kind == TALOS_RT_STABLE_HANDLE_STATIC &&
-                   stateLayout->canAddress(decoded.id, allowGuarded);
+                   (anyStatic ||
+                    stateLayout->canAddress(decoded.id, allowGuarded));
           };
           // A guarded root's direct dynamic store runs only in the clean
           // eval clone, which the owner guard enters only while none of the
@@ -2357,6 +2363,13 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
                 vpi.requiresPublicationGuards() && !hasLanguageOverride &&
                     (!vpi.allowsWrite() || !continuous || directStaticState));
           };
+          // With VPI, an eval body and its helpers run as copies that are
+          // entered only while no client watches, forces or deposits to what
+          // their owner uses (materializeCleanEvalBodies). The copies address
+          // every static net and contribution directly, also where language
+          // observers keep planState from certifying nets for shared bodies.
+          bool cleanNets = evalBody && vpi.requiresPublicationGuards() &&
+                           !hasLanguageOverride;
           // The driver and its resolved net have the same permission
           // across the entire group (IEEE 1800-2023 10.6.2).
           bool keepCheckpoint = !orderedOutput.empty() && current == function &&
@@ -2372,7 +2385,7 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
                           !value.getDefiningOp<sim::SimContextDriverOp>())
               return true;
             return keepCheckpoint ||
-                   !certified(stateLayout->nets, descriptor, true);
+                   !certified(stateLayout->nets, descriptor, true, cleanNets);
           };
           auto runtimeNetValue = [&](Value net) {
             auto found = provenance.find(net);
@@ -2701,7 +2714,8 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
           // is enough to demote the body, so each one is a blocker.
           SmallVector<Operation *> blockers;
           for (sim::SimFuncOp reached : needs.closure) {
-            auto &cache = reached == function ? runtimeBodies : runtimeHelpers;
+            auto &cache =
+                reached == function ? runtimeBodies : runtimeHelpers[evalBody];
             llvm::append_range(blockers, cache.find(reached)->second);
           }
           if (needs.observedEnd)
@@ -2809,7 +2823,8 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
           staticEvalIsland = runtimeCalendar = true;
           staticFanoutPlan.runtimeAtEdges = false;
           runtimeBodies.clear();
-          runtimeHelpers.clear();
+          for (auto &helpers : runtimeHelpers)
+            helpers.clear();
           support.clear();
         } else {
           staticFanoutPlan.runtimeAtEdges = true;
