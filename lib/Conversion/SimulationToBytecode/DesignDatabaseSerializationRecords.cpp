@@ -925,8 +925,11 @@ LogicalResult DesignDatabaseSerializer::finalizeObjectTable() {
   for (Record &object : objects)
     if (auto storage =
             dyn_cast_if_present<sim::SimStorageDeclOp>(object.identity);
-        storage && staticLocalBindings.contains(storage.getId()))
+        storage && staticLocalBindings.contains(storage.getId())) {
       object.caps |= TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR;
+      if (sim::has<sim::metadata::UnstoredArgument>(storage))
+        object.caps |= TALOS_RT_DESIGN_CAP_UNSTORED_ARGUMENT;
+    }
   // Records take the authored spelling of their compiler paths. A record
   // whose path has private components can share its display name with another
   // declaration; the name index (writeStringsIndexAndHeader) keeps that name

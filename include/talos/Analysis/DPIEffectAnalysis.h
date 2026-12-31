@@ -58,11 +58,13 @@ public:
   getExportWrites(sim::SimDesignOp design,
                   llvm::ArrayRef<sim::SimFuncOp> reachableExports);
 
-  /// Like transparency, but allows reads of design storage and nets.
+  /// Like transparency, but allows reads of design storage and nets, and
+  /// writes to variables of subroutines that no process waits for.
   /// Such an export needs no writer of its own for VPI subscriptions.
   static bool exportsAreReadOnly(sim::SimDesignOp design);
 
-  /// Record export transparency on `design` from its current summaries.
+  /// Record export transparency on `design`, and the variables of
+  /// subroutines that a process waits for, from its current summaries.
   static void record(sim::SimDesignOp design);
 
   /// Whether `operation` may access or control design state through foreign

@@ -112,6 +112,10 @@ struct PreparedCaptures {
   // at its return, with the value that an earlier or nested call left in them
   // (IEEE 1800-2023 6.21, 13.4.2).
   llvm::DenseSet<mlir::Operation *> retainedFormals;
+  // The subroutines that only a call from C can run: those exported with DPI and
+  // all that they call, without those that other code calls too (IEEE 1800-2023
+  // 35.7).
+  llvm::DenseSet<mlir::Operation *> exportOnlyCode;
   // For each code unit that writes such an argument where other code can
   // observe it, itself or in a function it calls, one of these arguments.
   llvm::DenseMap<mlir::Operation *, mlir::Operation *> observedArguments;

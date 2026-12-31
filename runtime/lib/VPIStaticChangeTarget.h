@@ -20,16 +20,19 @@ struct VPIStaticChangeTarget {
   bool fourState = false;
   bool isSigned = false;
   bool isNet = false;
+  // The only field set on failure: the object is a function argument whose
+  // changes cannot be seen.
+  bool unstoredArgument = false;
 };
 
 // Private fast binding query on the VPI owner thread. It does not register
 // callbacks or select an executor. TIER_UNAVAILABLE means the
 // target needs a broader binder (real/managed values, expressions,
 // terminals or strengths). Automatic variables are forbidden by LRM 37.43.
-// Failure clears the output. The binder accepts static packed integral
-// storage/net roots of any width and their checked selectors; IEEE 1800-2023
-// 38.36.1 excludes only class objects, dynamic arrays, strings, queues and
-// associative arrays.
+// Failure clears the output except unstoredArgument. The binder accepts static
+// packed integral storage/net roots of any width and their checked selectors;
+// IEEE 1800-2023 38.36.1 excludes only class objects, dynamic arrays, strings,
+// queues and associative arrays.
 extern "C" talos_rt_status
 talos_rt_vpi_bind_static_change_target(talos_rt_context *context, void *object,
                                        int32_t format,

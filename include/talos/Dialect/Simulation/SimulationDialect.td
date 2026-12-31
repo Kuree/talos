@@ -698,6 +698,13 @@ def TalosSimulationDialect : Dialect {
     // Marks a storage descriptor that a subroutine owns. Its writers are the
     // subroutine's callers rather than drivers of a design variable.
     "::mlir::UnitAttr":$subroutine_storage,
+    // Marks the storage of a subroutine that some process waits for or writes
+    // with a nonblocking assignment, in a design with DPI exports.
+    "::mlir::UnitAttr":$awaited_storage,
+    // Marks the storage of an argument of a static subroutine whose body keeps
+    // the argument in a private copy. VPI cannot observe its changes (IEEE
+    // 1800-2023 13.4.2, 38.36.1).
+    "::mlir::UnitAttr":$unstored_argument,
     // The descriptors of the static variables that hold the arguments of a
     // function, whatever their directions, where other code can use them (IEEE
     // 1800-2023 13.3.1, 13.4.2). A caller that must not write can have private

@@ -290,7 +290,8 @@ talos_rt_vpi_export_begin(talos_rt_context *context,
     state->exports.push_back({state->nextExportToken, descriptor->code_unit_id,
                               descriptor->scope_id, process, depth,
                               context->activeLogicalProcessToken,
-                              bool(descriptor->flags & TALOS_RT_EXPORT_TASK)});
+                              bool(descriptor->flags & TALOS_RT_EXPORT_TASK),
+                              state->callDepth, state->callbackDepth});
     *outToken = state->nextExportToken++;
     return TALOS_RT_OK;
   }

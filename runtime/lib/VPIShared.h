@@ -545,6 +545,8 @@ struct VPIFrameCall {
 struct VPIExportDispatch {
   uint64_t token, codeUnit, scope, process, frameDepth, hostExecutor;
   bool isTask;
+  // VPI calls and callbacks suspended below this HDL activation (35.7).
+  uint32_t callDepth, callbackDepth;
   uint64_t ticket = 0;
   uint64_t executor = 0;
 };

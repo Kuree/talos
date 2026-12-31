@@ -3339,6 +3339,34 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
                ? implementations(target)
                : SmallVector<Operation *>{target};
   };
+  // Follow the calls from the exported subroutines and from all other code to
+  // find what only a call from C can run (IEEE 1800-2023 35.7).
+  auto addWithCallees = [&](Operation *source,
+                            llvm::DenseSet<Operation *> &reached) {
+    SmallVector<Operation *> pending{source};
+    while (!pending.empty()) {
+      Operation *caller = pending.pop_back_val();
+      if (!reached.insert(caller).second)
+        continue;
+      if (auto targets = callEdges.find(caller); targets != callEdges.end())
+        for (Operation *target : targets->second)
+          llvm::append_range(pending, getCallees(caller, target));
+    }
+  };
+  llvm::DenseSet<Operation *> exported, calledByHDL;
+  for (const PreparedUnit &unit : analysisUnits.units)
+    if (auto subroutine = dyn_cast<semantic::SVSubroutineSymbolOp>(unit.source);
+        subroutine && subroutine.getDpiExportCIdentifierAttr())
+      addWithCallees(subroutine, exported);
+  if (!exported.empty())
+    for (const auto &[caller, targets] : callEdges)
+      if (!exported.contains(caller))
+        for (Operation *target : targets)
+          for (Operation *callee : getCallees(caller, target))
+            addWithCallees(callee, calledByHDL);
+  for (Operation *source : exported)
+    if (!calledByHDL.contains(source))
+      result.exportOnlyCode.insert(source);
   // The operands of an event expression or a condition are what its evaluation
   // reads (IEEE 1800-2023 9.4.2), not what the processes read that it starts
   // with fork ... join_none in a function. Remove what only these read.

@@ -510,6 +510,9 @@ void DesignPreparation::materializeCodeUnits() {
   // can still supply default arguments to derived constructors later in this
   // loop.
   llvm::DenseMap<Operation *, unsigned> sourceUseCounts;
+  // The descriptors of the static arguments whose subroutines do not store to
+  // them. VPI refuses to watch these (38.36.1).
+  llvm::DenseSet<uint64_t> unstoredArguments;
   llvm::SmallPtrSet<Operation *, 32> unitSources;
   llvm::SmallPtrSet<Operation *, 32> sourcesWithNestedUnits;
   // Definition references may use the frontend's flat elaborated spelling.
@@ -746,14 +749,20 @@ void DesignPreparation::materializeCodeUnits() {
       bool dpiExport = subroutine.getDpiExportCIdentifierAttr() != nullptr;
       bool dpiSubroutine = dpiImport || dpiExport;
       bool directTask = unit.entryKind == sim::EntryKind::Task;
+      // VPI can observe both copy-in and subsequent writes to a static
+      // argument of a function that only a call from C can run (13.4.2, 35.7,
+      // 38.36.1). In a function that a process also calls, the stores would
+      // cost each of these calls, so VPI cannot watch its arguments.
       bool reflectsFormals =
-          !directTask && subroutine
-                             .walk([](semantic::SVCallExpressionOp call) {
-                               return call.getIsUserSystemTask()
-                                          ? WalkResult::interrupt()
-                                          : WalkResult::advance();
-                             })
-                             .wasInterrupted();
+          !directTask &&
+          ((preserveVPIMethodBindings &&
+            preparedCaptures.exportOnlyCode.contains(unit.source)) ||
+           subroutine
+               .walk([](semantic::SVCallExpressionOp call) {
+                 return call.getIsUserSystemTask() ? WalkResult::interrupt()
+                                                   : WalkResult::advance();
+               })
+               .wasInterrupted());
       SmallVector<semantic::SVFormalArgumentSymbolOp> formals;
       for (Operation *child : getChildren(unit.source))
         if (auto formal = dyn_cast<semantic::SVFormalArgumentSymbolOp>(child))
@@ -896,6 +905,16 @@ void DesignPreparation::materializeCodeUnits() {
         argAttrs = std::move(reorderedAttrs);
         bindings = std::move(formalBindings);
       }
+      if (preserveVPIMethodBindings)
+        for (Operation *formal : formals) {
+          auto storage = descriptors.find(getHierarchyName(formal));
+          if (isStaticFormal(formal) && storage != descriptors.end() &&
+              llvm::none_of(bindings, [&](Attribute binding) {
+                auto stored = dyn_cast<sim::DescriptorBindingAttr>(binding);
+                return stored && stored.getDescriptor() == storage->second.id;
+              }))
+            unstoredArguments.insert(storage->second.id);
+        }
     }
 
     if (invalid)
@@ -1988,6 +2007,10 @@ void DesignPreparation::materializeCodeUnits() {
                                ValueRange{});
     }
   }
+  if (!unstoredArguments.empty())
+    for (auto storage : design.getOps<sim::SimStorageDeclOp>())
+      if (unstoredArguments.contains(storage.getId()))
+        sim::mark<sim::metadata::UnstoredArgument>(storage);
 }
 
 } // namespace talos::simlowering

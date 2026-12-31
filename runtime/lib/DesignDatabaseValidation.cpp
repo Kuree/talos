@@ -515,7 +515,14 @@ bool DatabaseValidator::checkScopeTree() {
       bool wholePortSource =
           (caps & TALOS_RT_DESIGN_CAP_PORT_WHOLE_SOURCE) != 0;
       bool refPort = (caps & TALOS_RT_DESIGN_CAP_PORT_REF) != 0;
-      if (wholePortSource && kind != TALOS_RT_DESIGN_RECORD_PORT)
+      // The same bit marks an unstored argument, whose storage always has a
+      // subroutine as its lexical owner.
+      const bool unstoredArgument =
+          kind == TALOS_RT_DESIGN_RECORD_STORAGE &&
+          (caps & TALOS_RT_DESIGN_CAP_UNSTORED_ARGUMENT) != 0 &&
+          (caps & TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR) != 0;
+      if (wholePortSource && kind != TALOS_RT_DESIGN_RECORD_PORT &&
+          !unstoredArgument)
         return false;
       if (kind == TALOS_RT_DESIGN_RECORD_PORT) {
         if (portCaps == 0 ||

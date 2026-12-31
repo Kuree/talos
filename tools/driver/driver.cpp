@@ -1453,17 +1453,18 @@ static int executeCompilation(const InputArgList &args,
   // One explicitly sized pool is shared by all MLIR parallel pass adaptors.
   // Its lifetime encloses the context as required by MLIRContext.
   std::unique_ptr<llvm::DefaultThreadPool> compilerPool;
-  MLIRContext context(registry, compilerThreads
-                                    ? MLIRContext::Threading::DISABLED
-                                    : MLIRContext::Threading::ENABLED);
-  if (compilerThreads) {
-    if (*compilerThreads > 1) {
-      llvm::ThreadPoolStrategy strategy =
-          llvm::hardware_concurrency(*compilerThreads);
-      strategy.Limit = true;
-      compilerPool = std::make_unique<llvm::DefaultThreadPool>(strategy);
-      context.setThreadPool(*compilerPool);
-    }
+  // A single available worker has the same budget as --compile-threads=1.
+  // Avoid scheduling parallel walks and teardown on a one-thread pool.
+  bool useDefaultPool = !compilerThreads && resolvedCompilerThreads > 1;
+  MLIRContext context(registry, useDefaultPool
+                                    ? MLIRContext::Threading::ENABLED
+                                    : MLIRContext::Threading::DISABLED);
+  if (compilerThreads && *compilerThreads > 1) {
+    llvm::ThreadPoolStrategy strategy =
+        llvm::hardware_concurrency(*compilerThreads);
+    strategy.Limit = true;
+    compilerPool = std::make_unique<llvm::DefaultThreadPool>(strategy);
+    context.setThreadPool(*compilerPool);
   }
   context.loadAllAvailableDialects();
 

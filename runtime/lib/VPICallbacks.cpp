@@ -1212,6 +1212,13 @@ talos_rt_vpi_bind_static_change_target(talos_rt_context *context, void *object,
     return TALOS_RT_INVALID_ARGUMENT;
   auto backing = source.cursor;
   uint64_t selectedOffset = source.selectionBitOffset;
+  // The function works on a copy of this argument (13.4.2), so a watch would
+  // miss its changes.
+  if (source.info.kind == TALOS_RT_DESIGN_RECORD_STORAGE &&
+      (source.info.capabilities & TALOS_RT_DESIGN_CAP_UNSTORED_ARGUMENT)) {
+    out->unstoredArgument = true;
+    return TALOS_RT_TIER_UNAVAILABLE;
+  }
   bool isNet = source.info.kind == TALOS_RT_DESIGN_RECORD_NET;
   if (staticSelect) {
     // A constant packed selection observes the backing value's span while
@@ -1472,8 +1479,8 @@ vpiHandle registerValueChangeCallback(VPIState *state, p_cb_data data) {
       (data->time->type != vpiSimTime &&
        data->time->type != vpiScaledRealTime &&
        data->time->type != vpiSuppressTime)) {
-    setError(state, "value-change callback requires a live object, value "
-                    "format and time type before simulation ends");
+    setError(state, "a value change callback needs an object, a value format "
+                    "and a time type");
     return nullptr;
   }
   ContextMutexLock lock(state->context);
@@ -1482,25 +1489,39 @@ vpiHandle registerValueChangeCallback(VPIState *state, p_cb_data data) {
       state->context, data->obj, data->value->format, &target);
   if (status != TALOS_RT_OK) {
     setError(state,
-             status == TALOS_RT_PERMISSION_DENIED
-                 ? "value-change callback target is not permitted"
-                 : "value-change callback target or format is unavailable");
+             target.unstoredArgument
+                 ? "value change callbacks on an argument of this function or "
+                   "task are not supported"
+             : status == TALOS_RT_PERMISSION_DENIED
+                 ? "value change callbacks on automatic variables or protected "
+                   "code are not supported"
+                 : "value change callbacks are not supported for this object "
+                   "and value format");
     return nullptr;
   }
   const auto *execution = state->context->execution;
-  const bool sourceRun =
-      execution && (execution->flags & TALOS_RT_EXECUTION_REQUIRE_BYTECODE) &&
-      !(execution->flags & TALOS_RT_EXECUTION_DPI_EXPORTS);
-  const bool observedRun =
+  // Bytecode publishes at each source store. Exports still require the
+  // writer certificate, but the interpreter has no native actors to revoke
+  // when a callback starts watching another variable (38.36.1).
+  const bool certified =
       execution &&
       (execution->flags & TALOS_RT_EXECUTION_VPI_PUBLISHING_WRITERS);
+  const bool sourceRun =
+      execution && (execution->flags & TALOS_RT_EXECUTION_REQUIRE_BYTECODE) &&
+      (certified || !(execution->flags & TALOS_RT_EXECUTION_DPI_EXPORTS));
+  const bool observedRun = certified && !sourceRun;
   // The native writer index describes resolved net writes, including
   // collapsed aliases. The same root subscription consumes publications
   // from those retained source writers and the runtime net resolver
   // (IEEE 1800-2023 38.36.1, lines 74040–74048).
   if (!sourceRun && !observedRun) {
-    setError(state, "value-change callback needs certified publishing writers "
-                    "or a bytecode run without exported DPI routines");
+    setError(
+        state,
+        execution && (execution->flags & TALOS_RT_EXECUTION_DPI_EXPORTS)
+            ? "value change callbacks are not supported when an exported "
+              "function or task can change design variables, wait, or call "
+              "C code or class methods"
+            : "value change callbacks are not supported in this design");
     return nullptr;
   }
   auto *source = findHandle(data->obj);
@@ -1517,7 +1538,7 @@ vpiHandle registerValueChangeCallback(VPIState *state, p_cb_data data) {
     int32_t precision = 0;
     auto scope = timeScopeFor(source);
     if (!scope || !globalTimeExponent(state, precision)) {
-      setError(state, "callback object timescale is unavailable");
+      setError(state, "the time scale of the watched object is not known");
       return nullptr;
     }
     record.callback.ticksPerUnit =
@@ -1535,7 +1556,9 @@ vpiHandle registerValueChangeCallback(VPIState *state, p_cb_data data) {
         break;
       }
     if (!indexed) {
-      setError(state, "callback array-member index is unavailable");
+      setError(
+          state,
+          "value change callbacks are not supported for this array element");
       return nullptr;
     }
   }
@@ -1571,10 +1594,11 @@ vpiHandle registerValueChangeCallback(VPIState *state, p_cb_data data) {
     // callback may give that gate delays (38.32) between the two.
     if (talos_rt_vpi_gate_watch_unlocked(state->context, target.selectedOffset,
                                          target.selectedWidth) != TALOS_RT_OK) {
-      setError(state,
-               "value-change callback could not move the code that drives a "
-               "VPI-writable gate after the watched object to bytecode",
-               vpiSystem);
+      setError(
+          state,
+          "value change callbacks are not supported on this object, "
+          "because the same code drives a gate whose delays VPI can change",
+          vpiSystem);
       return nullptr;
     }
     auto &binding = source->changeBinding;
@@ -1618,8 +1642,8 @@ vpiHandle registerValueChangeCallback(VPIState *state, p_cb_data data) {
     if (!root.registrations) {
       if (observedRun && state->phase == VPIPhase::Running &&
           !watchCanBeginUnlocked(state->context)) {
-        setError(state, "register a new native value-change watch at a "
-                        "simulation boundary");
+        setError(state, "a value change callback cannot be registered from "
+                        "this call while a process runs");
         return nullptr;
       }
       const uint64_t global = talos_rt_stable_handle_encode(
@@ -1682,7 +1706,7 @@ vpiHandle registerValueChangeCallback(VPIState *state, p_cb_data data) {
           state->context, root.offset, root.width, target.isNet, roots, actors);
       if (status != TALOS_RT_OK) {
         setError(state,
-                 "value-change callback has no scoped publishing writer");
+                 "value change callbacks are not supported on this object");
         return nullptr;
       }
       root.ownerChecksAtAttach =
@@ -1917,14 +1941,30 @@ extern "C" void talos_rt_v1_vpi_changes_release(talos_rt_context *context,
     deliverValueChanges(state, false);
 }
 
+// A context import can call an export directly or from a VPI callback.
+// Only calls above the export are still processing the current publication.
+// An import nested inside the export has its own active DPI call (35.7).
+static bool executingExport(const VPIState &state) {
+  if (!activeDpiCall || !activeDpiCall->executingExport ||
+      activeDpiCall->context != state.context || state.exports.empty())
+    return false;
+  const auto &entry = state.exports.back();
+  return state.callDepth == entry.callDepth &&
+         state.callbackDepth == entry.callbackDepth;
+}
+
 bool vpi::deliverValueChanges(VPIState *state, bool applicationReturned) {
   if (!state || state != currentState())
     return true;
   state->valueChangeFencePending = false;
   auto *context = state->context;
-  if (state->collectingValueChanges || state->callDepth ||
-      state->callbackDepth || context->observerDepth ||
-      (!applicationReturned && activeDpiCall))
+  // A blocking store in an export publishes before the next statement
+  // (4.9.3, 38.36.1), even though the C caller has not yet returned.
+  if (state->collectingValueChanges || context->observerDepth)
+    return true;
+  if ((state->callDepth || state->callbackDepth ||
+       (!applicationReturned && activeDpiCall)) &&
+      !executingExport(*state))
     return true;
   // The snapshot flush resumes delivery after retention commits its image.
   if (context->exactEvents && !context->exactEvents->snapshots.empty())
@@ -2011,6 +2051,13 @@ bool vpi::deliverValueChanges(VPIState *state, bool applicationReturned) {
           }
           if (talos_rt_count_value_change_unlocked(context) != TALOS_RT_OK)
             return;
+          // While an export is suspended, its value callback runs in the
+          // calling import's scope and can call another export (35.5.3).
+          // Changes it causes drain when this callback returns (38.36.1).
+          auto *caller = executingExport(*state) ? activeDpiCall : nullptr;
+          auto *scope = caller ? caller->scope : nullptr;
+          if (caller)
+            caller->executingExport = false;
           ++state->callbackDepth;
           const bool previousCallback = context->vpiTimeCallbackActive;
           context->vpiTimeCallbackActive = true;
@@ -2022,6 +2069,10 @@ bool vpi::deliverValueChanges(VPIState *state, bool applicationReturned) {
               setError(state, "VPI callback raised an exception", vpiInternal);
               context->schedulerStatus = TALOS_RT_FATAL;
             }
+          }
+          if (caller) {
+            caller->scope = scope;
+            caller->executingExport = true;
           }
           context->vpiTimeCallbackActive = previousCallback;
           runPendingReset(state);
@@ -2217,9 +2268,9 @@ bool talos_rt_vpi_capture_change_unlocked(talos_rt_context *context,
     root.unknown = unknown;
     refreshCallbackIngress(state);
     context->nextVPITimeCallback = context->schedulerTime;
-    // A batch or an active callback already owns the next drain.
+    // An enclosing application callback is suspended during an export.
     if (!state->valueChangeFencePending && !state->collectingValueChanges &&
-        !state->callbackDepth) {
+        (!state->callbackDepth || executingExport(*state))) {
       // Zero is reserved in the existing observer-fence queue. It is never
       // looked up as a SystemVerilog task or given process identity.
       context->pendingDesignComputedWaiters.push_back(0);
