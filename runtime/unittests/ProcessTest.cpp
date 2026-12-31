@@ -7843,6 +7843,58 @@ TEST(Scheduler, GeneratedCheckpointValidatesAndConsumesExactContinuation) {
   talos_rt_v1_context_destroy(context);
 }
 
+TEST(Scheduler, ACheckpointAsksForRuntimeWorkDespiteMarksOfAnEarlierCall) {
+  // IEEE 1800-2023 4.4.2.4, 4.5: a wait that began in an earlier time step can
+  // leave marks for a call that passes its cuts. The rest of a step that a
+  // checkpoint runs still commits its nonblocking assignments only once the
+  // runtime has no Active work.
+  static uint32_t yield, word, answer;
+  yield = word = answer = 0;
+  AOTTestState state;
+  state.runHook = [](AOTTestState *state, talos_rt_context *context) {
+    if (++state->runCalls != 1)
+      return static_cast<talos_rt_status>(TALOS_RT_OK);
+    context->schedulerTime = 17;
+    context->vpiNBACapture = kVPINBACapturePending | kVPINBACaptureNoYield;
+    context->vpiNBACaptureTime = 0;
+    EXPECT_EQ(talos_rt_v1_scheduler_queue_aot_checkpoint(
+                  context, 0, 1,
+                  [](talos_rt_context *context) -> talos_rt_status {
+                    context->nativePollCandidates.insert(
+                        context->scheduledProcesses.front().token);
+                    word = yield;
+                    answer = talos_rt_v1_scheduler_runtime_work_pending(
+                        context, TALOS_RT_REGION_OBSERVED);
+                    return TALOS_RT_OK;
+                  }),
+              TALOS_RT_OK);
+    return static_cast<talos_rt_status>(TALOS_RT_AOT_CHECKPOINT);
+  };
+  talos_rt_native_schedule_plan plan = makeAOTPlan(state, 1);
+  plan.flags = TALOS_RT_NATIVE_SCHEDULE_FULLY_STATIC |
+               TALOS_RT_NATIVE_SCHEDULE_STATIC_FANOUT;
+  plan.runtime_yield = &yield;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan), TALOS_RT_OK);
+  SchedulerFixture fixture(22);
+  schedulerWaitKind = TALOS_RT_SUSPEND_CHANGE;
+  schedulerWaitEdge = TALOS_RT_WAIT_EDGE_CHANGE;
+  schedulerWaitHandle = 17;
+  schedulerWaitWidth = 1;
+  schedulerWaitOffset = 0;
+  ASSERT_EQ(talos_rt_v1_scheduler_add_aot(context,
+                                          makeSchedulerInstance(fixture), 0, 0,
+                                          0, nullptr, nullptr, 0, nullptr, 0),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_run_aot(context), TALOS_RT_OK);
+  EXPECT_EQ(word, TALOS_RT_RUNTIME_YIELD_ALLOWED);
+  EXPECT_EQ(answer, 1u);
+  EXPECT_EQ(yield, TALOS_RT_RUNTIME_YIELD_COMMIT);
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(Scheduler, AWakeAtAnActiveHandoffIsNoCheckpointHoweverOftenQueued) {
   // IEEE 1800-2023 4.7, 9.4.2: a process at an Active handoff does not wait.
   // The coordinator and its caller both queue the wake that arrives there.

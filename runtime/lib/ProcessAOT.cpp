@@ -5059,8 +5059,13 @@ nativeCheckpoint:
               ManagedExecutionScope managedExecution(context);
               status = managedExecution.getStatus();
               if (status == TALOS_RT_OK) {
-                if (runtimeYield)
+                if (runtimeYield) {
+                  // A wait that began before this call can have left marks
+                  // for a call that passes its cuts.
+                  context->vpiNBACapture &=
+                      ~(kVPINBACaptureFirstCut | kVPINBACaptureNoYield);
                   *runtimeYield = TALOS_RT_RUNTIME_YIELD_ALLOWED;
+                }
                 // A leaf of the coordinator's code, which queued it.
                 NativeWriterScope writer(context, NativeWriter::Open,
                                          UINT32_MAX,
