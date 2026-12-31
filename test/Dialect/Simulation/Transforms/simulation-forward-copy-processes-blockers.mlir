@@ -1261,3 +1261,61 @@ module {
     }
   }
 }
+
+// -----
+
+// `always @(y) set(s);` with `assign y = s`: the function stores through its
+// ref argument (13.5.2), so this reader would wake on its own store too.
+// CENSUS-LABEL: talos forward-copies: processes=5 copies=1 sinks=1 eligible=0
+// CENSUS: blocked: count=1 reason=self-sensitive reader
+// KEEP-LABEL: simulation.design @self_sensitive_argument
+// KEEP: simulation.spawn @copy
+module {
+  simulation.design @self_sensitive_argument {
+    simulation.scope.decl 0
+    simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
+    simulation.code_unit.decl 2 in 0 continuous hierarchy "copy"
+    simulation.code_unit.decl 3 in 0 always hierarchy "reader"
+    simulation.code_unit.decl 4 in 0 initial hierarchy "writer"
+    simulation.code_unit.decl 5 in 0 function hierarchy "set"
+    simulation.storage.decl 0 in 0 : !simulation.logic<4> design
+    simulation.storage.decl 1 in 0 : !simulation.logic<4> design
+    simulation.net.decl 0 in 0 : !simulation.logic<4> design
+    simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<4> design <{driven_low = 0 : i64, driven_width = 4 : i64}>
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
+      %s = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
+      %n = simulation.context.net %ctx[0] : !simulation.net<!simulation.logic<4>>
+      %drv = simulation.context.driver %ctx[0] : !simulation.driver<!simulation.logic<4>>
+      %p0 = simulation.spawn @copy(%ctx, %s, %drv) : !simulation.context, !simulation.ref<!simulation.logic<4>>, !simulation.driver<!simulation.logic<4>> -> !simulation.process
+      %p1 = simulation.spawn @reader(%ctx, %n, %s) : !simulation.context, !simulation.net<!simulation.logic<4>>, !simulation.ref<!simulation.logic<4>> -> !simulation.process
+      %p2 = simulation.spawn @writer(%ctx, %s) : !simulation.context, !simulation.ref<!simulation.logic<4>> -> !simulation.process
+      simulation.return
+    }
+    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !simulation.ref<!simulation.logic<4>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %drv: !simulation.driver<!simulation.logic<4>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
+      cf.br ^body
+    ^body:
+      %v = simulation.ref.load %src : !simulation.ref<!simulation.logic<4>> -> !simulation.logic<4>
+      simulation.driver.drive %drv = %v : !simulation.driver<!simulation.logic<4>>, !simulation.logic<4>
+      simulation.suspend.change %src to ^body : !simulation.ref<!simulation.logic<4>>
+    }
+    simulation.func private @reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %in: !simulation.net<!simulation.logic<4>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %out: !simulation.ref<!simulation.logic<4>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
+      cf.br ^body
+    ^body:
+      simulation.suspend.change %in to ^set : !simulation.net<!simulation.logic<4>>
+    ^set:
+      %arg = simulation.argument_ref.from_ref %out : !simulation.ref<!simulation.logic<4>> -> !simulation.argument_ref<!simulation.logic<4>>
+      simulation.call @set(%ctx, %arg) : (!simulation.context, !simulation.argument_ref<!simulation.logic<4>>) -> ()
+      cf.br ^body
+    }
+    simulation.func private @set(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.argument_ref<!simulation.logic<4>> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
+      %five = simulation.logic.constant 5 : i4, 0 : i4 : !simulation.logic<4>
+      simulation.argument_ref.store %five to %out : !simulation.logic<4>, !simulation.argument_ref<!simulation.logic<4>>
+      simulation.return
+    }
+    simulation.func private @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!simulation.logic<4>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
+      %c = simulation.logic.constant 5 : i4, 0 : i4 : !simulation.logic<4>
+      simulation.ref.store %c to %out : !simulation.logic<4>, !simulation.ref<!simulation.logic<4>>
+      simulation.return
+    }
+  }
+}

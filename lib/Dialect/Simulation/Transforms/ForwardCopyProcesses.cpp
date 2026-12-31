@@ -539,6 +539,9 @@ void forEachWrite(Operation *op,
     return write(drive.getDriver(), true);
   if (auto copy = dyn_cast<sim::SimRefCopyOp>(op))
     return write(copy.getDestination(), false);
+  // The subroutine that gets this reference can store through it (13.5.2).
+  if (auto argument = dyn_cast<sim::SimArgumentRefFromRefOp>(op))
+    return write(argument.getInput(), false);
   // Reads, views and captures transport handles; displays read them.
   if (isa<sim::SimRefLoadOp, sim::SimNetReadOp, sim::SimSpawnOp,
           sim::SimDisplayOp>(op) ||
