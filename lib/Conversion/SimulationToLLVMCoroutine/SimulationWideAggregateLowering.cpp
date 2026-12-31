@@ -592,9 +592,12 @@ Value createAggregateMembers(ConversionPatternRewriter &rewriter,
 
 Value getPlaneAddress(OpBuilder &builder, Location location, Type type,
                       Value plane, unsigned alignment) {
-  if (isa<sim::UnpackedArrayType, sim::UnpackedStructType,
-          sim::UnpackedUnionType>(type) &&
-      isa<LLVM::LLVMPointerType>(plane.getType()))
+  // A pointer is the memory of an aggregate or of a packed value, whose planes
+  // are integers otherwise. For other types, such as handles, it is the value.
+  if (isa<LLVM::LLVMPointerType>(plane.getType()) &&
+      (isa<sim::UnpackedArrayType, sim::UnpackedStructType,
+           sim::UnpackedUnionType>(type) ||
+       sim::getPackedWidth(type)))
     return plane;
   Value address = entryAlloca(builder, location, plane.getType(), 1, alignment);
   LLVM::StoreOp::create(builder, location, plane, address, alignment);

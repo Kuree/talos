@@ -439,7 +439,7 @@ mlir::Value entryAlloca(mlir::OpBuilder &builder, mlir::Location location,
                         unsigned alignment);
 /// The address of `plane`, a storage plane of a value of the simulation type
 /// `type`, for a runtime call that reads it: a new slot for an integer, and the
-/// memory of a wide aggregate itself.
+/// memory of an aggregate or of a packed value itself.
 mlir::Value getPlaneAddress(mlir::OpBuilder &builder, mlir::Location location,
                             mlir::Type type, mlir::Value plane,
                             unsigned alignment);
