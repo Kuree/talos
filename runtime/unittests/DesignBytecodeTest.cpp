@@ -10547,15 +10547,18 @@ TEST(DesignBytecode, SharesCollapsedTriregChargeByDeclaredStrength) {
   talos_rt_v1_context_destroy(context);
 }
 
-// IEEE 1800-2023 28.8: a tran passes the value of a tri0, tri1 or supply net on
-// from the start, also where no driver changes in the simulation.
+// IEEE 1800-2023 28.8: a tran passes the value of a tri0, tri1, supply or
+// trireg net on from the start, also where no driver changes in the simulation.
 TEST(DesignBytecode, PullsReachNetsBehindSwitchesAtTheStart) {
   struct Case {
     uint8_t resolution;
     bool value;
+    bool unknown;
   };
+  // The last one is a trireg, which starts with the charge x (6.6.4).
   for (Case pull :
-       {Case{5, false}, Case{6, true}, Case{7, false}, Case{8, true}}) {
+       {Case{5, false, false}, Case{6, true, false}, Case{7, false, false},
+        Case{8, true, false}, Case{9, false, true}}) {
     Fixture fixture;
     fixture.bytecode = makeConnectedDriverBytecode();
     size_t stateOffset = get64(fixture.bytecode, 168);
@@ -10576,7 +10579,7 @@ TEST(DesignBytecode, PullsReachNetsBehindSwitchesAtTheStart) {
         TALOS_RT_OK);
     for (uint64_t bit : {0, 65}) {
       uint64_t mask = uint64_t{1} << (bit % 64);
-      EXPECT_EQ((context->stateUnknown[bit / 64] & mask) != 0, false);
+      EXPECT_EQ((context->stateUnknown[bit / 64] & mask) != 0, pull.unknown);
       EXPECT_EQ((context->stateValue[bit / 64] & mask) != 0, pull.value);
     }
     talos_rt_v1_context_destroy(context);

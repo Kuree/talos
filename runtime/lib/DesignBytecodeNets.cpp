@@ -667,6 +667,16 @@ NetAliasCache *getNetAliasCache(const Image &image, talos_rt_context *context) {
   for (uint64_t root : delayedRoots)
     if (cache.delayedMosBySource.count(root))
       cache.delayedSwitchRoots.insert(root);
+  // Something can show the strengths of a net before its delay ends. That also
+  // holds for a zero delay, which ends later in the same time step.
+  if (context->showsNetStrengths())
+    for (const NetAliasRange &net : cache.nets)
+      for (uint64_t bit = 0; bit != net.propagationDelays.size(); ++bit)
+        if (net.propagationDelays[bit] && !net.userDefined) {
+          uint64_t root = cache.rootByBit.at(net.valueOffset + bit);
+          if (!cache.passComponentByRoot.count(root))
+            cache.delayedSwitchRoots.insert(root);
+        }
   {
     uint64_t driverBitCount = 0;
     for (const CaptureRecord &driver : drivers)
@@ -972,10 +982,19 @@ void cancelNetBit(talos_rt_context *context, uint64_t destination) {
   context->inertialNetPending.erase(destination);
 }
 
+enum class NetChange : uint8_t {
+  Drive,
+  // As Drive, and the net takes a new strength even where the value stays.
+  Strength,
+  ChargeDecay
+};
+
+// Schedules the value that a net takes after its delay.
 bool scheduleNetBit(talos_rt_context *context, uint64_t root,
                     uint64_t destination, bool value, bool unknown,
                     const std::array<uint64_t, 3> &delays, uint8_t resolution,
-                    bool chargeDecay) {
+                    NetChange change) {
+  const bool chargeDecay = change == NetChange::ChargeDecay;
   if (auto pending = context->inertialNetPending.find(destination);
       pending != context->inertialNetPending.end() &&
       pending->second.value == value && pending->second.unknown == unknown &&
@@ -984,16 +1003,19 @@ bool scheduleNetBit(talos_rt_context *context, uint64_t root,
 
   bool currentValue = bit(context->stateValue, destination);
   bool currentUnknown = bit(context->stateUnknown, destination);
-  if (currentValue == value && currentUnknown == unknown) {
+  const bool valueStays = currentValue == value && currentUnknown == unknown;
+  if (valueStays) {
     if (context->saif) {
       uint8_t v = value, u = unknown;
       for (const auto &leading : context->scheduledNBAs)
-        if (leading.inertialNetBit == destination && !leading.cancelled)
+        if (leading.inertialNetBit == destination && !leading.cancelled &&
+            (leading.inlineValue != value || leading.inlineUnknown != unknown))
           talos_rt_saif_reject_pulse_unlocked(context, leading, destination, 1,
                                               &v, &u);
     }
     cancelNetBit(context, destination);
-    return true;
+    if (change != NetChange::Strength)
+      return true;
   }
   if (context->nextSchedulerSequence == 0 ||
       context->nextSchedulerSequence == UINT64_MAX) {
@@ -1051,7 +1073,7 @@ bool scheduleNetBit(talos_rt_context *context, uint64_t root,
   update.inertialNetBit = destination;
   update.inertialNetGroup = root;
   update.inertialNetChargeDecay = chargeDecay;
-  if (context->saif)
+  if (context->saif && !valueStays)
     talos_rt_saif_event_issued_unlocked(context, update);
   context->enqueueNBA(std::move(update));
   context->inertialNetPending.emplace(
@@ -3233,7 +3255,10 @@ static bool computeDrivenStrengths(const NetAliasCache &cache,
   }
   if (query && !cache.delayedSwitchRoots.empty() &&
       cache.delayedSwitchRoots.count(root)) {
-    resolvedStrengths = heldStrengths(cache, context, root);
+    // A force takes effect at once (10.6.2).
+    auto forced =
+        pass ? std::nullopt : forcedStrengths(cache, context, root, stateBit);
+    resolvedStrengths = forced ? *forced : heldStrengths(cache, context, root);
     return true;
   }
   bool hasSupplyDrive = false;
@@ -3341,6 +3366,27 @@ static bool computeDrivenStrengths(const NetAliasCache &cache,
       talos_rt_saif_contention_unlocked(context, member,
                                         drivenZero && drivenOne);
   return true;
+}
+
+// The strengths that a net with a delay shows once it has taken its value from
+// drives that resolve to `strengths`. Where two states make the value of
+// opposed drives known (see computeDrivenStrengths), the strengths still show
+// x.
+static uint16_t strengthsToHold(const NetAliasCache &cache,
+                                talos_rt_context *context, uint64_t root,
+                                bool useNativeState, uint16_t strengths) {
+  if (!context->twoState() || cache.passComponentByRoot.count(root) ||
+      cache.delayedMosBySource.count(root))
+    return strengths;
+  DriverStateReader stateBit(context, useNativeState,
+                             /*useSchedulePlan=*/false);
+  uint8_t resolution = cache.resolutionByRoot.at(root);
+  uint16_t shown = strengthBit(0);
+  forEachRootDrive(cache, context, root, stateBit, /*query=*/false,
+                   [&](uint16_t drive) {
+                     shown = combineStrengthRanges(shown, drive, resolution);
+                   });
+  return shown;
 }
 
 // Charge passes through conducting devices to an undriven wire too
@@ -3717,28 +3763,49 @@ static talos_rt_status readNetDelay(talos_rt_context *context,
       ticks.data(), unknown.data(), ticks.size());
 }
 
+// Whether the nets of `root` have the value of `strengths` now.
+static bool keepsValue(const NetAliasCache &cache,
+                       const talos_rt_context *context, uint64_t root,
+                       uint16_t strengths) {
+  auto [value, unknown] = runtime::resolvedBit(strengths);
+  for (uint64_t member : cache.members.at(root)) {
+    const NetAliasRange *net = cache.netContaining(member);
+    if (!net ||
+        bit(context->stateValue, member) !=
+            (value && (net->fourState || !unknown)) ||
+        bit(context->stateUnknown, member) != (net->fourState && unknown))
+      return false;
+  }
+  return true;
+}
+
+static bool delaysStrengthAlone(const NetAliasCache &cache, uint64_t root) {
+  return !cache.passComponentByRoot.count(root) &&
+         !cache.delayedMosBySource.count(root);
+}
+
 // Whether a root of NetAliasCache::delayedSwitchRoots that resolves to
-// `strengths` passes that on without its delay: if its value stays, if it is
-// forced or enters charge storage (IEEE 1800-2023 10.6.2, 28.16.2), or if one
-// of the nets that a port joined to it has no delay.
+// `strengths` passes that on without its delay: if it is forced or enters
+// charge storage (IEEE 1800-2023 10.6.2, 28.16.2), if one of the nets that a
+// port joined to it has no delay, or if its value stays. IEEE 1800-2023 28.16
+// gives no delay for a change of the strength alone. A net that a switch reads
+// has none; any other net has the delay to the value (delaysStrengthAlone), so
+// that drivers that change one after the other show no strength in between.
 static bool passesOnAtOnce(const NetAliasCache &cache,
                            const talos_rt_context *context, uint64_t root,
                            uint16_t strengths) {
   auto [value, unknown] = runtime::resolvedBit(strengths);
   if (cache.resolutionByRoot.at(root) == 9 && value && unknown)
     return true;
-  bool stays = true;
   for (uint64_t member : cache.members.at(root)) {
     const NetAliasRange *net = cache.netContaining(member);
     if (!net || net->propagationDelays.empty() ||
         !net->propagationDelays[member - net->valueOffset] ||
         context->isOverridden(/*assign=*/false, member))
       return true;
-    bool next = value && (net->fourState || !unknown);
-    stays &= bit(context->stateValue, member) == next &&
-             bit(context->stateUnknown, member) == (net->fourState && unknown);
   }
-  return stays;
+  return !delaysStrengthAlone(cache, root) &&
+         keepsValue(cache, context, root, strengths);
 }
 
 // A new competing drive or force can return through a switch. Until
@@ -4292,11 +4359,18 @@ static bool resolveNetRootsFromDrivers(
     const bool passesOnLater = delayed && cache.delayedSwitchRoots.count(root);
     const bool onLoop =
         passesOnLater && DelayedSwitchNetwork::find(cache, context, root);
+    const uint16_t arrivingStrengths =
+        passesOnLater ? strengthsToHold(cache, context, root, useNativeState,
+                                        resolvedStrengths)
+                      : resolvedStrengths;
     if (passesOnLater && !onLoop &&
-        heldStrengths(cache, context, root) != resolvedStrengths &&
+        heldStrengths(cache, context, root) != arrivingStrengths &&
         (atOnce(root) ||
          passesOnAtOnce(cache, context, root, resolvedStrengths)))
-      context->heldSwitchStrengths[root] = resolvedStrengths;
+      context->heldSwitchStrengths[root] = arrivingStrengths;
+    const bool strengthWaits =
+        passesOnLater && delaysStrengthAlone(cache, root) &&
+        heldStrengths(cache, context, root) != arrivingStrengths;
     if (auto outgoing = cache.delayedMosBySource.find(root);
         outgoing != cache.delayedMosBySource.end()) {
       uint16_t passedStrengths = resolvedStrengths;
@@ -4392,16 +4466,19 @@ static bool resolveNetRootsFromDrivers(
               return false;
           }
           if (decay && (*times)[2] != UINT64_MAX) {
-            if (!scheduleNetBit(context, root, destination, false, true, *times,
-                                resolution, true))
+            // Two states hold the x of the lost charge as 0.
+            if (!scheduleNetBit(context, root, destination, false,
+                                !context->twoState(), *times, resolution,
+                                NetChange::ChargeDecay))
               return false;
           } else {
             cancelNetBit(context, destination);
           }
         } else {
           const auto *times = &*delays;
-          if (evaluator && (publication.oldValue != publication.value ||
-                            publication.oldUnknown != publication.unknown)) {
+          if (evaluator &&
+              (strengthWaits || publication.oldValue != publication.value ||
+               publication.oldUnknown != publication.unknown)) {
             auto pending = context->inertialNetPending.find(destination);
             if (pending != context->inertialNetPending.end() &&
                 pending->second.value == publishValue &&
@@ -4413,7 +4490,9 @@ static bool resolveNetRootsFromDrivers(
               return false;
           }
           if (!scheduleNetBit(context, root, destination, publishValue,
-                              publishUnknown, *times, resolution, false))
+                              publishUnknown, *times, resolution,
+                              strengthWaits ? NetChange::Strength
+                                            : NetChange::Drive))
             return false;
         }
       } else {
@@ -4438,7 +4517,7 @@ static bool resolveNetRootsFromDrivers(
             pending != context->inertialNetPending.end()) {
           pending->second.switchView = view;
           pending->second.routes = routes;
-          pending->second.switchStrengths = resolvedStrengths;
+          pending->second.switchStrengths = arrivingStrengths;
           // Until this drive arrives nothing else in a single-source
           // component can change. A control change supplies all its roots.
           if (root == soleChange && !onLoop && !pending->second.chargeDecay &&
@@ -5626,7 +5705,8 @@ bool resolveDrivenNets(const Image &image, talos_rt_context *context,
 // Resolves the nets whose first value isn't that of the net alone: those with a
 // driver that starts at X, and those that switches join to a tri0, tri1 or
 // supply net, which drives them also where no driver changes in the whole
-// simulation (IEEE 1800-2023 28.8).
+// simulation, or to a trireg, which holds the charge x (IEEE 1800-2023 6.6.4,
+// 28.8).
 static bool resolveInitialDriverNets(const Image &image,
                                      talos_rt_context *context,
                                      bool useNativeState, bool &changed) {
@@ -5635,8 +5715,7 @@ static bool resolveInitialDriverNets(const Image &image,
     return false;
   std::vector<uint64_t> roots;
   for (const auto &[root, component] : cache->passComponentByRoot) {
-    uint8_t resolution = cache->resolutionByRoot.at(root);
-    if (resolution >= 5 && resolution != 9)
+    if (cache->resolutionByRoot.at(root) >= 5)
       roots.push_back(root);
   }
   std::sort(roots.begin(), roots.end());
@@ -5663,6 +5742,30 @@ static bool resolveInitialDriverNets(const Image &image,
 } // namespace talos::designbytecode
 
 using namespace talos::designbytecode;
+
+bool holdInitialNetStrengths(talos_rt_context *context) {
+  if (!context->showsNetStrengths())
+    return true;
+  NetAliasCache *cache =
+      getNetAliasCache(context->designBytecodeImage, context);
+  if (!cache)
+    return false;
+  for (uint64_t root : cache->delayedSwitchRoots) {
+    if (cache->passComponentByRoot.count(root) ||
+        context->heldSwitchStrengths.count(root))
+      continue;
+    uint16_t strengths;
+    if (!computeResolvedStrengths(*cache, context, root,
+                                  /*useNativeState=*/true,
+                                  /*useSchedulePlan=*/false, /*query=*/false,
+                                  strengths))
+      return false;
+    if (keepsValue(*cache, context, root, strengths))
+      context->heldSwitchStrengths[root] = strengthsToHold(
+          *cache, context, root, /*useNativeState=*/true, strengths);
+  }
+  return true;
+}
 
 void holdSwitchRoutes(talos_rt_context *context, uint64_t root,
                       SwitchRoutesRef routes) {
@@ -6923,7 +7026,7 @@ talos_rt_status talos_rt_force_design_nets(talos_rt_context *context,
       }
     }
     masks.flush();
-    context->noteForcedStrength();
+    context->noteStrengthChange();
     bool changed = false;
     if (!publishNetBits(context, *cache, publications, changed))
       return context->schedulerStatus;
@@ -7291,7 +7394,7 @@ talos_rt_status talos_rt_release_design_nets(talos_rt_context *context,
     }
     masks.flush();
     if (!releasedRoots.empty())
-      context->noteForcedStrength();
+      context->noteStrengthChange();
     bool changed = false;
     if (!resolvedRoots.empty() &&
         !resolveNetRoots(*cache, context, std::move(resolvedRoots), changed,

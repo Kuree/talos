@@ -1816,6 +1816,9 @@ ScheduledNBA *allocatePathDelivery(talos_rt_context *context, uint64_t due);
 // or only those after `after`.
 bool cancelNetPathTarget(talos_rt_context *context, uint64_t start,
                          uint64_t width, std::optional<uint64_t> after);
+// Records the strengths with which the nets with a delay start, for a design
+// that can show them: those of the drives that the root initializer left.
+bool holdInitialNetStrengths(talos_rt_context *context);
 // A net with a delay took its value: it now passes on `routes`.
 void holdSwitchRoutes(talos_rt_context *context, uint64_t root,
                       SwitchRoutesRef routes);
@@ -2861,7 +2864,8 @@ struct NetAliasCache {
   std::unordered_map<uint32_t, std::vector<uint64_t>> delayedMosByControl;
   std::unordered_map<uint64_t, std::vector<uint64_t>> delayedMosBySource;
   std::unordered_map<uint64_t, std::vector<uint64_t>> delayedMosByDestination;
-  // The roots with a net delay whose value a switch passes on.
+  // The roots with a net delay whose strengths a switch passes on or something
+  // can show (IEEE 1800-2023 21.2.1.4).
   std::unordered_set<uint64_t> delayedSwitchRoots;
   // Whether some NetPassComponent needs drive records.
   bool hasDelayedLoops = false;
@@ -4529,6 +4533,13 @@ struct talos_rt_context {
   bool twoState() const {
     return execution && (execution->flags & TALOS_RT_EXECUTION_TWO_STATE);
   }
+  // Whether something can read the strength of a net (IEEE 1800-2023 21.2.1.4,
+  // 38.15).
+  bool showsNetStrengths() const {
+    return execution &&
+           (execution->flags & (TALOS_RT_EXECUTION_SHOWS_NET_STRENGTHS |
+                                TALOS_RT_EXECUTION_VPI_READ)) != 0;
+  }
   // Canonical state captured once at entry to each time slot, before any
   // Active-region work. Sampled-value reads never consult the live planes.
   struct SampledByteCopy {
@@ -4999,9 +5010,9 @@ struct talos_rt_context {
     forceBitCount -= __builtin_popcountll(bits & forceMask[limb]);
     forceMask[limb] &= ~bits;
   }
-  // A force can change the strength of a net that a monitor shows, and not its
-  // value (IEEE 1800-2023 21.2.1.4).
-  void noteForcedStrength() {
+  // A force and the end of a net delay can change the strength of a net that a
+  // monitor shows, and not its value (IEEE 1800-2023 21.2.1.4).
+  void noteStrengthChange() {
     if (!monitorWaiters.empty())
       slotWatches.pending |= kMonitorPendingDue;
   }

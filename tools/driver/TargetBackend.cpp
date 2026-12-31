@@ -31,13 +31,13 @@
 #include "WasmBackend.h"
 
 #include "talos/Analysis/NativeAOTAnalysis.h"
+#include "talos/Analysis/NetConnectivityAnalysis.h"
 #include "talos/Conversion/Passes.h"
 #include "talos/Conversion/RuntimeToLLVM.h"
 #include "talos/Conversion/SimulationToBytecode.h"
 #include "talos/Conversion/SimulationToLLVMCoroutine.h"
 #include "talos/Dialect/Runtime/RuntimeDialect.h"
 #include "talos/Dialect/SAIF/SAIFDialect.h"
-#include "talos/Dialect/Simulation/OutputFormat.h"
 #include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
@@ -1066,7 +1066,7 @@ lowerToLLVM(ModuleOp module, TargetMachine &targetMachine, StringRef triple,
   bool hasInertialDriver = false;
   bool hasContinuousUpdate = false;
   bool hasPassSwitch = false;
-  bool hasPulledNet = false;
+  bool hasSelfHeldNet = false;
   bool hasClockOccurrenceCondition = false;
   bool hasEventSnapshots = false;
   module.walk([&](mlir::Operation *operation) {
@@ -1079,10 +1079,10 @@ lowerToLLVM(ModuleOp module, TargetMachine &targetMachine, StringRef triple,
     if (auto net = mlir::dyn_cast<talos::sim::SimNetDeclOp>(operation)) {
       hasDelayedNet |= static_cast<bool>(net.getPropagationDelays());
       using Resolution = talos::sim::NetResolutionKind;
-      hasPulledNet |=
-          llvm::is_contained({Resolution::Tri0, Resolution::Tri1,
-                              Resolution::Supply0, Resolution::Supply1},
-                             net.getResolutionKind());
+      hasSelfHeldNet |= llvm::is_contained(
+          {Resolution::Tri0, Resolution::Tri1, Resolution::Supply0,
+           Resolution::Supply1, Resolution::TriReg},
+          net.getResolutionKind());
     }
     if (auto update =
             mlir::dyn_cast<talos::sim::SimContinuousUpdateOp>(operation)) {
@@ -1113,10 +1113,11 @@ lowerToLLVM(ModuleOp module, TargetMachine &targetMachine, StringRef triple,
                            hasContinuousUpdate || hasDriverNBA ||
                            hasDelayedNet || hasInertialDriver ||
                            hasClockOccurrenceCondition || hasEventSnapshots;
-  // A switch passes the value of a tri0, tri1 or supply net on from the start
-  // (IEEE 1800-2023 28.8). The initial planes hold each net's own value only.
+  // A switch passes the value of a tri0, tri1, supply or trireg net on from the
+  // start (IEEE 1800-2023 28.8). The initial planes hold each net's own value
+  // only.
   bool resolveInitialDrivers =
-      hasInertialDriver || (hasPassSwitch && hasPulledNet);
+      hasInertialDriver || (hasPassSwitch && hasSelfHeldNet);
   ::talos::schedule::set<::talos::schedule::Field::NativeScheduler>(
       module, talos::schedule::NativeSchedulerModeAttr::get(module.getContext(),
                                                             nativeScheduler));
@@ -1143,18 +1144,7 @@ lowerToLLVM(ModuleOp module, TargetMachine &targetMachine, StringRef triple,
                   talos::sim::SimDumpPortsControlOp>(operation);
     needsNetDriverTopology |=
         mlir::isa<talos::sim::SimNetCountDriversOp>(operation);
-    if (auto read = mlir::dyn_cast<talos::sim::SimMonitorReadOp>(operation))
-      needsNetDriverTopology |=
-          read.getKind() == talos::sim::MonitorReadKind::Strength;
-    if (auto display = mlir::dyn_cast<talos::sim::SimDisplayOp>(operation))
-      needsNetDriverTopology |= talos::sim::collectOutputStrengthReads(
-                                    display.getItems(), display.getItemFlags())
-                                    .mayReadStrength();
-    if (auto format =
-            mlir::dyn_cast<talos::sim::SimStringOutputFormatOp>(operation))
-      needsNetDriverTopology |= talos::sim::collectOutputStrengthReads(
-                                    format.getItems(), format.getItemFlags())
-                                    .mayReadStrength();
+    needsNetDriverTopology |= talos::analysis::mayShowNetStrength(operation);
   });
   // The query reads raw driver contributions through the runtime. Bind the
   // generated native planes even when no force/VPI feature otherwise needs

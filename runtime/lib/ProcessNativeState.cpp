@@ -903,7 +903,8 @@ bool importNativeRootInitializerPlanesUnlocked(talos_rt_context *context) {
   // before any spawned timing-check coordinator can observe an event.
   return importNativeStatePlanesUnlocked(context, context->nativeStateValue,
                                          context->nativeStateUnknown,
-                                         context->execution->state_bit_count);
+                                         context->execution->state_bit_count) &&
+         holdInitialNetStrengths(context);
 }
 
 #if (defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) ||  \

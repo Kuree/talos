@@ -79,26 +79,25 @@ public:
     if (::talos::schedule::has<::talos::schedule::Field::PrimitiveName>(
             function)) {
       Block &entry = function.getBody().front();
-      auto isWatchedDesignHandle = [&](Value handle, OperandRange watched) {
-        bool covered = llvm::is_contained(watched, handle);
-        while (Operation *definition = handle.getDefiningOp()) {
-          if (auto extract = dyn_cast<sim::SimRefExtractOp>(definition))
-            handle = extract.getInput();
-          else if (auto extract = dyn_cast<sim::SimRefDynExtractOp>(definition))
-            handle = extract.getInput();
-          else if (auto extract = dyn_cast<sim::SimRefSubelementOp>(definition))
-            handle = extract.getInput();
-          else if (auto extract =
-                       dyn_cast<sim::SimRefArrayElementOp>(definition))
-            handle = extract.getInput();
-          else if (auto extract = dyn_cast<sim::SimNetExtractOp>(definition))
-            handle = extract.getInput();
-          else
-            return false;
-          covered |= llvm::is_contained(watched, handle);
+      // The watched handles that cover a read, the narrowest first. There are
+      // none if the read is not of a watched part of the design.
+      auto getCoveringWatches = [&](Value handle, OperandRange watched) {
+        SmallVector<Value, 2> covering;
+        while (true) {
+          if (llvm::is_contained(watched, handle))
+            covering.push_back(handle);
+          Operation *view = handle.getDefiningOp();
+          if (!view)
+            break;
+          if (!isa<sim::SimRefExtractOp, sim::SimRefDynExtractOp,
+                   sim::SimRefSubelementOp, sim::SimRefArrayElementOp,
+                   sim::SimNetExtractOp>(view))
+            return SmallVector<Value, 2>{};
+          handle = view->getOperand(0);
         }
-        auto argument = dyn_cast<BlockArgument>(handle);
-        return covered && argument && argument.getOwner() == &entry;
+        if (cast<BlockArgument>(handle).getOwner() != &entry)
+          covering.clear();
+        return covering;
       };
       // IEEE 1800-2023 28.16: a gate's delays time the propagation from its
       // inputs to its output, so the delay cells a VPI-writable gate loads
@@ -110,6 +109,7 @@ public:
         return signalPassFailure();
       }
 
+      DominanceInfo dominance(function);
       for (Block &block : function.getBody()) {
         Operation *terminator = block.getTerminator();
         if (!isa_and_nonnull<sim::SimSuspendChangeOp, sim::SimSuspendAnyOp>(
@@ -120,30 +120,53 @@ public:
         auto any = dyn_cast<sim::SimSuspendAnyOp>(terminator);
         auto watched = terminator->getOperands().take_front(
             any ? any.getWatched().size() : 1);
+        // An expression on a terminal can have branches, so the reads of one
+        // evaluation are in every block that the resumed process can reach.
+        llvm::SetVector<Block *> evaluation(block.succ_begin(),
+                                            block.succ_end());
+        for (size_t next = 0; next != evaluation.size(); ++next)
+          evaluation.insert(evaluation[next]->succ_begin(),
+                            evaluation[next]->succ_end());
         bool safe = true;
+        llvm::SmallDenseSet<Value> narrowed;
         llvm::SetVector<Value> directSensitivity;
-        for (Operation &operation : block.without_terminator()) {
-          if (isa<sim::SimCallOp, sim::SimTaskCallOp, sim::SimArgumentRefLoadOp,
-                  sim::SimManagedLoadOp, sim::SimManagedWatchOp,
-                  sim::SimObserverBindOp>(operation)) {
-            safe = false;
-            break;
+        for (Block *evaluated : evaluation) {
+          for (Operation &operation : evaluated->without_terminator()) {
+            if (isa<sim::SimCallOp, sim::SimTaskCallOp,
+                    sim::SimArgumentRefLoadOp, sim::SimManagedLoadOp,
+                    sim::SimManagedWatchOp, sim::SimObserverBindOp>(
+                    operation)) {
+              safe = false;
+              break;
+            }
+            Value handle;
+            if (auto load = dyn_cast<sim::SimRefLoadOp>(operation))
+              handle = load.getReference();
+            else if (auto read = dyn_cast<sim::SimNetReadOp>(operation))
+              handle = read.getNet();
+            if (!handle || llvm::is_contained(*delayCells, handle))
+              continue;
+            auto covering = getCoveringWatches(handle, watched);
+            if (covering.empty()) {
+              safe = false;
+              break;
+            }
+            narrowed.insert(covering.begin(), covering.end());
+            // A view made in a branch does not exist at the wait.
+            directSensitivity.insert(dominance.dominates(handle, terminator)
+                                         ? handle
+                                         : covering.front());
           }
-          Value handle;
-          if (auto load = dyn_cast<sim::SimRefLoadOp>(operation))
-            handle = load.getReference();
-          else if (auto read = dyn_cast<sim::SimNetReadOp>(operation))
-            handle = read.getNet();
-          if (!handle || llvm::is_contained(*delayCells, handle))
-            continue;
-          if (!isWatchedDesignHandle(handle, watched)) {
-            safe = false;
+          if (!safe)
             break;
-          }
-          directSensitivity.insert(handle);
         }
         if (!safe || directSensitivity.empty())
           continue;
+        // Nothing shows which part of the other watched values matters.
+        for (Value value : watched)
+          if (!narrowed.contains(value) &&
+              !llvm::is_contained(*delayCells, value))
+            directSensitivity.insert(value);
         if (any) {
           SmallVector<Value> values(directSensitivity.getArrayRef());
           llvm::append_range(values, any.getContinuationOperands());

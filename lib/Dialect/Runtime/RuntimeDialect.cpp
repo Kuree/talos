@@ -127,6 +127,8 @@ static_assert(static_cast<uint32_t>(ExecutionFlags::DPIExports) ==
               TALOS_RT_EXECUTION_DPI_EXPORTS);
 static_assert(static_cast<uint32_t>(ExecutionFlags::UnreachableDPIExports) ==
               TALOS_RT_EXECUTION_UNREACHABLE_DPI_EXPORTS);
+static_assert(static_cast<uint32_t>(ExecutionFlags::ShowsNetStrengths) ==
+              TALOS_RT_EXECUTION_SHOWS_NET_STRENGTHS);
 static_assert(static_cast<uint32_t>(ExecutionFlags::ClassBitstream) ==
               TALOS_RT_EXECUTION_CLASS_BITSTREAM);
 static_assert(static_cast<uint32_t>(ExecutionFlags::CoverageSchema) ==

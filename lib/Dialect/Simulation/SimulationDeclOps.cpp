@@ -2495,7 +2495,10 @@ LogicalResult SimVPITerminalDriverBindingOp::verifySymbolUses(
     if (auto width = driver.getDrivenWidth())
       if (bit < begin || bit - begin >= *width)
         return false;
-    return bool(getPackedArrayLeaf(driver.getType(), bit, 1));
+    // The bit can lie in any member of an aggregate, but not in its padding.
+    SmallVector<StorageView, 1> views;
+    return planStorageViews(driver.getType(), bit, 1, /*limit=*/1, views) &&
+           !views.empty();
   };
   if (!valid(low) || (getHighDriverId() && (!valid(high) || low == high)))
     return emitOpError("drivers must contain the selected bit in the "

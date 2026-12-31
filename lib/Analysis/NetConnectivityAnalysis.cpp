@@ -3,6 +3,7 @@
 #include "talos/Analysis/NetConnectivityAnalysis.h"
 
 #include "talos/Analysis/SimulationAnalysis.h"
+#include "talos/Dialect/Simulation/OutputFormat.h"
 #include "talos/Dialect/Simulation/SimulationContextCache.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/SimulationSwitches.h"
@@ -16,6 +17,20 @@
 using namespace mlir;
 
 namespace talos::analysis {
+
+bool mayShowNetStrength(Operation *op) {
+  if (auto read = dyn_cast<sim::SimMonitorReadOp>(op))
+    return read.getKind() == sim::MonitorReadKind::Strength;
+  if (auto display = dyn_cast<sim::SimDisplayOp>(op))
+    return sim::collectOutputStrengthReads(display.getItems(),
+                                           display.getItemFlags())
+        .mayReadStrength();
+  if (auto format = dyn_cast<sim::SimStringOutputFormatOp>(op))
+    return sim::collectOutputStrengthReads(format.getItems(),
+                                           format.getItemFlags())
+        .mayReadStrength();
+  return false;
+}
 
 namespace {
 /// Content digest of the declarations the topology depends on. Attributes are

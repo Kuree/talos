@@ -337,7 +337,8 @@ std::vector<uint16_t> readStrengths(talos_rt_context *context,
 // Collects the bits of the net that `read` names, and the words that decide
 // their strengths: those of the net and of its drivers. What switches pass on
 // depends on more, so the strengths behind them are compared in each time step.
-// A force, which adds a drive, makes the monitor due (setForceBits).
+// A force, which adds a drive, makes the monitor due (setForceBits), and so
+// does a strength that arrives after the delay of its net.
 talos_rt_status collectStrength(talos_rt_context *context,
                                 MonitorWaiter &waiter,
                                 const MonitorRead &read) {
@@ -796,6 +797,7 @@ bool talos_rt_evaluate_postponed_observers_unlocked(talos_rt_context *context,
     if ((context->slotWatches.pending & kMonitorPendingRead) ||
         context->slotWatchPlane != planes.value)
       updateSlotWatches(context);
+    // Among others a force or a net delay, which can change a strength alone.
     const bool noted = (context->slotWatches.pending & kMonitorPendingDue) != 0;
     const bool newStep = context->monitorStep != context->schedulerTime;
     if (!noted &&

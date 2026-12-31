@@ -15,6 +15,10 @@
 #include <optional>
 #include <utility>
 
+namespace mlir {
+class Operation;
+}
+
 namespace talos::sim {
 class SimDesignOp;
 }
@@ -66,6 +70,10 @@ struct IsolatedWireDriverTopology {
 /// empty topology.
 std::shared_ptr<const IsolatedWireDriverTopology>
 getIsolatedWireDriverTopology(sim::SimDesignOp design);
+
+/// Whether `op` can show the strength of a net, as with %v (IEEE 1800-2023
+/// 21.2.1.4), also through a format that is only known at run time.
+bool mayShowNetStrength(mlir::Operation *op);
 
 /// Plain, undelayed wire nets with one full-width strong driver, no collapsed
 /// connections, user resolution or pass switches. Their resolved value is the

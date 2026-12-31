@@ -9586,9 +9586,11 @@ talos_rt_status runScheduler(talos_rt_context *context,
               else if (!pending->second.switchView.empty())
                 context->switchNetViews[update.inertialNetGroup] =
                     std::move(pending->second.switchView);
-              else if (pending->second.switchStrengths)
+              else if (pending->second.switchStrengths) {
                 context->heldSwitchStrengths[update.inertialNetGroup] =
                     pending->second.switchStrengths;
+                context->noteStrengthChange();
+              }
               context->inertialNetPending.erase(pending);
             }
           }

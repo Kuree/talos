@@ -2031,16 +2031,19 @@ bool DatabaseValidator::checkTerminalDrivers() {
           read64(record + 16) != scope || !isTypeOffset(database, type) ||
           binding.getBitOffset() >= read64(record + 56))
         return nullptr;
-      // The offset is relative to the driver root. Each unpacked dimension
-      // uses declaration-order storage strides, which can include padding.
-      uint64_t bit = binding.getBitOffset();
-      for (uint64_t depth = 0; depth < database.typeCount; ++depth) {
-        const uint8_t *physical = database.data + type;
+      // The offset is relative to the driver root. It must reach a packed leaf
+      // and not the padding of an unpacked type. The members of a union share
+      // their bits, so any of them can name the leaf.
+      std::vector<std::pair<uint64_t, uint64_t>> pending{
+          {type, binding.getBitOffset()}};
+      for (size_t next = 0; next != pending.size(); ++next) {
+        auto [offset, bit] = pending[next];
+        const uint8_t *physical = database.data + offset;
         uint32_t encoded = read32(physical + 4);
         uint32_t kind = encoded & UINT32_C(0xff);
         uint64_t width = read64(physical + 8);
         if (bit >= width)
-          return nullptr;
+          continue;
         if (kind == TALOS_RT_DESIGN_TYPE_SCALAR ||
             ((encoded >> 8) & TALOS_RT_DESIGN_TYPE_PACKED)) {
           if (fourState)
@@ -2048,13 +2051,27 @@ bool DatabaseValidator::checkTerminalDrivers() {
                 ((encoded >> 8) & TALOS_RT_DESIGN_TYPE_FOUR_STATE) != 0;
           return record;
         }
-        uint64_t extent = 0;
-        if (kind != TALOS_RT_DESIGN_TYPE_ARRAY ||
-            !rangeExtent(physical, extent))
-          return nullptr;
-        // checkTypes proved that the stride is integral and nonzero.
-        bit %= width / extent;
-        type = read64(physical + 32);
+        auto add = [&](uint64_t type, uint64_t bit) {
+          std::pair<uint64_t, uint64_t> part{type, bit};
+          if (std::find(pending.begin(), pending.end(), part) == pending.end())
+            pending.push_back(part);
+        };
+        if (kind == TALOS_RT_DESIGN_TYPE_ARRAY) {
+          uint64_t extent = 0;
+          if (!rangeExtent(physical, extent))
+            return nullptr;
+          // checkTypes proved that the stride is integral and nonzero.
+          add(read64(physical + 32), bit % (width / extent));
+          continue;
+        }
+        uint64_t field = read64(physical + 40);
+        for (uint64_t count = read64(physical + 48); count; --count) {
+          const uint8_t *member = database.data + field;
+          uint64_t low = read64(member + 64);
+          if (bit >= low && bit - low < read64(member + 8))
+            add(read64(member + 32), bit - low);
+          field += kTypeSize;
+        }
       }
       return nullptr;
     };

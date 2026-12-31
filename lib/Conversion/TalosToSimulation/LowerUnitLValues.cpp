@@ -895,6 +895,17 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
       }
       if (sim::getAggregateElementType(baseType, ordinal) != *destinationType)
         return failure();
+      // A driver of a net has storage of its own, in which each member has its
+      // place. The driver leaves the bits outside of the member at z (6.7.1).
+      if (base->kind == CapturedLValue::Kind::Reference && base->reference &&
+          isa<sim::DriverType>(base->reference.getType())) {
+        captured.reference = sim::SimDriverSubelementOp::create(
+            builder, location,
+            sim::DriverType::get(function.getContext(), *destinationType),
+            base->reference,
+            builder.getDenseI64ArrayAttr({static_cast<int64_t>(ordinal)}));
+        return captured;
+      }
       captured.kind = CapturedLValue::Kind::AggregateElement;
       captured.ordinal = ordinal;
       captured.children.push_back(std::move(*base));

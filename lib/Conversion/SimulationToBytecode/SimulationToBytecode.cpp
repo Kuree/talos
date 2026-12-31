@@ -12,6 +12,7 @@
 #include "BytecodeEncoder.h"
 #include "BytecodeSerialization.h"
 #include "talos/Analysis/NativeStateLayoutAnalysis.h"
+#include "talos/Analysis/NetConnectivityAnalysis.h"
 #include "talos/Analysis/PostponedChangeAnalysis.h"
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Analysis/SimulationProcessFrameAnalysis.h"
@@ -372,6 +373,14 @@ FailureOr<EncodedSimulationDesign> Encoder::encode() {
   result.executionFlags = kExecutionHasBytecode;
   if (native::has<native::TwoState>(design->getParentOfType<ModuleOp>()))
     result.executionFlags |= TALOS_RT_EXECUTION_TWO_STATE;
+  if (design
+          .walk([](Operation *operation) {
+            return analysis::mayShowNetStrength(operation)
+                       ? WalkResult::interrupt()
+                       : WalkResult::advance();
+          })
+          .wasInterrupted())
+    result.executionFlags |= TALOS_RT_EXECUTION_SHOWS_NET_STRENGTHS;
   if (!result.sampledRanges.empty())
     result.executionFlags |= kExecutionPreponedSnapshot;
   if (publishingWriters && nativeMethodCallees.empty() &&

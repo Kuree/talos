@@ -507,6 +507,9 @@ typedef struct talos_rt_handle_v1 {
 // The closed executable has export descriptors but no foreign entry into
 // them (IEEE 1800-2023 35.5.3). Requires DPI_EXPORTS and VPI off.
 #define TALOS_RT_EXECUTION_UNREACHABLE_DPI_EXPORTS (UINT32_C(1) << 13)
+// The design can show the strength of a net (IEEE 1800-2023 21.2.1.4). VPI can
+// read strengths also without this flag.
+#define TALOS_RT_EXECUTION_SHOWS_NET_STRENGTHS (UINT32_C(1) << 14)
 
 // Executable scheduler-queue ordinals. PLI callbacks use separate scheduler
 // checkpoints; Preponed sampling uses a slot-boundary hook.
