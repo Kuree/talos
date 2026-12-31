@@ -69,8 +69,7 @@ module attributes {native.closed_executable, schedule.native_scheduler = 3 : i32
       simulation.container.write %h1, %c0, %v15 : (!q, i64, i8) -> ()
       cf.br ^wait
     ^wait:
-      %wb = simulation.managed.watch element %qb element [0, 0, 8] : !qref
-      simulation.suspend.any %en, %wb, %qb edges [0, 0, 0] to ^body : !simulation.ref<i1>, !simulation.managed_watch, !qref
+      simulation.suspend.any %en, %qb edges [0, 0] to ^body : !simulation.ref<i1>, !qref
     }
     simulation.func @a(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %qa = simulation.context.storage %ctx[0] : !qref
@@ -90,8 +89,7 @@ module attributes {native.closed_executable, schedule.native_scheduler = 3 : i32
       simulation.container.write %h1, %c0, %v11 : (!q, i64, i8) -> ()
       cf.br ^wait
     ^wait:
-      %wc = simulation.managed.watch element %qc element [0, 0, 8] : !qref
-      simulation.suspend.any %en, %wc, %qc edges [0, 0, 0] to ^body : !simulation.ref<i1>, !simulation.managed_watch, !qref
+      simulation.suspend.any %en, %qc edges [0, 0] to ^body : !simulation.ref<i1>, !qref
     }
   }
 }

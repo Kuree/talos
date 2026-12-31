@@ -6515,6 +6515,48 @@ void materializeRearmInterleavings(sim::SimDesignOp design, bool allowBodyCuts,
         }
         continue;
       }
+      // A late rearm copies each container that it watches in every run. Prefer
+      // a process that watches none. A container that the group does not write
+      // takes no part in the exchange and can be large: do not copy it for an
+      // exchange that may never happen.
+      DenseSet<uint64_t> written;
+      for (const auto *activation : cohort)
+        for (analysis::Range range : activation->getMemory().getMayWrites())
+          written.insert(range.root);
+      auto copies = [&](const auto *activation, bool foreignOnly) {
+        Operation *wait = activation->getSuspension();
+        auto observe = dyn_cast<sim::SimSuspendObserveOp>(wait);
+        auto handles =
+            observe ? observedHandles(observe) : watchedHandles(wait);
+        if (!handles)
+          return true;
+        for (auto [index, handle] : llvm::enumerate(*handles)) {
+          if (!watchedContainerType(handle) ||
+              (!observe &&
+               sim::SimManagedWatchOp::coversVariable(*handles, index)))
+            continue;
+          auto root = resolveStorageRoot(handle);
+          if (!foreignOnly || !root || !written.contains(*root))
+            return true;
+        }
+        return false;
+      };
+      for (bool foreignOnly : {false, true}) {
+        if (llvm::none_of(plan->preemptions, [&](const auto *activation) {
+              return copies(activation, foreignOnly);
+            }))
+          break;
+        auto other = analysis::getActivationRearmPlan(
+            cohort, {}, [&](const analysis::ActivationRegionAnalysis *act) {
+              return canPreempt(act) && !copies(act, foreignOnly);
+            });
+        if (other && !other->preemptions.empty())
+          plan = std::move(other);
+        else if (foreignOnly)
+          plan->preemptions.clear();
+      }
+      if (plan->preemptions.empty())
+        continue;
     }
     bool hasOrdered = false;
     SmallVector<Operation *> orderedSites;
