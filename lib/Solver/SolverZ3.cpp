@@ -1362,6 +1362,46 @@ RandomProgramAnalysis analyzeRandomProgram(const uint8_t *program,
   return analysis;
 }
 
+Satisfiability checkUnconditionalRandomSatisfiability(
+    const uint8_t *program, size_t programSize, uint64_t fixedConstraintModes,
+    llvm::ArrayRef<bool> fixedDomainModes, uint64_t resourceLimit) {
+  std::optional<RandomProgramSMT> smt = buildRandomProgramSMT(
+      program, programSize, fixedConstraintModes, fixedDomainModes);
+  if (!smt)
+    return Satisfiability::Unknown;
+
+#ifdef TALOS_Z3_SINGLE_THREADED
+  std::lock_guard<std::mutex> lock(detail::getZ3Mutex());
+#endif
+
+  try {
+    z3::context context;
+    Z3SMTShim shim(context);
+    z3::solver solver(context);
+    z3::params parameters(context);
+    parameters.set("random_seed", 0u);
+    parameters.set("rlimit", static_cast<unsigned>(
+                                 std::min<uint64_t>(resourceLimit, UINT_MAX)));
+    solver.set(parameters);
+    std::optional<z3::expr> hard = shim.translate(smt->hard);
+    if (!hard)
+      return Satisfiability::Unknown;
+    if (countNonlinearProducts(*hard) > maxNonlinearProducts)
+      return Satisfiability::Unknown;
+    solver.add(*hard);
+    switch (solver.check()) {
+    case z3::sat:
+      return Satisfiability::Satisfiable;
+    case z3::unsat:
+      return Satisfiability::Unsatisfiable;
+    case z3::unknown:
+      return Satisfiability::Unknown;
+    }
+  } catch (...) {
+  }
+  return Satisfiability::Unknown;
+}
+
 } // namespace talos::solver
 
 #endif

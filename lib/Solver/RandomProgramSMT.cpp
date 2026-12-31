@@ -22,6 +22,7 @@
 #include "llvm/Support/MathExtras.h"
 
 #include <algorithm>
+#include <array>
 #include <climits>
 #include <cstdint>
 #include <limits>
@@ -186,8 +187,10 @@ bool isBinary(uint8_t opcode) {
 
 } // namespace
 
-std::optional<RandomProgramSMT> buildRandomProgramSMT(const uint8_t *program,
-                                                      size_t programSize) {
+std::optional<RandomProgramSMT>
+buildRandomProgramSMT(const uint8_t *program, size_t programSize,
+                      uint64_t fixedConstraintModes,
+                      llvm::ArrayRef<bool> fixedDomainModes) {
   if (!program || programSize < TALOS_RT_RANDOM_PROGRAM_HEADER_SIZE ||
       read32(program) != TALOS_RT_RANDOM_PROGRAM_MAGIC)
     return std::nullopt;
@@ -650,6 +653,18 @@ std::optional<RandomProgramSMT> buildRandomProgramSMT(const uint8_t *program,
   std::vector<StackValue> stack;
   stack.reserve(instructionCount);
   std::vector<StackValue> temporaries;
+  std::array<mlir::Value, 64> constraintModeVars{};
+  auto isBlockFixed = [&](uint32_t block) {
+    return block == TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1 ||
+           ((fixedConstraintModes >> block) & 1) != 0;
+  };
+  auto constraintModeVar = [&](uint32_t block) -> mlir::Value {
+    if (!constraintModeVars[block])
+      constraintModeVars[block] = mlir::smt::DeclareFunOp::create(
+          builder, location, mlir::smt::BoolType::get(result.context.get()),
+          builder.getStringAttr("constraint_mode_" + std::to_string(block)));
+    return constraintModeVars[block];
+  };
   mlir::Value hard = mlir::smt::BoolConstantOp::create(builder, location, true);
   bool sawHard = false;
   bool sawSoft = false;
@@ -713,10 +728,19 @@ std::optional<RandomProgramSMT> buildRandomProgramSMT(const uint8_t *program,
     if (opcode == TALOS_RT_RANDOM_PUSH_CONSTRAINT_ENABLED_V1) {
       if (width != 1 || flags != 0 || operand >= 64 || immediate != 0)
         return std::nullopt;
-      // This formula plans only the all-enabled proposal. The runtime uses
-      // the live block mask, and disabling any block bypasses that proposal.
-      stack.push_back({constant(builder, location, llvm::APInt(1, 1)), 1,
-                       std::nullopt, std::nullopt, index});
+      if (isBlockFixed(operand)) {
+        // This formula plans the all-enabled proposal. The runtime uses the
+        // live block mask, and disabling any block bypasses that proposal.
+        stack.push_back({constant(builder, location, llvm::APInt(1, 1)), 1,
+                         std::nullopt, std::nullopt, index});
+      } else {
+        mlir::Value modeVar = constraintModeVar(operand);
+        mlir::Value oneBit = constant(builder, location, llvm::APInt(1, 1));
+        mlir::Value zeroBit = constant(builder, location, llvm::APInt(1, 0));
+        mlir::Value enabledBits = mlir::smt::IteOp::create(
+            builder, location, modeVar, oneBit, zeroBit);
+        stack.push_back({enabledBits, 1, std::nullopt, std::nullopt, index});
+      }
       continue;
     }
     if (opcode == TALOS_RT_RANDOM_PUSH_LITERAL_V1) {
@@ -757,6 +781,11 @@ std::optional<RandomProgramSMT> buildRandomProgramSMT(const uint8_t *program,
         return std::nullopt;
       if (opcode == TALOS_RT_RANDOM_END_HARD_V1) {
         mlir::Value constraint = truth(builder, location, stack.back());
+        if (!isBlockFixed(operand)) {
+          mlir::Value modeVar = constraintModeVar(operand);
+          constraint = mlir::smt::ImpliesOp::create(builder, location, modeVar,
+                                                    constraint);
+        }
         hard = mlir::smt::AndOp::create(builder, location, hard, constraint);
         result.hardConstraints.push_back({constraint, {}, false});
         if (stack.back().directEquality)
@@ -1215,29 +1244,36 @@ std::optional<RandomProgramSMT> buildRandomProgramSMT(const uint8_t *program,
   if (!stack.empty() || !sawHard || sawSoft != encodedSoft ||
       !softPriorities.dense())
     return std::nullopt;
-  for (const DomainGroup &group : domainGroups) {
+  if (!fixedDomainModes.empty() &&
+      fixedDomainModes.size() != domainGroups.size())
+    return std::nullopt;
+  for (auto [groupIndex, group] : llvm::enumerate(domainGroups)) {
     mlir::Value field = registerVariable(group.targetOffset, group.width).bits;
     mlir::Value member =
         mlir::smt::BoolConstantOp::create(builder, location, false);
     mlir::Value overlap = member;
     for (const DomainPattern &pattern : group.patterns) {
-      mlir::Value masked = mlir::smt::BVAndOp::create(
-          builder, location, field, constant(builder, location, pattern.mask));
+      mlir::Value maskLit = constant(builder, location, pattern.mask);
+      mlir::Value masked =
+          mlir::smt::BVAndOp::create(builder, location, field, maskLit);
+      mlir::Value valLit = constant(builder, location, pattern.value);
       mlir::Value matches =
-          mlir::smt::EqOp::create(builder, location, masked,
-                                  constant(builder, location, pattern.value));
-      if (group.needsOverlapProof)
-        overlap = mlir::smt::OrOp::create(
-            builder, location, overlap,
-            mlir::smt::AndOp::create(builder, location, member, matches));
+          mlir::smt::EqOp::create(builder, location, masked, valLit);
+      if (group.needsOverlapProof) {
+        mlir::Value both =
+            mlir::smt::AndOp::create(builder, location, member, matches);
+        overlap = mlir::smt::OrOp::create(builder, location, overlap, both);
+      }
       member = mlir::smt::OrOp::create(builder, location, member, matches);
     }
     if (group.needsOverlapProof)
       result.domainOverlaps.push_back(overlap);
-    hard = mlir::smt::AndOp::create(builder, location, hard, member);
-    result.hardConstraints.push_back({member, {}, false});
-    result.finiteDomains.push_back(
-        {{group.targetOffset, group.width, field}, member});
+    if (fixedDomainModes.empty() || fixedDomainModes[groupIndex]) {
+      hard = mlir::smt::AndOp::create(builder, location, hard, member);
+      result.hardConstraints.push_back({member, {}, false});
+      result.finiteDomains.push_back(
+          {{group.targetOffset, group.width, field}, member});
+    }
   }
   result.assignment = assignment;
   result.captures = std::move(captures);

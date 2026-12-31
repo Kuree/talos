@@ -123,11 +123,18 @@ FailureOr<Value> RandomizeLowering::emitStagesAndWriteback() {
     Value finalState = finalAccepted->addArgument(i64, location);
 
     unit.setCurrent(cyclicPlanEntry);
-    if (analysis.satisfiability == solver::Satisfiability::Unsatisfiable)
-      cf::CondBranchOp::create(builder, location, allConstraintsEnabled,
-                               failedBlock, ValueRange{}, entries.front(),
+    if (analysis.satisfiability == solver::Satisfiability::Unsatisfiable) {
+      // Static UNSAT assumed every finite domain (such as an enum) is active.
+      // When a variable has rand_mode(0), it keeps its state value and does
+      // not enforce its random-variable domain (IEEE 1800-2023 18.8).
+      Value fastFail = allConstraintsEnabled;
+      if (hasFiniteDomains)
+        fastFail = arith::AndIOp::create(builder, location, fastFail,
+                                         randomizationEnabled);
+      cf::CondBranchOp::create(builder, location, fastFail, failedBlock,
+                               ValueRange{}, entries.front(),
                                ValueRange{currentAssignment, modeState});
-    else
+    } else
       cf::BranchOp::create(builder, location, entries.front(),
                            ValueRange{currentAssignment, modeState});
 
@@ -514,17 +521,93 @@ FailureOr<Value> RandomizeLowering::emitStagesAndWriteback() {
 
   unit.setCurrent(fallbackBlock);
   if (analysis.satisfiability == solver::Satisfiability::Unsatisfiable) {
-    // A plan for a null handle often has none, which the call finds out only if
-    // the handle is null.
-    auto plans = sim::get<sim::metadata::RandomizeNestedPlans>(op);
-    if (!plans ||
-        llvm::all_of(plans.getAsRange<sim::RandomNestedSelectionAttr>(),
-                     [](sim::RandomNestedSelectionAttr plan) {
-                       return static_cast<bool>(plan.getTarget());
-                     }))
-      emitWarning(location)
-          << "randomize hard constraints are statically unsatisfiable ("
-          << analysis.backend << ")";
+    // Emit the compile-time unsatisfiability warning only when the hard
+    // constraints remain unsatisfiable for every possible state of
+    // constraint_mode (IEEE 1800-2023 18.9) and rand_mode (18.8) at this call.
+    // Per-element container plans (which run zero times when empty) and shared
+    // dispatch helpers never emit standalone warnings.
+    if (!elementBindings &&
+        !sim::has<sim::metadata::RandomizeHelperReceiver>(op)) {
+      uint64_t fixedConstraintModes = 0;
+      if (scopeRandomize || constraintCount == 0) {
+        fixedConstraintModes = UINT64_MAX;
+      } else if (auto fixedAttr =
+                     sim::get<sim::metadata::RandomFixedConstraintModes>(op)) {
+        fixedConstraintModes = fixedAttr.getValue().getZExtValue();
+      }
+      // A nested rand object handle may be null at runtime unless this
+      // alternative was selected under an explicit non-null nested dispatch
+      // (IEEE 1800-2023 18.4, 18.5.8). A null handle disables all constraints
+      // owned by that nested object.
+      if (nestedConstraintModes) {
+        auto selectedPlans = sim::get<sim::metadata::RandomizeNestedPlans>(op);
+        auto isSelectedNonNull = [&](sim::RandomNestedObjectAttr object) {
+          if (!selectedPlans)
+            return false;
+          SmallVector<Attribute> path;
+          path.push_back(object.getField());
+          if (auto element = object.getElement())
+            path.push_back(element);
+          if (ArrayAttr steps = object.getPath())
+            for (auto step : steps.getAsRange<sim::RandomObjectStepAttr>()) {
+              path.push_back(step.getField());
+              if (auto element = step.getElement())
+                path.push_back(element);
+            }
+          return llvm::any_of(
+              selectedPlans.getAsRange<sim::RandomNestedSelectionAttr>(),
+              [&](sim::RandomNestedSelectionAttr selection) {
+                if (!selection.getTarget())
+                  return false;
+                if (ArrayAttr selPath = selection.getPath())
+                  return selPath.getValue() == ArrayRef<Attribute>(path);
+                return path.size() == 1 &&
+                       selection.getField() == object.getField();
+              });
+        };
+        for (auto entry : nestedConstraintModes
+                              .getAsRange<sim::RandomNestedConstraintsAttr>()) {
+          if (isSelectedNonNull(entry.getObject()))
+            continue;
+          for (int64_t index : entry.getGlobalIndices().asArrayRef())
+            if (index >= 0 && index < 64)
+              fixedConstraintModes &= ~(uint64_t{1} << index);
+        }
+      }
+      SmallVector<bool> fixedDomainModes;
+      if (hasFiniteDomains) {
+        auto fixedPropsAttr =
+            sim::get<sim::metadata::RandomFixedPropertyModes>(op);
+        ArrayRef<bool> fixedProps =
+            fixedPropsAttr ? fixedPropsAttr.asArrayRef() : ArrayRef<bool>{};
+        for (auto [index, property] : llvm::enumerate(planned)) {
+          bool propertyFixed =
+              property.isContainerSize ||
+              (!checkerOnly && (scopeRandomize || (index < fixedProps.size() &&
+                                                   fixedProps[index])));
+          fixedDomainModes.append(property.domains.size(), propertyFixed);
+        }
+      }
+      uint64_t allBlocksMask = constraintCount == 64
+                                   ? UINT64_MAX
+                                   : (uint64_t{1} << constraintCount) - 1;
+      bool allFixed =
+          (fixedConstraintModes & allBlocksMask) == allBlocksMask &&
+          llvm::all_of(fixedDomainModes, [](bool fixed) { return fixed; });
+      bool unconditionallyUnsat =
+          allFixed ||
+          solver::checkUnconditionalRandomSatisfiability(
+              program.data(), program.size(), fixedConstraintModes,
+              fixedDomainModes) == solver::Satisfiability::Unsatisfiable;
+      if (unconditionallyUnsat) {
+        if (unit.randomUnsatBackend)
+          *unit.randomUnsatBackend = analysis.backend;
+        else
+          emitWarning(location)
+              << "randomize hard constraints are statically unsatisfiable ("
+              << analysis.backend << ")";
+      }
+    }
     cf::BranchOp::create(builder, location, failedBlock, ValueRange{});
   } else if (wideProgram) {
     Value fallbackState = loadRandomState();

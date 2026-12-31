@@ -374,10 +374,13 @@ void DesignPreparation::freezeRandomization(
       call.setHasThisClass(true);
     }
   }
-  // Randomize plans record which constraint blocks no constraint_mode() call
-  // can disable, so resolve every such call first.
-  for (semantic::SVCallExpressionOp call : semanticCalls)
+  // Randomize plans record which constraint blocks and random properties no
+  // constraint_mode() or rand_mode() call can disable, so resolve every such
+  // call first.
+  for (semantic::SVCallExpressionOp call : semanticCalls) {
     freezeConstraintModeContract(call);
+    freezeRandModeContract(call);
+  }
   for (semantic::SVCallExpressionOp call : semanticCalls)
     if (!freezeRandModeContract(call) && !freezeConstraintModeContract(call) &&
         !freezeObjectRandomDispatch(call))
@@ -618,21 +621,48 @@ void DesignPreparation::collectEffectiveConstraints(
 
 bool DesignPreparation::isConstraintModeFixed(
     const EffectiveConstraintGroup &group) {
+  auto blockControlled =
+      [](const llvm::DenseMap<mlir::Operation *, llvm::StringSet<>> &map,
+         mlir::Operation *cls, StringRef name) {
+        auto found = map.find(cls);
+        return found != map.end() && found->second.contains(name);
+      };
   return llvm::all_of(group, [&](semantic::SVConstraintBlockSymbolOp block) {
     std::optional<StringRef> name = block.getName();
-    if (!name || modeControlledBlockNames.contains(*name))
+    if (!name)
       return false;
     auto owner =
         dyn_cast_or_null<semantic::SVClassTypeOp>(block->getParentOp());
-    auto hierarchy =
-        owner ? classHierarchyCache.find(owner) : classHierarchyCache.end();
-    return hierarchy != classHierarchyCache.end() &&
-           !modeControlledAncestors.contains(owner) &&
-           llvm::none_of(hierarchy->second,
-                         [&](semantic::SVClassTypeOp ancestor) {
-                           return modeControlledClasses.contains(ancestor);
-                         });
+    if (!owner)
+      return false;
+    SmallVector<semantic::SVClassTypeOp> hierarchy;
+    if (failed(collectClassHierarchy(owner, hierarchy, "constraint_mode")))
+      return false;
+    if (modeControlledAncestors.contains(owner) ||
+        blockControlled(modeControlledAncestorBlocks, owner, *name))
+      return false;
+    return llvm::none_of(hierarchy, [&](semantic::SVClassTypeOp ancestor) {
+      return modeControlledClasses.contains(ancestor) ||
+             blockControlled(modeControlledClassBlocks, ancestor, *name);
+    });
   });
+}
+
+bool DesignPreparation::isRandModeFixed(
+    semantic::SVClassPropertySymbolOp property) {
+  if (!property || randModeControlledProperties.contains(property))
+    return false;
+  auto owner =
+      dyn_cast_or_null<semantic::SVClassTypeOp>(property->getParentOp());
+  if (!owner)
+    return false;
+  SmallVector<semantic::SVClassTypeOp> hierarchy;
+  if (failed(collectClassHierarchy(owner, hierarchy, "rand_mode")))
+    return false;
+  return !randModeControlledAncestors.contains(owner) &&
+         llvm::none_of(hierarchy, [&](semantic::SVClassTypeOp ancestor) {
+           return randModeControlledClasses.contains(ancestor);
+         });
 }
 
 FailureOr<SmallVector<int64_t>>
@@ -855,6 +885,14 @@ bool DesignPreparation::freezeRandModeContract(
     sim::mark<sim::metadata::RandMode>(call);
 
     semantic::SVClassTypeOp owner = getOwningClass(target);
+    SmallVector<semantic::SVClassTypeOp> ownerHierarchy;
+    if (failed(collectClassHierarchy(owner, ownerHierarchy, "rand_mode"))) {
+      invalid = true;
+      return true;
+    }
+    randModeControlledClasses.insert(owner);
+    randModeControlledAncestors.insert(ownerHierarchy.begin(),
+                                       ownerHierarchy.end());
     struct DynamicClass {
       semantic::SVClassTypeOp type;
       unsigned depth;
@@ -1046,6 +1084,8 @@ bool DesignPreparation::freezeRandModeContract(
     invalid = true;
     return true;
   }
+  if (callChildren.size() > 1)
+    randModeControlledProperties.insert(property.getOperation());
   sim::mark<sim::metadata::RandMode>(call);
   FailureOr<Type> propertyType = getNormalizedSemanticType(property);
   FlatSymbolRefAttr selectedBitmap;
@@ -1277,8 +1317,11 @@ bool DesignPreparation::freezeConstraintModeContract(
   }
 
   std::optional<StringRef> targetName = constraint.getName();
-  if (targetName)
-    modeControlledBlockNames.insert(*targetName);
+  if (targetName && callChildren.size() > 1) {
+    modeControlledClassBlocks[owner].insert(*targetName);
+    for (semantic::SVClassTypeOp ancestor : hierarchy)
+      modeControlledAncestorBlocks[ancestor].insert(*targetName);
+  }
   std::optional<unsigned> constraintIndex;
   for (auto [index, group] : llvm::enumerate(groups)) {
     bool matches = llvm::is_contained(group, constraint);

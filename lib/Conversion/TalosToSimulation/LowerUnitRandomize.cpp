@@ -450,9 +450,22 @@ FailureOr<Value> RandomizeLowering::lowerNestedDispatch() {
                                                  builder.getI1Type(), object);
   cf::CondBranchOp::create(builder, location, isNull, nullBlock, ValueRange{},
                            nonNullBlock, ValueRange{});
+  std::optional<std::string> *parentUnsat = unit.randomUnsatBackend;
+  bool allUnsat = true;
+  std::string unsatBackend;
   unit.setCurrent(nullBlock);
-  FailureOr<Value> nullResult =
-      lowerAlternative(nullAlternative, *loweredReceiver, *resultType);
+  FailureOr<Value> nullResult = failure();
+  {
+    std::optional<std::string> nullUnsat;
+    llvm::SaveAndRestore<std::optional<std::string> *> capture(
+        unit.randomUnsatBackend, &nullUnsat);
+    nullResult =
+        lowerAlternative(nullAlternative, *loweredReceiver, *resultType);
+    if (!nullUnsat)
+      allUnsat = false;
+    else
+      unsatBackend = *nullUnsat;
+  }
   if (failed(nullResult))
     return failure();
   cf::BranchOp::create(builder, location, done, ValueRange{*nullResult});
@@ -472,8 +485,17 @@ FailureOr<Value> RandomizeLowering::lowerNestedDispatch() {
     cf::CondBranchOp::create(builder, location, matches, selected, ValueRange{},
                              next, ValueRange{});
     unit.setCurrent(selected);
-    FailureOr<Value> result =
-        lowerAlternative(alternative, *loweredReceiver, *resultType);
+    FailureOr<Value> result = failure();
+    {
+      std::optional<std::string> altUnsat;
+      llvm::SaveAndRestore<std::optional<std::string> *> capture(
+          unit.randomUnsatBackend, &altUnsat);
+      result = lowerAlternative(alternative, *loweredReceiver, *resultType);
+      if (!altUnsat)
+        allUnsat = false;
+      else if (unsatBackend.empty())
+        unsatBackend = *altUnsat;
+    }
     if (failed(result))
       return failure();
     cf::BranchOp::create(builder, location, done, ValueRange{*result});
@@ -482,6 +504,15 @@ FailureOr<Value> RandomizeLowering::lowerNestedDispatch() {
   // An object of any other class has nothing to randomize, like null.
   cf::BranchOp::create(builder, location, nullBlock);
   unit.setCurrent(done);
+  if (allUnsat && !unsatBackend.empty() &&
+      !sim::has<sim::metadata::RandomizeHelperReceiver>(op)) {
+    if (parentUnsat)
+      *parentUnsat = unsatBackend;
+    else
+      emitWarning(location)
+          << "randomize hard constraints are statically unsatisfiable ("
+          << unsatBackend << ")";
+  }
   return dispatchResult;
 }
 
@@ -515,6 +546,9 @@ FailureOr<Value> RandomizeLowering::lowerDispatch() {
          sim::has<sim::metadata::RandomizeNestedDispatch>(alternative)))
       alternatives.push_back(alternative);
 
+  std::optional<std::string> *parentUnsat = unit.randomUnsatBackend;
+  bool allUnsat = !alternatives.empty();
+  std::string unsatBackend;
   Block *done = unit.addBlock();
   Value dispatchResult = done->addArgument(*resultType, location);
   for (semantic::SVCallExpressionOp alternative : alternatives) {
@@ -530,8 +564,17 @@ FailureOr<Value> RandomizeLowering::lowerDispatch() {
     cf::CondBranchOp::create(builder, location, matches, selected, ValueRange{},
                              next, ValueRange{});
     unit.setCurrent(selected);
-    FailureOr<Value> result =
-        lowerAlternative(alternative, *loweredReceiver, *resultType);
+    FailureOr<Value> result = failure();
+    {
+      std::optional<std::string> altUnsat;
+      llvm::SaveAndRestore<std::optional<std::string> *> capture(
+          unit.randomUnsatBackend, &altUnsat);
+      result = lowerAlternative(alternative, *loweredReceiver, *resultType);
+      if (!altUnsat)
+        allUnsat = false;
+      else if (unsatBackend.empty())
+        unsatBackend = *altUnsat;
+    }
     if (failed(result))
       return failure();
     cf::BranchOp::create(builder, location, done, ValueRange{*result});
@@ -545,6 +588,15 @@ FailureOr<Value> RandomizeLowering::lowerDispatch() {
     return failure();
   cf::BranchOp::create(builder, location, done, ValueRange{*noObject});
   unit.setCurrent(done);
+  if (allUnsat && !unsatBackend.empty() &&
+      !sim::has<sim::metadata::RandomizeHelperReceiver>(op)) {
+    if (parentUnsat)
+      *parentUnsat = unsatBackend;
+    else
+      emitWarning(location)
+          << "randomize hard constraints are statically unsatisfiable ("
+          << unsatBackend << ")";
+  }
   return dispatchResult;
 }
 
@@ -867,6 +919,8 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                              const RandomElementBindings *elementBindings) {
   recordRandomizeHookWrites(op);
   auto run = [&] {
+    llvm::SaveAndRestore<std::optional<std::string> *> suppressElementUnsat(
+        randomUnsatBackend, elementBindings ? nullptr : randomUnsatBackend);
     return RandomizeLowering(*this, op, receiverOverride, elementBindings)
         .run();
   };

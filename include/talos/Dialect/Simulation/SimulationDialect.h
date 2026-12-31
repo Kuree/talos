@@ -108,6 +108,8 @@ using RandomEvaluationInputs =
     TalosSimulationDialect::RandomEvaluationInputsAttrHelper;
 using RandomFixedConstraintModes =
     TalosSimulationDialect::RandomFixedConstraintModesAttrHelper;
+using RandomFixedPropertyModes =
+    TalosSimulationDialect::RandomFixedPropertyModesAttrHelper;
 using RandomFunctionCaseCondition =
     TalosSimulationDialect::RandomFunctionCaseConditionAttrHelper;
 using RandomFunctionConditional =

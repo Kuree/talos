@@ -136,6 +136,10 @@ def TalosSimulationDialect : Dialect {
     // constraint_mode() call in the design can disable, so they are always
     // enabled (IEEE 1800 18.9).
     "::mlir::IntegerAttr":$random_fixed_constraint_modes,
+    // Per-property booleans of a randomize call's planned properties that no
+    // rand_mode() call in the design can disable, so they are always active
+    // (IEEE 1800 18.8).
+    "::mlir::DenseBoolArrayAttr":$random_fixed_property_modes,
     "::mlir::IntegerAttr":$random_function_case_condition,
     "::mlir::UnitAttr":$random_function_conditional,
     "::mlir::UnitAttr":$random_function_expression,

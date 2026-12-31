@@ -1005,6 +1005,7 @@ bool DesignPreparation::freezeRandomizeContract(
     Type concreteType;
     Type storageType;
     unsigned modeIndex;
+    semantic::SVClassPropertySymbolOp source = {};
   };
   struct RandomProperty {
     Operation *source;
@@ -1071,6 +1072,7 @@ bool DesignPreparation::freezeRandomizeContract(
     semantic::SVSubroutineSymbolOp preHook;
     semantic::SVSubroutineSymbolOp postHook;
     SmallVector<RandomObjectPathElement> nestedObjectPath;
+    semantic::SVClassPropertySymbolOp rootProperty = {};
   };
   struct RecursiveAliasGuard {
     RandomObjectSlot slot;
@@ -1867,8 +1869,8 @@ bool DesignPreparation::freezeRandomizeContract(
                     static_cast<unsigned>(std::distance(path.begin(), alias)) +
                     1;
               }
-              path.push_back(
-                  {edgeSlot, concreteType, edgeStorageType, edgeModeIndex});
+              path.push_back({edgeSlot, concreteType, edgeStorageType,
+                              edgeModeIndex, edgeProperty});
               recursiveAliasGuards.push_back({slot, rootNestedConcreteType,
                                               objectType, modeIndex,
                                               std::move(path), aliasDepth});
@@ -1921,8 +1923,8 @@ bool DesignPreparation::freezeRandomizeContract(
                     return failure();
                   }
                 }
-            path.push_back(
-                {edgeSlot, concreteType, edgeStorageType, edgeModeIndex});
+            path.push_back({edgeSlot, concreteType, edgeStorageType,
+                            edgeModeIndex, edgeProperty});
             // Every active nested random object belongs to the object set
             // even without its own constraints or hooks (IEEE 1800-2023
             // 18.4, 18.5.8).
@@ -1936,7 +1938,8 @@ bool DesignPreparation::freezeRandomizeContract(
                                            modeIndex,
                                            recursivePreHook,
                                            recursivePostHook,
-                                           path};
+                                           path,
+                                           property};
             nestedObjectPlans.push_back(std::move(recursivePlan));
             unsigned recursiveModeIndex = 0;
             for (semantic::SVClassTypeOp recursiveClass : recursiveHierarchy) {
@@ -2282,7 +2285,8 @@ bool DesignPreparation::freezeRandomizeContract(
               modeIndex,
               nestedPreHook,
               nestedPostHook,
-              {}};
+              {},
+              property};
           nestedPlan.constraintGroups = std::move(nestedEffectiveConstraints);
           nestedObjectPlans.push_back(std::move(nestedPlan));
           if (unsupportedNestedSemantics)
@@ -4608,12 +4612,54 @@ bool DesignPreparation::freezeRandomizeContract(
       call, builder.getI64IntegerAttr(totalWidth));
   sim::set<sim::metadata::RandomConstraintCount>(
       call, builder.getI32IntegerAttr(constraintGroups.size()));
+  auto isNestedPlanRandModeFixed = [&](const NestedObjectPlan &plan) {
+    if (!isRandModeFixed(plan.rootProperty))
+      return false;
+    return llvm::all_of(plan.nestedObjectPath,
+                        [&](const RandomObjectPathElement &element) {
+                          return isRandModeFixed(element.source);
+                        });
+  };
   uint64_t fixedConstraintModes = 0;
   for (auto [index, group] : llvm::enumerate(constraintGroups))
     if (isConstraintModeFixed(group))
       fixedConstraintModes |= uint64_t{1} << index;
+  // IEEE 1800-2023 18.8: disabling a rand object handle disables every
+  // constraint block owned by that nested object and its descendants.
+  for (const NestedObjectPlan &plan : nestedObjectPlans) {
+    if (isNestedPlanRandModeFixed(plan))
+      continue;
+    for (unsigned globalIndex : plan.globalConstraintIndices)
+      fixedConstraintModes &= ~(uint64_t{1} << globalIndex);
+  }
   sim::set<sim::metadata::RandomFixedConstraintModes>(
       call, builder.getI64IntegerAttr(fixedConstraintModes));
+  SmallVector<bool> fixedPropertyModes;
+  fixedPropertyModes.reserve(properties.size());
+  for (const RandomProperty &property : properties) {
+    bool fixed = false;
+    if (!checkerOnly) {
+      if (explicitPropertyList) {
+        fixed = true;
+      } else if (auto sym = dyn_cast_or_null<semantic::SVClassPropertySymbolOp>(
+                     property.source)) {
+        fixed = isRandModeFixed(sym);
+        if (fixed && property.nestedObjectSlot) {
+          auto ownerPlan = llvm::find_if(
+              nestedObjectPlans, [&](const NestedObjectPlan &plan) {
+                return plan.slot == property.nestedObjectSlot &&
+                       objectPathsEqual(plan.nestedObjectPath,
+                                        property.nestedObjectPath);
+              });
+          fixed = ownerPlan != nestedObjectPlans.end() &&
+                  isNestedPlanRandModeFixed(*ownerPlan);
+        }
+      }
+    }
+    fixedPropertyModes.push_back(fixed);
+  }
+  sim::set<sim::metadata::RandomFixedPropertyModes>(
+      call, builder.getDenseBoolArrayAttr(fixedPropertyModes));
   sim::set<sim::metadata::ConstraintModeStaticStorages>(
       call, builder.getDenseI64ArrayAttr(*staticConstraintStorages));
 

@@ -325,6 +325,7 @@ private:
       mlir::ArrayRef<semantic::SVClassTypeOp> hierarchy,
       mlir::SmallVectorImpl<EffectiveConstraintGroup> &groups);
   bool isConstraintModeFixed(const EffectiveConstraintGroup &group);
+  bool isRandModeFixed(semantic::SVClassPropertySymbolOp property);
   mlir::FailureOr<mlir::SmallVector<int64_t>> collectStaticConstraintStorages(
       mlir::ArrayRef<EffectiveConstraintGroup> groups, mlir::Location location);
   mlir::ArrayAttr randomDomains(mlir::ArrayRef<RandomSubdomain> domains);
@@ -514,9 +515,17 @@ private:
   // block of that name. A class-wide call reaches every block of an object
   // whose class derives from the receiver's static class: the blocks declared
   // in that class, its ancestors and its descendants.
-  llvm::StringSet<> modeControlledBlockNames;
+  llvm::DenseMap<mlir::Operation *, llvm::StringSet<>>
+      modeControlledClassBlocks;
+  llvm::DenseMap<mlir::Operation *, llvm::StringSet<>>
+      modeControlledAncestorBlocks;
   llvm::SmallPtrSet<mlir::Operation *, 8> modeControlledClasses;
   llvm::SmallPtrSet<mlir::Operation *, 8> modeControlledAncestors;
+  // IEEE 1800-2023 18.8: every rand/randc property starts active and only a
+  // modifying rand_mode() call can disable it.
+  llvm::SmallPtrSet<mlir::Operation *, 8> randModeControlledProperties;
+  llvm::SmallPtrSet<mlir::Operation *, 8> randModeControlledClasses;
+  llvm::SmallPtrSet<mlir::Operation *, 8> randModeControlledAncestors;
   llvm::DenseMap<mlir::Type, mlir::SmallVector<llvm::APInt>> enumValues;
   llvm::DenseMap<mlir::Type, mlir::ArrayAttr> frozenEnumDomains;
   llvm::DenseSet<mlir::Type> ambiguousFrozenEnumDomains;

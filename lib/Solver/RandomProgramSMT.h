@@ -6,6 +6,8 @@
 #include "mlir/Dialect/SMT/IR/SMTOps.h"
 #include "mlir/IR/BuiltinOps.h"
 
+#include "llvm/ADT/ArrayRef.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -97,8 +99,10 @@ struct RandomProgramSMT {
   uint64_t proposalWorkLimit = 0;
 };
 
-std::optional<RandomProgramSMT> buildRandomProgramSMT(const uint8_t *program,
-                                                      size_t programSize);
+std::optional<RandomProgramSMT>
+buildRandomProgramSMT(const uint8_t *program, size_t programSize,
+                      uint64_t fixedConstraintModes = UINT64_MAX,
+                      llvm::ArrayRef<bool> fixedDomainModes = {});
 
 } // namespace talos::solver
 

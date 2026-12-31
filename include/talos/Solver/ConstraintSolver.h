@@ -180,6 +180,16 @@ analyzeRandomProgram(const uint8_t *program, size_t programSize,
                      uint64_t resourceLimit = 100000,
                      bool preferGlobalAssignmentTable = false);
 
+/// Check whether the hard constraints of a versioned runtime random-constraint
+/// program remain unsatisfiable for every possible state of controllable
+/// constraint blocks (IEEE 1800-2023 18.9) and controllable random-variable
+/// finite domains (18.8). Bit `i` of `fixedConstraintModes` is set when block
+/// `i` is always enabled; `fixedDomainModes[i]` is true when domain group `i`
+/// belongs to a variable that is always active (or invariant).
+Satisfiability checkUnconditionalRandomSatisfiability(
+    const uint8_t *program, size_t programSize, uint64_t fixedConstraintModes,
+    llvm::ArrayRef<bool> fixedDomainModes, uint64_t resourceLimit = 100000);
+
 /// Compile the residual's exact arithmetic into a parameterized Boolean plan.
 /// Z3 bit blasting preserves the explicitly named random/capture/mode inputs;
 /// no solver or arithmetic interpreter is needed to specialize and sample it.

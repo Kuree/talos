@@ -88,6 +88,13 @@ RandomProgramAnalysis analyzeRandomProgram(const uint8_t *, size_t, uint64_t,
                                            bool) {
   return {};
 }
+
+Satisfiability checkUnconditionalRandomSatisfiability(const uint8_t *, size_t,
+                                                      uint64_t,
+                                                      llvm::ArrayRef<bool>,
+                                                      uint64_t) {
+  return Satisfiability::Unknown;
+}
 #endif
 
 } // namespace talos::solver
