@@ -1941,6 +1941,45 @@ std::vector<uint8_t> makeStaticHandleRoundTripBytecode() {
   return bytes;
 }
 
+// Stores the 65-bit value ~2 through the view [-3, 62) of the driver that the
+// frame holds.
+std::vector<uint8_t> makePartialStaticDriverBytecode() {
+  constexpr size_t functionOffset = TALOS_RT_DESIGN_BYTECODE_HEADER_SIZE;
+  constexpr size_t layoutOffset = functionOffset + 96;
+  constexpr size_t codeOffset = layoutOffset + layoutTableSize(10);
+  constexpr size_t constantOffset = codeOffset + 11 * 32 + 13 * 8;
+  std::vector<uint8_t> bytes = makeVPIBytecode();
+  put64(bytes, functionOffset + 24, 6);
+  put64(bytes, constantOffset, UINT64_MAX - 2);
+  put64(bytes, constantOffset + 16, 0);
+  put64(bytes, constantOffset + 24, 0);
+  instruction(bytes, codeOffset, 0, TALOS_RT_DB_LOAD_FRAME,
+              TALOS_RT_DESCRIPTOR_DRIVER, 8, 0, 0, 0, 65, 0);
+  instruction(bytes, codeOffset, 1, TALOS_RT_DB_CONSTANT, 0, 2);
+  instruction(bytes, codeOffset, 2, TALOS_RT_DB_CONSTANT, 0, 6);
+  instruction(bytes, codeOffset, 3, TALOS_RT_DB_HANDLE_OFFSET, 0, 8, 8, 2, 0,
+              65, 0);
+  instruction(bytes, codeOffset, 4, TALOS_RT_DB_STORE_STATE, 0, 0, 8, 6);
+  instruction(bytes, codeOffset, 5, TALOS_RT_DB_TERMINATE);
+  // Net [0,65), then its four-state driver [65,130).
+  size_t stateOffset = bytes.size();
+  bytes.resize(stateOffset + 2 * 32, 0);
+  put32(bytes, stateOffset, UINT32_MAX - 1);
+  put32(bytes, stateOffset + 4, 1);
+  put64(bytes, stateOffset + 16, UINT64_MAX);
+  put64(bytes, stateOffset + 24, 65);
+  put32(bytes, stateOffset + 32, UINT32_MAX);
+  put32(bytes, stateOffset + 32 + 4, 1);
+  put64(bytes, stateOffset + 32 + 8, 65);
+  put64(bytes, stateOffset + 32 + 24, 65);
+  put64(bytes, 24, bytes.size());
+  put64(bytes, 168, stateOffset);
+  put64(bytes, 176, 2);
+  put64(bytes, 184, bytes.size());
+  put64(bytes, 32, imageChecksum(bytes));
+  return bytes;
+}
+
 std::vector<uint8_t> makeStaticNBABytecode() {
   constexpr size_t functionOffset = TALOS_RT_DESIGN_BYTECODE_HEADER_SIZE;
   constexpr size_t layoutOffset = functionOffset + 96;
@@ -18260,6 +18299,51 @@ TEST(DesignBytecode, StaticHandleOffsetIDStoreAndFrameRoundTrip) {
                                                 root, 65, 0, 0, loaded.data()),
             TALOS_RT_OK);
   EXPECT_EQ(loaded, initial);
+  EXPECT_EQ(talos_rt_v1_process_instance_destroy(instance), TALOS_RT_OK);
+  talos_rt_v1_context_destroy(context);
+}
+
+// IEEE 1800-2023 11.5.1: a drive through a select that starts below the net
+// reaches the net bits that the select names.
+TEST(DesignBytecode, DriverViewBelowTheNetDrivesTheBitsInside) {
+  Fixture fixture;
+  fixture.bytecode = makePartialStaticDriverBytecode();
+  fixture.execution.bytecode = fixture.bytecode.data();
+  fixture.execution.bytecode_size = fixture.bytecode.size();
+  fixture.execution.state_bit_count = 130;
+  fixture.execution.checksum = imageChecksum(fixture.bytecode);
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&fixture.execution, &context),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 65),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 2, 65, 65),
+            TALOS_RT_OK);
+  uint64_t net = talos_rt_v1_native_state_static_handle(1);
+  uint64_t driver = talos_rt_v1_native_state_static_handle(2);
+  talos_rt_process_instance_v1 *instance = nullptr;
+  ASSERT_EQ(talos_rt_v1_process_instance_create(&fixture.descriptor, &instance),
+            TALOS_RT_OK);
+  void *frame = nullptr;
+  uint64_t frameSize = 0;
+  ASSERT_EQ(talos_rt_v1_process_instance_frame(instance, &frame, &frameSize),
+            TALOS_RT_OK);
+  std::memcpy(frame, &driver, sizeof(driver));
+  talos_rt_fragment_action_v1 action{};
+  ASSERT_EQ(talos_rt_v1_process_instance_execute(
+                instance, context, TALOS_RT_TIER_BYTECODE, &action),
+            TALOS_RT_OK);
+  std::array<uint8_t, 17> plane{};
+  std::array<uint8_t, 9> value{}, unknown{};
+  ASSERT_EQ(talos_rt_v1_native_state_load_plane(context, plane.data(), 130, net,
+                                                65, 0, 0, value.data()),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_load_plane(context, plane.data(), 130, net,
+                                                65, 1, 0, unknown.data()),
+            TALOS_RT_OK);
+  EXPECT_EQ(value, (std::array<uint8_t, 9>{0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+                                           0xff, 0xff, 0x01}));
+  EXPECT_EQ(unknown, (std::array<uint8_t, 9>{0, 0, 0, 0, 0, 0, 0, 0xc0, 0x01}));
   EXPECT_EQ(talos_rt_v1_process_instance_destroy(instance), TALOS_RT_OK);
   talos_rt_v1_context_destroy(context);
 }

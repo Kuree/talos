@@ -4858,8 +4858,7 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
         // 6.6.1: it equals the net bits it drives). Refresh the bits this
         // store addresses so its old value and change test are exact.
         if (!isLoad && !local && !automatic && !isOverride &&
-            descriptorKind == TALOS_RT_DESCRIPTOR_DRIVER && start >= 0 &&
-            begin < end) {
+            descriptorKind == TALOS_RT_DESCRIPTOR_DRIVER && begin < end) {
           uint64_t base = boundedStatic ? staticState->bitOffset : 0;
           refreshMirrorDriverSlots(image, context,
                                    base + static_cast<uint64_t>(begin),
@@ -5214,8 +5213,7 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
         }
         if (!local && !automatic && !isOverride &&
             instruction.opcode == TALOS_RT_DB_STORE_STATE &&
-            descriptorKind == TALOS_RT_DESCRIPTOR_DRIVER && start >= 0 &&
-            begin < end &&
+            descriptorKind == TALOS_RT_DESCRIPTOR_DRIVER && begin < end &&
             (instruction.flags &
              TALOS_RT_DB_STORE_STATE_DEFER_NET_RESOLUTION) == 0 &&
             !resolveBytecodeDriverStore(
