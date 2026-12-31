@@ -6,7 +6,7 @@
 // edges. The counter is ready only at the rising edge. The publisher runs
 // before the counter, from generated code, and no bit is toggled for it.
 // CHECK-LABEL: llvm.func @__talos_aot_schedule_run_v1
-// CHECK: %[[FIELD:.+]] = llvm.getelementptr %{{.+}}[0, 4]
+// CHECK: %[[FIELD:.+]] = llvm.getelementptr %{{.+}}[0, 5]
 // CHECK-NEXT: %[[PUBLISHED:.+]] = llvm.load %[[FIELD]]
 // CHECK: ^{{.+}}(%[[TIME:.+]]: i64):
 // CHECK-NEXT: llvm.store %[[TIME]], %[[PUBLISHED]]

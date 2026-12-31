@@ -4191,7 +4191,7 @@ FailureOr<Value> UnitLowering::lowerKeptValue(Operation *expression,
     OpBuilder entry = OpBuilder::atBlockBegin(&function.getBody().front());
     Value initial = createDefaultValue(entry, location, *type);
     if (!initial)
-      return emitError(location) << "cannot initialize a kept monitor argument",
+      return emitError(location) << "$monitor doesn't support an argument of this type",
              failure();
     Value cell = sim::SimRefAllocOp::create(
         entry, location, sim::RefType::get(builder.getContext(), *type),

@@ -861,7 +861,7 @@ FailureOr<Value> UnitLowering::lowerAlternateClockSample(
       return failure();
     sourceBinding = observer->getDefiningOp<sim::SimObserverBindOp>();
     if (!sourceBinding)
-      return emitError(location) << "sampled expression has no evaluator",
+      return emitError(location) << "can't sample this expression",
              failure();
   }
   // Only the sampler needs the evaluator.
@@ -888,8 +888,7 @@ FailureOr<Value> UnitLowering::lowerAlternateClockSample(
   bool readsSignal = !isSampledDynamic && !sourceBinding;
   if (readsSignal && !subelement && !isAddressableExpression(expression)) {
     emitError(location)
-        << "clocked sampled values currently require direct named "
-           "static source signals";
+        << "can't sample this expression; use a static variable or a net";
     return failure();
   }
 
@@ -928,7 +927,7 @@ FailureOr<Value> UnitLowering::lowerAlternateClockSample(
       clockCondition && !needsObserver ? elementType(*clockQualifier) : Type{};
   bool stringHistory = isa_and_nonnull<sim::StringType>(sourceType);
   if (stringHistory && depth > 1024)
-    return emitError(location) << "string history exceeds 1024 ticks",
+    return emitError(location) << "$past of a string can go back at most 1024 ticks",
            failure();
   if (!sourceType ||
       (!stringHistory && !isClockedSampleSupportedType(sourceType)) ||
@@ -936,8 +935,7 @@ FailureOr<Value> UnitLowering::lowerAlternateClockSample(
       (clockCondition && !needsObserver &&
        !isPackedCondition(clockConditionType))) {
     emitError(location)
-        << "clocked sampled values require supported source storage and "
-           "packed gate and clock-iff conditions";
+        << "unsupported type of the sampled expression, gate or clock condition";
     return failure();
   }
 
@@ -1311,8 +1309,7 @@ FailureOr<Value> UnitLowering::lowerAlternateClockSample(
             auto sub = sim::getAggregateProvenanceSubelement(curType, ord);
             if (!sub)
               return emitError(location)
-                         << "clocked sampled net subelement has no static "
-                            "layout",
+                         << "can't sample this part of the net",
                      failure();
             lowBit += sub->first;
             curType = sim::getAggregateElementType(curType, ord);

@@ -874,8 +874,8 @@ validateSemanticDesign(ModuleOp module, bool pruneUnusedCoverage) {
             !checkedClockingInputs.insert(nested).second)
           return WalkResult::skip();
         emitError(getSemanticLocation(nested))
-            << "IEEE 1800-2023 16.5.1 requires a clocking block input used "
-            << user << " to have #1step sampling";
+            << "a clocking block input used " << user
+            << " needs the input skew #1step";
         invalid = true;
         return WalkResult::skip();
       });

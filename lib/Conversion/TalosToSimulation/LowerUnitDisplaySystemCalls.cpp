@@ -1927,7 +1927,7 @@ UnitLowering::lowerDisplaySystemCall(semantic::SVCallExpressionOp op) {
         Value initial = output->sourceValues[index];
         if (!initial) {
           emitError(getSemanticLocation(child))
-              << "monitor observer has no evaluated initial value";
+              << "$monitor doesn't support this argument";
           return failure();
         }
         auto dependencies = [&](Operation *operand) {

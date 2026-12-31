@@ -50,7 +50,7 @@ module top;
 `elsif BAD_DIM
   always @(posedge clk) x = $sampled($size(cb.a, cb.dim));
 `endif
-  // BAD: error: IEEE 1800-2023 16.5.1 requires a clocking block input used by a sampled value function to have #1step sampling
+  // BAD: error: a clocking block input used by a sampled value function needs the input skew #1step
 
   always @(posedge clk)
     x = $past(x + $left(cb.a));

@@ -503,8 +503,7 @@ void DesignPreparation::prepareDriverDelays() {
             sim::getPackedWidth(descriptor->second.type);
         if (!destWidth || *destWidth != path.output.rootWidth) {
           emitError(getSemanticLocation(path.declaration))
-              << "procedural specify path destination must have fixed packed "
-                 "storage";
+              << "specify path output needs an integral type";
           invalid = true;
           continue;
         }
@@ -527,9 +526,7 @@ void DesignPreparation::prepareDriverDelays() {
         }
         if (hasDelayedContinuousAssign) {
           emitError(getSemanticLocation(path.declaration))
-              << "combining a state-dependent, edge-sensitive or partial "
-                 "specify path with an explicitly delayed driver is not "
-                 "executable yet";
+              << "this specify path can't end at an output with a delayed assignment";
           invalid = true;
           continue;
         }
@@ -564,7 +561,7 @@ void DesignPreparation::prepareDriverDelays() {
                  inputDesc->second.kind != DescriptorInfo::Kind::Storage) ||
                 !inputWidth || *inputWidth != input.rootWidth) {
               emitError(getSemanticLocation(candidate.declaration))
-                  << "specify path source has no packed descriptor";
+                  << "specify path input needs an integral type";
               invalid = true;
               break;
             }
@@ -1036,8 +1033,7 @@ void DesignPreparation::prepareDriverDelays() {
     }
     if (hasExplicitDriverDelay) {
       emitError(getSemanticLocation(path.declaration))
-          << "combining a state-dependent, edge-sensitive or partial specify "
-             "path with an explicitly delayed driver is not executable yet";
+          << "this specify path can't end at an output with a delayed assignment";
       invalid = true;
       continue;
     }

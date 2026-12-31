@@ -24,7 +24,7 @@ module top;
   clocking other @(posedge clk); input #0 data; endclocking
   clocking implicit_step @(posedge clk); input data; endclocking
   clocking indirect @(posedge clk); input #1step data = other.data; endclocking
-  // BAD: error: IEEE 1800-2023 16.5.1 requires a clocking block input used in a concurrent assertion to have #1step sampling
+  // BAD: error: a clocking block input used in a concurrent assertion needs the input skew #1step
   a: assert property (@(posedge clk) cb.data && implicit_step.data)
     seen = other.data;
   assert property (@(posedge clk) disable iff (other.data) indirect.data);
@@ -32,8 +32,8 @@ module top;
   assert property (@(posedge clk) reject_on(other.data) data);
 `endif
 `ifdef CALL
-  // CALL: error: IEEE 1800-2023 16.5.1 requires a clocking block input used by a sampled value function to have #1step sampling
-  // CALL: error: IEEE 1800-2023 16.5.1 requires a clocking block input used by a sampled value function to have #1step sampling
+  // CALL: error: a clocking block input used by a sampled value function needs the input skew #1step
+  // CALL: error: a clocking block input used by a sampled value function needs the input skew #1step
   always @(cb) seen = $sampled(other.data) + $past(other.data, 1, , @(posedge clk));
 `endif
   always @(cb)

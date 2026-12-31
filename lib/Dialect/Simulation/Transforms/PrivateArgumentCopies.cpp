@@ -930,8 +930,7 @@ class TalosSimPrivateArgumentCopiesPass final
           const FunctionSummary &summary = getSummary(target);
           if (!summary.writtenStaticArgs.empty()) {
             dpiOp->emitError(
-                "impure DPI call in read-only context cannot reach static "
-                "subroutine '")
+                "a DPI import called where nothing may be written can't call the static subroutine '")
                 << getFunctionName(target) << "'";
             invalid = true;
             reported = true;
@@ -941,8 +940,7 @@ class TalosSimPrivateArgumentCopiesPass final
             if (summary.storageTypes.contains(id) ||
                 summary.capturedDescriptors.contains(id)) {
               dpiOp->emitError(
-                  "indirect call in read-only context cannot share private "
-                  "state '")
+                  "a DPI import called where nothing may be written can't use the static variable '")
                   << getVariableName(id) << "'";
               invalid = true;
               reported = true;
@@ -1102,8 +1100,7 @@ class TalosSimPrivateArgumentCopiesPass final
 
       for (Operation *vop : incompleteVirtualCalls) {
         if (virtualCallNeedsRewrite(vop)) {
-          vop->emitError("virtual method in read-only context has incomplete "
-                         "dispatch targets");
+          vop->emitError("can't tell which method this virtual call runs");
           invalid = true;
           rootInvalid = true;
         }

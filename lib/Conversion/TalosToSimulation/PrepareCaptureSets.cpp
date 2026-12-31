@@ -782,7 +782,7 @@ void DesignPreparation::computeCaptureSets() {
       if (!observerLocalCaptures[condition->second].empty() ||
           !observerValueCaptures[condition->second].empty()) {
         emitError(getSemanticLocation(condition->second))
-            << "specify path condition cannot capture an automatic local";
+            << "specify path condition can't use an automatic variable";
         invalid = true;
         continue;
       }
@@ -808,7 +808,7 @@ void DesignPreparation::computeCaptureSets() {
     if (!observerLocalCaptures[condition->second].empty() ||
         !observerValueCaptures[condition->second].empty()) {
       emitError(getSemanticLocation(condition->second))
-          << "specify path condition cannot capture an automatic local";
+          << "specify path condition can't use an automatic variable";
       invalid = true;
       continue;
     }
@@ -869,7 +869,7 @@ void DesignPreparation::computeCaptureSets() {
       if (!observerLocalCaptures[condition->second].empty() ||
           !observerValueCaptures[condition->second].empty()) {
         emitError(getSemanticLocation(condition->second))
-            << "specify path condition cannot capture an automatic local";
+            << "specify path condition can't use an automatic variable";
         invalid = true;
         continue;
       }
@@ -895,7 +895,7 @@ void DesignPreparation::computeCaptureSets() {
     if (!observerLocalCaptures[condition->second].empty() ||
         !observerValueCaptures[condition->second].empty()) {
       emitError(getSemanticLocation(condition->second))
-          << "specify path condition cannot capture an automatic local";
+          << "specify path condition can't use an automatic variable";
       invalid = true;
       continue;
     }

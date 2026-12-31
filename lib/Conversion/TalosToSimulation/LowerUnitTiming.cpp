@@ -2822,7 +2822,7 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
       }
       if (isa<sim::ArgumentRefType>(dependency.getType())) {
         if (!dominatesCurrent(dependency))
-          return emitError(location) << "ref argument is unavailable at @*",
+          return emitError(location) << "@* can't wait for this ref argument",
                  failure();
         auto observed = observeArgument(dependency, location);
         if (failed(observed))

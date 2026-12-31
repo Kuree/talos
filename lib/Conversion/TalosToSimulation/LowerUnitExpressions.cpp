@@ -170,7 +170,7 @@ FailureOr<Value> UnitLowering::emitClockedSampleRead(
   }
   if (!isClockedSampleAggregate(type))
     return emitError(location)
-               << "clocking input sampling does not support type " << type,
+               << "can't sample a clocking block input of this type",
            failure();
 
   SmallVector<Value> elements;
@@ -210,7 +210,7 @@ LogicalResult UnitLowering::emitClockedSampleUpdate(
   }
   if (!isClockedSampleAggregate(type))
     return emitError(location)
-           << "clocking input sampling does not support type " << type;
+           << "can't sample a clocking block input of this type";
 
   for (unsigned ordinal = 0, count = sim::getAggregateNumElements(type);
        ordinal != count; ++ordinal) {
@@ -258,7 +258,7 @@ FailureOr<Value> UnitLowering::emitPreponedSampleRead(OpBuilder &builder,
   }
   if (!isa<sim::RefType>(source.getType()))
     return emitError(location)
-               << "the sampled value of a net can't have the type " << type,
+               << "can't sample a net of this type",
            failure();
   // The snapshot has no dynamic containers and no class objects.
   if (isa<sim::UnpackedArrayType, sim::UnpackedStructType,
@@ -571,8 +571,7 @@ FailureOr<Value> UnitLowering::lowerSampleDefault(Operation *op) {
   }
   if (sim::has<sim::metadata::SampleDefaultDynamic>(op))
     return emitError(getSemanticLocation(op))
-               << "sampled history default requires preservation of a "
-                  "nonconstant declaration initializer",
+               << "a sampled variable needs a constant initial value",
            failure();
   FailureOr<Type> type = getNormalizedSemanticType(op);
   if (failed(type))
@@ -584,7 +583,7 @@ FailureOr<Value> UnitLowering::lowerSampleDefault(Operation *op) {
   auto width = sim::getPackedWidth(*type);
   if (!scalarType || !width)
     return emitError(getSemanticLocation(op))
-               << "sampled declaration default requires a packed value",
+               << "a sampled variable with an initial value needs an integral type",
            failure();
   auto parsed =
       parseSVInteger(spelling.getValue(), *width, getSemanticLocation(op));

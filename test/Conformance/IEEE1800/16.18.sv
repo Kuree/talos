@@ -3,7 +3,7 @@
 // RUN: %not %talos --std=1800-2023 --compile-threads=1 --top=top -O3 --execution-tier=%tier %S/Inputs/16.18/illegal.sv -o %t.bad.exe
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top -O3 --execution-tier=%tier %s -o %t.exe
 // RUN: %t.exe
-// DIAG: requires a clocking block input used in a concurrent assertion to have #1step sampling
+// DIAG: a clocking block input used in a concurrent assertion needs the input skew #1step
 // CHECK: passes=1 failures=1
 
 // 16.18 samples a clocking variable only in its clocking block, and 16.5.1 makes

@@ -8,7 +8,7 @@
 module cell_t(input wire a, output wire y);
   timeunit 1ns; timeprecision 1ps;
 `ifdef PARTIAL
-  // PARTIAL: error: combining a state-dependent, edge-sensitive or partial specify path with an explicitly delayed driver is not executable yet
+  // PARTIAL: error: this specify path can't end at an output with a delayed assignment
   buf #2 g(y, a);
   specify if (a) (a => y) = 4; endspecify
 `else
