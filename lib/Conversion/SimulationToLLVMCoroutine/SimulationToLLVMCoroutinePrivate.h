@@ -541,6 +541,15 @@ std::string getArrayUniqueKeyPlanGlobalName(uint64_t typeID);
 inline bool containsRealLeaf(mlir::Type type) {
   if (mlir::isa<mlir::FloatType>(type))
     return true;
+  if (auto array = mlir::dyn_cast<sim::DynamicArrayType>(type))
+    return !mlir::isa<mlir::FloatType>(array.getElementType()) &&
+           containsRealLeaf(array.getElementType());
+  if (auto queue = mlir::dyn_cast<sim::QueueType>(type))
+    return !mlir::isa<mlir::FloatType>(queue.getElementType()) &&
+           containsRealLeaf(queue.getElementType());
+  if (auto assoc = mlir::dyn_cast<sim::AssocArrayType>(type))
+    return !mlir::isa<mlir::FloatType>(assoc.getElementType()) &&
+           containsRealLeaf(assoc.getElementType());
   if (mlir::isa<sim::PackedArrayType, sim::UnpackedArrayType>(type))
     return sim::getAggregateNumElements(type) &&
            containsRealLeaf(sim::getAggregateElementType(type, 0));

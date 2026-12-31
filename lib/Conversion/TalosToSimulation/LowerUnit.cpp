@@ -1398,8 +1398,8 @@ UnitLowering::getReadSelects(Value reference) const {
     Type result = getReferenceElementType(reference);
     if (auto element = dyn_cast<sim::SimRefArrayElementOp>(operation)) {
       reference = element.getInput();
-      selects.push_back(
-          {element.getIndex(), 0, getReferenceElementType(reference), result});
+      selects.push_back({element.getIndex(), 0,
+                         getReferenceElementType(reference), result, Value{}});
     } else if (auto member = dyn_cast<sim::SimRefSubelementOp>(operation)) {
       reference = member.getInput();
       SmallVector<ReadSelect> members;
@@ -1408,7 +1408,7 @@ UnitLowering::getReadSelects(Value reference) const {
         Type selected =
             sim::getAggregateElementType(input, static_cast<unsigned>(index));
         members.push_back(
-            {Value{}, static_cast<unsigned>(index), input, selected});
+            {Value{}, static_cast<unsigned>(index), input, selected, Value{}});
         input = selected;
       }
       llvm::append_range(selects, llvm::reverse(members));
@@ -1417,8 +1417,16 @@ UnitLowering::getReadSelects(Value reference) const {
     } else if (auto element = dyn_cast<sim::SimReferencePathAggregateElementOp>(
                    operation)) {
       reference = element.getOwnerReference();
-      selects.push_back(
-          {element.getIndex(), 0, getReferenceElementType(reference), result});
+      selects.push_back({element.getIndex(), 0,
+                         getReferenceElementType(reference), result, Value{}});
+    } else if (auto indexed =
+                   dyn_cast<sim::SimReferencePathIndexOp>(operation)) {
+      selects.push_back({indexed.getIndex(), 0,
+                         indexed.getContainer().getType(), result,
+                         indexed.getContainer()});
+      reference = indexed.getOwnerReference();
+      if (!reference)
+        break;
     } else if (auto slice =
                    dyn_cast<sim::SimReferencePathAggregateSliceOp>(operation)) {
       reference = slice.getOwnerReference();
@@ -1433,7 +1441,7 @@ UnitLowering::getReadSelects(Value reference) const {
       });
       if (ordinal == ordinals.end())
         break;
-      selects.push_back({Value{}, *ordinal, input, result});
+      selects.push_back({Value{}, *ordinal, input, result, Value{}});
     } else {
       break;
     }
@@ -1455,22 +1463,27 @@ Value UnitLowering::readElementOrDefault(Value reference, Value loaded,
     if (!inner.empty() &&
         !hasExplicitMemberDefault(element.result, inner.front().ordinal))
       continue;
+    auto denotesStorage = [this, element, location]() -> Value {
+      if (element.container) {
+        Value size = sim::SimContainerSizeOp::create(
+            builder, location, builder.getI64Type(), element.container);
+        return arith::CmpIOp::create(builder, location,
+                                     arith::CmpIPredicate::ult, element.index,
+                                     size);
+      }
+      return arrayIndexDenotesStorage(element.index, element.input, location);
+    };
     // Other parts of an element with containers need none of them.
     if (holdsContainerDefault(element.result) &&
         sim::containsSequentialContainer(loaded.getType())) {
-      loaded = chooseStoredContainers(
-          loaded,
-          [this, element, location]() {
-            return arrayIndexDenotesStorage(element.index, element.input,
-                                            location);
-          },
-          /*testsContainer=*/true, element.result, inner, location);
+      loaded = chooseStoredContainers(loaded, denotesStorage,
+                                      /*testsContainer=*/true, element.result,
+                                      inner, location);
       if (!loaded)
         return {};
       continue;
     }
-    Value exists =
-        arrayIndexDenotesStorage(element.index, element.input, location);
+    Value exists = denotesStorage();
     if (!exists)
       continue;
     Value missing = createMissingPart(element.result, inner, location);
@@ -1538,7 +1551,11 @@ Value UnitLowering::readMissingPart(Value missing, const ReadSelect &select,
   if (isTypeDefault(missing) && !isUnion && !initialized)
     return createMissingElement(builder, location, select.result);
   if (select.index)
-    return readArrayElement(missing, select.index, select.result, location);
+    return select.container
+               ? readContainerElement(missing, select.index, select.result,
+                                      location)
+               : readArrayElement(missing, select.index, select.result,
+                                  location);
   if (isUnion)
     return sim::SimUnionExtractOp::create(builder, location, select.result,
                                           missing, select.ordinal);
@@ -1579,7 +1596,7 @@ Value UnitLowering::readChosenMember(ContainerChoice &choice,
 Value UnitLowering::readMember(Value aggregate, unsigned ordinal,
                                Type memberType, Location location) {
   // Taking the choice back deletes `aggregate`.
-  ReadSelect member{Value{}, ordinal, aggregate.getType(), memberType};
+  ReadSelect member{Value{}, ordinal, aggregate.getType(), memberType, Value{}};
   if (auto choice = takeBackContainerChoice(aggregate))
     return readChosenMember(*choice, member, location);
   arith::SelectOp choice = getStoredElementChoice(aggregate);
@@ -1595,9 +1612,10 @@ Value UnitLowering::readMember(Value aggregate, unsigned ordinal,
     return stored;
   return chooseStoredElement(
       choice.getCondition(), stored,
-      readMissingPart(missing,
-                      {Value{}, ordinal, aggregate.getType(), memberType},
-                      location),
+      readMissingPart(
+          missing,
+          {Value{}, ordinal, aggregate.getType(), memberType, Value{}},
+          location),
       location);
 }
 
@@ -1612,8 +1630,9 @@ Value UnitLowering::readArrayElement(Value array, Value index, Type elementType,
       return stored;
     return chooseStoredElement(
         choice.getCondition(), stored,
-        readMissingPart(missing, {index, 0, array.getType(), elementType},
-                        location),
+        readMissingPart(
+            missing, {index, 0, array.getType(), elementType, Value{}},
+            location),
         location);
   }
   Value element = sim::SimArrayDynExtractOp::create(builder, location,
@@ -1879,7 +1898,12 @@ FailureOr<Value> UnitLowering::loadOwningContainer(Value reference,
       args.push_back(invalid);
     return args;
   };
-  Value projected = projectFromEntry(read.getValue());
+  Value rawProjected = projectFromEntry(read.getValue());
+  bool needsIndexedDefault = llvm::any_of(
+      getReadSelects(reference), [](const ReadSelect &select) {
+        return select.index && analysis::hasExplicitDefault(select.result);
+      });
+  Value projected = needsIndexedDefault ? Value{} : rawProjected;
   Block *hit = projected ? nullptr : addBlock();
   Block *missing = addBlock();
   Block *resume = addBlock();
@@ -1895,20 +1919,21 @@ FailureOr<Value> UnitLowering::loadOwningContainer(Value reference,
                              ValueRange{}, missing, ValueRange{});
   if (hit) {
     setCurrent(hit);
-    FailureOr<Value> loaded = loadReference(reference, location);
-    if (failed(loaded))
-      return failure();
+    Value value;
+    if (rawProjected) {
+      value = readElementOrDefault(reference, rawProjected, location);
+      if (!value)
+        return failure();
+    } else {
+      FailureOr<Value> loaded = loadReference(reference, location);
+      if (failed(loaded))
+        return failure();
+      value = *loaded;
+    }
     cf::BranchOp::create(builder, location, resume,
-                         resumeArgs(*loaded, falseConst));
+                         resumeArgs(value, falseConst));
   }
   setCurrent(missing);
-  Value fallback = projected;
-  if (!fallback) {
-    FailureOr<Value> loaded = loadReference(reference, location);
-    if (failed(loaded))
-      return failure();
-    fallback = *loaded;
-  }
   // A key with x or z bits names no entry (7.8.6). Isolate any container
   // supplied by a user default so references through an invalid key cannot
   // mutate the associative array's default value in place (7.9.11).
@@ -1922,6 +1947,27 @@ FailureOr<Value> UnitLowering::loadOwningContainer(Value reference,
     cf::CondBranchOp::create(builder, location, known, allocate, ValueRange{},
                              unknownKey, ValueRange{});
     setCurrent(unknownKey);
+    Value fallback = rawProjected;
+    if (holdsContainerDefault(entryType)) {
+      llvm::SaveAndRestore recorded(sensitivityExcluded, true);
+      FailureOr<Value> entryDefault =
+          loadAssocEntry(entry.getArray(), entry.getKey(), entryType, location,
+                         /*knownMissing=*/true);
+      if (failed(entryDefault))
+        return failure();
+      fallback = projectFromEntry(*entryDefault);
+    }
+    if (fallback && needsIndexedDefault) {
+      fallback = readElementOrDefault(reference, fallback, location);
+      if (!fallback)
+        return failure();
+    }
+    if (!fallback) {
+      FailureOr<Value> loaded = loadReference(reference, location);
+      if (failed(loaded))
+        return failure();
+      fallback = *loaded;
+    }
     Value isolated = cloneSequentialValue(fallback, location);
     cf::BranchOp::create(builder, location, resume,
                          resumeArgs(isolated, trueConst));

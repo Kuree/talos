@@ -29,6 +29,8 @@ struct StorageLocation {
 static bool containsRealLeaf(Type type) {
   if (isa<FloatType>(type))
     return true;
+  if (Type nested = sim::getContainerElement(type))
+    return !isa<FloatType>(nested) && containsRealLeaf(nested);
   if (isa<sim::PackedArrayType, sim::UnpackedArrayType>(type))
     return sim::getAggregateNumElements(type) &&
            containsRealLeaf(sim::getAggregateElementType(type, 0));

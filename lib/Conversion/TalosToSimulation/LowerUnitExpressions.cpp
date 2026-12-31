@@ -7325,7 +7325,10 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
         FailureOr<Value> published = loadReference(*input, location);
         if (failed(published))
           return failure();
-        cf::BranchOp::create(builder, location, ready, ValueRange{*published});
+        Value stillNull = sim::SimManagedIsNullOp::create(
+            builder, location, builder.getI1Type(), *published);
+        cf::CondBranchOp::create(builder, location, stillNull, existing,
+                                 ValueRange{}, ready, ValueRange{*published});
         setCurrent(existing);
         cf::BranchOp::create(builder, location, ready,
                              ValueRange{*materialized});
@@ -7426,7 +7429,10 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
       FailureOr<Value> published = loadReference(*input, location);
       if (failed(published))
         return failure();
-      cf::BranchOp::create(builder, location, ready, ValueRange{*published});
+      Value stillNull = sim::SimManagedIsNullOp::create(
+          builder, location, builder.getI1Type(), *published);
+      cf::CondBranchOp::create(builder, location, stillNull, existing,
+                               ValueRange{}, ready, ValueRange{*published});
       setCurrent(existing);
       cf::BranchOp::create(builder, location, ready,
                            ValueRange{*materialized});

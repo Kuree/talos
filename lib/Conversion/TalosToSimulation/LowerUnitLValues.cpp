@@ -1960,13 +1960,26 @@ UnitLowering::containerLValueUsesAssocDefault(const CapturedLValue &base,
         loadCapturedLValue(level->children.front(), location);
     if (failed(array))
       return failure();
-    Value hasDefault =
-        sim::SimAssocHasDefaultOp::create(builder, location, i1, *array);
+    // Both a user-specified default (7.9.11) and a struct-member container
+    // default (7.2.2) materialize a non-null container when reading a missing
+    // associative entry, so the write must clone and publish back to allocate
+    // the entry (7.8.7).
+    bool hasTypeDefault = holdsContainerDefault(level->type);
     Block *checkExists = addBlock();
     Block *done = addBlock();
     done->addArgument(i1, location);
-    cf::CondBranchOp::create(builder, location, hasDefault, checkExists,
-                             ValueRange{}, done, ValueRange{falseConst});
+    if (hasTypeDefault) {
+      Value isNull =
+          sim::SimManagedIsNullOp::create(builder, location, i1, *array);
+      cf::CondBranchOp::create(builder, location, isNull, done,
+                               ValueRange{trueConst}, checkExists,
+                               ValueRange{});
+    } else {
+      Value hasDefault =
+          sim::SimAssocHasDefaultOp::create(builder, location, i1, *array);
+      cf::CondBranchOp::create(builder, location, hasDefault, checkExists,
+                               ValueRange{}, done, ValueRange{falseConst});
+    }
     setCurrent(checkExists);
     Value written = level->wildcardKey ? level->wildcardKey : level->index;
     if (written && isa_and_nonnull<sim::LogicType>(
@@ -3088,11 +3101,10 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
                 isSignedNode(destination.semanticNode));
     if (failed(converted))
       return failure();
-    // The value that the variable already has is no event (9.4.2). An array
-    // that holds arrays is not compared.
+    // The value that the variable already has is no event (9.4.2).
     Type element = sim::getContainerElement(destination.type);
     bool compared = stored == StoredValue::New
-                        ? element && !sim::containsSequentialContainer(element)
+                        ? static_cast<bool>(element)
                         : stored == StoredValue::Borrowed;
     Value current;
     if (compared && !nonblocking && !continuousProjection)

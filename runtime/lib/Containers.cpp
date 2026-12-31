@@ -3166,6 +3166,7 @@ talos_rt_status normalizeWildcardAssocObject(talos_rt_context *context,
       if (index + 1 == unknown.size())
         bits &= finalMask;
       if (bits != 0) {
+        normalized.object = object;
         normalized.ignored = true;
         return TALOS_RT_OK;
       }
@@ -4462,6 +4463,65 @@ bool planRangeHasNaN(const uint64_t *plan, uint64_t begin, uint64_t end,
       }
       break;
     }
+    case TALOS_RT_ASSOC_KEY_PLAN_SEQUENCE: {
+      talos_rt_managed_word_v1 word = 0;
+      std::memcpy(&word, value + position / 8, sizeof(word));
+      if (!word)
+        break;
+      talos_rt_object_v1 *nested = talos_rt_object_from_managed_word(word);
+      ContainerHeader header{};
+      if (!nested || snapshotHeader(nested, header) != TALOS_RT_OK)
+        return true;
+      std::vector<uint8_t> elements;
+      if (snapshotValues(nested, header, elements) != TALOS_RT_OK)
+        return true;
+      uint64_t stride = elementStride(header.element);
+      for (uint64_t item = 0; item * stride < elements.size(); ++item)
+        if (planRangeHasNaN(plan, bodyBegin, bodyEnd,
+                            elements.data() + item * stride, 0, depth + 1))
+          return true;
+      break;
+    }
+    case TALOS_RT_ASSOC_KEY_PLAN_ASSOCIATIVE: {
+      talos_rt_managed_word_v1 word = 0;
+      std::memcpy(&word, value + position / 8, sizeof(word));
+      if (!word)
+        break;
+      talos_rt_object_v1 *nested = talos_rt_object_from_managed_word(word);
+      ContainerHeader header{};
+      if (!nested || snapshotHeader(nested, header) != TALOS_RT_OK)
+        return true;
+      uint64_t stride = elementStride(header.element);
+      if (header.hasDefault) {
+        std::vector<uint8_t> defaultBytes;
+        TALOS_RT_TRY { defaultBytes.resize(static_cast<size_t>(stride)); }
+        TALOS_RT_CATCH(const std::bad_alloc &) { return true; }
+        if (accessBuffer(header.defaultValue,
+                         [&](uint8_t *data, uint64_t size) {
+                           if (size < stride)
+                             return TALOS_RT_INVALID_HANDLE;
+                           std::memcpy(defaultBytes.data(), data,
+                                       static_cast<size_t>(stride));
+                           return TALOS_RT_OK;
+                         }) != TALOS_RT_OK)
+          return true;
+        if (planRangeHasNaN(plan, bodyBegin, bodyEnd, defaultBytes.data(), 0,
+                            depth + 1))
+          return true;
+      }
+      uint64_t slotStride = assocSlotStride(header.element);
+      uint64_t valueOffset = assocValueOffset(header.element);
+      std::vector<uint8_t> slots;
+      if (snapshotAssocEntries(nested, slotStride, header, slots) !=
+          TALOS_RT_OK)
+        return true;
+      for (uint64_t item = 0; item != header.size; ++item)
+        if (planRangeHasNaN(plan, bodyBegin, bodyEnd,
+                            slots.data() + item * slotStride + valueOffset, 0,
+                            depth + 1))
+          return true;
+      break;
+    }
     default:
       break;
     }
@@ -4913,40 +4973,70 @@ static bool hasActiveReferences(const ContainerHeader &header) {
   return status != TALOS_RT_OK || active;
 }
 
+static talos_rt_object_v1 *
+containerFromTracedWord(talos_rt_context *context,
+                        talos_rt_managed_slot_kind_v1 kind,
+                        talos_rt_managed_word_v1 word) {
+  if (word == 0 || (word & stringTagMask) != 0)
+    return nullptr;
+  bool candidate = (kind & TALOS_RT_MANAGED_SLOT_CANDIDATE) != 0 &&
+                   (kind & TALOS_RT_MANAGED_ROOT_KIND_CONTAINER) != 0;
+  if (kind != TALOS_RT_MANAGED_SLOT_CONTAINER && !candidate)
+    return nullptr;
+  if (candidate &&
+      (!context ||
+       talos_rt_v1_gc_candidate_root(
+           context, word, TALOS_RT_MANAGED_ROOT_KIND_CONTAINER) == 0))
+    return nullptr;
+  talos_rt_object_v1 *object = talos_rt_object_from_managed_word(word);
+  if (!object ||
+      talos_rt_managed_object_kind(object) != TALOS_RT_MANAGED_CONTAINER)
+    return nullptr;
+  return object;
+}
+
 static bool containerTreeHasLiveReferences(talos_rt_context *context,
                                            talos_rt_managed_word_v1 word,
                                            unsigned depth);
 
-static bool tracedSlotsHaveLiveReferences(
-    talos_rt_context *context, const talos_rt_trace_layout_v1 *layout,
-    const uint8_t *bytes, unsigned depth) {
+// Rule for container replacement on store (IEEE 1800-2023 7.6, 7.10.3, 13.5.2):
+// a non-null container slot in `oldBytes` is replaced iff `newBytes` is null
+// (whole replacement) or its word differs from `newBytes` (whole-element stores
+// deep-clone non-mailbox containers; partial Owned stores keep untouched
+// siblings equal). Returns whether any replaced container tree has active
+// element references.
+static bool
+replacedContainersHaveLiveReferences(talos_rt_context *context,
+                                     const talos_rt_trace_layout_v1 *layout,
+                                     const uint8_t *oldBytes,
+                                     const uint8_t *newBytes,
+                                     unsigned depth = 0) {
   for (uint64_t index = 0; layout && index != layout->entry_count; ++index) {
     const talos_rt_trace_entry_v1 &entry = layout->entries[index];
     for (uint64_t item = 0; item != entry.count; ++item) {
       uint64_t offset = entry.offset + item * entry.stride;
       if (entry.kind == TALOS_RT_TRACE_EMBEDDED) {
-        if (tracedSlotsHaveLiveReferences(context, entry.child_layout,
-                                          bytes + offset, depth))
+        if (replacedContainersHaveLiveReferences(
+                context, entry.child_layout, oldBytes + offset,
+                newBytes ? newBytes + offset : nullptr, depth))
           return true;
         continue;
       }
       if (entry.kind != TALOS_RT_TRACE_STRONG)
         continue;
-      talos_rt_managed_slot_kind_v1 kind = entry.slot_kind;
-      bool candidate = (kind & TALOS_RT_MANAGED_SLOT_CANDIDATE) != 0 &&
-                       (kind & TALOS_RT_MANAGED_ROOT_KIND_CONTAINER) != 0;
-      if (kind != TALOS_RT_MANAGED_SLOT_CONTAINER && !candidate)
+      talos_rt_managed_word_v1 oldWord = 0;
+      std::memcpy(&oldWord, oldBytes + offset, sizeof(oldWord));
+      if (oldWord == 0)
         continue;
-      talos_rt_managed_word_v1 word = 0;
-      std::memcpy(&word, bytes + offset, sizeof(word));
-      if (word == 0)
+      if (newBytes) {
+        talos_rt_managed_word_v1 newWord = 0;
+        std::memcpy(&newWord, newBytes + offset, sizeof(newWord));
+        if (oldWord == newWord)
+          continue;
+      }
+      if (!containerFromTracedWord(context, entry.slot_kind, oldWord))
         continue;
-      if (candidate &&
-          (!context ||
-           talos_rt_v1_gc_candidate_root(
-               context, word, TALOS_RT_MANAGED_ROOT_KIND_CONTAINER) == 0))
-        continue;
-      if (containerTreeHasLiveReferences(context, word, depth + 1))
+      if (containerTreeHasLiveReferences(context, oldWord, depth + 1))
         return true;
     }
   }
@@ -4980,9 +5070,9 @@ static bool containerTreeHasLiveReferences(talos_rt_context *context,
     if (snapshotValues(object, header, elemValues) != TALOS_RT_OK)
       return true;
     for (uint64_t index = 0; index * stride != elemValues.size(); ++index)
-      if (tracedSlotsHaveLiveReferences(context, element->trace,
-                                        elemValues.data() + index * stride,
-                                        depth))
+      if (replacedContainersHaveLiveReferences(
+              context, element->trace, elemValues.data() + index * stride,
+              nullptr, depth))
         return true;
     return false;
   }
@@ -4997,8 +5087,9 @@ static bool containerTreeHasLiveReferences(talos_rt_context *context,
           return TALOS_RT_OK;
         }) != TALOS_RT_OK)
       return true;
-    if (tracedSlotsHaveLiveReferences(context, element->trace,
-                                      defaultBytes.data(), depth))
+    if (replacedContainersHaveLiveReferences(context, element->trace,
+                                             defaultBytes.data(), nullptr,
+                                             depth))
       return true;
   }
   uint64_t slotStride = assocSlotStride(element);
@@ -5008,52 +5099,33 @@ static bool containerTreeHasLiveReferences(talos_rt_context *context,
   if (snapshotAssocEntries(object, slotStride, snapshot, slots) != TALOS_RT_OK)
     return true;
   for (uint64_t index = 0; index != snapshot.size; ++index)
-    if (tracedSlotsHaveLiveReferences(
+    if (replacedContainersHaveLiveReferences(
             context, element->trace,
-            slots.data() + index * slotStride + valueOffset, depth))
+            slots.data() + index * slotStride + valueOffset, nullptr, depth))
       return true;
   return false;
 }
 
-static bool
-changedTracedSlotsHaveLiveReferences(talos_rt_context *context,
-                                     const talos_rt_trace_layout_v1 *layout,
-                                     const uint8_t *oldBytes,
-                                     const uint8_t *newBytes) {
-  for (uint64_t index = 0; layout && index != layout->entry_count; ++index) {
-    const talos_rt_trace_entry_v1 &entry = layout->entries[index];
-    for (uint64_t item = 0; item != entry.count; ++item) {
-      uint64_t offset = entry.offset + item * entry.stride;
-      if (entry.kind == TALOS_RT_TRACE_EMBEDDED) {
-        if (changedTracedSlotsHaveLiveReferences(
-                context, entry.child_layout, oldBytes + offset,
-                newBytes + offset))
-          return true;
-        continue;
-      }
-      if (entry.kind != TALOS_RT_TRACE_STRONG)
-        continue;
-      talos_rt_managed_slot_kind_v1 kind = entry.slot_kind;
-      bool candidate = (kind & TALOS_RT_MANAGED_SLOT_CANDIDATE) != 0 &&
-                       (kind & TALOS_RT_MANAGED_ROOT_KIND_CONTAINER) != 0;
-      if (kind != TALOS_RT_MANAGED_SLOT_CONTAINER && !candidate)
-        continue;
-      talos_rt_managed_word_v1 oldWord = 0;
-      talos_rt_managed_word_v1 newWord = 0;
-      std::memcpy(&oldWord, oldBytes + offset, sizeof(oldWord));
-      std::memcpy(&newWord, newBytes + offset, sizeof(newWord));
-      if (oldWord == 0 || oldWord == newWord)
-        continue;
-      if (candidate &&
-          (!context ||
-           talos_rt_v1_gc_candidate_root(
-               context, oldWord, TALOS_RT_MANAGED_ROOT_KIND_CONTAINER) == 0))
-        continue;
-      if (containerTreeHasLiveReferences(context, oldWord, 0))
-        return true;
-    }
-  }
-  return false;
+enum class ElementSlotStoreAction : uint8_t {
+  OverwriteChanged,
+  OverwriteEqualOutdate,
+  KeepEqual,
+};
+
+// Decide how an element store updates an existing slot (IEEE 1800-2023 7.6,
+// 7.10.3, 9.4.2, 13.5.2): value change controls epoch and watcher wakeup;
+// live references in any container replaced by this store force replacing the
+// slot handles even when the stored value is unchanged.
+static ElementSlotStoreAction
+classifyElementSlotStore(talos_rt_context *context,
+                         const talos_rt_element_type_v1 *element,
+                         const uint8_t *previous, const uint8_t *prepared) {
+  if (!storedValuesEqual(element, previous, prepared, 0))
+    return ElementSlotStoreAction::OverwriteChanged;
+  if (replacedContainersHaveLiveReferences(context, element->trace, previous,
+                                           prepared))
+    return ElementSlotStoreAction::OverwriteEqualOutdate;
+  return ElementSlotStoreAction::KeepEqual;
 }
 
 static void setContainerParent(talos_rt_object_v1 *child,
@@ -5071,28 +5143,6 @@ static void setContainerParent(talos_rt_object_v1 *child,
   });
   if (updated)
     talos_rt_set_container_nested(child, parent != nullptr);
-}
-
-static talos_rt_object_v1 *
-containerFromTracedWord(talos_rt_context *context,
-                        talos_rt_managed_slot_kind_v1 kind,
-                        talos_rt_managed_word_v1 word) {
-  if (word == 0 || (word & stringTagMask) != 0)
-    return nullptr;
-  bool candidate = (kind & TALOS_RT_MANAGED_SLOT_CANDIDATE) != 0 &&
-                   (kind & TALOS_RT_MANAGED_ROOT_KIND_CONTAINER) != 0;
-  if (kind != TALOS_RT_MANAGED_SLOT_CONTAINER && !candidate)
-    return nullptr;
-  if (candidate &&
-      (!context ||
-       talos_rt_v1_gc_candidate_root(
-           context, word, TALOS_RT_MANAGED_ROOT_KIND_CONTAINER) == 0))
-    return nullptr;
-  talos_rt_object_v1 *object = talos_rt_object_from_managed_word(word);
-  if (!object ||
-      talos_rt_managed_object_kind(object) != TALOS_RT_MANAGED_CONTAINER)
-    return nullptr;
-  return object;
 }
 
 static void setTracedContainerParents(talos_rt_context *context,
@@ -5204,21 +5254,27 @@ prepareOwnedElementValue(talos_rt_context *context,
 
 // Whether the variable that holds `current` can keep it when it is assigned
 // `container`, whose header is `assigned` and whose elements, unless it is
-// associative, are `values`. Assigning a queue outdates the references to its
-// elements (IEEE 1800-2023 7.10.3), so an array that has any is replaced even
-// by an equal one. The arrays in its elements may have some too.
-static bool keepsAssignedContainer(talos_rt_object_v1 *container,
+// associative, are `values`. Uses the same replacement rule as element stores
+// (IEEE 1800-2023 7.6, 7.10.3, 9.4.2, 13.5.2): a whole-container assignment
+// replaces `current` and any nested containers it holds, so `current` can stay
+// only when equal and no container in its tree has live element references.
+static bool keepsAssignedContainer(talos_rt_context *context,
+                                   talos_rt_object_v1 *container,
                                    const ContainerHeader &assigned,
                                    const std::vector<uint8_t> &values,
                                    talos_rt_object_v1 *current,
                                    const uint64_t *realPlan = nullptr) {
+  if (!current)
+    return false;
   bool compared = false;
+  bool checkTreeRefs = false;
   talos_rt_status status =
       withContainerHeader(current, [&](const ContainerHeader &header) {
-        if (header.referenceCount != 0 || header.size != assigned.size ||
-            holdsContainers(header.element->trace))
+        if (header.size != assigned.size)
           return TALOS_RT_INVALID_ARGUMENT;
-        if (!container || realPlan || header.size == 0 ||
+        checkTreeRefs =
+            header.referenceCount != 0 || holdsContainers(header.element->trace);
+        if (checkTreeRefs || !container || realPlan || header.size == 0 ||
             header.element->trace ||
             header.kind == TALOS_RT_CONTAINER_ASSOCIATIVE_ARRAY ||
             header.element != assigned.element ||
@@ -5249,11 +5305,16 @@ static bool keepsAssignedContainer(talos_rt_object_v1 *container,
                          : TALOS_RT_INVALID_ARGUMENT;
             });
       });
-  return status == TALOS_RT_OK &&
-         (compared ||
-          storedContainersEqual(talos_rt_managed_word_from_object(container),
-                                talos_rt_managed_word_from_object(current), 0,
-                                realPlan));
+  if (status != TALOS_RT_OK)
+    return false;
+  if (checkTreeRefs &&
+      containerTreeHasLiveReferences(
+          context, talos_rt_managed_word_from_object(current), 0))
+    return false;
+  return compared ||
+         storedContainersEqual(talos_rt_managed_word_from_object(container),
+                               talos_rt_managed_word_from_object(current), 0,
+                               realPlan);
 }
 
 talos_rt_status cloneContainerImpl(talos_rt_gc_lane_v1 *lane,
@@ -5288,8 +5349,9 @@ talos_rt_status cloneContainerImpl(talos_rt_gc_lane_v1 *lane,
   }
   if (status == TALOS_RT_OK &&
       snapshot.kind == TALOS_RT_CONTAINER_ASSOCIATIVE_ARRAY) {
-    if (current &&
-        keepsAssignedContainer(container, snapshot, {}, current, realPlan))
+    if (current && keepsAssignedContainer(talos_rt_managed_lane_context(lane),
+                                          container, snapshot, {}, current,
+                                          realPlan))
       *outContainer = current;
     else
       status = cloneAssocContainer(lane, container, snapshot, outContainer);
@@ -5300,7 +5362,8 @@ talos_rt_status cloneContainerImpl(talos_rt_gc_lane_v1 *lane,
   if (status == TALOS_RT_OK)
     status = snapshotValues(container, snapshot, values);
   if (status == TALOS_RT_OK && current &&
-      keepsAssignedContainer(container, snapshot, values, current, realPlan)) {
+      keepsAssignedContainer(talos_rt_managed_lane_context(lane), container,
+                             snapshot, values, current, realPlan)) {
     status = talos_rt_v1_gc_root_pop(lane, &sourceRoot);
     if (status == TALOS_RT_OK)
       *outContainer = current;
@@ -7323,20 +7386,31 @@ talos_rt_v1_dynamic_array_resize(talos_rt_gc_lane_v1 *lane,
   return finishContainerMutation(array, status);
 }
 
+struct SlotEqualState {
+  const uint8_t *expected = nullptr;
+  bool outdateEqual = false;
+  bool published = false;
+  bool replaced = false;
+};
+
 // Call with the container locked and a complete, independently captured
 // element. Commit the length only after writing its slot (1800-2023 7.10).
 // `changed` tells whether the store changed the container: an append always
 // does, a store of the value already in the slot does not. `equal`, when
-// given, is a value equal to `element`: a slot still holding it keeps it.
+// given, carries an equal value already read from the slot.
+template <bool HasEqual = false>
 static talos_rt_status writeSequentialSlot(ContainerHeader &header,
                                            uint64_t index, bool append,
                                            const uint8_t *element,
                                            bool &changed,
-                                           const uint8_t *equal = nullptr,
-                                           bool *published = nullptr) {
+                                           SlotEqualState *equal = nullptr) {
   changed = false;
-  if (published)
-    *published = false;
+  if constexpr (HasEqual) {
+    if (equal) {
+      equal->published = false;
+      equal->replaced = false;
+    }
+  }
   if (append) {
     if (index != header.size || index >= header.capacity || queueIsFull(header))
       return TALOS_RT_INVALID_LIFECYCLE;
@@ -7349,14 +7423,19 @@ static talos_rt_status writeSequentialSlot(ContainerHeader &header,
         uint64_t offset = physicalIndex(header, index) * stride;
         if (offset > size || stride > size - offset)
           return TALOS_RT_INVALID_HANDLE;
-        if (!append && equal &&
-            std::memcmp(data + offset, equal, static_cast<size_t>(stride)) ==
-                0) {
-          bool didPublish = publishAllocatedContainers(
-              header.element->trace, data + offset, element);
-          if (published)
-            *published = didPublish;
-          return TALOS_RT_OK;
+        if constexpr (HasEqual) {
+          if (!append && equal && equal->expected &&
+              std::memcmp(data + offset, equal->expected,
+                          static_cast<size_t>(stride)) == 0) {
+            if (equal->outdateEqual) {
+              std::memcpy(data + offset, element, static_cast<size_t>(stride));
+              equal->replaced = true;
+              return TALOS_RT_OK;
+            }
+            equal->published = publishAllocatedContainers(
+                header.element->trace, data + offset, element);
+            return TALOS_RT_OK;
+          }
         }
         changed = append ||
                   std::memcmp(data + offset, element,
@@ -7364,6 +7443,10 @@ static talos_rt_status writeSequentialSlot(ContainerHeader &header,
                   (header.element->kind == TALOS_RT_ELEMENT_REAL &&
                    realBytesAreNaN(element, header.element->value_size));
         std::memcpy(data + offset, element, static_cast<size_t>(stride));
+        if constexpr (HasEqual) {
+          if (equal)
+            equal->replaced = true;
+        }
         return TALOS_RT_OK;
       });
   if (status == TALOS_RT_OK) {
@@ -7461,31 +7544,21 @@ writeContainerElementSlow(talos_rt_gc_lane_v1 *lane, talos_rt_context *context,
                                      unknown, prepared);
   if (status != TALOS_RT_OK)
     return status;
-  // Compare with the stored element by value, keeping the existing slot when
-  // equal and no replaced container has live references (7.10.3, 9.4.2).
-  bool keepIfEqual = false;
-  if (!append && !previous.empty()) {
-    bool hasRefs =
-        preserveOwned
-            ? changedTracedSlotsHaveLiveReferences(
-                  context, needsPreparation->trace, previous.data(),
-                  prepared.data())
-            : tracedSlotsHaveLiveReferences(context, needsPreparation->trace,
-                                            previous.data(), 0);
-    keepIfEqual = !hasRefs && storedValuesEqual(needsPreparation,
-                                                previous.data(),
-                                                prepared.data(), 0);
-  }
+  ElementSlotStoreAction action = ElementSlotStoreAction::OverwriteChanged;
+  if (!append && !previous.empty())
+    action = classifyElementSlotStore(context, needsPreparation,
+                                      previous.data(), prepared.data());
   bool changed = false;
-  bool published = false;
+  SlotEqualState equal{
+      action != ElementSlotStoreAction::OverwriteChanged ? previous.data()
+                                                         : nullptr,
+      action == ElementSlotStoreAction::OverwriteEqualOutdate};
   status = withContainerHeader(container, [&](ContainerHeader &header) {
-    return writeSequentialSlot(header, uint64_t(index), append,
-                               prepared.data(), changed,
-                               keepIfEqual ? previous.data() : nullptr,
-                               &published);
+    return writeSequentialSlot<true>(header, uint64_t(index), append,
+                                     prepared.data(), changed, &equal);
   });
   if (status == TALOS_RT_OK && holdsContainers(needsPreparation->trace)) {
-    if (changed) {
+    if (equal.replaced) {
       if (append || previous.empty())
         setTracedContainerParents(context, prepared.data(),
                                   needsPreparation->trace, container);
@@ -7493,7 +7566,7 @@ writeContainerElementSlow(talos_rt_gc_lane_v1 *lane, talos_rt_context *context,
         updateReplacedContainerParents(context, previous.data(),
                                        prepared.data(), needsPreparation->trace,
                                        container);
-    } else if (published) {
+    } else if (equal.published) {
       setPublishedContainerParents(context, previous.data(), prepared.data(),
                                    needsPreparation->trace, container);
     }
@@ -7636,7 +7709,8 @@ extern "C" talos_rt_status talos_rt_v1_container_clone_changed(
     return status;
   const uint64_t *plan = realPlan.empty() ? nullptr : realPlan.data();
   if (!container && current &&
-      keepsAssignedContainer(nullptr, {}, {}, current, plan)) {
+      keepsAssignedContainer(talos_rt_managed_lane_context(lane), nullptr, {},
+                             {}, current, plan)) {
     *outContainer = current;
     return TALOS_RT_OK;
   }
@@ -9067,28 +9141,25 @@ static talos_rt_status writeAssocElement(talos_rt_gc_lane_v1 *lane,
     candidateSlot->string = storedKey;
   std::memcpy(candidate.data() + assocValueOffset(snapshot.element),
               prepared.data(), prepared.size());
-  bool keepIfEqual = false;
-  if (!previous.empty()) {
-    bool hasRefs =
-        preserveOwned
-            ? changedTracedSlotsHaveLiveReferences(
-                  context, snapshot.element->trace, previous.data(),
-                  prepared.data())
-            : tracedSlotsHaveLiveReferences(context, snapshot.element->trace,
-                                            previous.data(), 0);
-    keepIfEqual = !hasRefs && storedValuesEqual(snapshot.element,
-                                                previous.data(),
-                                                prepared.data(), 0);
-  }
+  ElementSlotStoreAction action = ElementSlotStoreAction::OverwriteChanged;
+  if (!previous.empty())
+    action = classifyElementSlotStore(context, snapshot.element,
+                                      previous.data(), prepared.data());
   struct Write {
     NormalizedAssocKey key;
     std::vector<uint8_t> *candidate;
-    // A value equal to the candidate's: a slot still holding it keeps it.
+    // A value equal to the candidate's: a slot still holding it keeps it
+    // unless `outdateEqual` requires replacing handles with live references.
     const std::vector<uint8_t> *equal;
     bool inserted = false;
     bool changed = false;
     bool published = false;
-  } write{normalized, &candidate, keepIfEqual ? &previous : nullptr};
+    bool outdateEqual = false;
+  } write{normalized, &candidate,
+          action != ElementSlotStoreAction::OverwriteChanged ? &previous
+                                                             : nullptr,
+          false, false, false,
+          action == ElementSlotStoreAction::OverwriteEqualOutdate};
   status = talos_rt_managed_object_access(
       array, TALOS_RT_MANAGED_CONTAINER,
       [](void *opaque, uint8_t *object, uint64_t extent) -> talos_rt_status {
@@ -9115,6 +9186,11 @@ static talos_rt_status writeAssocElement(talos_rt_gc_lane_v1 *lane,
                 if (write->equal &&
                     std::memcmp(data + valueOffset, write->equal->data(),
                                 static_cast<size_t>(valueSize)) == 0) {
+                  if (write->outdateEqual) {
+                    std::memcpy(data + valueOffset, value,
+                                static_cast<size_t>(valueSize));
+                    return TALOS_RT_OK;
+                  }
                   write->published = publishAllocatedContainers(
                       header->element->trace, data + valueOffset, value);
                   return TALOS_RT_OK;
@@ -9189,7 +9265,7 @@ static talos_rt_status writeAssocElement(talos_rt_gc_lane_v1 *lane,
       },
       &write);
   if (status == TALOS_RT_OK && holdsContainers(snapshot.element->trace)) {
-    if (write.changed) {
+    if (write.changed || write.outdateEqual) {
       if (write.inserted || previous.empty())
         setTracedContainerParents(context, prepared.data(),
                                   snapshot.element->trace, array);
@@ -10482,6 +10558,7 @@ struct ReferenceBinding {
   uint64_t payload;
   uint32_t managed;
   uint64_t bitOffset = 0;
+  bool invalid = false;
 };
 
 static bool referenceBinding(const ReferencePathHeader &path,
@@ -10497,8 +10574,15 @@ static bool referenceBinding(const ReferencePathHeader &path,
     if (parent.selector != ReferenceSelector::AggregateElement)
       break;
     uint64_t offset = 0;
-    if (!aggregateReferenceOffset(parent, offset) ||
-        offset > UINT64_MAX - binding.bitOffset)
+    // An enclosing fixed-array select outside its bounds names no storage slot
+    // (IEEE 1800-2023 7.4.6), but a reference through its default still has a
+    // valid identity without failing lookup.
+    if (!aggregateReferenceOffset(parent, offset)) {
+      binding = {path.watchOwner, path.ownerPayload, path.ownerManaged, 0,
+                 true};
+      return true;
+    }
+    if (offset > UINT64_MAX - binding.bitOffset)
       return false;
     binding.bitOffset += offset;
     binding.owner = parent.watchOwner;
@@ -10567,6 +10651,7 @@ static talos_rt_status referenceIdentityHash(const ReferencePathHeader &path,
   append(binding.payload);
   append(binding.managed);
   append(binding.bitOffset);
+  append(binding.invalid ? 1 : 0);
   append(reinterpret_cast<uintptr_t>(path.stateValue));
   append(reinterpret_cast<uintptr_t>(path.stateUnknown));
   append(path.stateBitCount);
@@ -10605,7 +10690,8 @@ static bool sameReferenceIdentity(const ReferencePathHeader &left,
     return false;
   if (left.selector != right.selector || left.owner != right.owner ||
       a.owner != b.owner || a.payload != b.payload || a.managed != b.managed ||
-      a.bitOffset != b.bitOffset || left.stateValue != right.stateValue ||
+      a.bitOffset != b.bitOffset || a.invalid != b.invalid ||
+      left.stateValue != right.stateValue ||
       left.stateUnknown != right.stateUnknown ||
       left.stateBitCount != right.stateBitCount)
     return false;
@@ -11014,9 +11100,13 @@ extern "C" talos_rt_status talos_rt_v1_reference_path_assoc_create(
     wanted.key.unknown = 0;
     wanted.key.string = keyRootValue;
   }
-  status = findContainerReference(lane, array, wanted, outPath);
-  if (status != TALOS_RT_OK || *outPath)
-    return status;
+  // An invalid key never aliases an entry in the array (IEEE 1800-2023 7.8.6),
+  // so keep each path unshared and unregistered.
+  if (!normalized.ignored) {
+    status = findContainerReference(lane, array, wanted, outPath);
+    if (status != TALOS_RT_OK || *outPath)
+      return status;
+  }
   talos_rt_object_v1 *detachedValue = nullptr;
   status = allocateDetachedValue(lane, owner.element, &detachedValue);
   if (status != TALOS_RT_OK)
@@ -11098,8 +11188,52 @@ extern "C" talos_rt_status talos_rt_v1_reference_path_assoc_create(
         },
         &initialize);
   }
-  if (status == TALOS_RT_OK)
-    status = registerContainerReference(lane, array, path);
+  if (status != TALOS_RT_OK)
+    return status;
+  ScopedManagedRoot pathRoot(lane, &path);
+  if (pathRoot.getStatus() != TALOS_RT_OK)
+    return pathRoot.getStatus();
+  if (normalized.ignored) {
+    // Isolate any containers in a user default so references through an invalid
+    // key cannot mutate the array's default in place (IEEE 1800-2023 7.8.6,
+    // 7.9.11).
+    if (owner.hasDefault && holdsContainers(owner.element->trace)) {
+      std::vector<uint8_t> raw;
+      status = accessBuffer(detachedValue, [&](uint8_t *data, uint64_t size) {
+        uint64_t stride = elementStride(owner.element);
+        if (size < stride || stride > SIZE_MAX)
+          return TALOS_RT_INVALID_HANDLE;
+        TALOS_RT_TRY {
+          raw.assign(data, data + static_cast<size_t>(stride));
+        }
+        TALOS_RT_CATCH(const std::bad_alloc &) {
+          return TALOS_RT_OUT_OF_MEMORY;
+        }
+        return TALOS_RT_OK;
+      });
+      if (status != TALOS_RT_OK)
+        return status;
+      std::vector<uint8_t> cloned;
+      const void *unknown = (owner.element->flags & TALOS_RT_ELEMENT_FOUR_STATE)
+                                ? raw.data() + owner.element->value_size
+                                : nullptr;
+      status = prepareElementValue(lane, talos_rt_managed_lane_context(lane),
+                                   owner.element, raw.data(), unknown, cloned);
+      if (status != TALOS_RT_OK)
+        return status;
+      status = accessBuffer(detachedValue, [&](uint8_t *data, uint64_t size) {
+        if (cloned.size() > size)
+          return TALOS_RT_INVALID_HANDLE;
+        std::memcpy(data, cloned.data(), cloned.size());
+        return TALOS_RT_OK;
+      });
+      if (status != TALOS_RT_OK)
+        return status;
+    }
+    *outPath = path;
+    return TALOS_RT_OK;
+  }
+  status = registerContainerReference(lane, array, path);
   if (status == TALOS_RT_OK) {
     *outPath = path;
   }
@@ -11583,6 +11717,24 @@ ensureReferencePathCurrent(talos_rt_object_v1 *path,
   talos_rt_status status = currentReferenceOwner(path, snapshot, current);
   if (status != TALOS_RT_OK || current == snapshot.owner)
     return status;
+  if (snapshot.selector == ReferenceSelector::Associative) {
+    ContainerHeader owner;
+    status = snapshotHeader(snapshot.owner, owner);
+    if (status != TALOS_RT_OK)
+      return status;
+    std::vector<uint8_t> keyStorage;
+    std::vector<uint8_t> unknownStorage;
+    talos_rt_assoc_key_v1 key{};
+    status =
+        materializeReferenceAssocKey(snapshot, keyStorage, unknownStorage, key);
+    if (status != TALOS_RT_OK)
+      return status;
+    NormalizedAssocKey normalized;
+    status = normalizeAssocKey(talos_rt_managed_object_context(path), owner,
+                               &key, normalized);
+    if (status != TALOS_RT_OK || normalized.ignored)
+      return status;
+  }
   status =
       accessBuffer(snapshot.detachedValue, [&](uint8_t *data, uint64_t size) {
         if (size < elementStride(snapshot.element))
@@ -12166,6 +12318,31 @@ talos_rt_v1_reference_path_load(talos_rt_object_v1 *path, void *outValue,
         materializeReferenceAssocKey(snapshot, keyStorage, unknownStorage, key);
     if (status != TALOS_RT_OK)
       return status;
+    ContainerHeader owner;
+    status = snapshotHeader(snapshot.owner, owner);
+    if (status != TALOS_RT_OK)
+      return status;
+    if (owner.hasDefault && holdsContainers(snapshot.element->trace)) {
+      NormalizedAssocKey normalized;
+      status = normalizeAssocKey(talos_rt_managed_object_context(path), owner,
+                                 &key, normalized);
+      if (status != TALOS_RT_OK)
+        return status;
+      if (normalized.ignored) {
+        *outPresent = 0;
+        return accessBuffer(
+            snapshot.detachedValue, [&](uint8_t *data, uint64_t size) {
+              uint64_t stride = elementStride(snapshot.element);
+              if (stride > size)
+                return TALOS_RT_INVALID_HANDLE;
+              std::memcpy(outValue, data, snapshot.element->value_size);
+              if (snapshot.element->flags & TALOS_RT_ELEMENT_FOUR_STATE)
+                std::memcpy(outUnknown, data + snapshot.element->value_size,
+                            snapshot.element->value_size);
+              return TALOS_RT_OK;
+            });
+      }
+    }
     return readAssocElement<false>(snapshot.owner, &key, outValue, outUnknown,
                                    outPresent);
   }

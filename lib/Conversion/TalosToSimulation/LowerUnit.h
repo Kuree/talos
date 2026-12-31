@@ -1798,6 +1798,9 @@ private:
     unsigned ordinal = 0;
     ::mlir::Type input;
     ::mlir::Type result;
+    /// The dynamic array or queue indexed by `index`, or null for a fixed
+    /// array.
+    ::mlir::Value container;
   };
   /// The selects through which `reference` names its storage, starting at the
   /// one nearest to the variable.

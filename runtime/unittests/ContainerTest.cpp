@@ -4897,4 +4897,410 @@ TEST_F(ManagedValueTest, PublishedEmptyContainerLinksParentWatch) {
     EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &roots[i]), TALOS_RT_OK);
 }
 
+// IEEE 1800-2023 7.6, 7.10.3, 9.4.2, 13.5.2: an equal-value store that
+// replaces a container holding live element references replaces its handle
+// (outdating the reference) without advancing the outer container's epoch,
+// while an owned store that keeps the sibling handle preserves the reference.
+TEST_F(ManagedValueTest, EqualReplacementOutdatesRefWithoutAdvancingEpoch) {
+  const talos_rt_trace_entry_v1 pairEntries[2]{
+      {0, 0, 1, TALOS_RT_TRACE_STRONG, TALOS_RT_MANAGED_SLOT_CONTAINER,
+       nullptr},
+      {sizeof(talos_rt_managed_word_v1), 0, 1, TALOS_RT_TRACE_STRONG,
+       TALOS_RT_MANAGED_SLOT_CONTAINER, nullptr}};
+  const talos_rt_trace_layout_v1 pairLayout{
+      TALOS_RT_VERSION,
+      0,
+      2 * sizeof(talos_rt_managed_word_v1),
+      alignof(talos_rt_managed_word_v1),
+      pairEntries,
+      2};
+  const talos_rt_element_type_v1 pairElement{
+      TALOS_RT_VERSION,
+      TALOS_RT_ELEMENT_AGGREGATE,
+      91003,
+      0,
+      0,
+      2 * sizeof(talos_rt_managed_word_v1),
+      alignof(talos_rt_managed_word_v1),
+      0,
+      &pairLayout,
+      nullptr};
+  talos_rt_object_v1 *objects[8] = {};
+  auto &[live, fresh, empty, rows, map, rowRef, mapRef, dummy] = objects;
+  (void)dummy;
+  talos_rt_gc_root_v1 roots[8]{};
+  for (unsigned i = 0; i != 8; ++i)
+    ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &roots[i], &objects[i]),
+              TALOS_RT_OK);
+
+  ASSERT_EQ(talos_rt_v1_queue_create(lane, &wordElement, UINT64_MAX, &live),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_queue_create(lane, &wordElement, UINT64_MAX, &fresh),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_queue_create(lane, &wordElement, UINT64_MAX, &empty),
+            TALOS_RT_OK);
+  uint64_t seven = 7;
+  ASSERT_EQ(talos_rt_v1_queue_push(lane, live, 0, &seven, nullptr),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_queue_push(lane, fresh, 0, &seven, nullptr),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_dynamic_array_create(lane, &pairElement, 1, &rows),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_assoc_create(lane, &pairElement,
+                                     TALOS_RT_ASSOC_KEY_UNSIGNED, 4, &map),
+            TALOS_RT_OK);
+  talos_rt_assoc_key_v1 key{TALOS_RT_ASSOC_KEY_UNSIGNED, 0, 4, {1}, {0}, 0};
+  talos_rt_managed_word_v1 initial[2]{talos_rt_managed_word_from_object(live),
+                                      0};
+  ASSERT_EQ(talos_rt_v1_container_write(lane, rows, 0, initial, nullptr),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_assoc_write(lane, map, &key, initial, nullptr),
+            TALOS_RT_OK);
+
+  talos_rt_managed_word_v1 beforeRow[2]{}, beforeEntry[2]{};
+  uint32_t present = 0;
+  ASSERT_EQ(talos_rt_v1_container_read(rows, 0, beforeRow, nullptr),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_assoc_read(map, &key, beforeEntry, nullptr, &present),
+            TALOS_RT_OK);
+  ASSERT_EQ(present, 1u);
+
+  // Attach live element references to slot 0 of both containers.
+  ASSERT_EQ(talos_rt_v1_reference_path_index_create(
+                lane, talos_rt_object_from_managed_word(beforeRow[0]), 0,
+                nullptr, 0, 0, nullptr, nullptr, 0, &rowRef),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_reference_path_index_create(
+                lane, talos_rt_object_from_managed_word(beforeEntry[0]), 0,
+                nullptr, 0, 0, nullptr, nullptr, 0, &mapRef),
+            TALOS_RT_OK);
+
+  uint64_t rowEpoch = talos_rt_v1_container_epoch(rows);
+  uint64_t mapEpoch = talos_rt_v1_container_epoch(map);
+
+  // Owned write that preserves slot 0 and publishes empty slot 1 keeps slot 0.
+  talos_rt_managed_word_v1 siblingRow[2]{
+      beforeRow[0], talos_rt_managed_word_from_object(empty)};
+  talos_rt_managed_word_v1 siblingEntry[2]{
+      beforeEntry[0], talos_rt_managed_word_from_object(empty)};
+  ASSERT_EQ(talos_rt_v1_container_write_owned(lane, rows, 0, siblingRow,
+                                              nullptr),
+            TALOS_RT_OK);
+  ASSERT_EQ(
+      talos_rt_v1_assoc_write_owned(lane, map, &key, siblingEntry, nullptr),
+      TALOS_RT_OK);
+  talos_rt_managed_word_v1 midRow[2]{}, midEntry[2]{};
+  ASSERT_EQ(talos_rt_v1_container_read(rows, 0, midRow, nullptr), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_assoc_read(map, &key, midEntry, nullptr, &present),
+            TALOS_RT_OK);
+  EXPECT_EQ(midRow[0], beforeRow[0]);
+  EXPECT_EQ(midEntry[0], beforeEntry[0]);
+  EXPECT_EQ(talos_rt_v1_container_epoch(rows), rowEpoch);
+  EXPECT_EQ(talos_rt_v1_container_epoch(map), mapEpoch);
+
+  // Equal write that replaces slot 0 outdates its handle without bumping epoch.
+  talos_rt_managed_word_v1 replaceOwned[2]{
+      talos_rt_managed_word_from_object(fresh), midRow[1]};
+  ASSERT_EQ(talos_rt_v1_container_write_owned(lane, rows, 0, replaceOwned,
+                                              nullptr),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_assoc_write(lane, map, &key, replaceOwned, nullptr),
+            TALOS_RT_OK);
+  talos_rt_managed_word_v1 afterRow[2]{}, afterEntry[2]{};
+  ASSERT_EQ(talos_rt_v1_container_read(rows, 0, afterRow, nullptr),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_assoc_read(map, &key, afterEntry, nullptr, &present),
+            TALOS_RT_OK);
+  EXPECT_NE(afterRow[0], beforeRow[0]);
+  EXPECT_NE(afterEntry[0], beforeEntry[0]);
+  EXPECT_EQ(talos_rt_v1_container_epoch(rows), rowEpoch);
+  EXPECT_EQ(talos_rt_v1_container_epoch(map), mapEpoch);
+
+  for (unsigned i = 8; i-- != 0;)
+    EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &roots[i]), TALOS_RT_OK);
+}
+
+// IEEE 1800-2023 7.6, 7.10.3, 9.4.2, 13.5.2: clone_changed keeps an equal
+// nested container when no container in its tree has live references, and
+// clones it once any nested container holds a live element reference.
+TEST_F(ManagedValueTest, CloneChangedUsesNestedLiveReferenceRule) {
+  const talos_rt_trace_entry_v1 handleEntry{
+      0, 0, 1, TALOS_RT_TRACE_STRONG, TALOS_RT_MANAGED_SLOT_CONTAINER, nullptr};
+  const talos_rt_trace_layout_v1 handleLayout{
+      TALOS_RT_VERSION,
+      0,
+      sizeof(talos_rt_managed_word_v1),
+      alignof(talos_rt_managed_word_v1),
+      &handleEntry,
+      1};
+  const talos_rt_element_type_v1 queueHandleElement{
+      TALOS_RT_VERSION,
+      TALOS_RT_ELEMENT_CONTAINER_HANDLE,
+      91004,
+      0,
+      0,
+      sizeof(talos_rt_managed_word_v1),
+      alignof(talos_rt_managed_word_v1),
+      0,
+      &handleLayout,
+      nullptr};
+  talos_rt_object_v1 *objects[6] = {};
+  auto &[inner1, inner2, outer1, outer2, result, innerRef] = objects;
+  talos_rt_gc_root_v1 roots[6]{};
+  for (unsigned i = 0; i != 6; ++i)
+    ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &roots[i], &objects[i]),
+              TALOS_RT_OK);
+
+  ASSERT_EQ(talos_rt_v1_queue_create(lane, &wordElement, UINT64_MAX, &inner1),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_queue_create(lane, &wordElement, UINT64_MAX, &inner2),
+            TALOS_RT_OK);
+  uint64_t seven = 7;
+  ASSERT_EQ(talos_rt_v1_queue_push(lane, inner1, 0, &seven, nullptr),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_queue_push(lane, inner2, 0, &seven, nullptr),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_queue_create(lane, &queueHandleElement, UINT64_MAX,
+                                     &outer1),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_queue_create(lane, &queueHandleElement, UINT64_MAX,
+                                     &outer2),
+            TALOS_RT_OK);
+  talos_rt_managed_word_v1 w1 = talos_rt_managed_word_from_object(inner1);
+  talos_rt_managed_word_v1 w2 = talos_rt_managed_word_from_object(inner2);
+  ASSERT_EQ(talos_rt_v1_queue_push(lane, outer1, 0, &w1, nullptr), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_queue_push(lane, outer2, 0, &w2, nullptr), TALOS_RT_OK);
+
+  // Without live references, assigning an equal nested queue keeps outer1.
+  ASSERT_EQ(talos_rt_v1_container_clone_changed(lane, outer2, outer1, nullptr,
+                                                0, &result),
+            TALOS_RT_OK);
+  EXPECT_EQ(result, outer1);
+
+  // With a live reference inside outer1[0], assigning outer2 replaces outer1.
+  talos_rt_managed_word_v1 storedInner = 0;
+  ASSERT_EQ(talos_rt_v1_container_read(outer1, 0, &storedInner, nullptr),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_reference_path_index_create(
+                lane, talos_rt_object_from_managed_word(storedInner), 0,
+                nullptr, 0, 0, nullptr, nullptr, 0, &innerRef),
+            TALOS_RT_OK);
+  result = nullptr;
+  ASSERT_EQ(talos_rt_v1_container_clone_changed(lane, outer2, outer1, nullptr,
+                                                0, &result),
+            TALOS_RT_OK);
+  EXPECT_NE(result, outer1);
+  talos_rt_managed_word_v1 clonedInner = 0;
+  ASSERT_EQ(talos_rt_v1_container_read(result, 0, &clonedInner, nullptr),
+            TALOS_RT_OK);
+  EXPECT_NE(clonedInner, storedInner);
+
+  for (unsigned i = 6; i-- != 0;)
+    EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &roots[i]), TALOS_RT_OK);
+}
+
+// IEEE 1800-2023 7.4.5 Table 7-1, 7.4.6, 13.5.2: an element reference rooted
+// beneath an out-of-bounds AggregateElement ancestor must still construct and
+// read its materialized default queue element without returning INVALID_HANDLE.
+TEST_F(ManagedValueTest, OutOfBoundsAggregateAncestorReferenceHasValidIdentity) {
+  talos_rt_object_v1 *objects[4] = {};
+  auto &[queue, oobRow, memberView, elemRef] = objects;
+  talos_rt_gc_root_v1 roots[4]{};
+  for (unsigned i = 0; i != 4; ++i)
+    ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &roots[i], &objects[i]),
+              TALOS_RT_OK);
+
+  ASSERT_EQ(talos_rt_v1_queue_create(lane, &wordElement, UINT64_MAX, &queue),
+            TALOS_RT_OK);
+  uint64_t first = 13, second = 23;
+  ASSERT_EQ(talos_rt_v1_queue_push(lane, queue, 0, &first, nullptr),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_queue_push(lane, queue, 0, &second, nullptr),
+            TALOS_RT_OK);
+
+  uint8_t state[16] = {};
+  // Out-of-bounds fixed array select: index 3 outside [0:1] of two 64-bit
+  // elements.
+  ASSERT_EQ(talos_rt_v1_reference_path_aggregate_element_create(
+                lane, nullptr, 0, 0, state, nullptr, 128, /*index=*/3,
+                /*left=*/0, /*right=*/1, /*elementSpan=*/64,
+                /*ownerBitWidth=*/128, /*ownerPlaneSize=*/16,
+                /*ownerFourState=*/0, 91010, TALOS_RT_ELEMENT_CONTAINER_HANDLE,
+                0, sizeof(talos_rt_managed_word_v1),
+                alignof(talos_rt_managed_word_v1), 0, nullptr, 0, &oobRow),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_reference_path_aggregate_element_create(
+                lane, oobRow, 0, 2, nullptr, nullptr, 0, /*index=*/0,
+                /*left=*/0, /*right=*/0, /*elementSpan=*/64,
+                /*ownerBitWidth=*/64, /*ownerPlaneSize=*/8,
+                /*ownerFourState=*/0, 91011, TALOS_RT_ELEMENT_CONTAINER_HANDLE,
+                0, sizeof(talos_rt_managed_word_v1),
+                alignof(talos_rt_managed_word_v1), 0, nullptr, 0, &memberView),
+            TALOS_RT_OK);
+
+  ASSERT_EQ(talos_rt_v1_reference_path_index_create(
+                lane, queue, 1, memberView, 0, 2, nullptr, nullptr, 0,
+                &elemRef),
+            TALOS_RT_OK);
+  ASSERT_NE(elemRef, nullptr);
+  uint64_t loaded = 0;
+  uint32_t present = 0;
+  ASSERT_EQ(talos_rt_v1_reference_path_load(elemRef, &loaded, nullptr,
+                                            &present),
+            TALOS_RT_OK);
+  EXPECT_EQ(loaded, 23u);
+
+  for (unsigned i = 4; i-- != 0;)
+    EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &roots[i]), TALOS_RT_OK);
+}
+
+// IEEE 1800-2023 7.8.6, 7.9.11: a reference path to an associative array entry
+// with an invalid (X/Z) key must isolate containers from a user default so
+// mutating through the reference never mutates the array's default, for both
+// 4-state integral keys and wildcard keys.
+TEST_F(ManagedValueTest, InvalidAssocKeyReferenceIsolatesDefaultContainer) {
+  const talos_rt_trace_entry_v1 handleEntry{
+      0, 0, 1, TALOS_RT_TRACE_STRONG, TALOS_RT_MANAGED_SLOT_CONTAINER, nullptr};
+  const talos_rt_trace_layout_v1 handleLayout{
+      TALOS_RT_VERSION,
+      0,
+      sizeof(talos_rt_managed_word_v1),
+      alignof(talos_rt_managed_word_v1),
+      &handleEntry,
+      1};
+  const talos_rt_element_type_v1 queueHandleElement{
+      TALOS_RT_VERSION,
+      TALOS_RT_ELEMENT_CONTAINER_HANDLE,
+      91012,
+      0,
+      0,
+      sizeof(talos_rt_managed_word_v1),
+      alignof(talos_rt_managed_word_v1),
+      0,
+      &handleLayout,
+      nullptr};
+  const talos_rt_element_type_v1 logic4Element{
+      TALOS_RT_VERSION,
+      TALOS_RT_ELEMENT_LOGIC,
+      91013,
+      TALOS_RT_ELEMENT_FOUR_STATE,
+      0,
+      1,
+      1,
+      4,
+      nullptr,
+      nullptr};
+  talos_rt_object_v1 *objects[6] = {};
+  auto &[seed, map4, mapWild, wildBox, ref4, refWild] = objects;
+  talos_rt_gc_root_v1 roots[6]{};
+  for (unsigned i = 0; i != 6; ++i)
+    ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &roots[i], &objects[i]),
+              TALOS_RT_OK);
+
+  ASSERT_EQ(talos_rt_v1_queue_create(lane, &wordElement, UINT64_MAX, &seed),
+            TALOS_RT_OK);
+  uint64_t seven = 7;
+  ASSERT_EQ(talos_rt_v1_queue_push(lane, seed, 0, &seven, nullptr),
+            TALOS_RT_OK);
+  talos_rt_managed_word_v1 seedWord = talos_rt_managed_word_from_object(seed);
+
+  ASSERT_EQ(talos_rt_v1_assoc_create(lane, &queueHandleElement,
+                                     TALOS_RT_ASSOC_KEY_UNSIGNED, 4, &map4),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_assoc_set_default(lane, map4, &seedWord, nullptr),
+            TALOS_RT_OK);
+
+  ASSERT_EQ(talos_rt_v1_assoc_create(lane, &queueHandleElement,
+                                     TALOS_RT_ASSOC_KEY_WILDCARD, 0, &mapWild),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_assoc_set_default(lane, mapWild, &seedWord, nullptr),
+            TALOS_RT_OK);
+
+  // 4-state key with X bit.
+  talos_rt_assoc_key_v1 badKey4{};
+  badKey4.kind = TALOS_RT_ASSOC_KEY_UNSIGNED;
+  badKey4.width = 4;
+  badKey4.value = 1;
+  badKey4.unknown = 8;
+  ASSERT_EQ(talos_rt_v1_reference_path_assoc_create(
+                lane, map4, &badKey4, nullptr, 0, 0, nullptr, nullptr, 0,
+                &ref4),
+            TALOS_RT_OK);
+  talos_rt_managed_word_v1 loadedWord = 0;
+  uint32_t present = 1;
+  ASSERT_EQ(
+      talos_rt_v1_reference_path_load(ref4, &loadedWord, nullptr, &present),
+      TALOS_RT_OK);
+  EXPECT_EQ(present, 0u);
+  ASSERT_NE(loadedWord, 0u);
+  uint64_t eighteen = 18;
+  ASSERT_EQ(talos_rt_v1_container_write(
+                lane, talos_rt_object_from_managed_word(loadedWord), 0,
+                &eighteen, nullptr),
+            TALOS_RT_OK);
+
+  // Wildcard key boxed as a 1-element 4-state dynamic array with X bit.
+  ASSERT_EQ(
+      talos_rt_v1_dynamic_array_create(lane, &logic4Element, 1, &wildBox),
+      TALOS_RT_OK);
+  uint8_t valByte = 1, unkByte = 8;
+  ASSERT_EQ(
+      talos_rt_v1_container_write(lane, wildBox, 0, &valByte, &unkByte),
+      TALOS_RT_OK);
+  talos_rt_assoc_key_v1 badWild{};
+  badWild.kind = TALOS_RT_ASSOC_KEY_WILDCARD;
+  badWild.object = wildBox;
+  ASSERT_EQ(talos_rt_v1_reference_path_assoc_create(
+                lane, mapWild, &badWild, nullptr, 0, 0, nullptr, nullptr, 0,
+                &refWild),
+            TALOS_RT_OK);
+  loadedWord = 0;
+  present = 1;
+  ASSERT_EQ(
+      talos_rt_v1_reference_path_load(refWild, &loadedWord, nullptr, &present),
+      TALOS_RT_OK);
+  EXPECT_EQ(present, 0u);
+  ASSERT_NE(loadedWord, 0u);
+  ASSERT_EQ(talos_rt_v1_container_write(
+                lane, talos_rt_object_from_managed_word(loadedWord), 0,
+                &eighteen, nullptr),
+            TALOS_RT_OK);
+
+  // Both maps' defaults must still hold 7, with 0 entries allocated.
+  talos_rt_assoc_key_v1 goodKey4{};
+  goodKey4.kind = TALOS_RT_ASSOC_KEY_UNSIGNED;
+  goodKey4.width = 4;
+  goodKey4.value = 3;
+  talos_rt_managed_word_v1 defaultQ4 = 0;
+  ASSERT_EQ(talos_rt_v1_assoc_read(map4, &goodKey4, &defaultQ4, nullptr,
+                                   &present),
+            TALOS_RT_OK);
+  uint64_t check = 0;
+  ASSERT_EQ(talos_rt_v1_container_read(
+                talos_rt_object_from_managed_word(defaultQ4), 0, &check,
+                nullptr),
+            TALOS_RT_OK);
+  EXPECT_EQ(check, 7u);
+  EXPECT_EQ(talos_rt_v1_container_size(map4), 0u);
+
+  uint8_t goodValByte = 3, goodUnkByte = 0;
+  ASSERT_EQ(talos_rt_v1_container_write(lane, wildBox, 0, &goodValByte,
+                                        &goodUnkByte),
+            TALOS_RT_OK);
+  talos_rt_managed_word_v1 defaultQWild = 0;
+  ASSERT_EQ(talos_rt_v1_assoc_read(mapWild, &badWild, &defaultQWild, nullptr,
+                                   &present),
+            TALOS_RT_OK);
+  check = 0;
+  ASSERT_EQ(talos_rt_v1_container_read(
+                talos_rt_object_from_managed_word(defaultQWild), 0, &check,
+                nullptr),
+            TALOS_RT_OK);
+  EXPECT_EQ(check, 7u);
+  EXPECT_EQ(talos_rt_v1_container_size(mapWild), 0u);
+
+  for (unsigned i = 6; i-- != 0;)
+    EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &roots[i]), TALOS_RT_OK);
+}
+
 } // namespace

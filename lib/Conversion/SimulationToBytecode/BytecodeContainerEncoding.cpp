@@ -90,6 +90,8 @@ Encoder::encodeContainerOperation(FunctionPlan &plan, Operation *operation) {
       auto containsRealLeaf = [](auto &&self, Type type) -> bool {
         if (isa<FloatType>(type))
           return true;
+        if (Type nested = sim::getContainerElement(type))
+          return !isa<FloatType>(nested) && self(self, nested);
         if (isa<sim::PackedArrayType, sim::UnpackedArrayType>(type))
           return sim::getAggregateNumElements(type) &&
                  self(self, sim::getAggregateElementType(type, 0));
