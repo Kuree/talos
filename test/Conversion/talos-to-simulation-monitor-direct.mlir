@@ -27,11 +27,11 @@ module {
   }
 }
 
-// CHECK: simulation.func private @[[CALLBACK:unit_0[.][^(]+]](
+// CHECK: simulation.func private @[[CALLBACK:unit_0[.]fork[.0-9]+]](
 // CHECK-SAME: simulation.persistent_monitor
-// CHECK: simulation.observer.bind
 // CHECK: simulation.display
 // CHECK-NOT: simulation.suspend.change
+// CHECK: simulation.observer.bind
 // CHECK: simulation.suspend.observe
 // CHECK-SAME: resume_region = 16
 // CHECK-LABEL: simulation.func private @unit_0(

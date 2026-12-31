@@ -21,9 +21,9 @@ add_mlir_dialect_library(TalosSimulationTransforms
   PropagateInitializedStorage.cpp
   RefineContinuousSensitivity.cpp
   FindReadOnlyConditions.cpp
-  FindTimeDependentArguments.cpp
   NarrowMonitorReads.cpp
   ReportCalleeReads.cpp
+  ReportMonitorReads.cpp
   SCCP.cpp
   SimplifyBodies.cpp
   SpecializeWaits.cpp

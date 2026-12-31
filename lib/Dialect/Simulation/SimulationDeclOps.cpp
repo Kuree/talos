@@ -4238,6 +4238,17 @@ bool SimManagedWatchOp::coversVariable(ValueRange watched, size_t index) {
          });
 }
 
+LogicalResult SimMonitorReadOp::verify() {
+  Value source = getSource();
+  if ((getKind() == MonitorReadKind::Time) != !source)
+    return emitOpError("reads either a signal or the time");
+  if (source && !isa<RefType, NetType>(source.getType()))
+    return emitOpError("source must be a variable or net");
+  if (getKind() == MonitorReadKind::Strength && !isa<NetType>(source.getType()))
+    return emitOpError("only a net has a strength");
+  return success();
+}
+
 LogicalResult SimManagedWatchOp::verify() {
   Type input = getInput().getType();
   if (getElement().has_value() != (getKind() == ManagedWatchKind::Element))

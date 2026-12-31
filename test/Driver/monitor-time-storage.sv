@@ -16,7 +16,7 @@ module top;
 endmodule
 
 // IR: simulation.monitor.current
-// IR-NOT: simulation.monitor.sampled
+// IR: simulation.monitor.read time
 // IR: simulation.observer.bind
 // CHECK: value 0
 // CHECK-NEXT: value 1

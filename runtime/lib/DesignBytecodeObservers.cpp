@@ -791,11 +791,3 @@ bool talos_rt_evaluate_design_observers_unlocked(talos_rt_context *context,
   }
   return context->schedulerStatus == TALOS_RT_OK;
 }
-
-bool talos_rt_evaluate_monitor_argument_unlocked(
-    talos_rt_context *context, const ScheduledDesignTask &process,
-    uint32_t index, std::vector<uint64_t> &value,
-    std::vector<uint64_t> &unknown, std::vector<uint64_t> *reads) {
-  return evaluateObserver(context, process.id, index, value, unknown,
-                          /*outKilled=*/nullptr, reads);
-}

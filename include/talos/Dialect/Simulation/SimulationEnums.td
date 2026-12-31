@@ -284,6 +284,18 @@ def SimManagedWatchKind
   let cppNamespace = "::talos::sim";
 }
 
+def SimMonitorReadSignal : I32EnumAttrCase<"Signal", 0, "signal">;
+def SimMonitorReadStrength : I32EnumAttrCase<"Strength", 1, "strength">;
+def SimMonitorReadSampled : I32EnumAttrCase<"Sampled", 2, "sampled">;
+def SimMonitorReadTime : I32EnumAttrCase<"Time", 3, "time">;
+def SimMonitorReadKind
+    : I32EnumAttr<"MonitorReadKind", "what a $monitor argument reads", [
+        SimMonitorReadSignal, SimMonitorReadStrength, SimMonitorReadSampled,
+        SimMonitorReadTime
+      ]> {
+  let cppNamespace = "::talos::sim";
+}
+
 // A direct packed class property that participates in object randomization.
 // Object handles and containers have distinct executable metadata because
 // their storage and LRM semantics are not scalar assignment slots.

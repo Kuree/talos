@@ -186,13 +186,6 @@ inline constexpr ::llvm::StringLiteral displayedValuePath = "$displayed";
 /// The paths that bind the variables of a `Flips` evaluator.
 inline constexpr ::llvm::StringLiteral latestValuePath = "$latest";
 inline constexpr ::llvm::StringLiteral flippedBitPath = "$flipped";
-/// Where the observer of a %v argument of a monitor keeps the value of a
-/// selector whose evaluation has an effect (getEffectfulSelectors).
-inline constexpr ::llvm::StringLiteral keptSelectorPrefix = "$selector.";
-inline std::string getKeptSelectorPath(unsigned ordinal) {
-  return (keptSelectorPrefix + ::llvm::Twine(ordinal)).str();
-}
-
 /// The type of that binding: a container or immutable string is given as it is,
 /// and any other value as the one element of a dynamic array.
 inline ::mlir::Type getDisplayedValueType(::mlir::Type type) {

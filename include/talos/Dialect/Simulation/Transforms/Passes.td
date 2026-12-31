@@ -528,38 +528,30 @@ def TalosSimNarrowMonitorReadsPass
   let description = [{
     A $monitor displays only when the value of an argument differs from what it
     displayed last (IEEE 1800-2023 21.2.3), so the bits of a variable that no
-    argument uses need no look. For an argument that reads a variable or net
-    only through constant selections, the dependency becomes that part of it.
-    An argument that calls, or reads through anything but its captures, keeps
-    its dependencies.
+    argument uses need no look. If a monitor reads a variable or net only through
+    constant selections, the dependency becomes that part of it.
 
-    How often an argument with an effect is evaluated can be seen. A monitor with
-    such an argument keeps its dependencies, so that the optimizations do not
-    change that.
+    How often a monitor evaluates an argument with an effect can be seen. Such a
+    monitor, and one that calls, keeps its dependencies, so that the
+    optimizations do not change that.
   }];
   let dependentDialects = ["talos::sim::TalosSimulationDialect"];
 }
 
-def TalosSimFindTimeDependentArgumentsPass
-    : Pass<"talos-sim-find-time-dependent-arguments",
-           "talos::sim::SimDesignOp"> {
-  let summary = "Mark the $monitor arguments that follow time or have effects";
+def TalosSimReportMonitorReadsPass
+    : Pass<"talos-sim-report-monitor-reads", "talos::sim::SimDesignOp"> {
+  let summary = "Find what a $monitor waits for";
   let description = [{
-    A $monitor displays when the value of an argument changes (IEEE 1800-2023
-    21.2.3). That of `$sampled(x)`, `$past(x)` or `x + $time`, or of a function
-    that uses them, can change in a time step that writes nothing that the
-    argument reads. The observer of such an argument is marked
-    `simulation.observer_follows_time`, and the end of each time step compares
-    its value.
-
-    An observer whose evaluation has an effect, such as a function that reads a
-    file, is marked `simulation.observer_has_effects`. The arguments are then
-    evaluated for a comparison only when something that they read ends the time
-    step with another value, and the display uses the values of that evaluation.
-    A monitor without such an argument evaluates its arguments again for the
-    display, so its observers keep no values.
+    A $monitor evaluates its arguments at the end of a time step in which
+    something that they read changed (IEEE 1800-2023 21.2.3). This pass has its
+    wait name each variable and net that the monitor or a subroutine that it
+    calls reads, and has the evaluation report the rest, with
+    `simulation.monitor.read`: the signal of the instance that a virtual
+    interface selects, a net whose strength is shown and does not follow from its
+    value (21.2.1.4), a variable whose sampled value is read, and that a value
+    may differ in each time step, as that of `x + $time` or `$past(x)`.
   }];
-  let dependentDialects = ["mlir::arith::ArithDialect"];
+  let dependentDialects = ["talos::sim::TalosSimulationDialect"];
 }
 
 def TalosSimFindReadOnlyConditionsPass

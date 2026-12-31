@@ -1100,7 +1100,7 @@ static void buildTalosToSimulationPipelineImpl(
   designManager.addPass(createTalosSimPrivateArgumentCopiesPass());
   designManager.addPass(createTalosSimPruneAssignedContainersPass());
   designManager.addPass(createTalosSimFindReadOnlyConditionsPass());
-  designManager.addPass(createTalosSimFindTimeDependentArgumentsPass());
+  designManager.addPass(createTalosSimReportMonitorReadsPass());
   if (optLevel > 0)
     designManager.addPass(createTalosSimDevirtualizeClassCallsPass());
   if (closedModel && vpiMode == "off")

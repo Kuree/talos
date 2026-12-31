@@ -17,7 +17,7 @@ module top;
 endmodule
 
 // IR: simulation.monitor.current
-// IR-NOT: simulation.string.output_format
+// IR-NOT: simulation.monitor.read
 // IR: simulation.observer.bind
 // CHECK: We0
 // CHECK-NEXT: We1

@@ -610,8 +610,6 @@ materializeEmbeddedSimulationDesign(ModuleOp module,
     bool real64;
     bool controlsProcesses;
     bool readsOnly;
-    bool followsTime;
-    bool hasEffects;
     SmallVector<std::pair<uint32_t, uint32_t>> captures;
     std::string capturesSymbol;
   };
@@ -655,8 +653,6 @@ materializeEmbeddedSimulationDesign(ModuleOp module,
                       resultType.isF64(),
                       false,
                       sim::has<sim::metadata::ObserverReadsOnly>(function),
-                      sim::has<sim::metadata::ObserverFollowsTime>(function),
-                      sim::has<sim::metadata::ObserverHasEffects>(function),
                       {},
                       {}};
     // IEEE 1800-2023 4.5, 9.4.3: the waiting process evaluates its event
@@ -884,11 +880,7 @@ materializeEmbeddedSimulationDesign(ModuleOp module,
                              ? TALOS_RT_OBSERVER_CONTROLS_PROCESSES
                              : 0) |
                         (observer.readsOnly ? TALOS_RT_OBSERVER_READS_ONLY
-                                            : 0) |
-                        (observer.followsTime ? TALOS_RT_OBSERVER_FOLLOWS_TIME
-                                              : 0) |
-                        (observer.hasEffects ? TALOS_RT_OBSERVER_HAS_EFFECTS
-                                             : 0)),
+                                            : 0)),
                 4);
             record = insertValue(
                 builder, module.getLoc(), record,

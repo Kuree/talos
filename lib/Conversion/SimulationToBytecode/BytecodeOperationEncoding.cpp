@@ -1328,9 +1328,24 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
   if (auto op = dyn_cast<sim::SimMonitorControlOp>(operation))
     return emitIntrinsic(plan, kIntrinsicMonitorControl, {}, {},
                          op.getEnabled() ? 1 : 0);
-  if (auto op = dyn_cast<sim::SimMonitorSampledOp>(operation))
-    return emitIntrinsic(plan, TALOS_RT_INTRINSIC_V1_MONITOR_SAMPLED, {},
-                         {op.getSampled()});
+  if (auto op = dyn_cast<sim::SimMonitorChangedOp>(operation))
+    return emitIntrinsic(plan, TALOS_RT_INTRINSIC_V1_MONITOR_CHANGED, {},
+                         {op.getChanged()});
+  if (auto op = dyn_cast<sim::SimMonitorReadOp>(operation)) {
+    SmallVector<uint32_t> inputs;
+    if (Value source = op.getSource()) {
+      auto reference = dyn_cast<sim::RefType>(source.getType());
+      std::optional<uint32_t> width = simulationWidth(
+          reference ? reference.getElementType()
+                    : cast<sim::NetType>(source.getType()).getElementType());
+      if (!width)
+        return op.emitOpError("source has no simulation storage width");
+      inputs = {reg(plan, source), emitU64Constant(plan, *width)};
+    }
+    return emitIntrinsicRegisters(plan, TALOS_RT_INTRINSIC_V1_MONITOR_READ,
+                                  inputs, {},
+                                  static_cast<uint32_t>(op.getKind()));
+  }
   if (auto op = dyn_cast<sim::SimMonitorCurrentOp>(operation))
     return emitIntrinsic(plan, kIntrinsicMonitorCurrent, {}, {op.getCurrent()});
   if (auto op = dyn_cast<sim::SimMonitorEnabledOp>(operation))

@@ -22,6 +22,15 @@
 // CHECK: %[[HWATCH:.+]] = simulation.managed.watch field %[[OUTER]]
 // CHECK: simulation.observer.bind @[[IOBS:observer_[0-9_]+]] values({{.*}}, %[[XWATCH]], %[[HWATCH]] :
 
+// A monitor evaluates its arguments itself and reports the size that it reads
+// (21.2.3). Its wait has a place for what the evaluation reports.
+// CHECK: simulation.observer.reads_begin %[[MCTX:.+]]
+// CHECK: %[[MREAD:.+]] = simulation.managed.watch container_size
+// CHECK-NEXT: simulation.observer.managed_read %[[MCTX]], %[[MREAD]]
+// CHECK: simulation.monitor.changed
+// CHECK: %[[MNULL:.+]] = simulation.managed.watch.null
+// CHECK: simulation.observer.bind @{{.+}} values(%{{.+}}, %[[MNULL]] :
+
 // Each evaluation reports the queue it reads, once.
 // CHECK: simulation.func private @[[QOBS]](%[[QCTX:[^:]+]]:
 // CHECK: %[[QREAD:.+]] = simulation.managed.watch container_size
@@ -39,11 +48,6 @@
 // CHECK-NEXT: simulation.observer.managed_read %[[ICTX]], %[[IHREAD]]
 // CHECK: %[[IXREAD:.+]] = simulation.managed.watch field %{{.+}} : !simulation.managed_ref<i32
 // CHECK-NEXT: simulation.observer.managed_read %[[ICTX]], %[[IXREAD]]
-// CHECK: simulation.return
-
-// CHECK: simulation.func private @observer_{{[0-9_]+}}(%[[MCTX:[^:]+]]:
-// CHECK: %[[MREAD:.+]] = simulation.managed.watch container_size
-// CHECK-NEXT: simulation.observer.managed_read %[[MCTX]], %[[MREAD]]
 // CHECK: simulation.return
 
 class I;
@@ -74,6 +78,5 @@ module top;
     @(h.inner.x);
     $display("inner");
   end
-  // A monitor waits on what its arguments read (21.2.3).
   initial $monitor("%0d", d.size());
 endmodule

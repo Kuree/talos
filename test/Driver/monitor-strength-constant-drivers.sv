@@ -6,7 +6,7 @@
 // IEEE 1800-2023 21.2.1.4, 21.2.3: constant drivers never change the strength of
 // a wire. With one driver for each bit, all of the same strengths, the value of
 // the bit tells its strength. An index that selects no bit shows StX, which is
-// also what strong drivers supply for x. No comparison formats a strength then.
+// also what strong drivers supply for x. So nothing watches the strengths.
 module top;
   wire both;
   assign (weak0, weak1) both = 1'b1;
@@ -28,7 +28,7 @@ module top;
 endmodule
 
 // IR: simulation.monitor.current
-// IR-NOT: simulation.string.output_format
+// IR-NOT: simulation.monitor.read
 // IR: simulation.observer.bind
 // CHECK: {{^}}0 Pu1 We1 St0
 // CHECK-NEXT: {{^}}1 Pu1 We1 St1

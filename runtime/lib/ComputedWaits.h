@@ -583,7 +583,7 @@ hasArgumentRefCaptures(const talos_rt_observer_descriptor_v1 &descriptor) {
 bool armComputedWaitReads(talos_rt_context *context,
                           talos_rt_computed_wait_record_v1 &wait,
                           ComputedWaitExtraReads &extras,
-                          ScheduledProcess *indexed, uint64_t logical);
+                          ScheduledProcess *indexed);
 
 // Whether the computed wait watches `token` for observer `observerIndex`
 // beyond the dependencies of its record. Each list is sorted.
@@ -595,7 +595,7 @@ inline bool watchesExtraRead(const ComputedWaitExtraReads &extras,
 }
 
 // The event or managed object `handle` changed. If the wait of the monitor
-// `process` watches it, the end of the time slot evaluates the arguments
+// `process` watches it, the monitor is due at the end of the time slot
 // (MonitorWaits.cpp).
 template <typename Process>
 inline void noteMonitorChange(talos_rt_context *context, Process &process,

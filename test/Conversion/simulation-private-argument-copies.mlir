@@ -411,10 +411,9 @@ module {
 
 // -----
 
-// A $monitor observer whose evaluator privatizes static storage still depends
-// on the original storage, and snapshots container reads after
-// `observer.reads_begin` so external updates wake the monitor (IEEE 1800-2023
-// 4.4.2.9, 21.2.3).
+// A $monitor copies the containers that a call may write after
+// `observer.reads_begin` and reports the original ones, so that later changes of
+// them wake the monitor (IEEE 1800-2023 4.4.2.9, 21.2.3).
 
 module {
   simulation.design @monitor_observer_dependencies {
@@ -437,16 +436,10 @@ module {
       simulation.ref.store %qv to %q : !simulation.queue<i32, 0>, !simulation.ref<!simulation.queue<i32, 0>>
       simulation.return %next : i32
     }
-    // CHECK-LABEL: simulation.func private @obs(
-    // CHECK: %[[OQ:.+]] = simulation.context.storage %{{.+}}[1]
-    // CHECK: %[[OQV:.+]] = simulation.ref.load %[[OQ]]
-    // CHECK: %[[OW:.+]] = simulation.managed.watch container_size %[[OQV]]
-    // CHECK: simulation.observer.managed_read %{{.+}}, %[[OW]]
-    // CHECK: simulation.container.clone %[[OQV]]
-    simulation.func private @obs(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32
+    simulation.func private @obs(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i1
         <{code_unit_id = 3 : i64, entry_kind = 14 : i32}> {
-      %r = simulation.call @inc(%ctx) : (!simulation.context) -> i32
-      simulation.return %r : i32
+      %true = arith.constant true
+      simulation.return %true : i1
     }
     // CHECK-LABEL: simulation.func @monitor(
     // CHECK: simulation.observer.reads_begin
@@ -455,10 +448,6 @@ module {
     // CHECK: %[[MW:.+]] = simulation.managed.watch container_size %[[MQV]]
     // CHECK: simulation.observer.managed_read %{{.+}}, %[[MW]]
     // CHECK: simulation.container.clone %[[MQV]]
-    // CHECK: %[[NULL:.+]] = simulation.managed.watch.null
-    // CHECK: %[[DEP0:.+]] = simulation.context.storage %{{.+}}[0]
-    // CHECK: %[[DEP1:.+]] = simulation.context.storage %{{.+}}[1]
-    // CHECK: simulation.observer.bind @obs values(%[[NULL]], %[[DEP0]], %[[DEP1]] : !simulation.managed_watch, !simulation.ref<i32>, !simulation.ref<!simulation.queue<i32, 0>>) captures 0 : !simulation.observer<i32>
     simulation.func @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
         <{code_unit_id = 2 : i64, entry_kind = 13 : i32, home_region = 16 : i32}>
         attributes {simulation.persistent_monitor} {
@@ -469,9 +458,10 @@ module {
     ^body:
       simulation.observer.reads_begin %ctx
       %val = simulation.call @inc(%ctx) : (!simulation.context) -> i32
+      %false = arith.constant false
       %null = simulation.managed.watch.null
-      %obs = simulation.observer.bind @obs values(%null : !simulation.managed_watch) captures 0 : !simulation.observer<i32>
-      simulation.suspend.observe %obs, %val conditions 0 edges [0] indices [-1] to ^dispatch <{resume_region = 16 : i32}> : !simulation.observer<i32>, i32
+      %obs = simulation.observer.bind @obs values(%null : !simulation.managed_watch) captures 0 : !simulation.observer<i1>
+      simulation.suspend.observe %obs, %false conditions 0 edges [0] indices [-1] to ^dispatch <{resume_region = 16 : i32}> : !simulation.observer<i1>, i1
     ^done:
       simulation.return
     }

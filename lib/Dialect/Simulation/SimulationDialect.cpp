@@ -683,8 +683,8 @@ LogicalResult verifyPostponedReadOnly(SimFuncOp root) {
         // copies of static subroutine variables) do not modify design state.
         if (writesLocalPostponedReference(operation, localArgs))
           return WalkResult::advance();
-        // A monitor can save its selector in private storage without
-        // changing any design variable (4.4.2.9, 21.2.3).
+        // A monitor keeps the values of its last line in private storage
+        // (4.4.2.9, 21.2.3).
         if (auto store = dyn_cast<SimRefStoreOp>(operation);
             store && function == root &&
             has<metadata::PersistentMonitor>(root) &&
@@ -1322,24 +1322,23 @@ static const llvm::StringMap<discardable::PayloadCheck> &declarations() {
       metadata::NbaEventCodeUnitId, metadata::NbaEventHierarchy,
       metadata::ClockingIndex, metadata::Observer, metadata::ObserverCaptures,
       metadata::ObserverCoercedType, metadata::ObserverDependencies,
-      metadata::ObserverReadsOnly, metadata::ObserverFollowsTime,
-      metadata::ObserverHasEffects, metadata::ObserverKeepsValue,
-      metadata::ObserverResult, metadata::Placeholder,
-      metadata::PreparedInitializer, metadata::ResumableControlTarget,
-      metadata::ExternalControlTarget, metadata::OutermostScopeDisable,
-      metadata::ReturnVariablePath, metadata::ReportsManagedReads,
-      metadata::ReportsCalleeReads, metadata::RepeatableCall,
-      metadata::SampledExternalReads, metadata::SampledCallTarget,
-      metadata::SampledCallReads, metadata::AlwaysTrueGate,
-      metadata::UnwrittenTrueGate, metadata::SampledObserver,
-      metadata::StaticClassProperty, metadata::StaticClassReceiver,
-      metadata::EmptyRandomizeHook, metadata::StaticInitializer,
-      metadata::StaticNetConstant, metadata::StaticSiteId,
-      metadata::SubroutineStorage, metadata::UnstoredVariable,
-      metadata::AwaitedStorage, metadata::StaticArguments,
-      metadata::ThisArgument, metadata::TypeOptionItemQualifier,
-      metadata::UnknownBitReferences, metadata::VirtualInterfaceCallees,
-      metadata::VirtualInterfaceClockEvents,
+      metadata::ObserverReadsOnly, metadata::ObserverResult,
+      metadata::Placeholder, metadata::PreparedInitializer,
+      metadata::ResumableControlTarget, metadata::ExternalControlTarget,
+      metadata::OutermostScopeDisable, metadata::ReturnVariablePath,
+      metadata::ReportsManagedReads, metadata::ReportsCalleeReads,
+      metadata::RepeatableCall, metadata::SampledExternalReads,
+      metadata::SampledCallTarget, metadata::SampledCallReads,
+      metadata::AlwaysTrueGate, metadata::UnwrittenTrueGate,
+      metadata::SampledObserver, metadata::StaticClassProperty,
+      metadata::StaticClassReceiver, metadata::EmptyRandomizeHook,
+      metadata::StaticInitializer, metadata::StaticNetConstant,
+      metadata::StaticSiteId, metadata::SubroutineStorage,
+      metadata::UnstoredVariable, metadata::AwaitedStorage,
+      metadata::StaticArguments, metadata::ThisArgument,
+      metadata::TypeOptionItemQualifier, metadata::UnknownBitReferences,
+      metadata::VirtualInterfaceCallees, metadata::VirtualInterfaceClockEvents,
+      metadata::ValueSetsStrength,
       metadata::VirtualInterfaceClockingOutput, metadata::VirtualInterfacePorts,
       metadata::ClockingSampleBlock, metadata::VirtualInterfaceMember,
       metadata::VirtualInterfaceParentMember,

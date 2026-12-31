@@ -935,19 +935,20 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
       for (Operation *operand : capturedOperands)
         expressionCaptures.erase(operand);
     });
-    // The value of a monitor argument is known already, but %v can select its
-    // net again unless that has an effect.
-    const bool captured =
-        expressionCaptures.contains(child) &&
-        !(sim::has<sim::metadata::Observer>(child) && !mayHaveEffect(child));
+    const bool captured = expressionCaptures.contains(child);
     // %v uses the selection twice, for the value and for the net.
-    if (!expressionCaptures.contains(child) &&
-        (consumingSpecifier == 'v' || consumingSpecifier == '?') &&
+    if (!captured && (consumingSpecifier == 'v' || consumingSpecifier == '?') &&
         failed(captureSelectOperands(child, capturedOperands)))
       return failure();
     FailureOr<Value> value = lowerExpression(child);
     if (failed(value))
       return failure();
+    if (consumingSpecifier == 'v' &&
+        sim::getPackedWidth((*value).getType()).value_or(1) != 1) {
+      emitError(getSemanticLocation(child))
+          << "'%v' needs a single bit of a net";
+      return failure();
+    }
     if (isFormat) {
       Value format = *value;
       if (!isa<sim::StringType>(format.getType())) {
@@ -1879,85 +1880,17 @@ UnitLowering::lowerDisplaySystemCall(semantic::SVCallExpressionOp op) {
       items.push_back(*time);
       flags.push_back(0);
     }
-    // IEEE 1800-2023 21.2.3: a monitor also waits on the containers and
-    // properties that its arguments, or functions they call, read. Which
-    // objects those are is known when it evaluates them.
-    const bool monitor = sim::has<sim::metadata::MonitorCallback>(op);
     ArrayRef<Operation *> arguments = ArrayRef(children).drop_front(firstItem);
-    llvm::SmallPtrSet<Operation *, 4> managedArguments;
-    if (monitor &&
-        failed(evaluateMonitorArguments(arguments, managedArguments)))
-      return failure();
+    Block *monitorWaits = nullptr;
+    if (sim::has<sim::metadata::MonitorCallback>(op)) {
+      FailureOr<Block *> waits = lowerMonitorComparison(arguments);
+      if (failed(waits))
+        return failure();
+      monitorWaits = *waits;
+    }
     FailureOr<LoweredOutputList> output = lowerOutputListItems(arguments, true);
     if (failed(output))
       return failure();
-    if (monitor) {
-      for (Operation *child : arguments) {
-        if (!sim::has<sim::metadata::Observer>(child))
-          continue;
-        Value initial = lowerMonitorValue(child);
-        SmallVector<Value> managedDependencies;
-        if (managedArguments.contains(child))
-          managedDependencies.push_back(
-              sim::SimManagedWatchNullOp::create(builder, location));
-        // A value that is no scalar is compared with a copy of the
-        // displayed one.
-        if (observesDifference(child)) {
-          FailureOr<Value> observer = bindDifferenceObserver(
-              child, initial, managedDependencies, location);
-          if (failed(observer))
-            return failure();
-          Value same =
-              arith::ConstantOp::create(builder, location, builder.getI1Type(),
-                                        builder.getBoolAttr(false));
-          monitorObservations.push_back({*observer, same});
-          continue;
-        }
-        llvm::StringMap<Value> kept;
-        addKeptValues(child, kept);
-        FailureOr<Value> observer =
-            bindObserver(child, managedDependencies,
-                         /*includeStaticDependencies=*/true, &kept);
-        if (failed(observer))
-          return failure();
-        Type resultType =
-            cast<sim::ObserverType>((*observer).getType()).getResultType();
-        if (isa<sim::ClassHandleType>(initial.getType())) {
-          // Keep the handle for %p. The observer compares its identity
-          // (IEEE 1800-2023 8.12, 21.2.1.6).
-          initial = sim::SimClassIdOp::create(
-              builder, getSemanticLocation(child), resultType, initial);
-        } else if (!isa<FloatType>(resultType)) {
-          const bool bits =
-              getComparedBitsType(initial.getType()) == resultType;
-          // Nothing writes a variable in the Postponed region (4.4.2.9). A
-          // second read keeps a wide value out of the code that formats each
-          // member.
-          if (bits && !keptValues.contains(child)) {
-            expressionCaptures.erase(child);
-            FailureOr<Value> read = lowerExpression(child);
-            if (failed(read))
-              return failure();
-            initial = *read;
-          }
-          FailureOr<Value> scalar =
-              bits ? lowerComparedBits(initial, resultType, location)
-                   : toPackedScalar(initial, getSemanticLocation(child));
-          if (failed(scalar))
-            return failure();
-          initial = *scalar;
-        }
-        if (initial.getType() != resultType) {
-          FailureOr<Value> converted =
-              convert(initial, resultType, isSignedNode(child),
-                      getSemanticLocation(child));
-          if (failed(converted))
-            return failure();
-          initial = *converted;
-        }
-        monitorObservations.push_back({*observer, initial});
-      }
-    }
     llvm::append_range(items, output->items);
     llvm::append_range(flags, output->flags);
     auto timeMultiplier = sim::get<sim::metadata::DelayScale>(function);
@@ -2027,6 +1960,12 @@ UnitLowering::lowerDisplaySystemCall(semantic::SVCallExpressionOp op) {
         builder, location, context, descriptor, items, display->newline,
         static_cast<sim::Radix>(display->radix), flags, lexicalScope,
         op.getSystemLibraryCellAttr(), timeMultiplier, timePrecision);
+    if (monitorWaits) {
+      cf::BranchOp::create(builder, location, monitorWaits);
+      setCurrent(monitorWaits);
+      if (failed(bindMonitorReads(arguments, location)))
+        return failure();
+    }
     if (display->fatal) {
       if (failed(emitFunctionReturn(location, std::nullopt, false,
                                     /*emitBlockEventEnd=*/false)))

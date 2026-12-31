@@ -122,9 +122,11 @@ private:
     ::mlir::SmallVector<int32_t> flags;
   };
 
-  struct MonitorObservation {
-    ::mlir::Value observer;
-    ::mlir::Value initial;
+  /// What the process of a monitor waits on.
+  struct MonitorWait {
+    ::mlir::SmallVector<::mlir::Value, 2> observers;
+    /// The last of its variables with the values in the last line.
+    ::mlir::Operation *lastVariable = nullptr;
   };
 
   struct CapturedLValue {
@@ -1364,8 +1366,7 @@ private:
           globalFutureCurrentCaptures = {},
       ::mlir::ArrayRef<std::pair<::llvm::StringRef, ::mlir::Value>>
           explicitCaptures = {},
-      ::mlir::SmallVectorImpl<MonitorObservation> *monitorObservations =
-          nullptr);
+      MonitorWait *outlinedMonitorWait = nullptr);
   /// Record that `thread` runs the source statement `source`: a branch of a
   /// fork or the action block of an assertion. The declarations in it keep
   /// their lexical owner. Helpers that are outlined for other reasons are no
@@ -1510,32 +1511,21 @@ private:
   /// Whether the observer of `expression` tells that its value differs from a
   /// given one, instead of its value.
   static bool observesDifference(::mlir::Operation *expression);
-  /// Evaluates the arguments of a monitor that have an observer, each once, for
-  /// the display and for the comparison with later values (IEEE 1800-2023
-  /// 21.2.3). `managed` gets those that reported managed reads.
-  ::mlir::LogicalResult evaluateMonitorArguments(
-      ::mlir::ArrayRef<::mlir::Operation *> arguments,
-      ::llvm::SmallPtrSetImpl<::mlir::Operation *> &managed);
-  /// Allocates the variable in which a monitor keeps the value of `expression`,
-  /// of type `type`, for the display.
-  ::mlir::LogicalResult allocateMonitorValue(::mlir::Operation *expression,
-                                             ::mlir::Type type);
-  void keepMonitorValue(::mlir::Operation *expression, ::mlir::Value value);
-  ::mlir::Value lowerMonitorValue(::mlir::Operation *expression);
-  /// Goes on where the kept values are not those of the last evaluation.
-  /// Returns the block for the other case, which the caller makes current
-  /// later.
-  ::mlir::Block *branchIfSampled(::mlir::Location location);
-  /// Adds the variables that the observer of `argument` captures.
-  void addKeptValues(::mlir::Operation *argument,
-                     ::llvm::StringMap<::mlir::Value> &captures);
-  /// These variables, by argument, or by selector for the strength of a select.
-  ::llvm::DenseMap<::mlir::Operation *, ::mlir::Value> keptValues;
-  /// The values of the arguments of a monitor that keeps none.
-  ::llvm::DenseMap<::mlir::Operation *, ::mlir::Value> monitorValues;
-  /// Whether the observer of `expression`, a $monitor argument, compares the
-  /// text that %v prints for it.
-  bool showsStrength(::mlir::Operation *expression);
+  /// Evaluates the arguments of a monitor once and compares them with the
+  /// values in its last line (IEEE 1800-2023 21.2.3). Goes on where they are to
+  /// be displayed, with these values as expressionCaptures. Returns the block
+  /// in which the monitor waits, or null if no argument can change.
+  ::mlir::FailureOr<::mlir::Block *>
+  lowerMonitorComparison(::mlir::ArrayRef<::mlir::Operation *> arguments);
+  /// Binds the observers of that wait.
+  ::mlir::LogicalResult
+  bindMonitorReads(::mlir::ArrayRef<::mlir::Operation *> arguments,
+                   ::mlir::Location location);
+  /// The arguments that a monitor compares and displays as the text of %v.
+  ::llvm::SmallPtrSet<::mlir::Operation *, 2> strengthArguments;
+  bool showsStrength(::mlir::Operation *expression) const {
+    return strengthArguments.contains(expression);
+  }
   ::mlir::FailureOr<::mlir::Value>
   lowerStrengthText(::mlir::Operation *expression);
   static bool observesFlips(::mlir::Operation *expression);
@@ -1676,6 +1666,15 @@ private:
     ::llvm::SaveAndRestore<bool> shares;
     ::llvm::SaveAndRestore<decltype(selectedValues)> values;
   };
+  /// Bind an observer for a wait on a change of any of `watched`.
+  ::mlir::Value bindReads(::llvm::StringRef name,
+                          ::llvm::ArrayRef<::mlir::Value> watched);
+  /// Collect the storage of every instance that a virtual interface in
+  /// `expression` can select.
+  ::mlir::LogicalResult
+  collectVirtualInterfaceReads(::mlir::Operation *expression,
+                               ::mlir::Location location,
+                               ::llvm::SetVector<::mlir::Value> &reads);
   /// Wait for a change of any of `dependencies` or of what the process has
   /// reported to read (reportManagedWatchWhereMade).
   void emitReportedReadsWait(::mlir::ValueRange dependencies,
@@ -2804,7 +2803,7 @@ private:
   ::mlir::SmallVector<ControlScope> controlScopes;
   ::llvm::StringMap<uint64_t> inheritedControlIDs;
   ::llvm::StringMap<uint64_t> assertionControlIDs;
-  ::mlir::SmallVector<MonitorObservation> monitorObservations;
+  MonitorWait monitorWait;
   /// Whether conditionalEqual compares a value with an earlier one of the same
   /// expression, to find a change.
   bool comparesForChange = false;

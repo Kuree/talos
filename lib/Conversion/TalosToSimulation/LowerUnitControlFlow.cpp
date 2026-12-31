@@ -1069,7 +1069,7 @@ UnitLowering::outlineForkBranch(
     ArrayRef<std::pair<Operation *, Value>> expressionCaptures,
     ArrayRef<std::pair<Operation *, Value>> globalFutureCurrentCaptures,
     ArrayRef<std::pair<StringRef, Value>> explicitCaptures,
-    SmallVectorImpl<MonitorObservation> *outlinedMonitorObservations) {
+    MonitorWait *outlinedMonitorWait) {
   auto design = designOp;
   if (!design)
     return function.emitError("fork outlining requires a simulation design"),
@@ -1517,9 +1517,8 @@ UnitLowering::outlineForkBranch(
     return failure();
   }
   nested.outlines.publish(outlined);
-  if (outlinedMonitorObservations)
-    llvm::append_range(*outlinedMonitorObservations,
-                       nested.monitorObservations);
+  if (outlinedMonitorWait)
+    *outlinedMonitorWait = std::move(nested.monitorWait);
   root->erase();
   sim::mark<sim::metadata::Lowered>(outlined);
   return std::make_pair(outlined, std::move(captures));
@@ -1547,7 +1546,7 @@ UnitLowering::outlinePostponedDisplay(semantic::SVCallExpressionOp call,
   call->setAttr("callee_name", builder.getStringAttr(immediateName));
   if (persistent)
     sim::mark<sim::metadata::MonitorCallback>(call);
-  SmallVector<MonitorObservation> observations;
+  MonitorWait wait;
   SmallVector<std::pair<Operation *, Value>> expressionCaptures;
   SmallVector<std::pair<StringRef, Value>> explicitCaptures;
   if (epoch) {
@@ -1564,7 +1563,7 @@ UnitLowering::outlinePostponedDisplay(semantic::SVCallExpressionOp call,
       outlineForkBranch(call, node, static_cast<unsigned>(ordinal),
                         sim::EventRegion::Postponed,
                         /*captureReferences=*/true, expressionCaptures, {},
-                        explicitCaptures, persistent ? &observations : nullptr);
+                        explicitCaptures, persistent ? &wait : nullptr);
   call->setAttr("callee_name", previousName);
   if (previousMonitorCallback)
     sim::set<sim::metadata::MonitorCallback>(call, previousMonitorCallback);
@@ -1588,19 +1587,11 @@ UnitLowering::outlinePostponedDisplay(semantic::SVCallExpressionOp call,
   sim::mark<sim::metadata::PersistentMonitor>(callback);
 
   Block &entry = callback.getBody().front();
-  // What keeps the value of an argument stays from one wait to the next
-  // (evaluateMonitorArguments).
-  Block::iterator first = entry.begin();
-  for (const MonitorObservation &observation : observations)
-    if (auto binding =
-            observation.observer.getDefiningOp<sim::SimObserverBindOp>())
-      for (Value capture : binding.getCaptures())
-        if (auto variable = capture.getDefiningOp<sim::SimRefAllocOp>();
-            variable && variable->getBlock() == &entry &&
-            (first == entry.end() || first == entry.begin() ||
-             std::prev(first)->isBeforeInBlock(variable)))
-          first = std::next(variable->getIterator());
-  Block *loop = entry.splitBlock(first);
+  // The variables with the values in the last line stay from one wait to the
+  // next (lowerMonitorComparison).
+  Block *loop = entry.splitBlock(
+      wait.lastVariable ? std::next(wait.lastVariable->getIterator())
+                        : entry.begin());
   SmallVector<sim::SimReturnOp> returns;
   callback.walk([&](sim::SimReturnOp op) { returns.push_back(op); });
 
@@ -1640,32 +1631,24 @@ UnitLowering::outlinePostponedDisplay(semantic::SVCallExpressionOp call,
 
   DominanceInfo dominance(callback);
   for (sim::SimReturnOp returnOp : returns) {
-    // A return the observations do not reach follows a call that latched
+    // A return the observers do not reach follows a call that latched
     // termination (IEEE 1800-2023 20.2): the monitor ends there.
-    if (llvm::any_of(observations, [&](const MonitorObservation &observation) {
-          return !dominance.properlyDominates(observation.observer, returnOp) ||
-                 !dominance.properlyDominates(observation.initial, returnOp);
+    if (!llvm::all_of(wait.observers, [&](Value observer) {
+          return dominance.properlyDominates(observer, returnOp);
         }))
       continue;
     OpBuilder waitBuilder(returnOp);
-    // IEEE 1800-2023 21.2.3: the monitor waits on a change of its arguments'
-    // values, also when every argument is a plain variable. One observer wait
-    // per argument lets a generated periodic loop compare them at the end of
-    // each time slot (4.4.2.9) instead of the runtime subscribing to them.
-    if (!observations.empty()) {
-      SmallVector<Value> operands;
-      SmallVector<int32_t> edges(observations.size(),
+    if (!wait.observers.empty()) {
+      SmallVector<Value> operands(ArrayRef(wait.observers));
+      operands.append(
+          wait.observers.size(),
+          arith::ConstantIntOp::create(waitBuilder, returnOp.getLoc(), 0, 1));
+      SmallVector<int32_t> edges(wait.observers.size(),
                                  static_cast<int32_t>(sim::EdgeKind::Change));
-      SmallVector<int32_t> conditionIndices(observations.size(), -1);
-      operands.reserve(observations.size() * 2);
-      for (const MonitorObservation &observation : observations)
-        operands.push_back(observation.observer);
-      for (const MonitorObservation &observation : observations)
-        operands.push_back(observation.initial);
+      SmallVector<int32_t> conditions(edges.size(), -1);
       sim::SimSuspendObserveOp::create(
           waitBuilder, returnOp.getLoc(), operands, uint32_t{0}, edges,
-          conditionIndices, schedule::ContinuationSiteAttr{}, postponed,
-          dispatch);
+          conditions, schedule::ContinuationSiteAttr{}, postponed, dispatch);
     } else {
       sim::SimSuspendForeverOp::create(
           waitBuilder, returnOp.getLoc(), ValueRange{},

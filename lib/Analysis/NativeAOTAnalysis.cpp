@@ -95,9 +95,12 @@ bool isPersistentMonitorActor(sim::SimFuncOp function) {
 
   // A $monitor first waits for $monitoron if the display is off (IEEE
   // 1800-2023 21.2.3).
-  const size_t blocks = function.getBody().getBlocks().size();
-  const bool gated = blocks == 6;
-  if (!gated && blocks != 4)
+  if (function.getBody().getBlocks().size() < 4)
+    return false;
+  const bool gated = !std::next(function.getBody().begin())->empty() &&
+                     isa<sim::SimMonitorEnabledOp>(
+                         std::next(function.getBody().begin())->front());
+  if (gated && function.getBody().getBlocks().size() < 6)
     return false;
   auto next = function.getBody().begin();
   Block &entry = *next++;
@@ -105,6 +108,22 @@ bool isPersistentMonitorActor(sim::SimFuncOp function) {
   Block &dispatch = *next++;
   Block &body = *next;
   Block &stale = function.getBody().back();
+  // The body compares the arguments and may skip the display. It waits in one
+  // place.
+  Operation *wait = nullptr;
+  for (Block &block : llvm::make_range(next, stale.getIterator())) {
+    Operation *terminator = block.getTerminator();
+    if (sim::isSuspensionOp(terminator)) {
+      if (std::exchange(wait, terminator))
+        return false;
+    } else if (!isa<cf::BranchOp, cf::CondBranchOp>(terminator) ||
+               llvm::any_of(block.getSuccessors(), [&](Block *successor) {
+                 return successor == &stale || successor == &dispatch ||
+                        successor == &entry || successor == gate;
+               })) {
+      return false;
+    }
+  }
   auto entryBranch = dyn_cast<cf::BranchOp>(entry.getTerminator());
   if (gated) {
     auto enabled = dyn_cast<sim::SimMonitorEnabledOp>(gate->front());
@@ -122,10 +141,9 @@ bool isPersistentMonitorActor(sim::SimFuncOp function) {
                      : dyn_cast<sim::SimMonitorCurrentOp>(dispatch.front());
   auto choose = dyn_cast<cf::CondBranchOp>(dispatch.getTerminator());
   auto terminate = dyn_cast<sim::SimReturnOp>(stale.getTerminator());
-  Operation *wait = body.getTerminator();
   bool fixedWait =
-      isa<sim::SimSuspendChangeOp, sim::SimSuspendAnyOp,
-          sim::SimSuspendObserveOp, sim::SimSuspendForeverOp>(wait);
+      isa_and_nonnull<sim::SimSuspendChangeOp, sim::SimSuspendAnyOp,
+                      sim::SimSuspendObserveOp, sim::SimSuspendForeverOp>(wait);
   return entryBranch &&
          entryBranch.getDest() == (gated ? gate : &dispatch) && monitor &&
          std::distance(dispatch.begin(), dispatch.end()) == 2 && choose &&

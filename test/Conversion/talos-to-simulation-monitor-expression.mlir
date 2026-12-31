@@ -1,7 +1,7 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 21.2.3: $monitor reacts when an argument expression's
-// value changes, not whenever any storage read by that expression changes.
+// IEEE 1800-2023 21.2.3: a $monitor waits for a change of the variable that an
+// argument reads. It displays only when the value of the argument differs.
 module {
   talos.sv.symbol.definition @s0.top <{definition_kind = 0 : i32, hierarchical_name = "top", name = "top", node_id = 0 : i64}> {
   }
@@ -29,11 +29,15 @@ module {
   }
 }
 
-// CHECK: simulation.func private @[[CALLBACK:unit_0[.][^(]+]](
+// CHECK: simulation.func private @[[CALLBACK:unit_0[.]fork[.0-9]+]]({{.*}}, %[[VARIABLE:[a-z0-9]+]]: !simulation.ref
 // CHECK: %[[VALUE:.*]] = simulation.ref.load
-// CHECK: %[[OBSERVER:.*]] = simulation.observer.bind @observer_
+// CHECK: %[[CHANGED:.*]] = simulation.monitor.changed
+// CHECK: %[[SAME:.*]] = simulation.logic.compare case_eq %[[VALUE]], %[[LAST:[a-z0-9]+]]
+// CHECK: %[[QUIET:.*]] = arith.andi %[[CHANGED]], %[[SAME]]
+// CHECK: cf.cond_br %[[QUIET]]
 // CHECK: simulation.display
-// CHECK: simulation.suspend.observe %[[OBSERVER]], %[[VALUE]]
+// CHECK: %[[OBSERVER:.*]] = simulation.observer.bind @{{.*}} values(%[[VARIABLE]] :
+// CHECK: simulation.suspend.observe %[[OBSERVER]],
 // CHECK-NOT: simulation.suspend.any
 // CHECK-LABEL: simulation.func private @unit_0(
 // CHECK: %[[PROCESS:.*]] = simulation.spawn @[[CALLBACK]]

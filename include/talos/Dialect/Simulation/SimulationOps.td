@@ -5647,22 +5647,41 @@ def SimMonitorEnabledOp : SimOp<"monitor.enabled", [
   let assemblyFormat = "prop-dict attr-dict";
 }
 
-def SimMonitorSampledOp : SimOp<"monitor.sampled", [
+def SimMonitorChangedOp : SimOp<"monitor.changed", [
     MemoryEffects<[MemRead<SimSchedulerResource>]>
   ]> {
-  let summary = "test whether the arguments of this monitor were evaluated";
+  let summary = "test whether a change made the executing monitor run";
   let description = [{
-    True if the end of this time step evaluated the arguments of the executing
-    monitor and found one that differs. The observers have kept the values
-    then, and the display takes these. Otherwise the monitor evaluates its
-    arguments itself (IEEE 1800-2023 21.2.3).
-
-    In the observer of a `%v` argument: true if the evaluation compares only the
-    strength, which can change alone (21.2.1.4), and so uses the selectors of the
-    last evaluation.
+    True if something that the arguments of the executing monitor read changed.
+    The monitor then displays them only if a value differs from the last line.
+    False for the first display and for that of $monitoron, which do not compare
+    (IEEE 1800-2023 21.2.3).
   }];
-  let results = (outs I1:$sampled);
+  let results = (outs I1:$changed);
   let assemblyFormat = "prop-dict attr-dict";
+}
+
+def SimMonitorReadOp : SimOp<"monitor.read", [
+    MemoryEffects<[MemRead<SimSchedulerResource>,
+                   MemWrite<SimProcessResource>]>
+  ]> {
+  let summary = "report what a change of a value does not show to a monitor";
+  let description = [{
+    A monitor evaluates its arguments after a change of what they read (IEEE
+    1800-2023 21.2.3). Its wait names the variables and nets. While it evaluates
+    the arguments, this operation reports the rest, up to the next evaluation:
+
+    - `signal`: the signal of the instance that a virtual interface selects.
+    - `strength`: a net whose strength is shown (21.2.1.4).
+    - `sampled`: a variable or net whose sampled value is read. It follows the
+      variable one time step later (16.5.1).
+    - `time`: a value that may differ in each time step.
+
+    In a process that is no monitor it has no effect.
+  }];
+  let arguments = (ins SimMonitorReadKind:$kind, Optional<AnyType>:$source);
+  let assemblyFormat = "$kind ($source^ `:` type($source))? attr-dict";
+  let hasVerifier = 1;
 }
 
 def SimDisableChildrenOp : SimOp<"children.disable", [

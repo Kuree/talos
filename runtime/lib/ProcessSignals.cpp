@@ -2278,13 +2278,13 @@ bool talos_rt_register_computed_signal_wait_unlocked(
     return false;
   // IEEE 1800-2023 9.4.2: the waiter watches what the subroutines read that
   // the expressions it evaluated before waiting call.
-  if (!armComputedWaitReads(context, *wait, extraReads, indexed, logicalWaiter))
+  if (!armComputedWaitReads(context, *wait, extraReads, indexed))
     return false;
   talos_rt_unregister_signal_wait_unlocked(context, subscriptions, waiterToken,
                                            designWaiter);
   // A monitor compares its arguments at the end of the time slot.
   const MonitorWaitKind monitorWait = talos_rt_begin_monitor_wait_unlocked(
-      context, *wait, execution, logicalWaiter, extraReads);
+      context, *wait, logicalWaiter, extraReads);
   if (monitorWait != MonitorWaitKind::None) {
     ScheduledDesignTask *task =
         designWaiter ? findDesignTask(context, waiterToken) : nullptr;

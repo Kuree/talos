@@ -1690,31 +1690,6 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
           result.observerValues[unit.source].push_back(
               {displayedValuePath.str(), getDisplayedValueType(*type)});
       }
-      if (sim::has<sim::metadata::ObserverKeepsValue>(unit.source)) {
-        FailureOr<Type> type = getNormalizedSemanticType(unit.source);
-        auto coerced =
-            sim::get<sim::metadata::ObserverCoercedType>(unit.source);
-        const bool strength =
-            coerced && isa<sim::StringType>(coerced.getValue());
-        if (strength)
-          type = coerced.getValue();
-        if (failed(type))
-          invalid = true;
-        else
-          result.observerValues[unit.source].push_back(
-              {latestValuePath.str(),
-               sim::RefType::get(unit.source->getContext(), *type)});
-        if (strength)
-          for (auto [ordinal, selector] :
-               llvm::enumerate(getEffectfulSelectors(unit.source))) {
-            FailureOr<Type> selectorType = getNormalizedSemanticType(selector);
-            if (failed(selectorType))
-              return failure();
-            result.observerValues[unit.source].push_back(
-                {getKeptSelectorPath(ordinal),
-                 sim::RefType::get(selector->getContext(), *selectorType)});
-          }
-      }
       if (unit.observerResult == ObserverResult::Flips) {
         FailureOr<Type> type = getNormalizedSemanticType(unit.source);
         MLIRContext *context = unit.source->getContext();

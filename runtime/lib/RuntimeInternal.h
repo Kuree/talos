@@ -192,14 +192,23 @@ struct SignalWaitLatch {
 struct SignalSubscription;
 
 // A 64-bit word of the design state that the arguments of a monitor read: the
-// bits that they use, the arguments, one bit for each (monitorArgumentBit), and
-// the word as it was when the monitor last evaluated them (MonitorWaits.cpp).
+// bits that they use, and the word as it was when the monitor last evaluated
+// them (MonitorWaits.cpp).
 struct MonitorWord {
   uint64_t word;
   uint64_t mask;
-  uint64_t arguments;
   uint64_t value;
   uint64_t unknown;
+};
+
+// A report of talos_rt_v1_monitor_read.
+struct MonitorRead {
+  uint32_t kind;
+  uint64_t handle;
+  uint64_t width;
+  bool operator==(const MonitorRead &other) const {
+    return kind == other.kind && handle == other.handle && width == other.width;
+  }
 };
 
 // A $monitor or $fmonitor by logical process. The record stays from one wait of
@@ -212,41 +221,40 @@ struct MonitorWaiter {
   bool subscribed = false;
   // `words` has every signal that the arguments read.
   bool comparesWords = false;
-  // slotWatchEntries has the comparisons of `words`, from `firstEntry` on.
+  // slotWatchEntries has the comparisons of `words`, unless it subscribes, and
+  // of `strengthWords`, from `firstEntry` on.
   bool compared = false;
-  // The value of an argument may differ in each time step.
-  bool followsTime = false;
-  // The evaluation of an argument may have an effect.
-  bool hasEffects = true;
-  // It is due only because it follows the time.
-  bool dueByTime = false;
-  // All arguments were evaluated, and one of them differs. The display that
-  // follows takes these values (talos_rt_v1_monitor_sampled).
-  bool sampled = false;
-  // The evaluation looks only for what changes with the time.
-  bool comparesTime = false;
-  // It took the kept selectors of a strength, for argument `evaluated`.
-  bool usesSelectors = false;
-  uint32_t evaluated = 0;
+  // A value may differ in each time step.
+  bool readsTime = false;
+  // `strengthWords` does not decide all strengths.
+  bool comparesStrengths = false;
+  // A change made it run (talos_rt_v1_monitor_changed).
+  bool changed = false;
+  // It was due only for `dueAfter`.
+  bool followsUp = false;
   size_t firstEntry = 0;
   // The time step that last evaluated the arguments.
   uint64_t evaluatedAt = UINT64_MAX;
-  // The time step of that evaluation, if it read the state of an event that was
-  // triggered in it. The state ends with the step (15.5.3).
-  uint64_t triggeredAt = UINT64_MAX;
-  // The objects that each argument read.
-  std::vector<std::vector<uint64_t>> reads;
+  // The time step of that evaluation, if a value differs in the next one: the
+  // state of an event ends with the step, and sampled values follow.
+  uint64_t dueAfter = UINT64_MAX;
   std::vector<MonitorWord> words;
-  // The arguments that `words` does not cover, as in MonitorWord.
-  uint64_t otherArguments = ~uint64_t{0};
-  // The observers and dependencies of the wait that these come from.
+  // The bits of the nets whose strength is shown, their strengths at the last
+  // evaluation, and the words that decide these.
+  std::vector<uint64_t> strengthBits;
+  std::vector<uint16_t> strengths;
+  std::vector<MonitorWord> strengthWords;
+  // The observers and dependencies of the wait and the reports of the
+  // evaluation that all of these come from.
   std::vector<talos_rt_computed_observer_v1> observers;
   std::vector<talos_rt_computed_dependency_v1> dependencies;
+  std::vector<MonitorRead> reads;
 };
 
 // talos_rt_slot_watches_v1::pending: why the end of a time slot needs the
 // runtime for a monitor, whatever the comparisons say. Something that a
-// subscribed monitor reads changed, or the state of an event ends.
+// subscribed monitor reads changed, a value follows a step later, or a force
+// can have changed a strength.
 inline constexpr uint32_t kMonitorPendingDue = 1;
 // An argument may have another value in each time step.
 inline constexpr uint32_t kMonitorPendingStep = 2;
@@ -4365,8 +4373,9 @@ struct talos_rt_context {
   size_t monitorWaiterHint = 0;
   // The time step whose end last evaluated the monitors.
   uint64_t monitorStep = UINT64_MAX;
-  // The monitors to evaluate, kept for the storage.
-  std::vector<uint64_t> dueMonitors;
+  // What the evaluation of the monitor `monitorReader` has reported.
+  std::vector<MonitorRead> monitorReads;
+  uint64_t monitorReader = UINT64_MAX;
   // The comparisons of the watched words, for the generated loop: one or two,
   // for the planes of the state, for each word. The addresses point into the
   // image at `slotWatchPlane`.
@@ -4787,10 +4796,18 @@ struct talos_rt_context {
   void setForceBits(size_t limb, uint64_t bits) {
     forceBitCount += __builtin_popcountll(bits & ~forceMask[limb]);
     forceMask[limb] |= bits;
+    noteForcedStrength();
   }
   void clearForceBits(size_t limb, uint64_t bits) {
     forceBitCount -= __builtin_popcountll(bits & forceMask[limb]);
     forceMask[limb] &= ~bits;
+    noteForcedStrength();
+  }
+  // A force can change the strength of a net that a monitor shows, and not its
+  // value (IEEE 1800-2023 21.2.1.4).
+  void noteForcedStrength() {
+    if (!monitorWaiters.empty())
+      slotWatches.pending |= kMonitorPendingDue;
   }
   void setAssignBits(size_t limb, uint64_t bits) {
     assignBitCount += __builtin_popcountll(bits & ~assignMask[limb]);

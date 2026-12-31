@@ -1800,7 +1800,7 @@ TEST(RuntimeInternals, AMonitorIsDueOnlyWhenAWordThatItReadsDiffers) {
   MonitorWaiter &waiter = context->monitorWaiters.back();
   waiter.logical = 21;
   waiter.waiting = true;
-  waiter.words.push_back({1, 0x1f0, 3, 0x30, 0});
+  waiter.words.push_back({1, 0x1f0, 0x30, 0});
   talos_rt_update_slot_watches_unlocked(context);
   // The two arguments, bits 4 to 7 and bit 8, share a word of each plane.
   EXPECT_EQ(context->slotWatches.pending, 0u);
@@ -1820,10 +1820,10 @@ TEST(RuntimeInternals, AMonitorIsDueOnlyWhenAWordThatItReadsDiffers) {
   talos_rt_update_slot_watches_unlocked(context);
   EXPECT_FALSE(talos_rt_monitor_due_unlocked(context));
   EXPECT_EQ(context->slotWatches.count, 0u);
-  // An argument that follows the time is due once in each time step.
+  // A monitor that reads the time is due once in each time step.
   context->monitorEnabled = true;
   unknown[1] = 0;
-  waiter.followsTime = true;
+  waiter.readsTime = true;
   talos_rt_update_slot_watches_unlocked(context);
   EXPECT_NE(context->slotWatches.pending, 0u);
   EXPECT_TRUE(talos_rt_monitor_due_unlocked(context));
@@ -1870,8 +1870,8 @@ TEST(RuntimeInternals, AMonitorThatWaitsAgainKeepsTheListOfItsWords) {
   wait.dependency.stable_id = 64;
   wait.dependency.width = 8;
   auto begin = [&](uint64_t monitor) {
-    return talos_rt_begin_monitor_wait_unlocked(context, wait.record,
-                                                &execution, monitor, {});
+    return talos_rt_begin_monitor_wait_unlocked(context, wait.record, monitor,
+                                                {});
   };
   ASSERT_EQ(talos_rt_v1_file_monitor_register_logical(context, 21, 1, 0),
             TALOS_RT_OK);
@@ -1898,6 +1898,68 @@ TEST(RuntimeInternals, AMonitorThatWaitsAgainKeepsTheListOfItsWords) {
   wait.dependency.width = 16;
   ASSERT_EQ(begin(21), MonitorWaitKind::Watched);
   EXPECT_EQ(context->slotWatches.entries[0].expected, 0x1007u);
+  context->monitorWaiters.clear();
+  context->execution = nullptr;
+  talos_rt_v1_context_destroy(context);
+}
+
+TEST(RuntimeInternals, AMonitorWatchesTheSignalThatItsEvaluationReports) {
+  // IEEE 1800-2023 21.2.3, 25.9: the second observer of a monitor names the
+  // signals of all instances. Only the one that the evaluation read makes the
+  // monitor due. A value that may differ in each step makes it due in each.
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.state_bit_count = 192;
+  context->execution = &execution;
+  alignas(8) uint64_t value[4] = {};
+  alignas(8) uint64_t unknown[4] = {};
+  context->stateValue.bind(reinterpret_cast<uint8_t *>(value), 3);
+  context->stateUnknown.bind(reinterpret_cast<uint8_t *>(unknown), 3);
+  struct Wait {
+    talos_rt_computed_wait_record_v1 record;
+    talos_rt_computed_observer_v1 observers[2];
+    talos_rt_computed_dependency_v1 dependencies[3];
+  } wait{};
+  wait.record.total_size = sizeof(wait);
+  wait.record.observer_count = 2;
+  wait.record.observers_offset = offsetof(Wait, observers);
+  wait.record.dependency_count = 3;
+  wait.record.dependencies_offset = offsetof(Wait, dependencies);
+  wait.observers[0].dependency_count = 1;
+  wait.observers[1].dependency_begin = 1;
+  wait.observers[1].dependency_count = 2;
+  for (unsigned index : {0, 1, 2}) {
+    wait.dependencies[index].kind = TALOS_RT_OBSERVER_DEPENDENCY_SIGNAL;
+    wait.dependencies[index].stable_id = index * 64;
+    wait.dependencies[index].width = 8;
+  }
+  ASSERT_EQ(talos_rt_v1_monitor_register(context, 21, 1), TALOS_RT_OK);
+  context->activeLogicalProcessToken = 21;
+  EXPECT_EQ(talos_rt_v1_monitor_changed(context), 0u);
+  talos_rt_v1_monitor_read(context, TALOS_RT_MONITOR_READ_SIGNAL, 128, 8);
+  talos_rt_v1_monitor_read(context, TALOS_RT_MONITOR_READ_SIGNAL, 128, 8);
+  ASSERT_EQ(talos_rt_begin_monitor_wait_unlocked(context, wait.record, 21, {}),
+            MonitorWaitKind::Watched);
+  value[1] = 1;
+  EXPECT_FALSE(talos_rt_monitor_due_unlocked(context));
+  value[2] = 1;
+  EXPECT_TRUE(talos_rt_monitor_due_unlocked(context));
+  value[2] = 0;
+  value[0] = 1;
+  EXPECT_TRUE(talos_rt_monitor_due_unlocked(context));
+  // The next evaluation reads the other instance, and the time.
+  EXPECT_FALSE(talos_rt_end_monitor_wait_unlocked(context, 21));
+  talos_rt_v1_monitor_read(context, TALOS_RT_MONITOR_READ_SIGNAL, 64, 8);
+  talos_rt_v1_monitor_read(context, TALOS_RT_MONITOR_READ_TIME, UINT64_MAX, 0);
+  ASSERT_EQ(talos_rt_begin_monitor_wait_unlocked(context, wait.record, 21, {}),
+            MonitorWaitKind::Watched);
+  context->monitorStep = context->schedulerTime;
+  value[2] = 2;
+  EXPECT_FALSE(talos_rt_monitor_due_unlocked(context));
+  ++context->schedulerTime;
+  EXPECT_TRUE(talos_rt_monitor_due_unlocked(context));
+  context->activeLogicalProcessToken = 0;
   context->monitorWaiters.clear();
   context->execution = nullptr;
   talos_rt_v1_context_destroy(context);

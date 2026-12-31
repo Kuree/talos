@@ -66,10 +66,9 @@ public:
     /// that is not known, itself or through a subroutine it calls.
     Writes = 1 << 7,
     /// May give another result in a later time step although nothing that it
-    /// reads has changed: it uses the time, a sampled value (IEEE 1800-2023
-    /// 16.5.1, 16.9.3), whether an event is triggered (15.5.3), the status of a
-    /// process (9.7) or the strength of a net, itself or through a subroutine
-    /// it calls, for more than a display.
+    /// reads has changed: it uses the time, a past value (IEEE
+    /// 1800-2023 16.9.3) or the status of a process (9.7), itself or through a
+    /// subroutine it calls, for more than a display.
     FollowsTime = 1 << 8,
   };
   static constexpr uint16_t allFacts = UINT16_MAX;
@@ -100,6 +99,10 @@ private:
   llvm::DenseMap<mlir::Operation *, uint16_t> facts;
   uint16_t dispatchFacts = allFacts, reentryFacts = allFacts;
 };
+
+/// Whether `operation` itself may write what outlives the activation. Calls
+/// pass on what their callees do.
+bool mayWriteState(mlir::Operation *operation);
 
 /// IEEE 1800-2023 9.7, 24.7: whether `operation` kills a process, which may
 /// be the one running it: a kill, or a $exit.

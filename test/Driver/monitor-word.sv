@@ -21,7 +21,7 @@ module top;
   end
 endmodule
 
-// IR: simulation.monitor.sampled
+// IR: simulation.monitor.changed
 // CHECK: read 0
 // CHECK-NEXT: 0 0
 // CHECK-NEXT: read -1

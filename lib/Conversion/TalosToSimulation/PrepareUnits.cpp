@@ -427,9 +427,9 @@ static LogicalResult validateBackgroundFunctionCallers(
   return success();
 }
 
-/// Whether a $monitor argument of this type, which is no scalar, is watched by
-/// comparing it with a copy of the displayed value.
-static bool comparesWithDisplayed(Type type) {
+/// Whether a $monitor can compare an argument of this type with a copy of the
+/// value in its last line.
+static bool isComparable(Type type) {
   if (isa<sim::StringType, sim::ClassHandleType, FloatType, sim::EventType,
           sim::ChandleType, sim::VirtualInterfaceType, sim::ProcessType,
           sim::SemaphoreType, sim::MailboxType, sim::CovergroupHandleType>(
@@ -437,11 +437,11 @@ static bool comparesWithDisplayed(Type type) {
       sim::getPackedScalarType(type))
     return true;
   if (auto array = dyn_cast<sim::DynamicArrayType>(type))
-    return comparesWithDisplayed(array.getElementType());
+    return isComparable(array.getElementType());
   if (auto queue = dyn_cast<sim::QueueType>(type))
-    return comparesWithDisplayed(queue.getElementType());
+    return isComparable(queue.getElementType());
   if (auto array = dyn_cast<sim::AssocArrayType>(type))
-    return comparesWithDisplayed(array.getElementType());
+    return isComparable(array.getElementType());
   if (!isa<sim::UnpackedArrayType, sim::UnpackedStructType,
            sim::UnpackedUnionType>(type))
     return false;
@@ -449,7 +449,7 @@ static bool comparesWithDisplayed(Type type) {
   if (isa<sim::UnpackedArrayType>(type))
     count = std::min(count, 1u);
   for (unsigned index = 0; index != count; ++index)
-    if (!comparesWithDisplayed(sim::getAggregateElementType(type, index)))
+    if (!isComparable(sim::getAggregateElementType(type, index)))
       return false;
   return true;
 }
@@ -528,8 +528,7 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
     ArrayRef<Operation *> sourceUnits,
     const llvm::StringMap<Operation *> &semanticSymbols,
     const PreparedScopeDeclarations &scopes, OpBuilder &builder,
-    const llvm::StringMap<DescriptorInfo> &descriptors,
-    llvm::function_ref<bool(Operation *)> valueDeterminesStrength) {
+    const llvm::StringMap<DescriptorInfo> &descriptors) {
   MLIRContext *context = builder.getContext();
   bool invalid = false;
   bool powerIntent = hasPowerIntent(module);
@@ -1406,39 +1405,11 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
                        name == "$monitorb" || name == "$monitoro" ||
                        name == "$monitorh";
         if (monitor) {
+          // The arguments whose change displays the list (IEEE 1800-2023
+          // 21.2.3).
           SmallVector<Operation *> arguments = getChildren(call);
-          SmallVector<Operation *> observedArguments;
-          SmallVector<Operation *> classArguments;
-          // The arguments whose value is no scalar, such as a string. Their
-          // observers compare with the value that was displayed.
-          SmallVector<Operation *> differingArguments;
-          SmallVector<Operation *> strengthArguments;
-          // IEEE 1800-2023 21.2.3: the end of a time step evaluates all the
-          // arguments once, and the display shows these values. Without a call
-          // or an assignment among them, it can read the variables again.
-          bool keepsValues = llvm::any_of(
-              ArrayRef(arguments).drop_front(fileMonitor), mayHaveEffect);
-          auto refuse = [&](Operation *argument) {
-            emitError(getSemanticLocation(argument))
-                << "'" << name << "' does not support an argument of this type";
-            invalid = true;
-          };
-          // What the literal format before an argument prints it with.
-          SmallVector<char> conversions;
-          size_t conversion = 0;
           for (Operation *argument :
                ArrayRef(arguments).drop_front(fileMonitor ? 1 : 0)) {
-            char specifier = conversion < conversions.size()
-                                 ? conversions[conversion++]
-                                 : '\0';
-            if (auto format = getOutputLiteral(argument);
-                format && !specifier) {
-              conversions.clear();
-              conversion = 0;
-              (void)parseOutputConversions(format.getConstantValue(),
-                                           conversions);
-              continue;
-            }
             if (isa<semantic::SVEmptyArgumentExpressionOp>(argument))
               continue;
             // An explicit cast (6.24.1) makes an expression of a bare
@@ -1466,56 +1437,15 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
                  system.getCalleeName() == "$realtime"))
               continue;
             FailureOr<Type> normalized = queryNormalizedSemanticType(argument);
-            if (failed(normalized)) {
-              refuse(argument);
+            if (failed(normalized) || !isComparable(*normalized)) {
+              emitError(getSemanticLocation(argument))
+                  << "'" << name
+                  << "' does not support an argument of this type";
+              invalid = true;
               return;
             }
-            // The strength of a net can change while its value stays (IEEE
-            // 1800-2023 21.2.1.4), so the text of %v is what is compared.
-            if (specifier == 'v' &&
-                (keepsValues || !valueDeterminesStrength(argument))) {
-              strengthArguments.push_back(argument);
-              differingArguments.push_back(argument);
-              continue;
-            }
-            if (isa<sim::ClassHandleType>(*normalized))
-              classArguments.push_back(argument);
-            else if (!isa<FloatType>(*normalized) &&
-                     !sim::getPackedScalarType(*normalized)) {
-              if (Type bits = getComparedBitsType(*normalized)) {
-                sim::set<sim::metadata::ObserverCoercedType>(
-                    argument, TypeAttr::get(bits));
-                observedArguments.push_back(argument);
-                continue;
-              }
-              if (!comparesWithDisplayed(*normalized)) {
-                refuse(argument);
-                return;
-              }
-              differingArguments.push_back(argument);
-              continue;
-            }
-            observedArguments.push_back(argument);
+            sim::mark<sim::metadata::ReportsManagedReads>(argument);
           }
-          keepsValues |= !strengthArguments.empty();
-          for (Operation *argument : classArguments)
-            sim::set<sim::metadata::ObserverCoercedType>(
-                argument,
-                TypeAttr::get(IntegerType::get(module.getContext(), 64)));
-          for (Operation *argument : strengthArguments)
-            sim::set<sim::metadata::ObserverCoercedType>(
-                argument,
-                TypeAttr::get(sim::StringType::get(module.getContext())));
-          for (Operation *argument : observedArguments)
-            observerCandidates.push_back({argument, ObserverResult::Value,
-                                          "monitor", unit.id, unit.hierarchy});
-          for (Operation *argument : differingArguments)
-            observerCandidates.push_back({argument, ObserverResult::Differs,
-                                          "monitor", unit.id, unit.hierarchy});
-          if (keepsValues)
-            for (Operation *argument : llvm::concat<Operation *>(
-                     observedArguments, differingArguments))
-              sim::mark<sim::metadata::ObserverKeepsValue>(argument);
         }
         if (isSampledFn(name)) {
           SmallVector<Operation *> args = getChildren(call);
@@ -1891,7 +1821,6 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
       sim::mark<sim::metadata::SampledObserver>(candidate.expression);
     // A waiting process watches what these expressions read.
     static constexpr llvm::StringLiteral waitLabels[] = {"wait",
-                                                         "monitor",
                                                          "primary",
                                                          "iff",
                                                          "past_gate",

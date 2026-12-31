@@ -164,15 +164,6 @@ Block *getEvaluationBlock(sim::SimFuncOp root) {
   return &root.getBody().front();
 }
 
-/// Whether a monitor waits at `suspend` for $monitoron (21.2.3).
-bool waitsForMonitorFlag(Operation *suspend) {
-  Block *before = suspend->getBlock()->getSinglePredecessor();
-  auto branch =
-      before ? dyn_cast<cf::CondBranchOp>(before->getTerminator()) : nullptr;
-  return branch &&
-         branch.getCondition().getDefiningOp<sim::SimMonitorEnabledOp>();
-}
-
 bool isSchedulerWatchUse(Operation *user) {
   return isa<sim::SimObserverBindOp, sim::SimSuspendChangeOp,
              sim::SimSuspendAnyOp, sim::SimSuspendObserveOp>(user);
@@ -668,11 +659,6 @@ struct FunctionSummary {
   DenseSet<uint64_t> mismatchedDescriptors;
 };
 
-struct PrivatizedRootInfo {
-  SmallVector<uint64_t> descriptors;
-  DenseMap<uint64_t, sim::RefType> types;
-};
-
 class TalosSimPrivateArgumentCopiesPass final
     : public impl::TalosSimPrivateArgumentCopiesPassBase<
           TalosSimPrivateArgumentCopiesPass> {
@@ -778,12 +764,8 @@ class TalosSimPrivateArgumentCopiesPass final
         if (auto attach = dyn_cast<sim::SimNetAttachDelayEvaluatorOp>(op))
           roots.insert(table.lookup(attach.getEvaluator()));
       });
-      if (monitor) {
+      if (monitor)
         roots.insert(function);
-        function.walk([&](sim::SimObserverBindOp binding) {
-          roots.insert(table.lookup(binding.getEvaluator()));
-        });
-      }
     }
     return roots;
   }
@@ -878,7 +860,6 @@ class TalosSimPrivateArgumentCopiesPass final
     using CloneKey = std::pair<Operation *, SmallVector<uint64_t>>;
     std::map<CloneKey, sim::SimFuncOp> clones;
     SmallVector<sim::SimFuncOp> created;
-    DenseMap<Operation *, PrivatizedRootInfo> rootPrivatized;
 
     auto allocateCopy = [&](sim::SimFuncOp function, ArrayRef<uint64_t> needed,
                             const DenseMap<uint64_t, sim::RefType> &types) {
@@ -1457,133 +1438,10 @@ class TalosSimPrivateArgumentCopiesPass final
                 [&](uint64_t id) { return rootLocals.lookup(id); });
         }
       }
-
-      rootPrivatized[root.getOperation()] = {std::move(privDescriptors),
-                                             std::move(privTypes)};
     }
 
     if (invalid)
       return failure();
-
-    // IEEE 1800-2023 21.2.3: an observer that reads a static subroutine
-    // variable through a private copy still depends on the original storage,
-    // so external updates to the real variable wake the monitor.
-    for (sim::SimFuncOp root : roots) {
-      root.walk([&](sim::SimObserverBindOp binding) {
-        sim::SimFuncOp evaluator =
-            table.lookup<sim::SimFuncOp>(binding.getEvaluator());
-        auto found = rootPrivatized.find(evaluator.getOperation());
-        if (found == rootPrivatized.end())
-          return;
-        DenseSet<uint64_t> existingDeps;
-        bool hasManagedDep = false;
-        for (Value dependency : binding.getDependencies()) {
-          if (isa<sim::ManagedWatchType>(dependency.getType())) {
-            hasManagedDep = true;
-            continue;
-          }
-          if (isa<sim::RefType>(dependency.getType()))
-            if (auto id = sim::getNamedDescriptor(dependency))
-              existingDeps.insert(*id);
-        }
-        OpBuilder bindBuilder(binding);
-        SmallVector<Value> extraDeps;
-        bool needsManagedSlot = false;
-        for (uint64_t id : found->second.descriptors) {
-          sim::RefType refType = found->second.types.lookup(id);
-          if (sim::containsSequentialContainer(refType.getElementType()))
-            needsManagedSlot = true;
-          if (!existingDeps.insert(id).second)
-            continue;
-          Value original = sim::SimContextStorageOp::create(
-              bindBuilder, binding.getLoc(), refType, root.getArgument(0), id);
-          extraDeps.push_back(original);
-        }
-        if (needsManagedSlot && !hasManagedDep)
-          extraDeps.push_back(sim::SimManagedWatchNullOp::create(
-              bindBuilder, binding.getLoc()));
-        if (!extraDeps.empty())
-          binding.getValuesMutable().append(extraDeps);
-      });
-
-      // Fallback persistent `$monitor` waits that watch storage handles
-      // directly instead of an observer evaluator must also watch the original
-      // storage of any privatized descriptor.
-      if (!sim::has<sim::metadata::PersistentMonitor>(root))
-        continue;
-      auto foundRoot = rootPrivatized.find(root.getOperation());
-      if (foundRoot == rootPrivatized.end())
-        continue;
-      SmallVector<Operation *> fallbackSuspends;
-      root.walk([&](Operation *op) {
-        if (isa<sim::SimSuspendForeverOp, sim::SimSuspendChangeOp,
-                sim::SimSuspendAnyOp>(op) &&
-            !waitsForMonitorFlag(op))
-          fallbackSuspends.push_back(op);
-      });
-      for (Operation *suspend : fallbackSuspends) {
-        DenseSet<uint64_t> watchedIds;
-        SmallVector<Value> watched;
-        SmallVector<int32_t> edges;
-        ValueRange contOperands;
-        schedule::ContinuationSiteAttr site;
-        sim::EventRegionAttr resumeRegion;
-        Block *dest = nullptr;
-        if (auto change = dyn_cast<sim::SimSuspendChangeOp>(suspend)) {
-          watched.push_back(change.getWatched());
-          edges.push_back(static_cast<int32_t>(sim::EdgeKind::Change));
-          if (auto id = sim::getNamedDescriptor(change.getWatched()))
-            watchedIds.insert(*id);
-          contOperands = change.getContinuationOperands();
-          site = change.getSiteAttr();
-          resumeRegion = change.getResumeRegionAttr();
-          dest = change.getContinuation();
-        } else if (auto any = dyn_cast<sim::SimSuspendAnyOp>(suspend)) {
-          llvm::append_range(watched, any.getWatched());
-          llvm::append_range(edges, any.getEdges());
-          for (Value handle : any.getWatched())
-            if (auto id = sim::getNamedDescriptor(handle))
-              watchedIds.insert(*id);
-          contOperands = any.getContinuationOperands();
-          site = any.getSiteAttr();
-          resumeRegion = any.getResumeRegionAttr();
-          dest = any.getContinuation();
-        } else if (auto forever = dyn_cast<sim::SimSuspendForeverOp>(suspend)) {
-          contOperands = forever.getContinuationOperands();
-          site = forever.getSiteAttr();
-          resumeRegion = forever.getResumeRegionAttr();
-          dest = forever.getContinuation();
-        }
-        OpBuilder suspendBuilder(suspend);
-        bool added = false;
-        for (uint64_t id : foundRoot->second.descriptors) {
-          if (!watchedIds.insert(id).second)
-            continue;
-          sim::RefType refType = foundRoot->second.types.lookup(id);
-          Value original = sim::SimContextStorageOp::create(
-              suspendBuilder, suspend->getLoc(), refType, root.getArgument(0),
-              id);
-          watched.push_back(original);
-          edges.push_back(static_cast<int32_t>(sim::EdgeKind::Change));
-          added = true;
-        }
-        if (!added)
-          continue;
-        if (watched.size() == 1) {
-          sim::SimSuspendChangeOp::create(suspendBuilder, suspend->getLoc(),
-                                          watched.front(), contOperands, site,
-                                          resumeRegion, dest);
-        } else {
-          SmallVector<Value> values(watched);
-          llvm::append_range(values, contOperands);
-          sim::SimSuspendAnyOp::create(
-              suspendBuilder, suspend->getLoc(), values,
-              suspendBuilder.getDenseI32ArrayAttr(edges), site, resumeRegion,
-              dest);
-        }
-        suspend->erase();
-      }
-    }
 
     // Clean up newly cloned private callees.
     OpPassManager cleanup(sim::SimFuncOp::getOperationName());

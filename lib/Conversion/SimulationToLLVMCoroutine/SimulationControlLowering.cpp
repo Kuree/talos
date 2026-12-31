@@ -946,6 +946,43 @@ public:
   }
 };
 
+class MonitorReadConversion final
+    : public OpConversionPattern<sim::SimMonitorReadOp> {
+public:
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(sim::SimMonitorReadOp operation, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    Location location = operation.getLoc();
+    ValueRange source = adaptor.getSource();
+    std::optional<uint64_t> width = 0;
+    if (Value reported = operation.getSource()) {
+      auto reference = dyn_cast<sim::RefType>(reported.getType());
+      width = nativeStateWidth(
+          reference ? reference.getElementType()
+                    : cast<sim::NetType>(reported.getType()).getElementType());
+      if (!width || source.size() != 1)
+        return rewriter.notifyMatchFailure(operation, "source is no signal");
+    }
+    Type i64 = rewriter.getI64Type();
+    SmallVector<Value> arguments{
+        loadCurrentRuntimeContext(rewriter, location),
+        llvmConstant(rewriter, location, rewriter.getI32Type(),
+                     static_cast<uint32_t>(operation.getKind())),
+        source.empty() ? llvmConstant(rewriter, location, i64, UINT64_MAX)
+                       : source.front(),
+        llvmConstant(rewriter, location, i64, *width)};
+    LLVM::CallOp::create(
+        rewriter, location, TypeRange{},
+        getNativeRuntimeCallee(rewriter.getContext(),
+                               NativeRuntimeEntry::MonitorRead),
+        arguments);
+    rewriter.eraseOp(operation);
+    return success();
+  }
+};
+
 /// Asks the runtime for a flag of the executing monitor.
 template <typename OpTy, NativeRuntimeEntry entry>
 class MonitorFlagConversion final : public OpConversionPattern<OpTy> {
@@ -995,9 +1032,9 @@ void populateControlToLLVMConversionPatterns(RewritePatternSet &patterns,
                ProcessEqualConversion, ProcessStatusConversion,
                ProcessEventPendingConversion, ProcessRandomStateConversion,
                ProcessSetRandomStateConversion, MonitorRegisterConversion,
-               MonitorControlConversion,
-               MonitorFlagConversion<sim::SimMonitorSampledOp,
-                                     NativeRuntimeEntry::MonitorSampled>,
+               MonitorControlConversion, MonitorReadConversion,
+               MonitorFlagConversion<sim::SimMonitorChangedOp,
+                                     NativeRuntimeEntry::MonitorChanged>,
                MonitorFlagConversion<sim::SimMonitorCurrentOp,
                                      NativeRuntimeEntry::MonitorCurrent>,
                MonitorFlagConversion<sim::SimMonitorEnabledOp,

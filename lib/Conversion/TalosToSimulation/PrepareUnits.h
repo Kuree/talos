@@ -75,8 +75,7 @@ mlir::FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
     mlir::ArrayRef<mlir::Operation *> sourceUnits,
     const llvm::StringMap<mlir::Operation *> &semanticSymbols,
     const PreparedScopeDeclarations &scopes, mlir::OpBuilder &builder,
-    const llvm::StringMap<DescriptorInfo> &descriptors,
-    llvm::function_ref<bool(mlir::Operation *)> valueDeterminesStrength);
+    const llvm::StringMap<DescriptorInfo> &descriptors);
 
 } // namespace talos::simlowering
 

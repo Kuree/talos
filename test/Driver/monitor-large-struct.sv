@@ -33,12 +33,13 @@ endmodule
 // CHECK-NEXT: {{^}}5 '{flags:'{0, 0, {{.*}}, 0, 1}, count:7, last:z}
 // CHECK-NOT: flags
 
-// The compared value has a load of its own after the display is formatted.
-// IR: simulation.string.output_format
-// IR: simulation.observer.bind
-// IR-NEXT: %[[VALUE:.*]] = simulation.ref.load
+// One load supplies the bits that are compared, without taking the structure
+// apart.
+// IR: simulation.monitor.current
+// IR: %[[VALUE:.*]] = simulation.ref.load
 // IR-NEXT: simulation.aggregate.bits %[[VALUE]]
 // IR-NOT: simulation.aggregate.extract
+// IR: simulation.monitor.changed
 
 // In native storage each flag fills a byte. The compared value still has one
 // bit for each flag.

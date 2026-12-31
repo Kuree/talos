@@ -26,8 +26,8 @@ public:
   bool isWatched(sim::SimFuncOp function) const {
     return monitors.contains(function);
   }
-  /// Whether `function` evaluates an argument of such monitors, and nothing
-  /// else evaluates it.
+  /// Whether `function` is the observer of such monitors and of nothing else.
+  /// The monitors evaluate their arguments themselves, so nothing calls it.
   bool isArgument(sim::SimFuncOp function) const {
     return arguments.contains(function);
   }

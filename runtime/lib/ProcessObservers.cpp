@@ -660,20 +660,14 @@ bool evaluateNativeComputedWaiters(talos_rt_context *context,
 
 bool talos::runtime::armComputedWaitReads(
     talos_rt_context *context, talos_rt_computed_wait_record_v1 &wait,
-    ComputedWaitExtraReads &extras, ScheduledProcess *indexed,
-    uint64_t logical) {
+    ComputedWaitExtraReads &extras, ScheduledProcess *indexed) {
   extras.clear();
-  // The display of a monitor that takes the values of an evaluation reads
-  // nothing itself.
-  const auto *sample = talos_rt_monitor_waiter_unlocked(context, logical);
-  if (sample && !sample->sampled)
-    sample = nullptr;
-  if (!context->armingManaged && !sample)
+  if (!context->armingManaged)
     return true;
   context->armingManaged = false;
   std::vector<uint64_t> armed;
   armed.swap(context->armingManagedReads);
-  if (armed.empty() && !sample)
+  if (armed.empty())
     return true;
   auto *observers = computedWaitSpan<talos_rt_computed_observer_v1>(
       &wait, wait.observers_offset, wait.observer_count);
@@ -684,7 +678,6 @@ bool talos::runtime::armComputedWaitReads(
     return false;
   }
   TALOS_RT_TRY {
-    auto first = armed.begin();
     for (uint32_t observerIndex = 0; observerIndex != wait.observer_count;
          ++observerIndex) {
       const talos_rt_computed_observer_v1 &binding = observers[observerIndex];
@@ -708,14 +701,7 @@ bool talos::runtime::armComputedWaitReads(
       }
       if (!managed)
         continue;
-      if (sample && observerIndex < sample->reads.size()) {
-        const auto &kept = sample->reads[observerIndex];
-        reads.insert(reads.end(), kept.begin(), kept.end());
-      }
-      auto last = std::find(first, armed.end(), TALOS_RT_OBSERVER_READS_BEGIN);
-      reads.insert(reads.end(), first, last);
-      if (last != armed.end())
-        first = std::next(last);
+      reads.insert(reads.end(), armed.begin(), armed.end());
       if (!rearmManagedObserverDependencies(context, wait, observerIndex, reads,
                                             extras, indexed))
         return false;
@@ -1008,10 +994,7 @@ extern "C" void talos_rt_v1_observer_managed_read(talos_rt_context *context,
   if (!reads) {
     // The process evaluates the expressions of a computed wait before it
     // makes it; that wait watches what their subroutines read.
-    // A monitor starts a group for each argument with managed reads.
-    // Other computed waits share the reads of their whole expression.
-    if (token == TALOS_RT_OBSERVER_READS_BEGIN &&
-        (!context->armingManaged || !talos_rt_v1_monitor_current(context))) {
+    if (token == TALOS_RT_OBSERVER_READS_BEGIN) {
       context->armingManagedReads.clear();
       context->armingManaged = true;
       return;
@@ -1439,15 +1422,4 @@ bool talos_rt_notify_observer_managed_unlocked(talos_rt_context *context,
              context, TALOS_RT_OBSERVER_DEPENDENCY_MANAGED, token, 1) &&
          talos_rt_evaluate_covergroup_managed_clock_events_unlocked(context,
                                                                     token);
-}
-
-bool talos_rt_evaluate_monitor_argument_unlocked(
-    talos_rt_context *context, const ScheduledProcess &process, uint32_t index,
-    std::vector<uint64_t> &value, std::vector<uint64_t> &unknown,
-    std::vector<uint64_t> *reads) {
-  const uint64_t token = process.token;
-  ScheduledProcess *waiter = findScheduledProcess(context, token);
-  return waiter && evaluateNativeObserver(context, token, computedWait(*waiter),
-                                          index, value, unknown,
-                                          /*outKilled=*/nullptr, reads);
 }

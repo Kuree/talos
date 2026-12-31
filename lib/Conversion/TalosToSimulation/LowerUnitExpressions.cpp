@@ -5506,20 +5506,9 @@ UnitLowering::captureSelectOperands(Operation *op,
   for (Operation *operand : getEffectfulSelectors(op)) {
     if (expressionCaptures.contains(operand))
       continue;
-    Value cell = keptValues.lookup(operand);
-    // A comparison of the strength alone selects as the last one did
-    // (evaluateMonitorArguments).
-    Block *selected =
-        cell ? branchIfSampled(getSemanticLocation(operand)) : nullptr;
     FailureOr<Value> value = lowerExpression(operand);
     if (failed(value))
       return failure();
-    if (cell) {
-      keepMonitorValue(operand, *value);
-      cf::BranchOp::create(builder, getSemanticLocation(operand), selected);
-      setCurrent(selected);
-      value = lowerMonitorValue(operand);
-    }
     expressionCaptures[operand] = *value;
     captured.push_back(operand);
   }

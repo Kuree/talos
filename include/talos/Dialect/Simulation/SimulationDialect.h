@@ -382,9 +382,7 @@ using DeferredEpochStorage =
 using ImmediateViolationReport =
     TalosSimulationDialect::ImmediateViolationReportAttrHelper;
 using ObserverReadsOnly = TalosSimulationDialect::ObserverReadsOnlyAttrHelper;
-using ObserverFollowsTime =
-    TalosSimulationDialect::ObserverFollowsTimeAttrHelper;
-using ObserverHasEffects = TalosSimulationDialect::ObserverHasEffectsAttrHelper;
+using ValueSetsStrength = TalosSimulationDialect::ValueSetsStrengthAttrHelper;
 using FlushesDeferredReports =
     TalosSimulationDialect::FlushesDeferredReportsAttrHelper;
 using DeferredEvaluator = TalosSimulationDialect::DeferredEvaluatorAttrHelper;
@@ -721,7 +719,6 @@ using ObserverCoercedType =
     TalosSimulationDialect::ObserverCoercedTypeAttrHelper;
 using ObserverDependencies =
     TalosSimulationDialect::ObserverDependenciesAttrHelper;
-using ObserverKeepsValue = TalosSimulationDialect::ObserverKeepsValueAttrHelper;
 using ObserverResult = TalosSimulationDialect::ObserverResultAttrHelper;
 using Placeholder = TalosSimulationDialect::PlaceholderAttrHelper;
 using PreparedInitializer =

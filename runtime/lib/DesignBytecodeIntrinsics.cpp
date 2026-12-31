@@ -121,6 +121,21 @@ bool packBytes(const Image &image, Frame &frame, uint32_t reg,
 
 /// The bytes of a value in its register: a shortreal holds four, and everything
 /// else whole 64-bit limbs per plane.
+// The canonical handle of the signal that the register at `address` selects, or
+// UINT64_MAX for an invalid selection. Array offsets encode an invalid lane at
+// the end of the array and clip its bytecode view to an empty interval, which a
+// canonical handle does not carry.
+static bool readCanonicalSelection(const uint8_t *address, uint64_t &stable) {
+  if (!encodeCanonicalHandle(address, stable))
+    return false;
+  int64_t start = 0, end = 0;
+  std::memcpy(&start, address + 16, sizeof(start));
+  std::memcpy(&end, address + 24, sizeof(end));
+  if (start != kInvalidHandleStart && end <= start)
+    stable = UINT64_MAX;
+  return true;
+}
+
 static uint64_t managedScratchPlaneSize(const Layout &layout) {
   return layout.kind == TALOS_RT_DBREG_REAL32
              ? sizeof(float)
@@ -5559,8 +5574,24 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
   }
   case TALOS_RT_INTRINSIC_V1_MONITOR_CONTROL:
     return talos_rt_v1_monitor_control(context, signature.flags);
-  case TALOS_RT_INTRINSIC_V1_MONITOR_SAMPLED:
-    return sentinel(0, talos_rt_v1_monitor_sampled(context));
+  case TALOS_RT_INTRINSIC_V1_MONITOR_CHANGED:
+    return sentinel(0, talos_rt_v1_monitor_changed(context));
+  case TALOS_RT_INTRINSIC_V1_MONITOR_READ: {
+    uint64_t source = UINT64_MAX, width = 0;
+    if (site.inputCount != 0) {
+      auto bits = scalar(1);
+      if (!bits)
+        return TALOS_RT_INVALID_BYTECODE;
+      width = *bits;
+      if (!readCanonicalSelection(
+              frame.data +
+                  layoutAt(image, frame.function, inputRegister(0)).offset,
+              source))
+        return TALOS_RT_INVALID_HANDLE;
+    }
+    talos_rt_v1_monitor_read(context, signature.flags, source, width);
+    return TALOS_RT_OK;
+  }
   case TALOS_RT_INTRINSIC_V1_MONITOR_CURRENT:
     return sentinel(0, talos_rt_v1_monitor_current(context));
   case TALOS_RT_INTRINSIC_V1_MONITOR_ENABLED:
@@ -6769,17 +6800,8 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     if (source.kind != TALOS_RT_DBREG_HANDLE)
       return TALOS_RT_INVALID_BYTECODE;
     uint64_t stable = UINT64_MAX;
-    if (!encodeCanonicalHandle(frame.data + source.offset, stable))
+    if (!readCanonicalSelection(frame.data + source.offset, stable))
       return TALOS_RT_INVALID_HANDLE;
-    // Array offsets encode an invalid lane at the end of the array and clip
-    // its bytecode view to an empty interval. Canonical handles do not carry
-    // that interval: preserve the invalid selection before crossing the ABI,
-    // rather than reading the following object or reporting a missing handle.
-    int64_t start = 0, end = 0;
-    std::memcpy(&start, frame.data + source.offset + 16, sizeof(start));
-    std::memcpy(&end, frame.data + source.offset + 24, sizeof(end));
-    if (start != kInvalidHandleStart && end <= start)
-      stable = UINT64_MAX;
     // IEEE 1800-2023 16.5.1 reads the Preponed value. Real bits, immutable
     // strings, class handles, and container snapshots each fit in one word.
     if (output.kind == TALOS_RT_DBREG_REAL32 ||

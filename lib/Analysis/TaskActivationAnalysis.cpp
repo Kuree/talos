@@ -183,20 +183,9 @@ bool isOwnStorage(Value reference) {
   return false;
 }
 
-/// Whether `store` has the observer of a monitor argument keep the value for
-/// the display, in a variable of the monitor (IEEE 1800-2023 21.2.3).
-bool keepsMonitorValue(sim::SimRefStoreOp store) {
-  auto variable = dyn_cast<BlockArgument>(store.getReference());
-  auto observer = store->getParentOfType<sim::SimFuncOp>();
-  return variable && observer &&
-         sim::has<sim::metadata::ObserverKeepsValue>(observer) &&
-         variable.getOwner() == &observer.getBody().front() &&
-         !sim::getCapturedDescriptor(observer, variable.getArgNumber());
-}
+} // namespace
 
-/// Whether `operation` itself may write what outlives the activation. Calls
-/// pass on what their callees do.
-bool mayWrite(Operation *operation) {
+bool mayWriteState(Operation *operation) {
   if (auto call = dyn_cast<sim::SimDPICallOp>(operation))
     return !call.getIsPure();
   if (isa<sim::SimCallOp, sim::SimTaskCallOp, sim::SimClassDirectCallOp,
@@ -204,7 +193,7 @@ bool mayWrite(Operation *operation) {
           operation))
     return false;
   if (auto store = dyn_cast<sim::SimRefStoreOp>(operation))
-    return !isOwnStorage(store.getReference()) && !keepsMonitorValue(store);
+    return !isOwnStorage(store.getReference());
   // An evaluation that ends the simulation with an error message, as the use of
   // a null virtual interface does, is not made again.
   if (isa<sim::SimFatalOp, sim::SimDisplayOp>(operation))
@@ -239,6 +228,8 @@ bool mayWrite(Operation *operation) {
                       });
 }
 
+namespace {
+
 /// Whether `value` reaches displays only. No result depends on it then.
 bool onlyDisplayed(Value value) {
   SmallVector<Value> work{value};
@@ -260,11 +251,6 @@ bool onlyDisplayed(Value value) {
 /// Whether a result of `operation` may differ from one time step to the next
 /// while no state that it names changes. Calls pass on what their callees do.
 bool mayFollowTime(Operation *operation) {
-  // The strength of a net can change alone (IEEE 1800-2023 21.2.1.4).
-  if (auto format = dyn_cast<sim::SimStringOutputFormatOp>(operation))
-    return llvm::any_of(format.getItems(), [](Value item) {
-      return isa<sim::NetType>(item.getType());
-    });
   if (operation->getNumResults() == 0 || isa<CallOpInterface>(operation))
     return false;
   // These name the activation or what it watches, or attempt an action.
@@ -277,8 +263,12 @@ bool mayFollowTime(Operation *operation) {
           sim::SimSpawnOp>(operation))
     return false;
   // The event is a dependency: a monitor looks again in the time step after a
-  // trigger, when the state has ended (15.5.3).
-  if (isa<sim::SimEventTriggeredOp>(operation))
+  // trigger, when the state has ended (15.5.3). It follows sampled values and
+  // strengths on its own (simulation.monitor.read).
+  if (isa<sim::SimEventTriggeredOp, sim::SimSampledReadOp,
+          sim::SimStringOutputFormatOp, sim::SimObserverBindOp,
+          sim::SimMonitorCurrentOp, sim::SimMonitorEnabledOp,
+          sim::SimMonitorChangedOp>(operation))
     return false;
   auto effects = dyn_cast<MemoryEffectOpInterface>(operation);
   if (!effects)
@@ -343,7 +333,7 @@ uint16_t localFacts(Operation *operation,
       (selected &&
        !ownActivation(selected.getHierarchical(), selected.getActivation())))
     facts |= Fact::ControlsProcesses;
-  if (mayWrite(operation))
+  if (mayWriteState(operation))
     facts |= Fact::Writes;
   if (mayFollowTime(operation))
     facts |= Fact::FollowsTime;
