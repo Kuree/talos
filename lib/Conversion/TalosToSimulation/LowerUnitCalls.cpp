@@ -386,13 +386,6 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
       sim::has<sim::metadata::RandomNestedStateField>(op))
     return lowerNestedObjectValue(op, /*lvalue=*/false);
   const bool reportingCall = reportsCalleeReads(op);
-  // The binding already watches the storage. Leave the contents of a
-  // container to the load in the reporting copy, so a branch that never
-  // runs adds no watch (4.9.2, 11.3.5).
-  const bool reportsOverrideReads =
-      reportingCall &&
-      (schedule::has<schedule::Field::OverrideEvaluator>(function) ||
-       op->getParentOfType<semantic::SVProceduralAssignStatementOp>());
   auto retainCallSite = [&](auto lowered) {
     if (auto site = sim::get<sim::metadata::VpiCallSite>(op))
       sim::set<sim::metadata::VpiCallSite>(lowered, site);
@@ -2411,7 +2404,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
         recordObjectPropertyReads(*receiver, location);
       if (auto containers =
               sim::get<sim::metadata::CalleeContainerReadCaptures>(op);
-          containers && !reportsOverrideReads)
+          containers)
         for (Attribute pathAttr : containers) {
           StringRef path = cast<StringAttr>(pathAttr).getValue();
           Value capture = values.lookup(path);
@@ -2421,8 +2414,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
               failed(recordCalleeRead(capture, /*containers=*/true, location)))
             return failure();
         }
-      if (!reportsOverrideReads &&
-          failed(recordCalleeVirtualInterfaceReads(op, location)))
+      if (failed(recordCalleeVirtualInterfaceReads(op, location)))
         return failure();
     }
     struct ClassCopyOut {
@@ -3211,8 +3203,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
   }
 
   bool includeCalleeReadSensitivity = calleeBodyReadsAreSensitive();
-  if (!virtualCallees && !reportsOverrideReads &&
-      failed(recordCalleeReads(op, location)))
+  if (!virtualCallees && failed(recordCalleeReads(op, location)))
     return failure();
   if (!virtualCallees)
     if (auto captures = sim::get<sim::metadata::CalleeCaptures>(op))
@@ -3257,8 +3248,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
   // What the function reaches through a virtual interface handle is read and
   // written as a variable it captures is.
   if (includeCalleeReadSensitivity) {
-    if (!reportsOverrideReads &&
-        function.getEntryKind() != sim::EntryKind::AlwaysComb &&
+    if (function.getEntryKind() != sim::EntryKind::AlwaysComb &&
         function.getEntryKind() != sim::EntryKind::AlwaysLatch &&
         failed(recordCalleeVirtualInterfaceReads(op, location)))
       return failure();

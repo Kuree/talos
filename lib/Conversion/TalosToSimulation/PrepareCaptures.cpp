@@ -1459,108 +1459,6 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
                                });
   };
 
-  // Procedural assign and force reevaluate their own right-hand sides
-  // (10.6). Keep their ranges separate from inferred procedure waits.
-  using ReadWindows = PreparedCaptures::ReadWindows;
-  llvm::DenseMap<Operation *, llvm::StringMap<ReadWindows>> readWindows;
-  llvm::DenseMap<Operation *, SmallVector<BitPiece>> selectedBits;
-  llvm::DenseSet<Operation *> overrides;
-  for (const auto &unit : analysisUnits.units)
-    if (unit.entryKind == sim::EntryKind::Observer &&
-        schedule::has<schedule::Field::OverrideEvaluator>(unit.source))
-      overrides.insert(unit.source);
-  auto recordsOverrideReads = [&](Operation *source) {
-    return !overrides.empty() && (overrides.contains(source) ||
-                                  isa<semantic::SVSubroutineSymbolOp>(source));
-  };
-  auto recordOverrideRead = [&](Operation *source, Operation *reader,
-                                StringRef path) {
-    if (!recordsOverrideReads(source) || isForked(reader, source))
-      return;
-    ReadWindows &windows = readWindows[source][path];
-    // An override observer starts at the expression itself. Include its
-    // outermost select in the longest static prefix (10.6, 11.5.3).
-    if (overrides.contains(source))
-      source = source->getParentOp();
-    for (Operation *op = reader; op && op != source; op = op->getParentOp()) {
-      if (isConstCast(op))
-        break;
-      auto call = dyn_cast<semantic::SVCallExpressionOp>(op);
-      if (call && call.getIsSystemCall() &&
-          isSampledValueFunction(call.getCalleeName()))
-        return;
-    }
-    // Follow the value up to the outermost select. Bounds and arguments
-    // of a call are independent reads (10.6, 11.5.3).
-    Operation *selection = nullptr;
-    for (Operation *op = reader, *parent = op->getParentOp();
-         parent && parent != source;
-         op = parent, parent = parent->getParentOp()) {
-      if (isa<semantic::SVConcatenationExpressionOp,
-              semantic::SVReplicationExpressionOp,
-              semantic::SVSimpleAssignmentPatternExpressionOp,
-              semantic::SVConversionExpressionOp>(parent)) {
-        // Nothing waits for an element that a constant select leaves out, also
-        // if its type has no bits to map (10.6, 11.5.3).
-        Operation *select = parent->getParentOp();
-        if (isa<semantic::SVSimpleAssignmentPatternExpressionOp>(parent) &&
-            isa_and_nonnull<semantic::SVMemberAccessExpressionOp,
-                            semantic::SVElementSelectExpressionOp,
-                            semantic::SVRangeSelectExpressionOp>(select) &&
-            getChildren(select).front() == parent)
-          if (auto selected = getSelectedElements(select, parent)) {
-            SmallVector<Operation *> elements = getChildren(parent);
-            unsigned ordinal = llvm::find(elements, op) - elements.begin();
-            if (ordinal < selected->first ||
-                ordinal >= selected->first + selected->second)
-              return;
-          }
-        continue;
-      }
-      if (!isa<semantic::SVMemberAccessExpressionOp,
-               semantic::SVElementSelectExpressionOp,
-               semantic::SVRangeSelectExpressionOp>(parent) ||
-          getChildren(parent).front() != op)
-        break;
-      selection = parent;
-    }
-    if (selection) {
-      auto [plan, inserted] = selectedBits.try_emplace(selection);
-      if (inserted)
-        plan->second =
-            mapExpressionBits(selection, getConstantIndex, /*storage=*/true);
-      bool mapped = false;
-      for (const BitPiece &piece : plan->second) {
-        if (piece.operand != reader)
-          continue;
-        mapped = true;
-        SensitivityRead read{piece.low, piece.width, piece.toBits};
-        if (piece.width && !llvm::is_contained(windows, read))
-          windows.push_back(read);
-      }
-      if (mapped)
-        return;
-    }
-    SensitivityRead window{0, UINT64_MAX};
-    if (isa<semantic::SVNamedValueExpressionOp,
-            semantic::SVHierarchicalValueExpressionOp,
-            semantic::SVMemberAccessExpressionOp>(reader))
-      for (Operation *value = reader, *select = reader->getParentOp();
-           select && select != source && !getChildren(select).empty() &&
-           getChildren(select).front() == value;
-           value = select, select = select->getParentOp()) {
-        // Mutations of variable-size arrays are reported by the observer.
-        // Only fixed storage has bit ranges here (10.6).
-        auto selected =
-            getStaticSelectWindow(select, getConstantIndex, &window.toBits);
-        if (!selected)
-          break;
-        window.offset += selected->first;
-        window.width = selected->second;
-      }
-    if (!llvm::is_contained(windows, window))
-      windows.push_back(window);
-  };
   // The name of the variable, or of the part of one, that randomize() reads
   // without an expression for it. Of several names for it any will do, as they
   // share the storage. Without a width it is all of the storage.
@@ -1605,7 +1503,6 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
             clock && unit.source->isAncestor(clock))
           return;
       recordPathRead(reader, path);
-      recordOverrideRead(unit.source, reader, path);
     };
     llvm::StringSet<> seenPaths;
     llvm::StringSet<> seenLocals;
@@ -2572,11 +2469,6 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
   // For each randomize() call of a unit, the own hooks of each class that the
   // object may have. What each class's hooks write, the call writes.
   RandomizeHooks randomizeHooks;
-  // A virtual interface formal names the instance selected by its actual
-  // argument (25.9). Keep the caller so separate expressions calling the
-  // same function do not inherit each other's bindings.
-  llvm::DenseMap<Operation *, SmallVector<std::pair<StringRef, Operation *>>>
-      interfaceActuals;
   // A call of super.f() runs that method whatever class the object has (8.15).
   // These are the callees that the caller doesn't also call otherwise.
   llvm::DenseSet<std::pair<Operation *, Operation *>> superCalls;
@@ -2665,18 +2557,6 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       };
       Operation *target =
           analysisUnits.resolveDirectCallee(call, semanticSymbols);
-      if (target && !overrides.empty() && !isForked(call, caller) &&
-          call.getArgumentCount()) {
-        auto formals = getFormals(target);
-        auto actuals = getChildren(call);
-        auto arguments = ArrayRef(actuals).take_back(
-            std::min(formals.size(), actuals.size()));
-        for (auto [formal, actual] : llvm::zip(formals, arguments))
-          if (auto type = formal.getSemanticType();
-              type && isa<semantic::VirtualInterfaceType>(*type))
-            interfaceActuals[caller].emplace_back(getHierarchyName(formal),
-                                                  actual);
-      }
       if (target && addTarget(target))
         callEdges[caller].push_back(target);
       if (target && !isSuper) {
@@ -2835,8 +2715,6 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
   // A member reached through a virtual interface handle is the member of
   // whichever instance the handle selects (IEEE 1800-2023 25.9). A caller of
   // the unit watches it in each instance.
-  llvm::DenseMap<Operation *, SmallVector<std::pair<Operation *, std::string>>>
-      virtualReceivers;
   for (const PreparedUnit &unit : analysisUnits.units)
     walkExecutedCode(unit, [&](semantic::SVMemberAccessExpressionOp access) {
       // A read of a clocking input depends on its sampled value (14.13).
@@ -2846,12 +2724,6 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
           (isForked(access, unit.source) ? uses->second.forkedMembers
                                          : uses->second.ownMembers)
               .insert(key);
-        if (!isWriteOnly(access) && recordsOverrideReads(unit.source) &&
-            !isForked(access, unit.source)) {
-          virtualReceivers[unit.source].emplace_back(
-              getChildren(access).front(), key.str());
-          recordOverrideRead(unit.source, access, key);
-        }
       };
       if (auto sample = getVirtualInterfaceClockingSampleKey(access)) {
         if (!isWriteOnly(access))
@@ -3830,8 +3702,7 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
   // what only these read.
   llvm::SetVector<Operation *> observing;
   for (const PreparedUnit &unit : analysisUnits.units)
-    if (unit.entryKind == sim::EntryKind::Observer &&
-        (!forkingUnits.empty() || overrides.contains(unit.source)))
+    if (!forkingUnits.empty() && unit.entryKind == sim::EntryKind::Observer)
       observing.insert(unit.source);
   const size_t observerCount = observing.size();
   for (size_t index = 0; index != observerCount; ++index) {
@@ -3861,63 +3732,6 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       auto uses = forkedUses.find(caller);
       return uses != forkedUses.end() && uses->second.onlyForks(target);
     });
-    if (overrides.contains(unit)) {
-      // Follow only calls made by this evaluation. The other assignments
-      // and fork children have independent sensitivity (4.9.2, 10.6).
-      Builder builder(unit->getContext());
-      llvm::SetVector<Attribute> members;
-      for (Operation *reader : evaluated) {
-        if (auto found = readWindows.find(reader); found != readWindows.end())
-          for (const auto &read : found->second)
-            llvm::append_range(result.readWindows[unit][read.getKey()],
-                               read.second);
-        if (auto found = virtualReceivers.find(reader);
-            found != virtualReceivers.end())
-          for (auto &[receiver, key] : found->second) {
-            llvm::SetVector<Operation *> receivers;
-            receivers.insert(receiver);
-            for (unsigned i = 0; i < receivers.size(); ++i) {
-              Operation *base = receivers[i];
-              uint64_t low = 0, width = 0;
-              while (auto window = getStaticSelectWindow(base)) {
-                low += window->first;
-                if (!width)
-                  width = window->second;
-                base = getChildren(base).front();
-              }
-              SmallVector<Attribute> indices;
-              if (isa<semantic::SVElementSelectExpressionOp>(base)) {
-                auto parts = getChildren(base);
-                auto index = getBindingReference(parts[1]);
-                if (!index)
-                  continue;
-                auto type = parts[1]->getAttrOfType<TypeAttr>("semantic_type");
-                indices.push_back(builder.getStringAttr(index->path));
-                indices.push_back(builder.getBoolAttr(
-                    type && isSignedSemanticType(type.getValue())));
-                base = parts.front();
-              }
-              auto name = getBindingReference(base);
-              if (!name)
-                continue;
-              for (auto *caller : evaluated)
-                if (auto actuals = interfaceActuals.find(caller);
-                    actuals != interfaceActuals.end())
-                  for (auto [formal, actual] : actuals->second)
-                    if (name->path == formal)
-                      receivers.insert(actual);
-              members.insert(builder.getArrayAttr(
-                  {builder.getStringAttr(name->path),
-                   builder.getStringAttr(key), builder.getI64IntegerAttr(low),
-                   builder.getI64IntegerAttr(width),
-                   builder.getArrayAttr(indices)}));
-            }
-          }
-      }
-      if (!members.empty())
-        sim::set<sim::metadata::CalleeVirtualInterfaceReads>(
-            unit->getParentOp(), builder.getArrayAttr(members.getArrayRef()));
-    }
     if (!forks)
       continue;
     follow(started, [](Operation *, Operation *) { return false; });

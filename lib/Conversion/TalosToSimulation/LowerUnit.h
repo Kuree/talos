@@ -1657,7 +1657,15 @@ private:
     ::mlir::ArrayAttr except;
   };
   ::mlir::LogicalResult emitInferredWait(::mlir::Operation *control,
-                                         ::mlir::Block *continuation);
+                                         ::mlir::Block *continuation,
+                                         ::mlir::Value releaseEpoch = {},
+                                         bool callsSubroutine = false);
+  ::mlir::FailureOr<::mlir::Value>
+  loadWatchedProperty(::mlir::Value reference, ::mlir::Location location);
+  ::mlir::LogicalResult
+  bindMemberReads(::mlir::ArrayAttr paths,
+                  ::llvm::SmallVectorImpl<::mlir::Value> &waited,
+                  ::mlir::Location location);
   ::mlir::FailureOr<std::pair<::mlir::Value, ::mlir::Value>>
   observeArgument(::mlir::Value reference, ::mlir::Location location,
                   const ObservedElement *element = nullptr,

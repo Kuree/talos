@@ -188,10 +188,18 @@ UnitLoweringInputs::UnitLoweringInputs(Operation *module)
   ScopedSemanticTypeIndex semanticTypeScope(semanticTypes);
   symbols.getSymbolTable(module);
   module->walk<WalkOrder::PreOrder>([&](Operation *operation) {
-    if (auto names = sim::get<sim::metadata::InferredWait>(operation))
+    if (auto names = sim::get<sim::metadata::InferredWait>(operation)) {
       for (auto name : names.getAsRange<sim::WaitNameAttr>())
         if (name.getUse() == "history" && !histories.count(name.getSite()))
           histories[name.getSite()] = std::make_unique<HistorySite>();
+      if (isa<ir::SVAssignmentExpressionOp>(operation))
+        if (auto paths = sim::get<sim::metadata::CalleeReadCaptures>(operation))
+          for (auto path : paths.getAsRange<ArrayAttr>())
+            for (Attribute step : path)
+              if (auto index = dyn_cast<ArrayAttr>(step))
+                receiverIndices.try_emplace(cast<IntegerAttr>(index[0]),
+                                            nullptr);
+    }
     // Only variables named at @* need owner notifications. A task ref
     // can denote any such variable, including one in another frame.
     if (isa<ir::SVImplicitEventControlOp>(operation)) {
@@ -307,6 +315,17 @@ UnitLoweringInputs::UnitLoweringInputs(Operation *module)
     }
     return WalkResult::advance();
   });
+  if (!receiverIndices.empty())
+    module->walk([&](ir::SVElementSelectExpressionOp select) {
+      if (auto *index = getSelectIndex(select)) {
+        auto id = index->getAttrOfType<IntegerAttr>("node_id");
+        auto found = receiverIndices.find(id);
+        if (found != receiverIndices.end() && !found->second) {
+          found->second = index->clone();
+          indexExpressions.push_back(found->second);
+        }
+      }
+    });
 }
 
 const UnitLoweringInputs::AggregateMembers *

@@ -359,6 +359,7 @@ bool DumpVarsCoverage::covers(Operation *symbol) const {
 }
 
 void DesignPreparation::run() {
+  ScopedMergedFormals mergedFormals;
   indexSemanticDesign();
   if (hasFailed())
     return;

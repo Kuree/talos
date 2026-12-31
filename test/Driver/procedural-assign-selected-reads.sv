@@ -3,8 +3,8 @@
 // RUN: talos -O3 --execution-tier=bytecode %s -o %t.bytecode
 // RUN: %t.bytecode | FileCheck %s
 
-// A function need only be called again for the sources it evaluated
-// (4.9.2, 11.4.11). The other arm becomes active when sel changes.
+// Both arms contribute names, even though only the selected arm runs
+// (4.9.2, 10.6). A queue element or event state can change in place.
 module top;
   int q[$] = '{2};
   int a[int];
@@ -36,9 +36,9 @@ module top;
     a[1] = 8;
     #1;
     #0 $display("active %0d %0d %0d %0d", d, reads, e, tests);
-    // CHECK: inactive 2 1 0 1
-    // CHECK-NEXT: select 7 2 1 2
-    // CHECK-NEXT: old 7 2 1 2
-    // CHECK-NEXT: active 8 3 0 3
+    // CHECK: inactive 2 2 0 2
+    // CHECK-NEXT: select 7 3 1 3
+    // CHECK-NEXT: old 7 4 1 4
+    // CHECK-NEXT: active 8 5 0 5
   end
 endmodule

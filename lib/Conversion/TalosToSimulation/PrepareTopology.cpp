@@ -1516,6 +1516,14 @@ bool isStaticFormal(Operation *op) {
                            semantic::SVVariableLifetime::Static;
 }
 
+static thread_local ScopedMergedFormals *mergedFormals = nullptr;
+
+ScopedMergedFormals::ScopedMergedFormals() : previous(mergedFormals) {
+  mergedFormals = this;
+}
+
+ScopedMergedFormals::~ScopedMergedFormals() { mergedFormals = previous; }
+
 semantic::SVFormalArgumentSymbolOp
 getMergedFormalVariable(Operation *operation) {
   auto variable = dyn_cast_or_null<semantic::SVVariableSymbolOp>(operation);
@@ -1525,16 +1533,14 @@ getMergedFormalVariable(Operation *operation) {
       operation->getParentOp());
   if (!subroutine)
     return {};
-  StringAttr name = variable.getSymNameAttr();
-  for (Operation *sibling : getChildren(subroutine)) {
-    auto formal = dyn_cast<semantic::SVFormalArgumentSymbolOp>(sibling);
-    if (!formal)
-      continue;
-    if (SymbolRefAttr merged = formal.getMergedVariableSymbolAttr();
-        merged && merged.getLeafReference() == name)
-      return formal;
-  }
-  return {};
+  assert(mergedFormals && "expected a preparation scope");
+  auto [entry, first] = mergedFormals->bySubroutine.try_emplace(subroutine);
+  if (first)
+    for (Operation *sibling : getChildren(subroutine))
+      if (auto formal = dyn_cast<semantic::SVFormalArgumentSymbolOp>(sibling))
+        if (auto merged = formal.getMergedVariableSymbolAttr())
+          entry->second.try_emplace(merged.getLeafReference(), formal);
+  return entry->second.lookup(variable.getSymNameAttr());
 }
 
 bool isNestedInCodeUnit(Operation *op) {

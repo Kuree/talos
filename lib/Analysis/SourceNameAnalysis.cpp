@@ -27,11 +27,28 @@ void NameSummary::add(SourceName name) {
 }
 
 namespace {
-SourceName substitute(const NameSummary::Binding &binding,
+SourceName substitute(NameSummary &caller, const NameSummary::Binding &binding,
                       const SourceName &name) {
   SourceName result = binding.actual;
-  if (binding.fixed)
+  // A select of a property is relative to the property, not its holder.
+  // A watch on that property already covers all its bits.
+  if (binding.fixed && !result.members)
     result.part = selectVariableRead(result.part, name.part);
+  if (name.members) {
+    result.through = name.through;
+    if (result.members) {
+      if (llvm::is_contained(result.through, result.source)) {
+        caller.reports = true;
+        result.part.nothing = true;
+        return result;
+      }
+      result.through.push_back(result.source);
+      SmallVector<Attribute> steps(result.members.getValue());
+      llvm::append_range(steps, name.members);
+      result.members = ArrayAttr::get(name.path.getContext(), steps);
+    } else
+      result.members = name.members;
+  }
   result.use = name.use;
   result.sample = name.sample;
   return result;
@@ -67,6 +84,7 @@ static std::optional<SourceName> commonWrite(const SourceName &x,
 // parts of the copy are used. An event copy still denotes the same event.
 bool transfer(NameSummary &caller) {
   size_t before = caller.names.size();
+  bool reported = caller.reports;
   for (auto &dispatch : caller.calls) {
     SmallVector<SourceName, 0> common;
     SmallVector<SourceName, 0> writes;
@@ -78,6 +96,7 @@ bool transfer(NameSummary &caller) {
         ++alternative;
       }
       auto &target = *call.callee;
+      caller.reports |= target.reports;
       for (size_t i = 0, end = target.names.size(); i != end; ++i) {
         SourceName name = target.names[i];
         if (call.method && !name.writes())
@@ -88,14 +107,52 @@ bool transfer(NameSummary &caller) {
         if (arg != call.bindings.end()) {
           if (!arg->byRef && name.use != NameUse::Trigger)
             continue;
-          name = substitute(*arg, name);
-        } else if (target.locals.contains(name.symbol) ||
-                   (!call.receiver.empty() &&
-                    name.path.getValue().starts_with(call.receiver) &&
-                    name.path.getValue()
-                        .drop_front(call.receiver.size())
-                        .starts_with(".")))
+          name = substitute(caller, *arg, name);
+        } else if (target.locals.contains(name.symbol))
           continue;
+        else if (!call.receiver.empty() &&
+                 name.path.getValue().starts_with(call.receiver) &&
+                 name.path.getValue()
+                     .drop_front(call.receiver.size())
+                     .starts_with(".")) {
+          if (!call.interfaceHandle)
+            continue;
+          auto receiver = *call.interfaceHandle;
+          SmallVector<Attribute> steps;
+          if (receiver.members)
+            llvm::append_range(steps, receiver.members);
+          auto member =
+              name.path.getValue().drop_front(call.receiver.size() + 1);
+          steps.push_back(StringAttr::get(
+              name.path.getContext(), call.interfaceKey.getValue() + member));
+          if (name.members)
+            llvm::append_range(steps, name.members);
+          receiver.members = ArrayAttr::get(name.path.getContext(), steps);
+          receiver.use = name.use;
+          name = std::move(receiver);
+        }
+        // An index can name a value formal even when the array is
+        // external. Carry each original name and its current binding
+        // through the call, just as for an event passed by value.
+        if (name.members && !call.bindings.empty()) {
+          SmallVector<Attribute> steps(name.members.getValue());
+          for (Attribute &step : steps)
+            if (auto index = dyn_cast<ArrayAttr>(step);
+                index && index.size() > 1) {
+              SmallVector<Attribute> names(index.getValue());
+              for (unsigned j = 2; j < names.size(); j += 2)
+                for (auto &binding : call.bindings)
+                  if (binding.formal && binding.actual.part.isWhole() &&
+                      !binding.actual.members &&
+                      binding.formal->getAttr("hierarchical_name") ==
+                          names[j]) {
+                    names[j] = binding.actual.path;
+                    break;
+                  }
+              step = ArrayAttr::get(step.getContext(), names);
+            }
+          name.members = ArrayAttr::get(name.path.getContext(), steps);
+        }
         if (!name.writes()) {
           // The same helper can also have a live call in this procedure.
           // Attach the site after binding its ref arguments (16.9.3).
@@ -115,15 +172,14 @@ bool transfer(NameSummary &caller) {
     for (auto &name : writes)
       caller.add(std::move(name));
   }
-  // Follow copies before dropping the local names. Each distinct trigger
-  // enters this work list once, including for assignments between locals.
+  // Follow event and object copies before dropping the local names.
   if (!caller.copies.empty())
     for (size_t i = 0; i < caller.names.size(); ++i)
-      if (caller.names[i].use == NameUse::Trigger)
+      if (caller.names[i].use == NameUse::Trigger || caller.names[i].members)
         for (auto &binding : caller.copies)
           if (binding.formal == caller.names[i].symbol)
-            caller.add(substitute(binding, caller.names[i]));
-  return caller.names.size() != before;
+            caller.add(substitute(caller, binding, caller.names[i]));
+  return caller.names.size() != before || reported != caller.reports;
 }
 
 struct Names : AnalysisState {

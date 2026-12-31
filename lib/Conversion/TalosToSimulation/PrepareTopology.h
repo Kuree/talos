@@ -15,6 +15,7 @@
 #include "mlir/IR/Operation.h"
 #include "mlir/Support/LLVM.h"
 
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
@@ -118,6 +119,25 @@ bool isStatefulSystemCall(llvm::StringRef name);
 
 /// Whether a formal belongs to a subroutine with static default lifetime.
 bool isStaticFormal(mlir::Operation *operation);
+
+/// The inventory and design passes each own their index for the lifetime
+/// of their semantic declarations. Empty entries also cache a negative
+/// answer for every local in an ANSI subroutine.
+class ScopedMergedFormals {
+public:
+  ScopedMergedFormals();
+  ~ScopedMergedFormals();
+  ScopedMergedFormals(const ScopedMergedFormals &) = delete;
+  ScopedMergedFormals &operator=(const ScopedMergedFormals &) = delete;
+
+private:
+  friend ir::SVFormalArgumentSymbolOp
+  getMergedFormalVariable(mlir::Operation *);
+  using Formals =
+      llvm::DenseMap<mlir::StringAttr, ir::SVFormalArgumentSymbolOp>;
+  llvm::DenseMap<mlir::Operation *, Formals> bySubroutine;
+  ScopedMergedFormals *previous;
+};
 
 /// A non-ANSI subroutine port and the separate data declaration that gives it
 /// a type declare one object (IEEE 1800-2023 13.3). Return the formal argument

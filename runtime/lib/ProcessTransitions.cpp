@@ -1674,20 +1674,21 @@ publishSignalOccurrenceUnlocked(talos_rt_context *context, uint64_t stableID,
       subscription->lastExaminedSequence = sequence;
       if (context->signalDiagnosticsEnabled)
         ++context->signalDiagnostics.subscribersExamined;
-      // Another subscription on the same wait latch has already triggered it;
-      // skip overlap and edge matching for direct waits and direct change
-      // dependencies whose remaining path would discard the wake anyway.
-      if (subscription->latch && subscription->latch->triggered &&
-          (subscription->target == SignalSubscription::NativeDirectWait ||
-           subscription->target == SignalSubscription::DesignDirectWait ||
-           (talos_rt_is_change_wait(subscription->edge) &&
-            subscription->latch->monitorChange == MonitorChange::Unused)))
-        continue;
       // Most scalar waits name the very handle being published. Both
       // ranges have positive width, so the shared start proves overlap.
       bool overlaps = subscription->stableID == stableID;
-      if (!overlaps && fullyStaticAOT &&
-          subscription->target == SignalSubscription::NativeDirectWait) {
+      if (overlaps) {
+        // Repeated writes to the same variable can skip edge matching
+        // once this wait has woken. Other ranges first need an overlap
+        // and a matching transition (9.4.2).
+        if (subscription->latch && subscription->latch->triggered &&
+            (subscription->target == SignalSubscription::NativeDirectWait ||
+             subscription->target == SignalSubscription::DesignDirectWait ||
+             (talos_rt_is_change_wait(subscription->edge) &&
+              subscription->latch->monitorChange == MonitorChange::Unused)))
+          continue;
+      } else if (fullyStaticAOT &&
+                 subscription->target == SignalSubscription::NativeDirectWait) {
         int64_t publishedOffset = static_cast<int32_t>(stableID);
         int64_t subscribedOffset = static_cast<int32_t>(subscription->stableID);
         overlaps =
@@ -1695,7 +1696,7 @@ publishSignalOccurrenceUnlocked(talos_rt_context *context, uint64_t stableID,
                 subscribedOffset &&
             static_cast<__int128>(subscribedOffset) + subscription->bitWidth >
                 publishedOffset;
-      } else if (!overlaps) {
+      } else {
         overlaps = rangesOverlap(subscription->stableID, subscription->bitWidth,
                                  stableID, bitWidth);
       }
@@ -1713,8 +1714,9 @@ publishSignalOccurrenceUnlocked(talos_rt_context *context, uint64_t stableID,
         continue;
       // IEEE 1800-2023 9.4.2.3: the condition of an `iff` is evaluated when
       // the event happens. The publisher has stored the change already.
-      if (subscription->conditional() &&
-          !talos_rt_iff_condition_true_unlocked(context, *subscription->latch))
+      if (subscription->conditional() && (subscription->latch->triggered ||
+                                          !talos_rt_iff_condition_true_unlocked(
+                                              context, *subscription->latch)))
         continue;
       if (subscription->target == SignalSubscription::NativeDirectWait &&
           !subscription->outsideStaticFanout && subscription->latch &&

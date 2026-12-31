@@ -3,7 +3,9 @@
 #include "PrepareCaptures.h"
 #include "UnitLoweringInputs.h"
 #include "talos/Analysis/RangeSet.h"
+#include "talos/Analysis/SourcePurityAnalysis.h"
 #include "talos/Dialect/ForeachLoopMetadata.h"
+#include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/Support/SaveAndRestore.h"
@@ -84,6 +86,9 @@ struct WaitNames {
   ArrayRef<std::pair<Operation *, Operation *>> overrides;
   const RandomizeHooks &hooks;
   llvm::MapVector<Operation *, std::unique_ptr<Plan>> plans;
+  // A function shared by an implicit control and an assign has different
+  // summaries. Only the latter follows receivers and keeps written inputs.
+  bool procedural = false;
   Plan *plan = nullptr;
   bool silent = false, nba = false;
   Operation *sample = nullptr;
@@ -106,10 +111,12 @@ struct WaitNames {
     if (!silent)
       plan->omissions.push_back(op);
   }
+  LogicalResult solve(sim::SimDesignOp design);
   void visit(Operation *op, Role role = Role::Read);
   void call(SVCallExpressionOp op);
   void select(Operation *op, Role role);
   std::optional<SourceName> name(Operation *op, bool &fixed);
+  std::optional<SourceName> withIndex(Operation *op, SourceName result);
   void record(SourceName value, Role role);
   void copy(Operation *target, Operation *value);
   ArrayAttr finish(Plan &control, PreparedCaptures &captures);
@@ -129,6 +136,48 @@ static bool handle(Operation *op) {
   return object(op) || isa_and_nonnull<VirtualInterfaceType>(typeOf(op));
 }
 
+std::optional<SourceName> WaitNames::withIndex(Operation *op,
+                                               SourceName result) {
+  if (isa<SVElementSelectExpressionOp>(op)) {
+    // Only reload expressions made from the captured variables. An
+    // automatic local is gone and a call must not execute a second time.
+    Operation *index = getSelectIndex(op);
+    analysis::SourcePurityAnalysis purity(
+        [&](SymbolRefAttr ref) {
+          return symbols.lookup(ref.getLeafReference());
+        },
+        readsRetainedStorage);
+    SmallVector<Attribute> steps, indexNames;
+    if (result.members)
+      llvm::append_range(steps, result.members);
+    auto captured = [&](Operation *read, Operation *, bool) {
+      auto reference = getBindingReference(read);
+      if (!reference)
+        return false;
+      if (!descriptors.contains(reference->path)) {
+        auto path = StringAttr::get(op->getContext(), reference->path);
+        llvm::append_values(indexNames, path, path);
+      }
+      return true;
+    };
+    if (index &&
+        !index->walk([](SVCallExpressionOp) { return WalkResult::interrupt(); })
+             .wasInterrupted() &&
+        purity.isPureExpression(index, captured)) {
+      indexNames.insert(indexNames.begin(),
+                        index->getAttrOfType<IntegerAttr>("node_id"));
+      steps.push_back(ArrayAttr::get(op->getContext(), indexNames));
+    } else if (isa<VirtualInterfaceType>(typeOf(op)))
+      steps.push_back(UnitAttr::get(op->getContext()));
+    else {
+      plan->reports = true;
+      return {};
+    }
+    result.members = ArrayAttr::get(op->getContext(), steps);
+  }
+  return result;
+}
+
 // Resolve an identifier before considering a receiver. A static class
 // property and a field of the executing object each have a name of their own.
 std::optional<SourceName> WaitNames::name(Operation *op, bool &fixed) {
@@ -141,6 +190,64 @@ std::optional<SourceName> WaitNames::name(Operation *op, bool &fixed) {
     base = children.front();
   }
   Operation *symbol = resolve(base);
+  if (procedural) {
+    // Preserve the order of dereferences, including the receiver of a
+    // method. A null symbol denotes the implicit receiver until the call
+    // substitutes the actual object (8.11, 10.6).
+    auto field = fields.lookup(symbol);
+    auto member = dyn_cast<SVMemberAccessExpressionOp>(base);
+    if (field && sim::has<sim::metadata::StaticClassProperty>(base))
+      field = {};
+    std::optional<std::string> key;
+    if (member && !field) {
+      key = getVirtualInterfaceClockingSampleKey(base);
+      if (!key)
+        if (auto id = base->getAttrOfType<StringAttr>("member_name"))
+          key = getVirtualInterfaceKey(member, id.getValue());
+    }
+    if (field || key) {
+      auto *receiver = member ? getChildren(member).front() : nullptr;
+      SourceName root{nullptr,
+                      base,
+                      StringAttr::get(op->getContext(), "this"),
+                      {},
+                      NameUse::Value};
+      fixed = true;
+      if (receiver && !namesOwnObject(receiver)) {
+        auto owner = name(receiver, fixed);
+        if (!owner || (!fixed && !owner->members))
+          return {};
+        root = *owner;
+      }
+      SmallVector<Attribute> steps;
+      if (root.members)
+        llvm::append_range(steps, root.members);
+      if (field)
+        steps.push_back(field);
+      else
+        steps.push_back(StringAttr::get(op->getContext(), *key));
+      Operation *prefix = op;
+      if (op != base) {
+        auto part = nameVariableRead(op, base, &prefix);
+        if (!part.isWhole())
+          steps.push_back(encodeVariableRead(op->getContext(), part));
+      }
+      root.members = ArrayAttr::get(op->getContext(), steps);
+      if (prefix != op && handle(op))
+        return withIndex(op, root);
+      return root;
+    }
+    if (namesOwnObject(base)) {
+      fixed = true;
+      return SourceName{nullptr,
+                        base,
+                        StringAttr::get(op->getContext(), "this"),
+                        {},
+                        NameUse::Value};
+    }
+    if (isa<SVConversionExpressionOp>(base) && handle(base))
+      return name(getChildren(base).front(), fixed);
+  }
   if (!symbol && isa<sim::SimFuncOp>(plan->source))
     symbol = base;
   auto path = base->getAttrOfType<StringAttr>("referenced_path");
@@ -183,10 +290,23 @@ std::optional<SourceName> WaitNames::name(Operation *op, bool &fixed) {
                            getClockingSamplePath(path.getValue()));
     use = NameUse::Sample;
   }
-  return SourceName{symbol, op, path, std::move(part), use, sample};
+  SourceName result{symbol, op, path, std::move(part), use, sample};
+  if (procedural && !fixed && handle(op))
+    if (auto indexed = withIndex(op, result))
+      return indexed;
+  return result;
 }
 
 void WaitNames::record(SourceName value, Role role) {
+  if (procedural && value.members &&
+      isa<ArrayAttr, UnitAttr>(value.members.getValue().back())) {
+    auto steps = value.members.getValue().drop_back();
+    value.members = steps.empty()
+                        ? ArrayAttr()
+                        : ArrayAttr::get(value.path.getContext(), steps);
+  }
+  if (procedural && (role == Role::Target || sample))
+    return;
   if (role == Role::Address || role == Role::Receiver)
     return;
   if (role != Role::Target) {
@@ -194,7 +314,8 @@ void WaitNames::record(SourceName value, Role role) {
       value.use = NameUse::Trigger;
     plan->add(value);
   }
-  if (!plan->star && (role == Role::Target || role == Role::Update)) {
+  if (!procedural && !plan->star &&
+      (role == Role::Target || role == Role::Update)) {
     value.use = nba ? NameUse::Nonblocking : NameUse::Write;
     plan->add(std::move(value));
   }
@@ -214,6 +335,15 @@ void WaitNames::select(Operation *op, Role role) {
     if (children.empty())
       return;
     if (handle(children.front())) {
+      if (procedural) {
+        bool fixed;
+        if (auto value = name(op, fixed))
+          record(*value, role);
+        else
+          plan->reports = true;
+        visit(children.front(), Role::Read);
+        return;
+      }
       if (!namesOwnObject(children.front())) {
         bool read = role != Role::Target && role != Role::Address;
         if (read)
@@ -243,7 +373,7 @@ void WaitNames::select(Operation *op, Role role) {
     return;
   // Only the selected operands of a modport expression appear at
   // its use. A star takes each of those identifiers whole (25.5.4).
-  if ((!plan->star || base->hasAttr(modportPortNameAttrName)) &&
+  if (!procedural && (!plan->star || base->hasAttr(modportPortNameAttrName)) &&
       getSelectedAggregate(op)) {
     auto pieces = mapExpressionBits(op, getConstantIndex, true);
     if (resolvesBits(pieces, op)) {
@@ -276,10 +406,12 @@ void WaitNames::select(Operation *op, Role role) {
 }
 
 void WaitNames::copy(Operation *target, Operation *value) {
-  if (plan->star || !isa_and_nonnull<EventType>(typeOf(value)))
+  if (plan->star || (!isa_and_nonnull<EventType>(typeOf(value)) &&
+                     !(procedural && handle(value))))
     return;
   bool fixed;
-  if (Operation *symbol = resolve(target))
+  Operation *symbol = resolve(target);
+  if (symbol && (!handle(value) || plan->locals.contains(symbol)))
     if (auto actual = name(value, fixed))
       plan->copies.push_back({symbol, *actual, fixed, false});
 }
@@ -299,7 +431,7 @@ void WaitNames::call(SVCallExpressionOp op) {
                   NameUse::Value},
                  plan->star ? Role::Read : Role::Target);
   if (isConstantSizeQueryCall(op)) {
-    if (plan->star) {
+    if (plan->star || procedural) {
       llvm::SaveAndRestore quiet(silent, true);
       for (auto *arg : args)
         visit(arg);
@@ -331,10 +463,11 @@ void WaitNames::call(SVCallExpressionOp op) {
     receiver = args[index.getUInt()];
   if (receiver &&
       !(fn && fn.getIsStatic().value_or(false) && getOwningClass(fn))) {
-    if (handle(receiver) && !namesOwnObject(receiver))
+    if (!procedural && handle(receiver) && !namesOwnObject(receiver))
       omit(op);
-    visit(receiver,
-          !plan->star && object(receiver) ? Role::Receiver : Role::Read);
+    visit(receiver, !procedural && !plan->star && object(receiver)
+                        ? Role::Receiver
+                        : Role::Read);
   }
 
   // Arguments are in formal order, including defaults. Slang wraps each
@@ -345,6 +478,14 @@ void WaitNames::call(SVCallExpressionOp op) {
       if (auto formal = dyn_cast<SVFormalArgumentSymbolOp>(child))
         formals.push_back(formal);
   SmallVector<NameSummary::Binding, 1> bindings;
+  if (procedural && instance && receiver) {
+    bool fixed;
+    if (auto actual = name(receiver, fixed);
+        actual && (fixed || actual->members))
+      bindings.push_back({nullptr, *actual, fixed, true});
+    else
+      plan->reports = true;
+  }
   llvm::erase(args, receiver);
   auto order = op->getAttrOfType<DenseI64ArrayAttr>("argument_source_order");
   for (unsigned i = 0; i < args.size(); ++i) {
@@ -361,16 +502,21 @@ void WaitNames::call(SVCallExpressionOp op) {
     bool ref = dir == Direction::Ref;
     bool fixed;
     bool mapped = false;
-    if (follow && (ref || isa_and_nonnull<EventType>(typeOf(arg))))
-      if (auto actual = name(arg, fixed)) {
-        bindings.push_back({formal, *actual, fixed, ref});
+    bool indirect = procedural && handle(arg);
+    if (follow &&
+        (procedural || ref || isa_and_nonnull<EventType>(typeOf(arg)))) {
+      if (auto actual = name(arg, fixed);
+          actual && (!indirect || fixed || actual->members)) {
+        bindings.push_back({formal, *actual, fixed, ref || indirect});
         mapped = true;
-      }
+      } else if (indirect)
+        plan->reports = true;
+    }
     Role role = Role::Read;
     if (!plan->star) {
       if (out)
         role = dir == Direction::InOut ? Role::Update : Role::Target;
-      else if (mapped && ref && !instance)
+      else if (!procedural && mapped && ref && !instance)
         role = Role::Address;
       else if (arg == getMutatedReceiver(op))
         role = Role::Update;
@@ -384,8 +530,20 @@ void WaitNames::call(SVCallExpressionOp op) {
   auto add = [&](Operation *callee, StringRef receiverPath = {}) {
     auto &call = dispatch.emplace_back();
     call.callee = get(callee);
-    call.method = instance;
+    call.method = instance && !procedural;
     call.receiver = receiverPath;
+    if (procedural && receiver && !receiverPath.empty()) {
+      bool fixed;
+      auto owner = name(receiver, fixed);
+      auto interface = dyn_cast_or_null<VirtualInterfaceType>(typeOf(receiver));
+      if (owner && interface) {
+        std::string key;
+        llvm::raw_string_ostream(key) << interface.getInterfaceName() << "\n";
+        call.interfaceKey = StringAttr::get(op.getContext(), key);
+        call.interfaceHandle = std::make_unique<SourceName>(*owner);
+      } else
+        call.receiver = {};
+    }
     // $sampled takes sampled arguments. A clocked history also reads the
     // external variables of the function at the tick (16.5.1, 16.9.3).
     if (sample &&
@@ -394,6 +552,10 @@ void WaitNames::call(SVCallExpressionOp op) {
     if (callee == direct)
       call.bindings = bindings;
     else {
+      if (procedural)
+        for (auto &binding : bindings)
+          if (!binding.formal)
+            call.bindings.push_back(binding);
       unsigned i = 0;
       for (auto *child : getChildren(callee))
         if (isa<SVFormalArgumentSymbolOp>(child)) {
@@ -421,7 +583,7 @@ void WaitNames::call(SVCallExpressionOp op) {
       auto owner = getInterfaceMemberOwner(target->dispatchSource);
       add(target->source, owner ? getHierarchyName(owner) : StringRef());
     }
-  if (!instance && !silent)
+  if (!procedural && !instance && !silent)
     plan->omissions.push_back(direct);
 }
 
@@ -429,6 +591,14 @@ void WaitNames::visit(Operation *op, Role role) {
   if (!op || op->getName().getStringRef().starts_with("talos.sv.timing.") ||
       sim::has<sim::metadata::RandomConstraintBlock>(op))
     return;
+  if (procedural) {
+    // A process started by a function has its own inputs (4.9.2).
+    if (isa<SVProceduralAssignStatementOp, SVProceduralDeassignStatementOp>(op))
+      return;
+    if (auto block = dyn_cast<SVBlockStatementOp>(op);
+        block && block.getBlockKind() == SVStatementBlockKind::JoinNone)
+      return;
+  }
   if (isSelect(op) ||
       isa<SVNamedValueExpressionOp, SVHierarchicalValueExpressionOp>(op))
     return select(op, role);
@@ -438,7 +608,7 @@ void WaitNames::visit(Operation *op, Role role) {
     Operation *var = resolve(op);
     auto decl = dyn_cast_or_null<SVVariableSymbolOp>(var);
     bool automatic = decl && decl.getLifetime() != SVVariableLifetime::Static;
-    if (var && (!plan->star || automatic))
+    if (var && ((!procedural && !plan->star) || automatic))
       plan->locals.insert(var);
     if (automatic)
       for (auto *initializer : getChildren(var)) {
@@ -448,6 +618,10 @@ void WaitNames::visit(Operation *op, Role role) {
     return;
   }
   if (isa<SymbolOpInterface>(op) && op != plan->source) {
+    if (procedural && isa<SVVariableSymbolOp>(op) &&
+        descriptors.contains(getHierarchyName(op)) &&
+        !cast<SVVariableSymbolOp>(op).getIsCompilerGenerated())
+      return;
     if (!plan->star && isa<SVVariableSymbolOp, SVFormalArgumentSymbolOp>(op))
       plan->locals.insert(op);
     return;
@@ -468,7 +642,7 @@ void WaitNames::visit(Operation *op, Role role) {
     return visit(children.back());
   if (isa<SVImmediateAssertionStatementOp>(op)) {
     visit(children.front());
-    if (plan->star) {
+    if (plan->star || procedural) {
       llvm::SaveAndRestore quiet(silent, true);
       for (auto *child : llvm::drop_begin(children))
         visit(child);
@@ -488,8 +662,9 @@ void WaitNames::visit(Operation *op, Role role) {
     {
       llvm::SaveAndRestore deferred(nba, assign.getAssignmentKind() ==
                                              SVAssignmentKind::Nonblocking);
-      visit(target, assign.getOperatorKind() && !statement ? Role::Update
-                                                           : Role::Target);
+      visit(target, assign.getOperatorKind() && (procedural || !statement)
+                        ? Role::Update
+                        : Role::Target);
     }
     copy(target, children.back());
     visit(children.back());
@@ -500,7 +675,8 @@ void WaitNames::visit(Operation *op, Role role) {
     auto k = unary.getOperatorKind();
     if (k == K::Preincrement || k == K::Postincrement || k == K::Predecrement ||
         k == K::Postdecrement)
-      return visit(children.front(), statement ? Role::Target : Role::Update);
+      return visit(children.front(),
+                   statement && !procedural ? Role::Target : Role::Update);
   }
   if (auto stream = dyn_cast<SVStreamingConcatenationExpressionOp>(op)) {
     unsigned i = 0;
@@ -533,6 +709,59 @@ void WaitNames::visit(Operation *op, Role role) {
 // every descendant, but a write below a whole read leaves a symbolic hole.
 ArrayAttr WaitNames::finish(Plan &control, PreparedCaptures &captures) {
   Builder b(control.source->getContext());
+  if (procedural) {
+    // The holder and its contents can both change. Keep the path to each
+    // member with its own root, including through ref and value arguments.
+    llvm::SetVector<Attribute> paths;
+    for (auto &read : control.names) {
+      if (control.locals.contains(read.symbol) || read.writes() || read.sample)
+        continue;
+      if (!read.symbol) {
+        auto method = control.source->getParentOfType<SVSubroutineSymbolOp>();
+        if (!method || !method.getThisVariablePath())
+          continue;
+        read.path = method.getThisVariablePathAttr();
+      }
+      if (!read.members)
+        continue;
+      auto root = sim::WaitNameAttr::get(
+          b.getContext(), read.path,
+          encodeVariableRead(b.getContext(), read.part),
+          b.getStringAttr(read.use == NameUse::Trigger ? "trigger" : "value"),
+          getSemanticLocation(read.source), {}, {}, {});
+      SmallVector<Attribute> path{root};
+      for (Attribute step : read.members) {
+        if (auto index = dyn_cast<ArrayAttr>(step))
+          for (unsigned i = 2; i < index.size(); i += 2)
+            if (!descriptors.contains(cast<StringAttr>(index[i]).getValue()))
+              step = b.getUnitAttr();
+        path.push_back(step);
+      }
+      if (isa<UnitAttr>(path.back()))
+        continue;
+      if (llvm::is_contained(path, b.getUnitAttr()) &&
+          !llvm::any_of(path, llvm::IsaPred<StringAttr>)) {
+        control.reports = true;
+        continue;
+      }
+      paths.insert(b.getArrayAttr(path));
+    }
+    if (!paths.empty())
+      sim::set<sim::metadata::CalleeReadCaptures>(
+          control.source->getParentOp(), b.getArrayAttr(paths.getArrayRef()));
+    llvm::erase_if(control.names, [&](const auto &n) {
+      return n.members || n.sample || n.writes() || !n.symbol;
+    });
+    // A single subscription suffices for several parts of one variable.
+    // Keep trigger paths separate, since they also name the event itself.
+    llvm::SmallDenseSet<StringAttr> seen, multiple;
+    for (auto &n : control.names)
+      if (n.use == NameUse::Value && !seen.insert(n.path).second)
+        multiple.insert(n.path);
+    for (auto &n : control.names)
+      if (n.use == NameUse::Value && multiple.contains(n.path))
+        n.part = {};
+  }
   // A star names whole variables (9.4.2.2). If a member converts on
   // read, compare that name after conversion and the other names as
   // stored, including members reached through arrays (7.3.1).
@@ -671,31 +900,12 @@ ArrayAttr WaitNames::finish(Plan &control, PreparedCaptures &captures) {
   }
   return b.getArrayAttr(result);
 }
-} // namespace
 
-LogicalResult
-prepareWaitNames(sim::SimDesignOp design, const PreparedUnits &units,
-                 const llvm::StringMap<DescriptorInfo> &descriptors,
-                 const llvm::StringMap<Operation *> &symbols,
-                 const ClassFields &fields,
-                 ArrayRef<std::pair<Operation *, Operation *>> overrides,
-                 const RandomizeHooks &hooks, PreparedCaptures &captures) {
-  WaitNames analysis{units, descriptors, symbols, fields, overrides, hooks, {}};
-  for (const auto &unit : units.units) {
-    if (unit.entryKind == sim::EntryKind::AlwaysComb ||
-        unit.entryKind == sim::EntryKind::AlwaysLatch)
-      analysis.get(unit.source, unit.source);
-    else if (unit.entryKind != sim::EntryKind::Observer)
-      unit.source->walk<WalkOrder::PreOrder>([&](SVImplicitEventControlOp op) {
-        if (op->getNextNode())
-          analysis.get(op, unit.source);
-      });
-  }
+LogicalResult WaitNames::solve(sim::SimDesignOp design) {
   SmallVector<NameSummary *> summaries;
-  for (unsigned i = 0; i < analysis.plans.size(); ++i) {
-    Plan *plan = analysis.plans.begin()[i].second.get();
-    analysis.plan = plan;
-    analysis.visit(plan->star ? plan->source->getNextNode() : plan->source);
+  for (unsigned i = 0; i < plans.size(); ++i) {
+    plan = plans.begin()[i].second.get();
+    visit(plan->star ? plan->source->getNextNode() : plan->source);
     if (!plan->star) {
       summaries.push_back(plan);
       auto found = hooks.find(plan->source);
@@ -708,14 +918,41 @@ prepareWaitNames(sim::SimDesignOp design, const PreparedUnits &units,
               break;
             }
             for (auto [index, hook] : llvm::enumerate(family))
-              dispatch.push_back(
-                  {analysis.get(hook), {}, {}, true, index != 0});
+              dispatch.push_back({get(hook), {}, {}, true, index != 0});
           }
         }
     }
   }
   if (!summaries.empty() &&
       failed(analysis::resolveSourceNames(design, summaries)))
+    return failure();
+  return success();
+}
+} // namespace
+
+LogicalResult
+prepareWaitNames(sim::SimDesignOp design, const PreparedUnits &units,
+                 const llvm::StringMap<DescriptorInfo> &descriptors,
+                 const llvm::StringMap<Operation *> &symbols,
+                 const ClassFields &fields,
+                 ArrayRef<std::pair<Operation *, Operation *>> overrides,
+                 const RandomizeHooks &hooks, PreparedCaptures &captures) {
+  WaitNames analysis{units, descriptors, symbols, fields, overrides, hooks, {}};
+  SmallVector<Operation *> assignments;
+  for (const auto &unit : units.units) {
+    if (unit.entryKind == sim::EntryKind::AlwaysComb ||
+        unit.entryKind == sim::EntryKind::AlwaysLatch)
+      analysis.get(unit.source, unit.source);
+    else if (unit.entryKind == sim::EntryKind::Observer) {
+      if (schedule::has<schedule::Field::OverrideEvaluator>(unit.source))
+        assignments.push_back(unit.source);
+    } else
+      unit.source->walk<WalkOrder::PreOrder>([&](SVImplicitEventControlOp op) {
+        if (op->getNextNode())
+          analysis.get(op, unit.source);
+      });
+  }
+  if (failed(analysis.solve(design)))
     return failure();
   struct Warning {
     Operation *first = nullptr;
@@ -788,6 +1025,21 @@ prepareWaitNames(sim::SimDesignOp design, const PreparedUnits &units,
                 << " runs only once, because it does";
       warning << " not react to changes of '" << readName(first) << "'";
     }
+  if (!assignments.empty()) {
+    analysis.plans.clear();
+    analysis.procedural = true;
+    for (auto *source : assignments)
+      analysis.get(source, source);
+    if (failed(analysis.solve(design)))
+      return failure();
+    for (auto *source : assignments) {
+      auto &plan = *analysis.get(source);
+      auto names = analysis.finish(plan, captures);
+      sim::set<sim::metadata::InferredWait>(source->getParentOp(), names);
+      if (plan.reports)
+        sim::mark<sim::metadata::ReportsManagedReads>(source);
+    }
+  }
   return success();
 }
 // An isolated simulation function can also be passed directly to the unit

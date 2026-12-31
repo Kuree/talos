@@ -1,10 +1,8 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// Compiler-internal processes that retain parent/control lifetime (such as
-// procedural assign evaluators and expect monitors) carry
-// schedule.detached_random so spawning them does not advance the parent
-// process's RNG (IEEE 1800-2023 18.14.1). Real user fork branches carry
-// neither schedule.detached_controls nor schedule.detached_random.
+// The assignment owns its evaluator independently of the parent block
+// (4.9.2, 10.6). Spawning it or an expect monitor does not advance the
+// parent's RNG (18.14.1). A user fork branch has neither attribute.
 //
 //   module top;
 //     bit clk, a, b;

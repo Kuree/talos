@@ -4,6 +4,7 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Pass/Pass.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
+#include "talos/Dialect/Talos/TalosOps.h"
 #include "llvm/ADT/StringExtras.h"
 
 using namespace mlir;
@@ -48,6 +49,9 @@ struct SourceNameAnalysisTestPass
                        : fn.getEntryKind() == sim::EntryKind::AlwaysLatch
                            ? "always_latch"
                            : "always_comb";
+      if (auto assign = dyn_cast_or_null<ir::SVProceduralAssignStatementOp>(
+              op->getParentOp()))
+        kind = assign.getIsForce() ? "force" : "assign";
       SmallVector<std::string> items;
       for (auto name : names.getAsRange<sim::WaitNameAttr>()) {
         llvm::raw_string_ostream os(items.emplace_back());

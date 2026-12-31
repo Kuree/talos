@@ -2858,11 +2858,166 @@ UnitLowering::observeArgument(Value reference, Location location,
   return std::pair(observer, *initial);
 }
 
+// Read a receiver at suspension, after any writes made by the expression
+// (4.9.2, 10.6). Each intermediate property is itself a dependency. A null
+// handle in an untaken branch has no properties to load.
+LogicalResult UnitLowering::bindMemberReads(ArrayAttr paths,
+                                            SmallVectorImpl<Value> &waited,
+                                            Location loc) {
+  auto *context = function.getContext();
+  auto watch = [&](Value value, sim::ManagedWatchKind kind) {
+    waited.push_back(sim::SimManagedWatchOp::create(
+        builder, loc, sim::ManagedWatchType::get(context), value, kind));
+  };
+  auto load = [&](Value ref, const VariableRead &part) -> FailureOr<Value> {
+    Type type = getReferenceElementType(ref);
+    if (!type)
+      return ref;
+    if (isa<sim::ManagedRefType>(ref.getType()) && part.isWhole())
+      return loadWatchedProperty(ref, loc);
+    if (!part.keys.empty())
+      return readNamedElement(ref, part, {}, loc);
+    if (!part.isWhole()) {
+      auto bits = part.parts.front();
+      SmallVector<sim::StorageView> views;
+      if (!sim::planStorageViews(type, bits.offset, bits.width, 1, views) ||
+          views.size() != 1)
+        return failure();
+      return readNamedElement(ref, part, views.front(), loc);
+    }
+    return loadReference(ref, loc);
+  };
+  for (auto path : paths.getAsRange<ArrayAttr>()) {
+    auto name = cast<sim::WaitNameAttr>(path[0]);
+    Value ref = values.lookup(name.getRoot().getValue());
+    if (!ref)
+      return emitError(loc) << "cannot find '" << name.getRoot().getValue()
+                            << "' in this block";
+    VariableRead part = decodeVariableRead(name.getPart());
+    for (auto step : path.getValue().drop_front()) {
+      if (auto select = dyn_cast<sim::VariableReadAttr>(step)) {
+        part = decodeVariableRead(select);
+        continue;
+      }
+      // A subscript with side effects has no reusable value. Retain
+      // every candidate of this occurrence, independently of other uses.
+      if (isa<UnitAttr>(step)) {
+        for (auto member : path)
+          if (isa<StringAttr>(member))
+            forEachVirtualInterfaceInstanceMember(
+                member, loc,
+                [&](Value candidate) { waited.push_back(candidate); });
+        ref = {};
+        break;
+      }
+      auto current = load(ref, part);
+      if (failed(current))
+        return emitError(loc) << "cannot load the receiver";
+      Value receiver = *current;
+      part = {};
+      if (auto index = dyn_cast<ArrayAttr>(step)) {
+        auto *source =
+            loweringInputs.receiverIndices.lookup(cast<IntegerAttr>(index[0]));
+        for (unsigned i = 1; i < index.size(); i += 2)
+          values[cast<StringAttr>(index[i]).getValue()] =
+              values.lookup(cast<StringAttr>(index[i + 1]).getValue());
+        if (!source)
+          return emitError(loc) << "cannot resolve the handle index";
+        auto value = lowerExpression(source);
+        if (failed(value))
+          return failure();
+        Type type = receiver.getType();
+        if (auto map = dyn_cast<sim::AssocArrayType>(type)) {
+          auto key =
+              convert(*value, map.getKeyType(), isSignedNode(source), loc);
+          if (failed(key))
+            return failure();
+          ref = sim::SimAssocReadOp::create(builder, loc, map.getElementType(),
+                                            receiver, *key, true);
+        } else {
+          auto offset =
+              isa<sim::UnpackedArrayType>(type)
+                  ? toArrayIndex(*value, isSignedNode(source), loc)
+                  : toContainerIndex(*value, isSignedNode(source), loc);
+          if (failed(offset))
+            return failure();
+          if (auto array = dyn_cast<sim::UnpackedArrayType>(type))
+            ref = sim::SimArrayDynExtractOp::create(
+                builder, loc, array.getElementType(), receiver, *offset);
+          else if (Type element = sim::getContainerElement(type))
+            ref = readContainerElement(receiver, *offset, element, loc);
+          else
+            return emitError(loc) << "cannot index this receiver";
+        }
+        continue;
+      }
+      if (auto key = dyn_cast<StringAttr>(step)) {
+        // Resolve each occurrence independently (25.9). Another access to
+        // the same member can select a different interface instance.
+        SmallVector<Value> candidates;
+        forEachVirtualInterfaceInstanceMember(
+            key, loc, [&](Value handle) { candidates.push_back(handle); });
+        if (candidates.empty())
+          return emitError(loc) << "cannot find the interface member";
+        auto &members = isa<sim::RefType>(candidates.front().getType())
+                            ? virtualInterfaceStorageMembers
+                            : virtualInterfaceNetMembers;
+        const auto &instances = members.find(key.getValue())->second;
+        Value scope = sim::SimVirtualInterfaceScopeOp::create(
+            builder, loc, builder.getI64Type(), receiver);
+        Type type = candidates.front().getType();
+        ref = isa<sim::RefType>(type)
+                  ? Value(sim::SimRefNullOp::create(builder, loc, type))
+                  : Value(sim::SimNetNullOp::create(builder, loc, type));
+        for (unsigned i = 0; i < candidates.size(); ++i) {
+          Value id = arith::ConstantIntOp::create(builder, loc,
+                                                  instances[i].first, 64);
+          Value match = arith::CmpIOp::create(
+              builder, loc, arith::CmpIPredicate::eq, scope, id);
+          ref =
+              arith::SelectOp::create(builder, loc, match, candidates[i], ref);
+        }
+        waited.push_back(ref);
+      } else {
+        auto symbol = cast<FlatSymbolRefAttr>(step);
+        auto field =
+            lookupNearestSymbolFrom<sim::SimClassFieldDeclOp>(function, symbol);
+        if (!field || !isa<sim::ClassHandleType>(receiver.getType()))
+          return emitError(loc) << "cannot find the object for this property";
+        auto owner = field.getOwnerAttr();
+        auto type = sim::ClassHandleType::get(context, owner);
+        if (receiver.getType() != type)
+          receiver = sim::SimClassCastOp::create(builder, loc, type, receiver);
+        auto member = sim::ManagedRefType::get(context, field.getType(), owner);
+        ref = sim::SimClassFieldRefOp::create(builder, loc, member, receiver,
+                                              symbol);
+        watch(ref, sim::ManagedWatchKind::Field);
+      }
+    }
+    if (!ref)
+      continue;
+    Type type = getReferenceElementType(ref);
+    if (!type || !(sim::getContainerElement(type) ||
+                   (name.getUse() == "trigger" && isa<sim::EventType>(type))))
+      continue;
+    auto held = load(ref, {});
+    if (failed(held))
+      return failure();
+    watch(*held, isa<sim::EventType>(type)
+                     ? sim::ManagedWatchKind::Event
+                     : sim::ManagedWatchKind::ContainerSize);
+  }
+  return success();
+}
+
 // One binding operation per inferred control. The names have already been
 // substituted and filtered in the environment of this procedure.
 LogicalResult UnitLowering::emitInferredWait(Operation *control,
-                                             Block *continuation) {
-  bool star = control != function.getOperation();
+                                             Block *continuation,
+                                             Value releaseEpoch,
+                                             bool callsSubroutine) {
+  bool procedural = isa<semantic::SVAssignmentExpressionOp>(control);
+  bool star = !procedural && control != function.getOperation();
   Location location = star ? getSemanticLocation(control) : function.getLoc();
   auto names = sim::get<sim::metadata::InferredWait>(control);
   if (!star && !names)
@@ -2904,6 +3059,15 @@ LogicalResult UnitLowering::emitInferredWait(Operation *control,
       events.push_back(event);
     return success();
   };
+  bool reports =
+      procedural && callsReportingSubroutine(getChildren(control).back());
+  if (procedural) {
+    if (releaseEpoch)
+      waited.push_back(releaseEpoch);
+    if (auto paths = sim::get<sim::metadata::CalleeReadCaptures>(control))
+      if (failed(bindMemberReads(paths, waited, location)))
+        return failure();
+  }
   for (auto name : names.getAsRange<sim::WaitNameAttr>()) {
     Value root = values.lookup(name.getRoot().getValue());
     if (auto field = name.getField()) {
@@ -2929,7 +3093,17 @@ LogicalResult UnitLowering::emitInferredWait(Operation *control,
     auto bits = part.parts.back();
     bool triggered = name.getUse() == "trigger";
     if (isa<sim::ArgumentRefType>(root.getType())) {
-      if (failed(observe(root, nullptr, false)))
+      if (procedural) {
+        // Resolve a ref static actual in the activation that installed
+        // the override, including the container it currently holds (13.5.2).
+        waited.push_back(root);
+        if (sim::getContainerElement(getReferenceElementType(root))) {
+          auto value = loadReference(root, location);
+          if (failed(value))
+            return failure();
+          watch(*value, sim::ManagedWatchKind::ContainerSize);
+        }
+      } else if (failed(observe(root, nullptr, false)))
         return failure();
     } else if (isa<sim::ManagedRefType>(root.getType()))
       watch(root, sim::ManagedWatchKind::Field);
@@ -2938,6 +3112,15 @@ LogicalResult UnitLowering::emitInferredWait(Operation *control,
     } else if (isa<sim::RefType, sim::NetType>(root.getType())) {
       auto net = dyn_cast<sim::NetType>(root.getType());
       Type type = net ? net.getElementType() : getReferenceElementType(root);
+      if (procedural && !part.keys.empty() && !triggered &&
+          part.keys.size() == 1) {
+        // A mutation of any element changes the container (10.6).
+        part.parts.resize(1);
+        part.keys.clear();
+        if (sim::getContainerElement(type))
+          part = {};
+        bits = part.parts.front();
+      }
       if (!part.keys.empty()) {
         SmallVector<int64_t> path;
         uint64_t offset = part.parts.front().offset;
@@ -3026,13 +3209,27 @@ LogicalResult UnitLowering::emitInferredWait(Operation *control,
           }
           continue;
         }
-        Value ref = part.isWhole()
-                        ? root
-                        : sim::createStorageView(builder, location, root, view);
+        Value ref = root;
+        if (!part.isWhole()) {
+          OpBuilder::InsertionGuard guard(builder);
+          if (procedural && isa<BlockArgument>(root))
+            builder.setInsertionPointToStart(&function.getBody().front());
+          ref = sim::createStorageView(builder, location, root, view);
+        }
         (bits.toBits ? converted : waited).push_back(ref);
         if (!star && !net) {
           llvm::SetVector<Value> contents;
           llvm::SaveAndRestore recording(observedDependencies, &contents);
+          if (procedural &&
+              isa<sim::ProcessType, sim::MailboxType, sim::SemaphoreType>(
+                  view.type)) {
+            auto value = loadReference(ref, location);
+            if (failed(value))
+              return failure();
+            watch(*value, isa<sim::ProcessType>(view.type)
+                              ? sim::ManagedWatchKind::ProcessState
+                              : sim::ManagedWatchKind::ContainerSize);
+          }
           if (failed(recordContainerContentsRead(ref, "reads", location)))
             return failure();
           llvm::append_range(waited, contents);
@@ -3090,27 +3287,33 @@ LogicalResult UnitLowering::emitInferredWait(Operation *control,
         sim::ManagedWatchKind::Element, builder.getDenseI64ArrayAttr(table)));
   }
   if (!events.empty()) {
-    sim::SimObserverReadsBeginOp::create(
-        builder, location, function.getBody().front().getArgument(0));
+    if (!reports)
+      sim::SimObserverReadsBeginOp::create(
+          builder, location, function.getBody().front().getArgument(0));
     for (Value event : events)
       if (failed(reportHeldEvents(event, location)))
         return failure();
   }
-  bool computed =
-      !observers.empty() || !events.empty() ||
-      llvm::any_of(waited, [](Value value) {
-        auto watch = value.getDefiningOp<sim::SimManagedWatchOp>();
-        return watch && watch.getKind() == sim::ManagedWatchKind::Event;
-      });
+  // An event control sees a trigger. A procedural continuous assignment
+  // follows the state through expiry too (4.9.2, 15.5.3).
+  bool computed = !observers.empty() || (!procedural && !events.empty()) ||
+                  llvm::any_of(waited, [procedural](Value value) {
+                    auto watch = value.getDefiningOp<sim::SimManagedWatchOp>();
+                    return isa<sim::ArgumentRefType>(value.getType()) ||
+                           (!procedural && watch &&
+                            watch.getKind() == sim::ManagedWatchKind::Event);
+                  });
   if (computed) {
     if (failed(emitMixedReadsWait(waited, converted, continuation, observers,
-                                  initials, !events.empty())))
+                                  initials, reports || !events.empty())))
       return failure();
   } else {
+    if (reports || !events.empty())
+      waited.push_back(sim::SimManagedWatchNullOp::create(builder, location));
     for (auto &group : groups)
       waited.push_back(group.first);
     if (waited.empty() && converted.empty()) {
-      if (!star && samples.empty()) {
+      if (!star && !procedural && samples.empty()) {
         sim::SimReturnOp::create(builder, location, ValueRange{});
         return success();
       }
@@ -3136,11 +3339,15 @@ LogicalResult UnitLowering::emitInferredWait(Operation *control,
                                      schedule::ContinuationSiteAttr{},
                                      sim::EventRegionAttr{}, continuation);
       Operation *suspend = current->getTerminator();
-      if (!star && (managed ||
-                    sim::has<sim::metadata::PassesWritableReference>(function)))
+      if (reports || !events.empty())
+        sim::mark<sim::metadata::ReportsManagedReads>(suspend);
+      if (!star && !procedural &&
+          (managed ||
+           sim::has<sim::metadata::PassesWritableReference>(function)))
         ::talos::schedule::set<schedule::metadata::ownUpdatesIgnoredWait>(
             suspend, builder.getUnitAttr());
-      if (star || sim::has<sim::metadata::PassesWritableReference>(function))
+      if (star || callsSubroutine ||
+          sim::has<sim::metadata::PassesWritableReference>(function))
         ::talos::schedule::set<schedule::metadata::proceduralEventWait>(
             suspend, builder.getUnitAttr());
       if (control == topLevelWildcardControl)

@@ -45,9 +45,6 @@ struct PreparedCaptures {
   // readDescriptors.
   llvm::DenseMap<mlir::Operation *, llvm::StringSet<>> containerReadDescriptors;
   llvm::DenseMap<mlir::Operation *, llvm::StringSet<>> writtenDescriptors;
-  // Read ranges of each procedural assign and force, including its calls.
-  using ReadWindows = SensitivityReads;
-  llvm::DenseMap<mlir::Operation *, llvm::StringMap<ReadWindows>> readWindows;
   // Units that write an object's properties, directly or in a call.
   llvm::DenseSet<mlir::Operation *> writesThroughHandle;
   llvm::DenseMap<mlir::Operation *, llvm::StringSet<>>

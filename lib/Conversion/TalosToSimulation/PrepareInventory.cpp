@@ -554,6 +554,7 @@ static LogicalResult storeContainerParameters(ModuleOp module) {
 }
 
 void SemanticInventory::run() {
+  ScopedMergedFormals mergedFormals;
   // The assertion declaration bodies and the primitive delays stay out of
   // this pass, which puts them back at its end.
   setAsideAssertionBodies(module, assertionMetadata);

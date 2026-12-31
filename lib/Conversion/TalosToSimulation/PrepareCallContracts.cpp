@@ -97,30 +97,6 @@ static bool readsEveryTime(
   });
 }
 
-static void freezeOverrideReads(Builder &builder, Operation *source,
-                                const PreparedCaptures &captures) {
-  auto found = captures.readWindows.find(source);
-  if (found == captures.readWindows.end())
-    return;
-  SmallVector<NamedAttribute> windows;
-  for (const auto &read : found->second) {
-    if (llvm::any_of(read.second,
-                     [](const auto &part) { return part.width == UINT64_MAX; }))
-      continue;
-    SmallVector<int64_t> parts;
-    for (auto [offset, width, toBits] : read.second) {
-      int64_t bits = static_cast<int64_t>(width);
-      llvm::append_values(parts, static_cast<int64_t>(offset),
-                          toBits ? -bits : bits);
-    }
-    windows.push_back(builder.getNamedAttr(
-        read.getKey(), builder.getDenseI64ArrayAttr(parts)));
-  }
-  if (!windows.empty())
-    sim::set<sim::metadata::CalleeReadWindows>(
-        source->getParentOp(), builder.getDictionaryAttr(windows));
-}
-
 void DesignPreparation::freezeFinalCaptures() {
   // The capture sets are final from here on.
   llvm::DenseMap<Attribute, Operation *> observed;
@@ -142,121 +118,6 @@ void DesignPreparation::freezeFinalCaptures() {
     }
     for (const PreparedLocal &value : observerValueCaptures[unit.source])
       captures.push_back(builder.getStringAttr(value.path));
-    if (schedule::has<schedule::Field::OverrideEvaluator>(unit.source)) {
-      freezeOverrideReads(builder, unit.source, preparedCaptures);
-      // A function may replace the source it just read. Bind named
-      // containers and properties through the variable at suspension, after
-      // every call in the expression has finished (4.9.2, 10.6).
-      llvm::StringSet<> rebound;
-      bool replacesHandle = false;
-      for (auto &[path, descriptor] : unitCaptures[unit.source]) {
-        Type type = descriptor.type;
-        if (!type || !unitWrittenCaptures[unit.source].contains(path) ||
-            !unitReadCaptures[unit.source].contains(path))
-          continue;
-        if (isa<sim::ClassHandleType>(type))
-          replacesHandle = true;
-        else if (storageReportsChanges(sim::getContainerElement(type)))
-          rebound.insert(path);
-      }
-      if (!rebound.empty())
-        sim::set<sim::metadata::CalleeWrittenCaptures>(
-            unit.source->getParentOp(), sortedPaths(rebound));
-
-      llvm::SetVector<Attribute> fields;
-      bool namedFields = true;
-      if (replacesHandle ||
-          preparedCaptures.writesThroughHandle.contains(unit.source)) {
-        llvm::SetVector<Operation *> readers;
-        readers.insert(unit.source);
-        for (unsigned i = 0; i < readers.size(); ++i)
-          readers[i]->walk<WalkOrder::PreOrder>([&](Operation *op) {
-            if (isa<semantic::SVProceduralAssignStatementOp>(op))
-              return WalkResult::skip();
-            if (auto call = dyn_cast<semantic::SVCallExpressionOp>(op)) {
-              if (!call.getIsSystemCall()) {
-                auto *callee = resolveDirectCallee(call);
-                if (callee)
-                  readers.insert(callee);
-                if (!callee || call.getHasThisClass())
-                  namedFields = false;
-              }
-            }
-            auto member = dyn_cast<semantic::SVMemberAccessExpressionOp>(op);
-            if (!member)
-              return WalkResult::advance();
-            // Collect the complete property path once at the outermost
-            // member. A store by itself contributes no read.
-            auto *parent = member->getParentOp();
-            if (isa<semantic::SVMemberAccessExpressionOp>(parent))
-              return WalkResult::advance();
-            if (auto store =
-                    dyn_cast<semantic::SVAssignmentExpressionOp>(parent);
-                store && !store.getOperatorKind() &&
-                getChildren(store).front() == op)
-              return WalkResult::advance();
-            SmallVector<Attribute> path;
-            Operation *base = op;
-            while (auto part =
-                       dyn_cast<semantic::SVMemberAccessExpressionOp>(base)) {
-              auto field = classFieldSymbols.lookup(semanticSymbols.lookup(
-                  part.getReferencedSymbol().getLeafReference()));
-              if (!field)
-                break;
-              path.push_back(field);
-              base = getChildren(part).front();
-            }
-            auto name = getBindingReference(base);
-            if (path.empty() || !name ||
-                !unitReadCaptures[unit.source].contains(name->path)) {
-              namedFields = false;
-              return WalkResult::advance();
-            }
-            path.push_back(builder.getStringAttr(name->path));
-            std::reverse(path.begin(), path.end());
-            fields.insert(builder.getArrayAttr(path));
-            return WalkResult::advance();
-          });
-        if (!fields.empty())
-          sim::set<sim::metadata::CalleeReadCaptures>(
-              unit.source->getParentOp(),
-              builder.getArrayAttr(fields.getArrayRef()));
-      }
-      auto needsReports = [&](const auto &capture) {
-        Type type = capture.second.type;
-        if (storageReportsChanges(type) ||
-            !unitReadCaptures[unit.source].contains(capture.first))
-          return false;
-        // A copy of a handle reads nothing in the object (8.12).
-        if (isa_and_nonnull<sim::ClassHandleType>(type) &&
-            isa<semantic::SVNamedValueExpressionOp,
-                semantic::SVHierarchicalValueExpressionOp>(unit.source))
-          return false;
-        // In a reporting copy the loads for a nested assignment also
-        // report reads. They need a collection of their own (4.9.2).
-        if (unit.source->getParentOfType<semantic::SVSubroutineSymbolOp>())
-          return true;
-        if (rebound.contains(capture.first) ||
-            (namedFields && !fields.empty() &&
-             (isa_and_nonnull<sim::ClassHandleType>(type) ||
-              (type && storageReportsChanges(sim::getContainerElement(type))))))
-          return false;
-        if (!type || !storageReportsChanges(sim::getContainerElement(type)))
-          return true;
-        return !readsEveryTime(unit.source, capture.first,
-                               [&](semantic::SVCallExpressionOp call) {
-                                 return resolveDirectCallee(call);
-                               });
-      };
-      if (llvm::any_of(unitCaptures[unit.source], needsReports) ||
-          llvm::any_of(observerLocalCaptures[unit.source],
-                       [](const PreparedLocal &local) {
-                         return local.argumentRef ||
-                                !storageReportsChanges(local.type);
-                       }) ||
-          !observerValueCaptures[unit.source].empty())
-        sim::mark<sim::metadata::ReportsManagedReads>(unit.source);
-    }
     auto *parent = unit.source->getParentOp();
     bool wait = isa<semantic::SVWaitStatementOp>(parent);
     bool event = isa<semantic::SVSignalEventControlOp>(parent);
@@ -323,6 +184,17 @@ void DesignPreparation::freezeFinalCaptures() {
       Operation *source = evaluator ? observed.lookup(evaluator) : nullptr;
       if (!source || source == expression)
         return;
+      // The original and every use of the production install the
+      // same assignment with their own bindings (10.6, 18.17).
+      if (schedule::has<schedule::Field::OverrideEvaluator>(source)) {
+        Operation *assignment = source->getParentOp();
+        Operation *copy = expression->getParentOp();
+        if (auto names = sim::get<sim::metadata::InferredWait>(assignment))
+          sim::set<sim::metadata::InferredWait>(copy, names);
+        if (auto paths =
+                sim::get<sim::metadata::CalleeReadCaptures>(assignment))
+          sim::set<sim::metadata::CalleeReadCaptures>(copy, paths);
+      }
       if (sim::has<sim::metadata::ReportsManagedReads>(source))
         sim::mark<sim::metadata::ReportsManagedReads>(expression);
       sim::set<sim::metadata::ObserverCaptures>(

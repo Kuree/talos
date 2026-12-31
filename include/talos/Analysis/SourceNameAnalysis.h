@@ -5,13 +5,13 @@
 #include "mlir/IR/BuiltinAttributes.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
+#include <memory>
 
 namespace talos::analysis {
 
 /// What an implicit wait observes at a static prefix (9.2.2.2.1).
 /// A two-state member of a four-state packed aggregate converts on read
-/// (7.2.1, 7.3.1). Carry this through calls as a negative width in
-/// callee_read_windows. Whole reads omit the attribute for that variable.
+/// (7.2.1, 7.3.1). Use a negative width for such a part in the IR.
 struct SensitivityRead {
   uint64_t offset, width;
   bool toBits = false;
@@ -57,12 +57,19 @@ struct SourceName {
   VariableRead part;
   NameUse use;
   mlir::Operation *sample = nullptr;
+  /// Member accesses after the static prefix. Each receiver is read again
+  /// when a procedural continuous assignment waits (4.9.2).
+  mlir::ArrayAttr members = {};
+  /// Edges that extended a property path. Traversing one twice would
+  /// require a different path for every depth of recursion.
+  llvm::SmallVector<mlir::Operation *, 0> through = {};
   bool writes() const {
     return use == NameUse::Write || use == NameUse::Nonblocking;
   }
   bool operator==(const SourceName &other) const {
     return symbol == other.symbol && path == other.path && part == other.part &&
-           use == other.use && sample == other.sample;
+           use == other.use && sample == other.sample &&
+           members == other.members;
   }
 };
 
@@ -80,12 +87,16 @@ struct NameSummary {
     bool sameAlternative = false;
     /// A history samples what the function reads at the clock tick (16.9.3).
     mlir::Operation *history = nullptr;
+    /// An interface call reads the instance selected by this handle (25.9).
+    mlir::StringAttr interfaceKey = {};
+    std::unique_ptr<SourceName> interfaceHandle = {};
   };
   mlir::Operation *source = nullptr;
   llvm::SmallVector<SourceName, 2> names;
   llvm::SmallVector<llvm::SmallVector<Call, 1>, 0> calls;
   llvm::SmallVector<Binding, 0> copies;
   llvm::DenseSet<mlir::Operation *> locals;
+  bool reports = false;
   void add(SourceName name);
 };
 

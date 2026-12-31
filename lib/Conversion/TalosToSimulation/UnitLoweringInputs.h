@@ -62,6 +62,10 @@ public:
   SemanticTypeIndex semanticTypes;
   bool powerIntent = false;
   bool hasImplicitEvent = false;
+  // Side-effect-free subscripts for handles accessed by an assign or force
+  // may be in a different function, lowered by another worker.
+  mlir::Block indexExpressions;
+  llvm::DenseMap<mlir::IntegerAttr, mlir::Operation *> receiverIndices;
   // Reservation by source call site. A copy of a fork may use a site
   // already lowered in its owner. The resulting rings live in the design.
   struct HistorySite {
