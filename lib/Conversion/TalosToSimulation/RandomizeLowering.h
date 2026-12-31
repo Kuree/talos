@@ -52,10 +52,14 @@ private:
   mlir::FailureOr<mlir::Value> lowerNestedDispatch();
   // A call dispatched on the receiver's class.
   mlir::FailureOr<mlir::Value> lowerDispatch();
-  // One alternative of a dispatched call.
+  // One alternative of a dispatched call. Adds its proof to `proof`, or takes
+  // that away if the alternative can succeed.
   mlir::FailureOr<mlir::Value>
   lowerAlternative(semantic::SVCallExpressionOp alternative,
-                   mlir::Value loweredReceiver, mlir::Type resultType);
+                   mlir::Value loweredReceiver, mlir::Type resultType,
+                   UnitLowering::RandomUnsatProof &proof);
+  // The call returns 0 in every mode if the plans of `helpers` do.
+  void reportUnsatisfiable(mlir::SmallVector<mlir::StringAttr, 2> helpers);
   // Moves the blocks from `plan` to the end of the function, which compute
   // `result`, into a function of their own and calls it at the end of `caller`.
   mlir::FailureOr<mlir::Value>
@@ -83,10 +87,17 @@ private:
   mlir::LogicalResult emitConstraintProgram();
   // The serialized program.
   mlir::LogicalResult serializeProgram();
+  // The constraint blocks that are enabled in every mode.
+  uint64_t getFixedConstraintModes();
   // Proposal tables, domains and definitions.
   mlir::LogicalResult planProposals();
   // The sampler.
   void emitSampler();
+  // Whether every field with a domain that has a bit in `active` holds a value
+  // of the domain in `assignment`.
+  mlir::Value createDomainCheck(mlir::Value assignment, mlir::Value active);
+  // `provenFailure`, for constraints that the analysis finds unsatisfiable.
+  mlir::Value createProvenFailure();
   // The constraint check, native stages, retries and writeback; returns the
   // result of randomize().
   mlir::FailureOr<mlir::Value> emitStagesAndWriteback();
@@ -807,6 +818,9 @@ private:
   // The serialized program.
   mlir::SmallVector<uint8_t> program;
   bool hasFiniteDomains;
+  // Whether an analysis that finds the constraints unsatisfiable applies in the
+  // modes that the call runs with.
+  mlir::Value provenFailure;
   bool wideProgram;
   uint64_t fallbackAttempts = 1;
   bool completeFallbackDomain = true;

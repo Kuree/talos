@@ -643,9 +643,20 @@ LogicalResult RandomizeLowering::planPropertyDomains() {
             : arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
                                     propertyMode, constant64(0))
                   .getResult();
-    if (nestedEnabled)
+    if (nestedEnabled) {
       enabled =
           arith::AndIOp::create(builder, location, enabled, nestedEnabled);
+      // A disabled variable of an object is a state variable of the constraints
+      // (18.8), so a proposal that draws it does not apply. An absent object,
+      // whose ID is 0, has no variable.
+      Value absent =
+          arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                                property.nestedObjectID, constant64(0));
+      Value unfrozen =
+          arith::OrIOp::create(builder, location, nestedEnabled, absent);
+      randomizationEnabled = arith::AndIOp::create(
+          builder, location, randomizationEnabled, unfrozen);
+    }
     Value activeElementMask;
     if (property.elementModeReference) {
       FailureOr<Value> bitmap =

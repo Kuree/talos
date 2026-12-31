@@ -1,7 +1,7 @@
 // RUN: %if z3 %{ talos-opt %s --talos-sim-prepare | FileCheck %s --check-prefix=TEMPLATE-PREPARED %}
 // RUN: %if z3 %{ talos-opt %s '--lower-talos-to-sim=opt-level=0' 2>&1 | FileCheck %s --check-prefix=UNSAT %}
 
-// UNSAT: warning: randomize hard constraints are statically unsatisfiable (z3-4.13.4)
+// UNSAT: warning: these constraints cannot all hold
 // The declaration remains the sole owner of the semantic constraint list. The
 // exact randomize alternative references its reusable template without cloning
 // that list into the call.
@@ -10,10 +10,12 @@
 // TEMPLATE-PREPARED-NOT: talos.sv.constraint.list
 // TEMPLATE-PREPARED: talos.sv.expression.named_value
 
-// The template makes the contradiction visible to Z3 at compile time. Dynamic
-// constraint_mode state still retains the cold runtime path because disabling
-// the block makes the otherwise contradictory plan satisfiable.
-// UNSAT: simulation.random.solve {{.*}} constraints
+// The template makes the contradiction visible to Z3 at compile time. No call
+// of constraint_mode() can disable the block (18.9), so the call of randomize()
+// returns 0 without a solver.
+// UNSAT-NOT: simulation.random.solve
+// UNSAT: simulation.return
+// UNSAT-NOT: simulation.random.solve
 
 module {
   talos.sv.symbol.definition @s0.top <{definition_kind = 0 : i32, hierarchical_name = "top", name = "top", node_id = 0 : i64}> {

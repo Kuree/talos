@@ -16,7 +16,7 @@
 // SCOPE-DAG: mask = -1 : i257, value = 340282366920938463463374607431768211456 : i257
 // FINITE-DAG: arith.constant {{.*}} 340282366920938463463374607431768211456 : i257
 // FINITE-DAG: simulation.random.solve_wide
-// UNSAT: warning: randomize hard constraints are statically unsatisfiable (z3-4.13.4)
+// UNSAT: warning: these constraints cannot all hold
 
 //--- finite.mlir
 

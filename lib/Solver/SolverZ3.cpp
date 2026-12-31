@@ -418,7 +418,8 @@ static unsigned countNonlinearProducts(const z3::expr &root) {
 RandomProgramAnalysis analyzeRandomProgram(const uint8_t *program,
                                            size_t programSize,
                                            uint64_t resourceLimit,
-                                           bool preferGlobalAssignmentTable) {
+                                           bool preferGlobalAssignmentTable,
+                                           const RandomFixedModes *fixedModes) {
   RandomProgramAnalysis analysis;
   analysis.backend = "z3-4.13.4";
   std::optional<RandomProgramSMT> smt =
@@ -480,6 +481,36 @@ RandomProgramAnalysis analyzeRandomProgram(const uint8_t *program,
       break;
     case z3::unknown:
       break;
+    }
+    if (result == z3::unsat && fixedModes) {
+      // The proof above has every constraint. It holds in every mode when no
+      // mode can remove one of them; otherwise the constraints that no mode
+      // removes must contradict each other by themselves.
+      auto isFixed = [&](const SMTHardConstraint &constraint) {
+        if (constraint.domainGroup)
+          return *constraint.domainGroup < fixedModes->domainGroups.size() &&
+                 fixedModes->domainGroups[*constraint.domainGroup];
+        return (constraint.blocks & ~fixedModes->constraintBlocks) == 0;
+      };
+      if (llvm::all_of(smt->hardConstraints, isFixed)) {
+        analysis.unsatisfiableInEveryMode = true;
+        return analysis;
+      }
+      solver.pop();
+      // Domains of different variables never contradict each other.
+      bool hasPredicate = false;
+      for (const SMTHardConstraint &constraint : smt->hardConstraints) {
+        if (!isFixed(constraint))
+          continue;
+        std::optional<z3::expr> predicate =
+            shim.translate(constraint.expression);
+        if (!predicate)
+          return analysis;
+        hasPredicate |= !constraint.domainGroup;
+        solver.add(*predicate);
+      }
+      analysis.unsatisfiableInEveryMode =
+          hasPredicate && solver.check() == z3::unsat;
     }
     if (result != z3::sat)
       return analysis;
@@ -1360,46 +1391,6 @@ RandomProgramAnalysis analyzeRandomProgram(const uint8_t *program,
   } catch (...) {
   }
   return analysis;
-}
-
-Satisfiability checkUnconditionalRandomSatisfiability(
-    const uint8_t *program, size_t programSize, uint64_t fixedConstraintModes,
-    llvm::ArrayRef<bool> fixedDomainModes, uint64_t resourceLimit) {
-  std::optional<RandomProgramSMT> smt = buildRandomProgramSMT(
-      program, programSize, fixedConstraintModes, fixedDomainModes);
-  if (!smt)
-    return Satisfiability::Unknown;
-
-#ifdef TALOS_Z3_SINGLE_THREADED
-  std::lock_guard<std::mutex> lock(detail::getZ3Mutex());
-#endif
-
-  try {
-    z3::context context;
-    Z3SMTShim shim(context);
-    z3::solver solver(context);
-    z3::params parameters(context);
-    parameters.set("random_seed", 0u);
-    parameters.set("rlimit", static_cast<unsigned>(
-                                 std::min<uint64_t>(resourceLimit, UINT_MAX)));
-    solver.set(parameters);
-    std::optional<z3::expr> hard = shim.translate(smt->hard);
-    if (!hard)
-      return Satisfiability::Unknown;
-    if (countNonlinearProducts(*hard) > maxNonlinearProducts)
-      return Satisfiability::Unknown;
-    solver.add(*hard);
-    switch (solver.check()) {
-    case z3::sat:
-      return Satisfiability::Satisfiable;
-    case z3::unsat:
-      return Satisfiability::Unsatisfiable;
-    case z3::unknown:
-      return Satisfiability::Unknown;
-    }
-  } catch (...) {
-  }
-  return Satisfiability::Unknown;
 }
 
 } // namespace talos::solver

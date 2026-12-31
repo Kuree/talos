@@ -948,6 +948,24 @@ struct SlotRuns {
   std::vector<uint64_t> lastReady;
 };
 
+/// The random number generator of a process, or one that seeds processes (IEEE
+/// 1800-2023 18.14.1). The process that a statement starts takes its seed from
+/// the generator of the process that runs the statement. A process that the
+/// compiler makes for itself, such as the one that runs a pending report, must
+/// leave that generator alone. It is seeded from the state that the generator
+/// had and from a number that no other such process gets (18.14.2). It takes
+/// the number with its first draw: a process that never draws must not matter,
+/// as it may exist only with some options of the compiler.
+struct RandomStream : talos_rt_random_state_v1 {
+  // The last number taken. A generator shares it with the processes that take
+  // their numbers from it.
+  std::shared_ptr<uint64_t> internalStreams;
+
+  // Whether this generator still has to take its number. `state` then holds
+  // what it is seeded from.
+  bool isUnnumbered() const { return internalStreams && increment == 0; }
+};
+
 /// The runs of one process in the slot that SlotRuns::generation names.
 struct ProcessSlotRuns {
   uint64_t generation = 0;
@@ -1012,7 +1030,7 @@ struct ScheduledProcess {
   // Nonzero while nativeObserverWaiters lists it under the events and managed
   // watches its observer wait, registered under this serial, depends on.
   uint64_t observerIndexSerial = 0;
-  talos_rt_random_state_v1 random{};
+  RandomStream random{};
   // Executable event-region ordinal. Normally the immutable home region,
   // temporarily an inactive region after #0 or an explicit resume override.
   uint32_t queuedRegion = 0;
@@ -2017,7 +2035,7 @@ struct ScheduledDesignTask {
   bool forked = false;
   uint64_t insertionSequence = 0;
   uint64_t waitSequence = 0;
-  talos_rt_random_state_v1 random{};
+  RandomStream random{};
   bool started = false;
   bool urgent = false;
   bool terminated = false;
@@ -2063,13 +2081,13 @@ inline uint32_t talos_rt_scheduler_rank(const Process &process) {
 struct InitializationRandomScopes {
   struct SourceStreams {
     struct State {
-      talos_rt_random_state_v1 stream;
-      talos_rt_random_state_v1 spawnParent;
+      RandomStream stream;
+      RandomStream spawnParent;
     };
     struct Binding {
       uint64_t token;
       uint64_t logicalProcess;
-      talos_rt_random_state_v1 *previous;
+      RandomStream *previous;
     };
     std::map<uint64_t, State> states;
     std::vector<Binding> bindings;
@@ -2081,10 +2099,10 @@ struct InitializationRandomScopes {
     uint64_t previousScope;
     uint64_t previousProcess;
     uint64_t previousParent;
-    talos_rt_random_state_v1 *previousRandom;
+    RandomStream *previousRandom;
   };
   // Map nodes keep saved stream pointers stable across nested scope entries.
-  std::map<uint64_t, talos_rt_random_state_v1> streams;
+  std::map<uint64_t, RandomStream> streams;
   std::vector<Activation> activations;
   uint64_t activeScope = 0;
   uint64_t nextToken = 1;
@@ -4270,7 +4288,7 @@ struct talos_rt_context {
   size_t finishedProcessParentsPruneSize = 64;
   // A bytecode design task is moved out of the scheduler vector while it
   // executes, so its lane-local stream cannot be rediscovered by token.
-  talos_rt_random_state_v1 *activeRandom = nullptr;
+  RandomStream *activeRandom = nullptr;
   uint64_t monitorLogicalProcessToken = 0;
   bool monitorEnabled = true;
   std::vector<uint64_t> activeControls;
@@ -4864,7 +4882,7 @@ struct talos_rt_context {
   uint64_t saifReferenceBudget = 0;
   std::vector<talos_rt_process_instance_v1 *> managedRootProcesses;
   ManagedHeap *managedHeap = nullptr;
-  talos_rt_random_state_v1 random{};
+  RandomStream random{};
   uint64_t configuredSeed = 1;
   // IEEE 1800 Annex N state for the no-argument `$random` form. Keep this
   // independent of hierarchical `$urandom` streams and initialize it to the
@@ -5562,9 +5580,9 @@ inline bool talos_rt_logical_process_terminated(const talos_rt_context *context,
 // Records that a logical process finished or was killed, then readmits the
 // native processes parked on it whose await or join wait is now ready
 // (IEEE 1800-2023 9.3.2, 9.7). Returns whether it was newly recorded.
-bool talos_rt_record_termination_unlocked(
-    talos_rt_context *context, uint64_t logicalToken,
-    const talos_rt_random_state_v1 &randomState);
+bool talos_rt_record_termination_unlocked(talos_rt_context *context,
+                                          uint64_t logicalToken,
+                                          const RandomStream &random);
 
 // An await or join wait becomes ready only when a process it names
 // terminates. Parks a native process just suspended at such a wait while the
@@ -5989,21 +6007,28 @@ const talos_rt_class_descriptor_v1 *
 talos_rt_managed_class_lookup(talos_rt_context *context, uint64_t classID);
 talos_rt_random_state_v1 *
 talos_rt_random_active_state_unlocked(talos_rt_context *context);
+/// A copy of the active generator for an exported task, which draws from the
+/// generator of the thread that it runs on (IEEE 1800-2023 18.14.1, 35.5.1.5).
+RandomStream talos_rt_random_lend_active_unlocked(talos_rt_context *context);
+/// The state that a process ends with.
+talos_rt_random_state_v1
+talos_rt_random_final_state(const RandomStream &random);
 /// The generator state a logical process owns, live or terminated; null for an
 /// unknown process. Does not forward a caller parked in an import call.
 talos_rt_random_state_v1 *
 talos_rt_process_random_state_unlocked(talos_rt_context *context,
                                        uint64_t logicalProcess);
 void talos_rt_random_split_unlocked(talos_rt_context *context,
-                                    talos_rt_random_state_v1 &child);
+                                    RandomStream &child);
 void talos_rt_random_split_detached_unlocked(talos_rt_context *context,
-                                             talos_rt_random_state_v1 &child);
+                                             RandomStream &child);
 uint64_t
 talos_rt_random_initialization_scope_unlocked(talos_rt_context *context);
-void talos_rt_random_split_initialization_unlocked(
-    talos_rt_context *context, uint64_t scope, talos_rt_random_state_v1 &child);
+void talos_rt_random_split_initialization_unlocked(talos_rt_context *context,
+                                                   uint64_t scope,
+                                                   RandomStream &child);
 void talos_rt_random_split_initialization_detached_unlocked(
-    talos_rt_context *context, uint64_t scope, talos_rt_random_state_v1 &child);
+    talos_rt_context *context, uint64_t scope, RandomStream &child);
 void talos_rt_random_seed_context_unlocked(talos_rt_context *context,
                                            uint64_t seed);
 bool talos_rt_managed_object_belongs_to(talos_rt_context *context,

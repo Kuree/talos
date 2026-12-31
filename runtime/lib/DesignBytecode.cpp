@@ -6645,7 +6645,7 @@ talos_rt_status talos_rt_execute_design_export_task(
     // IEEE 1800-2023 18.14.1, 35.5.1.5: the exported task draws from the
     // generator of the thread it runs on; unlike a forked process, it is no
     // new thread seeded from its parent's generator.
-    task.random = *talos_rt_random_active_state_unlocked(context);
+    task.random = talos_rt_random_lend_active_unlocked(context);
     task.function = functionIndex;
     task.scheduleRank = static_cast<uint32_t>(function.initialScheduleRank);
     task.scratchOffset = scratchOffset;
@@ -9966,7 +9966,7 @@ talos_rt_status talos_rt_prime_design_task(talos_rt_context *context,
     bool waitOrderFailed = context->activeWaitOrderFailed;
     bool designExecuting = context->designTaskExecuting;
     bool escapePending = context->controlEscapePending;
-    talos_rt_random_state_v1 *random = context->activeRandom;
+    RandomStream *random = context->activeRandom;
     bool designFilter = context->nativeScheduleDesignTaskFilterActive;
     uint64_t forcedDesignTask = context->nativeScheduleForcedDesignTask;
     bool drainingReactive = context->schedulerDrainingReactive;

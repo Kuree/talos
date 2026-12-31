@@ -13,6 +13,7 @@
 #include "PrepareCaptures.h"
 #include "PrepareDeclarations.h"
 #include "PrepareRandomFunctions.h"
+#include "PrepareRandomIteration.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Simulation/SimulationVPI.h"
 
@@ -27,6 +28,7 @@
 
 #include <functional>
 #include <optional>
+#include <tuple>
 
 using namespace mlir;
 
@@ -696,10 +698,88 @@ bool DesignPreparation::isConstraintModeFixed(
   });
 }
 
+std::optional<StringRef>
+DesignPreparation::getReferencedConstant(Operation *value) {
+  auto reference = value->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+  auto symbol = reference ? semanticSymbols.find(reference.getLeafReference())
+                          : semanticSymbols.end();
+  if (symbol == semanticSymbols.end() ||
+      !isa<semantic::SVParameterSymbolOp, semantic::SVEnumValueSymbolOp,
+           semantic::SVSpecparamSymbolOp>(symbol->second))
+    return std::nullopt;
+  auto constant = symbol->second->getAttrOfType<StringAttr>("constant_value");
+  return constant ? std::optional<StringRef>(constant.getValue())
+                  : std::nullopt;
+}
+
+bool DesignPreparation::canDisable(semantic::SVCallExpressionOp call) {
+  SmallVector<Operation *> children = getChildren(call);
+  if (children.size() < 2)
+    return false;
+  std::optional<APSInt> on =
+      evaluateRandomConstantOperand(children[1], [&](Operation *value) {
+        return getReferencedConstant(value);
+      });
+  return !on || !on->isOne();
+}
+
+std::pair<uint64_t, uint64_t>
+DesignPreparation::getSelectedLeaves(Type array,
+                                     ArrayRef<Operation *> selects) {
+  uint64_t first = 0;
+  auto layout = getFixedRandomArrayLayout(array);
+  uint64_t count = layout ? layout->elementCount : 1;
+  Type type = array;
+  for (Operation *select : selects) {
+    SmallVector<Operation *> operands = getChildren(select);
+    auto dimension = dyn_cast<sim::UnpackedArrayType>(type);
+    if (!dimension || operands.size() != 2)
+      break;
+    std::optional<APSInt> index =
+        evaluateRandomConstantOperand(operands[1], [&](Operation *value) {
+          return getReferencedConstant(value);
+        });
+    std::optional<unsigned> ordinal =
+        index && index->isSignedIntN(64)
+            ? sim::getArrayElementOrdinal(dimension, index->getSExtValue())
+            : std::nullopt;
+    if (!ordinal)
+      break;
+    count /= sim::getAggregateNumElements(dimension);
+    first += *ordinal * count;
+    type = dimension.getElementType();
+  }
+  return {first, count};
+}
+
+bool DesignPreparation::isRandModeFixed(
+    semantic::SVClassPropertySymbolOp property, ArrayRef<int64_t> structurePath,
+    uint64_t leaf) {
+  if (!property)
+    return false;
+  auto controlled = randModeControlledProperties.find(property);
+  if (controlled != randModeControlledProperties.end() &&
+      llvm::any_of(controlled->second, [&](const RandModeSelection &selection) {
+        ArrayRef<int64_t> selected = selection.structurePath;
+        if (selected.size() > structurePath.size() ||
+            selected != structurePath.take_front(selected.size()))
+          return false;
+        return selected.size() < structurePath.size() ||
+               (leaf >= selection.firstLeaf &&
+                leaf - selection.firstLeaf < selection.leafCount);
+      }))
+    return false;
+  return isRandModeFixedByClass(property);
+}
+
 bool DesignPreparation::isRandModeFixed(
     semantic::SVClassPropertySymbolOp property) {
-  if (!property || randModeControlledProperties.contains(property))
-    return false;
+  return property && !randModeControlledProperties.contains(property) &&
+         isRandModeFixedByClass(property);
+}
+
+bool DesignPreparation::isRandModeFixedByClass(
+    semantic::SVClassPropertySymbolOp property) {
   auto owner =
       dyn_cast_or_null<semantic::SVClassTypeOp>(property->getParentOp());
   if (!owner)
@@ -938,9 +1018,11 @@ bool DesignPreparation::freezeRandModeContract(
       invalid = true;
       return true;
     }
-    randModeControlledClasses.insert(owner);
-    randModeControlledAncestors.insert(ownerHierarchy.begin(),
-                                       ownerHierarchy.end());
+    if (canDisable(call)) {
+      randModeControlledClasses.insert(owner);
+      randModeControlledAncestors.insert(ownerHierarchy.begin(),
+                                         ownerHierarchy.end());
+    }
     struct DynamicClass {
       semantic::SVClassTypeOp type;
       unsigned depth;
@@ -1044,14 +1126,15 @@ bool DesignPreparation::freezeRandModeContract(
   }
 
   Operation *propertyExpression = callChildren.front();
-  unsigned selectionCount = 0;
+  SmallVector<Operation *> selects;
   while (isa<semantic::SVElementSelectExpressionOp>(propertyExpression)) {
     SmallVector<Operation *> operands = getChildren(propertyExpression);
     if (operands.size() != 2)
       return false;
+    selects.push_back(propertyExpression);
     propertyExpression = operands.front();
-    ++selectionCount;
   }
+  std::reverse(selects.begin(), selects.end());
   SmallVector<int64_t> structurePath;
   while (isa<semantic::SVMemberAccessExpressionOp>(propertyExpression)) {
     auto operands = getChildren(propertyExpression);
@@ -1132,8 +1215,6 @@ bool DesignPreparation::freezeRandModeContract(
     invalid = true;
     return true;
   }
-  if (callChildren.size() > 1)
-    randModeControlledProperties.insert(property.getOperation());
   sim::mark<sim::metadata::RandMode>(call);
   FailureOr<Type> propertyType = getNormalizedSemanticType(property);
   FlatSymbolRefAttr selectedBitmap;
@@ -1173,7 +1254,7 @@ bool DesignPreparation::freezeRandModeContract(
         selectedBitmap = bitmap;
         selectedStorage = storage;
       }
-      if (!selectionCount)
+      if (selects.empty())
         if (auto layout = getFixedRandomArrayLayout(type);
             layout && (bitmap || storage))
           elementFields.push_back(sim::RandomElementModesAttr::get(
@@ -1216,6 +1297,14 @@ bool DesignPreparation::freezeRandModeContract(
     invalid = true;
     return true;
   }
+  if (canDisable(call)) {
+    RandModeSelection selection;
+    selection.structurePath.assign(structurePath.begin(), structurePath.end());
+    if (!selects.empty() && succeeded(propertyType))
+      std::tie(selection.firstLeaf, selection.leafCount) =
+          getSelectedLeaves(*propertyType, selects);
+    randModeControlledProperties[property].push_back(std::move(selection));
+  }
   auto arrayLayout = succeeded(propertyType)
                          ? getFixedRandomArrayLayout(*propertyType)
                          : std::nullopt;
@@ -1248,7 +1337,7 @@ bool DesignPreparation::freezeRandModeContract(
       sim::set<sim::metadata::RandModeArrayStorage>(call, storage);
     sim::set<sim::metadata::RandModeArrayType>(call,
                                                TypeAttr::get(*propertyType));
-  } else if (selectionCount) {
+  } else if (!selects.empty()) {
     emitError(getSemanticLocation(call))
         << "selected rand_mode requires a fixed unpacked numeric array";
     invalid = true;
@@ -1302,8 +1391,10 @@ bool DesignPreparation::freezeConstraintModeContract(
       invalid = true;
       return true;
     }
-    modeControlledClasses.insert(owner);
-    modeControlledAncestors.insert(hierarchy.begin(), hierarchy.end());
+    if (canDisable(call)) {
+      modeControlledClasses.insert(owner);
+      modeControlledAncestors.insert(hierarchy.begin(), hierarchy.end());
+    }
     SmallVector<EffectiveConstraintGroup> groups;
     collectEffectiveConstraints(hierarchy, groups);
     if (groups.size() > 64) {
@@ -1365,7 +1456,7 @@ bool DesignPreparation::freezeConstraintModeContract(
   }
 
   std::optional<StringRef> targetName = constraint.getName();
-  if (targetName && callChildren.size() > 1) {
+  if (targetName && canDisable(call)) {
     modeControlledClassBlocks[owner].insert(*targetName);
     for (semantic::SVClassTypeOp ancestor : hierarchy)
       modeControlledAncestorBlocks[ancestor].insert(*targetName);

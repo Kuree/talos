@@ -54,6 +54,11 @@ struct SMTHardConstraint {
   mlir::Value expression;
   std::vector<SMTVariable> dependencies;
   bool hasCapture = false;
+  /// The constraint blocks whose mode decides whether this constraint holds:
+  /// its own block, and each block whose mode its expression reads.
+  uint64_t blocks = 0;
+  /// The domain group that this constraint states, if it states one.
+  std::optional<uint32_t> domainGroup = std::nullopt;
 };
 
 struct SMTSoftConstraint {
@@ -99,10 +104,8 @@ struct RandomProgramSMT {
   uint64_t proposalWorkLimit = 0;
 };
 
-std::optional<RandomProgramSMT>
-buildRandomProgramSMT(const uint8_t *program, size_t programSize,
-                      uint64_t fixedConstraintModes = UINT64_MAX,
-                      llvm::ArrayRef<bool> fixedDomainModes = {});
+std::optional<RandomProgramSMT> buildRandomProgramSMT(const uint8_t *program,
+                                                      size_t programSize);
 
 } // namespace talos::solver
 

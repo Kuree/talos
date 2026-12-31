@@ -150,7 +150,7 @@ module {
 // CHECK: %[[OLD_ARRAY:.*]] = simulation.managed.load %[[SIZE_REF]]
 // CHECK: simulation.class.field_ref %[[SIZE_CHILD]][@__talos_class_s3_child_field___talos_rand_mode]
 // CHECK: simulation.container.size %[[OLD_ARRAY]]
-// CHECK: ^[[SIZE_MERGE]]({{.*}}, %[[CHILD_SIZE_ENABLED:.*]]: i1):
+// CHECK: ^[[SIZE_MERGE]]({{.*}}, %[[CHILD_SIZE_ENABLED:.*]]: i1, {{.*}}: i64):
 // CHECK: arith.andi {{.*}}, %[[CHILD_SIZE_ENABLED]] : i1
 // CHECK: %[[COMMIT_CHILD:.*]] = simulation.managed.load %[[CHILD_REF]]
 // CHECK: %[[COMMIT_ARRAY_REF:.*]] = simulation.class.field_ref %[[COMMIT_CHILD]][@__talos_class_s3_child_field_0]

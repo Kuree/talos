@@ -194,17 +194,8 @@ bool DesignPreparation::freezeScopeRandomizeContract(
   llvm::DenseMap<Operation *, RandomContainerShadow> containerShadows;
   llvm::DenseMap<unsigned, unsigned> containerElementIndices;
   llvm::DenseSet<SymbolRefAttr> shadowedContainers;
-  auto referencedConstant = [&](Operation *value) -> std::optional<StringRef> {
-    auto reference = value->getAttrOfType<SymbolRefAttr>("referenced_symbol");
-    auto symbol = reference ? semanticSymbols.find(reference.getLeafReference())
-                            : semanticSymbols.end();
-    if (symbol == semanticSymbols.end() ||
-        !isa<semantic::SVParameterSymbolOp, semantic::SVEnumValueSymbolOp,
-             semantic::SVSpecparamSymbolOp>(symbol->second))
-      return std::nullopt;
-    auto constant = symbol->second->getAttrOfType<StringAttr>("constant_value");
-    return constant ? std::optional<StringRef>(constant.getValue())
-                    : std::nullopt;
+  auto referencedConstant = [&](Operation *value) {
+    return getReferencedConstant(value);
   };
   auto evaluateConstant = [&](Operation *expression) {
     return evaluateRandomConstantOperand(expression, referencedConstant);
@@ -2531,17 +2522,8 @@ bool DesignPreparation::freezeRandomizeContract(
       invalid = true;
     }
   }
-  auto referencedConstant = [&](Operation *value) -> std::optional<StringRef> {
-    auto reference = value->getAttrOfType<SymbolRefAttr>("referenced_symbol");
-    auto symbol = reference ? semanticSymbols.find(reference.getLeafReference())
-                            : semanticSymbols.end();
-    if (symbol == semanticSymbols.end() ||
-        !isa<semantic::SVParameterSymbolOp, semantic::SVEnumValueSymbolOp,
-             semantic::SVSpecparamSymbolOp>(symbol->second))
-      return std::nullopt;
-    auto constant = symbol->second->getAttrOfType<StringAttr>("constant_value");
-    return constant ? std::optional<StringRef>(constant.getValue())
-                    : std::nullopt;
+  auto referencedConstant = [&](Operation *value) {
+    return getReferencedConstant(value);
   };
   auto evaluateConstant = [&](Operation *expression) {
     return evaluateRandomConstantOperand(expression, referencedConstant);
@@ -4634,32 +4616,42 @@ bool DesignPreparation::freezeRandomizeContract(
   }
   sim::set<sim::metadata::RandomFixedConstraintModes>(
       call, builder.getI64IntegerAttr(fixedConstraintModes));
-  SmallVector<bool> fixedPropertyModes;
-  fixedPropertyModes.reserve(properties.size());
+  // A disabled variable keeps its value, which need not be in its domain.
+  SmallVector<bool> fixedDomains;
   for (const RandomProperty &property : properties) {
-    bool fixed = false;
-    if (!checkerOnly) {
-      if (explicitPropertyList) {
-        fixed = true;
-      } else if (auto sym = dyn_cast_or_null<semantic::SVClassPropertySymbolOp>(
-                     property.source)) {
-        fixed = isRandModeFixed(sym);
-        if (fixed && property.nestedObjectSlot) {
-          auto ownerPlan = llvm::find_if(
-              nestedObjectPlans, [&](const NestedObjectPlan &plan) {
-                return plan.slot == property.nestedObjectSlot &&
-                       objectPathsEqual(plan.nestedObjectPath,
-                                        property.nestedObjectPath);
-              });
-          fixed = ownerPlan != nestedObjectPlans.end() &&
-                  isNestedPlanRandModeFixed(*ownerPlan);
-        }
-      }
+    if (property.domains.empty())
+      continue;
+    bool ownerFixed = !checkerOnly;
+    if (ownerFixed && property.nestedObjectSlot) {
+      auto ownerPlan =
+          llvm::find_if(nestedObjectPlans, [&](const NestedObjectPlan &plan) {
+            return plan.slot == property.nestedObjectSlot &&
+                   objectPathsEqual(plan.nestedObjectPath,
+                                    property.nestedObjectPath);
+          });
+      ownerFixed = ownerPlan != nestedObjectPlans.end() &&
+                   isNestedPlanRandModeFixed(*ownerPlan);
     }
-    fixedPropertyModes.push_back(fixed);
+    // A property that the call names is active in every mode (18.11).
+    bool named = explicitPropertyList && !property.nestedObjectSlot;
+    auto symbol =
+        dyn_cast_or_null<semantic::SVClassPropertySymbolOp>(property.source);
+    ArrayRef<int64_t> path = property.structMember
+                                 ? property.structMember.getPath().asArrayRef()
+                                 : ArrayRef<int64_t>{};
+    auto layout = getFixedRandomArrayLayout(property.type);
+    for (const RandomSubdomain &domain : property.domains) {
+      // The first leaf is at the high end of the property's bits.
+      uint64_t leaf = layout ? layout->elementCount - 1 -
+                                   domain.offset / layout->elementWidth
+                             : 0;
+      fixedDomains.push_back(
+          property.isContainerSize ||
+          (ownerFixed && (named || isRandModeFixed(symbol, path, leaf))));
+    }
   }
-  sim::set<sim::metadata::RandomFixedPropertyModes>(
-      call, builder.getDenseBoolArrayAttr(fixedPropertyModes));
+  sim::set<sim::metadata::RandomFixedDomains>(
+      call, builder.getDenseBoolArrayAttr(fixedDomains));
   sim::set<sim::metadata::ConstraintModeStaticStorages>(
       call, builder.getDenseI64ArrayAttr(*staticConstraintStorages));
 

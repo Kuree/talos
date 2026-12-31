@@ -22,7 +22,6 @@
 #include "llvm/Support/MathExtras.h"
 
 #include <algorithm>
-#include <array>
 #include <climits>
 #include <cstdint>
 #include <limits>
@@ -187,10 +186,8 @@ bool isBinary(uint8_t opcode) {
 
 } // namespace
 
-std::optional<RandomProgramSMT>
-buildRandomProgramSMT(const uint8_t *program, size_t programSize,
-                      uint64_t fixedConstraintModes,
-                      llvm::ArrayRef<bool> fixedDomainModes) {
+std::optional<RandomProgramSMT> buildRandomProgramSMT(const uint8_t *program,
+                                                      size_t programSize) {
   if (!program || programSize < TALOS_RT_RANDOM_PROGRAM_HEADER_SIZE ||
       read32(program) != TALOS_RT_RANDOM_PROGRAM_MAGIC)
     return std::nullopt;
@@ -653,18 +650,9 @@ buildRandomProgramSMT(const uint8_t *program, size_t programSize,
   std::vector<StackValue> stack;
   stack.reserve(instructionCount);
   std::vector<StackValue> temporaries;
-  std::array<mlir::Value, 64> constraintModeVars{};
-  auto isBlockFixed = [&](uint32_t block) {
-    return block == TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1 ||
-           ((fixedConstraintModes >> block) & 1) != 0;
-  };
-  auto constraintModeVar = [&](uint32_t block) -> mlir::Value {
-    if (!constraintModeVars[block])
-      constraintModeVars[block] = mlir::smt::DeclareFunOp::create(
-          builder, location, mlir::smt::BoolType::get(result.context.get()),
-          builder.getStringAttr("constraint_mode_" + std::to_string(block)));
-    return constraintModeVars[block];
-  };
+  // The blocks whose modes the current constraint and each temporary read.
+  uint64_t blocksRead = 0;
+  std::vector<uint64_t> temporaryBlocksRead;
   mlir::Value hard = mlir::smt::BoolConstantOp::create(builder, location, true);
   bool sawHard = false;
   bool sawSoft = false;
@@ -695,6 +683,7 @@ buildRandomProgramSMT(const uint8_t *program, size_t programSize,
           operand != temporaries.size() || width != stack.back().width)
         return std::nullopt;
       temporaries.push_back(stack.back());
+      temporaryBlocksRead.push_back(blocksRead);
       continue;
     }
     if (opcode == TALOS_RT_RANDOM_LOAD_VALUE_V1) {
@@ -702,6 +691,7 @@ buildRandomProgramSMT(const uint8_t *program, size_t programSize,
           width != temporaries[operand].width)
         return std::nullopt;
       stack.push_back(temporaries[operand]);
+      blocksRead |= temporaryBlocksRead[operand];
       // A reused expression may not form a standalone postfix slice. Keep
       // its SMT identity and direct-variable metadata; proposal validation
       // rejects slices whose temporaries were defined outside that slice.
@@ -728,19 +718,11 @@ buildRandomProgramSMT(const uint8_t *program, size_t programSize,
     if (opcode == TALOS_RT_RANDOM_PUSH_CONSTRAINT_ENABLED_V1) {
       if (width != 1 || flags != 0 || operand >= 64 || immediate != 0)
         return std::nullopt;
-      if (isBlockFixed(operand)) {
-        // This formula plans the all-enabled proposal. The runtime uses the
-        // live block mask, and disabling any block bypasses that proposal.
-        stack.push_back({constant(builder, location, llvm::APInt(1, 1)), 1,
-                         std::nullopt, std::nullopt, index});
-      } else {
-        mlir::Value modeVar = constraintModeVar(operand);
-        mlir::Value oneBit = constant(builder, location, llvm::APInt(1, 1));
-        mlir::Value zeroBit = constant(builder, location, llvm::APInt(1, 0));
-        mlir::Value enabledBits = mlir::smt::IteOp::create(
-            builder, location, modeVar, oneBit, zeroBit);
-        stack.push_back({enabledBits, 1, std::nullopt, std::nullopt, index});
-      }
+      // This formula plans the all-enabled proposal. The runtime uses the
+      // live block mask, and disabling any block bypasses that proposal.
+      blocksRead |= uint64_t{1} << operand;
+      stack.push_back({constant(builder, location, llvm::APInt(1, 1)), 1,
+                       std::nullopt, std::nullopt, index});
       continue;
     }
     if (opcode == TALOS_RT_RANDOM_PUSH_LITERAL_V1) {
@@ -756,6 +738,7 @@ buildRandomProgramSMT(const uint8_t *program, size_t programSize,
         return std::nullopt;
       guardSeen[operand] = true;
       stack.clear();
+      blocksRead = 0;
       continue;
     }
     if (random::isDistExportInstruction(opcode)) {
@@ -766,8 +749,10 @@ buildRandomProgramSMT(const uint8_t *program, size_t programSize,
           stack.size() != 1 || stack.back().width != width ||
           immediate >= width)
         return std::nullopt;
-      if (immediate + 1 == width)
+      if (immediate + 1 == width) {
         stack.clear();
+        blocksRead = 0;
+      }
       continue;
     }
     if (opcode == TALOS_RT_RANDOM_END_HARD_V1 ||
@@ -781,13 +766,10 @@ buildRandomProgramSMT(const uint8_t *program, size_t programSize,
         return std::nullopt;
       if (opcode == TALOS_RT_RANDOM_END_HARD_V1) {
         mlir::Value constraint = truth(builder, location, stack.back());
-        if (!isBlockFixed(operand)) {
-          mlir::Value modeVar = constraintModeVar(operand);
-          constraint = mlir::smt::ImpliesOp::create(builder, location, modeVar,
-                                                    constraint);
-        }
         hard = mlir::smt::AndOp::create(builder, location, hard, constraint);
-        result.hardConstraints.push_back({constraint, {}, false});
+        if (operand != TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1)
+          blocksRead |= uint64_t{1} << operand;
+        result.hardConstraints.push_back({constraint, {}, false, blocksRead});
         if (stack.back().directEquality)
           result.directEqualities.push_back(*stack.back().directEquality);
         if (stack.back().directDefinition)
@@ -809,6 +791,7 @@ buildRandomProgramSMT(const uint8_t *program, size_t programSize,
       sawHard |= opcode == TALOS_RT_RANDOM_END_HARD_V1;
       sawSoft |= opcode == TALOS_RT_RANDOM_END_SOFT_V1;
       stack.clear();
+      blocksRead = 0;
       continue;
     }
     if (opcode == TALOS_RT_RANDOM_SELECT_V1) {
@@ -1244,9 +1227,6 @@ buildRandomProgramSMT(const uint8_t *program, size_t programSize,
   if (!stack.empty() || !sawHard || sawSoft != encodedSoft ||
       !softPriorities.dense())
     return std::nullopt;
-  if (!fixedDomainModes.empty() &&
-      fixedDomainModes.size() != domainGroups.size())
-    return std::nullopt;
   for (auto [groupIndex, group] : llvm::enumerate(domainGroups)) {
     mlir::Value field = registerVariable(group.targetOffset, group.width).bits;
     mlir::Value member =
@@ -1268,12 +1248,11 @@ buildRandomProgramSMT(const uint8_t *program, size_t programSize,
     }
     if (group.needsOverlapProof)
       result.domainOverlaps.push_back(overlap);
-    if (fixedDomainModes.empty() || fixedDomainModes[groupIndex]) {
-      hard = mlir::smt::AndOp::create(builder, location, hard, member);
-      result.hardConstraints.push_back({member, {}, false});
-      result.finiteDomains.push_back(
-          {{group.targetOffset, group.width, field}, member});
-    }
+    hard = mlir::smt::AndOp::create(builder, location, hard, member);
+    result.hardConstraints.push_back(
+        {member, {}, false, 0, static_cast<uint32_t>(groupIndex)});
+    result.finiteDomains.push_back(
+        {{group.targetOffset, group.width, field}, member});
   }
   result.assignment = assignment;
   result.captures = std::move(captures);

@@ -1509,7 +1509,7 @@ UnitLowering::outlineForkBranch(
     outlined.erase();
     return failure();
   }
-  nested.outlines.publish(outlined);
+  nested.outlines.publish(outlined, &outlines);
   if (outlinedMonitorWait)
     *outlinedMonitorWait = std::move(nested.monitorWait);
   root->erase();

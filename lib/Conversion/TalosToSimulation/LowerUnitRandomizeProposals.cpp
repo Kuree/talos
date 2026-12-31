@@ -390,10 +390,24 @@ LogicalResult RandomizeLowering::serializeProgram() {
            "fallback traversal of at most 2^20 aggregate assignments";
     return failure();
   }
-  if (!hasRealProgram)
+  if (!hasRealProgram) {
+    solver::RandomFixedModes fixedModes;
+    SmallVector<bool> fixedDomains;
+    fixedModes.constraintBlocks = getFixedConstraintModes();
+    if (auto fixed = sim::get<sim::metadata::RandomFixedDomains>(op))
+      fixedModes.domainGroups = fixed.asArrayRef();
+    if (scopeRandomize) {
+      for (const Property &property : planned)
+        fixedDomains.append(property.domains.size(), true);
+      fixedModes.domainGroups = fixedDomains;
+    }
+    // A plan for the elements of a container runs once for each element, and
+    // not at all without one.
     analysis = solver::analyzeRandomProgram(
         program.data(), program.size(), /*resourceLimit=*/100000,
-        /*preferGlobalAssignmentTable=*/hasSolveBefore);
+        /*preferGlobalAssignmentTable=*/hasSolveBefore,
+        elementBindings ? nullptr : &fixedModes);
+  }
   softProposalExact = !hasSoftConstraint || analysis.softPreferencesResolved;
 
   aggregateMask = domainMask;
@@ -418,6 +432,50 @@ LogicalResult RandomizeLowering::serializeProgram() {
       solveBeforeTableRoot = buildSolveBeforeTable(proposalAssignments, 0);
   }
   return success();
+}
+
+uint64_t RandomizeLowering::getFixedConstraintModes() {
+  if (scopeRandomize || constraintCount == 0)
+    return UINT64_MAX;
+  auto attribute = sim::get<sim::metadata::RandomFixedConstraintModes>(op);
+  uint64_t fixed = attribute ? attribute.getValue().getZExtValue() : 0;
+  if (!nestedConstraintModes)
+    return fixed;
+  // A null handle has no constraints (IEEE 1800-2023 18.4, 18.5.8). Only a
+  // dispatch that selected this alternative for an object rules that out.
+  auto selectedPlans = sim::get<sim::metadata::RandomizeNestedPlans>(op);
+  auto isSelectedObject = [&](sim::RandomNestedObjectAttr object) {
+    if (!selectedPlans)
+      return false;
+    SmallVector<Attribute> path;
+    path.push_back(object.getField());
+    if (auto element = object.getElement())
+      path.push_back(element);
+    if (ArrayAttr steps = object.getPath())
+      for (auto step : steps.getAsRange<sim::RandomObjectStepAttr>()) {
+        path.push_back(step.getField());
+        if (auto element = step.getElement())
+          path.push_back(element);
+      }
+    return llvm::any_of(
+        selectedPlans.getAsRange<sim::RandomNestedSelectionAttr>(),
+        [&](sim::RandomNestedSelectionAttr selection) {
+          if (!selection.getTarget())
+            return false;
+          if (ArrayAttr selected = selection.getPath())
+            return selected.getValue() == ArrayRef<Attribute>(path);
+          return path.size() == 1 && selection.getField() == object.getField();
+        });
+  };
+  for (auto entry :
+       nestedConstraintModes.getAsRange<sim::RandomNestedConstraintsAttr>()) {
+    if (isSelectedObject(entry.getObject()))
+      continue;
+    for (int64_t index : entry.getGlobalIndices().asArrayRef())
+      if (index >= 0 && index < 64)
+        fixed &= ~(uint64_t{1} << index);
+  }
+  return fixed;
 }
 
 uint32_t RandomizeLowering::canonicalProposalField(uint32_t offset,
@@ -1099,15 +1157,22 @@ LogicalResult RandomizeLowering::planProposals() {
   }
 
   size_t materializedCaptureBounds = 0;
+  // A proposal draws no value of a domain that is wider than 64 bits, so the
+  // candidate needs a check (IEEE 1800-2023 18.3).
+  bool proposesEveryDomain = true;
   uint32_t propertyOffset = 0;
   for (const Property &property : planned) {
     APInt propertyMask = APInt::getLowBitsSet(assignmentWidth, property.width)
                              .shl(propertyOffset);
     if (!property.domains.empty()) {
-      if (!property.isRandC && property.width <= 64 && !validAssignmentTable &&
-          (proposalAssignmentTableMask & propertyMask) != propertyMask)
-        proposalFiniteDomains.push_back(
-            {propertyOffset, &property, propertyDomainCardinality(property)});
+      if (!property.isRandC && !validAssignmentTable &&
+          (proposalAssignmentTableMask & propertyMask) != propertyMask) {
+        if (property.width <= 64)
+          proposalFiniteDomains.push_back(
+              {propertyOffset, &property, propertyDomainCardinality(property)});
+        else
+          proposesEveryDomain = false;
+      }
       propertyOffset += property.width;
       continue;
     }
@@ -1449,6 +1514,7 @@ LogicalResult RandomizeLowering::planProposals() {
                 materializedCaptureBounds == analysis.captureBounds.size() &&
                 proposalAliases.size() == analysis.aliases.size() &&
                 proposalDefinitions.size() == analysis.definitions.size();
+  materializesCompleteProposal &= proposesEveryDomain;
   exactProposal = !hasRuntimeForeachConstraint && analysis.proposalExact &&
                   softProposalExact && !hasRandC && distPlans.empty() &&
                   !overwritesProposalDomain && materializesCompleteProposal;

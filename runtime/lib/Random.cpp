@@ -107,8 +107,47 @@ talos_rt_v1_random_state_bounded(talos_rt_random_state_v1 *state,
   return TALOS_RT_OK;
 }
 
-talos_rt_random_state_v1 *
-talos_rt_random_active_state_unlocked(talos_rt_context *context) {
+namespace {
+
+uint64_t mix(uint64_t value) {
+  value = (value ^ (value >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);
+  value = (value ^ (value >> 27)) * UINT64_C(0x94d049bb133111eb);
+  return value ^ (value >> 31);
+}
+
+void seedInternal(talos_rt_random_state_v1 &state, uint64_t origin,
+                  uint64_t number) {
+  uint64_t seed = mix(origin + number * UINT64_C(0x9e3779b97f4a7c15));
+  talos_rt_v1_random_state_seed(&state, seed, mix(~seed));
+}
+
+// Gives a generator its number before its state is used.
+RandomStream *number(RandomStream *stream) {
+  if (stream && stream->isUnnumbered()) {
+    seedInternal(*stream, stream->state, ++*stream->internalStreams);
+    stream->internalStreams.reset();
+  }
+  return stream;
+}
+
+RandomStream &shareNumbers(RandomStream &stream) {
+  if (!stream.internalStreams)
+    stream.internalStreams = std::make_shared<uint64_t>(0);
+  return stream;
+}
+
+void splitDetachedFrom(RandomStream &parent, RandomStream &child) {
+  // An unnumbered parent has not drawn, so the child can be seeded from the
+  // same state, with a number of its own.
+  uint64_t origin = parent.isUnnumbered()
+                        ? parent.state
+                        : mix(parent.state ^ mix(parent.increment));
+  child.internalStreams = shareNumbers(parent).internalStreams;
+  child.state = origin;
+  child.increment = 0;
+}
+
+RandomStream *findActiveStream(talos_rt_context *context) {
   if (context && context->activeRandom)
     return context->activeRandom;
   if (!context || context->activeLogicalProcessToken == 0)
@@ -126,6 +165,27 @@ talos_rt_random_active_state_unlocked(talos_rt_context *context) {
   return &context->random;
 }
 
+} // namespace
+
+talos_rt_random_state_v1 *
+talos_rt_random_active_state_unlocked(talos_rt_context *context) {
+  return number(findActiveStream(context));
+}
+
+RandomStream talos_rt_random_lend_active_unlocked(talos_rt_context *context) {
+  return shareNumbers(*number(findActiveStream(context)));
+}
+
+talos_rt_random_state_v1
+talos_rt_random_final_state(const RandomStream &random) {
+  if (!random.isUnnumbered())
+    return random;
+  // No process gets the number zero.
+  talos_rt_random_state_v1 state;
+  seedInternal(state, random.state, 0);
+  return state;
+}
+
 talos_rt_random_state_v1 *
 talos_rt_process_random_state_unlocked(talos_rt_context *context,
                                        uint64_t logicalProcess) {
@@ -133,17 +193,17 @@ talos_rt_process_random_state_unlocked(talos_rt_context *context,
     return nullptr;
   if (context->activeLogicalProcessToken == logicalProcess &&
       context->activeRandom)
-    return context->activeRandom;
+    return number(context->activeRandom);
   if ((logicalProcess & TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG) != 0) {
     uint64_t token = logicalProcess & ~TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG;
     if (auto *process = findScheduledProcess(context, token);
         process && process->instance)
-      return &process->random;
+      return number(&process->random);
     return context->terminatedNativeProcesses.randomState(token);
   }
   for (ScheduledDesignTask &task : context->scheduledDesignTasks)
     if (task.id == logicalProcess && !task.terminated)
-      return &task.random;
+      return number(&task.random);
   return context->terminatedDesignTasks.randomState(logicalProcess);
 }
 
@@ -158,35 +218,19 @@ processRandomStateUnlocked(talos_rt_context *context, uint64_t logicalProcess) {
   return talos_rt_process_random_state_unlocked(context, logicalProcess);
 }
 
-namespace {
-
-void splitDetachedFrom(const talos_rt_random_state_v1 &parent,
-                       talos_rt_random_state_v1 &child) {
-  // Compiler-internal processes must not advance the spawner's generator
-  // (IEEE 1800-2023 18.14.1). Seed them deterministically from a copy of the
-  // spawner's state on a distinct stream sequence.
-  talos_rt_random_state_v1 copy = parent;
-  uint64_t seed = next64(copy);
-  uint64_t sequence = next64(copy) ^ UINT64_C(0x9e3779b97f4a7c15);
-  talos_rt_v1_random_state_seed(&child, seed, sequence);
-}
-
-} // namespace
-
 void talos_rt_random_split_unlocked(talos_rt_context *context,
-                                    talos_rt_random_state_v1 &child) {
+                                    RandomStream &child) {
   talos_rt_random_state_v1 *parent =
       talos_rt_random_active_state_unlocked(context);
   uint64_t seed = next64(*parent);
   uint64_t sequence = next64(*parent);
+  child.internalStreams.reset();
   talos_rt_v1_random_state_seed(&child, seed, sequence);
 }
 
 void talos_rt_random_split_detached_unlocked(talos_rt_context *context,
-                                             talos_rt_random_state_v1 &child) {
-  talos_rt_random_state_v1 *parent =
-      talos_rt_random_active_state_unlocked(context);
-  splitDetachedFrom(*parent, child);
+                                             RandomStream &child) {
+  splitDetachedFrom(*findActiveStream(context), child);
 }
 
 uint64_t
@@ -197,22 +241,21 @@ talos_rt_random_initialization_scope_unlocked(talos_rt_context *context) {
              : 0;
 }
 
-void talos_rt_random_split_initialization_unlocked(
-    talos_rt_context *context, uint64_t scope,
-    talos_rt_random_state_v1 &child) {
+void talos_rt_random_split_initialization_unlocked(talos_rt_context *context,
+                                                   uint64_t scope,
+                                                   RandomStream &child) {
   auto &parent = scope ? context->initializationRandomScopes->streams.at(scope)
                        : context->random;
   uint64_t seed = next64(parent);
   uint64_t sequence = next64(parent);
+  child.internalStreams.reset();
   talos_rt_v1_random_state_seed(&child, seed, sequence);
 }
 
 void talos_rt_random_split_initialization_detached_unlocked(
-    talos_rt_context *context, uint64_t scope,
-    talos_rt_random_state_v1 &child) {
-  const auto &parent =
-      scope ? context->initializationRandomScopes->streams.at(scope)
-            : context->random;
+    talos_rt_context *context, uint64_t scope, RandomStream &child) {
+  auto &parent = scope ? context->initializationRandomScopes->streams.at(scope)
+                       : context->random;
   splitDetachedFrom(parent, child);
 }
 
@@ -270,7 +313,7 @@ talos_rt_v1_random_reserve_source(talos_rt_context *context, uint64_t source) {
     if (!inserted)
       return TALOS_RT_INVALID_LIFECYCLE;
     auto &state = record->second;
-    state.spawnParent = parent;
+    state.spawnParent = shareNumbers(parent);
     talos_rt_random_split_initialization_unlocked(context, scopes->activeScope,
                                                    state.stream);
     context->activeRandom = &state.spawnParent;

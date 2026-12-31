@@ -1460,9 +1460,9 @@ void talos_rt_park_termination_wait_unlocked(talos_rt_context *context,
     process.terminationParkSerial = serial;
 }
 
-bool talos_rt_record_termination_unlocked(
-    talos_rt_context *context, uint64_t logicalToken,
-    const talos_rt_random_state_v1 &randomState) {
+bool talos_rt_record_termination_unlocked(talos_rt_context *context,
+                                          uint64_t logicalToken,
+                                          const RandomStream &random) {
   // A handle can ask a finished process for its random state (18.13.4), and
   // the caller of an import call goes on with the state the exported task it
   // entered left (18.14.1, 35.5.1.5). Any other process keeps only its status.
@@ -1477,9 +1477,10 @@ bool talos_rt_record_termination_unlocked(
                   context->dpiHostActivations.end(), [&](const auto &host) {
                     return host.exportTask == logicalToken;
                   });
-  bool inserted = keepsRandomState
-                      ? terminated.insert(token, randomState).second
-                      : terminated.insert(token).second;
+  bool inserted =
+      keepsRandomState
+          ? terminated.insert(token, talos_rt_random_final_state(random)).second
+          : terminated.insert(token).second;
   if (!inserted || context->terminationWaiters.empty())
     return inserted;
   auto found = context->terminationWaiters.find(logicalToken);
@@ -10725,7 +10726,7 @@ runScheduledProcessNow(talos_rt_context *context,
     bool waitOrderFailed = context->activeWaitOrderFailed;
     bool designExecuting = context->designTaskExecuting;
     bool escapePending = context->controlEscapePending;
-    talos_rt_random_state_v1 *random = context->activeRandom;
+    RandomStream *random = context->activeRandom;
     bool designFilter = context->nativeScheduleDesignTaskFilterActive;
     uint64_t forcedDesignTask = context->nativeScheduleForcedDesignTask;
     std::vector<uint64_t> controls = std::move(context->activeControls);
@@ -11006,7 +11007,7 @@ talos_rt_run_dpi_export_task_logical(talos_rt_context *context,
     bool waitOrderFailed = context->activeWaitOrderFailed;
     bool designExecuting = context->designTaskExecuting;
     bool escapePending = context->controlEscapePending;
-    talos_rt_random_state_v1 *random = context->activeRandom;
+    RandomStream *random = context->activeRandom;
     uint64_t programOwner = context->activeProgramOwner;
     bool nativeWasExplicitlySuspended = false;
     uint32_t nativeSuspendKind = TALOS_RT_SUSPEND_NONE;
@@ -11181,12 +11182,12 @@ talos_rt_v1_dpi_export_task_run(talos_rt_context *context,
   ContextTransaction transaction(context);
   TALOS_RT_TRY {
     uint32_t home = TALOS_RT_REGION_ACTIVE;
-    talos_rt_random_state_v1 callerRandom{};
+    RandomStream callerRandom;
     {
       ContextMutexLock lock(context);
       if (context->activeHomeRegion <= TALOS_RT_REGION_POSTPONED)
         home = context->activeHomeRegion;
-      callerRandom = *talos_rt_random_active_state_unlocked(context);
+      callerRandom = talos_rt_random_lend_active_unlocked(context);
     }
     talos_rt_status status = talos_rt_v1_scheduler_add(
         context, instance, TALOS_RT_SCHEDULE_HOME(home));
@@ -11203,8 +11204,9 @@ talos_rt_v1_dpi_export_task_run(talos_rt_context *context,
       // new thread seeded from its parent's generator.
       ContextMutexLock lock(context);
       *talos_rt_random_active_state_unlocked(context) = callerRandom;
-      if (auto *own = talos_rt_process_random_state_unlocked(context, logical))
-        *own = callerRandom;
+      if (auto *own = findScheduledProcess(
+              context, logical & ~TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG))
+        own->random = callerRandom;
     }
     return talos_rt_run_dpi_export_task_logical(context, logical);
   }

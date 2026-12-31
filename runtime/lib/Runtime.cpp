@@ -202,7 +202,7 @@ void seedContextUnlocked(talos_rt_context *context, uint64_t seed) {
     uint64_t sequence;
     uint64_t initializationScope;
     bool detachedRandom;
-    talos_rt_random_state_v1 *state;
+    RandomStream *state;
   };
   std::vector<RootStream> roots;
   roots.reserve(context->scheduledProcesses.size() +

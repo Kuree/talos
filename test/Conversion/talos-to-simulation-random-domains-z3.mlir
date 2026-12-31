@@ -79,7 +79,7 @@ module attributes {
         talos.sv.symbol.variable @s12.object <{hierarchical_name = "top.object", lifetime = 1 : i32, name = "object", node_id = 12 : i64, semantic_type = !talos.class_handle<@s1.$root::@s2::@s3.C>}> {}
         talos.sv.symbol.procedural_block @s13 <{hierarchical_name = "top", node_id = 13 : i64, procedure_kind = 0 : i32}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
           talos.sv.statement.expression_statement <{node_id = 14 : i64}> {
-            // expected-warning @below {{randomize hard constraints are statically unsatisfiable (z3-}}
+            // expected-warning @below {{these constraints cannot all hold}}
             // expected-warning @below {{calling nonvoid function 'randomize' as a statement discards its return value}}
             talos.sv.expression.call <{argument_count = 1 : i64, callee_name = "randomize", constraint_restrictions = [], defaulted_arguments = array<i64: 0>, has_inline_constraints = false, has_iterator_expression = false, has_output_arguments = false, has_this_class = false, is_super_class = false, is_system_call = true, node_id = 15 : i64, semantic_type = !talos.integral<32, true, false, 31 : 0, int>, subroutine_kind = 0 : i32, system_library_cell = "work.top", system_scope_path = "top", system_scope_symbol = @s1.$root::@s10.top::@s11.top}> {
               talos.sv.expression.named_value <{node_id = 16 : i64, referenced_path = "top.object", referenced_symbol = @s1.$root::@s10.top::@s11.top::@s12.object, semantic_type = !talos.class_handle<@s1.$root::@s2::@s3.C>}> {}

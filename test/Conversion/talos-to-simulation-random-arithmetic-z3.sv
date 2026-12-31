@@ -9,10 +9,10 @@
 //   a nonzero two-state cast of (n/0 + n), whose whole result is unknown;
 //   a nonzero integer reciprocal of -2 raised to -3.
 // These exercise the value and unknown planes independently of runtime draws.
-// CHECK: [[@LINE+12]]:{{[0-9]+}}: warning: randomize hard constraints are statically unsatisfiable (z3-{{[0-9.]+}})
-// CHECK: [[@LINE+12]]:{{[0-9]+}}: warning: randomize hard constraints are statically unsatisfiable (z3-{{[0-9.]+}})
-// CHECK: [[@LINE+12]]:{{[0-9]+}}: warning: randomize hard constraints are statically unsatisfiable (z3-{{[0-9.]+}})
-// CHECK: [[@LINE+12]]:{{[0-9]+}}: warning: randomize hard constraints are statically unsatisfiable (z3-{{[0-9.]+}})
+// CHECK: [[@LINE+12]]:{{[0-9]+}}: warning: these constraints cannot all hold
+// CHECK: [[@LINE+12]]:{{[0-9]+}}: warning: these constraints cannot all hold
+// CHECK: [[@LINE+12]]:{{[0-9]+}}: warning: these constraints cannot all hold
+// CHECK: [[@LINE+12]]:{{[0-9]+}}: warning: these constraints cannot all hold
 
 module top;
   typedef bit [3:0] nib_t;

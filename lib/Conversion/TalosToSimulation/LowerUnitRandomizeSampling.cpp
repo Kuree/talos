@@ -144,6 +144,76 @@ RandomizeLowering::sampleProposalDomainIndices(Value &streamState) {
   return sampledIndices;
 }
 
+Value RandomizeLowering::createDomainCheck(Value assignment, Value active) {
+  Value satisfied = arith::ConstantOp::create(
+      builder, location, builder.getI1Type(), builder.getBoolAttr(true));
+  uint64_t propertyOffset = 0;
+  for (const Property &property : planned) {
+    for (const PropertyDomain &domain : property.domains) {
+      uint64_t offset = propertyOffset + domain.offset;
+      Type fieldType = builder.getIntegerType(domain.width);
+      Value shift;
+      if (offset != 0) {
+        shift = constant64(offset);
+        if (assignmentType != i64)
+          shift =
+              arith::ExtUIOp::create(builder, location, assignmentType, shift);
+      }
+      auto extractField = [&](Value bits) -> Value {
+        if (shift)
+          bits = arith::ShRUIOp::create(builder, location, bits, shift);
+        if (bits.getType() != fieldType)
+          bits = arith::TruncIOp::create(builder, location, fieldType, bits);
+        return bits;
+      };
+      auto fieldConstant = [&](const APInt &bits) -> Value {
+        return arith::ConstantOp::create(
+            builder, location, fieldType,
+            builder.getIntegerAttr(fieldType, bits));
+      };
+      // Keep each predicate at its domain width, including enum array
+      // leaves, instead of copying parent-width pattern literals.
+      Value field = extractField(assignment);
+      Value member = arith::ConstantOp::create(
+          builder, location, builder.getI1Type(), builder.getBoolAttr(false));
+      for (const DomainPattern &pattern : domain.patterns) {
+        Value masked = arith::AndIOp::create(builder, location, field,
+                                             fieldConstant(pattern.mask));
+        Value matches =
+            arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                                  masked, fieldConstant(pattern.value));
+        member = arith::OrIOp::create(builder, location, member, matches);
+      }
+      Value activeField = extractField(active);
+      Value inactive = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::eq, activeField,
+          fieldConstant(APInt(domain.width, 0)));
+      Value accepted =
+          arith::OrIOp::create(builder, location, member, inactive);
+      satisfied = arith::AndIOp::create(builder, location, satisfied, accepted);
+    }
+    propertyOffset += property.width;
+  }
+  return satisfied;
+}
+
+Value RandomizeLowering::createProvenFailure() {
+  if (analysis.unsatisfiableInEveryMode)
+    return arith::ConstantOp::create(builder, location, builder.getI1Type(),
+                                     builder.getBoolAttr(true));
+  // The proof has every constraint and the domain of every variable. A
+  // variable that is not active keeps its value, which can be outside its
+  // domain (IEEE 1800-2023 18.3, 18.8).
+  if (!hasFiniteDomains)
+    return allConstraintsEnabled;
+  Value allActive = constantAssignment(APInt::getAllOnes(assignmentWidth));
+  Value inactiveBits =
+      arith::XOrIOp::create(builder, location, activeGuardBits, allActive);
+  Value inDomains = createDomainCheck(currentAssignment, inactiveBits);
+  return arith::AndIOp::create(builder, location, allConstraintsEnabled,
+                               inDomains);
+}
+
 void RandomizeLowering::emitSampler() {
   // An ordered residual solve must start from the single aggregate draw and
   // evaluate the original formula. Do not speculatively consume draws for a
@@ -208,7 +278,12 @@ void RandomizeLowering::emitSampler() {
   modeSamplingDispatchBlock = unit.addBlock();
   Block *plannedSamplingBlock = unit.addBlock();
   Value usePlannedSampling = allConstraintsEnabled;
-  if (weightedRequiresRuntime || (hasFiniteDomains && !distPlans.empty())) {
+  if (analysis.satisfiability == solver::Satisfiability::Unsatisfiable) {
+    // The plan fails at once.
+    provenFailure = createProvenFailure();
+    usePlannedSampling = provenFailure;
+  } else if (weightedRequiresRuntime ||
+             (hasFiniteDomains && !distPlans.empty())) {
     usePlannedSampling = arith::ConstantOp::create(
         builder, location, builder.getI1Type(), builder.getBoolAttr(false));
   } else if (hasSolveBefore || !distPlans.empty() || hasFiniteDomains ||
@@ -223,7 +298,7 @@ void RandomizeLowering::emitSampler() {
     usePlannedSampling = arith::AndIOp::create(
         builder, location, usePlannedSampling, randomizationEnabled);
   }
-  if (hasArrayElementModes)
+  if (hasArrayElementModes && !provenFailure)
     usePlannedSampling = arith::AndIOp::create(
         builder, location, usePlannedSampling, randomizationEnabled);
   if (useCyclicPlan) {
@@ -1079,53 +1154,8 @@ RandomizeLowering::materializeConstraintCheck(Value assignment) {
                                         arith::CmpIPredicate::eq, left, right);
     satisfied = guardAnd(satisfied, guardOr(guardNot(alias.active), equal));
   }
-  uint64_t domainPropertyOffset = 0;
-  for (const Property &property : planned) {
-    for (const PropertyDomain &domain : property.domains) {
-      uint64_t offset = domainPropertyOffset + domain.offset;
-      Type fieldType = builder.getIntegerType(domain.width);
-      Value shift;
-      if (offset != 0) {
-        shift = constant64(offset);
-        if (assignmentType != i64)
-          shift =
-              arith::ExtUIOp::create(builder, location, assignmentType, shift);
-      }
-      auto extractField = [&](Value bits) -> Value {
-        if (shift)
-          bits = arith::ShRUIOp::create(builder, location, bits, shift);
-        if (bits.getType() != fieldType)
-          bits = arith::TruncIOp::create(builder, location, fieldType, bits);
-        return bits;
-      };
-      auto fieldConstant = [&](const APInt &bits) -> Value {
-        return arith::ConstantOp::create(
-            builder, location, fieldType,
-            builder.getIntegerAttr(fieldType, bits));
-      };
-      // Keep each predicate at its domain width, including enum array
-      // leaves, instead of copying parent-width pattern literals.
-      Value field = extractField(assignment);
-      Value member = arith::ConstantOp::create(
-          builder, location, builder.getI1Type(), builder.getBoolAttr(false));
-      for (const DomainPattern &pattern : domain.patterns) {
-        Value masked = arith::AndIOp::create(builder, location, field,
-                                             fieldConstant(pattern.mask));
-        Value matches =
-            arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
-                                  masked, fieldConstant(pattern.value));
-        member = arith::OrIOp::create(builder, location, member, matches);
-      }
-      Value mutableField = extractField(mutableMask);
-      Value inactive = arith::CmpIOp::create(
-          builder, location, arith::CmpIPredicate::eq, mutableField,
-          fieldConstant(APInt(domain.width, 0)));
-      Value accepted =
-          arith::OrIOp::create(builder, location, member, inactive);
-      satisfied = arith::AndIOp::create(builder, location, satisfied, accepted);
-    }
-    domainPropertyOffset += property.width;
-  }
+  satisfied = arith::AndIOp::create(builder, location, satisfied,
+                                    createDomainCheck(assignment, mutableMask));
   if (constraintTemplate) {
     llvm::DenseMap<Value, Value> checkedTemplateValues;
     std::function<FailureOr<Value>(Value)> materializeTemplateCheckValue;

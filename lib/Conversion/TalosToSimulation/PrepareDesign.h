@@ -324,6 +324,23 @@ private:
       mlir::SmallVectorImpl<EffectiveConstraintGroup> &groups);
   bool isConstraintModeFixed(const EffectiveConstraintGroup &group);
   bool isRandModeFixed(semantic::SVClassPropertySymbolOp property);
+  bool isRandModeFixedByClass(semantic::SVClassPropertySymbolOp property);
+  /// The same for leaf `leaf`, in declaration order, of the array that
+  /// `structurePath` selects in `property`, or of `property` itself for an
+  /// empty path.
+  bool isRandModeFixed(semantic::SVClassPropertySymbolOp property,
+                       llvm::ArrayRef<int64_t> structurePath, uint64_t leaf);
+  /// The leaves of `array` that `selects`, from the outermost dimension on,
+  /// select: the first leaf and their number. All leaves in a dimension whose
+  /// index is not a constant.
+  std::pair<uint64_t, uint64_t>
+  getSelectedLeaves(mlir::Type array,
+                    llvm::ArrayRef<mlir::Operation *> selects);
+  /// Whether `call` of rand_mode() or constraint_mode() can switch something
+  /// off: it has an argument that is not the constant 1.
+  bool canDisable(semantic::SVCallExpressionOp call);
+  /// The spelling of the constant symbol that `value` names.
+  std::optional<llvm::StringRef> getReferencedConstant(mlir::Operation *value);
   mlir::FailureOr<mlir::SmallVector<int64_t>> collectStaticConstraintStorages(
       mlir::ArrayRef<EffectiveConstraintGroup> groups, mlir::Location location);
   mlir::ArrayAttr randomDomains(mlir::ArrayRef<RandomSubdomain> domains);
@@ -512,7 +529,15 @@ private:
   llvm::SmallPtrSet<mlir::Operation *, 8> modeControlledAncestors;
   // IEEE 1800-2023 18.8: every rand/randc property starts active and only a
   // modifying rand_mode() call can disable it.
-  llvm::SmallPtrSet<mlir::Operation *, 8> randModeControlledProperties;
+  struct RandModeSelection {
+    /// The member of a structure, or the structure itself if empty.
+    llvm::SmallVector<int64_t, 2> structurePath;
+    /// The leaves of an array, in declaration order.
+    uint64_t firstLeaf = 0;
+    uint64_t leafCount = UINT64_MAX;
+  };
+  llvm::DenseMap<mlir::Operation *, llvm::SmallVector<RandModeSelection, 1>>
+      randModeControlledProperties;
   llvm::SmallPtrSet<mlir::Operation *, 8> randModeControlledClasses;
   llvm::SmallPtrSet<mlir::Operation *, 8> randModeControlledAncestors;
   llvm::DenseMap<mlir::Type, mlir::SmallVector<llvm::APInt>> enumValues;

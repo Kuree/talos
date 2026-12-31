@@ -7950,7 +7950,7 @@ LogicalResult UnitLowering::emitDetachedAction(
     sim::SimReturnOp::create(nested.builder, location, ValueRange{});
   if (clonedControl)
     clonedControl->erase();
-  nested.outlines.publish(deferred);
+  nested.outlines.publish(deferred, &outlines);
   sim::mark<sim::metadata::Lowered>(deferred);
 
   auto spawn = [&]() {

@@ -184,7 +184,7 @@ module {
 // CHECK: %[[LEAF_NULL:.*]] = simulation.managed.is_null %[[LEAF]]
 // CHECK: %[[LEAF_PRESENT:.*]] = arith.xori %[[LEAF_NULL]],
 // CHECK: cf.cond_br %[[LEAF_PRESENT]], ^[[LEAF_ACTIVE:bb[0-9]+]], ^[[VALUE_MERGE]]({{.*}}%false{{.*}})
-// CHECK: ^[[VALUE_MERGE]]({{.*}}, %[[PATH_ENABLED:.*]]: i1):
+// CHECK: ^[[VALUE_MERGE]]({{.*}}, %[[PATH_ENABLED:.*]]: i1, {{.*}}: i64):
 // CHECK: arith.andi {{.*}}, %[[PATH_ENABLED]] : i1
 // CHECK: ^[[LEAF_ACTIVE]]:
 // CHECK: %[[X_REF:.*]] = simulation.class.field_ref %[[LEAF]][@__talos_class_s3_leaf_field_0]
@@ -194,7 +194,7 @@ module {
 // CHECK: %[[FIELD_MODE:.*]] = arith.andi %[[LEAF_MODES]], {{.*}}1
 // CHECK: %[[FIELD_ENABLED:.*]] = arith.cmpi eq, %[[FIELD_MODE]],
 // CHECK: %[[MUTABLE:.*]] = arith.andi %[[FIELD_ENABLED]], %[[EDGE_ENABLED]] : i1
-// CHECK: cf.br ^[[VALUE_MERGE]]({{.*}}, %[[MUTABLE]] : i32, i1)
+// CHECK: cf.br ^[[VALUE_MERGE]]({{.*}}, %[[MUTABLE]], {{.*}} : i32, i1, i64)
 // CHECK: %[[COMMIT_MIDDLE:.*]] = simulation.managed.load %[[MIDDLE_REF]]
 // CHECK: %[[COMMIT_LEAF_REF:.*]] = simulation.class.field_ref %[[COMMIT_MIDDLE]][@__talos_class_s18_middle_field_0]
 // CHECK: %[[COMMIT_LEAF:.*]] = simulation.managed.load %[[COMMIT_LEAF_REF]]

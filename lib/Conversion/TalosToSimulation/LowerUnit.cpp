@@ -9362,7 +9362,7 @@ public:
     if (failed(lower(function, inputs->get(), outlines)) ||
         (cleanup && failed(runPipeline(*cleanup, function))))
       return signalPassFailure();
-    if (outlines.before || outlines.after)
+    if (outlines.hasOperations() || !outlines.unsatisfiable.empty())
       inputs->get().saveOutlines(function, std::move(outlines));
   }
 

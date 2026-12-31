@@ -10,6 +10,8 @@
 #include "llvm/ADT/SetVector.h"
 #include "llvm/Support/MathExtras.h"
 
+#include <functional>
+
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/IRMapping.h"
@@ -34,12 +36,44 @@ OpBuilder UnitOutlines::builder(MLIRContext *context, bool insertAfter) {
   return builder;
 }
 
-void UnitOutlines::publish(sim::SimFuncOp anchor) {
+void UnitOutlines::publish(sim::SimFuncOp anchor, UnitOutlines *owner) {
   auto &ops = anchor->getBlock()->getOperations();
   if (before)
     ops.splice(anchor->getIterator(), before->getOperations());
   if (after)
     ops.splice(std::next(anchor->getIterator()), after->getOperations());
+  if (owner)
+    llvm::append_range(owner->unsatisfiable, unsatisfiable);
+}
+
+/// Warns at each randomize() call that no other function had to be known for,
+/// now that every function is lowered.
+static void
+reportUnsatisfiableRandomize(ArrayRef<UnsatisfiableRandomize> proofs) {
+  llvm::DenseMap<StringAttr, const UnsatisfiableRandomize *> helpers;
+  for (const UnsatisfiableRandomize &proof : proofs)
+    if (proof.helper)
+      helpers[proof.helper] = &proof;
+  // A helper calls only helpers of plans nested deeper than its own.
+  llvm::DenseMap<StringAttr, bool> proven;
+  std::function<bool(const UnsatisfiableRandomize &)> holds =
+      [&](const UnsatisfiableRandomize &proof) {
+        return llvm::all_of(proof.helpers, [&](StringAttr name) {
+          if (auto known = proven.find(name); known != proven.end())
+            return known->second;
+          auto helper = helpers.find(name);
+          bool result = helper != helpers.end() && holds(*helper->second);
+          proven[name] = result;
+          return result;
+        });
+      };
+  for (const UnsatisfiableRandomize &proof : proofs)
+    if (!proof.helper && holds(proof))
+      warnUnsatisfiableRandomize(proof.location);
+}
+
+void warnUnsatisfiableRandomize(Location location) {
+  emitWarning(location) << "these constraints cannot all hold";
 }
 
 UnitLoweringInputs::Design::Design(sim::SimDesignOp design)
@@ -144,6 +178,10 @@ void UnitLoweringInputs::saveOutlines(sim::SimFuncOp function,
   // and every symbol it references together.
   auto result = std::make_unique<Design::Result>();
   result->outlines = std::move(outlines);
+  if (!result->outlines.hasOperations()) {
+    design.outputs[ordinal] = std::move(result);
+    return;
+  }
   result->body.takeBody(function.getBody());
   result->visibility = function.getSymVisibilityAttr();
   SymbolTable::setSymbolVisibility(function, SymbolTable::Visibility::Private);
@@ -158,10 +196,16 @@ void UnitLoweringInputs::mergeOutlines(sim::SimDesignOp design) {
                                      [](Operation &op) { return &op; })) &&
          "a unit worker changed the shared design block");
 #endif
+  SmallVector<UnsatisfiableRandomize, 0> unsatisfiable;
   for (auto [function, result] :
        llvm::zip_equal(snapshot.functions, snapshot.outputs)) {
     if (!result)
       continue;
+    llvm::append_range(unsatisfiable, result->outlines.unsatisfiable);
+    if (!result->outlines.hasOperations()) {
+      result.reset();
+      continue;
+    }
     result->outlines.publish(function);
     function.getBody().takeBody(result->body);
     if (result->visibility)
@@ -170,6 +214,7 @@ void UnitLoweringInputs::mergeOutlines(sim::SimDesignOp design) {
       function.removeSymVisibilityAttr();
     result.reset();
   }
+  reportUnsatisfiableRandomize(unsatisfiable);
 }
 
 const UnitLoweringInputs::VPIStatement *

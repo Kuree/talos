@@ -102,7 +102,7 @@ TEST_F(InitializationRandomTest,
 
 TEST_F(InitializationRandomTest,
        NestedBindingsRestoreStartupProcessAndStreams) {
-  talos_rt_random_state_v1 startup = context->random;
+  RandomStream startup = context->random;
   context->activeRandom = &startup;
   context->activeLogicalProcessToken = 42;
   uint64_t a = enter(10);
@@ -244,7 +244,7 @@ TEST_F(InitializationRandomTest,
        context->scheduledDesignTasks[1].random);
   auto &scope = context->initializationRandomScopes->streams.at(10);
   auto scopeState = scope;
-  talos_rt_random_state_v1 nextChild{};
+  RandomStream nextChild;
   talos_rt_random_split_initialization_unlocked(context, 10, nextChild);
   EXPECT_NE(nextChild.state, context->scheduledDesignTasks[0].random.state);
   same(context->scheduledDesignTasks[2].random, running.random);
@@ -408,6 +408,102 @@ TEST_F(InitializationRandomTest,
        context->scheduledDesignTasks[2].random);
   EXPECT_NE(context->scheduledProcesses[detachedRoot].random.increment,
             context->scheduledProcesses[firstRoot].random.increment);
+}
+
+TEST_F(InitializationRandomTest, InternalProcessesGetDistinctNumberedStreams) {
+  size_t parent = add();
+  auto bind = [&](size_t index) {
+    context->activeLogicalProcessToken =
+        context->scheduledProcesses[index].token |
+        TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG;
+    context->activeRandom = nullptr;
+  };
+  auto drawIn = [&](size_t index) {
+    bind(index);
+    uint64_t value = next();
+    bind(parent);
+    return value;
+  };
+  bind(parent);
+  talos_rt_random_state_v1 before = context->scheduledProcesses[parent].random;
+
+  // Two activations of one statement, and a process between them that draws
+  // nothing, as one that exists only with some compiler options.
+  size_t first = add(TALOS_RT_SCHEDULE_DETACHED_CONTROLS);
+  size_t silent = add(TALOS_RT_SCHEDULE_DETACHED_CONTROLS);
+  size_t second = add(TALOS_RT_SCHEDULE_DETACHED_RANDOM);
+  uint64_t firstValue = drawIn(first);
+  uint64_t secondValue = drawIn(second);
+  EXPECT_NE(firstValue, secondValue);
+  EXPECT_NE(context->scheduledProcesses[first].random.increment,
+            context->scheduledProcesses[second].random.increment);
+  EXPECT_NE(drawIn(first), secondValue);
+  same(context->scheduledProcesses[parent].random, before);
+
+  // The numbers go on after the parent is seeded again (18.13.3), and a
+  // process that an internal one starts takes a number of the same generator.
+  ASSERT_EQ(talos_rt_v1_random_set_state(context, &before), TALOS_RT_OK);
+  bind(silent);
+  size_t inner = add(TALOS_RT_SCHEDULE_DETACHED_CONTROLS);
+  bind(parent);
+  uint64_t innerValue = drawIn(inner);
+  EXPECT_NE(innerValue, firstValue);
+  EXPECT_NE(innerValue, secondValue);
+  same(context->scheduledProcesses[parent].random, before);
+
+  // Without the silent process every value is the same.
+  talos_rt_context *measured = context;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_context_seed(context, 9876), TALOS_RT_OK);
+  parent = add();
+  bind(parent);
+  size_t again = add(TALOS_RT_SCHEDULE_DETACHED_CONTROLS);
+  size_t againSecond = add(TALOS_RT_SCHEDULE_DETACHED_CONTROLS);
+  size_t againInner = add(TALOS_RT_SCHEDULE_DETACHED_CONTROLS);
+  EXPECT_EQ(drawIn(again), firstValue);
+  EXPECT_EQ(drawIn(againSecond), secondValue);
+  EXPECT_EQ(drawIn(againInner), innerValue);
+  talos_rt_v1_context_destroy(context);
+  context = measured;
+  context->activeLogicalProcessToken = 0;
+}
+
+TEST_F(InitializationRandomTest, InternalStreamHasAStateBeforeItsFirstDraw) {
+  size_t parent = add();
+  uint64_t parentToken = context->scheduledProcesses[parent].token |
+                         TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG;
+  context->activeLogicalProcessToken = parentToken;
+  size_t child = add(TALOS_RT_SCHEDULE_DETACHED_CONTROLS);
+  size_t idle = add(TALOS_RT_SCHEDULE_DETACHED_CONTROLS);
+  uint64_t childToken = context->scheduledProcesses[child].token |
+                        TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG;
+  talos_rt_random_state_v1 read{};
+  ASSERT_EQ(talos_rt_v1_process_random_get(context, childToken, &read),
+            TALOS_RT_OK);
+  EXPECT_EQ(read.increment & 1, 1u);
+  context->activeLogicalProcessToken = childToken;
+  EXPECT_EQ(next(), talos_rt_v1_random_state_next64(&read));
+  same(context->scheduledProcesses[child].random, read);
+  // srandom() replaces the numbered state.
+  ASSERT_EQ(talos_rt_v1_random_seed(context, 5), TALOS_RT_OK);
+  talos_rt_random_state_v1 seeded{};
+  talos_rt_v1_random_state_seed(&seeded, 5,
+                                TALOS_RT_RANDOM_DEFAULT_INCREMENT >> 1);
+  same(context->scheduledProcesses[child].random, seeded);
+  // A process that ends without a draw keeps a state that no other one had.
+  talos_rt_random_state_v1 last =
+      talos_rt_random_final_state(context->scheduledProcesses[idle].random);
+  EXPECT_EQ(last.increment & 1, 1u);
+  EXPECT_NE(last.increment, read.increment);
+  EXPECT_TRUE(context->scheduledProcesses[idle].random.isUnnumbered());
+
+  // An exported task numbers on where its caller stopped (18.14.1).
+  context->activeLogicalProcessToken = parentToken;
+  RandomStream lent = talos_rt_random_lend_active_unlocked(context);
+  same(lent, context->scheduledProcesses[parent].random);
+  EXPECT_EQ(lent.internalStreams,
+            context->scheduledProcesses[parent].random.internalStreams);
+  context->activeLogicalProcessToken = 0;
 }
 
 } // namespace

@@ -206,7 +206,7 @@ module attributes {coverage.language_version = 2023 : i32} {
                 talos.sv.expression.assignment <{assignment_kind = 0 : i32, node_id = 100 : i64, semantic_type = !talos.integral<32, true, false, 31 : 0, int>}> attributes {is_signed = true} {
                   talos.sv.expression.named_value <{node_id = 101 : i64, referenced_path = "top.ok", referenced_symbol = @s1.$root::@s39.top::@s40.top::@s41::@s44.ok, semantic_type = !talos.integral<32, true, false, 31 : 0, int>}> attributes {is_signed = true} {
                   }
-                  // expected-warning @below {{randomize hard constraints are statically unsatisfiable (z3-}}
+                  // expected-warning @below {{these constraints cannot all hold}}
                   talos.sv.expression.call <{argument_count = 1 : i64, callee_name = "randomize", constraint_restrictions = [], defaulted_arguments = array<i64: 0>, has_inline_constraints = false, has_iterator_expression = false, has_output_arguments = false, has_this_class = false, is_builtin_method, is_super_class = false, is_system_call = true, node_id = 102 : i64, semantic_type = !talos.integral<32, true, false, 31 : 0, int>, subroutine_kind = 0 : i32, system_library_cell = "work.top", system_scope_path = "top", system_scope_symbol = @s1.$root::@s39.top::@s40.top::@s41}> attributes {is_signed = true} {
                     talos.sv.expression.named_value <{node_id = 103 : i64, referenced_path = "top.b", referenced_symbol = @s1.$root::@s39.top::@s40.top::@s41::@s43.b, semantic_type = !talos.class_handle<@s1.$root::@s2::@s21.Plain>}> attributes {is_signed = false} {
                     }
@@ -495,7 +495,7 @@ module attributes {coverage.language_version = 2023 : i32, talos.enum_domains = 
                 talos.sv.expression.assignment <{assignment_kind = 0 : i32, node_id = 133 : i64, semantic_type = !talos.integral<32, true, false, 31 : 0, int>}> attributes {is_signed = true} {
                   talos.sv.expression.named_value <{node_id = 134 : i64, referenced_path = "top.ok", referenced_symbol = @s1.$root::@s46.top::@s47.top::@s48::@s51.ok, semantic_type = !talos.integral<32, true, false, 31 : 0, int>}> attributes {is_signed = true} {
                   }
-                  // expected-warning @below {{randomize hard constraints are statically unsatisfiable (z3-}}
+                  // expected-warning @below {{these constraints cannot all hold}}
                   talos.sv.expression.call <{argument_count = 1 : i64, callee_name = "randomize", constraint_restrictions = [], defaulted_arguments = array<i64: 0>, has_inline_constraints = false, has_iterator_expression = false, has_output_arguments = false, has_this_class = false, is_builtin_method, is_super_class = false, is_system_call = true, node_id = 135 : i64, semantic_type = !talos.integral<32, true, false, 31 : 0, int>, subroutine_kind = 0 : i32, system_library_cell = "work.top", system_scope_path = "top", system_scope_symbol = @s1.$root::@s46.top::@s47.top::@s48}> attributes {is_signed = true} {
                     talos.sv.expression.named_value <{node_id = 136 : i64, referenced_path = "top.b", referenced_symbol = @s1.$root::@s46.top::@s47.top::@s48::@s50.b, semantic_type = !talos.class_handle<@s1.$root::@s2::@s30.EnumFixed>}> attributes {is_signed = false} {
                     }
@@ -509,4 +509,3 @@ module attributes {coverage.language_version = 2023 : i32, talos.enum_domains = 
     }
   }
 }
-

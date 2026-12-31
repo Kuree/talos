@@ -120,6 +120,16 @@ struct RandomAssignmentTable {
   std::vector<llvm::APInt> assignments;
 };
 
+/// What no constraint_mode() or rand_mode() call can switch off (IEEE
+/// 1800-2023 18.8, 18.9).
+struct RandomFixedModes {
+  /// Bit `i` is set when constraint block `i` is always enabled.
+  uint64_t constraintBlocks = 0;
+  /// Entry `i` is true when the variable of domain group `i` always takes a
+  /// value of its domain.
+  llvm::ArrayRef<bool> domainGroups;
+};
+
 struct RandomProgramAnalysis {
   Satisfiability satisfiability = Satisfiability::Unknown;
   const char *backend = "heuristic";
@@ -152,6 +162,9 @@ struct RandomProgramAnalysis {
   /// domain, capture-bound, alias, and definition proposal (with full domains
   /// for omitted variables) is equivalent to the analyzed effective formula.
   bool proposalExact = false;
+  /// True when the constraints that no mode can switch off are unsatisfiable
+  /// by themselves. Set only when the fixed modes are given.
+  bool unsatisfiableInEveryMode = false;
 };
 
 /// Analyze a versioned runtime random-constraint program. Dynamic captures
@@ -178,17 +191,8 @@ struct RandomProgramAnalysis {
 RandomProgramAnalysis
 analyzeRandomProgram(const uint8_t *program, size_t programSize,
                      uint64_t resourceLimit = 100000,
-                     bool preferGlobalAssignmentTable = false);
-
-/// Check whether the hard constraints of a versioned runtime random-constraint
-/// program remain unsatisfiable for every possible state of controllable
-/// constraint blocks (IEEE 1800-2023 18.9) and controllable random-variable
-/// finite domains (18.8). Bit `i` of `fixedConstraintModes` is set when block
-/// `i` is always enabled; `fixedDomainModes[i]` is true when domain group `i`
-/// belongs to a variable that is always active (or invariant).
-Satisfiability checkUnconditionalRandomSatisfiability(
-    const uint8_t *program, size_t programSize, uint64_t fixedConstraintModes,
-    llvm::ArrayRef<bool> fixedDomainModes, uint64_t resourceLimit = 100000);
+                     bool preferGlobalAssignmentTable = false,
+                     const RandomFixedModes *fixedModes = nullptr);
 
 /// Compile the residual's exact arithmetic into a parameterized Boolean plan.
 /// Z3 bit blasting preserves the explicitly named random/capture/mode inputs;

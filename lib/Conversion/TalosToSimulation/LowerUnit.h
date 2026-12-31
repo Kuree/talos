@@ -2667,10 +2667,12 @@ private:
   /// its own. An early exit returns its default value to the caller, which
   /// polls for termination itself.
   ::mlir::Type randomPlanResult;
-  /// When lowering one alternative of a randomize() dispatch, receives the
-  /// solver backend name if that alternative is proven unconditionally
-  /// unsatisfiable instead of emitting a warning immediately.
-  std::optional<std::string> *randomUnsatBackend = nullptr;
+  /// While one alternative of a randomize() dispatch is lowered: receives the
+  /// proof that its constraints cannot hold, if there is one. The proof depends
+  /// on those of the listed functions.
+  using RandomUnsatProof =
+      std::optional<llvm::SmallVector<::mlir::StringAttr, 2>>;
+  RandomUnsatProof *randomUnsatProof = nullptr;
   /// The code-unit ID of a process outlined from source code with the prepared
   /// `id`. A randsequence production is lowered once for each of its uses, so
   /// a later use gets a hierarchy and an ID of its own.

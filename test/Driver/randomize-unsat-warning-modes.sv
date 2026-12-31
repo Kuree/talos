@@ -1,9 +1,9 @@
 // REQUIRES: z3
-// RUN: talos -O3 %s -o %t.o3 2>&1 | FileCheck %s --check-prefix=WARN --implicit-check-not='statically unsatisfiable'
+// RUN: talos -O3 %s -o %t.o3 2>&1 | FileCheck %s --check-prefix=WARN --implicit-check-not='cannot all hold'
 // RUN: %t.o3 | FileCheck %s --check-prefix=OUT
-// RUN: talos -O0 %s -o %t.o0 2>&1 | FileCheck %s --check-prefix=WARN --implicit-check-not='statically unsatisfiable'
+// RUN: talos -O0 %s -o %t.o0 2>&1 | FileCheck %s --check-prefix=WARN --implicit-check-not='cannot all hold'
 // RUN: %t.o0 | FileCheck %s --check-prefix=OUT
-// RUN: talos -O3 --execution-tier=bytecode %s -o %t.bc 2>&1 | FileCheck %s --check-prefix=WARN --implicit-check-not='statically unsatisfiable'
+// RUN: talos -O3 --execution-tier=bytecode %s -o %t.bc 2>&1 | FileCheck %s --check-prefix=WARN --implicit-check-not='cannot all hold'
 // RUN: %t.bc | FileCheck %s --check-prefix=OUT
 
 // IEEE 1800-2023 18.8, 18.9: emit the compile-time unsatisfiability warning
@@ -229,7 +229,7 @@ module top;
     int ok, qm, qr;
 
     // Cases that can succeed under constraint_mode / rand_mode / dispatch:
-    // none of these may emit a statically unsatisfiable warning.
+    // none of these may warn.
     ctrl.c1.constraint_mode(0);
     ok = ctrl.randomize();
     $display("ctrl=%0d x=%0d", ok, ctrl.x);
@@ -302,53 +302,53 @@ module top;
     $display("de=%0d sz=%0d", ok, de.q.size());
 
     // Unconditionally unsatisfiable cases: every one of these must warn once.
-    // WARN: [[@LINE+1]]:{{[0-9]+}}): warning: randomize hard constraints are statically unsatisfiable
+    // WARN: [[@LINE+1]]:{{[0-9]+}}): warning: these constraints cannot all hold
     ok = psn.randomize();
     $display("psn=%0d", ok);
 
     ud.u.constraint_mode(0);
-    // WARN: [[@LINE+1]]:{{[0-9]+}}): warning: randomize hard constraints are statically unsatisfiable
+    // WARN: [[@LINE+1]]:{{[0-9]+}}): warning: these constraints cannot all hold
     ok = ud.randomize();
     $display("ud=%0d", ok);
 
     ib.constraint_mode(0);
-    // WARN: [[@LINE+1]]:{{[0-9]+}}): warning: randomize hard constraints are statically unsatisfiable
+    // WARN: [[@LINE+1]]:{{[0-9]+}}): warning: these constraints cannot all hold
     ok = ib.randomize() with { x == 1 && x == 2; };
     $display("ib=%0d", ok);
 
     piro.x.rand_mode(0);
-    // WARN: [[@LINE+1]]:{{[0-9]+}}): warning: randomize hard constraints are statically unsatisfiable
+    // WARN: [[@LINE+1]]:{{[0-9]+}}): warning: these constraints cannot all hold
     ok = piro.randomize();
     $display("piro=%0d", ok);
 
-    // WARN: [[@LINE+1]]:{{[0-9]+}}): warning: randomize hard constraints are statically unsatisfiable
+    // WARN: [[@LINE+1]]:{{[0-9]+}}): warning: these constraints cannot all hold
     ok = pe.randomize();
     $display("pe=%0d", ok);
 
     esb.e.rand_mode(0);
-    // WARN: [[@LINE+1]]:{{[0-9]+}}): warning: randomize hard constraints are statically unsatisfiable
+    // WARN: [[@LINE+1]]:{{[0-9]+}}): warning: these constraints cannot all hold
     ok = esb.randomize();
     $display("esb=%0d", ok);
 
     qm = qo.a.constraint_mode();
-    // WARN: [[@LINE+1]]:{{[0-9]+}}): warning: randomize hard constraints are statically unsatisfiable
+    // WARN: [[@LINE+1]]:{{[0-9]+}}): warning: these constraints cannot all hold
     ok = qo.randomize();
     $display("qo=%0d qm=%0d", ok, qm);
 
     qr = eqo.e.rand_mode();
-    // WARN: [[@LINE+1]]:{{[0-9]+}}): warning: randomize hard constraints are statically unsatisfiable
+    // WARN: [[@LINE+1]]:{{[0-9]+}}): warning: these constraints cannot all hold
     ok = eqo.randomize();
     $display("eqo=%0d qr=%0d", ok, qr);
 
-    // WARN: [[@LINE+1]]:{{[0-9]+}}): warning: randomize hard constraints are statically unsatisfiable
+    // WARN: [[@LINE+1]]:{{[0-9]+}}): warning: these constraints cannot all hold
     ok = bab.randomize();
     $display("bab=%0d", ok);
 
-    // WARN: [[@LINE+1]]:{{[0-9]+}}): warning: randomize hard constraints are statically unsatisfiable
+    // WARN: [[@LINE+1]]:{{[0-9]+}}): warning: these constraints cannot all hold
     ok = pob.randomize();
     $display("pob=%0d", ok);
 
-    // WARN: [[@LINE+1]]:{{[0-9]+}}): warning: randomize hard constraints are statically unsatisfiable
+    // WARN: [[@LINE+1]]:{{[0-9]+}}): warning: these constraints cannot all hold
     ok = csb.randomize(null);
     $display("csb=%0d", ok);
   end

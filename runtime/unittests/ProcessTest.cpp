@@ -30254,7 +30254,7 @@ TEST(RuntimeInternals, NativeProcessesReleaseOnlyTheStatesTheyOwn) {
 TEST(Scheduler, FinishedProcessKeepsRandomStateOnlyWhenNamed) {
   talos_rt_context *context = nullptr;
   ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
-  talos_rt_random_state_v1 state{};
+  RandomStream state;
   talos_rt_v1_random_state_seed(&state, 17, 9);
   EXPECT_TRUE(talos_rt_record_termination_unlocked(context, 11, state));
   context->activeLogicalProcessToken = 12;

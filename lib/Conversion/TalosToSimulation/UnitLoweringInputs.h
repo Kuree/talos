@@ -44,14 +44,33 @@ inline bool hasPowerIntent(mlir::Operation *module) {
   });
 }
 
+/// The constraints of a randomize() call, or of the function that solves it for
+/// several calls, contradict each other in every mode (IEEE 1800-2023 18.6.1),
+/// provided that those of each function in `helpers` do.
+struct UnsatisfiableRandomize {
+  mlir::Location location;
+  llvm::SmallVector<mlir::StringAttr, 2> helpers;
+  /// The function that solves the call for others, or null for a call that
+  /// gets a warning.
+  mlir::StringAttr helper;
+};
+
+/// Warns that a call of randomize() returns 0 in every mode.
+void warnUnsatisfiableRandomize(mlir::Location location);
+
 /// Detached operations for a single function. Appending before and prepending
 /// after reproduce successive insertions at the same anchor. No allocation is
 /// needed for units that do not outline.
 struct UnitOutlines {
   std::unique_ptr<mlir::Block> before, after;
+  /// What only the lowering of other functions decides.
+  llvm::SmallVector<UnsatisfiableRandomize, 0> unsatisfiable;
 
+  bool hasOperations() const { return before || after; }
   mlir::OpBuilder builder(mlir::MLIRContext *context, bool insertAfter = false);
-  void publish(sim::SimFuncOp anchor);
+  /// Puts the operations of `this` around `anchor`, which is an operation of
+  /// `owner`, and hands the rest to `owner`.
+  void publish(sim::SimFuncOp anchor, UnitOutlines *owner = nullptr);
 };
 
 /// Shared metadata captured before parallel function lowering. Workers use
