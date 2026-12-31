@@ -4655,6 +4655,42 @@ FailureOr<Value> UnitLowering::convert(Value value, Type targetType,
         isa<sim::DynamicArrayType>(value.getType())
             ? cast<sim::DynamicArrayType>(value.getType()).getElementType()
             : cast<sim::QueueType>(value.getType()).getElementType();
+    if (auto fixed = dyn_cast<sim::UnpackedArrayType>(targetType)) {
+      // Check the entire source before touching the destination (7.6).
+      // The transfer uses ordinals, starting at the left bound in either
+      // direction, and preserves the fixed array's element stride.
+      // Equivalent elements can have different packed shapes or nested
+      // bounds (6.22.2). Export in the source representation first.
+      auto exported = fixed;
+      if (fixed.getElementType() != sourceElement)
+        exported =
+            sim::UnpackedArrayType::get(function.getContext(), sourceElement,
+                                        fixed.getLeft(), fixed.getRight());
+      auto stride = sim::getArrayElementStorageStride(exported);
+      if (!stride || !*stride)
+        return emitError(location)
+                   << "cannot copy these elements to a fixed array",
+               failure();
+      recordContainerSizeRead(value, location);
+      Value size = sim::SimContainerSizeOp::create(builder, location,
+                                                   builder.getI64Type(), value);
+      Value count = arith::ConstantIntOp::create(
+          builder, location, sim::getAggregateNumElements(fixed), 64);
+      Value matches = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::eq, size, count);
+      Block *copy = addBlock();
+      Block *reject = addBlock();
+      cf::CondBranchOp::create(builder, location, matches, copy, reject);
+      setCurrent(reject);
+      if (failed(emitRuntimeFatal(location,
+                                  "source and fixed array have different sizes",
+                                  /*sourceDiagnostic=*/true)))
+        return failure();
+      setCurrent(copy);
+      Value result = sim::SimContainerExportFixedOp::create(
+          builder, location, exported, value, *stride);
+      return convert(result, fixed, sourceSigned, location, targetSigned);
+    }
     if (isa<sim::DynamicArrayType, sim::QueueType>(targetType)) {
       Type targetElement =
           isa<sim::DynamicArrayType>(targetType)
@@ -5444,15 +5480,21 @@ LogicalResult UnitLowering::emitTerminationPoll(Location location) {
 }
 
 LogicalResult UnitLowering::emitRuntimeFatal(Location location,
-                                             StringRef detail) {
+                                             StringRef detail,
+                                             bool sourceDiagnostic) {
   std::string file = "<unknown>";
-  unsigned line = 0;
+  unsigned line = 0, column = 0;
   if (auto source = location->findInstanceOf<FileLineColLoc>()) {
     file = source.getFilename().str();
     line = source.getLine();
+    column = source.getColumn();
   }
   std::string message =
-      (Twine("FATAL: ") + file + ":" + Twine(line) + ": " + detail).str();
+      sourceDiagnostic
+          ? (Twine(file) + ":" + Twine(line) + ":" + Twine(column) +
+             ": error: " + detail)
+                .str()
+          : (Twine("FATAL: ") + file + ":" + Twine(line) + ": " + detail).str();
   for (size_t position = 0;
        (position = message.find('%', position)) != std::string::npos;
        position += 2)

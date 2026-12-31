@@ -224,10 +224,11 @@ public:
       arguments.push_back(currentPointer);
     }
     arguments.push_back(output);
-    auto callee = getNativeRuntimeCallee(
-        rewriter.getContext(), assigns
-                                   ? NativeRuntimeEntry::ContainerCloneChanged
-                                   : NativeRuntimeEntry::ContainerClone);
+    auto entry = NativeRuntimeEntry::ContainerClone;
+    if (assigns)
+      entry = op.getOwned() ? NativeRuntimeEntry::ContainerAssignOwned
+                            : NativeRuntimeEntry::ContainerCloneChanged;
+    auto callee = getNativeRuntimeCallee(rewriter.getContext(), entry);
     Value status = LLVM::CallOp::create(rewriter, loc,
                                         TypeRange{rewriter.getI32Type()},
                                         callee, arguments)

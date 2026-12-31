@@ -115,7 +115,10 @@ LogicalResult DesignPreparation::bindInterfaceObjectCalls(
             : nullptr;
     if (!owner || !isCompileTimeOnlyInstanceMember(owner->getParentOp()))
       continue;
-    auto name = member->getAttrOfType<StringAttr>("member_name");
+    // The port has its own name space (25.5.4). Use its connection in
+    // each concrete instance, including any subscript in the modport.
+    auto port = member->getAttrOfType<StringAttr>(modportPortNameAttrName);
+    auto name = port ? port : member->getAttrOfType<StringAttr>("member_name");
     struct Target {
       Operation *instance;
       Operation *storage;
@@ -127,9 +130,27 @@ LogicalResult DesignPreparation::bindInterfaceObjectCalls(
       if (body->getAttr("virtual_interface_identity") !=
           interface.getInterfaceName())
         continue;
-      for (Operation *field : getChildren(body)) {
-        if (!isa<semantic::SVVariableSymbolOp>(field) ||
-            field->getAttr("name") != name)
+      Operation *scope = body;
+      if (port) {
+        auto members = getChildren(body);
+        auto it = llvm::find_if(members, [&](Operation *op) {
+          return isa<semantic::SVModportSymbolOp>(op) &&
+                 op->getAttr("name") == interface.getModport();
+        });
+        if (it == members.end())
+          continue;
+        scope = *it;
+      }
+      for (Operation *field : getChildren(scope)) {
+        if (field->getAttr("name") != name)
+          continue;
+        if (port) {
+          if (!isa<semantic::SVModportPortSymbolOp>(field))
+            continue;
+          field = getFirstChild(field);
+          if (!field)
+            continue;
+        } else if (!isa<semantic::SVVariableSymbolOp>(field))
           continue;
         auto attr = field->getAttrOfType<TypeAttr>("semantic_type");
         auto actual =
@@ -292,8 +313,10 @@ LogicalResult DesignPreparation::bindInterfaceObjectCalls(
                                          semantic::SVBinaryOperator::Equality));
       auto actual = target.storage->getAttrOfType<TypeAttr>("semantic_type");
       Operation *receiver =
-          make(semantic::SVHierarchicalValueExpressionOp::getOperationName(),
-               actual, {}, target.storage);
+          port ? target.storage->clone()
+               : make(semantic::SVHierarchicalValueExpressionOp::
+                          getOperationName(),
+                      actual, {}, target.storage);
       // Keep subscripts inside the selected branch. The null guard goes
       // on the first class handle, after any subscripts of the array.
       bool guard = !result;

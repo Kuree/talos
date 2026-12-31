@@ -5547,20 +5547,16 @@ talos_rt_status cloneContainerImpl(talos_rt_gc_lane_v1 *lane,
 
 } // namespace
 
-talos_rt_status talos::runtime_detail::keepEqualArray(
-    talos_rt_object_v1 *copy, talos_rt_object_v1 *current, bool &equal) {
+// Move references only after the entire value compares equal. Otherwise
+// the copy becomes live and the old references must stay behind (7.10.3).
+template <typename Compare>
+static talos_rt_status keepEqualValue(Compare compare, bool &equal) {
   equal = false;
-  if (talos_rt_managed_object_kind(copy ? copy : current) !=
-      TALOS_RT_MANAGED_CONTAINER)
-    return TALOS_RT_OK;
   std::vector<std::pair<talos_rt_object_v1 *, talos_rt_object_v1 *>> matches;
   ValueComparison pairing;
   pairing.matches = &matches;
   TALOS_RT_TRY {
-    if (!storedContainersEqual(talos_rt_managed_word_from_object(copy),
-                               talos_rt_managed_word_from_object(current), 0,
-                               pairing) ||
-        pairing.opaque)
+    if (!compare(pairing) || pairing.opaque)
       return TALOS_RT_OK;
   }
   TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
@@ -5570,6 +5566,22 @@ talos_rt_status talos::runtime_detail::keepEqualArray(
         return status;
   equal = true;
   return TALOS_RT_OK;
+}
+
+talos_rt_status talos::runtime_detail::keepEqualArray(
+    talos_rt_object_v1 *copy, talos_rt_object_v1 *current, bool &equal) {
+  if (talos_rt_managed_object_kind(copy ? copy : current) !=
+      TALOS_RT_MANAGED_CONTAINER) {
+    equal = false;
+    return TALOS_RT_OK;
+  }
+  return keepEqualValue(
+      [&](ValueComparison &pairing) {
+        return storedContainersEqual(talos_rt_managed_word_from_object(copy),
+                                     talos_rt_managed_word_from_object(current),
+                                     0, pairing);
+      },
+      equal);
 }
 
 talos_rt_status
@@ -7904,6 +7916,26 @@ extern "C" talos_rt_status talos_rt_v1_container_clone_changed(
     return TALOS_RT_OK;
   }
   return cloneContainerImpl(lane, container, outContainer, current);
+}
+
+extern "C" talos_rt_status talos_rt_v1_container_assign_owned(
+    talos_rt_gc_lane_v1 *lane, talos_rt_object_v1 *copy,
+    talos_rt_object_v1 *current, talos_rt_object_v1 **outContainer) {
+  if (!lane || !outContainer)
+    return TALOS_RT_INVALID_ARGUMENT;
+  if (!copy || copy == current)
+    return talos_rt_v1_container_clone_changed(lane, copy, current,
+                                               outContainer);
+  if (talos_rt_managed_object_context(copy) !=
+      talos_rt_managed_lane_context(lane))
+    return TALOS_RT_INVALID_HANDLE;
+  // An equal private copy can take the old element references (7.10.3).
+  // Otherwise the variable takes the copy itself (7.6).
+  bool equal;
+  auto status = talos::runtime_detail::keepEqualArray(copy, current, equal);
+  if (status == TALOS_RT_OK)
+    *outContainer = equal ? current : copy;
+  return status;
 }
 
 extern "C" talos_rt_status
@@ -12837,11 +12869,10 @@ struct PackedWindow {
 };
 } // namespace
 
-static talos_rt_status referencePathStoreImpl(talos_rt_gc_lane_v1 *lane,
-                                              talos_rt_object_v1 *path,
-                                              const void *value,
-                                              const void *unknown,
-                                              uint32_t writeFlags) {
+static talos_rt_status
+referencePathStoreImpl(talos_rt_gc_lane_v1 *lane, talos_rt_object_v1 *path,
+                       const void *value, const void *unknown,
+                       uint32_t writeFlags, bool capturedNBA) {
   if (!lane || !value)
     return TALOS_RT_INVALID_ARGUMENT;
   if (!path || talos_rt_managed_object_context(path) !=
@@ -12904,22 +12935,53 @@ static talos_rt_status referencePathStoreImpl(talos_rt_gc_lane_v1 *lane,
     }
     if (!aggregateAncestorsPresent(snapshot))
       return TALOS_RT_OK;
-    std::vector<uint8_t> prepared;
-    status = owned ? prepareOwnedElementValue(context, element, value, unknown,
-                                              prepared)
-                   : prepareElementValue(lane, context, element, value, unknown,
-                                         prepared);
-    if (status != TALOS_RT_OK)
-      return status;
     TALOS_RT_TRY {
       const bool fourState = element->flags & TALOS_RT_ELEMENT_FOUR_STATE;
+      auto access = [&](uint8_t *data, uint8_t *bval, bool store) {
+        return accessReferenceWindow(
+            context, lane, snapshot.stateValue, snapshot.stateUnknown,
+            snapshot.stateBitCount, snapshot.watchOwner, snapshot.ownerPayload,
+            snapshot.ownerManaged, snapshot.aggregate.ownerBitWidth,
+            snapshot.aggregate.ownerPlaneSize,
+            snapshot.aggregate.ownerFourState, window.offset, window.width,
+            fourState, data, bval, store);
+      };
+      // A tagged NBA captured a private copy and validated and rooted
+      // its handles when scheduled. Compare the tag, payload and X/Z bits
+      // at commit (7.3.2, 10.4.2) before a new handle can signal a change.
+      if (capturedNBA && holdsContainers(element->trace)) {
+        SmallBytes current, next;
+        current.resize(elementStride(element));
+        next.resize(current.size());
+        size_t size = element->value_size;
+        status = access(current.data(),
+                        fourState ? current.data() + size : nullptr, false);
+        if (status != TALOS_RT_OK)
+          return status;
+        std::memcpy(next.data(), value, size);
+        if (fourState)
+          std::memcpy(next.data() + size, unknown, size);
+        bool equal;
+        status = keepEqualValue(
+            [&](ValueComparison &pairing) {
+              return storedValuesEqual(element, next.data(), current.data(), 0,
+                                       pairing);
+            },
+            equal);
+        if (status != TALOS_RT_OK || equal)
+          return status;
+        return access(next.data(), fourState ? next.data() + size : nullptr,
+                      true);
+      }
+      std::vector<uint8_t> prepared;
+      status = owned ? prepareOwnedElementValue(context, element, value,
+                                                unknown, prepared)
+                     : prepareElementValue(lane, context, element, value,
+                                           unknown, prepared);
+      if (status != TALOS_RT_OK)
+        return status;
       std::vector<uint8_t> data, bval;
-      return accessReferenceWindow(
-          context, lane, snapshot.stateValue, snapshot.stateUnknown,
-          snapshot.stateBitCount, snapshot.watchOwner, snapshot.ownerPayload,
-          snapshot.ownerManaged, snapshot.aggregate.ownerBitWidth,
-          snapshot.aggregate.ownerPlaneSize, snapshot.aggregate.ownerFourState,
-          window.offset, window.width, fourState,
+      return access(
           window.select(prepared.data(), data),
           fourState ? window.select(prepared.data() + element->value_size, bval)
                     : nullptr,
@@ -12983,8 +13045,8 @@ static talos_rt_status referencePathStoreImpl(talos_rt_gc_lane_v1 *lane,
 
 talos_rt_status talos::runtime_detail::storeReferencePath(
     talos_rt_gc_lane_v1 *lane, talos_rt_object_v1 *path, const void *value,
-    const void *unknown, uint32_t flags) {
-  return referencePathStoreImpl(lane, path, value, unknown, flags);
+    const void *unknown, uint32_t flags, bool capturedNBA) {
+  return referencePathStoreImpl(lane, path, value, unknown, flags, capturedNBA);
 }
 
 bool talos_rt_refers_to_design(talos_rt_context *context,
@@ -13023,5 +13085,6 @@ extern "C" talos_rt_status
 talos_rt_v1_reference_path_store(talos_rt_gc_lane_v1 *lane,
                                  talos_rt_object_v1 *path, const void *value,
                                  const void *unknown) {
-  return referencePathStoreImpl(lane, path, value, unknown, /*writeFlags=*/0);
+  return referencePathStoreImpl(lane, path, value, unknown, /*writeFlags=*/0,
+                                /*capturedNBA=*/false);
 }

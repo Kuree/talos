@@ -1266,7 +1266,8 @@ private:
   ::mlir::StringAttr outlinedLexicalScope;
   ::mlir::StringAttr unitDisplayScope;
   ::mlir::LogicalResult emitRuntimeFatal(::mlir::Location location,
-                                         ::mlir::StringRef message);
+                                         ::mlir::StringRef message,
+                                         bool sourceDiagnostic = false);
   void emitRuntimeWarning(::mlir::Location location, ::mlir::StringRef message);
   void emitRuntimeError(::mlir::Location location, ::mlir::StringRef message);
   void emitRuntimeMessage(::mlir::Location location, ::mlir::StringRef severity,

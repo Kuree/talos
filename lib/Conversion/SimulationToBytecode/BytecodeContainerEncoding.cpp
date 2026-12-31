@@ -89,7 +89,8 @@ Encoder::encodeContainerOperation(FunctionPlan &plan, Operation *operation) {
     if (op.getCurrent())
       inputs.push_back(reg(plan, op.getCurrent()));
     return emitIntrinsicRegisters(plan, kIntrinsicContainerClone, inputs,
-                                  {reg(plan, op.getResult())});
+                                  {reg(plan, op.getResult())},
+                                  op.getCurrent() && op.getOwned() ? 1u : 0u);
   }
   if (auto op = dyn_cast<sim::SimContainerImportFixedOp>(operation)) {
     FailureOr<ManagedValueStorage> storage =

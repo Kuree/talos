@@ -206,6 +206,16 @@ LogicalResult UnitLowering::copyOutToActual(Operation *actual,
   if (scopeObject)
     thisObject = scopeObject;
   llvm::scope_exit restoreThisObject([&] { thisObject = savedThisObject; });
+  // Converting a fixed array to a queue or dynamic array builds a new
+  // container (7.6). Compare it with the actual before publishing it, as
+  // for a blocking assignment, without copying the new container again.
+  if (!unpackDPIArray && isa<sim::UnpackedArrayType>(value.getType()) &&
+      !sim::containsSequentialContainer(value.getType())) {
+    auto type = queryNormalizedSemanticType(actual);
+    if (succeeded(type) && isa<sim::QueueType, sim::DynamicArrayType>(*type))
+      return writeLValue(actual, value, formalSigned, /*nonblocking=*/false,
+                         location, {}, StoredValue::New);
+  }
   if (!unpackDPIArray && (!hasReference(actual) ||
                           sim::containsSequentialContainer(value.getType())))
     return writeLValue(actual, value, formalSigned, /*nonblocking=*/false,

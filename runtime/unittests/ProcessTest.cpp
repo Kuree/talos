@@ -2295,6 +2295,35 @@ TEST(Scheduler, EndingAnActivationEarlyReleasesItsPassedReferences) {
   schedulerWaitOffset = 0;
 }
 
+TEST(Scheduler, ReplacedOverrideKeepsCapturesUntilSuspension) {
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  SchedulerFixture fixture(23);
+  fixture.fields[0] = {
+      TALOS_RT_FRAME_CAPTURE, TALOS_RT_FRAME_OWNED_REFERENCE, 0, 8, 8, 0};
+  fixture.layout.checksum = checksum(fixture.layout);
+  schedulerWaitOffset = 48;
+  schedulerWaitKind = TALOS_RT_SUSPEND_DELAY;
+  fixture.descriptor.native_execute = [](talos_rt_process_instance_v1 *self) {
+    auto *context = self->context;
+    const auto owner = talos_rt_v1_process_current(context);
+    EXPECT_EQ(talos_rt_retire_override_owners(context, {owner}), TALOS_RT_OK);
+    uint64_t handle = 0;
+    std::memcpy(&handle, self->frame, sizeof(handle));
+    EXPECT_EQ(handle, talos_rt_v1_native_state_static_handle(1));
+    return schedulerExecute(self);
+  };
+  auto *instance = makeSchedulerInstance(fixture);
+  ASSERT_NE(instance, nullptr);
+  uint64_t handle = talos_rt_v1_native_state_static_handle(1);
+  std::memcpy(instance->frame, &handle, sizeof(handle));
+  ASSERT_EQ(talos_rt_v1_scheduler_add(context, instance, 0), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  EXPECT_EQ(context->schedulerTime, 0u);
+  schedulerWaitOffset = 0;
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(Scheduler, AKillDuringAnImportCallReleasesThePassedReferences) {
   // IEEE 1800-2023 9.7, 35.5.1.5: a kill that reaches a process while its
   // import runs an exported task ends the process when the import returns.

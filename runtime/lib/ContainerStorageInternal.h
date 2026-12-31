@@ -92,10 +92,11 @@ talos_rt_status ensureAssocOrderedWithoutSafepoint(talos_rt_gc_lane_v1 *lane,
                                                    talos_rt_object_v1 *array);
 
 // Stores through a reference path. `flags` are the talos_rt_container_write_*
-// flags of the store.
+// flags of the store. An unmasked NBA already owns its aggregate payload.
 talos_rt_status storeReferencePath(talos_rt_gc_lane_v1 *lane,
                                    talos_rt_object_v1 *path, const void *value,
-                                   const void *unknown, uint32_t flags);
+                                   const void *unknown, uint32_t flags,
+                                   bool capturedNBA = false);
 // An NBA captures a private copy. At commit an equal array can keep its
 // identity after its element references move to the copy (7.10.3).
 talos_rt_status keepEqualArray(talos_rt_object_v1 *copy,

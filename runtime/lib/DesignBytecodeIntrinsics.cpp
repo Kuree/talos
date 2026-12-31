@@ -1101,6 +1101,9 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     talos_rt_status status = TALOS_RT_OK;
     if (site.inputCount == 1)
       status = talos_rt_v1_container_clone(lane, source, &result);
+    else if (signature.flags == 1)
+      status = talos_rt_v1_container_assign_owned(
+          lane, source, readManaged(inputRegister(1)), &result);
     else
       status = talos_rt_v1_container_clone_changed(
           lane, source, readManaged(inputRegister(1)), &result);

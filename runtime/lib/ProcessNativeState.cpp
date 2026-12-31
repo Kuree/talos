@@ -1397,6 +1397,15 @@ talos_rt_retire_override_owners(talos_rt_context *context,
       }
       if (managedOwned)
         continue;
+      // An RHS can replace or release its own assignment (10.6). The
+      // evaluator still uses its captures to finish this update. Let the
+      // scheduler discard its next wait and destroy the frame then.
+      if (owner == context->activeLogicalProcessToken &&
+          (owner & TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG)) {
+        context->killedNativeProcesses.insert(
+            owner & ~TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG);
+        continue;
+      }
     }
     talos_rt_process_control_disposition disposition =
         TALOS_RT_PROCESS_CONTROL_CONTINUE;

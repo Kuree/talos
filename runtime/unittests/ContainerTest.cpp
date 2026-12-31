@@ -758,6 +758,30 @@ TEST_F(ManagedValueTest, CreatesTypedContainersAndFormatsPatterns) {
             TALOS_RT_INVALID_ARGUMENT);
 }
 
+TEST_F(ManagedValueTest, AssignsAPrivateArrayWithoutAnotherCopy) {
+  talos_rt_object_v1 *current = nullptr, *copy = nullptr, *result = nullptr;
+  talos_rt_gc_root_v1 roots[2]{};
+  ASSERT_EQ(talos_rt_v1_queue_create(lane, &wordElement, UINT64_MAX, &current),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &roots[0], &current), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_queue_create(lane, &wordElement, UINT64_MAX, &copy),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &roots[1], &copy), TALOS_RT_OK);
+  uint64_t value = 3;
+  ASSERT_EQ(talos_rt_v1_queue_push(lane, copy, 0, &value, nullptr),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_container_assign_owned(lane, copy, current, &result),
+            TALOS_RT_OK);
+  EXPECT_EQ(result, copy);
+  current = result;
+  ASSERT_EQ(talos_rt_v1_container_clone(lane, current, &copy), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_container_assign_owned(lane, copy, current, &result),
+            TALOS_RT_OK);
+  EXPECT_EQ(result, current);
+  EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &roots[1]), TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &roots[0]), TALOS_RT_OK);
+}
+
 // IEEE 1800-2023 9.4.2: a variable that is assigned the value that it has does
 // not change, so it keeps its array. The assignment outdates references to
 // elements all the same (7.10.3).
@@ -5719,6 +5743,51 @@ TEST_F(ManagedValueTest, CheckedOwnedElementWrites) {
 
   for (unsigned i = 4; i-- != 0;)
     EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &roots[i]), TALOS_RT_OK);
+}
+
+TEST_F(ManagedValueTest, TaggedNBAComparesTheValueAtCommit) {
+  ManagedExecutionScope scope(context);
+  auto *active = scope.getLane();
+  ASSERT_NE(active, nullptr);
+  talos_rt_object_v1 *queue = nullptr, *path = nullptr;
+  ASSERT_EQ(talos_rt_v1_queue_create(active, &wordElement, UINT64_MAX, &queue),
+            TALOS_RT_OK);
+  talos_rt_gc_root_v1 root{};
+  ASSERT_EQ(talos_rt_v1_gc_root_push(active, &root, &queue), TALOS_RT_OK);
+  uint64_t n = 1;
+  ASSERT_EQ(talos_rt_v1_queue_push(active, queue, 0, &n, nullptr), TALOS_RT_OK);
+  talos_rt_object_v1 *copy = nullptr;
+  ASSERT_EQ(talos_rt_v1_container_clone(active, queue, &copy), TALOS_RT_OK);
+  talos_rt_gc_root_v1 copyRoot{};
+  ASSERT_EQ(talos_rt_v1_gc_root_push(active, &copyRoot, &copy), TALOS_RT_OK);
+  const talos_rt_element_trace_slot_v1 slot{0, TALOS_RT_MANAGED_SLOT_CONTAINER,
+                                            0};
+  uint64_t state[2] = {talos_rt_managed_word_from_object(queue), 1};
+  auto *bytes = reinterpret_cast<uint8_t *>(state);
+  uint64_t variable;
+  ASSERT_EQ(
+      talos_rt_v1_native_state_alloc(context, 66, bytes, nullptr, &variable),
+      TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_reference_path_aggregate_element_create(
+                active, nullptr, variable, 0, bytes, nullptr, 66, 0, 0, 0, 66,
+                66, 9, 0, 9343, TALOS_RT_ELEMENT_AGGREGATE, 0, 9, 1, 66, &slot,
+                1, &path),
+            TALOS_RT_OK);
+  uint64_t next[2] = {talos_rt_managed_word_from_object(copy), 1};
+  ASSERT_EQ(talos_rt_v1_scheduler_managed_nba(context, path, UINT64_MAX, next,
+                                              nullptr, 9, 0),
+            TALOS_RT_OK);
+  auto update = context->scheduledManagedNBAs.pop(TALOS_RT_REGION_NBA);
+  ASSERT_EQ(talos_rt_apply_managed_nba(context, update), TALOS_RT_OK);
+  uint64_t loaded[2]{};
+  uint32_t present;
+  ASSERT_EQ(talos_rt_v1_reference_path_load(path, loaded, nullptr, &present),
+            TALOS_RT_OK);
+  EXPECT_EQ(present, 1u);
+  EXPECT_EQ(loaded[0], state[0]);
+  EXPECT_EQ(loaded[1], 1u);
+  EXPECT_EQ(talos_rt_v1_gc_root_pop(active, &copyRoot), TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_gc_root_pop(active, &root), TALOS_RT_OK);
 }
 
 // IEEE 1800-2023 7.4.5 Table 7-1, 7.4.6, 13.5.2: an element reference rooted

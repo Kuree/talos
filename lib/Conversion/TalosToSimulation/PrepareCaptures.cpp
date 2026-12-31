@@ -1218,22 +1218,10 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
     automaticPrefix.insert(automaticPrefix.size() - 1, 1, '$');
   llvm::DenseMap<Operation *, std::string> automaticKeys;
 
-  // Copies of an automatic handle stay private if every source is local
-  // and none of the handles can be rebound from outside (6.6.7).
-  llvm::DenseSet<Operation *> privateObjects, rebound;
-  llvm::DenseMap<Operation *, SmallVector<Operation *, 1>> aliases;
-  auto recordSource = [&](Operation *variable, Operation *source) {
-    if (isa<semantic::SVNewClassExpressionOp>(source))
-      return;
-    if (auto named = dyn_cast<semantic::SVNamedValueExpressionOp>(source))
-      if (auto binding = getBindingReference(named); binding && binding->symbol)
-        if (Operation *other =
-                semanticSymbols.lookup(binding->symbol.getLeafReference())) {
-          aliases[variable].push_back(other);
-          return;
-        }
-    rebound.insert(variable);
-  };
+  // Keep the expressions that can supply each automatic handle. Resolve
+  // their formal arguments at each call site (6.6.7).
+  llvm::DenseMap<Operation *, SmallVector<Operation *, 1>> handleSources;
+  llvm::DenseSet<Operation *> rebound;
   const bool hasResolver =
       !classSources.empty() &&
       llvm::any_of(design.getOps<sim::SimNetDeclOp>(), [](auto net) {
@@ -1259,10 +1247,7 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
             isa_and_nonnull<semantic::ClassHandleType>(
                 variable.getSemanticType().value_or(Type{})) &&
             variable.getLifetime() == semantic::SVVariableLifetime::Automatic) {
-          privateObjects.insert(variable);
-          auto init = getChildren(variable);
-          for (Operation *source : init)
-            recordSource(variable, source);
+          llvm::append_range(handleSources[variable], getChildren(variable));
         }
       }
       if (unit.source->isAncestor(symbol->second) ||
@@ -1800,16 +1785,6 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
           reference ? sourceSymbols.lookupSymbolIn(
                           unit.source->getParentOfType<ModuleOp>(), reference)
                     : nullptr;
-      if (hasResolver && referencedSymbol &&
-          isa<semantic::SVNamedValueExpressionOp>(nested) &&
-          !selectsThroughHandle(nested) && isWrittenReferenceUse(nested)) {
-        auto assignment =
-            dyn_cast<semantic::SVAssignmentExpressionOp>(nested->getParentOp());
-        if (assignment && privateObjects.contains(referencedSymbol))
-          recordSource(referencedSymbol, getChildren(assignment).back());
-        else
-          rebound.insert(referencedSymbol);
-      }
       // Function formals are already represented by public argument bindings.
       // Static tasks retain their descriptor capture because overlapping
       // activations copy each formal into shared task storage. Production
@@ -1820,6 +1795,22 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
               referencedSymbol);
       if (!functionFormal)
         functionFormal = getMergedFormalVariable(referencedSymbol);
+      if (hasResolver && referencedSymbol &&
+          isa<semantic::SVNamedValueExpressionOp>(nested) &&
+          !selectsThroughHandle(nested) && isWrittenReferenceUse(nested)) {
+        auto assignment =
+            dyn_cast<semantic::SVAssignmentExpressionOp>(nested->getParentOp());
+        Operation *symbol =
+            functionFormal ? functionFormal.getOperation() : referencedSymbol;
+        if (assignment &&
+            (handleSources.contains(symbol) ||
+             (functionFormal &&
+              isa_and_nonnull<semantic::ClassHandleType>(
+                  functionFormal.getSemanticType().value_or(Type{})))))
+          handleSources[symbol].push_back(getChildren(assignment).back());
+        else
+          rebound.insert(symbol);
+      }
       // An argument of a static subroutine is a variable of the design for the
       // code outside of the subroutine. A process that the subroutine forks and
       // a $strobe or $monitor of it can read it after a later call.
@@ -2449,8 +2440,20 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       if (auto merged = getMergedFormalVariable(actual))
         actual = merged;
       if (actual && !selectsThroughHandle(base)) {
-        if (hasResolver)
-          rebound.insert(actual);
+        if (hasResolver && isa_and_nonnull<semantic::ClassHandleType>(
+                               formal.getSemanticType().value_or(Type{}))) {
+          // A ref passes the variable itself (13.5.2). Follow assignments
+          // to the formal, including further ref calls. Updating a property
+          // through it does not rebind the variable.
+          auto fn = dyn_cast<semantic::SVSubroutineSymbolOp>(target);
+          if (fn && !fn.getIsVirtual().value_or(false) &&
+              !fn.getIsDpiImport().value_or(false) &&
+              (handleSources.contains(actual) ||
+               isa<semantic::SVFormalArgumentSymbolOp>(actual)))
+            handleSources[actual].push_back(formal);
+          else
+            rebound.insert(actual);
+        }
         if (isPrivateFunctionVariable(actual, caller))
           continue;
         if (auto passed = dyn_cast<semantic::SVFormalArgumentSymbolOp>(actual);
@@ -2485,47 +2488,71 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
     return getOwningClass(subroutine) &&
            !subroutine.getIsStatic().value_or(false);
   };
-  auto isPrivateObject = [&](Operation *symbol) {
-    SmallVector<Operation *> sources{symbol};
-    llvm::SmallDenseSet<Operation *> visited;
-    while (!sources.empty()) {
-      Operation *source = sources.pop_back_val();
-      if (!privateObjects.contains(source) || rebound.contains(source))
-        return false;
-      auto it = aliases.find(source);
-      if (it != aliases.end() && visited.insert(source).second)
-        llvm::append_range(sources, it->second);
-    }
-    return true;
-  };
+  // Follow both arms of a choice, including when it is an actual argument.
+  // A fresh object is private and null names no object. A write through
+  // any other source must be accounted for, even through local copies.
   auto recordObjectWrite = [&](Operation *unit, Operation *base) {
     auto method = dyn_cast<semantic::SVSubroutineSymbolOp>(unit);
     if (!base && method && isInstanceMethod(method))
       return objectWrites[unit].insert(0);
-    if (isa_and_nonnull<semantic::SVNewClassExpressionOp>(base))
-      return false;
-    if (isa_and_nonnull<semantic::SVNamedValueExpressionOp>(base)) {
-      auto binding = getBindingReference(base);
-      if (binding && method && method.getThisVariablePath() == binding->path)
-        return objectWrites[unit].insert(0);
-      Operation *symbol =
-          binding && binding->symbol
-              ? semanticSymbols.lookup(binding->symbol.getLeafReference())
-              : nullptr;
-      if (symbol && !rebound.contains(symbol)) {
-        if (isPrivateObject(symbol))
-          return false;
+    bool changed = false;
+    SmallVector<Operation *> sources{base};
+    llvm::SmallDenseSet<Operation *> visited;
+    while (!sources.empty()) {
+      Operation *source = sources.pop_back_val();
+      if (isa_and_nonnull<semantic::SVNewClassExpressionOp,
+                          semantic::SVNullLiteralOp>(source))
+        continue;
+      if (isa_and_nonnull<semantic::SVConversionExpressionOp,
+                          semantic::SVConditionalExpressionOp>(source)) {
+        auto children = getChildren(source);
+        unsigned count =
+            isa<semantic::SVConditionalExpressionOp>(source) ? 2 : 1;
+        if (children.size() >= count) {
+          llvm::append_range(sources, ArrayRef(children).take_back(count));
+          continue;
+        }
+      }
+      // A ref binding contributes only its assignments. Its incoming
+      // value is the very variable whose sources we are visiting.
+      bool refBinding =
+          isa_and_nonnull<semantic::SVFormalArgumentSymbolOp>(source);
+      Operation *symbol = refBinding ? source : nullptr;
+      if (isa_and_nonnull<semantic::SVNamedValueExpressionOp>(source)) {
+        auto binding = getBindingReference(source);
+        if (binding && method &&
+            method.getThisVariablePath() == binding->path) {
+          changed |= objectWrites[unit].insert(0);
+          continue;
+        }
+        if (binding && binding->symbol)
+          symbol = semanticSymbols.lookup(binding->symbol.getLeafReference());
         if (auto merged = getMergedFormalVariable(symbol))
           symbol = merged;
-        if (method && !rebound.contains(symbol))
-          for (auto [i, formal] : llvm::enumerate(getFormals(unit)))
-            if (formal == symbol)
-              return objectWrites[unit].insert(i + 1);
       }
+      if (symbol && !rebound.contains(symbol)) {
+        if (auto it = handleSources.find(symbol); it != handleSources.end()) {
+          if (visited.insert(symbol).second)
+            llvm::append_range(sources, it->second);
+          if (!isa<semantic::SVFormalArgumentSymbolOp>(symbol))
+            continue;
+        }
+        if (refBinding)
+          continue;
+        if (method) {
+          auto formals = getFormals(unit);
+          auto it = llvm::find(formals, symbol);
+          if (it != formals.end()) {
+            changed |= objectWrites[unit].insert(it - formals.begin() + 1);
+            continue;
+          }
+        }
+      }
+      // A handle read from shared storage or returned by a call may
+      // name an external object.
+      changed |= result.writesThroughHandle.insert(unit).second;
     }
-    // A returned handle, an alias or a handle read from another object
-    // may refer to an object of the caller.
-    return result.writesThroughHandle.insert(unit).second;
+    return changed;
   };
   // The constructed covergroups, the subroutines that their expressions call,
   // as super.f() or not, each with one of the calls, the objects that they

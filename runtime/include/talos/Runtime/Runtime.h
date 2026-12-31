@@ -3549,6 +3549,10 @@ talos_rt_status talos_rt_v1_container_clone(talos_rt_gc_lane_v1 *lane,
 talos_rt_status talos_rt_v1_container_clone_changed(
     talos_rt_gc_lane_v1 *lane, talos_rt_object_v1 *container,
     talos_rt_object_v1 *current, talos_rt_object_v1 **out_container);
+/* The caller gives up its private copy, including any nested arrays. */
+talos_rt_status talos_rt_v1_container_assign_owned(
+    talos_rt_gc_lane_v1 *lane, talos_rt_object_v1 *copy,
+    talos_rt_object_v1 *current, talos_rt_object_v1 **out_container);
 talos_rt_status talos_rt_v1_container_swap(talos_rt_object_v1 *container,
                                            int64_t left, int64_t right);
 uint64_t talos_rt_v1_container_epoch(talos_rt_object_v1 *container);

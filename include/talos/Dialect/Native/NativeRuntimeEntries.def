@@ -526,6 +526,8 @@ TALOS_NATIVE_RUNTIME(ContainerClone, talos_rt_v1_container_clone,
                      SIG(I32, Ptr, Ptr, Ptr), None)
 TALOS_NATIVE_RUNTIME(ContainerCloneChanged, talos_rt_v1_container_clone_changed,
                      SIG(I32, Ptr, Ptr, Ptr, Ptr), None)
+TALOS_NATIVE_RUNTIME(ContainerAssignOwned, talos_rt_v1_container_assign_owned,
+                     SIG(I32, Ptr, Ptr, Ptr, Ptr), None)
 TALOS_NATIVE_RUNTIME(ContainerCreateLike, talos_rt_v1_container_create_like,
                      SIG(I32, Ptr, Ptr, Ptr, I64, Ptr), None)
 TALOS_NATIVE_RUNTIME(ContainerCreateTyped, talos_rt_v1_container_create_typed,

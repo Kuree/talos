@@ -5217,7 +5217,8 @@ talos_rt_status talos_rt_apply_managed_nba(talos_rt_context *context,
     }
     if (status == TALOS_RT_OK)
       status = lane ? talos::runtime_detail::storeReferencePath(
-                          lane, update.destination, value, unknown, 0)
+                          lane, update.destination, value, unknown, 0,
+                          /*capturedNBA=*/update.mask.empty())
                     : TALOS_RT_INVALID_LIFECYCLE;
   } else if ((status = beginSampledWrite(
                   destination, update.offset,
