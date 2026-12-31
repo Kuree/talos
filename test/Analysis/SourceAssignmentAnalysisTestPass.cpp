@@ -10,7 +10,9 @@ using namespace mlir;
 namespace {
 /// Prints the outputs of each subroutine that can keep an earlier value. Each
 /// name on the left of an assignment is a write, and each other one a read. A
-/// call may enter the subroutine again. The literals 0 and 1 are constants.
+/// call may enter the subroutine again. An assignment to an element in a loop
+/// is taken for one that writes a new element in each iteration, and all of
+/// them in the whole loop. The literals 0 and 1 are constants.
 class SourceAssignmentAnalysisTestPass
     : public PassWrapper<SourceAssignmentAnalysisTestPass,
                          OperationPass<ModuleOp>> {
@@ -36,6 +38,7 @@ public:
         variable.neededAtReturn = output;
       });
       SmallVector<Analysis::Access> accesses;
+      SmallVector<Analysis::LoopWrite> loopWrites;
       llvm::DenseSet<Operation *> reentries;
       function.walk([&](Operation *op) {
         if (isa<ir::SVCallExpressionOp>(op))
@@ -43,13 +46,32 @@ public:
         auto name = dyn_cast<ir::SVNamedValueExpressionOp>(op);
         if (!name || !numbers.contains(name.getReferencedPath()))
           return;
+        unsigned number = numbers[name.getReferencedPath()];
+        Operation *select = op->getParentOp();
+        if (isa<ir::SVElementSelectExpressionOp>(select) &&
+            op == &op->getBlock()->front()) {
+          Analysis::LoopWrite write{number, {select->getParentOp()}, {}, {}};
+          for (Operation *loop = select; loop != function;
+               loop = loop->getParentOp())
+            if (isa<ir::SVForLoopStatementOp, ir::SVForeachLoopStatementOp>(
+                    loop))
+              write.loops.push_back(loop);
+          write.ranges.push_back({0, UINT64_MAX});
+          for (Analysis::LoopWrite &other : loopWrites)
+            if (other.variable == number && other.loops == write.loops) {
+              other.ops.append(write.ops);
+              return;
+            }
+          loopWrites.push_back(std::move(write));
+          return;
+        }
         auto assignment =
             dyn_cast<ir::SVAssignmentExpressionOp>(op->getParentOp());
         bool isWrite = assignment && op == &op->getBlock()->front();
-        accesses.push_back({isWrite ? assignment.getOperation() : op,
-                            numbers[name.getReferencedPath()], isWrite});
+        accesses.push_back(
+            {isWrite ? assignment.getOperation() : op, number, isWrite});
       });
-      Analysis analysis(function, variables, accesses, reentries,
+      Analysis analysis(function, variables, accesses, loopWrites, reentries,
                         [](Operation *condition) -> std::optional<bool> {
                           auto literal =
                               dyn_cast<ir::SVIntegerLiteralOp>(condition);

@@ -434,4 +434,202 @@ talos.sv.symbol.subroutine @loop_call <{default_lifetime = 1 : i32, hierarchical
   talos.sv.symbol.formal_argument @s <{direction = 0 : i32, hierarchical_name = "s", lifetime = 1 : i32, name = "s", node_id = 246 : i64, semantic_type = !int}> {}
   talos.sv.symbol.formal_argument @y <{direction = 1 : i32, hierarchical_name = "y", lifetime = 1 : i32, name = "y", node_id = 247 : i64, semantic_type = !int}> {}
 }
+// In the loops below, an iteration that assigns y[s] assigns an element of its
+// own, and all iterations together assign all of y.
+
+// for (; s;) y[s] = 7;
+// CHECK: {{^}}elements:{{$}}
+talos.sv.symbol.subroutine @elements <{default_lifetime = 1 : i32, hierarchical_name = "elements", name = "elements", node_id = 1009 : i64, subroutine_kind = 0 : i32}> {
+  talos.sv.statement.for_loop <{has_condition = true, initializer_count = 0 : i64, node_id = 1007 : i64, step_count = 0 : i64}> {
+    talos.sv.expression.named_value <{node_id = 1008 : i64, referenced_path = "s", referenced_symbol = @s, semantic_type = !int}> {}
+    talos.sv.statement.expression_statement <{node_id = 1006 : i64}> {
+      talos.sv.expression.assignment <{assignment_kind = 0 : i32, node_id = 1005 : i64, semantic_type = !int}> {
+        talos.sv.expression.element_select <{node_id = 1001 : i64, semantic_type = !int}> {
+          talos.sv.expression.named_value <{node_id = 1002 : i64, referenced_path = "y", referenced_symbol = @y, semantic_type = !int}> {}
+          talos.sv.expression.named_value <{node_id = 1003 : i64, referenced_path = "s", referenced_symbol = @s, semantic_type = !int}> {}
+        }
+        talos.sv.expression.integer_literal <{constant_value = "7", node_id = 1004 : i64, semantic_type = !int}> {}
+      }
+    }
+  }
+  talos.sv.symbol.formal_argument @s <{direction = 0 : i32, hierarchical_name = "s", lifetime = 1 : i32, name = "s", node_id = 1010 : i64, semantic_type = !int}> {}
+  talos.sv.symbol.formal_argument @y <{direction = 1 : i32, hierarchical_name = "y", lifetime = 1 : i32, name = "y", node_id = 1011 : i64, semantic_type = !int}> {}
+}
+
+// for (; s;) begin if (s) break; y[s] = 7; end
+// CHECK: {{^}}elements_break: y{{$}}
+talos.sv.symbol.subroutine @elements_break <{default_lifetime = 1 : i32, hierarchical_name = "elements_break", name = "elements_break", node_id = 1024 : i64, subroutine_kind = 0 : i32}> {
+  talos.sv.statement.for_loop <{has_condition = true, initializer_count = 0 : i64, node_id = 1022 : i64, step_count = 0 : i64}> {
+    talos.sv.expression.named_value <{node_id = 1023 : i64, referenced_path = "s", referenced_symbol = @s, semantic_type = !int}> {}
+    talos.sv.statement.list <{node_id = 1021 : i64}> {
+      talos.sv.statement.conditional <{check_kind = 0 : i32, condition_count = 1 : i64, condition_pattern_flags = array<i64: 0>, has_else = false, node_id = 1013 : i64}> {
+        talos.sv.expression.named_value <{node_id = 1014 : i64, referenced_path = "s", referenced_symbol = @s, semantic_type = !int}> {}
+        talos.sv.statement.break <{node_id = 1012 : i64}> {}
+      }
+      talos.sv.statement.expression_statement <{node_id = 1020 : i64}> {
+        talos.sv.expression.assignment <{assignment_kind = 0 : i32, node_id = 1019 : i64, semantic_type = !int}> {
+          talos.sv.expression.element_select <{node_id = 1015 : i64, semantic_type = !int}> {
+            talos.sv.expression.named_value <{node_id = 1016 : i64, referenced_path = "y", referenced_symbol = @y, semantic_type = !int}> {}
+            talos.sv.expression.named_value <{node_id = 1017 : i64, referenced_path = "s", referenced_symbol = @s, semantic_type = !int}> {}
+          }
+          talos.sv.expression.integer_literal <{constant_value = "7", node_id = 1018 : i64, semantic_type = !int}> {}
+        }
+      }
+    }
+  }
+  talos.sv.symbol.formal_argument @s <{direction = 0 : i32, hierarchical_name = "s", lifetime = 1 : i32, name = "s", node_id = 1025 : i64, semantic_type = !int}> {}
+  talos.sv.symbol.formal_argument @y <{direction = 1 : i32, hierarchical_name = "y", lifetime = 1 : i32, name = "y", node_id = 1026 : i64, semantic_type = !int}> {}
+}
+
+// for (; s;) begin y[s] = 7; if (s) break; end
+// CHECK: {{^}}elements_last_break: y{{$}}
+talos.sv.symbol.subroutine @elements_last_break <{default_lifetime = 1 : i32, hierarchical_name = "elements_last_break", name = "elements_last_break", node_id = 1039 : i64, subroutine_kind = 0 : i32}> {
+  talos.sv.statement.for_loop <{has_condition = true, initializer_count = 0 : i64, node_id = 1037 : i64, step_count = 0 : i64}> {
+    talos.sv.expression.named_value <{node_id = 1038 : i64, referenced_path = "s", referenced_symbol = @s, semantic_type = !int}> {}
+    talos.sv.statement.list <{node_id = 1036 : i64}> {
+      talos.sv.statement.expression_statement <{node_id = 1032 : i64}> {
+        talos.sv.expression.assignment <{assignment_kind = 0 : i32, node_id = 1031 : i64, semantic_type = !int}> {
+          talos.sv.expression.element_select <{node_id = 1027 : i64, semantic_type = !int}> {
+            talos.sv.expression.named_value <{node_id = 1028 : i64, referenced_path = "y", referenced_symbol = @y, semantic_type = !int}> {}
+            talos.sv.expression.named_value <{node_id = 1029 : i64, referenced_path = "s", referenced_symbol = @s, semantic_type = !int}> {}
+          }
+          talos.sv.expression.integer_literal <{constant_value = "7", node_id = 1030 : i64, semantic_type = !int}> {}
+        }
+      }
+      talos.sv.statement.conditional <{check_kind = 0 : i32, condition_count = 1 : i64, condition_pattern_flags = array<i64: 0>, has_else = false, node_id = 1034 : i64}> {
+        talos.sv.expression.named_value <{node_id = 1035 : i64, referenced_path = "s", referenced_symbol = @s, semantic_type = !int}> {}
+        talos.sv.statement.break <{node_id = 1033 : i64}> {}
+      }
+    }
+  }
+  talos.sv.symbol.formal_argument @s <{direction = 0 : i32, hierarchical_name = "s", lifetime = 1 : i32, name = "s", node_id = 1040 : i64, semantic_type = !int}> {}
+  talos.sv.symbol.formal_argument @y <{direction = 1 : i32, hierarchical_name = "y", lifetime = 1 : i32, name = "y", node_id = 1041 : i64, semantic_type = !int}> {}
+}
+
+// for (; s;) if (s) y[s] = 7;
+// CHECK: {{^}}elements_if: y{{$}}
+talos.sv.symbol.subroutine @elements_if <{default_lifetime = 1 : i32, hierarchical_name = "elements_if", name = "elements_if", node_id = 1052 : i64, subroutine_kind = 0 : i32}> {
+  talos.sv.statement.for_loop <{has_condition = true, initializer_count = 0 : i64, node_id = 1050 : i64, step_count = 0 : i64}> {
+    talos.sv.expression.named_value <{node_id = 1051 : i64, referenced_path = "s", referenced_symbol = @s, semantic_type = !int}> {}
+    talos.sv.statement.conditional <{check_kind = 0 : i32, condition_count = 1 : i64, condition_pattern_flags = array<i64: 0>, has_else = false, node_id = 1048 : i64}> {
+      talos.sv.expression.named_value <{node_id = 1049 : i64, referenced_path = "s", referenced_symbol = @s, semantic_type = !int}> {}
+      talos.sv.statement.expression_statement <{node_id = 1047 : i64}> {
+        talos.sv.expression.assignment <{assignment_kind = 0 : i32, node_id = 1046 : i64, semantic_type = !int}> {
+          talos.sv.expression.element_select <{node_id = 1042 : i64, semantic_type = !int}> {
+            talos.sv.expression.named_value <{node_id = 1043 : i64, referenced_path = "y", referenced_symbol = @y, semantic_type = !int}> {}
+            talos.sv.expression.named_value <{node_id = 1044 : i64, referenced_path = "s", referenced_symbol = @s, semantic_type = !int}> {}
+          }
+          talos.sv.expression.integer_literal <{constant_value = "7", node_id = 1045 : i64, semantic_type = !int}> {}
+        }
+      }
+    }
+  }
+  talos.sv.symbol.formal_argument @s <{direction = 0 : i32, hierarchical_name = "s", lifetime = 1 : i32, name = "s", node_id = 1053 : i64, semantic_type = !int}> {}
+  talos.sv.symbol.formal_argument @y <{direction = 1 : i32, hierarchical_name = "y", lifetime = 1 : i32, name = "y", node_id = 1054 : i64, semantic_type = !int}> {}
+}
+
+// for (; s;) if (s) y[s] = 7; else y[s] = 7;
+// CHECK: {{^}}elements_if_else:{{$}}
+talos.sv.symbol.subroutine @elements_if_else <{default_lifetime = 1 : i32, hierarchical_name = "elements_if_else", name = "elements_if_else", node_id = 1071 : i64, subroutine_kind = 0 : i32}> {
+  talos.sv.statement.for_loop <{has_condition = true, initializer_count = 0 : i64, node_id = 1069 : i64, step_count = 0 : i64}> {
+    talos.sv.expression.named_value <{node_id = 1070 : i64, referenced_path = "s", referenced_symbol = @s, semantic_type = !int}> {}
+    talos.sv.statement.conditional <{check_kind = 0 : i32, condition_count = 1 : i64, condition_pattern_flags = array<i64: 0>, has_else = true, node_id = 1067 : i64}> {
+      talos.sv.expression.named_value <{node_id = 1068 : i64, referenced_path = "s", referenced_symbol = @s, semantic_type = !int}> {}
+      talos.sv.statement.expression_statement <{node_id = 1060 : i64}> {
+        talos.sv.expression.assignment <{assignment_kind = 0 : i32, node_id = 1059 : i64, semantic_type = !int}> {
+          talos.sv.expression.element_select <{node_id = 1055 : i64, semantic_type = !int}> {
+            talos.sv.expression.named_value <{node_id = 1056 : i64, referenced_path = "y", referenced_symbol = @y, semantic_type = !int}> {}
+            talos.sv.expression.named_value <{node_id = 1057 : i64, referenced_path = "s", referenced_symbol = @s, semantic_type = !int}> {}
+          }
+          talos.sv.expression.integer_literal <{constant_value = "7", node_id = 1058 : i64, semantic_type = !int}> {}
+        }
+      }
+      talos.sv.statement.expression_statement <{node_id = 1066 : i64}> {
+        talos.sv.expression.assignment <{assignment_kind = 0 : i32, node_id = 1065 : i64, semantic_type = !int}> {
+          talos.sv.expression.element_select <{node_id = 1061 : i64, semantic_type = !int}> {
+            talos.sv.expression.named_value <{node_id = 1062 : i64, referenced_path = "y", referenced_symbol = @y, semantic_type = !int}> {}
+            talos.sv.expression.named_value <{node_id = 1063 : i64, referenced_path = "s", referenced_symbol = @s, semantic_type = !int}> {}
+          }
+          talos.sv.expression.integer_literal <{constant_value = "7", node_id = 1064 : i64, semantic_type = !int}> {}
+        }
+      }
+    }
+  }
+  talos.sv.symbol.formal_argument @s <{direction = 0 : i32, hierarchical_name = "s", lifetime = 1 : i32, name = "s", node_id = 1072 : i64, semantic_type = !int}> {}
+  talos.sv.symbol.formal_argument @y <{direction = 1 : i32, hierarchical_name = "y", lifetime = 1 : i32, name = "y", node_id = 1073 : i64, semantic_type = !int}> {}
+}
+
+// for (; s;) for (; s;) y[s] = 7;
+// CHECK: {{^}}elements_nested:{{$}}
+talos.sv.symbol.subroutine @elements_nested <{default_lifetime = 1 : i32, hierarchical_name = "elements_nested", name = "elements_nested", node_id = 1084 : i64, subroutine_kind = 0 : i32}> {
+  talos.sv.statement.for_loop <{has_condition = true, initializer_count = 0 : i64, node_id = 1082 : i64, step_count = 0 : i64}> {
+    talos.sv.expression.named_value <{node_id = 1083 : i64, referenced_path = "s", referenced_symbol = @s, semantic_type = !int}> {}
+    talos.sv.statement.for_loop <{has_condition = true, initializer_count = 0 : i64, node_id = 1080 : i64, step_count = 0 : i64}> {
+      talos.sv.expression.named_value <{node_id = 1081 : i64, referenced_path = "s", referenced_symbol = @s, semantic_type = !int}> {}
+      talos.sv.statement.expression_statement <{node_id = 1079 : i64}> {
+        talos.sv.expression.assignment <{assignment_kind = 0 : i32, node_id = 1078 : i64, semantic_type = !int}> {
+          talos.sv.expression.element_select <{node_id = 1074 : i64, semantic_type = !int}> {
+            talos.sv.expression.named_value <{node_id = 1075 : i64, referenced_path = "y", referenced_symbol = @y, semantic_type = !int}> {}
+            talos.sv.expression.named_value <{node_id = 1076 : i64, referenced_path = "s", referenced_symbol = @s, semantic_type = !int}> {}
+          }
+          talos.sv.expression.integer_literal <{constant_value = "7", node_id = 1077 : i64, semantic_type = !int}> {}
+        }
+      }
+    }
+  }
+  talos.sv.symbol.formal_argument @s <{direction = 0 : i32, hierarchical_name = "s", lifetime = 1 : i32, name = "s", node_id = 1085 : i64, semantic_type = !int}> {}
+  talos.sv.symbol.formal_argument @y <{direction = 1 : i32, hierarchical_name = "y", lifetime = 1 : i32, name = "y", node_id = 1086 : i64, semantic_type = !int}> {}
+}
+
+// for (; s;) for (; s;) begin if (s) break; y[s] = 7; end
+// CHECK: {{^}}elements_nested_break: y{{$}}
+talos.sv.symbol.subroutine @elements_nested_break <{default_lifetime = 1 : i32, hierarchical_name = "elements_nested_break", name = "elements_nested_break", node_id = 1101 : i64, subroutine_kind = 0 : i32}> {
+  talos.sv.statement.for_loop <{has_condition = true, initializer_count = 0 : i64, node_id = 1099 : i64, step_count = 0 : i64}> {
+    talos.sv.expression.named_value <{node_id = 1100 : i64, referenced_path = "s", referenced_symbol = @s, semantic_type = !int}> {}
+    talos.sv.statement.for_loop <{has_condition = true, initializer_count = 0 : i64, node_id = 1097 : i64, step_count = 0 : i64}> {
+      talos.sv.expression.named_value <{node_id = 1098 : i64, referenced_path = "s", referenced_symbol = @s, semantic_type = !int}> {}
+      talos.sv.statement.list <{node_id = 1096 : i64}> {
+        talos.sv.statement.conditional <{check_kind = 0 : i32, condition_count = 1 : i64, condition_pattern_flags = array<i64: 0>, has_else = false, node_id = 1088 : i64}> {
+          talos.sv.expression.named_value <{node_id = 1089 : i64, referenced_path = "s", referenced_symbol = @s, semantic_type = !int}> {}
+          talos.sv.statement.break <{node_id = 1087 : i64}> {}
+        }
+        talos.sv.statement.expression_statement <{node_id = 1095 : i64}> {
+          talos.sv.expression.assignment <{assignment_kind = 0 : i32, node_id = 1094 : i64, semantic_type = !int}> {
+            talos.sv.expression.element_select <{node_id = 1090 : i64, semantic_type = !int}> {
+              talos.sv.expression.named_value <{node_id = 1091 : i64, referenced_path = "y", referenced_symbol = @y, semantic_type = !int}> {}
+              talos.sv.expression.named_value <{node_id = 1092 : i64, referenced_path = "s", referenced_symbol = @s, semantic_type = !int}> {}
+            }
+            talos.sv.expression.integer_literal <{constant_value = "7", node_id = 1093 : i64, semantic_type = !int}> {}
+          }
+        }
+      }
+    }
+  }
+  talos.sv.symbol.formal_argument @s <{direction = 0 : i32, hierarchical_name = "s", lifetime = 1 : i32, name = "s", node_id = 1102 : i64, semantic_type = !int}> {}
+  talos.sv.symbol.formal_argument @y <{direction = 1 : i32, hierarchical_name = "y", lifetime = 1 : i32, name = "y", node_id = 1103 : i64, semantic_type = !int}> {}
+}
+
+// for (; s;) begin y[s] = 7; f(); end, where the call can write y, and s
+// CHECK: {{^}}elements_call: s y{{$}}
+talos.sv.symbol.subroutine @elements_call <{default_lifetime = 1 : i32, hierarchical_name = "elements_call", name = "elements_call", node_id = 1115 : i64, subroutine_kind = 0 : i32}> {
+  talos.sv.statement.for_loop <{has_condition = true, initializer_count = 0 : i64, node_id = 1113 : i64, step_count = 0 : i64}> {
+    talos.sv.expression.named_value <{node_id = 1114 : i64, referenced_path = "s", referenced_symbol = @s, semantic_type = !int}> {}
+    talos.sv.statement.list <{node_id = 1112 : i64}> {
+      talos.sv.statement.expression_statement <{node_id = 1109 : i64}> {
+        talos.sv.expression.assignment <{assignment_kind = 0 : i32, node_id = 1108 : i64, semantic_type = !int}> {
+          talos.sv.expression.element_select <{node_id = 1104 : i64, semantic_type = !int}> {
+            talos.sv.expression.named_value <{node_id = 1105 : i64, referenced_path = "y", referenced_symbol = @y, semantic_type = !int}> {}
+            talos.sv.expression.named_value <{node_id = 1106 : i64, referenced_path = "s", referenced_symbol = @s, semantic_type = !int}> {}
+          }
+          talos.sv.expression.integer_literal <{constant_value = "7", node_id = 1107 : i64, semantic_type = !int}> {}
+        }
+      }
+      talos.sv.statement.expression_statement <{node_id = 1111 : i64}> {
+        talos.sv.expression.call <{argument_count = 0 : i64, callee_name = "f", constraint_restrictions = [], defaulted_arguments = array<i64>, has_inline_constraints = false, has_iterator_expression = false, has_output_arguments = false, has_this_class = false, is_super_class = false, is_system_call = false, node_id = 1110 : i64, referenced_path = "f", referenced_symbol = @f, semantic_type = !int, subroutine_kind = 0 : i32}> {}
+      }
+    }
+  }
+  talos.sv.symbol.formal_argument @s <{direction = 0 : i32, hierarchical_name = "s", lifetime = 1 : i32, name = "s", node_id = 1116 : i64, semantic_type = !int}> {}
+  talos.sv.symbol.formal_argument @y <{direction = 1 : i32, hierarchical_name = "y", lifetime = 1 : i32, name = "y", node_id = 1117 : i64, semantic_type = !int}> {}
+}
 }

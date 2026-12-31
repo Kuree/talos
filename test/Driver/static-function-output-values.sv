@@ -68,8 +68,23 @@ module top;
     if (n > 0) nested(n - 1, d);
     if (n == 0) y = 50;
   endfunction
+  // Some iterations of these loops, or none, write their bit.
+  function void stop(int n, output bit [7:0] y);
+    for (int i = 0; i < 8; i++) begin if (i == n) break; y[i] = 1; end
+  endfunction
+  function automatic void advance(ref int i, input int n); i += n; endfunction
+  function void jump(int n, output bit [7:0] y);
+    for (int i = 0; i < 8; i++) begin y[i] = 1; advance(i, n); end
+  endfunction
+  function void once(int n, output bit [7:0] y);
+    begin static int i = 0; for (; i < 8; i++) y[i] = n; end
+  endfunction
+  function void every(bit [7:0] n, output bit [7:0] y);
+    for (int i = 7; i >= 0; i--) y[i] = ~n[i];
+  endfunction
   function int value(bit s); int y; f(s, y); return y; endfunction
 
+  bit [7:0] v;
   sub #(1) s1();
   sub #(2) s2();
   ifc i1();
@@ -128,6 +143,11 @@ module top;
     vi = i2; vi.keep(0, a);
     vi = i1; vi.keep(0, b);
     $display("interfaces %0d %0d", a, b);
+    // CHECK: loops ff ff ff 3e
+    stop(8, v); stop(2, v); $write("loops %h", v);
+    jump(0, v); jump(1, v); $write(" %h", v);
+    once(1, v); once(0, v); $write(" %h", v);
+    every(8'h35, v); every(8'hc1, v); $display(" %h", v);
     // The call in $strobe leaves the variable as it is (4.4.2.9).
     // CHECK: strobe 9
     $strobe("strobe %0d", value(1));

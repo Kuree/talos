@@ -76,6 +76,16 @@ struct Effects {
   bool reenters = false;
 };
 
+/// What a loop does for one set of assignments in it. An assignment sets the
+/// fact `iteration`. The fact `loop` holds as long as each iteration that ended
+/// has set it.
+struct LoopFacts {
+  unsigned iteration;
+  unsigned loop;
+  /// What the end of the loop assigns if `loop` still holds.
+  BitVector assigned;
+};
+
 /// The expression of a statement, or of the function, that contains `op`.
 Operation *getRootExpression(Operation *op, Operation *function) {
   while (Operation *parent = op->getParentOp()) {
@@ -114,10 +124,12 @@ public:
   AssignmentDataflow(
       DataFlowSolver &solver, Operation *function, const BitVector &entry,
       const DenseMap<Operation *, Effects> &effects,
+      const DenseMap<Operation *, SmallVector<LoopFacts, 1>> &loops,
       const DenseSet<Operation *> &reentering,
       llvm::function_ref<std::optional<bool>(Operation *)> constant)
       : DataFlowAnalysis(solver), function(function), entry(entry),
-        effects(effects), reentering(reentering), constant(constant) {
+        effects(effects), loops(loops), reentering(reentering),
+        constant(constant) {
     registerAnchorKind<PlaceAnchor>();
   }
 
@@ -333,6 +345,34 @@ private:
 
   bool visitLoop(Operation *op, ArrayRef<Operation *> children,
                  BitVector &facts) {
+    ArrayRef<LoopFacts> parts;
+    if (auto found = loops.find(op); found != loops.end())
+      parts = found->second;
+    auto enter = [&](BitVector current) {
+      for (const LoopFacts &part : parts)
+        current.set(part.loop);
+      flow(op, Place::Head, current);
+    };
+    auto iterate = [&](BitVector current) {
+      for (const LoopFacts &part : parts)
+        current.reset(part.iteration);
+      flow(children.back(), Place::Before, current);
+    };
+    // The facts after the iterations that ended so far.
+    auto readNext = [&] {
+      std::optional<BitVector> next = read(op, op, Place::Continue);
+      if (next)
+        for (const LoopFacts &part : parts)
+          if (!next->test(part.iteration))
+            next->reset(part.loop);
+      return next;
+    };
+    auto leave = [&](BitVector current) {
+      for (const LoopFacts &part : parts)
+        if (current.test(part.loop))
+          current |= part.assigned;
+      finish(op, current);
+    };
     Operation *condition = nullptr;
     ArrayRef<Operation *> steps;
     bool testsFirst = true;
@@ -362,18 +402,18 @@ private:
         // The count of a repeat and the array of a foreach. The body may not
         // run at all, and runs again without a new evaluation.
         evaluate(children.front(), facts);
-        flow(op, Place::Head, facts);
+        enter(facts);
         std::optional<BitVector> head = read(op, op, Place::Head);
         if (!head)
           return true;
-        finish(op, *head);
-        flow(children.back(), Place::Before, *head);
-        if (auto next = read(op, op, Place::Continue))
+        leave(*head);
+        iterate(*head);
+        if (auto next = readNext())
           flow(op, Place::Head, *next);
         return true;
       }
     }
-    flow(op, Place::Head, facts);
+    enter(facts);
     auto test = [&](BitVector &current) {
       std::optional<bool> value = true;
       if (condition) {
@@ -381,13 +421,13 @@ private:
         evaluate(condition, current);
       }
       if (!value.value_or(false))
-        finish(op, current);
+        leave(current);
       return value.value_or(true);
     };
     std::optional<BitVector> head = read(op, op, Place::Head);
     if (head && (!testsFirst || test(*head)))
-      flow(children.back(), Place::Before, *head);
-    if (auto next = read(op, op, Place::Continue)) {
+      iterate(*head);
+    if (auto next = readNext()) {
       for (Operation *step : steps)
         evaluate(step, *next);
       if (testsFirst || test(*next))
@@ -399,6 +439,7 @@ private:
   Operation *function;
   const BitVector &entry;
   const DenseMap<Operation *, Effects> &effects;
+  const DenseMap<Operation *, SmallVector<LoopFacts, 1>> &loops;
   const DenseSet<Operation *> &reentering;
   llvm::function_ref<std::optional<bool>(Operation *)> constant;
 };
@@ -407,7 +448,8 @@ private:
 
 SourceAssignmentAnalysis::SourceAssignmentAnalysis(
     Operation *function, ArrayRef<Variable> variables,
-    ArrayRef<Access> accesses, const DenseSet<Operation *> &reentries,
+    ArrayRef<Access> accesses, ArrayRef<LoopWrite> loopWrites,
+    const DenseSet<Operation *> &reentries,
     llvm::function_ref<std::optional<bool>(Operation *)> constant)
     : earlier(variables.size()) {
   // The bounds of the accesses divide each variable into segments, which are
@@ -418,8 +460,12 @@ SourceAssignmentAnalysis::SourceAssignmentAnalysis(
     return access.low + std::min(access.width, width - access.low);
   };
   SmallVector<SmallVector<uint64_t>> bounds;
-  for (const Variable &variable : variables)
+  for (const Variable &variable : variables) {
     bounds.push_back({0, variable.width});
+  }
+  for (const LoopWrite &write : loopWrites)
+    for (auto [low, end] : write.ranges)
+      bounds[write.variable].append({low, end});
   for (const Access &access : accesses)
     bounds[access.variable].append({access.low, getEnd(access)});
   SmallVector<unsigned> first;
@@ -437,7 +483,32 @@ SourceAssignmentAnalysis::SourceAssignmentAnalysis(
     return std::pair(first[variable] + from, first[variable] + to);
   };
 
-  BitVector entry(segments);
+  // The facts of the loops follow those of the segments.
+  unsigned facts = segments;
+  DenseMap<Operation *, SmallVector<LoopFacts, 1>> loops;
+  SmallVector<unsigned> firstLoopFact;
+  for (const LoopWrite &write : loopWrites) {
+    firstLoopFact.push_back(facts);
+    facts += 2 * write.loops.size();
+  }
+  for (auto [write, fact] : llvm::zip_equal(loopWrites, firstLoopFact))
+    for (auto [depth, loop] : llvm::enumerate(write.loops)) {
+      LoopFacts &part = loops[loop].emplace_back();
+      part.iteration = fact + 2 * depth;
+      part.loop = part.iteration + 1;
+      part.assigned.resize(facts);
+      if (depth + 1 != write.loops.size()) {
+        // The end of the loop is a part of an iteration of the next one.
+        part.assigned.set(part.iteration + 2);
+        continue;
+      }
+      for (auto [low, end] : write.ranges) {
+        auto [from, to] = getSegments(write.variable, low, end);
+        part.assigned.set(from, to);
+      }
+    }
+
+  BitVector entry(facts);
   for (auto [index, variable] : llvm::enumerate(variables))
     if (variable.assignedAtEntry) {
       auto [from, to] = getSegments(index, 0, variable.width);
@@ -447,8 +518,8 @@ SourceAssignmentAnalysis::SourceAssignmentAnalysis(
   DenseMap<Operation *, Effects> effects;
   auto getEffects = [&](Operation *root) -> Effects & {
     Effects &entry = effects[root];
-    entry.assigned.resize(segments);
-    entry.assignedLast.resize(segments);
+    entry.assigned.resize(facts);
+    entry.assignedLast.resize(facts);
     return entry;
   };
   // The statements that contain such a call.
@@ -458,20 +529,26 @@ SourceAssignmentAnalysis::SourceAssignmentAnalysis(
     for (Operation *op = call; op && op != function; op = op->getParentOp())
       reentering.insert(op);
   }
+  auto addWrite = [&](Operation *op, unsigned from, unsigned to) {
+    Operation *root = getRootExpression(op, function);
+    if (!isAlwaysEvaluated(op, root))
+      return;
+    Effects &effect = getEffects(root);
+    // An assignment stores after its right-hand side is evaluated.
+    (op == root ? effect.assignedLast : effect.assigned).set(from, to);
+  };
   for (const Access &access : accesses) {
     if (!access.isWrite)
       continue;
-    Operation *root = getRootExpression(access.op, function);
-    if (!isAlwaysEvaluated(access.op, root))
-      continue;
-    Effects &effect = getEffects(root);
     auto [from, to] = getSegments(access.variable, access.low, getEnd(access));
-    // An assignment stores after its right-hand side is evaluated.
-    (access.op == root ? effect.assignedLast : effect.assigned).set(from, to);
+    addWrite(access.op, from, to);
   }
+  for (auto [write, fact] : llvm::zip_equal(loopWrites, firstLoopFact))
+    for (Operation *op : write.ops)
+      addWrite(op, fact, fact + 1);
 
   DataFlowSolver solver;
-  solver.load<AssignmentDataflow>(function, entry, effects, reentering,
+  solver.load<AssignmentDataflow>(function, entry, effects, loops, reentering,
                                   constant);
   if (failed(solver.initializeAndRun(function))) {
     earlier.set();

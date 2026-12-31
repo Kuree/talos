@@ -43,6 +43,7 @@ add_mlir_library(TalosToSimulation
   LowerUnitSystemCalls.cpp
   LowerUnitTiming.cpp
   LowerUnitTimingChecks.cpp
+  LoopWindows.cpp
   MaterializeClockedSamples.cpp
   MaterializeTriggeredStates.cpp
   PrepareContainerPorts.cpp

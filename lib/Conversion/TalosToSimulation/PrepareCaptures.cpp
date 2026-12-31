@@ -3,6 +3,7 @@
 #include "PrepareCaptures.h"
 
 #include "Detail.h"
+#include "LoopWindows.h"
 
 #include "talos/Analysis/SourceAssignmentAnalysis.h"
 #include "talos/Dialect/ForeachLoopMetadata.h"
@@ -20,6 +21,7 @@
 #include <functional>
 #include <limits>
 #include <optional>
+#include <tuple>
 
 using namespace mlir;
 
@@ -629,6 +631,7 @@ static std::optional<bool> getConstantTruth(Operation *condition) {
 static void
 collectRetainedFormals(Operation *subroutine, bool recursive,
                        llvm::function_ref<bool(Operation *)> isWriteOnly,
+                       llvm::function_ref<bool(Operation *)> mayWrite,
                        llvm::DenseSet<Operation *> &retained) {
   using Analysis = analysis::SourceAssignmentAnalysis;
   SmallVector<Operation *> formals;
@@ -648,13 +651,39 @@ collectRetainedFormals(Operation *subroutine, bool recursive,
     variable.assignedAtEntry = !isOutput;
     variable.neededAtReturn = copiesOut(formal);
     if (std::optional<Type> type = queryNormalizedSemanticType(formal))
-      if (auto width = sim::getElementStorageSpan(*type); width && *width)
+      if (auto width = sim::getElementStorageSpan(*type); width && *width) {
         variable.width = *width;
+      }
   }
   if (!hasOutput && (!recursive || formals.empty()))
     return;
 
   SmallVector<Analysis::Access> accesses;
+  LoopWindows loopWindows(subroutine, mayWrite);
+  SmallVector<Analysis::LoopWrite> loopWrites;
+  SmallVector<SmallVector<LoopWindows::BitWindow>> iterationBits;
+  auto addLoopWrite = [&](unsigned variable, Operation *assignment,
+                          LoopWindows::Nest nest) {
+    // The branches of an `if` can assign the same elements.
+    for (auto [write, bits] : llvm::zip_equal(loopWrites, iterationBits))
+      if (write.variable == variable && write.loops == nest.loops &&
+          bits == nest.windows) {
+        write.ops.push_back(assignment);
+        return;
+      }
+    SmallVector<LoopWindows::BitWindow> sorted = nest.windows;
+    llvm::sort(sorted);
+    Analysis::LoopWrite write{variable, {assignment}, nest.loops, {}};
+    for (auto [low, width] : sorted) {
+      uint64_t end = low + width;
+      if (!write.ranges.empty() && low <= write.ranges.back().second)
+        write.ranges.back().second = std::max(write.ranges.back().second, end);
+      else
+        write.ranges.push_back({low, end});
+    }
+    loopWrites.push_back(std::move(write));
+    iterationBits.push_back(std::move(nest.windows));
+  };
   llvm::DenseSet<Operation *> reentries;
   subroutine->walk<WalkOrder::PreOrder>([&](Operation *op) {
     // A default is evaluated by the call that omits the argument (13.5.3), and
@@ -680,29 +709,40 @@ collectRetainedFormals(Operation *subroutine, bool recursive,
          getChildren(op).empty()) ||
         isFixedForeachCollectionUse(op))
       return WalkResult::advance();
-    // The part that the selects with constant bounds around it name.
+    // The part that the selects around it name.
     Analysis::Access access{op, found->second};
     uint64_t variableWidth = variables[access.variable].width;
     access.width = variableWidth;
     Operation *value = op;
-    bool exact = true;
+    SmallVector<Operation *> selects;
     for (Operation *select = op->getParentOp();
          isa_and_nonnull<semantic::SVMemberAccessExpressionOp,
                          semantic::SVElementSelectExpressionOp,
                          semantic::SVRangeSelectExpressionOp>(select) &&
          getChildren(select).front() == value;
-         value = select, select = select->getParentOp()) {
-      auto window = variableWidth == UINT64_MAX || !exact
-                        ? std::nullopt
-                        : getStaticSelectWindow(select);
-      if (window && window->second && window->first < access.width &&
-          window->second <= access.width - window->first) {
-        access.low += window->first;
-        access.width = window->second;
-      } else {
-        exact = false;
-      }
-    }
+         value = select, select = select->getParentOp())
+      selects.push_back(select);
+    SmallVector<std::optional<SelectTypes>> selectTypes =
+        llvm::map_to_vector(selects, getSelectTypes);
+    bool exact = true;
+    // Selects the bits of one more select. Returns whether they are known.
+    auto narrow = [&](LoopWindows::BitWindow &bits, size_t i,
+                      IndexEvaluator evaluate) {
+      auto window =
+          variableWidth == UINT64_MAX || !selectTypes[i]
+              ? std::nullopt
+              : getStaticSelectWindow(selects[i], *selectTypes[i], evaluate);
+      if (!window || !window->second || window->first >= bits.second ||
+          window->second > bits.second - window->first)
+        return false;
+      bits = {bits.first + window->first, window->second};
+      return true;
+    };
+    LoopWindows::BitWindow bits(0, variableWidth);
+    for (size_t i = 0; i != selects.size(); ++i)
+      if (!(exact = narrow(bits, i, getConstantIndex)))
+        break;
+    std::tie(access.low, access.width) = bits;
     Operation *target = value;
     while (isa<semantic::SVConcatenationExpressionOp>(target->getParentOp()))
       target = target->getParentOp();
@@ -713,15 +753,30 @@ collectRetainedFormals(Operation *subroutine, bool recursive,
       // An inout actual and `+=` write it, too, but only after the read.
       return WalkResult::advance();
     }
-    if (!exact || assignment.getHasTimingControl() ||
+    if (assignment.getHasTimingControl() ||
         assignment.getAssignmentKind() != semantic::SVAssignmentKind::Blocking)
       return WalkResult::advance();
+    if (!exact) {
+      auto nest =
+          loopWindows.get(selects,
+                          [&](IndexEvaluator evaluate)
+                              -> std::optional<LoopWindows::BitWindow> {
+                            LoopWindows::BitWindow bits(0, variableWidth);
+                            for (size_t i = 0; i != selects.size(); ++i)
+                              if (!narrow(bits, i, evaluate))
+                                return std::nullopt;
+                            return bits;
+                          });
+      if (nest)
+        addLoopWrite(access.variable, assignment, std::move(*nest));
+      return WalkResult::advance();
+    }
     access.op = assignment;
     access.isWrite = true;
     accesses.push_back(access);
     return WalkResult::advance();
   });
-  Analysis assignments(subroutine, variables, accesses, reentries,
+  Analysis assignments(subroutine, variables, accesses, loopWrites, reentries,
                        getConstantTruth);
   for (auto [index, formal] : llvm::enumerate(formals))
     if (assignments.usesEarlierValue(index))
@@ -2870,9 +2925,16 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
     llvm::DenseSet<Operation *> recursive =
         findRecursiveUnits(staticFunctions, callEdges, virtualOverrideEdges,
                            result.mayRunForeignCode, analysisUnits.units);
+    auto mayWrite = [&](Operation *reference) {
+      return isWrittenReferenceUse(reference) ||
+             mayWriteProperty(
+                 reference, [&](semantic::SVCallExpressionOp call) {
+                   return call.getIsSystemCall() || writesActual(call);
+                 });
+    };
     for (Operation *function : staticFunctions)
       collectRetainedFormals(function, recursive.contains(function),
-                             isWriteOnly, result.retainedFormals);
+                             isWriteOnly, mayWrite, result.retainedFormals);
   }
   // A call writes the arguments that others can use. A task has their storage
   // already if its body names them. It copies an output or inout from its

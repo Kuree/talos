@@ -861,16 +861,21 @@ std::optional<unsigned> arrayOrdinal(Type type,
   return sim::getArrayElementOrdinal(type, index->getSExtValue());
 }
 
-std::optional<unsigned> getConstantElement(Operation *op,
-                                           sim::UnpackedArrayType array,
-                                           Type resultType) {
-  SmallVector<Operation *> children = getChildren(op);
-  auto spelling = getConstantSpelling(children[1]);
+std::optional<APInt> getConstantIndex(Operation *index) {
+  auto spelling = getConstantSpelling(index);
   if (!spelling)
     return std::nullopt;
-  auto index =
-      parseConstantIndex(children[1], *spelling, getSemanticLocation(op));
-  if (failed(index) || !*index)
+  auto value = parseConstantIndex(index, *spelling, getSemanticLocation(index));
+  return succeeded(value) ? *value : std::nullopt;
+}
+
+std::optional<unsigned> getConstantElement(Operation *op,
+                                           sim::UnpackedArrayType array,
+                                           Type resultType,
+                                           IndexEvaluator evaluate) {
+  SmallVector<Operation *> children = getChildren(op);
+  std::optional<APInt> index = evaluate(children[1]);
+  if (!index)
     return std::nullopt;
   unsigned count = 1;
   if (auto range = dyn_cast<semantic::SVRangeSelectExpressionOp>(op)) {
@@ -885,10 +890,10 @@ std::optional<unsigned> getConstantElement(Operation *op,
     auto kind = range.getSelectionKind();
     if (kind != semantic::SVRangeSelectionKind::Simple &&
         down == (kind == semantic::SVRangeSelectionKind::IndexedUp))
-      **index += APInt((**index).getBitWidth(),
-                       down ? int64_t(count - 1) : -int64_t(count - 1), true);
+      *index += APInt(index->getBitWidth(),
+                      down ? int64_t(count - 1) : -int64_t(count - 1), true);
   }
-  auto first = arrayOrdinal(array, *index);
+  auto first = arrayOrdinal(array, index);
   if (!first || !count || count > sim::getAggregateNumElements(array) - *first)
     return std::nullopt;
   return first;
@@ -919,7 +924,8 @@ APInt getPackedSelectionLow(const APInt &index,
 
 /// The lowest bit that a packed select with constant bounds in range names.
 static std::optional<uint64_t>
-getConstantPackedSelectionLow(Operation *op, Type sourceType, Type resultType) {
+getConstantPackedSelectionLow(Operation *op, Type sourceType, Type resultType,
+                              IndexEvaluator evaluate) {
   SmallVector<Operation *> children = getChildren(op);
   std::optional<unsigned> sourceWidth = sim::getPackedWidth(sourceType);
   std::optional<unsigned> resultWidth = sim::getPackedWidth(resultType);
@@ -940,16 +946,9 @@ getConstantPackedSelectionLow(Operation *op, Type sourceType, Type resultType) {
   auto range = dyn_cast<semantic::SVRangeSelectExpressionOp>(op);
   if (range)
     kind = range.getSelectionKind();
-  auto constant = [&](Operation *child) -> std::optional<APInt> {
-    auto spelling = getConstantSpelling(child);
-    if (!spelling)
-      return std::nullopt;
-    auto index = parseConstantIndex(child, *spelling, getSemanticLocation(op));
-    return succeeded(index) ? *index : std::nullopt;
-  };
-  std::optional<APInt> index = constant(children[1]);
+  std::optional<APInt> index = evaluate(children[1]);
   if (range && kind == semantic::SVRangeSelectionKind::Simple && index) {
-    std::optional<APInt> end = constant(children[2]);
+    std::optional<APInt> end = evaluate(children[2]);
     index = end ? std::optional<APInt>(getLowerBound(*index, *end, descending))
                 : std::nullopt;
   }
@@ -1126,8 +1125,7 @@ bool returnsElement(semantic::SVCallExpressionOp method) {
   return method.getCalleeName().starts_with("pop_");
 }
 
-std::optional<std::pair<uint64_t, uint64_t>>
-getStaticSelectWindow(Operation *op) {
+std::optional<SelectTypes> getSelectTypes(Operation *op) {
   bool member = isa<semantic::SVMemberAccessExpressionOp>(op);
   bool element = isa<semantic::SVElementSelectExpressionOp>(op);
   if (!member && !element && !isa<semantic::SVRangeSelectExpressionOp>(op))
@@ -1146,24 +1144,37 @@ getStaticSelectWindow(Operation *op) {
   FailureOr<Type> resultType = queryNormalizedSemanticType(op);
   if (failed(sourceType) || failed(resultType))
     return std::nullopt;
-  auto width = sim::getElementStorageSpan(*resultType);
+  return SelectTypes{*sourceType, *resultType};
+}
+
+std::optional<std::pair<uint64_t, uint64_t>>
+getStaticSelectWindow(Operation *op, IndexEvaluator evaluate) {
+  std::optional<SelectTypes> types = getSelectTypes(op);
+  return types ? getStaticSelectWindow(op, *types, evaluate) : std::nullopt;
+}
+
+std::optional<std::pair<uint64_t, uint64_t>>
+getStaticSelectWindow(Operation *op, const SelectTypes &types,
+                      IndexEvaluator evaluate) {
+  auto [sourceType, resultType] = types;
+  auto width = sim::getElementStorageSpan(resultType);
   if (!width)
     return std::nullopt;
-  if (member) {
+  if (isa<semantic::SVMemberAccessExpressionOp>(op)) {
     auto ordinal = op->getAttrOfType<IntegerAttr>("field_ordinal");
     if (!ordinal || ordinal.getValue().isNegative() ||
         ordinal.getValue().getActiveBits() > 32)
       return std::nullopt;
     auto field = sim::getAggregateProvenanceSubelement(
-        *sourceType, ordinal.getValue().getZExtValue());
+        sourceType, ordinal.getValue().getZExtValue());
     if (!field)
       return std::nullopt;
     return std::pair{field->first, *width};
   }
-  if (!llvm::all_of(ArrayRef(children).drop_front(), getConstantSpelling))
+  if (!llvm::all_of(llvm::drop_begin(getChildren(op)), evaluate))
     return std::nullopt;
-  if (auto array = dyn_cast<sim::UnpackedArrayType>(*sourceType)) {
-    auto first = getConstantElement(op, array, *resultType);
+  if (auto array = dyn_cast<sim::UnpackedArrayType>(sourceType)) {
+    auto first = getConstantElement(op, array, resultType, evaluate);
     if (!first)
       return std::nullopt;
     auto selected = sim::getAggregateProvenanceSubelement(array, *first);
@@ -1171,7 +1182,8 @@ getStaticSelectWindow(Operation *op) {
       return std::nullopt;
     return std::pair{selected->first, *width};
   }
-  auto low = getConstantPackedSelectionLow(op, *sourceType, *resultType);
+  auto low =
+      getConstantPackedSelectionLow(op, sourceType, resultType, evaluate);
   if (!low)
     return std::nullopt;
   return std::pair{*low, *width};

@@ -6,8 +6,10 @@
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/SmallVector.h"
 #include <cstdint>
 #include <optional>
+#include <utility>
 
 namespace talos::analysis {
 
@@ -21,6 +23,8 @@ namespace talos::analysis {
 /// not know assigns nothing.
 class SourceAssignmentAnalysis {
 public:
+  /// The bits from `first` up to, but not including, `second`.
+  using Range = std::pair<uint64_t, uint64_t>;
   struct Variable {
     /// The number of bits, or UINT64_MAX if accesses are of the whole only.
     uint64_t width = UINT64_MAX;
@@ -38,13 +42,24 @@ public:
     uint64_t low = 0;
     uint64_t width = UINT64_MAX;
   };
+  /// Assignments that select another part of the variable in each iteration.
+  /// The loops write all of `ranges` if each iteration performs one of them and
+  /// each loop runs to its end. Each loop knows its iterations in advance.
+  struct LoopWrite {
+    unsigned variable;
+    /// The assignments, which write the same bits as each other.
+    llvm::SmallVector<mlir::Operation *, 1> ops;
+    /// The loops around them, the innermost first.
+    llvm::SmallVector<mlir::Operation *, 2> loops;
+    llvm::SmallVector<Range, 1> ranges;
+  };
 
   /// `reentries` are the expressions that may call `function` again, after
   /// which its static variables have the values of that other call. `constant`
   /// tells whether a condition is always true or always false.
   SourceAssignmentAnalysis(
       mlir::Operation *function, llvm::ArrayRef<Variable> variables,
-      llvm::ArrayRef<Access> accesses,
+      llvm::ArrayRef<Access> accesses, llvm::ArrayRef<LoopWrite> loopWrites,
       const llvm::DenseSet<mlir::Operation *> &reentries,
       llvm::function_ref<std::optional<bool>(mlir::Operation *)> constant);
 

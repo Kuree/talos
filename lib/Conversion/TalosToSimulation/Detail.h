@@ -829,11 +829,16 @@ parseConstantIndex(::mlir::Operation *index, ::llvm::StringRef spelling,
                    ::mlir::Location location);
 std::optional<unsigned> arrayOrdinal(::mlir::Type type,
                                      const std::optional<::llvm::APInt> &index);
+/// The value of an index that is a known constant.
+std::optional<::llvm::APInt> getConstantIndex(::mlir::Operation *index);
+using IndexEvaluator =
+    ::llvm::function_ref<std::optional<::llvm::APInt>(::mlir::Operation *)>;
 /// The first element that a select of `array` with constant bounds in range
 /// names.
-std::optional<unsigned> getConstantElement(::mlir::Operation *op,
-                                           sim::UnpackedArrayType array,
-                                           ::mlir::Type resultType);
+std::optional<unsigned>
+getConstantElement(::mlir::Operation *op, sim::UnpackedArrayType array,
+                   ::mlir::Type resultType,
+                   IndexEvaluator evaluate = getConstantIndex);
 /// The bound of a simple part-select that names its lowest bit.
 ::llvm::APInt getLowerBound(const ::llvm::APInt &first,
                             const ::llvm::APInt &second, bool descending);
@@ -844,11 +849,22 @@ std::optional<unsigned> getConstantElement(::mlir::Operation *op,
                                     int64_t sourceRight, bool descending,
                                     unsigned elementWidth,
                                     unsigned resultWidth);
+/// The simulation types of a member, element or range select.
+struct SelectTypes {
+  ::mlir::Type source, result;
+};
+std::optional<SelectTypes> getSelectTypes(::mlir::Operation *select);
 /// The offset and width in storage bits of what a member, element or range
 /// select with constant bounds in range names in the value that it selects
 /// from: one step of a longest static prefix (IEEE 1800-2023 11.5.3).
+/// `evaluate` tells which bounds have a known value.
 std::optional<std::pair<uint64_t, uint64_t>>
-getStaticSelectWindow(::mlir::Operation *op);
+getStaticSelectWindow(::mlir::Operation *op,
+                      IndexEvaluator evaluate = getConstantIndex);
+/// For a caller that asks more than once and has looked up the types of `op`.
+std::optional<std::pair<uint64_t, uint64_t>>
+getStaticSelectWindow(::mlir::Operation *op, const SelectTypes &types,
+                      IndexEvaluator evaluate);
 /// Whether the member, element or range select `select` names a part of the
 /// value that it selects from. A member of a class object or an interface is
 /// no part of the handle.
