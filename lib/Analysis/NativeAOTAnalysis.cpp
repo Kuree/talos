@@ -3126,6 +3126,85 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
       onlyConcurrentColdBoundaries = false;
     }
   }
+  // An exchange-filtered always_comb relies on the compiled coordinator to
+  // settle its cycle only while every peer in its sensitivity SCC runs in the
+  // same compiled plan (IEEE 1800-2023 4.4.2, 4.7). Keep the filtered process
+  // runtime-owned when a peer is excluded so its source filter runs.
+  SmallVector<sim::SimFuncOp> exchangeFiltered;
+  for (sim::SimFuncOp function : functions) {
+    if (function.getEntryKind() != sim::EntryKind::AlwaysComb ||
+        bytecodeActors.contains(function.getOperation()) ||
+        dynamicActors.contains(function.getOperation()))
+      continue;
+    if (function
+            .walk([](sim::SimSchedulerCohortOp query) {
+              return schedule::has<schedule::Field::ExchangeState>(query)
+                         ? WalkResult::interrupt()
+                         : WalkResult::advance();
+            })
+            .wasInterrupted())
+      exchangeFiltered.push_back(function);
+  }
+  if (!exchangeFiltered.empty()) {
+    DenseMap<uint32_t, StringAttr> fragmentFunction;
+    DenseMap<StringAttr, unsigned> numberOf;
+    SmallVector<StringAttr> names;
+    SmallVector<unsigned> numbers;
+    for (Attribute attribute : nodes) {
+      auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(attribute);
+      if (!fragment)
+        continue;
+      StringAttr name = fragment.getFunction().getAttr();
+      fragmentFunction[fragment.getId()] = name;
+      auto [it, inserted] = numberOf.try_emplace(name, numbers.size());
+      if (inserted) {
+        numbers.push_back(numbers.size());
+        names.push_back(name);
+      }
+    }
+    DenseMap<unsigned, SmallVector<unsigned>> wakes;
+    for (auto edge : design.getComputeGraphAttr()
+                         .getEdges()
+                         .getAsRange<schedule::ComputeEdgeAttr>()) {
+      if (edge.getKind() != schedule::ComputeEdgeKind::Sensitivity)
+        continue;
+      StringAttr from = fragmentFunction.lookup(edge.getSource()),
+                 to = fragmentFunction.lookup(edge.getTarget());
+      if (from && to)
+        wakes[numberOf.lookup(from)].push_back(numberOf.lookup(to));
+    }
+    DenseMap<StringAttr, SmallVector<StringAttr>> peersByFunction;
+    for (const auto &component :
+         computeStronglyConnectedComponents<unsigned>(numbers, wakes)) {
+      if (component.size() < 2)
+        continue;
+      for (unsigned member : component) {
+        auto &peers = peersByFunction[names[member]];
+        for (unsigned other : component)
+          if (other != member)
+            peers.push_back(names[other]);
+      }
+    }
+    for (sim::SimFuncOp function : exchangeFiltered) {
+      auto found = peersByFunction.find(function.getSymNameAttr());
+      if (found == peersByFunction.end())
+        continue;
+      bool hasExcludedPeer =
+          llvm::any_of(found->second, [&](StringAttr peerName) {
+            sim::SimFuncOp peer = lookupFunction(peerName.getValue());
+            return peer && (bytecodeActors.contains(peer.getOperation()) ||
+                            dynamicActors.contains(peer.getOperation()));
+          });
+      if (!hasExcludedPeer)
+        continue;
+      constexpr StringLiteral reason = "exchange peer is runtime-owned";
+      result.runtimeOwnedFanoutActors.insert(function.getOperation());
+      bytecodeActors.insert(function.getOperation());
+      result.reasons.emplace_back(reason);
+      noteReason(actorReasons[function.getOperation()], internReason(reason));
+      onlyConcurrentColdBoundaries = false;
+    }
+  }
   uint32_t slot = 0;
   if (!dynamicActors.contains(root.getOperation()) &&
       !bytecodeActors.contains(root.getOperation()))

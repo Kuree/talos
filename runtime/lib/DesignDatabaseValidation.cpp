@@ -104,12 +104,40 @@ uint32_t design::initializerSourceScope(const Database &database,
   auto selector = static_cast<uint32_t>(VPIRelationKind::ScopeRel);
   uint64_t position =
       lowerBoundRelation(database, table, index, selector, false);
-  if (position == database.relationCount)
+  if (position != database.relationCount) {
+    auto relation = relationAt(database, position);
+    if (relationMatches(relation, table, index, selector, false))
+      return relation.getTargetIndexAndTable();
+  }
+  // IEEE 1800-2023 37.12, 37.27: a named event array has no vpiScope relation
+  // of its own; its declaring scope owns it via vpiNamedEventArray.
+  uint64_t offset = 0;
+  if (!packedObjectReferenceOffset(database, source, offset) ||
+      objectReferenceVPIKind(database, offset) !=
+          static_cast<uint32_t>(VPIObjectKind::NamedEventArray))
     return UINT32_MAX;
-  auto relation = relationAt(database, position);
-  return relationMatches(relation, table, index, selector, false)
-             ? relation.getTargetIndexAndTable()
-             : UINT32_MAX;
+  uint32_t found = UINT32_MAX;
+  const uint16_t eventArraySelector =
+      static_cast<uint16_t>(VPIObjectKind::NamedEventArray);
+  for (uint64_t row = 0; row != database.relationCount; ++row) {
+    auto relation = relationAt(database, row);
+    uint16_t packedSource = relation.getSourceKindAndTable();
+    if (!relationSourceIsIterate(packedSource) ||
+        relation.getSelector() != eventArraySelector ||
+        relation.getTargetIndexAndTable() != source)
+      continue;
+    const auto *owner =
+        findVPIObjectKind(unpackRelationSourceKind(packedSource));
+    if (!owner || !(owner->families & vpiFamilyMask(VPIObjectFamily::Scope)))
+      continue;
+    uint32_t packedOwner = 0;
+    if (!tryPackTableIndex(unpackRelationSourceTable(packedSource),
+                           relation.getSourceIndex(), packedOwner) ||
+        found != UINT32_MAX)
+      return UINT32_MAX;
+    found = packedOwner;
+  }
+  return found;
 }
 
 bool design::validClockingDelayLiteral(const VPIFrozenValue &value) {

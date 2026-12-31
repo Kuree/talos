@@ -109,6 +109,9 @@ llvm::StringRef describeFallbackReason(llvm::StringRef reason) {
       .Case("dynamic override ownership requires generic ordering",
             "uses force or a procedural continuous assignment on a signal "
             "that is only known during the simulation")
+      .Case("exchange peer is runtime-owned",
+            "exchanges combinational updates with a process owned by the "
+            "runtime")
       .Default({});
 }
 

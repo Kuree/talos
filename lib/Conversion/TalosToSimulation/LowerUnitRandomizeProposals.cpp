@@ -15,7 +15,9 @@
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 
 #include <optional>
@@ -401,12 +403,101 @@ LogicalResult RandomizeLowering::serializeProgram() {
         fixedDomains.append(property.domains.size(), true);
       fixedModes.domainGroups = fixedDomains;
     }
+    // Fold pure compile-time constant captures (such as casts or localparam
+    // arithmetic that bypassed frontend folding in --two-state mode) so Z3 can
+    // prove unsatisfiability without changing runtime capture layouts.
+    auto evaluateConstantCapture = [](Value root) -> std::optional<APInt> {
+      if (!isa<IntegerType>(root.getType()))
+        return std::nullopt;
+      DenseMap<Value, std::optional<APInt>> memo;
+      unsigned visited = 0;
+      constexpr unsigned maxNodes = 256;
+      auto eval = [&](auto &self, Value value) -> std::optional<APInt> {
+        if (auto found = memo.find(value); found != memo.end())
+          return found->second;
+        if (++visited > maxNodes)
+          return std::nullopt;
+        Operation *defining = value.getDefiningOp();
+        if (!defining || defining->getNumRegions() != 0 ||
+            defining->getNumResults() != 1)
+          return memo[value] = std::nullopt;
+        if (auto constant = dyn_cast<arith::ConstantOp>(defining)) {
+          if (auto integer = dyn_cast<IntegerAttr>(constant.getValue()))
+            return memo[value] = integer.getValue();
+          return memo[value] = std::nullopt;
+        }
+        if (auto logicBits = dyn_cast<sim::SimLogicToBitsOp>(defining)) {
+          if (auto lc =
+                  logicBits.getInput().getDefiningOp<sim::SimLogicConstantOp>())
+            return memo[value] = lc.getValue() & ~lc.getUnknown();
+          if (auto fromBits =
+                  logicBits.getInput().getDefiningOp<sim::SimLogicFromBitsOp>())
+            return memo[value] = self(self, fromBits.getInput());
+          return memo[value] = std::nullopt;
+        }
+        if (auto isTrue = dyn_cast<sim::SimLogicIsTrueOp>(defining)) {
+          if (auto lc =
+                  isTrue.getInput().getDefiningOp<sim::SimLogicConstantOp>())
+            return memo[value] =
+                       APInt(1, !(lc.getValue() & ~lc.getUnknown()).isZero());
+          if (auto fromBits =
+                  isTrue.getInput().getDefiningOp<sim::SimLogicFromBitsOp>())
+            if (auto bits = self(self, fromBits.getInput()))
+              return memo[value] = APInt(1, !bits->isZero());
+          return memo[value] = std::nullopt;
+        }
+        if (auto flatten = dyn_cast<sim::SimPackedFlattenOp>(defining)) {
+          if (auto unflatten =
+                  flatten.getInput().getDefiningOp<sim::SimPackedUnflattenOp>())
+            return memo[value] = self(self, unflatten.getInput());
+          return memo[value] = std::nullopt;
+        }
+        if (!isMemoryEffectFree(defining))
+          return memo[value] = std::nullopt;
+        SmallVector<Attribute> operands;
+        operands.reserve(defining->getNumOperands());
+        for (Value operand : defining->getOperands()) {
+          auto evaluated = self(self, operand);
+          if (!evaluated)
+            return memo[value] = std::nullopt;
+          auto intType = dyn_cast<IntegerType>(operand.getType());
+          if (!intType)
+            return memo[value] = std::nullopt;
+          operands.push_back(IntegerAttr::get(intType, *evaluated));
+        }
+        SmallVector<OpFoldResult> folded;
+        if (failed(defining->fold(operands, folded)) || folded.size() != 1)
+          return memo[value] = std::nullopt;
+        if (auto attr = dyn_cast<Attribute>(folded.front())) {
+          if (auto integer = dyn_cast<IntegerAttr>(attr))
+            return memo[value] = integer.getValue();
+        } else if (auto foldedValue = dyn_cast<Value>(folded.front());
+                   foldedValue && foldedValue != value) {
+          return memo[value] = self(self, foldedValue);
+        }
+        return memo[value] = std::nullopt;
+      };
+      return eval(eval, root);
+    };
+    SmallVector<std::optional<APInt>> constantCaptures(programCaptures.size());
+    bool anyConstantCapture = false;
+    for (uint32_t index = 0; index != programCaptures.size(); ++index) {
+      if (hasExpressionWeight(index) || expressionBounds.contains(index))
+        continue;
+      if (std::optional<APInt> folded =
+              evaluateConstantCapture(programCaptures[index])) {
+        constantCaptures[index] = std::move(*folded);
+        anyConstantCapture = true;
+      }
+    }
     // A plan for the elements of a container runs once for each element, and
     // not at all without one.
     analysis = solver::analyzeRandomProgram(
         program.data(), program.size(), /*resourceLimit=*/100000,
         /*preferGlobalAssignmentTable=*/hasSolveBefore,
-        elementBindings ? nullptr : &fixedModes);
+        elementBindings ? nullptr : &fixedModes,
+        anyConstantCapture ? ArrayRef(constantCaptures)
+                           : ArrayRef<std::optional<APInt>>());
   }
   softProposalExact = !hasSoftConstraint || analysis.softPreferencesResolved;
 

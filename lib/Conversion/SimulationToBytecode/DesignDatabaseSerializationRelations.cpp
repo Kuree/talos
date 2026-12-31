@@ -1810,16 +1810,8 @@ LogicalResult DesignDatabaseSerializer::addStatementRelations() {
   DenseMap<uint64_t, ImageObjectRef> initializerScopes;
   if (includeStatements) {
     DenseMap<uint32_t, ImageObjectRef> sourceScopes;
-    for (const RelationRecord &relation : relations) {
-      if (relation.iterate ||
-          relation.selector != static_cast<uint32_t>(VPIRelationKind::ScopeRel))
-        continue;
-      uint32_t source = 0;
-      if (!tryPackTableIndex(relation.sourceTable, relation.sourceIndex,
-                             source))
-        return failure();
-      auto table = unpackTableIndexKind(relation.targetIndexAndTable);
-      auto index = unpackTableIndex(relation.targetIndexAndTable);
+    auto recordSourceScope = [&](uint32_t source, TableKind table,
+                                 uint32_t index) {
       uint32_t kind =
           table == TableKind::Scope ? sim::vpiKindForScope(scopes[index])
           : table == TableKind::Statement
@@ -1827,6 +1819,32 @@ LogicalResult DesignDatabaseSerializer::addStatementRelations() {
           : table == TableKind::StaticObject ? staticObjects[index].vpiKind
                                              : objects[index].vpiKind;
       sourceScopes.try_emplace(source, ImageObjectRef{table, index, kind});
+    };
+    for (const RelationRecord &relation : relations) {
+      if (!relation.iterate &&
+          relation.selector ==
+              static_cast<uint32_t>(VPIRelationKind::ScopeRel)) {
+        uint32_t source = 0;
+        if (!tryPackTableIndex(relation.sourceTable, relation.sourceIndex,
+                               source))
+          return failure();
+        recordSourceScope(source,
+                          unpackTableIndexKind(relation.targetIndexAndTable),
+                          unpackTableIndex(relation.targetIndexAndTable));
+        continue;
+      }
+      // IEEE 1800-2023 37.12, 37.27: a named event array has no vpiScope
+      // relation of its own; its declaring scope owns it via
+      // vpiNamedEventArray.
+      if (relation.iterate &&
+          relation.selector ==
+              static_cast<uint32_t>(VPIObjectKind::NamedEventArray)) {
+        const auto *owner = findVPIObjectKind(
+            unpackRelationSourceKind(relation.sourceKindAndTable));
+        if (owner && (owner->families & vpiFamilyMask(VPIObjectFamily::Scope)))
+          recordSourceScope(relation.targetIndexAndTable, relation.sourceTable,
+                            relation.sourceIndex);
+      }
     }
     DenseMap<uint64_t, ImageObjectRef> initializerSources = storageRefs;
     for (sim::SimVPIClassMemberDeclOp member : classMembers)

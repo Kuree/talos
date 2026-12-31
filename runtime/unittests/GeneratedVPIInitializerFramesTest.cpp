@@ -60,6 +60,11 @@ TEST(GeneratedDesignDatabase, InitializerFrames) {
   EXPECT_EQ(vpi_handle_by_name(const_cast<char *>("top.x.$static_initializer"),
                                nullptr),
             nullptr);
+  auto eventArray = vpi_handle_by_name(const_cast<char *>("top.ev"), nullptr);
+  ASSERT_NE(eventArray, nullptr);
+  EXPECT_EQ(vpi_get(vpiType, eventArray), vpiNamedEventArray);
+  EXPECT_EQ(vpi_handle(vpiScope, eventArray), nullptr);
+  EXPECT_EQ(vpi_release_handle(eventArray), 1);
   for (bool withParent : {false, true}) {
     uint64_t parentID = 0;
     if (withParent)
@@ -67,7 +72,7 @@ TEST(GeneratedDesignDatabase, InitializerFrames) {
                     raw, 44, TALOS_RT_VPI_FRAME_CODE_UNIT_SCOPE, 44, &parentID),
                 TALOS_RT_OK);
     auto saved = vpi_handle(vpiFrame, nullptr);
-    for (uint64_t call : {20u, 21u}) {
+    for (uint64_t call : {20u, 21u, 22u}) {
       ASSERT_EQ(talos_rt_v1_vpi_call_prepare(raw, call, &ticket), TALOS_RT_OK);
       EXPECT_EQ(talos_rt_v1_vpi_call_finish(raw, ticket),
                 TALOS_RT_INVALID_LIFECYCLE);
@@ -90,8 +95,8 @@ TEST(GeneratedDesignDatabase, InitializerFrames) {
       auto scope = vpi_handle(vpiScope, origin);
       ASSERT_NE(scope, nullptr);
       EXPECT_EQ(vpi_get(vpiType, scope),
-                call == 20 ? vpiModule : vpiClassTypespec);
-      if (call == 20) {
+                call == 21 ? vpiClassTypespec : vpiModule);
+      if (call != 21) {
         EXPECT_STREQ(vpi_get_str(vpiFullName, scope), "top");
       } else {
         auto definition = vpi_handle(vpiClassDefn, scope);
@@ -126,7 +131,7 @@ TEST(GeneratedDesignDatabase, InitializerFrames) {
   const auto &image = encoded->designDatabase;
   HeaderView header(image.data());
   SemanticDirectoryView directory(image.data() + header.getReserved());
-  ASSERT_EQ(directory.getInitializerBindingCount(), 2u);
+  ASSERT_EQ(directory.getInitializerBindingCount(), 3u);
   const uint64_t first = directory.getInitializerBindingOffset();
   const uint64_t second = first + InitializerBindingLayout.size;
   uint32_t storage = UINT32_MAX, function = UINT32_MAX;

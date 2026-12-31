@@ -30,6 +30,7 @@
 #include "talos/Analysis/NativeAOTAnalysis.h"
 #include "talos/Analysis/SimulationVPIAnalysis.h"
 #include "talos/Dialect/Schedule/Transforms/Passes.h"
+#include "talos/Dialect/Simulation/ElementWatchTable.h"
 #include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
@@ -5488,13 +5489,20 @@ static std::optional<SmallVector<Value>> watchedHandles(Operation *wait) {
   return SmallVector<Value>(any.getWatched());
 }
 
-/// The packed scalar that a watched handle holds, or null.
+/// The packed scalar (or bitcast integer for a real) that a watched handle
+/// holds, or null.
 static Type watchedScalar(Value handle) {
+  Type element;
   if (auto ref = dyn_cast<sim::RefType>(handle.getType()))
-    return sim::getPackedScalarType(ref.getElementType());
-  if (auto net = dyn_cast<sim::NetType>(handle.getType()))
-    return sim::getPackedScalarType(net.getElementType());
-  return {};
+    element = ref.getElementType();
+  else if (auto net = dyn_cast<sim::NetType>(handle.getType()))
+    element = net.getElementType();
+  else
+    return {};
+  if (element.isF32() || element.isF64())
+    return IntegerType::get(handle.getContext(),
+                            element.getIntOrFloatBitWidth());
+  return sim::getPackedScalarType(element);
 }
 
 static Value loadWatched(OpBuilder &builder, Location loc, Value handle,
@@ -5510,14 +5518,215 @@ static Value loadWatched(OpBuilder &builder, Location loc, Value handle,
     value = sim::SimNetReadOp::create(
         builder, loc, cast<sim::NetType>(handle.getType()).getElementType(),
         handle);
+  if (value.getType().isF32() || value.getType().isF64())
+    return arith::BitcastOp::create(builder, loc, scalar, value);
   if (value.getType() != scalar)
     value = sim::SimPackedFlattenOp::create(builder, loc, scalar, value);
   return compareAsRead(builder, loc, value, comparison);
 }
 
+struct ElementWatchEntry {
+  uint64_t key = 0;
+  std::string text;
+  uint64_t low = 0;
+  uint64_t width = 0;
+  bool isString = false;
+};
+
+static std::optional<SmallVector<ElementWatchEntry>>
+parseElementWatchEntries(sim::SimManagedWatchOp watch) {
+  if (!watch || watch.getKind() != sim::ManagedWatchKind::Element ||
+      !watch.getElement())
+    return std::nullopt;
+  auto ref = dyn_cast<sim::RefType>(watch.getInput().getType());
+  if (!ref)
+    return std::nullopt;
+  Type container = ref.getElementType();
+  if (!isa<sim::QueueType, sim::DynamicArrayType, sim::AssocArrayType>(
+          container))
+    return std::nullopt;
+  Type element = sim::getContainerElement(container);
+  if (!element || !sim::getElementWatchWidth(element))
+    return std::nullopt;
+  bool isString = false;
+  if (auto assoc = dyn_cast<sim::AssocArrayType>(container)) {
+    Type keyType = assoc.getKeyType();
+    if (isa<sim::StringType>(keyType))
+      isString = true;
+    else {
+      std::optional<unsigned> keyWidth = sim::getPackedWidth(keyType);
+      if (!keyWidth || *keyWidth > 64 || !sim::getPackedScalarType(keyType))
+        return std::nullopt;
+    }
+  }
+  SmallVector<ElementWatchEntry> entries;
+  ArrayRef<int64_t> bits = *watch.getElement();
+  while (!bits.empty()) {
+    if (bits.size() < 3)
+      return std::nullopt;
+    ElementWatchEntry entry;
+    entry.key = static_cast<uint64_t>(bits[0]);
+    entry.low = static_cast<uint64_t>(bits[1]);
+    entry.width = static_cast<uint64_t>(bits[2]);
+    entry.isString = isString;
+    bits = bits.drop_front(3);
+    if (isString) {
+      if (entry.key > bits.size() * sizeof(int64_t))
+        return std::nullopt;
+      entry.text.assign(reinterpret_cast<const char *>(bits.data()), entry.key);
+      bits = bits.drop_front(llvm::divideCeil(entry.key, 8));
+    }
+    entries.push_back(std::move(entry));
+  }
+  if (entries.empty())
+    return std::nullopt;
+  return entries;
+}
+
+static Type watchedElementSliceType(MLIRContext *context, Type element,
+                                    uint64_t width) {
+  if (element.isF32() || element.isF64())
+    return IntegerType::get(context, width);
+  Type scalar = sim::getPackedScalarType(element);
+  if (isa<IntegerType>(scalar))
+    return IntegerType::get(context, width);
+  return sim::LogicType::get(context, width);
+}
+
+static Value emitElementDefault(OpBuilder &builder, Location loc,
+                                Type element) {
+  if (auto flt = dyn_cast<FloatType>(element))
+    return arith::ConstantFloatOp::create(
+        builder, loc, flt, APFloat::getZero(flt.getFloatSemantics()));
+  Type scalar = sim::getPackedScalarType(element);
+  Value value;
+  if (auto integer = dyn_cast<IntegerType>(scalar)) {
+    value = arith::ConstantOp::create(
+        builder, loc, integer,
+        builder.getIntegerAttr(integer, APInt(integer.getWidth(), 0)));
+  } else {
+    auto logic = cast<sim::LogicType>(scalar);
+    IntegerType bits = builder.getIntegerType(logic.getWidth());
+    value = sim::SimLogicConstantOp::create(
+        builder, loc, logic,
+        builder.getIntegerAttr(bits, APInt(logic.getWidth(), 0)),
+        builder.getIntegerAttr(bits, APInt::getAllOnes(logic.getWidth())));
+  }
+  if (element != scalar)
+    value = sim::SimPackedUnflattenOp::create(builder, loc, element, value);
+  return value;
+}
+
+static Value loadWatchedElement(OpBuilder &builder, Location loc,
+                                Block *insertBefore, Value container,
+                                Type containerType,
+                                const ElementWatchEntry &entry) {
+  Type element = sim::getContainerElement(containerType);
+  unsigned elemWidth = *sim::getElementWatchWidth(element);
+  Value raw;
+  if (isa<sim::QueueType, sim::DynamicArrayType>(containerType)) {
+    Value idx = arith::ConstantIntOp::create(
+        builder, loc, static_cast<int64_t>(entry.key), 64);
+    raw =
+        sim::SimContainerReadOp::create(builder, loc, element, container, idx);
+  } else {
+    auto assoc = cast<sim::AssocArrayType>(containerType);
+    Region *region = insertBefore->getParent();
+    auto *nullBlock = new Block;
+    auto *readBlock = new Block;
+    auto *mergeBlock = new Block;
+    region->getBlocks().insert(insertBefore->getIterator(), nullBlock);
+    region->getBlocks().insert(insertBefore->getIterator(), readBlock);
+    region->getBlocks().insert(insertBefore->getIterator(), mergeBlock);
+    mergeBlock->addArgument(element, loc);
+    Value isNull = sim::SimManagedIsNullOp::create(
+        builder, loc, builder.getI1Type(), container);
+    cf::CondBranchOp::create(builder, loc, isNull, nullBlock, ValueRange{},
+                             readBlock, ValueRange{});
+    builder.setInsertionPointToEnd(nullBlock);
+    Value def = emitElementDefault(builder, loc, element);
+    cf::BranchOp::create(builder, loc, mergeBlock, ValueRange{def});
+    builder.setInsertionPointToEnd(readBlock);
+    Type keyType = assoc.getKeyType();
+    Value keyVal;
+    if (entry.isString) {
+      keyVal = sim::SimStringLiteralOp::create(
+          builder, loc, keyType, builder.getStringAttr(entry.text));
+    } else {
+      Type scalarKey = sim::getPackedScalarType(keyType);
+      unsigned kw = *sim::getPackedWidth(keyType);
+      APInt bits(kw, entry.key);
+      if (auto integer = dyn_cast<IntegerType>(scalarKey)) {
+        keyVal = arith::ConstantOp::create(
+            builder, loc, integer, builder.getIntegerAttr(integer, bits));
+      } else {
+        auto logic = cast<sim::LogicType>(scalarKey);
+        IntegerType intBits = builder.getIntegerType(kw);
+        keyVal = sim::SimLogicConstantOp::create(
+            builder, loc, logic, builder.getIntegerAttr(intBits, bits),
+            builder.getIntegerAttr(intBits, APInt(kw, 0)));
+      }
+      if (keyType != scalarKey)
+        keyVal =
+            sim::SimPackedUnflattenOp::create(builder, loc, keyType, keyVal);
+    }
+    Value read = sim::SimAssocReadOp::create(builder, loc, element, container,
+                                             keyVal, builder.getUnitAttr());
+    cf::BranchOp::create(builder, loc, mergeBlock, ValueRange{read});
+    builder.setInsertionPointToEnd(mergeBlock);
+    raw = mergeBlock->getArgument(0);
+  }
+  Value bits;
+  if (element.isF32() || element.isF64()) {
+    bits = arith::BitcastOp::create(builder, loc,
+                                    builder.getIntegerType(elemWidth), raw);
+  } else {
+    Type scalar = sim::getPackedScalarType(element);
+    bits = element == scalar
+               ? raw
+               : sim::SimPackedFlattenOp::create(builder, loc, scalar, raw)
+                     .getResult();
+  }
+  if (entry.low == 0 && entry.width == elemWidth)
+    return bits;
+  if (auto integer = dyn_cast<IntegerType>(bits.getType())) {
+    if (entry.low != 0) {
+      Value shift = arith::ConstantOp::create(
+          builder, loc, integer,
+          builder.getIntegerAttr(integer, APInt(elemWidth, entry.low)));
+      bits = arith::ShRUIOp::create(builder, loc, bits, shift);
+    }
+    return arith::TruncIOp::create(builder, loc,
+                                   builder.getIntegerType(entry.width), bits);
+  }
+  return sim::SimLogicExtractOp::create(
+      builder, loc, sim::LogicType::get(builder.getContext(), entry.width),
+      bits, builder.getI64IntegerAttr(static_cast<int64_t>(entry.low)));
+}
+
+static bool canRebuildHandle(Block *entry, Value handle) {
+  if (auto argument = dyn_cast<BlockArgument>(handle))
+    return argument.getOwner() == entry;
+  Operation *definition = handle.getDefiningOp();
+  if (auto watch = dyn_cast<sim::SimManagedWatchOp>(definition))
+    return watch.getKind() == sim::ManagedWatchKind::Element &&
+           canRebuildHandle(entry, watch.getInput());
+  if (definition->getNumRegions() || !isMemoryEffectFree(definition) ||
+      !isSpeculatable(definition))
+    return false;
+  return llvm::all_of(definition->getOperands(), [&](Value operand) {
+    return canRebuildHandle(entry, operand);
+  });
+}
+
 /// Copy the views that lead from the arguments of the entry block to `handle`
 /// to the insertion point. Returns null if another operation is on the way.
-static Value rebuildHandle(OpBuilder &builder, Block *entry, Value handle) {
+/// When `cache` is provided, identical handles reuse the same rebuilt value.
+static Value rebuildHandle(OpBuilder &builder, Block *entry, Value handle,
+                           IRMapping *cache = nullptr) {
+  if (cache)
+    if (Value existing = cache->lookupOrNull(handle))
+      return existing;
   if (auto argument = dyn_cast<BlockArgument>(handle))
     return argument.getOwner() == entry ? handle : Value{};
   Operation *definition = handle.getDefiningOp();
@@ -5526,13 +5735,16 @@ static Value rebuildHandle(OpBuilder &builder, Block *entry, Value handle) {
     return {};
   IRMapping mapping;
   for (Value operand : definition->getOperands()) {
-    Value rebuilt = rebuildHandle(builder, entry, operand);
+    Value rebuilt = rebuildHandle(builder, entry, operand, cache);
     if (!rebuilt)
       return {};
     mapping.map(operand, rebuilt);
   }
   Operation *copy = builder.clone(*definition, mapping);
-  return copy->getResult(cast<OpResult>(handle).getResultNumber());
+  Value result = copy->getResult(cast<OpResult>(handle).getResultNumber());
+  if (cache)
+    cache->map(handle, result);
+  return result;
 }
 
 /// An evaluator run breaks a streak of consecutive source activations.
@@ -5567,8 +5779,32 @@ static bool insertExchangeFilter(sim::SimDesignOp design,
   Region &region = function.getBody();
   Block *entry = &region.front();
   if (!handles || entry->getNumArguments() == 0 || wait->getBlock() == entry ||
-      !isa<sim::ContextType>(entry->getArgument(0).getType()) ||
-      !llvm::all_of(*handles, watchedScalar))
+      !isa<sim::ContextType>(entry->getArgument(0).getType()))
+    return false;
+  struct WatchedElementSpec {
+    Value input;
+    Type containerType;
+    SmallVector<ElementWatchEntry> entries;
+  };
+  SmallVector<std::optional<WatchedElementSpec>> elementSpecs(handles->size());
+  for (auto [index, handle] : llvm::enumerate(*handles)) {
+    if (sim::SimManagedWatchOp::coversVariable(*handles, index))
+      continue;
+    if (auto watch = handle.getDefiningOp<sim::SimManagedWatchOp>()) {
+      auto parsed = parseElementWatchEntries(watch);
+      if (!parsed)
+        return false;
+      auto ref = cast<sim::RefType>(watch.getInput().getType());
+      elementSpecs[index] = WatchedElementSpec{
+          watch.getInput(), ref.getElementType(), std::move(*parsed)};
+      continue;
+    }
+    if (!watchedScalar(handle))
+      return false;
+  }
+  if (!llvm::all_of(wait->getOperands(), [&](Value operand) {
+        return canRebuildHandle(entry, operand);
+      }))
     return false;
   // The wait gets a block of its own, to which a passed change returns.
   Block *body = wait->getSuccessor(0), *from = wait->getBlock(),
@@ -5577,16 +5813,28 @@ static bool insertExchangeFilter(sim::SimDesignOp design,
   Location loc = wait->getLoc();
   OpBuilder builder = OpBuilder::atBlockEnd(rearm);
   SmallVector<Value> operands;
+  SmallVector<sim::SimManagedWatchOp> oldWatches;
+  IRMapping rearmCache;
   for (Value operand : wait->getOperands()) {
-    Value rebuilt = rebuildHandle(builder, entry, operand);
-    if (!rebuilt) {
-      rearm->erase();
-      return false;
+    if (auto watch = operand.getDefiningOp<sim::SimManagedWatchOp>()) {
+      Value rebuiltInput =
+          rebuildHandle(builder, entry, watch.getInput(), &rearmCache);
+      Value rebuiltWatch = sim::SimManagedWatchOp::create(
+          builder, watch.getLoc(), watch.getType(), rebuiltInput,
+          watch.getKind(), watch.getElementAttr());
+      operands.push_back(rebuiltWatch);
+      oldWatches.push_back(watch);
+      continue;
     }
+    Value rebuilt = rebuildHandle(builder, entry, operand, &rearmCache);
     operands.push_back(rebuilt);
   }
   wait->moveBefore(rearm, rearm->end());
   wait->setOperands(operands);
+  handles = watchedHandles(wait);
+  for (sim::SimManagedWatchOp oldWatch : oldWatches)
+    if (oldWatch.use_empty())
+      oldWatch.erase();
   builder.setInsertionPointToEnd(from);
   auto toWait = cf::BranchOp::create(builder, loc, rearm);
 
@@ -5655,6 +5903,15 @@ static bool insertExchangeFilter(sim::SimDesignOp design,
         countdown, declarations.getI64IntegerAttr(repeated.getId()));
   SmallVector<sim::SimStorageDeclOp> snapshots;
   for (auto [index, handle] : llvm::enumerate(*handles)) {
+    if (sim::SimManagedWatchOp::coversVariable(*handles, index))
+      continue;
+    if (const auto &spec = elementSpecs[index]) {
+      Type element = sim::getContainerElement(spec->containerType);
+      for (const ElementWatchEntry &entry : spec->entries)
+        snapshots.push_back(
+            declare(watchedElementSliceType(context, element, entry.width)));
+      continue;
+    }
     Type scalar = watchedScalar(handle);
     if (changeComparison(wait, index) == sim::changeToBits)
       scalar = builder.getIntegerType(*sim::getPackedWidth(scalar));
@@ -5713,6 +5970,17 @@ static bool insertExchangeFilter(sim::SimDesignOp design,
   Value equal = hasSnapshot;
   SmallVector<Value> values;
   for (auto [index, handle] : llvm::enumerate(*handles)) {
+    if (sim::SimManagedWatchOp::coversVariable(*handles, index))
+      continue;
+    if (const auto &spec = elementSpecs[index]) {
+      Value containerRef = rebuildHandle(builder, entry, spec->input);
+      Value container = sim::SimRefLoadOp::create(
+          builder, loc, spec->containerType, containerRef);
+      for (const ElementWatchEntry &elemEntry : spec->entries)
+        values.push_back(loadWatchedElement(builder, loc, same, container,
+                                            spec->containerType, elemEntry));
+      continue;
+    }
     Value input = rebuildHandle(builder, entry, handle);
     values.push_back(
         loadWatched(builder, loc, input, changeComparison(wait, index)));
@@ -5785,8 +6053,10 @@ static bool insertExchangeFilter(sim::SimDesignOp design,
 
 /// Remove the exchange filters from eval bodies. A body resets the count of
 /// equal comparisons in a row, so the source process counts only runs of its
-/// own that follow each other.
-static void dropExchangeFilters(sim::SimDesignOp design) {
+/// own that follow each other. If a peer in the sensitivity cycle has no eval
+/// body, drop this evaluator instead so the source filter remains in charge.
+static void dropExchangeFilters(sim::SimDesignOp design,
+                                schedule::ComputeGraphAttr graph) {
   DenseMap<uint64_t, uint64_t> counters;
   for (auto storage : design.getOps<sim::SimStorageDeclOp>())
     if (auto repeated =
@@ -5794,10 +6064,57 @@ static void dropExchangeFilters(sim::SimDesignOp design) {
       counters[storage.getId()] = repeated.getValue().getZExtValue();
   if (counters.empty())
     return;
+  // Map each function in `graph` to the sensitivity SCC peers that exist now.
+  DenseMap<StringAttr, SmallVector<StringAttr>> peersByFunction;
+  if (graph) {
+    DenseMap<uint32_t, StringAttr> functions;
+    DenseMap<StringAttr, unsigned> numberOf;
+    SmallVector<StringAttr> names;
+    SmallVector<unsigned> numbers;
+    for (Attribute node : graph.getNodes()) {
+      auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(node);
+      if (!fragment)
+        continue;
+      StringAttr name = fragment.getFunction().getAttr();
+      functions[fragment.getId()] = name;
+      auto [it, inserted] = numberOf.try_emplace(name, numbers.size());
+      if (inserted) {
+        numbers.push_back(numbers.size());
+        names.push_back(name);
+      }
+    }
+    DenseMap<unsigned, SmallVector<unsigned>> wakes;
+    for (auto edge : graph.getEdges().getAsRange<schedule::ComputeEdgeAttr>()) {
+      if (edge.getKind() != schedule::ComputeEdgeKind::Sensitivity)
+        continue;
+      StringAttr from = functions.lookup(edge.getSource()),
+                 to = functions.lookup(edge.getTarget());
+      if (from && to)
+        wakes[numberOf.lookup(from)].push_back(numberOf.lookup(to));
+    }
+    for (const auto &component :
+         analysis::computeStronglyConnectedComponents<unsigned>(numbers,
+                                                                wakes)) {
+      if (component.size() < 2)
+        continue;
+      for (unsigned member : component) {
+        auto &peers = peersByFunction[names[member]];
+        for (unsigned other : component)
+          if (other != member)
+            peers.push_back(names[other]);
+      }
+    }
+  }
   IRRewriter rewriter(design.getContext());
+  DenseMap<StringAttr, sim::SimFuncOp> evalOwners;
+  SmallVector<sim::SimFuncOp> evalBodies;
   for (auto function : design.getOps<sim::SimFuncOp>()) {
-    if (!schedule::hasEvalRoles(function, schedule::EvalRole::EvalBody))
-      continue;
+    if (auto body = schedule::get<schedule::Field::EvalBody>(function))
+      evalOwners[body.getAttr()] = function;
+    if (schedule::hasEvalRoles(function, schedule::EvalRole::EvalBody))
+      evalBodies.push_back(function);
+  }
+  for (auto function : evalBodies) {
     SmallVector<std::pair<Operation *, uint64_t>> accesses;
     function.walk([&](Operation *operation) {
       Value ref;
@@ -5813,6 +6130,18 @@ static void dropExchangeFilters(sim::SimDesignOp design) {
     });
     if (accesses.empty())
       continue;
+    if (sim::SimFuncOp owner = evalOwners.lookup(function.getSymNameAttr())) {
+      auto found = peersByFunction.find(owner.getSymNameAttr());
+      if (found != peersByFunction.end() &&
+          llvm::any_of(found->second, [&](StringAttr peerName) {
+            auto peer = design.lookupSymbol<sim::SimFuncOp>(peerName);
+            return peer && !schedule::has<schedule::Field::EvalBody>(peer);
+          })) {
+        schedule::remove<schedule::Field::EvalBody>(owner);
+        rewriter.eraseOp(function);
+        continue;
+      }
+    }
     for (auto [operation, repeated] : accesses) {
       if (auto load = dyn_cast<sim::SimRefLoadOp>(operation)) {
         rewriter.setInsertionPoint(load);
@@ -5910,7 +6239,10 @@ void materializeRearmInterleavings(sim::SimDesignOp design, bool allowBodyCuts,
       continue;
     unsigned stores = 0;
     if (!function
-             .walk([&](sim::SimRefStoreOp) {
+             .walk([&](Operation *op) {
+               if (!isa<sim::SimRefStoreOp, sim::SimContainerWriteOp,
+                        sim::SimAssocWriteOp>(op))
+                 return WalkResult::advance();
                return ++stores == 2 ? WalkResult::interrupt()
                                     : WalkResult::advance();
              })
@@ -6011,17 +6343,24 @@ void materializeRearmInterleavings(sim::SimDesignOp design, bool allowBodyCuts,
     };
     if (plan->preemptions.empty() || llvm::any_of(cohort, watchesElement)) {
       // The pulse witness compares constants and single bits. A pair of
-      // vector defaults and overrides can keep waking each other without
-      // such a witness, even if the final values never change. A possible
-      // exchange suffices to choose an order of *whole* bodies (4.7). It
-      // cannot justify removing a store or cutting before a read.
-      auto sendsVector = [&](const auto *from, const auto *to) {
+      // defaults and overrides can keep waking each other without such a
+      // witness, including for scalars when a guard uses an unmodeled external
+      // operation or when a cohort watches container elements, even if the
+      // final values never change. A possible exchange suffices to choose an
+      // order of *whole* bodies (4.7). It cannot justify removing a store or
+      // cutting before a read.
+      const bool allowScalar = !plan->preemptions.empty() ||
+                               llvm::any_of(cohort, watchesElement) ||
+                               plan->hasUnprovedExternalGuard;
+      auto sendsPulse = [&](const auto *from, const auto *to) {
         const auto &memory = from->getMemory();
         auto repeated = analysis::intersect(memory.getRepeatedWrites(),
                                             memory.getMustWrites());
         auto watched = analysis::intersect(repeated, *to->getWatchedRanges());
-        if (llvm::none_of(watched,
-                          [](analysis::Range r) { return r.width > 1; }))
+        if (watched.empty() ||
+            (!allowScalar && llvm::none_of(watched, [](analysis::Range r) {
+              return r.width > 1;
+            })))
           return false;
         // If the only remaining feedback writes a constant or copies
         // a variable written only with one constant, the feedback can
@@ -6052,21 +6391,23 @@ void materializeRearmInterleavings(sim::SimDesignOp design, bool allowBodyCuts,
                simlowering::getReexecutingBlocks(from->getActivationFunction())
                    .contains(only->getBlock());
       };
-      // Prefer a snapshot of fewer watched ranges. Every store
-      // remains visible. The original net-change check handles a change
-      // that persists until the end of the pause.
+      // Prefer a peer without element watches and with fewer watched ranges.
+      // Every store remains visible. The original net-change check handles a
+      // change that persists until the end of the pause.
       auto candidates = cohort;
-      llvm::stable_sort(candidates, [](const auto *lhs, const auto *rhs) {
-        return lhs->getWatchedRanges()->size() <
-               rhs->getWatchedRanges()->size();
+      llvm::stable_sort(candidates, [&](const auto *lhs, const auto *rhs) {
+        return std::make_pair(watchesElement(lhs),
+                              lhs->getWatchedRanges()->size()) <
+               std::make_pair(watchesElement(rhs),
+                              rhs->getWatchedRanges()->size());
       });
       DenseSet<const analysis::ActivationRegionAnalysis *> paired;
       for (auto *first : candidates) {
-        if (paired.contains(first) || watchesElement(first))
+        if (paired.contains(first))
           continue;
         for (auto *second : candidates) {
           if (first == second || paired.contains(second) ||
-              !sendsVector(first, second) || !sendsVector(second, first))
+              !sendsPulse(first, second) || !sendsPulse(second, first))
             continue;
           auto a = sources.lookup(first), b = sources.lookup(second);
           Encoding encoding;
@@ -6671,7 +7012,7 @@ void TalosSimMaterializeComputeFusionPass::runOnOperation() {
   // final original owners; materialized evaluators are never preempted.
   bool evalScheduler = false;
   llvm::scope_exit finishRearms([&] {
-    dropExchangeFilters(design);
+    dropExchangeFilters(design, originalGraph);
     if (rearm)
       materializeRearmInterleavings(design, allowBodyCuts, evalScheduler);
   });

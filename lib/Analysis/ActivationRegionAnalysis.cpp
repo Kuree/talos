@@ -1434,7 +1434,10 @@ bool mayHavePulseCycle(ArrayRef<const ActivationRegionAnalysis *> activations) {
 
 bool hasPossiblePulseCycle(
     ArrayRef<const ActivationRegionAnalysis *> activations,
-    ActivationRearmPlan::Trace trace = {}) {
+    ActivationRearmPlan::Trace trace = {},
+    bool *hasUnprovedExternalGuard = nullptr) {
+  if (hasUnprovedExternalGuard)
+    *hasUnprovedExternalGuard = false;
   if (!mayHavePulseCycle(activations))
     return false;
   using Range = ActivationMemoryAnalysis::Range;
@@ -1484,8 +1487,15 @@ bool hasPossiblePulseCycle(
           trace(activation, guardAnalysis.getUnprovedPredicate(),
                 "unproved predicate");
       }
-      if (guards.empty())
+      if (guards.empty()) {
+        if (hasUnprovedExternalGuard) {
+          Value unproved = guardAnalysis.getUnprovedPredicate();
+          if (Operation *def = unproved ? unproved.getDefiningOp() : nullptr;
+              def && !isa<sim::SimRefLoadOp, sim::SimNetReadOp>(def))
+            *hasUnprovedExternalGuard = true;
+        }
         return;
+      }
       Store fact{range, store.getValue(), std::nullopt, std::nullopt,
                  std::move(guards)};
       Operation *definition = store.getValue().getDefiningOp();
@@ -1952,7 +1962,8 @@ getActivationRearmPlan(ArrayRef<const ActivationRegionAnalysis *> activations,
   if (activations.size() > 8)
     return std::nullopt;
   ActivationRearmPlan result;
-  if (!hasPossiblePulseCycle(activations, trace))
+  if (!hasPossiblePulseCycle(activations, trace,
+                             &result.hasUnprovedExternalGuard))
     return result;
   // Source execution does not require a read to see a later publication.
   // Such value edges belong to the separate settled-value fusion proof.

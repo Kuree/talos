@@ -14,6 +14,7 @@
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Analysis/SimulationEffectAnalysis.h"
 #include "talos/Dialect/Native/NativeDialect.h"
+#include "talos/Dialect/Simulation/ElementWatchTable.h"
 #include "talos/Runtime/OutputItemFlags.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/IntrusiveRefCntPtr.h"
@@ -2110,13 +2111,94 @@ private:
       // executor and all its effects when using this ordering-only footprint
       // so procedural reports retain statement order (IEEE 1800-2023 4.6(a)).
       if (orderingOnly) {
-        // A packed queue read cannot write the heap. The load of the
-        // queue variable supplies the storage access. Its element watch
-        // remains on the original executor (9.2.2.2.1).
+        // A packed or real container read cannot write the heap. The load of
+        // the container variable supplies the storage access. Its element
+        // watch remains on the original executor (9.2.2.2.1).
         if (auto read = dyn_cast<sim::SimContainerReadOp>(op);
-            read && isa<sim::QueueType>(read.getContainer().getType()) &&
-            sim::getPackedWidth(read.getResult().getType()))
+            read &&
+            isa<sim::QueueType, sim::DynamicArrayType>(
+                read.getContainer().getType()) &&
+            sim::getElementWatchWidth(read.getResult().getType()))
           return success();
+        if (isa<sim::SimAssocReadOp, sim::SimAssocTryReadOp>(op) &&
+            sim::getElementWatchWidth(op->getResult(0).getType()))
+          return success();
+        if (isa<sim::SimContainerCreateOp, sim::SimAssocCreateOp,
+                sim::SimStringLiteralOp>(op))
+          return success();
+        if (isa<sim::SimContainerWriteOp, sim::SimAssocWriteOp>(op)) {
+          Value container = op->getOperand(0);
+          SmallVector<Value> worklist{container};
+          DenseSet<Value> seen;
+          std::optional<Range> target;
+          bool validTarget = true;
+          while (!worklist.empty() && validTarget) {
+            Value current = worklist.pop_back_val();
+            if (!seen.insert(current).second)
+              continue;
+            if (Operation *def = current.getDefiningOp()) {
+              if (isa<sim::SimContainerCreateOp, sim::SimAssocCreateOp>(def))
+                continue;
+              auto loadOp = dyn_cast<sim::SimRefLoadOp>(def);
+              if (!loadOp) {
+                validTarget = false;
+                break;
+              }
+              auto loadedFact = reference(loadOp.getReference(), state);
+              auto span =
+                  sim::getProvenanceSpan(loadOp.getReference().getType());
+              auto loadedRoot =
+                  loadedFact && loadedFact->descriptor
+                      ? ActivationMemoryAnalysis::getRoot(
+                            loadedFact->resource, *loadedFact->descriptor)
+                      : std::nullopt;
+              if (!loadedRoot || loadedFact->dynamic || !span ||
+                  loadedFact->width != *span ||
+                  loadedFact->low > loadedFact->rootWidth ||
+                  loadedFact->width > loadedFact->rootWidth - loadedFact->low) {
+                validTarget = false;
+                break;
+              }
+              Range range{*loadedRoot, loadedFact->low, loadedFact->width};
+              if (!target)
+                target = range;
+              else if (!(*target == range)) {
+                validTarget = false;
+                break;
+              }
+              continue;
+            }
+            auto arg = dyn_cast<BlockArgument>(current);
+            if (!arg || arg.getOwner()->isEntryBlock()) {
+              validTarget = false;
+              break;
+            }
+            for (auto it = arg.getOwner()->pred_begin();
+                 it != arg.getOwner()->pred_end(); ++it) {
+              auto term = dyn_cast<BranchOpInterface>((*it)->getTerminator());
+              if (!term) {
+                validTarget = false;
+                break;
+              }
+              auto incoming = term.getSuccessorOperands(it.getSuccessorIndex());
+              if (incoming.isOperandProduced(arg.getArgNumber())) {
+                validTarget = false;
+                break;
+              }
+              worklist.push_back(incoming[arg.getArgNumber()]);
+            }
+          }
+          if (!validTarget)
+            return failure();
+          if (target) {
+            Ranges access{*target};
+            unite(writes[op], access);
+            state.repeated.unite(state.written.intersectWith(access));
+            state.written.unite(access);
+            state.assigned.unite(access);
+          }
+          return success();
+        }
         if (auto watch = dyn_cast<sim::SimManagedWatchOp>(op);
             watch && watch.getKind() == sim::ManagedWatchKind::Element)
           return success();
@@ -2343,8 +2425,38 @@ private:
       unite(reads[op], access);
       state.exposed.unite(state.assigned.subtractFrom(access));
     } else {
+      // Storing a lazily allocated container back to its variable right after
+      // the element write that allocated it is the same statement, not a
+      // second publication of the variable.
+      bool lazyContainerCommit = false;
+      if (orderingOnly) {
+        if (auto refStore = dyn_cast<sim::SimRefStoreOp>(op);
+            refStore &&
+            isa<sim::QueueType, sim::DynamicArrayType, sim::AssocArrayType>(
+                refStore.getValue().getType())) {
+          if (auto arg = dyn_cast<BlockArgument>(refStore.getValue());
+              arg && arg.getOwner() == op->getBlock()) {
+            if (Block *pred = op->getBlock()->getSinglePredecessor()) {
+              if (auto cond = dyn_cast<cf::CondBranchOp>(pred->getTerminator());
+                  cond && cond.getTrueDest() == op->getBlock() &&
+                  cond.getCondition()
+                      .getDefiningOp<sim::SimManagedIsNullOp>()) {
+                Value incoming = cond.getTrueDestOperands()[arg.getArgNumber()];
+                lazyContainerCommit =
+                    llvm::any_of(incoming.getUsers(), [&](Operation *user) {
+                      return user->getBlock() == pred &&
+                             isa<sim::SimContainerWriteOp,
+                                 sim::SimAssocWriteOp>(user) &&
+                             user->getOperand(0) == incoming;
+                    });
+              }
+            }
+          }
+        }
+      }
       unite(writes[op], access);
-      state.repeated.unite(state.written.intersectWith(access));
+      if (!lazyContainerCommit)
+        state.repeated.unite(state.written.intersectWith(access));
       state.written.unite(access);
       auto span = sim::getProvenanceSpan(value.getType());
       if (!fact->dynamic && span && fact->width == *span)

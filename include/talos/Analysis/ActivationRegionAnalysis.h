@@ -286,6 +286,9 @@ struct ActivationRearmPlan {
   /// re-arms, counting only handoffs within this cohort. This is not an
   /// optimum over arbitrary source-statement interleavings or outside work.
   unsigned minimumHandoffs = 0;
+  /// True when a candidate pulse store had a guard stopped by an unmodeled
+  /// external operation rather than by contradictory guards or cohort writes.
+  bool hasUnprovedExternalGuard = false;
 };
 /// Fast potential pulse SCCs, indexed by source watched ranges. Only original
 /// always_comb owners with repeated publications participate. A component is

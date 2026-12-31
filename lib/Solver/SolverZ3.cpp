@@ -415,11 +415,10 @@ static unsigned countNonlinearProducts(const z3::expr &root) {
   return count;
 }
 
-RandomProgramAnalysis analyzeRandomProgram(const uint8_t *program,
-                                           size_t programSize,
-                                           uint64_t resourceLimit,
-                                           bool preferGlobalAssignmentTable,
-                                           const RandomFixedModes *fixedModes) {
+RandomProgramAnalysis analyzeRandomProgram(
+    const uint8_t *program, size_t programSize, uint64_t resourceLimit,
+    bool preferGlobalAssignmentTable, const RandomFixedModes *fixedModes,
+    llvm::ArrayRef<std::optional<llvm::APInt>> constantCaptures) {
   RandomProgramAnalysis analysis;
   analysis.backend = "z3-4.13.4";
   std::optional<RandomProgramSMT> smt =
@@ -472,6 +471,32 @@ RandomProgramAnalysis analyzeRandomProgram(const uint8_t *program,
     solver.push();
     solver.add(*hard);
     z3::check_result result = solver.check();
+    auto addConstantCaptures = [&](z3::solver &target) -> bool {
+      bool added = false;
+      for (size_t index = 0, limit = std::min(constantCaptures.size(),
+                                              smt->captures.size());
+           index != limit; ++index) {
+        if (!constantCaptures[index])
+          continue;
+        std::optional<z3::expr> capture = shim.translate(smt->captures[index]);
+        if (!capture || !capture->is_bv())
+          continue;
+        unsigned width = capture->get_sort().bv_size();
+        target.add(*capture ==
+                   bitVectorValue(context,
+                                  constantCaptures[index]->zextOrTrunc(width)));
+        added = true;
+      }
+      return added;
+    };
+    if (result != z3::unsat && !constantCaptures.empty()) {
+      z3::solver constantSolver(context);
+      constantSolver.set(parameters);
+      constantSolver.add(*hard);
+      if (addConstantCaptures(constantSolver) &&
+          constantSolver.check() == z3::unsat)
+        result = z3::unsat;
+    }
     switch (result) {
     case z3::sat:
       analysis.satisfiability = Satisfiability::Satisfiable;
@@ -509,6 +534,8 @@ RandomProgramAnalysis analyzeRandomProgram(const uint8_t *program,
         hasPredicate |= !constraint.domainGroup;
         solver.add(*predicate);
       }
+      if (!constantCaptures.empty())
+        addConstantCaptures(solver);
       analysis.unsatisfiableInEveryMode =
           hasPredicate && solver.check() == z3::unsat;
     }

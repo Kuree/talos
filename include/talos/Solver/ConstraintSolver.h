@@ -169,7 +169,11 @@ struct RandomProgramAnalysis {
 
 /// Analyze a versioned runtime random-constraint program. Dynamic captures
 /// remain free bit-vector variables, so an Unsatisfiable result proves that no
-/// runtime capture values can make the hard constraints satisfiable. Reported
+/// runtime capture values can make the hard constraints satisfiable. When
+/// `constantCaptures` supplies known compile-time bit-vector values for
+/// individual capture slots, unsatisfiability analysis also checks whether the
+/// hard constraints (and fixed-mode constraints) are unsatisfiable for those
+/// fixed capture values. Reported
 /// Capture-free soft constraints are resolved in priority order; when that is
 /// possible, the effective formula below means the hard constraints plus the
 /// selected satisfiable preferences. Reported variable domains conservatively
@@ -188,11 +192,11 @@ struct RandomProgramAnalysis {
 /// and output budget in the lowered constraint size, including bit widths.
 /// Exhaustion can omit metadata or return Unknown; the complete compiled
 /// Boolean sampler remains available. The API deliberately exposes no Z3 types.
-RandomProgramAnalysis
-analyzeRandomProgram(const uint8_t *program, size_t programSize,
-                     uint64_t resourceLimit = 100000,
-                     bool preferGlobalAssignmentTable = false,
-                     const RandomFixedModes *fixedModes = nullptr);
+RandomProgramAnalysis analyzeRandomProgram(
+    const uint8_t *program, size_t programSize, uint64_t resourceLimit = 100000,
+    bool preferGlobalAssignmentTable = false,
+    const RandomFixedModes *fixedModes = nullptr,
+    llvm::ArrayRef<std::optional<llvm::APInt>> constantCaptures = {});
 
 /// Compile the residual's exact arithmetic into a parameterized Boolean plan.
 /// Z3 bit blasting preserves the explicitly named random/capture/mode inputs;
