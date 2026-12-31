@@ -147,11 +147,8 @@ module {
 
 // CHECK: simulation.func private @{{unit_[0-9]+}}(%arg0: !simulation.context {{[^,]*}}, %[[R:arg[0-9]+]]: !simulation.ref<!simulation.queue<i32, 0>>
 // CHECK: simulation.ref.store %{{[0-9]+}} to %{{arg[0-9]+}} : i32
-// CHECK-NEXT: %[[RLOADED:[0-9]+]] = simulation.ref.load %[[R]]
-// CHECK-NEXT: %[[INDEX:[a-z0-9_]+]] = arith.constant {{.*}}1 : i64
-// CHECK-NEXT: %[[BASE:[0-9]+]] = simulation.container.read %[[RLOADED]], %[[INDEX]]
-// CHECK: %[[OBS:[0-9]+]] = simulation.observer.bind {{.*}} values(%[[R]], %[[R]] :
-// CHECK: simulation.suspend.observe %{{[0-9]+}}, %[[OBS]], %{{[^,]+}}, %[[BASE]] conditions
+// CHECK-NEXT: %[[ELEMENT:[0-9]+]] = simulation.managed.watch element %[[R]] element [1, 0, 32]
+// CHECK-NEXT: simulation.suspend.any %[[ELEMENT]], %[[R]] edges [0, 0]
 
 // CHECK: simulation.func private @{{unit_[0-9]+}}(%arg0: !simulation.context {{[^,]*}}, %[[QA:arg[0-9]+]]: !simulation.ref<!simulation.unpacked_array<0 : 1 x !simulation.queue<i32, 0>>>
 // CHECK: %[[FIRST:[0-9]+]] = simulation.ref.subelement %[[QA]]{{\[\[}}0{{\]\]}}

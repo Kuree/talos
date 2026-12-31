@@ -2533,32 +2533,49 @@ UnitLowering::observeArgument(Value reference, Location location,
   // A ref stays bound to its element (7.10.3). A static select follows
   // the index even after a queue shifts (11.5.3). Watch the owner so that
   // a replacement with the same element keeps future mutations visible.
-  auto read = [&](UnitLowering &unit, Value ref) -> FailureOr<Value> {
+  // `reads` gets the arrays that the element is found in. Their mutations
+  // change it in place.
+  auto read = [&](UnitLowering &unit, Value ref,
+                  llvm::SetVector<Value> &reads) -> FailureOr<Value> {
+    llvm::SaveAndRestore<llvm::SetVector<Value> *> recording(
+        unit.observedDependencies, &reads);
+    // The wait names the variable only for the observer.
+    bool watched = unit.sensitivity.contains(ref);
+    auto forget = llvm::scope_exit([&] {
+      if (!watched)
+        unit.sensitivity.remove(ref);
+    });
+    if (select && select->select) {
+      Operation *root = select->select;
+      while (!root->hasAttr("referenced_path") ||
+             isa<semantic::SVMemberAccessExpressionOp>(root))
+        root = getChildren(root).front();
+      auto path = root->getAttrOfType<StringAttr>("referenced_path");
+      Value &binding = unit.values[path.getValue()];
+      Value bound = std::exchange(binding, ref);
+      FailureOr<Value> value = unit.lowerExpression(select->select);
+      unit.values[path.getValue()] = bound;
+      return value;
+    }
     auto value = unit.loadReference(ref, location);
     if (!select || failed(value))
       return value;
+    unit.recordContainerSizeRead(*value, location);
     Type type = value->getType();
     Type element = sim::getContainerElement(type);
+    Value offset =
+        arith::ConstantIntOp::create(unit.builder, location, select->key, 64);
     auto array = dyn_cast<sim::AssocArrayType>(type);
-    FailureOr<Value> position = failure();
-    if (Operation *index = select->index)
-      position = array ? unit.lowerAssocKey(index, array, location)
-                       : unit.lowerSequentialContainerIndex(index, type, *value,
-                                                            location);
-    else {
-      Value offset = arith::ConstantIntOp::create(unit.builder, location,
-                                                  select->offset, 64);
-      position = array ? unit.convert(offset, array.getKeyType(), true,
-                                      location, array.getSignedKey())
-                       : FailureOr<Value>(offset);
-    }
-    if (failed(position))
+    if (!array)
+      return unit.readContainerElement(*value, offset, element, location);
+    FailureOr<Value> key = unit.convert(offset, array.getKeyType(), true,
+                                        location, array.getSignedKey());
+    if (failed(key))
       return failure();
-    if (array)
-      return unit.loadAssocEntry(*value, *position, element, location);
-    return unit.readContainerElement(*value, *position, element, location);
+    return unit.loadAssocEntry(*value, *key, element, location);
   };
-  FailureOr<Value> latest = read(*this, reference);
+  llvm::SetVector<Value> arrays;
+  FailureOr<Value> latest = read(*this, reference, arrays);
   if (failed(latest))
     return failure();
   Type type = latest->getType();
@@ -2603,9 +2620,18 @@ UnitLowering::observeArgument(Value reference, Location location,
   UnitLowering nested(evaluator, loweringInputs, designOp, {});
   Block &entry = evaluator.getBody().front();
   nested.setCurrent(&entry);
-  FailureOr<Value> now = read(nested, entry.getArgument(1));
+  llvm::SetVector<Value> nestedArrays;
+  FailureOr<Value> now = read(nested, entry.getArgument(1), nestedArrays);
   if (failed(now))
     return failure();
+  // Each evaluation reports the arrays that it reads now (9.4.2).
+  for (Value array : nestedArrays)
+    if (select && isa<sim::ManagedWatchType>(array.getType())) {
+      OpBuilder::InsertionGuard guard(nested.builder);
+      nested.builder.setInsertionPointAfterValue(array);
+      sim::SimObserverManagedReadOp::create(nested.builder, location,
+                                            entry.getArgument(0), array);
+    }
   FailureOr<Value> result = failure();
   if (scalar) {
     result = getScalar(nested, *now);
@@ -2632,6 +2658,16 @@ UnitLowering::observeArgument(Value reference, Location location,
   sim::mark<sim::metadata::Lowered>(evaluator);
   auto captured = static_cast<uint32_t>(captures.size());
   captures.push_back(reference);
+  for (Value array : arrays) {
+    if (!select || !isa<sim::ManagedWatchType>(array.getType()))
+      continue;
+    FailureOr<Value> watch =
+        dominatesCurrent(array) ? array : rematerializeImplicitWatch(array);
+    if (failed(watch))
+      return emitError(location)
+             << "cannot wait for an element of this array here";
+    captures.push_back(*watch);
+  }
   Value observer = sim::SimObserverBindOp::create(
       builder, location,
       sim::ObserverType::get(builder.getContext(), resultType),
@@ -2708,7 +2744,9 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
     if (outerReads)
       for (Value dependency : dependencies)
         llvm::append_range((*outerReads)[dependency], reads[dependency]);
-    snapshot.warnOmittedRead(control, "@*", dependencies.empty());
+    Operation *source = outlinedControls.lookup(control);
+    snapshot.warnOmittedRead(source ? source : control, "@*",
+                             dependencies.empty());
     Block *statementEnd = current;
     if (dependencies.empty()) {
       // IEEE 1800-2017 9.4.2.2 derives the implicit event expression from

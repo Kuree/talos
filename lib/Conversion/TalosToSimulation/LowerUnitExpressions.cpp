@@ -4740,6 +4740,96 @@ UnitLowering::getStaticReadWindow(Operation *op, bool nets) {
                           selected->second, base->virtualMember, base->toBits};
 }
 
+uint64_t UnitLowering::getWatchedElementWidth(Type array) {
+  Type element = sim::getContainerElement(array);
+  std::optional<unsigned> width =
+      element ? sim::getPackedWidth(element) : std::nullopt;
+  if (!width ||
+      (sim::containsFourStateLeaf(element) && hasTwoStateBits(element)))
+    return 0;
+  if (auto assoc = dyn_cast<sim::AssocArrayType>(array)) {
+    std::optional<unsigned> key = sim::getPackedWidth(assoc.getKeyType());
+    if (!key || *key > 64)
+      return 0;
+  }
+  return *width;
+}
+
+bool UnitLowering::recordContainerElement(Operation *op) {
+  if (!observedWrites || sensitivityExcluded || sampleAssertionValues ||
+      sampleAssertionDefaults || !infersProceduralSensitivity())
+    return false;
+  // Find the select of the outermost array, and check that each select around
+  // it has a known value (11.5.3).
+  Operation *select = nullptr;
+  Type array;
+  bool runtimeIndex = false;
+  for (Operation *part = op; isa<semantic::SVMemberAccessExpressionOp,
+                                 semantic::SVElementSelectExpressionOp,
+                                 semantic::SVRangeSelectExpressionOp>(part);
+       part = getChildren(part).front()) {
+    SmallVector<Operation *> children = getChildren(part);
+    auto type = children.front()->getAttrOfType<TypeAttr>("semantic_type");
+    if (!type || isa<semantic::VoidType, semantic::ClassHandleType,
+                     semantic::VirtualInterfaceType>(type.getValue()))
+      return false;
+    for (Operation *index : llvm::drop_begin(children)) {
+      bool called = !getConstantSpelling(index) && getPrefixIndex(index);
+      if (!called && !isConstantString(index))
+        return false;
+      runtimeIndex |= called;
+    }
+    if (isa<semantic::QueueType, semantic::DynArrayType,
+            semantic::AssocArrayType>(type.getValue())) {
+      if (!isa<semantic::SVElementSelectExpressionOp>(part))
+        return false;
+      FailureOr<Type> source = queryNormalizedSemanticType(children.front());
+      if (failed(source))
+        return false;
+      select = part;
+      array = *source;
+    }
+  }
+  if (!select)
+    return false;
+  SmallVector<Operation *> children = getChildren(select);
+  std::optional<StaticReadWindow> base =
+      getStaticReadWindow(children.front(), /*nets=*/false);
+  if (!base || !isa_and_nonnull<sim::RefType>(
+                   base->reference ? base->reference.getType() : Type()))
+    return false;
+  ContainerElement element{base->reference, op};
+  element.offset = base->offset;
+  // The bits that the other selects name in a packed element.
+  uint64_t low = 0, width = getWatchedElementWidth(array);
+  bool toBits = false;
+  for (Operation *part = op; part != select && width;
+       part = getChildren(part).front()) {
+    std::optional<std::pair<uint64_t, uint64_t>> window =
+        getStaticPrefixWindow(part, &toBits);
+    if (!window) {
+      width = 0;
+      break;
+    }
+    low += window->first;
+    if (part == op)
+      width = window->second;
+  }
+  std::optional<APInt> key = getPrefixIndex(children[1]);
+  bool fits = key && (key->isSignedIntN(64) ||
+                      (isa<sim::AssocArrayType>(array) && key->isIntN(64)));
+  if (width && fits && !toBits) {
+    element.key = static_cast<int64_t>(key->sextOrTrunc(64).getZExtValue());
+    element.low = low;
+    element.width = width;
+  } else if (runtimeIndex) {
+    // An evaluator would call the function again.
+    return false;
+  }
+  containerElements.push_back(element);
+  return true;
+}
+
 bool UnitLowering::recordStaticReadWindow(Operation *op) {
   if (selectionRecordsReadWindow || sensitivityExcluded ||
       sampleAssertionValues || sampleAssertionDefaults)
@@ -7145,23 +7235,6 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
     fixedArrayElement =
         succeeded(baseType) && isa<sim::UnpackedArrayType>(*baseType);
   }
-  // A constant element is the longest static prefix, including for a
-  // variable-size array (9.2.2.2.1, 11.5.3). Keep the key for the observer.
-  bool watchesElement = false;
-  if (element && !lvalue && observedWrites && !sensitivityExcluded &&
-      infersProceduralSensitivity() && getConstantSpelling(children[1]) &&
-      isa<semantic::SVNamedValueExpressionOp,
-          semantic::SVHierarchicalValueExpressionOp>(children.front())) {
-    auto path = children.front()->getAttrOfType<StringAttr>("referenced_path");
-    Value ref = path ? values.lookup(path.getValue()) : Value{};
-    if (auto arg = dyn_cast_or_null<BlockArgument>(ref);
-        arg && arg.getOwner() == &function.getBody().front() &&
-        isa_and_nonnull<sim::QueueType, sim::AssocArrayType,
-                        sim::DynamicArrayType>(getReferenceElementType(ref))) {
-      watchesElement = true;
-      containerElements.push_back({ref, children[1]});
-    }
-  }
   // A constant select of a built-in net watches its selected window.
   Value selectedNet;
   if (!lvalue && !clockedHistoryRead && !sampleAssertionDefaults &&
@@ -7182,8 +7255,6 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
   if (Value captured = lvalue ? capturedSelectionBases.lookup(op) : Value{}) {
     input = captured;
   } else {
-    llvm::SaveAndRestore excludeBase(sensitivityExcluded,
-                                     sensitivityExcluded || watchesElement);
     input = selectedNet
                 ? FailureOr<Value>(selectedNet)
                 : lowerExpression(
@@ -7528,8 +7599,7 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
         if (failed(convertedKey) || failed(materialized))
           return failure();
         container = *materialized;
-        if (!watchesElement)
-          recordContainerSizeRead(container, location);
+        recordContainerSizeRead(container, location);
         if (needsDefaults) {
           auto read = sim::SimAssocTryReadOp::create(
               builder, location, *resultType, builder.getI1Type(), container,
@@ -7617,8 +7687,7 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
             .getResult();
       }
       container = *materialized;
-      if (!watchesElement)
-        recordContainerSizeRead(container, location);
+      recordContainerSizeRead(container, location);
       if (!holdsContainerDefault(*resultType)) {
         auto read = sim::SimAssocReadOp::create(builder, location, *resultType,
                                                 container, *convertedKey,
@@ -7720,8 +7789,7 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
                  *resolvedIndex, *ownerReference)
           .getResult();
     }
-    if (!watchesElement)
-      recordContainerSizeRead(container, location);
+    recordContainerSizeRead(container, location);
     return readContainerElement(container, *resolvedIndex, *resultType,
                                 location);
   }

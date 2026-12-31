@@ -327,8 +327,7 @@ SmallVector<Operation *> getChildren(Operation *op) {
   return children;
 }
 
-/// Whether a string expression has the same value throughout the simulation.
-static bool isConstantString(Operation *expression) {
+bool isConstantString(Operation *expression) {
   if (isa<semantic::SVStringLiteralOp>(expression) ||
       getElaboratedConstantSpelling(expression))
     return true;
@@ -922,6 +921,28 @@ std::optional<APInt> getPrefixIndex(Operation *index) {
 std::optional<std::pair<uint64_t, uint64_t>>
 getStaticPrefixWindow(Operation *select, bool *toBits) {
   return getStaticSelectWindow(select, getPrefixIndex, toBits);
+}
+
+uint64_t getContainerElementBits(Operation *select, Operation *end) {
+  uint64_t low = 0, width = wholeContainerElement;
+  while (true) {
+    Operation *parent = select->getParentOp();
+    if (!parent || parent == end || getChildren(parent).empty() ||
+        getChildren(parent).front() != select)
+      break;
+    std::optional<SelectTypes> types = getSelectTypes(parent);
+    if (!types || !sim::getPackedWidth(types->source))
+      break;
+    bool toBits = false;
+    auto window = getStaticPrefixWindow(parent, &toBits);
+    if (!window || toBits || window->second == 0 ||
+        low + window->first > INT32_MAX || window->second > INT32_MAX)
+      break;
+    low += window->first;
+    width = window->second;
+    select = parent;
+  }
+  return low << 32 | width;
 }
 
 std::optional<APInt> getConstantIndex(Operation *index) {

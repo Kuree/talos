@@ -2001,6 +2001,11 @@ struct DesignReadyCohortState {
   bool requiresLivePollOrder = false;
 };
 
+struct ElementWatches;
+struct ElementWatchesDeleter {
+  void operator()(ElementWatches *watches) const;
+};
+
 struct SignalSubscriptionBucketKey {
   uint32_t kind = 0;
   uint32_t id = 0;
@@ -2046,6 +2051,8 @@ struct SignalSubscription {
     NativeManagedWait,
     DesignManagedWait,
     VPIValueChange,
+    // A variable that holds a container with watched elements.
+    ContainerVariable,
   };
 
   uint64_t stableID = 0;
@@ -4550,6 +4557,8 @@ struct talos_rt_context {
   // Number of live container-size watch tokens registered on this context.
   // Zero lets nested container writes skip parent-watch propagation.
   std::atomic<uint64_t> containerWatchCount{0};
+  // The container elements that processes wait for (ElementWatches.cpp).
+  std::unique_ptr<ElementWatches, ElementWatchesDeleter> elementWatches;
   std::unique_ptr<CoverageState> coverage;
   std::shared_ptr<SAIFState> saif;
   // A separate canonical interpreter context used only for SAIF's settled,
@@ -6564,7 +6573,19 @@ void talos_rt_set_container_nested(talos_rt_object_v1 *container, bool nested);
 // Notifies watches on `container` itself and reports whether its ancestors
 // must also be walked (it is nested inside a parent container and the context
 // holds at least one container watch).
-bool talos_rt_notify_container_watch(talos_rt_object_v1 *container);
+// `index` names the only element that may differ, if one is known.
+bool talos_rt_notify_container_watch(talos_rt_object_v1 *container,
+                                     const int64_t *index = nullptr);
+// Makes the mutations of `container` compare its watched elements.
+void talos_rt_watch_container_elements(talos_rt_object_v1 *container);
+// Wakes the processes that wait for an element of `container` that differs.
+bool talos_rt_container_elements_changed_unlocked(talos_rt_context *context,
+                                                  talos_rt_object_v1 *container,
+                                                  uint64_t identity,
+                                                  const int64_t *index);
+// The same after the variable at `signal` got another container.
+bool talos_rt_element_container_replaced_unlocked(talos_rt_context *context,
+                                                  uint64_t signal);
 // Notifies the watches of the property at `field` that `size` bytes changed at
 // `offset`, and in its unknown plane `unknownDistance` bytes further on when
 // that is nonzero.

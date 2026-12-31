@@ -578,6 +578,78 @@ module {
 // -----
 
 module {
+  simulation.design @bad_element_watch_bits {
+    simulation.scope.decl 0
+    simulation.code_unit.decl 1 in 0 function hierarchy "C.f"
+    simulation.class.decl @C id 1 <{
+      is_abstract = false, is_final = false, is_interface = false
+    }>
+    simulation.func @f(
+        %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
+        %this: !simulation.class_handle<@C>
+          {simulation.capture_kind = 1 : i32},
+        %array: !simulation.ref<!simulation.queue<i8, 0>>
+          {simulation.capture_kind = 1 : i32})
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
+      // expected-error @below {{element watches require an index and its bits}}
+      %watch = simulation.managed.watch element %array element [0, 4, 5] :
+        !simulation.ref<!simulation.queue<i8, 0>>
+      simulation.return
+    }
+  }
+}
+
+// -----
+
+module {
+  simulation.design @bad_element_watch_type {
+    simulation.scope.decl 0
+    simulation.code_unit.decl 1 in 0 function hierarchy "C.f"
+    simulation.class.decl @C id 1 <{
+      is_abstract = false, is_final = false, is_interface = false
+    }>
+    simulation.func @f(
+        %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
+        %this: !simulation.class_handle<@C>
+          {simulation.capture_kind = 1 : i32},
+        %array: !simulation.ref<!simulation.queue<!simulation.string, 0>>
+          {simulation.capture_kind = 1 : i32})
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
+      // expected-error @below {{element watches require a variable with an array of packed values}}
+      %watch = simulation.managed.watch element %array element [0, 0, 1] :
+        !simulation.ref<!simulation.queue<!simulation.string, 0>>
+      simulation.return
+    }
+  }
+}
+
+// -----
+
+module {
+  simulation.design @bad_element_watch_missing {
+    simulation.scope.decl 0
+    simulation.code_unit.decl 1 in 0 function hierarchy "C.f"
+    simulation.class.decl @C id 1 <{
+      is_abstract = false, is_final = false, is_interface = false
+    }>
+    simulation.func @f(
+        %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
+        %this: !simulation.class_handle<@C>
+          {simulation.capture_kind = 1 : i32},
+        %array: !simulation.ref<!simulation.queue<i8, 0>>
+          {simulation.capture_kind = 1 : i32})
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
+      // expected-error @below {{only element watches name an element}}
+      %watch = simulation.managed.watch element %array :
+        !simulation.ref<!simulation.queue<i8, 0>>
+      simulation.return
+    }
+  }
+}
+
+// -----
+
+module {
   simulation.design @bad_process_state_watch {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 function hierarchy "C.f"

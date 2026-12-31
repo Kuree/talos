@@ -5388,4 +5388,89 @@ TEST_F(ManagedValueTest, InvalidAssocKeyReferenceIsolatesDefaultContainer) {
     EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &roots[i]), TALOS_RT_OK);
 }
 
+// IEEE 1800-2023 9.2.2.2.1, 11.5.3: a wait for some bits of one element ends
+// only when these bits differ, also when the variable gets another array.
+TEST(ElementWatchTest, WakesOnlyForTheWatchedBits) {
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.state_bit_count = 64;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 64),
+            TALOS_RT_OK);
+  const uint64_t variable = talos_rt_v1_native_state_static_handle(1);
+  talos_rt_gc_lane_v1 *lane = nullptr;
+  ASSERT_EQ(talos_rt_v1_gc_lane_create(context, &lane), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_gc_lane_enter(lane), TALOS_RT_OK);
+  talos_rt_object_v1 *arrays[2]{};
+  talos_rt_gc_root_v1 roots[2]{};
+  for (int i = 0; i != 2; ++i) {
+    ASSERT_EQ(
+        talos_rt_v1_dynamic_array_create(lane, &wordElement, 2, &arrays[i]),
+        TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &roots[i], &arrays[i]),
+              TALOS_RT_OK);
+  }
+  auto assign = [&](talos_rt_object_v1 *array) {
+    context->stateValue[0] = talos_rt_managed_word_from_object(array);
+    talos_rt_v1_scheduler_signal(context, variable, 64, TALOS_RT_SIGNAL_CHANGE);
+  };
+  // Bits [3:0] of element 0, while the variable holds no array.
+  const uint64_t token =
+      talos_rt_v1_element_watch(context, variable, 0, 0, 4, 0);
+  ASSERT_NE(token, 0u);
+  EXPECT_EQ(talos_rt_v1_element_watch(context, variable, 0, 0, 4, 0), token);
+  EXPECT_NE(talos_rt_v1_element_watch(context, variable, 1, 0, 4, 0), token);
+  SignalWaitLatch latch{};
+  latch.armed = true;
+  SignalSubscription waiter{};
+  waiter.latch = &latch;
+  waiter.waiterToken = 1;
+  {
+    std::lock_guard<TalosContextMutex> lock(context->mutex);
+    context->managedWatchWaiters[token].insert(&waiter);
+  }
+  auto write = [&](talos_rt_object_v1 *array, int64_t index, uint64_t value) {
+    EXPECT_EQ(talos_rt_v1_container_write(lane, array, index, &value, nullptr),
+              TALOS_RT_OK);
+  };
+  auto woken = [&] { return std::exchange(latch.triggered, false); };
+
+  assign(arrays[0]);
+  EXPECT_FALSE(woken());
+  write(arrays[0], 1, 5);
+  EXPECT_FALSE(woken());
+  write(arrays[0], 0, 1);
+  EXPECT_TRUE(woken());
+  write(arrays[0], 0, 17);
+  EXPECT_FALSE(woken());
+
+  // An equal element of another array wakes nobody, and its writes count.
+  write(arrays[1], 0, 1);
+  assign(arrays[1]);
+  EXPECT_FALSE(woken());
+  write(arrays[0], 0, 2);
+  EXPECT_FALSE(woken());
+  write(arrays[1], 0, 2);
+  EXPECT_TRUE(woken());
+  write(arrays[0], 0, 3);
+  assign(arrays[0]);
+  EXPECT_TRUE(woken());
+
+  // A shorter array leaves the default value.
+  ASSERT_EQ(talos_rt_v1_dynamic_array_resize(lane, arrays[0], 0), TALOS_RT_OK);
+  EXPECT_TRUE(woken());
+  EXPECT_EQ(context->schedulerStatus, TALOS_RT_OK);
+  {
+    std::lock_guard<TalosContextMutex> lock(context->mutex);
+    context->managedWatchWaiters.erase(token);
+  }
+  ASSERT_EQ(talos_rt_v1_gc_root_pop(lane, &roots[1]), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_gc_root_pop(lane, &roots[0]), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_gc_lane_leave(lane), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_gc_lane_destroy(lane), TALOS_RT_OK);
+  talos_rt_v1_context_destroy(context);
+}
+
 } // namespace

@@ -2278,8 +2278,14 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
       std::same_as<T, slang::ast::UnbasedUnsizedIntegerLiteral>;
   if constexpr (std::derived_from<T, slang::ast::Expression> &&
                 !carriesOwnLiteralValue) {
-    if (const slang::ConstantValue *folded = node.getConstant();
-        folded && folded->isInteger())
+    const slang::ConstantValue *folded = node.getConstant();
+    slang::ConstantValue index;
+    if (!folded && !currentScopes.empty() && containerIndices.erase(&node)) {
+      slang::ast::EvalContext context(currentScopes.back()->asSymbol());
+      index = node.eval(context);
+      folded = &index;
+    }
+    if (folded && folded->isInteger())
       // Slang evaluated this using the source four-state semantics. When the
       // two-state value can differ, keep it for elaboration-only bounds/counts,
       // but let executable expressions be folded again after their operands
@@ -3749,6 +3755,8 @@ void SlangASTImporter::importNode(const Node &node,
 
   slang::SourceRange range = getSourceRange(node);
   if constexpr (std::same_as<BareNode, slang::ast::ElementSelectExpression>) {
+    if (!node.value().type->hasFixedRange())
+      containerIndices.insert(&node.selector());
     if (node.value().type->isAssociativeArray()) {
       // Each subscript ends at its own ']'. Slang gives each expansion
       // a separate buffer and reuses it when elaborating another instance

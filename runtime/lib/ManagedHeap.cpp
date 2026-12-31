@@ -112,6 +112,7 @@ struct ObjectMetadata {
   std::atomic<uint32_t> servingTicket{0};
   static constexpr uint8_t kManagedWatchDirect = 1;
   static constexpr uint8_t kManagedWatchNested = 2;
+  static constexpr uint8_t kManagedWatchElement = 4;
   std::atomic<bool> allocated{false};
   std::atomic<uint8_t> hasManagedWatch{0};
   bool marked = false;
@@ -5155,7 +5156,17 @@ void talos_rt_set_container_nested(talos_rt_object_v1 *container, bool nested) {
         std::memory_order_release);
 }
 
-bool talos_rt_notify_container_watch(talos_rt_object_v1 *container) {
+void talos_rt_watch_container_elements(talos_rt_object_v1 *container) {
+  ObjectMetadata *metadata = metadataFor(container);
+  if (!metadata)
+    return;
+  metadata->hasManagedWatch.fetch_or(ObjectMetadata::kManagedWatchElement,
+                                     std::memory_order_release);
+  slotPrefix(metadata->object)->writeHooks = 1;
+}
+
+bool talos_rt_notify_container_watch(talos_rt_object_v1 *container,
+                                     const int64_t *index) {
   ObjectMetadata *metadata = metadataFor(container);
   if (!metadata)
     return false;
@@ -5165,6 +5176,14 @@ bool talos_rt_notify_container_watch(talos_rt_object_v1 *container) {
   talos_rt_context *context = metadata->heap->ownerContext();
   if (!context)
     return false;
+  if (flags & ObjectMetadata::kManagedWatchElement) {
+    std::lock_guard<TalosContextMutex> transaction(context->transactionMutex);
+    std::lock_guard<TalosContextMutex> lock(context->mutex);
+    if (!talos_rt_container_elements_changed_unlocked(
+            context, container, metadata->identity, index) &&
+        context->schedulerStatus == TALOS_RT_OK)
+      context->schedulerStatus = TALOS_RT_INVALID_ARGUMENT;
+  }
   if (flags & ObjectMetadata::kManagedWatchDirect) {
     std::lock_guard<TalosContextMutex> transaction(context->transactionMutex);
     std::lock_guard<TalosContextMutex> lock(context->mutex);

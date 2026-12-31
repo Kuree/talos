@@ -4670,11 +4670,9 @@ UnitLowering::lowerSystemCallBody(semantic::SVCallExpressionOp op) {
     // (15.5.3), including in an inferred list. Expiry is not a trigger.
     auto named = dyn_cast<BlockArgument>(*event);
     bool direct = named && named.getOwner() == &function.getBody().front();
-    if (observedDependencies &&
-        (infersProceduralSensitivity()
-             ? direct ||
-                   isa<sim::RefType>(getHoldingReference(*event).getType())
-             : observesImplicitSensitivity() || !direct))
+    if (infersProceduralSensitivity())
+      recordNamedEvents(children.front(), *event);
+    else if (observedDependencies && (observesImplicitSensitivity() || !direct))
       recordSensitivity(sim::SimManagedWatchOp::create(
           builder, location, sim::ManagedWatchType::get(function.getContext()),
           *event, sim::ManagedWatchKind::Event));

@@ -100,8 +100,11 @@ public:
     struct OmittedRead {
       mlir::Location location;
       std::string name;
+      // Only the worker that lowers the control and its copies uses this.
+      mutable bool warned = false;
     };
     llvm::DenseMap<mlir::Operation *, OmittedRead> omittedReads;
+    void collectOmissions();
     void warnOmittedRead(mlir::Operation *control, llvm::StringRef kind,
                          bool empty) const;
 

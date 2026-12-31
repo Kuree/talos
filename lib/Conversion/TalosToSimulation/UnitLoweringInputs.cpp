@@ -81,6 +81,14 @@ static std::string readName(Operation *op) {
   if (leaf.contains("::"))
     leaf = leaf.rsplit("::").second;
   auto children = getChildren(op);
+  // An item of a modport expression has the name of the port (25.5.4).
+  if (!children.empty() &&
+      isa<ir::SVEmptyArgumentExpressionOp>(children.front()) &&
+      isa<ir::SVMemberAccessExpressionOp, ir::SVCallExpressionOp>(op))
+    for (Operation *access = op->getParentOp(); access;
+         access = access->getParentOp())
+      if (isModportAccess(access))
+        return readName(access);
   if (auto call = dyn_cast<ir::SVCallExpressionOp>(op)) {
     StringRef args = call.getArgumentCount() ? "(...)" : "()";
     std::string method = (call.getCalleeName() + args).str();
@@ -91,7 +99,9 @@ static std::string readName(Operation *op) {
   if (isa<ir::SVElementSelectExpressionOp>(op) && children.size() == 2)
     return readName(children[0]) + "[" + readName(children[1]) + "]";
   if (isa<ir::SVMemberAccessExpressionOp>(op) && !children.empty()) {
-    if (auto member = op->getAttrOfType<StringAttr>("member_name"))
+    if (auto port = op->getAttrOfType<StringAttr>(modportPortNameAttrName))
+      leaf = port.getValue();
+    else if (auto member = op->getAttrOfType<StringAttr>("member_name"))
       leaf = member.getValue();
     std::string base = readName(children.front());
     if (auto block = op->getAttrOfType<StringAttr>("virtual_interface_clocking_block"))
@@ -100,6 +110,9 @@ static std::string readName(Operation *op) {
   }
   if (isa<ir::SVConversionExpressionOp>(op) && children.size() == 1)
     return readName(children.front());
+  if (isa<ir::SVConditionalExpressionOp>(op) && children.size() == 3)
+    return "(" + readName(children[0]) + " ? " + readName(children[1]) + " : " +
+           readName(children[2]) + ")";
   if (auto spelling = getConstantSpelling(op))
     return spelling->str();
   return leaf.empty() ? "..." : leaf.str();
@@ -132,12 +145,15 @@ static bool omittedRead(Operation *op) {
   return !onlyTarget(op);
 }
 
+} // namespace
+
 // Follow ordinary functions in source order for always_comb and always_latch.
 // Keep the source location and spelling, since the workers lower the functions
 // independently. A task and an @* contribute only their arguments (9.2.2.2.1,
 // 9.4.2.2).
-static void collectOmissions(Design &design) {
-  llvm::DenseSet<Location> warned;
+void Design::collectOmissions() {
+  Design &design = *this;
+  llvm::DenseSet<Location> controls;
   auto check = [&](Operation *control, Operation *body, bool follow) {
     llvm::SmallPtrSet<Operation *, 8> visited;
     auto first = [&](auto &&self, Operation *op) -> Operation * {
@@ -168,7 +184,7 @@ static void collectOmissions(Design &design) {
       return nullptr;
     };
     if (Operation *read = first(first, body))
-      if (warned.insert(getSemanticLocation(control)).second)
+      if (controls.insert(getSemanticLocation(control)).second)
         design.omittedReads.try_emplace(
             control,
             Design::OmittedRead{getSemanticLocation(read), readName(read)});
@@ -184,13 +200,12 @@ static void collectOmissions(Design &design) {
       });
   }
 }
-} // namespace
 
 void UnitLoweringInputs::Design::warnOmittedRead(Operation *control,
                                                  StringRef kind,
                                                  bool empty) const {
   auto found = omittedReads.find(control);
-  if (found == omittedReads.end())
+  if (found == omittedReads.end() || std::exchange(found->second.warned, true))
     return;
   auto warning = emitWarning(found->second.location);
   if (!empty)
@@ -204,7 +219,6 @@ void UnitLoweringInputs::Design::warnOmittedRead(Operation *control,
 
 UnitLoweringInputs::Design::Design(sim::SimDesignOp design)
     : displayPaths(design) {
-  bool handles = false;
   auto addInterfaceMember = [this](Operation &op) {
     Operation *copy = op.clone();
     declarations.push_back(copy);
@@ -228,9 +242,6 @@ UnitLoweringInputs::Design::Design(sim::SimDesignOp design)
                                            "dpi_precision_femtoseconds")});
     } else if (auto storage = dyn_cast<sim::SimStorageDeclOp>(op)) {
       storageTypes.try_emplace(storage.getId(), storage.getType());
-      handles |=
-          isa<sim::MailboxType, sim::SemaphoreType, sim::ProcessType,
-              sim::ChandleType, sim::VirtualInterfaceType>(storage.getType());
       if (sim::has<sim::metadata::VirtualInterfaceMember>(storage)) {
         addInterfaceMember(op);
         interfaceStorage.insert(storage.getId());
@@ -274,7 +285,6 @@ UnitLoweringInputs::Design::Design(sim::SimDesignOp design)
                    sim::SimClassMethodDeclOp, sim::SimCovergroupDeclOp,
                    sim::SimRandomConstraintTemplateOp, sim::SimVPICallDeclOp,
                    sim::SimVPILocalDeclOp>(op)) {
-      handles |= isa<sim::SimClassDeclOp>(op);
       Operation *copy = op.clone();
       declarations.push_back(copy);
       symbols.try_emplace(SymbolTable::getSymbolName(copy), copy);
@@ -282,8 +292,6 @@ UnitLoweringInputs::Design::Design(sim::SimDesignOp design)
         fields.push_back(field);
     }
   }
-  if (handles || !interfaceMembers.empty() || !fields.empty())
-    collectOmissions(*this);
   outputs.resize(functions.size());
 }
 
@@ -340,22 +348,9 @@ UnitLoweringInputs::UnitLoweringInputs(Operation *module)
       lockedSymbols(symbols) {
   ScopedSemanticTypeIndex semanticTypeScope(semanticTypes);
   symbols.getSymbolTable(module);
+  bool omitsReads = false;
   module->walk<WalkOrder::PreOrder>([&](Operation *operation) {
-    // A constant element observer stays attached to the variable across
-    // whole-array writes, including a write that leaves its element equal.
-    if (auto fn = dyn_cast<sim::SimFuncOp>(operation);
-        fn && (fn.getEntryKind() == sim::EntryKind::AlwaysComb ||
-               fn.getEntryKind() == sim::EntryKind::AlwaysLatch))
-      for (auto arg : fn.getArguments()) {
-        auto ref = dyn_cast<sim::RefType>(arg.getType());
-        if (!ref || !sim::getContainerElement(ref.getElementType()))
-          continue;
-        hasImplicitEvent = true;
-        if (auto id = sim::getCapturedDescriptor(fn, arg.getArgNumber()))
-          implicitEventStorage.insert(*id);
-        else
-          waitsThroughArgument = true;
-      }
+    omitsReads = omitsReads || omittedRead(operation);
     // A wait can refer to any storage captured by its enclosing unit.
     // A ref argument may name a part of any variable (13.5.2).
     if (isa<ir::SVImplicitEventControlOp>(operation)) {
@@ -463,6 +458,9 @@ UnitLoweringInputs::UnitLoweringInputs(Operation *module)
     }
     return WalkResult::advance();
   });
+  if (omitsReads)
+    for (auto &design : designs)
+      design.second->collectOmissions();
 }
 
 const UnitLoweringInputs::AggregateMembers *

@@ -25,6 +25,7 @@ set(_talos_runtime_common_sources
   lib/DPI.cpp
   lib/FileIO.cpp
   lib/Format.cpp
+  lib/ElementWatches.cpp
   lib/ManagedHeap.cpp
   lib/Containers.cpp
   lib/Coverage.cpp

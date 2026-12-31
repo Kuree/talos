@@ -1624,14 +1624,26 @@ private:
                              ::llvm::ArrayRef<::mlir::Value> initials = {});
   bool isReferenceFormal(::mlir::Value reference);
   void recordArgumentRead(::mlir::Value reference);
-  // Constant subscripts are part of the static prefix (11.5.3). A direct
-  // select retains its typed key. Function summaries carry integral offsets.
+  // Constant subscripts are part of the static prefix (11.5.3), and so is what
+  // a select names within the element. A direct select keeps its expression.
+  // Function summaries carry integral offsets.
   struct ContainerElement {
     ::mlir::Value reference;
-    ::mlir::Operation *index;
-    int64_t offset = 0;
+    ::mlir::Operation *select;
+    int64_t key = 0;
+    /// The provenance offset of the array within the variable.
+    uint64_t offset = 0;
+    /// The bits of the element that count. Without a width the element is no
+    /// packed value of an integral index, and an evaluator compares it.
+    uint64_t low = 0, width = 0;
   };
   ::llvm::SmallVector<ContainerElement, 0> containerElements;
+  /// Records `op` as the longest static prefix of a select if it names an
+  /// element of a queue, dynamic or associative array, or a part of one.
+  bool recordContainerElement(::mlir::Operation *op);
+  /// The number of bits of an element of `array` that an element watch can
+  /// compare, or 0.
+  static uint64_t getWatchedElementWidth(::mlir::Type array);
   ::mlir::FailureOr<std::pair<::mlir::Value, ::mlir::Value>>
   observeArgument(::mlir::Value reference, ::mlir::Location location,
                   const ContainerElement *element = nullptr,
@@ -1655,6 +1667,12 @@ private:
                                       ::mlir::Location location);
   /// Records a read of the functional coverage of the design.
   void recordCoverageRead(::mlir::Location location);
+  /// Records what the function that `op` calls reads, for a process that waits
+  /// for the reads of the functions it calls (9.2.2.2.1). `candidate` is one of
+  /// the functions that a call through a virtual interface can reach.
+  ::mlir::LogicalResult
+  recordCalleeReads(::mlir::Operation *op, ::mlir::Location location,
+                    sim::VirtualInterfaceCalleeAttr candidate = {});
   /// Records a capture that a called function reads, with the dynamic arrays
   /// it holds when the function may read into them.
   ::mlir::LogicalResult recordCalleeRead(::mlir::Value capture, bool containers,
@@ -1668,8 +1686,19 @@ private:
   /// Procedural inferred lists exclude reads through handles. Port and
   /// continuous assignment observers still evaluate those reads.
   bool infersProceduralSensitivity();
+  /// Watches the triggers of the events that the operand of `.triggered`
+  /// names for an inferred list: those of the whole variable for @*, those of
+  /// its longest static prefix for always_comb, and none behind a class handle
+  /// or a virtual interface (9.2.2.2.1, 9.4.2.2, 25.9). `event` is what the
+  /// operand selects now, if it is evaluated.
+  void recordNamedEvents(::mlir::Operation *operand, ::mlir::Value event);
+  /// Watches the triggers of the events in `storage`, or of those in the parts
+  /// `windows` of it.
+  void recordEventTriggers(::mlir::Value storage, ::mlir::Location location,
+                           ::mlir::DenseI64ArrayAttr windows = {},
+                           uint64_t offset = 0);
   /// Record names without evaluating an untaken branch or a size query.
-  void recordUnevaluatedReads(::mlir::Operation *root);
+  ::mlir::LogicalResult recordUnevaluatedReads(::mlir::Operation *root);
   /// Whether sensitivity is being gathered for the implicit event expression
   /// of `@*` (IEEE 1800-2023 9.4.2.2), as distinct from `always_comb` and
   /// `always_latch` (9.2.2.2.1) or an explicit event or wait expression.
@@ -2433,6 +2462,8 @@ private:
   void markInsensitive(::mlir::Operation *operation) const;
   /// Only the receiver is excluded. Its indices remain inputs.
   bool excludingReceiver = false;
+  /// The control in the source for each @* of an outlined copy.
+  ::llvm::DenseMap<::mlir::Operation *, ::mlir::Operation *> outlinedControls;
   /// Provenance bit windows [offset, offset + width) accessed through a
   /// declaration-level reference; a whole or dynamic access records the full
   /// span as width UINT64_MAX. always_comb and always_latch compare the bits

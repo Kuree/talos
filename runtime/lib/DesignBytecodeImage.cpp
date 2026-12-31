@@ -1088,10 +1088,14 @@ bool validIntrinsic(const Image &image, const Function &function,
     return signature.flags == 0 && site.inputCount == 1 &&
            site.outputCount == 0 && twoStateBits(input(0), 64);
   case TALOS_RT_INTRINSIC_V1_MANAGED_WATCH:
-    return signature.flags == 0 && site.inputCount == 2 &&
-           site.outputCount == 1 &&
-           (managedRef(input(0)) || managed(input(0)) || handle(input(0)) ||
-            twoStateBits(input(0), 64)) &&
+    // A watch of an array element also has its key, bits and domain.
+    return signature.flags == 0 && site.outputCount == 1 &&
+           ((site.inputCount == 2 &&
+             (managedRef(input(0)) || managed(input(0)) || handle(input(0)) ||
+              twoStateBits(input(0), 64))) ||
+            (site.inputCount == 6 && handle(input(0)) &&
+             twoStateBits(input(2), 64) && twoStateBits(input(3), 64) &&
+             twoStateBits(input(4), 64) && twoStateBits(input(5), 64))) &&
            twoStateBits(input(1), 64) && twoStateBits(output(0), 64);
   case TALOS_RT_INTRINSIC_V1_MANAGED_LOAD:
     return signature.flags == 0 && site.inputCount == 2 &&

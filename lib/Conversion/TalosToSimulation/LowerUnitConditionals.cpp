@@ -981,18 +981,29 @@ UnitLowering::lowerQualifiedConditional(semantic::SVConditionalStatementOp op) {
 // Elaboration may discard a branch whose expressions have no executable
 // representation. Read names before dropping it, without evaluating indices,
 // dereferencing handles or calling functions (9.4.2.2, 9.2.2.2.1).
-void UnitLowering::recordUnevaluatedReads(Operation *root) {
+LogicalResult UnitLowering::recordUnevaluatedReads(Operation *root) {
   bool star = observesImplicitEvent();
+  bool recorded = true;
   root->walk<WalkOrder::PreOrder>([&](Operation *op) {
     if (op->getName().getStringRef().starts_with("talos.sv.timing.") ||
         (!star && isConstantSizeQueryCall(op)))
       return WalkResult::skip();
+    if (auto call = dyn_cast<semantic::SVCallExpressionOp>(op)) {
+      if (call.getIsSystemCall() && call.getCalleeName() == "triggered" &&
+          !getChildren(call).empty())
+        recordNamedEvents(getChildren(call).front(), Value{});
+      else if (!star && !call.getIsSystemCall() && !call.getHasThisClass())
+        recorded &= succeeded(recordCalleeReads(op, getSemanticLocation(op)));
+      return WalkResult::advance();
+    }
     if (!isa<semantic::SVNamedValueExpressionOp,
              semantic::SVHierarchicalValueExpressionOp>(op))
       return WalkResult::advance();
     auto path = op->getAttrOfType<StringAttr>("referenced_path");
     Value ref = path ? values.lookup(path.getValue()) : Value{};
-    if (!ref)
+    // A task of an object names the fields of that object (8.11).
+    bool ownField = star && sim::has<sim::metadata::ClassField>(op);
+    if (!ref && !ownField)
       return WalkResult::advance();
     Operation *base = op;
     while (true) {
@@ -1016,11 +1027,23 @@ void UnitLowering::recordUnevaluatedReads(Operation *root) {
     }
     if (onlyTarget(base, star))
       return WalkResult::advance();
+    if (ownField) {
+      FailureOr<Value> field = [&] {
+        llvm::SaveAndRestore excluded(sensitivityExcluded, true);
+        return lowerExpression(op, /*lvalue=*/true);
+      }();
+      if (succeeded(field))
+        recordManagedRead(*field, getSemanticLocation(op));
+      else
+        recorded = false;
+      return WalkResult::advance();
+    }
     if (recordStaticReadWindow(base))
       return WalkResult::advance();
     recordSensitivity(ref);
     return WalkResult::advance();
   });
+  return success(recorded);
 }
 
 LogicalResult
@@ -1069,7 +1092,8 @@ UnitLowering::lowerConditional(semantic::SVConditionalStatementOp op) {
           return failure();
         bool selected = !(parsed->value & ~parsed->unknown).isZero();
         if (infersProceduralSensitivity() && (!selected || op.getHasElse()))
-          recordUnevaluatedReads(statements[selected ? 1 : 0]);
+          if (failed(recordUnevaluatedReads(statements[selected ? 1 : 0])))
+            return failure();
         if (selected)
           return lowerStatement(statements.front());
         if (op.getHasElse())

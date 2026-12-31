@@ -367,8 +367,8 @@ public:
   }
 };
 
-/// An event or process watch: the runtime token of its i64 identity. Or the
-/// one coverage watch.
+/// An event, process or element watch: the runtime token of its i64 identity.
+/// Or the one coverage watch.
 class IdentityWatchConversion final
     : public OpConversionPattern<sim::SimManagedWatchOp> {
 public:
@@ -384,6 +384,8 @@ public:
       entry = NativeRuntimeEntry::ProcessWatch;
     else if (op.getKind() == sim::ManagedWatchKind::Coverage)
       entry = NativeRuntimeEntry::CoverageWatch;
+    else if (op.getKind() == sim::ManagedWatchKind::Element)
+      entry = NativeRuntimeEntry::ElementWatch;
     else
       return failure();
     if (input.size() != 1)
@@ -392,6 +394,17 @@ public:
         loadCurrentRuntimeContext(rewriter, op.getLoc())};
     if (entry != NativeRuntimeEntry::CoverageWatch)
       arguments.push_back(input.front());
+    if (entry == NativeRuntimeEntry::ElementWatch) {
+      for (int64_t value : *op.getElement())
+        arguments.push_back(LLVM::ConstantOp::create(
+            rewriter, op.getLoc(), rewriter.getI64Type(),
+            rewriter.getI64IntegerAttr(value)));
+      Type element = sim::getContainerElement(
+          cast<sim::RefType>(op.getInput().getType()).getElementType());
+      arguments.push_back(LLVM::ConstantOp::create(
+          rewriter, op.getLoc(), rewriter.getI32Type(),
+          rewriter.getI32IntegerAttr(sim::containsFourStateLeaf(element))));
+    }
     rewriter.replaceOp(
         op, LLVM::CallOp::create(
                 rewriter, op.getLoc(), TypeRange{rewriter.getI64Type()},

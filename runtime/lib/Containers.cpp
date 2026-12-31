@@ -567,11 +567,13 @@ talos_rt_status snapshotHeader(talos_rt_object_v1 *container,
 // How deep stored-value and parent-container walks follow nested containers.
 constexpr unsigned maxStoredValueDepth = 64;
 
+// `index` names the one element that a write changed.
 talos_rt_status finishContainerMutation(talos_rt_object_v1 *container,
-                                        talos_rt_status status) {
+                                        talos_rt_status status,
+                                        const int64_t *index = nullptr) {
   if (status != TALOS_RT_OK || !container)
     return status;
-  if (!talos_rt_notify_container_watch(container))
+  if (!talos_rt_notify_container_watch(container, index))
     return status;
   talos_rt_object_v1 *parent = nullptr;
   if (withContainerHeader(container, [&](const ContainerHeader &header) {
@@ -597,11 +599,12 @@ talos_rt_status finishContainerMutation(talos_rt_object_v1 *container,
 /// owning context's mailbox generation, so its blocked puts and gets poll
 /// again (two-tier B5). Advancing without a change only costs a poll.
 talos_rt_status finishQueueMutation(talos_rt_object_v1 *container, bool mailbox,
-                                    talos_rt_status status) {
+                                    talos_rt_status status,
+                                    const int64_t *index = nullptr) {
   if (status == TALOS_RT_OK && mailbox)
     if (talos_rt_context *context = talos_rt_managed_object_context(container))
       context->mailboxGeneration.fetch_add(1, std::memory_order_acq_rel);
-  return finishContainerMutation(container, status);
+  return finishContainerMutation(container, status, index);
 }
 
 template <typename Access>
@@ -7519,7 +7522,7 @@ writeContainerElementSlow(talos_rt_gc_lane_v1 *lane, talos_rt_context *context,
   if (ownerRoot.getStatus() != TALOS_RT_OK)
     return ownerRoot.getStatus();
   if (!needsPreparation)
-    return finishQueueMutation(container, mailbox, TALOS_RT_OK);
+    return finishQueueMutation(container, mailbox, TALOS_RT_OK, &index);
 
   talos_rt_status status = TALOS_RT_OK;
   if (grow) {
@@ -7572,7 +7575,8 @@ writeContainerElementSlow(talos_rt_gc_lane_v1 *lane, talos_rt_context *context,
     }
   }
   outChanged = status == TALOS_RT_OK && changed;
-  return changed ? finishQueueMutation(container, mailbox, status) : status;
+  return changed ? finishQueueMutation(container, mailbox, status, &index)
+                 : status;
 }
 
 // `outChanged` tells whether the write changed the container. When `Owned` is

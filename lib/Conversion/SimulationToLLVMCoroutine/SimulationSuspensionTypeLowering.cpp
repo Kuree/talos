@@ -92,7 +92,8 @@ SmallVector<int32_t> suspensionWaitWidths(Operation *operation) {
       continue;
     }
     Type type = value.getType();
-    if (isa<sim::ManagedWatchType>(type)) {
+    if (isa<sim::ManagedWatchType>(type) ||
+        sim::SimManagedWatchOp::coversVariable(watched, index)) {
       widths.push_back(static_cast<int32_t>(TALOS_RT_WAIT_WIDTH_MANAGED));
       continue;
     }
@@ -328,7 +329,16 @@ public:
                   typename OpConversionPattern<Op>::OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     OperationState state(operation.getLoc(), NativeOp::getOperationName());
-    state.addOperands(flatten(adaptor.getOperands()));
+    SmallVector<Value> operands = flatten(adaptor.getOperands());
+    // The runtime reports a new array through the element watch.
+    if constexpr (std::is_same_v<Op, sim::SimSuspendAnyOp>)
+      for (size_t index = 0; index != operation.getWatched().size(); ++index)
+        if (sim::SimManagedWatchOp::coversVariable(operation.getWatched(),
+                                                   index))
+          operands[index] = LLVM::ConstantOp::create(
+              rewriter, operation.getLoc(), rewriter.getI64Type(),
+              rewriter.getI64IntegerAttr(0));
+    state.addOperands(operands);
     state.addSuccessors(operation->getSuccessors());
     state.addAttributes(operation->getAttrs());
     SmallVector<int32_t> waitWidths = suspensionWaitWidths(operation);

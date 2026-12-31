@@ -1168,6 +1168,12 @@ collectDirectEffects(const FunctionInfo &info, const DesignBindings &bindings,
                          schedule::ComputeTriggerKind::None,
                          /*deferred=*/false, /*mayDeferPath=*/true);
         })
+        .Case<sim::SimManagedWatchOp>([&](auto op) {
+          if (isa<sim::RefType>(op.getInput().getType()))
+            appendEffect(info, schedule::ComputeEffectKind::Read, op.getInput(),
+                         effects);
+          appendDeclaredEffects(op, effects);
+        })
         .Case<sim::SimContainerNotifyOwnerOp>([&](auto op) {
           if (!isa<sim::ManagedRefType>(op.getReference().getType()))
             appendEffect(info, schedule::ComputeEffectKind::Write,

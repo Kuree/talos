@@ -372,7 +372,8 @@ LogicalResult Encoder::encodeWait(FunctionPlan &plan, Operation *operation,
         write32(bytes, 32 + index * 16 + 12, binding.getCaptures().size());
         continue;
       }
-      if (isa<sim::ManagedWatchType>(type)) {
+      if (isa<sim::ManagedWatchType>(type) ||
+          sim::SimManagedWatchOp::coversVariable(watched, index)) {
         if (edge != static_cast<uint32_t>(sim::EdgeKind::Change))
           return operation->emitOpError(
               "managed waits only support change events");
@@ -420,6 +421,9 @@ LogicalResult Encoder::encodeWait(FunctionPlan &plan, Operation *operation,
       }
       continue;
     }
+    // The runtime reports a new array through the element watch.
+    if (sim::SimManagedWatchOp::coversVariable(watched, index))
+      continue;
     // Process and mailbox waits carry runtime handles directly. Other wait
     // operands are design handles and must be converted to stable IDs.
     if (isa<sim::ProcessType, sim::MailboxType, sim::SemaphoreType,

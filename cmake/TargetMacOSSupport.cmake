@@ -98,7 +98,7 @@ set(_talos_macos_runtime_sources
   DesignDatabase DesignDatabaseBindings DesignDatabaseCalls DesignDatabaseExpressions
   DesignDatabaseHeader DesignDatabaseQueries DesignDatabaseRelations DesignDatabaseState
   DesignDatabaseVPIObjects DesignDatabaseVPIRelations DesignDatabaseValidation
-  DPI FileIO Format ManagedHeap Plusargs Process ProcessAllocation ProcessAOT
+  DPI FileIO ElementWatches Format ManagedHeap Plusargs Process ProcessAllocation ProcessAOT
   NativeRangeSync ProcessNativeState ProcessNBA ProcessObservers ProcessSignals ProcessState
   ProcessTable ProcessTransitions ProcessValidation Random RandSolve RandSamplePlan
   RandReal RandSolveWide Runtime Sampled StochasticQueue System VCD

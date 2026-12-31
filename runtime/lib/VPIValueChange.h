@@ -25,6 +25,12 @@ bool talos_rt_register_vpi_signal_subscription_unlocked(
     uint64_t alias,
     std::vector<std::unique_ptr<SignalSubscription>> &subscriptions);
 
+// The same for any `target` without a wait, which gets `alias`.
+bool talos_rt_register_runtime_signal_subscription_unlocked(
+    talos_rt_context *context, uint64_t stableID, uint64_t width,
+    uint8_t target, uint64_t alias,
+    std::vector<std::unique_ptr<SignalSubscription>> &subscriptions);
+
 // Called only for a matching VPI subscription, after both canonical planes
 // commit. Capture a snapshot and arrange an observer fence; never run client
 // code while a signal bucket is being traversed.

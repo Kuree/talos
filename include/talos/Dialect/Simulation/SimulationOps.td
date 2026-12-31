@@ -3531,12 +3531,30 @@ def SimManagedWatchOp : SimOp<"managed.watch", [
     changes whenever the event is triggered. A process-state watch is formed
     from a process and changes whenever its status changes. A coverage watch
     is formed from the i64 constant zero and changes whenever the functional
-    coverage of the design may have changed. The stable token is
-    scheduler-owned and contains no managed pointer.
+    coverage of the design may have changed. An element watch is formed from a
+    variable that holds a dynamic array, queue or associative array. `element`
+    has the index or integral key, the lowest bit and the number of bits. The
+    watch changes when these bits of the element change (IEEE 1800-2023
+    11.5.3), also when the variable gets another array. A wait for it names the
+    variable too, which then does not resume the process by itself. The stable
+    token is scheduler-owned and contains no managed pointer.
   }];
-  let arguments = (ins AnyType:$input, SimManagedWatchKind:$kind);
+  let arguments = (ins AnyType:$input, SimManagedWatchKind:$kind,
+                       OptionalAttr<DenseI64ArrayAttr>:$element);
   let results = (outs SimManagedWatchType:$result);
-  let assemblyFormat = [{$kind $input attr-dict `:` type($input)}];
+  let builders = [OpBuilder<(ins "::mlir::Type":$result, "::mlir::Value":$input,
+                                 "ManagedWatchKind":$kind), [{
+    build($_builder, $_state, result, input, kind,
+          ::mlir::DenseI64ArrayAttr());
+  }]>];
+  let assemblyFormat = [{
+    $kind $input (`element` $element^)? attr-dict `:` type($input)
+  }];
+  let extraClassDeclaration = [{
+    /// Whether one of `watched` is an element watch of the variable `watched`
+    /// at `index`, which then does not resume the wait by itself.
+    static bool coversVariable(::mlir::ValueRange watched, size_t index);
+  }];
   let hasVerifier = 1;
 }
 

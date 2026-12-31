@@ -92,11 +92,8 @@ module {
 }
 
 // CHECK: simulation.func private @{{unit_[0-9]+}}(%arg0: !simulation.context {{[^,]*}}, %[[Q:arg[0-9]+]]: !simulation.ref<!simulation.queue<i32, 0>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}
-// CHECK: %[[LOADED:[0-9]+]] = simulation.ref.load %[[Q]]
-// CHECK-NEXT: %[[INDEX:[a-z0-9_]+]] = arith.constant {{.*}}2 : i64
-// CHECK-NEXT: %[[VALUE:[0-9]+]] = simulation.container.read %[[LOADED]], %[[INDEX]]
-// CHECK: %[[OBS:[0-9]+]] = simulation.observer.bind {{.*}} values(%[[Q]], %[[Q]] :
-// CHECK: simulation.suspend.observe %{{[0-9]+}}, %[[OBS]], %{{[^,]+}}, %[[VALUE]] conditions
+// CHECK: %[[WATCH:[0-9]+]] = simulation.managed.watch element %[[Q]] element [2, 0, 32]
+// CHECK-NEXT: simulation.suspend.any %[[WATCH]], %[[Q]] edges [0, 0]
 
 // CHECK: simulation.func private @{{unit_[0-9]+}}(%arg0: !simulation.context {{[^,]*}}, %[[QA:arg[0-9]+]]: !simulation.ref<!simulation.unpacked_array<0 : 1 x !simulation.queue<i32, 0>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}
 // CHECK-NOT: simulation.managed.watch

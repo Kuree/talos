@@ -4229,9 +4229,35 @@ LogicalResult SimObserverManagedReadOp::verify() {
   return success();
 }
 
+bool SimManagedWatchOp::coversVariable(ValueRange watched, size_t index) {
+  return isa<RefType>(watched[index].getType()) &&
+         llvm::any_of(watched, [&](Value value) {
+           auto watch = value.getDefiningOp<SimManagedWatchOp>();
+           return watch && watch.getKind() == ManagedWatchKind::Element &&
+                  watch.getInput() == watched[index];
+         });
+}
+
 LogicalResult SimManagedWatchOp::verify() {
   Type input = getInput().getType();
+  if (getElement().has_value() != (getKind() == ManagedWatchKind::Element))
+    return emitOpError("only element watches name an element");
   switch (getKind()) {
+  case ManagedWatchKind::Element: {
+    auto reference = dyn_cast<RefType>(input);
+    Type element =
+        reference ? getContainerElement(reference.getElementType()) : Type();
+    std::optional<unsigned> width =
+        element ? getPackedWidth(element) : std::nullopt;
+    if (!width)
+      return emitOpError(
+          "element watches require a variable with an array of packed values");
+    ArrayRef<int64_t> bits = *getElement();
+    if (bits.size() != 3 || bits[1] < 0 || bits[2] <= 0 || bits[1] > *width ||
+        bits[2] > *width - bits[1])
+      return emitOpError("element watches require an index and its bits");
+    break;
+  }
   case ManagedWatchKind::Field:
     if (!isa<ManagedRefType>(input))
       return emitOpError("field watches require a managed reference");

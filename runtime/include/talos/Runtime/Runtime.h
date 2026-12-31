@@ -3194,7 +3194,9 @@ enum {
   // Bytecode only: the input is a process (talos_rt_v1_process_watch).
   TALOS_RT_MANAGED_WATCH_PROCESS_STATE = 4,
   // Bytecode only: the input is ignored (talos_rt_v1_coverage_watch).
-  TALOS_RT_MANAGED_WATCH_COVERAGE = 5
+  TALOS_RT_MANAGED_WATCH_COVERAGE = 5,
+  // Bytecode only: the input is a variable (talos_rt_v1_element_watch).
+  TALOS_RT_MANAGED_WATCH_ELEMENT = 6
 };
 
 // Return a scheduler-stable dependency token for one exact managed value.
@@ -3220,6 +3222,14 @@ uint64_t talos_rt_v1_process_watch(talos_rt_context *context,
 // computed wait reading coverage is evaluated again (IEEE 1800-2023 9.4.3,
 // 19.8, 19.9).
 uint64_t talos_rt_v1_coverage_watch(talos_rt_context *context);
+// Return the dependency token of the bits [low, low + width) of one element of
+// the queue, dynamic or associative array in the variable `signal`. `key` is
+// the index, or the value of an integral key of at most 64 bits. A write that
+// leaves these bits equal does not publish the token, nor does another array
+// with an equal element (IEEE 1800-2023 9.2.2.2.1, 11.5.3).
+uint64_t talos_rt_v1_element_watch(talos_rt_context *context, uint64_t signal,
+                                   int64_t key, uint64_t low, uint64_t width,
+                                   uint32_t four_state);
 // Report that the observer being evaluated for a computed wait read the
 // managed value `token` names; the wait then watches it (IEEE 1800-2023
 // 9.4.2). Outside such an evaluation, a process evaluating the expressions of

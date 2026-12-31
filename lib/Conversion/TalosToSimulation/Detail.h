@@ -87,7 +87,10 @@ inline bool isModportAccess(mlir::Operation *op) {
          op->hasAttr("virtual_interface_modport") &&
          !op->hasAttr("member_name");
 }
-
+/// The name of the port that a virtual modport access selects, for messages
+/// (25.5.4).
+inline constexpr ::mlir::StringLiteral modportPortNameAttrName =
+    "modport_port_name";
 /// Source array-query order when typedef expansion differs from storage
 /// nesting (IEEE 1800-2017 20.7).
 inline constexpr ::mlir::StringLiteral arrayQueryDimensionsAttrName =
@@ -892,6 +895,19 @@ std::optional<::llvm::APInt> getPrefixIndex(::mlir::Operation *index);
 /// index has an elaboration value but must be evaluated at run time.
 std::optional<std::pair<uint64_t, uint64_t>>
 getStaticPrefixWindow(::mlir::Operation *select, bool *toBits = nullptr);
+/// What a longest static prefix that starts with `select`, an element of a
+/// queue, dynamic or associative array, names of a packed element: the lowest
+/// bit in the upper half and the width in the lower half. Without a known part
+/// it is `wholeContainerElement`. The search ends at the ancestor `end`.
+inline constexpr uint64_t wholeContainerElement = UINT32_MAX;
+uint64_t getContainerElementBits(::mlir::Operation *select,
+                                 ::mlir::Operation *end);
+/// Whether an expression, also a string, has the same value throughout the
+/// simulation.
+bool isConstantString(::mlir::Operation *expression);
+/// The value of an index in a longest static prefix, also if the index calls a
+/// function that the process still calls.
+std::optional<::llvm::APInt> getPrefixIndex(::mlir::Operation *index);
 /// For a caller that asks more than once and has looked up the types of `op`.
 std::optional<std::pair<uint64_t, uint64_t>>
 getStaticSelectWindow(::mlir::Operation *op, const SelectTypes &types,
@@ -1086,6 +1102,14 @@ inline bool isClassReceiver(::mlir::Operation *op) {
     return receiver.getUInt() < children.size() &&
            children[receiver.getUInt()] == op;
   return (!call || call.getHasThisClass()) && children.front() == op;
+}
+
+/// Whether `op` is a virtual interface used only to reach a member.
+inline bool isVirtualReceiver(::mlir::Operation *op) {
+  auto type = op->getAttrOfType<::mlir::TypeAttr>("semantic_type");
+  return type && ::mlir::isa<semantic::VirtualInterfaceType>(type.getValue()) &&
+         ::mlir::isa_and_nonnull<semantic::SVMemberAccessExpressionOp>(
+             op->getParentOp());
 }
 
 } // namespace talos::simlowering

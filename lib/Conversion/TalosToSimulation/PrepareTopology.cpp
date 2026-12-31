@@ -579,6 +579,8 @@ LogicalResult expandModportExpressions(ModuleOp module) {
     // expression (11.3.5, 25.9). Keep the type of a projected element.
     OpBuilder(expanded).insert(use);
     use->removeAttr("member_name");
+    if (auto portName = port->getAttrOfType<StringAttr>("name"))
+      use->setAttr(modportPortNameAttrName, portName);
     use->setAttr("semantic_type", expanded->getAttr("semantic_type"));
     if (Attribute sign = expanded->getAttr("is_signed"))
       use->setAttr("is_signed", sign);

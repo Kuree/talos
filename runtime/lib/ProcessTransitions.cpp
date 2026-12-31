@@ -1797,6 +1797,10 @@ publishSignalOccurrenceUnlocked(talos_rt_context *context, uint64_t stableID,
             !talos_rt_vpi_capture_change_unlocked(context,
                                                   subscription->waiterToken))
           return false;
+        if (subscription->target == SignalSubscription::ContainerVariable &&
+            !talos_rt_element_container_replaced_unlocked(
+                context, subscription->waiterToken))
+          return false;
         continue;
       }
       // IEEE 1800-2023 4.4.2.9, 21.2.3: the end of the time slot evaluates the

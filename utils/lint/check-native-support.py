@@ -156,6 +156,7 @@ native_members = [
     "DesignDatabaseValidation.o",
     "DPI.o",
     "FileIO.o",
+    "ElementWatches.o",
     "Format.o",
     "ManagedHeap.o",
     "Plusargs.o",

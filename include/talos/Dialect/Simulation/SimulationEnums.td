@@ -284,10 +284,13 @@ def SimManagedWatchProcessState
     : I32EnumAttrCase<"ProcessState", 4, "process_state">;
 def SimManagedWatchCoverage
     : I32EnumAttrCase<"Coverage", 5, "coverage">;
+def SimManagedWatchElement
+    : I32EnumAttrCase<"Element", 6, "element">;
 def SimManagedWatchKind
     : I32EnumAttr<"ManagedWatchKind", "managed mutation dependency", [
         SimManagedWatchField, SimManagedWatchContainerSize, SimManagedWatchEvent,
-        SimManagedWatchProcessState, SimManagedWatchCoverage
+        SimManagedWatchProcessState, SimManagedWatchCoverage,
+        SimManagedWatchElement
       ]> {
   let cppNamespace = "::talos::sim";
 }

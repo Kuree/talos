@@ -1485,9 +1485,10 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
           auto type = value->getAttrOfType<TypeAttr>("semantic_type");
           if (type && isa<semantic::QueueType, semantic::DynArrayType,
                           semantic::AssocArrayType>(type.getValue())) {
-            if (auto index = getConstantIndex(getChildren(select)[1]);
+            if (auto index = getPrefixIndex(getChildren(select)[1]);
                 index && index->isSignedIntN(64))
-              window = {static_cast<uint64_t>(index->getSExtValue()), 1};
+              window = {static_cast<uint64_t>(index->getSExtValue()),
+                        getContainerElementBits(select, source)};
             break;
           }
         }

@@ -1462,6 +1462,12 @@ UnitLowering::outlineForkBranch(
   nested.outlinedLexicalScope = getLexicalScope(branch);
   nested.repeatedUse = codeUnitID != preparedID;
   nested.deferredReport = report;
+  if (!snapshot.omittedReads.empty())
+    branch->walk([&](semantic::SVImplicitEventControlOp control) {
+      Operation *source = outlinedControls.lookup(control);
+      nested.outlinedControls[mapping.lookup(control.getOperation())] =
+          source ? source : control.getOperation();
+    });
   for (auto [expression, capture] : expressions) {
     CaptureSlot slot = slots.lookup(capture);
     Operation *cloned = mapping.lookupOrNull(expression);

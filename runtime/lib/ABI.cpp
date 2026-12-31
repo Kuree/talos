@@ -2198,6 +2198,9 @@ ABI_FUNCTION(talos_rt_v1_event_watch,
 ABI_FUNCTION(talos_rt_v1_process_watch,
              uint64_t (*)(talos_rt_context *, uint64_t));
 ABI_FUNCTION(talos_rt_v1_coverage_watch, uint64_t (*)(talos_rt_context *));
+ABI_FUNCTION(talos_rt_v1_element_watch,
+             uint64_t (*)(talos_rt_context *, uint64_t, int64_t, uint64_t,
+                          uint64_t, uint32_t));
 ABI_FUNCTION(talos_rt_v1_nochange_update,
              uint64_t (*)(talos_rt_context *, uint64_t, uint64_t, int64_t,
                           int64_t));

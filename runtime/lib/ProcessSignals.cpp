@@ -507,12 +507,21 @@ bool talos_rt_register_vpi_signal_subscription_unlocked(
     talos_rt_context *context, uint64_t stableID, uint64_t width,
     uint64_t alias,
     std::vector<std::unique_ptr<SignalSubscription>> &subscriptions) {
-  if (!appendSignalSubscriptionUnlocked(context, stableID, width,
-                                        TALOS_RT_WAIT_EDGE_CHANGE,
-                                        SignalSubscription::VPIValueChange,
-                                        alias, false, nullptr, subscriptions))
+  return talos_rt_register_runtime_signal_subscription_unlocked(
+      context, stableID, width, SignalSubscription::VPIValueChange, alias,
+      subscriptions);
+}
+
+bool talos_rt_register_runtime_signal_subscription_unlocked(
+    talos_rt_context *context, uint64_t stableID, uint64_t width,
+    uint8_t target, uint64_t alias,
+    std::vector<std::unique_ptr<SignalSubscription>> &subscriptions) {
+  if (!appendSignalSubscriptionUnlocked(
+          context, stableID, width, TALOS_RT_WAIT_EDGE_CHANGE,
+          static_cast<SignalSubscription::Target>(target), alias, false,
+          nullptr, subscriptions))
     return false;
-  // A callback is a runtime consumer outside the generated fanout. Keep its
+  // This is a runtime consumer outside the generated fanout. Keep its
   // accounting in this cold adapter so ordinary SV registration is unchanged;
   // the existing outsideStaticFanout cleanup releases the same count.
   if (context->execution &&

@@ -190,6 +190,20 @@ Encoder::encodeManagedReferenceOperation(FunctionPlan &plan,
     case sim::ManagedWatchKind::Coverage:
       runtimeKind = TALOS_RT_MANAGED_WATCH_COVERAGE;
       break;
+    case sim::ManagedWatchKind::Element: {
+      ArrayRef<int64_t> element = *op.getElement();
+      Type type = sim::getContainerElement(
+          cast<sim::RefType>(op.getInput().getType()).getElementType());
+      return emitIntrinsicRegisters(
+          plan, kIntrinsicManagedWatch,
+          {reg(plan, op.getInput()),
+           emitU64Constant(plan, TALOS_RT_MANAGED_WATCH_ELEMENT),
+           emitU64Constant(plan, static_cast<uint64_t>(element[0])),
+           emitU64Constant(plan, static_cast<uint64_t>(element[1])),
+           emitU64Constant(plan, static_cast<uint64_t>(element[2])),
+           emitU64Constant(plan, sim::containsFourStateLeaf(type))},
+          {reg(plan, op.getResult())});
+    }
     }
     if (!runtimeKind) {
       op.emitOpError("has an unknown managed-watch kind");

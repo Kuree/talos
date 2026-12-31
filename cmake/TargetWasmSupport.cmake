@@ -116,7 +116,7 @@ set(_talos_target_runtime_common_sources
     DesignBytecodeIntrinsics DesignBytecodeLogic DesignBytecodeNets
     DesignBytecodeObservers DesignBytecodeRoots
     ${_talos_target_runtime_design_database_sources} DPI FileIO
-    Format ManagedHeap Plusargs Process ProcessAllocation ProcessAOT
+    ElementWatches Format ManagedHeap Plusargs Process ProcessAllocation ProcessAOT
     NativeRangeSync ProcessNativeState ProcessNBA ProcessObservers ProcessSignals ProcessState
     ProcessTable ProcessTransitions ProcessValidation Random RandSolve RandSamplePlan RandReal RandSolveWide Runtime
     Sampled StochasticQueue System VCD ${_talos_target_runtime_vpi_sources}
