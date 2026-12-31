@@ -98,6 +98,8 @@ struct NameSummary {
     llvm::StringRef receiver;
     bool method = false;
     bool sameAlternative = false;
+    /// The call runs after the procedure has suspended (13.4.4, 16.4.1).
+    bool deferred = false;
     /// A history samples what the function reads at the clock tick (16.9.3).
     sim::WaitSampleContext sampleContext = sim::WaitSampleContext::Live;
     mlir::Operation *history = nullptr;
@@ -118,6 +120,11 @@ struct NameSummary {
   llvm::DenseSet<mlir::Operation *> locals;
   // True only after checking the expressions and all reachable callees.
   bool complete = false;
+  /// Whether the code can write storage that no name shows, such as a member
+  /// behind a virtual interface (25.9) or what foreign code writes (35.5.3).
+  bool writesUnnamed = false;
+  /// The same for writes that take effect after the procedure has suspended.
+  bool defersUnnamed = false;
   // Hash-bucketed index into `names` for O(1) deduplication in `add`.
   llvm::DenseMap<size_t, uint32_t> nameBuckets;
   llvm::SmallVector<uint32_t, 0> nameChain;

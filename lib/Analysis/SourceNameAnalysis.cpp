@@ -127,7 +127,11 @@ static std::optional<SourceName> commonWrite(const SourceName &x,
 // parts of the copy are used. An event copy still denotes the same event.
 bool transfer(NameSummary &caller) {
   size_t before = caller.names.size();
-  bool complete = caller.complete;
+  auto flags = [&] {
+    return std::tuple(caller.complete, caller.writesUnnamed,
+                      caller.defersUnnamed);
+  };
+  auto oldFlags = flags();
   for (auto &dispatch : caller.calls) {
     SmallVector<SourceName, 0> common;
     SmallVector<SourceName, 0> writes;
@@ -146,10 +150,14 @@ bool transfer(NameSummary &caller) {
       }
       auto &target = *call.callee;
       caller.complete &= target.complete;
+      (call.deferred ? caller.defersUnnamed : caller.writesUnnamed) |=
+          target.writesUnnamed;
+      caller.defersUnnamed |= target.defersUnnamed;
       for (size_t i = 0, end = target.names.size(); i != end; ++i) {
         SourceName name = target.names[i];
         if (call.method && !name.mayWrite())
           continue;
+        name.deferred |= call.deferred && name.mayWrite();
         auto emit = [&](SourceName item) {
           // An index can name a value formal even when the array is
           // external. Carry each original name and its current binding
@@ -227,8 +235,14 @@ bool transfer(NameSummary &caller) {
             name.path.getValue()
                 .drop_front(call.receiver.size())
                 .starts_with(".")) {
-          if (!call.interfaceHandle)
+          // The list has no variable of the interface that a handle selects,
+          // but the block can also read the same variable by its own name.
+          if (!call.interfaceHandle) {
+            if (name.mayWrite())
+              (name.deferred ? caller.defersUnnamed : caller.writesUnnamed) =
+                  true;
             continue;
+          }
           // The handle does not name a variable of an interface inside of the
           // selected one. The callee is that of one instance.
           auto isBody = [&](Operation *op) {
@@ -274,7 +288,7 @@ bool transfer(NameSummary &caller) {
         for (auto &binding : caller.copies)
           if (binding.formal == caller.names[i].symbol)
             caller.add(substitute(caller, binding, caller.names[i]));
-  return caller.names.size() != before || complete != caller.complete;
+  return caller.names.size() != before || oldFlags != flags();
 }
 
 struct Names : AnalysisState {

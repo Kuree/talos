@@ -128,6 +128,10 @@ struct WaitNames {
     if (!silent)
       plan->omissions.push_back(op);
   }
+  void writeUnnamed() {
+    (deferred ? plan->defersUnnamed : plan->writesUnnamed) = true;
+  }
+  void writeMember(Role role);
   LogicalResult solve(sim::SimDesignOp design);
   void visit(Operation *op, Role role = Role::Read);
   void call(SVCallExpressionOp op);
@@ -522,6 +526,13 @@ void WaitNames::record(SourceName value, Role role, bool fixed) {
   }
 }
 
+// The list has no member behind a virtual interface, but the block can also
+// read the same variable by its own name (9.2.2.2.1, 25.9).
+void WaitNames::writeMember(Role role) {
+  if (role == Role::Target || role == Role::Update)
+    writeUnnamed();
+}
+
 void WaitNames::select(Operation *op, Role role) {
   // The base is spelled before its subscripts, including on a receiver.
   SmallVector<Operation *, 2> bounds;
@@ -533,7 +544,7 @@ void WaitNames::select(Operation *op, Role role) {
   while (isSelect(base) &&
          !sim::has<sim::metadata::StaticClassProperty>(base)) {
     if (!procedural && sim::has<sim::metadata::VirtualInterfaceStorage>(base))
-      return omit(base);
+      return writeMember(role), omit(base);
     auto children = getChildren(base);
     if (children.empty())
       return;
@@ -555,6 +566,8 @@ void WaitNames::select(Operation *op, Role role) {
       }
       if (!namesOwnObject(children.front())) {
         bool read = role != Role::Target && role != Role::Address;
+        if (!object(children.front()))
+          writeMember(role);
         if (read)
           omit(base);
         visit(children.front(), !read ? Role::Address
@@ -576,7 +589,7 @@ void WaitNames::select(Operation *op, Role role) {
     base = children.front();
   }
   if (!procedural && sim::has<sim::metadata::VirtualInterfaceStorage>(base))
-    return omit(base);
+    return writeMember(role), omit(base);
   if (isa_and_nonnull<ChandleType>(typeOf(base)) && role != Role::Target &&
       role != Role::Address)
     omit(base);
@@ -885,6 +898,9 @@ void WaitNames::call(SVCallExpressionOp op) {
         role = Role::Address;
       else if (arg == getMutatedReceiver(op))
         role = Role::Update;
+      // The callee can write an actual that has no name here.
+      if (ref && !mapped)
+        writeUnnamed();
     }
     llvm::SaveAndRestore quiet(silent, silent || dir == Direction::Out);
     visit(arg, role);
@@ -896,6 +912,7 @@ void WaitNames::call(SVCallExpressionOp op) {
     auto &call = dispatch.emplace_back();
     call.callee = get(callee);
     call.method = instance && !procedural;
+    call.deferred = deferred;
     if (body)
       call.receiver = getHierarchyName(body);
     if (procedural && receiver && body) {
@@ -963,7 +980,7 @@ void WaitNames::visit(Operation *op, Role role) {
     return;
   // The selected instance is behind the handle that the source names.
   if (!procedural && sim::has<sim::metadata::VirtualInterfaceStorage>(op))
-    return omit(op);
+    return writeMember(role), omit(op);
   if (auto block = dyn_cast<SVBlockStatementOp>(op);
       block && block.getBlockKind() == SVStatementBlockKind::JoinNone) {
     // A process started by a function has its own inputs (4.9.2).
@@ -1651,8 +1668,9 @@ ArrayAttr WaitNames::finish(Plan &control, PreparedCaptures &captures) {
     return std::max(a + x.offset, z + y.offset) <
            std::min(end(a, x), end(z, y));
   };
-  if (!control.star && !procedural && control.owner) {
-    bool overlapsBlocking = false, overlapsDeferred = false;
+  if (!control.star && !procedural && control.owner && !result.empty()) {
+    bool overlapsBlocking = control.writesUnnamed,
+         overlapsDeferred = control.defersUnnamed;
     for (const SourceName &write : control.names) {
       if (write.use != NameUse::PossibleWrite ||
           control.locals.contains(write.symbol))
