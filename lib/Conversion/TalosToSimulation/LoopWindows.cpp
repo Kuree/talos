@@ -2,21 +2,17 @@
 
 #include "LoopWindows.h"
 
-#include "talos/Dialect/ForeachLoopMetadata.h"
-
-#include "llvm/ADT/DenseSet.h"
-#include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/CheckedArithmetic.h"
 #include "llvm/Support/MathExtras.h"
+
+#include <algorithm>
+#include <cstdlib>
 
 using namespace mlir;
 
 namespace talos::simlowering {
 
 static StringAttr getReferencedVariable(Operation *op) {
-  if (!isa_and_nonnull<semantic::SVNamedValueExpressionOp,
-                       semantic::SVVariableDeclStatementOp>(op))
-    return {};
   auto symbol = op->getAttrOfType<SymbolRefAttr>("referenced_symbol");
   return symbol ? symbol.getLeafReference() : StringAttr{};
 }
@@ -32,301 +28,217 @@ static bool fits(Operation *expression, int64_t value) {
   return value >= 0 && (*width >= 64 || llvm::isUIntN(*width, value));
 }
 
-/// The value of `expression`, or none if it is not known, or if an operator in
-/// it overflows its type.
-std::optional<int64_t> LoopWindows::evaluate(Operation *expression) {
-  if (getConstantSpelling(expression)) {
-    auto [entry, inserted] = constants.try_emplace(expression);
-    if (inserted)
-      if (std::optional<APInt> value = getConstantIndex(expression))
-        entry->second = value->trySExtValue();
-    return entry->second;
-  }
-  if (StringAttr variable = getReferencedVariable(expression)) {
-    auto value = values.find(variable);
-    return value == values.end() ? std::nullopt : std::optional(value->second);
-  }
-  if (isa<semantic::SVLValueReferenceExpressionOp>(expression))
-    return assigned;
-
-  SmallVector<Operation *> children = getChildren(expression);
-  SmallVector<int64_t, 2> operands;
-  for (Operation *child : children) {
-    std::optional<int64_t> operand = evaluate(child);
-    if (!operand)
-      return std::nullopt;
-    operands.push_back(*operand);
-  }
-  std::optional<int64_t> result;
-  if (isa<semantic::SVConversionExpressionOp>(expression)) {
-    if (operands.size() == 1)
-      result = operands[0];
-  } else if (auto unary = dyn_cast<semantic::SVUnaryExpressionOp>(expression)) {
-    if (operands.size() == 1 &&
-        unary.getOperatorKind() == semantic::SVUnaryOperator::Plus)
-      result = operands[0];
-    else if (operands.size() == 1 &&
-             unary.getOperatorKind() == semantic::SVUnaryOperator::Minus)
-      result = llvm::checkedSub<int64_t>(0, operands[0]);
-  } else if (auto binary = dyn_cast<semantic::SVBinaryExpressionOp>(expression);
-             binary && operands.size() == 2) {
-    int64_t left = operands[0], right = operands[1];
-    using Binary = semantic::SVBinaryOperator;
-    switch (binary.getOperatorKind()) {
-    case Binary::Add:
-      result = llvm::checkedAdd(left, right);
-      break;
-    case Binary::Subtract:
-      result = llvm::checkedSub(left, right);
-      break;
-    case Binary::Multiply:
-      result = llvm::checkedMul(left, right);
-      break;
-    case Binary::Equality:
-      result = left == right;
-      break;
-    case Binary::Inequality:
-      result = left != right;
-      break;
-    case Binary::GreaterThanEqual:
-      result = left >= right;
-      break;
-    case Binary::GreaterThan:
-      result = left > right;
-      break;
-    case Binary::LessThanEqual:
-      result = left <= right;
-      break;
-    case Binary::LessThan:
-      result = left < right;
-      break;
-    default:
-      break;
-    }
-  }
-  return result && fits(expression, *result) ? result : std::nullopt;
+static std::optional<int64_t> constant(Operation *op) {
+  auto value = getConstantIndex(op);
+  if (!value || op->walk([](semantic::SVCallExpressionOp) {
+                    return WalkResult::interrupt();
+                  }).wasInterrupted())
+    return std::nullopt;
+  return value->trySExtValue();
 }
 
-/// The statement that declares `variable` for `loop`, or null. Only other
-/// declarations may come between them.
-static Operation *getLoopDeclaration(Operation *loop, StringAttr variable) {
-  for (Operation *op = loop->getPrevNode(); op; op = op->getPrevNode()) {
-    if (getReferencedVariable(op) == variable)
-      return op;
-    if (!isa<semantic::SVVariableDeclStatementOp>(op))
-      break;
+/// Accept only uses that consume a value. In particular an actual argument
+/// can be an alias even in the absence of an assignment (13.5.2).
+static bool isPlainRead(Operation *use) {
+  if (!isa<semantic::SVNamedValueExpressionOp>(use))
+    return false;
+  Operation *parent = use->getParentOp();
+  if (isa<semantic::SVElementSelectExpressionOp,
+          semantic::SVRangeSelectExpressionOp>(parent))
+    return getChildren(parent).front() != use;
+  if (isa<semantic::SVAssignmentExpressionOp>(parent)) {
+    auto sides = getChildren(parent);
+    return sides.size() >= 2 && sides.back() == use;
   }
-  return nullptr;
+  return isa<semantic::SVBinaryExpressionOp, semantic::SVConversionExpressionOp,
+             semantic::SVVariableSymbolOp, semantic::SVReturnStatementOp>(
+      parent);
+}
+
+using Binary = semantic::SVBinaryOperator;
+
+/// A single increment or decrement, including i += k and i = i - k.
+static std::optional<int64_t> getStep(Operation *step, StringAttr variable) {
+  SmallVector<Operation *> operands = getChildren(step);
+  if (operands.empty() ||
+      !isa<semantic::SVNamedValueExpressionOp>(operands[0]) ||
+      getReferencedVariable(operands[0]) != variable)
+    return std::nullopt;
+  if (auto unary = dyn_cast<semantic::SVUnaryExpressionOp>(step)) {
+    using Unary = semantic::SVUnaryOperator;
+    auto kind = unary.getOperatorKind();
+    if (kind == Unary::Preincrement || kind == Unary::Postincrement)
+      return 1;
+    if (kind == Unary::Predecrement || kind == Unary::Postdecrement)
+      return -1;
+    return std::nullopt;
+  }
+  auto assignment = dyn_cast<semantic::SVAssignmentExpressionOp>(step);
+  if (!assignment || operands.size() != 2 || assignment.getHasTimingControl() ||
+      assignment.getAssignmentKind() != semantic::SVAssignmentKind::Blocking)
+    return std::nullopt;
+  auto rhs = dyn_cast<semantic::SVBinaryExpressionOp>(operands[1]);
+  if (!rhs ||
+      rhs->getAttr("semantic_type") != operands[0]->getAttr("semantic_type"))
+    return std::nullopt;
+  auto args = getChildren(rhs);
+  if (args.size() != 2 ||
+      !(isa<semantic::SVLValueReferenceExpressionOp>(args[0]) ||
+        getReferencedVariable(args[0]) == variable))
+    return std::nullopt;
+  auto amount = constant(args[1]);
+  if (amount && rhs.getOperatorKind() == Binary::Subtract)
+    return llvm::checkedSub<int64_t>(0, *amount);
+  return rhs.getOperatorKind() == Binary::Add ? amount : std::nullopt;
 }
 
 std::optional<LoopWindows::Loop>
 LoopWindows::analyze(semantic::SVForLoopStatementOp loop) {
-  SmallVector<Operation *> children = getChildren(loop);
-  size_t initializers = loop.getInitializerCount();
-  if (!loop.getHasCondition() || loop.getStepCount() != 1 || initializers > 1 ||
-      children.size() != initializers + 3)
+  // The implicit scope contains exactly the declarations of the header
+  // followed by the for statement (12.7.1).
+  Operation *decl = loop->getPrevNode();
+  Operation *scope = loop->getParentOp();
+  if (isa<semantic::SVStatementListOp>(scope))
+    scope = scope->getParentOp();
+  auto block = dyn_cast<semantic::SVBlockStatementOp>(scope);
+  if (!block || !block.getIsImplicitLoopScope() ||
+      !loop.getHasLocalVariables() ||
+      !isa_and_nonnull<semantic::SVVariableDeclStatementOp>(decl) ||
+      decl->getPrevNode() || loop.getInitializerCount() ||
+      !loop.getHasCondition() || loop.getStepCount() != 1)
     return std::nullopt;
-  Loop result;
-  result.condition = children[initializers];
-  result.step = children[initializers + 1];
-  auto getAssigned = [](Operation *op) -> StringAttr {
-    auto assignment = dyn_cast<semantic::SVAssignmentExpressionOp>(op);
-    if (!assignment || assignment.getHasTimingControl() ||
-        assignment.getAssignmentKind() != semantic::SVAssignmentKind::Blocking)
-      return {};
-    SmallVector<Operation *> sides = getChildren(assignment);
-    return sides.size() == 2 ? getReferencedVariable(sides[0]) : StringAttr{};
-  };
-  StringAttr variable = getAssigned(result.step);
-  if (auto unary = dyn_cast<semantic::SVUnaryExpressionOp>(result.step))
-    variable = getReferencedVariable(getChildren(unary).front());
-  if (!variable)
+  auto children = getChildren(loop);
+  StringAttr variable = getReferencedVariable(decl);
+  if (children.size() != 3 || !variable)
     return std::nullopt;
-  // Other code can name, change and force a static variable.
-  auto symbol =
-      dyn_cast_or_null<semantic::SVVariableSymbolOp>(getSymbol(variable));
-  if (!symbol ||
-      symbol.getLifetime() != semantic::SVVariableLifetime::Automatic)
+  auto comparison = dyn_cast<semantic::SVBinaryExpressionOp>(children[0]);
+  auto args = getChildren(children[0]);
+  if (!comparison || args.size() != 2 ||
+      !isa<semantic::SVNamedValueExpressionOp>(args[0]) ||
+      getReferencedVariable(args[0]) != variable ||
+      isSignedExpression(args[0]) != isSignedExpression(args[1]))
     return std::nullopt;
-  if (initializers) {
-    if (getAssigned(children[0]) != variable)
-      return std::nullopt;
-    result.initial = getChildren(children[0])[1];
-  } else {
-    Operation *declaration = getLoopDeclaration(loop, variable);
-    if (!declaration)
-      return std::nullopt;
-    SmallVector<Operation *> initial = getChildren(declaration);
-    if (initial.empty())
-      initial = getChildren(symbol);
-    if (initial.size() != 1)
-      return std::nullopt;
-    result.initial = initial[0];
-  }
-  bool changed = false;
-  children.back()->walk([&](Operation *op) {
-    changed |= getReferencedVariable(op) == variable && mayWrite(op);
-  });
-  if (changed)
-    return std::nullopt;
-  result.variables.push_back({variable, 0, 0});
-  return result;
-}
 
-std::optional<LoopWindows::Loop>
-LoopWindows::analyze(semantic::SVForeachLoopStatementOp loop) {
-  Loop result;
-  for (Attribute attribute : loop.getLoopDimensions()) {
-    auto dimension = cast<DictionaryAttr>(attribute);
-    if (!dimension.getAs<BoolAttr>(foreach_metadata::hasIterator).getValue())
-      continue;
-    auto left = dimension.getAs<IntegerAttr>(foreach_metadata::left);
-    auto right = dimension.getAs<IntegerAttr>(foreach_metadata::right);
-    auto symbol =
-        dimension.getAs<SymbolRefAttr>(foreach_metadata::iteratorSymbol);
-    if (!left || !right || !symbol)
-      return std::nullopt;
-    result.variables.push_back(
-        {symbol.getLeafReference(), left.getInt(), right.getInt()});
-  }
-  if (result.variables.empty())
-    return std::nullopt;
-  return result;
-}
-
-const LoopWindows::Loop *LoopWindows::getLoop(Operation *op) {
-  auto [entry, inserted] = loops.try_emplace(op);
-  if (inserted) {
-    std::optional<Loop> found;
-    if (auto loop = dyn_cast<semantic::SVForLoopStatementOp>(op))
-      found = analyze(loop);
-    else if (auto loop = dyn_cast<semantic::SVForeachLoopStatementOp>(op))
-      found = analyze(loop);
-    if (found)
-      entry->second = std::make_unique<Loop>(std::move(*found));
-  }
-  return entry->second.get();
-}
-
-Operation *LoopWindows::getSymbol(StringAttr name) {
-  if (symbols.empty())
-    function->walk([&](semantic::SVVariableSymbolOp symbol) {
-      symbols[symbol.getSymNameAttr()] = symbol;
+  // Initializers can be on symbols outside the statement tree. Check all
+  // uses in the function, including the actuals of calls in those symbols.
+  if (declarationsAndWrites.empty())
+    function->walk([&](Operation *op) {
+      if (auto symbol = dyn_cast<semantic::SVVariableSymbolOp>(op))
+        declarationsAndWrites[symbol.getSymNameAttr()].push_back(op);
+      else if (StringAttr name = getReferencedVariable(op);
+               name && !isPlainRead(op))
+        declarationsAndWrites[name].push_back(op);
     });
-  return symbols.lookup(name);
+  semantic::SVVariableSymbolOp counter;
+  for (Operation *op : declarationsAndWrites[variable]) {
+    if (op == decl || children[1]->isAncestor(op))
+      continue;
+    if (counter || !isa<semantic::SVVariableSymbolOp>(op))
+      return std::nullopt;
+    counter = cast<semantic::SVVariableSymbolOp>(op);
+  }
+  if (!counter ||
+      counter.getLifetime() != semantic::SVVariableLifetime::Automatic)
+    return std::nullopt;
+  auto init = getChildren(decl);
+  if (init.empty())
+    init = getChildren(counter);
+  if (init.size() != 1)
+    return std::nullopt;
+  auto start = constant(init.front());
+  auto bound = constant(args[1]);
+  auto step = getStep(children[1], variable);
+  if (!start || !bound || !step || !*step || !fits(args[0], *start))
+    return std::nullopt;
+
+  // Count the steps to the last value satisfying the comparison. The next
+  // value must also fit, or the counter could wrap and continue (12.7.1).
+  auto kind = comparison.getOperatorKind();
+  bool up = *step > 0;
+  if (kind != (up ? Binary::LessThanEqual : Binary::GreaterThanEqual) &&
+      kind != (up ? Binary::LessThan : Binary::GreaterThan))
+    return std::nullopt;
+  auto span =
+      up ? llvm::checkedSub(*bound, *start) : llvm::checkedSub(*start, *bound);
+  bool strict = kind == Binary::LessThan || kind == Binary::GreaterThan;
+  if (!span || *span < int64_t(strict) || *step == INT64_MIN)
+    return std::nullopt;
+  int64_t steps = (*span - strict) / std::abs(*step);
+  int64_t last = *start + steps * *step;
+  auto exit = llvm::checkedAdd(last, *step);
+  if (!exit || !fits(args[0], *exit))
+    return std::nullopt;
+  return Loop{variable, *start, last, uint64_t(steps)};
 }
 
-/// Runs `body` for each iteration of the loops, of which the last is the
-/// outermost. Fails if they are not known or are too many.
-bool LoopWindows::iterate(ArrayRef<const Loop *> nest,
-                          llvm::function_ref<bool()> body) {
-  if (nest.empty())
-    return body();
-  const Loop &loop = *nest.back();
-  nest = nest.drop_back();
-  if (!loop.condition) {
-    auto visit = [&](auto &self, ArrayRef<Iterator> iterators) -> bool {
-      if (iterators.empty())
-        return iterate(nest, body);
-      auto [variable, left, right] = iterators.front();
-      for (int64_t value = left;; value += left < right ? 1 : -1) {
-        if (!remaining || !remaining--)
-          return false;
-        values[variable] = value;
-        if (!self(self, iterators.drop_front()))
-          return false;
-        if (value == right)
-          return true;
-      }
-    };
-    return visit(visit, loop.variables);
+/// Evaluate an affine index at one endpoint. Every intermediate must fit at
+/// both ends, which also rules out overflow anywhere between them.
+static std::optional<int64_t> evaluate(Operation *op, StringAttr variable,
+                                       int64_t value) {
+  if (isa<semantic::SVNamedValueExpressionOp>(op) &&
+      getReferencedVariable(op) == variable)
+    return value;
+  if (getConstantSpelling(op))
+    return constant(op);
+  auto binary = dyn_cast<semantic::SVBinaryExpressionOp>(op);
+  if (!binary)
+    return std::nullopt;
+  auto args = getChildren(op);
+  if (args.size() != 2)
+    return std::nullopt;
+  auto left = evaluate(args[0], variable, value);
+  auto right = evaluate(args[1], variable, value);
+  if (!left || !right)
+    return std::nullopt;
+  std::optional<int64_t> result;
+  switch (binary.getOperatorKind()) {
+  case Binary::Add:
+    result = llvm::checkedAdd(*left, *right);
+    break;
+  case Binary::Subtract:
+    result = llvm::checkedSub(*left, *right);
+    break;
+  case Binary::Multiply:
+    if (getConstantSpelling(args[0]) || getConstantSpelling(args[1]))
+      result = llvm::checkedMul(*left, *right);
+    break;
+  default:
+    break;
   }
-  StringAttr variable = loop.variables.front().variable;
-  // The initial value may name an outer variable, but not this one.
-  values.erase(variable);
-  std::optional<int64_t> value = evaluate(loop.initial);
-  while (value && remaining && remaining--) {
-    if (!fits(getChildren(loop.step).front(), *value))
-      return false;
-    values[variable] = *value;
-    std::optional<int64_t> condition = evaluate(loop.condition);
-    if (!condition)
-      return false;
-    if (!*condition)
-      return true;
-    if (!iterate(nest, body))
-      return false;
-    if (auto unary = dyn_cast<semantic::SVUnaryExpressionOp>(loop.step)) {
-      using Unary = semantic::SVUnaryOperator;
-      Unary kind = unary.getOperatorKind();
-      if (kind == Unary::Preincrement || kind == Unary::Postincrement)
-        value = llvm::checkedAdd<int64_t>(*value, 1);
-      else if (kind == Unary::Predecrement || kind == Unary::Postdecrement)
-        value = llvm::checkedSub<int64_t>(*value, 1);
-      else
-        return false;
-    } else {
-      assigned = *value;
-      value = evaluate(getChildren(loop.step)[1]);
-      assigned.reset();
-    }
-  }
-  return false;
+  return result && fits(op, *result) ? result : std::nullopt;
 }
 
-std::optional<LoopWindows::Nest> LoopWindows::get(
-    ArrayRef<Operation *> selects,
+std::optional<LoopWindows::Coverage> LoopWindows::get(
+    Operation *select,
     llvm::function_ref<std::optional<BitWindow>(IndexEvaluator)> getWindow) {
-  // The variables that the selects, and then the bounds of the loops, name.
-  llvm::DenseSet<StringAttr> needed;
-  auto need = [&](Operation *expression) {
-    expression->walk([&](Operation *op) {
-      if (StringAttr variable = getReferencedVariable(op))
-        needed.insert(variable);
+  auto loop = select->getParentOfType<semantic::SVForLoopStatementOp>();
+  if (!loop)
+    return std::nullopt;
+  auto [entry, inserted] = loops.try_emplace(loop);
+  if (inserted)
+    entry->second = analyze(loop);
+  if (!entry->second)
+    return std::nullopt;
+  const Loop &bounds = *entry->second;
+  auto window = [&](int64_t counter) {
+    return getWindow([&](Operation *index) -> std::optional<APInt> {
+      auto value = evaluate(index, bounds.variable, counter);
+      if (!value)
+        return std::nullopt;
+      return APInt(66, *value, /*isSigned=*/true);
     });
   };
-  for (Operation *select : selects)
-    for (Operation *index : llvm::drop_begin(getChildren(select)))
-      need(index);
-  Nest result;
-  SmallVector<const Loop *> nest;
-  for (Operation *op = selects.back()->getParentOp();
-       op != function && !needed.empty(); op = op->getParentOp()) {
-    if (!isa<semantic::SVForLoopStatementOp,
-             semantic::SVForeachLoopStatementOp>(op))
-      continue;
-    // The analysis takes any other loop for one that may not run.
-    const Loop *loop = getLoop(op);
-    if (!loop)
-      continue;
-    if (loop->condition) {
-      need(loop->initial);
-      need(loop->condition);
-      need(getChildren(loop->step).back());
-    }
-    for (const Iterator &iterator : loop->variables)
-      needed.erase(iterator.variable);
-    nest.push_back(loop);
-    result.loops.push_back(op);
-  }
-  if (nest.empty() || !needed.empty())
+  auto first = window(bounds.first);
+  auto last = window(bounds.last);
+  if (!first || !last || first->second != last->second)
     return std::nullopt;
-
-  values.clear();
-  auto evaluateIndex = [&](Operation *index) -> std::optional<APInt> {
-    std::optional<int64_t> value = evaluate(index);
-    return value ? std::optional(APInt(66, *value, /*isSigned=*/true))
-                 : std::nullopt;
-  };
-  bool known = iterate(nest, [&] {
-    std::optional<BitWindow> window = getWindow(evaluateIndex);
-    if (window)
-      result.windows.push_back(*window);
-    return window.has_value();
-  });
-  if (!known || result.windows.empty())
+  // Fixed-width selects of affine indices advance by a fixed distance. They
+  // cover the entire interval exactly when there is no gap between neighbors.
+  auto [low, high] = std::minmax(first->first, last->first);
+  if (bounds.steps &&
+      llvm::divideCeil(high - low, bounds.steps) > first->second)
     return std::nullopt;
-  return result;
+  return Coverage{loop, first->first, last->first, first->second};
 }
 
 } // namespace talos::simlowering

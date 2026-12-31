@@ -377,9 +377,6 @@ bool UnitLowering::hasNoDriver(Operation *target) {
 
 FailureOr<UnitLowering::CapturedLValue>
 UnitLowering::captureLValue(Operation *destination, Location location) {
-  if (failed(runIndexCalls(destination)))
-    return failure();
-  llvm::SaveAndRestore selected(capturedSelect, destination);
   CapturedLValue captured;
   captured.semanticNode = destination;
   FailureOr<Type> destinationType = getNormalizedSemanticType(destination);
@@ -3011,7 +3008,7 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
   llvm::SaveAndRestore<bool> writing(writingCapturedLValue, true);
   llvm::SaveAndRestore<bool> recorded(
       writtenBitsRecorded,
-      writtenBitsRecorded || recordUnionPartWrite(destination, nonblocking));
+      writtenBitsRecorded || recordPartWrite(destination, nonblocking));
   if ((!nonblocking || observeNonblockingWrites) && !memberWriteRecorded)
     recordImplicitWrite(destination.reference, nonblocking);
   llvm::SaveAndRestore<bool> memberRecorded(memberWriteRecorded, false);

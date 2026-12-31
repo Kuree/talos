@@ -861,6 +861,65 @@ std::optional<unsigned> arrayOrdinal(Type type,
   return sim::getArrayElementOrdinal(type, index->getSExtValue());
 }
 
+/// Whether the two-state value of `expression` can differ from its
+/// elaboration-time value only through the user function calls it contains:
+/// no constant outside those calls has unknown bits, and operators on known
+/// values agree in both domains. A two-state compile flattens a literal or a
+/// constant symbol with unknown bits and keeps its source in
+/// `two_state_pattern`.
+bool differsOnlyThroughCalls(Operation *expression) {
+  auto call = dyn_cast<semantic::SVCallExpressionOp>(expression);
+  if (call && !call.getIsSystemCall())
+    return true;
+  if (expression->hasAttr("two_state_pattern"))
+    return false;
+  if (std::optional<StringRef> spelling =
+          getElaboratedConstantSpelling(expression);
+      spelling && spelling->find_first_of("xXzZ?") != StringRef::npos)
+    return false;
+  return llvm::all_of(getChildren(expression), differsOnlyThroughCalls);
+}
+
+static bool hasPrefixIndex(Operation *index) {
+  return index->hasAttr(elaboratedConstantAttrName) &&
+         !getConstantSpelling(index) && differsOnlyThroughCalls(index) &&
+         index
+             ->walk([](semantic::SVCallExpressionOp call) {
+               return call.getIsSystemCall() ? WalkResult::advance()
+                                             : WalkResult::interrupt();
+             })
+             .wasInterrupted();
+}
+
+bool hasRuntimePrefixIndex(Operation *select) {
+  while (isa<semantic::SVMemberAccessExpressionOp,
+             semantic::SVElementSelectExpressionOp,
+             semantic::SVRangeSelectExpressionOp>(select)) {
+    auto args = getChildren(select);
+    if (args.empty())
+      return false;
+    if (args.size() > 1 && hasPrefixIndex(args[1]))
+      return true;
+    select = args.front();
+  }
+  return false;
+}
+
+std::optional<std::pair<uint64_t, uint64_t>>
+getStaticPrefixWindow(Operation *select, bool *toBits) {
+  return getStaticSelectWindow(
+      select,
+      [](Operation *index) -> std::optional<APInt> {
+        if (!hasPrefixIndex(index))
+          return getConstantIndex(index);
+        auto spelling = getElaboratedConstantSpelling(index);
+        auto value =
+            parseConstantIndex(index, *spelling, getSemanticLocation(index));
+        return succeeded(value) ? *value : std::nullopt;
+      },
+      toBits);
+}
+
 std::optional<APInt> getConstantIndex(Operation *index) {
   auto spelling = getConstantSpelling(index);
   if (!spelling)
@@ -1085,7 +1144,7 @@ SmallVector<SelectedOperand> getSelectedOperands(Operation *select) {
       !isa<semantic::SVConcatenationExpressionOp,
            semantic::SVReplicationExpressionOp>(children.front()))
     return parts;
-  auto window = getStaticSelectWindow(select);
+  auto window = getStaticPrefixWindow(select);
   if (!window || window->second == 0)
     return parts;
   collectSelectedOperands(children.front(), window->first, window->second,

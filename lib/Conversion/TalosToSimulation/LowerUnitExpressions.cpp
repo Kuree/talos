@@ -4644,7 +4644,11 @@ UnitLowering::getStaticReadWindow(Operation *op, bool nets) {
   }
   // A dynamic suffix leaves its base as the longest static prefix. The
   // ordinary recursive lowering records that base and the index reads.
-  auto selected = getStaticSelectWindow(op, getConstantIndex, &base->toBits);
+  auto kind = function.getEntryKind();
+  auto selected =
+      kind == sim::EntryKind::AlwaysComb || kind == sim::EntryKind::AlwaysLatch
+          ? getStaticPrefixWindow(op, &base->toBits)
+          : getStaticSelectWindow(op, getConstantIndex, &base->toBits);
   if (!selected || selected->first > base->width ||
       selected->second > base->width - selected->first)
     return std::nullopt;
@@ -4656,7 +4660,9 @@ bool UnitLowering::recordStaticReadWindow(Operation *op) {
   if (selectionRecordsReadWindow || sensitivityExcluded ||
       sampleAssertionValues || sampleAssertionDefaults)
     return false;
-  auto window = getStaticReadWindow(op);
+  // A net selected by a run-time call needs a value load as well as its
+  // own sensitivity window. Constant net views record their own reads.
+  auto window = getStaticReadWindow(op, hasRuntimePrefixIndex(op));
   return window && recordReadWindow(*window);
 }
 
@@ -4773,10 +4779,6 @@ FailureOr<Value> UnitLowering::lowerStaticNetRead(Operation *op) {
   Value net = values.lookup(*path);
   if (!net || !isa<sim::NetType>(net.getType()))
     return Value{};
-  // The caller runs those of `op`.
-  for (Operation *select : ArrayRef(chain).drop_front())
-    if (failed(runIndexCalls(select)))
-      return failure();
   FailureOr<Value> view = lowerNetView(
       net, llvm::to_vector(llvm::reverse(chain)), getSemanticLocation(op));
   if (failed(view) || !*view)
@@ -6828,20 +6830,7 @@ FailureOr<Value> UnitLowering::lowerSequentialContainerIndex(
   return toContainerIndex(*lowered, isSignedNode(index), location);
 }
 
-LogicalResult UnitLowering::runIndexCalls(Operation *select) {
-  if (select == capturedSelect ||
-      !isa<semantic::SVElementSelectExpressionOp,
-           semantic::SVRangeSelectExpressionOp>(select))
-    return success();
-  Operation *index = getChildren(select)[1];
-  if (!index->hasAttr(runsCallsAttrName) || expressionCaptures.contains(index))
-    return success();
-  return lowerExpression(index);
-}
-
 FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
-  if (failed(runIndexCalls(op)))
-    return failure();
   bool recordsWindow = !lvalue && recordStaticReadWindow(op);
   SmallVector<Operation *> plannedOperands;
   if (!lvalue && !recordsWindow && !selectionRecordsReadWindow &&
@@ -6894,7 +6883,6 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
   bool watchesElement = false;
   if (element && !lvalue && observedWrites && !sensitivityExcluded &&
       infersProceduralSensitivity() && getConstantSpelling(children[1]) &&
-      !children[1]->hasAttr(runsCallsAttrName) &&
       isa<semantic::SVNamedValueExpressionOp,
           semantic::SVHierarchicalValueExpressionOp>(children.front())) {
     auto path = children.front()->getAttrOfType<StringAttr>("referenced_path");

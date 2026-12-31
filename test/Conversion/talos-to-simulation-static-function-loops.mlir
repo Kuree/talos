@@ -1,7 +1,8 @@
-// RUN: talos-opt %s --lower-talos-to-sim=opt-level=0 | FileCheck %s
+// RUN: talos-opt %s --lower-talos-to-sim=opt-level=1 | FileCheck %s
+// RUN: talos-opt %s --lower-talos-to-sim=opt-level=0 | FileCheck %s --check-prefix=O0
 
-//   function void each_bit(input bit s, output bit [7:0] y);
-//     for (int i = 0; i < 8; i++) y[i] = s;
+//   function void each_bit(input bit s, output bit [16383:0] y);
+//     for (int i = 0; i < 16384; i++) y[i] = s;
 //   endfunction
 //   function void rows(input bit s, output bit [3:0] y [2]);
 //     foreach (y[i]) for (int j = 3; j >= 0; j -= 1) if (s) y[i][j] = 1; else y[i][j] = 0;
@@ -18,14 +19,21 @@
 //   function void two_steps(input bit s, output bit [7:0] y);
 //     for (int i = 0; i < 8; i++) begin y[i] = s; i++; end
 //   endfunction
-// A loop with constant bounds that writes each element of an output leaves none
-// from the call before, so the output needs no variable of the design. The last
-// three keep some elements (IEEE 1800-2023 6.21, 12.7.1, 13.4.2).
+// Only each_bit and parts write a contiguous range covering the output
+// with a single counted for-loop (IEEE 1800-2023 12.7.1, 13.4.2).
+// At -O0 even these loops store directly through a reference.
+
+// O0-LABEL: simulation.func private @unit_0(
+// O0: simulation.context.storage
+// O0-LABEL: simulation.func private @unit_1(
+// O0-LABEL: simulation.func private @unit_2(
+// O0: simulation.context.storage
+// O0-LABEL: simulation.func private @unit_3(
 
 // CHECK-LABEL: simulation.func private @unit_0(
 // CHECK-NOT: simulation.context.storage
 // CHECK-LABEL: simulation.func private @unit_1(
-// CHECK-NOT: simulation.context.storage
+// CHECK: simulation.context.storage
 // CHECK-LABEL: simulation.func private @unit_2(
 // CHECK-NOT: simulation.context.storage
 // CHECK-LABEL: simulation.func private @unit_3(
@@ -43,14 +51,14 @@ module {
     talos.sv.symbol.compilation_unit @s2 <{hierarchical_name = "$unit", node_id = 2 : i64}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {}
     talos.sv.symbol.instance @s3.top <{hierarchical_name = "top", is_uninstantiated = false, name = "top", node_id = 3 : i64, referenced_path = "top", referenced_symbol = @s0.top}> {
       talos.sv.symbol.instance_body @s4.top <{hierarchical_name = "top", name = "top", node_id = 4 : i64}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64, vpi_scope_kind = 32 : i32} {
-        talos.sv.symbol.subroutine @s5.each_bit <{default_lifetime = 1 : i32, hierarchical_name = "top.each_bit", name = "each_bit", node_id = 5 : i64, semantic_type = !talos.subroutine<(!bit, !talos.ranged_packed_array<7 : 0 x !bit>) -> !talos.void, false>, subroutine_kind = 0 : i32}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
+        talos.sv.symbol.subroutine @s5.each_bit <{default_lifetime = 1 : i32, hierarchical_name = "top.each_bit", name = "each_bit", node_id = 5 : i64, semantic_type = !talos.subroutine<(!bit, !talos.ranged_packed_array<16383 : 0 x !bit>) -> !talos.void, false>, subroutine_kind = 0 : i32}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
           talos.sv.statement.block <{block_symbol = @s1.$root::@s3.top::@s4.top::@s5.each_bit::@s8, is_implicit_loop_scope, node_id = 6 : i64}> {
             talos.sv.statement.list <{node_id = 7 : i64}> {
               talos.sv.statement.variable_declaration <{node_id = 8 : i64, referenced_path = "top.each_bit.i", referenced_symbol = @s1.$root::@s3.top::@s4.top::@s5.each_bit::@s8::@s9.i}> {}
               talos.sv.statement.for_loop <{has_condition = true, has_local_variables = true, initializer_count = 0 : i64, node_id = 9 : i64, step_count = 1 : i64}> {
                 talos.sv.expression.binary_op <{node_id = 10 : i64, operator_kind = 16 : i32, semantic_type = !bit}> attributes {is_signed = false} {
                   talos.sv.expression.named_value <{node_id = 11 : i64, referenced_path = "top.each_bit.i", referenced_symbol = @s1.$root::@s3.top::@s4.top::@s5.each_bit::@s8::@s9.i, semantic_type = !int}> attributes {is_signed = true} {}
-                  talos.sv.expression.integer_literal <{constant_value = "8", is_declared_unsized = true, node_id = 12 : i64, semantic_type = !int}> attributes {is_signed = true} {}
+                  talos.sv.expression.integer_literal <{constant_value = "16384", is_declared_unsized = true, node_id = 12 : i64, semantic_type = !int}> attributes {is_signed = true} {}
                 }
                 talos.sv.expression.unary_op <{node_id = 13 : i64, operator_kind = 12 : i32, semantic_type = !int}> attributes {is_signed = true} {
                   talos.sv.expression.named_value <{node_id = 14 : i64, referenced_path = "top.each_bit.i", referenced_symbol = @s1.$root::@s3.top::@s4.top::@s5.each_bit::@s8::@s9.i, semantic_type = !int}> attributes {is_signed = true} {}
@@ -58,7 +66,7 @@ module {
                 talos.sv.statement.expression_statement <{node_id = 15 : i64}> {
                   talos.sv.expression.assignment <{assignment_kind = 0 : i32, node_id = 16 : i64, semantic_type = !bit}> attributes {is_signed = false} {
                     talos.sv.expression.element_select <{node_id = 17 : i64, semantic_type = !bit}> attributes {is_signed = false} {
-                      talos.sv.expression.named_value <{node_id = 18 : i64, referenced_path = "top.each_bit.y", referenced_symbol = @s1.$root::@s3.top::@s4.top::@s5.each_bit::@s7.y, semantic_type = !talos.ranged_packed_array<7 : 0 x !bit>}> attributes {is_signed = false} {}
+                      talos.sv.expression.named_value <{node_id = 18 : i64, referenced_path = "top.each_bit.y", referenced_symbol = @s1.$root::@s3.top::@s4.top::@s5.each_bit::@s7.y, semantic_type = !talos.ranged_packed_array<16383 : 0 x !bit>}> attributes {is_signed = false} {}
                       talos.sv.expression.named_value <{node_id = 19 : i64, referenced_path = "top.each_bit.i", referenced_symbol = @s1.$root::@s3.top::@s4.top::@s5.each_bit::@s8::@s9.i, semantic_type = !int}> attributes {is_signed = true} {}
                     }
                     talos.sv.expression.named_value <{node_id = 20 : i64, referenced_path = "top.each_bit.s", referenced_symbol = @s1.$root::@s3.top::@s4.top::@s5.each_bit::@s6.s, semantic_type = !bit}> attributes {is_signed = false} {}
@@ -68,7 +76,7 @@ module {
             }
           }
           talos.sv.symbol.formal_argument @s6.s <{direction = 0 : i32, hierarchical_name = "top.each_bit.s", lifetime = 1 : i32, name = "s", node_id = 21 : i64, semantic_type = !bit}> {}
-          talos.sv.symbol.formal_argument @s7.y <{direction = 1 : i32, hierarchical_name = "top.each_bit.y", lifetime = 1 : i32, name = "y", node_id = 22 : i64, semantic_type = !talos.ranged_packed_array<7 : 0 x !bit>}> {}
+          talos.sv.symbol.formal_argument @s7.y <{direction = 1 : i32, hierarchical_name = "top.each_bit.y", lifetime = 1 : i32, name = "y", node_id = 22 : i64, semantic_type = !talos.ranged_packed_array<16383 : 0 x !bit>}> {}
           talos.sv.symbol.statement_block @s8 <{block_kind = 0 : i32, hierarchical_name = "top.each_bit", node_id = 23 : i64}> {
             talos.sv.symbol.variable @s9.i <{hierarchical_name = "top.each_bit.i", name = "i", node_id = 24 : i64, semantic_type = !int}> {
               talos.sv.expression.integer_literal <{constant_value = "0", is_declared_unsized = true, node_id = 25 : i64, semantic_type = !int}> attributes {is_signed = true} {}
@@ -289,6 +297,7 @@ module {
             }
           }
         }
+        talos.sv.symbol.variable @wide <{hierarchical_name = "top.wide", lifetime = 1 : i32, name = "wide", node_id = 220 : i64, semantic_type = !talos.ranged_packed_array<16383 : 0 x !bit>}> {}
         talos.sv.symbol.variable @s37.a <{hierarchical_name = "top.a", lifetime = 1 : i32, name = "a", node_id = 165 : i64, semantic_type = !talos.ranged_packed_array<7 : 0 x !bit>}> {}
         talos.sv.symbol.variable @s38.b <{hierarchical_name = "top.b", lifetime = 1 : i32, name = "b", node_id = 166 : i64, semantic_type = !talos.ranged_unpacked_array<0 : 1 x !talos.ranged_packed_array<3 : 0 x !bit>>}> {}
         talos.sv.symbol.procedural_block @s39 <{hierarchical_name = "top", node_id = 167 : i64, procedure_kind = 0 : i32}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
@@ -299,9 +308,9 @@ module {
                   talos.sv.expression.conversion <{node_id = 172 : i64, semantic_type = !bit}> attributes {folded_constant = "1'b1", is_implicit = true, is_signed = false} {
                     talos.sv.expression.integer_literal <{constant_value = "1", is_declared_unsized = true, node_id = 173 : i64, semantic_type = !int}> attributes {is_signed = true} {}
                   }
-                  talos.sv.expression.assignment <{assignment_kind = 0 : i32, node_id = 174 : i64, semantic_type = !talos.ranged_packed_array<7 : 0 x !bit>}> attributes {is_signed = false} {
-                    talos.sv.expression.named_value <{node_id = 175 : i64, referenced_path = "top.a", referenced_symbol = @s1.$root::@s3.top::@s4.top::@s37.a, semantic_type = !talos.ranged_packed_array<7 : 0 x !bit>}> attributes {is_signed = false} {}
-                    talos.sv.expression.empty_argument <{node_id = 176 : i64, semantic_type = !talos.ranged_packed_array<7 : 0 x !bit>}> attributes {is_signed = false} {}
+                  talos.sv.expression.assignment <{assignment_kind = 0 : i32, node_id = 174 : i64, semantic_type = !talos.ranged_packed_array<16383 : 0 x !bit>}> attributes {is_signed = false} {
+                    talos.sv.expression.named_value <{node_id = 175 : i64, referenced_path = "top.wide", referenced_symbol = @s1.$root::@s3.top::@s4.top::@wide, semantic_type = !talos.ranged_packed_array<16383 : 0 x !bit>}> attributes {is_signed = false} {}
+                    talos.sv.expression.empty_argument <{node_id = 176 : i64, semantic_type = !talos.ranged_packed_array<16383 : 0 x !bit>}> attributes {is_signed = false} {}
                   }
                 }
               }

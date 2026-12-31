@@ -50,6 +50,8 @@ def TalosSimPrepareDesignPass
     captures.
   }];
   let options = [
+    Option<"optimizePartialOutputs", "optimize-partial-outputs", "bool", "true",
+           "Use local copies for outputs written in loops or across padding">,
     Option<"optimizeInputNets", "optimize-input-nets", "bool", "false",
            "Use value storage for private single-driver input wires">,
     Option<"preserveVPIMethodBindings", "preserve-vpi-method-bindings", "bool", "true",

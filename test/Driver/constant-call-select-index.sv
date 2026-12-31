@@ -41,7 +41,7 @@ module top;
     a[f(2, "update")] ^= 1; $display("%h", a);
     // CHECK-NEXT: step 02
     a[f(1, "step")]++; $display("%h", a);
-    // CHECK-NEXT: bit row 9
+    // CHECK-NEXT: row bit 9
     m[f(0, "row")][f(1, "bit")] = 0; m[0]++; $display("%0d", m[0]);
     // CHECK-NEXT: member 3
     s[f(1, "member")].v = 3; $display("%0d", s[1].v);

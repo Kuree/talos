@@ -2,11 +2,10 @@
 
 #include "RepeatedValue.h"
 
+#include "talos/Analysis/SourceAssignmentAnalysis.h"
 #include "talos/Dialect/ForeachLoopMetadata.h"
 
-#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
-#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/StringSwitch.h"
 
 using namespace mlir;
@@ -216,101 +215,77 @@ bool RepeatedValue::allowsCall(semantic::SVCallExpressionOp call) {
       (callee->getParentOfType<semantic::SVClassTypeOp>() &&
        !callee.getIsStatic().value_or(false)))
     return false;
+  // A hierarchical reference can observe even the copy into a static input
+  // (13.4.2, 13.5.1). Find these functions once, before following calls.
+  if (callees.empty()) {
+    auto module = callee->getParentOfType<ModuleOp>();
+    if (!module)
+      return false;
+    module.walk([&](semantic::SVHierarchicalValueExpressionOp use) {
+      Operation *target = getDeclaration(use);
+      if (!isa_and_nonnull<semantic::SVFormalArgumentSymbolOp,
+                           semantic::SVVariableSymbolOp>(target))
+        return;
+      if (auto owner =
+              target->getParentOfType<semantic::SVSubroutineSymbolOp>())
+        callees.try_emplace(owner, false);
+    });
+  }
   auto [entry, inserted] = callees.try_emplace(callee, true);
   if (!inserted)
     return entry->second;
   visited.push_back(callee);
-  if (!keepsState(callee) && visit(callee, callee))
+  if (visit(callee, callee) && !keepsState(callee))
     return true;
   callees[callee] = false;
   return false;
 }
 
 bool RepeatedValue::keepsState(semantic::SVSubroutineSymbolOp function) const {
-  llvm::SmallMapVector<Operation *, Operation *, 4> firstUses;
+  using Analysis = analysis::SourceAssignmentAnalysis;
+  SmallVector<Analysis::Variable> variables;
+  llvm::DenseMap<Operation *, unsigned> numbers;
   Operation *result = nullptr;
-  if (SymbolRefAttr variable = function.getReturnVariableSymbolAttr())
-    result = symbols.lookup(variable.getLeafReference().getValue());
-  function.walk<WalkOrder::PreOrder>([&](Operation *op) {
-    if (getReferencedVariable(op) && isLocal(op, function))
-      firstUses.insert({getDeclaration(op), op});
+  if (auto symbol = function.getReturnVariableSymbolAttr())
+    result = symbols.lookup(symbol.getLeafReference().getValue());
+  function.walk([&](semantic::SVVariableSymbolOp variable) {
+    if (variable.getLifetime() != semantic::SVVariableLifetime::Static)
+      return;
+    numbers.try_emplace(variable, variables.size());
+    variables.emplace_back().neededAtReturn = variable == result;
   });
-  auto isStatic = [](Operation *declaration) {
-    auto variable = dyn_cast_or_null<semantic::SVVariableSymbolOp>(declaration);
-    return variable &&
-           variable.getLifetime() == semantic::SVVariableLifetime::Static;
-  };
-  // The value of the function is that of its implicit variable, unless each
-  // call ends in a return with a value.
-  if (isStatic(result) && !firstUses.count(result) && !endsInReturn(function))
-    return true;
-  return llvm::any_of(firstUses, [&](auto &use) {
-    return isStatic(use.first) &&
-           !isAlwaysAssigned(use.second, use.first, function);
+  if (variables.empty())
+    return false;
+
+  SmallVector<Analysis::Access> accesses;
+  function.walk([&](Operation *op) {
+    // A return with a value supplies the result on this path, after reading
+    // the expression. Falling off the end takes the implicit variable (13.4).
+    if (isa<semantic::SVReturnStatementOp>(op)) {
+      auto found = numbers.find(result);
+      auto children = getChildren(op);
+      if (found != numbers.end() && !children.empty())
+        accesses.push_back({children.front(), found->second, true});
+      return;
+    }
+    if (!getReferencedVariable(op))
+      return;
+    auto found = numbers.find(getDeclaration(op));
+    if (found == numbers.end())
+      return;
+    auto assignment =
+        dyn_cast<semantic::SVAssignmentExpressionOp>(op->getParentOp());
+    if (assignment && !assignment.getOperatorKind() &&
+        getChildren(assignment).front() == op)
+      accesses.push_back({assignment, found->second, true});
+    else
+      accesses.push_back({op, found->second});
   });
-}
-
-bool RepeatedValue::readsEarlierState(semantic::SVCallExpressionOp call) const {
-  llvm::SetVector<Operation *> functions;
-  auto addCallee = [&](semantic::SVCallExpressionOp nested) {
-    SymbolRefAttr reference = nested.getReferencedSymbolAttr();
-    if (!nested.getIsSystemCall() && reference)
-      if (Operation *callee =
-              symbols.lookup(reference.getLeafReference().getValue()))
-        functions.insert(callee);
-  };
-  addCallee(call);
-  for (size_t i = 0; i != functions.size(); ++i) {
-    auto function = dyn_cast<semantic::SVSubroutineSymbolOp>(functions[i]);
-    if (!function || keepsState(function))
-      return true;
-    function.walk(addCallee);
-  }
-  return false;
-}
-
-bool RepeatedValue::endsInReturn(semantic::SVSubroutineSymbolOp function) {
-  SmallVector<Operation *> statements = getChildren(function);
-  Operation *last = statements.empty() ? nullptr : statements.front();
-  while (isa_and_nonnull<semantic::SVStatementListOp,
-                         semantic::SVBlockStatementOp>(last)) {
-    statements = getChildren(last);
-    last = statements.empty() ? nullptr : statements.back();
-  }
-  return isa_and_nonnull<semantic::SVReturnStatementOp>(last);
-}
-
-bool RepeatedValue::isAlwaysAssigned(
-    Operation *use, Operation *variable,
-    semantic::SVSubroutineSymbolOp function) const {
-  auto assignment =
-      dyn_cast<semantic::SVAssignmentExpressionOp>(use->getParentOp());
-  if (!assignment || assignment.getOperatorKind() ||
-      getChildren(assignment).front() != use)
-    return false;
-  // The initial assignment of a loop executes even if its body does not.
-  if (auto loop =
-          dyn_cast<semantic::SVForLoopStatementOp>(assignment->getParentOp())) {
-    if (!llvm::is_contained(
-            ArrayRef(getChildren(loop)).take_front(loop.getInitializerCount()),
-            assignment.getOperation()))
-      return false;
-  } else if (!isa<semantic::SVExpressionStatementOp>(
-                 assignment->getParentOp())) {
-    return false;
-  }
-  WalkResult read = assignment.walk([&](Operation *op) {
-    return op != use && getReferencedVariable(op) &&
-                   getDeclaration(op) == variable
-               ? WalkResult::interrupt()
-               : WalkResult::advance();
-  });
-  if (read.wasInterrupted())
-    return false;
-  Operation *parent = assignment->getParentOp()->getParentOp();
-  while (isa<semantic::SVStatementListOp, semantic::SVBlockStatementOp>(parent))
-    parent = parent->getParentOp();
-  return parent == function;
+  Analysis assigned(
+      function, variables, accesses, {}, {},
+      [](Operation *) -> std::optional<bool> { return std::nullopt; });
+  return llvm::any_of(llvm::seq<unsigned>(0, variables.size()),
+                      [&](unsigned i) { return assigned.usesEarlierValue(i); });
 }
 
 } // namespace talos::simlowering

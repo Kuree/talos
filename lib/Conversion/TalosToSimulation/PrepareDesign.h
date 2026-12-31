@@ -379,6 +379,7 @@ private:
                           mlir::Value bindingContext);
 
   mlir::ModuleOp module;
+  const bool optimizePartialOutputs;
   const bool optimizeInputNets;
   const bool preserveVPIMethodBindings;
   const bool preserveVPIBoxBindings;

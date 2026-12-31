@@ -419,7 +419,9 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
       return false;
 
     SmallVector<Operation *> children = getChildren(expression);
-    if (children.size() < 2)
+    // Collapsing a port connection would skip evaluation of its index
+    // on every change of the source (4.9.1, 23.3.3).
+    if (children.size() < 2 || hasRuntimePrefixIndex(expression))
       return false;
     SmallVector<NetRun> base;
     if (!flattenNetExpr(children.front(), base) ||

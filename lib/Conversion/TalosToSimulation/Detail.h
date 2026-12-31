@@ -64,14 +64,11 @@ inline constexpr ::mlir::StringLiteral readMemEnumElementValuesAttrName =
 /// Written by the Slang importer, so the spelling is fixed there as well.
 inline constexpr ::mlir::StringLiteral foldedConstantAttrName =
     "folded_constant";
-/// Elaboration value of an expression that the language requires to be
-/// constant, kept for that use even where executable folds were withdrawn.
+/// Elaboration value for constant operands and static prefixes. It can
+/// differ from the value computed when the expression executes.
 /// The two-state importer writes it, so the spelling is fixed there as well.
 inline constexpr ::mlir::StringLiteral elaboratedConstantAttrName =
     "elaborated_constant";
-/// Mark of a constant index of a select whose functions do more than return the
-/// value, so that each evaluation of the select calls them.
-inline constexpr ::mlir::StringLiteral runsCallsAttrName = "runs_calls";
 /// Mark of a conversion of a signed operand to the unsigned type of the
 /// expression around it, which extends the operand with zeros (IEEE 1800-2023
 /// 11.8.2). Written by the Slang importer, so the spelling is fixed there as
@@ -876,6 +873,15 @@ std::optional<std::pair<uint64_t, uint64_t>>
 getStaticSelectWindow(::mlir::Operation *op,
                       IndexEvaluator evaluate = getConstantIndex,
                       bool *toBits = nullptr);
+/// Whether all operands outside user function calls agree in two states.
+bool differsOnlyThroughCalls(::mlir::Operation *expression);
+/// Whether a select has an index evaluated at run time with an elaboration
+/// value for its static prefix, including a select within its base.
+bool hasRuntimePrefixIndex(::mlir::Operation *select);
+/// The window for implicit sensitivity (11.5.3), including a select whose
+/// index has an elaboration value but must be evaluated at run time.
+std::optional<std::pair<uint64_t, uint64_t>>
+getStaticPrefixWindow(::mlir::Operation *select, bool *toBits = nullptr);
 /// For a caller that asks more than once and has looked up the types of `op`.
 std::optional<std::pair<uint64_t, uint64_t>>
 getStaticSelectWindow(::mlir::Operation *op, const SelectTypes &types,

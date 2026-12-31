@@ -704,7 +704,7 @@ getPadding(Type type, uint64_t width) {
 static void
 collectRetainedFormals(Operation *subroutine, bool recursive,
                        llvm::function_ref<bool(Operation *)> isWriteOnly,
-                       llvm::function_ref<bool(Operation *)> mayWrite,
+                       bool optimizePartialOutputs,
                        llvm::DenseSet<Operation *> &retained) {
   using Analysis = analysis::SourceAssignmentAnalysis;
   SmallVector<Operation *> formals;
@@ -726,37 +726,33 @@ collectRetainedFormals(Operation *subroutine, bool recursive,
     if (std::optional<Type> type = queryNormalizedSemanticType(formal))
       if (auto width = sim::getElementStorageSpan(*type); width && *width) {
         variable.width = *width;
-        variable.padding = getPadding(*type, *width);
+        if (optimizePartialOutputs)
+          variable.padding = getPadding(*type, *width);
       }
   }
   if (!hasOutput && (!recursive || formals.empty()))
     return;
 
   SmallVector<Analysis::Access> accesses;
-  LoopWindows loopWindows(subroutine, mayWrite);
+  LoopWindows loopWindows(subroutine);
   SmallVector<Analysis::LoopWrite> loopWrites;
-  SmallVector<SmallVector<LoopWindows::BitWindow>> iterationBits;
+  SmallVector<LoopWindows::Coverage> windows;
   auto addLoopWrite = [&](unsigned variable, Operation *assignment,
-                          LoopWindows::Nest nest) {
-    // The branches of an `if` can assign the same elements.
-    for (auto [write, bits] : llvm::zip_equal(loopWrites, iterationBits))
-      if (write.variable == variable && write.loops == nest.loops &&
-          bits == nest.windows) {
+                          LoopWindows::Coverage coverage) {
+    auto [loop, first, last, width] = coverage;
+    // Two branches may assign the same interval in opposite orders. Only
+    // assignments with the same first element and width agree on each visit.
+    auto [low, high] = std::minmax(first, last);
+    Analysis::Range range{low, high + width};
+    for (auto [write, window] : llvm::zip_equal(loopWrites, windows))
+      if (write.variable == variable && window.loop == loop &&
+          window.first == first && window.last == last &&
+          window.width == width) {
         write.ops.push_back(assignment);
         return;
       }
-    SmallVector<LoopWindows::BitWindow> sorted = nest.windows;
-    llvm::sort(sorted);
-    Analysis::LoopWrite write{variable, {assignment}, nest.loops, {}};
-    for (auto [low, width] : sorted) {
-      uint64_t end = low + width;
-      if (!write.ranges.empty() && low <= write.ranges.back().second)
-        write.ranges.back().second = std::max(write.ranges.back().second, end);
-      else
-        write.ranges.push_back({low, end});
-    }
-    loopWrites.push_back(std::move(write));
-    iterationBits.push_back(std::move(nest.windows));
+    windows.push_back(coverage);
+    loopWrites.push_back({variable, {assignment}, {loop}, {range}});
   };
   llvm::DenseSet<Operation *> reentries;
   subroutine->walk<WalkOrder::PreOrder>([&](Operation *op) {
@@ -831,8 +827,10 @@ collectRetainedFormals(Operation *subroutine, bool recursive,
         assignment.getAssignmentKind() != semantic::SVAssignmentKind::Blocking)
       return WalkResult::advance();
     if (!exact) {
-      auto nest =
-          loopWindows.get(selects,
+      if (!optimizePartialOutputs)
+        return WalkResult::advance();
+      auto coverage =
+          loopWindows.get(selects.back(),
                           [&](IndexEvaluator evaluate)
                               -> std::optional<LoopWindows::BitWindow> {
                             LoopWindows::BitWindow bits(0, variableWidth);
@@ -841,8 +839,8 @@ collectRetainedFormals(Operation *subroutine, bool recursive,
                                 return std::nullopt;
                             return bits;
                           });
-      if (nest)
-        addLoopWrite(access.variable, assignment, std::move(*nest));
+      if (coverage)
+        addLoopWrite(access.variable, assignment, *coverage);
       return WalkResult::advance();
     }
     access.op = assignment;
@@ -936,7 +934,8 @@ FailureOr<PreparedCaptures>
 analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
                         const llvm::StringMap<DescriptorInfo> &descriptors,
                         const llvm::StringMap<Operation *> &semanticSymbols,
-                        ArrayRef<semantic::SVClassTypeOp> classSources) {
+                        ArrayRef<semantic::SVClassTypeOp> classSources,
+                        bool optimizePartialOutputs) {
   bool invalid = false;
   PreparedCaptures result;
   PreparedUnits analysisUnits = units;
@@ -1424,8 +1423,7 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
             break;
           }
         }
-        auto selected =
-            getStaticSelectWindow(select, getConstantIndex, &window.toBits);
+        auto selected = getStaticPrefixWindow(select, &window.toBits);
         if (!selected)
           break;
         window.offset += selected->first;
@@ -3084,16 +3082,10 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
     llvm::DenseSet<Operation *> recursive =
         findRecursiveUnits(staticFunctions, callEdges, virtualOverrideEdges,
                            result.mayRunForeignCode, analysisUnits.units);
-    auto mayWrite = [&](Operation *reference) {
-      return isWrittenReferenceUse(reference) ||
-             mayWriteProperty(
-                 reference, [&](semantic::SVCallExpressionOp call) {
-                   return call.getIsSystemCall() || writesActual(call);
-                 });
-    };
     for (Operation *function : staticFunctions)
       collectRetainedFormals(function, recursive.contains(function),
-                             isWriteOnly, mayWrite, result.retainedFormals);
+                             isWriteOnly, optimizePartialOutputs,
+                             result.retainedFormals);
   }
   // A call writes the arguments that others can use. A task has their storage
   // already if its body names them. It copies an output or inout from its

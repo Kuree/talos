@@ -162,7 +162,8 @@ mlir::FailureOr<PreparedCaptures> analyzeCodeUnitCaptures(
     sim::SimDesignOp design, const PreparedUnits &units,
     const llvm::StringMap<DescriptorInfo> &descriptors,
     const llvm::StringMap<mlir::Operation *> &semanticSymbols,
-    mlir::ArrayRef<ir::SVClassTypeOp> classSources);
+    mlir::ArrayRef<ir::SVClassTypeOp> classSources,
+    bool optimizePartialOutputs);
 
 } // namespace talos::simlowering
 

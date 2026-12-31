@@ -3,70 +3,41 @@
 #define TALOS_CONVERSION_TALOSTOSIMULATION_LOOPWINDOWS_H
 
 #include "Detail.h"
-
 #include "llvm/ADT/DenseMap.h"
-
-#include <memory>
 
 namespace talos::simlowering {
 
-/// Finds the bits that a select names in each iteration of the loops around it,
-/// for `for` and `foreach` loops whose iterations follow from constants alone,
-/// as in `for (int i = 0; i < 8; i++) b[i] = a[i];`.
+/// Finds a contiguous range covered by a select in a counted for-loop.
 class LoopWindows {
 public:
-  /// The offset and width of a part of the variable.
   using BitWindow = std::pair<uint64_t, uint64_t>;
-  struct Nest {
-    /// The loops that count, the innermost first.
-    llvm::SmallVector<::mlir::Operation *, 2> loops;
-    /// The bits of each iteration, in the order they run.
-    llvm::SmallVector<BitWindow> windows;
+  struct Coverage {
+    ::mlir::Operation *loop;
+    // Offsets in execution order. Branches can count as the same write only
+    // if they select the same bits on each iteration.
+    uint64_t first, last, width;
   };
 
-  /// `mayWrite` tells whether a use of a variable in `function` may change it.
-  LoopWindows(::mlir::Operation *function,
-              llvm::function_ref<bool(::mlir::Operation *)> mayWrite)
-      : function(function), mayWrite(mayWrite) {}
+  explicit LoopWindows(::mlir::Operation *function) : function(function) {}
 
-  /// `selects` are nested, the innermost first. `getWindow` finds the offset
-  /// and width of what they name with the indices that it gets.
-  std::optional<Nest>
-  get(llvm::ArrayRef<::mlir::Operation *> selects,
+  /// `getWindow` finds the offset and width selected at a given counter value.
+  std::optional<Coverage>
+  get(::mlir::Operation *select,
       llvm::function_ref<std::optional<BitWindow>(IndexEvaluator)> getWindow);
 
 private:
-  struct Iterator {
-    ::mlir::StringAttr variable;
-    /// The bounds of a dimension of a `foreach`.
-    int64_t left, right;
-  };
   struct Loop {
-    llvm::SmallVector<Iterator, 1> variables;
-    /// Those of a `for`, and null for a `foreach`.
-    ::mlir::Operation *initial = nullptr;
-    ::mlir::Operation *condition = nullptr;
-    ::mlir::Operation *step = nullptr;
+    ::mlir::StringAttr variable;
+    int64_t first, last;
+    uint64_t steps;
   };
 
-  std::optional<int64_t> evaluate(::mlir::Operation *expression);
   std::optional<Loop> analyze(ir::SVForLoopStatementOp loop);
-  std::optional<Loop> analyze(ir::SVForeachLoopStatementOp loop);
-  const Loop *getLoop(::mlir::Operation *op);
-  ::mlir::Operation *getSymbol(::mlir::StringAttr name);
-  bool iterate(llvm::ArrayRef<const Loop *> nest,
-               llvm::function_ref<bool()> body);
 
   ::mlir::Operation *function;
-  llvm::function_ref<bool(::mlir::Operation *)> mayWrite;
-  llvm::DenseMap<::mlir::Operation *, std::unique_ptr<Loop>> loops;
-  llvm::DenseMap<::mlir::StringAttr, ::mlir::Operation *> symbols;
-  llvm::DenseMap<::mlir::StringAttr, int64_t> values;
-  llvm::DenseMap<::mlir::Operation *, std::optional<int64_t>> constants;
-  /// The value that `x += 1` assigns to, while its right side is evaluated.
-  std::optional<int64_t> assigned;
-  /// The iterations that are left, which limits the time for one function.
-  unsigned remaining = 8192;
+  llvm::DenseMap<::mlir::StringAttr, llvm::SmallVector<::mlir::Operation *, 4>>
+      declarationsAndWrites;
+  llvm::DenseMap<::mlir::Operation *, std::optional<Loop>> loops;
 };
 
 } // namespace talos::simlowering

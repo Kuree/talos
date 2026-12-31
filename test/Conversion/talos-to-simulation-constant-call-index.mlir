@@ -1,7 +1,7 @@
 // RUN: talos-opt %s --lower-talos-to-sim=opt-level=0 | FileCheck %s
 
 //   function automatic int shown(int n); $display; return n; endfunction
-//   function automatic int value(int n); return n; endfunction
+//   function int value(int n); if (n) value = n; else value = 0; endfunction
 //   bit [7:0] a, b;
 //   bit x;
 //   always_comb b[shown(3)] = b[shown(0)];
@@ -17,19 +17,23 @@
 // CHECK-LABEL: simulation.func private @unit_0(
 // CHECK: simulation.display
 // CHECK-LABEL: simulation.func private @unit_2(
-// CHECK: simulation.call @unit_0(
-// CHECK: simulation.ref.subelement %arg1{{\[\[7\]\]}}
-// CHECK: simulation.call @unit_0(
-// CHECK: %[[TARGET:.+]] = simulation.ref.subelement %arg1{{\[\[4\]\]}}
-// CHECK: simulation.ref.store %{{.+}} to %[[TARGET]]
+// CHECK: %[[R:.+]] = simulation.call @unit_0(
+// CHECK: %[[RI:.+]] = arith.extsi %[[R]] :
+// CHECK: %[[VALUE:.+]] = simulation.array.extract_dynamic %{{.*}}[%[[RI]]]
+// CHECK: %[[W:.+]] = simulation.call @unit_0(
+// CHECK: %[[WI:.+]] = arith.extsi %[[W]] :
+// CHECK: %[[TARGET:.+]] = simulation.ref.array_element %arg1[%[[WI]]]
+// CHECK: simulation.ref.store %[[VALUE]] to %[[TARGET]]
 // CHECK-NOT: simulation.call
 // CHECK: %[[READ:.+]] = simulation.ref.extract %arg1 from 0
 // CHECK-NEXT: simulation.suspend.change %[[READ]]
 // CHECK-LABEL: simulation.func private @unit_3(
 // CHECK-NOT: simulation.call
+// CHECK: simulation.ref.subelement %arg1{{\[\[6\]\]}}
 // CHECK: simulation.ref.store
-// CHECK: simulation.call @unit_0(
-// CHECK: simulation.ref.subelement %arg1{{\[\[5\]\]}}
+// CHECK: %[[I:.+]] = simulation.call @unit_0(
+// CHECK: %[[EXT:.+]] = arith.extsi %[[I]] :
+// CHECK: simulation.ref.array_element %arg1[%[[EXT]]]
 // CHECK-NOT: simulation.call
 
 !int = !talos.integral<32, true, false, 31 : 0, int>
@@ -52,12 +56,24 @@ module {
           talos.sv.symbol.formal_argument @s6.n <{direction = 0 : i32, hierarchical_name = "top.shown.n", name = "n", node_id = 11 : i64, semantic_type = !int}> {}
           talos.sv.symbol.variable @s7.shown <{hierarchical_name = "top.shown.shown", is_compiler_generated, name = "shown", node_id = 12 : i64, semantic_type = !int}> {}
         }
-        talos.sv.symbol.subroutine @s8.value <{hierarchical_name = "top.value", name = "value", node_id = 13 : i64, return_variable_path = "top.value.value", return_variable_symbol = @s1.$root::@s3.top::@s4.top::@s8.value::@s10.value, semantic_type = !talos.subroutine<(!int) -> !int, false>, subroutine_kind = 0 : i32}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
-          talos.sv.statement.return <{node_id = 14 : i64}> {
+        talos.sv.symbol.subroutine @s8.value <{default_lifetime = 1 : i32, hierarchical_name = "top.value", name = "value", node_id = 13 : i64, return_variable_path = "top.value.value", return_variable_symbol = @s1.$root::@s3.top::@s4.top::@s8.value::@s10.value, semantic_type = !talos.subroutine<(!int) -> !int, false>, subroutine_kind = 0 : i32}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
+          talos.sv.statement.conditional <{check_kind = 0 : i32, condition_count = 1 : i64, condition_pattern_flags = array<i64: 0>, has_else = true, node_id = 14 : i64}> {
             talos.sv.expression.named_value <{node_id = 15 : i64, referenced_path = "top.value.n", referenced_symbol = @s1.$root::@s3.top::@s4.top::@s8.value::@s9.n, semantic_type = !int}> attributes {is_signed = true} {}
+            talos.sv.statement.expression_statement <{node_id = 100 : i64}> {
+              talos.sv.expression.assignment <{assignment_kind = 0 : i32, node_id = 101 : i64, semantic_type = !int}> {
+                talos.sv.expression.named_value <{node_id = 102 : i64, referenced_path = "top.value.value", referenced_symbol = @s1.$root::@s3.top::@s4.top::@s8.value::@s10.value, semantic_type = !int}> {}
+                talos.sv.expression.named_value <{node_id = 103 : i64, referenced_path = "top.value.n", referenced_symbol = @s1.$root::@s3.top::@s4.top::@s8.value::@s9.n, semantic_type = !int}> {}
+              }
+            }
+            talos.sv.statement.expression_statement <{node_id = 104 : i64}> {
+              talos.sv.expression.assignment <{assignment_kind = 0 : i32, node_id = 105 : i64, semantic_type = !int}> {
+                talos.sv.expression.named_value <{node_id = 106 : i64, referenced_path = "top.value.value", referenced_symbol = @s1.$root::@s3.top::@s4.top::@s8.value::@s10.value, semantic_type = !int}> {}
+                talos.sv.expression.integer_literal <{constant_value = "0", node_id = 107 : i64, semantic_type = !int}> {}
+              }
+            }
           }
-          talos.sv.symbol.formal_argument @s9.n <{direction = 0 : i32, hierarchical_name = "top.value.n", name = "n", node_id = 16 : i64, semantic_type = !int}> {}
-          talos.sv.symbol.variable @s10.value <{hierarchical_name = "top.value.value", is_compiler_generated, name = "value", node_id = 17 : i64, semantic_type = !int}> {}
+          talos.sv.symbol.formal_argument @s9.n <{direction = 0 : i32, hierarchical_name = "top.value.n", lifetime = 1 : i32, name = "n", node_id = 16 : i64, semantic_type = !int}> {}
+          talos.sv.symbol.variable @s10.value <{hierarchical_name = "top.value.value", is_compiler_generated, lifetime = 1 : i32, name = "value", node_id = 17 : i64, semantic_type = !int}> {}
         }
         talos.sv.symbol.variable @s11.a <{hierarchical_name = "top.a", lifetime = 1 : i32, name = "a", node_id = 18 : i64, semantic_type = !talos.ranged_packed_array<7 : 0 x !bit>}> {}
         talos.sv.symbol.variable @s12.b <{hierarchical_name = "top.b", lifetime = 1 : i32, name = "b", node_id = 19 : i64, semantic_type = !talos.ranged_packed_array<7 : 0 x !bit>}> {}

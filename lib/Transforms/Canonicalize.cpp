@@ -1,8 +1,11 @@
 //===- Canonicalize.cpp - Canonicalize reachable operations ---------------===//
 
 #include "mlir/Rewrite/PatternApplicator.h"
+#include "talos/Dialect/Simulation/SimulationContextCache.h"
 #include "talos/Transforms/GreedyRewrite.h"
 #include "talos/Transforms/Passes.h"
+
+#include <mutex>
 
 using namespace mlir;
 
@@ -11,6 +14,17 @@ namespace talos {
 #include "talos/Transforms/Passes.h.inc"
 
 namespace {
+/// The cleanups before and after promoting local copies use the same rules.
+/// A context can load more dialects between pipelines. Rebuild the immutable
+/// pattern set if either source of patterns has grown. Each worker still has
+/// its own matcher.
+struct CanonicalPatterns {
+  std::mutex mutex;
+  size_t dialects = 0;
+  size_t operations = 0;
+  std::shared_ptr<const FrozenRewritePatternSet> patterns;
+};
+
 struct TalosCanonicalizePass final
     : impl::TalosCanonicalizePassBase<TalosCanonicalizePass> {
   using TalosCanonicalizePassBase::TalosCanonicalizePassBase;
@@ -20,12 +34,23 @@ struct TalosCanonicalizePass final
 
   LogicalResult initialize(MLIRContext *context) override {
     matcher.reset();
-    RewritePatternSet owning(context);
-    for (Dialect *dialect : context->getLoadedDialects())
-      dialect->getCanonicalizationPatterns(owning);
-    for (RegisteredOperationName operation : context->getRegisteredOperations())
-      operation.getCanonicalizationPatterns(owning, context);
-    patterns = std::make_shared<FrozenRewritePatternSet>(std::move(owning));
+    auto cache = sim::getContextCache<CanonicalPatterns>(context);
+    auto dialects = context->getLoadedDialects();
+    auto operations = context->getRegisteredOperations();
+    std::lock_guard lock(cache->mutex);
+    if (!cache->patterns || cache->dialects != dialects.size() ||
+        cache->operations != operations.size()) {
+      RewritePatternSet owning(context);
+      for (Dialect *dialect : dialects)
+        dialect->getCanonicalizationPatterns(owning);
+      for (RegisteredOperationName operation : operations)
+        operation.getCanonicalizationPatterns(owning, context);
+      cache->patterns =
+          std::make_shared<FrozenRewritePatternSet>(std::move(owning));
+      cache->dialects = dialects.size();
+      cache->operations = operations.size();
+    }
+    patterns = cache->patterns;
     return success();
   }
 

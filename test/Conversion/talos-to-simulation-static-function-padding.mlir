@@ -1,4 +1,11 @@
-// RUN: talos-opt %s --lower-talos-to-sim=opt-level=0 | FileCheck %s
+// RUN: talos-opt %s --lower-talos-to-sim=opt-level=1 | FileCheck %s
+// RUN: talos-opt %s --lower-talos-to-sim=opt-level=0 | FileCheck %s --check-prefix=O0
+
+// O0-LABEL: simulation.func private @unit_0(
+// O0: simulation.context.storage
+// O0-LABEL: simulation.func private @unit_1(
+// O0: simulation.context.storage
+// O0-LABEL: simulation.func private @unit_2(
 
 //   typedef struct { bit [7:0] a; real r; } pair_t;
 //   function void members(input bit s, output pair_t y);

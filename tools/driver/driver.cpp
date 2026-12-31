@@ -1760,7 +1760,8 @@ static int executeCompilation(const InputArgList &args,
           /*closedModel=*/native && targetName == "native" && !emitObject &&
               !emitLLVM && optLevel > 0,
           /*observedKernels=*/observedKernels == "on",
-          /*evalHandoffs=*/activeHandoffs == "eval");
+          /*evalHandoffs=*/activeHandoffs == "eval",
+          /*bytecode=*/executionTier == "bytecode");
     if (failed(passManager.run(*module)) || failed(verify(*module))) {
       reportSilentFailure();
       return 1;

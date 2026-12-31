@@ -100,19 +100,20 @@ static bool isSelectIndexOperand(Operation *operand) {
 /// it do shows. Elaboration evaluates an index that has to be constant, in the
 /// target of a continuous assignment or force (IEEE 1800-2023 10.2, 10.6.2).
 /// Functions in assertions, constraints and covergroups have no other effects
-/// (16.6, 18.5.11, 19.5). An index in a port connection or an event control
-/// also keeps its elaboration value, without the calls.
+/// (16.6, 18.5.11, 19.5). A net initializer and a port connection are
+/// continuous assignments (10.3.1, 23.3.3).
 static bool isEvaluatedAtRunTime(Operation *expression) {
   bool isTarget = false;
   for (Operation *op = expression, *parent = op->getParentOp(); parent;
        op = parent, parent = parent->getParentOp()) {
-    if (isa<semantic::SVContinuousAssignSymbolOp,
+    if (isa<semantic::SVContinuousAssignSymbolOp, semantic::SVPortConnectionOp,
             semantic::SVProceduralAssignStatementOp>(parent))
       return !isTarget;
     if (isa<semantic::SVProceduralDeassignStatementOp>(parent))
       return false;
     if (isa<semantic::SVVariableSymbolOp, semantic::SVClassPropertySymbolOp,
-            semantic::SVFormalArgumentSymbolOp>(parent))
+            semantic::SVFormalArgumentSymbolOp, semantic::SVNetSymbolOp,
+            semantic::SVSignalEventControlOp>(parent))
       return true;
     if (auto assignment = dyn_cast<semantic::SVAssignmentExpressionOp>(parent))
       isTarget |=
@@ -126,25 +127,6 @@ static bool isEvaluatedAtRunTime(Operation *expression) {
       return false;
   }
   return false;
-}
-
-/// Whether the two-state value of `expression` can differ from its
-/// elaboration-time value only through the user function calls it contains:
-/// no constant outside those calls has unknown bits, and operators on known
-/// values agree in both domains. A two-state compile flattens a literal or a
-/// constant symbol with unknown bits and keeps its source in
-/// `two_state_pattern`.
-static bool differsOnlyThroughCalls(Operation *expression) {
-  auto call = dyn_cast<semantic::SVCallExpressionOp>(expression);
-  if (call && !call.getIsSystemCall())
-    return true;
-  if (expression->hasAttr("two_state_pattern"))
-    return false;
-  if (std::optional<StringRef> spelling =
-          getElaboratedConstantSpelling(expression);
-      spelling && spelling->find_first_of("xXzZ?") != StringRef::npos)
-    return false;
-  return llvm::all_of(getChildren(expression), differsOnlyThroughCalls);
 }
 
 // IEEE 1800-2023 8.19: an instance constant may be assigned only once, in its
@@ -826,29 +808,6 @@ void SemanticInventory::run() {
   const llvm::StringMap<DescriptorInfo> noDescriptors;
   RepeatedValue repeated(validated.symbols, noDescriptors,
                          /*waitsForCallees=*/false);
-  auto isUserCall = [](Operation *operation) {
-    auto call = dyn_cast<semantic::SVCallExpressionOp>(operation);
-    return call && !call.getIsSystemCall();
-  };
-  // Whether a user function that `expression` calls satisfies `test`.
-  auto anyUserCall =
-      [&](Operation *expression,
-          llvm::function_ref<bool(semantic::SVCallExpressionOp)> test) {
-        return expression
-            ->walk([&](semantic::SVCallExpressionOp call) {
-              return !call.getIsSystemCall() && test(call)
-                         ? WalkResult::interrupt()
-                         : WalkResult::advance();
-            })
-            .wasInterrupted();
-      };
-  auto readsEarlierState = [&](semantic::SVCallExpressionOp call) {
-    return repeated.readsEarlierState(call);
-  };
-  auto hasOtherEffect = [&](semantic::SVCallExpressionOp call) {
-    return !repeated.holdsForArguments(call);
-  };
-
   // Freeze call-specific frontend facts while the whole elaborated inventory
   // is still available. This walk already visits every operation for
   // `$dumpports`, so repairing an affected expression chain below adds no
@@ -910,35 +869,25 @@ void SemanticInventory::run() {
     if (call && call->hasAttr(arrayQueryDimensionsAttrName))
       staleFold = true;
 
-    // IEEE 1800-2023 13.4.3: a constant function call is evaluated at
-    // elaboration time. An index that elaboration folded through one is a
-    // constant expression (11.2.1), which makes its select a static prefix
-    // (11.5.3), so it keeps the elaboration value. A two-state compile keeps
-    // it as it keeps a parameter's, when only the calls made the frontend
-    // withhold the fold. A function that prints, for example, still runs
-    // whenever the simulation evaluates the select, and one that counts its
-    // calls returns another value then.
-    if (!staleFold && isSemanticExpression(operation) &&
+    // A constant index determines the static prefix (11.5.3). Only a call
+    // with no effects or retained state also has its elaboration value at
+    // every execution (13.4.2, 13.4.3). Otherwise keep the value solely for
+    // the prefix and let ordinary dynamic selection evaluate the expression.
+    if (!staleFold && (callFold || (call && !call.getIsSystemCall())) &&
         isSelectIndexOperand(operation)) {
-      bool runsCalls = (callFold || isUserCall(operation)) &&
-                       isEvaluatedAtRunTime(operation) &&
-                       anyUserCall(operation, hasOtherEffect);
-      if (runsCalls && anyUserCall(operation, readsEarlierState))
-        callFold = true;
-      else if (callFold && operation->hasAttr(foldedConstantAttrName))
-        callFold = false;
-      else if (auto elaborated = operation->getAttrOfType<StringAttr>(
-                   elaboratedConstantAttrName);
-               elaborated && !operation->hasAttr(foldedConstantAttrName) &&
-               differsOnlyThroughCalls(operation)) {
-        operation->setAttr(foldedConstantAttrName, elaborated);
-        callFold = false;
-      }
-      if (runsCalls && operation->hasAttr(foldedConstantAttrName) &&
-          !callFold) {
-        operation->setAttr(runsCallsAttrName, UnitAttr::get(context));
-        // A select of a parameter is not a constant then.
-        callFoldExpressions.insert(operation->getParentOp());
+      auto folded =
+          operation->getAttrOfType<StringAttr>(foldedConstantAttrName);
+      if (!folded)
+        if (auto value = operation->getAttrOfType<StringAttr>(
+                elaboratedConstantAttrName);
+            value && differsOnlyThroughCalls(operation))
+          folded = value;
+      if (folded) {
+        callFold =
+            isEvaluatedAtRunTime(operation) && !repeated.holds(operation);
+        operation->setAttr(callFold ? elaboratedConstantAttrName
+                                    : foldedConstantAttrName,
+                           folded);
       }
     }
     if ((staleFold || callFold) && isSemanticExpression(operation)) {

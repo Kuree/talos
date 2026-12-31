@@ -33,10 +33,6 @@ public:
     return finish(allowsCall(call));
   }
 
-  /// Whether the value of the call can depend on what an earlier call has left
-  /// in a static variable of a function (13.4.2).
-  bool readsEarlierState(ir::SVCallExpressionOp call) const;
-
 private:
   bool finish(bool result);
   bool visit(::mlir::Operation *root, ir::SVSubroutineSymbolOp function);
@@ -49,15 +45,8 @@ private:
   bool allowsReference(::mlir::Operation *reference,
                        ir::SVSubroutineSymbolOp function) const;
   bool allowsCall(ir::SVCallExpressionOp call);
-  /// Whether a call of `function` may read what an earlier call has left in a
-  /// static variable (13.4.2). It does not if the first use of each such
-  /// variable is an assignment that every call executes.
+  /// Whether any path uses a static local or result before assigning it.
   bool keepsState(ir::SVSubroutineSymbolOp function) const;
-  static bool endsInReturn(ir::SVSubroutineSymbolOp function);
-  /// Whether `use` is the target of a plain assignment to the whole variable
-  /// that each call of the function executes.
-  bool isAlwaysAssigned(::mlir::Operation *use, ::mlir::Operation *variable,
-                        ir::SVSubroutineSymbolOp function) const;
 
   const llvm::StringMap<::mlir::Operation *> &symbols;
   const llvm::StringMap<DescriptorInfo> &descriptors;

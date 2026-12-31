@@ -82,6 +82,11 @@ public:
 /// The options of the talos-sim-prepare pipeline: those of its two passes.
 struct TalosSimPreparePipelineOptions
     : PassPipelineOptions<TalosSimPreparePipelineOptions> {
+  Option<bool> optimizePartialOutputs{
+      *this, "optimize-partial-outputs",
+      llvm::cl::desc(
+          "Use local copies for outputs written in loops or across padding"),
+      llvm::cl::init(true)};
   Option<bool> optimizeInputNets{
       *this, "optimize-input-nets",
       llvm::cl::desc("Use value storage for private single-driver input wires"),
@@ -118,7 +123,8 @@ namespace simlowering {
 
 DesignPreparation::DesignPreparation(
     ModuleOp module, const TalosSimPrepareDesignPassOptions &options)
-    : module(module), optimizeInputNets(options.optimizeInputNets),
+    : module(module), optimizePartialOutputs(options.optimizePartialOutputs),
+      optimizeInputNets(options.optimizeInputNets),
       preserveVPIMethodBindings(options.preserveVPIMethodBindings),
       preserveVPIBoxBindings(options.preserveVPIBoxBindings),
       enableVPITimingWrites(options.enableVPITimingWrites),
@@ -236,6 +242,7 @@ void DesignPreparation::run() {
 
 void TalosSimPrepareDesignPass::runOnOperation() {
   TalosSimPrepareDesignPassOptions options;
+  options.optimizePartialOutputs = optimizePartialOutputs;
   options.optimizeInputNets = optimizeInputNets;
   options.preserveVPIMethodBindings = preserveVPIMethodBindings;
   options.preserveVPIBoxBindings = preserveVPIBoxBindings;
@@ -257,6 +264,7 @@ void registerTalosSimPreparePipeline() {
         TalosSimPrepareInventoryPassOptions inventory;
         inventory.pruneUnusedCoverage = options.pruneUnusedCoverage;
         TalosSimPrepareDesignPassOptions design;
+        design.optimizePartialOutputs = options.optimizePartialOutputs;
         design.optimizeInputNets = options.optimizeInputNets;
         design.preserveVPIMethodBindings = options.preserveVPIMethodBindings;
         design.preserveVPIBoxBindings = options.preserveVPIBoxBindings;
