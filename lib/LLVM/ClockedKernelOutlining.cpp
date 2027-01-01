@@ -20,17 +20,19 @@ using namespace llvm;
 
 namespace talos {
 namespace {
-
 struct UpdateGroup {
   SmallVector<BasicBlock *> blocks;
   SmallVector<Instruction *> addresses;
   unsigned size = 0;
 };
+} // namespace
 
 // CodeExtractor preserves instruction metadata, but an assumption in the
 // caller does not describe the helper's arguments. Carry over only assumptions
 // whose two original operands are passed directly to the helper.
 static void preserveStorageAssumptions(Function &helper) {
+  if (!helper.hasOneUse())
+    return;
   auto *call = dyn_cast<CallBase>(*helper.user_begin());
   if (!call)
     return;
@@ -235,8 +237,6 @@ static bool outlineUpdates(Function &function, unsigned targetSize,
   // Address rematerialization itself changes IR even if extraction declines.
   return true;
 }
-
-} // namespace
 
 PreservedAnalyses ClockedKernelOutliningPass::run(Module &module,
                                                   ModuleAnalysisManager &) {
