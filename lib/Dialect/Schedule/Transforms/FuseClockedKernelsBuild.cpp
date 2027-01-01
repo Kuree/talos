@@ -917,8 +917,7 @@ void ClockedKernelFusion::buildKernel(Plan &plan) {
                                           type.getElementType(), base);
     // The copy is never stored to, so a whole read of it is `old` of the same
     // activation. Only reads through views need the copy: a bytecode
-    // activation allocates an automatic cell for it each time it runs
-    // (two-tier B2 Q5).
+    // activation allocates an automatic cell for it each time it runs.
     Value copy;
     for (auto &[read, chain] : snapshot.reads) {
       if (auto load = dyn_cast<sim::SimRefLoadOp>(read);

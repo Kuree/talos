@@ -40,21 +40,20 @@ inline bool isProceduralHDLDeclaration(mlir::Operation *declaration) {
 inline bool isHDLSupplyObject(mlir::ModuleOp module, mlir::Operation *op,
                               slangir::TypeAliasTypeOp supplyType,
                               mlir::SymbolTableCollection &symbols) {
-  using namespace mlir;
-  auto layers = op->getAttrOfType<ArrayAttr>("vpi_typedef_layers");
+  auto layers = op->getAttrOfType<mlir::ArrayAttr>("vpi_typedef_layers");
   if (!layers || !supplyType)
     return false;
   // IEEE 1801-2018 4.5.3.1 and 6.24.4
   // identify the UPF package typedef by declaration. A structurally
   // identical variable can hold a query result or use another typedef.
-  for (auto layer : layers.getAsRange<DictionaryAttr>()) {
-    auto path = layer.getAs<DenseI64ArrayAttr>("path");
+  for (auto layer : layers.getAsRange<mlir::DictionaryAttr>()) {
+    auto path = layer.getAs<mlir::DenseI64ArrayAttr>("path");
     if (!path || !path.empty())
       continue;
-    auto aliases = layer.getAs<ArrayAttr>("aliases");
+    auto aliases = layer.getAs<mlir::ArrayAttr>("aliases");
     if (!aliases)
       continue;
-    for (auto entry : aliases.getAsRange<SymbolRefAttr>())
+    for (auto entry : aliases.getAsRange<mlir::SymbolRefAttr>())
       if (symbols.lookupSymbolIn(module, entry) == supplyType.getOperation())
         return true;
   }

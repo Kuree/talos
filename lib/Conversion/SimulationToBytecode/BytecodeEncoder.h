@@ -68,7 +68,7 @@ private:
   uint64_t addZeroConstant(const Layout &layout);
   uint64_t addRawConstant(llvm::ArrayRef<uint8_t> bytes);
   uint64_t addBytesConstant(llvm::ArrayRef<uint8_t> bytes);
-  // Content interning (two-tier B4): the constants, operand runs and sites
+  // Content interning: the constants, operand runs and sites
   // that instances of one definition use are equal, so interning them makes
   // equal instances encode byte-identical bodies the image shares. Each takes
   // the start of the run just appended and returns the canonical start,

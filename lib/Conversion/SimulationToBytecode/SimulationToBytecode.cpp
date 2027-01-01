@@ -970,7 +970,7 @@ LogicalResult Encoder::encodeFunctions() {
 // Instructions name a continuation by its ordinal among the function's
 // continuation records, not by its id: ids are the cross-tier ABI and differ
 // between instances of one definition, ordinals do not, so equal instances
-// encode equal bodies that the image can share (two-tier B4).
+// encode equal bodies that the image can share.
 LogicalResult Encoder::encodeContinuationOrdinals(FunctionPlan &plan) {
   llvm::DenseMap<uint64_t, uint32_t> ordinals;
   for (auto [ordinal, continuation] : llvm::enumerate(plan.continuations))

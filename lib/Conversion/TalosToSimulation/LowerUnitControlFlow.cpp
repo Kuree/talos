@@ -1,9 +1,9 @@
-#include "talos/Dialect/Schedule/ScheduleFields.h"
 //===- LowerUnitControlFlow.cpp - Lower loops, blocks, and forks -------===//
 
 #include "LowerUnit.h"
 #include "talos/Analysis/NativeStorageLayout.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
+#include "talos/Dialect/Schedule/ScheduleFields.h"
 
 #include "talos/Dialect/ForeachLoopMetadata.h"
 

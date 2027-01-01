@@ -1,4 +1,3 @@
-#include "talos/Dialect/Schedule/ScheduleFields.h"
 //===- SimulationProcessOps.cpp - Process, call, and reference op verifiers
 //===//
 //
@@ -7,6 +6,8 @@
 // destructuring interfaces for reference allocations.
 //
 //===----------------------------------------------------------------------===//
+
+#include "talos/Dialect/Schedule/ScheduleFields.h"
 
 #include "SimulationVerifiers.h"
 #include "talos/Analysis/SimulationAnalysis.h"

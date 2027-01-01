@@ -9,19 +9,24 @@
 namespace talos::upf_detail {
 
 struct PowerStateGroupLowering {
-  OpBuilder &builder;
+  mlir::OpBuilder &builder;
   const llvm::StringMap<Descriptor> &descriptors;
   const PowerStateControls &stateControls;
-  llvm::function_ref<Value(Location, Value, FlatSymbolRefAttr)> readSupply;
-  llvm::function_ref<SmallVector<Descriptor>(FlatSymbolRefAttr)>
+  llvm::function_ref<mlir::Value(mlir::Location, mlir::Value,
+                                 mlir::FlatSymbolRefAttr)>
+      readSupply;
+  llvm::function_ref<llvm::SmallVector<Descriptor>(mlir::FlatSymbolRefAttr)>
       supplyDependencies;
-  llvm::function_ref<sim::SimFuncOp(Location, StringRef)> createMonitor;
-  llvm::function_ref<Descriptor(Location, StringRef, Type)> storage;
+  llvm::function_ref<sim::SimFuncOp(mlir::Location, llvm::StringRef)>
+      createMonitor;
+  llvm::function_ref<Descriptor(mlir::Location, llvm::StringRef, mlir::Type)>
+      storage;
 };
 
-LogicalResult lowerPowerStateGroups(ArrayRef<upf::UPFStateGroupOp> groups,
-                                    const PowerStateGroupLowering &lowering,
-                                    ArrayRef<upf::UPFStateTransitionsOp> catalogs);
+mlir::LogicalResult
+lowerPowerStateGroups(llvm::ArrayRef<upf::UPFStateGroupOp> groups,
+                      const PowerStateGroupLowering &lowering,
+                      llvm::ArrayRef<upf::UPFStateTransitionsOp> catalogs);
 
 } // namespace talos::upf_detail
 #endif

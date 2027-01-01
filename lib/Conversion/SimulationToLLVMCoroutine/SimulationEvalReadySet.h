@@ -181,21 +181,20 @@ inline void materializeEvalReadyIndexes(mlir::OpBuilder &builder,
                                         schedule::ReadySet set,
                                         const EvalReadySetLayout &layout,
                                         unsigned word, mlir::Value added) {
-  using namespace mlir;
   if (!added || !layout.hasSummaries())
     return;
   auto i64 = builder.getI64Type();
-  Value nonzero = evalReadyAddNonzero(builder, loc, added);
-  if (matchPattern(nonzero, m_Zero()))
+  mlir::Value nonzero = evalReadyAddNonzero(builder, loc, added);
+  if (mlir::matchPattern(nonzero, mlir::m_Zero()))
     return;
   unsigned child = word;
   for (unsigned level = 1; level != layout.levels; ++level) {
     unsigned parent = layout.offsets[level] + child / 64;
-    Value childBit =
+    mlir::Value childBit =
         llvmConstant(builder, loc, i64, uint64_t{1} << (child % 64));
-    Value bit = builder.createOrFold<arith::SelectOp>(
+    mlir::Value bit = builder.createOrFold<mlir::arith::SelectOp>(
         loc, nonzero, childBit, llvmConstant(builder, loc, i64, 0));
-    Value next = builder.createOrFold<arith::OrIOp>(
+    mlir::Value next = builder.createOrFold<mlir::arith::OrIOp>(
         loc, loadReadyWord(builder, loc, set, parent), bit);
     storeReadyWord(builder, loc, next, set, parent);
     child /= 64;
@@ -225,46 +224,47 @@ materializeEvalReadyWords(mlir::OpBuilder &builder, mlir::Location loc,
                           schedule::ReadySet set,
                           const EvalReadySetLayout &layout,
                           llvm::ArrayRef<EvalReadyWordChange> changes) {
-  using namespace mlir;
   auto i64 = builder.getI64Type();
-  Value ones = llvmConstant(builder, loc, i64, UINT64_MAX);
-  std::map<unsigned, Value> leaves;
+  mlir::Value ones = llvmConstant(builder, loc, i64, UINT64_MAX);
+  std::map<unsigned, mlir::Value> leaves;
   // Per word of the current level: whether it may have received an add.
-  std::map<unsigned, Value> added;
+  std::map<unsigned, mlir::Value> added;
   for (const auto &change : changes) {
-    Value previous = leaves.count(change.word)
-                         ? leaves.at(change.word)
-                         : loadReadyWord(builder, loc, set, change.word);
-    Value inverse =
-        builder.createOrFold<arith::XOrIOp>(loc, change.remove, ones);
-    Value retained =
-        builder.createOrFold<arith::AndIOp>(loc, previous, inverse);
+    mlir::Value previous = leaves.count(change.word)
+                               ? leaves.at(change.word)
+                               : loadReadyWord(builder, loc, set, change.word);
+    mlir::Value inverse =
+        builder.createOrFold<mlir::arith::XOrIOp>(loc, change.remove, ones);
+    mlir::Value retained =
+        builder.createOrFold<mlir::arith::AndIOp>(loc, previous, inverse);
     leaves[change.word] =
-        builder.createOrFold<arith::OrIOp>(loc, retained, change.add);
-    Value nonzero = evalReadyAddNonzero(builder, loc, change.add);
-    if (matchPattern(nonzero, m_Zero()))
+        builder.createOrFold<mlir::arith::OrIOp>(loc, retained, change.add);
+    mlir::Value nonzero = evalReadyAddNonzero(builder, loc, change.add);
+    if (mlir::matchPattern(nonzero, mlir::m_Zero()))
       continue;
-    Value &any = added[change.word];
-    any = any ? builder.createOrFold<arith::OrIOp>(loc, any, nonzero) : nonzero;
+    mlir::Value &any = added[change.word];
+    any = any ? builder.createOrFold<mlir::arith::OrIOp>(loc, any, nonzero)
+              : nonzero;
   }
   for (auto [word, next] : leaves)
     storeReadyWord(builder, loc, next, set, word);
   for (unsigned level = 1; level != layout.levels && !added.empty(); ++level) {
-    std::map<unsigned, Value> parents, parentAdded;
+    std::map<unsigned, mlir::Value> parents, parentAdded;
     for (auto [child, nonzero] : added) {
       unsigned parent = child / 64;
-      Value previous = parents.count(parent)
-                           ? parents.at(parent)
-                           : loadReadyWord(builder, loc, set,
-                                           layout.offsets[level] + parent);
-      Value childBit =
+      mlir::Value previous =
+          parents.count(parent) ? parents.at(parent)
+                                : loadReadyWord(builder, loc, set,
+                                                layout.offsets[level] + parent);
+      mlir::Value childBit =
           llvmConstant(builder, loc, i64, uint64_t{1} << (child % 64));
-      Value bit = builder.createOrFold<arith::SelectOp>(
+      mlir::Value bit = builder.createOrFold<mlir::arith::SelectOp>(
           loc, nonzero, childBit, llvmConstant(builder, loc, i64, 0));
-      parents[parent] = builder.createOrFold<arith::OrIOp>(loc, previous, bit);
-      Value &any = parentAdded[parent];
-      any =
-          any ? builder.createOrFold<arith::OrIOp>(loc, any, nonzero) : nonzero;
+      parents[parent] =
+          builder.createOrFold<mlir::arith::OrIOp>(loc, previous, bit);
+      mlir::Value &any = parentAdded[parent];
+      any = any ? builder.createOrFold<mlir::arith::OrIOp>(loc, any, nonzero)
+                : nonzero;
     }
     for (auto [parent, next] : parents)
       storeReadyWord(builder, loc, next, set, layout.offsets[level] + parent);

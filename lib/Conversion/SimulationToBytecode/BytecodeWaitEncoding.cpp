@@ -1,10 +1,10 @@
-#include "talos/Dialect/Schedule/ScheduleFields.h"
 //===- BytecodeWaitEncoding.cpp - Bytecode suspension encoding -----------===//
 
 #include "../SimulationToSchedule/NativeStaticWait.h"
 #include "BytecodeEncoder.h"
 #include "BytecodeSerialization.h"
 #include "talos/Conversion/SimulationRuntime.h"
+#include "talos/Dialect/Schedule/ScheduleFields.h"
 
 #include <cstddef>
 

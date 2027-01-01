@@ -1,9 +1,9 @@
-#include "talos/Dialect/Schedule/ScheduleFields.h"
 //===- LowerUnitConditionals.cpp - Lower assertions and conditionals ---===//
 
 #include "CaseChecks.h"
 #include "ContainerElementDescriptor.h"
 #include "LowerUnit.h"
+#include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Runtime/OutputItemFlags.h"
 
 #include "mlir/Analysis/Liveness.h"

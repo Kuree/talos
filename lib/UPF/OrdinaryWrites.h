@@ -15,27 +15,29 @@ struct WriteDomain {
   std::string name;
   Descriptor epoch;
   llvm::DenseSet<uint64_t> ordinary, retained;
-  llvm::DenseSet<Operation *> actors;
-  SmallVector<Descriptor> dependencies;
+  llvm::DenseSet<mlir::Operation *> actors;
+  llvm::SmallVector<Descriptor> dependencies;
   bool exact = false, immutable = false;
-  std::function<Value(OpBuilder &, Location, Value)> normal;
+  std::function<mlir::Value(mlir::OpBuilder &, mlir::Location, mlir::Value)>
+      normal;
 };
 struct OrdinaryWriteOptions {
   sim::SimDesignOp design;
   sim::SimFuncOp root;
-  ArrayRef<sim::SimFuncOp> functions;
+  llvm::ArrayRef<sim::SimFuncOp> functions;
   const llvm::DenseSet<uint64_t> &originalStorage;
-  ArrayRef<WriteDomain> domains;
-  ArrayRef<RetentionWrite> retainedWrites;
+  llvm::ArrayRef<WriteDomain> domains;
+  llvm::ArrayRef<RetentionWrite> retainedWrites;
   ClockSnapshots &clocks;
-  std::function<Descriptor(Location, StringRef, Type)> storage;
-  std::function<sim::SimFuncOp(Location, StringRef, ArrayRef<Type>,
-                               sim::EntryKind)>
+  std::function<Descriptor(mlir::Location, llvm::StringRef, mlir::Type)>
+      storage;
+  std::function<sim::SimFuncOp(mlir::Location, llvm::StringRef,
+                               llvm::ArrayRef<mlir::Type>, sim::EntryKind)>
       function;
 };
 
 // Instrument original procedural statements once, retaining both the caller's
 // execution provenance and the destination root's independent power policy.
-LogicalResult lowerOrdinaryUPFWrites(const OrdinaryWriteOptions &options);
+mlir::LogicalResult lowerOrdinaryUPFWrites(const OrdinaryWriteOptions &options);
 } // namespace talos::upf_detail
 #endif

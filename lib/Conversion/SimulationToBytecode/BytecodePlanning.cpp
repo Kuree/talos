@@ -356,7 +356,7 @@ void pruneNativeFunctions(sim::SimDesignOp design,
     // A generated eval body clones its owner's operations, checkpoints
     // included, but never needs a fallback of its own: only the native
     // dispatch calls it, and a checkpoint there resumes the owning actor's
-    // continuation (two-tier B4: BP encoded 112 such eval bodies, 7.2 MB).
+    // continuation.
     if (needsFallback &&
         !::talos::schedule::has<::talos::schedule::Field::EvalContinuation>(
             function))
@@ -540,7 +540,7 @@ LogicalResult Encoder::planFunctions() {
         for (Value result : operation.getResults()) {
           // A representation change between equal register layouts is the
           // identity on the register, so its result shares the operand's
-          // register and encodes no instruction (two-tier B3). SSA keeps the
+          // register and encodes no instruction. SSA keeps the
           // sharing exact: every use of the result is dominated by its
           // definition, so no use can observe the operand's register after a
           // later redefinition of the operand without that redefinition

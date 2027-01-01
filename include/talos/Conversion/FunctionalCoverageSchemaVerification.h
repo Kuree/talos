@@ -27,32 +27,29 @@ namespace talos {
 
 inline mlir::LogicalResult
 verifyFunctionalCoverageSchemaBeforeBackend(mlir::ModuleOp module) {
-  using namespace mlir;
   bool hasTypedFunctionalOperation = false;
-  module.walk([&](Operation *op) {
-    hasTypedFunctionalOperation |=
-        isa<sim::SimCovergroupCreateOp, sim::SimCovergroupPrepareOp,
-            sim::SimCovergroupCandidatesOp, sim::SimCovergroupBindWithOp,
-            sim::SimCovergroupReleasePreparationOp,
-            sim::SimCovergroupFormalReadOp, sim::SimCovergroupSampleOp,
-            sim::SimCovergroupStartOp, sim::SimCovergroupStopOp,
-            sim::SimCovergroupSetIntegerOptionOp,
-            sim::SimCovergroupGetIntegerOptionOp,
-            sim::SimCovergroupSetStringOptionOp,
-            sim::SimCovergroupOptionReferenceOp,
-            sim::SimCovergroupTypeOptionReferenceOp,
-            sim::SimCovergroupInstanceQueryOp, sim::SimCovergroupTypeQueryOp>(
-            op);
+  module.walk([&](mlir::Operation *op) {
+    hasTypedFunctionalOperation |= mlir::isa<
+        sim::SimCovergroupCreateOp, sim::SimCovergroupPrepareOp,
+        sim::SimCovergroupCandidatesOp, sim::SimCovergroupBindWithOp,
+        sim::SimCovergroupReleasePreparationOp, sim::SimCovergroupFormalReadOp,
+        sim::SimCovergroupSampleOp, sim::SimCovergroupStartOp,
+        sim::SimCovergroupStopOp, sim::SimCovergroupSetIntegerOptionOp,
+        sim::SimCovergroupGetIntegerOptionOp,
+        sim::SimCovergroupSetStringOptionOp,
+        sim::SimCovergroupOptionReferenceOp,
+        sim::SimCovergroupTypeOptionReferenceOp,
+        sim::SimCovergroupInstanceQueryOp, sim::SimCovergroupTypeQueryOp>(op);
   });
   if (!hasTypedFunctionalOperation)
-    return success();
+    return mlir::success();
 
   auto blob = runtime::get<runtime::CoverageSchemaBlob>(module);
   if (!blob)
     return module.emitError(
         "typed functional coverage requires an embedded coverage "
         "schema");
-  ArrayRef<int8_t> signedBytes = blob.asArrayRef();
+  llvm::ArrayRef<int8_t> signedBytes = blob.asArrayRef();
   coverage::Database schema;
   coverage::Diagnostic diagnostic;
   coverage::Status status =
@@ -134,25 +131,27 @@ verifyFunctionalCoverageSchemaBeforeBackend(mlir::ModuleOp module) {
     virtualTypes.try_emplace(type.id, &type);
     interfaceTypes.insert(type.interfaceType);
   }
-  SymbolTableCollection nominalSymbols;
-  llvm::DenseMap<std::pair<Operation *, Type>, uint64_t> nominalTypeIDs;
-  llvm::DenseMap<Type, uint64_t> storageTypeIDs;
-  llvm::DenseMap<StringAttr, uint64_t> interfaceTypeIDs;
-  auto interfaceTypeID = [&](StringAttr name) {
+  mlir::SymbolTableCollection nominalSymbols;
+  llvm::DenseMap<std::pair<mlir::Operation *, mlir::Type>, uint64_t>
+      nominalTypeIDs;
+  llvm::DenseMap<mlir::Type, uint64_t> storageTypeIDs;
+  llvm::DenseMap<mlir::StringAttr, uint64_t> interfaceTypeIDs;
+  auto interfaceTypeID = [&](mlir::StringAttr name) {
     auto [entry, fresh] = interfaceTypeIDs.try_emplace(name, 0);
     if (fresh)
       entry->second =
           sim::getStableStorageTypeID(sim::VirtualInterfaceType::get(
               module.getContext(), name,
-              StringAttr::get(module.getContext(), "")));
+              mlir::StringAttr::get(module.getContext(), "")));
     return entry->second;
   };
-  auto storageTypeMatches = [&](Type type, uint64_t expected, Operation *use) {
-    if (auto path = dyn_cast<sim::ReferencePathType>(type))
+  auto storageTypeMatches = [&](mlir::Type type, uint64_t expected,
+                                mlir::Operation *use) {
+    if (auto path = mlir::dyn_cast<sim::ReferencePathType>(type))
       type = path.getElementType();
     if (!expected)
       return true;
-    if (auto handle = dyn_cast<sim::CovergroupHandleType>(type)) {
+    if (auto handle = mlir::dyn_cast<sim::CovergroupHandleType>(type)) {
       auto [identity, fresh] = nominalTypeIDs.try_emplace(
           {use->getParentOfType<sim::SimDesignOp>(), type}, 0);
       if (fresh)
@@ -168,17 +167,17 @@ verifyFunctionalCoverageSchemaBeforeBackend(mlir::ModuleOp module) {
       entry->second = sim::getStableStorageTypeID(type);
     if (entry->second != expected)
       return false;
-    if (auto handle = dyn_cast<sim::VirtualInterfaceType>(type)) {
+    if (auto handle = mlir::dyn_cast<sim::VirtualInterfaceType>(type)) {
       auto found = virtualTypes.find(expected);
       return found != virtualTypes.end() &&
              found->second->interfaceType ==
                  interfaceTypeID(handle.getInterfaceName());
     }
-    if (auto handle = dyn_cast<sim::ClassHandleType>(type)) {
+    if (auto handle = mlir::dyn_cast<sim::ClassHandleType>(type)) {
       auto found = classTypes.find(expected);
       if (found == classTypes.end())
         return false;
-      Operation *scope = use->getParentOfType<sim::SimDesignOp>();
+      mlir::Operation *scope = use->getParentOfType<sim::SimDesignOp>();
       auto [identity, fresh] = nominalTypeIDs.try_emplace({scope, type}, 0);
       if (fresh)
         if (auto declaration =
@@ -189,11 +188,11 @@ verifyFunctionalCoverageSchemaBeforeBackend(mlir::ModuleOp module) {
     }
     return true;
   };
-  llvm::DenseMap<Type, std::optional<uint64_t>> aggregateSpans;
-  auto valueMatches = [&](Type type,
+  llvm::DenseMap<mlir::Type, std::optional<uint64_t>> aggregateSpans;
+  auto valueMatches = [&](mlir::Type type,
                           coverage::FunctionalExpressionResultKind kind,
                           uint32_t width, uint32_t flags = 0) {
-    if (auto path = dyn_cast<sim::ReferencePathType>(type)) {
+    if (auto path = mlir::dyn_cast<sim::ReferencePathType>(type)) {
       if (kind != coverage::FunctionalExpressionResultKind::Aggregate)
         return false;
       type = path.getElementType();
@@ -218,45 +217,45 @@ verifyFunctionalCoverageSchemaBeforeBackend(mlir::ModuleOp module) {
     case coverage::FunctionalExpressionResultKind::ShortReal:
       return type.isF32();
     case coverage::FunctionalExpressionResultKind::String:
-      return isa<sim::StringType>(type);
+      return mlir::isa<sim::StringType>(type);
     case coverage::FunctionalExpressionResultKind::ClassHandle:
-      return isa<sim::ClassHandleType>(type) && width == 0;
+      return mlir::isa<sim::ClassHandleType>(type) && width == 0;
     case coverage::FunctionalExpressionResultKind::Chandle:
-      return isa<sim::ChandleType>(type) && width == 0;
+      return mlir::isa<sim::ChandleType>(type) && width == 0;
     case coverage::FunctionalExpressionResultKind::Event:
-      return isa<sim::EventType>(type) && width == 0;
+      return mlir::isa<sim::EventType>(type) && width == 0;
     case coverage::FunctionalExpressionResultKind::Covergroup:
-      return isa<sim::CovergroupHandleType>(type) && width == 0;
+      return mlir::isa<sim::CovergroupHandleType>(type) && width == 0;
     case coverage::FunctionalExpressionResultKind::Process:
-      return isa<sim::ProcessType>(type) && width == 0;
+      return mlir::isa<sim::ProcessType>(type) && width == 0;
     case coverage::FunctionalExpressionResultKind::VirtualInterface:
-      return isa<sim::VirtualInterfaceType>(type) && width == 0;
+      return mlir::isa<sim::VirtualInterfaceType>(type) && width == 0;
     case coverage::FunctionalExpressionResultKind::Semaphore:
-      return isa<sim::SemaphoreType>(type) && width == 0;
+      return mlir::isa<sim::SemaphoreType>(type) && width == 0;
     case coverage::FunctionalExpressionResultKind::Mailbox:
-      return isa<sim::MailboxType>(type) && width == 0;
+      return mlir::isa<sim::MailboxType>(type) && width == 0;
     case coverage::FunctionalExpressionResultKind::Container:
-      return isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType>(
-          type);
+      return mlir::isa<sim::DynamicArrayType, sim::QueueType,
+                       sim::AssocArrayType>(type);
     case coverage::FunctionalExpressionResultKind::TupleQueue: {
-      auto queue = dyn_cast<sim::QueueType>(type);
+      auto queue = mlir::dyn_cast<sim::QueueType>(type);
       return queue && queue.getBound() == 0 &&
-             isa<sim::UnpackedStructType>(queue.getElementType());
+             mlir::isa<sim::UnpackedStructType>(queue.getElementType());
     }
     case coverage::FunctionalExpressionResultKind::Set: {
-      Type element;
-      if (auto array = dyn_cast<sim::DynamicArrayType>(type))
+      mlir::Type element;
+      if (auto array = mlir::dyn_cast<sim::DynamicArrayType>(type))
         element = array.getElementType();
-      else if (auto queue = dyn_cast<sim::QueueType>(type))
+      else if (auto queue = mlir::dyn_cast<sim::QueueType>(type))
         element = queue.getElementType();
       if (!element)
         return false;
-      if (auto real = dyn_cast<FloatType>(element))
+      if (auto real = mlir::dyn_cast<mlir::FloatType>(element))
         return (real.getWidth() == 32 || real.getWidth() == 64) &&
                real.getWidth() == width && flags == 0;
-      Type scalar = sim::getPackedScalarType(element);
+      mlir::Type scalar = sim::getPackedScalarType(element);
       if (std::optional<unsigned> elementWidth = sim::getPackedWidth(scalar)) {
-        const bool fourState = isa<sim::LogicType>(scalar);
+        const bool fourState = mlir::isa<sim::LogicType>(scalar);
         const bool expectedFourState =
             flags & coverage::FunctionalExpressionSetElementFourState;
         return *elementWidth == width && fourState == expectedFourState;
@@ -268,51 +267,55 @@ verifyFunctionalCoverageSchemaBeforeBackend(mlir::ModuleOp module) {
     }
     return false;
   };
-  auto referenceElement = [](Type type) -> Type {
-    if (auto ref = dyn_cast<sim::RefType>(type))
+  auto referenceElement = [](mlir::Type type) -> mlir::Type {
+    if (auto ref = mlir::dyn_cast<sim::RefType>(type))
       return ref.getElementType();
-    if (auto ref = dyn_cast<sim::ManagedRefType>(type))
+    if (auto ref = mlir::dyn_cast<sim::ManagedRefType>(type))
       return ref.getElementType();
-    if (auto ref = dyn_cast<sim::ArgumentRefType>(type))
+    if (auto ref = mlir::dyn_cast<sim::ArgumentRefType>(type))
       return ref.getElementType();
     return {};
   };
-  auto declarationType = [&](Operation *op, sim::CovergroupHandleType handle) {
+  auto declarationType = [&](mlir::Operation *op,
+                             sim::CovergroupHandleType handle) {
     auto reference = handle.getCovergroupName();
     auto declaration =
         nominalSymbols.lookupNearestSymbolFrom<sim::SimCovergroupDeclOp>(
             op, reference);
     return declaration ? declaration.getSchemaType() : uint64_t{0};
   };
-  auto verifyQueryItem = [&](Operation *operation, uint64_t type,
-                             int64_t rawItem) -> LogicalResult {
+  auto verifyQueryItem = [&](mlir::Operation *operation, uint64_t type,
+                             int64_t rawItem) -> mlir::LogicalResult {
     if (!types.contains(type)) {
       operation->emitError(
           "declaration schema type is absent from the embedded "
           "functional schema");
-      return failure();
+      return mlir::failure();
     }
     if (!rawItem)
-      return success();
+      return mlir::success();
     auto found = items.find(static_cast<uint64_t>(rawItem));
     if (found == items.end() || found->second->type != type) {
       operation->emitError(
           "has a nonexistent or wrong-owner functional item ID");
-      return failure();
+      return mlir::failure();
     }
-    return success();
+    return mlir::success();
   };
 
-  llvm::DenseMap<uint64_t, SmallVector<const coverage::FunctionalFormal *>>
+  llvm::DenseMap<uint64_t,
+                 llvm::SmallVector<const coverage::FunctionalFormal *>>
       constructorFormalsByType;
   for (const coverage::FunctionalFormal &formal : schema.functionalFormals)
     if (formal.kind == coverage::FunctionalFormalKind::Constructor)
       constructorFormalsByType[formal.type].push_back(&formal);
 
   using Phase = coverage::FunctionalExpressionEvaluationPhase;
-  llvm::DenseMap<uint64_t, SmallVector<const coverage::FunctionalExpression *>>
+  llvm::DenseMap<uint64_t,
+                 llvm::SmallVector<const coverage::FunctionalExpression *>>
       constructorExpressionsByType;
-  llvm::DenseMap<uint64_t, SmallVector<const coverage::FunctionalExpression *>>
+  llvm::DenseMap<uint64_t,
+                 llvm::SmallVector<const coverage::FunctionalExpression *>>
       sampleExpressionsByType;
   for (const coverage::FunctionalExpression &expression :
        schema.functionalExpressions) {
@@ -345,18 +348,19 @@ verifyFunctionalCoverageSchemaBeforeBackend(mlir::ModuleOp module) {
   sortExpressions(constructorExpressionsByType, true);
   sortExpressions(sampleExpressionsByType, false);
 
-  auto verifyExpressionBatch = [&](Operation *operation,
-                                   ArrayRef<int64_t> rawIDs, ValueRange values,
-                                   uint64_t type, Phase phase, StringRef label,
-                                   bool primitive = false) -> LogicalResult {
+  auto verifyExpressionBatch =
+      [&](mlir::Operation *operation, llvm::ArrayRef<int64_t> rawIDs,
+          mlir::ValueRange values, uint64_t type, Phase phase,
+          llvm::StringRef label,
+          bool primitive = false) -> mlir::LogicalResult {
     const auto &byType = phase == Phase::Constructor
                              ? constructorExpressionsByType
                              : sampleExpressionsByType;
     auto foundExpected = byType.find(type);
-    ArrayRef<const coverage::FunctionalExpression *> expected =
+    llvm::ArrayRef<const coverage::FunctionalExpression *> expected =
         foundExpected == byType.end()
-            ? ArrayRef<const coverage::FunctionalExpression *>{}
-            : ArrayRef<const coverage::FunctionalExpression *>(
+            ? llvm::ArrayRef<const coverage::FunctionalExpression *>{}
+            : llvm::ArrayRef<const coverage::FunctionalExpression *>(
                   foundExpected->second);
     size_t supplied = 0;
     for (const coverage::FunctionalExpression *expression : expected) {
@@ -380,11 +384,11 @@ verifyFunctionalCoverageSchemaBeforeBackend(mlir::ModuleOp module) {
             << "does not contain the complete schema-ordered " << label
             << " FunctionalExpression batch; expected ID " << expression->id
             << " at result ordinal " << expression->resultOrdinal;
-        return failure();
+        return mlir::failure();
       }
       if ((expression->resultKind ==
                coverage::FunctionalExpressionResultKind::Aggregate &&
-           !isa<sim::ReferencePathType>(values[supplied].getType())) ||
+           !mlir::isa<sim::ReferencePathType>(values[supplied].getType())) ||
           !valueMatches(values[supplied].getType(), expression->resultKind,
                         expression->bitWidth, expression->flags) ||
           ((expression->resultKind ==
@@ -404,7 +408,7 @@ verifyFunctionalCoverageSchemaBeforeBackend(mlir::ModuleOp module) {
             << "has a type-mismatched " << label << " FunctionalExpression ID "
             << expression->id << " at result ordinal "
             << expression->resultOrdinal;
-        return failure();
+        return mlir::failure();
       }
       ++supplied;
     }
@@ -412,9 +416,9 @@ verifyFunctionalCoverageSchemaBeforeBackend(mlir::ModuleOp module) {
       operation->emitError()
           << "has an extra, reordered, wrong-owner, or wrong-phase " << label
           << " FunctionalExpression ID " << rawIDs[supplied];
-      return failure();
+      return mlir::failure();
     }
-    return success();
+    return mlir::success();
   };
 
   bool invalid = false;
@@ -442,8 +446,9 @@ verifyFunctionalCoverageSchemaBeforeBackend(mlir::ModuleOp module) {
     module.emitError("functional virtual interface bindings are incomplete");
     invalid = true;
   }
-  module.walk([&](Operation *operation) {
-    if (auto declaration = dyn_cast<sim::SimCovergroupDeclOp>(operation)) {
+  module.walk([&](mlir::Operation *operation) {
+    if (auto declaration =
+            mlir::dyn_cast<sim::SimCovergroupDeclOp>(operation)) {
       if (!types.contains(declaration.getSchemaType())) {
         declaration.emitError(
             "covergroup schema type is absent from the embedded schema");
@@ -468,22 +473,23 @@ verifyFunctionalCoverageSchemaBeforeBackend(mlir::ModuleOp module) {
         invalid = true;
       }
     } else if (auto prepare =
-                   dyn_cast<sim::SimCovergroupPrepareOp>(operation)) {
+                   mlir::dyn_cast<sim::SimCovergroupPrepareOp>(operation)) {
       auto declaration =
           nominalSymbols.lookupNearestSymbolFrom<sim::SimCovergroupDeclOp>(
               prepare, prepare.getDeclarationAttr());
       uint64_t type = declaration ? declaration.getSchemaType() : 0;
       if (!types.contains(type) ||
-          failed(verifyExpressionBatch(
+          mlir::failed(verifyExpressionBatch(
               prepare, prepare.getExpressionIds(), prepare.getPayloads(), type,
               Phase::Constructor, "primitive constructor", true)))
         invalid = true;
-    } else if (isa<sim::SimCovergroupCandidatesOp,
-                   sim::SimCovergroupBindWithOp>(operation)) {
-      auto candidates = dyn_cast<sim::SimCovergroupCandidatesOp>(operation);
-      auto bind = dyn_cast<sim::SimCovergroupBindWithOp>(operation);
+    } else if (mlir::isa<sim::SimCovergroupCandidatesOp,
+                         sim::SimCovergroupBindWithOp>(operation)) {
+      auto candidates =
+          mlir::dyn_cast<sim::SimCovergroupCandidatesOp>(operation);
+      auto bind = mlir::dyn_cast<sim::SimCovergroupBindWithOp>(operation);
       uint64_t id = candidates ? candidates.getSelector() : bind.getSelector();
-      Value token = candidates ? candidates.getToken() : bind.getToken();
+      mlir::Value token = candidates ? candidates.getToken() : bind.getToken();
       auto selector = selectors.find(id);
       if (selector == selectors.end() ||
           (bind && !selector->second->withExpression)) {
@@ -503,11 +509,12 @@ verifyFunctionalCoverageSchemaBeforeBackend(mlir::ModuleOp module) {
           invalid = true;
         }
       }
-    } else if (auto create = dyn_cast<sim::SimCovergroupCreateOp>(operation)) {
+    } else if (auto create =
+                   mlir::dyn_cast<sim::SimCovergroupCreateOp>(operation)) {
       uint64_t type = declarationType(create, create.getResult().getType());
-      ValueRange arguments = create.getPayloads().take_front(
+      mlir::ValueRange arguments = create.getPayloads().take_front(
           static_cast<size_t>(create.getArgumentCount()));
-      ValueRange values = create.getPayloads().drop_front(
+      mlir::ValueRange values = create.getPayloads().drop_front(
           static_cast<size_t>(create.getArgumentCount()));
       if (!types.contains(type)) {
         create.emitError("declaration schema type is absent from the embedded "
@@ -515,10 +522,10 @@ verifyFunctionalCoverageSchemaBeforeBackend(mlir::ModuleOp module) {
         invalid = true;
       }
       auto expectedIt = constructorFormalsByType.find(type);
-      ArrayRef<const coverage::FunctionalFormal *> expectedFormals =
+      llvm::ArrayRef<const coverage::FunctionalFormal *> expectedFormals =
           expectedIt == constructorFormalsByType.end()
-              ? ArrayRef<const coverage::FunctionalFormal *>{}
-              : ArrayRef<const coverage::FunctionalFormal *>(
+              ? llvm::ArrayRef<const coverage::FunctionalFormal *>{}
+              : llvm::ArrayRef<const coverage::FunctionalFormal *>(
                     expectedIt->second);
       if (create.getFormalIds().size() != expectedFormals.size()) {
         create.emitError()
@@ -531,7 +538,7 @@ verifyFunctionalCoverageSchemaBeforeBackend(mlir::ModuleOp module) {
         for (auto [index, rawID] : llvm::enumerate(create.getFormalIds())) {
           const coverage::FunctionalFormal *formal = expectedFormals[index];
           // A ref formal's payload must be a reference to the formal's type.
-          Type argumentType =
+          mlir::Type argumentType =
               formal->direction == coverage::FunctionalFormalDirection::Ref
                   ? referenceElement(arguments[index].getType())
                   : arguments[index].getType();
@@ -540,7 +547,7 @@ verifyFunctionalCoverageSchemaBeforeBackend(mlir::ModuleOp module) {
                    coverage::FunctionalExpressionResultKind::Aggregate &&
                formal->direction ==
                    coverage::FunctionalFormalDirection::Input &&
-               !isa<sim::ReferencePathType>(argumentType)) ||
+               !mlir::isa<sim::ReferencePathType>(argumentType)) ||
               rawID <= 0 || static_cast<uint64_t>(rawID) != formal->id ||
               !valueMatches(argumentType, formal->resultKind,
                             formal->bitWidth) ||
@@ -553,18 +560,18 @@ verifyFunctionalCoverageSchemaBeforeBackend(mlir::ModuleOp module) {
           }
         }
       }
-      if (failed(verifyExpressionBatch(create, create.getExpressionIds(),
-                                       values, type, Phase::Constructor,
-                                       "constructor")))
+      if (mlir::failed(verifyExpressionBatch(create, create.getExpressionIds(),
+                                             values, type, Phase::Constructor,
+                                             "constructor")))
         invalid = true;
     } else if (auto read =
-                   dyn_cast<sim::SimCovergroupFormalReadOp>(operation)) {
+                   mlir::dyn_cast<sim::SimCovergroupFormalReadOp>(operation)) {
       uint64_t type = declarationType(read, read.getHandle().getType());
       auto found = read.getFormalId() > 0
                        ? formals.find(static_cast<uint64_t>(read.getFormalId()))
                        : formals.end();
-      Type result = read.getResult().getType();
-      auto reference = dyn_cast<sim::ArgumentRefType>(result);
+      mlir::Type result = read.getResult().getType();
+      auto reference = mlir::dyn_cast<sim::ArgumentRefType>(result);
       if (reference)
         result = reference.getElementType();
       if (found == formals.end() || found->second->type != type ||
@@ -584,33 +591,35 @@ verifyFunctionalCoverageSchemaBeforeBackend(mlir::ModuleOp module) {
                        "constructor FunctionalFormal ID");
         invalid = true;
       }
-    } else if (auto control = dyn_cast<sim::SimCovergroupStartOp>(operation)) {
+    } else if (auto control =
+                   mlir::dyn_cast<sim::SimCovergroupStartOp>(operation)) {
       uint64_t type = declarationType(control, control.getHandle().getType());
-      if (failed(verifyQueryItem(control, type, control.getItem())))
+      if (mlir::failed(verifyQueryItem(control, type, control.getItem())))
         invalid = true;
-    } else if (auto control = dyn_cast<sim::SimCovergroupStopOp>(operation)) {
+    } else if (auto control =
+                   mlir::dyn_cast<sim::SimCovergroupStopOp>(operation)) {
       uint64_t type = declarationType(control, control.getHandle().getType());
-      if (failed(verifyQueryItem(control, type, control.getItem())))
+      if (mlir::failed(verifyQueryItem(control, type, control.getItem())))
         invalid = true;
-    } else if (auto set =
-                   dyn_cast<sim::SimCovergroupSetIntegerOptionOp>(operation)) {
+    } else if (auto set = mlir::dyn_cast<sim::SimCovergroupSetIntegerOptionOp>(
+                   operation)) {
       uint64_t type = declarationType(set, set.getHandle().getType());
-      if (failed(verifyQueryItem(set, type, set.getItem())))
+      if (mlir::failed(verifyQueryItem(set, type, set.getItem())))
         invalid = true;
-    } else if (auto get =
-                   dyn_cast<sim::SimCovergroupGetIntegerOptionOp>(operation)) {
+    } else if (auto get = mlir::dyn_cast<sim::SimCovergroupGetIntegerOptionOp>(
+                   operation)) {
       uint64_t type = declarationType(get, get.getHandle().getType());
-      if (failed(verifyQueryItem(get, type, get.getItem())))
+      if (mlir::failed(verifyQueryItem(get, type, get.getItem())))
         invalid = true;
-    } else if (auto set =
-                   dyn_cast<sim::SimCovergroupSetStringOptionOp>(operation)) {
+    } else if (auto set = mlir::dyn_cast<sim::SimCovergroupSetStringOptionOp>(
+                   operation)) {
       uint64_t type = declarationType(set, set.getHandle().getType());
-      if (failed(verifyQueryItem(set, type, set.getItem())))
+      if (mlir::failed(verifyQueryItem(set, type, set.getItem())))
         invalid = true;
-    } else if (auto path =
-                   dyn_cast<sim::SimCovergroupOptionReferenceOp>(operation)) {
+    } else if (auto path = mlir::dyn_cast<sim::SimCovergroupOptionReferenceOp>(
+                   operation)) {
       uint64_t type = declarationType(path, path.getHandle().getType());
-      if (failed(verifyQueryItem(path, type, path.getItem())))
+      if (mlir::failed(verifyQueryItem(path, type, path.getItem())))
         invalid = true;
       else if (path.getOption() ==
                    sim::CovergroupInstanceOptionKind::CrossNumPrintMissing &&
@@ -620,40 +629,44 @@ verifyFunctionalCoverageSchemaBeforeBackend(mlir::ModuleOp module) {
         path.emitError("requires a covergroup or cross option owner");
         invalid = true;
       }
-    } else if (auto path = dyn_cast<sim::SimCovergroupTypeOptionReferenceOp>(
-                   operation)) {
-      if (failed(verifyQueryItem(path, path.getTypeId(), path.getItem())))
+    } else if (auto path =
+                   mlir::dyn_cast<sim::SimCovergroupTypeOptionReferenceOp>(
+                       operation)) {
+      if (mlir::failed(verifyQueryItem(path, path.getTypeId(), path.getItem())))
         invalid = true;
-    } else if (auto set = dyn_cast<sim::SimCovergroupSetTypeIntegerOptionOp>(
-                   operation)) {
-      if (failed(verifyQueryItem(set, set.getTypeId(), set.getItem())))
+    } else if (auto set =
+                   mlir::dyn_cast<sim::SimCovergroupSetTypeIntegerOptionOp>(
+                       operation)) {
+      if (mlir::failed(verifyQueryItem(set, set.getTypeId(), set.getItem())))
         invalid = true;
-    } else if (auto set = dyn_cast<sim::SimCovergroupSetTypeStringOptionOp>(
-                   operation)) {
-      if (failed(verifyQueryItem(set, set.getTypeId(), set.getItem())))
+    } else if (auto set =
+                   mlir::dyn_cast<sim::SimCovergroupSetTypeStringOptionOp>(
+                       operation)) {
+      if (mlir::failed(verifyQueryItem(set, set.getTypeId(), set.getItem())))
         invalid = true;
-    } else if (auto query =
-                   dyn_cast<sim::SimCovergroupInstanceQueryOp>(operation)) {
+    } else if (auto query = mlir::dyn_cast<sim::SimCovergroupInstanceQueryOp>(
+                   operation)) {
       uint64_t type = declarationType(query, query.getHandle().getType());
-      if (failed(verifyQueryItem(query, type, query.getItem())))
+      if (mlir::failed(verifyQueryItem(query, type, query.getItem())))
         invalid = true;
     } else if (auto query =
-                   dyn_cast<sim::SimCovergroupTypeQueryOp>(operation)) {
+                   mlir::dyn_cast<sim::SimCovergroupTypeQueryOp>(operation)) {
       auto declaration =
           nominalSymbols.lookupNearestSymbolFrom<sim::SimCovergroupDeclOp>(
               query, query.getDeclarationAttr());
       uint64_t type = declaration ? declaration.getSchemaType() : uint64_t{0};
-      if (failed(verifyQueryItem(query, type, query.getItem())))
+      if (mlir::failed(verifyQueryItem(query, type, query.getItem())))
         invalid = true;
-    } else if (auto sample = dyn_cast<sim::SimCovergroupSampleOp>(operation)) {
+    } else if (auto sample =
+                   mlir::dyn_cast<sim::SimCovergroupSampleOp>(operation)) {
       uint64_t type = declarationType(sample, sample.getHandle().getType());
-      if (failed(verifyExpressionBatch(sample, sample.getExpressionIds(),
-                                       sample.getValues(), type, Phase::Sample,
-                                       "sample")))
+      if (mlir::failed(verifyExpressionBatch(sample, sample.getExpressionIds(),
+                                             sample.getValues(), type,
+                                             Phase::Sample, "sample")))
         invalid = true;
     }
   });
-  return failure(invalid);
+  return mlir::failure(invalid);
 }
 
 } // namespace talos

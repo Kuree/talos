@@ -91,7 +91,7 @@ SmallVector<uint8_t> serializeBytecodeImage(
           TALOS_RT_DESIGN_BYTECODE_HEADER_SIZE);
 
   // Functions with equal bodies share one instruction range and one layout
-  // range (two-tier B4: instances of one definition). Interned constants,
+  // range across instances of one definition. Interned constants,
   // operand runs and sites and ordinal continuations make equal instances
   // encode equal bytes; only JUMP/BRANCH targets are absolute, so bodies are
   // compared with those relative to their start and the kept range is
@@ -218,7 +218,7 @@ SmallVector<uint8_t> serializeBytecodeImage(
   }
   // A register's layout record is its shape index and frame offset; the
   // shapes (kind, flags, width, size, auxiliary) are shared, in first-use
-  // order (two-tier B4: BP's 637,587 registers have 507 shapes).
+  // order.
   using ShapeKey = std::tuple<uint8_t, uint8_t, uint32_t, uint64_t, uint64_t>;
   llvm::DenseMap<ShapeKey, uint32_t> shapeIndices;
   SmallVector<ShapeKey> shapes;
@@ -255,7 +255,7 @@ SmallVector<uint8_t> serializeBytecodeImage(
   }
   alignTo(output, 8);
   uint64_t codeOffset = output.size();
-  // Compact code (two-tier B4): u32 byte offsets, then per instruction its
+  // Compact code: u32 byte offsets, then per instruction its
   // opcode byte, a mask of its nonzero fields and those fields as minimal
   // LEB128 (TALOS_RT_DESIGN_BYTECODE_COMPACT_CODE); 7 bytes on average
   // instead of 32.

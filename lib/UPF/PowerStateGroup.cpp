@@ -11,6 +11,8 @@
 #include <tuple>
 #include <vector>
 
+using namespace mlir;
+
 namespace talos::upf_detail {
 namespace {
 constexpr StringLiteral undefinedState = "UNDEFINED";

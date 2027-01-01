@@ -1,13 +1,13 @@
+//===- SimulationProcessActivationLowering.cpp - Activation helpers ---===//
+
+#include "SimulationProcessActivationLowering.h"
+#include "../SimulationToSchedule/NativeStaticWait.h"
+#include "SimulationProcessRuntimeABI.h"
+#include "SimulationToLLVMCoroutinePrivate.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Runtime/RuntimeDialect.h"
 #include "talos/Dialect/Schedule/EvalRoles.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
-//===- SimulationProcessActivationLowering.cpp - Activation helpers ---===//
-
-#include "SimulationProcessActivationLowering.h"
-#include "SimulationProcessRuntimeABI.h"
-#include "SimulationToLLVMCoroutinePrivate.h"
-#include "../SimulationToSchedule/NativeStaticWait.h"
 
 #include "talos/Analysis/SimulationScheduleAnalysis.h"
 #include "talos/Conversion/SimulationRuntime.h"

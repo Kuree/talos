@@ -10,9 +10,10 @@ struct FrozenClock {
 };
 struct ClockSnapshotOptions {
   sim::SimFuncOp root;
-  std::function<Descriptor(Location, StringRef, Type)> storage;
-  std::function<sim::SimFuncOp(Location, StringRef, ArrayRef<Type>,
-                               sim::EntryKind)>
+  std::function<Descriptor(mlir::Location, llvm::StringRef, mlir::Type)>
+      storage;
+  std::function<sim::SimFuncOp(mlir::Location, llvm::StringRef,
+                               llvm::ArrayRef<mlir::Type>, sim::EntryKind)>
       function;
 };
 // One history and arming bit per original event control, with independent
@@ -21,16 +22,19 @@ class ClockSnapshots {
 public:
   explicit ClockSnapshots(ClockSnapshotOptions options);
   ~ClockSnapshots();
-  FailureOr<FrozenClock>
-  freeze(sim::SimFuncOp writer, StringRef name, Descriptor epoch,
-         llvm::function_ref<Value(OpBuilder &, Location, Value)> eligible);
-  LogicalResult finalize();
+  mlir::FailureOr<FrozenClock>
+  freeze(sim::SimFuncOp writer, llvm::StringRef name, Descriptor epoch,
+         llvm::function_ref<mlir::Value(mlir::OpBuilder &, mlir::Location,
+                                        mlir::Value)>
+             eligible);
+  mlir::LogicalResult finalize();
 
 private:
   struct Impl;
   std::unique_ptr<Impl> impl;
 };
-Value clockEdge(OpBuilder &b, Location loc, Value before, Value after,
-                sim::EdgeKind kind);
+mlir::Value clockEdge(mlir::OpBuilder &b, mlir::Location loc,
+                      mlir::Value before, mlir::Value after,
+                      sim::EdgeKind kind);
 } // namespace talos::upf_detail
 #endif

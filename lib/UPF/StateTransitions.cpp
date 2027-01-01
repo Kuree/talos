@@ -2,6 +2,8 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "llvm/ADT/SmallSet.h"
 
+using namespace mlir;
+
 namespace talos::upf_detail {
 namespace {
 

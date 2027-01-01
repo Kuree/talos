@@ -1,4 +1,3 @@
-#include "talos/Dialect/Schedule/ScheduleFields.h"
 //===- BytecodeOperationEncoding.cpp - Bytecode instruction selection ----===//
 
 #include "BytecodeEncoder.h"
@@ -9,6 +8,7 @@
 #include "talos/Conversion/SimulationRuntime.h"
 #include "talos/Dialect/Runtime/RuntimeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
+#include "talos/Dialect/Schedule/ScheduleFields.h"
 
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "llvm/ADT/StringExtras.h"
@@ -38,7 +38,7 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
     return success();
   };
   // A jump without block arguments to the block encoded next is a fall
-  // through: that block's first instruction follows this one (two-tier B3).
+  // through: that block's first instruction follows this one.
   auto fallsThrough = [&](Block *destination) {
     return destination->getArguments().empty() &&
            operation->getBlock()->getNextNode() == destination;

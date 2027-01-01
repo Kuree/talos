@@ -5,6 +5,8 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
 
+using namespace mlir;
+
 namespace talos::upf_detail {
 namespace {
 constexpr int32_t off = 0;

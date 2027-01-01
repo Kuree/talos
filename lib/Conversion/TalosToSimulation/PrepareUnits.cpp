@@ -1,12 +1,12 @@
-#include "talos/Dialect/Schedule/ScheduleFields.h"
 //===- PrepareUnits.cpp - Simulation code-unit planning -------------------===//
 
+#include "PrepareUnits.h"
 #include "PrepareDeclarations.h"
 #include "PrepareExpressions.h"
 #include "PrepareTopology.h"
-#include "PrepareUnits.h"
 #include "UnitLoweringInputs.h"
 #include "talos/Dialect/NamedProcess.h"
+#include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/UPF/UPFOps.h"
 

@@ -14,22 +14,22 @@ struct PowerStateSupplyWrite {
 struct PowerStateSelectionWrite {
   Descriptor selection, time;
   unsigned id;
-  SmallVector<unsigned, 2> related, refinements;
+  llvm::SmallVector<unsigned, 2> related, refinements;
 };
 
 struct PowerStateCommandPlan {
-  StringAttr name;
+  mlir::StringAttr name;
   unsigned selection;
-  SmallVector<PowerStateSupplyWrite> supplies;
+  llvm::SmallVector<PowerStateSupplyWrite> supplies;
   std::string error;
-  SmallVector<PowerStateSelectionWrite, 2> markers;
+  llvm::SmallVector<PowerStateSelectionWrite, 2> markers;
 };
 
 struct PowerStateControl {
-  StringAttr name;
+  mlir::StringAttr name;
   Descriptor selection, time;
-  SmallVector<PowerStateCommandPlan, 2> states;
-  StringRef unsupported;
+  llvm::SmallVector<PowerStateCommandPlan, 2> states;
+  llvm::StringRef unsupported;
 };
 
 // The selector is independent of the physical supplies. It records deferred
@@ -43,22 +43,23 @@ findPowerStateSelection(const PowerStateControls &controls, Catalog catalog) {
   return found == controls.end() ? nullptr : &found->second.selection;
 }
 template <typename Catalog>
-inline Value readPowerStateSelection(OpBuilder &builder, Location loc,
-                                     Value context,
-                                     const PowerStateControls &controls,
-                                     Catalog catalog) {
+inline mlir::Value
+readPowerStateSelection(mlir::OpBuilder &builder, mlir::Location loc,
+                        mlir::Value context, const PowerStateControls &controls,
+                        Catalog catalog) {
   if (auto cell = findPowerStateSelection(controls, catalog)) {
-    Value ref = handle(builder, loc, context, *cell);
+    mlir::Value ref = handle(builder, loc, context, *cell);
     return load(builder, loc, ref);
   }
   return {};
 }
 
 PowerStateControls planPowerStateControls(
-    ModuleOp module, ArrayRef<upf::UPFSupplySetOp> sets,
-    ArrayRef<upf::UPFStateGroupOp> groups,
+    mlir::ModuleOp module, llvm::ArrayRef<upf::UPFSupplySetOp> sets,
+    llvm::ArrayRef<upf::UPFStateGroupOp> groups,
     const llvm::StringMap<Descriptor> &supplies,
-    llvm::function_ref<Descriptor(Location, StringRef, Type)> createStorage);
+    llvm::function_ref<Descriptor(mlir::Location, llvm::StringRef, mlir::Type)>
+        createStorage);
 
 } // namespace talos::upf_detail
 #endif

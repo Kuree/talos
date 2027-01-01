@@ -4,6 +4,8 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/StringSet.h"
 
+using namespace mlir;
+
 namespace talos::upf_detail {
 namespace {
 struct InitialBlock {

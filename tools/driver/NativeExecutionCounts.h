@@ -57,13 +57,12 @@ getNativeRuntimeIRFunctionType(llvm::LLVMContext &context,
 /// runtime hooks or report strings. Counts describe the instrumented execution,
 /// not timing or instruction costs of an uninstrumented binary.
 inline bool addNativeExecutionCounts(llvm::Module &module) {
-  using namespace llvm;
-  Function *main = module.getFunction("main");
+  llvm::Function *main = module.getFunction("main");
   if (!main || main->isDeclaration())
     return false;
-  SmallVector<Function *> functions;
-  for (Function &function : module) {
-    StringRef name = function.getName();
+  llvm::SmallVector<llvm::Function *> functions;
+  for (llvm::Function &function : module) {
+    llvm::StringRef name = function.getName();
     if (!function.isDeclaration() &&
         (name.starts_with("__talos_eval_ranked_group_") ||
          name.starts_with("__talos_direct_fragment_") ||
@@ -75,51 +74,51 @@ inline bool addNativeExecutionCounts(llvm::Module &module) {
   }
   if (functions.empty())
     return true;
-  llvm::sort(functions, [](Function *a, Function *b) {
+  llvm::sort(functions, [](llvm::Function *a, llvm::Function *b) {
     return a->getName() < b->getName();
   });
-  LLVMContext &context = module.getContext();
-  IRBuilder<> builder(context);
-  Type *i64 = builder.getInt64Ty();
-  Type *pointer = builder.getPtrTy();
+  llvm::LLVMContext &context = module.getContext();
+  llvm::IRBuilder<> builder(context);
+  llvm::Type *i64 = builder.getInt64Ty();
+  llvm::Type *pointer = builder.getPtrTy();
   // Each ramp has four counters: entry and resume, at time zero and later.
-  SmallVector<std::string> counterNames;
-  SmallVector<unsigned> firstCounter;
-  for (Function *function : functions) {
+  llvm::SmallVector<std::string> counterNames;
+  llvm::SmallVector<unsigned> firstCounter;
+  for (llvm::Function *function : functions) {
     firstCounter.push_back(counterNames.size());
     if (!function->getName().ends_with(".__talos_coro_ramp")) {
       counterNames.push_back(function->getName().str());
       continue;
     }
-    for (StringRef suffix :
+    for (llvm::StringRef suffix :
          {"#entry@0", "#entry@later", "#resume@0", "#resume@later"})
       counterNames.push_back((function->getName() + suffix).str());
   }
-  auto *countsType = ArrayType::get(i64, counterNames.size());
-  auto *counts = new GlobalVariable(
-      module, countsType, false, GlobalValue::InternalLinkage,
-      ConstantAggregateZero::get(countsType), "__talos_execution_counts");
-  counts->setAlignment(Align(8));
+  auto *countsType = llvm::ArrayType::get(i64, counterNames.size());
+  auto *counts = new llvm::GlobalVariable(
+      module, countsType, false, llvm::GlobalValue::InternalLinkage,
+      llvm::ConstantAggregateZero::get(countsType), "__talos_execution_counts");
+  counts->setAlignment(llvm::Align(8));
   // 0 at simulation time zero (or before a context exists), else 1.
-  Function *phase = nullptr;
-  if (GlobalVariable *current =
+  llvm::Function *phase = nullptr;
+  if (llvm::GlobalVariable *current =
           module.getGlobalVariable("__talos_current_context", true)) {
-    phase = Function::Create(FunctionType::get(i64, false),
-                             GlobalValue::InternalLinkage,
-                             "__talos_execution_phase", module);
-    phase->addFnAttr(Attribute::NoInline);
-    auto *entry = BasicBlock::Create(context, "entry", phase);
-    auto *query = BasicBlock::Create(context, "query", phase);
-    auto *zero = BasicBlock::Create(context, "zero", phase);
+    phase = llvm::Function::Create(llvm::FunctionType::get(i64, false),
+                                   llvm::GlobalValue::InternalLinkage,
+                                   "__talos_execution_phase", module);
+    phase->addFnAttr(llvm::Attribute::NoInline);
+    auto *entry = llvm::BasicBlock::Create(context, "entry", phase);
+    auto *query = llvm::BasicBlock::Create(context, "query", phase);
+    auto *zero = llvm::BasicBlock::Create(context, "zero", phase);
     builder.SetInsertPoint(entry);
-    Value *runtime = builder.CreateLoad(pointer, current);
+    llvm::Value *runtime = builder.CreateLoad(pointer, current);
     builder.CreateCondBr(builder.CreateIsNull(runtime), zero, query);
     builder.SetInsertPoint(query);
     constexpr NativeRuntimeEntry timeEntry = NativeRuntimeEntry::SchedulerTime;
-    FunctionCallee time = module.getOrInsertFunction(
+    llvm::FunctionCallee time = module.getOrInsertFunction(
         getNativeRuntimeSymbol(timeEntry),
         getNativeRuntimeIRFunctionType(context, timeEntry));
-    Value *now = builder.CreateCall(time, {runtime});
+    llvm::Value *now = builder.CreateCall(time, {runtime});
     builder.CreateRet(builder.CreateZExt(
         builder.CreateICmpNE(now, builder.getInt64(0)), i64));
     builder.SetInsertPoint(zero);
@@ -127,13 +126,13 @@ inline bool addNativeExecutionCounts(llvm::Module &module) {
   }
   // Volatile preserves each observation across inlining and loop transforms.
   // Simulation is single threaded; these are not atomics.
-  auto count = [&](Instruction *before, unsigned counter, bool phased) {
+  auto count = [&](llvm::Instruction *before, unsigned counter, bool phased) {
     builder.SetInsertPoint(before);
-    Value *index = builder.getInt64(counter);
+    llvm::Value *index = builder.getInt64(counter);
     if (phased && phase)
       index = builder.CreateAdd(index, builder.CreateCall(phase));
-    Value *address = builder.CreateInBoundsGEP(countsType, counts,
-                                               {builder.getInt64(0), index});
+    llvm::Value *address = builder.CreateInBoundsGEP(
+        countsType, counts, {builder.getInt64(0), index});
     auto *old = builder.CreateLoad(i64, address);
     old->setVolatile(true);
     auto *store = builder.CreateStore(
@@ -147,69 +146,71 @@ inline bool addNativeExecutionCounts(llvm::Module &module) {
       continue;
     // A non-final suspend's result 0 resumes the coroutine. Count on a new
     // block on that edge so blocks reached otherwise are not counted.
-    SmallVector<std::pair<SwitchInst *, unsigned>> resumes;
-    for (BasicBlock &block : *function)
-      for (Instruction &instruction : block)
-        if (auto *suspend = dyn_cast<IntrinsicInst>(&instruction);
-            suspend && suspend->getIntrinsicID() == Intrinsic::coro_suspend &&
-            !cast<ConstantInt>(suspend->getArgOperand(1))->isOne())
-          for (User *user : suspend->users())
-            if (auto *dispatch = dyn_cast<SwitchInst>(user))
+    llvm::SmallVector<std::pair<llvm::SwitchInst *, unsigned>> resumes;
+    for (llvm::BasicBlock &block : *function)
+      for (llvm::Instruction &instruction : block)
+        if (auto *suspend = llvm::dyn_cast<llvm::IntrinsicInst>(&instruction);
+            suspend &&
+            suspend->getIntrinsicID() == llvm::Intrinsic::coro_suspend &&
+            !llvm::cast<llvm::ConstantInt>(suspend->getArgOperand(1))->isOne())
+          for (llvm::User *user : suspend->users())
+            if (auto *dispatch = llvm::dyn_cast<llvm::SwitchInst>(user))
               for (auto handle : dispatch->cases())
                 if (handle.getCaseValue()->isZero())
                   resumes.emplace_back(dispatch, handle.getSuccessorIndex());
     for (auto [dispatch, successor] : resumes) {
-      BasicBlock *target = dispatch->getSuccessor(successor);
+      llvm::BasicBlock *target = dispatch->getSuccessor(successor);
       auto *edge =
-          BasicBlock::Create(context, "resume.count", function, target);
-      UncondBrInst::Create(target, edge);
+          llvm::BasicBlock::Create(context, "resume.count", function, target);
+      llvm::UncondBrInst::Create(target, edge);
       dispatch->setSuccessor(successor, edge);
-      for (PHINode &node : target->phis())
+      for (llvm::PHINode &node : target->phis())
         node.setIncomingBlock(node.getBasicBlockIndex(dispatch->getParent()),
                               edge);
       count(edge->getTerminator(), first + 2, true);
     }
   }
-  SmallVector<Constant *> names;
+  llvm::SmallVector<llvm::Constant *> names;
   for (const std::string &name : counterNames)
     names.push_back(builder.CreateGlobalString(name, "__talos_execution_name"));
-  auto *namesType = ArrayType::get(builder.getPtrTy(), names.size());
-  auto *nameTable = new GlobalVariable(
-      module, namesType, true, GlobalValue::InternalLinkage,
-      ConstantArray::get(namesType, names), "__talos_execution_names");
-  auto *report = Function::Create(FunctionType::get(builder.getVoidTy(), false),
-                                  GlobalValue::InternalLinkage,
-                                  "__talos_execution_counts_report", module);
-  report->addFnAttr(Attribute::NoInline);
-  auto *entry = BasicBlock::Create(context, "entry", report);
-  auto *loop = BasicBlock::Create(context, "loop", report);
-  auto *print = BasicBlock::Create(context, "print", report);
-  auto *next = BasicBlock::Create(context, "next", report);
-  auto *done = BasicBlock::Create(context, "done", report);
+  auto *namesType = llvm::ArrayType::get(builder.getPtrTy(), names.size());
+  auto *nameTable = new llvm::GlobalVariable(
+      module, namesType, true, llvm::GlobalValue::InternalLinkage,
+      llvm::ConstantArray::get(namesType, names), "__talos_execution_names");
+  auto *report = llvm::Function::Create(
+      llvm::FunctionType::get(builder.getVoidTy(), false),
+      llvm::GlobalValue::InternalLinkage, "__talos_execution_counts_report",
+      module);
+  report->addFnAttr(llvm::Attribute::NoInline);
+  auto *entry = llvm::BasicBlock::Create(context, "entry", report);
+  auto *loop = llvm::BasicBlock::Create(context, "loop", report);
+  auto *print = llvm::BasicBlock::Create(context, "print", report);
+  auto *next = llvm::BasicBlock::Create(context, "next", report);
+  auto *done = llvm::BasicBlock::Create(context, "done", report);
   builder.SetInsertPoint(entry);
-  Constant *format = builder.CreateGlobalString(
+  llvm::Constant *format = builder.CreateGlobalString(
       "talos-execution-count\t%s\t%llu\n", "__talos_execution_format");
   auto printf = module.getOrInsertFunction(
-      "printf",
-      FunctionType::get(builder.getInt32Ty(), {builder.getPtrTy()}, true));
+      "printf", llvm::FunctionType::get(builder.getInt32Ty(),
+                                        {builder.getPtrTy()}, true));
   builder.CreateBr(loop);
   builder.SetInsertPoint(loop);
   auto *index = builder.CreatePHI(i64, 2);
   index->addIncoming(builder.getInt64(0), entry);
-  Value *value = builder.CreateLoad(
+  llvm::Value *value = builder.CreateLoad(
       i64, builder.CreateInBoundsGEP(countsType, counts,
                                      {builder.getInt32(0), index}));
   builder.CreateCondBr(builder.CreateICmpNE(value, builder.getInt64(0)), print,
                        next);
   builder.SetInsertPoint(print);
-  Value *name = builder.CreateLoad(
+  llvm::Value *name = builder.CreateLoad(
       builder.getPtrTy(),
       builder.CreateInBoundsGEP(namesType, nameTable,
                                 {builder.getInt32(0), index}));
   builder.CreateCall(printf, {format, name, value});
   builder.CreateBr(next);
   builder.SetInsertPoint(next);
-  Value *incremented = builder.CreateAdd(index, builder.getInt64(1));
+  llvm::Value *incremented = builder.CreateAdd(index, builder.getInt64(1));
   index->addIncoming(incremented, next);
   builder.CreateCondBr(
       builder.CreateICmpULT(incremented, builder.getInt64(counterNames.size())),
@@ -218,27 +219,27 @@ inline bool addNativeExecutionCounts(llvm::Module &module) {
   builder.CreateRetVoid();
   // Report on every ordinary generated-main exit, after simulator output.
   // No destructor, foreign callback or second scheduler is installed.
-  for (BasicBlock &block : *main)
-    if (auto *ret = dyn_cast<ReturnInst>(block.getTerminator())) {
+  for (llvm::BasicBlock &block : *main)
+    if (auto *ret = llvm::dyn_cast<llvm::ReturnInst>(block.getTerminator())) {
       builder.SetInsertPoint(ret);
       builder.CreateCall(report);
     }
   // Existing memory/speculation promises can also live on callers or call
   // sites. They describe the uninstrumented graph. Drop them before LLVM
   // recomputes effects, so an originally pure call cannot discard its count.
-  for (Function &function : module) {
+  for (llvm::Function &function : module) {
     if (function.isDeclaration())
       continue;
-    function.removeFnAttr(Attribute::Memory);
-    function.removeFnAttr(Attribute::Speculatable);
-    for (BasicBlock &block : function)
-      for (Instruction &instruction : block)
-        if (auto *call = dyn_cast<CallBase>(&instruction)) {
-          Function *callee = call->getCalledFunction();
+    function.removeFnAttr(llvm::Attribute::Memory);
+    function.removeFnAttr(llvm::Attribute::Speculatable);
+    for (llvm::BasicBlock &block : function)
+      for (llvm::Instruction &instruction : block)
+        if (auto *call = llvm::dyn_cast<llvm::CallBase>(&instruction)) {
+          llvm::Function *callee = call->getCalledFunction();
           if (callee && callee->isIntrinsic())
             continue;
-          call->removeFnAttr(Attribute::Memory);
-          call->removeFnAttr(Attribute::Speculatable);
+          call->removeFnAttr(llvm::Attribute::Memory);
+          call->removeFnAttr(llvm::Attribute::Speculatable);
         }
   }
   return true;

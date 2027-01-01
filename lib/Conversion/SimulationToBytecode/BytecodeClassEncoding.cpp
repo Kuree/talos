@@ -298,7 +298,7 @@ Encoder::encodeNativeMethodSite(FunctionPlan &plan, ValueRange arguments,
       return std::nullopt;
     // The canonical IDs are the cross-tier ABI; bytecode sites use dense
     // ordinals. Resolve before interning the plan so equal instances can
-    // share it without rewriting an already-interned constant (two-tier B4).
+    // share it without rewriting an already-interned constant.
     auto ids = plan.frame->getContinuations();
     auto found = llvm::lower_bound(ids, *continuation);
     if (found == ids.end() || *found != *continuation)

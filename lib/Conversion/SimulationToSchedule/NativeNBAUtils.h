@@ -20,8 +20,6 @@
 
 #include <limits>
 
-using namespace mlir;
-
 namespace talos::detail {
 
 /// A fixed reference proven to lower to a constant stable handle.
@@ -33,7 +31,7 @@ struct StaticNBADestination {
 /// Consume the dataflow certificate; this is layout validation, not another
 /// reference walk. Known capture metadata alone is not a constant-handle proof.
 inline std::optional<StaticNBADestination>
-getStaticNBAReference(Value value, const NativeStateLayout &layout,
+getStaticNBAReference(mlir::Value value, const NativeStateLayout &layout,
                       const analysis::HandleDataflowResult &analysis) {
   auto fact = analysis.facts.find(value);
   auto proof = analysis.certificates.find(value);
@@ -55,8 +53,8 @@ getStaticNBAReference(Value value, const NativeStateLayout &layout,
 
 inline bool isNonInvalidatingStaticNBA(
     sim::SimNBAEnqueueOp op,
-    const DenseMap<uint64_t, uint32_t> &staticNBASiteRoots,
-    ArrayRef<talos_rt_static_nba_root> staticNBARoots,
+    const llvm::DenseMap<uint64_t, uint32_t> &staticNBASiteRoots,
+    llvm::ArrayRef<talos_rt_static_nba_root> staticNBARoots,
     const NativeStateLayout &stateLayout,
     const analysis::HandleDataflowResult &analysis) {
   schedule::NBASiteAttr site = op.getSiteAttr();

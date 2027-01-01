@@ -90,8 +90,8 @@ def NativeDialect : Dialect {
     "::mlir::BoolAttr":$observer_four_state,
     "::mlir::DenseI64ArrayAttr":$spawn_capture_offsets,
     "::mlir::IntegerAttr":$spawn_capture_size,
-    // An admitted generated owner spawned as a virtual owner (two-tier P1c,
-    // TALOS_RT_SPAWN_VIRTUAL): its descriptor offers only its bytecode body.
+    // An admitted generated owner spawned as a virtual owner
+    // (TALOS_RT_SPAWN_VIRTUAL): its descriptor offers only its bytecode body.
     "::mlir::UnitAttr":$virtual_owner,
     "::mlir::IntegerAttr":$initialization_scope,
     "::mlir::DenseI64ArrayAttr":$method_argument_sizes,

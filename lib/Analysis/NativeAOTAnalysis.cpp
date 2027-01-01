@@ -1,13 +1,13 @@
-#include "talos/Analysis/GraphAlgorithms.h"
-#include "talos/Dialect/Native/FallbackReport.h"
-#include "talos/Dialect/Native/NativeDialect.h"
 //===- NativeAOTAnalysis.cpp - Native scheduler eligibility --------------===//
 
+#include "talos/Analysis/NativeAOTAnalysis.h"
+#include "talos/Analysis/GraphAlgorithms.h"
 #include "talos/Analysis/HandleDataflowAnalysis.h"
 #include "talos/Analysis/MonitorWatchAnalysis.h"
-#include "talos/Analysis/NativeAOTAnalysis.h"
 #include "talos/Analysis/ParallelWalk.h"
 #include "talos/Analysis/PeriodicClock.h"
+#include "talos/Dialect/Native/FallbackReport.h"
+#include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/EvalRoles.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
@@ -2439,8 +2439,7 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
       // suspend/resume/kill protocol, and the runtime refuses control of an
       // actor a live plan owns, so the controller and every process it can
       // name (handle sources and their subprocesses, or the program's
-      // processes; below) are runtime-owned. Other processes keep the plan
-      // (two-tier P1e).
+      // processes; below) are runtime-owned. Other processes keep the plan.
       requireBytecodeFragment(operation,
                               isa<sim::SimProgramExitOp>(operation)
                                   ? "program exit is runtime-owned"
@@ -2496,8 +2495,8 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
       // the static root inventory, so its targets have no guarded root
       // policy, and with a generated plan the native net resolver writes
       // resolved nets directly. Keep the scheduler runtime-owned until
-      // force/release is reworked (two-tier V7); scoping it to the evaluator
-      // alone would not protect a dynamically forced net (two-tier P1e).
+      // force/release supports native plans; scoping it to the evaluator
+      // alone would not protect a dynamically forced net.
       rejectPlan("dynamic override ownership requires generic ordering",
                  operation);
     } else if (isa<sim::SimRefStoreProceduralPathOp>(operation)) {
@@ -2522,7 +2521,7 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
       // that continuous process runtime-owned: the runtime runs its time-zero
       // evaluation and every later one, and its delayed update reaches tier-1
       // readers as an ordinary publication (ready bits). The rest of the
-      // design keeps its generated plan (two-tier P1e).
+      // design keeps its generated plan.
       requireBytecodeFragment(operation,
                               "delayed continuous assignment is runtime-owned");
       excludeBytecodeActor(operation);
@@ -2533,7 +2532,7 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
       // driver; a generated closure can neither make that call nor observe
       // the scheduler epoch, so only the controlling process is
       // runtime-owned. Readers of the nets keep the plan and are woken by
-      // the publication (two-tier P1e).
+      // the publication.
       requireBytecodeFragment(operation, "switch control is runtime-owned");
       excludeBytecodeActor(operation);
     } else if (isa<sim::SimPassSwitchControlDelayedOp,
@@ -2542,7 +2541,7 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
       // runtime calendar event (IEEE 1800-2023 28.16): the runtime owns that
       // event, re-resolves the nets and publishes their values. Only the
       // process that schedules it is runtime-owned; readers keep the plan
-      // and are woken by the publication (two-tier P1e).
+      // and are woken by the publication.
       requireBytecodeFragment(operation,
                               "delayed switch contribution is runtime-owned");
       excludeBytecodeActor(operation);
@@ -2663,7 +2662,7 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
     // whole component after every publication, and a delayed net (6.7)
     // schedules its own calendar update; the runtime does both. Only the
     // driving process leaves the plan; readers are woken by the runtime's
-    // publication (two-tier P1e).
+    // publication.
     if (resolvesNetInRuntime(operation)) {
       requireBytecodeFragment(operation, "net resolution is runtime-owned");
       excludeBytecodeActor(operation);
