@@ -17,6 +17,7 @@
 
 #include <atomic>
 #include <string>
+#include <thread>
 #include <type_traits>
 #include <vector>
 
@@ -102,6 +103,49 @@ TEST(ParallelWalkTest, InventoryFansOutThroughLoneSymbolTableInWalkOrder) {
   EXPECT_TRUE(talos::analysis::anyNested<ModuleOp>(root, isDesign));
   EXPECT_FALSE(talos::analysis::anyNested<func::CallOp>(
       root, [](func::CallOp call) { return call.getCallee() == "missing"; }));
+}
+
+TEST(ParallelWalkTest, WorksFromNonMainThreadAndStaysSerialInWorkers) {
+  bool concurrentOnCaller = false;
+  bool concurrentOnDisabled = true;
+  std::atomic<bool> concurrentInWorker{false};
+  std::atomic<bool> concurrentInPoolWorker{false};
+  std::atomic<bool> ranInPoolWorker{false};
+  std::thread caller([&] {
+    MLIRContext context;
+    context.loadDialect<func::FuncDialect>();
+    OwningOpRef<ModuleOp> module = ModuleOp::create(UnknownLoc::get(&context));
+    Operation *root = module->getOperation();
+    size_t children = 2 * talos::analysis::kParallelWalkMinChildren;
+
+    concurrentOnCaller = talos::analysis::walksConcurrently(root, children);
+
+    talos::analysis::parallelForChunked(&context, 8, [&](size_t) {
+      if (talos::analysis::walksConcurrently(root, children))
+        concurrentInWorker = true;
+    });
+
+    // Also verify LLVM thread-pool workers stay serial when parallelWalkDepth
+    // is 0 (for example, inside MLIR per-function passes run by PassManager).
+    mlir::parallelFor(&context, 0, 8, [&](size_t) {
+      ranInPoolWorker = true;
+      if (talos::analysis::walksConcurrently(root, children))
+        concurrentInPoolWorker = true;
+    });
+
+    MLIRContext serialContext(MLIRContext::Threading::DISABLED);
+    OwningOpRef<ModuleOp> serialModule =
+        ModuleOp::create(UnknownLoc::get(&serialContext));
+    concurrentOnDisabled = talos::analysis::walksConcurrently(
+        serialModule->getOperation(), children);
+  });
+  caller.join();
+
+  EXPECT_TRUE(concurrentOnCaller);
+  EXPECT_FALSE(concurrentInWorker);
+  EXPECT_TRUE(ranInPoolWorker);
+  EXPECT_FALSE(concurrentInPoolWorker);
+  EXPECT_FALSE(concurrentOnDisabled);
 }
 
 } // namespace

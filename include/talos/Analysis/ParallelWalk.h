@@ -9,15 +9,34 @@
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/Threading.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/Support/SaveAndRestore.h"
+#include "llvm/Support/Threading.h"
 
 #include <algorithm>
 #include <atomic>
 #include <optional>
-#include <thread>
 #include <vector>
 
 namespace talos::analysis {
+
+namespace detail {
+inline thread_local unsigned parallelWalkDepth = 0;
+
+/// Whether the calling thread is a worker of LLVM's thread pool.
+/// StdThreadPool names its workers "llvm-worker-<N>" before dispatching tasks,
+/// so caching the prefix test avoids repeated thread-name syscalls.
+inline bool isLLVMWorkerThread() {
+  static thread_local std::optional<bool> cached;
+  if (!cached) {
+    llvm::SmallString<32> name;
+    llvm::get_thread_name(name);
+    cached = llvm::StringRef(name).starts_with("llvm-worker-");
+  }
+  return *cached;
+}
+} // namespace detail
 
 /// Runs `func(index)` for each index in [0, count), handing workers
 /// contiguous chunks. mlir::parallelFor orders diagnostics per element under a
@@ -26,7 +45,11 @@ template <typename Func>
 void parallelForChunked(mlir::MLIRContext *context, size_t count, Func &&func) {
   constexpr size_t maxChunks = 256;
   size_t chunks = std::min(count, maxChunks);
+  llvm::SaveAndRestore<unsigned> outerGuard(detail::parallelWalkDepth,
+                                            detail::parallelWalkDepth + 1);
   mlir::parallelFor(context, 0, chunks, [&](size_t chunk) {
+    llvm::SaveAndRestore<unsigned> workerGuard(detail::parallelWalkDepth,
+                                               detail::parallelWalkDepth + 1);
     for (size_t index = count * chunk / chunks,
                 end = count * (chunk + 1) / chunks;
          index != end; ++index)
@@ -37,16 +60,13 @@ void parallelForChunked(mlir::MLIRContext *context, size_t count, Func &&func) {
 /// Below this many children, a serial walk is cheaper than scheduling.
 inline constexpr size_t kParallelWalkMinChildren = 128;
 
-/// The thread that ran static initialization: the driver's main thread.
-inline const std::thread::id kParallelWalkMainThread =
-    std::this_thread::get_id();
-
-/// Only whole-module and whole-design walks on the main thread fan out.
+/// Only whole-module and whole-design walks outside worker threads fan out.
 /// Analyses also run inside per-function workers, where a nested task group
-/// would block the worker; there the walk stays serial.
+/// would contend with the pool; there the walk stays serial.
 inline bool walksConcurrently(mlir::Operation *root, size_t children) {
   return children >= kParallelWalkMinChildren &&
-         std::this_thread::get_id() == kParallelWalkMainThread &&
+         root->getContext()->isMultithreadingEnabled() &&
+         detail::parallelWalkDepth == 0 && !detail::isLLVMWorkerThread() &&
          root->hasTrait<mlir::OpTrait::SymbolTable>();
 }
 
