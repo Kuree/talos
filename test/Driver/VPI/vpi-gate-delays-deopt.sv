@@ -5,8 +5,8 @@
 // RUN: FileCheck %s < %t.out
 // RUN: FileCheck %s --check-prefix=DIAG < %t.diag
 
-// IEEE 1800-2023 38.32 (lrm-2023.txt:73304): at 12 the plugin gives not g, a
-// gate without a delay specification (zero delays, 28.16, lrm-2023.txt:56479),
+// IEEE 1800-2023 38.32: at 12 the plugin gives not g, a
+// gate without a delay specification (zero delays, 28.16),
 // rise 2 and fall 7, and at 56 zero delays again. The eval plan runs g's code
 // in its own body and does not take runtime deadlines as checkpoints, so it
 // leaves for the runtime scheduler (DIAG), which runs g on bytecode. The AOT

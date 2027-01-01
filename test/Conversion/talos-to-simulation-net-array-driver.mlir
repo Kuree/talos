@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 10.3: an element of an unpacked array of nets is a legal
+// IEEE 1800-2023 10.3: an element of an unpacked array of nets is a legal
 // continuous-assignment lvalue. Each assignment gets its own driver covering
 // that element's run of the array, addressed by provenance span rather than
 // packed width -- an unpacked array has no packed width at all. `n[1]` is the

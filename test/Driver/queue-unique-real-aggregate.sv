@@ -2,10 +2,10 @@
 // RUN: %t | FileCheck %s --match-full-lines
 // RUN: talos --std=1800-2023 -O1 --vpi=off -emit-sim %s | FileCheck %s --check-prefix=HASH
 
-// IEEE 1800-2023 7.12.1 (lrm-2023.txt:10903-10909) selects one entry for
+// IEEE 1800-2023 7.12.1 selects one entry for
 // each distinct key and permits any of the indices for equal keys. The
 // first occurrence is selected here. Preserve X/Z identity at integral
-// leaves (11.4.5, lrm-2023.txt:17934-17942). Equal signed zeros share a
+// leaves (11.4.5). Equal signed zeros share a
 // key. Every NaN keeps its own result entry, even with an identical payload.
 // CHECK: real=8 indices='{0, 2, 3, 4, 5, 7, 8, 9} zero=8000000000000000
 // CHECK-NEXT: records=7 indices='{0, 2, 4, 5, 6, 7, 8}

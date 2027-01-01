@@ -5,7 +5,7 @@
 # RUN: %talos --top=top --upf %t/reload.upf -O1 %t/design.sv -o %t/reloaded
 # RUN: %t/reloaded | FileCheck %s --match-full-lines
 
-# IEEE 1801-2018 6.39 (upf.txt:9433-9453,9465-9476): serialize the completed
+# IEEE 1801-2018 6.39: serialize the completed
 # model, including declarations added after the save request. The separate
 # scope file reloads independently and the ancestor file includes its intent.
 # CHECK: whole=1x child=x

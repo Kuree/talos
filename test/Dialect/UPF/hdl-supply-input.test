@@ -1,7 +1,7 @@
 // RUN: %split-file %s %t
 // RUN: talos-opt %t/valid.mlir | talos-opt | FileCheck %s
 // RUN: talos-opt %t/invalid.mlir --split-input-file --verify-diagnostics
-// IEEE 1801-2018 6.15 (upf.txt:6428-6432,6463-6469) connects each selected
+// IEEE 1801-2018 6.15 connects each selected
 // input to a resolved supply root.
 // CHECK: upf.hdl_supply_input @rail to "top.cell.vp"
 

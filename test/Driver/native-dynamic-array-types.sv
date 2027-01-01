@@ -30,7 +30,7 @@ module native_dynamic_array_types;
              $isunknown(unknown_a == mismatch));
   end
 
-  // IEEE 1800-2017 21.2.1.7 prints a plain integral pattern element "as they
+  // IEEE 1800-2023 21.2.1.6 prints a plain integral pattern element "as they
   // would unformatted", which 21.2.1 makes the default decimal format of
   // $display; an element with only some bits unknown reports X, as %d does.
   // CHECK: strings='{"a", "b", "b"} unique='{"b", "a"}

@@ -1,6 +1,6 @@
 // RUN: talos-opt %s --talos-sim-build-compute-graph | FileCheck %s
 
-// The dynamic bit stays in the high field (LRM 5228-5230, 19217-19225).
+// The dynamic bit stays in the high field (IEEE 1800-2023 6.5, 11.5.3).
 module {
   simulation.design @fields {
     simulation.scope.decl 0

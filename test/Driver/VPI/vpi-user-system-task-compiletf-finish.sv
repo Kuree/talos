@@ -5,9 +5,9 @@
 // RUN: %t/sim > %t/output 2>&1
 // RUN: FileCheck %s --match-full-lines < %t/output
 
-// IEEE 1800-2023 36.8.2 (lines 65044–65051) describes compiletf argument
-// checking. 38.4 (lines 71263–71266) executes $finish after the routine
-// returns. Table 20-1 (lines 40758–40768) requires time and location at level 1.
+// IEEE 1800-2023 36.8.2 describes compiletf argument
+// checking. 38.4 executes $finish after the routine
+// returns. Table 20-1 requires time and location at level 1.
 // CHECK-NOT: process
 // CHECK: compiletf finish returned 1
 // CHECK-NEXT: $finish: {{.*}}design.sv:4: simulation time 0

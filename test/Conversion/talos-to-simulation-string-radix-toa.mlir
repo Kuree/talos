@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 6.16.11 through 6.16.14 declare itoa, hextoa, octtoa, and
+// IEEE 1800-2023 6.16.11 through 6.16.14 declare itoa, hextoa, octtoa, and
 // bintoa alike -- "void <base>toa(integer i)" storing "the ASCII <base>
 // representation of i" -- so only the radix separates them. `integer` is
 // signed, which is why itoa renders -11 as "-11"; the other three describe

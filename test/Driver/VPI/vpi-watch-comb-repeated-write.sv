@@ -5,9 +5,9 @@
 // RUN: %t/sim | FileCheck %s
 //
 // The first always_comb stores p twice, and only a change of a runs it
-// (IEEE 1800-2023 9.2.2.2.1, lrm-2023.txt:14101-14106). At 2 only b changes,
-// so only the second block is evaluated (4.5, lrm-2023.txt:3797-3799) and p
-// keeps its value: its value-change callback (38.36.1, lrm-2023.txt:74046)
+// (IEEE 1800-2023 9.2.2.2.1). At 2 only b changes,
+// so only the second block is evaluated (4.5) and p
+// keeps its value: its value-change callback (38.36.1)
 // is called only at 4, when a falls.
 
 // CHECK: registered t=1

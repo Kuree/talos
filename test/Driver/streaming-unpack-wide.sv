@@ -1,8 +1,7 @@
 // RUN: talos --std=1800-2023 -O1 %s -o %t
 // RUN: %t +stream=000102030405060708090a0b0c0d0e0f101112131415161718 +large=111122223333444455556666777788889999aaaa0123456789abcdef00112233445566778899aabb00112233445566778899 | FileCheck %s
 
-// IEEE 1800-2023 11.4.14.2–11.4.14.3 (LRM lines 18804–18810 and
-// 18823–18829) preserves bits within each block. Exercise 25 complete byte
+// IEEE 1800-2023 11.4.14.2–11.4.14.3 preserves bits within each block. Exercise 25 complete byte
 // blocks and a stream with 160-bit slices and an 80-bit partial block.
 module top;
   bit [199:0] source, packed_bytes, forward, reversed, round_trip;

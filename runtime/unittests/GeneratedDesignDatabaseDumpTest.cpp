@@ -2502,7 +2502,7 @@ TEST(GeneratedDesignDatabase, LiveClassObjectTypes) {
     EXPECT_EQ(vpi_get(vpiType, aliasHandle), vpiUndefined);
     EXPECT_EQ(vpi_chk_error(nullptr), vpiError);
     if (actualType) {
-      // Type handles refer to immutable design inventory and outlive instances.
+      // Type handles refer to static design metadata and outlive instances.
       EXPECT_EQ(vpi_get(vpiType, actualType), vpiClassTypespec);
       EXPECT_EQ(vpi_compare_objects(actualType, derivedType), 1);
       EXPECT_EQ(vpi_release_handle(definition), 1);

@@ -10,7 +10,7 @@
 // RUN: not talos -O1 -fno-lto --vpi=off -DSCOPE_TWICE -emit-sim %s \
 // RUN:   -o /dev/null 2>&1 | FileCheck %s --check-prefix=CALL
 
-// IEEE 1800-2023 21.7.3.1 (lrm-2023.txt:45765-45772): each scope in a
+// IEEE 1800-2023 21.7.3.1: each scope in a
 // scope_list shall be unique, also across calls; all $dumpports calls shall
 // execute at the same simulation time; and specifying the same filename
 // multiple times is not allowed. Talos reads each rule as an error. Calls

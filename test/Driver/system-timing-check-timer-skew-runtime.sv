@@ -97,7 +97,7 @@ module system_timing_check_timer_skew_runtime;
               posedge fs_remain_data, 2, 3, fs_remain_n, 0, 1);
     $fullskew(posedge fs_both_ref, posedge fs_both_data,
               0, 0, fs_both_n, 0, 0);
-    // IEEE 1800-2017 31.4.3: omitted flags select timer mode and the
+    // IEEE 1800-2023 31.4.3: omitted flags select timer mode and the
     // remain-active default.  Exercise the data-side condition separately
     // from the reference-side conditioned checks above.
     $fullskew(posedge fs_default_ref, posedge fs_default_data,
@@ -117,7 +117,7 @@ module system_timing_check_timer_skew_runtime;
     else #0 ts_reinactive_data = 1;
 
   initial begin
-    // IEEE 1800-2017 31.4.2: expiry reports, equality cancels, a replacement
+    // IEEE 1800-2023 31.4.2: expiry reports, equality cancels, a replacement
     // deadline makes the old delayed event stale, and zero expires this slot.
     #1 ts_expire_ref = 1;
     #2.001 $display("timer-timeskew-expire %b", ts_expire_n);
@@ -157,7 +157,7 @@ module system_timing_check_timer_skew_runtime;
 
     // Equality in Inactive, NBA, and Re-Inactive is still inside the open
     // violation boundary.  The replaceable maturity itself runs in Re-NBA,
-    // after all three producer regions (IEEE 1800-2017 4.4 and 31.4.2).
+    // after all three producer regions (IEEE 1800-2023 4.4 and 31.4.2).
     #1 ts_inactive_ref = 1;
     #2 #0 ts_inactive_data = 1;
     #0.001 $display("timer-timeskew-inactive-equality %b", ts_inactive_n);
@@ -188,7 +188,7 @@ module system_timing_check_timer_skew_runtime;
     #0.001 ts_stress_data = 1;
     #1.001 $display("timer-timeskew-restart-stress %b", ts_stress_n);
 
-    // IEEE 1800-2017 31.4.3 selects limit1 for reference-first and limit2
+    // IEEE 1800-2023 31.4.3 selects limit1 for reference-first and limit2
     // for data-first windows. Opposite equality cancels in both directions.
     #1 fs_ref_expire_ref = 1;
     #2.001 $display("timer-fullskew-reference-expire %b", fs_ref_expire_n);

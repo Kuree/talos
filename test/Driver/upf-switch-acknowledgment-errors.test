@@ -2,7 +2,7 @@
 # RUN: %split-file %s %t
 # RUN: %talos --top=top --upf %t/design.upf -emit-talos %t/design.sv -o - | FileCheck %s
 
-# IEEE 1801-2018 6.22 (upf.txt:7396-7405,7530-7553).
+# IEEE 1801-2018 6.22.
 # Acknowledgment ports need a supply set and a defined delay-port name.
 # An empty net name retains the port without a signal connection.
 # CHECK: acknowledgment argument checks passed

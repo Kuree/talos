@@ -10,7 +10,7 @@
 // an earlier pipeline. Under --vpi=read, a single-wait Observed process that
 // only the root spawns, once, resumes only as its own activation, so its
 // sampled bus comes from the Preponed snapshot in place (IEEE 1800-2023
-// 16.5.1, lrm-2023.txt:25485-25491) as a fused kernel's does. A process that
+// 16.5.1) as a fused kernel's does. A process that
 // the root spawns twice, and one that waits and resumes in Active, keep the
 // checked read: their markers are stale. Without a generated plan owning the
 // planes (this design runs on the generic scheduler) no resumed load reads in

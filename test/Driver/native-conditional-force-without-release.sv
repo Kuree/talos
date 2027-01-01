@@ -5,7 +5,7 @@
 // RUN: diff -u %t.bytecode.out %t.native.out
 // RUN: FileCheck %s < %t.native.out
 
-// IEEE 1800-2017 10.6: a nonconstant force RHS remains continuously active.
+// IEEE 1800-2023 10.6: a nonconstant force RHS remains continuously active.
 // Conditional replacement must also retire the previous evaluator even when
 // the process exits without executing a release statement.
 module native_conditional_force_without_release;

@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 22.9 requires `unconnected_drive to provide an implicit
+// IEEE 1800-2023 22.9 requires `unconnected_drive to provide an implicit
 // pull value for otherwise unconnected module input ports.
 module {
   talos.sv.symbol.definition @s0.unconnected_drive_top <{definition_kind = 0 : i32, hierarchical_name = "unconnected_drive_top", name = "unconnected_drive_top", node_id = 0 : i64}> {

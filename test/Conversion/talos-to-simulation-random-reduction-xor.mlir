@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 11.4.9: a reduction operator applies its logic table between
+// IEEE 1800-2023 11.4.9: a reduction operator applies its logic table between
 // the accumulated one-bit result and the next bit of the operand, producing a
 // single-bit result.  Section 18.5.1 lets a constraint expression use one, so
 // `rx == ^v` folds `v` bit by bit inside the randomize solver's constraint

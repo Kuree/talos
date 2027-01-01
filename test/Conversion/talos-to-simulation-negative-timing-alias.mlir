@@ -3,7 +3,7 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=3' \
 // RUN:   '--encode-talos-sim-to-bytecode=vpi=off' -o /dev/null
 
-// IEEE 1800-2017 31.9.1 creates one implicit delayed signal per physical
+// IEEE 1800-2023 31.9.1 creates one implicit delayed signal per physical
 // terminal, not per spelling.  Whole-terminal aliases x and y therefore share
 // one delayed monitor across both timing checks.
 

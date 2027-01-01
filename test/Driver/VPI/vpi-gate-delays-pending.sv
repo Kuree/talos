@@ -4,11 +4,11 @@
 // RUN: FileCheck %s < %t.out
 // RUN: FileCheck %s --check-prefix=DIAG < %t.diag
 
-// IEEE 1800-2023 38.32 (lrm-2023.txt:73304): vpi_put_delays gives and g,
-// which has no delay specification (zero delays, 28.16, lrm-2023.txt:56479),
+// IEEE 1800-2023 38.32: vpi_put_delays gives and g,
+// which has no delay specification (zero delays, 28.16),
 // rise 2 and fall 7. Talos applies to gate delays the rules of a continuous
 // assignment's delay for an input change before the scheduled change
-// propagates (10.3.3, lrm-2023.txt:15960). At 10 `a` falls and schedules y's
+// propagates (10.3.3). At 10 `a` falls and schedules y's
 // fall for 17. At 12 `b` falls too: the new value equals the scheduled one,
 // which keeps its time, so y falls at 17, not 19. At 30 `a` falls again,
 // scheduling a fall for 37, and at 33 rises: the new value differs from the

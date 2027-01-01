@@ -49,7 +49,7 @@ module path_specific_limits(input wire a, b, output wire ya, yb);
   assign ya = a;
   assign yb = b;
   specify
-    // IEEE 1800-2017 30.7.1: a path-specific PATHPULSE$ takes precedence
+    // IEEE 1800-2023 30.7.1: a path-specific PATHPULSE$ takes precedence
     // over the module-wide declaration for the named path only.
     specparam PATHPULSE$a$ya = (1, 3), PATHPULSE$ = (2, 4);
     (a => ya) = 5;

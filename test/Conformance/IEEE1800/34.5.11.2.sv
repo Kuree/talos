@@ -1,6 +1,6 @@
 // CLAUSE: The data_method specifies the algorithm used to decrypt the data_block
 // XFAIL: *
-// Protected envelopes are rejected by design (docs/lrm-support-roadmap.md Clause 34), and the key-file option --protect-key-file does not exist.
+// Protected envelopes (IEEE 1800-2023 Clause 34) are rejected by design, and the key-file option --protect-key-file does not exist.
 // RUN: %not %talos --std=1800-2023 --compile-threads=1 --top=top -O3 --execution-tier=%tier --protect-key-file=%S/Inputs/34.5.11.2/keys.json %S/Inputs/34.5.11.2/illegal.sv -o %t.bad.exe
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top -O3 --execution-tier=%tier --protect-key-file=%S/Inputs/34.5.11.2/keys.json %s -o %t.exe
 // RUN: %t.exe

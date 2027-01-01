@@ -4,7 +4,7 @@
 // RUN: talos -O3 --execution-tier=bytecode %s -o %t.bytecode
 // RUN: %t.bytecode | diff -u %t.native.out -
 
-// IEEE 1800-2017 6.6.7 and 10.3.3: a UDNT is one atomic value and its single
+// IEEE 1800-2023 6.6.7 and 10.3.3: a UDNT is one atomic value and its single
 // continuous-assignment delay applies to every change of that value.
 
 package delayed_udnt;

@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 11.4.4, Table 11-4: a negative exponent makes the result
+// IEEE 1800-2023 11.4.3, Table 11-4: a negative exponent makes the result
 // depend on the base alone -- 0 for any base outside {-1, 0, 1}, 1 for a base
 // of 1, x for a base of 0, and the exponent's parity for a base of -1. The
 // clause also makes the exponent self-determined, so only an exponent whose

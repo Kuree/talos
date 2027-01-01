@@ -2,7 +2,7 @@
 # RUN: %split-file %s %t
 # RUN: %talos --top=top --upf %t/design.upf -emit-slang %t/design.sv -o %t/out.mlir | FileCheck %s --match-full-lines
 
-# IEEE 1801-2018 6.49 (upf.txt:11288-11290) permits an omitted filter and
+# IEEE 1801-2018 6.49 permits an omitted filter and
 # each direction. The 0.3.0 compiler diagnoses the forms parked for 0.4.0.
 # CHECK: unsupported set_repeater -applies_to form: omitted (supported form: outputs)
 # CHECK-NEXT: unsupported set_repeater -applies_to form: inputs (supported form: outputs)

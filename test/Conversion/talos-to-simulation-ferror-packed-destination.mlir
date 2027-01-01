@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 21.3.7: $ferror writes a description of the most recent file
+// IEEE 1800-2023 21.3.7: $ferror writes a description of the most recent file
 // error into `str`, which should be a packed array of at least 640 bits or a
 // string type.  A packed destination therefore takes the same bytes a string
 // one would, through the string-to-packed conversion of 5.9.

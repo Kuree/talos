@@ -1,6 +1,6 @@
 // RUN: talos-opt %s --talos-sim-prepare | FileCheck %s
 
-// IEEE 1800-2017 11.11 and 18.5: a min:typ:max expression in a dynamic
+// IEEE 1800-2023 11.11 and 18.5: a min:typ:max expression in a dynamic
 // constraint contributes only its compilation-selected branch to the random
 // constraint template.
 

@@ -7,7 +7,7 @@
 // RUN: %t.exe --seed=1 | FileCheck %s
 // RUN: %t.exe --execution-tier=bytecode --seed=1 | FileCheck %s
 
-// IEEE 1800-2017 18.5.7 makes this if constraint bidirectional, and 18.6.3
+// IEEE 1800-2023 18.5.6 makes this if constraint bidirectional, and 18.6.3
 // permits randomize() to fail only when the active constraints are infeasible.
 // The i == 0 half of the domain is always legal, even when d == 0.
 // CHECK: conditional 1 1

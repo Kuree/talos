@@ -8,9 +8,7 @@
 // A cbValueChange callback on s, which follows the NBA update of q, registers
 // a cbReadOnlySynch and a cbReadWriteSynch callback for the current slot when
 // s becomes 102 at t=15. Both run in that slot, after its NBA events: the
-// cbReadWriteSynch in Post-NBA (4.4.3.4, lrm-2023.txt:3634-3635; 38.36.2,
-// lrm-2023.txt:74358-74359) and the cbReadOnlySynch in Postponed (4.4.3.10,
-// lrm-2023.txt:3666-3668). The design's clock runs in a generated clock loop
+// cbReadWriteSynch in Post-NBA (4.4.3.4; 38.36.2) and the cbReadOnlySynch in Postponed (4.4.3.10). The design's clock runs in a generated clock loop
 // (DIAG) that does not share the runtime's calendar: after the step that
 // committed q, it hands the slot back while those points are due, and then goes
 // on. The bytecode twin is vpi-sync-value-change-periodic-bytecode.test.

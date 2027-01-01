@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 7.8: an associative array's element comes into existence when
+// IEEE 1800-2023 7.8: an associative array's element comes into existence when
 // it is written, so the element holds no interior reference of its own.
 // Writing one member of a structure element therefore rebuilds the element and
 // writes it back, the same treatment a queue element gets.

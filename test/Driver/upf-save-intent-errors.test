@@ -3,7 +3,7 @@
 # RUN: cd %t && not %talos --top=top --upf design.upf -emit-slang design.sv -o %t/unused.mlir 2>&1 | FileCheck %s
 # RUN: not test -e %t/failed.upf
 
-# IEEE 1801-2018 6.39 (upf.txt:9448-9453) checks the requested scope and
+# IEEE 1801-2018 6.39 checks the requested scope and
 # only writes output after the complete power intent has been validated.
 # CHECK: invalid scope rejected
 # CHECK: power domain requires -elements in its base or an update

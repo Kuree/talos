@@ -6,7 +6,7 @@
 // selected by the specialization flag, and only the slow side calls the
 // runtime. Every watch or lease clears the flag before the next store, so
 // each change a callback can observe is still published (IEEE 1800-2023
-// 38.36.1, lrm-2023.txt:74046).
+// 38.36.1).
 // CHECK-LABEL: simulation.func private @clock(
 // CHECK: schedule.suspend.delay
 // CHECK-NOT: schedule.state.frame_store

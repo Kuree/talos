@@ -1,7 +1,7 @@
 // RUN: cd %S/../Inputs/sdf && talos -emit-slang %s -o %t.mlir
 // RUN: FileCheck %s < %t.mlir
 
-// IEEE 1800-2017 32.4/.5 and 3.14.1 require exact decimal rounding even when
+// IEEE 1800-2023 32.4/.5 and 3.14.1 require exact decimal rounding even when
 // the first material digit is followed by hundreds of fractional digits.
 // CHECK-DAG: hierarchical_name = "sdf_fractional_boundaries.below"{{.*}}timing_delay_fs = array<i64: 0>
 // CHECK-DAG: hierarchical_name = "sdf_fractional_boundaries.exact"{{.*}}timing_delay_fs = array<i64: 10>

@@ -1,8 +1,8 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// An unqualified class method uses the current object (lrm-2023.txt:11705–11709).
+// An unqualified class method uses the current object (IEEE 1800-2023 8.11).
 // Both mode setters and the object RNG methods must receive that same object
-// (lines 36301–36313, 36405–36417 and 36752–36782).
+// (IEEE 1800-2023 18.8, 18.9, 18.13.3).
 
 !object = !talos.class_handle<@root::@unit::@C>
 !bit = !talos.integral<1, false, false, 0 : 0, bit>

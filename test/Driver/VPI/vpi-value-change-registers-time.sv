@@ -9,7 +9,7 @@
 // generated clock loop, registers a callback: at a rise one for cbAfterDelay a
 // time unit ahead, at a fall one for cbNextSimTime. The loop hands back in
 // time for both: at a time that is no clock edge, and before the events of the
-// next edge (IEEE 1800-2023 38.36.2, lrm-2023.txt:74377-74379).
+// next edge (IEEE 1800-2023 38.36.2).
 // CHECK: change t=45 gated=1
 // CHECK-NEXT: after t=46
 // CHECK-NEXT: change t=50 gated=0

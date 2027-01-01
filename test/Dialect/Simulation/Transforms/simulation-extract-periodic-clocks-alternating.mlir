@@ -2,7 +2,7 @@
 
 // A clock that writes 1 and 0 alternately becomes a toggle when nothing else
 // writes it after the first level. The other initial process here ends at time
-// zero, before that level at time 5 (IEEE 1800-2023, lrm-2023.txt:14011-14013).
+// zero, before that level at time 5 (IEEE 1800-2023 9.2.1).
 // CHECK-LABEL: simulation.design @startup_writer
 // CHECK-NOT: __talos_periodic_tick_
 // CHECK: simulation.func private @clock

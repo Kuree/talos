@@ -21,7 +21,7 @@ module sdf_increment_multiple;
   sdf_increment_cell dut(source, destination);
 
   initial begin
-    // IEEE 1800-2017 32.5 and 32.6: calls in one startup sequence apply in
+    // IEEE 1800-2023 32.5 and 32.6: calls in one startup sequence apply in
     // statement order; sparse ABSOLUTE fields retain the current value before
     // the following signed INCREMENT is added. Exact half-quantum rounding
     // maps +2.5 ns to +3 ns and -1.5 ns to -2 ns before that addition.

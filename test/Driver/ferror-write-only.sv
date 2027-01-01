@@ -1,8 +1,7 @@
 // RUN: talos -O1 %s -o %t
 // RUN: %t +OUT=%t.data | FileCheck %s --match-full-lines
 
-// IEEE 1800-2023 21.3.4.1 and 21.3.7 (lrm-2023.txt:44064-44079,
-// 44486-44489). fgetc on a write-only descriptor reports an error. A
+// IEEE 1800-2023 21.3.4.1 and 21.3.7. fgetc on a write-only descriptor reports an error. A
 // successful operation clears it, and reaching the end of a readable file
 // is distinct from a read error.
 // The runtime unit test checks the exact host EBADF code and message. This
@@ -44,7 +43,7 @@ module top;
     code = $ferror(handle, message);
     $display("invalid=%0d error=%0d message=%0d", character, code != 0,
              message.len() != 0);
-    // $feof is an inquiry (21.3.8, lrm-2023.txt:44490-44497).
+    // $feof is an inquiry (21.3.8).
     result = $feof(handle);
     code = $ferror(handle, message);
     $display("eof-inquiry=%0d error=%0d message=%0d", result, code != 0,
@@ -110,7 +109,7 @@ module top;
     fail_seek(other);
     $display("failures=%0d", failures);
     // Read all remaining bytes successfully before testing normal exhaustion
-    // (21.3.4.2 and 21.3.4.3, lrm-2023.txt:44113-44119, 44315-44318).
+    // (21.3.4.2 and 21.3.4.3).
     void'($rewind(other));
     count = $fgets(line, other);
     if (count != 3)

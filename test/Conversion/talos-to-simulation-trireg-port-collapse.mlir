@@ -36,7 +36,7 @@ module attributes {
   }
 }
 
-// IEEE 1800-2017 Table 23-1: an internal trireg connected to an external
+// IEEE 1800-2023 Table 23-1: an internal trireg connected to an external
 // uwire uses the external uwire type and requires a warning.
 // CHECK: warning: port connects dissimilar net types (IEEE 1800-2023 23.3.3.7)
 // CHECK-DAG: simulation.net.decl 0 {{.*}} hierarchy "trireg_parent.value" {{.*}}resolution_kind = 2 : i32

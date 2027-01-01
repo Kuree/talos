@@ -74,7 +74,7 @@ module {
   }
 }
 
-// IEEE 1800-2017 18.5.9 makes non-null active rand objects part of one solve.
+// IEEE 1800-2023 18.5.8 makes non-null active rand objects part of one solve.
 // A dynamic object with no rand state, constraints, or lifecycle hooks adds
 // neither a variable nor a predicate nor an observable call. It shares the
 // null/default branch instead of receiving a separate frozen plan.

@@ -1,7 +1,7 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
 // std::randomize(x) in C::new can target the current object's x
-// (lrm-2023.txt:11705–11709,36569–36582).
+// (IEEE 1800-2023 8.11, 18.12).
 
 !object = !talos.class_handle<@root::@unit::@C>
 !int = !talos.integral<32, true, false, 31 : 0, int>

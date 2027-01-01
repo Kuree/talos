@@ -1,8 +1,7 @@
 // RUN: talos --std=1800-2023 -emit-talos %s -o - | talos-opt '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
 // The rand object's array elements participate in the outer solve. A mode
-// change affects only the selected element (lrm-2023.txt:34395–34400,
-// 34427–34430,36328–36350).
+// change affects only the selected element (IEEE 1800-2023 18.4, 18.8).
 module top;
   class item;
     rand logic [7:0] data[4];

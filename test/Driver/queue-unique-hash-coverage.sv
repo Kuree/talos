@@ -1,7 +1,7 @@
 // RUN: talos --std=1800-2023 -O1 %s -o %t
 // RUN: %t | FileCheck %s
 
-// IEEE 1800-2023 7.12.1 (LRM lines 10903–10909) selects one entry per
+// IEEE 1800-2023 7.12.1 selects one entry per
 // distinct key, including when a with clause supplies that key.
 module top;
   int entries[$];

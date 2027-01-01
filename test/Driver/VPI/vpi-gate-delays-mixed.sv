@@ -4,12 +4,10 @@
 // RUN: FileCheck %s < %t.out
 // RUN: FileCheck %s --check-prefix=DIAG < %t.diag
 
-// IEEE 1800-2023 38.32 (lrm-2023.txt:73304): at 1 a context import gives
-// not g, a gate without a delay specification (zero delays, 28.16,
-// lrm-2023.txt:56479), rise 2 and fall 3 (Table 28-9, lrm-2023.txt:56495).
+// IEEE 1800-2023 38.32: at 1 a context import gives
+// not g, a gate without a delay specification (zero delays, 28.16), rise 2 and fall 3 (Table 28-9).
 // Buf h, its own process at -O0, keeps zero delays, so z follows b at once
-// while y falls 3 after a rises and rises 2 after it falls ($monitor, 21.2.3,
-// lrm-2023.txt:43770).
+// while y falls 3 after a rises and rises 2 after it falls ($monitor, 21.2.3).
 // CHECK: 0 y=1 z=0
 // CHECK-NEXT: 10 y=1 z=1
 // CHECK-NEXT: 13 y=0 z=1

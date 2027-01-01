@@ -1,7 +1,7 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 // RUN: talos-opt %s '--test-talos-edit-attributes=match={edge_kind = 1 : i32} set={edge_kind = 2 : i32}' '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=OTHER-EDGE
 
-// IEEE 1800-2017 14.16: "It is possible for a drive statement to execute at a
+// IEEE 1800-2023 14.16: "It is possible for a drive statement to execute at a
 // time that is not coincident with its clocking event. Such drive statements
 // [...] shall perform their drive action as if they had executed at the time
 // of the next clocking event." A process resumed by the clocking block's own

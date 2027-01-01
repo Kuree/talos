@@ -4,10 +4,9 @@
 // RUN: FileCheck %s --check-prefix=SHAPE < %t/waves.vcd
 
 // An event variable that is assigned another event and the elements of an
-// event array dump as `$var event 1` (IEEE 1800-2023 21.7.2.1,
-// lrm-2023.txt:45337), never as the bits of their handles, and an event array
+// event array dump as `$var event 1` (IEEE 1800-2023 21.7.2.1), never as the bits of their handles, and an event array
 // dumps per element like any unpacked array. Each is marked in the time steps
-// that trigger the event it refers to then (45465-45467): after `a = b`,
+// that trigger the event it refers to then (IEEE 1800-2023 21.7.2.2): after `a = b`,
 // triggering a marks a and b. Assigning another event is not a trigger, but
 // an event variable is marked when the event it now refers to is triggered
 // in the same step. Triggering an event variable and then assigning it
@@ -15,7 +14,7 @@
 // #6, c and ea[0], which still refer to it), and not the variable, which now
 // refers to an event not triggered in that step: the project reads which
 // event a variable refers to at the end of the time step, as it reads values
-// (merging affects only later triggers and waits, 24705-24706). CHECK finds
+// (merging affects only later triggers and waits, IEEE 1800-2023 15.5.5.1). CHECK finds
 // each marker in its step and SHAPE requires exactly that many markers per
 // step, as the LRM does not order the entries of one step.
 

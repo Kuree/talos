@@ -7,7 +7,7 @@
 // RUN: talos -O3 --vpi=off --execution-tier=bytecode %s -o %t.o3.bytecode
 // RUN: %t.o3.bytecode +OUT=%t.o3.bytecode.data | FileCheck %s
 
-// IEEE 1800-2017 21.3.4.3: %m assigns the current hierarchical path without
+// IEEE 1800-2023 21.3.4.3: %m assigns the current hierarchical path without
 // consuming an input field. It still matches preceding format text and counts
 // as one assignment unless suppressed.
 module scan_hierarchy;

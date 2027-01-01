@@ -3,7 +3,7 @@
 // RUN: %t | FileCheck %s
 
 // A distribution interval can use integral expressions for its endpoints
-// (lrm-2023.txt:34794–34809).
+// (IEEE 1800-2023 18.5.3).
 module top;
   class CandidateBounds;
     rand bit [3:0] limit, value;

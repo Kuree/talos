@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 20.12: an action-control change does not affect an assertion
+// IEEE 1800-2023 20.11: an action-control change does not affect an assertion
 // attempt that is already executing. A ##1 consequent therefore carries the
 // pass/fail action mask captured when its antecedent starts.
 //

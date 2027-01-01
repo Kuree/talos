@@ -6,8 +6,8 @@
 // An output port connected straight to the parent's net keeps its name as a
 // net identity backed by the parent's net. The waveform database of a vpi=off
 // design lists it like any other net: $dumpvars dumps every variable of a
-// scope (IEEE 1800-2023 21.7.1.2, lrm-2023.txt:45099-45100) and $dumpports
-// every port (21.7.3.1, lrm-2023.txt:45758-45759). The input port a is the
+// scope (IEEE 1800-2023 21.7.1.2) and $dumpports
+// every port (21.7.3.1). The input port a is the
 // case that already worked: its own net carries the port metadata.
 
 module attributes {

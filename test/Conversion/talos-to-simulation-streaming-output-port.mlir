@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 10.8 and 23.3.3 make an output-port connection an
+// IEEE 1800-2023 10.8 and 23.3.3 make an output-port connection an
 // assignment-like continuous assignment. Clause 11.4.14.3 therefore permits
 // its external lvalue to be a streaming concatenation.
 module {

@@ -7,7 +7,7 @@
 // RUN: talos -O3 --vpi=off --execution-tier=bytecode %s -o %t.o3.bytecode
 // RUN: %t.o3.bytecode | FileCheck %s
 
-// IEEE 1800-2017 A.3.1 and 28.10: every pull_gate_instance has exactly one
+// IEEE 1800-2023 A.3.1 and 28.10: every pull_gate_instance has exactly one
 // output terminal. Several instances sharing strength are written as a
 // comma-separated instance list outside each terminal's closing parenthesis.
 module pull_instance_list;

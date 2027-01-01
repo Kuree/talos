@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 20.6.2: $bits of a dynamic array, queue, or string is a
+// IEEE 1800-2023 20.6.2: $bits of a dynamic array, queue, or string is a
 // runtime inquiry over the live size, multiplied by the fixed element width.
 module {
   talos.sv.symbol.definition @s0.top <{definition_kind = 0 : i32, hierarchical_name = "top", name = "top", node_id = 0 : i64}> {

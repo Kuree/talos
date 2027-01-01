@@ -1,7 +1,7 @@
 // RUN: talos --std=1800-2023 --vpi=off -O1 -fno-lto %s -o %t
 // RUN: %t | FileCheck %s --match-full-lines
 
-// IEEE 1800-2023 16.12.8 (lrm-2023.txt:29220–29225) compares the verdicts
+// IEEE 1800-2023 16.12.8 compares the verdicts
 // of the whole sequence properties. An iff succeeds on two false results too.
 module top;
   bit clk, a = 1, b, c = 1, d;

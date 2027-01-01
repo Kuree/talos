@@ -7,9 +7,9 @@
 // As in vpi-watch-staged-nba-live-peer.sv, the first watch on trip is
 // registered after trip <= 1, trip <= 0 and pair <= 01 were staged, and the
 // publishing barrier delivers each change before it commits the next record
-// (IEEE 1800-2023 4.6(b), lrm-2023.txt:3833; 38.36.1, lrm-2023.txt:74046).
+// (IEEE 1800-2023 4.6(b); 38.36.1).
 // The first trip callback finishes the simulation (vpi_control(vpiFinish),
-// 38.4, lrm-2023.txt:71263-71266). As the runtime's own NBA drain, the
+// 38.4). As the runtime's own NBA drain, the
 // barrier then commits no later record before the final procedures run.
 
 // CHECK: registered t=15

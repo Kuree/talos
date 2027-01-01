@@ -7,7 +7,7 @@
 // RUN: %t.exe --execution-tier=native | FileCheck %s
 // RUN: %t.exe --execution-tier=bytecode | FileCheck %s
 
-// IEEE 1800-2017 24.7 gives every program instance its own process domain.
+// IEEE 1800-2023 24.7 gives every program instance its own process domain.
 // A descendant's program.exit terminates its complete program, including
 // sibling roots, without terminating another program. When the initial
 // procedures of that surviving program have all ended, it terminates their

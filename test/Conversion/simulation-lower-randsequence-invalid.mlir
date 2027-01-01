@@ -1,7 +1,7 @@
 // RUN: not talos-opt %s --split-input-file --pass-pipeline='builtin.module(talos-sim-prepare-unit-lowering,simulation.design(simulation.func(talos-sim-lower-unit)))' 2>&1 | FileCheck %s
 
 // A recursive production's ref formal needs an actual or a default
-// (18.17.7 and 13.5.3, lrm-2023.txt:37441–37443,22648–22651).
+// (18.17.7 and 13.5.3).
 
 module {
   simulation.design @recursive_ref {
@@ -48,7 +48,7 @@ module {
 
 // -----
 
-// IEEE 1800-2017 18.17.5 requires two or more production items in a rand join.
+// IEEE 1800-2023 18.17.5 requires two or more production items in a rand join.
 
 module {
   simulation.design @rand_join {

@@ -2,7 +2,7 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' --verify-each --mlir-print-op-generic > /dev/null
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | talos-opt --emit-bytecode -o /dev/null
 
-// IEEE 1800-2017 7.12.1 and 7.12.3 define reductions and locator
+// IEEE 1800-2023 7.12.1 and 7.12.3 define reductions and locator
 // methods for every unpacked array.  A fixed array is traversed from its
 // left bound, so find_index on [4:0] reports 4, 3, ..., 0.
 module {

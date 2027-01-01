@@ -853,7 +853,7 @@ TEST_F(ManagedValueTest, ParsesAndFormatsStringNumbers) {
   ASSERT_EQ(talos_rt_v1_string_format_integer(lane, 255, 16, 0, &output),
             TALOS_RT_OK);
   expectString(output, "ff");
-  // IEEE 1800-2017 6.16.12 through 6.16.14 keep the signed `integer` of
+  // IEEE 1800-2023 6.16.12 through 6.16.14 keep the signed `integer` of
   // 6.16.11 and change only the base, so a negative value stays signed in
   // hexadecimal, octal, and binary.
   ASSERT_EQ(talos_rt_v1_string_format_integer(
@@ -1061,7 +1061,7 @@ TEST_F(ManagedValueTest, CreatesTypedContainersAndFormatsPatterns) {
       TALOS_RT_OK);
   EXPECT_EQ(
       std::string(reinterpret_cast<const char *>(output.data), output.size),
-      // IEEE 1800-2017 21.2.1.7: an element that is a plain integral prints
+      // IEEE 1800-2023 21.2.1.6: an element that is a plain integral prints
       // "as they would unformatted", which 21.2.1 makes the default decimal
       // format of $display.
       "'{3, 1}");
@@ -3105,7 +3105,7 @@ TEST_F(ManagedValueTest,
   EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &arrayRoot), TALOS_RT_OK);
 }
 
-// IEEE 1800-2023 7.9.4–7.9.5 (LRM lines 10380–10381 and 10396–10397)
+// IEEE 1800-2023 7.9.4–7.9.5
 // require the extrema. Once known, these queries can follow insertions
 // without materializing an ordered index for all keys.
 TEST_F(ManagedValueTest, AssociativeExtremaSurviveInsertionsWithoutSorting) {
@@ -3669,7 +3669,7 @@ TEST_F(ManagedValueTest, ReferencePathsResolveAgainAfterContainerMutation) {
   ASSERT_EQ(talos_rt_v1_container_read(queue, 0, &value, nullptr), TALOS_RT_OK);
   EXPECT_EQ(value, 77u);
 
-  // IEEE 1800-2017 7.10.3 preserves the identity of every queue element that
+  // IEEE 1800-2023 7.10.3 preserves the identity of every queue element that
   // survives a method update, including insertions and ordering-method swaps.
   uint64_t front = 100;
   ASSERT_EQ(talos_rt_v1_queue_push(lane, queue, 1, &front, nullptr),

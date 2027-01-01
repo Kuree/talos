@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=vpi=off opt-level=0' -verify-diagnostics
 
-// IEEE 1800-2023 16.14.6.4 (lrm-2023.txt:31824–31835) assigns the
+// IEEE 1800-2023 16.14.6.4 assigns the
 // procedural assertion queue to the outermost procedure scope. Synthetic
 // semantic IR with two such externally disabled scopes must be diagnosed.
 module {

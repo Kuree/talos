@@ -4,7 +4,7 @@
 // RUN: talos -O3 --top=native_timeunit_hierarchy --execution-tier=bytecode %s -o %t.bytecode
 // RUN: %t.bytecode | diff -u %t.native.out -
 
-// IEEE 1800-2017 3.14.2-3.14.3: compilation-unit declarations supply the
+// IEEE 1800-2023 3.14.2-3.14.3: compilation-unit declarations supply the
 // package and module defaults, local declarations override them, and the full
 // legal 1fs through 100s range must survive runtime scope metadata.
 

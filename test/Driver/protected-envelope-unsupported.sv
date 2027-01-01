@@ -6,7 +6,7 @@
 // RUN: test ! -e %t.mlir
 // RUN: not talos -Wno-protected-envelope -emit-talos %s -o /dev/null 2>&1 | FileCheck %s
 
-// IEEE 1800-2017 Clause 34 encrypted/protected IP is an explicit production
+// IEEE 1800-2023 Clause 34 encrypted/protected IP is an explicit production
 // exclusion. Slang's protected-envelope warning is promoted to an error
 // through its supported diagnostic option; no source patch is needed.
 `pragma protect data_method="x-caesar", data_keyname="rot13", begin_protected

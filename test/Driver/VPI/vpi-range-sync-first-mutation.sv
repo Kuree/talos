@@ -5,13 +5,13 @@
 // RUN: FileCheck %s --match-full-lines < %t.out
 // RUN: FileCheck %s --check-prefix=SYNC < %t.diag
 
-// The first VPI put (IEEE 1800-2023 38.34, vpiNoDelay, lrm-2023.txt:73564)
+// The first VPI put (IEEE 1800-2023 38.34, vpiNoDelay)
 // separates the runtime's two-state planes from the generated ones for
 // good. From then on an import refreshes only the words generated code and
 // the runtime's own generated-plane stores may have changed. vpi_get_value
-// "shall retrieve the simulation value" (38.15, lrm-2023.txt:71845): actor
+// "shall retrieve the simulation value" (38.15): actor
 // writes, and a wor net whose drivers combine "when any of the drivers is
-// 1" (6.6.3, lrm-2023.txt:5382) after the put, read current, as the
+// 1" (6.6.3) after the put, read current, as the
 // bytecode tier reads them.
 // CHECK: put in=5a
 // CHECK-NEXT: vpi t=16 count=02 bus=a5 q=5a

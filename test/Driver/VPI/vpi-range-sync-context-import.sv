@@ -6,10 +6,10 @@
 // RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t/sim +register 2>&1 | FileCheck %s --check-prefix=REGISTER
 
 // A context import may call VPI from inside the generated code that calls it
-// (IEEE 1800-2023 35.5.3, lrm-2023.txt:64303-64308). One that only reads
+// (IEEE 1800-2023 35.5.3). One that only reads
 // registers nothing that can run later, so the generated writers go
 // uncounted. One that separates the planes with a put and registers a
-// cbReadWriteSynch callback (38.36.2, lrm-2023.txt:74358-74359) does so
+// cbReadWriteSynch callback (38.36.2) does so
 // beneath the process that called it, which stores count again after the
 // import returns: its next call, and the callback, read the new count.
 // DORMANT: probe count=01

@@ -190,7 +190,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
 // CHECK-DAG: !simulation.assoc_array<i32, !simulation.virtual_interface
 // CHECK-DAG: !simulation.unpacked_array<0 : 1 x !simulation.virtual_interface
 // CHECK-LABEL: simulation.func private @unit_0(
-// IEEE 1800-2017 13.5 gives input copy-in, output copy-out, inout copy-in/out,
+// IEEE 1800-2023 13.5 gives input copy-in, output copy-out, inout copy-in/out,
 // and ref aliasing semantics. The unused output copy-in value is pruned while
 // its copy-out destination remains live.
 // CHECK-SAME: %arg1: !simulation.virtual_interface

@@ -3,7 +3,7 @@
 # RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/selected
 # RUN: %t/selected | FileCheck %s --match-full-lines
 
-# IEEE 1801-2018 5.7.4 and 6.45 (upf.txt:4379-4400,10033-10045,10107-10120).
+# IEEE 1801-2018 5.7.4 and 6.45.
 # Explicit ports outrank instances and the domain. Excluding c from the
 # instance leaves its broader rule in effect. The same-granularity exclusion
 # on d beats the otherwise applicable port clamp. The update adds e to

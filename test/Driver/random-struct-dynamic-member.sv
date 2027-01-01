@@ -1,9 +1,8 @@
 // RUN: talos --execution-tier=native %s -o %t
 // RUN: %t | FileCheck %s
 
-// A random struct can contain an explicitly random dynamic member (18.4,
-// lrm-2023.txt:34431–34444). Each random member can be disabled
-// (18.8, lrm-2023.txt:36328–36336).
+// A random struct can contain an explicitly random dynamic member (18.4). Each random member can be disabled
+// (18.8).
 module top;
   typedef struct {
     rand bit [3:0] scalar;

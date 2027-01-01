@@ -26,7 +26,7 @@ module top;
 
   covergroup cg;
     integral_cp: coverpoint sampled {
-      // IEEE 1800-2017 19.5.1.2 evaluates each array expression when the
+      // IEEE 1800-2023 19.5.1.2 evaluates each array expression when the
       // covergroup is constructed. Duplicates remain in the scalar bin.
       bins fixed = make_fixed();
       bins dynamic[] = dynamic_values;

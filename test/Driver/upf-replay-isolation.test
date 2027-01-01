@@ -3,8 +3,7 @@
 # RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/replay
 # RUN: %t/replay | FileCheck %s --match-full-lines
 
-# IEEE 1801-2018 6.57, 9.6.7 and 9.8 (upf.txt:12471-12478,14647-14650,
-# 14936-14947): the new activation sees the corrupted ordinary value and
+# IEEE 1801-2018 6.57, 9.6.7 and 9.8: the new activation sees the corrupted ordinary value and
 # restores it after power recovery, while isolation still clamps the port.
 # CHECK: entry=x
 # CHECK-NEXT: startup=1

@@ -3,7 +3,7 @@
 # RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/transitions
 # RUN: not %t/transitions 2>&1 | FileCheck %s
 
-# IEEE 1801-2018 4.7.10, 6.7 and 9.4 (upf.txt:3042-3067,5591-5594,14400-14409):
+# IEEE 1801-2018 4.7.10, 6.7 and 9.4:
 # The legal edge passes. An intermediate named state breaks the direct
 # illegal edge. The later direct HI-to-LO edge reports one error.
 # CHECK-NOT: illegal power state transition
@@ -46,7 +46,7 @@ module leaf(output wire q);
 endmodule
 module top;
   import UPF::*;
-  // Match the diagnostic stream (IEEE 1800-2023 21.3.1, lrm-2023.txt:43881-43883).
+  // Match the diagnostic stream (IEEE 1800-2023 21.3.1).
   localparam int STDERR = 32'h8000_0002;
   wire q;
   leaf dut(q);

@@ -6,7 +6,7 @@
 // RUN:   --pass-pipeline='builtin.module(simulation.design(talos-sim-build-compute-graph,talos-sim-verify-compute-graph),encode-talos-sim-to-bytecode{vpi=off require-bytecode=true},convert-talos-sim-processes-to-llvm-coroutines)' \
 // RUN:   | FileCheck %s --check-prefix=NATIVE
 
-// IEEE 1800-2017 21.2.1.5 and Clause 28: a %v conversion observes the
+// IEEE 1800-2023 21.2.1.4 and Clause 28: a %v conversion observes the
 // resolved strength of its scalar net. Preserve the bytecode monitor/display
 // path, including the net handle paired with the displayed value, while the
 // continuous driver remains available to the native schedule.

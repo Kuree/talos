@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 6.24.3 treats a string as a dynamically sized bit-stream
+// IEEE 1800-2023 6.24.3 treats a string as a dynamically sized bit-stream
 // source. A cast to a fixed packed target must therefore check the runtime
 // string width and issue an error on a mismatch. Clause 6.16's truncation and
 // padding rule applies to string literals, not string variables.

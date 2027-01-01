@@ -1,6 +1,6 @@
 // RUN: talos-opt %s --lower-talos-to-sim='vpi=read' | FileCheck %s
 
-// IEEE 1800-2017 21.4.3: lower unpacked dimensions always advance from
+// IEEE 1800-2023 21.4.3: lower unpacked dimensions always advance from
 // their numerical low bound to high bound, while start/finish and @ records
 // address only the highest remaining dimension.
 

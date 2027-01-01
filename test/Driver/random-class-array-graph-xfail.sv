@@ -4,7 +4,7 @@
 // RUN: %t | FileCheck %s
 
 // Joint solving of retained class array object graphs is parked for 0.4.0.
-// IEEE 1800-2023 18.4, lrm-2023.txt:34411–34429.
+// IEEE 1800-2023 18.4.
 class Child;
   rand int value;
 endclass

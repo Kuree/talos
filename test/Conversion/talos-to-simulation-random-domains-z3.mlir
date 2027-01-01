@@ -3,7 +3,7 @@
 // RUN: talos-opt %s --split-input-file '--lower-talos-to-sim=opt-level=0' --convert-talos-sim-processes-to-llvm-coroutines -o /dev/null
 // RUN: talos-opt %s --split-input-file '--lower-talos-to-sim=opt-level=0' '--encode-talos-sim-to-bytecode=vpi=off' -o /dev/null
 
-// IEEE 1800-2017 18.3 restricts every active random enum variable to its
+// IEEE 1800-2023 18.3 restricts every active random enum variable to its
 // named constants. Preserve that finite domain in the arbitrary-width,
 // mode-sensitive residual program as well as in the Z3-proven fast proposal.
 // CHECK: simulation.random.solve_wide

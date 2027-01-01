@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 6.12.2: "Implicit conversion shall also take place when an
+// IEEE 1800-2023 6.12.1: "Implicit conversion shall also take place when an
 // expression is assigned to a real. Individual bits that are x or z in the net
 // or the variable shall be treated as zero upon conversion."
 //

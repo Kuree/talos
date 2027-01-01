@@ -272,7 +272,7 @@ module {
       %clock: !simulation.ref<!simulation.logic<1>>
           {simulation.capture_kind = 1 : i32})
       <{entry_kind = 3 : i32, domain = 0 : i32, home_region = 2 : i32}> attributes {simulation.timing_check_coordinator} {
-    // IEEE 1800-2017 Clause 31 simultaneous checks require the finalized
+    // IEEE 1800-2023 Clause 31 simultaneous checks require the finalized
     // design time slot, so a timing coordinator may not run in Active.
     // expected-error @+1 {{requires a private design-domain assertion or timing-check coordinator}}
     simulation.suspend.clock_set %clock conditions 0 edges [1]

@@ -1,8 +1,8 @@
 // RUN: talos --execution-tier=native %s -o %t
 // RUN: %t | FileCheck %s
 
-// 18.4 requires random bits throughout each integral queue and dynamic array
-// element (lrm-2023.txt:34395–34405).
+// IEEE 1800-2023 18.4 requires random bits throughout each integral queue and
+// dynamic array element.
 module top;
   class C;
     rand bit [99:0] q[$] = '{0};

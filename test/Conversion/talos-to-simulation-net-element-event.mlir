@@ -4,7 +4,7 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' \
 // RUN:   --convert-talos-sim-processes-to-llvm-coroutines -o /dev/null
 
-// IEEE 1800-2017 9.4.2: a value change on a net triggers an event control, and
+// IEEE 1800-2023 9.4.2: a value change on a net triggers an event control, and
 // an event expression may select an element of an aggregate as long as it
 // reduces to a singular value. A built-in net has no aggregate view operation,
 // so a constant bit select of one names the corresponding window of its flat

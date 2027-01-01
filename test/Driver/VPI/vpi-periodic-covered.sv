@@ -7,7 +7,7 @@
 
 // Attach in Pre-Active at the fifth edge. The child and source both have
 // generated readers. The runtime listener stays armed across the handoff.
-// IEEE 1800-2023, Table 4-1 and 38.36.1, lrm-2023.txt:4026,74046-74048.
+// IEEE 1800-2023, Table 4-1 and 38.36.1.
 // Four projected edges each save two direct row visits. Once the watch is
 // attached, read restores the copy actor and full hands off its owners.
 // READ: talos-read-clock-views selected=1 candidates=1

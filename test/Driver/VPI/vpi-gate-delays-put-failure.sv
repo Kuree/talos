@@ -2,10 +2,9 @@
 // RUN: talos --std=1800-2023 --top=top --vpi=full -O1 %s %t.probe.o -o %t.exe
 // RUN: %t.exe | FileCheck %s
 
-// IEEE 1800-2023 38.32 (lrm-2023.txt:73304): vpi_put_delays gives delays to
-// the gate g, which has none of its own. An append (lrm-2023.txt:73356) that
-// fails because memory runs out reports an error (38.2,
-// lrm-2023.txt:71060) and changes nothing: vpi_get_delays still reads the
+// IEEE 1800-2023 38.32: vpi_put_delays gives delays to
+// the gate g, which has none of its own. An append (IEEE 1800-2023 38.32) that
+// fails because memory runs out reports an error (38.2) and changes nothing: vpi_get_delays still reads the
 // delays the first put gave, the gate still drives with them, and the next
 // append adds its delta once. The bytecode twin
 // (vpi-gate-delays-put-failure-bytecode.test) expects the same lines.

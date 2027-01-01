@@ -217,7 +217,7 @@ module {
   }
 }
 
-// IEEE 1800-2017 40.3.2 keeps definition-name and elaborated-instance
+// IEEE 1800-2023 40.3.2 keeps definition-name and elaborated-instance
 // selection distinct all the way through the Simulation dialect. Dynamic
 // control, metric, and scope values are intentionally validated by the runtime.
 // CHECK-LABEL: simulation.func private @{{unit_[0-9]+}}

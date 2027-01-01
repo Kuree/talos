@@ -1,7 +1,7 @@
 // CLAUSE: set_supply_state
 // REQUIRES: upf
 // SINCE: 0.3.0
-// IEEE 1801-2018 9.3.1 and 11.2.3.3.7 (upf.txt:14226-14230,21243-21259):
+// IEEE 1801-2018 9.3.1 and 11.2.3.3.7:
 // a direct state assignment preserves the existing voltage.
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --upf %S/Inputs/11.2.3.3.7/design.upf -O3 --execution-tier=%tier %s -o %t.exe
 // RUN: %t.exe

@@ -52,7 +52,7 @@ module scan_file_pushback;
              $ftell(descriptor));
 
     // A partial field has already started matching (IEEE 1800-2023
-    // 21.3.4.3, lrm-2023.txt:44292-44296, 44315-44318).
+    // 21.3.4.3).
     raw_value = 32'hdeadbeef;
     status = $ungetc("Q", descriptor);
     status = $fscanf(descriptor, "%u", raw_value);

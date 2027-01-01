@@ -8,7 +8,7 @@
 // RUN: FileCheck %s --check-prefix=SHARED --allow-empty < %t.diag
 
 // A cbStartOfSimulation callback runs before the first process (IEEE 1800-2023
-// 38.36.3, lrm-2023.txt:74426), so its puts set the initial values and wake
+// 38.36.3), so its puts set the initial values and wake
 // nothing. Generated code keeps the state image it shares with the
 // runtime. The values at the end of time zero: an initial block starts from
 // the put (from) or overwrites it (init), always_comb and a continuous

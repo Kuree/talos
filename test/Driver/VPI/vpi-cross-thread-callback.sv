@@ -4,7 +4,7 @@
 // RUN: talos -O1 --vpi=full %t/design.sv %t/plugin.so -o %t/sim
 // RUN: %t/sim | FileCheck %s
 
-// Compatibility extension (docs/vpi.md): IEEE 1800-2023 says nothing about
+// Compatibility extension: IEEE 1800-2023 says nothing about
 // threads. cocotb's bridge runs Python on a second thread while the
 // simulation thread waits inside a VPI callback, and that thread calls VPI.
 // A thread with no simulation of its own acts for the one simulation inside a

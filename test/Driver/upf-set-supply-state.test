@@ -3,8 +3,7 @@
 # RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/state
 # RUN: %t/state | FileCheck %s --match-full-lines
 
-# IEEE 1801-2018 9.3.1 (upf.txt:14226-14230) and 11.2.3.3.7
-# (21243-21259): direct state changes preserve the physical voltage.
+# IEEE 1801-2018 9.3.1 and 11.2.3.3.7: direct state changes preserve the physical voltage.
 # Both names refer to the same root and an ordinary voltage write still works.
 # CHECK: initial state=1 uV=850000 out=1
 # CHECK-NEXT: partial state=2 uV=850000 out=x

@@ -7,7 +7,7 @@
 // RUN: talos-opt %t/lowered.mlir --test-talos-print-coverage-schema -o /dev/null 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=SCHEMA
 
-// IEEE 1800-2017 19.5.1 distinguishes a per-value unsized array from a
+// IEEE 1800-2023 19.5.1 distinguishes a per-value unsized array from a
 // fixed-cardinality array.  The latter count belongs to the constructor batch
 // because it may depend on covergroup constructor formals.
 // TALOS-DAG: talos.sv.symbol.coverage_bin @{{[^ ]+}} <{{.*}}has_number_of_bins = true{{.*}}is_array = true{{.*}}name = "fixed"

@@ -1,7 +1,7 @@
 // RUN: talos -O1 %s -o %t
 // RUN: %t | FileCheck %s --match-full-lines
 
-// IEEE 1800-2023 20.7 (lrm-2023.txt:41455-41457, 41512-41526).
+// IEEE 1800-2023 20.7.
 // A selector can name an integral associative dimension or the packed
 // dimension of its elements. Empty associative extrema and invalid
 // selectors yield X.
@@ -34,7 +34,7 @@ module top;
     $display("default-high=%0d right=%0d", $high(a), $right(a));
     $display("literal-right=%0d literal-size=%0d", $right(a, 1), $size(a, 2));
     // The largest longint key has all 32 low bits set. The integer return
-    // type truncates it and prints -1 (lrm-2023.txt:41455, 41520).
+    // type truncates it and prints -1 (IEEE 1800-2023 20.7).
     $display("typed-right=%0d:%0d:%0d:%0d", $right(u, 1), $right(s, 1),
              $right(wide, 1), $right(four_state, 1));
     $display("four-state=%0d:%0d", $low(four_state, 1) === 'x,

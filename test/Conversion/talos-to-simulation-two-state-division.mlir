@@ -2,7 +2,7 @@
 
 // Two-state division has no unknown result to fall back on, so the host
 // instruction must never be handed a divisor that traps on it: dividing by
-// zero yields zero (IEEE 1800-2017 11.4.4) rather than raising SIGFPE.
+// zero yields zero (IEEE 1800-2023 11.4.3) rather than raising SIGFPE.
 
 // CHECK-LABEL: simulation.func private @unit_0(
 // CHECK-DAG: %[[ONE:.*]] = arith.constant 1 : i32

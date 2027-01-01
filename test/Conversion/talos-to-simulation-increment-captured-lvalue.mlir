@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 11.4.2 defines increment and decrement as a read of the
+// IEEE 1800-2023 11.4.2 defines increment and decrement as a read of the
 // variable followed by a blocking assignment back to it, so they reach their
 // destination the way a compound assignment (11.4.1) does: through a captured
 // lvalue. A queue element (7.10) has no interior reference for its member to

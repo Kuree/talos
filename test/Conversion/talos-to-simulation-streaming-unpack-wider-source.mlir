@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 11.4.14.3: "If the source expression contains more bits than
+// IEEE 1800-2023 11.4.14.3: "If the source expression contains more bits than
 // are needed, the appropriate number of bits shall be consumed from its left
 // (most significant) end." A left-to-right target reorders nothing, so the
 // six-bit bulk export must consume the stream's leading six bits and leave the

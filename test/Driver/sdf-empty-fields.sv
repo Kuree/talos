@@ -23,7 +23,7 @@ module sdf_empty_fields;
   initial $sdf_annotate("Inputs/sdf-empty-fields.sdf");
 endmodule
 
-// IEEE 1800-2017 32.3: empty fields retain all preannotation banks that
+// IEEE 1800-2023 32.3: empty fields retain all preannotation banks that
 // cannot be derived solely from annotated fields, for every accepted tuple.
 // CHECK-DAG: timing_delay_fs = array<i64: 101000000, 102000000, 103000000, 104000000, 105000000, 106000000, 107000000, 108000000, 109000000, 110000000, 111000000, 112000000>
 // CHECK-DAG: timing_delay_fs = array<i64: 2000000, 102000000, 2000000, 2000000, 105000000, 106000000, 2000000, 2000000, 109000000, 110000000, 111000000, 112000000>

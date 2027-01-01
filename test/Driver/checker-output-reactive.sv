@@ -1,8 +1,7 @@
 // RUN: talos --std=1800-2023 --vpi=off -O1 -fno-lto %s -o %t
 // RUN: %t | FileCheck %s --match-full-lines
 
-// IEEE 1800-2023 17.3 and 17.7.3 (lrm-2023.txt:33137–33139,
-// 33180–33186, 33924–33929) drive actuals in Reactive. A #0 from a program
+// IEEE 1800-2023 17.3 and 17.7.3 drive actuals in Reactive. A #0 from a program
 // runs in Re-Inactive, after Reactive updates and before Re-NBA.
 checker output_check(input bit clk, input int data, output int value = 5,
                      output logic [31:0] status);

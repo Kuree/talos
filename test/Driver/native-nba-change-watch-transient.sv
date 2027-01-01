@@ -6,7 +6,7 @@
 
 // Roots watched only by waits for any change merge their NBAs, but a bit
 // rewritten with a different value in one barrier must still wake those
-// waits (IEEE 1800-2017 4.6(b), 9.4.2); an equal rewrite must not.
+// waits (IEEE 1800-2023 4.6(b), 9.4.2); an equal rewrite must not.
 //  - `a` round-trips before `always @*` ever ran, so ya becomes a + 1 = 1.
 //  - `b` round-trips every cycle; its counter sees one change per cycle.
 //  - `c` is rewritten with its current value; its counter stays zero.

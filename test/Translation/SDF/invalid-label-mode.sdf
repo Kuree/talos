@@ -8,6 +8,6 @@
     (INSTANCE)
     (LABEL (LATENCY (1)))))
 
-// IEEE 1800-2017 32.4.3 specifies LABEL values inside an ABSOLUTE group;
+// IEEE 1800-2023 32.4.3 specifies LABEL values inside an ABSOLUTE group;
 // retain the mode explicitly rather than accepting a lossy flat shorthand.
 // CHECK: invalid-label-mode.sdf:9:12: error: LABEL needs ABSOLUTE or INCREMENT records

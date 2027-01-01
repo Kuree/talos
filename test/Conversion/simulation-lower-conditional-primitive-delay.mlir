@@ -88,7 +88,7 @@ module {
   }
 }
 
-// IEEE 1800-2017 28.6 and 28.16: the two strength banks are one logical
+// IEEE 1800-2023 28.6 and 28.16: the two strength banks are one logical
 // inertial gate output. The ordinary four-state transition chooses the delay,
 // and the banks are scheduled by one paired operation.
 // CHECK-LABEL: simulation.func @bufif0

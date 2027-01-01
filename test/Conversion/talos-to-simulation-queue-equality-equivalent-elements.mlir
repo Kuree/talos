@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 11.4.5: the equality operators compare their operands bit for
+// IEEE 1800-2023 11.4.5: the equality operators compare their operands bit for
 // bit.  Section 6.22.2(c) makes packed arrays and built-in integral types
 // equivalent when they hold the same number of bits in the same domain with
 // the same signedness, so `int q1[$]` and `bit signed [31:0] q2[$]` hold

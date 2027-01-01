@@ -79,7 +79,7 @@
 // CHECK-NEXT: %[[PENDING:.+]] = simulation.time.constant 0
 // CHECK-NEXT: simulation.suspend.delay %[[PENDING]] to ^{{.+}} <{resume_region = 9 : i32
 // A condition on a clocking input reads the sample the block takes before it
-// triggers its event (14.13, lrm-2023.txt:23484-23499). Check the condition
+// triggers its event (14.13). Check the condition
 // after sampling at the end of Observed, then resume the body after Observed.
 // CHECK-LABEL: simulation.func private @unit_11(
 // CHECK: simulation.clocking_block_event.pending posedge

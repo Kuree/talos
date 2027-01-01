@@ -85,7 +85,7 @@ module {
   }
 }
 
-// IEEE 1800-2017 9.2.2.2.2 requires always @* to wait for a change before its
+// IEEE 1800-2023 9.2.2.2.2 requires always @* to wait for a change before its
 // first evaluation, unlike always_comb.  The body then returns to that wait.
 // CHECK-LABEL: simulation.func private @{{.*}}({{.*}}) <{{.*}}entry_kind = 3 : i32{{.*}}simulation.hierarchical_name = "always_wildcard_startup"
 // CHECK: cf.br ^[[WAIT:bb[0-9]+]]

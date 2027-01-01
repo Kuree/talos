@@ -5,13 +5,11 @@
 // RUN: FileCheck %s < %t.out
 // RUN: FileCheck %s --check-prefix=DIAG < %t.diag
 
-// The two buf gates (IEEE 1800-2023 28.5, lrm-2023.txt:55198) fuse into one
+// The two buf gates (IEEE 1800-2023 28.5) fuse into one
 // region kernel. A VPI application is linked, so under --vpi=read the kernel
 // guards its state accesses for the runtime's routes, and the eval plan's
 // generated evaluator runs only the clean copy of the kernel's eval body
-// while its owner is clean. The application starts watching y at 20 (38.36.2,
-// lrm-2023.txt:74378) with a value change callback (38.36.1,
-// lrm-2023.txt:74040), which then runs on each change of y. The bytecode twin
+// while its owner is clean. The application starts watching y at 20 (38.36.2) with a value change callback (38.36.1), which then runs on each change of y. The bytecode twin
 // (native-eval-region-kernel-watch-bytecode.test) expects the same output, and
 // the full twin (native-eval-region-kernel-watch-full.test) the same under
 // --vpi=full.

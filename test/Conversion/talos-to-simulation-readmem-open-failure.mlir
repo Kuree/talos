@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 21.4 says nothing about a memory file that cannot be opened.
+// IEEE 1800-2023 21.4 says nothing about a memory file that cannot be opened.
 // Reporting it and leaving the memory alone is what the surrounding clause's
 // other recoverable problems do, and it keeps the failure attributable to the
 // file rather than surfacing as the runtime's generic descriptor complaint.

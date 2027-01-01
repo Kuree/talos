@@ -7,7 +7,7 @@
 // RUN: %t.exe --execution-tier=bytecode | FileCheck %s --implicit-check-not=FAIL
 // RUN: %t.exe --execution-tier=native | FileCheck %s --implicit-check-not=FAIL
 
-// IEEE 1800-2017 15.5.4 requires occurrence order to be retained even when
+// IEEE 1800-2023 15.5.4 requires occurrence order to be retained even when
 // the publisher triggers several events before the waiter is rescheduled.
 // It also permits a repeated preceding event, permits persistent state only
 // for the first event, and treats an aliased later event as already triggered.

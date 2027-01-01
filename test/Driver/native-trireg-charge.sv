@@ -8,7 +8,7 @@ module native_trireg_charge;
   logic enable;
   logic source;
 
-  // IEEE 1800-2017 6.6.4 and 28.16.2: all three legal charge strengths
+  // IEEE 1800-2023 6.6.4 and 28.16.2: all three legal charge strengths
   // retain the last driven value while the driver is z, then the third delay
   // changes the stored charge to x.
   trireg (small) #(0, 0, 3) small_cap;

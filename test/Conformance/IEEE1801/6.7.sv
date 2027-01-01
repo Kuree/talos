@@ -1,10 +1,10 @@
 // CLAUSE: add_state_transition
 // REQUIRES: upf
 // SINCE: 0.3.0
-// IEEE 1801-2018 4.7.3 and 4.7.4 (upf.txt:2731-2736,2801-2804) require
+// IEEE 1801-2018 4.7.3 and 4.7.4 require
 // disjoint fundamental states. The explicit ON definition uses a third
 // voltage beyond the range of this test.
-// IEEE 1801-2018 6.7 (upf.txt:5552-5554,5591-5594) checks the named
+// IEEE 1801-2018 6.7 checks the named
 // illegal DOWN transition while UP remains legal.
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --upf %S/Inputs/6.7/design.upf -O3 --execution-tier=%tier %s -o %t.exe
 // RUN: %not %t.exe

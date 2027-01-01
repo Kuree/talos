@@ -1,7 +1,7 @@
 // RUN: talos-opt %s --talos-sim-prepare | FileCheck %s
 
-// IEEE 1800-2017 18.5.11: a static constraint block has one mode state shared
-// by every instance.  Section 18.5.14.1: surviving base constraints have
+// IEEE 1800-2023 18.5.10: a static constraint block has one mode state shared
+// by every instance. Section 18.5.13.1: surviving base constraints have
 // lower soft priority than derived constraints.  A derived override replaces
 // the base body while retaining the effective block's stable mode identity.
 
@@ -188,7 +188,7 @@ module {
           }
         }
       }
-      // IEEE 1800-2017 11.8.1/11.8.2: an unsigned operand makes the
+      // IEEE 1800-2023 11.8.1/11.8.2: an unsigned operand makes the
       // relational common type unsigned, including extension of its peer.
       talos.sv.type.class_type @s14.M <{
         bitstream_width = 40 : i64, declared_interfaces = [],

@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 9.4.2 and 9.4.5: an intra-assignment event control accepts
+// IEEE 1800-2023 9.4.2 and 9.4.5: an intra-assignment event control accepts
 // the same event-expression list and iff qualifiers as a procedural wait.
 
 module {

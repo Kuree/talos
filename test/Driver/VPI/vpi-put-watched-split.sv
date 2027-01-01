@@ -28,7 +28,7 @@
 // FORCE-SPLIT-NOT: talos-vpi-sharing
 
 // A write scheduled for later takes one until it has landed. The second one
-// removes the first, which is due after it (38.34, lrm-2023.txt:73560-73561).
+// removes the first, which is due after it (38.34).
 // TRANSPORT: 0 p=0
 // TRANSPORT-NEXT: 0 p.hi=0
 // TRANSPORT-NEXT: 0 p.lo=0
@@ -44,7 +44,7 @@
 // TRANSPORT-SPLIT-NOT: talos-vpi-sharing
 
 // A cbNextSimTime callback observes nothing before it runs, so neither it nor
-// its write separates the images (38.36.2, lrm-2023.txt:74377).
+// its write separates the images (38.36.2).
 // SLOT: 0 p=0
 // SLOT-NEXT: 0 p.hi=0
 // SLOT-NEXT: 0 p.lo=0

@@ -1,7 +1,7 @@
 // RUN: talos --std=1800-2023 --vpi=off -O1 -fno-lto %s -o %t
 // RUN: %t | FileCheck %s --match-full-lines
 
-// IEEE 1800-2023 16.9.4 (lrm-2023.txt:27142–27145, 27162–27169)
+// IEEE 1800-2023 16.9.4
 // follows qualified global clock occurrences. A raw edge can update an
 // explicit unqualified history without updating the global history.
 module top;

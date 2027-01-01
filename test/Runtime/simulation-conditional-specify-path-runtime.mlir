@@ -9,7 +9,7 @@
 
 // Hand-authored Simulation IR models the straight-line conditional-path actor
 // produced by lowering. Conditions are sampled only when `source` changes.
-// IEEE 1800-2017 30.4.4.1 treats X and Z path conditions as true;
+// IEEE 1800-2023 30.4.4.1 treats X and Z path conditions as true;
 // simultaneous true predicates select the shorter delay. One inertial site
 // rejects a source pulse shorter than its selected delay.
 // CHECK: base 0

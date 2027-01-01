@@ -17,7 +17,7 @@
 // RUN:   '--test-talos-set-module-attributes=attrs="{llvm.data_layout = \"e-m:e-p:64:64-i64:64-n8:16:32:64-S128\", llvm.target_triple = \"x86_64-unknown-linux-gnu\"}"' \
 // RUN:   --test-talos-print-coverage-schema -o /dev/null 2>&1 | FileCheck %s --check-prefix=TRANSITION-SELECTOR
 
-// IEEE 1800-2017 19.6: a cross is a typed functional item whose target order
+// IEEE 1800-2023 19.6: a cross is a typed functional item whose target order
 // is the source order. Its iff is a sample-time Boolean expression. With no
 // explicit bins, the physical plan retains a symbolic automatic cross.
 // SCHEMA-DAG: functional_item id=[[A:[0-9]+]] type=[[TYPE:[0-9]+]] name=a kind=1 ordinal=0

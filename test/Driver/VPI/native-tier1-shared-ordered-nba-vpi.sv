@@ -50,7 +50,7 @@ endmodule
 // QUEUE: @__talos_eval_ordered_nba_queue_v1
 // QUEUE: call i32 @talos_rt_v1_static_nba_commit_ordered
 // The t=0 NBA updates both limbs of the watched value in one event
-// (IEEE 1800-2023 4.9.4 and 38.36.1, lrm-2023.txt:3924-3929 and 74046).
+// (IEEE 1800-2023 4.9.4 and 38.36.1).
 // WIDE: wide=00000000000000000000000000000000
 // WIDE-NEXT: wide=ffffffffffffffffffffffffffffffff
 // WIDE-NEXT: wide=00000000000000000000000000000007

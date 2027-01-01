@@ -1,4 +1,4 @@
-// IEEE 1800-2017 34.4 makes pragma-protect state lexical rather than local to
+// IEEE 1800-2023 34.4 makes pragma-protect state lexical rather than local to
 // one file, so the descriptors established by the including file remain live.
 `pragma protect encoding=(enctype="raw"), begin_protected
 `pragma protect data_block

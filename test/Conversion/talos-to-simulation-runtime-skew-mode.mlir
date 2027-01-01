@@ -3,7 +3,7 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' --convert-talos-sim-processes-to-llvm-coroutines -o /dev/null
 
 // Semantic-only coverage for the bounded invariant fallback of IEEE
-// 1800-2017 31.4.2.  Driver source admission still requires constant flags;
+// 1800-2023 31.4.2. Driver source admission still requires constant flags;
 // an absent BoolAttr here asks lowering to evaluate the existing flag child.
 
 !logic1 = !talos.integral<1, false, true, 0 : 0, logic>

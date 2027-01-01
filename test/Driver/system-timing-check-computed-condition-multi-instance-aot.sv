@@ -11,7 +11,7 @@ module computed_condition_cell(
     input wire data, reference, enable,
     output reg notifier = 0);
   specify
-    // IEEE 1800-2017 31.7 permits a one-source expression. Each instance's
+    // IEEE 1800-2023 31.7 permits a one-source expression. Each instance's
     // compiled observer must retain its own capture when a wait is reused.
     $setup(data, posedge reference &&& (enable ^ 1'b0), 3, notifier);
   endspecify

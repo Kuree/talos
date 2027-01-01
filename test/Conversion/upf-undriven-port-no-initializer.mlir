@@ -1,6 +1,6 @@
 // RUN: talos-opt %s --elaborate-upf --verify-diagnostics | FileCheck %s --implicit-check-not=simulation.driver.decl
 
-// IEEE 1801-2018 4.6.4 (upf.txt:2380-2386) requires a persistent default
+// IEEE 1801-2018 4.6.4 requires a persistent default
 // driver. A simulation inventory with no executable root cannot drive it.
 // CHECK-LABEL: simulation.design @inventory
 module {

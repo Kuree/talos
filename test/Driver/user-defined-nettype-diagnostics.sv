@@ -9,7 +9,7 @@
 // RUN: not talos -O0 -DSTATIC %s -o %t.static 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=STATIC
 
-// IEEE 1800-2017 6.6.7: a resolution function is automatic and may neither
+// IEEE 1800-2023 6.6.7: a resolution function is automatic and may neither
 // mutate its driver array nor preserve state or produce side effects.
 
 package diagnostic_nettypes;

@@ -5,7 +5,7 @@
 // RUN: diff -u %t.bytecode.out %t.native.out
 // RUN: FileCheck %s < %t.native.out
 
-// IEEE 1800-2017 8.15: `super.member` selects an inherited property; a method
+// IEEE 1800-2023 8.15: `super.member` selects an inherited property; a method
 // called through the property's value still dispatches on that value.
 virtual class super_member_target;
   virtual function int value();

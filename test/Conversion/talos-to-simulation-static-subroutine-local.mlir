@@ -1,6 +1,6 @@
 // RUN: talos-opt %s --talos-sim-prepare | FileCheck %s
 
-// IEEE 1800-2017 6.21 gives variables in a static task/function static
+// IEEE 1800-2023 6.21 gives variables in a static task/function static
 // lifetime. An explicitly initialized static local is initialized once at the
 // beginning of simulation, even though its symbol is nested in the subroutine.
 

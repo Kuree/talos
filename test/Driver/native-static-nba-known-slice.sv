@@ -2,7 +2,7 @@
 // RUN: %t +delay=25 | FileCheck %s
 
 // A known NBA into one bit must preserve its unknown neighbor. The X to 0
-// update also wakes the negedge waiter (IEEE 1800-2023 9.4.2, line 14759).
+// update also wakes the negedge waiter (IEEE 1800-2023 9.4.2).
 module dut;
   bit clk;
   logic [1:0] head;

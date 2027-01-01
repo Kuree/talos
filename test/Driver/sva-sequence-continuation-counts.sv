@@ -1,9 +1,9 @@
 // RUN: talos --std=1800-2023 --vpi=off -O1 -fno-lto %s -o %t
 // RUN: %t | FileCheck %s --match-full-lines
 
-// IEEE 1800-2023 16.9.2 permits an unbounded delay window and permits a
-// nonconsecutive repetition to continue through false ticks (lrm-2023.txt:
-// 25983–26032, 26771–26792). Later terms still have their own delays.
+// IEEE 1800-2023 16.7 permits an unbounded delay window, and 16.9.2 permits
+// a nonconsecutive repetition to continue through false ticks. Later terms
+// still have their own delays.
 module top;
   bit clk, request = 1, occurrence, ack, done, late_request;
   int terminal_hits, consequent_passes, repetition_hits, failures;
@@ -35,8 +35,7 @@ module top;
 endmodule
 
 // The done tick reports the earlier request and the current vacuous pass.
-// The late request is still waiting for ack when simulation ends (16.12.2,
-// lrm-2023.txt:28847–28852).
+// The late request is still waiting for ack when simulation ends (16.12.2).
 // CHECK-NOT: pending strong failure
 // CHECK: terminal=1 consequent=2 repetition=1 failures=0
 // CHECK-NEXT: pending strong failure

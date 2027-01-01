@@ -17,7 +17,7 @@ module attributes {
   }
 }
 
-// IEEE 1800-2017 Table 23-1 gives both sink endpoints the same effective
+// IEEE 1800-2023 Table 23-1 gives both sink endpoints the same effective
 // wand kind, so a unique endpoint is unnecessary.
 // CHECK-DAG: net 0
 // CHECK-DAG: net 1

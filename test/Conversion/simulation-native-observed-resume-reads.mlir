@@ -8,12 +8,12 @@
 // RUN: FileCheck %s --check-prefix=FULL --implicit-check-not=schedule.fused_observed_resume < %t.full
 
 // Four concurrent assertions on one clock edge fuse into one Observed process
-// under --vpi=read (IEEE 1800-2023 4.4.2.5, lrm-2023.txt:3553-3557; 16.5),
+// under --vpi=read (IEEE 1800-2023 4.4.2.5, 16.5),
 // which the generated plan runs (schedule.native_scheduler = aot). Its resume
 // runs only as that process's own activation, never inside an observer
 // evaluation, so a current read of a fixed range of a projected root takes
-// the plane in place, both planes of a four-state net included (16.12,
-// lrm-2023.txt:28829-28830: disable iff reads current values), and so does a
+// the plane in place, both planes of a four-state net included (16.12:
+// disable iff reads current values), and so does a
 // whole guarded variable. A dynamically selected current read keeps its
 // publication guard, and a selected capture, a process argument, its checked
 // load. Start-up code, which the root spawn runs, and the observer keep the
@@ -50,7 +50,7 @@
 // CURRENT-NEXT: schedule.state.load_handle @__talos_state_unknown[%arg{{[0-9]+}}]
 // CURRENT-NEXT: runtime.bytes.constant "third %b"
 // A sampled value of a fixed slice of a projected net comes from the Preponed
-// snapshot in place, as a variable's does (16.5.1, lrm-2023.txt:25485-25491);
+// snapshot in place, as a variable's does (16.5.1);
 // the slice straddles a 64-bit word. A dynamically selected sampled value
 // keeps the runtime read, and so does a captured net whose metadata names a
 // bus the root may not pass: only the checked read follows the net passed.

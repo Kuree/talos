@@ -7,7 +7,7 @@
 // RUN: %t.exe --execution-tier=native | FileCheck %s
 // RUN: %t.exe --execution-tier=bytecode | FileCheck %s
 
-// IEEE 1800-2017 20.16. The legacy stochastic queue manager is shared design
+// IEEE 1800-2023 20.15. The legacy stochastic queue manager is shared design
 // state, preserves four-state job/inform identifiers, implements FIFO and
 // LIFO ordering, and derives its six statistics from scheduler time. A scale
 // of two ticks per calling-scope unit also checks round-to-nearest conversion.

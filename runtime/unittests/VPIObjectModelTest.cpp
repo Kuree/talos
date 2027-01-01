@@ -263,7 +263,7 @@ std::map<uint32_t, KindSet> buildReadPropertyApplicabilityOracle() {
   add(sourceLocated, {vpiFile, vpiLineNo});
 
   const KindSet instances{vpiPackage, vpiModule, vpiInterface, vpiProgram};
-  // IEEE 1800-2023 40.5.2 (build/lrm-2023.txt:76129-76137).
+  // IEEE 1800-2023 40.5.2.
   add({vpiModule, vpiInterface, vpiProgram}, {vpiFsmStateCoverage});
   auto instancesAndRoot = instances;
   instancesAndRoot.insert(0);

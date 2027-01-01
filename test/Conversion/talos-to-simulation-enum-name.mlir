@@ -4,7 +4,7 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' \
 // RUN:   '--encode-talos-sim-to-bytecode=vpi=off' -o /dev/null
 
-// IEEE 1800-2017 6.19.5 defines first(), last(), next(), prev(), num(), and
+// IEEE 1800-2023 6.19.5 defines first(), last(), next(), prev(), num(), and
 // name(). Iteration follows declaration order and wraps; an invalid next() or
 // prev() receiver returns the enum base type's default initial value. name()
 // returns the exact enumerator spelling and the empty string for invalid values.

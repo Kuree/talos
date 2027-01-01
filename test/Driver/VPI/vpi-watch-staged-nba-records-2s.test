@@ -6,5 +6,4 @@
 
 // The two-state build delivers each staged update's change as the
 // four-state one does (see vpi-watch-staged-nba-records.sv). It makes every
-// variable two-state, which takes X/Z bits as zeros (IEEE 1800-2023 6.11.2,
-// lrm-2023.txt:6556-6557), so unknown never changes.
+// variable two-state, which takes X/Z bits as zeros (IEEE 1800-2023 6.11.2), so unknown never changes.

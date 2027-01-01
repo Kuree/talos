@@ -1,6 +1,6 @@
 // RUN: talos-opt %s --pass-pipeline='builtin.module(talos-sim-prepare-unit-lowering,simulation.design(simulation.func(talos-sim-lower-unit)))' | FileCheck %s
 
-// IEEE 1800-2017 5.7.1: when a based literal's digit value is wider than its
+// IEEE 1800-2023 5.7.1: when a based literal's digit value is wider than its
 // explicit size, discard high bits. Apply that declared size before a consumer
 // widens the value, preserving the based literal's signedness.
 
@@ -40,7 +40,7 @@ module {
     // CHECK: arith.constant 31 : i64
     // CHECK: %[[FIFTEEN:.*]] = simulation.time.constant 15
     // CHECK: simulation.suspend.delay %[[FIFTEEN]]
-    // The signed delay 4'sh1f is -1, so all 64 bits are set (LRM 14730-14737).
+    // The signed delay 4'sh1f is -1, so all 64 bits are set (IEEE 1800-2023 9.4.1).
     // CHECK: %[[BITS:.*]] = arith.constant -1 : i64
     // CHECK: %[[LAST:.*]] = simulation.time.scale %[[BITS]] by 1 signed = false : i64
     // CHECK: simulation.suspend.delay %[[LAST]]

@@ -29,7 +29,7 @@ module top;
   end
 endmodule
 
-// IEEE 1800-2017 19.11: a covergroup with a zero item-weight denominator
+// IEEE 1800-2023 19.11: a covergroup with a zero item-weight denominator
 // returns 0 for nonzero group weight and 100 for zero group weight.
 // CHECK: weighted 0.000000
 // CHECK-NEXT: weightless 100.000000

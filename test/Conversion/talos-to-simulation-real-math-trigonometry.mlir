@@ -3,7 +3,7 @@
 // RUN:   --convert-talos-sim-processes-to-llvm-coroutines | \
 // RUN:   FileCheck %s --check-prefix=NATIVE
 
-// IEEE 1800-2017 Table 20-4 cross-lists every real math function with the C
+// IEEE 1800-2023 Table 20-4 cross-lists every real math function with the C
 // library function whose behavior it takes. The trigonometric, hyperbolic, and
 // inverse entries are part of that table just as $ln and $sqrt are.
 

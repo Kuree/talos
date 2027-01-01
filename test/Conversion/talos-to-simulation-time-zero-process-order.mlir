@@ -38,7 +38,7 @@ module {
 }
 
 // An explicit always process starts first so its event control is armed before
-// initial stimulus. IEEE 1800-2017 9.2.2.2 and 9.2.2.3 defer the automatic
+// initial stimulus. IEEE 1800-2023 9.2.2.2 and 9.2.2.3 defer the automatic
 // time-zero activations of always_comb and always_latch until after initial and
 // always procedures have started.
 // CHECK-LABEL: simulation.func @__talos_root

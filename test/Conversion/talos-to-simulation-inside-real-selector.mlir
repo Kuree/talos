@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 11.4.13: the inside operator uses the equality operator on
+// IEEE 1800-2023 11.4.13: the inside operator uses the equality operator on
 // nonintegral expressions, and 11.3.1 gives that operator real operands. A
 // real selector therefore matches its set with floating-point comparisons --
 // both the singleton values and the endpoints of a range.

@@ -5,7 +5,7 @@
 // RUN: diff -u %t.bytecode.out %t.native.out
 // RUN: FileCheck %s < %t.native.out
 
-// IEEE 1800-2017 21.2.1.7: %p prints a valid enumeration value using its
+// IEEE 1800-2023 21.2.1.6: %p prints a valid enumeration value using its
 // declared name. A dynamic format still has to retain that enum identity.
 module enum_format_identity;
   typedef enum logic [59:0] {

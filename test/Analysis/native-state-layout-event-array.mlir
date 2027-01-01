@@ -1,6 +1,6 @@
 // RUN: talos-opt %s --test-talos-native-state-layout-analysis 2>&1 | FileCheck %s
 
-// IEEE 1800-2017 6.17: every event variable holds its own synchronization
+// IEEE 1800-2023 6.17: every event variable holds its own synchronization
 // object, and that object's identity is a whole simulation handle. An array of
 // events therefore reserves one handle per element; a narrower stride would
 // overlap neighbouring elements, and the second array below would overlap the

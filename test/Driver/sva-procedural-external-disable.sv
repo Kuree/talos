@@ -1,10 +1,10 @@
 // RUN: talos --std=1800-2023 --vpi=off -O1 -fno-lto %s -o %t
 // RUN: %t | FileCheck %s --match-full-lines
 
-// IEEE 1800-2023 16.14.6 (lrm-2023.txt:31423–31447, 31824–31835)
+// IEEE 1800-2023 16.14.6
 // flushes only pending procedural instances. A matured instance still waits
 // for its leading clock even if its process scope is disabled later.
-// Under 16.14.6.2 (31715–31719), exiting an inner scope by disable is
+// Under 16.14.6.2, exiting an inner scope by disable is
 // not a flush point for the enclosing procedure.
 module top;
   bit clk, queued, matured;

@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 9.4.2.2: the implicit event list of `@*` covers every net and
+// IEEE 1800-2023 9.4.2.2: the implicit event list of `@*` covers every net and
 // variable read by the statement it controls, including the reads of nested
 // statements that follow a nested event control. The outer `@*` here must
 // therefore wait on both `b` and `c`, while the nested `@*` waits on `c` alone.

@@ -1,5 +1,5 @@
 // RUN: talos-opt %s --elaborate-upf --verify-diagnostics --verify-each
-// IEEE 1801-2018 6.45/9.8 (upf.txt:10021-10029,14929-14951): a net
+// IEEE 1801-2018 6.45/9.8: a net
 // boundary needs a distinct logical source and an executable publication.
 module {
   upf.supply @vdd names ["/top/VDD"] writable = true

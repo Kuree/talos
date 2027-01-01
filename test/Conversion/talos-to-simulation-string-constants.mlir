@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 5.9 makes a string literal's value exactly the characters it
+// IEEE 1800-2023 5.9 makes a string literal's value exactly the characters it
 // encloses, so a parameter's frozen spelling is taken as written: the padding
 // around `"  a  "` is part of the value.
 //

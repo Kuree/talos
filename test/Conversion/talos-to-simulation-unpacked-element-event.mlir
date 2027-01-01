@@ -4,7 +4,7 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' \
 // RUN:   --convert-talos-sim-processes-to-llvm-coroutines -o /dev/null
 
-// IEEE 1800-2017 9.4.2: an event expression may select a member of an
+// IEEE 1800-2023 9.4.2: an event expression may select a member of an
 // aggregate as long as it reduces to a singular value, and only a change in
 // that value is an event. The observer therefore captures the whole unpacked
 // array along with the index and re-evaluates the selected element.

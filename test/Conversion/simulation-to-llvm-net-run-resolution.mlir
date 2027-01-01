@@ -1,6 +1,6 @@
 // RUN: talos-opt %s --convert-talos-sim-processes-to-llvm-coroutines --cse | FileCheck %s
 
-// IEEE 1800-2017 6.7.1 and 28.12 resolve every net bit on its own, so bits
+// IEEE 1800-2023 6.7.1 and 28.12 resolve every net bit on its own, so bits
 // with the same drivers, strengths and net kind share one resolution function.
 // Native lowering evaluates it once per run of such bits on word-sized plane
 // slices. Bits 0-63 have only the full-width driver: the net copies its planes.

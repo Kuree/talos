@@ -143,7 +143,7 @@ module {
 // -----
 
 // Two continuous assignments to disjoint parts of one variable are separate
-// drivers of that variable, which IEEE 1800-2017 10.3.2 allows. Splitting a
+// drivers of that variable, which IEEE 1800-2023 10.3.2 allows. Splitting a
 // bus or an unpacked array across assignments is ordinary RTL, so the legality
 // rule compares the bits each writer reaches, not just the descriptor they
 // share. No diagnostic is expected here.

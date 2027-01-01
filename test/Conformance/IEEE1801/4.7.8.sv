@@ -1,9 +1,9 @@
 // CLAUSE: Power state control
 // REQUIRES: upf
 // SINCE: 0.3.0
-// IEEE 1801-2018 4.7.8 (upf.txt:2994-3003) describes the state as the end
+// IEEE 1801-2018 4.7.8 describes the state as the end
 // effect of the power-management operation. The HDL command selects the
-// supply-set state under upf.txt:14250-14268,21375-21391.
+// supply-set state under IEEE 1801-2018 9.3.1, 11.2.3.3.9.
 // Pins: HDL control selects a deferred state, and the domain follows its simstate (IEEE 1801-2018 4.7.8, 11.2.3.3).
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --upf %S/Inputs/4.7.8/design.upf -O3 --execution-tier=%tier %s -o %t.exe
 // RUN: %t.exe

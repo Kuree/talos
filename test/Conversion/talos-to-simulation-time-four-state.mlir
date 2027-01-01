@@ -1,7 +1,7 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
 // `time` is a four-state 64-bit unsigned integer, not a two-state one
-// (IEEE 1800-2017 Table 6-8). Normalizing it to a plain i64 would give an
+// (IEEE 1800-2023 Table 6-8). Normalizing it to a plain i64 would give an
 // uninitialized `time` variable the value zero instead of x, and would send
 // its arithmetic down the two-state path where unknown bits cannot exist.
 

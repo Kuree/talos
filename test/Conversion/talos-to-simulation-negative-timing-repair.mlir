@@ -5,7 +5,7 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' \
 // RUN:   | FileCheck %s --check-prefix=ZERO
 
-// IEEE 1800-2017 31.9.1 requires deterministic repair of an inconsistent
+// IEEE 1800-2023 31.9.1 requires deterministic repair of an inconsistent
 // delayed-terminal component.  The independent -5 check must not be selected
 // while repairing the mutually inconsistent pair containing two equal -2
 // candidates.  Their source order is the stable final tie-breaker: `left` is

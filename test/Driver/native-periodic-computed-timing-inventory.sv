@@ -18,7 +18,7 @@ module native_periodic_computed_timing_inventory;
     count <= count + 1;
 
   specify
-    // IEEE 1800-2017 31.7 compiles this expression as a synchronous timing
+    // IEEE 1800-2023 31.7 compiles this expression as a synchronous timing
     // evaluator. Immutable evaluator inventory is not a live observer wakeup
     // and must not disable the independent periodic AOT closure above.
     $setup(timing_data, posedge timing_reference &&&

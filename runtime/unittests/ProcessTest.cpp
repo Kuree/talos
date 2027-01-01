@@ -1313,7 +1313,7 @@ eventOnlyComputedExecute(talos_rt_process_instance_v1 *instance) {
       1,
       static_cast<uint32_t>(offsetof(EventOnlyComputedWait, previousValue)),
       0};
-  // IEEE 1800-2017 Clause 31.7 permits timing-check expressions whose only
+  // IEEE 1800-2023 Clause 31.7 permits timing-check expressions whose only
   // live dependency is a named event; such a waiter has no signal bucket.
   record.dependency = {eventOnlyComputedDependencyID,
                        TALOS_RT_OBSERVER_DEPENDENCY_EVENT, 1};
@@ -2145,7 +2145,7 @@ TEST(RuntimeInternals, AMonitorWatchesTheSignalThatItsEvaluationReports) {
 }
 
 TEST(RuntimeInternals, ClosingAChannelDisablesTheMonitorWritingToIt) {
-  // IEEE 1800-2017 21.3.5: closing a channel disables any $fmonitor or
+  // IEEE 1800-2023 21.3.1: closing a channel disables any $fmonitor or
   // $fstrobe associated with it. The report that would follow the close is
   // dropped, and the monitor stays unregistered rather than failing every
   // time one of its arguments changes.
@@ -4187,7 +4187,7 @@ TEST(RuntimeInternals,
   EXPECT_TRUE(talos_rt_same_clock_occurrence_wait_unlocked(
       context, &record.wait, 19, false));
 
-  // IEEE 1800-2017 31.7 samples the compiled condition only after the
+  // IEEE 1800-2023 31.7 samples the compiled condition only after the
   // controlled event matches. Its captures therefore belong to this exact
   // actor-local clock wait: they are neither subscriptions nor a reusable
   // wait when any ABI word differs.
@@ -4309,7 +4309,7 @@ TEST(RuntimeInternals, ClockConditionPublicationViewMergesOnlyCapturedOverlap) {
             TALOS_RT_OK);
   EXPECT_EQ(value, 0);
 
-  // IEEE 1800-2017 31.7 instead exposes the post-transition value and X plane
+  // IEEE 1800-2023 31.7 instead exposes the post-transition value and X plane
   // when the condition capture aliases the controlled publication.
   publication = {16, 8, 0, &publishedValue, &publishedUnknown};
   ASSERT_EQ(talos_rt_v1_native_state_load_plane(context, globalPlane, 64, 16, 8,
@@ -7109,7 +7109,7 @@ TEST(Scheduler, UnstartedPostponedActorsDoNotPreemptActiveResumes) {
   // signal resumptions, but only within its own region: a postponed actor
   // that preempted this active resume would observe the values from before
   // the active region ran, and would leave the Postponed region reachable a
-  // second time in the same time slot (IEEE 1800-2017 4.4.2.9).
+  // second time in the same time slot (IEEE 1800-2023 4.4.2.9).
   talos_rt_v1_scheduler_signal(context, schedulerWaitHandle, schedulerWaitWidth,
                                TALOS_RT_SIGNAL_CHANGE);
   ASSERT_EQ(talos_rt_v1_scheduler_add(
@@ -10639,7 +10639,7 @@ TEST(Scheduler, AOTObserverInventoryTracksLiveComputedWaitsOnly) {
   ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
             TALOS_RT_OK);
 
-  // A descriptor is immutable evaluator inventory. Clause 31.7 invokes its
+  // A descriptor is static evaluator metadata. Clause 31.7 invokes its
   // timing evaluator synchronously from an already-matched clock occurrence,
   // so the mere descriptor must not poison unrelated static AOT closure.
   EXPECT_TRUE(nativeStaticSpecializationEnvironmentClean(context));
@@ -11130,7 +11130,7 @@ TEST(Scheduler, AOTFusedReadyNodesRetainStaticNodeOrder) {
   talos_rt_v1_context_destroy(context);
 }
 
-// IEEE 1800-2017 10.6.2: a force overrides every driver of its target until a
+// IEEE 1800-2023 10.6.2: a force overrides every driver of its target until a
 // release, so a driver that changes behind the override is not a value change.
 // Generated code reports the transition it computed from its own plane, which
 // does not model the override; the overridden bit must not reach the canonical
@@ -11185,7 +11185,7 @@ TEST(Scheduler, NativeTransitionKeepsOverriddenBits) {
   talos_rt_v1_context_destroy(context);
 }
 
-// IEEE 1800-2017 9.4.2: an implicit event is detected on any change in the
+// IEEE 1800-2023 9.4.2: an implicit event is detected on any change in the
 // value of its expression, and 10.6.2 makes a force one such change — it
 // overrides every driver of the target until a release. The publication that
 // installs the override therefore has to reach waiters like any other write.
@@ -20708,7 +20708,7 @@ TEST(Scheduler, GuardedViewClipsAndCapturesBothPlanes) {
                 TALOS_RT_OK);
       EXPECT_EQ(context->scheduledNBAs.size(), writes ? 1u : 0u);
       // Neither later RHS mutation nor a caller-owned guard can retarget the
-      // already issued update (1800-2023 10.4.2, 1801-2018 9.5.3).
+      // already issued update (1800-2023 10.4.2 9.5.3).
       sourceValue.fill(0);
       sourceUnknown.fill(0);
       guard.domain_epoch = 99;
@@ -21714,7 +21714,7 @@ TEST(Scheduler, InertialGateDriversUsePerBitTransitionDelays) {
   ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 4),
             TALOS_RT_OK);
 
-  // Exercise 0->1, 1->0, 0->z, and 0->x in bit order. IEEE 1800-2017
+  // Exercise 0->1, 1->0, 0->z, and 0->x in bit order. IEEE 1800-2023
   // Table 28-9 selects rise, fall, turn-off, and the least delay.
   context->stateValue[0] = 0b0010;
   context->stateUnknown[0] = 0;
@@ -22382,7 +22382,7 @@ TEST(Scheduler, TwoStateNetTurnoffUsesThirdDelay) {
 }
 
 TEST(Scheduler, TriregChargeDecayStartsCancelsAndUsesItsOwnDelay) {
-  // IEEE 1800-2017 28.16.2 defines a trireg triple as rise, fall, and
+  // IEEE 1800-2023 28.16.2 defines a trireg triple as rise, fall, and
   // charge-decay time.  The driver descriptor targets the scalar net at bit
   // zero; its own contribution is stored at bit eight.
   constexpr uint64_t descriptorsOffset = 24;
@@ -22629,7 +22629,7 @@ TEST(Scheduler, DelayedTriregSharesChargeBeforeDecay) {
     write64(record + 24, 1);
   };
   // The two delayed triregs hold small 0 and large 1 respectively. Their
-  // active driver is z, so IEEE 1800-2017 28.16.2 requires the shared large 1
+  // active driver is z, so IEEE 1800-2023 28.16.2 requires the shared large 1
   // to become visible immediately, before both charges decay to x at time 13.
   writeDescriptor(0, talos::designbytecode::kNetStateDescriptor,
                   1u | 8u | 2u | 64u | 128u, 0, 0);
@@ -23247,7 +23247,7 @@ TEST(Scheduler, InertialVectorInitialHighZToZeroUsesFallDelay) {
   ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 4),
             TALOS_RT_OK);
 
-  // IEEE 1800-2017 10.3.3: the initial Z-to-zero vector transition uses the
+  // IEEE 1800-2023 10.3.3: the initial Z-to-zero vector transition uses the
   // falling delay, not the rising delay.
   context->stateValue[0] = 0xf;
   context->stateUnknown[0] = 0xf;
@@ -23267,7 +23267,7 @@ TEST(Scheduler, InertialVectorInitialHighZToZeroUsesFallDelay) {
 }
 
 TEST(Scheduler, InertialDriversAcceptGeneratedSchedulePlanes) {
-  // IEEE 1800-2017 10.3.3: a delayed continuous assignment drives its net
+  // IEEE 1800-2023 10.3.3: a delayed continuous assignment drives its net
   // through the inertial driver. A generated schedule owns its state planes
   // and passes those, not the canonical ones, so refusing them would fail the
   // delay at run time in the native tier alone.

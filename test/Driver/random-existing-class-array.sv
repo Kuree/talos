@@ -2,8 +2,7 @@
 // RUN: %t --seed=7 | FileCheck %s
 
 // A rand class-handle container keeps the existing handles and solves each
-// object's fields (IEEE 1800-2023 18.4, 18.5.8, lrm-2023.txt:34411–34429,
-// 35257–35261).
+// object's fields (IEEE 1800-2023 18.4, 18.5.8).
 module top;
   class Item;
     rand int value;

@@ -4,7 +4,7 @@
 // RUN: talos -O3 --execution-tier=bytecode %s -o %t.bytecode
 // RUN: %t.bytecode | diff -u %t.native.out -
 
-// IEEE 1800-2017 6.6.8: interconnect is structural and each element of a
+// IEEE 1800-2023 6.6.8: interconnect is structural and each element of a
 // fixed unpacked array independently infers its connected net-port type.
 
 package interconnect_types;

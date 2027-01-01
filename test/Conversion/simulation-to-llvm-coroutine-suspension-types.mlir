@@ -53,7 +53,7 @@ module attributes {
           edges [0] indices [-1] to ^change :
           !simulation.observer<i1>, i1
     ^change:
-      // IEEE 1800-2017 6.6.7: generated resolution waits observe raw driver
+      // IEEE 1800-2023 6.6.7: generated resolution waits observe raw driver
       // contribution changes, including atomic real-valued drivers.
       simulation.suspend.change %driver to ^edge :
           !simulation.driver<f64>

@@ -4,7 +4,7 @@
 // RUN: %t | FileCheck %s
 
 // Coupled foreach constraints at the existing array size are parked for 0.4.0.
-// IEEE 1800-2023 18.4 and 18.5.7.1, lrm-2023.txt:34423–34426,35141–35157.
+// IEEE 1800-2023 18.4 and 18.5.7.1.
 class C;
   rand bit value[];
   constraint ordered {

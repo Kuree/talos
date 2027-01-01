@@ -86,7 +86,7 @@ module system_timing_check_event_skew_runtime;
       full_tf_notifier, full_ft_notifier);
 
   initial begin
-    // IEEE 1800-2017 31.4.2: equality is safe; event-only mode reports once
+    // IEEE 1800-2023 31.4.2: equality is safe; event-only mode reports once
     // and becomes dormant until a new true reference timestamp.
     #1 ts0_data = 1;
     #0.001 $display("timeskew-unarmed %b", ts0_notifier);
@@ -125,7 +125,7 @@ module system_timing_check_event_skew_runtime;
     #3 ts1_data = 1;
     #0.001 $display("timeskew-remain-false-reference %b", ts1_notifier);
 
-    // IEEE 1800-2017 31.4.3 uses limit1 in reference->data direction and
+    // IEEE 1800-2023 31.4.3 uses limit1 in reference->data direction and
     // limit2 in data->reference direction. An in-limit opposite event makes
     // the check dormant; a late one reports and becomes the reversed window.
     #1 full_reference = 1;
@@ -165,7 +165,7 @@ module system_timing_check_event_skew_runtime;
     #4 full1_data = 1;
     #0.001 $display("fullskew-remain-false-timestamp %b", full1_notifier);
 
-    // IEEE 1800-2017 31.4.2/.3 apply a false conditioned timestamp in
+    // IEEE 1800-2023 31.4.2/.3 apply a false conditioned timestamp in
     // occurrence order. The #0 waves keep both edges at one numeric time:
     // true-then-false ends dormant, while false-then-true starts a window.
     #1 ts_tf_reference = 1;

@@ -1,6 +1,6 @@
 // RUN: talos-opt %s --lower-talos-to-sim='vpi=read' | FileCheck %s
 
-// IEEE 1800-2017 20.16 semantic-IR lowering. Keep source-call ownership,
+// IEEE 1800-2023 20.15 semantic-IR lowering. Keep source-call ownership,
 // output-argument copyback, four-state payload conversion, and frozen scope
 // time scaling above the executable Simulation-IR runtime test.
 

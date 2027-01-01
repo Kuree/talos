@@ -7,7 +7,7 @@
 // RUN: talos -O3 --vpi=off --execution-tier=bytecode %s -o %t.o3.bytecode
 // RUN: %t.o3.bytecode | FileCheck %s
 
-// IEEE 1800-2017 28.9 and 28.12.1: an unconditional tran is bidirectional,
+// IEEE 1800-2023 28.9 and 28.12.1: an unconditional tran is bidirectional,
 // preserves bit correspondence (including reversed selects), and limits a
 // strength crossing the switch to strong without weakening the local driver.
 module pass_switch;

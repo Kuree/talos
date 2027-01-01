@@ -3,10 +3,10 @@
 // RUN: FileCheck %s < %t/waves.vcd
 // RUN: FileCheck %s --check-prefix=EVCD < %t/ports.evcd
 
-// Table 21-11 (lrm-2023.txt:46290-46332) maps only basic types, 21.7 defines
+// Table 21-11 maps only basic types, 21.7 defines
 // no VCD form for a class handle, queue, dynamic or associative array,
 // chandle, mailbox, semaphore, process or virtual interface, and unpacked
-// arrays are not dumped (46345). The project reads that unspecified case as:
+// arrays are not dumped (IEEE 1800-2023 21.7.5). The project reads that unspecified case as:
 // such a variable, unpacked struct member or array element is left out, as a
 // string is, rather than dumped as the bits of its 64-bit handle. A struct or
 // array that holds nothing else is left out whole. Naming an omitted variable

@@ -3,7 +3,7 @@
 # RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/isolation
 # RUN: %t/isolation | FileCheck %s --match-full-lines
 
-# IEEE 1801-2018 6.45 and 9.8 (upf.txt:10181-10188,10225-10235,14930-14947,14976-14986):
+# IEEE 1801-2018 6.45 and 9.8:
 # The downstream stage can clamp data corrupted by an upstream stage.
 # An unpowered downstream stage instead corrupts its own output.
 # The second output has only the upstream stage.

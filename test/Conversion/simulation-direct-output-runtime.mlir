@@ -80,7 +80,7 @@
 // BARRIER-NEXT: llvm.return %[[RESULT]] : i32
 
 // With VPI a value-change callback can observe every NBA update (IEEE
-// 1800-2017 38.36.1), so the updates use the ordered queue and its count
+// 1800-2023 38.36.1), so the updates use the ordered queue and its count
 // joins the empty-barrier test.
 // VPIBARRIER-LABEL: llvm.func @__talos_eval_dispatch_v1(
 // VPIBARRIER: llvm.mlir.addressof @__talos_aot_nba_dirty_roots_v1

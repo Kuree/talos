@@ -8,7 +8,7 @@
 //
 // A generated clock loop drives the owner of q and seen. A watch on them
 // transfers that owner to its source route, which publishes each change
-// (IEEE 1800-2023 38.36.1, lrm-2023.txt:74046) and queues its nonblocking
+// (IEEE 1800-2023 38.36.1) and queues its nonblocking
 // updates with the runtime. The exclusive loop commits only generated
 // updates, so the runtime runs each slot while the owner is transferred; each
 // change then reaches its callback once, at its time. The bytecode twin is

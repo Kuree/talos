@@ -1,8 +1,7 @@
 // RUN: talos --std=1800-2023 --vpi=off -O1 -fno-lto %s -o %t
 // RUN: env TALOS_RT_GC_THRESHOLD=1 %t | FileCheck %s --match-full-lines
 
-// IEEE 1800-2023 16.5.1 and 16.9.3 (lrm-2023.txt:25521–25525,
-// 26873–26885, 26899) read the static string's Preponed value even when a
+// IEEE 1800-2023 16.5.1 and 16.9.3 read the static string's Preponed value even when a
 // process overwrites it after the edge in the same time slot.
 module top;
   bit clk;

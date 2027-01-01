@@ -1,7 +1,7 @@
 // RUN: talos --std=1800-2023 -O1 %s -o %t
 // RUN: %t | FileCheck %s
 
-// IEEE 1800-2023 11.4.14.4 (LRM lines 18876–18891 and 18911–18912)
+// IEEE 1800-2023 11.4.14.4
 // permits an indexed-down range on an ascending array. The selected index
 // order is 1, 2 and the right-to-left stream provides the bytes 22, 11.
 module top;

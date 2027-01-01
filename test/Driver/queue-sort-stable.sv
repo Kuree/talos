@@ -1,7 +1,7 @@
 // RUN: talos --std=1800-2023 -O1 %s -o %t
 // RUN: env TALOS_RT_GC_THRESHOLD=1 %t | FileCheck %s
 
-// IEEE 1800-2023 7.12.2 (LRM lines 10969–10976) orders queue entries by
+// IEEE 1800-2023 7.12.2 orders queue entries by
 // the with-clause key in ascending and descending order.
 module top;
   typedef struct packed {

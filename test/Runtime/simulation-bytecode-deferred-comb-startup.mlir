@@ -6,7 +6,7 @@
 // RUN: %t.exe | FileCheck %s
 // RUN: %t.exe --execution-tier=bytecode | FileCheck %s
 
-// IEEE 1800-2017 9.2.2.2 defers the automatic time-zero activation of an
+// IEEE 1800-2023 9.2.2.2 defers the automatic time-zero activation of an
 // always_comb process until after every initial process has started. The
 // scheduler must therefore run the initial activation far enough to
 // observe the default X value before executing the always_comb store.

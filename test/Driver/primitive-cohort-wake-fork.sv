@@ -3,8 +3,8 @@
 // RUN: FileCheck %s < %t.out
 // RUN: FileCheck %s --check-prefix=DIAG < %t.diag
 
-// Two chained buf gates (IEEE 1800-2023 28.5, lrm-2023.txt:55198) with no
-// delay (28.16, lrm-2023.txt:56479) fuse into one region kernel. Until 20 the
+// Two chained buf gates (IEEE 1800-2023 28.5) with no
+// delay (28.16) fuse into one region kernel. Until 20 the
 // eval plan runs its direct activation, which never writes the kernel's
 // frame. The fork at 20 leaves a waiting process and moves the rest of the
 // run to the runtime, which resumes the kernel itself. Each wake must

@@ -10,7 +10,7 @@
       (TIMESKEW a b (1))
       (FULLSKEW a b (1) (2)))))
 
-// IEEE 1800-2017 32.4.2 Table 32-2 maps SDF BIDIRECTSKEW to the
+// IEEE 1800-2023 32.4.2 Table 32-2 maps SDF BIDIRECTSKEW to the
 // SystemVerilog $fullskew check and SDF SKEW to $skew/$timeskew; neither
 // SystemVerilog task name is an SDF record spelling.
 // CHECK: nonstandard-skew-name.sdf:10:7: error: unknown TIMINGCHECK record

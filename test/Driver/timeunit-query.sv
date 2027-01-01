@@ -5,7 +5,7 @@
 // RUN: diff -u %t.bytecode.out %t.native.out
 // RUN: FileCheck %s < %t.native.out
 
-// IEEE 1800-2017 20.11: the time-unit inquiry functions return the decimal
+// IEEE 1800-2023 20.4.1: the time-unit inquiry functions return the decimal
 // exponent, in seconds, of the selected scope's time unit or precision.
 module queried_scope;
   timeunit 10ns;

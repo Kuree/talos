@@ -1,7 +1,7 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=3' --emit-bytecode -o /dev/null
 
-// IEEE 1800-2017 20.12: the levels operand is evaluated at execution time.
+// IEEE 1800-2023 20.11: the levels operand is evaluated at execution time.
 // Preparation resolves the possible hierarchy targets and lowering compares
 // the live value against their relative depths before applying control.
 module {

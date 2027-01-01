@@ -3,8 +3,7 @@
 
 // Compiled code writes a bit that it selects at run time, so it may write
 // the bit that the assertion's clocking event watches. Bit 1 changes at 15,
-// 35, 55 and 75, and rises at 15 and 55 (IEEE 1800-2023 9.4.2,
-// lrm-2023.txt:14750). The Inactive cut would allow an exclusive clock loop.
+// 35, 55 and 75, and rises at 15 and 55 (IEEE 1800-2023 9.4.2). The Inactive cut would allow an exclusive clock loop.
 module top;
   bit clk;
   bit [3:0] picked;

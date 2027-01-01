@@ -1,7 +1,7 @@
 // RUN: talos --std=1800-2023 -emit-talos %s -o - | talos-opt '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
 // A queue may randomize integral elements wider than one RNG word, both
-// when constrained and when unconstrained (lrm-2023.txt:34395–34405,35141–35157).
+// when constrained and when unconstrained (IEEE 1800-2023 18.4, 18.5.7.1).
 module top;
   class C;
     rand bit [79:0] values[$];

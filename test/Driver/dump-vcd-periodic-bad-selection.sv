@@ -5,7 +5,7 @@
 // RUN: FileCheck %s --check-prefix=VCD < %t/bad.vcd
 
 // IEEE 1800-2023 21.7.1.2: $dumpvars names modules and variables. A string has
-// no VCD type (Table 21-11, lrm-2023.txt:46290-46332), so naming one selects
+// no VCD type (Table 21-11), so naming one selects
 // nothing: the waveform declares no variable, nothing is reported, and the
 // generated periodic loop keeps ending its slots in the dump hook (one
 // preparation). A name that is neither a module nor a variable is a compile

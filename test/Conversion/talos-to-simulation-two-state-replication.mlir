@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 11.4.12.1: packed replication repeats the self-determined
+// IEEE 1800-2023 11.4.12.1: packed replication repeats the self-determined
 // operand a constant number of times. This hand-authored semantic input guards
 // the compact two-state lowering independently of the source frontend.
 module {

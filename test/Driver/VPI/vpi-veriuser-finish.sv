@@ -7,8 +7,8 @@
 // RUN: %t/sim > %t/task.log 2>&1
 // RUN: FileCheck %s --check-prefix=TASK < %t/task.log
 
-// IEEE 1800-2023 9.2.3 (line 14226) names tf_dofinish alongside
-// vpi_control(vpiFinish). 38.4 (lines 71263–71266) executes $finish
+// IEEE 1800-2023 9.2.3 names tf_dofinish alongside
+// vpi_control(vpiFinish). 38.4 executes $finish
 // upon return of the application routine.
 // CALLBACK: callback finish returned 1
 // CALLBACK: final ran at 1

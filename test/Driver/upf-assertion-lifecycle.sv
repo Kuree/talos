@@ -3,8 +3,8 @@
 // RUN:   %S/Inputs/upf-assertion-lifecycle.upf %s -o %t
 // RUN: %t | FileCheck %s
 
-// IEEE 1801-2018 6.55 (upf.txt:12184–12196,12211–12239) and
-// IEEE 1800-2023 20.11 (lrm-2023.txt:42065–42075,42096–42099).
+// IEEE 1801-2018 6.55 and
+// IEEE 1800-2023 20.11.
 `timescale 1ns/1ns
 
 module child_checker(input bit clk, start, result, output int passed, failed);

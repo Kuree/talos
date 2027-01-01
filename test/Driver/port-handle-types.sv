@@ -4,19 +4,19 @@
 // RUN:   | FileCheck %s --check-prefix=INOUT
 
 // Each input and output port connection is a continuous assignment from
-// source to sink (IEEE 1800-2023 23.3.3, lrm-2023.txt:49122-49124), so the
+// source to sink (IEEE 1800-2023 23.3.3), so the
 // formal of an input port of a handle type (string, class handle, queue,
 // dynamic or associative array, mailbox) takes the actual's value and each
 // change of it, and the actual of an output port takes the formal's. Without
-// a port kind the input formal is a net (23.2.2.3, 48375-48376) whose only
+// a port kind the input formal is a net (23.2.2.3) whose only
 // driver is the port connection; its value is the handle, as for a variable.
-// A string's value is its characters (6.16, 6680-6683) and an implicit event
-// needs a change of value (9.4.2, 14782-14784): a connection that yields a
+// A string's value is its characters (6.16) and an implicit event
+// needs a change of value (9.4.2): a connection that yields a
 // new string with the same characters (sc at #10 and #11; strings too long
 // to share a word) does not wake @(sc).
 // An inout port of a handle type is rejected: a variable is not permitted on
 // either side of an inout port (49166) and a handle is not a valid data type
-// for a net (6.7.1, 6115-6118).
+// for a net (6.7.1).
 
 class C;
   int x;

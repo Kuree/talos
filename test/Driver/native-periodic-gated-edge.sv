@@ -4,7 +4,7 @@
 // RUN: FileCheck %s --check-prefix=DIAG < %t.diag
 
 // The assertions wait in every cycle for a net and for a variable that a gate
-// derives from the clock (IEEE 1800-2023 9.4.2, lrm-2023.txt:14750). The
+// derives from the clock (IEEE 1800-2023 9.4.2). The
 // clock loop then shares the calendar from the first edge: the check for live
 // waits would keep an exclusive loop out for the whole run.
 module top;

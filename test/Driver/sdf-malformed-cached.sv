@@ -16,7 +16,7 @@ module sdf_malformed_cached;
   wire destination;
   sdf_decimal_cell dut(source, destination);
   initial begin
-    // IEEE 1800-2017 32.3 permits repeated annotation. A failed parse is a
+    // IEEE 1800-2023 32.3 permits repeated annotation. A failed parse is a
     // stable cached result, so identical adversarial input is diagnosed once.
     $sdf_annotate("Inputs/sdf-malformed-cached.sdf", dut);
     $sdf_annotate("Inputs/sdf-malformed-cached.sdf", dut);

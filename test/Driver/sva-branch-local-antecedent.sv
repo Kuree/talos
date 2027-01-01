@@ -1,8 +1,7 @@
 // RUN: talos --std=1800-2023 --vpi=off -O1 -fno-lto %s -o %t
 // RUN: %t | FileCheck %s --match-full-lines
 
-// IEEE 1800-2023 16.10 and 16.12.7 (lrm-2023.txt:28466–28472,
-// 28961–28969) carry each matching branch's local values into its consequent.
+// IEEE 1800-2023 16.10 and 16.12.7 carry each matching branch's local values into its consequent.
 module top;
   bit clk, req, answer;
   int a, b, result, failures, passes, single_hits;
@@ -28,7 +27,7 @@ module top;
   endtask
 
   // A matching thread keeps its incoming value unless it assigns its
-  // own value in the or (LRM 28446–28450, 28467–28472).
+  // own value in the or (IEEE 1800-2023 16.10).
   property incoming;
     int saved;
     @(posedge flow_clk)

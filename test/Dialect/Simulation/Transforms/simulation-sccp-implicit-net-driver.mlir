@@ -5,7 +5,7 @@
 // RUN: talos-opt %s --pass-pipeline='builtin.module(test-talos-edit-attributes{match={observability = 0 : i32} set={observability = 2 : i32}},simulation.design(talos-sim-sccp{vpi=full}))' \
 // RUN:   | FileCheck %s --check-prefix=FULL
 
-// IEEE 1800-2017 6.6.6 gives supply0 and supply1 nets supply strength, and
+// IEEE 1800-2023 6.6.6 gives supply0 and supply1 nets supply strength, and
 // 28.12 resolves that implicit contribution against every explicit driver. A
 // supply, tri0, tri1, or trireg net therefore has one driver more than its
 // `driver.decl`s account for, so a single constant continuous assignment does
@@ -124,7 +124,7 @@ module {
       simulation.return
     }
 
-    // IEEE 1800-2017 28.16.2: a trireg resolves retained charge once every
+    // IEEE 1800-2023 28.16.2: a trireg resolves retained charge once every
     // driver is high impedance.
     // CHECK-LABEL: simulation.func private @read_trireg
     // CHECK: simulation.net.read

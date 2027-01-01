@@ -10,7 +10,7 @@
 // CHECK: simulation.suspend.edge posedge
 // CHECK: simulation.spawn @unit_0.fork
 
-// IEEE 1800-2017 16.7: a single Boolean expression matches at a clock tick
+// IEEE 1800-2023 16.7: a single Boolean expression matches at a clock tick
 // provided the expression evaluates to true at that tick. A constant-false
 // expression is a well-formed sequence that simply never matches, so the
 // assertion must still compile into an ordinary bounded monitor.

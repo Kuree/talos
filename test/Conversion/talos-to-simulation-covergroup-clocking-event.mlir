@@ -90,7 +90,7 @@
 // EVENT: simulation.argument_ref.from_ref
 // EVENT: simulation.argument_ref.from_managed
 
-// IEEE 1800-2017/2023 9.4.2 detects an explicit edge on the expression's LSB,
+// IEEE 1800-2023 9.4.2 detects an explicit edge on the expression's LSB,
 // but change events compare the complete packed result. Preserve the full
 // two-state/four-state value in the initial plane and observer result.
 // EVENT-LABEL: simulation.code_unit.decl {{.*}} fork hierarchy "vector_edge.{{[^"]*}}$covergroup_event.

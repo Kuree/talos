@@ -4,7 +4,7 @@
 // RUN: talos-opt %t.talos.mlir '--lower-talos-to-sim=opt-level=3' -o /dev/null
 // RUN: talos-opt %t.talos.mlir '--lower-talos-to-sim=opt-level=3' --emit-bytecode -o /dev/null
 
-// IEEE 1800-2017 20.12: Off prevents new concurrent assertion attempts, but
+// IEEE 1800-2023 20.11: Off prevents new concurrent assertion attempts, but
 // attempts already executing and their actions continue. Kill additionally
 // cancels every live attempt and pending report. The fixture selects every
 // assertion with Lock, Unlock, Off, and On; $assertkill selects its first ten

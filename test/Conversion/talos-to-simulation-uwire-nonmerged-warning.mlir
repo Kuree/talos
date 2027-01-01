@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' -o /dev/null 2>&1 | FileCheck %s --check-prefix=WARN
 
-// IEEE 1800-2017 23.3.3.6 requires one warning per port connection when a
+// IEEE 1800-2023 23.3.3.6 requires one warning per port connection when a
 // uwire occurs on either side but the endpoints are lowered without net
 // collapsing. The input covers an internal uwire with a variable actual; the
 // output covers an external uwire with a variable formal. A third input uses

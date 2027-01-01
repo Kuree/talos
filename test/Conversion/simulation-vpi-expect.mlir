@@ -1,8 +1,8 @@
 // RUN: talos-opt %s --talos-sim-prepare | FileCheck %s --implicit-check-not='simulation.vpi_object.anchor {{.*}} type 656'
 
 // expect (@(posedge clk) disable iff (cancel) ready) begin end else ;
-// LRM 37.73, lines 70554–70560, gives the spec and each action its own edge.
-// LRM 37.52, lines 69682–69689, gives the spec its clock and property body.
+// LRM 37.73, gives the spec and each action its own edge.
+// LRM 37.52, gives the spec its clock and property body.
 !bit = !talos.integral<1, false, false, 0 : 0, bit>
 module {
   talos.sv.symbol.definition @def <{definition_kind = 0 : i32, hierarchical_name = "top", name = "top", node_id = 0 : i64}> {

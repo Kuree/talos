@@ -9,7 +9,7 @@
 // RUN:   -o /dev/null 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=BYTECODE
 
-// IEEE 1800-2017 6.8 and 29.3.2-29.3.4: a sequential UDP's output is its
+// IEEE 1800-2023 6.8 and 29.3.2-29.3.4: a sequential UDP's output is its
 // variable state, whose default is X unless an explicit known initializer
 // changes it. The initial driver contribution must therefore be X, not the
 // ordinary undriven Z sentinel.

@@ -1,6 +1,6 @@
 // RUN: talos-opt %s --talos-sim-prepare | FileCheck %s
 
-// IEEE 1800-2017 25.5.4 permits a modport member to rename an expression
+// IEEE 1800-2023 25.5.4 permits a modport member to rename an expression
 // over an item declared in the interface. The expression, not the visible
 // modport name, identifies the descriptor that the member aliases.
 

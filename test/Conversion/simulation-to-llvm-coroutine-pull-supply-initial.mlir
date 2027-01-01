@@ -1,6 +1,6 @@
 // RUN: talos-opt %s --convert-talos-sim-processes-to-llvm-coroutines | FileCheck %s
 
-// IEEE 1800-2017 6.6.5, 6.6.6, and 28.15 require these implicit drives to
+// IEEE 1800-2023 6.6.5, 6.6.6, and 28.15 require these implicit drives to
 // be visible at time zero, before any process executes. In declaration order,
 // the initial value bits are 0, 1, 0, 1 and every unknown bit is clear.
 module attributes {
@@ -17,7 +17,7 @@ module attributes {
   }
 }
 
-// IEEE 1800-2017 6.7.1 initializes trireg to x, represented by value bit 0
+// IEEE 1800-2023 6.7.1 initializes trireg to x, represented by value bit 0
 // and unknown bit 1 in the fifth declaration position.
 // CHECK: llvm.mlir.global internal constant @__talos_state_initializers_v1(dense<[8, 1, 1, 0, 24, 1, 1, 0, 32, 1, 0, 1]> : tensor<12xi64>)
 // CHECK: llvm.mlir.global internal @__talos_state_unknown()

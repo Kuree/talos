@@ -7,7 +7,7 @@
 // RUN: %t.exe --execution-tier=auto | FileCheck %s
 // RUN: %t.exe --execution-tier=bytecode | FileCheck %s
 
-// IEEE 1800-2017 16.4.1 queues one report for every deferred-immediate
+// IEEE 1800-2023 16.4.1 queues one report for every deferred-immediate
 // assertion evaluation. Repeated encounters of one site remain independent
 // until an explicit process flush point described by 16.4.2.
 // CHECK: PASSED

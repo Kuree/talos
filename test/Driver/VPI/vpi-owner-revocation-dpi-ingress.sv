@@ -7,19 +7,18 @@
 // RUN: FileCheck %s --check-prefix=DIAG < %t/diag
 //
 // Ingress from inside a dispatch unit. Owner `caller` calls a context import
-// (IEEE 1800-2023 35.5.3, lrm-2023.txt:64138-64139, 64304-64306), which
+// (IEEE 1800-2023 35.5.3), which
 // changes x and then raises trigger. That wakes `reader`, a later owner of
 // the same unit, which runs in the same pass of the unit under the form the
 // unit selected on entry. It must read the value the call left in x:
-// - step 1: a vpiNoDelay put of x (38.34, lrm-2023.txt:73564-73565);
+// - step 1: a vpiNoDelay put of x (38.34);
 // - step 2: an exported function call (35.7), then a put of x;
-// - step 3: a force of x and of w (lrm-2023.txt:73566-73568), which
+// - step 3: a force of x and of w (IEEE 1800-2023 38.34), which
 //   transfers caller and reader in the middle of the pass. reader reads the
-//   forced x, and its assignment to w has no effect (10.6.2,
-//   lrm-2023.txt:16462);
-// - step 4: a release of x and w (lrm-2023.txt:73569-73570), then a put of
+//   forced x, and its assignment to w has no effect (10.6.2);
+// - step 4: a release of x and w (IEEE 1800-2023 38.34), then a put of
 //   x. w keeps its forced value until reader assigns it again
-//   (lrm-2023.txt:16488-16491).
+//   (IEEE 1800-2023 10.6.2).
 // With the hundred filler owners the coordinator runs its owners in sweeps
 // of 64-owner words, each word one unit, and caller and reader share the
 // second word, reader at the later bit. The DIAG lines show that the

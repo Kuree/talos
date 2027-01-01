@@ -25,7 +25,7 @@ module specify_strength_pair_path_runtime;
   strength_cell dut(data, enable, destination);
 
   initial begin
-    // IEEE 1800-2017 4.9.1 and 10.3.3: the delayed driver starts at x,
+    // IEEE 1800-2023 4.9.1 and 10.3.3: the delayed driver starts at x,
     // selecting the explicit x-to-0 delay of 10 at time zero.
     #9;
     if (destination !== 1'bx)

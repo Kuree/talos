@@ -8,7 +8,7 @@
 # RUN: not %talos --top=top --upf %t/descendant.upf -emit-talos %t/design.sv -o %t/descendant.mlir 2>&1 | FileCheck %s --check-prefix=SCOPE
 # RUN: not %talos --top=top --upf %t/handle.upf -emit-talos %t/design.sv -o %t/handle.mlir 2>&1 | FileCheck %s --check-prefix=HANDLE
 
-# IEEE 1801-2018 6.15 and 6.48 (upf.txt:6463-6469,11101-11105): a PG
+# IEEE 1801-2018 6.15 and 6.48: a PG
 # type applies to a supply port, and one input may share only one root.
 # CONFLICT: supply port side is already connected: top.dut.vp
 # LOGIC: UPF_pg_type requires a whole supply_net_type port

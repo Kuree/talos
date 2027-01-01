@@ -5,7 +5,7 @@
 // RUN: diff -u %t.bytecode.out %t.native.out
 // RUN: FileCheck %s < %t.native.out
 
-// IEEE 1800-2017 9.4.2.3: an iff expression is tested only when the event
+// IEEE 1800-2023 9.4.2.3: an iff expression is tested only when the event
 // expression changes as requested. Both expressions may select object fields.
 module object_field_event_iff;
   class monitor;

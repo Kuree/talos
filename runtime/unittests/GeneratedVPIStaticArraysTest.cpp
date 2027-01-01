@@ -3043,7 +3043,7 @@ TEST(GeneratedVPIStaticArrays, TraversesPackageAssertionInstance) {
   fixture.start();
 
   // The first package has a synthesized reverse edge. The second uses a
-  // matching explicitly supplied edge from the same immutable inventory.
+  // matching explicitly supplied edge from the same design database.
   for (auto [name, kind] : {std::pair("checks::", vpiImmediateAssume),
                             std::pair("other::", vpiImmediateCover)}) {
     vpiHandle package = vpi_handle_by_name(const_cast<char *>(name), nullptr);
@@ -3488,7 +3488,7 @@ TEST(GeneratedVPIStaticArrays, RejectsCorruptRelationIndexImage) {
   }
 
   // A reverse vpiPrimitiveArray edge may target another legal primitive-array
-  // kind. It must nevertheless point to the exact canonical indexed container.
+  // kind. It must nevertheless point to the indexed container.
   {
     MutableStaticArraysImage image;
     size_t directory = get32(image.bytes, 12);

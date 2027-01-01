@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 31.7 forms a scalar equality from the packed conditioning
+// IEEE 1800-2023 31.7 forms a scalar equality from the packed conditioning
 // expression at its event, while 31.5 freezes custom transition classes and
 // 31.8 treats a whole vector publication as one timing-check event. Keep all
 // three policies on the existing exact clock-set wait.

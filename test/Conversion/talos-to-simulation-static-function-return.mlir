@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 13.4.2: the declarations of a static function -- including
+// IEEE 1800-2023 13.4.2: the declarations of a static function -- including
 // the implicit variable that holds its return value -- are static, so the
 // return variable keeps design storage and its value persists between calls.
 

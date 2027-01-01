@@ -1,7 +1,7 @@
 // RUN: talos -O1 -fno-lto %s -o %t
 // RUN: cat %S/Inputs/standard-input.txt | %t | FileCheck %s --match-full-lines
 
-// IEEE 1800-2023 21.3.1 (lrm-2023.txt:43880-43883) opens STDIN for
+// IEEE 1800-2023 21.3.1 opens STDIN for
 // reading and STDOUT and STDERR for append.
 module top;
   localparam int STDIN = 32'h8000_0000;

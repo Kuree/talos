@@ -223,7 +223,7 @@ module attributes {
 
 // BYTECODE: runtime.bytecode_image = array<i8:
 
-// IEEE 1800-2017 Annex H.8 passes scalar input values directly and output or
+// IEEE 1800-2023 Annex H.8 passes scalar input values directly and output or
 // inout formals by pointer. real/realtime use C double; shortreal uses C float.
 // CHECK: llvm.func @transform(f64, f32, !llvm.ptr, !llvm.ptr) -> f32
 // CHECK-LABEL: llvm.func internal @__talos_dpi_thunk_22(

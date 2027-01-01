@@ -4,7 +4,7 @@
 # RUN: %talos --top=top --upf %t/design.upf -emit-slang %t/design.sv -o %t/out.mlir
 
 # Input and self-located isolation are parked for 0.4.0.
-# IEEE 1801-2018 6.45 (upf.txt:10093-10097,10132-10136) permits this.
+# IEEE 1801-2018 6.45 permits this.
 # Current error: initial isolation support requires -applies_to outputs -location parent.
 
 #--- design.sv

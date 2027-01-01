@@ -5,9 +5,8 @@
 // RUN: %t/sim > %t/output
 // RUN: FileCheck %s < %t/output
 
-// Only changes to the resolved net are observable (IEEE 1800-2023 38.36.1,
-// lines 74040–74048). A deposit survives until a contribution changes
-// (38.34, lines 73592–73595).
+// Only changes to the resolved net are observable (IEEE 1800-2023 38.36.1). A deposit survives until a contribution changes
+// (38.34).
 // CHECK-NOT: {{.}}
 // CHECK: 2 clock=1
 // CHECK-NEXT: SV clock=1

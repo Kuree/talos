@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 7.6: a fixed-size unpacked array is assignment compatible
+// IEEE 1800-2023 7.6: a fixed-size unpacked array is assignment compatible
 // with a dynamic array of an equivalent element type; the target is resized to
 // the source's element count and the elements correspond left to right.  The
 // source count is known, so the container is created at that size and filled

@@ -35,7 +35,7 @@ module attributes {coverage.language_version = 2023 : i32} {
                 talos.sv.expression.named_value <{node_id = 13 : i64, referenced_path = "top.a", referenced_symbol = @s1.$root::@s3.top::@s4.top::@s5.a, semantic_type = !talos.integral<1, false, false, 0 : 0, bit>}> attributes {is_signed = false} {
                 }
               }
-              talos.sv.assertion.binary <{node_id = 14 : i64, operator_kind = 11 : i32, operator_range = !talos.source_range<"../../.claude/jobs/2a837eb9/tmp/t124m.sv", 3, 35, "../../.claude/jobs/2a837eb9/tmp/t124m.sv", 3, 38, "">}> {
+              talos.sv.assertion.binary <{node_id = 14 : i64, operator_kind = 11 : i32, operator_range = !talos.source_range<"test.sv", 3, 35, "test.sv", 3, 38, "">}> {
                 talos.sv.assertion.simple <{has_repetition = false, is_null = false, node_id = 15 : i64, repetition_is_unbounded = false}> {
                   talos.sv.expression.named_value <{node_id = 16 : i64, referenced_path = "top.x", referenced_symbol = @s1.$root::@s3.top::@s4.top::@s7.x, semantic_type = !talos.integral<1, false, false, 0 : 0, bit>}> attributes {is_signed = false} {
                   }

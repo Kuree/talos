@@ -5,7 +5,7 @@
 // RUN: diff -u %t.bytecode.out %t.native.out
 // RUN: FileCheck %s < %t.native.out
 
-// IEEE 1800-2017 21.3.4.3: $fread accepts an integral variable or an unpacked
+// IEEE 1800-2023 21.3.4.4: $fread accepts an integral variable or an unpacked
 // memory, with optional start and count arguments for the memory form.
 module fread_fixed_memory;
   integer descriptor;

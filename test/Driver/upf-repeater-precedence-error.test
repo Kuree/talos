@@ -2,7 +2,7 @@
 # RUN: %split-file %s %t
 # RUN: not %talos --top=top --upf %t/design.upf -emit-sim %t/design.sv -o %t/out.mlir 2>&1 | FileCheck %s
 
-# IEEE 1801-2018 6.49 (upf.txt:11407-11410) requires unique repeater intent.
+# IEEE 1801-2018 6.49 requires unique repeater intent.
 # CHECK: repeater precedence is ambiguous for top.dut.q: FIRST and SECOND
 
 #--- design.sv

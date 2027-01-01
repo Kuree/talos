@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// Sign-extend a negative delay to unsigned time (LRM 14730-14737).
+// Sign-extend a negative delay to unsigned time (IEEE 1800-2023 9.4.1).
 // Negative reals saturate at the same unsigned limit as positive overflow.
 //
 // module top;

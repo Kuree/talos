@@ -11,10 +11,9 @@
 // Their writers publish from then on, so the owner go2 wakes next queues its
 // target <= 2 and level <= 0 with the runtime while the coordinator still
 // holds the earlier updates. Nonblocking assignments are performed in the
-// order executed (IEEE 1800-2023 4.6(b), lrm-2023.txt:3833; 10.4.2,
-// lrm-2023.txt:16255-16258): both watches see 1 and then the later value, and
+// order executed (IEEE 1800-2023 4.6(b); 10.4.2): both watches see 1 and then the later value, and
 // the later value is final, including level's return to its old value
-// (38.36.1, lrm-2023.txt:74046).
+// (38.36.1).
 // With +startup only go2 is watched. Its reader uses the source route
 // even though target and level are unwatched and their first writes are
 // eligible for generated staging. With +late the watch on go2 is installed

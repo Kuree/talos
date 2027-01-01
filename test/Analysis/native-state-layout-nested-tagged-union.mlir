@@ -1,6 +1,6 @@
 // RUN: talos-opt %s --test-talos-native-state-layout-analysis 2>&1 | FileCheck %s
 
-// IEEE 1800-2017 7.3.2 gives a tagged union a tag alongside the member value,
+// IEEE 1800-2023 7.3.2 gives a tagged union a tag alongside the member value,
 // and the native layout stores that tag above the member payload. A tagged
 // union nested inside another one therefore occupies payload *and* tag inside
 // its parent: sizing the member by its payload alone would leave the inner tag

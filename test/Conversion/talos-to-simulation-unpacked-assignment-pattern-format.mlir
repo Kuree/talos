@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 21.2.1.7: %p prints an unpacked aggregate as an assignment
+// IEEE 1800-2023 21.2.1.6: %p prints an unpacked aggregate as an assignment
 // pattern, traversing it until a singular element is reached -- structures
 // with named elements, arrays without, and strings in quotes. The shape is
 // static, so the punctuation becomes a format string and only the singular

@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 6.16: "A string variable shall not contain the special
+// IEEE 1800-2023 6.16: "A string variable shall not contain the special
 // character "\0"." The zero byte is dropped when the literal is converted to
 // the string type, which is also what the packed-to-string runtime conversion
 // does.

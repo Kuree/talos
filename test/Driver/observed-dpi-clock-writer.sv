@@ -5,10 +5,10 @@
 // RUN: FileCheck %s --check-prefix=PLAN < %t.log
 
 // The context import switches to the leaf's scope to call its export
-// (IEEE 1800-2023 35.5.3, lines 64220-64226). The export creates a posedge
-// on the root at time 2 (9.4.2, lines 14750-14760). The Active port copy
+// (IEEE 1800-2023 35.5.3). The export creates a posedge
+// on the root at time 2 (9.4.2). The Active port copy
 // can see the final low value of that pulse before the Observed checks
-// run (4.9.1 and 4.4.2.5, lines 3895-3901 and 3553-3557).
+// run (4.9.1 and 4.4.2.5).
 // CHECK: root 2
 // CHECK-DAG: leaf 5
 // CHECK-DAG: root 5

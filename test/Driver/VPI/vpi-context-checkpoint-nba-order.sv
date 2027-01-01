@@ -6,11 +6,9 @@
 
 // The context call registers the watch and requests a zero-delay inertial
 // VPI put. It lands at the Pre-NBA cut before HDL NBAs (IEEE 1800-2023
-// 4.4.3.3, lrm-2023.txt:3627-3630). In 38.34, “scheduled events on the
-// object” means events scheduled by vpi_put_value (vpiSchedEvent), so
-// the put does not cancel the caller's HDL NBAs (lrm-2023.txt:73557-73559,
-// 73574-73587). The two NBAs then land in execution order (10.4.2,
-// lrm-2023.txt:16255-16258).
+// 4.4.3.3). In 38.34, “scheduled events on the object” means events scheduled
+// by vpi_put_value (vpiSchedEvent), so the put does not cancel the caller's
+// HDL NBAs. The two NBAs then land in execution order (10.4.2).
 // CHECK: ordered=2 time=15
 // CHECK-NEXT: ordered=1 time=15
 // CHECK-NEXT: ordered=3 time=15

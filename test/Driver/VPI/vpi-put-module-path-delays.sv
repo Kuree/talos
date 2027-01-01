@@ -2,9 +2,8 @@
 // RUN: talos --vpi=full -O1 --execution-tier=native %s %t.o -o %t
 // RUN: %t | FileCheck %s --match-full-lines
 
-// IEEE 1800-2023 38.32 (LRM 73326–73329) defines vpi_put_delays. Check
-// the rejection through vpi_chk_error (LRM 71060–71062, 71076–71087,
-// 86060) and observe the same three-tick delay on both transitions.
+// IEEE 1800-2023 38.32 defines vpi_put_delays. Check
+// the rejection through vpi_chk_error (IEEE 1800-2023 38.2, K.2) and observe the same three-tick delay on both transitions.
 // CHECK: before=13
 // CHECK-NEXT: level=3 info=3 VPI delay writes are unavailable for this object
 // CHECK-NEXT: after=23

@@ -7,12 +7,11 @@
 
 // vpi-put-pre-active-clock.sv with the design's own clock in place of pulse:
 // a time callback toggles vclk every 5 ns with a zero-delay vpiInertialDelay
-// put (IEEE 1800-2023 38.34, lrm-2023.txt:73558-73559), at 35 from a
+// put (IEEE 1800-2023 38.34), at 35 from a
 // cbAtStartOfSimTime, at 50 from a cbNextSimTime, otherwise from a
-// cbAfterDelay callback, all of them in Pre-Active (Table 4-1,
-// lrm-2023.txt:4026-4032). Each rising edge of vclk shares its slot with a
+// cbAfterDelay callback, all of them in Pre-Active (Table 4-1). Each rising edge of vclk shares its slot with a
 // rising edge of clk, whose NBA update of r is pending when the put lands at
-// the Pre-NBA point (4.4.3.3, lrm-2023.txt:3629): always_ff @(posedge vclk)
+// the Pre-NBA point (4.4.3.3): always_ff @(posedge vclk)
 // and the waiter's task see the old r. The design runs on the runtime's
 // calendar (PLAN), whose generated clock loop runs the time callbacks when
 // it enters the slot of a clock edge and keeps the edge. The bytecode twin

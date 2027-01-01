@@ -2,7 +2,7 @@
 // REQUIRES: upf
 // SINCE: 0.3.0
 // Pins: a fresh compile reloads the saved power intent and reproduces
-// live and corrupt values (IEEE 1801-2018 6.39, upf.txt:9448-9453).
+// live and corrupt values (IEEE 1801-2018 6.39).
 // RUN: env TALOS_SAVE_UPF_PROBE=%t.saved.upf %talos --std=1800-2023 --compile-threads=1 --top=top --upf %S/Inputs/6.39/design.upf -O3 --execution-tier=%tier %s -o %t.exe
 // RUN: %t.exe
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --upf %t.saved.upf -O3 --execution-tier=%tier %s -o %t.saved.exe

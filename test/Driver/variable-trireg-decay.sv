@@ -1,7 +1,7 @@
 // RUN: talos -O3 --vpi=off %s -o %t
 // RUN: %t | FileCheck %s
 
-// IEEE 1800-2023 28.16.2 (lrm-2023.txt:56614–56620,56645–56651).
+// IEEE 1800-2023 28.16.2.
 // Sample the decay when the net enters the capacitive state.
 module top;
   timeunit 1ns;

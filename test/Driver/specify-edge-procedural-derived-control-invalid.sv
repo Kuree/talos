@@ -67,7 +67,7 @@ module specify_edge_procedural_derived_control;
     #0 $display("same-time-pending %b", q);
     #2.001 $display("same-time-done %b", q);
 
-    // IEEE 1800-2017 30.4.4.1 treats X as true, and 30.5.3 samples that path
+    // IEEE 1800-2023 30.4.4.1 treats X as true, and 30.5.3 samples that path
     // condition with the source event, not with the later derived wake.
     #1 conditional_clock = 1;
     #0 conditional_qualify = 0;

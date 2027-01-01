@@ -1,7 +1,7 @@
 // RUN: talos --std=1800-2023 -O1 %s -o %t
 // RUN: not --status=19 %t 2>&1 | FileCheck %s
 
-// IEEE 1800-2023 11.4.14.3 (lrm-2023.txt:18823–18828) requires an error
+// IEEE 1800-2023 11.4.14.3 requires an error
 // when the supplied stream cannot fill the targets. No tried prefix may
 // publish its header, length, payload, or checksum.
 // CHECK-DAG: streaming assignment source has too few bits

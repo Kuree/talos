@@ -184,7 +184,7 @@ module native_conditional_expressions;
   end
 endmodule
 
-// IEEE 1800-2017 11.4.11 reaches the Table 7-1 default for a nonintegral
+// IEEE 1800-2023 11.4.11 reaches the Table 7-1 default for a nonintegral
 // result only "if cond_predicate evaluates to an ambiguous value and the
 // expressions are not logically equivalent"; equivalent arms return "either the
 // first or second expression". The string, real, and class arms below are

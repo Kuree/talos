@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 23.2.2.4 permits a default value only on an input port, and
+// IEEE 1800-2023 23.2.2.4 permits a default value only on an input port, and
 // 23.2.2.3 makes an output port declared with an explicit data type a
 // variable. The initializer on such a port is therefore that variable's
 // declaration assignment, and 10.5 requires setting a static variable's

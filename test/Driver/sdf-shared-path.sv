@@ -16,7 +16,7 @@ module sdf_shared_path;
   initial $sdf_annotate("Inputs/sdf-shared-path.sdf", dut);
 endmodule
 
-// IEEE 1800-2017 32.4.1: a one-port IOPATH must not alter b's shared path.
+// IEEE 1800-2023 32.4.1: a one-port IOPATH must not alter b's shared path.
 // IR: timing_port_pairs = [
 // IR-SAME: timing_delay_fs = array<i64: 2000000>
 // IR-SAME: timing_delay_fs = array<i64: 9000000>

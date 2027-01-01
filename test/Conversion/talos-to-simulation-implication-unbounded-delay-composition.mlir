@@ -5,8 +5,7 @@
 // RUN: talos-opt %t/explicit-prefix.mlir '--lower-talos-to-sim=opt-level=3' '--encode-talos-sim-to-bytecode=vpi=off' -o /dev/null
 
 // The multicycle antecedent and unbounded consequent share one automaton
-// attempt (IEEE 1800-2023 16.9.2 and 16.12.7, lrm-2023.txt:26022–26032,
-// 28961–28969). The predicates feed counted state after the resolved edge.
+// attempt (IEEE 1800-2023 16.9.2 and 16.12.7). The predicates feed counted state after the resolved edge.
 // MULTICYCLE-LABEL: simulation.func private @unit_0.$concurrent_eos.9.fail.automaton_fail(
 // MULTICYCLE: simulation.ref.load
 // MULTICYCLE-LABEL: simulation.func private @unit_0(

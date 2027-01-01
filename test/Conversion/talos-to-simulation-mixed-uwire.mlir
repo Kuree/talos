@@ -48,7 +48,7 @@ module attributes {
   }
 }
 
-// IEEE 1800-2017 23.3.3.7/Table 23-1: the internal uwire dominates the
+// IEEE 1800-2023 23.3.3.7/Table 23-1: the internal uwire dominates the
 // external wire regardless of canonical endpoint ordering.
 // CHECK-DAG: simulation.net.decl 0 {{.*}} hierarchy "mixed_uwire.value"
 // CHECK-DAG: simulation.net.decl 1 {{.*}} hierarchy "mixed_uwire.child.value" {{.*}}resolution_kind = 2 : i32

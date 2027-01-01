@@ -6,7 +6,7 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' \
 // RUN:   --convert-talos-sim-processes-to-llvm-coroutines -o /dev/null
 
-// IEEE 1800-2017 9.2.2.1: an always procedure with no timing control cannot
+// IEEE 1800-2023 9.2.2.1: an always procedure with no timing control cannot
 // advance simulation time, so the run never terminates. What the rest of the
 // slot does is left open -- 4.7 lets a simulator suspend a process that
 // reached no time control and interleave others, but does not require it, and

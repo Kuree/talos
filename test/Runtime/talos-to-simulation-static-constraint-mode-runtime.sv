@@ -4,7 +4,7 @@
 // RUN: %t.exe --seed=1 | FileCheck %s
 // RUN: %t.exe --execution-tier=bytecode --seed=1 | FileCheck %s
 
-// IEEE 1800-2017 18.5.11 requires one constraint_mode() state shared by
+// IEEE 1800-2023 18.5.10 requires one constraint_mode() state shared by
 // every instance of a static constraint. Section 18.9 requires constraints
 // to start active and to be ignored while disabled. Exercise named and
 // class-wide mode changes, then prove randomization observes both states.

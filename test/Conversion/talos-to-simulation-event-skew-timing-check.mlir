@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// Minimal semantic MLIR for IEEE 1800-2017 31.4.2/.3 event mode. Conditions
+// Minimal semantic MLIR for IEEE 1800-2023 31.4.2/.3 event mode. Conditions
 // require one unqualified shadow subscription, while all state remains static
 // scalar actor-local storage and exact clock-occurrence cohorts.
 

@@ -3,7 +3,7 @@
 // RUN: %t.auto | FileCheck %s
 
 // `q <= 0; if (en) q <= 1;` performs two NBAs, so q goes 1 -> 0 -> 1 and the
-// negedge observer wakes every cycle (IEEE 1800-2017 4.6(b), 9.4.2). Fusing
+// negedge observer wakes every cycle (IEEE 1800-2023 4.6(b), 9.4.2). Fusing
 // the two clocked processes used to fold the pair into one stage of the final
 // value, at every optimization level above -O0 and in every scheduler.
 module native_nba_ordered_fused_overwrite;

@@ -2,7 +2,7 @@
 # RUN: %split-file %s %t
 # RUN: not %talos --top=top --upf %t/design.upf -emit-sim %t/design.sv -o %t/unused.mlir 2>&1 | FileCheck %s
 
-# IEEE 1801-2018 6.45 (upf.txt:10112-10115) rejects a tie rather than
+# IEEE 1801-2018 6.45 rejects a tie rather than
 # selecting whichever strategy appeared first.
 # CHECK: isolation precedence is ambiguous for top.dut.q: FIRST and SECOND
 

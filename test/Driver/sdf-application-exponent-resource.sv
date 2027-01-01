@@ -2,7 +2,7 @@
 // RUN: FileCheck %s < %t.err
 // RUN: test ! -e %t.mlir
 
-// Production application/folding (not parser coverage): IEEE 1800-2017
+// Production application/folding (not parser coverage): IEEE 1800-2023
 // 32.4/.5 require the typed exact exponent spelling to be converted at the
 // destination precision, without an integer or a power of ten of the size of
 // the exponent. The annotation stops at the first delay that is too large.

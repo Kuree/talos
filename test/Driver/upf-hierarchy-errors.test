@@ -9,7 +9,7 @@
 # IEEE 1801-2018 6.20: effective extent excludes explicitly assigned children.
 # IEEE 1801-2018 6.45: same-domain traffic and mixed fanout require per-path isolation.
 # PATHS: isolation across multiple boundary instances requires per-path handling and is not implemented
-# IEEE 1801-2018 9.8 (upf.txt:14929-14951): the wire's parent publication
+# IEEE 1801-2018 9.8: the wire's parent publication
 # isolates independently of its power-domain source.
 # NET: live=1 inside=1
 # NET-NEXT: isolated=0 inside=x

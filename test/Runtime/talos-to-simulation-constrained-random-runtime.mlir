@@ -8,7 +8,7 @@
 // RUN: %t.exe --execution-tier=bytecode --seed=1 | FileCheck %s --check-prefix=RUNTIME
 // REQUIRES: z3
 
-// IEEE 1800-2017 18.5.14 requires the later soft range to override the earlier
+// IEEE 1800-2023 18.5.13 requires the later soft range to override the earlier
 // conflicting soft equality and intersect the hard range. An incompatible
 // inline hard constraint instead discards the range preference. The 32-bit
 // property makes rejection from the full type domain impractical and therefore

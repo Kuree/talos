@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 11.4.13: an array operand of an `inside` set contributes
+// IEEE 1800-2023 11.4.13: an array operand of an `inside` set contributes
 // every one of its elements to the membership disjunction.  A queue's element
 // count is only known at run time, so the disjunction is accumulated by a loop
 // over the container rather than by unrolling it.

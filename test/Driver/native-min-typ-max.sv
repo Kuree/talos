@@ -6,7 +6,7 @@
 // RUN: %t.max | FileCheck %s --check-prefix=MAX
 // RUN: not talos --timing=middle %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=INVALID
 
-// IEEE 1800-2017 11.11 defines min:typ:max expressions. Selection applies
+// IEEE 1800-2023 11.11 defines min:typ:max expressions. Selection applies
 // consistently to constants, procedural delays, and continuous-assign delays.
 
 `timescale 1ns/1ns

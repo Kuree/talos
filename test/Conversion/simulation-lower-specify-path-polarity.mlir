@@ -1,6 +1,6 @@
 // RUN: talos-opt %s --pass-pipeline='builtin.module(talos-sim-prepare-unit-lowering,simulation.design(simulation.func(talos-sim-lower-unit)))' | FileCheck %s
 
-// IEEE 1800-2017 30.4.7 says path polarity does not modify functional data
+// IEEE 1800-2023 30.4.7 says path polarity does not modify functional data
 // propagation. It also does not exchange the path delay banks: delay
 // selection follows the destination transition. These hand-authored actors
 // model the legal positive `+=>` buffer and negative `-=>` inverter cases.

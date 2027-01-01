@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2023 11.4.14.4 (LRM lines 18885–18896 and 18911–18912)
+// IEEE 1800-2023 11.4.14.4
 // evaluates the range at unpack and updates only its selected elements.
 // The selected 16 bits come from the MSB end of the 24-bit source.
 

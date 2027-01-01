@@ -7,11 +7,11 @@
 // RUN: talos-opt %t/lowered.mlir --test-talos-print-coverage-schema -o /dev/null 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=SCHEMA
 
-// IEEE 1800-2017 6.20.2.1, 19.5.1, 19.5.2, and 19.6.1 permit `$` at either
-// end of a covergroup value range (the parameter rules moved to 6.20.7 in
-// 1800-2023). Preparation retains the open end in the v1 definition schema
-// without inventing a constructor expression. An unbounded parameter alias
-// chain is semantically identical to a direct `$` endpoint.
+// IEEE 1800-2023 6.20.7, 19.5.1, 19.5.2, and 19.6.1 permit `$` at either
+// end of a covergroup value range. Preparation retains the open end in the
+// v1 definition schema without inventing a constructor expression. An
+// unbounded parameter alias chain is semantically identical to a direct `$`
+// endpoint.
 // PREPARE-DAG: coverage.with_candidate_values = [0 : i4, 1 : i4, 2 : i4, 3 : i4]
 // PREPARE-DAG: coverage.with_candidate_values = [-8 : i4, -7 : i4, -6 : i4]
 // SCHEMA-DAG: functional_bin id=[[TRANSITION:[1-9][0-9]*]] {{.*}} name=crossing kind=2

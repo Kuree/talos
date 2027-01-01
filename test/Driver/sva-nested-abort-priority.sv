@@ -1,7 +1,7 @@
 // RUN: talos --std=1800-2023 --vpi=off -O1 -fno-lto %s -o %t
 // RUN: %t | FileCheck %s --match-full-lines
 
-// IEEE 1800-2023 16.12.14 (lrm-2023.txt:29696–29710, 29746–29764)
+// IEEE 1800-2023 16.12.14
 // applies the enclosing abort when both abort conditions are true in the
 // same slot, including a slot without an assertion clock edge.
 module top;
@@ -66,7 +66,7 @@ module top;
     #10 sync_clk = 1;
     #1 sync_clk = 0; sync_condition = 1; async_pulse = 1;
     // The unconditional time step samples the inner asynchronous abort.
-    // The enclosing synchronous accept waits for its clock (29708–29715).
+    // The enclosing synchronous accept waits for its clock (IEEE 1800-2023 16.12.14).
     #1 sync_condition = 0; async_pulse = 0;
     #1 $display("sync pulse outer=%0d,%0d inner=%0d,%0d both=%0d,%0d",
                 sync_outer_pass, sync_outer_fail, sync_inner_pass,
@@ -91,7 +91,7 @@ module top;
     #20 sample_clk = 1;
     #1 sample_clk = 0;
     $assertoff(0, sampled);
-    // 16.12.14 (29708–29715) uses the sample from before both updates.
+    // 16.12.14 uses the sample from before both updates.
     #1 sample_clk = 1; late_accept = 1;
     #2 $display("sampled pass=%0d fail=%0d", sampled_pass, sampled_fail);
     $finish;

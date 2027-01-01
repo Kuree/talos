@@ -43,7 +43,7 @@ module native_assignment_pattern_setters;
     packed_bits = '{default: 1'b1};
     replicated = '{2{8'h12, 8'h34}};
     record = '{default: '1};
-    // IEEE 1800-2017 10.9.1 and 10.9.2: the last matching type key
+    // IEEE 1800-2023 10.9.1 and 10.9.2: the last matching type key
     // wins, member keys take precedence, and type/default keys recurse into
     // fixed arrays and structures until they reach matching singular values.
     leaf = '{int: 1, int: 2, byte: 3};
@@ -57,7 +57,7 @@ module native_assignment_pattern_setters;
             tree.nested.octet == 44 && tree.tail == 22);
     words = '{int: 7};
     assert (words[0] == 7 && words[1] == 7 && words[2] == 7);
-    // IEEE 1800-2017 10.9 grammar makes a ps_type_identifier a simple_type
+    // IEEE 1800-2023 10.9 grammar makes a ps_type_identifier a simple_type
     // even when it names an enum. Package-qualified type keys work in both
     // fixed arrays and structures, and take precedence over default.
     colors = '{default: '0,
@@ -72,7 +72,7 @@ module native_assignment_pattern_setters;
             colors[1] == assignment_pattern_types::GREEN &&
             qualified.color == assignment_pattern_types::BLUE &&
             qualified.number == 9);
-    // IEEE 1800-2017 7.2 and 7.4.2 permit real members and elements in
+    // IEEE 1800-2023 7.2 and 7.4.2 permit real members and elements in
     // unpacked aggregates. Bytecode crosses aggregate storage with explicit
     // raw-bit casts, matching native representation and comparisons.
     real_record = '{1'bx, 12, 1.25};

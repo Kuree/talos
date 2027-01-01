@@ -1,7 +1,7 @@
 // RUN: talos-opt %s --split-input-file --verify-diagnostics -o %t
 // RUN: talos-opt %t --split-input-file | FileCheck %s
 
-// IEEE 1801-2018 6.22 (upf.txt:7530-7553) records the auxiliary supply and
+// IEEE 1801-2018 6.22 records the auxiliary supply and
 // distinguishes integer tick delays from durations with units.
 #enable = #upf.expression<[#upf.token<opcode = control, control = "top.en">]>
 module {

@@ -1,6 +1,6 @@
 // RUN: not talos --std=1800-2023 --vpi=off -emit-sim %s -o /dev/null 2>&1 | FileCheck %s
 
-// IEEE 1800-2023 16.12 (lrm-2023.txt:28825–28829) reads the current
+// IEEE 1800-2023 16.12 reads the current
 // disable condition. The asynchronous observer currently requires
 // statically allocated operands.
 module top;

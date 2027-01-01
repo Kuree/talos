@@ -19,7 +19,7 @@ module assertion_control_unsupported;
 `endif
 endmodule
 
-// IEEE 1800-2017 20.12 permits an integer expression for control_type.
+// IEEE 1800-2023 20.11 permits an integer expression for control_type.
 // SCOPE: error: assertion-control selector
 // SCOPE-SAME: is not an assertion or supported module-instance scope
 // INVALID: error: $assertcontrol control type must be in the range 1 through 11

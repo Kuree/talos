@@ -4,7 +4,7 @@ module {
   simulation.design @valid_collapsed_trireg_decay {
     simulation.scope.decl 0
     // Port-delay normalization copies the effective trireg triple onto this
-    // declared wire alias. IEEE 1800-2017 23.3.3.7 and 28.16.2 make the
+    // declared wire alias. IEEE 1800-2023 23.3.3.7 and 28.16.2 make the
     // omitted third value legal because the trireg endpoint dominates bit 0.
     simulation.net.decl 0 in 0 : !simulation.logic<2> design <{
       propagation_delays = array<i64: 7, 11, -1, 3, 5, 7>

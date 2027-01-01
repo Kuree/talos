@@ -36,7 +36,7 @@ module attributes {
   }
 }
 
-// IEEE 1800-2017 28.16 and 28.16.2: descriptor bits 7-8 preserve small and
+// IEEE 1800-2023 28.16 and 28.16.2: descriptor bits 7-8 preserve small and
 // large charge strength independently from the trireg resolution kind.
 // BYTECODE: state 0: kind=net flags=195
 // BYTECODE: state 1: kind=net flags=451

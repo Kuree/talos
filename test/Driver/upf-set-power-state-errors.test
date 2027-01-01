@@ -3,8 +3,7 @@
 # RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/state
 # RUN: not %t/state 2>&1 | FileCheck %s
 
-# IEEE 1801-2018 9.3.1 (upf.txt:14256-14270) and 11.2.3.3.9
-# (21403-21409): validate every affected supply before publishing a state.
+# IEEE 1801-2018 9.3.1 and 11.2.3.3.9: validate every affected supply before publishing a state.
 # A conflicting state write to VDD leaves VSS's state unchanged.
 # CHECK: UPF set_power_state failed for /top/CORE.RET:
 # CHECK-SAME: conflicting state or supply writes in one simulation time slot

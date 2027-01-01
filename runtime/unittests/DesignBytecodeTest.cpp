@@ -9789,7 +9789,7 @@ TEST(DesignBytecode, ResolvesIEEEAmbiguousStrengthRangesBeforeFourState) {
     ASSERT_EQ(talos_rt_resolve_design_drivers(context, 65, 196), TALOS_RT_OK);
   };
 
-  // IEEE 1800-2017 28.12.3: strong L plus strong 0 becomes known 0. An
+  // IEEE 1800-2023 28.12.3: strong L plus strong 0 becomes known 0. An
   // implementation that prematurely collapses L to x produces the wrong x.
   setState(65, false, true);
   setState(130, true, true);
@@ -10210,7 +10210,7 @@ TEST(DesignBytecode, ReleaseRevealsRetainedResolution) {
 }
 
 TEST(DesignBytecode, ResolvedNetsReachGeneratedSchedulePlanes) {
-  // IEEE 1800-2017 10.3.3: the value a delayed continuous assignment finally
+  // IEEE 1800-2023 10.3.3: the value a delayed continuous assignment finally
   // publishes has to be the one the design reads. A generated schedule reads
   // its own state planes, so publishing only into the canonical image leaves
   // the design seeing the net's previous value forever.
@@ -10459,7 +10459,7 @@ TEST(DesignBytecode, ResolvesWiredNetTruthTablesWithStrengths) {
 }
 
 TEST(DesignBytecode, WiredResolutionPreservesStrongerDriveDominance) {
-  // IEEE 1800-2017 28.12.1: wired logic applies only to equal-strength
+  // IEEE 1800-2023 28.12.1: wired logic applies only to equal-strength
   // conflicts. A strong 0 beats a weak 1 even on wor, and vice versa on wand.
   EXPECT_EQ(
       talos_rt_v1_strength_resolve_kind(uint16_t{1} << 1, uint16_t{1} << 10, 4),
@@ -10470,7 +10470,7 @@ TEST(DesignBytecode, WiredResolutionPreservesStrongerDriveDominance) {
 }
 
 TEST(DesignBytecode, ResolvesImplicitPullAndSupplyNetDrives) {
-  // IEEE 1800-2017 6.6.5, 6.6.6, and 28.15: tri0/tri1 contribute an
+  // IEEE 1800-2023 6.6.5, 6.6.6, and 28.15: tri0/tri1 contribute an
   // implicit pull drive, while supply0/supply1 contribute a supply drive.
   for (uint8_t resolution : {uint8_t{5}, uint8_t{6}, uint8_t{7}, uint8_t{8}}) {
     SCOPED_TRACE(static_cast<unsigned>(resolution));
@@ -10581,12 +10581,12 @@ TEST(DesignBytecode, RetainsDefaultTriregChargeIndefinitely) {
     ASSERT_EQ(talos_rt_resolve_design_drivers(context, 65, 196), TALOS_RT_OK);
   };
 
-  // IEEE 1800-2017 6.7.1: trireg starts at x, not z.
+  // IEEE 1800-2023 6.7.1: trireg starts at x, not z.
   EXPECT_EQ(state(0), std::pair(false, true));
   setState(65, true, true);
   setState(130, true, true);
 
-  // IEEE 1800-2017 6.6.4: a non-z driver enters the driven state, and all-z
+  // IEEE 1800-2023 6.6.4: a non-z driver enters the driven state, and all-z
   // drivers enter the capacitive state without propagating z.
   setState(195, true, false);
   resolve();
@@ -10673,7 +10673,7 @@ TEST(DesignBytecode, SharesCollapsedTriregChargeByDeclaredStrength) {
   fixture.bytecode = makeConnectedDriverBytecode();
   size_t stateOffset = get64(fixture.bytecode, 168);
 
-  // IEEE 1800-2017 28.16 and 28.16.2: both aliases are trireg nets. Net zero
+  // IEEE 1800-2023 28.16 and 28.16.2: both aliases are trireg nets. Net zero
   // retains a small-strength zero and net one retains a large-strength one.
   // When the active driver is z, the large stored charge wins and the result
   // is shared atomically by the whole connected component.
@@ -11048,7 +11048,7 @@ TEST(DesignBytecode, UsesOnlyDominatingCollapsedNetImplicitDrive) {
   talos_rt_context *context = nullptr;
   ASSERT_EQ(talos_rt_v1_context_create_for_design(&fixture.execution, &context),
             TALOS_RT_OK);
-  // IEEE 1800-2017 23.3.3.7: the dominating wand supplies the collapsed
+  // IEEE 1800-2023 23.3.3.7: the dominating wand supplies the collapsed
   // net type, so the dominated tri0 declaration contributes no pull0 drive.
   EXPECT_EQ(context->stateValue[0] & 1, 1u);
   EXPECT_EQ(context->stateUnknown[0] & 1, 1u);
@@ -16988,7 +16988,7 @@ TEST(VPI, TraversesRelationsToScopeAndObjectRecords) {
   installStatementDatabase(fixture);
   constexpr size_t relations = 568;
 
-  // IEEE 1800-2017 37.61: a process has a singular vpiModule relation.
+  // IEEE 1800-2023 37.63: a process has a singular vpiModule relation.
   put64(fixture.database, 168, 1);
   put32(fixture.database, relations, 0);
   put32(fixture.database, relations + 4, 1); // Scope table, child module.
@@ -17012,7 +17012,7 @@ TEST(VPI, TraversesRelationsToScopeAndObjectRecords) {
   EXPECT_STREQ(vpi_get_str(vpiFullName, module), "top.child");
   talos_rt_v1_context_destroy(context);
 
-  // IEEE 1800-2017 37.5: a module iterates its static processes. Reuse the
+  // IEEE 1800-2023 37.5: a module iterates its static processes. Reuse the
   // same image storage with a target in the immutable object table.
   installStatementDatabase(fixture);
   put64(fixture.database, 168, 1);
@@ -17063,7 +17063,7 @@ TEST(VPI, SeparatesHandleAndIterateModesForSameSelector) {
   vpiHandle module = vpi_handle_by_name(moduleName, nullptr);
   ASSERT_NE(module, nullptr);
 
-  // IEEE 1800-2017 37.5 assigns different meanings to these same-selector
+  // IEEE 1800-2023 37.5 assigns different meanings to these same-selector
   // modes: the singular edge names the containing module while iteration
   // enumerates child modules.
   vpiHandle containing = vpi_handle(vpiModule, module);
@@ -19239,8 +19239,7 @@ TEST_P(BoundaryDepositTest, R2ScopedPartial) {
 
 TEST_P(BoundaryDepositTest, R2Release) {
   // A procedural variable keeps its current value even on a release
-  // with no remaining force (IEEE 1800-2023 10.6.2 and 38.34,
-  // lrm-2023.txt:16488-16493,73569-73573,73601-73603,73617-73618).
+  // with no remaining force (IEEE 1800-2023 10.6.2 and 38.34).
   value = {1, 0};
   ASSERT_EQ(talos_rt_aot_prepare_vpi_mutation_unlocked(context), TALOS_RT_OK);
   value = {0, 0};
@@ -19255,7 +19254,7 @@ TEST_P(BoundaryDepositTest, R2Release) {
 TEST_P(BoundaryDepositTest, SplitReadAndWatchAfterSilentStore) {
   // A timer observes the fall even before the ordinary scheduler import.
   // A lease acquired here must preserve that value for the watch baseline
-  // (IEEE 1800-2023 38.15, 38.36.1, lrm-2023.txt:71845-71849,74040-74048).
+  // (IEEE 1800-2023 38.15, 38.36.1).
   value = {7, 1};
   ASSERT_EQ(talos_rt_aot_prepare_vpi_mutation_unlocked(context), TALOS_RT_OK);
   ASSERT_FALSE(context->stateValue.shared());
@@ -19417,7 +19416,7 @@ TEST_P(BoundaryDepositTest, ChangingDepositPublishesOnceToArmedReceiver) {
 }
 
 // Register through the runtime's ordinary wait indexes, including the shared
-// latch of an event OR (IEEE 1800-2023 9.4.2.1, lrm-2023.txt:14841-14846).
+// latch of an event OR (IEEE 1800-2023 9.4.2.1).
 struct DepositWait {
   talos_rt_context *context;
   uint64_t token;
@@ -19832,7 +19831,7 @@ TEST_P(BoundaryDepositTest, PeriodicReservationAllowsOnlySameSlotEnqueue) {
     ASSERT_NE(sameSlot, nullptr);
     EXPECT_TRUE(context->stateValue.shared());
     EXPECT_EQ(read(), 0);
-    // Cancellation frees the handle (38.34, lrm-2023.txt:73582-73588).
+    // Cancellation frees the handle (38.34).
     EXPECT_EQ(vpi_get(vpiScheduled, sameSlot), 1);
     vpi_put_value(sameSlot, nullptr, nullptr, vpiCancelEvent);
     EXPECT_EQ(vpi_chk_error(nullptr), 0);

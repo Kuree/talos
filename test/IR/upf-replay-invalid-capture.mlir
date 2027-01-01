@@ -1,5 +1,5 @@
 // RUN: talos-opt %s --elaborate-upf --verify-diagnostics --verify-each
-// IEEE 1801-2018 6.57 (upf.txt:12471-12478) replays a fresh activation.
+// IEEE 1801-2018 6.57 replays a fresh activation.
 // A value sampled by the startup activation cannot be rebound on recovery.
 module {
   upf.supply @p names ["/top/VDD"] writable = true

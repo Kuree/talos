@@ -3,7 +3,7 @@
 # RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/replay
 # RUN: %t/replay | FileCheck %s --match-full-lines
 
-# IEEE 1801-2018 6.57 (upf.txt:12471-12478,12484-12494): only the selected
+# IEEE 1801-2018 6.57: only the selected
 # initial procedure re-executes on each recovery after time zero.
 # CHECK: enter t=0 count=1 local=1 before=xx
 # CHECK-NEXT: startup=011

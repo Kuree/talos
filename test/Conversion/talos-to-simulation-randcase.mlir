@@ -1,7 +1,7 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=VPI
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// randcase (IEEE 1800-2017 18.16) evaluates every weight once, draws from the
+// randcase (IEEE 1800-2023 18.16) evaluates every weight once, draws from the
 // process random number generator over their sum, and selects the item whose
 // cumulative bound first exceeds the draw. The weights are variables so the
 // selection arithmetic survives constant folding.

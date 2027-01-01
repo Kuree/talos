@@ -29,7 +29,7 @@ module {
   }
 }
 
-// IEEE 1800-2017 15.5.4 permits `[ statement ] else statement`: the absent
+// IEEE 1800-2023 15.5.4 permits `[ statement ] else statement`: the absent
 // success action is a no-op and the explicit failure action suppresses the
 // default run-time error. With an empty failure statement, both outcome edges
 // are no-ops and simplify to one continuation.

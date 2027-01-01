@@ -6,10 +6,9 @@
 // RUN: FileCheck %s --check-prefix=SYNC < %t.diag
 
 // Runtime writes to separated two-state planes: VPI puts of `in` (IEEE
-// 1800-2023 38.34, vpiNoDelay, lrm-2023.txt:73564) that the next native
+// 1800-2023 38.34, vpiNoDelay) that the next native
 // clock edge samples, and the runtime's own edges of the periodic clock.
-// Each reaches both the generated code and later VPI reads (38.15,
-// lrm-2023.txt:71845), as in the bytecode tier.
+// Each reaches both the generated code and later VPI reads (38.15), as in the bytecode tier.
 // CHECK: put in=5a
 // CHECK-NEXT: vpi t=16 clk=1 in=5a q=5a r=01
 // CHECK-NEXT: vpi t=26 clk=1 in=5a q=5a r=5b

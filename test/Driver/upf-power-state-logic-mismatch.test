@@ -3,7 +3,7 @@
 # RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/state
 # RUN: not %t/state 2>&1 | FileCheck %s
 
-# IEEE 1801-2018 9.3.2 (upf.txt:14368-14374) checks the supply expression
+# IEEE 1801-2018 9.3.2 checks the supply expression
 # while the defining logic expression is active.
 # CHECK-NOT: active power state has a false supply expression
 # CHECK: normal=1

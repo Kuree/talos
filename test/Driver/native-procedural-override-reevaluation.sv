@@ -4,7 +4,7 @@
 // RUN: talos -O3 --execution-tier=bytecode %s -o %t.bytecode
 // RUN: %t.bytecode | diff -u %t.native.out -
 
-// IEEE 1800-2017 10.6: a nonconstant force or procedural continuous
+// IEEE 1800-2023 10.6: a nonconstant force or procedural continuous
 // assignment RHS is continuously reevaluated until release or deassign.
 `timescale 1ns/1ps
 module native_procedural_override_reevaluation;

@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 8.8: a class property declaration initializer is assigned to
+// IEEE 1800-2023 8.8: a class property declaration initializer is assigned to
 // the property when the object is constructed, so the value is converted to
 // the property's own type. `bit x = 1'b0` is the case that shows it: the
 // literal is self-determined `bit [0:0]` while the property is a scalar

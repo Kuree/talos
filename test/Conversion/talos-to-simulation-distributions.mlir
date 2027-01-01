@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 Annex N gives every $dist_* function a separate explicit
+// IEEE 1800-2023 Annex N gives every $dist_* function a separate explicit
 // inout seed. Lowering passes that seed to one distribution op and stores the
 // op's next_seed result, without reseeding the active process stream.
 // Single-parameter distributions pad the second parameter with zero.

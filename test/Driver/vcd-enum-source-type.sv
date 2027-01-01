@@ -2,17 +2,17 @@
 // RUN: cd %t && %t/sim
 // RUN: FileCheck %s < %t/waves.vcd
 
-// IEEE 1800-2023 Table 21-11 (lrm-2023.txt:46303) dumps int and an enum as a
+// IEEE 1800-2023 Table 21-11 dumps int and an enum as a
 // VCD integer. An enum that declares a base type is dumped as that type
-// (lrm-2023.txt:46338): a 32-bit logic or bit base is a reg, while integer
-// and time keep their own VCD types (21.7.2.1, lrm-2023.txt:45337). A bit
+// (IEEE 1800-2023 21.7.5): a 32-bit logic or bit base is a reg, while integer
+// and time keep their own VCD types (21.7.2.1). A bit
 // signed [31:0] has the executable type of int but stays a reg, as a
 // bit [31:0] beside an int unsigned, a longint beside a time and a logic
 // signed [31:0] beside an integer do, and an unpacked array of int dumps its
 // elements as integer. shortint, longint and
 // byte are reg of their widths, shortreal is real, and an enum takes the
 // class of the type a typedef names as its base. An input int port is a net
-// (23.2.2.3, lrm-2023.txt:48375-48380) and dumps as wire; an output int port
+// (23.2.2.3) and dumps as wire; an output int port
 // is a variable and dumps as integer however its actual is connected. An int
 // member beside a mailbox member is an integer too; the mailbox handle is
 // left out (see vcd-handle-omitted.sv).

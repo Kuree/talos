@@ -8,7 +8,7 @@
 // RUN: talos-opt %t.talos.mlir '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=SEPARATE
 
 // Concurrent assertions on one clock evaluate in the Observed region
-// (IEEE 1800-2023 4.4.2.5, lines 3553-3557). All three optimized VPI modes
+// (IEEE 1800-2023 4.4.2.5). All three optimized VPI modes
 // resume same-root monitors as one process. The opt-out and O0 preserve
 // both waits.
 // FUSED: simulation.spawn @__talos_observed_

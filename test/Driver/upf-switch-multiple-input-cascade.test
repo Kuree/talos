@@ -4,7 +4,7 @@
 # RUN: %t/switch | FileCheck %s --match-full-lines
 # RUN: %talos --top=top --upf %t/design.upf -emit-talos %t/design.sv -o - | FileCheck %s --check-prefix=MODEL
 
-# IEEE 1801-2018 6.22 and 9.2.2 (upf.txt:7491-7512,14149-14154).
+# IEEE 1801-2018 6.22 and 9.2.2.
 # The middle switch can select an upstream computed rail or a direct source.
 # CHECK: upstream=1 FULL_ON 900000
 # CHECK-NEXT: upstream-off=x OFF

@@ -24,7 +24,7 @@
       (ABSOLUTE
         (IOPATH source destination (9))))))
 
-// IEEE 1800-2017 32.5 and 32.6 preserve source order, sparse fields, and
+// IEEE 1800-2023 32.5 and 32.6 preserve source order, sparse fields, and
 // signed decimal spellings in transient IR. Tuple expansion and arithmetic
 // happen only when the production frontend applies this IR to Clause 30 paths.
 // CHECK: sdf.path_delay absolute

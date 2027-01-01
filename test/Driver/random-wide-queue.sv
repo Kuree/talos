@@ -2,7 +2,7 @@
 // RUN: %t | FileCheck %s
 
 // Integral queue elements of any width can participate in foreach
-// constraints (lrm-2023.txt:34395–34405,35141–35157).
+// constraints (IEEE 1800-2023 18.4, 18.5.7.1).
 module top;
   class C;
     rand bit [79:0] wide[$];

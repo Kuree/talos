@@ -5,7 +5,7 @@
 // RUN: diff -u %t.bytecode.out %t.native.out
 // RUN: FileCheck %s < %t.native.out
 
-// IEEE 1800-2017 9.4.2.2: the implicit event expression consists of the
+// IEEE 1800-2023 9.4.2.2: the implicit event expression consists of the
 // readable operands in the controlled statement.  With no such operands,
 // there is no event that can wake the process and its body never executes.
 module implicit_event_without_dependencies;

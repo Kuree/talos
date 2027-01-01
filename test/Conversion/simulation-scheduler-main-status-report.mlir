@@ -4,7 +4,7 @@
 
 // A standalone simulator's exit status is the scheduler's, and nothing else
 // gets to report it: the context is destroyed on the next line and the process
-// exits. IEEE 1800-2017 says nothing about how a tool reports a run that
+// exits. IEEE 1800-2023 says nothing about how a tool reports a run that
 // failed, so `main` says what went wrong before it returns the status, leaving
 // $finish (status 0) and $fatal (which already printed its own message) quiet.
 // A context that cannot be created (for example a design database the runtime

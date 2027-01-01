@@ -4,12 +4,12 @@
 // RUN: FileCheck %s < %t.out
 // RUN: FileCheck %s --check-prefix=DIAG < %t.diag
 
-// IEEE 1800-2023 38.32 (lrm-2023.txt:73304): vpi_put_delays gives rise, fall
+// IEEE 1800-2023 38.32: vpi_put_delays gives rise, fall
 // and turn-off delays to bufif1 t, which has no delay specification (zero
-// delays, 28.16, lrm-2023.txt:56479). Each output transition takes the delay
-// Table 28-9 (lrm-2023.txt:56495) selects; an unknown control drives H (Table
-// 28-5, lrm-2023.txt:55294), which takes the delay of a transition to x, the
-// smallest (28.6, lrm-2023.txt:55253; 28.16). The bytecode twin
+// delays, 28.16). Each output transition takes the delay
+// Table 28-9 selects; an unknown control drives H (Table
+// 28-5), which takes the delay of a transition to x, the
+// smallest (28.6; 28.16). The bytecode twin
 // (vpi-gate-delays-bufif-bytecode.test) expects the same transitions.
 // CHECK: 0 z
 // CHECK-NEXT: 13 0

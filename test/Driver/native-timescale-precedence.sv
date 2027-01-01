@@ -18,7 +18,7 @@
 // RUN:   %s -o %t.single.bytecode
 // RUN: %t.single.bytecode | FileCheck %s --check-prefix=SINGLE
 
-// IEEE 1800-2017 3.14.2.3 and 22.7: a directive affects following design
+// IEEE 1800-2023 3.14.2.3 and 22.7: a directive affects following design
 // elements in its compilation unit, while the command-line scale supplies the
 // default for a separate unit that has no declaration or directive.
 

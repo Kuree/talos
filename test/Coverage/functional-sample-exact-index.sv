@@ -2,7 +2,7 @@
 // RUN: not %t --coverage-output=%t.obcov 2>&1 | FileCheck %s --check-prefix=ERROR --implicit-check-not=ERROR:
 // RUN: talos-cov report --format=text %t.obcov | FileCheck %s --check-prefix=REPORT
 
-// IEEE 1800-2023 19.5 (lrm-2023.txt:38311–38321, 38626–38627, 39003–39008) counts
+// IEEE 1800-2023 19.5 counts
 // overlapping bins independently. A false iff prevents a bin increment,
 // and the defined value still does not fall into the default bin.
 module top;

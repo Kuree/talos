@@ -2,23 +2,23 @@
 // RUN: cd %t && %t/sim
 // RUN: FileCheck %s < %t/waves.vcd
 
-// IEEE 1800-2023 21.7.2.1 (lrm-2023.txt:45337, 45465-45467): $dumpvars
+// IEEE 1800-2023 21.7.2.1: $dumpvars
 // declares a named event as `$var event 1` and writes a marker `1<code>` in
 // each time step that triggers it. Two triggers in one step write one marker,
 // a nonblocking trigger is marked in the step it executes, and an event that
 // never triggers has no marker. An event is selected by level and by name
 // like a variable. A trigger while dumping is off writes nothing, as no value
-// change is dumped then (lrm-2023.txt:45153-45154); the event triggered after
+// change is dumped then (IEEE 1800-2023 21.7.1.3); the event triggered after
 // $dumpon is another one, so a leaked marker of the dropped trigger would
 // show.
 //
 // Two rules are the project's reading of the LRM for events:
 // - Dumping starts at the end of the time unit of $dumpvars
-//   (lrm-2023.txt:45141-45142), so a trigger in that time unit is not marked.
+//   (IEEE 1800-2023 21.7.1.3), so a trigger in that time unit is not marked.
 // - No checkpoint lists an event: not the initial values, nor $dumpoff,
-//   $dumpon or $dumpall. 45152-45153 and 45190 dump every selected variable
+//   $dumpon or $dumpall. IEEE 1800-2023 21.7.1.3 and 21.7.1.4 dump every selected variable
 //   as x or with its value, but an event's line is a marker that it was
-//   triggered (45465-45467), so such a line would report a trigger. A marker
+//   triggered (IEEE 1800-2023 21.7.2.2), so such a line would report a trigger. A marker
 //   of a trigger in a checkpoint's time step follows the checkpoint's $end.
 
 module child;

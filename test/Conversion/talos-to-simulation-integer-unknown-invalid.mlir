@@ -1,6 +1,6 @@
 // RUN: not talos-opt %s --split-input-file --pass-pipeline='builtin.module(talos-sim-prepare-unit-lowering,simulation.design(simulation.func(talos-sim-lower-unit)))' 2>&1 | FileCheck %s
 
-// IEEE 1800-2017 5.7.1 permits an X/Z/? in a decimal literal only when it is
+// IEEE 1800-2023 5.7.1 permits an X/Z/? in a decimal literal only when it is
 // the sole digit. Keep the shared parser defensive for hand-authored IR.
 
 !logic8 = !talos.integral<8, false, true, 7 : 0, logic>

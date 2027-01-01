@@ -17,7 +17,7 @@ module top;
   choice_t choice;
   Node node;
   initial begin
-    // IEEE 1800-2017 7.3.2: untagged union members overlap. Managed arms use
+    // IEEE 1800-2023 7.3.2: untagged union members overlap. Managed arms use
     // validated candidate roots, including when the overlapping integral arm
     // has a separate unknown plane.
     node = new;

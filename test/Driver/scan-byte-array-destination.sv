@@ -6,16 +6,16 @@
 // RUN: not --status=2 %t +OUT=%t.data +dynamic_d 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=DYNAMIC-D
 
-// IEEE 1800-2023 21.3.4.3 (lrm-2023.txt:44284-44285): %s may read into an
+// IEEE 1800-2023 21.3.4.3: %s may read into an
 // unpacked array of byte. The text is assigned by the string literal rules of
-// 5.9 (lrm-2023.txt:4679): left justified, from the left bound to the right
+// 5.9: left justified, from the left bound to the right
 // bound, so a short word is padded with zeros and a long one loses its tail.
 // A dynamic array or queue takes the size of the word, except that a bounded
 // queue keeps only its first bound + 1 characters and warns that it discarded
-// the rest (7.10.5, lrm-2023.txt:10788-10791); $swrite and $sformat into a
+// the rest (7.10.5); $swrite and $sformat into a
 // bounded queue follow the same rule. %c into a string takes the character.
 // The integer specifiers, %c and %d included, shall not be used with an
-// unpacked aggregate (lrm-2023.txt:44174-44178): a dynamic format reports it
+// unpacked aggregate (IEEE 1800-2023 21.3.4.3): a dynamic format reports it
 // at run time. scan-integer-specifier-destination-invalid.sv covers the
 // static formats.
 

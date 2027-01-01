@@ -1,8 +1,8 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0 vpi=off' | FileCheck %s
 
-// IEEE 1800-2023 16.9.2 (lrm-2023.txt:25983–26004) measures ##64 in
+// IEEE 1800-2023 16.9.2 measures ##64 in
 // clock ticks. A still-pending attempt of a weak sequence property succeeds
-// at end of simulation (16.12.2, lrm-2023.txt:28847–28862).
+// at end of simulation (16.12.2).
 // The final coordinator reports every live attempt by decrementing a count.
 // CHECK-LABEL: simulation.func private @{{[^ (]*}}$concurrent_eos.{{[0-9]+}}.pass.automaton_pass
 // CHECK: %[[PENDING:.*]] = simulation.ref.load {{.*}} : !simulation.ref<i64>

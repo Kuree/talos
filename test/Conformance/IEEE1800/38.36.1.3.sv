@@ -1,6 +1,6 @@
 // CLAUSE: cbStmt on a module instance fires for every statement in that instance only, and removing its one handle removes them all
 // XFAIL: *
-// vpi_register_cb rejects cbStmt with "reason is not implemented" (docs/vpi.md: cbStmt dispatch is not yet implemented).
+// vpi_register_cb rejects cbStmt because cbStmt dispatch is not implemented.
 // RUN: %clang -c -fPIC %S/Inputs/38.36.1.3/probe.c -I%resource_dir/include -o %t.helper0.o
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --vpi=full -O3 --execution-tier=%tier %s %t.helper0.o -o %t.exe
 // RUN: %t.exe

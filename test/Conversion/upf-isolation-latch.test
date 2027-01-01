@@ -2,7 +2,7 @@
 # RUN: %split-file %s %t
 # RUN: %talos --top=top --upf %t/design.upf -O0 -emit-sim %t/design.sv -o - | FileCheck %s
 
-# IEEE 1801-2018 6.45 and 9.8 (upf.txt:10190-10201,10229-10235,14954-14970):
+# IEEE 1801-2018 6.45 and 9.8:
 # The output publishes each transparent input, holds the saved value while
 # isolated, and corrupts both the publication and saved value for X/Z control.
 # CHECK: simulation.storage.decl [[ID:[0-9]+]] in 0 : !simulation.logic<1> design hierarchy "{{.*}}.isolation_latch.0"

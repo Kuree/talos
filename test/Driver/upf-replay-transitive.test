@@ -3,7 +3,7 @@
 # RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/replay
 # RUN: %t/replay | FileCheck %s --match-full-lines
 
-# IEEE 1801-2018 6.57 (upf.txt:12461-12464,12487-12494): instance
+# IEEE 1801-2018 6.57: instance
 # selection reaches descendant initial blocks with -transitive TRUE.
 # CHECK: startup=11
 # CHECK-NEXT: lost=xx

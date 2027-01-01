@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 14.4: a skew without a time unit is a count of the clocking
+// IEEE 1800-2023 14.4: a skew without a time unit is a count of the clocking
 // scope's own time units, so `#2` in a 1ns scope is 2ns. Simulation time is
 // counted in design-precision ticks, which are 1ps here, so both skews must
 // lower to 2000 ticks rather than to their femtosecond count.

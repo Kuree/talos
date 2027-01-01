@@ -6,7 +6,7 @@
 // `middle_inst.out`, and a second carries it to `seen`, which an initial
 // procedure reads at time zero.
 //
-// The two propagations are ordered by what they carry. IEEE 1800-2017 10.3
+// The two propagations are ordered by what they carry. IEEE 1800-2023 10.3
 // makes a continuous assignment (and 23.3.3 a port connection) re-evaluate
 // whenever its source changes, and the graph already records that as the
 // producer waking the consumer. Ordering the consumer first would contradict

@@ -13,7 +13,7 @@ module system_timing_check_event_expression_zero_runtime;
   reg case_eq_notifier = 0, case_ne_notifier = 0;
 
   specify
-    // IEEE 1800-2017 31.7: ==/!= are nondeterministic, ===/!== are
+    // IEEE 1800-2023 31.7: ==/!= are nondeterministic, ===/!== are
     // deterministic, and a multibit conditioning expression contributes only
     // its LSB. These are compact encodings 2, 4, 6, and 8 respectively.
     $setup(posedge data, posedge reference &&& (condition == 0), 3,

@@ -4,7 +4,7 @@
 // RUN: %t.exe --seed=1 | FileCheck %s
 // RUN: %t.exe --execution-tier=bytecode --seed=1 | FileCheck %s
 
-// IEEE 1800-2017 18.5.2 makes differently named derived constraints
+// IEEE 1800-2023 18.5.2 makes differently named derived constraints
 // additional to inherited constraints. Section 18.6.3 permits randomize() to
 // fail only when the active constraints are infeasible. Fresh domain samples
 // must therefore find x > 0 && x < y instead of keeping x and y correlated.

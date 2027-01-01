@@ -93,7 +93,7 @@ module {
       simulation.return
     }
 
-    // IEEE 1800-2017 Table 28-4: a buf input of z drives x, so the pass-through
+    // IEEE 1800-2023 Table 28-4: a buf input of z drives x, so the pass-through
     // gate cannot forward its input unchanged.
     // CHECK-LABEL: simulation.func @primitive_buf
     // CHECK: %[[IN:.*]] = simulation.ref.load %arg2
@@ -183,7 +183,7 @@ module {
       simulation.return
     }
 
-    // IEEE 1800-2017 28.10: pullup and pulldown have no inputs and drive a
+    // IEEE 1800-2023 28.10: pullup and pulldown have no inputs and drive a
     // constant 1 or 0. Strength is carried by the driver declaration.
     // CHECK-LABEL: simulation.func @primitive_pullup
     // CHECK: %[[PULL1:.*]] = simulation.logic.constant true, false

@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 6.23: a type reference shall only be compared with another
+// IEEE 1800-2023 6.23: a type reference shall only be compared with another
 // type reference, and two are equal exactly when the types they refer to match
 // (6.22.1); such comparisons are constant expressions.  The importer numbers
 // each distinct matching type, so `type(logic [12:0]) == type(logic12_t)` is

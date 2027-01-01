@@ -6,7 +6,7 @@
 // RUN: talos-opt %t/lowered.mlir --test-talos-print-coverage-schema -o /dev/null 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=SCHEMA
 
-// IEEE 1800-2017 Table 19-1 makes per_instance a Boolean covergroup-instance
+// IEEE 1800-2023 Table 19-1 makes per_instance a Boolean covergroup-instance
 // option evaluated when the covergroup is constructed. Keep that contract in
 // the typed plan instead of treating its one-bit result as an integer.
 // SIM: simulation.covergroup.create

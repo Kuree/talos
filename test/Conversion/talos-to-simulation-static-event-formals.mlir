@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 13.3.2 makes static-task formals persistent variables and
+// IEEE 1800-2023 13.3.2 makes static-task formals persistent variables and
 // initializes them to the type's default value. For event formals, 6.17 makes
 // that value a fresh synchronization object. Copy-in, assignment, and copy-out
 // then replace handles in those static cells. Per 13.5, an output argument is

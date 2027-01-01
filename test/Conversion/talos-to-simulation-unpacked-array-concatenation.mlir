@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 10.10: an unpacked array concatenation composes the target
+// IEEE 1800-2023 10.10: an unpacked array concatenation composes the target
 // from items that are each either one element or an unpacked array of them,
 // arranged left to right. Both targets here are fixed-size, so every item's
 // element count is known and the result is built directly.

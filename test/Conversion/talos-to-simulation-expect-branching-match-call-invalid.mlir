@@ -2,7 +2,7 @@
 
 // A range can create several endpoints for a single expect attempt. Match
 // calls cannot be flattened into those alternatives because each match has
-// its own Reactive call (IEEE 1800-2023 16.11, lrm-2023.txt:28568–28576).
+// its own Reactive call (IEEE 1800-2023 16.11).
 // CHECK: error: branching expect requires at most one outer first_match and does not support match items
 
 !bit = !talos.integral<1, false, false, 0 : 0, bit>

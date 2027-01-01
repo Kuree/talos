@@ -5,7 +5,7 @@
 // RUN: diff -u %t.bytecode.out %t.native.out
 // RUN: FileCheck %s < %t.native.out
 
-// IEEE 1800-2017 10.3.2 permits distinct continuous assignments to disjoint
+// IEEE 1800-2023 10.3.2 permits distinct continuous assignments to disjoint
 // members of an unpacked aggregate variable.
 module unpacked_struct_disjoint_continuous_drivers;
   typedef struct {

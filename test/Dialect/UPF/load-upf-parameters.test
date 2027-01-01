@@ -2,7 +2,7 @@
 # RUN: %split-file %s %t
 # RUN: %talos --top=top --upf %t/design.upf -emit-talos %t/design.sv -o - | FileCheck %s
 
-# IEEE 1801-2018 6.33 (upf.txt:8904-8913,8921-8925,8939-8941):
+# IEEE 1801-2018 6.33:
 # Every scoped invocation gets its defaulted formal in the current Tcl
 # namespace, with the surrounding Tcl variables still visible.
 # CHECK: load parameters passed

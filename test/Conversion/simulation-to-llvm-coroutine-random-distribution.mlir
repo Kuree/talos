@@ -1,7 +1,7 @@
 // RUN: talos-opt %s --convert-talos-sim-processes-to-llvm-coroutines \
 // RUN:   | FileCheck %s
 
-// IEEE 1800-2017 Annex N threads a separate 32-bit seed through $dist_*.
+// IEEE 1800-2023 Annex N threads a separate 32-bit seed through $dist_*.
 // Both the variate and the updated seed must cross the native runtime ABI.
 
 // CHECK-LABEL: llvm.func @draw(

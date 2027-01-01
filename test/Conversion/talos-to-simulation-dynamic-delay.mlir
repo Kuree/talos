@@ -37,7 +37,7 @@ module {
   }
 }
 
-// Sign-extend to the full unsigned time width (LRM 14730-14737).
+// Sign-extend to the full unsigned time width (IEEE 1800-2023 9.4.1).
 // CHECK: %[[AMOUNT:.*]] = simulation.ref.load {{.*}} -> i32
 // CHECK: %[[WIDENED:.*]] = arith.extsi %[[AMOUNT]] : i32 to i64
 // CHECK: %[[DELAY:.*]] = simulation.time.scale %[[WIDENED]] by 1 signed = false : i64

@@ -1,6 +1,6 @@
 // RUN: talos-opt %s --convert-talos-sim-processes-to-llvm-coroutines | FileCheck %s
 
-// IEEE 1800-2017 7.3 spells its union example `union { int i; shortreal f; }`,
+// IEEE 1800-2023 7.3 spells its union example `union { int i; shortreal f; }`,
 // so a real shares an unpacked union's single piece of storage with the
 // integral members; 7.2 and 7.4.2 allow one in an unpacked structure or array
 // the same way. That storage lowers to an integer plane, which the real

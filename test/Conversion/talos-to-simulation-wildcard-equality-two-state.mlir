@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 11.4.6: `==?` yields x when the left operand holds an x or z
+// IEEE 1800-2023 11.4.6: `==?` yields x when the left operand holds an x or z
 // against a non-wildcard bit of the right operand. A two-state left operand
 // never can, so `bit [2:0] ==? logic [2:0]` has type `bit` even though the
 // operands meet on the four-state plane. The comparison still belongs on that

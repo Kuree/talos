@@ -2,7 +2,7 @@
 // RUN: %t | FileCheck %s
 
 // Scope randomization of an instance field uses the calling method's
-// receiver (lrm-2023.txt:11705–11709,36569–36582).
+// receiver (IEEE 1800-2023 8.11, 18.12).
 module top;
   class Base;
     int x, y;

@@ -5,10 +5,8 @@
 // RUN: %t/sim +index=0 | FileCheck %s
 //
 // One indexed part-select schedules one update, even when its payload
-// spans two records (IEEE 1800-2023 11.5.1, lrm-2023.txt:19012-19013,
-// 19022-19035 and 4.9.4, lrm-2023.txt:3924-3929). The first trip callback
+// spans two records (IEEE 1800-2023 11.5.1 and 4.9.4). The first trip callback
 // calls vpiFinish. Both it and the final procedure must see all 65 bits.
-//
 // CHECK: registered t=15
 // CHECK-NEXT: trip=0{{1{65} }}t=15
 // CHECK-NEXT: final trip=1ffffffffffffffff pair=000

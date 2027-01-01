@@ -4,7 +4,7 @@
 // RUN: talos -O3 --vpi=off --execution-tier=bytecode %s -o %t.o3.bytecode
 // RUN: %t.o3.bytecode +OUT=%t.o3.bytecode.data | FileCheck %s
 
-// IEEE 1800-2017 Table 21-8: %u consumes native-endian 32-bit two-state
+// IEEE 1800-2023 Table 21-7: %u consumes native-endian 32-bit two-state
 // words, while %z consumes native s_vpi_vecval-compatible aval/bval pairs.
 module scan_binary;
   typedef struct {

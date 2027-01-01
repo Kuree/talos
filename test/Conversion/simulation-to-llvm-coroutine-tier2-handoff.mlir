@@ -215,7 +215,7 @@ module attributes {
       cf.br ^wait
     }
 
-    // IEEE 1800-2017 Clause 31.9.1: this exact compiler-shaped transport
+    // IEEE 1800-2023 Clause 31.9.1: this exact compiler-shaped transport
     // commit writes the same direct root as @clock. Its publication is chosen
     // statically for the runtime observer; no descriptor flag or hot runtime
     // branch may distinguish it from the ordinary direct writer.

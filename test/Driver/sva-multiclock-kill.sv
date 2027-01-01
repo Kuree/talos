@@ -1,7 +1,7 @@
 // RUN: talos --std=1800-2023 --vpi=off -O1 -fno-lto %s -o %t
 // RUN: %t | FileCheck %s --match-full-lines
 
-// IEEE 1800-2023 20.11 (lrm-2023.txt:42070–42075, 42096–42104) preserves
+// IEEE 1800-2023 20.11 preserves
 // executing attempts across Off and disposes of them on Kill. Neither
 // control starts new attempts until On.
 module top;
@@ -15,7 +15,7 @@ module top;
   other: cover property (@(posedge clk1) request ##1 @(posedge clk2) ack)
     other_hits++;
 
-  // Weak attempts would pass at shutdown (LRM 28848–28855). Kill must
+  // Weak attempts would pass at shutdown (IEEE 1800-2023 16.12.2). Kill must
   // suppress those actions even when there is no later clock to clear state.
   killed_multi: assert property (@(posedge last_clock) request
                                    ##1 @(posedge unused_clock) ack)

@@ -4,7 +4,7 @@
 // RUN: diff %t.first %t.second
 // RUN: FileCheck %s --input-file=%t.first
 
-// IEEE 1800-2023 18.5.13.1–2 (lrm-2023.txt:35827–35830,35930–35933).
+// IEEE 1800-2023 18.5.13.1–18.5.13.2.
 // The ordinary solve needs no disable captures. For a state-selected
 // disable, capture each element's mask predicate in declaration order.
 // CHECK-LABEL: simulation.func private @unit_1(

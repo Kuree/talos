@@ -1,6 +1,6 @@
 // RUN: talos-opt %s --pass-pipeline='builtin.module(talos-sim-prepare-unit-lowering,simulation.design(simulation.func(talos-sim-lower-unit)))' | FileCheck %s
 
-// IEEE 1800-2017 18.17.1 requires every weight of the selected production to
+// IEEE 1800-2023 18.17.1 requires every weight of the selected production to
 // be evaluated once before a rule is chosen. A zero total selects no rule;
 // otherwise selection is proportional to the cumulative weights. Production
 // arguments are activation-local automatic variables (18.17.7).
@@ -434,7 +434,7 @@ module {
 // CHECK: %[[ARG1:.*]] = simulation.ref.alloc
 // CHECK-NEXT: simulation.ref.load %[[ARG1]]
 
-// IEEE 1800-2017 18.17.2-.6 control productions lower to ordinary CFG. The
+// IEEE 1800-2023 18.17.2-.6 control productions lower to ordinary CFG. The
 // selector/count are evaluated before their branches, production return joins
 // only the current production, and break targets the whole randsequence.
 // CHECK-LABEL: simulation.func @controls

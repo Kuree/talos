@@ -1,7 +1,7 @@
 // CLAUSE: Resolution methods
 // REQUIRES: upf
 // XFAIL: *
-// UPF execution failed: the first UPF slice supports unresolved supply nets, so -resolve parallel is refused.
+// UPF execution failed: only unresolved supply nets are supported, so -resolve parallel is refused.
 // Pins: parallel resolution: the net is on while any source is on, and OFF only when all are; one_hot in the same design is not (IEEE 1801-2018 6.24.3).
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --upf %S/Inputs/6.24.3/design.upf -O3 --execution-tier=%tier %s -o %t.exe
 // RUN: %t.exe

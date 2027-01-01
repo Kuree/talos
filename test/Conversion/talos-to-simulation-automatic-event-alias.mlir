@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 6.17: an uninitialized automatic event gets one new
+// IEEE 1800-2023 6.17: an uninitialized automatic event gets one new
 // synchronization object on each declaration execution, while an explicitly
 // initialized automatic event copies its initializer's handle. The alias must
 // therefore trigger the source, without allocating a second event.

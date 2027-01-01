@@ -8,9 +8,8 @@
 // RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t.sim +part > %t.out 2> %t.diag && FileCheck %s --check-prefix=PART < %t.out && FileCheck %s --check-prefix=PART-SPLIT < %t.diag
 // RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t.sim +inertial > %t.out 2> %t.diag && FileCheck %s --check-prefix=INERTIAL < %t.out && FileCheck %s --check-prefix=INERTIAL-SPLIT < %t.diag
 
-// The disable condition reads the current net value (IEEE 1800-2023 16.12,
-// lrm-2023.txt:28807-28829). Inertial scheduling revokes
-// sharing at enqueue, before the update lands (38.34, lrm-2023.txt:73552-73560).
+// The disable condition reads the current net value (IEEE 1800-2023 16.12). Inertial scheduling revokes
+// sharing at enqueue, before the update lands (38.34).
 // PLAN: talos eval runtime-calendar eligibility: island=1 exact=1 observers=1 {{.*}} eligible=1
 // PLAN: talos eval assertion inputs: roots=1 forwarded=1
 
@@ -22,8 +21,7 @@
 // START-NEXT: assertion failed at 45
 // START-NEXT: finished count=5 pending=1
 // START-NOT: assertion
-// A put before the first process keeps the shared image (38.36.3,
-// lrm-2023.txt:74426).
+// A put before the first process keeps the shared image (38.36.3).
 // START-SHARED-NOT: talos-vpi-sharing-revoked
 
 // The original slot's NBA has committed when this callback runs. The HDL

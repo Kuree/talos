@@ -3,7 +3,7 @@
 // RUN: %t | FileCheck %s
 
 // A distribution can be selected by a random predicate and can use an
-// integral weight expression (lrm-2023.txt:34794–34809,35075–35082).
+// integral weight expression (IEEE 1800-2023 18.5.3, 18.5.6).
 module top;
   class Branch;
     rand bit choose;
@@ -34,7 +34,7 @@ module top;
     rand bit choose;
     rand bit [3:0] value;
     // Use the legal combinations for the unweighted selector's marginal
-    // (18.5.9, lrm-2023.txt:35306–35310). The run samples 9 legal
+    // (18.5.9). The run samples 9 legal
     // assignments with choose=0 and 2 with choose=1, then applies weights.
     constraint choices {
       if (choose) value dist {0 := 1, 15 := 9};

@@ -1,7 +1,7 @@
 // RUN: talos-opt %s '--talos-sim-prepare=prune-unused-coverage=false' \
 // RUN:   | FileCheck %s
 
-// IEEE 1800-2017 19.3 and IEEE 1800-2023 19.3 define one block-event
+// IEEE 1800-2023 19.3 defines one block-event
 // identity for a target independently of whether a covergroup observes its
 // begin, its end, or both.  Preparation freezes that identity onto the event
 // expressions and target definitions before code units are lowered.

@@ -7,7 +7,7 @@
 // RUN: talos -O3 --vpi=off --execution-tier=bytecode %s -o %t.o3.bytecode
 // RUN: %t.o3.bytecode | FileCheck %s
 
-// IEEE 1800-2017 21.2.1.5: %v renders the scalar net's resolved strength,
+// IEEE 1800-2023 21.2.1.4: %v renders the scalar net's resolved strength,
 // including endpoint-local strength reduction through an ordinary tran.
 module format_strength;
   logic left_drive, right_drive, weak_drive;

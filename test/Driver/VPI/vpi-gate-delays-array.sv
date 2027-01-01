@@ -4,13 +4,13 @@
 // RUN: FileCheck %s < %t.out
 // RUN: FileCheck %s --check-prefix=DIAG < %t.diag
 
-// IEEE 1800-2023 38.32 (lrm-2023.txt:73304): vpi_put_delays gives delays to
+// IEEE 1800-2023 38.32: vpi_put_delays gives delays to
 // b[1] and b[2] of the gate array b, which has no delay specification (zero
-// delays, 28.16, lrm-2023.txt:56479). The array's elements share their code,
+// delays, 28.16). The array's elements share their code,
 // which moves to bytecode, but b[0] and b[3] keep zero delays. The bytecode
 // twin (vpi-gate-delays-array-bytecode.test) expects the same transitions.
 // CHECK: 0 0000
-// b[2] rises after 2 and b[1] after 3 (Table 28-9, lrm-2023.txt:56495);
+// b[2] rises after 2 and b[1] after 3 (Table 28-9);
 // b[0] and b[3] at once.
 // CHECK-NEXT: 10 1001
 // CHECK-NEXT: 12 1101

@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 5.7.1: "Unsized unsigned literal constants where the
+// IEEE 1800-2023 5.7.1: "Unsized unsigned literal constants where the
 // high-order bit is unknown (X or x) or three-state (Z or z) shall be extended
 // to the size of the expression containing the literal constant." Slang widens
 // the unsized `'dX` here with the zero padding of an ordinary conversion, so

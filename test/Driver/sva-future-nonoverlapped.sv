@@ -1,8 +1,7 @@
 // RUN: talos --std=1800-2023 --vpi=off -O1 -fno-lto %s -o %t
 // RUN: %t | FileCheck %s --match-full-lines
 
-// IEEE 1800-2023 16.9.3 and 16.12.7 (lrm-2023.txt:27223–27252,
-// 28961–28969) end a nonoverlapped attempt on its consequent assertion clock
+// IEEE 1800-2023 16.9.3 and 16.12.7 end a nonoverlapped attempt on its consequent assertion clock
 // and report it after the following global clock.
 module top;
   bit gclk, clk, request = 1, data, disabled;
@@ -58,8 +57,8 @@ module top;
   end
 endmodule
 
-// An explicit zero input skew samples in Observed (LRM 23100–23101).
-// The program's zero delay reads live state in Re-Inactive (3570–3574).
+// An explicit zero input skew samples in Observed (IEEE 1800-2023 14.4).
+// The program's zero delay reads live state in Re-Inactive (4.4.2.7).
 program reactive_failure_reader;
   initial begin
     #7;

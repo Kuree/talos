@@ -4,9 +4,8 @@
 // RUN: talos -O3 --vpi=full --execution-tier=bytecode %t/design.sv %t/plugin.so -o %t/sim
 // RUN: %t/sim | FileCheck %s --match-full-lines
 
-// IEEE 1800-2023 38.34 (LRM text lines 73564–73573, 73592–73595):
-// Force changes q immediately. Release returns its driver value (10.6.2,
-// lines 16495–16497). A no-delay put replaces that value until the driver
+// IEEE 1800-2023 38.34:
+// Force changes q immediately. Release returns its driver value (10.6.2). A no-delay put replaces that value until the driver
 // changes. The callback runs when b publishes dirty during a's Active
 // handoff. Rechecking q after the handoff makes a see the last put.
 // The callback needs bytecode publication for this cohort's writer.

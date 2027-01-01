@@ -4,12 +4,12 @@
 // RUN: FileCheck %s < %t.out
 // RUN: FileCheck %s --check-prefix=DIAG < %t.diag
 
-// IEEE 1800-2023 38.32 (lrm-2023.txt:73304): at the clock edge at 15 the
+// IEEE 1800-2023 38.32: at the clock edge at 15 the
 // process counting edges, which stays with the runtime, stages an NBA to q,
 // changes a, which readies the owners of not g and of the always block
 // copying a, and then gives g, a gate without a delay specification (zero
-// delays, 28.16, lrm-2023.txt:56479), rise 2 and fall 3. g has not run yet,
-// so its change at 15 takes the rise delay (Table 28-9, lrm-2023.txt:56495).
+// delays, 28.16), rise 2 and fall 3. g has not run yet,
+// so its change at 15 takes the rise delay (Table 28-9).
 // The eval plan takes runtime deadlines as checkpoints, so it moves only g's
 // owner to its source process, on bytecode, and keeps the copy and the NBA
 // (DIAG). The bytecode twin is vpi-gate-delays-ready-owner-bytecode.test.

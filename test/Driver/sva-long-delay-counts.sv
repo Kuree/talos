@@ -1,9 +1,9 @@
 // RUN: talos --std=1800-2023 --vpi=off -O1 -fno-lto %s -o %t
 // RUN: %t | FileCheck %s --match-full-lines
 
-// IEEE 1800-2023 16.9.2 (lrm-2023.txt:25983–26004) counts delay from the
+// IEEE 1800-2023 16.9.2 counts delay from the
 // preceding sequence's endpoint. A weak sequence succeeds at end of
-// simulation while a match is still possible (16.12.2, 28847–28856).
+// simulation while a match is still possible (16.12.2).
 module top;
   bit clk, start = 1, short_ready, long_ready, last_ready, weak_start;
   int short_hits, long_hits, repeat_hits, prefix_misses;

@@ -3,7 +3,7 @@
 // RUN: talos -O0 --vpi=off --execution-tier=bytecode %s -o %t.bytecode
 // RUN: %t.bytecode +OUT=%t.data | FileCheck %s
 
-// IEEE 1800-2017 21.3.4.3: the unpacked-memory form of $fread uses the
+// IEEE 1800-2023 21.3.4.4: the unpacked-memory form of $fread uses the
 // existing extent of a dynamic array or queue. It neither resizes the
 // destination nor changes elements outside the selected start/count window.
 module fread_variable_memory;

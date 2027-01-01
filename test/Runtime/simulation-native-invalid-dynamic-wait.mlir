@@ -7,7 +7,7 @@
 // RUN: %t.exe --execution-tier=native | FileCheck %s
 // RUN: %t.exe --execution-tier=bytecode | FileCheck %s
 
-// IEEE 1800-2017 9.4.2: changing the index expression of an implicit event
+// IEEE 1800-2023 9.4.2: changing the index expression of an implicit event
 // expression re-evaluates a dynamic selection.  While the index is X, the
 // selected element has no valid stable handle; the selector remains a valid
 // watcher and must wake the process once it becomes known.

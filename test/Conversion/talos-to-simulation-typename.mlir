@@ -86,7 +86,7 @@ module {
 }
 
 // CHECK-LABEL: simulation.func private @unit_0(
-// IEEE 1800-2017 20.6.1 requires the fully resolved elaborated spelling,
+// IEEE 1800-2023 20.6.1 requires the fully resolved elaborated spelling,
 // including exact array ranges, and does not evaluate the operand.
 // CHECK: %[[TYPE:.*]] = simulation.string.literal "logic[4095:0]"
 // CHECK: simulation.display {{.*}}(%[[TYPE]])

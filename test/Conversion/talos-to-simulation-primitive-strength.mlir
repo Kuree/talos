@@ -75,7 +75,7 @@ module {
   }
 }
 
-// IEEE 1800-2017 28.12.2 requires an uncertain conditional-gate output to
+// IEEE 1800-2023 28.12.2 requires an uncertain conditional-gate output to
 // retain L/H ranges. The low and high polarity banks encode those ranges with
 // asymmetric high-impedance strengths.
 // CHECK: simulation.vpi_object.anchor {{.*}} type 21 {{.*}} hierarchy "primitive_strength.multi" debug "multi" {{.*}}primitive_input_count = 1 : i64
@@ -91,7 +91,7 @@ module {
 // CHECK-SAME: strength1 = 3 : i32
 // CHECK-SAME: simulation.strength_bank = 1 : i32
 // CHECK-SAME: simulation.strength_group = [[GROUP]] : i64
-// IEEE 1800-2017 28.3.2 and 28.10: an unspecified pull source uses pull
+// IEEE 1800-2023 28.3.2 and 28.10: an unspecified pull source uses pull
 // strength for both declaration polarities; only the driven polarity matters,
 // and an explicit pulldown strength0 replaces that polarity.
 // CHECK: simulation.driver.decl {{[0-9]+}} in {{[0-9]+}} drives {{[0-9]+}} : !simulation.logic<1> design

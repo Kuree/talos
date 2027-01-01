@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 20.3.3: an unformatted $realtime result keeps the
+// IEEE 1800-2023 20.3.3: an unformatted $realtime result keeps the
 // invoking scope's time precision. Here 1ns / 1ps requires three digits.
 module {
   talos.sv.symbol.definition @s0.top <{definition_kind = 0 : i32, hierarchical_name = "top", name = "top", node_id = 0 : i64}> {

@@ -1,6 +1,6 @@
 // CLAUSE: Callback: vpiCallback iterates an object's callbacks, or those on no object for NULL; vpi_get_cb_info returns what was registered
 // XFAIL: *
-// cbValueChange is not implemented (docs/vpi.md admits it), so no callback exists on an object to iterate; the NULL iteration works.
+// vpi_iterate(vpiCallback, obj) on a non-NULL object handle is not implemented; NULL iteration works.
 // RUN: %clang -c -fPIC %S/Inputs/37.80/probe.c -I%resource_dir/include -o %t.helper0.o
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --vpi=full -O3 --execution-tier=%tier %s %t.helper0.o -o %t.exe
 // RUN: %t.exe

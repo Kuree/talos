@@ -9,7 +9,7 @@
 // At t=15 the change of wn registers the first watch on r while the
 // exclusive periodic coordinator runs with its no-yield commit policy.
 // The NBA of r belongs to that slot and must publish its change (IEEE
-// 1800-2023 4.4.2.4 and 38.36.1, lrm-2023.txt:3534-3538 and 74046).
+// 1800-2023 4.4.2.4 and 38.36.1).
 // The preparation counter records successful admission to the periodic
 // loop. The absence of shared slot drains distinguishes the private loop.
 //

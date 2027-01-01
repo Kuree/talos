@@ -1,6 +1,6 @@
 # With VPI the design database also keeps a port record beside the net that
 # carries the port, an alias of the same state. $dumpports still declares each
-# port of the instance once (IEEE 1800-2023 21.7.3.1, lrm-2023.txt:45758-45759)
+# port of the instance once (IEEE 1800-2023 21.7.3.1)
 # and the EVCD and VCD of evcd-aliased-output.sv do not change.
 # RUN: rm -rf %t && mkdir %t && talos -O1 -fno-lto --vpi=full \
 # RUN:   %S/evcd-aliased-output.sv -o %t/sim

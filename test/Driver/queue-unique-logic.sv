@@ -1,7 +1,7 @@
 // RUN: talos --std=1800-2023 -O1 %s -o %t
 // RUN: %t | FileCheck %s
 
-// IEEE 1800-2023 7.12.1 (LRM lines 10903–10909) selects one entry for
+// IEEE 1800-2023 7.12.1 selects one entry for
 // each distinct value. Leading X and Z bits distinguish two values here.
 module top;
   logic [1:0] input_values[$] =

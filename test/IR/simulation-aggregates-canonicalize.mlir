@@ -107,7 +107,7 @@ func.func @unknown_dynamic(%array: !array) -> i8 {
   return %value : i8
 }
 
-// IEEE 1800-2017 7.4.6 gives a constant index the same element a static ordinal
+// IEEE 1800-2023 7.4.6 gives a constant index the same element a static ordinal
 // names, so a dynamic write through one folds to the static insertion.
 // CHECK-LABEL: func.func @constant_dynamic_insert
 // CHECK: %[[UPDATED:.*]] = simulation.aggregate.insert %arg1 into %arg0[1]

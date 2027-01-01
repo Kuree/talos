@@ -1,10 +1,10 @@
 // CLAUSE: Power state transition detection
 // REQUIRES: upf
 // SINCE: 0.3.0
-// IEEE 1801-2018 4.7.3 and 4.7.4 (upf.txt:2731-2736,2801-2804) require
+// IEEE 1801-2018 4.7.3 and 4.7.4 require
 // disjoint fundamental states. The explicit ON definition uses a
 // voltage beyond the range of this test.
-// IEEE 1801-2018 4.7.10 and 9.4 (upf.txt:3059-3062,14438-14441)
+// IEEE 1801-2018 4.7.10 and 9.4
 // distinguish a direct illegal transition from an intervening state.
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --upf %S/Inputs/9.4/design.upf -O3 --execution-tier=%tier %s -o %t.exe
 // RUN: %not %t.exe

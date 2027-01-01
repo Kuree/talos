@@ -11,7 +11,7 @@ module strength_pulse_cell(input wire data, input wire enable,
                            output wire destination);
   bufif1 (strong1, pull0) gate(destination, data, enable);
   specify
-    // IEEE 1800-2017 30.7 and 30.7.4.1: the module-path pulse limits
+    // IEEE 1800-2023 30.7 and 30.7.4.1: the module-path pulse limits
     // classify the logical primitive output while both strength banks remain
     // one atomic scheduled contribution.
     specparam PATHPULSE$ = (2, 4);
@@ -56,7 +56,7 @@ module specify_strength_pair_pulse_runtime;
       $fatal(1, "propagated pulse did not retain its trailing pair");
 
     // Keep the passed leading pair live, then reject a reversal of its still
-    // pending trailing pair. IEEE 1800-2017 30.7 cancels only that latest
+    // pending trailing pair. IEEE 1800-2023 30.7 cancels only that latest
     // leading event; it must not invalidate the older passed event.
     #2 data = 1;
     #4 data = 0;

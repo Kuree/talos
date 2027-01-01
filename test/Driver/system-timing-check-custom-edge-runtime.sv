@@ -11,7 +11,7 @@ module system_timing_check_custom_edge_runtime;
   reg notifier = 0;
 
   specify
-    // IEEE 1800-2017 31.5 makes Z an X transition descriptor spelling and
+    // IEEE 1800-2023 31.5 makes Z an X transition descriptor spelling and
     // 31.8 coalesces all matching bits in one vector publication.
     $setup(posedge data, edge [01, 0x, 1z, z0] reference, 3, notifier);
   endspecify

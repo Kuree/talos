@@ -76,7 +76,7 @@ endmodule
 // not turn the first site's selected failure into a pass.
 // CHECK-NEXT: deferred-fail
 // CHECK-NEXT: deferred-fail
-// IEEE 1800-2023 16.4.1 (LRM 25111–25121, 25130–25135). Both iterations
+// IEEE 1800-2023 16.4.1. Both iterations
 // queue reports. The pass action retains its encounter-time input.
 // CHECK-NEXT: queued-pass=1
 // CHECK-NEXT: queued-fail

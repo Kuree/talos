@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 7.12.3: an array reduction method applies to any unpacked
+// IEEE 1800-2023 7.12.3: an array reduction method applies to any unpacked
 // array of integral values and returns a single value of the array's element
 // type.  For `logic [3:0] foo[1:0]` that element type is a packed array, not a
 // scalar, so the fold runs over the flattened four-state vector and the result

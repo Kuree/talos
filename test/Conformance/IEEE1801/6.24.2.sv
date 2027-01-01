@@ -1,7 +1,7 @@
 // CLAUSE: Supply net resolution
 // REQUIRES: upf
 // XFAIL: *
-// UPF execution failed: the first UPF slice supports unresolved supply nets, so -resolve one_hot is refused.
+// UPF execution failed: only unresolved supply nets are supported, so -resolve one_hot is refused.
 // Pins: an unresolved net with two sources is an error; declaring a resolution method makes the design legal, and the net then follows its one active source (IEEE 1801-2018 6.24.2).
 // RUN: %not %talos --std=1800-2023 --compile-threads=1 --top=top --upf %S/Inputs/6.24.2/illegal.upf -O3 --execution-tier=%tier %s -o %t.bad.exe
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --upf %S/Inputs/6.24.2/design.upf -O3 --execution-tier=%tier %s -o %t.exe

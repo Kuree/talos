@@ -1,6 +1,6 @@
 // RUN: talos-translate --import-sdf %S/../../Inputs/sdf/exponent-resource.sdf | FileCheck %s
 
-// IEEE 1800-2017 32.4/.5 permits exponent spellings. Import must classify
+// IEEE 1800-2023 32.4/.5 permits exponent spellings. Import must classify
 // their tokens linearly and must not allocate exponent-sized APInt or power
 // temporaries merely to build transient IR.
 // CHECK: sdf.delay_file

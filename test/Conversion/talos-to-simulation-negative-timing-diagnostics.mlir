@@ -14,9 +14,9 @@
 // RUN: not talos-opt %t/overflow.mlir '--lower-talos-to-sim=opt-level=0' \
 // RUN:   2>&1 | FileCheck %s --check-prefix=OVERFLOW
 
-// IEEE 1800-2017 31.9 requires an open negative window wider than one design
+// IEEE 1800-2023 31.9 requires an open negative window wider than one design
 // precision tick, and 31.9.2's explicit delayed outputs and role conditions
-// are deliberately outside the implicit-delayed-signal tranche.
+// are not supported.
 // WINDOW: error: IEEE 1800-2023 31.9 requires the two negative timing-check limits to sum to more than one simulation precision unit
 // ROLE: error: IEEE 1800-2023 31.9.2 timestamp/timecheck conditions and explicit delayed_reference/delayed_data are not supported
 // DELAYED: error: IEEE 1800-2023 31.9.2 timestamp/timecheck conditions and explicit delayed_reference/delayed_data are not supported

@@ -9,12 +9,12 @@
 // that registers the first watch on q, while that update is still pending.
 // No HDL process reads q, so the runtime's NBA barrier commits the staged
 // root with no static fanout to publish. The nonblocking assignment creates
-// an event in the NBA region (IEEE 1800-2023 4.4.2.4, lrm-2023.txt:3537-3538),
-// whose change of q is an update event (4.3, lrm-2023.txt:3404-3405), and the
-// watch is called after it (38.36.1 cbValueChange, lrm-2023.txt:74046).
+// an event in the NBA region (IEEE 1800-2023 4.4.2.4),
+// whose change of q is an update event (4.3), and the
+// watch is called after it (38.36.1 cbValueChange).
 // With +finish that callback ends the simulation (vpi_control(vpiFinish),
-// 38.4, lrm-2023.txt:71263-71266). The final procedure runs at that time,
-// before cbEndOfSimulation (9.2.3, lrm-2023.txt:14212-14218,14230).
+// 38.4). The final procedure runs at that time,
+// before cbEndOfSimulation (9.2.3).
 
 // CHECK: registered q=00000000 t=5
 // CHECK-NEXT: q=00000001 live=00000001 t=5

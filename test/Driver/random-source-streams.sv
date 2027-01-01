@@ -2,10 +2,10 @@
 // RUN: %t --seed=19 | FileCheck %s --match-full-lines
 // RUN: talos -O0 --vpi=off -emit-sim %s | FileCheck %s --check-prefix=RESERVE
 
-// IEEE 1800-2023 18.14.1 (lrm-2023.txt:36820-36843, 88240-88245).
+// IEEE 1800-2023 18.14.1.
 // Each source process gets its own seed and an object draws its seed from
 // the source process that creates it. Dynamic forks split their parent's
-// stream (lrm-2023.txt:36826-36828, 36891-36898). The checks come from -O0.
+// stream (IEEE 1800-2023 18.14.1, 18.14.2). The checks come from -O0.
 // CHECK: initial=e1553540
 // CHECK-NEXT: instances=88d81808:351918e4/88d81808:351918e4 fork=c0709e50:85372901
 // CHECK-NEXT: streams=a4e627d9:7618b8f4:595d8f5a object=1e legacy=-2145894912 tick=1

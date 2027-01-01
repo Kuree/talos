@@ -19,7 +19,7 @@
 // RUN:   --test-talos-native-aot-analysis -o /dev/null 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=CERT-MISS
 
-// IEEE 1800-2017 31.9.2's shared delayed-terminal example. At 0.01 ns
+// IEEE 1800-2023 31.9.2's shared delayed-terminal example. At 0.01 ns
 // precision the least strict-interior solution is CP=10.01, D=0,
 // TI=20.02, TE=2.02. The planner must share CP rather than solve each check
 // independently.

@@ -81,7 +81,7 @@ module {
 // PREPARE-SAME: #simulation.descriptor_binding<path = "function_local_sensitivity.transform.scratch", descriptor = 3, type = !simulation.ref<!simulation.logic<32>>>
 // PREPARE-SAME: #simulation.descriptor_binding<path = "function_local_sensitivity.transform.read_only", descriptor = 4, type = !simulation.ref<!simulation.logic<32>>>
 
-// IEEE 1800-2017 4.9.1 and 10.3.2 make a continuous assignment sensitive to
+// IEEE 1800-2023 4.9.1 and 10.3.2 make a continuous assignment sensitive to
 // the source operands in its RHS expression. A function's hidden static state
 // is not an operand of the call; the lexical argument remains the only source.
 // CHECK: simulation.storage.decl {{[0-9]+}} {{.*}} hierarchy "function_local_sensitivity.source"

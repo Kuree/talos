@@ -1,8 +1,7 @@
 // RUN: talos --std=1800-2023 -O1 %s -o %t
 // RUN: %t | FileCheck %s --match-full-lines
 
-// IEEE 1800-2023 11.4.14.2–11.4.14.4 (lrm-2023.txt:18797–18810,
-// 18823–18828, 18886–18891) reverses the consumed prefix and lets the
+// IEEE 1800-2023 11.4.14.2–11.4.14.4 reverses the consumed prefix and lets the
 // payload length refer to a field decoded before that payload.
 // CHECK: header=a1 len=2 payload='{225, 226} crc=c1
 // CHECK-NEXT: header=a2 len=3 payload='{241, 242, 243} crc=c2

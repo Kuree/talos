@@ -7,7 +7,7 @@
 // RUN: talos -O3 --vpi=off --execution-tier=bytecode %s -o %t.o3.bytecode
 // RUN: %t.o3.bytecode | FileCheck %s
 
-// IEEE 1800-2017 21.3.4: a decimal field width limits the characters consumed
+// IEEE 1800-2023 21.3.4: a decimal field width limits the characters consumed
 // by one conversion. Assignment suppression still consumes its field but has
 // no destination and does not contribute to the return count.
 module scan_field_width;

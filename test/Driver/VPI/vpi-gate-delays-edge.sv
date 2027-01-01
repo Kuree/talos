@@ -4,12 +4,11 @@
 // RUN: FileCheck %s < %t.out
 // RUN: FileCheck %s --check-prefix=DIAG < %t.diag
 
-// IEEE 1800-2023 38.32 (lrm-2023.txt:73304): at the clock edge at 25 a
-// context import (35.5.3, lrm-2023.txt:64213) gives not g, a gate without a
+// IEEE 1800-2023 38.32: at the clock edge at 25 a
+// context import (35.5.3) gives not g, a gate without a
 // delay specification, rise 2 and fall 7 inside the eval plan's step. The
-// counter update of that edge (NBA, 4.4.2.4, lrm-2023.txt:3532) reaches g
-// in the same step, so the fall it causes takes g's fall delay, 7 (28.16,
-// lrm-2023.txt:56470): 32, not 25. The put hands the owners that run g's
+// counter update of that edge (NBA, 4.4.2.4) reaches g
+// in the same step, so the fall it causes takes g's fall delay, 7 (28.16): 32, not 25. The put hands the owners that run g's
 // code to their source processes at once, before the step goes on, and the
 // plan, which does not take runtime deadlines as checkpoints, leaves for the
 // runtime scheduler (DIAG). The bytecode twin is

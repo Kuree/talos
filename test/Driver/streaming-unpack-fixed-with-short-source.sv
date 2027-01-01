@@ -1,7 +1,7 @@
 // RUN: talos --std=1800-2023 -O1 %s -o %t
 // RUN: not --status=19 %t 2>&1 | FileCheck %s
 
-// IEEE 1800-2023 11.4.14.3 (LRM lines 18823–18828) requires an error
+// IEEE 1800-2023 11.4.14.3 requires an error
 // if the source has fewer bits than the target needs.
 module top;
   logic [7:0] data[0:3];

@@ -3,7 +3,7 @@
 # RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/isolation
 # RUN: %t/isolation | FileCheck %s --match-full-lines
 
-# IEEE 1801-2018 9.3.2 and 9.8 (upf.txt:14345-14350,14930-14946):
+# IEEE 1801-2018 9.3.2 and 9.8:
 # changing an input to the stage's power-state predicate changes its output.
 # The physical rails, input data, and isolation request stay constant.
 # CHECK: clamped=0

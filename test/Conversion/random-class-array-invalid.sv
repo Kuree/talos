@@ -1,8 +1,7 @@
 // RUN: not talos --std=1800-2023 -emit-sim %s 2>&1 | FileCheck %s
 // REQUIRES: compiled-sampler
 
-// A multi-field element class needs a joint object plan (18.4,
-// lrm-2023.txt:34411–34429).
+// A multi-field element class needs a joint object plan (18.4).
 // CHECK: error: random dynamic container elements must be packed integral values
 
 class Item;

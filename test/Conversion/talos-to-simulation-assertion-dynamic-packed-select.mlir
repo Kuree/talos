@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 16.5.1 recursively evaluates a sampled expression from its
+// IEEE 1800-2023 16.5.1 recursively evaluates a sampled expression from its
 // sampled arguments. A dynamic packed select therefore applies its sampled
 // index to the Preponed snapshot of the whole packed value; the dynamic
 // subreference itself does not denote one statically addressable snapshot

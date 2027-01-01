@@ -4,13 +4,11 @@
 // RUN: FileCheck %s < %t.out
 // RUN: FileCheck %s --check-prefix=DIAG < %t.diag
 
-// IEEE 1800-2023 38.32 (lrm-2023.txt:73304): at 1 vpi_put_delays gives not
-// g, a gate without a delay specification (zero delays, 28.16,
-// lrm-2023.txt:56479), rise 2 and fall 3. Its output net y has a delay of its
-// own, 4, which a driver change takes on its way to the net (28.16,
-// lrm-2023.txt:56476). The first output, before the write, takes only the
+// IEEE 1800-2023 38.32: at 1 vpi_put_delays gives not
+// g, a gate without a delay specification (zero delays, 28.16), rise 2 and fall 3. Its output net y has a delay of its
+// own, 4, which a driver change takes on its way to the net (28.16). The first output, before the write, takes only the
 // net's delay; each later one takes the gate's delay for its transition
-// (Table 28-9, lrm-2023.txt:56495) and then the net's. Without static
+// (Table 28-9) and then the net's. Without static
 // specialization the default scheduler has no native plan, and the write
 // takes the runtime route (DIAG). The bytecode twin is
 // vpi-gate-delays-net-delay-bytecode.test.

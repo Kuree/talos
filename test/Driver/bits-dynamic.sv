@@ -3,7 +3,7 @@
 // RUN: talos -O0 --vpi=off --execution-tier=bytecode %s -o %t.bytecode
 // RUN: %t.bytecode | FileCheck %s
 
-// IEEE 1800-2017 20.6.2 and 9.4.2: $bits returns the live total bit count for
+// IEEE 1800-2023 20.6.2 and 9.4.2: $bits returns the live total bit count for
 // a dynamically sized bitstream, and a size change is a readable dependency
 // of an implicit event-control expression.
 module bits_dynamic;

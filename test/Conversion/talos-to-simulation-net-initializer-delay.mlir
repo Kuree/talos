@@ -31,7 +31,7 @@ module {
 }
 
 // A declaration with an initializer is a continuous assignment, so its delay
-// belongs to that assignment rather than to the net (IEEE 1800-2017 10.3.3).
+// belongs to that assignment rather than to the net (IEEE 1800-2023 10.3.3).
 // CHECK: simulation.net.decl
 // CHECK-NOT: propagation_delays
 // CHECK: simulation.code_unit.decl {{[0-9]+}} in 1 continuous hierarchy "initializer_delay.value.$net_initializer"

@@ -3,7 +3,7 @@
 # RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/replay
 # RUN: %t/replay | FileCheck %s --match-full-lines
 
-# IEEE 1801-2018 6.57 (upf.txt:12484-12494,12506-12518): only the specified
+# IEEE 1801-2018 6.57: only the specified
 # controller powers down. An excluded block, a descendant under
 # -transitive false, and an instance outside -domain keep their values.
 # CHECK: startup=1111

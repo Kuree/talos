@@ -1,6 +1,6 @@
 // RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(talos-sim-build-compute-graph,talos-sim-verify-compute-graph,talos-sim-materialize-compute-fusion))' | FileCheck %s
 
-// IEEE 1800-2017 10.6.2: the right-hand side of an intra-assignment event
+// IEEE 1800-2023 10.6.2: the right-hand side of an intra-assignment event
 // control is evaluated before suspension. The forwarded value is coroutine
 // state and cannot be recomputed by a zero-time eval body after activation.
 

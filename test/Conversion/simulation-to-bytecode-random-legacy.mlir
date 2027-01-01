@@ -2,7 +2,7 @@
 // RUN:   --test-talos-print-bytecode -o /dev/null 2>&1 \
 // RUN:   | FileCheck %s
 
-// IEEE 1800-2017 20.15.1 `$random` keeps its Annex N state independent of the
+// IEEE 1800-2023 20.14.1 `$random` keeps its Annex N state independent of the
 // process-local RNG. Ensure bytecode retains that dedicated intrinsic.
 // CHECK: intrinsic 0: id=0x00010467 inputs=0 outputs=1 flags=0
 

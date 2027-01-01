@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 18.7: name resolution in an unrestricted inline constraint
+// IEEE 1800-2023 18.7: name resolution in an unrestricted inline constraint
 // starts in the randomize() with object class and, when a name does not
 // resolve there, continues in the scope containing the call. `a.randomize()
 // with {j == i;}` inside a method of B therefore reads A's `j` off the

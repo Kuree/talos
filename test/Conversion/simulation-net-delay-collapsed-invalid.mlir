@@ -14,7 +14,7 @@ module attributes {
   }
 }
 
-// IEEE 1800-2017 23.3.3.7 selects the dominating port net's delay. This
+// IEEE 1800-2023 23.3.3.7 selects the dominating port net's delay. This
 // hand-written connection omits its internal/external direction, so it must
 // not compile with per-declaration timing by accident.
 // CHECK: error: delayed collapsed net is missing port-dominance direction

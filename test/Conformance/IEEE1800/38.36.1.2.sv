@@ -1,6 +1,6 @@
 // CLAUSE: cbStmt by statement type: a for fires before its controls and per increment, an if before its condition, delay and event controls before they wait
 // XFAIL: *
-// vpi_register_cb rejects cbStmt with "reason is not implemented" (docs/vpi.md: cbStmt dispatch is not yet implemented).
+// vpi_register_cb rejects cbStmt because cbStmt dispatch is not implemented.
 // RUN: %clang -c -fPIC %S/Inputs/38.36.1.2/probe.c -I%resource_dir/include -o %t.helper0.o
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --vpi=full -O3 --execution-tier=%tier %s %t.helper0.o -o %t.exe
 // RUN: %t.exe

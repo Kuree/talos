@@ -22,7 +22,7 @@ module attributes {
   }
 }
 
-// IEEE 1800-2017 7.3: an untagged union retains overlapping storage. Its
+// IEEE 1800-2023 7.3: an untagged union retains overlapping storage. Its
 // managed arm is represented as a validated candidate root, including when
 // another arm contributes a four-state unknown plane.
 // CHECK: managed-class Holder id=2 size=24 alignment=8

@@ -4,8 +4,7 @@
 // Keep the Inactive cut after startup so the exclusive loop must check
 // its generated net writes against the live Observed subscription.
 // The enable changes while clk is low. The continuous assignment produces
-// rising edges at 15 and 35 (IEEE 1800-2023 4.9.1 and 9.4.2,
-// lrm-2023.txt:3894-3901, 14750-14760).
+// rising edges at 15 and 35 (IEEE 1800-2023 4.9.1 and 9.4.2).
 module top;
   bit clk, en;
   int count, hits, stop;

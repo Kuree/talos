@@ -1,6 +1,6 @@
 // Default waveform file names and positive time scales of the designs in
 // dump-vcd.sv.
-// IEEE 1800-2017 3.14.2 permits timeprecision through 100s. Preserve the
+// IEEE 1800-2023 3.14.2 permits timeprecision through 100s. Preserve the
 // positive decimal exponent in the compiler/runtime waveform boundary.
 // RUN: %split-file %S/dump-vcd.sv %t
 // RUN: cd %t && talos default-name.sv -o %t/default-name.sim

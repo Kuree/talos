@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// A process handle is a handle like any other. IEEE 1800-2017 12.4 reads a
+// A process handle is a handle like any other. IEEE 1800-2023 12.4 reads a
 // condition as a comparison against zero, which for a handle is a comparison
 // against the null 9.7 gives it, and 21.2.1.7 renders it as a singular value
 // whose null spelling is "null".

@@ -3,9 +3,9 @@
 # RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/replay
 # RUN: %t/replay | FileCheck %s --match-full-lines
 
-# IEEE 1801-2018 6.57 and 9.5.3 (upf.txt:12471-12478,14500-14508):
+# IEEE 1801-2018 6.57 and 9.5.3:
 # loss cancels a pending replay. The HDL startup block remains unaffected
-# by the loss under 9.2.1 (14131-14136).
+# by the loss under 9.2.1.
 # CHECK: begin t=0 n=1
 # CHECK-NEXT: begin t=2 n=2
 # CHECK-NEXT: end t=5 n=1

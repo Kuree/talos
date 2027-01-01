@@ -1,6 +1,6 @@
 // CLAUSE: viewport permits access to the named object in a protected envelope, not to others
 // XFAIL: *
-// Protected envelopes are rejected by design (docs/lrm-support-roadmap.md Clause 34), and the key-file option --protect-key-file does not exist.
+// Protected envelopes (IEEE 1800-2023 Clause 34) are rejected by design, and the key-file option --protect-key-file does not exist.
 // RUN: %clang -c -fPIC %S/Inputs/34.5.32/probe.c -I%resource_dir/include -o %t.helper0.o
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top -O3 --execution-tier=%tier --protect-key-file=%S/Inputs/34.5.32/keys.json --vpi=full %s %t.helper0.o -o %t.exe
 // RUN: %t.exe

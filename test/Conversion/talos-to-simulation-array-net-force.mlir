@@ -5,7 +5,7 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' \
 // RUN:   --convert-talos-sim-processes-to-llvm-coroutines -o /dev/null
 
-// IEEE 1800-2017 10.6.2: a constant element selection of a fixed unpacked
+// IEEE 1800-2023 10.6.2: a constant element selection of a fixed unpacked
 // array of built-in nets is a force/release target. The array is flattened in
 // declaration order, so [2] is the two-bit window at offset 0 and [1] is the
 // window at offset 2. A force whose RHS names a variable remains dynamically

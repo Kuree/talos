@@ -9,7 +9,7 @@
 // X separates update events. The edge and value-change observers must be
 // scheduled as the generic scheduler schedules them, even when the final bit
 // is 0. Talos performs every scheduled NBA before the processes they wake
-// run, one of the orders IEEE 1800-2017 4.5 permits, so each observer wakes at
+// run, one of the orders IEEE 1800-2023 4.5 permits, so each observer wakes at
 // most once per slot: the x -> 1 posedge after 0 -> x finds `edges` not yet
 // waiting again.
 module native_nba_ordered_four_state;

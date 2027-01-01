@@ -7,7 +7,7 @@
 // RUN: talos -O3 --vpi=off --execution-tier=bytecode %s -o %t.o3.bytecode
 // RUN: %t.o3.bytecode | FileCheck %s
 
-// IEEE 1800-2017 informative Annex D compatibility: count scalar net drivers,
+// IEEE 1800-2023 informative Annex D compatibility: count scalar net drivers,
 // exclude Z contributions, retain the underlying counts during a force, and
 // treat the complementary banks of one conditional primitive as one driver.
 module countdrivers_pad(inout wire pad, input logic data, input logic enable);

@@ -3,8 +3,7 @@
 # RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/transitions
 # RUN: not %t/transitions 2>&1 | FileCheck %s
 
-# IEEE 1801-2018 4.7.3, 6.5.1 and 9.4 (upf.txt:2716-2729, 5086-5108,
-# 14405-14409, 14428-14441). The named edge spans abstractions of both
+# IEEE 1801-2018 4.7.3, 6.5.1 and 9.4. The named edge spans abstractions of both
 # endpoints. The later departure from B is a direct transition to its parent.
 # Groups that depend on the original state's active membership still see the
 # parent while its refinements are current.

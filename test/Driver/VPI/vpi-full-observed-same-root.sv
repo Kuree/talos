@@ -5,13 +5,12 @@
 // RUN: FileCheck %s --check-prefix=KERNEL < %t/plan
 // RUN: %t/sim | FileCheck %s
 
-// The wire ports collapse onto one resolved net (IEEE 1800-2023 23.3.3.7,
-// lrm-2023.txt:49285). The held puts at 2, 9 and 11 publish rising edges;
+// The wire ports collapse onto one resolved net (IEEE 1800-2023 23.3.3.7). The held puts at 2, 9 and 11 publish rising edges;
 // a driver change at 5 is masked by force, and release publishes the
-// driver's high value at 6 (38.34, lrm-2023.txt:73564-73570, 73592-73595).
+// driver's high value at 6 (38.34).
 // The cbReadWriteSynch put at 8 makes a.good low in Preponed at 9. The put
 // back to high at 9 arrives after sampling, so only a fails on that tick
-// (4.10 Table 4-1, lrm-2023.txt:4028-4031; 16.5.1, lines 25521-25525).
+// (4.10 Table 4-1; 16.5.1).
 // KERNEL: talos observed kernel: __talos_observed_{{[0-9_]+}} members=2
 // CHECK: a pass=3 fail=1 b pass=4 fail=0
 

@@ -4,15 +4,14 @@
 // RUN: FileCheck %s < %t.out
 // RUN: FileCheck %s --check-prefix=DIAG < %t.diag
 
-// IEEE 1800-2023 38.32 (lrm-2023.txt:73304): vpi_put_delays gives bufif1 t,
-// which has no delay specification (zero delays, 28.16, lrm-2023.txt:56479),
+// IEEE 1800-2023 38.32: vpi_put_delays gives bufif1 t,
+// which has no delay specification (zero delays, 28.16),
 // rise 2, fall 3 and turn-off 4 at 1, rise 6, fall 7 and turn-off 8 at 11,
 // and rise 9, fall 10 and turn-off 11 at 22. Its output is a pair of polarity
-// banks. Each transition takes the delay Table 28-9 (lrm-2023.txt:56495)
+// banks. Each transition takes the delay Table 28-9
 // selects; one to H, which a control of x or z with data 1 drives (Table
-// 28-5, lrm-2023.txt:55294), takes the delay of one to x (28.6,
-// lrm-2023.txt:55272). As in vpi-gate-delays-pending.sv, a new output equal
-// to the scheduled one keeps its time (10.3.3, lrm-2023.txt:15960), and a
+// 28-5), takes the delay of one to x (28.6). As in vpi-gate-delays-pending.sv, a new output equal
+// to the scheduled one keeps its time (10.3.3), and a
 // delay write leaves a scheduled transition alone (an implementation choice
 // in vpi_put_delays).
 // CHECK: 0 z

@@ -7,7 +7,7 @@
 // RUN: talos -O3 --vpi=off --execution-tier=bytecode %s -o %t.o3.bytecode
 // RUN: %t.o3.bytecode '+DUP=12junk' '+DUP=42' +HELLO +B=10xz +O=7z +D=-1 '+H=123456789abcdef0123456789abcdef0' +X=dead +E=1.25e2 +F=-3.5 +G=.625 +S=hello_world '+PCT%KEY=101' +EMPTY= +BADREAL=1.25junk +TWOSTATE=12junk +DYN=255 +REALINT=12 +PS=xy + | FileCheck %s
 
-// IEEE 1800-2017 21.6: argv order selects the first prefix match, every
+// IEEE 1800-2023 21.6: argv order selects the first prefix match, every
 // conversion consumes the complete remainder, and a matched malformed field
 // still returns one while writing X (or zero in a 2-state/real destination).
 module plusargs_conformance;

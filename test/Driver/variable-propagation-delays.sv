@@ -1,8 +1,7 @@
 // RUN: talos -O3 --vpi=off %s -o %t
 // RUN: %t | FileCheck %s
 
-// IEEE 1800-2023 10.3.3 and 28.16 (lrm-2023.txt:15960–15993,
-// 16007–16010,56470–56491). Sample delays at transitions and keep the chosen
+// IEEE 1800-2023 10.3.3 and 28.16. Sample delays at transitions and keep the chosen
 // time for a pending update. A shorter input pulse cancels the pending rise.
 module top;
   timeunit 1ns;

@@ -23,7 +23,7 @@ module {
     simulation.storage.decl 0 in 0 : !sim_leaf design
         hierarchy "top.value"
 
-    // IEEE 1800-2017 10.9.1 and 10.9.2: the last matching type setter
+    // IEEE 1800-2023 10.9.1 and 10.9.2: the last matching type setter
     // supplies each uncovered element. This is a handwritten semantic-IR
     // test, so it also verifies that type-key metadata survives independently
     // of the source frontend.

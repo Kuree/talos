@@ -1,7 +1,7 @@
 // RUN: talos -O3 --vpi=full -emit-llvm %s -o - | FileCheck %s
 
 // The continuous assignment drives `w` through a driver contribution of its
-// own (IEEE 1800-2023 6.6.1, lrm-2023.txt:5342), static root 6, stored beside
+// own (IEEE 1800-2023 6.6.1), static root 6, stored beside
 // the net. Its actor (slot 3) declares writing that root, so the range sync
 // copies it after the actor runs, and its owner carries the same write row in
 // the revocation table.

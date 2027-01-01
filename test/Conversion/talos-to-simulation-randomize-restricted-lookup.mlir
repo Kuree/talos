@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 18.7 says that an explicit empty identifier list prevents
+// IEEE 1800-2023 18.7 says that an explicit empty identifier list prevents
 // unqualified names from beginning lookup in the randomized object's class.
 // The semantic frontend must therefore resolve both shadowed bounds to these
 // function formals. Verify that lowering specializes both captured formals to

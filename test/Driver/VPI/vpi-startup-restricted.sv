@@ -4,8 +4,7 @@
 // RUN: talos -O3 --vpi=full %t/tb.sv %t/app.so -o %t/sim
 // RUN: not %t/sim 2>&1 | FileCheck %s --implicit-check-not=never
 
-// A startup routine may register callbacks only for the reasons of 36.10.2
-// (lrm-2023.txt:65189-65202). A value-change registration there ends the run
+// A startup routine may register callbacks only for the reasons of 36.10.2. A value-change registration there ends the run
 // with its status before elaboration's callbacks, without a VPI state.
 // CHECK: simulation ended: invalid design metadata (status 16)
 

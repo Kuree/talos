@@ -2,8 +2,7 @@
 // RUN: %t --seed=43 | FileCheck %s
 
 // Disabled and discarded soft size constraints leave the existing size
-// unchanged (IEEE 1800-2023 18.4 and 18.5.13.2,
-// lrm-2023.txt:34421–34426,35919–35933).
+// unchanged (IEEE 1800-2023 18.4 and 18.5.13.2).
 module top;
   class C;
     rand bit [3:0] data[];
@@ -93,7 +92,7 @@ module top;
 
     // The size preference is solved before the foreach. Its chosen size of
     // two exposes an impossible row, so the call fails and retains size one
-    // (18.5.7.1, lrm-2023.txt:35213–35220).
+    // (18.5.7.1).
     elements.data = '{9};
     elements.fail_last = 0;
     elements.fail_second = 1;

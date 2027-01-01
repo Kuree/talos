@@ -15,7 +15,7 @@ module system_timing_check_event_expression_runtime;
   reg computed_case_eq_notifier = 0, computed_case_ne_notifier = 0;
 
   specify
-    // IEEE 1800-2017 31.7 samples each predicate at the controlled event.
+    // IEEE 1800-2023 31.7 samples each predicate at the controlled event.
     // X enables nondeterministic ==/!=, but disables bare/~ and ===/!==.
     $setup(posedge data, posedge reference &&& (~condition), 3,
            not_notifier);
@@ -28,7 +28,7 @@ module system_timing_check_event_expression_runtime;
     $setup(posedge data, posedge reference &&& (condition !== 1), 3,
            case_ne_notifier);
     // The inner expression is deliberately nontrivial so it is compiled as
-    // an observer. IEEE 1800-2017 31.7 says X enables both nondeterministic
+    // an observer. IEEE 1800-2023 31.7 says X enables both nondeterministic
     // ==/!= forms and disables both deterministic ===/!== forms; preserve the
     // observer's four-state LSB until that frozen predicate is applied.
     $setup(posedge data, posedge reference &&&

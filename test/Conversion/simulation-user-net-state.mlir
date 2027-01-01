@@ -4,7 +4,7 @@
 // RUN:   --test-talos-print-bytecode -o /dev/null 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=BYTECODE
 
-// IEEE 1800-2017 6.6.7: a generated user-net resolver reads the raw atomic
+// IEEE 1800-2023 6.6.7: a generated user-net resolver reads the raw atomic
 // driver contribution and publishes the resolved atomic net value.
 module attributes {
   llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128",

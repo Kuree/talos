@@ -1,7 +1,7 @@
 // RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(talos-sim-build-compute-graph,talos-sim-verify-compute-graph))' | FileCheck %s
 // RUN: talos-opt %s --convert-talos-sim-processes-to-llvm-coroutines | FileCheck %s --check-prefix=NATIVE
 
-// IEEE 1800-2017 3.9.6 and 23.3.3: an output port continuously connects its
+// IEEE 1800-2023 23.3.3: an output port continuously connects its
 // local source to the outside net. Fixed unpacked-array elements therefore
 // participate in the same static connectivity components as packed nets.
 

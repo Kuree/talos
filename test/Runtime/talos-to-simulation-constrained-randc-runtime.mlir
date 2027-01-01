@@ -3,7 +3,7 @@
 // RUN: %t.exe --seed=1 | FileCheck %s
 // RUN: %t.exe --execution-tier=bytecode --seed=1 | FileCheck %s
 
-// IEEE 1800-2017 18.4.2 requires randc values excluded by constraints to be
+// IEEE 1800-2023 18.4.2 requires randc values excluded by constraints to be
 // skipped while preserving the random permutation of the remaining declared
 // values. The five-member enum also proves that unused encodings are not
 // mistaken for semantic values while searching for the next legal member.

@@ -3,7 +3,7 @@
 // RUN: talos -O0 --vpi=off --execution-tier=bytecode %s -o %t.o0.bytecode
 // RUN: %t.o0.bytecode +OUT=%t.o0.bytecode.mem | FileCheck %s
 
-// IEEE 1800-2017 21.4 writes one packed memory word per line. Explicit
+// IEEE 1800-2023 21.5 writes one packed memory word per line. Explicit
 // descending ranges retain their direction, four-state digits survive a
 // round trip, and associative memories carry their sparse addresses.
 module writemem_roundtrip;

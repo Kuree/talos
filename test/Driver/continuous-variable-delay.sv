@@ -1,8 +1,7 @@
 // RUN: talos -O3 --vpi=off %s -o %t
 // RUN: %t | FileCheck %s --match-full-lines
 
-// IEEE 1800-2023 10.3.3 and 10.6.2 (lrm-2023.txt lines 15988-15993,
-// 16007-16010 and 16488-16493). Release before and after propagation.
+// IEEE 1800-2023 10.3.3 and 10.6.2: release before and after propagation.
 module top;
   timeunit 1ns;
   timeprecision 1ns;

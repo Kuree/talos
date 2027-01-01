@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 20.7 expands intermediate typedefs before numbering array
+// IEEE 1800-2023 20.7 expands intermediate typedefs before numbering array
 // dimensions. Storage selection still follows the flattened D,B,C,A nesting,
 // but the first query dimension is the typedef's A range.
 module {

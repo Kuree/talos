@@ -27,7 +27,7 @@ module attributes {
   }
 }
 
-// IEEE 1800-2017 7.3: process frames preserve the overlapping union value and
+// IEEE 1800-2023 7.3: process frames preserve the overlapping union value and
 // unknown planes while tracing the managed word only as a validated candidate.
 // CHECK: frame @untagged_frame size=16 align=8 checksum=
 // CHECK: capture1 value=0 unknown=8 size=8 align=8 roots=0 candidate-roots=0:1

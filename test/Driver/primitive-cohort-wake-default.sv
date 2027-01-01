@@ -5,8 +5,7 @@
 
 // primitive-cohort-wake-fork.sv under the default settings. The clocked
 // counter makes the default scheduler choose the eval plan, so the two buf
-// gates (IEEE 1800-2023 28.5, lrm-2023.txt:55198; no delay, 28.16,
-// lrm-2023.txt:56479) run first as the plan's direct activation and, after
+// gates (IEEE 1800-2023 28.5; no delay, 28.16) run first as the plan's direct activation and, after
 // the fork at 20, as the runtime's resume of their kernel. y follows every
 // change of a. The generic twin (primitive-cohort-wake-default-generic.test)
 // expects the same output.

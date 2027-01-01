@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 9.4.2 makes an event control wait on a value change of the
+// IEEE 1800-2023 9.4.2 makes an event control wait on a value change of the
 // expression it names, and 14.16 gives a clocking-block output its own driver
 // onto the net. A process that both drives `w` through `cb.w` and waits for
 // `@(posedge w)` therefore resolves `w` two ways: the driver it writes and the

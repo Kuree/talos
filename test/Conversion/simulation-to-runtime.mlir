@@ -167,7 +167,7 @@ module {
 // CHECK-NEXT: simulation.status.check %[[TOKEN_STATUS]]
 // CHECK: runtime.bytes.to_packed %[[TOKEN_VALUE_SCRATCH]]
 // CHECK: runtime.bytes.to_packed %[[TOKEN_UNKNOWN_SCRATCH]]
-// A descriptor that is not open can never deliver a byte, so IEEE 1800-2017
+// A descriptor that is not open can never deliver a byte, so IEEE 1800-2023
 // 21.3.6's "non-zero when EOF has been detected" is the honest answer for one:
 // $feof reports end of file rather than the zero that means more is coming.
 // CHECK: %[[EOF_STATUS:.*]], %[[EOF_VALUE:.*]] = runtime.file.eof

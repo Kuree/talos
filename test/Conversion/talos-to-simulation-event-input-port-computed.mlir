@@ -103,7 +103,7 @@ module attributes {
 // CHECK-SAME: %[[FALSE_ARG:[^:]+]]: !simulation.event
 // CHECK-SAME: entry_kind = 9 : i32
 // CHECK-SAME: schedule.computed_event_startup
-// The ABI evaluates and captures each arm once. IEEE 1800-2017 11.4.11 then
+// The ABI evaluates and captures each arm once. IEEE 1800-2023 11.4.11 then
 // requires an unknown selector to publish the default null event even when
 // both captured values happen to name the same event object.
 // CHECK: cf.cond_br {{.*}}, ^{{bb[0-9]+}}(%[[TRUE_ARG]] : !simulation.event)

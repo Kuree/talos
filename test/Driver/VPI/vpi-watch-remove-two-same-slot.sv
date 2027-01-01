@@ -7,8 +7,7 @@
 // The clocked block stages both updates before trigger installs the watches.
 // The first target callback must still read the old level. After it removes
 // all three watches, the updates held behind the staged pair must still commit
-// in order (IEEE 1800-2023 4.6(b), 38.15 and 38.39, lrm-2023.txt lines 3833,
-// 71845-71849 and 74817-74820).
+// in order (IEEE 1800-2023 4.6(b), 38.15, and 38.39).
 //
 // CHECK: registered t=15
 // CHECK-NEXT: target=1 t=15

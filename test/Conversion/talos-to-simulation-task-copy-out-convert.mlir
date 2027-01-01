@@ -4,7 +4,7 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' \
 // RUN:   --convert-talos-sim-processes-to-llvm-coroutines -o /dev/null
 
-// IEEE 1800-2017 13.5: an inout formal is copied in on the call and assigned
+// IEEE 1800-2023 13.5: an inout formal is copied in on the call and assigned
 // back to the actual on return. The formal here is an `integer` and the actual
 // is a one-bit `reg`, so the formal cannot share the actual's storage: the
 // call allocates storage of the formal's own type and converts in both

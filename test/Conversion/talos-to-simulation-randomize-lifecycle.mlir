@@ -4,7 +4,7 @@
 // RUN: FileCheck %s --check-prefix=BASE --input-file=%t/output.mlir
 // RUN: FileCheck %s --check-prefix=DERIVED --input-file=%t/output.mlir
 
-// IEEE 1800-2017 18.6.2 and 18.11.1 require randomize(null) to invoke
+// IEEE 1800-2023 18.6.2 and 18.11.1 require randomize(null) to invoke
 // pre_randomize(), check the current values, and invoke post_randomize() only
 // when that check succeeds. It remains a checker: no RNG or property stores.
 // CHECK-DAG: simulation.class.field @__talos_class_s3_Base_field_0 {{.*}}simulation.random_mode_index = 0 : i64

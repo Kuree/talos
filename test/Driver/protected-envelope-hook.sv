@@ -8,7 +8,7 @@
 // RUN: %talos -O3 --execution-tier=bytecode %s -o %t.bytecode
 // RUN: %t.bytecode | FileCheck %s --check-prefix=OUTPUT
 
-// IEEE 1800-2017 34.2 makes these envelope descriptors effective in source
+// IEEE 1800-2023 34.2 makes these envelope descriptors effective in source
 // order even though they are split across directives before begin_protected.
 `pragma protect data_method="x-caesar"
 `pragma protect data_keyname="rot13"

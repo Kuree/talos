@@ -2,7 +2,7 @@
 // RUN: %t --seed=5 | FileCheck %s
 
 // Scope randomization can resize each named variable and jointly constrain
-// its elements (18.4 and 18.12, lrm-2023.txt:34401–34405,36575–36582).
+// its elements (18.4 and 18.12).
 module top;
   class C;
     int items[$];

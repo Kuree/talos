@@ -7,7 +7,7 @@
 // RUN: talos -O3 --execution-tier=bytecode %s -o %t.bytecode
 // RUN: %t.bytecode | diff -u %t.native.out -
 
-// IEEE 1800-2017 6.6.7 and 6.7.3: user-defined nettypes are atomic,
+// IEEE 1800-2023 6.6.7 and 6.7.3: user-defined nettypes are atomic,
 // resolve all driver contributions, and invoke resolution at time zero.
 
 package udnt_types;

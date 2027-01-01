@@ -9,8 +9,7 @@
 // @(posedge committed), whose trigger = 2 registers watch B on the same
 // target before the slot's Post-NBA point. A receives the change, which
 // happened while it was registered; B, registered after it, does not (IEEE
-// 1800-2023 38.36.1, cbValueChange "After value change on some variables",
-// lrm-2023.txt:74046). Both receive the change at 25.
+// 1800-2023 38.36.1, cbValueChange "After value change on some variables"). Both receive the change at 25.
 
 // CHECK: registered A at target=0 t=15
 // CHECK-NEXT: A target=1 t=15

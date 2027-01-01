@@ -1,7 +1,7 @@
 // RUN: %split-file %s %t
 // RUN: talos-opt %t/valid.mlir | talos-opt | FileCheck %s
 // RUN: talos-opt --split-input-file --verify-diagnostics %t/invalid.mlir
-// IEEE 1801-2018 6.57 (upf.txt:12484-12494,12514-12518): a labelled initial
+// IEEE 1801-2018 6.57: a labelled initial
 // block and controller remain distinct typed selections.
 // CHECK: upf.replay
 // CHECK-SAME: controller = @PD

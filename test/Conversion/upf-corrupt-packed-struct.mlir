@@ -1,6 +1,6 @@
 // RUN: talos-opt %s --split-input-file --elaborate-upf --verify-diagnostics | FileCheck %s
 
-// IEEE 1801-2018 9.5 and 9.5.3 (upf.txt:14462-14468,14498-14508):
+// IEEE 1801-2018 9.5 and 9.5.3:
 // loss of power writes the HDL type's corrupt value to powered state.
 !state = !simulation.packed_struct<[
   #simulation.field<name = "ready", type = !simulation.logic<1>, ordinal = 0, packedOffset = 1>,

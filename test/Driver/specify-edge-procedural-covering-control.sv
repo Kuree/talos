@@ -7,7 +7,7 @@
 `timescale 1ns / 1ps
 
 module covering_control(input wire clock, data, output logic q);
-  // IEEE 1800-2017 9.4.2: an edge-free event control wakes on every value
+  // IEEE 1800-2023 9.4.2: an edge-free event control wakes on every value
   // change, so it covers the narrower Clause 30.4.3 posedge source event.
   always @(clock)
     q = data;

@@ -4,7 +4,7 @@
 // RUN: %t.o3.bytecode | FileCheck %s
 // RUN: talos -emit-sim -O0 --vpi=off %s | FileCheck %s --check-prefix=LIFETIME
 
-// IEEE 1800-2017 20.17: all sixteen PLA tasks share the same ascending
+// IEEE 1800-2023 20.16: all sixteen PLA tasks share the same ascending
 // memory/input/output order. Synchronous calls update only when invoked;
 // asynchronous calls install a persistent relation before returning.
 module pla_tasks;

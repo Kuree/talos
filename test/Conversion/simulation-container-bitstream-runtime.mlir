@@ -271,7 +271,7 @@ module attributes {
       %wildcard_size_ok = arith.cmpi eq, %wildcard_size, %two : i64
       %wildcard_ok = arith.andi %wildcard_values_ok, %wildcard_size_ok : i1
 
-      // IEEE 1800-2017 7.8.1 removes leading zeroes from wildcard indices.
+      // IEEE 1800-2023 7.8.1 removes leading zeroes from wildcard indices.
       // The same numeric value must therefore match across original widths
       // and element descriptors.
       %canonical_wildcard = simulation.assoc.create <{

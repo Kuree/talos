@@ -7,7 +7,7 @@
 // RUN: talos -O3 --vpi=off --execution-tier=bytecode %s -o %t.o3.bytecode
 // RUN: %t.o3.bytecode | FileCheck %s
 
-// IEEE 1800-2017 28.7-28.8: MOS switches preserve an enabled source's Z,
+// IEEE 1800-2023 28.7-28.8: MOS switches preserve an enabled source's Z,
 // treat Z controls as unknown, and CMOS conducts when either transistor is
 // definitely on. Resistive variants have the same four-state truth table.
 module mos_primitives;

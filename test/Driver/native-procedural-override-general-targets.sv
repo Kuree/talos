@@ -4,7 +4,7 @@
 // RUN: talos -O3 --execution-tier=bytecode %s -o %t.bytecode
 // RUN: %t.bytecode | diff -u %t.native.out -
 
-// IEEE 1800-2017 10.6: force/release accepts nets, variables, constant net
+// IEEE 1800-2023 10.6: force/release accepts nets, variables, constant net
 // selects, and concatenations thereof; procedural assign/deassign accepts
 // variables and concatenations of variables. Whole variables include fixed
 // unpacked aggregates, dynamic containers, strings, and class handles.

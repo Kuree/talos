@@ -2,13 +2,13 @@
 // RUN: cd %t && %t/sim
 // RUN: FileCheck %s < %t/waves.vcd
 
-// IEEE 1800-2023 21.7.5 (lrm-2023.txt:46340-46341): an unpacked structure
+// IEEE 1800-2023 21.7.5: an unpacked structure
 // appears as a named fork-join block, and its members appear as the types of
-// Table 21-11 (an int member is an integer, lrm-2023.txt:46303). A nested
+// Table 21-11 (an int member is an integer). A nested
 // unpacked structure is a nested block, a real member is a real, and a packed
-// structure stays one vector (lrm-2023.txt:46335). Each element of an
+// structure stays one vector (IEEE 1800-2023 21.7.5). Each element of an
 // unpacked array of structures is its own block, and an enum member takes the
-// type of its base (lrm-2023.txt:46338). A string has no VCD type, so a string
+// type of its base (IEEE 1800-2023 21.7.5). A string has no VCD type, so a string
 // member is left out of its block, and a struct holding only a string is left
 // out whole, as any variable holding a string already was. The clause names
 // only structures, so an unpacked union stays one reg vector, as before.

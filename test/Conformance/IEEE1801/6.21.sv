@@ -1,7 +1,7 @@
 // CLAUSE: create_power_state_group
 // REQUIRES: upf
 // SINCE: 0.3.0
-// IEEE 1801-2018 6.21 (upf.txt:7265-7272,7284-7289): the group reports
+// IEEE 1801-2018 6.21: the group reports
 // its illegal joint state without changing the two domains' simstates.
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --upf %S/Inputs/6.21/design.upf -O3 --execution-tier=%tier %s -o %t.exe
 // RUN: %not %t.exe

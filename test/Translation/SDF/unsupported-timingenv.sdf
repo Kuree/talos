@@ -10,7 +10,7 @@
     (INSTANCE top/dut)
     (TIMINGCHECK (SETUP source (posedge destination) (1)))))
 
-// IEEE 1800-2017 32.3 requires TIMINGENV data unrelated to SystemVerilog
+// IEEE 1800-2023 32.3 requires TIMINGENV data unrelated to SystemVerilog
 // timing to be ignored without warning. Talos
 // deliberately omits unsupported environment constraints from the transient
 // import dialect while retaining supported CELL data for static application.

@@ -1,7 +1,7 @@
 // RUN: %split-file %s %t
 // RUN: talos-opt %t/valid.mlir | talos-opt | FileCheck %s
 // RUN: talos-opt %t/invalid.mlir --split-input-file --verify-diagnostics
-// IEEE 1801-2018 4.7.3 and 6.5.1 (upf.txt:2716-2729,5086-5098):
+// IEEE 1801-2018 4.7.3 and 6.5.1:
 // refinements name an existing abstract state without cyclic definitions.
 // CHECK: upf.state_group @policy
 // CHECK-SAME: #upf.group_state<name = "ROOT.DETAIL", abstractState = "ROOT">

@@ -2,7 +2,7 @@
 // RUN: %t | FileCheck %s --match-full-lines
 
 // IEEE 1800-2023 20.11 leaves already executing attempts unaffected by
-// assertion action control (lrm-2023.txt:42105–42127).
+// assertion action control.
 module top;
   bit clk, a = 1;
   int pass_kept, pass_suppressed, fail_kept, fail_suppressed, overlap;

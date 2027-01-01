@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 12.5: a case statement compares its expression against each
+// IEEE 1800-2023 12.5: a case statement compares its expression against each
 // item for an exact match. Table 11-1 leaves the case equality operators
 // undefined for real and shortreal while ordinary equality accepts any type,
 // so a real selector matches its labels with a floating-point comparison --

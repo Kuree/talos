@@ -43,7 +43,7 @@ module {
                 }
               }
               // The unbounded window may be followed by another sequence term
-              // (IEEE 1800-2023 16.9.2, lrm-2023.txt:25983–26032).
+              // (IEEE 1800-2023 16.9.2).
               talos.sv.assertion.sequence_concat <{delays = [{is_unbounded = false, max = 0 : i64, min = 0 : i64}, {is_unbounded = true, min = 1 : i64}, {is_unbounded = false, max = 1 : i64, min = 1 : i64}], node_id = 12 : i64}> {
                 talos.sv.assertion.simple <{has_repetition = false, is_null = false, node_id = 13 : i64, repetition_is_unbounded = false}> {
                   talos.sv.expression.named_value <{node_id = 14 : i64, referenced_path = "top.a", referenced_symbol = @s1.$root::@s3.top::@s4.top::@s6.a, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> {
@@ -121,9 +121,8 @@ module {
                 }
               }
               // The ##1 concatenation can match empty because both operands
-              // can match empty (IEEE 1800-2023 F.5.2, lrm-2023.txt:80908).
-              // A sequence property excludes such an operand (16.12.2,
-              // 28849–28851), even when lowered by the property automaton.
+              // can match empty (IEEE 1800-2023 F.5.2).
+              // A sequence property excludes such an operand (16.12.2), even when lowered by the property automaton.
               talos.sv.assertion.sequence_concat <{delays = [{is_unbounded = false, max = 0 : i64, min = 0 : i64}, {is_unbounded = false, max = 1 : i64, min = 1 : i64}], node_id = 114 : i64}> {
                 talos.sv.assertion.simple <{has_repetition = true, is_null = false, node_id = 112 : i64, repetition_is_unbounded = false, repetition_kind = 0 : i32, repetition_max = 1 : i64, repetition_min = 0 : i64}> {
                   talos.sv.expression.named_value <{node_id = 113 : i64, referenced_path = "top.a", referenced_symbol = @e1.$root::@e3.top::@e4.top::@e6.a, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> {
@@ -198,7 +197,7 @@ module {
               }
               // Nonconsecutive repetition can keep matching over trailing
               // false ticks before the following term (IEEE 1800-2023
-              // 16.9.2, lrm-2023.txt:26771–26792).
+              // 16.9.2).
               talos.sv.assertion.sequence_concat <{delays = [{is_unbounded = false, max = 0 : i64, min = 0 : i64}, {is_unbounded = false, max = 2 : i64, min = 2 : i64}], node_id = 12 : i64}> {
                 talos.sv.assertion.simple <{has_repetition = true, is_null = false, node_id = 13 : i64, repetition_is_unbounded = false, repetition_kind = 1 : i32, repetition_max = 3 : i64, repetition_min = 1 : i64}> {
                   talos.sv.expression.named_value <{node_id = 14 : i64, referenced_path = "top.a", referenced_symbol = @s1.$root::@s3.top::@s4.top::@s6.a, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> {

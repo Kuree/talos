@@ -6,8 +6,8 @@
 # RUN: %talos --top=top --upf %t/nested.upf -O1 %t/design.sv -o %t/group
 # RUN: not %t/group 2>&1 | FileCheck %s --check-prefix=NESTED
 
-# IEEE 1801-2018 6.21 (upf.txt:7253-7268) allows a group's own scope and
-# its descendants. Section 6.5.1 (upf.txt:5052-5053) requires the original
+# IEEE 1801-2018 6.21 allows a group's own scope and
+# its descendants. Section 6.5.1 requires the original
 # execution scope for an update. A domain state requires its own catalog.
 # OUTSIDE: power-state group reference is outside its scope: /ROOT
 # DOMAIN: power domain has no declared power-state catalog: PD

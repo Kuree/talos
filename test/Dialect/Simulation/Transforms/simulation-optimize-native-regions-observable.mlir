@@ -1,6 +1,6 @@
 // RUN: talos-opt %s --split-input-file --talos-sim-optimize-native-regions | FileCheck %s
 
-// Each NBA is its own update event (IEEE 1800-2017 4.6(b), 10.4.2). When an
+// Each NBA is its own update event (IEEE 1800-2023 4.6(b), 10.4.2). When an
 // event control can observe the root, the epilogue must not fold
 // `q <= 1; if (c) q <= 2;` into one stage: 0 -> 1 -> 2 publishes a transient
 // that a single 0 -> 2 update would lose.

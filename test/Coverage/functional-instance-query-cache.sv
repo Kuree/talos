@@ -1,8 +1,7 @@
 // RUN: talos --std=1800-2023 --vpi=off -O1 -fno-lto --coverage=functional %s -o %t
 // RUN: %t | FileCheck %s --match-full-lines
 
-// IEEE 1800-2023 19.10 and 19.11 (lrm-2023.txt:39789–39805,
-// 40366–40389) use covered bins and item weights to compute coverage.
+// IEEE 1800-2023 19.10 and 19.11 use covered bins and item weights to compute coverage.
 module top;
   covergroup CG with function sample(int value, bit second);
     option.per_instance = 1;

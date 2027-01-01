@@ -1,9 +1,9 @@
 // RUN: talos --std=1800-2023 --vpi=off -O1 -fno-lto %s -o %t
 // RUN: %t | FileCheck %s --match-full-lines
 
-// IEEE 1800-2023 16.13.2 (lrm-2023.txt:30441–30469) evaluates each
+// IEEE 1800-2023 16.13.2 evaluates each
 // conjunct at its own first occurrence strictly after the antecedent match.
-// Under 16.12.2 (28848–28856), a silent conjunct has no finite prefix
+// Under 16.12.2, a silent conjunct has no finite prefix
 // ruling out a match, so it succeeds weakly at the end of the run.
 module top;
   bit source, left_clk, right_clk, request = 1, left = 1, right = 1;

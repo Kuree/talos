@@ -3,7 +3,7 @@
 # RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/supply
 # RUN: %t/supply | FileCheck %s --match-full-lines
 
-# IEEE 1801-2018 6.24.4 and 8.3.4 (upf.txt:8149-8153,13961-13970): an
+# IEEE 1801-2018 6.24.4 and 8.3.4: an
 # existing HDL supply and the UPF name denote one object. Writes from either
 # side update the same state and signed microvolt value.
 # CHECK: from-upf hdl=1 900000 upf=1 900000 q=1

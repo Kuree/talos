@@ -21,7 +21,7 @@ module sdf_increment_tuples;
   sdf_tuple_cell six(source, six_destination);
   sdf_tuple_cell twelve(source, twelve_destination);
   initial begin
-    // IEEE 1800-2017 32.6 applies each signed/sparse INCREMENT field after
+    // IEEE 1800-2023 32.6 applies each signed/sparse INCREMENT field after
     // the standard Clause 30 transition tuple has been mapped to 12 banks.
     $sdf_annotate("Inputs/sdf-increment-tuples.sdf");
   end

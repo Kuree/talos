@@ -4,7 +4,7 @@
 // RUN: talos-opt %t.mlir | talos-opt | FileCheck %s --check-prefix=IR
 // IEEE 1801-2018 5.3.3.2/5.5: constructors share their creation scope's
 // namespace with HDL objects. 8.3.4 requires appropriate types and linkage
-// when reusing implemented HDL supplies (upf.txt:19661-19668).
+// when reusing implemented HDL supplies (IEEE 1801-2018 11.2.2.2).
 // Preserve the supply port/net exception (10.3.2.2.3) and distinct domain
 // strategy namespace (10.6.1.1). Rejected declarations reserve no names,
 // create no switch/implicit handles, and restore the command's execution scope.

@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 12.4 reads a condition as a comparison against zero, which
+// IEEE 1800-2023 12.4 reads a condition as a comparison against zero, which
 // only a packed integral value answers from its stored bits. A handle compares
 // against null instead, so the process tests the condition itself, waits for a
 // change of the storage and tests again (9.4.3), for a handle and a number.

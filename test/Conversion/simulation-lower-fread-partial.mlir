@@ -1,6 +1,6 @@
 // RUN: talos-opt %s --pass-pipeline='builtin.module(talos-sim-prepare-unit-lowering,simulation.design(simulation.func(talos-sim-lower-unit)))' | FileCheck %s
 
-// IEEE 1800-2017 21.3.4.4: a partial $fread updates only the bits
+// IEEE 1800-2023 21.3.4.4: a partial $fread updates only the bits
 // represented by bytes actually read. Drive unit lowering directly so this
 // test covers exactly the pass responsible for preserving the other bits.
 

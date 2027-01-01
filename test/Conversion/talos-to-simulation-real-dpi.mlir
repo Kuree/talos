@@ -39,7 +39,7 @@ module {
   }
 }
 
-// IEEE 1800-2017 35.5.5 and Annex H.8 map real results and formals to the
+// IEEE 1800-2023 35.5.5 and Annex H.8 map real results and formals to the
 // scalar DPI-C double ABI. The result is returned before any formal copy-outs.
 // CHECK: simulation.code_unit.decl {{.*}} hierarchy "unsupported_real_dpi.pass_real"
 // CHECK-SAME: #dpi.abi<kind = real, direction = input, width = 64, fourState = false, isSigned = false>

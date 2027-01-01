@@ -3,7 +3,7 @@
 # RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/group
 # RUN: not %t/group 2>&1 | FileCheck %s
 
-# IEEE 1801-2018 6.21 (upf.txt:7253-7272,7284-7292): a group combines
+# IEEE 1801-2018 6.21: a group combines
 # states of other objects. Another group and an HDL control qualify the
 # illegal combination without changing the member domains' simstates.
 # CHECK-NOT: illegal power state

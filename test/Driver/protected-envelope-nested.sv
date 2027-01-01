@@ -5,7 +5,7 @@
 // RUN: %talos -O0 %s -o %t
 // RUN: %t | FileCheck %s --check-prefix=OUTPUT
 
-// IEEE 1800-2017 34.2 requires at least eight levels of nesting, and 34.3.2
+// IEEE 1800-2023 34.2 requires at least eight levels of nesting, and 34.3.2
 // requires decrypted replacement text to be preprocessed recursively. Exact
 // raw byte counts allow inner cleartext pragma spellings inside outer blocks.
 `pragma protect data_method="x-caesar", data_keyname="rot13"

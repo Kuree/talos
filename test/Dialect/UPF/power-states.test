@@ -80,7 +80,7 @@ module {
 // expected-error @+1 {{active power-state predicates require a supported simstate}}
 #bad = #upf.power_state<name = "LOW", condition = #upf.supply_expression<[#upf.supply_token<opcode = bool, value = true>]>, simstate = unspecified>
 // -----
-// IEEE 1801-2018 6.5.2 (upf.txt:5150-5154) and 9.3.2 (14368-14374):
+// IEEE 1801-2018 6.5.2 and 9.3.2:
 // a logic-only predicate also activates its state.
 // expected-error @+1 {{active power-state predicates require a supported simstate}}
 #bad = #upf.power_state<name = "LOW", simstate = unspecified, logicCondition = #upf.expression<[#upf.token<opcode = control, control = "top.enable">]>>

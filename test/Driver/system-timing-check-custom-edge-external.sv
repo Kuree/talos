@@ -38,7 +38,7 @@ module system_timing_check_custom_edge_external;
   always @(posedge data) witness <= ~witness;
 
   specify
-    // IEEE 1800-2017 31.5 retains the first transition from every four-state
+    // IEEE 1800-2023 31.5 retains the first transition from every four-state
     // value; 31.8 coalesces a partial packed publication into one occurrence.
     $setup(posedge data, edge [01] ref_zero, 3, zero_notifier);
     $setup(posedge data, edge [10] ref_one, 3, one_notifier);

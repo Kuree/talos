@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 13.5: an output formal is assigned back to its actual when
+// IEEE 1800-2023 13.5: an output formal is assigned back to its actual when
 // the subroutine returns, so a formal whose type differs from the actual --
 // here an `int` formal taking a `byte` actual -- cannot share the actual's
 // storage. The call allocates storage of the formal's own type and converts

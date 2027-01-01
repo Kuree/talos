@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 9.4.2 spells an event expression as an optional edge
+// IEEE 1800-2023 9.4.2 spells an event expression as an optional edge
 // identifier, an expression, and an optional `iff` qualifier, so a level
 // change qualified by `iff` is as legal as an edge qualified by one: A.6.5's
 // event_expression makes the edge_identifier optional independently of the

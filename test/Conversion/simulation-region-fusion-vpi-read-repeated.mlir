@@ -4,10 +4,9 @@
 
 // always_comb begin p = 0; p = a; end and always_comb y = p ^ b. A fused
 // kernel runs both members when b changes, and the first one then stores p
-// twice although a did not change (IEEE 1800-2023 9.2.2.2.1,
-// lrm-2023.txt:14101-14106; 4.5, lrm-2023.txt:3797-3799). Under --vpi=read
+// twice although a did not change (IEEE 1800-2023 9.2.2.2.1; 4.5). Under --vpi=read
 // an application may watch p, and the pulse would call its cbValueChange
-// (38.36.1, lrm-2023.txt:74046). With --vpi=off nothing observes p, and a
+// (38.36.1). With --vpi=off nothing observes p, and a
 // compiler-internal p is invisible to VPI under --vpi=read too.
 // REASON: statement component rejected: observable storage 2
 // REASON: statement component rejected: observable net 0

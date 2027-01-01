@@ -49,7 +49,7 @@ module {
   }
 }
 
-// IEEE 1800-2017 15.5.4: success executes the first action and an explicit
+// IEEE 1800-2023 15.5.4: success executes the first action and an explicit
 // failure action executes instead of the default run-time error.
 // CHECK: simulation.suspend.event_order %{{.*}}, %{{.*}} events 2 to
 // CHECK: %[[FAILED:.*]] = simulation.wait_order.failed

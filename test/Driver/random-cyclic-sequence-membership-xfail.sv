@@ -4,7 +4,7 @@
 // RUN: %t | FileCheck %s
 
 // Membership of a randc variable in a state container is parked for 0.4.0.
-// IEEE 1800-2023 11.4.13 and 18.4, lrm-2023.txt:18602–18610,34526–34533.
+// IEEE 1800-2023 11.4.13 and 18.4.
 class Cyclic;
   randc bit [2:0] value;
   int domain[$] = '{3};

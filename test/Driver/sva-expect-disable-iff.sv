@@ -1,8 +1,7 @@
 // RUN: talos --std=1800-2023 --vpi=off -O1 -fno-lto %s -o %t
 // RUN: %t | FileCheck %s --match-full-lines
 
-// IEEE 1800-2023 16.12 and 16.17 (lrm-2023.txt:28825–28829,
-// 32694–32701) give a disabled expect neither result nor caller resumption.
+// IEEE 1800-2023 16.12 and 16.17 give a disabled expect neither result nor caller resumption.
 module top;
   bit clk;
   bit shared_reset, default_reset = 1, clean_reset;
@@ -54,8 +53,8 @@ module top;
     $fatal(1, "initially disabled attempt unblocked");
   end
 
-  // The default applies to concurrent assertions (LRM 32213–32215).
-  // Expect is a procedural blocking statement (LRM 32685–32687).
+  // The default applies to concurrent assertions (IEEE 1800-2023 16.15).
+  // Expect is a procedural blocking statement (IEEE 1800-2023 16.17).
   initial begin
     expect (@(posedge clk) 1'b1 ##1 1'b1)
       $display("first default-context pass time=%0d", $time);

@@ -3,7 +3,7 @@
 # RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/control
 # RUN: %t/control | FileCheck %s --match-full-lines
 
-# IEEE 1801-2018 9.3.1 (upf.txt:14272-14292): activating a composite state
+# IEEE 1801-2018 9.3.1: activating a composite state
 # traverses a domain and group to drive two supplies. It leaves the HDL
 # predicate alone. A separately requested deferred domain state becomes
 # active before the observing group's complete-state check.

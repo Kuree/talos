@@ -53,7 +53,7 @@ module sdf_value_counts;
   sdf_count_12 twelve(source_bus, destination_bus);
 
   initial begin
-    // IEEE 1800-2017 32.9: with no module argument, relative INSTANCE names
+    // IEEE 1800-2023 32.9: with no module argument, relative INSTANCE names
     // are resolved below the scope containing the system task call.
     $sdf_annotate("Inputs/sdf-value-counts.sdf");
   end

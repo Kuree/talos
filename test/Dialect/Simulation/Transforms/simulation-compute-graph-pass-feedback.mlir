@@ -1,6 +1,6 @@
 // RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(talos-sim-build-compute-graph))' | FileCheck %s
 
-// IEEE 1800-2017 4.9.5 and 28.8 require coordinated processing of a complete
+// IEEE 1800-2023 4.9.5 and 28.8 require coordinated processing of a complete
 // switch-connected net. A control derived from that net is feedback: preserve
 // its change watch and self-resume edge so native scheduling can install
 // static fanout for changes produced while resolving the pass component.

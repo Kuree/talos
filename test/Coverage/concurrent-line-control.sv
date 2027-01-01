@@ -25,7 +25,7 @@ module top;
   end
 endmodule
 
-// Clause 20.12 says Off and Kill start no new assertion attempts. The labeled
+// Clause 20.11 says Off and Kill start no new assertion attempts. The labeled
 // assertion therefore starts three attempts: two after the first On and one
 // after the second. LRM 16.12 and 16.14.3 still count a disable-iff evaluation
 // as an attempt, so the always-disabled cover starts six attempts. Clause 16.17

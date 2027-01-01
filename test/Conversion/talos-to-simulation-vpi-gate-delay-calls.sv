@@ -2,13 +2,13 @@
 
 `timescale 1ns / 1ns
 
-// IEEE 1800-2023 38.32 (lrm-2023.txt:73304): under --vpi=full VPI may give a
+// IEEE 1800-2023 38.32: under --vpi=full VPI may give a
 // gate without delays some. A context import in a gate's terminal can call
-// VPI inside the gate's own evaluation (35.5.3, lrm-2023.txt:64300), here
+// VPI inside the gate's own evaluation (35.5.3), here
 // through an HDL function, so `foreign` can get its delays between evaluating
 // its input and driving its output. It reads them from zero-initialized delay
 // cells at the drive, after the call. A noncontext import touches only its
-// actual arguments (lrm-2023.txt:64297), and an HDL function without imports
+// actual arguments (IEEE 1800-2023 35.5.3), and an HDL function without imports
 // runs no foreign code: `noncontext`, `calls` and `plain` drive plainly, each
 // marked as its site.
 module top(input a, output x, n, y, u);

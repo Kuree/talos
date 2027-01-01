@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 21.6: the user string of $value$plusargs is a plusarg prefix
+// IEEE 1800-2023 21.6: the user string of $value$plusargs is a plusarg prefix
 // followed by a conversion, and uppercase, lowercase, and leading `0` forms of
 // that conversion are all valid.  `%0d` therefore names the same decimal
 // conversion `%d` does, over the same `N=` prefix.

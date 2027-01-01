@@ -6,7 +6,7 @@
 // Two continuous assignments of unpacked arrays form one region kernel that
 // watches whole arrays, not packed scalars (KERNEL). Every wake evaluates both
 // assignments in order against the current values, and only a changed value
-// is assigned (IEEE 1800-2023 10.3.2, lrm-2023.txt:15880), so c follows each
+// is assigned (IEEE 1800-2023 10.3.2), so c follows each
 // element write to a. The bytecode twin
 // (continuous-unpacked-cohort-bytecode.test) expects the same output.
 // KERNEL: simulation.func private @__talos_region_kernel_

@@ -2,7 +2,7 @@
 // RUN: %t --seed=43 | FileCheck %s
 
 // The solver updates values at the existing associative keys (IEEE 1800-2023
-// 18.4 and 18.5.8, lrm-2023.txt:34423–34426,35141–35157).
+// 18.4 and 18.5.8).
 module top;
   class C;
     rand int entries[int];

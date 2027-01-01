@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 11.4.11: when the condition is x or z, both arms are
+// IEEE 1800-2023 11.4.11: when the condition is x or z, both arms are
 // evaluated and "compared for logical equivalence as described in 11.4.5. If
 // that comparison is true (1), the operator shall return either the first or
 // second expression." A real result reaches the same rule as an integral one --

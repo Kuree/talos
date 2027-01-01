@@ -1,7 +1,7 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=3' --emit-bytecode -o /dev/null
 
-// IEEE 1800-2017 20.12: the control type, assertion-type mask, and
+// IEEE 1800-2023 20.11: the control type, assertion-type mask, and
 // directive-type mask are integer expressions. They are read at execution
 // time, checked, and tested against each compiler-resolved target without a
 // runtime hierarchy scan.

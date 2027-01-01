@@ -6,7 +6,7 @@
 // CHECK: simulation.container.size %[[SOURCE]]
 // CHECK: simulation.container.read %[[SOURCE]]
 // The source has to hold every fixed target's bits before the reordering runs,
-// because that is what the reordering spans (IEEE 1800-2017 11.4.14.3).
+// because that is what the reordering spans (IEEE 1800-2023 11.4.14.3).
 // CHECK: simulation.container.size %[[GENERIC]]
 // CHECK: arith.cmpi uge
 // CHECK: simulation.bits.dyn_extract

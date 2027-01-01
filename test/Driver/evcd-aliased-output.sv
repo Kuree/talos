@@ -6,10 +6,10 @@
 
 // The output z of the selected instance is connected straight to the parent's
 // net p, so z is a net identity backed by p. $dumpports dumps every port of
-// the instance (IEEE 1800-2023 21.7.3.1, lrm-2023.txt:45758-45759), and the
-// EVCD states follow 21.7.4.3.1 (lrm-2023.txt:46156-46202; input a: D/U,
+// the instance (IEEE 1800-2023 21.7.3.1), and the
+// EVCD states follow 21.7.4.3.1 (input a: D/U,
 // output z: L/H). $dumpvars(0, first) dumps every variable of the instance
-// (21.7.1.2, lrm-2023.txt:45099-45100), z included. The LRM does not order
+// (21.7.1.2), z included. The LRM does not order
 // the entries of one time step: CHECK finds each entry in its step and SHAPE
 // requires exactly two entries per step.
 

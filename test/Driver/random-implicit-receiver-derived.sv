@@ -2,7 +2,7 @@
 // RUN: %t | FileCheck %s
 
 // The current object can have a derived dynamic type. Class-wide modes
-// operate on that object (lrm-2023.txt:11705–11709,36301–36313,36405–36417).
+// operate on that object (IEEE 1800-2023 8.11, 18.8, 18.9).
 module top;
   class Base;
     rand int base_value = 3;

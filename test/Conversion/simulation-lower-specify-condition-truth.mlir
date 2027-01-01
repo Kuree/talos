@@ -1,6 +1,6 @@
 // RUN: talos-opt %s --pass-pipeline='builtin.module(talos-sim-prepare-unit-lowering,simulation.design(simulation.func(talos-sim-lower-unit)))' | FileCheck %s
 
-// IEEE 1800-2017 30.4.4.1 uses only a module-path condition's LSB and treats
+// IEEE 1800-2023 30.4.4.1 uses only a module-path condition's LSB and treats
 // X/Z as true. This hand-authored observer verifies the Clause-30-specific
 // conversion without involving SystemVerilog parsing or runtime lowering.
 

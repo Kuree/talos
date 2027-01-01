@@ -1,7 +1,7 @@
 // RUN: %split-file %s %t
 // RUN: talos-opt %t/valid.mlir --normalize-upf-equivalences | talos-opt | FileCheck %s
 // RUN: talos-opt %t/invalid.mlir --split-input-file --normalize-upf-equivalences --verify-diagnostics
-// IEEE 1801-2018 8.3.4 (upf.txt:13961-13970) reuses the HDL object through
+// IEEE 1801-2018 8.3.4 reuses the HDL object through
 // the merged set of names instead of allocating another value for the alias.
 // CHECK: upf.supply @left names ["/top/alias", "/top/rail"] writable = true
 // CHECK-SAME: hdl_object = "top.rail"

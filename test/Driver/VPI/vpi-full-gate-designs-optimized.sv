@@ -3,15 +3,13 @@
 // RUN: FileCheck %s < %t.out
 // RUN: FileCheck %s --check-prefix=DIAG < %t.diag
 
-// IEEE 1800-2023 38.32 (lrm-2023.txt:73304): under --vpi=full a gate without
+// IEEE 1800-2023 38.32: under --vpi=full a gate without
 // delays may get some, so its drives name its output drivers. The optimizing
-// pipeline merges the three slice assignments to `w` (10.3.2,
-// lrm-2023.txt:15873) into one driver; the gates' drivers then move into the
+// pipeline merges the three slice assignments to `w` (10.3.2) into one driver; the gates' drivers then move into the
 // freed IDs. The design compiles and simulates as it does without VPI: the
-// gates are a not, a two-output buf (28.5, lrm-2023.txt:55198), a bufif1
-// (28.6, lrm-2023.txt:55253), an and (28.4, lrm-2023.txt:55129) and a not
-// array (28.3.5, lrm-2023.txt:54922), all with zero delays (28.16,
-// lrm-2023.txt:56479). The bytecode twin is
+// gates are a not, a two-output buf (28.5), a bufif1
+// (28.6), an and (28.4) and a not
+// array (28.3.5), all with zero delays (28.16). The bytecode twin is
 // vpi-full-gate-designs-optimized-bytecode.test.
 `timescale 1ns / 1ns
 module top;

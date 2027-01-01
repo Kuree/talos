@@ -1,6 +1,6 @@
 // RUN: talos-opt %s --lower-talos-to-sim='vpi=read' | FileCheck %s
 
-// Enum data is checked against the frontend-frozen numeric inventory before
+// Enum data is checked against the declared enum values before
 // any memory write. An invalid word follows the LRM error-and-stop path.
 
 module {

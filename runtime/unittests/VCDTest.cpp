@@ -1320,7 +1320,7 @@ TEST(VCD, DumpOffCheckpointsXAndDumpOnRepublishes) {
   EXPECT_NE(text.find("0" + clk, on), std::string::npos);
 }
 
-// IEEE 1800-2023 21.7.1.3 (lrm-2023.txt:45153-45155): each execution of
+// IEEE 1800-2023 21.7.1.3: each execution of
 // $dumpoff checkpoints x and each $dumpon the current value, even when the
 // dump is already in the requested state.
 TEST(VCD, RepeatedDumpOffAndDumpOnEachWriteACheckpoint) {

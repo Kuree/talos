@@ -3,8 +3,7 @@
 // RUN: %t.exe
 
 // Constant bit and part selects of vector nets and words of net arrays
-// follow the procedural force/release rules (IEEE 1800-2023
-// lrm-2023.txt:16466-16468,73601-73603,73617-73618).
+// follow the procedural force/release rules (IEEE 1800-2023 10.6.2, 38.34).
 module top;
   logic [7:0] drive = 8'h80;
   wire [7:0] driven = drive;

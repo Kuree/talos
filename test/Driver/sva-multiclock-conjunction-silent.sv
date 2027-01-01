@@ -2,9 +2,9 @@
 // RUN: %t | FileCheck %s --match-full-lines --implicit-check-not=completion=
 // RUN: not talos --std=1800-2023 --vpi=off -DSTRONG_OPERAND -emit-sim %s -o %t.strong 2>&1 | FileCheck %s --check-prefix=STRONG
 
-// IEEE 1800-2023 16.12.2 (lrm-2023.txt:28846–28856) requires a match for a
+// IEEE 1800-2023 16.12.2 requires a match for a
 // strong operand. Both weak operands can still succeed at shutdown when
-// neither destination clock occurs again (16.13.2, 30456–30469).
+// neither destination clock occurs again (16.13.2).
 module top;
   bit source, left_clk, right_clk;
   int passes, failures;

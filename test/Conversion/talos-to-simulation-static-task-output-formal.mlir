@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 13.5.1 copies an input formal in at the call and 13.5.2
+// IEEE 1800-2023 13.5.1 copies an input formal in at the call and 13.5.2
 // copies an output formal out at the return -- an output formal is never
 // copied in. In a static subroutine the formal is a static variable (13.3.1),
 // so what it holds between calls is the value the last call left there, not

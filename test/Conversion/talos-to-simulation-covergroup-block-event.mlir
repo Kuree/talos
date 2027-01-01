@@ -19,7 +19,7 @@
 // RUN:   | talos-opt '--lower-talos-to-sim=opt-level=0' \
 // RUN:   | FileCheck %s --check-prefix=OTHERS
 
-// IEEE 1800-2017/2023 19.3 block events sample synchronously at a target's
+// IEEE 1800-2023 19.3 block events sample synchronously at a target's
 // begin/end boundary.  They neither park a process nor honor strobe.
 // BASIC: simulation.func private @{{[^ (]*}}covergroup_block_event_sample
 // BASIC-SAME: entry_kind = 14

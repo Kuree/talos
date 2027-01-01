@@ -12,7 +12,7 @@
 // would bypass its tag (7.3.2), a selection of a class member) give a notice
 // and leave the object unchanged. Force and release follow the procedural
 // target rules and refuse variable selections, including unpacked array words
-// (IEEE 1800-2023 lrm-2023.txt:16466-16468,73601-73603,73617-73618).
+// (IEEE 1800-2023 10.6.2, 38.34).
 // String puts assign the string value while keeping neighboring elements intact.
 // vpiReturnEvent without a delay still writes
 // and returns NULL. A bit put on a driven net holds while its driver is

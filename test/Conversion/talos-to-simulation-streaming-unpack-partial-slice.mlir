@@ -1,7 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2023 11.4.14.2–11.4.14.3 (LRM lines 18807–18810 and
-// 18823–18829): the short block is last in a packed stream and first in the
+// IEEE 1800-2023 11.4.14.2–11.4.14.3: the short block is last in a packed stream and first in the
 // unpacked result. Index it from bit eight of the consumed ten-bit prefix.
 // The source is a queue whose elements after that prefix remain unused.
 

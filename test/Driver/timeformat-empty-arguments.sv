@@ -11,7 +11,7 @@
 
 `timescale 1ns / 1ns
 
-// IEEE 1800-2017 20.4.2: every $timeformat argument is optional. An empty
+// IEEE 1800-2023 20.4.3: every $timeformat argument is optional. An empty
 // ordered argument selects that position's default just like omitting it.
 module timeformat_empty_arguments;
   initial begin

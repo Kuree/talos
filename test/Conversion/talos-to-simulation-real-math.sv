@@ -33,7 +33,7 @@
 // CHECK: %[[HYPOT_Y:.*]] = simulation.real.from_integer
 // CHECK: %[[HYPOT_RESULT:.*]] = simulation.real.hypot %[[HYPOT_X]], %[[HYPOT_Y]]
 // CHECK: simulation.display {{.*}}(%[[HYPOT_RESULT]])
-// IEEE 1800-2017 20.15.1 defines $random as a signed 32-bit integer.
+// IEEE 1800-2023 20.14.1 defines $random as a signed 32-bit integer.
 // CHECK: %[[ITOR_INPUT:.*]] = simulation.random.legacy
 // CHECK: %[[ITOR_RESULT:.*]] = simulation.real.from_integer %[[ITOR_INPUT]] signed = true : i32 -> f64
 // CHECK: simulation.display {{.*}}(%[[ITOR_RESULT]])

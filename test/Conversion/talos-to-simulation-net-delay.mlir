@@ -30,7 +30,7 @@ module {
   }
 }
 
-// IEEE 1800-2017 10.3.3: a delay on an uninitialized net declaration delays
+// IEEE 1800-2023 10.3.3: a delay on an uninitialized net declaration delays
 // the resolved net update, rather than the individual continuous driver.
 // CHECK: simulation.net.decl [[NET:[0-9]+]] in {{[0-9]+}} : !simulation.logic<1> design
 // CHECK-SAME: propagation_delays = array<i64: 1, 1, 1>

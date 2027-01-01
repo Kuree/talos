@@ -78,7 +78,7 @@ module attributes {
       simulation.return
     }
 
-    // IEEE 1800-2017 6.22.2(c) and 13.5.2 allow a ref formal to view an
+    // IEEE 1800-2023 6.22.2(c) and 13.5.2 allow a ref formal to view an
     // equivalent packed type while preserving the original alias.
     simulation.func @equivalent_packed_ref(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},

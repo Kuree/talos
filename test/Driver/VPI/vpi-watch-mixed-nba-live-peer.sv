@@ -5,7 +5,7 @@
 // RUN: %t/sim +index=0 | FileCheck %s
 //
 // Both trip assignments precede the event that wakes the pair writer
-// (IEEE 1800-2023 4.5 and 4.6, lrm-2023.txt:3797-3799,3828-3833).
+// (IEEE 1800-2023 4.5 and 4.6).
 // The runtime must preserve their order with the later pair NBA even
 // though the client first watches pair in the first trip callback.
 //

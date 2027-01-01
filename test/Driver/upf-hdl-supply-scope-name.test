@@ -3,7 +3,7 @@
 # RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/supply
 # RUN: %t/supply | FileCheck %s --match-full-lines
 
-# IEEE 1801-2018 5.3.3.2 and 6.24.4 (upf.txt:3657-3658,8147-8153)
+# IEEE 1801-2018 5.3.3.2 and 6.24.4
 # distinguish the instance namespace and the UPF package typedef.
 # Local variables of the same type
 # can carry independent values without creating UPF supply objects.

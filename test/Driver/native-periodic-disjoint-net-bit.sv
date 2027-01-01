@@ -6,7 +6,7 @@
 // Compiled code writes bits 1 and 5 of the net and bit 2 of the variable.
 // The waits watch other bits of both, also between the written ones. An event
 // control is sensitive only to the bits of its expression (IEEE 1800-2023
-// 9.4.2, lrm-2023.txt:14750), so no wait needs a compiled write and the clock
+// 9.4.2), so no wait needs a compiled write and the clock
 // loop runs from the first edge to the end, also behind the Inactive cut.
 module top;
   bit clk, en;

@@ -6,7 +6,7 @@
 # RUN: not %talos --top=top -emit-talos --upf %t/conflict.upf %t/design.sv -o - 2>&1 | FileCheck %s --check-prefix=CONFLICT
 # RUN: %talos --top=top -emit-sim --upf %t/valid.upf %t/design.sv -o - | FileCheck %s --check-prefix=SIM --implicit-check-not=upf.supply_
 
-# IEEE 1801-2018 4.5.8, 6.40 and 6.54 (upf.txt:2276-2293,9506-9515,12110-12124).
+# IEEE 1801-2018 4.5.8, 6.40 and 6.54.
 # Variation follows electrical aliases, while correlation is transitive.
 # Supply-set correlation pairs power with power and ground with ground.
 # CHECK-DAG: upf.supply [[A:@[^ ]+]] names ["/top/A"

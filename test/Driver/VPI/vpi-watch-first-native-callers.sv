@@ -11,7 +11,7 @@
 // same sweep. The context import and its nested callback attach before the
 // staged NBAs on p and q commit. The runtime mirrors those changed values
 // from the generated planes after the put separates the planes (IEEE
-// 1800-2023 10.4.2, 38.36.1, lrm-2023.txt:16255-16258, 74042-74048).
+// 1800-2023 10.4.2, 38.36.1).
 
 // CHECK: edge 10
 // CHECK-DAG: w=1 t=15

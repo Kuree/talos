@@ -3,8 +3,7 @@
 // RUN:   %S/Inputs/upf-assertion-supply.upf %s -o %t
 // RUN: %t | FileCheck %s
 
-// IEEE 1801-2018 5.8 (upf.txt:4514–4523) and 6.55
-// (upf.txt:12208–12222). Model-local controls are distinct per instance.
+// IEEE 1801-2018 5.8 and 6.55. Model-local controls are distinct per instance.
 // An assertion outside a domain can follow that domain's primary supply.
 `timescale 1ns/1ns
 module checker_cell #(parameter bit HAS_CHILD = 1)
@@ -70,7 +69,7 @@ module top;
     off_b = 1;
     void'(supply_on("/top/VDD"));
     // The inner assertion follows its own primary supply, even now that the
-    // outer domain is off (IEEE 1801-2018 6.55, upf.txt:12213–12215).
+    // outer domain is off (IEEE 1801-2018 6.55).
     void'(supply_off("/top/OUTER_VDD"));
     void'(supply_on("/top/INNER_VDD"));
     tick("restored");

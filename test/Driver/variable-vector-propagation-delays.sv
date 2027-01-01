@@ -20,7 +20,7 @@ module top;
   assign #(rise, fall) continuous_vector = vector_data;
   assign delayed_vector = vector_data;
 
-  // IEEE 1800-2023 23.3.3.7 (lrm-2023.txt:49285–49296,49324–49338).
+  // IEEE 1800-2023 23.3.3.7.
   // The internal wor dominates bit zero. The other bits keep the variable
   // delay from the declaration of delayed_vector.
   fixed_bit fixed_driver(delayed_vector[0]);
@@ -30,13 +30,13 @@ module top;
   wire min_gate;
   bufif1 #(rise, fall) gate(min_gate, source, enabled);
 
-  // IEEE 1800-2023 28.16 (lrm-2023.txt:56479–56491). Here the smaller
+  // IEEE 1800-2023 28.16. Here the smaller
   // delay is the rise value. X and Z both take one tick.
   int fast_rise = 1, slow_fall = 5;
   wire min_rise_gate;
   bufif1 #(fast_rise, slow_fall) faster_rise(min_rise_gate, source, enabled);
 
-  // IEEE 1800-2023 28.16 (lrm-2023.txt:56470–56491). Read delay from
+  // IEEE 1800-2023 28.16. Read delay from
   // the dominating net and choose it after resolving both contributions.
   logic left = 0, right = 1'bz;
   bit fixed_data = 0;
@@ -50,7 +50,7 @@ module top;
 
   // Talos uses zero for negative distributed delays, a case IEEE 1800-2023
   // leaves unspecified. Clause 9.4.1 defines two's-complement unsigned
-  // conversion for procedural delays (lrm-2023.txt:14733–14735).
+  // conversion for procedural delays.
   int negative_integer = -1;
   realtime negative_real = -0.5;
   bit immediate_data = 0;

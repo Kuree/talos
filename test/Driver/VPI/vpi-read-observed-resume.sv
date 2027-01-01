@@ -7,16 +7,14 @@
 
 // Under --vpi=read the five assertions share one Observed process whose resume
 // samples the bus from the Preponed snapshot in place. A disable condition
-// reads current values (IEEE 1800-2023 16.12, lrm-2023.txt:28829-28830), and
-// $sampled in one asks for the sampled value instead (16.9.3,
-// lrm-2023.txt:26899-26902); every other operand is sampled in Preponed
-// (16.5.1, lrm-2023.txt:25485-25491). The NBAs at each edge make the two
+// reads current values (IEEE 1800-2023 16.12), and
+// $sampled in one asks for the sampled value instead (16.9.3); every other operand is sampled in Preponed
+// (16.5.1). The NBAs at each edge make the two
 // differ: at 5 rst is X when sampled but 0 when x and z test it, and bus[67:60]
 // is sampled 0 though it holds a5. At 15 the sampled slice is a5 and rst is z;
 // at 25 and 35 rst is X. The slice lies inside the whole sampled bus, so it
 // straddles a snapshot word. The z pulse at 30 preempts m's attempt from 25,
-// which a disable condition true at any time in the attempt does (16.12,
-// lrm-2023.txt:28807-28810); its attempts from 5 and 15 end disabled by the z
+// which a disable condition true at any time in the attempt does (16.12); its attempts from 5 and 15 end disabled by the z
 // at 15. s tests the Preponed rst: X at 5, 0 at 15, z at 25 and X at 35.
 // The plugin watches rst throughout, so the runtime keeps its own copy of the
 // state while the resume runs, and its vpi_put_value to q, which --vpi=read

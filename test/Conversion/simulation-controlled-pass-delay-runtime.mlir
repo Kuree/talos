@@ -3,7 +3,7 @@
 
 // Runtime behavior is checked in ../Runtime/simulation-controlled-pass-delay-runtime.test.
 
-// Hand-authored Simulation IR checks the IEEE 1800-2017 28.8 topology-state
+// Hand-authored Simulation IR checks the IEEE 1800-2023 28.8 topology-state
 // delays directly. Signals still cross an enabled channel immediately.
 // Turn-on is 3 ticks, turn-off is 5, and X/Z uses min(3,5). A rejected
 // one-tick enable pulse never changes connectivity.

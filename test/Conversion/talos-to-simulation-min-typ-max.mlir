@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 11.11 selects exactly one min:typ:max branch for the
+// IEEE 1800-2023 11.11 selects exactly one min:typ:max branch for the
 // compilation. Lowering must not evaluate or materialize the other branches.
 
 module {

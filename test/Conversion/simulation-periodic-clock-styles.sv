@@ -3,8 +3,8 @@
 // RUN: FileCheck %s --check-prefix=PLAN < %t.mlir
 
 // Initialization belongs to the first activation. Only the repeating
-// part drives the calendar (lrm-2023.txt:14011-14015, 14732-14736).
-// The copy of a has its own time-zero evaluation (3895-3901) and can
+// part drives the calendar (IEEE 1800-2023 9.2.1, 9.4.1).
+// The copy of a has its own time-zero evaluation (4.9.1) and can
 // also see the first blocking assignment. Keep its original process.
 // CHECK: talos periodic signal proof: clocks=4 copies=1 cadence-outputs=0 periodic-bits=4
 // CHECK: talos periodic forwarding: aliases=0

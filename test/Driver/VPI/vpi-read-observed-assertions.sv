@@ -5,11 +5,11 @@
 // RUN: FileCheck %s --check-prefix=KERNEL < %t.plan
 // RUN: %t/native | FileCheck %s --match-full-lines
 
-// IEEE 1800-2023 16.5.1 (lines 25485-25491) samples data before the NBA
+// IEEE 1800-2023 16.5.1 samples data before the NBA
 // at time 5. The disable condition uses its current value at time 15
-// (16.12, lines 28807-28829). Pass/fail actions run in Reactive
-// (4.4.2.5-4.4.2.6, lines 3553-3565). The value change callbacks report
-// the published values (38.36.1, lines 74040-74048).
+// (16.12). Pass/fail actions run in Reactive
+// (4.4.2.5-4.4.2.6). The value change callbacks report
+// the published values (38.36.1).
 
 // KERNEL: talos observed kernel: __talos_observed_{{[0-9_]+}} members=2
 // CHECK: vpiAssert top.a.check_data

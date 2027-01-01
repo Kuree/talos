@@ -1,6 +1,6 @@
 // RUN: talos-opt %s --elaborate-upf | FileCheck %s --implicit-check-not="UPF default driver"
 
-// IEEE 1801-2018 4.6.4 (upf.txt:2380-2386): an internal floating
+// IEEE 1801-2018 4.6.4: an internal floating
 // port receives a corrupting driver. A primary input has an external
 // driver, and a structural driver can legitimately drive Z.
 module {

@@ -81,7 +81,7 @@ module top;
     sampled = 12;
     cov.sample();
 
-    // IEEE 1800-2017 19.5.4 excludes sampled X/Z values from wildcard bins.
+    // IEEE 1800-2023 19.5.4 excludes sampled X/Z values from wildcard bins.
     sampled = 4'b10x0;
     cov.sample();
 

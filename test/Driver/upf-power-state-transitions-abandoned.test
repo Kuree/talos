@@ -5,7 +5,7 @@
 # RUN: FileCheck %s < %t/out
 # RUN: FileCheck %s --check-prefix=PAIR < %t/out
 
-# IEEE 1801-2018 9.4 (upf.txt:14405-14409,14438-14441). ABANDONED begins
+# IEEE 1801-2018 9.4. ABANDONED begins
 # A -> B through A's abstraction. An ending in C cannot complete it even
 # if the catalog includes a separate legal root -> C edge. Repeating
 # the same path and reaching B is allowed.
@@ -13,7 +13,7 @@
 # sibling_mode change in the same time step, 1801 gives no order between the
 # reports of different power state groups, and each group's monitor is its
 # own process, so the two reports before `end` may come in either order
-# (IEEE 1800-2023 4.7, lrm-2023.txt:3851-3854): CHECK takes exactly two
+# (IEEE 1800-2023 4.7): CHECK takes exactly two
 # adjacent reports, PAIR one from each group.
 # CHECK-NOT: power state group
 # CHECK: start=00

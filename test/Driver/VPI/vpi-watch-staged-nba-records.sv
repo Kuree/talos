@@ -9,11 +9,10 @@
 // the compiler does not know, and two of fixed and of vec[1] at fixed
 // targets; then the change of trigger registers the first watches on the
 // five. Each update is its own update event when the NBA region performs it,
-// in the order it was executed (IEEE 1800-2023 10.4.2,
-// lrm-2023.txt:16255-16258), and each change calls the watch (38.36.1,
-// cbValueChange "After value change on some variables", lrm-2023.txt:74046),
+// in the order it was executed (IEEE 1800-2023 10.4.2), and each change calls the watch (38.36.1,
+// cbValueChange "After value change on some variables"),
 // round trips and an X-to-Z transition included. A packed-bit watch removed
-// during delivery must be skipped (38.39, lrm-2023.txt:74817-74820), while a
+// during delivery must be skipped (38.39), while a
 // second watch on the same bit still receives both captured records. The
 // two-state twin is vpi-watch-staged-nba-records-2s.test.
 

@@ -17,7 +17,7 @@ module top;
 
   covergroup cg(input int fixed_count);
     fixed_cp: coverpoint sampled {
-      // IEEE 1800-2017 19.5.1 retains duplicates and assigns the remainder
+      // IEEE 1800-2023 19.5.1 retains duplicates and assigns the remainder
       // to the last fixed bin.
       bins fixed[fixed_count] = {[1:10], 1, 4, 7};
     }

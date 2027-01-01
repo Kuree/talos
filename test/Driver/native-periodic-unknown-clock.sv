@@ -1,8 +1,7 @@
 // RUN: talos -O3 --execution-tier=native --vpi=off %s -o %t
 // RUN: %t | FileCheck %s
 
-// Negating X leaves X, so only the other clock has edges (IEEE 1800-2023,
-// lrm-2023.txt:6353, 18186-18196, 14782-14784).
+// Negating X leaves X, so only the other clock has edges (IEEE 1800-2023 6.8, 11.4.8, 9.4.2).
 module top;
   bit good;
   logic clk;

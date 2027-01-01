@@ -2,7 +2,7 @@
 // RUN: talos --execution-tier=native --vpi=full -O1 %s %t.o -o %t.exe
 // RUN: %t.exe | FileCheck %s
 
-// IEEE 1800-2023 38.35, lrm-2023.txt:73737–73747,73779–73878,73896–73897.
+// IEEE 1800-2023 38.35.
 module top;
   int matrix[2:-1][3:5] = '{'{0, 0, 0}, '{0, 0, 0}, '{0, 0, 0}, '{6, 7, 8}};
   int dynamic_values[] = new[2];
@@ -84,8 +84,7 @@ module top;
     if (wakes != initial_wakes + 1 || array_element_changes() != 1 ||
         quiet[0] !== 0 || quiet[1] !== 0)
       $fatal(1, "notifying put did not wake fanout");
-    // The immediate put respects a force (lrm-2023.txt:73566–73574,
-    // 73601–73618,73876–73881).
+    // The immediate put respects a force (IEEE 1800-2023 38.34, 38.35).
     force driven[0] = 4'hd;
     if (!put_array_nets() || driven[0] !== 4'hd || driven[1] !== 11)
       $fatal(1, "array put changed a forced element");

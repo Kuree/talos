@@ -61,7 +61,7 @@ module attributes {
           newline = true radix = <decimal> flags = [0, 8] :
           !simulation.bytes, !simulation.string
 
-      // IEEE 1800-2017 21.2.1: a designated format consumes the arguments
+      // IEEE 1800-2023 21.2.1: a designated format consumes the arguments
       // named by its conversions. Remaining output-list items continue with
       // the default radix instead of being discarded.
       %designated_format = simulation.bytes.constant "value=%0d"
@@ -75,7 +75,7 @@ module attributes {
           newline = true radix = <decimal> flags = [0, 8] :
           !simulation.bytes, !simulation.string
 
-      // IEEE 1800-2017 21.2.1.3: an explicit conversion width overrides the
+      // IEEE 1800-2023 21.2.1.2: an explicit conversion width overrides the
       // minimum width installed by $timeformat.
       %units = arith.constant -9 : i32
       %digits = arith.constant 0 : i32

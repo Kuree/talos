@@ -5,10 +5,10 @@
 // RUN: FileCheck %s < %t.out
 // RUN: FileCheck %s --check-prefix=DIAG < %t.diag
 
-// IEEE 1800-2023 38.36.1 (lrm-2023.txt:74040): a value change callback on mid
+// IEEE 1800-2023 38.36.1: a value change callback on mid
 // runs when first's drive changes it, and gives second, a gate without a delay
-// specification (zero delays, 28.16, lrm-2023.txt:56479), rise and fall delays
-// 5 (38.32, lrm-2023.txt:73304). second's drive of y, which follows in the
+// specification (zero delays, 28.16), rise and fall delays
+// 5 (38.32). second's drive of y, which follows in the
 // same activation when one region kernel runs both gates, schedules with
 // them: y rises at 15, not 10, and falls at 35. The AOT twin
 // (vpi-gate-delays-watch-aot.test) and the bytecode twin

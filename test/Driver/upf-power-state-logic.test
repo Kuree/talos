@@ -3,7 +3,7 @@
 # RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/state
 # RUN: %t/state | FileCheck %s --match-full-lines
 
-# IEEE 1801-2018 6.5.2 (upf.txt:5150-5154) allows HDL controls in power-state
+# IEEE 1801-2018 6.5.2 allows HDL controls in power-state
 # definitions. A logic-only state and a logic state with a supply requirement
 # react while VDD stays on. The second domain uses only the supply expression.
 # CHECK: normal=11

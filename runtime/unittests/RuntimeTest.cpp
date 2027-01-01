@@ -1836,7 +1836,7 @@ TEST_F(RuntimeTest, FormatsUnknownAndSignedDecimal) {
   EXPECT_EQ(smallStatus, TALOS_RT_OK);
   EXPECT_EQ(smallOutput, " -3|-3| 3");
 
-  // IEEE 1800-2017 21.2.1.3: the default %d field is wide enough for the
+  // IEEE 1800-2023 21.2.1.2: the default %d field is wide enough for the
   // largest value the operand can hold, which for a signed operand is one
   // magnitude bit narrower than the operand itself plus room for the sign.
   LogicValue fourteenBits("00111111111111", true);
@@ -1858,7 +1858,7 @@ TEST_F(RuntimeTest, FormatsUnknownAndSignedDecimal) {
   EXPECT_EQ(nonFiniteStatus, TALOS_RT_OK);
   EXPECT_EQ(nonFiniteOutput, "inf|-inf|nan");
 
-  // IEEE 1800-2017 6.12.2: converting an integral value to a real treats its
+  // IEEE 1800-2023 6.12.1: converting an integral value to a real treats its
   // x and z bits as zero, so a real format still renders an unknown operand.
   LogicValue unknownReal("0000000000001x1z");
   LogicValue allUnknownReal("xxxxxxxx");
@@ -2038,7 +2038,7 @@ TEST_F(RuntimeTest, StrengthInputAcceptsEveryCanonicalOutputField) {
       }
 }
 
-// IEEE 1800-2017 21.2.1.7: a singular value that is not a packed structure,
+// IEEE 1800-2023 21.2.1.6: a singular value that is not a packed structure,
 // an enumeration, or a string "shall print its value as they would
 // unformatted", and 21.2.1 makes the unformatted rendering of $display the
 // default decimal format. An unknown bit makes the whole field unknown, just
@@ -2127,7 +2127,7 @@ TEST_F(RuntimeTest, RejectsMalformedFormatsAndArgumentMismatch) {
 }
 
 TEST_F(RuntimeTest, FormatsPaddedWidthsAndRealIntegerDefaults) {
-  // IEEE 1800-2017 21.2.1.3: a field width is a plain decimal constant, so the
+  // IEEE 1800-2023 21.2.1.2: a field width is a plain decimal constant, so the
   // zero of `%04d` is part of it rather than a pad character. Decimal fields
   // pad with spaces; hexadecimal, octal, and binary fields pad with zeros.
   LogicValue value("0000000001100101");
@@ -3176,7 +3176,7 @@ TEST_F(RuntimeTest, ReadsWithoutReadAccessReportEndOfFileInsteadOfIOError) {
   EXPECT_EQ(readHostFile(path), "kept");
 }
 
-// IEEE 1800-2017 21.3.4.3: $fscanf returns EOF (-1) when the input ends
+// IEEE 1800-2023 21.3.4.3: $fscanf returns EOF (-1) when the input ends
 // before the first conversion. A descriptor that was never opened -- $fopen
 // returning 0 on a missing file is the ordinary way to get one -- has no
 // input at all, so it reads as end of file. Returning an error status instead
@@ -3533,8 +3533,7 @@ TEST_F(RuntimeTest, FormattedScansConsumeSyntheticPushback) {
   // A suppressed raw field supplies its explicit byte count. A typed raw
   // conversion needs a full native word. Reading the one pushed-back byte
   // starts the conversion, so later exhaustion does not return EOF from
-  // fscanf (IEEE 1800-2023 21.3.4.3, lrm-2023.txt:44292-44296,
-  // 44315-44318). The stream's feof inquiry still reports EOF.
+  // fscanf (IEEE 1800-2023 21.3.4.3). The stream's feof inquiry still reports EOF.
   ASSERT_EQ(talos_rt_v1_file_ungetc(context, descriptor, 'Q'), TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_file_scan_raw(context, descriptor, 1, nullptr, 0, 1, 0,
                                       0, 1, nullptr, 0, nullptr, 0, &ok,
@@ -5758,7 +5757,7 @@ TEST_F(ManagedHeapTest, SliceWriteTakesAHandleAndATagInAPartialByte) {
   EXPECT_NE(write(64, 66), TALOS_RT_OK);
 }
 
-// IEEE 1800-2017 10.6: force has priority over procedural assign, and release
+// IEEE 1800-2023 10.6: force has priority over procedural assign, and release
 // exposes the still-active assign value. Managed shadow storage must therefore
 // remain a precise GC root while it is hidden beneath force.
 TEST_F(ManagedHeapTest, PropertyOverrideKeepsHiddenManagedValueRooted) {
@@ -5944,7 +5943,7 @@ TEST(RuntimeStatusReport, MissingContextSaysTheSimulationCouldNotStart) {
 }
 
 TEST_F(RuntimeTest, ClosedOutputDescriptorWarnsAndContinues) {
-  // IEEE 1800-2017 21.3.4 leaves writing to a channel that is not open
+  // IEEE 1800-2023 21.3.2 leaves writing to a channel that is not open
   // undefined. Reporting it and carrying on tells the user what happened;
   // failing the display would end the simulation with nothing to read.
   TempDirectory temporary;

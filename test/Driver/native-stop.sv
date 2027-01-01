@@ -26,6 +26,6 @@ endmodule
 // STDOUT-NEXT: final
 // STDOUT-NOT: after-stop
 // STDOUT-NOT: late
-// IEEE 1800-2017 20.2, Table 20-1: the default verbosity of 1 prints the
+// IEEE 1800-2023 20.2, Table 20-1: the default verbosity of 1 prints the
 // simulation time and the location of the call.
 // STDERR-NOT: {{.}}

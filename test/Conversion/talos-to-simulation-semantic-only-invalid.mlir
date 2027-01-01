@@ -1,6 +1,6 @@
 // RUN: not talos-opt %s '--lower-talos-to-sim=opt-level=0' -o /dev/null 2>&1 | FileCheck %s
 
-// IEEE 1800-2017 Clauses 30 and 31 define executable specify and timing-check
+// IEEE 1800-2023 Clauses 30 and 31 define executable specify and timing-check
 // behavior. Until their roadmap chunks land, preparation must reject the
 // retained semantic nodes instead of silently erasing them. The empty static
 // checker instance (Clause 17) is executable.

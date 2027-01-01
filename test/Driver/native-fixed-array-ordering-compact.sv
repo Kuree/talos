@@ -10,7 +10,7 @@ module native_fixed_array_ordering_compact;
   initial begin
     foreach (values[index])
       values[index] = index;
-    // IEEE 1800-2017 7.12.2 applies ordering methods to fixed unpacked
+    // IEEE 1800-2023 7.12.2 applies ordering methods to fixed unpacked
     // arrays. Lowering this extent must remain counted rather than emitting
     // one compiler operation for each element.
     values.reverse();

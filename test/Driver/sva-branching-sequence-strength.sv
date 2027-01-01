@@ -1,8 +1,7 @@
 // RUN: talos --std=1800-2023 --vpi=off -O1 -fno-lto %s -o %t
 // RUN: %t | FileCheck %s --match-full-lines
 
-// IEEE 1800-2023 16.12.3–16.12.5 and 16.12.15 (lrm-2023.txt:
-// 28905–28909, 28924–28935, 29808–29816) combine each branch's verdict.
+// IEEE 1800-2023 16.12.3–16.12.5 and 16.12.15 combine each branch's verdict.
 module top;
   bit clk, request = 1, ack = 1, done, late_value;
   int early_passes, or_passes, and_failures, strong_failures;

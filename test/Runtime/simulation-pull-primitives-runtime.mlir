@@ -6,7 +6,7 @@
 // RUN: %t.exe --execution-tier=native | FileCheck %s
 // RUN: %t.exe --execution-tier=bytecode | FileCheck %s
 
-// IEEE 1800-2017 28.10: default pull sources drive 1 and 0 at pull
+// IEEE 1800-2023 28.10: default pull sources drive 1 and 0 at pull
 // strength. Equal pull strengths resolve to x, while an explicit strong1
 // pullup dominates an explicit weak0 pulldown. Both execution tiers must
 // observe the same strength-resolved values.

@@ -5,7 +5,7 @@
 
 // CHECK-DAG: simulation.scope.decl [[A:[0-9]+]] parent 1 hierarchy "top.a"
 // CHECK-DAG: simulation.scope.decl [[B:[0-9]+]] parent 1 hierarchy "top.b"
-// Per IEEE 1800-2017 13.5, the outlined task copies its hidden output
+// Per IEEE 1800-2023 13.5, the outlined task copies its hidden output
 // temporary back through the caller-provided output reference. Its unused
 // copy-in value is not part of the lowered boundary. That reference is the
 // caller's own formal cell, which reaches the actual only on return.

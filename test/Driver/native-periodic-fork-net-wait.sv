@@ -5,7 +5,7 @@
 
 // The runtime owns the waits of the forked processes, so it also runs each
 // drive of the nets that they watch, at a checkpoint of the clock loop, and
-// wakes every waiter (IEEE 1800-2023 9.4.2, lrm-2023.txt:14750). Neither the
+// wakes every waiter (IEEE 1800-2023 9.4.2). Neither the
 // one-shot wait nor the wait that never ends takes the loop away or makes it
 // drain the calendar in every slot. The assertion watches the same net and
 // counts each of its rising edges, at 15, 35, 55 and 75. The Inactive cut at

@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2023 21.3.4.3 (lrm-2023.txt:44131-44146): read unpacked
+// IEEE 1800-2023 21.3.4.3: read unpacked
 // byte-array input left to right and retain NUL bytes as scan whitespace.
 // A fixed array packs its elements. The runtime reads a dynamic array or
 // queue directly as scan input.

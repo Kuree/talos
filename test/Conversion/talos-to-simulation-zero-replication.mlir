@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 11.4.12.1: a replication with a zero replication constant has
+// IEEE 1800-2023 11.4.12.1: a replication with a zero replication constant has
 // a size of zero and is ignored, and may appear only within a concatenation in
 // which another operand has a positive size.  The same clause requires the
 // replication's operand to be evaluated exactly once even then, so `{{0{f()}},

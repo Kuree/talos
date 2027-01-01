@@ -1,7 +1,7 @@
 // RUN: talos-opt %s --convert-talos-sim-processes-to-llvm-coroutines | FileCheck %s --check-prefix=NATIVE
 // RUN: talos-opt %s --encode-talos-sim-to-bytecode --test-talos-print-bytecode -o /dev/null 2>&1 | FileCheck %s --check-prefix=BYTECODE
 
-// IEEE 1800-2017 21.2.1.7 requires each unpacked array nested in a managed
+// IEEE 1800-2023 21.2.1.6 requires each unpacked array nested in a managed
 // container to retain its assignment-pattern shape. The container descriptor
 // records the two-element extent and four-byte stride explicitly.
 module attributes {

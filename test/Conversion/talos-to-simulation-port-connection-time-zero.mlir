@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 4.9.1: a continuous assignment process "is also evaluated at
+// IEEE 1800-2023 4.9.1: a continuous assignment process "is also evaluated at
 // time zero in order to propagate constant values. This includes implicit
 // continuous assignments inferred from port connections."
 //

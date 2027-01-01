@@ -8,7 +8,7 @@
 // runtime, and such a loop runs with a transferred owner. The watch on pin
 // transfers the body merged from the two clocked processes, so the loop must
 // not call the compiled body directly on an edge: each store then reaches its
-// callback (IEEE 1800-2023 38.36.1, lrm-2023.txt:74046). The callback clears
+// callback (IEEE 1800-2023 38.36.1). The callback clears
 // pin, which the next store must change again.
 
 // CHECK: pin=1 t=5

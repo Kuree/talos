@@ -28,7 +28,7 @@ module {
   }
 }
 
-// IEEE 1800-2017 15.5.4: the event inventory is one scheduler wait. The
+// IEEE 1800-2023 15.5.4: the event inventory is one scheduler wait. The
 // resumed result selects the action block, and omission of an else statement
 // makes only the failure edge record a run-time error.
 // CHECK: simulation.suspend.event_order %{{.*}}, %{{.*}} events 2 to

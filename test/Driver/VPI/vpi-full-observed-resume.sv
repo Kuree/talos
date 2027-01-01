@@ -8,9 +8,8 @@
 // The design of vpi-read-observed-resume.sv under --vpi=full, where its five
 // assertions still share one Observed process but its resume keeps the
 // checked reads. When rst turns z at 30, the plugin deposits 3c into the slice of
-// q (vpi_put_value with vpiNoDelay, IEEE 1800-2023 38.34,
-// lrm-2023.txt:73564): the current bus changes while the sampled one keeps
-// its Preponed value until the next edge (16.5.1, lrm-2023.txt:25485-25491),
+// q (vpi_put_value with vpiNoDelay, IEEE 1800-2023 38.34): the current bus changes while the sampled one keeps
+// its Preponed value until the next edge (16.5.1),
 // where z, w and s fail on it and x is disabled.
 // PLAN: talos observed kernel: __talos_observed_{{[0-9_]+}} members=5
 // CHECK: rst 5 0

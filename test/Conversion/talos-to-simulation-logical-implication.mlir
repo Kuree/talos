@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 11.4.7: `a -> b` is logically equivalent to `!a || b`, and
+// IEEE 1800-2023 11.4.7: `a -> b` is logically equivalent to `!a || b`, and
 // `a <-> b` to `(a -> b) && (b -> a)`.  Section 11.3.5 short-circuits `->`
 // like `||`, so a left operand that is logically false skips the right one,
 // while 11.4.7 evaluates each operand of `<->` exactly once.

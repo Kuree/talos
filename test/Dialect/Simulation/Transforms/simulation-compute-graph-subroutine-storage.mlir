@@ -2,7 +2,7 @@
 // RUN:   --pass-pipeline='builtin.module(simulation.design(talos-sim-build-compute-graph))' \
 // RUN:   | FileCheck %s
 
-// IEEE 1800-2017 6.5 restricts the drivers of a variable, not the storage a
+// IEEE 1800-2023 6.5 restricts the drivers of a variable, not the storage a
 // called subroutine owns. Two continuous assignments may call the same static
 // function, so writes to that function's own storage are not competing
 // drivers.

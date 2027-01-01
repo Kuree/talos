@@ -1,7 +1,7 @@
 // RUN: talos -O1 %s -o %t
 // RUN: %t +OUT=%t.data | FileCheck %s --match-full-lines
 
-// IEEE 1800-2023 21.3.4.3 (lrm-2023.txt:44292-44296, 44315-44318).
+// IEEE 1800-2023 21.3.4.3.
 // Exhausting the input before the first conversion yields EOF. A matching
 // failure or exhaustion after a successful suppressed conversion yields 0.
 // CHECK: empty=-1 whitespace=-1 raw=-1 mismatch=0 suppressed=0 data=77

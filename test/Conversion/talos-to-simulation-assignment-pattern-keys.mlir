@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 10.9.1 and 10.9.2: a member or index key claims its own
+// IEEE 1800-2023 10.9.1 and 10.9.2: a member or index key claims its own
 // element and `default:` covers the rest. An index key is written in the
 // array's declared range, so `[3:0]` puts index 2 at element ordinal 1.
 // Constant-expression keys remain structural constants when --two-state

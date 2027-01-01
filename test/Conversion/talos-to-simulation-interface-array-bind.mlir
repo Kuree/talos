@@ -2,7 +2,7 @@
 // RUN: not talos-opt %s '--test-talos-edit-attributes=replace-from="!talos.ranged_unpacked_array<1 : 0 x !talos.virtual_interface<@s2.$root::@s5.top::@s6.descending::@s7, \"\">>" replace-to="!talos.ranged_unpacked_array<2 : 0 x !talos.virtual_interface<@s2.$root::@s5.top::@s6.descending::@s7, \"\">>"' '--lower-talos-to-sim=opt-level=0' 2>&1 | FileCheck %s --check-prefix=SHAPE
 // RUN: not talos-opt %s '--test-talos-edit-attributes=replace-from="!talos.ranged_unpacked_array<1 : 0 x !talos.virtual_interface<@s2.$root::@s5.top::@s6.descending::@s7, \"\">>" replace-to="!talos.ranged_unpacked_array<1 : 0 x i32>"' '--lower-talos-to-sim=opt-level=0' 2>&1 | FileCheck %s --check-prefix=ELEMENT
 
-// IEEE 1800-2017 25.9 permits a real interface instance to initialize a
+// IEEE 1800-2023 25.9 permits a real interface instance to initialize a
 // compatible virtual-interface variable. 7.6 applies that conversion by
 // position to fixed unpacked arrays. Bind the exact elaborated scope selected
 // by each declared source index; array declaration order is not necessarily

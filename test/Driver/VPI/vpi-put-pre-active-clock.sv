@@ -6,10 +6,10 @@
 
 // A cocotb-style clock (Inputs/vpi-put-pre-active-clock.c): a cbAfterDelay
 // callback toggles vclk every 5 ns with a zero-delay vpiInertialDelay put
-// (IEEE 1800-2023 38.34, lrm-2023.txt:73558-73559). The callback runs in
-// Pre-Active (Table 4-1, lrm-2023.txt:4026; 4.4.3.2, lrm-2023.txt:3624), and
+// (IEEE 1800-2023 38.34). The callback runs in
+// Pre-Active (Table 4-1; 4.4.3.2), and
 // the put lands at the slot's Pre-NBA point, "before the events in the NBA
-// region are evaluated" (4.4.3.3, lrm-2023.txt:3629). The same callback first
+// region are evaluated" (4.4.3.3). The same callback first
 // writes pulse at once (vpiNoDelay), so on each rising edge of vclk the NBA
 // update of r is pending when the put lands: always_ff @(posedge vclk)
 // samples the old r, and so does the task the waiter calls on the edge. s

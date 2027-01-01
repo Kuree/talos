@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 7.10 makes `$` the current last queue index. A mutating
+// IEEE 1800-2023 7.10 makes `$` the current last queue index. A mutating
 // method on an element selected by `$-1` must resolve that bound before it
 // captures the selected dynamic-array lvalue.
 // CHECK-LABEL: simulation.func private @unit_0

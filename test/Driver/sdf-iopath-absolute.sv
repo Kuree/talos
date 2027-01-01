@@ -22,7 +22,7 @@ module sdf_iopath_absolute;
 
   initial begin
     // The explicit module argument makes an empty SDF INSTANCE name refer to
-    // dut, as specified by IEEE 1800-2017 32.9.
+    // dut, as specified by IEEE 1800-2023 32.9.
     $sdf_annotate("Inputs/sdf-iopath-absolute.sdf", dut);
     source = 0;
     #4;

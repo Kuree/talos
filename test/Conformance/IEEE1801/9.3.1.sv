@@ -3,10 +3,10 @@
 // SINCE: 0.3.0
 // Pins: choosing a CORRUPT state can corrupt the domain while its primary
 // power and ground stay FULL_ON. supply_off independently corrupts the domain.
-// IEEE 1801-2018 9.3.1 (upf.txt:14226-14230,14250-14268) applies explicit
-// supply-state terms. ON and RET are disjoint as required by upf.txt:2731-2736.
-// Section 9.3.1 (upf.txt:14247-14248) describes supply_off preserving
-// voltage. Section 11.2.3.3.5 (upf.txt:21060-21061) sets it to zero.
+// IEEE 1801-2018 9.3.1 applies explicit
+// supply-state terms. ON and RET are disjoint as required by 4.7.3.
+// Section 9.3.1 describes supply_off preserving
+// voltage. Section 11.2.3.3.5 sets it to zero.
 // Talos follows the function-specific definition.
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --upf %S/Inputs/9.3.1/design.upf -O3 --execution-tier=%tier %s -o %t.exe
 // RUN: %t.exe

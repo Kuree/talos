@@ -4,16 +4,15 @@
 // RUN: FileCheck %s < %t.out
 // RUN: FileCheck %s --check-prefix=DIAG < %t.diag
 
-// IEEE 1800-2023 38.32 (lrm-2023.txt:73304): vpi_put_delays gives notif0 n,
-// which has no delay specification (zero delays, 28.16, lrm-2023.txt:56479),
+// IEEE 1800-2023 38.32: vpi_put_delays gives notif0 n,
+// which has no delay specification (zero delays, 28.16),
 // rise 2, fall 3 and turn-off 4, and later only rise 5 and fall 6, which
 // make its turn-off delay 5, the lesser (28.16). Each output transition takes
-// the delay Table 28-9 (lrm-2023.txt:56495) selects. A pullup (28.10,
-// lrm-2023.txt:55534) also drives w, so a turned-off n leaves w at 1. With an
-// unknown enable n drives H or L (Table 28-5, lrm-2023.txt:55294), a
+// the delay Table 28-9 selects. A pullup (28.10) also drives w, so a turned-off n leaves w at 1. With an
+// unknown enable n drives H or L (Table 28-5), a
 // transition to x that takes the least delay: H, strong 1 or high impedance,
 // resolves with the pull 1 to 1, and L, strong 0 or high impedance, to x
-// (28.12.2, lrm-2023.txt:55723). The bytecode twin
+// (28.12.2). The bytecode twin
 // (vpi-gate-delays-notif-bytecode.test) expects the same transitions.
 // CHECK: 0 1
 // The fall at 10 after 3, the turn-off at 20 after 4, the fall at 30 after 3.

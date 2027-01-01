@@ -1,7 +1,7 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | \
 // RUN:   FileCheck %s
 
-// IEEE 1800-2017 23.2.2.1 permits an empty non-ANSI port expression. Slang
+// IEEE 1800-2023 23.2.2.1 permits an empty non-ANSI port expression. Slang
 // represents it as a void formal with no internal path or actual expression;
 // it contributes no topology and must not require a flattened descriptor.
 // Clause 23.3.3.1 also permits a net port used in both directions to be

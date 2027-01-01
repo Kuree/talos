@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 11.4.14 makes a fixed unpacked array of bit-stream types a
+// IEEE 1800-2023 11.4.14 makes a fixed unpacked array of bit-stream types a
 // bit-stream type, so `{<<{dst}}` is a legal assignment target: the stream is
 // laid into the array's elements in the left-to-right order the pack direction
 // flattens them.

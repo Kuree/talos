@@ -2,8 +2,7 @@
 // RUN: %t +OUT=%t | FileCheck %s --implicit-check-not=WARNING
 // RUN: not --status=19 %t +OUT=%t +BAD 2>&1 | FileCheck %s --check-prefix=BAD
 
-// IEEE 1800-2023 21.4–21.5 (LRM 44535–44545, 44590–44599, 44664–44671,
-// 44755–44763, 44791–44794). Address arguments name indices within the
+// IEEE 1800-2023 21.4–21.5. Address arguments name indices within the
 // selected range. Without arguments the file follows numeric address order.
 module top;
   logic [7:0] ascending [2:6];

@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 21.2.1.2 permits integer format specifiers on enumerated
+// IEEE 1800-2023 21.2.1.1 permits integer format specifiers on enumerated
 // values. Numeric formatting needs only the enum's packed value, so an enum
 // declaration inventory is unnecessary here.
 module {

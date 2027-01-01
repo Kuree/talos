@@ -3,7 +3,7 @@
 # RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/isolation
 # RUN: %t/isolation | FileCheck %s --match-full-lines
 
-# IEEE 1801-2018 6.45 and 9.8 (upf.txt:10025-10029,14929-14951):
+# IEEE 1801-2018 6.45 and 9.8:
 # the source's selected wire publication drives both independently powered
 # receivers. The receiver with its own active-low clamp holds 1 on power
 # loss, while the unisolated receiver exposes corruption.

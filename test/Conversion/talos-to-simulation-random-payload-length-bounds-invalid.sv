@@ -7,7 +7,7 @@
 // RUN: %talos --std=1800-2023 -emit-talos %t/nonpacked.sv | not talos-opt --talos-sim-prepare 2>&1 | FileCheck %s --check-prefix=NONPACKED
 // REQUIRES: compiled-sampler
 
-// IEEE 1800-2023 18.4, 18.5.8 (lrm-2023.txt:34403–34405,35141–35157).
+// IEEE 1800-2023 18.4, 18.5.8.
 // Resizing constrained elements and constraints that couple existing entries
 // require a bounded shadow in this executable planner. Independent reads of
 // the existing entries are covered by random-retained-dynamic-size.sv.

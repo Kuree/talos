@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 14.11: "If a clocking event has not yet occurred in the
+// IEEE 1800-2023 14.11: "If a clocking event has not yet occurred in the
 // current time step, a ##0 cycle delay shall suspend the calling process until
 // the clocking event occurs. When a process executes a ##0 cycle delay and the
 // associated clocking event has already occurred in the current time step, the

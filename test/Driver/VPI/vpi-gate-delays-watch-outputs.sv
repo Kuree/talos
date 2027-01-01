@@ -5,10 +5,9 @@
 // RUN: FileCheck %s < %t.out
 // RUN: FileCheck %s --check-prefix=DIAG < %t.diag
 
-// IEEE 1800-2023 38.36.1 (lrm-2023.txt:74040): a value change callback on
+// IEEE 1800-2023 38.36.1: a value change callback on
 // mid, the first output of second, runs when second's drive changes it, and
-// gives second, a gate without a delay specification (zero delays, 28.16,
-// lrm-2023.txt:56479), rise and fall delays 5 (38.32, lrm-2023.txt:73304).
+// gives second, a gate without a delay specification (zero delays, 28.16), rise and fall delays 5 (38.32).
 // second's drive of its other output y follows in the same activation and
 // schedules with them: y rises at 15, not 10. The bytecode twin
 // (vpi-gate-delays-watch-outputs-bytecode.test) expects the same.

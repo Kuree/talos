@@ -23,7 +23,7 @@ module attributes {
   }
 }
 
-// IEEE 1800-2017 28.16.2: omitted charge decay becomes the runtime's
+// IEEE 1800-2023 28.16.2: omitted charge decay becomes the runtime's
 // infinite-decay sentinel while rise and fall remain ordinary finite delays.
 // CHECK: net 0 {{.*}} delays=7,11,18446744073709551615
 // CHECK: net 1 {{.*}} delays=7,11,18446744073709551615

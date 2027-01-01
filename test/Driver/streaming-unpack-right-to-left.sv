@@ -1,8 +1,7 @@
 // RUN: talos --std=1800-2023 -O1 %s -o %t
 // RUN: %t | FileCheck %s
 
-// IEEE 1800-2023 11.4.14.2–11.4.14.3 (LRM lines 18807–18810,
-// 18823–18829) reverses blocks and preserves their internal bit order. Unpack
+// IEEE 1800-2023 11.4.14.2–11.4.14.3 reverses blocks and preserves their internal bit order. Unpack
 // restores the leading partial block and preserves both unknown states.
 module top;
   logic [9:0] partial, partial_packed, partial_result;

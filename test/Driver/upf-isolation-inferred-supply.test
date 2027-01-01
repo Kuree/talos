@@ -3,7 +3,7 @@
 # RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/isolation
 # RUN: %t/isolation | FileCheck %s --match-full-lines
 
-# IEEE 1801-2018 6.45 and 9.8 (upf.txt:10236-10240,14972-14974):
+# IEEE 1801-2018 6.45 and 9.8:
 # An empty list selects the ground rail for clamp 0 and the power rail
 # for clamp 1 in the location domain.
 # CHECK: normal=10

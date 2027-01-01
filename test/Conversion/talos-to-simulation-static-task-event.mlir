@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 6.21: a variable declared inside a static task defaults to a
+// IEEE 1800-2023 6.21: a variable declared inside a static task defaults to a
 // static lifetime, so the named event of 15.5 is created once with the design.
 // Its declaration statement therefore only brings the name into scope and has
 // nothing to allocate or initialize.

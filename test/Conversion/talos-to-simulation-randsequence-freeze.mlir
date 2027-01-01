@@ -1,6 +1,6 @@
 // RUN: talos-opt %s --talos-sim-prepare | FileCheck %s
 
-// IEEE 1800-2017 18.17 gives a randsequence an automatic grammar scope.
+// IEEE 1800-2023 18.17 gives a randsequence an automatic grammar scope.
 // Production declarations remain symbols in that scope, while preparation
 // freezes a non-symbol production graph into the isolated executable unit.
 

@@ -2,7 +2,7 @@
 
 // The runtime compares the bits that its live subscriptions watch with the
 // bits that compiled code writes, because an event control is sensitive only
-// to the bits of its expression (IEEE 1800-2023 9.4.2, lrm-2023.txt:14750). A
+// to the bits of its expression (IEEE 1800-2023 9.4.2). A
 // write row of the actor-root table therefore carries a range: [actor, state,
 // flags (1 = read, 2 = write), 0, low bit, width]. Separate ranges of one
 // state have a row each. A selection at run time covers the whole state.

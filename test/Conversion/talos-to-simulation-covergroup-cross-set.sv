@@ -23,7 +23,7 @@
 
 // A set selector owns one constructor-phase BinSet expression with the
 // TupleQueue result kind. Omitted matches is Count 1, ordinary large counts
-// are preserved, `$` is All in 1800-2017, dynamic counts remain typed
+// are preserved, `$` is All in 1800-2023, dynamic counts remain typed
 // constructor expressions, and wider-than-u64 positives retain their typed
 // constructor values.
 // SCHEMA-DAG: cross_selector id=[[OMITTED:[1-9][0-9]*]] cross=[[CROSS]] {{.*}} kind=5 {{.*}} construction_expression=[[OMITTED_SET:[1-9][0-9]*]] {{.*}} matches_expression=0 matches_policy=2 matches_count=1

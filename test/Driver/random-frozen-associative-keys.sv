@@ -2,8 +2,7 @@
 // RUN: %t | FileCheck %s
 
 // Omitted randomize() arguments are state. Empty string keys are valid and
-// missing keys read the nonexistent-entry value (lrm-2023.txt:10189–10195,
-// 10257–10262,36492–36497).
+// missing keys read the nonexistent-entry value (IEEE 1800-2023 7.8.2, 7.8.6, 18.11).
 module top;
   class C;
     rand bit [7:0] x;

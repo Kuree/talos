@@ -227,7 +227,7 @@ module {
   }
 }
 
-// IEEE 1800-2017 11.5.1: an indexed part-select names one end of its window and
+// IEEE 1800-2023 11.5.1: an indexed part-select names one end of its window and
 // grows up (`+:`) or down (`-:`) from there, while "the msb/lsb ordering of the
 // part-select is the same as the ordering of the vector being indexed" -- the
 // rule 7.4.6 carries over to slicing an unpacked array. So the leftmost result

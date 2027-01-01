@@ -1,7 +1,7 @@
 // RUN: talos --std=1800-2023 -O1 %s -o %t
 // RUN: not --status=19 %t 2>&1 | FileCheck %s
 
-// IEEE 1800-2023 11.4.14.4 (LRM lines 18892–18896) unpacks the part
+// IEEE 1800-2023 11.4.14.4 unpacks the part
 // within the fixed array's bounds and requires an error for the range.
 module top;
   logic [7:0] data[0:3];

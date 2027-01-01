@@ -3,7 +3,7 @@
 # RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/latch
 # RUN: %t/latch | FileCheck %s --match-full-lines
 
-# IEEE 1801-2018 6.45 and 9.8 (upf.txt:10199,10229-10235,14954-14970):
+# IEEE 1801-2018 6.45 and 9.8:
 # Each path holds its own last transparent value. Unknown control clears the
 # saved state. The enable changes in Active while data changes in NBA.
 # Omitted isolation supply allows the active latch to hold across source

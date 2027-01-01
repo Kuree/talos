@@ -9,7 +9,7 @@
 // The client drives the clock and the data in one callback and watches both,
 // and with +remove it removes the watch of top.in between two writes of it.
 // Each change reaches the callbacks that watch it (IEEE 1800-2023 38.34,
-// 38.36.1, lrm-2023.txt:73563-73565,74042-74048), and no write separates the
+// 38.36.1), and no write separates the
 // state image of the runtime from the one generated code uses. The checking
 // mode compares that image with the published values. The bytecode twin checks
 // the same sequence.

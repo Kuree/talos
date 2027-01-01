@@ -1,8 +1,7 @@
 // RUN: talos --std=1800-2023 -O1 %s -o %t
 // RUN: %t | FileCheck %s
 
-// IEEE 1800-2023 11.4.14.3–11.4.14.4 (LRM lines 18823–18829 and
-// 18885–18894) consumes the prefix requested by the targets. The queue
+// IEEE 1800-2023 11.4.14.3–11.4.14.4 consumes the prefix requested by the targets. The queue
 // has a dynamic size, and the with range specifies exactly two elements.
 module top;
   logic [4:0] items[$] = '{5'b00000};

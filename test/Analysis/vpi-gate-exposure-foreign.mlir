@@ -2,10 +2,10 @@
 
 // A gate whose evaluation can run foreign code keeps delay cells (Prepare),
 // so no foreign code runs before a VPI delay site drive in one activation: a
-// context import may call VPI (IEEE 1800-2023 35.5.3, lrm-2023.txt:64300), as
-// may a user-defined system task's calltf (36.8.3, lrm-2023.txt:65055).
+// context import may call VPI (IEEE 1800-2023 35.5.3), as
+// may a user-defined system task's calltf (36.8.3).
 // Breaking that invariant is an internal error. A noncontext import touches
-// only its actual arguments (lrm-2023.txt:64297), so it may precede one.
+// only its actual arguments (IEEE 1800-2023 35.5.3), so it may precede one.
 // CHECK: @noncontext: none
 // Foreign code after the last site drive of an activation is not such code:
 // a put it makes moves the body to bytecode before its next activation.

@@ -3,7 +3,7 @@
 # RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/control
 # RUN: not %t/control 2>&1 | FileCheck %s
 
-# IEEE 1801-2018 9.3.1 (upf.txt:14269-14294) refuses conflicting writes,
+# IEEE 1801-2018 9.3.1 refuses conflicting writes,
 # indefinite states and unrelated requests for one object. No failed
 # recursive request can change the other supply or overwrite its voltage.
 # CHECK: UPF set_power_state failed for /top/PAIR.INDEFINITE: cannot activate an indefinite power state

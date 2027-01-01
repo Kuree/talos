@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 5.9: a string literal can be assigned to an unpacked array of
+// IEEE 1800-2023 5.9: a string literal can be assigned to an unpacked array of
 // bytes, and if the size differs it is left justified.  "five" therefore fills
 // `byte unpack1[0:4]` from its first element on, leaving the one element the
 // literal does not reach at zero -- a layout the literal's packed

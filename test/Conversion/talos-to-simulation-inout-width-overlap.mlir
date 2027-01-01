@@ -47,6 +47,6 @@ module {
 // CHECK-NOT: port_output
 // CHECK-NOT: talos.sv.
 
-// IEEE 1800-2017 23.3.3.6: only the overlapping bit is collapsed, so the
+// IEEE 1800-2023 23.3.3.6: only the overlapping bit is collapsed, so the
 // uwire port connection is not fully merged and requires a warning.
 // WARN: warning: uwire port connection was not fully merged into a single simulated net

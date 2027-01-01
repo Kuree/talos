@@ -1,8 +1,7 @@
 // RUN: talos --std=1800-2023 -emit-talos %s -o %t
 // RUN: not talos-opt %t '--lower-talos-to-sim=opt-level=0' -o /dev/null 2>&1 | FileCheck %s
 
-// Every possible override must be side-effect-free (18.5.11,
-// lrm-2023.txt:35533–35537).
+// Every possible override must be side-effect-free (18.5.11).
 class Helper;
   virtual function int limit();
     return 3;

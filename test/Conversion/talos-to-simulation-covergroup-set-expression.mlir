@@ -6,7 +6,7 @@
 // RUN: talos-opt %t/lowered.mlir --test-talos-print-coverage-schema -o /dev/null 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=SCHEMA
 
-// IEEE 1800-2017 19.5.1.2 permits any array except an associative array as a
+// IEEE 1800-2023 19.5.1.2 permits any array except an associative array as a
 // state-bin set expression when its element type is assignment compatible.
 // The expression is evaluated during covergroup construction. Fixed arrays
 // are imported into the same managed representation used by dynamic arrays

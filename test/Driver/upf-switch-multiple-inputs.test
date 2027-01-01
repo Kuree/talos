@@ -3,7 +3,7 @@
 # RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/switch
 # RUN: %t/switch | FileCheck %s --match-full-lines
 
-# IEEE 1801-2018 6.22 (upf.txt:7471-7477,7491-7512).
+# IEEE 1801-2018 6.22.
 # Each state's input contributes its own state and voltage. Unknown control
 # on an OFF input contributes no uncertainty.
 # CHECK: first=1 FULL_ON 900000

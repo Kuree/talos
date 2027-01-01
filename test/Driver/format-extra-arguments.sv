@@ -1,6 +1,6 @@
 // RUN: talos -emit-slang %s -o /dev/null 2>&1 | FileCheck %s
 
-// IEEE 1800-2017 21.2.1: arguments remaining after the conversions in a
+// IEEE 1800-2023 21.2.1: arguments remaining after the conversions in a
 // format string are formatted as ordinary output-list items.  Slang usefully
 // diagnoses the count mismatch, but it is not a reason to reject the design.
 // The executable behavior is tested from hand-authored Simulation MLIR in

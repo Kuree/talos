@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' -verify-diagnostics
 
-// Static class methods have no this handle (lrm-2023.txt:11661–11681).
+// Static class methods have no this handle (IEEE 1800-2023 8.10).
 !object = !talos.class_handle<@root::@unit::@C>
 !bit = !talos.integral<1, false, false, 0 : 0, bit>
 

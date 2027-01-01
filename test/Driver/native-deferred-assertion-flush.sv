@@ -18,7 +18,7 @@ module native_deferred_assertion_flush;
     comb_value <= 1;
   end
 
-  // IEEE 1800-2023 16.4.2 (LRM 25139–25145). Resuming after a delay
+  // IEEE 1800-2023 16.4.2. Resuming after a delay
   // leaves the first report pending. Resuming at @wake below flushes it.
   initial begin : delay_resume
     assert #0 (1'b0) $display("BAD-delay-pass"); else

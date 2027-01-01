@@ -5,7 +5,7 @@
 // REQUIRES: compiled-sampler
 
 // Live entry plans solve independent packed values at retained keys (18.4
-// and 18.5.8, lrm-2023.txt:34423–34426,35141–35157).
+// and 18.5.8).
 // COUPLED: error: constraints over a random associative array are not executable yet outside independent foreach bodies
 // COUNT: error: constraints over a random associative array are not executable yet outside independent foreach bodies
 // OBJECTS: error: random dynamic container elements must be packed integral values

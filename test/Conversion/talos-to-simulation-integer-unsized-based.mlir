@@ -1,6 +1,6 @@
 // RUN: talos-opt %s --pass-pipeline='builtin.module(talos-sim-prepare-unit-lowering,simulation.design(simulation.func(talos-sim-lower-unit)))' | FileCheck %s
 
-// IEEE 1800-2017 5.7.1: a based literal without an explicit size is at
+// IEEE 1800-2023 5.7.1: a based literal without an explicit size is at
 // least 32 bits, but grows to retain the significant written digits. Leading
 // known zeroes do not increase that self-determined width; a leading X/Z
 // contributes no significant bits but retains all following digit groups.

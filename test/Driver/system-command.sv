@@ -7,7 +7,7 @@
 // RUN: talos -O3 --vpi=off --execution-tier=bytecode %s -o %t.o3.bytecode
 // RUN: %t.o3.bytecode | FileCheck %s
 
-// IEEE 1800-2017 20.18 permits both task and function use, an omitted command,
+// IEEE 1800-2023 20.17 permits both task and function use, an omitted command,
 // and a runtime string expression. Host wait statuses are returned as shell
 // exit codes rather than their encoded POSIX representation.
 module system_command;

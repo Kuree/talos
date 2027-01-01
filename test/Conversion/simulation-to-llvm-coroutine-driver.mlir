@@ -270,7 +270,7 @@ module attributes {
       simulation.return
     }
 
-    // IEEE 1800-2017 6.6.7 and 10.3.3: one delay applies to the atomic real
+    // IEEE 1800-2023 6.6.7 and 10.3.3: one delay applies to the atomic real
     // UDNT contribution, whose publication wakes the generated resolver.
     simulation.func @drive_inertial_real(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
@@ -372,7 +372,7 @@ module attributes {
 // CHECK: llvm.call @talos_rt_v1_scheduler_static_transition
 // CHECK-NOT: simulation.driver.drive
 
-// IEEE 1800-2017 6.6.5 gives tri0 an implicit pull0 contribution: a strong
+// IEEE 1800-2023 6.6.5 gives tri0 an implicit pull0 contribution: a strong
 // 0 or 1 overrides it, z leaves 0 and x stays x. The value plane is v & ~u
 // and the unknown plane u & ~v.
 // CHECK-LABEL: llvm.func @drive_tri0
@@ -388,7 +388,7 @@ module attributes {
 // CHECK-NOT: llvm.call @talos_rt_v1_strength_resolve_kind
 // CHECK-NOT: simulation.driver.drive
 
-// IEEE 1800-2017 6.6.4: native trireg resolution uses ordinary wire
+// IEEE 1800-2023 6.6.4: native trireg resolution uses ordinary wire
 // strengths while driven and selects the old resolved planes when all
 // drivers are z.
 // CHECK-LABEL: llvm.func @drive_trireg
@@ -398,7 +398,7 @@ module attributes {
 // CHECK: llvm.select
 // CHECK-NOT: simulation.driver.drive
 
-// IEEE 1800-2017 28.16.2 delayed trireg publication uses the same runtime
+// IEEE 1800-2023 28.16.2 delayed trireg publication uses the same runtime
 // scheduler in native execution as in bytecode execution.
 // CHECK-LABEL: llvm.func @drive_delayed_trireg
 // CHECK-COUNT-2: llvm.call @talos_rt_v1_native_state_store_plane

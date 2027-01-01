@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 21.4 requires a word-count warning when a file without
+// IEEE 1800-2023 21.4 requires a word-count warning when a file without
 // address records does not fill the range implied by omitted bounds.
 
 module {

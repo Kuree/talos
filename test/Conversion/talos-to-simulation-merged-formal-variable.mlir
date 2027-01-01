@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 13.3: a non-ANSI subroutine port and the data declaration
+// IEEE 1800-2023 13.3: a non-ANSI subroutine port and the data declaration
 // that gives it a type declare one object. The declaration keeps its own
 // symbol linked to the port through `merged_variable_symbol`, so a reference
 // through it is a reference to the formal and must not also capture the

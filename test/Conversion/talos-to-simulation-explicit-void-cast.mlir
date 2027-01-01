@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 13.4.1 permits an explicit cast to void to discard a
+// IEEE 1800-2023 13.4.1 permits an explicit cast to void to discard a
 // function result. The child still has to be evaluated; declaration inventory
 // must not mistake the void target for a class bit-stream conversion.
 

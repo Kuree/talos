@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 6.17: an event variable declared without an initial value is
+// IEEE 1800-2023 6.17: an event variable declared without an initial value is
 // initialized to a new synchronization object. A scalar event owns an event
 // descriptor, but the elements of an event array live in ordinary storage,
 // whose slots would otherwise all start as the same null handle. The root

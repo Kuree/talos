@@ -5,14 +5,11 @@
 // RUN: %t/sim | FileCheck %s
 //
 // A zero-delay clock put from cbReadWriteSynch (Post-NBA, IEEE 1800-2023
-// 4.4.3.4, lrm-2023.txt:3632-3635) lands in the same slot (38.34,
-// lrm-2023.txt:73558). Its update schedules every process sensitive to the
-// clock (4.5, lrm-2023.txt:3797-3799; 9.4.2, lrm-2023.txt:14752-14753),
+// 4.4.3.4) lands in the same slot (38.34). Its update schedules every process sensitive to the
+// clock (4.5; 9.4.2),
 // including the runtime-owned consumer, which calls a task and so stays off
 // the generated eval coordinator. The consumer runs in Active before the NBA
-// update of valid (4.4.2.4, lrm-2023.txt:3532-3536; 4.9.4,
-// lrm-2023.txt:3926-3929).
-//
+// update of valid (4.4.2.4; 4.9.4).
 // CHECK: consumer valid=1
 // CHECK-NEXT: final valid=0 accepted=accepted
 // CHECK-NOT: {{.}}

@@ -5,7 +5,7 @@
 // RUN: diff -u %t.bytecode.out %t.native.out
 // RUN: FileCheck %s < %t.native.out
 
-// IEEE 1800-2017 12.6: pattern variables are local to their matching item.
+// IEEE 1800-2023 12.6: pattern variables are local to their matching item.
 // Separate items may reuse a name even when their captured types differ.
 module tagged_pattern_binding_identity;
   typedef union tagged {

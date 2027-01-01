@@ -1,7 +1,7 @@
 // RUN: talos -O1 %s -o %t
 // RUN: %t | FileCheck %s --match-full-lines
 
-// IEEE 1800-2023 21.3.4.3 (lrm-2023.txt:44131-44146, 44169-44172).
+// IEEE 1800-2023 21.3.4.3.
 // NUL separates input fields, except that %c reads it as a character.
 // CHECK: packed=2:12:3
 // CHECK-NEXT: fixed=2:12:3
@@ -51,15 +51,14 @@ module top;
     b = 0;
     n = $sscanf("12\0003", "%d%d", a, b);
     $display("nul-literal=%0d:%0d:%0d", n, a, b);
-    // Integral assignment left-pads with zeros (11.10.2,
-    // lrm-2023.txt:19698-19703). %c reads that pad and %s skips it.
+    // Integral assignment left-pads with zeros (11.10.2). %c reads that pad and %s skips it.
     n = $sscanf(padded, "%c", character);
     $write("padded-character=%0d:%0d ", n, character);
     n = $sscanf(padded, "%s", word);
     $display("padded-word=%0d:%s", n, word);
     a = 77;
     n = $sscanf(zeros, "%d", a);
-    // X/Z in scan input return EOF (21.3.4.3, lrm-2023.txt:44289-44290).
+    // X/Z in scan input return EOF (21.3.4.3).
     x_status = $sscanf(with_x, "%d", a);
     z_status = $sscanf(with_z, "%d", a);
     $display("all-nul=%0d:%0d unknown=%0d:%0d:%0d", n, a, x_status,

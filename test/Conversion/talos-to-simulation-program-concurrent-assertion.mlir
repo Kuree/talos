@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 24.3.1 gives a concurrent assertion the same scheduling in
+// IEEE 1800-2023 24.3.1 gives a concurrent assertion the same scheduling in
 // program and design code. Its synthetic monitor evaluates in Observed and is
 // not a program process; the assertion action is separately run in Reactive.
 

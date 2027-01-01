@@ -17,7 +17,7 @@ module sdf_rounded_negative_overflow;
   wire destination;
   sdf_rounded_negative_overflow_cell dut(source, destination);
   initial begin
-    // IEEE 1800-2017 32.4/.5 and 3.14.1: rounding the half-quantum
+    // IEEE 1800-2023 32.4/.5 and 3.14.1: rounding the half-quantum
     // magnitude away from zero must be diagnosed before signed conversion.
     $sdf_annotate("Inputs/sdf-rounded-negative-overflow.sdf");
   end

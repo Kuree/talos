@@ -4,7 +4,7 @@ module invalid_parallel_polarity(
     input wire lhs, input wire rhs, output wire destination);
   or (destination, lhs, rhs);
   specify
-    // IEEE 1800-2017 30.4.1 permits exactly one input and one output terminal
+    // IEEE 1800-2023 30.4.1 permits exactly one input and one output terminal
     // for a parallel connection. Polarity does not turn this nonstandard
     // multi-input `=>` spelling into a full connection.
     (lhs, rhs +=> destination) = 1;

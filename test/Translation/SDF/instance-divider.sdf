@@ -9,7 +9,7 @@
     (INSTANCE top.middle.leaf)))
 
 // Preserve the SDF default dotted hierarchy text in transient IR. Per IEEE
-// 1800-2017 32.4, matching remains an annotator/frontend concern and adds no
+// 1800-2023 32.4, matching remains an annotator/frontend concern and adds no
 // runtime hierarchy lookup.
 // CHECK: sdf.delay_file
 // CHECK-NOT: divider =

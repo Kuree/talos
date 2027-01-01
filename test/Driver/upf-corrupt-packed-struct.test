@@ -3,9 +3,8 @@
 # RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/packed
 # RUN: %t/packed | FileCheck %s --match-full-lines
 
-# IEEE 1801-2018 9.5 (upf.txt:14462-14468) uses the HDL type's
-# default initial value. IEEE 1800-2023 6.8 and 7.2.1
-# (lrm-2023.txt:6347-6355,9060-9067) make the whole mixed packed structure
+# IEEE 1801-2018 9.5 uses the HDL type's
+# default initial value. IEEE 1800-2023 6.8 and 7.2.1 make the whole mixed packed structure
 # four-state and convert the bit member to two-state when it is read.
 # CHECK: default=xx bit=0
 # CHECK-NEXT: on=11 bit=1

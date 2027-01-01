@@ -1,9 +1,9 @@
 // CLAUSE: Power state transitions
 // REQUIRES: upf
 // SINCE: 0.3.0
-// IEEE 1801-2018 4.7.10 and 6.7 (upf.txt:3044-3062,5552-5558): the
+// IEEE 1801-2018 4.7.10 and 6.7: the
 // complete catalog accepts startup and UP and reports the unlisted down edge.
-// The ON predicate uses a separate voltage to satisfy upf.txt:2731-2736.
+// The ON predicate uses a separate voltage to satisfy IEEE 1801-2018 4.7.3.
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --upf %S/Inputs/4.7.10/design.upf -O3 --execution-tier=%tier %s -o %t.exe
 // RUN: %not %t.exe
 // CHECK-NOT: illegal power state transition

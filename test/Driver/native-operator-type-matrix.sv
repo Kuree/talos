@@ -26,13 +26,13 @@ module operator_type_matrix(matrix_if intf);
   bit [65535:0] w0, w1, wr;
 
   initial begin
-    // IEEE 1800-2017 6.16.1 and 11.4.5: string ordering and equality.
+    // IEEE 1800-2023 6.16 and 11.4.5: string ordering and equality.
     s0 = "alpha";
     s1 = "beta";
     assert (s0 < s1);
     assert (s0 !== s1);
 
-    // IEEE 1800-2017 7.2.1, 7.4.2, 7.5, 7.9, 7.10, and 11.4.5:
+    // IEEE 1800-2023 7.2.1, 7.4.2, 7.5, 7.9, 7.10, and 11.4.5:
     // sequential containers, associative arrays, and unpacked aggregates use
     // elementwise logical/case equality.
     da0 = '{1, 2, 3};
@@ -50,7 +50,7 @@ module operator_type_matrix(matrix_if intf);
     assert (aa0 == aa1 && aa0 === aa1);
     assert (r0 == r1 && r0 === r1);
 
-    // IEEE 1800-2017 6.13, 8.2, 9.7, 15.5, 25.9, and 11.4.6: wildcard
+    // IEEE 1800-2023 6.14, 8.2, 9.7, 15.5, 25.9, and 11.4.6: wildcard
     // equality is legal for handle values and has ordinary identity semantics
     // because handles have no x/z representation.
     o0 = new;
@@ -73,7 +73,7 @@ module operator_type_matrix(matrix_if intf);
     assert (e0 ==? e1);
     assert (e0 !=? null && null !=? e0);
 
-    // IEEE 1800-2017 11.4.8: two-state XNOR is defined at every packed
+    // IEEE 1800-2023 11.4.8: two-state XNOR is defined at every packed
     // width. This width also guards bounded compiler behavior.
     w0 = '0;
     w1 = '1;

@@ -1,7 +1,7 @@
 // CLAUSE: set_power_state
 // REQUIRES: upf
 // SINCE: 0.3.0
-// IEEE 1801-2018 9.3.1 and 11.2.3.3.9 (upf.txt:14250-14270,21375-21391):
+// IEEE 1801-2018 9.3.1 and 11.2.3.3.9:
 // a deferred NORMAL state drives its supply functions and makes the leaf
 // visible. The separate ON predicate is disjoint at the test voltage.
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --upf %S/Inputs/11.2.3.3.9/design.upf -O3 --execution-tier=%tier %s -o %t.exe

@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 20.12 defines 255 as the all-types assertion-control mask
+// IEEE 1800-2023 20.11 defines 255 as the all-types assertion-control mask
 // and includes unique/unique0/priority violation reports. A selected qualifier
 // is a real control target; designs without qualifiers get no qualifier query.
 //

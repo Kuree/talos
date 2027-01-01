@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 9.2.2.2.1 excludes a variable written by a called function
+// IEEE 1800-2023 9.2.2.2.1 excludes a variable written by a called function
 // from the caller's always_comb sensitivity set. The helper deliberately also
 // reads the written variable; only source may wake the process.
 // CHECK-LABEL: simulation.func private @unit_0(

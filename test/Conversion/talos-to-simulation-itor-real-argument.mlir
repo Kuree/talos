@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 20.5: $itor takes an integer argument, so a real argument is
+// IEEE 1800-2023 20.5: $itor takes an integer argument, so a real argument is
 // first converted to an integer -- rounded, with a non-finite value becoming
 // zero -- before it is converted back to a real.
 

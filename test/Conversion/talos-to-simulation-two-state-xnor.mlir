@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 11.4.8: bitwise XNOR is the complement of bitwise XOR.
+// IEEE 1800-2023 11.4.8: bitwise XNOR is the complement of bitwise XOR.
 // This hand-authored semantic input guards the two-state lowering path without
 // depending on the SystemVerilog frontend.
 module {

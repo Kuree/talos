@@ -15,7 +15,7 @@ module top;
 
   covergroup cg;
     cp: coverpoint sampled {
-      // IEEE 1800-2017 11.4.13 makes this reversed range empty. The canonical
+      // IEEE 1800-2023 11.4.13 makes this reversed range empty. The canonical
       // resolved schema retains the unsized group with cardinality zero.
       bins none[] = {[4:3]};
     }

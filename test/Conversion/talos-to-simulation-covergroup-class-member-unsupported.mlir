@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 19.4 defines an embedded covergroup as an anonymous type and
+// IEEE 1800-2023 19.4 defines an embedded covergroup as an anonymous type and
 // class member. The unused member is outside the executable closure, so it is
 // removed before unsupported executable lowering while its owner class stays.
 

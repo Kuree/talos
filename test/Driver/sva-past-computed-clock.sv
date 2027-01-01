@@ -1,8 +1,7 @@
 // RUN: talos --std=1800-2023 --vpi=off -O1 -fno-lto %s -o %t
 // RUN: %t | FileCheck %s --match-full-lines
 
-// IEEE 1800-2023 9.4.2 and 16.9.3 (lrm-2023.txt:14690–14699,
-// 26878–26885) select clock occurrences independently from the history gate.
+// IEEE 1800-2023 9.4.2 and 16.9.3 select clock occurrences independently from the history gate.
 module top;
   bit clk, enabled = 1, read_clock, qualify = 1, gate = 1;
   int data;

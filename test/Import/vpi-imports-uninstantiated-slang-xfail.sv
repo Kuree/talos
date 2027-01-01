@@ -6,8 +6,8 @@
 // source syntax (Compilation::isReferenced), so every instance of a module
 // shares them, and Scope::getWildcardImportData() records each name a wildcard
 // import binds, including names bound in uninstantiated generate blocks
-// (source/ast/Lookup.cpp, wildcard import lookup). No public API tells which
-// uses elaboration keeps (tmp/slang-upstream/ISSUES.md row 4).
+// (source/ast/Lookup.cpp, wildcard import lookup). No public slang API tells
+// which uses elaboration keeps.
 
 package unit_origin;
   parameter int UNIT_WIDTH = 3;

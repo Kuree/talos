@@ -4,7 +4,7 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=3' \
 // RUN:   '--encode-talos-sim-to-bytecode=vpi=off' -o /dev/null
 
-// IEEE 1800-2017 10.10 aliases are transitive topology. Two whole ref-port
+// IEEE 1800-2023 10.10 aliases are transitive topology. Two whole ref-port
 // aliases that target distinct flattened objects must merge those targets as
 // well. The closing c=a repetition must not form a directed alias cycle.
 module attributes {

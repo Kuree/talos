@@ -2,7 +2,7 @@
 // RUN:   | FileCheck %s
 // RUN: talos-opt %s --encode-talos-sim-to-bytecode='vpi=off' -o /dev/null
 
-// IEEE 1800-2017 21.3.4.3 makes $fscanf consume from the descriptor's current
+// IEEE 1800-2023 21.3.4.3 makes $fscanf consume from the descriptor's current
 // stream position. The enabled input prevents later conversions from reading
 // after an earlier mismatch, and EOF remains distinct from a match failure.
 

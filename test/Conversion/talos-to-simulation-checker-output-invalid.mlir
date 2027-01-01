@@ -1,8 +1,7 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' -verify-diagnostics -o /dev/null
 
 // A checker output driver consumes the placeholder for the actual's assigned
-// value (IEEE 1800-2023 17.3 and 17.7.3, lrm-2023.txt:33137–33139,
-// 33924–33929). Reject a malformed connection whose assignment has no hole.
+// value (IEEE 1800-2023 17.3 and 17.7.3). Reject a malformed connection whose assignment has no hole.
 
 module attributes {coverage.language_version = 2023 : i32} {
   talos.sv.symbol.definition @s0.m <{definition_kind = 0 : i32, hierarchical_name = "m", name = "m", node_id = 0 : i64}> {

@@ -31,11 +31,11 @@ module {
   }
 }
 
-// IEEE 1800-2017 10.3.4: the two polarities retain independent strengths.
+// IEEE 1800-2023 10.3.4: the two polarities retain independent strengths.
 // CHECK: simulation.driver.decl {{[0-9]+}} in {{[0-9]+}} drives {{[0-9]+}} : !simulation.logic<1> design
 // CHECK-SAME: strength0 = 5 : i32
 // CHECK-SAME: strength1 = 3 : i32
-// IEEE 1800-2017 10.3.3 applies gate transition rules to a scalar continuous
+// IEEE 1800-2023 10.3.3 applies gate transition rules to a scalar continuous
 // assignment. With two values, the turn-off delay is the lesser delay (28.16).
 // CHECK: simulation.func private @unit_0
 // CHECK-SAME: simulation.propagation_delays = array<i64: 2, 5>

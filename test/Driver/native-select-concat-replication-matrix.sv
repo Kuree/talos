@@ -23,7 +23,7 @@ module top;
   byte bytes[4];
 
   initial begin
-    // IEEE 1800-2017 11.4.12.1: the replication multiplier is constant, but
+    // IEEE 1800-2023 11.4.12.1: the replication multiplier is constant, but
     // its expression is evaluated at run time. Wide packed replication must
     // stay compact in the compiler and execute for both state domains.
     seed = 1'b1;
@@ -52,14 +52,14 @@ module top;
     selected = selected_source[base +: 6];
     assert (selected === 6'b1010xx);
 
-    // IEEE 1800-2017 11.4.12.1 permits a nonconstant multiplier for string
+    // IEEE 1800-2023 11.4.12.2 permits a nonconstant multiplier for string
     // replication. The result is a string, not a packed replication.
     text = "ab";
     count = 3;
     repeated = {count{text}};
     assert (repeated == "ababab");
 
-    // IEEE 1800-2017 10.10: unpacked array concatenation spreads an unpacked
+    // IEEE 1800-2023 10.10: unpacked array concatenation spreads an unpacked
     // item and converts every contributed element to the target element type.
     words = '{16'h1234, 16'h5678};
     bytes = {words, 16'h9abc, 8'hde};

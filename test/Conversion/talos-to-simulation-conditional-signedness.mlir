@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 11.8.2: a context-determined operand is first coerced to the
+// IEEE 1800-2023 11.8.2: a context-determined operand is first coerced to the
 // type of the expression and only then extended, so the signed arm of a
 // conditional whose result is unsigned must be zero-extended.
 

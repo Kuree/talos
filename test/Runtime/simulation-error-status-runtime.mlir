@@ -6,7 +6,7 @@
 // RUN: not %t.exe | FileCheck %s
 // RUN: not %t.exe --execution-tier=bytecode | FileCheck %s
 
-// IEEE 1800-2017 20.10 defines $error as a run-time error, without the
+// IEEE 1800-2023 20.10 defines $error as a run-time error, without the
 // implicit $finish required for $fatal. The operation therefore records an
 // unsuccessful final status while the current process and scheduler continue.
 // CHECK: continued

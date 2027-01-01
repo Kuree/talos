@@ -2,8 +2,7 @@
 // RUN: %t --seed=29 | FileCheck %s
 
 // A dynamic array with no size constraint keeps its live size. Iterative
-// constraints apply to each existing element (IEEE 1800-2023 18.4 and 18.5.8,
-// lrm-2023.txt:34423–34426,35141–35157).
+// constraints apply to each existing element (IEEE 1800-2023 18.4 and 18.5.8).
 module top;
   class C;
     rand bit [7:0] data[];

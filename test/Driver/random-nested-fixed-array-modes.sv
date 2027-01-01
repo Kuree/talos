@@ -2,8 +2,7 @@
 // RUN: %t | FileCheck %s
 
 // Array elements belong to the nested object, and rand_mode can disable
-// elements, the array, or the handle (lrm-2023.txt:34395–34400,34427–34430,
-// 36328–36350). A null handle has no contained variables or constraints.
+// elements, the array, or the handle (IEEE 1800-2023 18.4, 18.8). A null handle has no contained variables or constraints.
 module top;
   class Item;
     rand bit [7:0] data[4];

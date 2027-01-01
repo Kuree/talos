@@ -1,7 +1,6 @@
 // RUN: talos -O3 --vpi=full -emit-llvm %s -o - | FileCheck %s
 
-// A concurrent assertion reads sampled values (IEEE 1800-2023 16.5.1,
-// lrm-2023.txt:25485) through Preponed snapshots the actor-root table does
+// A concurrent assertion reads sampled values (IEEE 1800-2023 16.5.1) through Preponed snapshots the actor-root table does
 // not scope, so its actor stays unscoped for VPI writes. Its own writes are
 // complete: its scope record carries WRITES_COMPLETE (4 | 16), and the range
 // sync copies only its WRITE rows after it runs. The other actors are

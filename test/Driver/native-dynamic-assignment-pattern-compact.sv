@@ -9,7 +9,7 @@ module top;
   int values[];
   int fixed_values[4096];
   initial begin
-    // IEEE 1800-2017 10.9.1: a large dynamic-array replication stays one
+    // IEEE 1800-2023 10.9.1: a large dynamic-array replication stays one
     // counted initialization loop in compiler IR instead of one operation per
     // result element.
     values = '{65536{23}};

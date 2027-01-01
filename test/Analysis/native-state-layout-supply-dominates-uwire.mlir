@@ -1,6 +1,6 @@
 // RUN: talos-opt %s --test-talos-native-state-layout-analysis 2>&1 | FileCheck %s
 
-// IEEE 1800-2017 Table 23-1 makes a supply net dominate a collapsed uwire.
+// IEEE 1800-2023 Table 23-1 makes a supply net dominate a collapsed uwire.
 // The resulting component has supply resolution and therefore permits the
 // multiple drivers that an effective uwire component would reject.
 module {

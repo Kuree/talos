@@ -7,8 +7,7 @@
 // From the first target callback, remove all watches and register fresh ones
 // on level and target. They see only the subsequent changes in this slot,
 // including the staged level update and both held updates (IEEE 1800-2023
-// 4.6(b), 38.36.1, 38.37.2 and 38.39, lrm-2023.txt lines 3833, 74042-74048,
-// 74679 and 74817-74820).
+// 4.6(b), 38.36.1, 38.37.2, and 38.39).
 //
 // CHECK: registered t=15
 // CHECK-NEXT: target=1 t=15

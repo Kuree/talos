@@ -3,7 +3,7 @@
 # RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/control
 # RUN: not %t/control 2>&1 | FileCheck %s
 
-# IEEE 1801-2018 9.3.1 (upf.txt:14269-14294). The time-slot conflict is
+# IEEE 1801-2018 9.3.1. The time-slot conflict is
 # on P2 alone. P1 and the group selection must remain available, so a
 # deferred selection in the same slot and a later legal write both succeed.
 # The composite also pursues the same leaf through two subdomains, checking

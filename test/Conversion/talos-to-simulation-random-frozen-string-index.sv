@@ -1,7 +1,7 @@
 // RUN: talos --std=1800-2023 -emit-talos %s -o - | talos-opt '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
 // An associative array may have a string literal index, and a property
-// omitted from randomize(x) is state (lrm-2023.txt:10189–10194,36492–36497).
+// omitted from randomize(x) is state (IEEE 1800-2023 7.8.2, 18.11).
 module top;
   class C;
     rand bit [3:0] x;

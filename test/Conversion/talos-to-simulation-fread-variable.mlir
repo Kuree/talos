@@ -1,6 +1,6 @@
 // RUN: talos-opt %s --lower-talos-to-sim | FileCheck %s
 
-// IEEE 1800-2017 21.3.4.3: $fread accepts variable-size unpacked memories.
+// IEEE 1800-2023 21.3.4.4: $fread accepts variable-size unpacked memories.
 // Lowering snapshots the existing extent, clones the value-semantics
 // container once, and overwrites only successfully read elements.
 module {

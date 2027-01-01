@@ -46,9 +46,9 @@ module {
 
 // An always procedure whose first statement is a timing control starts by
 // waiting, so it is spawned before the continuous drivers to arm its event
-// control. IEEE 1800-2017 9.2.2.1 gives an always procedure with no timing
+// control. IEEE 1800-2023 9.2.2.1 gives an always procedure with no timing
 // control no such suspension: it runs its body immediately, and IEEE
-// 1800-2017 6.5 makes the net it reads one whose "resultant value of multiple
+// 1800-2023 6.5 makes the net it reads one whose "resultant value of multiple
 // drivers is determined by the resolution function of the net type", so those
 // drivers must propagate before it starts.
 // CHECK-LABEL: simulation.func @__talos_root

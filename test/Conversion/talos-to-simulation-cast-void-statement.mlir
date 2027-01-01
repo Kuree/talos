@@ -2,7 +2,7 @@
 // RUN: talos-opt %t/void-cast.mlir '--lower-talos-to-sim=opt-level=0' 2>&1 | FileCheck %s --check-prefix=VOID
 // RUN: talos-opt %t/task.mlir '--lower-talos-to-sim=opt-level=0' 2>&1 | FileCheck %s --check-prefix=TASK
 
-// IEEE 1800-2017 6.24.2: the task form of $cast reports a failed cast as a
+// IEEE 1800-2023 6.24.2: the task form of $cast reports a failed cast as a
 // run-time error, while the function form reports failure through its 0
 // result. 13.4.1 casts a call to the void type to use it as a statement, which
 // keeps its function semantics, so a failed cast there stays silent.

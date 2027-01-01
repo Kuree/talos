@@ -10,13 +10,13 @@
 // with immediate puts from timer callbacks, an input it sets with a zero-delay
 // inertial put, and a design register (written by an always_ff) it also
 // deposits into. Each put on a watched root takes the exact deposit: its
-// writers publish each change (IEEE 1800-2023 38.36.1, lrm-2023.txt:74046),
+// writers publish each change (IEEE 1800-2023 38.36.1),
 // so the runtime's copy is current. Each value change reaches its callback
 // exactly once, with its value and time, and a read at every callback point
-// (cbValueChange; cbAfterDelay, lrm-2023.txt:74378; cbReadWriteSynch and
-// cbReadOnlySynch, lrm-2023.txt:74358-74363) returns the current value. A
+// (cbValueChange; cbAfterDelay; cbReadWriteSynch and
+// cbReadOnlySynch) returns the current value. A
 // vpiNoDelay put sets the value at once; a zero-delay inertial put is a
-// scheduled event (38.34, lrm-2023.txt:73558-73565). The design adds the
+// scheduled event (38.34). The design adds the
 // deposited q at its next posedge. The bytecode twin is
 // vpi-put-watched-root-deposit-bytecode.test.
 

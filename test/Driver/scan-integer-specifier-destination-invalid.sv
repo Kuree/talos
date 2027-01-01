@@ -11,7 +11,7 @@
 // RUN: not talos --vpi=off -DCHARACTER_REAL -emit-sim %s -o /dev/null 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=CHARACTER-REAL
 
-// IEEE 1800-2023 21.3.4.3 (lrm-2023.txt:44174-44178): the integer specifiers
+// IEEE 1800-2023 21.3.4.3: the integer specifiers
 // read into integral types and shall not be used with an unpacked aggregate,
 // so a static format that does is a compile error. The LRM does not cover a
 // real or string destination; those keep the diagnostics Talos gave before

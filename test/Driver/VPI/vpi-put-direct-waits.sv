@@ -8,8 +8,7 @@
 // Each timer puts pulse immediately and schedules vclk in the same slot.
 // The first vclk rise must wake the event OR and update the counter.
 // The following falling edges wake the process twice in the same slot
-// (IEEE 1800-2023 4.5, 9.4.2.1, 38.34, lrm-2023.txt:3771-3802,
-// 14841-14846,73558-73565). The bytecode twin checks the same sequence.
+// (IEEE 1800-2023 4.5, 9.4.2.1, 38.34). The bytecode twin checks the same sequence.
 // PLAN: talos eval runtime-calendar eligibility: {{.*}} eligible=1
 // DIAG: subscribers_examined={{[1-9][0-9]*}}
 // CHECK: rise 5 11 0

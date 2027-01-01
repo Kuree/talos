@@ -5,7 +5,7 @@
 // RUN: diff -u %t.bytecode.out %t.native.out
 // RUN: FileCheck %s < %t.native.out
 
-// IEEE 1800-2017 12.7.3: omitted foreach variables suppress iteration over
+// IEEE 1800-2023 12.7.3: omitted foreach variables suppress iteration over
 // their dimensions; an all-omitted list therefore executes no statement.
 module foreach_all_iterators_omitted;
   int fixed[2][3];

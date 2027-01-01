@@ -14,7 +14,7 @@ module system_timing_check_condition_event_alias;
   reg not_notifier = 0, eq_zero_notifier = 0, computed_fall_notifier = 0;
 
   specify
-    // IEEE 1800-2017 31.7 samples the post-transition conditioning value.
+    // IEEE 1800-2023 31.7 samples the post-transition conditioning value.
     // When the condition aliases the controlled event, every tier must use
     // its exact post-transition publication rather than a stale live mirror.
     $setup(posedge data, posedge reference &&& reference, 3, bare_notifier);

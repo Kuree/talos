@@ -5,7 +5,7 @@
 // RUN: not --status=19 %t +OUT=%t +SLICE +LOW=1 2>&1 | FileCheck %s --check-prefix=BAD
 // RUN: not --status=19 %t +OUT=%t +SLICE +DOWN +LOW=2 2>&1 | FileCheck %s --check-prefix=BAD
 
-// IEEE 1800-2023 21.4–21.5 (LRM 44535–44545, 44791–44794).
+// IEEE 1800-2023 21.4–21.5.
 // Validate selected memory addresses before writing the file. Read back
 // the entire file as text to check order, length and absence of @-words.
 module top;

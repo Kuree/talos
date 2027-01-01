@@ -8,7 +8,7 @@
 
 // The clock here belongs to a generated loop that enters no time slot with the
 // runtime. A cbNextSimTime callback still runs as the next slot begins, before
-// its events (IEEE 1800-2023 38.36.2, lrm-2023.txt:74377), whether an edge of
+// its events (IEEE 1800-2023 38.36.2), whether an edge of
 // the clock makes that slot, also a silent falling one, or something else (12):
 // registered at startup, by the callback itself, by code the design calls at
 // 25 and at the end of slot 45. A time without events gets no slot.

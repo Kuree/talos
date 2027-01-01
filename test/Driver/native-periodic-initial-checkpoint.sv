@@ -3,9 +3,9 @@
 // RUN: FileCheck %s --match-full-lines < %t.out
 // RUN: FileCheck %s --check-prefix=PERIODIC < %t.diag
 
-// IEEE 1800-2023 9.2.1 (lrm-2023.txt:14011-14013): the initial stops after
+// IEEE 1800-2023 9.2.1: the initial stops after
 // its last wait. $monitor reports the changes at the end of each time step
-// (21.2.3, lines 43783-43792). The clock must keep running after the setup
+// (21.2.3). The clock must keep running after the setup
 // continuation returns. The earlier monitored samples also check the live
 // prefix, which already ran correctly before the fix.
 // CHECK: t=0 count=0 setup=0

@@ -1,8 +1,7 @@
 // RUN: talos --std=1800-2023 -O1 %s -o %t
 // RUN: %t | FileCheck %s
 
-// IEEE 1800-2023 11.4.14.2–11.4.14.4 (LRM lines 18807–18810,
-// 18823–18829, and 18911–18912) takes the short block from the trailing
+// IEEE 1800-2023 11.4.14.2–11.4.14.4 takes the short block from the trailing
 // end of the six-bit prefix and only updates the selected array elements.
 module top;
   logic [2:0] data[0:3];

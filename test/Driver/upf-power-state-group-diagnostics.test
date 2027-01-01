@@ -3,7 +3,7 @@
 # RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/group
 # RUN: not %t/group 2>&1 | FileCheck %s
 
-# IEEE 1801-2018 6.21 (upf.txt:7288-7292): independent fundamental states
+# IEEE 1801-2018 6.21: independent fundamental states
 # must be exclusive, and a complete group must have an active legal state.
 # CHECK-NOT: UPF power state group
 # CHECK: one=10

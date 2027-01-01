@@ -109,7 +109,7 @@ module system_timing_check_slot_final_runtime;
             recrem_reference_first_notifier);
   endspecify
 
-  // IEEE 1800-2017 31.4.1 defines simultaneous by simulation time. These
+  // IEEE 1800-2023 31.4.1 defines simultaneous by simulation time. These
   // action blocks publish the second event in Reactive, Re-Inactive, or
   // Re-NBA after the first event has already been published in Active.
   assert property (@(posedge reactive_data_first_trigger) fail)

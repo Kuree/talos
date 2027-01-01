@@ -7,8 +7,7 @@
 // RUN: FileCheck %s --check-prefix=DIAG < %t/diag
 //
 // A cocotb-style driver: a cbAfterDelay chain toggles the clock every half
-// period and drives the next input on the falling edge (IEEE 1800-2023 38.34,
-// lrm-2023.txt:73564-73565). Each put is an exact deposit on a root no
+// period and drives the next input on the falling edge (IEEE 1800-2023 38.34). Each put is an exact deposit on a root no
 // process writes: the generated owners read the new value directly and are
 // woken by the clock's own fanout, so no owner is transferred to its source
 // route. The bytecode twin is vpi-owner-revocation-clock-put-bytecode.test.

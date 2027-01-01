@@ -16,7 +16,7 @@
 // to see which query moved.
 
 // The UDP definition contributes three IO declarations and three table rows
-// (LRM 68864–68891). The generate scope array contributes two generated scopes,
+// (IEEE 1800-2023 37.36). The generate scope array contributes two generated scopes,
 // their indices and their local genvar parameters (37.85).
 // Array-net iteration reaches every element and its bits and indices (37.16).
 

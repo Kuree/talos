@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 6.12.2 and 12.7.2: integral-to-shortreal conversion
+// IEEE 1800-2023 6.12.1 and 12.7.2: integral-to-shortreal conversion
 // treats individual X/Z bits as zero, and a real repeat count uses normal
 // rounded real-to-integral conversion. Keep both conversions explicit in
 // Simulation IR so native and bytecode tiers share the same semantics.

@@ -1,8 +1,7 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 // RUN: talos-opt %s '--test-talos-edit-attributes=op=talos.sv.expression.streaming set={slice_size = 0 : i64}' '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=FORWARD
 
-// IEEE 1800-2023 11.4.14.2–11.4.14.3 (LRM lines 18804–18810 and
-// 18823–18829) consumes the high 24 bits. Reversing the three bytes
+// IEEE 1800-2023 11.4.14.2–11.4.14.3 consumes the high 24 bits. Reversing the three bytes
 // in 0x12345678 unpacks 0x563412, and the forward control unpacks 0x123456.
 
 module {

@@ -7,7 +7,7 @@
 // RUN: talos -O3 --vpi=off --execution-tier=bytecode %s -o %t.o3.bytecode
 // RUN: %t.o3.bytecode +OUT=%t.o3.bytecode.data | FileCheck %s
 
-// IEEE 1800-2017 Tables 21-4 through 21-6 and Table 21-8: %v matches one
+// IEEE 1800-2023 Tables 21-3 through 21-5 and Table 21-7: %v matches one
 // canonical three-character strength field and assigns its four-state logic
 // component to an integral destination.
 module scan_strength;

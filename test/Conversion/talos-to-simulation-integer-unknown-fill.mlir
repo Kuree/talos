@@ -1,6 +1,6 @@
 // RUN: talos-opt %s --pass-pipeline='builtin.module(talos-sim-prepare-unit-lowering,simulation.design(simulation.func(talos-sim-lower-unit)))' | FileCheck %s
 
-// IEEE 1800-2017 5.7.1: a decimal based literal may contain one X, Z,
+// IEEE 1800-2023 5.7.1: a decimal based literal may contain one X, Z,
 // or ? digit, which sets every bit. For every nondecimal base, an X/Z
 // leftmost digit also supplies the fill for unwritten high bits.
 

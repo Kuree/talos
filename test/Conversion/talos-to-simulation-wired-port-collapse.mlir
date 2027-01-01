@@ -36,7 +36,7 @@ module attributes {
   }
 }
 
-// IEEE 1800-2017 Table 23-1: an internal tri0 connected to an external wand
+// IEEE 1800-2023 Table 23-1: an internal tri0 connected to an external wand
 // uses the external wand type and issues a warning.
 // CHECK: warning: port connects dissimilar net types (IEEE 1800-2023 23.3.3.7)
 // CHECK-DAG: simulation.net.decl 0 {{.*}} hierarchy "wired_parent.value" {{.*}}resolution_kind = 3 : i32

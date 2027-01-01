@@ -144,7 +144,7 @@ module system_timing_check_nochange_runtime;
   initial begin
     #1 immediate_ref = 1;
     #1 immediate_data = 1;
-    // IEEE 1800-2017 31.4.6 makes this violation certain before the trailing
+    // IEEE 1800-2023 31.4.6 makes this violation certain before the trailing
     // edge; Clause 31.6 requires its notifier update in the data slot.
     #0.001 $display("nochange-immediate %b", immediate_notifier);
     #1 immediate_ref = 0;
@@ -260,7 +260,7 @@ endmodule
 // CHECK-DAG: nochange-same-leading-zero 0
 // CHECK-DAG: nochange-same-trailing-zero 1
 // CHECK-DAG: nochange-same-leading-positive 1
-// IEEE 1800-2017 31.6 reports twice because the data occurrence lies in the
+// IEEE 1800-2023 31.6 reports twice because the data occurrence lies in the
 // retained positive-end tail and the newly open interval.
 // CHECK-DAG: warning: system timing check violation
 // CHECK-DAG: warning: system timing check violation

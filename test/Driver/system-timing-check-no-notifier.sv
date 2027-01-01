@@ -23,7 +23,7 @@ module system_timing_check_no_notifier;
   end
 endmodule
 
-// IEEE 1800-2017 31.3.1 still reports the violation when the Clause 31.6
+// IEEE 1800-2023 31.3.1 still reports the violation when the Clause 31.6
 // optional notifier is omitted; reporting is nonfatal here.
 // CHECK: warning: system timing check violation
 // CHECK: simulation-survived

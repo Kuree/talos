@@ -16,7 +16,7 @@ module sdf_increment_absolute_order;
   sdf_order_cell cross_dut(source, cross_destination);
   sdf_order_cell within_dut(source, within_destination);
   initial begin
-    // IEEE 1800-2017 32.5/.6: the later ABSOLUTE overwrites the earlier
+    // IEEE 1800-2023 32.5/.6: the later ABSOLUTE overwrites the earlier
     // INCREMENT both across files and inside one ordered SDF DELAY section.
     $sdf_annotate("Inputs/sdf-order-increment.sdf", cross_dut);
     $sdf_annotate("Inputs/sdf-order-absolute.sdf", cross_dut);

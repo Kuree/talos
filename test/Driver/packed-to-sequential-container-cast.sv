@@ -5,7 +5,7 @@
 // RUN: diff -u %t.bytecode.out %t.native.out
 // RUN: FileCheck %s < %t.native.out
 
-// IEEE 1800-2017 6.24.1 and 11.4.14: a bit-stream cast can materialize a
+// IEEE 1800-2023 6.24.1 and 11.4.14: a bit-stream cast can materialize a
 // dynamically sized sequential container, consuming the packed source from
 // most-significant to least-significant element.
 module packed_to_sequential_container_cast;

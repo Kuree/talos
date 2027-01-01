@@ -45,7 +45,7 @@ module {
   }
 }
 
-// IEEE 1800-2017 9.4.2.2 requires scratch in the implicit event expression
+// IEEE 1800-2023 9.4.2.2 requires scratch in the implicit event expression
 // because the statement reads it.  The process waits before evaluating the
 // body, and its own body writes cannot activate the wait it reaches next.  The
 // graph must retain the watch without adding a process-local sensitivity edge;

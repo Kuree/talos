@@ -15,7 +15,7 @@
       (INCREMENT
         (IOPATH source destination (-9223372036854775808.5))))))
 
-// IEEE 1800-2017 32.4/.5 and 3.14 require exact decimal spellings. The
+// IEEE 1800-2023 32.4/.5 and 3.14 require exact decimal spellings. The
 // transient importer must neither use binary floating point nor decide a
 // destination precision; production application performs exact rounding.
 // CHECK: timescale = #sdf.timescale<amount = <"1e0">, unit = fs>

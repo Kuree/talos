@@ -1,8 +1,7 @@
 // RUN: talos --std=1800-2023 --vpi=off -O1 -fno-lto %s -o %t
 // RUN: %t | FileCheck %s --match-full-lines
 
-// IEEE 1800-2023 16.9.2 and 16.14.3 (lrm-2023.txt:26022–26027,
-// 31246–31252) permit overlapping windows and one property hit per attempt.
+// IEEE 1800-2023 16.9.2 and 16.14.3 permit overlapping windows and one property hit per attempt.
 module top;
   bit clk, a = 1, b, c, d = 1, e = 1, f = 1;
   int window_hits, fixed_hits, large_pass, large_fail, short_pass, short_fail;

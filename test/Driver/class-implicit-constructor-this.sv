@@ -5,7 +5,7 @@
 // RUN: diff -u %t.bytecode.out %t.native.out
 // RUN: FileCheck %s < %t.native.out
 
-// IEEE 1800-2017 8.8: an implicit constructor evaluates instance-property
+// IEEE 1800-2023 8.8: an implicit constructor evaluates instance-property
 // initializers with the newly allocated object as `this`.
 interface class implicit_owner;
   pure virtual function int get();

@@ -1,8 +1,7 @@
 // RUN: talos --std=1800-2023 -O1 %s -o %t
 // RUN: %t | FileCheck %s
 
-// IEEE 1800-2023 11.4.14.3–11.4.14.4 (LRM lines 18823–18829 and
-// 18885–18891) consumes the required prefix and evaluates each range when
+// IEEE 1800-2023 11.4.14.3–11.4.14.4 consumes the required prefix and evaluates each range when
 // its array is unpacked. The leading range and fixed tail need 13 bits.
 module top;
   logic [4:0] items[$];

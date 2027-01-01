@@ -3,7 +3,7 @@
 // SINCE: 0.3.0
 // Pins: a repeater requirement inserts a power-aware buffer: every selected
 // output depends on the repeater supply, not the domain supply (IEEE 1801-2018
-// 4.6.5, upf.txt:2475-2477; 6.49, upf.txt:11294-11295).
+// 4.6.5; 6.49).
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --upf %S/Inputs/4.6.5/design.upf -O3 --execution-tier=%tier %s -o %t.exe
 // RUN: %t.exe
 // CHECK: on a=1 b=1 inner=1

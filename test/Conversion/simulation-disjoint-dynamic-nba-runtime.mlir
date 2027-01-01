@@ -49,7 +49,7 @@
 // GUARD-DAG: %[[SUMMARY2:.*]] = llvm.mlir.addressof @__talos_eval_nba_dynamic_pending_v1
 // GUARD-NEXT: llvm.store %[[CLEAR2]], %[[SUMMARY2]]
 // Read-only reflection admits cbValueChange, which runs after every value
-// change (IEEE 1800-2017 38.36.1), so an intermediate NBA value is observable
+// change (IEEE 1800-2023 38.36.1), so an intermediate NBA value is observable
 // and neither lane may take a one-entry latch. The generated queue keeps both
 // writes; its count joins the dispatcher's empty-barrier test.
 // READ-NOT: llvm.mlir.global internal @__talos_eval_nba_valid_

@@ -4,23 +4,20 @@
 // RUN: FileCheck %s < %t.out
 // RUN: FileCheck %s --check-prefix=DIAG < %t.diag
 
-// IEEE 1800-2023 38.32 (lrm-2023.txt:73304): vpi_put_delays gives delays to xor
-// gs[2].x, a gate without a delay specification (zero delays, 28.16,
-// lrm-2023.txt:56479) inside a chain of gates; the other gates keep driving
+// IEEE 1800-2023 38.32: vpi_put_delays gives delays to xor
+// gs[2].x, a gate without a delay specification (zero delays, 28.16) inside a chain of gates; the other gates keep driving
 // plainly. The bytecode twin (vpi-gate-delays-chain-bytecode.test) expects the
 // same transitions.
 // CHECK: 0 1111
 // CHECK-NEXT: 10 0101
-// A rise of y[1] makes y[2] fall after its fall delay, 4 (Table 28-9,
-// lrm-2023.txt:56495).
+// A rise of y[1] makes y[2] fall after its fall delay, 4 (Table 28-9).
 // CHECK-NEXT: 20 0110
 // CHECK-NEXT: 24 1010
 // CHECK-NEXT: 30 1001
 // CHECK-NEXT: 33 0101
 // CHECK-NEXT: 40 0110
 // An input change that restores the output deschedules the pending fall and
-// schedules nothing, the rule of a continuous assignment's delay (10.3.3,
-// lrm-2023.txt:15960), which Talos applies to gate delays.
+// schedules nothing, the rule of a continuous assignment's delay (10.3.3), which Talos applies to gate delays.
 // CHECK-NEXT: 42 0101
 // CHECK-NEXT: 50 0110
 // Zero delays again: the next change still cancels the pending fall, then a

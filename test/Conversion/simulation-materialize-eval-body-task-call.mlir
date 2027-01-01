@@ -1,6 +1,6 @@
 // RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(talos-sim-build-compute-graph,talos-sim-verify-compute-graph,talos-sim-materialize-compute-fusion))' | FileCheck %s
 
-// IEEE 1800-2017 13.2: a task may contain time-controlling statements, and a
+// IEEE 1800-2023 13.2: a task may contain time-controlling statements, and a
 // function cannot enable a task. An `always` activation that calls a task
 // therefore cannot be cloned into the zero-time eval body; it keeps its
 // coroutine identity instead.

@@ -3,7 +3,7 @@
 # RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/cascade
 # RUN: %t/cascade | FileCheck %s --match-full-lines
 
-# IEEE 1801-2018 9.2.2 and 9.2.3 (upf.txt:14147-14183,14204-14214).
+# IEEE 1801-2018 9.2.2 and 9.2.3.
 # A switch consuming another switch's output follows its state and voltage.
 # CHECK: start=x OFF
 # CHECK-NEXT: first-only=x OFF

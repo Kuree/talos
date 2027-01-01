@@ -5,8 +5,7 @@
 // RUN: %t/sim | FileCheck %s
 
 // A clocking block waiter keeps the clock in bootstrap. A timer registers
-// the watch before the Active edge at 10 (IEEE 1800-2023, lrm-2023.txt:4026,
-// 74042-74048, 74378-74380).
+// the watch before the Active edge at 10 (IEEE 1800-2023 Table 4-1, 38.36.1, 38.36.2).
 // CHECK: watch 10 0
 // CHECK-NEXT: watch 15 1
 // CHECK: rises 2

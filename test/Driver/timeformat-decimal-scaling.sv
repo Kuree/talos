@@ -1,7 +1,7 @@
 // RUN: talos --std=1800-2023 --vpi=off -O1 %s -o %t
 // RUN: %t | FileCheck %s
 
-// IEEE 1800-2023 20.4.3 and 21.2.1.1 (LRM 41101–41107, 43301–43303).
+// IEEE 1800-2023 20.4.3 and 21.2.1.1.
 // Check the strings before printing them so whitespace normalization cannot
 // hide a misplaced padding byte.
 module top;

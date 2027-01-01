@@ -1,5 +1,5 @@
 // RUN: talos-opt %s --elaborate-upf --verify-diagnostics --verify-each
-// IEEE 1801-2018 8.3.4 (upf.txt:13961-13970) requires the proper HDL type.
+// IEEE 1801-2018 8.3.4 requires the proper HDL type.
 module {
   // expected-error@+1 {{implemented supply must bind to a compatible HDL variable}}
   upf.supply @p names ["/top/rail"] writable = true <{hdl_object = "top.rail"}>

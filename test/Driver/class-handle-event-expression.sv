@@ -5,7 +5,7 @@
 // RUN: diff -u %t.bytecode.out %t.native.out
 // RUN: FileCheck %s < %t.native.out
 
-// IEEE 1800-2017 9.4.2: a class-handle event expression changes when the
+// IEEE 1800-2023 9.4.2: a class-handle event expression changes when the
 // handle's object identity changes. Mutating a property of that object does
 // not change the handle value.
 module class_handle_event_expression;

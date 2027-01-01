@@ -9,9 +9,9 @@
 // wakes the owner whose trigger = 1 registers the first watch on trip, so the
 // coordinator commits those records through its publishing barrier.
 // Nonblocking assignments are performed in the order executed (IEEE 1800-2023
-// 4.6(b), lrm-2023.txt:3833), and a value-change callback is executed
-// immediately when its change occurs (4.10, lrm-2023.txt:4002-4005; 38.36.1
-// cbValueChange, lrm-2023.txt:74046). So a live read of pair in each trip
+// 4.6(b)), and a value-change callback is executed
+// immediately when its change occurs (4.10; 38.36.1
+// cbValueChange). So a live read of pair in each trip
 // callback sees neither pair update, and a watch on pair that the first trip
 // callback registers receives both of them.
 

@@ -578,7 +578,7 @@ endif()
 # Repository and build-graph lints inspect sources, archives, and an isolated
 # CMake graph rather than compiler behavior, so they run outside the lit
 # regression suite: ODS custom-assembly coverage, runtime symbols named only
-# through the native runtime entry catalog, the pay-for-play runtime feature
+# through the native runtime entry catalog, the on-demand runtime feature
 # layout, and incremental native-support rebuilds.
 set(_talos_lint_dir "${PROJECT_SOURCE_DIR}/utils/lint")
 add_custom_target(check-talos-lint

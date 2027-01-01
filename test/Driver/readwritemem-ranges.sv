@@ -3,7 +3,7 @@
 // RUN: talos -O0 --vpi=off --execution-tier=bytecode %s -o %t.o0.bytecode
 // RUN: %t.o0.bytecode +OUT=%t.o0.bytecode 2>&1 | FileCheck %s --match-full-lines
 
-// IEEE 1800-2017 21.4 and 21.5: memory ranges use numerical address order,
+// IEEE 1800-2023 21.4 and 21.5: memory ranges use numerical address order,
 // independently of the declaration direction. Explicit start/finish bounds
 // may select either direction, while @ records reposition within that range.
 module readwritemem_ranges;
@@ -144,7 +144,7 @@ module readwritemem_ranges;
   end
 endmodule
 
-// IEEE 1800-2023 21.4 (LRM 44590–44610). The two default loads and the
+// IEEE 1800-2023 21.4. The two default loads and the
 // start-only load also have a surplus word. The @ records are exempt.
 // CHECK-NOT: {{.}}
 // CHECK: WARNING: $readmemh: data word count does not match address range

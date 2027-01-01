@@ -1,6 +1,6 @@
 // RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(talos-sim-build-compute-graph,talos-sim-materialize-compute-fusion{materialize-eval-bodies=false interleave-rearms=true},simulation.func(talos-sim-thread-suspension{active-preemptions-only=true}),talos-sim-build-compute-graph,talos-sim-verify-compute-graph),test-talos-simulation-schedule-analysis{preemptions=true})' -o /dev/null 2>&1 | FileCheck %s
 
-// Force and release can change q (IEEE 1800-2023 10.6.2, lines 16495–16497).
+// Force and release can change q (IEEE 1800-2023 10.6.2).
 // a reads q before the cut, so its certificate must order both independent
 // producers before the prefix.
 // CHECK: talos Active re-arm interleaving realized: source-ordered cut

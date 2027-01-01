@@ -1,7 +1,7 @@
 // RUN: talos --std=1800-2023 -O1 %s -o %t
 // RUN: %t | FileCheck %s
 
-// IEEE 1800-2023 11.4.14.4 (LRM lines 18885–18896 and 18911–18912)
+// IEEE 1800-2023 11.4.14.4
 // evaluates the width after unpacking the count and updates only selected members.
 module top;
   logic [7:0] data[0:-3];

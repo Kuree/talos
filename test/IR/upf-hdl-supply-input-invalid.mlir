@@ -1,5 +1,5 @@
 // RUN: talos-opt %s --split-input-file --elaborate-upf --verify-diagnostics --verify-each
-// IEEE 1801-2018 6.15 (upf.txt:6463-6469) permits one supply root per port.
+// IEEE 1801-2018 6.15 permits one supply root per port.
 module {
   upf.supply @first names ["/top/first"] writable = true
   // expected-error @+1 {{requires a compatible HDL variable input: top.pin}}

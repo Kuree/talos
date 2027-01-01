@@ -2,7 +2,7 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' --convert-talos-sim-processes-to-llvm-coroutines | FileCheck %s --check-prefix=NATIVE
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' '--encode-talos-sim-to-bytecode=vpi=off' | FileCheck %s --check-prefix=BYTECODE
 
-// IEEE 1800-2017 6.17 and 15.5.5: named events are assignable handles.
+// IEEE 1800-2023 6.17 and 15.5.5: named events are assignable handles.
 // Explicit initialization aliases another synchronization object or stores
 // null, while an uninitialized mutable event receives one fresh object.
 // A wait captures the handle before suspension, so later cell assignment does

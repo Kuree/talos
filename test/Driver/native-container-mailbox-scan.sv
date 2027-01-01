@@ -33,7 +33,7 @@ module native_container_mailbox_scan;
   fixed_array_holder holder;
 
   initial begin
-    // IEEE 1800-2017 7.6 and 7.10.1: queue and unpacked-array slices are
+    // IEEE 1800-2023 7.6 and 7.10.1: queue and unpacked-array slices are
     // writable, with assignment-compatible element ordering.
     queue_values = '{0, 0, 0, 0};
     queue_values[1:2] = '{11, 12};
@@ -60,7 +60,7 @@ module native_container_mailbox_scan;
     assert (holder.values[1] == 5 && holder.values[2] == 12 &&
             holder.values[3] == 13 && holder.values[4] == 14);
 
-    // IEEE 1800-2017 7.12.2 includes fixed-size unpacked arrays. Declared
+    // IEEE 1800-2023 7.12.2 includes fixed-size unpacked arrays. Declared
     // indices remain available to an iterator while values are reordered.
     ordered_values = '{3, 1, 2};
     ordered_values.sort();
@@ -84,7 +84,7 @@ module native_container_mailbox_scan;
     #1;
     assert (text == "aZc");
 
-    // IEEE 1800-2017 21.3.4 copies out only successful conversions. Captured
+    // IEEE 1800-2023 21.3.4 copies out only successful conversions. Captured
     // destinations retain container, aggregate, and character writeback.
     queue_values[0] = 0;
     queue_values[1] = 11;
@@ -104,7 +104,7 @@ module native_container_mailbox_scan;
     assert (status == 3 && dynamic_values[0] == 31 &&
             associative_values[5] == 32 && holder.values[4] == 33);
 
-    // IEEE 1800-2017 15.4.3-15.4.9: a nonparameterized mailbox records each
+    // IEEE 1800-2023 15.4.3-15.4.9: a nonparameterized mailbox records each
     // message's type. A mismatch is negative, copies nothing, and removes
     // nothing; heterogeneous matching gets preserve their exact payloads.
     messages = new;

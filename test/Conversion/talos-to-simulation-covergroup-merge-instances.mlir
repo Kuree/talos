@@ -6,7 +6,7 @@
 // RUN: talos-opt %t/lowered.mlir --test-talos-print-coverage-schema -o /dev/null 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=SCHEMA
 
-// IEEE 1800-2017 Tables 19-1 and 19-3 couple the instance Boolean
+// IEEE 1800-2023 Tables 19-1 and 19-3 couple the instance Boolean
 // get_inst_coverage option to the static Boolean merge_instances option. Keep
 // their distinct scopes in the typed plan and constructor option batch.
 // SIM: simulation.covergroup.create

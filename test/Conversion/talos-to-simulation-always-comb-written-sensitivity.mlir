@@ -41,7 +41,7 @@ module {
   }
 }
 
-// IEEE 1800-2017 9.2.2.2.1 excludes expressions written within an
+// IEEE 1800-2023 9.2.2.2.1 excludes expressions written within an
 // always_comb from its inferred sensitivity.  Scratch is still loaded and
 // therefore remains a read effect, but only source may arm the process.
 // CHECK-LABEL: simulation.func private

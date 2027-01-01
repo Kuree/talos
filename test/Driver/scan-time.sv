@@ -7,7 +7,7 @@
 // RUN: talos -O3 --vpi=off --execution-tier=bytecode %s -o %t.o3.bytecode
 // RUN: %t.o3.bytecode +OUT=%t.o3.bytecode.data | FileCheck %s
 
-// IEEE 1800-2017 Table 21-8: %t matches a floating-point field, rounds it at
+// IEEE 1800-2023 Table 21-7: %t matches a floating-point field, rounds it at
 // the current $timeformat precision, and scales it into the caller's timeunit.
 module scan_time;
   timeunit 1ns;
@@ -37,7 +37,7 @@ module scan_time;
     $display("nanoseconds=%0d:%.2f:%.2f:%0d:%0d", status, scanned,
              negative, ticks, signed_value);
 
-    // Exact IEEE 1800-2017 Table 21-8 example: 10.345 ms rounds to 10.35 ms
+    // IEEE 1800-2023 21.3.4.3 / Table 21-7 example: 10.345 ms rounds to 10.35 ms
     // and a 1 ns caller therefore receives 10,350,000.0.
     $timeformat(-3, 2, " ms", 10);
     status = $sscanf("10.345", "%t", scanned);

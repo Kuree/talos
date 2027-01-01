@@ -13,7 +13,7 @@ module top;
 
   tagged_t value;
   initial begin
-    // IEEE 1800-2017 11.9 and 21.2.1.7: %p identifies the active tagged-union
+    // IEEE 1800-2023 11.9 and 21.2.1.6: %p identifies the active tagged-union
     // member and formats its singular value without discarding four-state or
     // arbitrary-width information.
     value = tagged Valid(8'b10xz01z0);

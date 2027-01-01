@@ -7,10 +7,9 @@
 
 // A cbValueChange callback on s, which follows the NBA update of q, makes a
 // zero-delay vpiInertialDelay put of d when s becomes 102 at t=15 (IEEE
-// 1800-2023 38.34, lrm-2023.txt:73558-73559). The put is due in Pre-NBA
+// 1800-2023 38.34). The put is due in Pre-NBA
 // after the slot's NBA region has run, so the slot takes another pass:
-// "while (any region in [Active ... Pre-Postponed] is nonempty)" (4.5,
-// lrm-2023.txt:3774). It lands in that pass (4.4.3.3, lrm-2023.txt:3629), and
+// "while (any region in [Active... Pre-Postponed] is nonempty)" (4.5). It lands in that pass (4.4.3.3), and
 // the rising edge at 25 samples the new d. The watch transfers s's writer to
 // its source route, so the runtime runs each slot instead of the design's
 // generated clock loop (DIAG; see vpi-owner-revocation-periodic.sv). The

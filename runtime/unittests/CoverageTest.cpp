@@ -193,7 +193,7 @@ talos::coverage::Database makeSharedAndSelectorSchema() {
                                        CrossSelectorKind::And, 2, 0,
                                        CrossMatchesPolicy::None, 0});
   // The root intentionally references the same earlier AND node twice. This
-  // is a valid v1 selector DAG and must not be expanded exponentially or
+  // is a valid selector DAG and must not be expanded exponentially or
   // rejected as though the physical records formed only a tree.
   schema.crossSelectorNodes.push_back({73, 22, 0, 0, 0, 0, 0, 0, 0, 2, 2,
                                        CrossSelectorKind::And, 3, 0,
@@ -7054,7 +7054,7 @@ TEST_F(CoverageRuntimeDesignTest,
     EXPECT_NE(counter, saved.counters.end());
     return counter == saved.counters.end() ? uint64_t{0} : counter->value;
   };
-  // IEEE 1800-2017 19.5.7 excludes a non-wildcard singleton whose original
+  // IEEE 1800-2023 19.5.7 excludes a non-wildcard singleton whose original
   // value contains X or Z from the resolved bin values.
   EXPECT_EQ(count(31), 0u);
   EXPECT_EQ(count(40), 1u);

@@ -2,7 +2,7 @@
 // RUN: %t | FileCheck %s
 
 // Only preferences referring to the selected element are disabled
-// (lrm-2023.txt:34399–34400,35930–35933,35952,76878–76885).
+// (IEEE 1800-2023 18.4, 18.5.13.2, A.1.10).
 module top;
   class C;
     rand bit [3:0] value[2];

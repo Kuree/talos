@@ -1,6 +1,6 @@
 // CLAUSE: SDF annotations
 // SINCE: 0.3.0
-// IEEE 1800-2023 32.9 (lrm-2023.txt:61498–61506) accepts a filename
+// IEEE 1800-2023 32.9 accepts a filename
 // expression and applies that file within the named scope.
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top -O3 --execution-tier=%tier %s -o %t.exe
 // RUN: %t.exe +sdf=%S/Inputs/32/fixtures/delay.sdf

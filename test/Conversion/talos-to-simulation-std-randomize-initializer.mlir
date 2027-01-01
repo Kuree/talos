@@ -54,7 +54,7 @@ module attributes {
   }
 }
 
-// IEEE 1800-2017 10.5 and 18.12: static initialization precedes every
+// IEEE 1800-2023 10.5 and 18.12: static initialization precedes every
 // process, so std::randomize must fall back to the initialization stream.
 // CHECK: simulation.code_unit.decl {{[0-9]+}} in 1 function hierarchy "top.result.$static_initializer"
 // CHECK-LABEL: simulation.func @__talos_root

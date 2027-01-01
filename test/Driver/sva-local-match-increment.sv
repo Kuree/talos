@@ -2,8 +2,8 @@
 // RUN: %t | FileCheck %s --match-full-lines
 
 // IEEE 1800-2023 16.10 and 16.11 permit increment and decrement match items
-// on local variables (lrm-2023.txt:28189–28200, 28532–28539). A later match
-// observes the updated value, including after a postfix increment.
+// on local variables. A later match observes the updated value, including
+// after a postfix increment.
 module top;
   bit clk, start = 1, wrap_start = 1;
   int updated_hits, assigned_hits, overlapping_hits;

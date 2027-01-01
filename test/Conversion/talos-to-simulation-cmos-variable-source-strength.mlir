@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 28.9 and 28.13: CMOS is the parallel combination of an
+// IEEE 1800-2023 28.9 and 28.13: CMOS is the parallel combination of an
 // nmos and pmos, and an uncertain control passes either the source strength or
 // high impedance. A variable source cannot use the static net-topology path,
 // so retain the L/H range with polarity-specific driver banks.

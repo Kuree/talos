@@ -1,6 +1,6 @@
 // RUN: talos-opt %s --test-talos-vpi-gate-exposure -o /dev/null 2>&1 | FileCheck %s
 
-// IEEE 1800-2023 38.36.1 (lrm-2023.txt:74046): a value change callback runs
+// IEEE 1800-2023 38.36.1: a value change callback runs
 // after the change; the runtime calls it at the publication, while the
 // publishing code still runs. The exposed state of a function is what it may
 // publish while a VPI delay site drive may still run before the activation

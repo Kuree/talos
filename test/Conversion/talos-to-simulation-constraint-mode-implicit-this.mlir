@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 18.9: `constraint_mode` names the constraint block to apply
+// IEEE 1800-2023 18.9: `constraint_mode` names the constraint block to apply
 // the operation to, on the object handle in which that block is defined.  A
 // method of the owning class may name the block on its own, and 8.11 makes the
 // object of such a call the `this` the method was invoked on -- here the

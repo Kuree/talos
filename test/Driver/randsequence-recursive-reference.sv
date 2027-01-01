@@ -1,9 +1,8 @@
 // RUN: talos --execution-tier=native %s -o %t
 // RUN: %t | FileCheck %s
 
-// Each recursive activation aliases its own actuals (18.17 and 18.17.7,
-// lrm-2023.txt:37162–37169,37441–37447). The read-only alias sees changes
-// to the actual (13.5.2, lrm-2023.txt:22624–22625).
+// Each recursive activation aliases its own actuals (18.17 and 18.17.7). The read-only alias sees changes
+// to the actual (13.5.2).
 module top;
   class Counter;
     int value = 2;
@@ -31,7 +30,7 @@ module top;
     endsequence
     $display("value-only sum=%0d", sum);
 
-    // Break leaves the complete sequence (18.17.6, lrm-2023.txt:37379–37383).
+    // Break leaves the complete sequence (18.17.6).
     repeat (2) begin
       randsequence (stop_case)
         stop_case : bounce(interrupted, 2) { $fatal(1, "break left only a production"); };

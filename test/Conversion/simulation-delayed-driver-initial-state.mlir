@@ -2,7 +2,7 @@
 // RUN: talos-opt %s --encode-talos-sim-to-bytecode --test-talos-print-bytecode=state=true -o /dev/null 2>&1 | FileCheck %s --check-prefix=BYTECODE
 // RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(talos-sim-build-compute-graph))' | FileCheck %s --check-prefix=GRAPH
 
-// IEEE 1800-2017 4.9.1, 6.7.1, 10.3.3, and 30.5: a net and an ordinary
+// IEEE 1800-2023 4.9.1, 6.7.1, 10.3.3, and 30.5: a net and an ordinary
 // continuous-assignment contribution start at Z while the time-zero
 // evaluation schedules its first propagated value. Module paths instead use
 // X as the initial transition source for path-delay selection.

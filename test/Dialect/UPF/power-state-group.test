@@ -1,7 +1,7 @@
 // RUN: %split-file %s %t
 // RUN: talos-opt %t/valid.mlir | talos-opt | FileCheck %s
 // RUN: talos-opt --split-input-file --verify-diagnostics %t/invalid.mlir
-// IEEE 1801-2018 6.5.2(d) (upf.txt:5171-5174) and 6.21 (7253-7272):
+// IEEE 1801-2018 6.5.2(d) and 6.21:
 // group states preserve the referenced object's identity and active state.
 // CHECK: upf.state_group @base
 // CHECK-SAME: name = "READY"

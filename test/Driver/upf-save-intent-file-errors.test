@@ -4,7 +4,7 @@
 # RUN: cd %t && not %talos --top=top --upf multiple.upf -emit-slang design.sv -o %t/unused.mlir 2>&1 | FileCheck %s --check-prefix=MULTIPLE
 # RUN: not test -e %t/first.upf
 
-# IEEE 1801-2018 6.39 (upf.txt:9433-9453,9465-9468). A write error is
+# IEEE 1801-2018 6.39. A write error is
 # diagnosed for the requested path. An unstageable file prevents publishing
 # the other newly generated outputs.
 # DIRECTORY: could not save UPF intent to blocked:

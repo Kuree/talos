@@ -1,8 +1,7 @@
 // RUN: talos --std=1800-2023 -O1 %s -o %t
 // RUN: env TALOS_RT_GC_THRESHOLD=1 %t | FileCheck %s
 
-// IEEE 1800-2023 9.4.5 and 10.4 (LRM lines 15107–15124,
-// 16100–16105, 16149–16154) capture the RHS and repeat count before
+// IEEE 1800-2023 9.4.5 and 10.4 capture the RHS and repeat count before
 // waiting. A blocking assignment resolves its target at resumption.
 module top;
   logic [7:0] data[0:3] = '{8'ha0, 8'ha1, 8'ha2, 8'ha3};

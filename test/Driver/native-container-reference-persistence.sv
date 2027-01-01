@@ -14,7 +14,7 @@ module native_container_reference_persistence;
   int dynamic_values[];
 
   task automatic shift_and_delete(ref int item);
-    // IEEE 1800-2017 7.10.3: insertion moves a reference with its existing
+    // IEEE 1800-2023 7.10.3: insertion moves a reference with its existing
     // element; deletion makes only the removed element's reference outdated.
     queue_values.push_front(5);
     assert (item == 20);

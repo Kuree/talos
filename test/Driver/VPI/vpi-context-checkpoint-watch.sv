@@ -6,9 +6,8 @@
 // RUN: FileCheck %s --match-full-lines < %t.out
 // RUN: FileCheck %s --check-prefix=ROUTE < %t.diag
 
-// A context import may use VPI (IEEE 1800-2023 35.5.1.3,
-// lrm-2023.txt:64138-64140). A watch registered by that import receives
-// changes the caller makes after returning (38.36.1, lines 74042-74048).
+// A context import may use VPI (IEEE 1800-2023 35.5.1.3). A watch registered by that import receives
+// changes the caller makes after returning (38.36.1).
 // CHECK: value registered
 // CHECK-NEXT: value=2 time=15
 // CHECK-NEXT: value=3 time=15

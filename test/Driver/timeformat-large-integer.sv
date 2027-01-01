@@ -1,7 +1,7 @@
 // RUN: talos --std=1800-2023 --vpi=off -O1 %s -o %t
 // RUN: %t | FileCheck %s
 
-// IEEE 1800-2023 20.4.3 and 21.2.1.1 (LRM 41101–41104, 43301–43303).
+// IEEE 1800-2023 20.4.3 and 21.2.1.1.
 // %t scales integral values into the chosen units and rounds at the
 // requested decimal precision, preserving digits beyond binary64 precision.
 module top;

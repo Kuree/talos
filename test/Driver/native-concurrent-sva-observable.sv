@@ -42,7 +42,7 @@ module native_concurrent_sva_observable;
   // A false implication antecedent succeeds vacuously. IEEE 16.14.3 counts a
   // vacuous success as a success -- it is tallied separately as "succeeded
   // because of vacuity" rather than excluded -- and runs the pass statement
-  // once per successful attempt. IEEE 20.12 confirms the pass action executes
+  // once per successful attempt. IEEE 1800-2023 20.11 confirms the pass action executes
   // on vacuous success by default; $assertvacuousoff is what suppresses it.
   cover property (never |-> b) cover_vacuous = 1;
 

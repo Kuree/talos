@@ -5,8 +5,7 @@
 // RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t/sim 2>&1 | FileCheck %s
 
 // The design calls the system task the application registers, so its calltf
-// runs inside a generated writer during the run (IEEE 1800-2023 36.9.1,
-// lrm-2023.txt:65102-65105): the runtime counts the generated writers in a
+// runs inside a generated writer during the run (IEEE 1800-2023 36.9.1): the runtime counts the generated writers in a
 // range sync. vpi-range-sync-dormant.sv leaves a task never called uncounted.
 // CHECK: bound task ran
 // CHECK-NEXT: tick count=02

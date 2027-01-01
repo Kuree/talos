@@ -3,7 +3,7 @@
 # RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/transitions
 # RUN: not %t/transitions 2>&1 | FileCheck %s --implicit-check-not="UPF power state group /top/OPEN"
 
-# IEEE 1801-2018 9.4 (upf.txt:14405-14409,14438-14441). A legal
+# IEEE 1801-2018 9.4. A legal
 # transition between unrelated endpoints spans their two abstractions and
 # UNDEFINED only with open power-state definitions. Both catalogs list the
 # shorter final refinement edge, so CLOSED can accept it after the gap errors.

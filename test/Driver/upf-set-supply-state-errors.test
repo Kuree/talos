@@ -3,7 +3,7 @@
 # RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/state
 # RUN: not %t/state 2>&1 | FileCheck %s
 
-# IEEE 1801-2018 11.2.3.3.7 (upf.txt:21243-21259): conflict detection is per
+# IEEE 1801-2018 11.2.3.3.7: conflict detection is per
 # resolved root. Repeating a value is legal; a conflicting write retains the
 # earlier state and its voltage, even through a different alias.
 # CHECK: duplicate-status=11

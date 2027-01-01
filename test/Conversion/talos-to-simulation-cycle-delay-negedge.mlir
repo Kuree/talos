@@ -73,7 +73,7 @@ module {
   }
 }
 
-// IEEE 1800-2017 14.11: the leading zero count has no clocking event behind
+// IEEE 1800-2023 14.11: the leading zero count has no clocking event behind
 // it, so it waits for one; one, constant-many, and dynamic-many each need only
 // one static suspension site, all resuming in Reactive.
 

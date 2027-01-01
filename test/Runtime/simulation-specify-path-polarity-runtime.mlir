@@ -7,7 +7,7 @@
 // RUN: %t.o0.exe --execution-tier=native | FileCheck %s
 // RUN: %t.o0.exe --execution-tier=bytecode | FileCheck %s
 
-// IEEE 1800-2017 30.4.7: polarity describes the source/destination
+// IEEE 1800-2023 30.4.7: polarity describes the source/destination
 // relationship but does not change modeled data propagation. In particular,
 // transition delays are selected from the destination transition: an
 // inverting source rise that makes the destination fall uses tfall, and an

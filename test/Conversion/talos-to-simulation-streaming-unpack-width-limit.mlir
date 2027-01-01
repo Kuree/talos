@@ -1,7 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2023 11.4.14.2–11.4.14.3 (LRM lines 18807–18810 and
-// 18823–18829) reverses the 24 five-bit blocks. The lowering may use
+// IEEE 1800-2023 11.4.14.2–11.4.14.3 reverses the 24 five-bit blocks. The lowering may use
 // small groups while preserving the original width of the result.
 
 !wide = !talos.integral<120, false, false, 119 : 0, bit>

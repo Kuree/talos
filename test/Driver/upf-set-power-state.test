@@ -3,10 +3,10 @@
 # RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/state
 # RUN: %t/state | FileCheck %s --match-full-lines
 
-# IEEE 1801-2018 9.3.1 (upf.txt:14250-14270): activating a deferred supply
+# IEEE 1801-2018 9.3.1: activating a deferred supply
 # state establishes the requested simstate and drives its supply functions.
 # The predefined ON condition uses 1.2 V, disjoint from this fixture's 0.85 V.
-# The command leaves HDL controls unchanged (upf.txt:14289-14292).
+# The command leaves HDL controls unchanged (IEEE 1801-2018 9.3.1).
 # CHECK: before=x state=1 uV=850000
 # CHECK-NEXT: retained=1 state=1 uV=850000
 # CHECK-NEXT: dormant=x state=0 uV=850000

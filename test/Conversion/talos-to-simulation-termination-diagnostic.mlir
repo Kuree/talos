@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 20.2, Table 20-1: $finish and $stop take a verbosity of 0, 1,
+// IEEE 1800-2023 20.2, Table 20-1: $finish and $stop take a verbosity of 0, 1,
 // or 2 and default to 1. Zero prints nothing; the others print the simulation
 // time and the location of the call.
 

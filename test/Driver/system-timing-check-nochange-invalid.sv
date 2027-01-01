@@ -11,7 +11,7 @@ module system_timing_check_nochange_invalid(
   endspecify
 endmodule
 
-// IEEE 1800-2017 31.4.6 forbids reference edge-control descriptors. Dynamic
+// IEEE 1800-2023 31.4.6 forbids reference edge-control descriptors. Dynamic
 // offsets and indirect data selections cannot use the specialized static,
 // direct occurrence actor and remain explicit diagnostics rather than a
 // generic runtime timing interpreter.

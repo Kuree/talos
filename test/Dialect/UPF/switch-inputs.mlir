@@ -1,7 +1,7 @@
 // RUN: talos-opt %s --split-input-file --verify-diagnostics -o %t
 // RUN: talos-opt %t --split-input-file | FileCheck %s
 
-// IEEE 1801-2018 6.22 (upf.txt:7471-7477): each driving state selects
+// IEEE 1801-2018 6.22: each driving state selects
 // one input port in the switch's supply map.
 #enable = #upf.expression<[#upf.token<opcode = control, control = "top.en">]>
 module {

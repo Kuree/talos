@@ -9,8 +9,8 @@
 // Their writers publish from the registration on, but the generated code
 // commits the updates it staged without publishing them. Each watch still
 // receives the change, at its time (IEEE 1800-2023 38.36.1, cbValueChange
-// "After value change on some variables", lrm-2023.txt:74046), before the
-// slot's Post-NBA point (4.4.3.4, lrm-2023.txt:3632-3635). The twins are
+// "After value change on some variables"), before the
+// slot's Post-NBA point (4.4.3.4). The twins are
 // vpi-watch-staged-nba-read.test and vpi-watch-staged-nba-periodic.sv.
 
 // CHECK: w=1 t=5

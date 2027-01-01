@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 11.4.11 gives `condition ? null : null` the literal-null
+// IEEE 1800-2023 11.4.11 gives `condition ? null: null` the literal-null
 // type. Its enclosing assignment supplies the concrete class-handle type.
 
 module {

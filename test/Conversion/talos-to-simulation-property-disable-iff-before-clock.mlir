@@ -2,7 +2,7 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=3' -o /dev/null
 
-// IEEE 1800-2017 16.12: `disable iff` attaches to a property_expr that may
+// IEEE 1800-2023 16.12: `disable iff` attaches to a property_expr that may
 // itself carry the clocking event -- the 16.14.1 example is
 // `disable iff (a==2) @(posedge clk) not (b ##1 c)`. The monitor takes its
 // clock from inside the disable, and the disable condition still gates it:

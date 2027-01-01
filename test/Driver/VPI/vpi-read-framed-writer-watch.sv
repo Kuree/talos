@@ -6,11 +6,11 @@
 
 // A framed writer stores x twice per activation. Under read VPI its clean
 // stores are plain native stores; a watch makes each later store publish
-// (IEEE 1800-2023 38.36.1, lrm-2023.txt:74046: the callback occurs after
+// (IEEE 1800-2023 38.36.1: the callback occurs after
 // each value change). A cbAfterDelay callback watches x from 12, so the
 // activations at 13 and 23 deliver all four changes, in statement order
-// (4.6(a), lrm-2023.txt:3829-3832). Later the writer's own calltf watches y
-// in the middle of its activation (36.8.3, lrm-2023.txt:65055-65056): the two
+// (4.6(a)). Later the writer's own calltf watches y
+// in the middle of its activation (36.8.3): the two
 // stores after the call each publish, and the one before it does not.
 // CHECK: x=12 at 13
 // CHECK-NEXT: x=22 at 13

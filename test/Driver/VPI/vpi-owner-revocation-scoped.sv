@@ -7,19 +7,17 @@
 // RUN: FileCheck %s --check-prefix=DIAG < %t/diag
 //
 // Each intervention transfers exactly the generated owners whose roots it
-// touches to their source route, and only those (IEEE 1800-2023 10.6.2,
-// lrm-2023.txt:16462; 38.34, lrm-2023.txt:73566-73570; 38.36.1,
-// lrm-2023.txt:74046). The five owners sit on five clock edges:
-//   0: a_q (reads a)     a is forced at startup and released at 12
-//   1: b_q (reads b)     b is forced inside c_q's first value-change callback
-//   2: c_q               watched from 22 by a cbAfterDelay callback
-//   3: e_q               watched from inside c_q's first callback (at 28)
-//   4: d_q               never touched: stays native throughout
+// touches to their source route, and only those (IEEE 1800-2023 10.6.2; 38.34; 38.36.1). The five owners sit on five clock edges:
+//   0: a_q (reads a) a is forced at startup and released at 12
+//   1: b_q (reads b) b is forced inside c_q's first value-change callback
+//   2: c_q watched from 22 by a cbAfterDelay callback
+//   3: e_q watched from inside c_q's first callback (at 28)
+//   4: d_q never touched: stays native throughout
 // A release lets its owner rejoin (no other hold). The watches end with the
 // simulation. The bytecode twin is vpi-owner-revocation-scoped-bytecode.test.
 
 // A released variable keeps its forced value until the next procedural
-// assignment (10.6.2, lrm-2023.txt:16488-16491).
+// assignment (10.6.2).
 // CHECK: c_q=3
 // CHECK-NEXT: e_q=3
 // CHECK-NEXT: c_q=4

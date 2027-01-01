@@ -2,7 +2,7 @@
 
 // An inout $random seed is elaborated with an implicit conversion to the
 // system function's `int` argument type. The conversion must not hide the
-// writable reference. IEEE 1800-2017 20.15.1 and normative Annex N require
+// writable reference. IEEE 1800-2023 20.14.1 and normative Annex N require
 // the legacy distribution algorithm and its next seed to be stored back;
 // $random must not perturb the separate process-local $urandom stream.
 

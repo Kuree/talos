@@ -15,7 +15,7 @@ module sdf_decimal_boundary;
   wire destination;
   sdf_decimal_cell dut(source, destination);
   initial begin
-    // IEEE 1800-2017 32.4/.5 require exact decimal scaling. This valid
+    // IEEE 1800-2023 32.4/.5 require exact decimal scaling. This valid
     // long fractional value just below the half-quantum signed boundary
     // rounds to the largest value in the Clause 30 delay bank.
     $sdf_annotate("Inputs/sdf-decimal-boundary.sdf", dut);

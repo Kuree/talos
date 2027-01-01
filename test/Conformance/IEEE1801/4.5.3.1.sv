@@ -2,7 +2,7 @@
 // REQUIRES: upf
 // SINCE: 0.3.0
 // Pins: UPF and HDL read the same implemented supply object.
-// IEEE 1801-2018 4.5.3.1 and 8.3.4 (upf.txt:1846-1855,13961-13970).
+// IEEE 1801-2018 4.5.3.1 and 8.3.4.
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --upf %S/Inputs/4.5.3.1/design.upf -O3 --execution-tier=%tier %s -o %t.exe
 // RUN: %t.exe
 // CHECK-DAG: {{^PASS$}}

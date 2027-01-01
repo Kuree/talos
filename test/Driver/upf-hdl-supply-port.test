@@ -3,7 +3,7 @@
 # RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/supply
 # RUN: %t/supply | FileCheck %s --match-full-lines
 
-# IEEE 1801-2018 4.5.3.1 and 8.3.4 (upf.txt:1846-1855,13961-13970): UPF
+# IEEE 1801-2018 4.5.3.1 and 8.3.4: UPF
 # queries reuse the HDL ports while their HDL directional connections remain.
 # CHECK: input=1 800000 output=1 800000 parent=1 800000
 # CHECK-NEXT: input=2 650000 output=2 650000 parent=2 650000

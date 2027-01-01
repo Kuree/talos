@@ -1,6 +1,6 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2017 12.4 reads a condition as `expression != 0`. A class handle
+// IEEE 1800-2023 12.4 reads a condition as `expression != 0`. A class handle
 // has no zero, so the null of 8.4 stands in for it rather than the handle
 // being flattened to a packed value.
 

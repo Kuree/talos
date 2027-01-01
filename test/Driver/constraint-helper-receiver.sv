@@ -3,7 +3,7 @@
 
 // Side-effect-free helper functions can read their own receiver and return a
 // state value to the solver. A random input still establishes priority
-// (18.5.11, lrm-2023.txt:35533–35560).
+// (18.5.11).
 module top;
   class Oracle;
     rand int limit = 6;
