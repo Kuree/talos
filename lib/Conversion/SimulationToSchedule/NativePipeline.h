@@ -119,8 +119,8 @@ struct NativePipelineAnalysis {
     std::string reason;
   };
   std::optional<FirstCheckpoint> firstCheckpoint;
-  // Readable actors with a direct evaluator and a bytecode implementation
-  // for their ordinary time-zero activation and any observation handoff.
+  // Actors with a direct evaluator that use bytecode for their ordinary
+  // time-zero activation and any observation handoff.
   llvm::DenseSet<mlir::Operation *> bytecodeFallbackOwners;
   // These frames resume at the compiler-selected Active handoff ranks.
   llvm::DenseSet<mlir::Operation *> rankedActiveActors;

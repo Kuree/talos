@@ -143,18 +143,8 @@ std::optional<bool> firstActivationRunsContinuation(sim::SimFuncOp actor,
 }
 
 bool admittedEntryKind(sim::EntryKind kind) {
-  switch (kind) {
-  case sim::EntryKind::Always:
-  case sim::EntryKind::AlwaysComb:
-  case sim::EntryKind::AlwaysFF:
-  case sim::EntryKind::AlwaysLatch:
-  case sim::EntryKind::Continuous:
-  case sim::EntryKind::PortInput:
-  case sim::EntryKind::PortOutput:
-    return true;
-  default:
-    return false;
-  }
+  return kind == sim::EntryKind::Always || kind == sim::EntryKind::AlwaysFF ||
+         analysis::isSettlingEntryKind(kind);
 }
 
 uint64_t nodeKey(uint32_t slot, uint32_t continuation) {
@@ -241,12 +231,45 @@ LogicalResult NativePipelineAnalysis::admitStartedOwners() {
   // Every admitted owner is spawned exactly once by the root initializer,
   // which runs before any procedure (IEEE 1800-2023 6.8, 4.5).
   DenseMap<StringAttr, SmallVector<Operation *, 1>> spawns;
+  DenseSet<uint64_t> handleStorage;
   metadataDesign.walk([&](Operation *operation) {
     if (auto spawn = dyn_cast<sim::SimSpawnOp>(operation))
       spawns[spawn.getCalleeAttr().getAttr()].push_back(operation);
     else if (auto spawn = dyn_cast<schedule::NativeSpawnOp>(operation))
       spawns[spawn.getCalleeAttr().getAttr()].push_back(operation);
+    else if (auto storage = dyn_cast<sim::SimStorageDeclOp>(operation))
+      storage.getType().walk([&](Type type) {
+        if (isa<sim::EventType, sim::ClassHandleType, sim::MailboxType,
+                sim::SemaphoreType, sim::ProcessType,
+                sim::VirtualInterfaceType>(type))
+          handleStorage.insert(storage.getId());
+      });
   });
+  auto isConnection = [](sim::EntryKind kind) {
+    return kind == sim::EntryKind::Continuous ||
+           kind == sim::EntryKind::PortInput ||
+           kind == sim::EntryKind::PortOutput;
+  };
+  // A process that waits for an event, or for an object behind a handle,
+  // keeps what it found when it started to wait. After lowering, a store of
+  // a handle looks like an integer store, but the write effect still names
+  // the storage of the connection (4.9.1, 4.9.6).
+  auto needsEventStartup = [&](sim::SimFuncOp actor) {
+    if (schedule::has<sim::computedEventStartupAttrName>(actor))
+      return true;
+    if (handleStorage.empty() || !isConnection(actor.getEntryKind()))
+      return false;
+    if (ArrayAttr effects = actor.getEffectSummaryAttr())
+      for (auto effect : effects.getAsRange<schedule::ComputeEffectAttr>())
+        if (effect.getEffect() == schedule::ComputeEffectKind::Write &&
+            effect.getResource() == schedule::ComputeResourceKind::Storage &&
+            effect.getTarget() == schedule::ComputeTargetKind::Descriptor &&
+            handleStorage.contains(effect.getDescriptor()))
+          return true;
+    return false;
+  };
+  bool copiesHandle =
+      llvm::any_of(metadataDesign.getOps<sim::SimFuncOp>(), needsEventStartup);
   analysis::ThreadObservationAnalysis threads(module);
 
   auto reject = [&](StringRef reason) {
@@ -310,11 +333,7 @@ LogicalResult NativePipelineAnalysis::admitStartedOwners() {
       // Only a single, independent, publishable actor can share its first
       // activation's bit with the original wait (4.9.1, 9.2.2.2, 38.36).
       auto kind = actor.getEntryKind();
-      if (!owner->second.independent || (kind != sim::EntryKind::AlwaysComb &&
-                                         kind != sim::EntryKind::AlwaysLatch &&
-                                         kind != sim::EntryKind::Continuous &&
-                                         kind != sim::EntryKind::PortInput &&
-                                         kind != sim::EntryKind::PortOutput))
+      if (!owner->second.independent || !analysis::isSettlingEntryKind(kind))
         return reject("observable-start");
     }
     if (handoffExecutors.contains(nodeKey(slot, continuation)))
@@ -379,12 +398,15 @@ LogicalResult NativePipelineAnalysis::admitStartedOwners() {
     if (!admit(actor, *slot, *entry.second, wait, initial))
       continue;
     bool keepBody = keepNativeBody || handsOff(actor);
-    if (vpi.allowsRead() && !vpi.requiresPublicationGuards()) {
-      // A reader may register before the root spawns, or arrive through DPI.
-      // Keep the ordinary process, entry and wait for those observation
-      // points (IEEE 1800-2023 9.2, 38.15, 38.36). Only its implementation
-      // outside the generated coordinator changes.
-      if (!keepBody && runtime::has<runtime::BytecodeFunction>(actor))
+    // Any connection can feed such a copy. Keep them all in root order
+    // (4.7, 4.9.1). A late copy cannot redirect a wait (15.5.5.1).
+    bool eventStart = copiesHandle && isConnection(actor.getEntryKind());
+    // A reader may register before the root spawns, or arrive through DPI
+    // (38.15, 38.36). It also needs the ordinary entry and wait.
+    bool publishing = vpi.requiresPublicationGuards();
+    if (eventStart || (vpi.allowsRead() && !publishing)) {
+      if (!keepBody && !publishing &&
+          runtime::has<runtime::BytecodeFunction>(actor))
         bytecodeFallbackOwners.insert(actor);
       continue;
     }
