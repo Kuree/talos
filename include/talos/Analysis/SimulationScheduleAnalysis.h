@@ -52,7 +52,17 @@ private:
   llvm::DenseMap<mlir::Operation *, llvm::SmallVector<mlir::Block *>> blocks;
 };
 
+bool isConnection(sim::EntryKind kind);
 bool isSettlingEntryKind(sim::EntryKind kind);
+
+/// Does this type contain an event or a handle a process can wait on?
+bool containsHandle(mlir::Type type);
+
+/// Does any variable contain an event or a handle a process can wait on?
+bool hasHandleStorage(sim::SimDesignOp design);
+
+/// A kernel can inherit a connection's kind but start with always_comb.
+sim::EntryKind getStartupKind(sim::SimFuncOp function);
 
 /// The implicit time-zero ordering for spawns in one root-initializer block
 /// and event region. Keeping the two sets avoids storing their Cartesian

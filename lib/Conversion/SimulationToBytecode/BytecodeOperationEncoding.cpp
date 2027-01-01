@@ -5,6 +5,7 @@
 #include "BytecodeSerialization.h"
 #include "talos/Analysis/NativeStorageLayout.h"
 #include "talos/Analysis/SimulationAnalysis.h"
+#include "talos/Analysis/SimulationScheduleAnalysis.h"
 #include "talos/Conversion/SimulationRuntime.h"
 #include "talos/Dialect/Runtime/RuntimeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
@@ -313,7 +314,8 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
       return op.emitOpError(
           "only an internal fork may wait immediately on creation");
     bool startup =
-        sim::isUrgentStartupActor(entryKind, callee.function.getHomeRegion());
+        sim::isUrgentStartupActor(analysis::getStartupKind(callee.function),
+                                  callee.function.getHomeRegion());
     bool prioritySignalResume =
         ::talos::schedule::has<::talos::schedule::Field::PrioritySignalResume>(
             callee.function);

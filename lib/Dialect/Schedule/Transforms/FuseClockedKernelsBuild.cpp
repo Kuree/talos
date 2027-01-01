@@ -286,6 +286,11 @@ void ClockedKernelFusion::buildKernel(Plan &plan) {
   symbols->insert(kernel);
   SymbolTable::setSymbolVisibility(kernel, SymbolTable::Visibility::Private);
   schedule::addEvalRoles(kernel, schedule::EvalRole::ClockedKernel);
+  // Arming the wait has no side effects. The body first reads its inputs
+  // when the selected edge occurs (9.4.2, Table 9-2).
+  if (plan.afterTimeZero)
+    schedule::set<schedule::Field::ClockedAfterTimeZero>(kernel,
+                                                         builder.getUnitAttr());
 
   Block &entry = kernel.getBody().front();
   Block *wait = new Block;

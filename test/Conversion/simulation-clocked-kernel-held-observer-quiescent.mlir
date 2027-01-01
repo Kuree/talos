@@ -623,6 +623,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
 // posedge, so the kernel never runs then, and r is stored directly.
 // CHECK-LABEL: simulation.design @no_posedge_at_time_zero
 // CHECK: simulation.func private @__talos_clocked_0_1_0(
+// CHECK-SAME: schedule.clocked_after_time_zero
 // CHECK: simulation.ref.store %{{.+}} to %{{.+}} {schedule.eval.nba_equivalent_store} : !simulation.logic<1>,
 // CHECK: simulation.ref.store %{{.+}} to %{{.+}} {schedule.eval.nba_equivalent_store} : !simulation.logic<3>,
 // CHECK-NOT: simulation.nba.enqueue
@@ -773,6 +774,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
 // kernel can run in the phase where @other's NBA lands, so r keeps its NBA.
 // CHECK-LABEL: simulation.design @posedge_at_time_zero
 // CHECK: simulation.func private @__talos_clocked_0_1_0(
+// CHECK-NOT: schedule.clocked_after_time_zero
 // CHECK: simulation.nba.enqueue %{{.+}} to %{{.+}} {{.*}}: (!simulation.logic<1>,
 // CHECK: simulation.ref.store %{{.+}} to %{{.+}} {schedule.eval.nba_equivalent_store} : !simulation.logic<3>,
 // CHECK-NOT: simulation.nba.enqueue

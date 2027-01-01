@@ -1391,6 +1391,7 @@ void ClockedKernelFusion::planKernel(
   plan.openRoots = std::move(openRoots);
   plan.closedRoots = std::move(closedRoots);
   plan.deferred = useDeferred;
+  plan.afterTimeZero = !edgeKernelPhases.zero;
   plan.sequence = std::move(sequence);
   plan.waitMember = waitMember;
   if (failed(planCaptures(plan))) {

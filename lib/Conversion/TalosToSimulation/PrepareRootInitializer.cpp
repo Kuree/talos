@@ -21,6 +21,7 @@
 #include "talos/Dialect/Simulation/SimulationVPI.h"
 
 #include "talos/Analysis/ClassDispatchAnalysis.h"
+#include "talos/Analysis/SimulationScheduleAnalysis.h"
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
@@ -410,10 +411,8 @@ void DesignPreparation::fillRootInitializer() {
   // that reads the driven net leaves that read observing the net's default
   // value forever.
   auto propagatesConstantsAtTimeZero = [](const PreparedUnit &unit) {
-    return unit.entryKind == sim::EntryKind::Continuous ||
-           unit.entryKind == sim::EntryKind::PortInitialize ||
-           unit.entryKind == sim::EntryKind::PortInput ||
-           unit.entryKind == sim::EntryKind::PortOutput;
+    return analysis::isConnection(unit.entryKind) ||
+           unit.entryKind == sim::EntryKind::PortInitialize;
   };
   auto initializesEventInput = [](const PreparedUnit &unit) {
     if (unit.entryKind != sim::EntryKind::PortInput &&
@@ -428,6 +427,8 @@ void DesignPreparation::fillRootInitializer() {
     SmallVector<std::string> all;
     SmallVector<std::string> signalTriggers;
     SmallVector<std::string> eventOperands;
+    bool hasEvent = false;
+    bool hasSignal = false;
     bool unresolvedEventCall = false;
   };
   // The variables and nets of every interface instance, by what an access
@@ -511,7 +512,10 @@ void DesignPreparation::fillRootInitializer() {
         result.unresolvedEventCall = true;
         return;
       }
-      collectExpression(children.front(), !isa<sim::EventType>(*type));
+      bool signal = !isa<sim::EventType>(*type);
+      result.hasSignal |= signal;
+      result.hasEvent |= !signal;
+      collectExpression(children.front(), signal);
     };
     if (!procedure) {
       // Clocking-event and sequence-endpoint monitors have no procedural
@@ -555,14 +559,21 @@ void DesignPreparation::fillRootInitializer() {
     }
     return path;
   };
-  // Events copied through a port of an aggregate type must be in place before a
-  // process waits for one of them. A process that does not start by waiting
-  // starts after the copy anyway.
+  // An event control keeps the event it first sees (15.5.5.1). Start
+  // event-only waits after all connections, even when only the index
+  // comes from a connection (4.7, 4.9.1).
+  bool hasHandles = analysis::hasHandleStorage(design);
   llvm::StringSet<> waitedEventStorage;
-  for (PreparedUnit &unit : units)
-    if (isRootSpawned(unit) && startsByWaiting(unit))
-      for (StringRef path : leadingWatchedPaths(unit).eventOperands)
-        waitedEventStorage.insert(storagePath(path));
+  llvm::SmallPtrSet<PreparedUnit *, 4> eventWaits;
+  for (PreparedUnit &unit : units) {
+    if (!isRootSpawned(unit) || !startsByWaiting(unit))
+      continue;
+    WatchedPaths watched = leadingWatchedPaths(unit);
+    for (StringRef path : watched.eventOperands)
+      waitedEventStorage.insert(storagePath(path));
+    if (hasHandles && watched.hasEvent && !watched.hasSignal)
+      eventWaits.insert(&unit);
+  }
   // The variable that a port connection assigns.
   auto connectionDestination =
       [&](semantic::SVPortConnectionOp connection) -> std::string {
@@ -689,19 +700,10 @@ void DesignPreparation::fillRootInitializer() {
     }
     earlyEventInputs = std::move(ordered);
   }
-  // Event controls capture the handle held by their event expression when
-  // they suspend. Publish every cell-backed input's initial handle before an
-  // `always @(formal)` can capture the formal's fresh local event instead.
-  llvm::SmallPtrSet<PreparedUnit *, 16> featureSpawned;
-  if (computedEventInputs.empty()) {
-    for (PreparedUnit *unit : earlyEventInputs)
-      if (failed(spawnRootUnit(*unit)))
-        return abort();
-    for (PreparedUnit &unit : units)
-      if (isRootSpawned(unit) && startsByWaiting(unit))
-        if (failed(spawnRootUnit(unit)))
-          return abort();
-  } else {
+  llvm::SmallPtrSet<PreparedUnit *, 32> startupSet;
+  llvm::SmallPtrSet<PreparedUnit *, 4> mixedWaits;
+  SmallVector<PreparedUnit *> startupOrder;
+  if (!computedEventInputs.empty()) {
     ::talos::schedule::set<sim::computedEventStartupAttrName>(
         design, UnitAttr::get(context));
     llvm::DenseMap<PreparedUnit *, unsigned> unitOrder;
@@ -799,7 +801,6 @@ void DesignPreparation::fillRootInitializer() {
           featureWorklist.push_back(consumer);
     }
 
-    llvm::SmallPtrSet<PreparedUnit *, 32> startupSet;
     startupSet.insert(featureEventInputs.begin(), featureEventInputs.end());
     SmallVector<PreparedUnit *> pending(featureEventInputs.begin(),
                                         featureEventInputs.end());
@@ -879,7 +880,6 @@ void DesignPreparation::fillRootInitializer() {
     for (PreparedUnit &unit : units)
       if (startupSet.contains(&unit) && dependencyCounts.lookup(&unit) == 0)
         ready.emplace(unitOrder.lookup(&unit), &unit);
-    SmallVector<PreparedUnit *> startupOrder;
     while (!ready.empty()) {
       auto next = ready.begin();
       PreparedUnit *producer = next->second;
@@ -900,7 +900,6 @@ void DesignPreparation::fillRootInitializer() {
       auto connection = cast<semantic::SVPortConnectionOp>(unit->source);
       featureOutputs.insert(canonicalPath(connectionDestination(connection)));
     }
-    llvm::SmallPtrSet<PreparedUnit *, 16> affectedWaits;
     for (PreparedUnit &unit : units) {
       if (!isRootSpawned(unit) || !startsByWaiting(unit))
         continue;
@@ -932,40 +931,47 @@ void DesignPreparation::fillRootInitializer() {
                "this event control";
         return abort();
       }
-      affectedWaits.insert(&unit);
+      // A mixed list needs the event input but must still see the first
+      // change of a signal driven by another connection (9.4.2.1).
+      if (!eventWaits.contains(&unit)) {
+        mixedWaits.insert(&unit);
+        ::talos::schedule::set<sim::computedEventStartupAttrName>(
+            unit.function, UnitAttr::get(context));
+      }
     }
-
-    for (PreparedUnit *unit : earlyEventInputs)
-      if (!featureEventInputs.contains(unit))
-        if (failed(spawnRootUnit(*unit)))
-          return abort();
-    for (PreparedUnit &unit : units)
-      if (isRootSpawned(unit) && startsByWaiting(unit) &&
-          !affectedWaits.contains(&unit))
-        if (failed(spawnRootUnit(unit)))
-          return abort();
-    for (PreparedUnit *unit : startupOrder) {
-      ::talos::schedule::set<sim::computedEventStartupAttrName>(
-          unit->function, UnitAttr::get(context));
-      if (failed(spawnRootUnit(*unit)))
-        return abort();
-      featureSpawned.insert(unit);
-    }
-    for (PreparedUnit &unit : units)
-      if (affectedWaits.contains(&unit))
-        if (failed(spawnRootUnit(unit)))
-          return abort();
   }
+
+  for (PreparedUnit *unit : earlyEventInputs)
+    if (!startupSet.contains(unit) && failed(spawnRootUnit(*unit)))
+      return abort();
+  for (PreparedUnit &unit : units)
+    if (isRootSpawned(unit) && startsByWaiting(unit) &&
+        !eventWaits.contains(&unit) && !mixedWaits.contains(&unit) &&
+        failed(spawnRootUnit(unit)))
+      return abort();
+  for (PreparedUnit *unit : startupOrder) {
+    ::talos::schedule::set<sim::computedEventStartupAttrName>(
+        unit->function, UnitAttr::get(context));
+    if (failed(spawnRootUnit(*unit)))
+      return abort();
+  }
+
+  for (PreparedUnit &unit : units)
+    if (mixedWaits.contains(&unit) && failed(spawnRootUnit(unit)))
+      return abort();
 
   // Then propagate the continuous drivers, so a constant reaches its readers
   // instead of racing them in source order. Re-evaluation stays event-driven,
   // so this only fixes which side of the time-zero race a constant lands on.
   for (PreparedUnit &unit : units)
     if (isRootSpawned(unit) && !initializesEventInput(unit) &&
-        !featureSpawned.contains(&unit) && !startsByWaiting(unit) &&
+        !startupSet.contains(&unit) && !startsByWaiting(unit) &&
         propagatesConstantsAtTimeZero(unit))
       if (failed(spawnRootUnit(unit)))
         return abort();
+  for (PreparedUnit &unit : units)
+    if (eventWaits.contains(&unit) && failed(spawnRootUnit(unit)))
+      return abort();
 
   // IEEE 1800-2017 9.2.2.2 requires the automatic time-zero activation of an
   // always_comb procedure to occur after all initial and always procedures

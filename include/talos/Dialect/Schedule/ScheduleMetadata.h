@@ -149,6 +149,7 @@ inline constexpr auto evalDiscardableStore =
 // Other fields describe transferable physical identity or derived eval proofs.
 inline bool pinsOperationBoundary(Field field) {
   switch (field) {
+  case Field::ClockedAfterTimeZero:
   case Field::StartsWithoutWaiting:
   case Field::NativeStartedAt:
   case Field::NativeTimeZeroActivation:

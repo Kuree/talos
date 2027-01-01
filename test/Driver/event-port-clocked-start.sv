@@ -77,19 +77,29 @@ module object;
   end
 endmodule
 
-// The same holds for a continuous assignment of an event.
+// Sorting the chain must leave the event copy before both waits, even with
+// an always_comb after it (IEEE 1800-2023 4.7, 4.9.1, 15.5.5.1).
 module assigned;
   bit clk;
   int h, n;
+  int dst;
+  wire [7:0] result;
+  assign result = dst + 1;
+  assign result = dst + 1;
   event z[2], q;
   assign q = z[1];
   initial @(q) h = int'($time);
+  int hits;
+  always @(q) hits++;
+  always_comb dst = n + 2;
   always #5 clk = ~clk;
   always_ff @(posedge clk) n <= n + 1;
   initial begin
     #10 ->z[0];
     #10 ->z[1];
     #1 $display("h=%0d n=%0d", h, n); // ASSIGN: h=20 n=2
+    $display("result=%0d", result); // ASSIGN-NEXT: result=5
+    $display("hits=%0d", hits); // ASSIGN-NEXT: hits=1
     $finish(0);
   end
 endmodule

@@ -202,10 +202,10 @@ bool isPrioritySignalResumeActor(SimFuncOp function);
 /// internal even when they do not carry the optional `internal` marker.
 bool isVPIVisibleEntryKind(EntryKind kind);
 
-/// Marks a process of a startup entry kind that nonetheless begins by running
-/// rather than by waiting, so the prepare pass spawns it among the initial
-/// procedures instead of ahead of them. IEEE 1800 9.2.2.1 leaves an
-/// always procedure with no timing control no suspension to reach.
+/// An always procedure that runs before it waits starts among the initial
+/// procedures (9.2.2.1). A mixed kernel with a connection's entry kind
+/// starts after them so its always_comb or always_latch body runs at the
+/// right time (9.2.2.2, 9.2.2.3).
 inline constexpr auto startupWithoutSuspensionAttrName =
     ::talos::schedule::Field::StartsWithoutWaiting;
 

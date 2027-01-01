@@ -450,6 +450,9 @@ def MaxInlineOps : ScheduleField<"MaxInlineOps", "schedule.native.max_inline_ops
 // Charge every emitted CFG slice independently of ordinary call inlining.
 def MaxStatementOps : ScheduleField<"MaxStatementOps", "schedule.native.max_statement_ops", "::mlir::IntegerAttr">;
 def EvalTwoStateWrapper : ScheduleField<"EvalTwoStateWrapper", "schedule.eval.two_state_wrapper", "::mlir::UnitAttr">;
+// A clocked kernel whose edge cannot occur at time zero (9.4.2).
+def ClockedAfterTimeZero : ScheduleField<"ClockedAfterTimeZero",
+    "schedule.clocked_after_time_zero", "::mlir::UnitAttr">;
 def StartsWithoutWaiting : ScheduleField<"StartsWithoutWaiting", "schedule.starts_without_waiting", "::mlir::UnitAttr">;
 // An eval owner the runtime creates already waiting at this one continuation
 // (IEEE 1800-2023 9.2: no implied order between initial and always

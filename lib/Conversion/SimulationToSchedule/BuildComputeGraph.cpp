@@ -78,6 +78,13 @@ struct DescriptorWrite {
   schedule::ComputeEffectAttr effect;
 };
 
+// The startup copy and the kernel run the same source assignment (6.5).
+static bool isStartupCopy(sim::SimFuncOp copy, sim::SimFuncOp kernel) {
+  auto owner = schedule::get<schedule::Field::EvalSourceOwner>(copy);
+  auto members = schedule::get<schedule::Field::EvalSourceOwners>(kernel);
+  return owner && members && llvm::is_contained(members, owner);
+}
+
 /// The first write in `candidates` from another process that reaches bits in
 /// common with `write`. Callers pass the writes that precede `write`, so the
 /// conflict is always reported on the later of the two.
@@ -86,7 +93,9 @@ findOverlap(ArrayRef<DescriptorWrite> candidates,
             const DescriptorWrite &write) {
   for (const DescriptorWrite &candidate : candidates)
     if (candidate.function != write.function &&
-        writesOverlap(candidate.effect, write.effect))
+        writesOverlap(candidate.effect, write.effect) &&
+        !isStartupCopy(candidate.function, write.function) &&
+        !isStartupCopy(write.function, candidate.function))
       return candidate;
   return std::nullopt;
 }

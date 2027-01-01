@@ -826,6 +826,7 @@ private:
     sim::SimSpawnOp insertionSpawn;
     /// The members share a wait and keep every NBA (planSharedWaits).
     bool sharedWait = false;
+    bool afterTimeZero = false;
   };
   std::vector<Plan> plans;
   /// Sets a plan's captures, the union of its members' spawn operands, and the

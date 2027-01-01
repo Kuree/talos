@@ -231,45 +231,13 @@ LogicalResult NativePipelineAnalysis::admitStartedOwners() {
   // Every admitted owner is spawned exactly once by the root initializer,
   // which runs before any procedure (IEEE 1800-2023 6.8, 4.5).
   DenseMap<StringAttr, SmallVector<Operation *, 1>> spawns;
-  DenseSet<uint64_t> handleStorage;
   metadataDesign.walk([&](Operation *operation) {
     if (auto spawn = dyn_cast<sim::SimSpawnOp>(operation))
       spawns[spawn.getCalleeAttr().getAttr()].push_back(operation);
     else if (auto spawn = dyn_cast<schedule::NativeSpawnOp>(operation))
       spawns[spawn.getCalleeAttr().getAttr()].push_back(operation);
-    else if (auto storage = dyn_cast<sim::SimStorageDeclOp>(operation))
-      storage.getType().walk([&](Type type) {
-        if (isa<sim::EventType, sim::ClassHandleType, sim::MailboxType,
-                sim::SemaphoreType, sim::ProcessType,
-                sim::VirtualInterfaceType>(type))
-          handleStorage.insert(storage.getId());
-      });
   });
-  auto isConnection = [](sim::EntryKind kind) {
-    return kind == sim::EntryKind::Continuous ||
-           kind == sim::EntryKind::PortInput ||
-           kind == sim::EntryKind::PortOutput;
-  };
-  // A process that waits for an event, or for an object behind a handle,
-  // keeps what it found when it started to wait. After lowering, a store of
-  // a handle looks like an integer store, but the write effect still names
-  // the storage of the connection (4.9.1, 4.9.6).
-  auto needsEventStartup = [&](sim::SimFuncOp actor) {
-    if (schedule::has<sim::computedEventStartupAttrName>(actor))
-      return true;
-    if (handleStorage.empty() || !isConnection(actor.getEntryKind()))
-      return false;
-    if (ArrayAttr effects = actor.getEffectSummaryAttr())
-      for (auto effect : effects.getAsRange<schedule::ComputeEffectAttr>())
-        if (effect.getEffect() == schedule::ComputeEffectKind::Write &&
-            effect.getResource() == schedule::ComputeResourceKind::Storage &&
-            effect.getTarget() == schedule::ComputeTargetKind::Descriptor &&
-            handleStorage.contains(effect.getDescriptor()))
-          return true;
-    return false;
-  };
-  bool copiesHandle =
-      llvm::any_of(metadataDesign.getOps<sim::SimFuncOp>(), needsEventStartup);
+  bool hasHandles = analysis::hasHandleStorage(metadataDesign);
   analysis::ThreadObservationAnalysis threads(module);
 
   auto reject = [&](StringRef reason) {
@@ -398,13 +366,14 @@ LogicalResult NativePipelineAnalysis::admitStartedOwners() {
     if (!admit(actor, *slot, *entry.second, wait, initial))
       continue;
     bool keepBody = keepNativeBody || handsOff(actor);
-    // Any connection can feed such a copy. Keep them all in root order
-    // (4.7, 4.9.1). A late copy cannot redirect a wait (15.5.5.1).
-    bool eventStart = copiesHandle && isConnection(actor.getEntryKind());
+    // Even an integer can select the event a process waits for. A later
+    // assignment cannot redirect the wait (4.7, 4.9.1, 15.5.5.1).
+    bool connection =
+        hasHandles && analysis::isConnection(analysis::getStartupKind(actor));
     // A reader may register before the root spawns, or arrive through DPI
     // (38.15, 38.36). It also needs the ordinary entry and wait.
     bool publishing = vpi.requiresPublicationGuards();
-    if (eventStart || (vpi.allowsRead() && !publishing)) {
+    if (connection || (vpi.allowsRead() && !publishing)) {
       if (!keepBody && !publishing &&
           runtime::has<runtime::BytecodeFunction>(actor))
         bytecodeFallbackOwners.insert(actor);

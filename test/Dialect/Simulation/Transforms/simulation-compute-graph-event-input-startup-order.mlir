@@ -26,9 +26,9 @@ module {
     // CHECK: simulation.spawn @selector_producer
     // CHECK-NEXT: simulation.spawn @z_producer
     // CHECK-NEXT: simulation.spawn @m_consumer
-    // CHECK-NEXT: simulation.spawn @a_wait
     // CHECK-NEXT: simulation.spawn @ordinary_producer
     // CHECK-NEXT: simulation.spawn @ordinary_consumer
+    // CHECK-NEXT: simulation.spawn @a_wait
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
         <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %source = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.event>

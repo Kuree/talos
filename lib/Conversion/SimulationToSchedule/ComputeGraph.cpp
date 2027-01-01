@@ -33,6 +33,7 @@
 #include "mlir/IR/Threading.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
+#include "mlir/Transforms/RegionUtils.h"
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
@@ -3077,6 +3078,16 @@ public:
       reservations.try_emplace(reservation.getSource(), reservation);
   }
 
+  struct Flow {
+    sim::SimFuncOp function;
+    SmallVector<const HandleFact *> reads;
+    SmallVector<const ComputeEffect *> writes;
+  };
+  llvm::StringMap<Flow> flows;
+  void sort(MutableArrayRef<sim::SimSpawnOp> spawns,
+            Operation *before = nullptr);
+
+private:
   void move(sim::SimSpawnOp spawn, sim::SimFuncOp process, Operation *before) {
     spawn->moveBefore(before);
     auto id = process.getCodeUnitIdAttr();
@@ -3100,7 +3111,6 @@ public:
       root.cost += analysis::getSimulationOperationCost(*added);
   }
 
-private:
   Fragment &root;
   llvm::DenseMap<uint64_t, sim::SimRandomReserveSourceOp> reservations;
 };
@@ -3127,37 +3137,14 @@ void ComputeGraphBuilder::orderStartupSpawns() {
       root = &fragment;
   if (!root)
     return;
-  bool hasComputedEventStartup =
-      ::talos::schedule::has<sim::computedEventStartupAttrName>(design);
-
-  // What each unit consumes and produces, keyed by the symbol a spawn names.
-  struct Flow {
-    SmallVector<const HandleFact *> reads;
-    SmallVector<const ComputeEffect *> writes;
-  };
-  llvm::StringMap<Flow> flows;
-  llvm::StringMap<sim::SimFuncOp> functions;
+  StartMover starts(*root);
   for (Fragment &fragment : fragments) {
     sim::EntryKind entryKind = fragment.function.getEntryKind();
-    bool eventInput =
-        (entryKind == sim::EntryKind::PortInput ||
-         entryKind == sim::EntryKind::PortInitialize) &&
-        llvm::any_of(fragment.function.getFunctionType().getInputs(),
-                     [](Type type) {
-                       auto reference = dyn_cast<sim::RefType>(type);
-                       return reference &&
-                              isa<sim::EventType>(reference.getElementType());
-                     });
-    // Prepare has already placed cell-backed event inputs in dependency order
-    // ahead of event-wait actors. Keep them out of the generic settling-unit
-    // regrouping, which would otherwise move them past an intervening wait.
-    if (!isSettlingEntryKind(entryKind) || eventInput ||
-        (hasComputedEventStartup &&
-         ::talos::schedule::has<sim::computedEventStartupAttrName>(
-             fragment.function)))
+    if (!isSettlingEntryKind(entryKind) &&
+        !schedule::has<sim::computedEventStartupAttrName>(fragment.function))
       continue;
-    Flow &flow = flows[fragment.function.getSymName()];
-    functions[fragment.function.getSymName()] = fragment.function;
+    auto &flow = starts.flows[fragment.function.getSymName()];
+    flow.function = fragment.function;
     for (const ComputeEffect &effect : fragment.effects) {
       if (!effect.target.descriptor)
         continue;
@@ -3177,10 +3164,43 @@ void ComputeGraphBuilder::orderStartupSpawns() {
     }
   }
 
-  SmallVector<sim::SimSpawnOp> spawns;
-  for (sim::SimSpawnOp spawn : root->block->getOps<sim::SimSpawnOp>())
-    if (flows.contains(spawn.getCallee()))
-      spawns.push_back(spawn);
+  // A wait can capture a handle selected by any connection. Sort the
+  // connections before that wait (4.7, 4.9.1, 15.5.5.1) separately from
+  // the procedures that start after the initials (9.2.2.2, 9.2.2.3).
+  bool hasHandles = analysis::hasHandleStorage(design);
+  SmallVector<sim::SimSpawnOp> connections, settling;
+  Operation *before = nullptr;
+  for (auto spawn : root->block->getOps<sim::SimSpawnOp>()) {
+    auto it = starts.flows.find(spawn.getCallee());
+    if (it != starts.flows.end()) {
+      auto kind = analysis::getStartupKind(it->second.function);
+      if (!isSettlingEntryKind(kind)) {
+        // Leave a mixed wait between its computed event input and the
+        // remaining connections (9.4.2.1).
+        starts.sort(connections, before);
+        connections.clear();
+        before = nullptr;
+        continue;
+      }
+      if (hasHandles && analysis::isConnection(kind)) {
+        connections.push_back(spawn);
+        continue;
+      }
+      settling.push_back(spawn);
+    }
+    if (!before && !connections.empty()) {
+      before = spawn;
+      // Leave the next process alone with its seed (18.14.1).
+      if (isa_and_nonnull<sim::SimRandomReserveSourceOp>(spawn->getPrevNode()))
+        before = spawn->getPrevNode();
+    }
+  }
+  starts.sort(connections, before);
+  starts.sort(settling);
+}
+
+void StartMover::sort(MutableArrayRef<sim::SimSpawnOp> spawns,
+                      Operation *before) {
   if (spawns.size() < 2)
     return;
 
@@ -3274,16 +3294,21 @@ void ComputeGraphBuilder::orderStartupSpawns() {
       }
     }
   }
-  if (llvm::is_sorted(order))
-    return;
+  if (!before || spawns.back()->isBeforeInBlock(before)) {
+    if (llvm::is_sorted(order))
+      return;
+    before = spawns.back()->getNextNode();
+  }
 
-  // Every spawn moves to just past where the last of them sat, so each one
-  // still follows the operands materialized for it.
-  Operation *anchor = spawns.back()->getNextNode();
-  StartMover starts(*root);
-  for (unsigned index : order)
-    starts.move(spawns[index], functions.lookup(spawns[index].getCallee()),
-                anchor);
+  // Move a late capture with its spawn only if it has no side effects.
+  IRRewriter rewriter(before->getContext());
+  for (unsigned index : order) {
+    auto spawn = spawns[index];
+    if (before->isBeforeInBlock(spawn) &&
+        failed(moveOperationDependencies(rewriter, spawn, before)))
+      continue;
+    move(spawn, flows[spawn.getCallee()].function, before);
+  }
 }
 
 void ComputeGraphBuilder::buildControlEdges() {

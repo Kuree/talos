@@ -15,6 +15,7 @@
 #include "talos/Analysis/NBAInfluenceAnalysis.h"
 #include "talos/Analysis/NativeStorageLayout.h"
 #include "talos/Analysis/ObserverWriteAnalysis.h"
+#include "talos/Analysis/OverlapIndex.h"
 #include "talos/Analysis/SSAValueAnalysis.h"
 #include "talos/Analysis/SimulationScheduleAnalysis.h"
 #include "talos/Analysis/SourceMemoryAnalysis.h"
@@ -208,13 +209,117 @@ static Value createPackedCaseComparison(OpBuilder &builder, Location location,
                                         kind, lhs, rhs);
 }
 
+// Find the connections that must run before the first always_comb or
+// always_latch activation (4.7, 4.9.1, 9.2.2.2, 9.2.2.3). A procedure may
+// save a value now and use it in a later time slot. Count every read.
+static std::optional<DenseSet<StringAttr>>
+getStartupCopies(sim::SimDesignOp design,
+                 const analysis::HandleDataflowAnalysis &handles) {
+  using Effect = schedule::ComputeEffectKind;
+  if (!analysis::SimulationVPIAnalysis::compute(design)
+           .preservesStaticDependencies())
+    return std::nullopt;
+  for (Operation &op : design.getBody().front())
+    if (sim::hasTransitionObservers(&op))
+      return std::nullopt;
+
+  analysis::ActivationPhaseAnalysis phases(design, handles);
+  if (!phases.isValid())
+    return std::nullopt;
+  analysis::Ranges reads;
+  DenseMap<StringAttr, analysis::Ranges> inputs;
+  DenseMap<uint64_t, analysis::OverlapIndex<StringAttr>> connections;
+  for (auto &[block, info] : phases.getBlockInfos()) {
+    if (!phases.getPhases(block).zero)
+      continue;
+    auto function = cast<sim::SimFuncOp>(block->getParentOp());
+    auto kind = analysis::getStartupKind(function);
+    // Functions and observers contribute their effects at the call site.
+    if (kind == sim::EntryKind::Function || kind == sim::EntryKind::Observer ||
+        kind == sim::EntryKind::AlwaysComb ||
+        kind == sim::EntryKind::AlwaysLatch ||
+        schedule::has<schedule::Field::ClockedAfterTimeZero>(function))
+      continue;
+    if (!info.hasEffects) {
+      if (analysis::isObserverCaptureBridge(*block))
+        continue;
+      return std::nullopt;
+    }
+    StringAttr name = function.getSymNameAttr();
+    bool connection = analysis::isConnection(kind);
+    auto effects = phases.getFragmentEffects(block);
+    for (auto effect : effects.getAsRange<schedule::ComputeEffectAttr>()) {
+      // A signal watch sees the change made by the kernel. Indices,
+      // expressions and iff conditions have their own reads (9.4.2).
+      auto access = effect.getEffect();
+      if (access == Effect::Watch || access == Effect::Trigger ||
+          (!connection && access != Effect::Read))
+        continue;
+      auto roots = phases.getEffectRoots(name, effect);
+      if (!roots)
+        return std::nullopt;
+      // A formal can refer to a slice, and a fixed bit can follow a
+      // moving part-select (13.5.2, 11.5.1).
+      uint64_t low = effect.getLow(), width = effect.getWidth();
+      if (!width || effect.getDynamic() ||
+          effect.getTarget() == schedule::ComputeTargetKind::Formal) {
+        low = 0;
+        width = UINT64_MAX;
+      }
+      for (uint64_t root : *roots)
+        if (access == Effect::Read)
+          (connection ? inputs[name] : reads).push_back({root, low, width});
+        else
+          connections[root].add(low, width, name);
+    }
+  }
+
+  // Follow reads back through connections, also across kernel boundaries.
+  // Visit each connection once, even in a loop.
+  for (auto &[root, index] : connections)
+    index.finish();
+  DenseSet<StringAttr> copies;
+  while (!reads.empty()) {
+    auto read = reads.pop_back_val();
+    auto found = connections.find(read.root);
+    if (found != connections.end())
+      found->second.take(read.low, read.width,
+                         [&](uint64_t, uint64_t, StringAttr name) {
+                           if (copies.insert(name).second)
+                             llvm::append_range(reads, inputs[name]);
+                         });
+  }
+  return copies;
+}
+
 // Frozen graph membership and source identities are shared by all cohorts.
 // Coverage links are mutable: move their index entries when an actor is fused.
 struct FusionInputIndex {
-  FusionInputIndex(sim::SimDesignOp design, schedule::ComputeGraphAttr graph) {
-    for (auto [index, attribute] : llvm::enumerate(graph.getNodes()))
-      if (auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(attribute))
-        fragments[fragment.getFunction().getAttr()].push_back(index);
+  bool hasHandles;
+  std::optional<DenseSet<StringAttr>> startupCopies;
+
+  FusionInputIndex(sim::SimDesignOp design, schedule::ComputeGraphAttr graph,
+                   const analysis::HandleDataflowAnalysis &handles,
+                   bool foreignControl)
+      : hasHandles(analysis::hasHandleStorage(design)) {
+    for (auto [index, attribute] : llvm::enumerate(graph.getNodes())) {
+      auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(attribute);
+      if (!fragment)
+        continue;
+      fragments[fragment.getFunction().getAttr()].push_back(index);
+      // A branch can choose between two named events even when neither
+      // event needs a variable to hold its identity (15.5.2).
+      if (!hasHandles)
+        for (auto effect :
+             fragment.getEffects().getAsRange<schedule::ComputeEffectAttr>())
+          if (effect.getResource() == schedule::ComputeResourceKind::Event ||
+              effect.getResource() == schedule::ComputeResourceKind::Object) {
+            hasHandles = true;
+            break;
+          }
+    }
+    if (hasHandles && !foreignControl)
+      startupCopies = getStartupCopies(design, handles);
     for (Attribute attribute : graph.getEdges()) {
       auto edge = cast<schedule::ComputeEdgeAttr>(attribute);
       outgoingEdges[edge.getSource()].push_back(edge);
@@ -3050,6 +3155,7 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
     int64_t fragment;
     int64_t resumeTarget;
     std::optional<CombinationalFusionBody> combinationalBody;
+    bool keepStartup = false;
   };
   SmallVector<Candidate, 4> candidates;
   for (int64_t member : fusion.getFragments().asArrayRef()) {
@@ -3162,7 +3268,10 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
   SmallVector<StringAttr> memberNames;
   for (auto &candidate : candidates)
     memberNames.push_back(candidate.function.getSymNameAttr());
-  if (rankedCombinational && !contractions.isConvex(memberNames))
+  // A connection between two members must run between them at startup
+  // too. Otherwise a wait can select a stale event (4.9.1, 15.5.5.1).
+  if ((rankedCombinational || inputIndex.hasHandles) &&
+      !contractions.isConvex(memberNames))
     return reject("region: nonconvex activation boundary");
   if (llvm::any_of(candidates, [&](const Candidate &candidate) {
         return candidate.combinationalBody.has_value() != rankedCombinational;
@@ -3208,6 +3317,31 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
         return reject("region: inconsistent shared argument attributes");
       }
       candidate.fusedArguments.push_back(index);
+    }
+  }
+
+  // Keep the first assignment in place for a procedure that may read it
+  // at time zero (4.9.1). The kernel takes over all later changes.
+  bool deferred = inputIndex.hasHandles && fusion.getInterleaved() &&
+                  llvm::any_of(candidates, [](Candidate &c) {
+                    auto kind = analysis::getStartupKind(c.function);
+                    return kind == sim::EntryKind::AlwaysComb ||
+                           kind == sim::EntryKind::AlwaysLatch;
+                  });
+  if (deferred) {
+    for (Candidate &c : candidates) {
+      if (!analysis::isConnection(analysis::getStartupKind(c.function)))
+        continue;
+      if (inputIndex.startupCopies &&
+          !inputIndex.startupCopies->contains(c.function.getSymNameAttr()))
+        continue;
+      const auto &memory = c.combinationalBody->structured->getMemory();
+      // Interleaving admits only read-only calls and ordinary writes.
+      // An inlined function can still have left an extra store. Keep such
+      // a connection on its own so its effects run only once (4.9.1).
+      if (memory.getWrites().size() != 1 || !memory.getRepeatedWrites().empty())
+        return reject("region: additional connection writes at startup");
+      c.keepStartup = true;
     }
   }
 
@@ -3817,11 +3951,34 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
     builder.setInsertionPoint(insertionSpawn);
     sim::SimSpawnOp::create(builder, kernel.getLoc(), kernel.getSymNameAttr(),
                             operands, ArrayAttr{}, ArrayAttr{});
-    for (Candidate &candidate : candidates)
+    if (deferred && analysis::isConnection(kernel.getEntryKind()))
+      schedule::set<sim::startupWithoutSuspensionAttrName>(
+          kernel, builder.getUnitAttr());
+    for (auto [candidate, owner] : llvm::zip_equal(candidates, sourceOwners)) {
+      auto function = candidate.function;
+      inputIndex.retargetCoverageKeepalives(function, kernel);
+      if (candidate.keepStartup) {
+        schedule::set<schedule::Field::EvalSourceOwner>(
+            function, cast<schedule::SourceOwnerAttr>(owner));
+        // The kernel inherits its owner's code unit. Give that owner's
+        // startup copy a separate identity.
+        if (function == semanticOwner) {
+          builder.setInsertionPoint(function);
+          auto scope = *codeUnits.getScope(function);
+          auto id = codeUnits.allocate(scope);
+          sim::SimCodeUnitDeclOp::create(
+              builder, function.getLoc(), id, scope, function.getEntryKind(),
+              function.getSymNameAttr(), StringAttr{}, builder.getUnitAttr());
+          function.setCodeUnitId(id);
+        }
+        builder.setInsertionPoint(candidate.suspend);
+        sim::SimReturnOp::create(builder, candidate.suspend->getLoc(),
+                                 ValueRange{});
+        candidate.suspend->erase();
+        continue;
+      }
       candidate.spawn.erase();
-    for (Candidate &candidate : candidates) {
-      inputIndex.retargetCoverageKeepalives(candidate.function, kernel);
-      symbols.erase(candidate.function);
+      symbols.erase(function);
     }
     return kernel;
   }
@@ -7737,7 +7894,7 @@ void TalosSimMaterializeComputeFusionPass::runOnOperation() {
       design, provenance, &symbols,
       analysis::ActivationMemoryAnalysis::DependencyMode::ReachingValues,
       CombinationalFusionAnalysis::ObservationContext::ConvexActivation);
-  FusionInputIndex inputIndex(design, graph);
+  FusionInputIndex inputIndex(design, graph, provenance, foreignControl);
   ConvexActivationGraph contractions(design, graph, &combinational);
   for (Attribute attribute : fusions) {
     auto fusion = dyn_cast<schedule::ComputeFusionAttr>(attribute);

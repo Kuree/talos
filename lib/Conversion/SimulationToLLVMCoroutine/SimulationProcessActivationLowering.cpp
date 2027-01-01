@@ -9,6 +9,7 @@
 #include "SimulationToLLVMCoroutinePrivate.h"
 #include "../SimulationToSchedule/NativeStaticWait.h"
 
+#include "talos/Analysis/SimulationScheduleAnalysis.h"
 #include "talos/Conversion/SimulationRuntime.h"
 #include "talos/Runtime/Runtime.h"
 
@@ -253,8 +254,8 @@ FailureOr<LLVM::LLVMFuncOp> makeProcessSpawnHelper(
     return function.emitError(
                "only an internal fork may wait immediately on creation"),
            failure();
-  bool startup =
-      sim::isUrgentStartupActor(entryKind, function.getHomeRegion());
+  bool startup = sim::isUrgentStartupActor(analysis::getStartupKind(function),
+                                           function.getHomeRegion());
   bool prioritySignalResume =
       ::talos::schedule::has<::talos::schedule::Field::PrioritySignalResume>(
           function);

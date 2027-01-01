@@ -365,10 +365,40 @@ private:
 
 bool isSettlingEntryKind(sim::EntryKind kind) {
   return kind == sim::EntryKind::AlwaysComb ||
-         kind == sim::EntryKind::AlwaysLatch ||
-         kind == sim::EntryKind::Continuous ||
+         kind == sim::EntryKind::AlwaysLatch || isConnection(kind);
+}
+
+bool isConnection(sim::EntryKind kind) {
+  return kind == sim::EntryKind::Continuous ||
          kind == sim::EntryKind::PortInput ||
          kind == sim::EntryKind::PortOutput;
+}
+
+bool containsHandle(Type type) {
+  bool found = false;
+  type.walk([&](Type element) {
+    found |=
+        isa<sim::EventType, sim::ClassHandleType, sim::MailboxType,
+            sim::SemaphoreType, sim::ProcessType, sim::VirtualInterfaceType>(
+            element);
+  });
+  return found;
+}
+
+bool hasHandleStorage(sim::SimDesignOp design) {
+  return llvm::any_of(design.getOps<sim::SimStorageDeclOp>(),
+                      [](auto op) { return containsHandle(op.getType()); });
+}
+
+sim::EntryKind getStartupKind(sim::SimFuncOp function) {
+  // A mixed kernel keeps its owner's kind. Giving it a connection's
+  // startup priority would let it pass a task called by an initial
+  // procedure before the task reaches its wait (9.2.2.2, 9.4.2).
+  auto kind = function.getEntryKind();
+  if (isConnection(kind) &&
+      schedule::has<sim::startupWithoutSuspensionAttrName>(function))
+    return sim::EntryKind::AlwaysComb;
+  return kind;
 }
 
 SmallVector<StartupPhase> collectStartupPhases(
