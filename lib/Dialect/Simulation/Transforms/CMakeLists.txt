@@ -40,7 +40,6 @@ add_mlir_dialect_library(TalosSimulationTransforms
 
   LINK_LIBS PUBLIC
   TalosSimulationToSchedule
-  TalosScheduleTransforms
   TalosIR
   TalosSimulationAnalysis
   TalosSimulationIR

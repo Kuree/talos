@@ -1939,10 +1939,7 @@ static int executeCompilation(const InputArgList &args,
         continue;
       }
       output.os() << "schedule @" << design.getSymName() << ' ';
-      std::string assembly;
-      llvm::raw_string_ostream stream(assembly);
-      Attribute(graph).print(stream);
-      output.os() << assembly;
+      Attribute(graph).print(output.os());
       if (args.hasArg(OPT_mlir_print_debuginfo))
         printScheduleSourceLocations(design, graph, output.os());
       output.os() << '\n';
@@ -1958,10 +1955,7 @@ static int executeCompilation(const InputArgList &args,
     OpPrintingFlags printingFlags;
     if (args.hasArg(OPT_mlir_print_debuginfo))
       printingFlags.enableDebugInfo();
-    std::string assembly;
-    llvm::raw_string_ostream stream(assembly);
-    module->print(stream, printingFlags);
-    output.os() << assembly;
+    module->print(output.os(), printingFlags);
     output.os() << '\n';
   }
   if (reportUndumpedPass() || reportedError)
