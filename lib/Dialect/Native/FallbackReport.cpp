@@ -1,6 +1,7 @@
 //===- FallbackReport.cpp - Structured tier-1 fallback records ------------===//
 
 #include "talos/Dialect/Native/FallbackReport.h"
+#include "FallbackExplainStore.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringSet.h"
@@ -188,16 +189,24 @@ void reportFallback(ModuleOp module, const FallbackRecord &record) {
     std::string remark;
     llvm::raw_string_ostream os(remark);
     explain(os, record);
-    std::lock_guard<std::mutex> lock(getReportMutex());
-    // Two analyses can come to the same finding.
-    static llvm::StringSet<> *printed = new llvm::StringSet<>;
-    static bool explained = false;
-    bool repeats = isConsequence(record) && explained;
-    explained |= record.kind != "clock-loop-disabled" &&
-                 record.kind != "clock-loop-unshared" &&
-                 record.kind != "runtime-body" &&
-                 record.kind != "state-image-separate";
-    if (!repeats && printed->insert(remark).second) {
+    auto *dialect = module.getContext()->getLoadedDialect<NativeDialect>();
+    auto *store =
+        dialect
+            ? dialect->getRegisteredInterface<detail::FallbackExplainStore>()
+            : nullptr;
+    bool shouldPrint = true;
+    if (store) {
+      std::lock_guard<std::mutex> lock(store->mutex);
+      // Two analyses can come to the same finding within one context.
+      bool repeats = isConsequence(record) && store->explained;
+      store->explained |= record.kind != "clock-loop-disabled" &&
+                          record.kind != "clock-loop-unshared" &&
+                          record.kind != "runtime-body" &&
+                          record.kind != "state-image-separate";
+      shouldPrint = !repeats && store->printed.insert(remark).second;
+    }
+    if (shouldPrint) {
+      std::lock_guard<std::mutex> lock(getReportMutex());
       llvm::errs() << remark;
       llvm::errs().flush();
     }

@@ -432,6 +432,7 @@ set_target_properties(TalosGeneratedArithmeticRuntimeTests PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/runtime/unittests"
 )
 add_llvm_executable(TalosNativePartitionTests EXCLUDE_FROM_ALL
+  Support/FallbackReportTest.cpp
   Support/NativePartitionTest.cpp
   Support/ActivationOrderTest.cpp
   Support/NativeGlobalInitializersTest.cpp

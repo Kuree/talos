@@ -1,6 +1,7 @@
 //===- NativeDialect.cpp - Native backend metadata ------------------------===//
 
 #include "talos/Dialect/Native/NativeDialect.h"
+#include "FallbackExplainStore.h"
 #include "talos/Dialect/Native/EmbeddedDesignValidator.h"
 
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
@@ -46,6 +47,7 @@ void RuntimeEntryAttr::print(AsmPrinter &printer) const {
 }
 
 void NativeDialect::initialize() {
+  addInterfaces<detail::FallbackExplainStore>();
   addAttributes<
 #define GET_ATTRDEF_LIST
 #include "talos/Dialect/Native/NativeAttrs.cpp.inc"
