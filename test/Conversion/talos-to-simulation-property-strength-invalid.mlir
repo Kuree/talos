@@ -1,6 +1,6 @@
 // RUN: not talos-opt %s '--lower-talos-to-sim=opt-level=0' -o /dev/null 2>&1 | FileCheck %s
 
-// CHECK: error: SVA 'strong' end-of-simulation qualification currently requires one outermost bounded sequence property without implication/followed-by, unsupported persistent operators, or cover-sequence per-match accounting
+// CHECK: error: SVA 'strong' qualification is not supported with implication, unbounded temporal operators, or cover sequence
 
 module {
   talos.sv.symbol.definition @s0.top <{definition_kind = 0 : i32, hierarchical_name = "top", name = "top", node_id = 0 : i64}> {

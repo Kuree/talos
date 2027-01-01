@@ -2260,7 +2260,7 @@ void SemanticInventory::run() {
         (!dynamicDirectiveTypes && (directiveTypes & ~UINT64_C(7)) != 0)) {
       emitError(getSemanticLocation(call))
           << "assertion-control mask contains a value outside the assertion "
-             "or directive types defined by IEEE 1800-2017 20.12";
+             "or directive types defined by IEEE 1800-2023 20.11";
       invalid = true;
       return;
     }

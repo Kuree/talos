@@ -534,7 +534,7 @@ FailureOr<CoverageWithCandidatePlan> buildCoverageWithCandidatePlan(
         coverage::MaxFunctionalWithCandidates - plan.values.size();
     const uint64_t count = occurrenceCount.getLimitedValue(remaining + 1);
     if (count > remaining) {
-      bin.emitError() << "coverage bin with candidate count exceeds the v1 "
+      bin.emitError() << "coverage bin 'with' candidate count exceeds the "
                          "limit of "
                       << coverage::MaxFunctionalWithCandidates;
       return failure();
@@ -932,22 +932,21 @@ validateSemanticDesign(ModuleOp module, bool pruneUnusedCoverage) {
         return;
       if (op->hasAttr("talos.invalid_negative_timing_window")) {
         emitError(getSemanticLocation(op))
-            << "IEEE 1800-2017 31.9 requires the two negative timing-check "
+            << "IEEE 1800-2023 31.9 requires the two negative timing-check "
                "limits to sum to more than one simulation precision unit";
         invalid = true;
         return;
       }
       if (op->hasAttr("talos.negative_timing_check")) {
         emitError(getSemanticLocation(op))
-            << "IEEE 1800-2017 31.9.2 timestamp/timecheck conditions and "
-               "explicit delayed_reference/delayed_data are not executable "
-               "in the implicit delayed-signal tranche";
+            << "IEEE 1800-2023 31.9.2 timestamp/timecheck conditions and "
+               "explicit delayed_reference/delayed_data are not supported";
         invalid = true;
         return;
       }
       if (op->hasAttr("talos.unsupported_timing_condition")) {
         emitError(getSemanticLocation(op))
-            << "IEEE 1800-2017 31.7 timing-check condition must be one "
+            << "IEEE 1800-2023 31.7 timing-check condition must be one "
                "direct packed signal with an optional ~ or ==/!=/===/!== "
                "comparison to 0 or 1; combine multiple conditioning "
                "signals outside the specify block";
@@ -955,8 +954,8 @@ validateSemanticDesign(ModuleOp module, bool pruneUnusedCoverage) {
         return;
       }
       emitError(getSemanticLocation(op))
-          << "IEEE 1800-2017 Clause 31 system timing checks are retained in "
-             "semantic IR but are not executable yet";
+          << "IEEE 1800-2023 Clause 31 system timing checks in this form are "
+             "not supported";
       invalid = true;
       return;
     }
@@ -967,8 +966,7 @@ validateSemanticDesign(ModuleOp module, bool pruneUnusedCoverage) {
          !isa<semantic::SVProceduralCheckerStatementOp>(op)) ||
         isDeclarativeLeafNode(op)) {
       emitError(getSemanticLocation(op))
-          << "unsupported semantic construct in the first simulation slice: "
-          << op->getName();
+          << "unsupported construct: " << op->getName();
       invalid = true;
     }
     if (auto covergroup = dyn_cast<semantic::SVCovergroupTypeOp>(op)) {
@@ -1092,7 +1090,7 @@ validateSemanticDesign(ModuleOp module, bool pruneUnusedCoverage) {
         if (sampleFormals.contains(target->second) &&
             !sampleEvaluationUses.contains(nested)) {
           emitError(getSemanticLocation(nested))
-              << "IEEE 1800-2017 19.8.1 permits a covergroup sample formal "
+              << "IEEE 1800-2023 19.8.1 permits a covergroup sample formal "
                  "only in a coverpoint expression or conditional guard";
           invalid = true;
         }
@@ -1307,7 +1305,7 @@ validateSemanticDesign(ModuleOp module, bool pruneUnusedCoverage) {
                       (isSigned && parsed->value.isNegative()) ||
                       parsed->value.isZero()) {
                     matches->emitError("cross selector matches constant must "
-                                       "be a positive v1 integer");
+                                       "be a positive integer");
                     return false;
                   }
                 }
@@ -1369,7 +1367,7 @@ validateSemanticDesign(ModuleOp module, bool pruneUnusedCoverage) {
                   (isSigned && parsed->value.isNegative()) ||
                   parsed->value.isZero()) {
                 matches->emitError("cross_set_expression matches constant "
-                                   "must be a positive v1 integer");
+                                   "must be a positive integer");
                 return false;
               }
             }

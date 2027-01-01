@@ -114,6 +114,18 @@ llvm::StringRef describeFallbackReason(llvm::StringRef reason) {
       .Case("dynamic override ownership requires generic ordering",
             "uses force or a procedural continuous assignment on a signal "
             "that is only known during the simulation")
+      .Case("unguarded-runtime-leaf",
+            "a generated body contains a runtime call without a specialization "
+            "guard")
+      .Case("tier2-scc-without-direct-owner",
+            "a combinational cycle has no generated body to run it")
+      .Case("runtime-ordered-nba-owner",
+            "a process requires runtime-ordered nonblocking assignments")
+      .Case("exact-owner-miss",
+            "a waiting process has no generated body to resume it")
+      .Case("generic-scheduler-retry",
+            "retrying compilation with the generic scheduler after eval "
+            "lowering failed")
       .Default({});
 }
 

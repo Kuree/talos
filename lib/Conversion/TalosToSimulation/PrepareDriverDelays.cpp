@@ -369,7 +369,7 @@ void DesignPreparation::prepareDriverDelays() {
       }
       if (hasDelayedContinuousAssign) {
         emitError(getSemanticLocation(path.declaration))
-            << "this specify path can't end at an output with a delayed "
+            << "this specify path cannot end at an output with a delayed "
                "assignment";
         invalid = true;
         continue;

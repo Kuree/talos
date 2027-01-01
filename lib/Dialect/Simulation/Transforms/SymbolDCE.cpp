@@ -111,8 +111,8 @@ LogicalResult SymbolLiveness::compute(Operation *table, bool hidden) {
                   worklist.push_back(symbol);
             })))
       return op->emitError()
-             << "operation contains potentially unknown symbol table, "
-                "meaning that we can't reliable compute symbol uses";
+             << "operation contains a potentially unknown symbol table, "
+                "preventing symbol use analysis";
     if (check && failed(checkUses(op, checked)))
       return failure();
   }

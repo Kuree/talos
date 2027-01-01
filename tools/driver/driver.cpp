@@ -1246,7 +1246,7 @@ static int executeCompilation(const InputArgList &args,
   }
   if (nativeScheduler == "aot" && vpiMode == "full" &&
       staticSpecialization == "off") {
-    emitDriverError("native AOT scheduling with a writable VPI requires static "
+    emitDriverError("native AOT scheduling with writable VPI requires static "
                     "specialization");
     valid = false;
   }
@@ -1616,8 +1616,7 @@ static int executeCompilation(const InputArgList &args,
   auto upfPaths = args.getAllArgValues(OPT_upf);
   if (!upfPaths.empty()) {
     if (frontendOptions.twoState) {
-      emitDriverError(
-          "the initial UPF implementation requires four-state simulation");
+      emitDriverError("UPF requires four-state simulation");
       return 1;
     }
     SmallString<256> upfResourceDir(driverExecutablePath);
@@ -1729,7 +1728,7 @@ static int executeCompilation(const InputArgList &args,
             report->getValue(), error, llvm::sys::fs::OF_Text);
         if (error) {
           fallbackReport.stream.reset();
-          llvm::errs() << "error: cannot open fallback report '"
+          llvm::errs() << "talos: error: cannot open fallback report '"
                        << report->getValue() << "': " << error.message()
                        << '\n';
           return 1;

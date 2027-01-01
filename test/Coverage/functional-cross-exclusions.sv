@@ -13,8 +13,8 @@
 // bin and reports once although b=1 hits two overlapping target bins; the
 // automatic remainder keeps one sparse tuple.
 // QUERY: cross-exclusions 66.666667 2 3
-// ERROR-DAG: ERROR: functional coverage illegal bin 'top.cg.product.illegal' sampled at simulation time 0
-// ERROR-DAG: ERROR: functional coverage illegal bin 'top.array_cg.cp.bad[2]' sampled at simulation time 0
+// ERROR-DAG: error: functional coverage illegal bin 'top.cg.product.illegal' sampled at simulation time 0
+// ERROR-DAG: error: functional coverage illegal bin 'top.array_cg.cp.bad[2]' sampled at simulation time 0
 // JSON: "sparse_cross_tuples":[{{[{]}}"run":{{[^{]*}}"hits":1,{{[^{]*}}}],
 // JSON: "hierarchy":"top.cg.product","kind":2,
 // JSON-SAME: "covered":2,"total":3,"automatic_covered":1,"automatic_total":2,

@@ -5574,8 +5574,7 @@ LogicalResult UnitLowering::emitClockingOutputDrive(
               "event";
   if (hasIff && distinctEdgeSkew)
     return emitError(location)
-           << "legacy clocking outputs with iff cannot use a distinct edge "
-              "skew";
+           << "clocking outputs with iff cannot use a distinct edge skew";
   sim::EdgeKind edge = static_cast<sim::EdgeKind>(selectedEdge);
   // The clocking block whose event resumed the process may belong to another
   // instance than the one a virtual interface selects, and each handle is read
@@ -8581,7 +8580,7 @@ UnitLowering::lowerAssignment(semantic::SVAssignmentExpressionOp op) {
     if (net)
       return emitError(location)
                  << "a delayed continuous assignment to a net together with a "
-                    "variable that isn't made of bits is not supported",
+                    "variable that is not made of bits is not supported",
              failure();
     if (failed(emitDelayedContinuousAssignment(op, result, write)))
       return failure();

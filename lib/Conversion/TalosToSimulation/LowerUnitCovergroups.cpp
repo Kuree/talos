@@ -175,7 +175,7 @@ LogicalResult UnitLowering::publishCovergroupTypeOption(
     auto stableID = cov::get<cov::FunctionalItemId>(item);
     if (!stableID || stableID.getValue().isZero())
       return emitError(location)
-             << "functional coverage item type option has no typed v1 identity";
+             << "functional coverage item type option has no schema ID";
     itemID = stableID.getValue().getZExtValue();
   }
   FailureOr<Type> loweredType = queryNormalizedSemanticType(covergroup);
@@ -188,7 +188,7 @@ LogicalResult UnitLowering::publishCovergroupTypeOption(
                          : sim::SimCovergroupDeclOp{};
   if (!declaration || !declaration.getSchemaType())
     return emitError(location)
-           << "functional coverage type option has no typed v1 declaration";
+           << "functional coverage type option has no covergroup declaration";
   Value context = function.getBody().front().getArgument(0);
   if (kind == sim::CovergroupInstanceOptionKind::Comment) {
     if (!isa<sim::StringType>(rhs.getType()))
@@ -268,7 +268,7 @@ UnitLowering::resolveCovergroupOptionOwner(Operation *owner,
                       : IntegerAttr{};
   if (!stableID || stableID.getValue().isZero()) {
     emitError(location)
-        << "functional coverage item option has no typed v1 identity";
+        << "functional coverage item option has no schema ID";
     return failure();
   }
   result.itemID = stableID.getValue().getZExtValue();
@@ -700,7 +700,7 @@ UnitLowering::lowerNewCovergroup(semantic::SVNewCovergroupExpressionOp op,
   if (actuals.size() != formals.size() ||
       op.getArgumentCount() != formals.size()) {
     emitError(location)
-        << "covergroup constructor argument inventory is malformed";
+        << "covergroup constructor argument list is malformed";
     return failure();
   }
   std::optional<ArrayRef<int64_t>> defaulted = op.getDefaultedArguments();
@@ -709,7 +709,7 @@ UnitLowering::lowerNewCovergroup(semantic::SVNewCovergroupExpressionOp op,
                       return value == 0 || value == 1;
                     }))) {
     emitError(location)
-        << "covergroup constructor default-argument inventory is malformed";
+        << "covergroup constructor default-argument list is malformed";
     return failure();
   }
 
@@ -828,8 +828,8 @@ UnitLowering::lowerNewCovergroup(semantic::SVNewCovergroupExpressionOp op,
               : IntegerAttr{};
       if (!defaultID || defaultID.getValue().isNegative() ||
           defaultID.getValue().isZero()) {
-        formal.emitError("defaulted constructor formal has no typed v1 "
-                         "FunctionalExpression identity");
+        formal.emitError("defaulted constructor formal has no "
+                         "FunctionalExpression ID");
         return failure();
       }
       // The frontend materializes a default as this actual. Retain its one
@@ -952,8 +952,8 @@ UnitLowering::lowerNewCovergroup(semantic::SVNewCovergroupExpressionOp op,
         phase.getValue().ugt(UINT32_MAX) ||
         ordinal.getValue().ugt(UINT32_MAX)) {
       expression->emitError(
-          "constructor expression has an invalid typed v1 identity, "
-          "phase, or result ordinal");
+          "constructor expression has an invalid schema ID, phase, or result "
+          "ordinal");
       return WalkResult::interrupt();
     }
     constructorExpressions.push_back(
@@ -1014,8 +1014,7 @@ UnitLowering::lowerNewCovergroup(semantic::SVNewCovergroupExpressionOp op,
     const std::pair position{entry.phase, entry.ordinal};
     if (previousPosition && *previousPosition >= position) {
       expression->emitError(
-          "constructor expressions are not in unique typed v1 "
-          "result-ordinal order");
+          "constructor expressions are not in unique result-ordinal order");
       return failure();
     }
     previousPosition = position;
@@ -1975,8 +1974,7 @@ LogicalResult materializeCovergroupClockingSamplers(
       if (attrs.contains(
               sim::metadata::AutomaticReferenceCapture::getNameStr())) {
         plan.emitError(
-            "clocking-event covergroup sample captures automatic state; "
-            "this exact event-instant slice requires static captures");
+            "clocking-event covergroup sample cannot capture automatic state");
         return failure();
       }
 
@@ -2408,7 +2406,7 @@ FailureOr<Value> UnitLowering::lowerCovergroupSample(
       formals.push_back(formal);
   if (children.size() != formals.size() + 1 ||
       op.getArgumentCount() != formals.size()) {
-    emitError(location) << "covergroup sample argument inventory is malformed";
+    emitError(location) << "covergroup sample argument list is malformed";
     return failure();
   }
   std::optional<ArrayRef<int64_t>> defaulted = op.getDefaultedArguments();
@@ -2417,7 +2415,7 @@ FailureOr<Value> UnitLowering::lowerCovergroupSample(
                       return value == 0 || value == 1;
                     }))) {
     emitError(location)
-        << "covergroup sample default-argument inventory is malformed";
+        << "covergroup sample default-argument list is malformed";
     return failure();
   }
 
@@ -2538,8 +2536,8 @@ FailureOr<Value> UnitLowering::lowerCovergroupSample(
               : IntegerAttr{};
       if (!defaultID || defaultID.getValue().isNegative() ||
           defaultID.getValue().isZero()) {
-        formal.emitError("defaulted sample formal has no typed v1 "
-                         "FunctionalExpression identity");
+        formal.emitError("defaulted sample formal has no "
+                         "FunctionalExpression ID");
         return failure();
       }
       // A FormalDefault batch result is a value, even when the formal itself
@@ -2575,8 +2573,7 @@ FailureOr<Value> UnitLowering::lowerCovergroupSample(
       auto ordinal =
           cov::get<cov::FunctionalExpressionOrdinal>(defaultChildren.front());
       if (!ordinal || ordinal.getValue().isNegative()) {
-        formal.emitError("defaulted sample formal has no typed v1 result "
-                         "ordinal");
+        formal.emitError("defaulted sample formal has no result ordinal");
         return failure();
       }
       defaultResultOrdinals.push_back(
@@ -2762,7 +2759,7 @@ UnitLowering::emitCovergroupSample(semantic::SVCovergroupTypeOp covergroup,
     if (!id || !ordinal || id.getValue().isNegative() ||
         ordinal.getValue().isNegative()) {
       expression->emitError(
-          "sample-phase expression is absent from the embedded typed v1 "
+          "sample-phase expression is absent from the embedded "
           "FunctionalExpression plan");
       return failure();
     }
@@ -2771,7 +2768,7 @@ UnitLowering::emitCovergroupSample(semantic::SVCovergroupTypeOp covergroup,
     if (!stableID || (lastSampleResultOrdinal &&
                       resultOrdinal <= *lastSampleResultOrdinal)) {
       expression->emitError(
-          "sample-phase expressions are not in typed v1 result-ordinal order");
+          "sample-phase expressions are not in result-ordinal order");
       return failure();
     }
     lastSampleResultOrdinal = static_cast<uint32_t>(resultOrdinal);
@@ -2863,7 +2860,7 @@ UnitLowering::emitCovergroupSample(semantic::SVCovergroupTypeOp covergroup,
         SmallVector<Operation *> members = getChildren(cross);
         if (cross.getHasIff()) {
           if (members.empty()) {
-            cross.emitError("cross iff expression inventory is malformed");
+            cross.emitError("cross iff expression list is malformed");
             return failure();
           }
           if (failed(appendSampleExpression(members.front(), true)))
@@ -2891,7 +2888,7 @@ UnitLowering::emitCovergroupSample(semantic::SVCovergroupTypeOp covergroup,
       SmallVector<Operation *> members = getChildren(coverpoint);
       unsigned expressionCount = coverpoint.getHasIff() ? 2 : 1;
       if (members.size() < expressionCount) {
-        coverpoint.emitError("coverpoint expression inventory is malformed");
+        coverpoint.emitError("coverpoint expression list is malformed");
         return failure();
       }
       if (failed(appendSampleExpression(members.front(), false)))
@@ -3130,7 +3127,7 @@ UnitLowering::lowerCovergroupCall(semantic::SVCallExpressionOp op,
   size_t expectedChildren =
       (name == "get_inst_coverage" || hasTypeQueryReceiver ? 1 : 0) + 2;
   if (children.size() != expectedChildren) {
-    emitError(location) << "malformed covergroup query argument inventory";
+    emitError(location) << "malformed covergroup query argument list";
     return failure();
   }
 

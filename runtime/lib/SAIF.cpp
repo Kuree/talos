@@ -410,7 +410,7 @@ extern "C" talos_rt_status talos_rt_v1_saif_finish(talos_rt_context *context) {
     std::unique_ptr<FILE, decltype(&std::fclose)> file(
         std::fopen(state->output.c_str(), "w"), &std::fclose);
     if (!file) {
-      std::fprintf(stderr, "talos: cannot open SAIF output '%s'\n",
+      std::fprintf(stderr, "error: cannot open SAIF output '%s'\n",
                    state->output.c_str());
       return TALOS_RT_IO_ERROR;
     }
@@ -428,7 +428,7 @@ extern "C" talos_rt_status talos_rt_v1_saif_finish(talos_rt_context *context) {
     bool failed = std::ferror(file.get());
     failed |= std::fclose(file.release()) != 0;
     if (failed)
-      std::fprintf(stderr, "talos: cannot write SAIF output '%s'\n",
+      std::fprintf(stderr, "error: cannot write SAIF output '%s'\n",
                    state->output.c_str());
     return failed ? TALOS_RT_IO_ERROR : TALOS_RT_OK;
   }

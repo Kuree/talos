@@ -9,7 +9,7 @@ module top;
   wire [7:0] w, v;
   string t, u;
   assign '{v, u} = x;
-  // CHECK: mixed-error.sv:[[#@LINE+1]]:{{.*}}error: a delayed continuous assignment to a net together with a variable that isn't made of bits is not supported
+  // CHECK: mixed-error.sv:[[#@LINE+1]]:{{.*}}error: a delayed continuous assignment to a net together with a variable that is not made of bits is not supported
   assign #4 '{w, t} = x;
 endmodule
 // CHECK-NOT: error:

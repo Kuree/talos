@@ -12,7 +12,7 @@
 // COVER-SAME: simulation.branching_sequence_alternatives = 3 : i64
 // COVER-SAME: simulation.cover_sequence_per_match
 // COVER-COUNT-3: simulation.spawn @[[COVER_ACTION]]
-// MATCH: branching bounded sequences do not yet support match items
+// MATCH: branching bounded sequences do not support match items
 // FIRST-MATCH: bounded first_match does not yet support match items
 // REPEATED-FIRST-MATCH: repetition of a sequence containing first_match is not executable yet; each repetition occurrence requires an independent priority scope
 // NESTED-PERSISTENT-FIRST-MATCH: simulation.code_unit.decl {{.*}}.$concurrent_eos.{{[0-9]+}}.fail.automaton_fail

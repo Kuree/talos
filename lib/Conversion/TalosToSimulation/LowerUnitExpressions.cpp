@@ -149,7 +149,7 @@ FailureOr<Value> UnitLowering::emitClockedSampleRead(
   }
   if (!isClockedSampleAggregate(type))
     return emitError(location)
-               << "can't sample a clocking block input of this type",
+               << "cannot sample a clocking block input of this type",
            failure();
 
   SmallVector<Value> elements;
@@ -189,7 +189,7 @@ LogicalResult UnitLowering::emitClockedSampleUpdate(
   }
   if (!isClockedSampleAggregate(type))
     return emitError(location)
-           << "can't sample a clocking block input of this type";
+           << "cannot sample a clocking block input of this type";
 
   for (unsigned ordinal = 0, count = sim::getAggregateNumElements(type);
        ordinal != count; ++ordinal) {
@@ -8193,7 +8193,7 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue,
     if (lvalue) {
       unsupported(op)
           << " (a string character select is not a legal ref actual under "
-             "IEEE 1800-2017 13.5.2)";
+             "IEEE 1800-2023 13.5.2)";
       return failure();
     }
     if (!element) {

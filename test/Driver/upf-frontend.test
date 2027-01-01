@@ -8,4 +8,4 @@
 # UPF-SAME: isolation_control = "upf_test.iso"
 # SCOPE: UPF execution failed: design scope not found: missing
 # BADCOMMAND: invalid command name "set_level_shifter"
-# TWO: initial UPF implementation requires four-state simulation
+# TWO: UPF requires four-state simulation

@@ -1669,7 +1669,7 @@ LogicalResult NativePipelineAnalysis::planActors() {
     // plans off, so there the generic scheduler runs the design.
     if (useAOT && vpi.requiresPublicationGuards() && !staticSpecialization) {
       if (forcedAOT)
-        return module.emitError("native AOT scheduling with a writable VPI "
+        return module.emitError("native AOT scheduling with writable VPI "
                                 "requires static specialization");
       useAOT = false;
     }

@@ -10,7 +10,7 @@
 // it, so the automatic scheduler is the generic one and asking for AOT is an error.
 
 // CHECK: seed=7 total=14
-// REJECTED: error: native AOT scheduling with a writable VPI requires static specialization
+// REJECTED: error: native AOT scheduling with writable VPI requires static specialization
 
 //--- plugin.c
 #include "vpi_user.h"

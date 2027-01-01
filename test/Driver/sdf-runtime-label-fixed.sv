@@ -3,7 +3,7 @@
 
 // The delay of the gate has used the specparam already, so LABEL can't change it
 // during simulation (32.4.3).
-// CHECK: delays.sdf:2:{{[0-9]+}}: error: SDF LABEL can't change specparam 'CAP' during simulation: it is used outside of module path delays
+// CHECK: delays.sdf:2:{{[0-9]+}}: error: SDF LABEL cannot change specparam 'CAP' during simulation: it is used outside of module path delays
 // CHECK-NOT: finished
 
 //--- design.sv

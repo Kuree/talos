@@ -46,5 +46,5 @@ module {
   }
 }
 
-// CHECK: unsupported semantic node in the first simulation slice
+// CHECK: unsupported construct:
 // CHECK-SAME: talos.sv.expression.type_reference

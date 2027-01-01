@@ -499,7 +499,7 @@ void CoveragePreparation::prepareCross(ir::SVCoverCrossSymbolOp cross) {
   tupleFields.reserve(cross.getTargetSymbols().size());
   for (auto [ordinal, targetAttr] : llvm::enumerate(cross.getTargetSymbols())) {
     if (ordinal > UINT32_MAX) {
-      cross.emitError("cross target inventory exceeds v1 limits");
+      cross.emitError("cross target count exceeds the supported limits");
       signalPassFailure();
       return;
     }
@@ -527,7 +527,7 @@ void CoveragePreparation::prepareCross(ir::SVCoverCrossSymbolOp cross) {
         point ? simlowering::getDebugName(point) : StringRef{};
     if (failed(targetType) || targetName.empty()) {
       cross.emitError() << "cross target " << ordinal
-                        << " has no canonical CrossValType field";
+                        << " has no CrossValType field";
       signalPassFailure();
       return;
     }
@@ -555,7 +555,7 @@ void CoveragePreparation::prepareCross(ir::SVCoverCrossSymbolOp cross) {
       tupleDescriptor->typeID == 0 ||
       tupleDescriptor->valueSize != (*tupleSpan + 7) / 8 ||
       tupleDescriptor->bitWidth != tupleDescriptor->valueSize * 8) {
-    cross.emitError("cross has no canonical CrossValType container layout");
+    cross.emitError("cross has no CrossValType container layout");
     signalPassFailure();
     return;
   }
@@ -615,7 +615,7 @@ void CoveragePreparation::prepareCross(ir::SVCoverCrossSymbolOp cross) {
         fieldLayout->second > *tupleSpan ||
         fieldLayout->first > *tupleSpan - fieldLayout->second) {
       cross.emitError() << "cross target " << ordinal
-                        << " has no canonical CrossValType provenance layout";
+                        << " has no CrossValType layout";
       signalPassFailure();
       return;
     }
@@ -660,8 +660,8 @@ void CoveragePreparation::prepareCross(ir::SVCoverCrossSymbolOp cross) {
       }
       if (pending.selectors.size() >= UINT32_MAX ||
           pending.selectorOperands.size() >= UINT32_MAX) {
-        with.emitError("functional cross selector inventory "
-                       "exceeds v1 limits");
+        with.emitError("functional cross selector count exceeds the "
+                       "supported limits");
         return failure();
       }
 
@@ -697,8 +697,7 @@ void CoveragePreparation::prepareCross(ir::SVCoverCrossSymbolOp cross) {
               entry.operandKeys.size() >
                   UINT32_MAX - pending.predicateOperands.size()) {
             entry.expression->emitError(
-                "cross predicate operand inventory exceeds the "
-                "format limits");
+                "cross predicate operand count exceeds the format limits");
             return failure();
           }
           node.firstOperand = pending.predicateOperands.size();
@@ -777,7 +776,7 @@ void CoveragePreparation::prepareCross(ir::SVCoverCrossSymbolOp cross) {
               parsed->value.isZero() ||
               (isSigned && parsed->value.isNegative())) {
             matches->emitError("cross selector matches constant "
-                               "must be a positive v1 integer");
+                               "must be a positive integer");
             return failure();
           }
           if (parsed->value.getActiveBits() > 64) {
@@ -800,7 +799,7 @@ void CoveragePreparation::prepareCross(ir::SVCoverCrossSymbolOp cross) {
                   coverage::FunctionalExpressionRole::SelectorMatches,
                   coverage::FunctionalExpressionEvaluationPhase::Constructor, 0,
                   0))) {
-            matches->emitError("cannot inventory cross selector matches "
+            matches->emitError("cannot record cross selector matches "
                                "expression");
             return failure();
           }
@@ -836,8 +835,8 @@ void CoveragePreparation::prepareCross(ir::SVCoverCrossSymbolOp cross) {
       }
       if (pending.selectors.size() >= UINT32_MAX ||
           pending.selectorOperands.size() > UINT32_MAX) {
-        set.emitError("functional cross selector inventory exceeds "
-                      "v1 limits");
+        set.emitError("functional cross selector count exceeds the "
+                      "supported limits");
         return failure();
       }
 
@@ -848,7 +847,7 @@ void CoveragePreparation::prepareCross(ir::SVCoverCrossSymbolOp cross) {
               coverage::FunctionalExpressionRole::BinSet,
               coverage::FunctionalExpressionEvaluationPhase::Constructor, 0, 0,
               coverage::FunctionalExpressionResultKind::TupleQueue))) {
-        construction->emitError("cannot inventory cross_set_expression");
+        construction->emitError("cannot record cross_set_expression");
         return failure();
       }
       const uint64_t constructionExpression =
@@ -889,7 +888,7 @@ void CoveragePreparation::prepareCross(ir::SVCoverCrossSymbolOp cross) {
               (isSigned && parsed->value.isNegative())) {
             matches->emitError(
                 "cross_set_expression matches constant must be a "
-                "positive v1 integer");
+                "positive integer");
             return failure();
           }
           if (parsed->value.getActiveBits() > 64) {
@@ -912,7 +911,7 @@ void CoveragePreparation::prepareCross(ir::SVCoverCrossSymbolOp cross) {
                   coverage::FunctionalExpressionRole::SelectorMatches,
                   coverage::FunctionalExpressionEvaluationPhase::Constructor, 0,
                   0))) {
-            matches->emitError("cannot inventory cross_set_expression matches "
+            matches->emitError("cannot record cross_set_expression matches "
                                "expression");
             return failure();
           }
@@ -948,8 +947,8 @@ void CoveragePreparation::prepareCross(ir::SVCoverCrossSymbolOp cross) {
       }
       if (pending.selectors.size() >= UINT32_MAX ||
           pending.selectorOperands.size() > UINT32_MAX) {
-        allTuples.emitError("functional cross selector inventory exceeds v1 "
-                            "limits");
+        allTuples.emitError("functional cross selector count exceeds the "
+                            "supported limits");
         return failure();
       }
       pending.selectors.push_back(
@@ -1013,7 +1012,7 @@ void CoveragePreparation::prepareCross(ir::SVCoverCrossSymbolOp cross) {
             succeeded(normalized) && isa<Float32Type, Float64Type>(*normalized);
         if (!targetIsReal && (!width || !*width || *width > UINT32_MAX)) {
           condition.emitError("binsof intersect target must have "
-                              "an integral or real v1 type");
+                              "an integral or real type");
           return failure();
         }
         valueSetID = stableFunctionalEntityID(
@@ -1098,7 +1097,7 @@ void CoveragePreparation::prepareCross(ir::SVCoverCrossSymbolOp cross) {
                                 ValueAtomSingleton,
                     coverage::FunctionalExpressionEvaluationPhase::Constructor,
                     atomOrdinal, 0))) {
-              condition.emitError("cannot inventory binsof intersect value");
+              condition.emitError("cannot record binsof intersect value");
               return failure();
             }
             atom.lowerExpression = cov::get<cov::FunctionalExpressionId>(lower)
@@ -1108,7 +1107,7 @@ void CoveragePreparation::prepareCross(ir::SVCoverCrossSymbolOp cross) {
           if (upper && !upperUnbounded) {
             if (failed(addFunctionalUpperBound(valueRange, lower, upper,
                                                valueSetID, atomOrdinal))) {
-              condition.emitError("cannot inventory binsof intersect range");
+              condition.emitError("cannot record binsof intersect range");
               return failure();
             }
             atom.upperExpression = cov::get<cov::FunctionalExpressionId>(upper)
@@ -1122,8 +1121,8 @@ void CoveragePreparation::prepareCross(ir::SVCoverCrossSymbolOp cross) {
 
       if (pending.selectors.size() >= UINT32_MAX ||
           pending.selectorOperands.size() > UINT32_MAX) {
-        condition.emitError("functional cross selector inventory exceeds v1 "
-                            "limits");
+        condition.emitError("functional cross selector count exceeds the "
+                            "supported limits");
         return failure();
       }
       pending.selectors.push_back(
@@ -1159,8 +1158,8 @@ void CoveragePreparation::prepareCross(ir::SVCoverCrossSymbolOp cross) {
       }
       if (pending.selectors.size() >= UINT32_MAX ||
           pending.selectorOperands.size() >= UINT32_MAX) {
-        negation.emitError("functional cross selector inventory exceeds v1 "
-                           "limits");
+        negation.emitError("functional cross selector count exceeds the "
+                           "supported limits");
         return failure();
       }
       const uint32_t firstOperand = pending.selectorOperands.size();
@@ -1199,8 +1198,8 @@ void CoveragePreparation::prepareCross(ir::SVCoverCrossSymbolOp cross) {
       }
       if (pending.selectors.size() >= UINT32_MAX ||
           pending.selectorOperands.size() > UINT32_MAX - 2) {
-        conjunction.emitError("functional cross selector inventory exceeds v1 "
-                              "limits");
+        conjunction.emitError("functional cross selector count exceeds the "
+                              "supported limits");
         return failure();
       }
       const uint32_t firstOperand = pending.selectorOperands.size();
@@ -1267,7 +1266,7 @@ void CoveragePreparation::prepareCross(ir::SVCoverCrossSymbolOp cross) {
         {binID, itemID, binName, coverage::FunctionalBinKind::Cross, binFlags,
          1, crossBinOrdinal++, hierarchy});
     if (failed(inventoryFunctionalBinSource(bin, binID, hierarchy))) {
-      bin.emitError("cannot inventory explicit cross bin source");
+      bin.emitError("cannot record explicit cross bin source");
       return WalkResult::interrupt();
     }
     FailureOr<uint64_t> rootSelectorID = emitCrossSelector(selector);
@@ -1304,7 +1303,7 @@ void CoveragePreparation::appendCrossPlans() {
         schema.crossSelectorOperands.size() > UINT32_MAX ||
         pending.selectorOperands.size() >
             UINT32_MAX - schema.crossSelectorOperands.size()) {
-      module.emitError("cross target inventory exceeds the v1 limits");
+      module.emitError("cross target count exceeds the supported limits");
       signalPassFailure();
       return;
     }

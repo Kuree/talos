@@ -2340,7 +2340,7 @@ applyCovergroupSample(talos_rt_context *context, talos_rt_covergroup_v1 handle,
       diagnostics->rows.push_back(std::move(diagnostic));
     for (const std::string &hierarchy : pendingIllegalHierarchies)
       std::fprintf(stderr,
-                   "ERROR: functional coverage illegal bin '%s' sampled at "
+                   "error: functional coverage illegal bin '%s' sampled at "
                    "simulation time %llu\n",
                    hierarchy.c_str(),
                    static_cast<unsigned long long>(context->schedulerTime));

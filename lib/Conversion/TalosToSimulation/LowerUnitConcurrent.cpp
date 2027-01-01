@@ -5109,10 +5109,9 @@ LogicalResult ConcurrentAssertionLowering::analyzeProperty() {
           if (diagnoseUnsupportedConcurrentFeature(property))
             return failure();
           return emitError(getSemanticLocation(property))
-                     << "bounded AOT sequence compilation failed: the property "
-                        "either exceeds the 63-cycle or 256-alternative limit, "
-                        "or combines bounded operators in a form whose "
-                        "endpoint ordering is not executable yet",
+                     << "unsupported sequence property: exceeds the 63-cycle "
+                        "or 256-alternative limit, or uses an unsupported "
+                        "operator combination",
                  failure();
         }
       } else {
@@ -5121,8 +5120,8 @@ LogicalResult ConcurrentAssertionLowering::analyzeProperty() {
             }))
           return emitError(getSemanticLocation(property))
                      << (coverSequence
-                             ? "standalone empty-match cover-sequence "
-                               "accounting is not executable yet"
+                             ? "standalone empty-match cover sequence is not "
+                               "supported"
                              : "a sequence used as a property cannot admit an "
                                "empty match")
                      << "; use positive-delay concatenation to eliminate the "
@@ -5196,11 +5195,8 @@ LogicalResult ConcurrentAssertionLowering::analyzeProperty() {
     expectEndStrong = analyzeUniformIntrinsicEndStrength(property, clock);
     if (!expectEndStrong)
       return emitError(getSemanticLocation(property))
-                 << "expect over bounded temporal property operators "
-                    "currently requires one uniform weak or strong completion "
-                    "rule composed from direct operators; mixed or "
-                    "phase-sensitive intrinsic strength requires per-progress "
-                    "end-of-simulation state",
+                 << "expect over temporal property operators requires uniform "
+                    "weak or strong end-of-simulation completion",
              failure();
   }
   deterministicImplicationNeedsEOS =
@@ -5291,12 +5287,11 @@ LogicalResult ConcurrentAssertionLowering::analyzeProperty() {
         (branchingSequence || branchingAntecedent || branchingConsequent)) ||
        (branchingAntecedent && sequence.vacuousSuccess)))
     return emitError(location)
-               << "concurrent assertion action control currently requires a "
-                  "fixed bounded single-clock directive without expect, "
-                  "abort, multicycle locals, persistent state, branching "
-                  "nonoverlapped handoff, "
-                  "multicycle branching, or a vacuous branching-antecedent "
-                  "consequent",
+               << "concurrent assertion action control is not supported for "
+                  "expect, abort, temporal negation, persistent operators, "
+                  "multicycle antecedents, multicycle or nonoverlapped "
+                  "branching, multicycle or branching local-variable monitors, "
+                  "or vacuous branching antecedents",
            failure();
   auto hasMatchItems = [](const FixedSequence &value) {
     return llvm::any_of(value.ages, [](const FixedSequenceAge &age) {
@@ -5333,10 +5328,9 @@ LogicalResult ConcurrentAssertionLowering::analyzeProperty() {
        !antecedentSequence.ages.front().matchItems.empty() ||
        !antecedentSequence.ages.front().caseGuards.empty()))
     return emitError(getSemanticLocation(temporalNegation))
-               << "temporal property 'not' over implication/followed-by "
-                  "currently requires either a bounded antecedent handled by "
-                  "the source-age coalescer or one nonvacuous Boolean or "
-                  "guaranteed empty antecedent without first_match, case "
+               << "temporal property 'not' over implication or followed-by "
+                  "requires a bounded antecedent or a single nonvacuous "
+                  "Boolean or empty antecedent without first_match, case "
                   "guards, or match items",
            failure();
   if (implication && !localMonitor && !expectMonitor &&
@@ -5348,25 +5342,22 @@ LogicalResult ConcurrentAssertionLowering::analyzeProperty() {
            failure();
   if (hasPersistentDelay && (localMonitor || expectMonitor))
     return emitError(getSemanticLocation(property))
-               << "unbounded sequence delay ##[M:$] currently requires one "
-                  "deterministic sequence without locals or expect; one "
-                  "direct outer first_match without match items is allowed",
+               << "unbounded sequence delay ##[M:$] does not support local "
+                  "variables or expect",
            failure();
   if (hasPersistentDelay && implication &&
       (branchingAntecedent || antecedentSequence.ages.size() != 1 ||
        !antecedentSequence.ages.front().matchItems.empty() ||
        !antecedentSequence.ages.front().caseGuards.empty()))
     return emitError(getSemanticLocation(implication))
-               << "unbounded implication/followed-by delay currently "
-                  "requires one Boolean antecedent and a deterministic "
-                  "bounded consequent prefix before the final ##[M:$] "
-                  "Boolean terminal",
+               << "unbounded implication or followed-by delay requires a "
+                  "Boolean antecedent and a deterministic bounded consequent "
+                  "prefix",
            failure();
   if (branchingAntecedent && (expectMonitor || endStrength))
     return emitError(getSemanticLocation(implication))
-               << "branching implication/followed-by antecedents currently "
-                  "require a concurrent directive without expect or outer "
-                  "strong/weak qualification",
+               << "branching implication or followed-by antecedents are not "
+                  "supported with expect or outer strong/weak qualification",
            failure();
   if (branchingAntecedent && llvm::any_of(antecedentAlternatives,
                                           [](const FixedSequence &alternative) {
@@ -5378,48 +5369,43 @@ LogicalResult ConcurrentAssertionLowering::analyzeProperty() {
            failure();
   if (branchingAntecedent && !consequentEndStrengthComposable)
     return emitError(getSemanticLocation(implication))
-               << "branching implication/followed-by consequents with "
-                  "mixed or phase-sensitive intrinsic temporal strength "
-                  "require per-progress end-of-simulation completion "
-                  "metadata",
+               << "branching implication or followed-by consequents require "
+                  "uniform weak or strong end-of-simulation completion",
            failure();
   if ((rawCombinedBranching && !rawCombinedBranchingWithinLimit) ||
       (combinedBranching && !combinedBoundedBranching))
     return emitError(getSemanticLocation(implication))
-               << "combined branching implication/followed-by currently "
-                  "requires bounded consequent alternatives without "
-                  "retained nested first_match boundaries, vacuous "
-                  "alternatives, or match items and at most 256 "
-                  "antecedent/consequent alternative pairs",
+               << "combined branching implication or followed-by requires at "
+                  "most 256 alternative pairs without nested first_match, "
+                  "vacuous alternatives, or match items",
            failure();
   if (branchingConsequent &&
       ((!branchingAntecedent && antecedentSequence.ages.size() != 1) ||
        localMonitor || expectMonitor || endStrength))
     return emitError(getSemanticLocation(implication))
-               << "branching implication/followed-by consequents currently "
-                  "require one Boolean antecedent in a concurrent directive "
-                  "without locals, expect, or outer "
+               << "branching implication or followed-by consequents require a "
+                  "Boolean antecedent without locals, expect, or outer "
                   "strong/weak qualification",
            failure();
   if (branchingConsequent &&
       llvm::any_of(consequentAlternatives, hasMatchItems))
     return emitError(getSemanticLocation(implication))
-               << "branching implication/followed-by consequents do not yet "
-                  "support match items or assertion-local flow",
+               << "branching implication or followed-by consequents do not "
+                  "support match items or local variables",
            failure();
   if (branchingConsequent && branchingConsequentHasIntrinsicEndStrength &&
       !consequentUniformIntrinsicEndStrong)
     return emitError(getSemanticLocation(implication))
-               << "branching implication/followed-by consequents with "
-                  "intrinsic temporal strength require per-progress "
-                  "end-of-simulation completion metadata",
+               << "branching implication or followed-by consequents with "
+                  "intrinsic temporal strength require uniform end-of-"
+                  "simulation completion",
            failure();
   if (deterministicImplicationNeedsEOS && sequence.hasIntrinsicEndStrength &&
       !consequentEndStrengthComposable)
     return emitError(getSemanticLocation(implication))
-               << "implication/followed-by consequents with composed "
-                  "intrinsic temporal strength require per-progress "
-                  "end-of-simulation completion metadata",
+               << "implication or followed-by consequents with composed "
+                  "temporal strength require uniform end-of-simulation "
+                  "completion",
            failure();
   if (deterministicImplicationNeedsEOS && !endStrengthSource)
     endStrengthSource = implication.getOperation();
@@ -5436,10 +5422,8 @@ LogicalResult ConcurrentAssertionLowering::analyzeProperty() {
                         /*sequencesAreStrong=*/!assertion, strengths);
     if (strengths.weak && strengths.strong)
       return emitError(getSemanticLocation(property))
-                 << "a property whose pending attempts end with weak and "
-                    "strong "
-                    "operators requires per-progress end-of-simulation "
-                    "completion metadata",
+                 << "mixed weak and strong end-of-simulation completion in "
+                    "one property is not supported",
              failure();
     if (strengths.weak || strengths.strong) {
       if (!endStrengthSource)
@@ -5461,39 +5445,27 @@ LogicalResult ConcurrentAssertionLowering::analyzeProperty() {
        (implication && !persistentConsequentImplicationEligible) ||
        expectMonitor))
     return emitError(getSemanticLocation(property))
-               << "persistent [*]/[->]/[=] repetition currently requires a "
-                  "plain concurrent directive without locals; expect remains "
-                  "unsupported. Implication/followed-by "
-                  "additionally requires one nonvacuous Boolean or "
-                  "guaranteed-empty antecedent without case guards or "
-                  "first_match",
+               << "unbounded [*]/[->]/[=] repetition is not supported with "
+                  "locals, expect, or complex implication antecedents",
            failure();
   if (hasPersistentUntil &&
       (localMonitor ||
        (implication && !persistentConsequentImplicationEligible) ||
        expectMonitor || firstMatch || coverSequence))
     return emitError(getSemanticLocation(property))
-               << "persistent until currently requires a plain assert, "
-                  "assume, cover-property, or restrict directive without "
-                  "locals. Implication/followed-by additionally requires one "
-                  "nonvacuous Boolean or guaranteed-empty antecedent without "
-                  "case guards or first_match; expect and cover-sequence "
-                  "per-match accounting remain unsupported",
+               << "until property operator is not supported with locals, "
+                  "expect, cover sequence, or complex implication antecedents",
            failure();
   if (hasPersistentUnary &&
       (localMonitor ||
        (implication && !persistentConsequentImplicationEligible) ||
        expectMonitor || firstMatch || coverSequence))
     return emitError(getSemanticLocation(property))
-               << "persistent property operator '"
+               << "property operator '"
                << semantic::stringifySVAssertionUnaryOperator(
                       persistentUnary.kind)
-               << "' currently requires one outermost unbounded form over "
-                  "a deterministic one-cycle Boolean operand without "
-                  "locals or match items. Implication/followed-by additionally "
-                  "requires one nonvacuous Boolean or guaranteed-empty "
-                  "antecedent without case guards or first_match; expect and "
-                  "cover-sequence per-match accounting remain unsupported",
+               << "' is not supported with locals, expect, cover sequence, or "
+                  "complex implication antecedents",
            failure();
   if (abort) {
     std::string spelling =
@@ -5507,14 +5479,10 @@ LogicalResult ConcurrentAssertionLowering::analyzeProperty() {
     if (localMonitor || implication || expectMonitor || firstMatch ||
         coverSequence || branchingSequence || matchItems)
       return emitError(getSemanticLocation(abort))
-                 << "SVA property operator '" << spelling
-                 << "' currently requires one abort and an otherwise "
-                    "deterministic bounded property or supported aggregate "
-                    "persistent property, optionally with one directly "
-                    "adjacent temporal property negation, without locals, "
-                    "match items, "
-                    "implication/followed-by, first_match, "
-                    "expect, or cover-sequence per-match accounting",
+                 << "SVA abort operator '" << spelling
+                 << "' is not supported with locals, match items, implication, "
+                    "first_match, expect, branching sequences, or cover "
+                    "sequence",
              failure();
     if (abort.getIsSynchronous())
       sim::mark<sim::metadata::SynchronousPropertyAbort>(function);
@@ -5532,8 +5500,8 @@ LogicalResult ConcurrentAssertionLowering::analyzeProperty() {
            failure();
   if (branchingSequence && (localInstance || implication))
     return emitError(getSemanticLocation(property))
-               << "branching bounded sequences currently require a "
-                  "concurrent directive without locals or implication",
+               << "branching bounded sequences are not supported with locals "
+                  "or implication",
            failure();
   if (endStrength && (implication || hasPersistentUntil || hasPersistentUnary ||
                       coverSequence))
@@ -5541,19 +5509,13 @@ LogicalResult ConcurrentAssertionLowering::analyzeProperty() {
                << "SVA '"
                << semantic::stringifySVAssertionStrength(
                       endStrength.getStrength())
-               << "' end-of-simulation qualification currently requires "
-                  "one outermost bounded sequence property without "
-                  "implication/followed-by, unsupported persistent "
-                  "operators, or cover-sequence per-match accounting",
+               << "' qualification is not supported with implication, "
+                  "unbounded temporal operators, or cover sequence",
            failure();
   if (temporalNegation && coverSequence)
     return emitError(getSemanticLocation(temporalNegation))
-               << "temporal property 'not' currently requires one "
-                  "deterministic or bounded branching property optionally "
-                  "qualified by strong/weak, a supported aggregate "
-                  "persistent property, or an implication/followed-by with "
-                  "one Boolean antecedent, or a supported expect operand, "
-                  "without cover-sequence per-match accounting",
+               << "temporal property 'not' is not supported in a cover "
+                  "sequence",
            failure();
   if (branchingSequence &&
       llvm::any_of(sequenceAlternatives, [](const FixedSequence &alternative) {
@@ -5562,8 +5524,7 @@ LogicalResult ConcurrentAssertionLowering::analyzeProperty() {
         });
       }))
     return emitError(getSemanticLocation(property))
-               << "branching bounded sequences do not yet support match "
-                  "items",
+               << "branching bounded sequences do not support match items",
            failure();
   if (!localMonitor && !expectMonitor && hasMatchItems(sequence))
     return emitError(getSemanticLocation(property))

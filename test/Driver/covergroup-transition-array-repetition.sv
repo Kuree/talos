@@ -55,7 +55,7 @@ module covergroup_transition_array_repetition;
   endtask
 endmodule
 
-// CHECK: ERROR: functional coverage illegal bin '{{.*}}banned.b[1=>2]' sampled
+// CHECK: error: functional coverage illegal bin '{{.*}}banned.b[1=>2]' sampled
 // CHECK-NOT: ERROR
 // CHECK: pair 1/4
 // CHECK: range 2/14

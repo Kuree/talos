@@ -55,7 +55,7 @@
 // NATIVE: llvm.call @talos_rt_v1_covergroup_create
 
 // WRONG-TYPE: no implicit conversion from 'WrongVal$[$]' to 'CrossQueueType'
-// ZERO-MATCHES: cross_set_expression matches constant must be a positive v1 integer
+// ZERO-MATCHES: cross_set_expression matches constant must be a positive integer
 
 module cross_set;
   bit signed [1:0] a;

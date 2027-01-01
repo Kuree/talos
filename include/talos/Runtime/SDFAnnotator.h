@@ -503,7 +503,7 @@ private:
     if (record.kind == Kind::TimingCheck && call->late) {
       logSkipped(record.at, "TIMINGCHECK", table.instances[instances[0]].path);
       warn(record.at, "SDF " + record.name +
-                          " can't change a timing check during simulation");
+                          " cannot change a timing check during simulation");
       return;
     }
     Values values;
@@ -947,7 +947,7 @@ private:
       return std::string();
     const int64_t stride = net.load.stride;
     if (low % stride || high % stride) {
-      invalid(record.at, "SDF NETDELAY can't delay only the bits '" +
+      invalid(record.at, "SDF NETDELAY cannot delay only the bits '" +
                              spell(record.output) + "' of port '" +
                              table.ports[net.port].name + "'");
       return std::nullopt;
@@ -1231,7 +1231,7 @@ private:
       if (!charge(record.at))
         return false;
       if (call->late && table.specparams[next].fixed)
-        return invalid(record.at, "SDF LABEL can't change specparam '" +
+        return invalid(record.at, "SDF LABEL cannot change specparam '" +
                                       table.specparams[next].name +
                                       "' during simulation: it is used outside "
                                       "of module path delays");

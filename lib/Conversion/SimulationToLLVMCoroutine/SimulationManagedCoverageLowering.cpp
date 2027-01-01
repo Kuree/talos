@@ -741,7 +741,7 @@ serializeCovergroupSamplerCaptures(Operation *operation,
                                    ConversionPatternRewriter &rewriter) {
   if (captures.size() > UINT32_MAX)
     return operation->emitError(
-        "sampler observer capture count exceeds v1 ABI");
+        "sampler observer capture count exceeds the runtime ABI limit");
 
   Location location = operation->getLoc();
   Type i8 = rewriter.getI8Type();
@@ -819,7 +819,8 @@ public:
       return failure();
     Operation::operand_range captures = getConvertedObserverCaptures(binding);
     if (captures.size() > UINT32_MAX)
-      return op.emitOpError("sampler observer capture count exceeds v1 ABI");
+      return op.emitOpError(
+          "sampler observer capture count exceeds the runtime ABI limit");
 
     Location location = op.getLoc();
     Type i8 = rewriter.getI8Type();
@@ -862,7 +863,7 @@ public:
       if (captures > UINT32_MAX - eventCaptureCount ||
           dependencies > UINT32_MAX - dependencyCount)
         return eventBinding->emitOpError(
-            "converted observer inventory exceeds v1 count fields");
+            "converted observer count exceeds runtime ABI count fields");
       eventCaptureCount += captures;
       dependencyCount += dependencies;
       if (index < primaryCount) {
@@ -874,7 +875,7 @@ public:
         uint64_t limbs = (width.getValue().getZExtValue() + uint64_t{63}) / 64;
         if (limbs > UINT32_MAX - previousLimbs)
           return eventBinding->emitOpError(
-              "computed observer history exceeds v1 limb count");
+              "computed observer history exceeds runtime ABI limb count");
         previousLimbs += limbs;
       }
     }
@@ -897,7 +898,8 @@ public:
         failed(addProduct(recordSize, previousLimbs, sizeof(uint64_t) * 2)))
       return failure();
     if (recordSize > UINT32_MAX)
-      return op.emitOpError("computed event record exceeds v1 offset fields");
+      return op.emitOpError(
+          "computed event record exceeds runtime ABI offset fields");
     Value record = entryAlloca(rewriter, location, i8, recordSize,
                                alignof(talos_rt_computed_wait_record_v1));
     SmallVector<Operation *> serializedBindings;
@@ -915,7 +917,7 @@ public:
       if (op.getTargets().size() >
           UINT32_MAX / sizeof(talos_rt_event_snapshot_target_v1))
         return op.emitOpError(
-            "snapshot target record span exceeds v1 addressable limits");
+            "snapshot target record span exceeds addressable limits");
       Value targets = entryAlloca(rewriter, location, i8,
                                   op.getTargets().size() *
                                       sizeof(talos_rt_event_snapshot_target_v1),
@@ -1066,7 +1068,7 @@ public:
     ArrayRef<int32_t> eventKinds = op.getEventKinds();
     if (targetIDs.empty() || targetIDs.size() != eventKinds.size() ||
         targetIDs.size() > UINT32_MAX)
-      return op.emitOpError("block-event inventory exceeds v1 ABI");
+      return op.emitOpError("block-event list exceeds the runtime ABI limit");
 
     Location location = op.getLoc();
     Type i32 = rewriter.getI32Type();

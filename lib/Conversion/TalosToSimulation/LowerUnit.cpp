@@ -2455,8 +2455,7 @@ void UnitLowering::emitCovergroupBlockEvent(uint64_t targetID,
 
 InFlightDiagnostic UnitLowering::unsupported(Operation *op) {
   return emitError(getSemanticLocation(op))
-         << "unsupported semantic node in the first simulation slice: "
-         << op->getName();
+         << "unsupported construct: " << op->getName();
 }
 
 void UnitLowering::recordSensitivity(Value value) {

@@ -35,5 +35,5 @@ module {
   }
 }
 
-// CHECK: unsupported semantic node in the first simulation slice
+// CHECK: unsupported construct:
 // CHECK-SAME: unsupported system call $unsupported_probe

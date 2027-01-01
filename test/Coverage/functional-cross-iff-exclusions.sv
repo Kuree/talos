@@ -9,7 +9,7 @@
 // exactly once.
 // CHECK: disabled=0.00
 // CHECK-NEXT: enabled=50.00
-// ERROR-COUNT-1: ERROR: functional coverage illegal bin 'top.cg.x.bad' sampled
+// ERROR-COUNT-1: error: functional coverage illegal bin 'top.cg.x.bad' sampled
 // ERROR-NOT: illegal bin
 
 module top;

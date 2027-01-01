@@ -31,7 +31,7 @@ module {
         talos.sv.symbol.procedural_block @s12 <{hierarchical_name = "top", node_id = 16 : i64, procedure_kind = 0 : i32}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
           talos.sv.statement.expression_statement <{node_id = 17 : i64}> {
             talos.sv.expression.assignment <{assignment_kind = 0 : i32, node_id = 18 : i64, semantic_type = !talos.integral<32, true, false, 31 : 0, int>}> attributes {is_signed = true} {
-              // expected-error@+1 {{the return variable of a static function can't be named through a virtual interface}}
+              // expected-error@+1 {{the return variable of a static function cannot be named through a virtual interface}}
               talos.sv.expression.member_access <{node_id = 19 : i64, referenced_path = "top.bus.f.f", referenced_symbol = @s2.$root::@s4.top::@s5.top::@s13.bus::@s14.f::@s16.f, semantic_type = !talos.integral<32, true, false, 31 : 0, int>}> attributes {is_signed = true, member_name = "f.f"} {
                 talos.sv.expression.named_value <{node_id = 20 : i64, referenced_path = "top.v", referenced_symbol = @s2.$root::@s4.top::@s5.top::@s11.v, semantic_type = !talos.virtual_interface<@s2.$root::@s5.top::@s6.z, "">}> {}
               }

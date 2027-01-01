@@ -989,9 +989,9 @@ void DesignPreparation::prepareNetTopologyAndTiming() {
         std::optional<StringRef> path = timingEventPath(check, argument);
         if (path && affectedTerminal(*path)) {
           emitError(getSemanticLocation(check))
-              << "IEEE 1800-2017 31.9.1 delayed terminal '" << *path
+              << "IEEE 1800-2023 31.9.1 delayed terminal '" << *path
               << "' also participates in another timing-check kind; that "
-                 "cross-kind component is not executable yet";
+                 "cross-kind component is not supported";
           invalid = true;
           return;
         }
@@ -1002,9 +1002,9 @@ void DesignPreparation::prepareNetTopologyAndTiming() {
         for (const TimingTerminal &input : path.inputs)
           if (affectedTerminal(input.path)) {
             emitError(getSemanticLocation(path.declaration))
-                << "IEEE 1800-2017 31.9.1 delayed terminal '" << input.path
+                << "IEEE 1800-2023 31.9.1 delayed terminal '" << input.path
                 << "' also sources a Clause 30 propagation path; path-delay "
-                   "flooring for that component is not executable yet";
+                   "flooring for that component is not supported";
             invalid = true;
           }
   }
@@ -1149,7 +1149,7 @@ void DesignPreparation::prepareNetTopologyAndTiming() {
       }
       if (report)
         emitWarning(getSemanticLocation(repair->check))
-            << "IEEE 1800-2017 31.9.1 mutually inconsistent delayed-signal "
+            << "IEEE 1800-2023 31.9.1 mutually inconsistent delayed-signal "
                "constraints; changing smallest negative limit "
             << smallest << " ticks to 0 and recalculating";
       (repairFirst ? repair->limit0 : repair->limit1) = 0;
@@ -1182,7 +1182,7 @@ void DesignPreparation::prepareNetTopologyAndTiming() {
         }
         if (adjusted0 <= 0 || adjusted1 <= 0) {
           emitWarning(getSemanticLocation(check.check))
-              << "IEEE 1800-2017 31.9.1 adjusted timing-check limit is "
+              << "IEEE 1800-2023 31.9.1 adjusted timing-check limit is "
                  "nonpositive; clamping it to 0";
           adjusted0 = std::max<__int128>(adjusted0, 0);
           adjusted1 = std::max<__int128>(adjusted1, 0);

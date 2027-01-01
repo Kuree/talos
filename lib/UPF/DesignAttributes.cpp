@@ -528,8 +528,8 @@ int DesignAttributes::set(Tcl_Interp *interp, Tcl_Size objc,
 }
 LogicalResult DesignAttributes::emit(OpBuilder &builder) {
   if (exceeded)
-    return module.emitError("design attribute processing exceeded 1048576 work "
-                            "units; caught errors cannot discard provenance");
+    return module.emitError(
+        "design attribute processing exceeded 1048576 work units");
   auto emit = [&](Location location, upf::RetentionElementAttr element,
                   DictionaryAttr values) {
     upf::RetentionPurposeAttr retention;

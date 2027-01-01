@@ -120,7 +120,7 @@ void CoveragePreparation::prepareCoverpoint(
     if (!pointBitWidth || pointBitWidth > UINT32_MAX ||
         declaration == enumDeclarations.end()) {
       coverpoint.emitError("automatic enum bins require an integral enum "
-                           "declaration inventory");
+                           "declaration");
       signalPassFailure();
       return;
     }
@@ -262,7 +262,7 @@ void CoveragePreparation::prepareCoverpoint(
             coverage::FunctionalExpressionRole::BinIff,
             coverage::FunctionalExpressionEvaluationPhase::Sample, 0, 0,
             coverage::FunctionalExpressionResultKind::Boolean))) {
-      bin.emitError("cannot inventory the functional bin iff");
+      bin.emitError("cannot record functional bin iff expression");
       signalPassFailure();
       return;
     }
@@ -286,7 +286,7 @@ void CoveragePreparation::prepareCoverpoint(
            llvm::enumerate(binChildren->transitions)) {
         if (alternativeOrdinal > UINT32_MAX || transitionSet.ranges.empty() ||
             transitionSet.ranges.size() > UINT32_MAX) {
-          bin.emitError("transition sequence exceeds the v1 limits");
+          bin.emitError("transition sequence exceeds the supported limits");
           signalPassFailure();
           return;
         }
@@ -308,8 +308,7 @@ void CoveragePreparation::prepareCoverpoint(
               (transitionRange.repeatKind !=
                    ir::SVCoverageTransitionRepeatKind::None &&
                !consecutive && !gotoRepetition && !nonconsecutive)) {
-            bin.emitError("this transition step is outside the "
-                          "bounded-repetition v1 slice");
+            bin.emitError("transition step repetition is not supported");
             signalPassFailure();
             return;
           }
@@ -386,7 +385,7 @@ void CoveragePreparation::prepareCoverpoint(
                       coverage::FunctionalExpressionEvaluationPhase::
                           Constructor,
                       atomOrdinal, 0))) {
-                bin.emitError("cannot inventory a transition value");
+                bin.emitError("cannot record transition value expression");
                 signalPassFailure();
                 return;
               }
@@ -399,7 +398,7 @@ void CoveragePreparation::prepareCoverpoint(
               if (failed(addFunctionalUpperBound(
                       cast<ir::SVValueRangeExpressionOp>(value), lower, upper,
                       stepValueSetID, atomOrdinal))) {
-                bin.emitError("cannot inventory a transition range bound");
+                bin.emitError("cannot record transition range bound");
                 signalPassFailure();
                 return;
               }
@@ -435,8 +434,7 @@ void CoveragePreparation::prepareCoverpoint(
                     coverage::FunctionalExpressionRole::RepeatLower,
                     coverage::FunctionalExpressionEvaluationPhase::Constructor,
                     alternativeOrdinal, stepOrdinal))) {
-              bin.emitError("cannot inventory a transition repeat "
-                            "lower bound");
+              bin.emitError("cannot record transition repeat lower bound");
               signalPassFailure();
               return;
             }
@@ -452,8 +450,7 @@ void CoveragePreparation::prepareCoverpoint(
                       coverage::FunctionalExpressionEvaluationPhase::
                           Constructor,
                       alternativeOrdinal, stepOrdinal))) {
-                bin.emitError("cannot inventory a transition repeat "
-                              "upper bound");
+                bin.emitError("cannot record transition repeat upper bound");
                 signalPassFailure();
                 return;
               }
@@ -590,7 +587,7 @@ void CoveragePreparation::prepareCoverpoint(
                 coverage::FunctionalExpressionRole::BinSet,
                 coverage::FunctionalExpressionEvaluationPhase::Constructor, 0,
                 0, coverage::FunctionalExpressionResultKind::Set))) {
-          bin.emitError("cannot inventory the functional bin set");
+          bin.emitError("cannot record functional bin set expression");
           signalPassFailure();
           return;
         }
@@ -651,7 +648,7 @@ void CoveragePreparation::prepareCoverpoint(
                                 ValueAtomSingleton,
                     coverage::FunctionalExpressionEvaluationPhase::Constructor,
                     atomOrdinal, 0))) {
-              bin.emitError("cannot inventory a functional bin value");
+              bin.emitError("cannot record functional bin value expression");
               signalPassFailure();
               return;
             }
@@ -662,7 +659,7 @@ void CoveragePreparation::prepareCoverpoint(
           if (upper && !upperUnbounded) {
             if (failed(addFunctionalUpperBound(valueRange, lower, upper,
                                                valueSetID, atomOrdinal))) {
-              bin.emitError("cannot inventory a functional bin range bound");
+              bin.emitError("cannot record functional bin range bound");
               signalPassFailure();
               return;
             }
@@ -692,7 +689,7 @@ void CoveragePreparation::prepareCoverpoint(
                 coverage::FunctionalExpressionRole::ArrayCardinality,
                 coverage::FunctionalExpressionEvaluationPhase::Constructor, 0,
                 0))) {
-          bin.emitError("cannot inventory the functional bin-array count");
+          bin.emitError("cannot record functional bin-array count");
           signalPassFailure();
           return;
         }
@@ -725,7 +722,7 @@ void CoveragePreparation::appendTransitionPrograms() {
     if (schema.transitionAlternatives.size() > UINT32_MAX ||
         pending.alternatives.size() >
             UINT32_MAX - schema.transitionAlternatives.size()) {
-      module.emitError("transition alternative inventory exceeds the v1 "
+      module.emitError("transition alternative count exceeds the supported "
                        "limits");
       signalPassFailure();
       return;
@@ -736,7 +733,7 @@ void CoveragePreparation::appendTransitionPrograms() {
       if (schema.transitionSteps.size() > UINT32_MAX ||
           alternative.steps.size() >
               UINT32_MAX - schema.transitionSteps.size()) {
-        module.emitError("transition step inventory exceeds the v1 limits");
+        module.emitError("transition step count exceeds the supported limits");
         signalPassFailure();
         return;
       }

@@ -76,7 +76,7 @@ expect_error {create_supply_net OWN -domain B -reuse -reuse} {*duplicate UPF opt
 expect_error {create_supply_net OWN -domain B -reuse true} {*unsupported UPF option*}
 expect_error {create_supply_port PortOnly -domain B -reuse} {*unsupported UPF option*}
 expect_error {create_supply_net OWN -domain B} {*duplicate supply object*}
-expect_error {create_supply_net RepairNet -domain B -resolve parallel} {*supports unresolved*}
+expect_error {create_supply_net RepairNet -domain B -resolve parallel} {*only unresolved supply nets*}
 create_supply_net RepairNet
 create_supply_set Repair -function {power RepairNet}
 create_supply_net OWN -reuse -domain B -resolve unresolved

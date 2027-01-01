@@ -72,4 +72,4 @@ endmodule
 // CHECK-DAG: bin signed_default[-1]: 1 [excluded]
 // CHECK-DAG: bin signed_default[0]: {{[1-9][0-9]*}} [excluded]
 // CHECK-DAG: bin signed_almost_all: {{[0-9]+}} [covered]
-// ERROR: ERROR: functional coverage illegal bin 'top.cg.cp.invalid' sampled at simulation time 0
+// ERROR: error: functional coverage illegal bin 'top.cg.cp.invalid' sampled at simulation time 0

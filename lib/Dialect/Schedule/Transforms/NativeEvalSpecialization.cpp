@@ -2366,7 +2366,7 @@ LogicalResult materializeEvalTwoStateVariants(
       auto scope = codeUnitScopes.find(sourceCodeUnit.getUInt());
       if (scope == codeUnitScopes.end())
         return source.emitError(
-                   "Eval helper source has no code-unit declaration"),
+                   "eval helper source has no code-unit declaration"),
                failure();
       sourceScope = scope->second;
     }

@@ -482,7 +482,7 @@ private:
       else if (text[i] == ']')
         closed = true;
       else if (Text("!~&|^=").find(text[i]) != Text::npos)
-        return error(node, "an SDF port name can't contain an operator");
+        return error(node, "an SDF port name cannot contain an operator");
     }
     if (closed && open != Text::npos) {
       port.select = "[";

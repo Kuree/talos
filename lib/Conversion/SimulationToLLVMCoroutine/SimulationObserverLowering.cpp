@@ -147,12 +147,13 @@ LogicalResult serializeComputedObserverRecord(
   Type i32 = builder.getI32Type();
   Type i64 = builder.getI64Type();
   if (edges.empty() || edges.size() > UINT32_MAX)
-    return operation->emitError("computed observer primary count exceeds v1");
+    return operation->emitError(
+        "computed observer primary count exceeds runtime ABI limit");
   uint32_t primaryCount = static_cast<uint32_t>(edges.size());
   if (initialPlanes.size() != primaryCount ||
       conditionIndices.size() != primaryCount ||
       bindings.size() < primaryCount || bindings.size() > UINT32_MAX)
-    return operation->emitError("malformed computed observer inventory");
+    return operation->emitError("malformed computed observer list");
   uint32_t observerCount = static_cast<uint32_t>(bindings.size());
 
   uint64_t captureCountWide = 0;
@@ -165,7 +166,7 @@ LogicalResult serializeComputedObserverRecord(
     if (captures > UINT32_MAX - captureCountWide ||
         dependencies > UINT32_MAX - dependencyCountWide)
       return binding->emitOpError(
-          "converted observer inventory exceeds v1 count fields");
+          "converted observer count exceeds runtime ABI count fields");
     captureCountWide += captures;
     dependencyCountWide += dependencies;
     auto width =
@@ -182,7 +183,7 @@ LogicalResult serializeComputedObserverRecord(
       uint64_t limbs = (uint64_t{widths.back()} + 63) / 64;
       if (limbs > UINT32_MAX - previousLimbsWide)
         return binding->emitOpError(
-            "computed observer history exceeds v1 limb count");
+            "computed observer history exceeds runtime ABI limb count");
       previousLimbsWide += limbs;
     }
   }
@@ -207,7 +208,7 @@ LogicalResult serializeComputedObserverRecord(
       previousValueOffset + uint64_t{previousLimbs} * sizeof(uint64_t) * 2;
   if (totalSize > UINT32_MAX)
     return operation->emitError(
-        "computed observer record exceeds v1 offset fields");
+        "computed observer record exceeds runtime ABI offset fields");
   if (totalSize > waitSize)
     return operation->emitError(
         "computed observer wait exceeds its canonical frame field");
@@ -371,7 +372,7 @@ LogicalResult serializeComputedObserverRecord(
     ValueRange planes = initialPlanes[index];
     if (planes.empty() || planes.size() > 2)
       return operation->emitError(
-          "computed observer initial plane inventory is malformed");
+          "computed observer initial plane list is malformed");
     storeAt(builder, location, wait,
             previousValueOffset + uint64_t{previousCursor} * 16, planes.front(),
             1);
@@ -411,7 +412,7 @@ serializeComputedObserverWait(Operation *operation, Value wait,
   uint64_t conditionOperand = conditionBegin.getValue().getZExtValue();
   for (uint32_t index = 0; index != observe.getConditionCount(); ++index) {
     if (conditionOperand + index >= operation->getNumOperands())
-      return operation->emitError("condition observer inventory is truncated");
+      return operation->emitError("condition observer list is truncated");
     Operation *binding = getConvertedObserverBinding(
         operation->getOperand(conditionOperand + index));
     if (!binding)
@@ -425,7 +426,7 @@ serializeComputedObserverWait(Operation *operation, Value wait,
     if (count <= 0 || count > 2 ||
         static_cast<uint64_t>(count) > operation->getNumOperands() - cursor)
       return operation->emitError(
-          "computed observer initial plane inventory is malformed");
+          "computed observer initial plane list is malformed");
     initialPlanes.push_back(
         operation->getOperands().slice(cursor, static_cast<uint64_t>(count)));
     cursor += static_cast<uint64_t>(count);

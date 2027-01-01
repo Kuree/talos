@@ -182,12 +182,12 @@ talos_rt_v1_scan_dynamic_validate(talos_rt_context *context,
     return status;
   const char *task = file ? "$fscanf" : "$sscanf";
   if (!plan->error.empty()) {
-    std::fprintf(stderr, "talos: malformed dynamic %s conversion '%s'\n", task,
+    std::fprintf(stderr, "error: malformed dynamic %s conversion '%s'\n", task,
                  plan->error.c_str());
     return TALOS_RT_INVALID_ARGUMENT;
   }
   if (planCursor > plan->conversions.size()) {
-    std::fprintf(stderr, "talos: invalid dynamic %s format cursor\n", task);
+    std::fprintf(stderr, "error: invalid dynamic %s format cursor\n", task);
     return TALOS_RT_INVALID_ARGUMENT;
   }
   auto letter = [](uint32_t specifier) {
@@ -207,7 +207,7 @@ talos_rt_v1_scan_dynamic_validate(talos_rt_context *context,
     if (conversion.suppressed) {
       if ((normalized == 'u' || normalized == 'z') && conversion.width == 0) {
         std::fprintf(stderr,
-                     "talos: dynamic %s assignment suppression for raw "
+                     "error: dynamic %s assignment suppression for raw "
                      "%%%c requires an explicit byte count\n",
                      task, static_cast<char>(conversion.specifier));
         return TALOS_RT_INVALID_ARGUMENT;
@@ -216,14 +216,14 @@ talos_rt_v1_scan_dynamic_validate(talos_rt_context *context,
     }
     if (finalize) {
       std::fprintf(stderr,
-                   "talos: dynamic %s format has more conversions than "
+                   "error: dynamic %s format has more conversions than "
                    "destinations\n",
                    task);
       return TALOS_RT_INVALID_ARGUMENT;
     }
     if (!allowed(conversion.specifier)) {
       std::fprintf(stderr,
-                   "talos: dynamic %s %%%c is incompatible with its "
+                   "error: dynamic %s %%%c is incompatible with its "
                    "destination\n",
                    task, static_cast<char>(conversion.specifier));
       return TALOS_RT_INVALID_ARGUMENT;
@@ -233,7 +233,7 @@ talos_rt_v1_scan_dynamic_validate(talos_rt_context *context,
   }
   if (!finalize) {
     std::fprintf(stderr,
-                 "talos: dynamic %s format has fewer conversions than "
+                 "error: dynamic %s format has fewer conversions than "
                  "destinations\n",
                  task);
     return TALOS_RT_INVALID_ARGUMENT;

@@ -1023,7 +1023,7 @@ bool talos_rt_check_ready_bits_unlocked(talos_rt_context *context) {
     if (ready && entry.hasRow && !waits && elsewhere)
       return reportProcess(
           context, elsewhere,
-          "is ready at an event control where it doesn't wait");
+          "is ready at an event control where it does not wait");
   }
   if (!unknown)
     return true;
@@ -1383,9 +1383,9 @@ bool talos_rt_check_wakeups_unlocked(talos_rt_context *context) {
     const bool proven =
         designWaitProven(context, task.suspendKind, designTaskWait(task));
     if (!proven && !task.unprovenWait)
-      fail(task.id, "counts as served by the compiled schedule, and isn't");
+      fail(task.id, "counts as served by the compiled schedule, and is not");
     if (proven && task.unprovenWait)
-      fail(task.id, "is served by the compiled schedule, and doesn't count as "
+      fail(task.id, "is served by the compiled schedule, and does not count as "
                     "such");
     // The compiled schedule can have changed since the wait began.
     if (!task.explicitlySuspended && !signalWaitWoken(task)) {

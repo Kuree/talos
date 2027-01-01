@@ -4,7 +4,7 @@
 // Catch must not turn a spent compiler budget into acceptance of incomplete
 // boundary provenance. Property changes reserve their journal work first.
 // CHECK: resource error was caught
-// CHECK: design attribute processing exceeded 1048576 work units; caught errors cannot discard provenance
+// CHECK: design attribute processing exceeded 1048576 work units
 
 //--- design.sv
 module top; endmodule

@@ -9,7 +9,7 @@ module top(input wire c, en);
   reg n = 0;
   specify
 `ifdef AMBIGUOUS
-    // AMBIGUOUS: error: IEEE 1800-2017 Clause 31 system timing checks are retained in semantic IR but are not executable yet
+    // AMBIGUOUS: error: IEEE 1800-2023 Clause 31 system timing checks in this form are not supported
     $width(edge [01, 10] c, 2, 0, n);
 `else
     $width(edge [01] c &&& en, 2, 0, n);

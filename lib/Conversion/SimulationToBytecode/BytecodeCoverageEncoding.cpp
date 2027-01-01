@@ -254,7 +254,8 @@ Encoder::encodeCoverageOperation(FunctionPlan &plan, Operation *operation) {
               std::distance(binding.getCaptures().begin(), capture);
           if (absolute > UINT32_MAX)
             return binding.emitOpError(
-                "argument-ref dependency capture index exceeds the v1 ABI");
+                "argument-ref dependency capture index exceeds the runtime "
+                "ABI limit");
           stable = emitU64Constant(plan, absolute);
           std::optional<uint32_t> storageWidth =
               simulationWidth(cast<sim::ArgumentRefType>(dependency.getType())
@@ -338,7 +339,7 @@ Encoder::encodeCoverageOperation(FunctionPlan &plan, Operation *operation) {
     if (op.getTargetIds().empty() ||
         op.getTargetIds().size() != op.getEventKinds().size() ||
         op.getTargetIds().size() > UINT32_MAX)
-      return op.emitOpError("block-event inventory exceeds v1 ABI");
+      return op.emitOpError("block-event list exceeds the runtime ABI limit");
 
     uint32_t receiver = op.getReceiver() ? reg(plan, op.getReceiver())
                                          : emitU64Constant(plan, 0);

@@ -161,8 +161,8 @@ endmodule
 // CHECK-DAG: top.cg.cp.bad instance 1 test "transition-exclusions": 1 at time 0 - "illegal bin sampled"
 // CHECK-DAG: top.cg.cp.wildcard_bad instance 1 test "transition-exclusions": 1 at time 0 - "illegal bin sampled"
 // CHECK-DAG: top.symbolic_cg.symbolic_cp.wildcard_middle instance 3 test "transition-exclusions": 1 at time 0 - "illegal bin sampled"
-// ERROR-DAG: ERROR: functional coverage illegal bin 'top.cg.cp.illegal_state' sampled at simulation time 0
-// ERROR-DAG: ERROR: functional coverage illegal bin 'top.cg.cp.illegal_state' sampled at simulation time 0
-// ERROR-DAG: ERROR: functional coverage illegal bin 'top.cg.cp.bad' sampled at simulation time 0
-// ERROR-DAG: ERROR: functional coverage illegal bin 'top.cg.cp.wildcard_bad' sampled at simulation time 0
-// ERROR-DAG: ERROR: functional coverage illegal bin 'top.symbolic_cg.symbolic_cp.wildcard_middle' sampled at simulation time 0
+// ERROR-DAG: error: functional coverage illegal bin 'top.cg.cp.illegal_state' sampled at simulation time 0
+// ERROR-DAG: error: functional coverage illegal bin 'top.cg.cp.illegal_state' sampled at simulation time 0
+// ERROR-DAG: error: functional coverage illegal bin 'top.cg.cp.bad' sampled at simulation time 0
+// ERROR-DAG: error: functional coverage illegal bin 'top.cg.cp.wildcard_bad' sampled at simulation time 0
+// ERROR-DAG: error: functional coverage illegal bin 'top.symbolic_cg.symbolic_cp.wildcard_middle' sampled at simulation time 0

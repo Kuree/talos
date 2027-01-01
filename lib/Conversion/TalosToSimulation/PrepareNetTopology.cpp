@@ -927,7 +927,7 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
             portDominance(left.descriptor.netKind, right.descriptor.netKind);
         if (warn && !emittedNetTypeWarning) {
           emitWarning(getSemanticLocation(source))
-              << "dissimilar net types require a port-collapse warning";
+              << "port connects dissimilar net types (IEEE 1800-2023 23.3.3.7)";
           emittedNetTypeWarning = true;
         }
         if (reverse < edge) {

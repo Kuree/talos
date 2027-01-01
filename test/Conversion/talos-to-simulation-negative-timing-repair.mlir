@@ -120,7 +120,7 @@ module attributes {
 }
 
 // REPAIR-NOT: changing smallest negative limit -5 ticks
-// REPAIR: warning: IEEE 1800-2017 31.9.1 mutually inconsistent delayed-signal constraints; changing smallest negative limit -2 ticks to 0 and recalculating
+// REPAIR: warning: IEEE 1800-2023 31.9.1 mutually inconsistent delayed-signal constraints; changing smallest negative limit -2 ticks to 0 and recalculating
 // IR-LABEL: simulation.func private @unit_0
 // IR-SAME: simulation.timing_check_arg_ticks = array<i64: 0, 0, 0, 8>
 // IR-LABEL: simulation.func private @unit_1

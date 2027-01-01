@@ -810,7 +810,7 @@ void DesignPreparation::computeCaptureSets() {
     if (!observerLocalCaptures[condition->second].empty() ||
         !observerValueCaptures[condition->second].empty()) {
       emitError(getSemanticLocation(condition->second))
-          << "specify path condition can't use an automatic variable";
+          << "specify path condition cannot use an automatic variable";
       invalid = true;
       continue;
     }

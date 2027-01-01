@@ -125,8 +125,8 @@ private:
         exchangeModules(module, *saved);
         improved = false;
         if (!lowered)
-          module.emitWarning() << "retaining heuristic native ranks after "
-                                  "candidate lowering failed: "
+          module.emitWarning() << "keeping default evaluation order after "
+                                  "reordered lowering failed: "
                                << diagnostic;
       }
     }

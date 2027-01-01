@@ -41,4 +41,4 @@ module {
   }
 }
 
-// CHECK: expect over bounded temporal property operators currently requires one uniform weak or strong completion rule composed from direct operators; mixed or phase-sensitive intrinsic strength requires per-progress end-of-simulation state
+// CHECK: expect over temporal property operators requires uniform weak or strong end-of-simulation completion

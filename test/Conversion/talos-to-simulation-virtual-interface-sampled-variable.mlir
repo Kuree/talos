@@ -43,7 +43,7 @@ module {
         }
         talos.sv.symbol.subroutine @s16.k <{hierarchical_name = "top.k", name = "k", node_id = 23 : i64, return_variable_path = "top.k.k", return_variable_symbol = @s2.$root::@s4.top::@s5.top::@s16.k::@s17.k, semantic_type = !talos.subroutine<() -> !talos.integral<32, true, false, 31 : 0, int>, false>, subroutine_kind = 0 : i32}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
           talos.sv.statement.return <{node_id = 24 : i64}> {
-            // expected-error@+1 {{a covergroup sample can't name the variable 'h.n' of a static subroutine or a named block through a virtual interface}}
+            // expected-error@+1 {{a covergroup sample cannot name the variable 'h.n' of a static subroutine or a named block through a virtual interface}}
             talos.sv.expression.member_access <{node_id = 25 : i64, referenced_path = "top.bus.h.n", referenced_symbol = @s2.$root::@s4.top::@s5.top::@s56.bus::@s60.h::@s62.n, semantic_type = !talos.integral<32, true, false, 31 : 0, int>}> attributes {is_signed = true, member_name = "h.n"} {
               talos.sv.expression.named_value <{node_id = 26 : i64, referenced_path = "top.v", referenced_symbol = @s2.$root::@s4.top::@s5.top::@s15.v, semantic_type = !talos.virtual_interface<@s2.$root::@s5.top::@s7.z, "">}> {}
             }
@@ -54,7 +54,7 @@ module {
           talos.sv.symbol.covergroup_body @s19 <{hierarchical_name = "top.cg", node_id = 29 : i64, option_count = 0 : i64}> {
             talos.sv.symbol.coverpoint @s33.p <{expression_roles = [0 : i32], has_iff = false, hierarchical_name = "top.cg.p", name = "p", node_id = 53 : i64, option_count = 0 : i64, semantic_type = !talos.ranged_packed_array<31 : 0 x !talos.integral<1, true, true, 0 : 0, logic>>}> {
               talos.sv.expression.conversion <{node_id = 54 : i64, semantic_type = !talos.ranged_packed_array<31 : 0 x !talos.integral<1, true, true, 0 : 0, logic>>}> attributes {is_implicit = true, is_signed = true} {
-                // expected-error@+1 {{a covergroup sample can't name the variable 'f.f' of a static subroutine or a named block through a virtual interface}}
+                // expected-error@+1 {{a covergroup sample cannot name the variable 'f.f' of a static subroutine or a named block through a virtual interface}}
                 talos.sv.expression.member_access <{node_id = 55 : i64, referenced_path = "top.bus.f.f", referenced_symbol = @s2.$root::@s4.top::@s5.top::@s56.bus::@s57.f::@s59.f, semantic_type = !talos.integral<32, true, false, 31 : 0, int>}> attributes {is_signed = true, member_name = "f.f"} {
                   talos.sv.expression.named_value <{node_id = 56 : i64, referenced_path = "top.v", referenced_symbol = @s2.$root::@s4.top::@s5.top::@s15.v, semantic_type = !talos.virtual_interface<@s2.$root::@s5.top::@s7.z, "">}> {}
                 }

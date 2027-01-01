@@ -623,8 +623,8 @@ StringAttr PortAttributes::pgType(StringRef path) const {
 }
 LogicalResult PortAttributes::emit(OpBuilder &builder) {
   if (exceeded)
-    return module.emitError("port attribute processing exceeded 1048576 work "
-                            "units; caught errors cannot discard provenance");
+    return module.emitError(
+        "port attribute processing exceeded 1048576 work units");
   for (const auto &[key, values] : properties) {
     const auto &port = ports.at(key);
     for (const auto &[name, sources] : values) {

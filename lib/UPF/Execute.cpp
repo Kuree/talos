@@ -3473,7 +3473,8 @@ struct Session {
         return TCL_OK;
       }
       if (opts.count("-resolve") && value(opts, "-resolve") != "unresolved")
-        return error("the first UPF slice supports unresolved supply nets");
+        return error("only unresolved supply nets (-resolve unresolved) are "
+                     "supported");
       bool declaresNet = command == "create_supply_net";
       auto &inventory = declaresNet ? nets : supplyPorts;
       auto &implemented = declaresNet ? hdlNets : hdlPorts;

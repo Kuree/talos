@@ -74,7 +74,7 @@ module top;
   end
 endmodule
 
-// ERROR: ERROR: functional coverage illegal bin 'top.CG.cp.forbidden' sampled at simulation time 0
+// ERROR: error: functional coverage illegal bin 'top.CG.cp.forbidden' sampled at simulation time 0
 // REPORT-DAG: coverpoint cp: 5/6
 // REPORT-DAG: bin exact_wide: 2 [covered]
 // REPORT-DAG: bin range_wide: 3 [covered]

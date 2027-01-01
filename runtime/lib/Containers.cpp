@@ -312,8 +312,8 @@ bool queueIsFull(const ContainerHeader &header) {
 __attribute__((noinline, cold))
 #endif
 void warnIgnoredQueueWrite(bool bounded) {
-  std::fputs(bounded ? "WARNING: bounded queue write discarded an element\n"
-                     : "WARNING: invalid indexed queue write was ignored\n",
+  std::fputs(bounded ? "warning: bounded queue write discarded an element\n"
+                     : "warning: invalid indexed queue write was ignored\n",
              stderr);
 }
 
@@ -2601,12 +2601,12 @@ talos_rt_v1_string_scan_dynamic(
   if (status != TALOS_RT_OK)
     return status;
   if (!plan->error.empty()) {
-    std::fprintf(stderr, "talos: malformed dynamic $sscanf conversion '%s'\n",
+    std::fprintf(stderr, "error: malformed dynamic $sscanf conversion '%s'\n",
                  plan->error.c_str());
     return TALOS_RT_INVALID_ARGUMENT;
   }
   if (planCursor > plan->conversions.size()) {
-    std::fprintf(stderr, "talos: invalid dynamic $sscanf format cursor\n");
+    std::fprintf(stderr, "error: invalid dynamic $sscanf format cursor\n");
     return TALOS_RT_INVALID_ARGUMENT;
   }
   StringView view;
@@ -2677,13 +2677,13 @@ talos_rt_v1_string_scan_dynamic(
     if (!conversion.suppressed) {
       if (finalize) {
         std::fprintf(stderr,
-                     "talos: dynamic $sscanf format has more conversions "
+                     "error: dynamic $sscanf format has more conversions "
                      "than destinations\n");
         return TALOS_RT_INVALID_ARGUMENT;
       }
       if (!allowed(conversion.specifier)) {
         std::fprintf(stderr,
-                     "talos: dynamic $sscanf %%%c is incompatible with "
+                     "error: dynamic $sscanf %%%c is incompatible with "
                      "destination %u\n",
                      static_cast<char>(conversion.specifier), planCursor + 1);
         return TALOS_RT_INVALID_ARGUMENT;
@@ -2700,7 +2700,7 @@ talos_rt_v1_string_scan_dynamic(
         rawSize = conversion.width;
       if (rawSize == 0) {
         std::fprintf(stderr,
-                     "talos: dynamic $sscanf assignment suppression for "
+                     "error: dynamic $sscanf assignment suppression for "
                      "raw %%%c requires an explicit byte count\n",
                      static_cast<char>(conversion.specifier));
         return TALOS_RT_INVALID_ARGUMENT;
@@ -2751,7 +2751,7 @@ talos_rt_v1_string_scan_dynamic(
 
   if (!finalize) {
     std::fprintf(stderr,
-                 "talos: dynamic $sscanf format has fewer conversions than "
+                 "error: dynamic $sscanf format has fewer conversions than "
                  "destinations\n");
     return TALOS_RT_INVALID_ARGUMENT;
   }

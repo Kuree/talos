@@ -716,7 +716,7 @@ void CoveragePreparation::inventorySamplingEvent() {
               coverage::FunctionalExpressionEvaluationPhase::Event,
               static_cast<uint32_t>(ordinal), 0,
               coverage::FunctionalExpressionResultKind::Boolean))) {
-        event.emitError("cannot inventory the typed clocking coverage event");
+        event.emitError("cannot record clocking coverage event");
         signalPassFailure();
         return;
       }
@@ -751,7 +751,7 @@ void CoveragePreparation::inventorySamplingEvent() {
               static_cast<uint32_t>(ordinal), 0,
               coverage::FunctionalExpressionResultKind::Boolean, std::nullopt,
               std::nullopt, flags))) {
-        target->emitError("cannot inventory the typed block coverage event");
+        target->emitError("cannot record block coverage event");
         signalPassFailure();
         return;
       }
@@ -971,7 +971,7 @@ void CoveragePreparation::inventoryFormals() {
       std::optional<unsigned> width = sim::getPackedWidth(*normalized);
       if (!width || !*width || *width > UINT32_MAX) {
         formal.emitError("functional formal must have an integral, "
-                         "real, or string typed v1 result");
+                         "real, or string type");
         signalPassFailure();
         return;
       }
@@ -1000,7 +1000,7 @@ void CoveragePreparation::inventoryFormals() {
               descriptor.bitWidth ? std::optional<coverage::CoverageSignedness>(
                                         descriptor.signedness)
                                   : std::nullopt))) {
-        formal.emitError("cannot inventory functional formal default");
+        formal.emitError("cannot record functional formal default");
         signalPassFailure();
         return;
       }

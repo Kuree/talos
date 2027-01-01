@@ -17,11 +17,11 @@
 // IEEE 1800-2017 31.9 requires an open negative window wider than one design
 // precision tick, and 31.9.2's explicit delayed outputs and role conditions
 // are deliberately outside the implicit-delayed-signal tranche.
-// WINDOW: error: IEEE 1800-2017 31.9 requires the two negative timing-check limits to sum to more than one simulation precision unit
-// ROLE: error: IEEE 1800-2017 31.9.2 timestamp/timecheck conditions and explicit delayed_reference/delayed_data are not executable in the implicit delayed-signal tranche
-// DELAYED: error: IEEE 1800-2017 31.9.2 timestamp/timecheck conditions and explicit delayed_reference/delayed_data are not executable in the implicit delayed-signal tranche
-// CROSS: error: IEEE 1800-2017 31.9.1 delayed terminal 'top.r' also participates in another timing-check kind; that cross-kind component is not executable yet
-// PATH: error: IEEE 1800-2017 31.9.1 delayed terminal 'top.r' also sources a Clause 30 propagation path; path-delay flooring for that component is not executable yet
+// WINDOW: error: IEEE 1800-2023 31.9 requires the two negative timing-check limits to sum to more than one simulation precision unit
+// ROLE: error: IEEE 1800-2023 31.9.2 timestamp/timecheck conditions and explicit delayed_reference/delayed_data are not supported
+// DELAYED: error: IEEE 1800-2023 31.9.2 timestamp/timecheck conditions and explicit delayed_reference/delayed_data are not supported
+// CROSS: error: IEEE 1800-2023 31.9.1 delayed terminal 'top.r' also participates in another timing-check kind; that cross-kind component is not supported
+// PATH: error: IEEE 1800-2023 31.9.1 delayed terminal 'top.r' also sources a Clause 30 propagation path; path-delay flooring for that component is not supported
 // VIEW: error: negative timing-check event must name one whole direct packed storage or net terminal
 // OVERFLOW: error: negative timing-check lower delay bound exceeds the signed tick range
 

@@ -2715,7 +2715,7 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       // that other code gives to it (13.4.1).
       if (interfaceReturnVariables.contains(*key)) {
         emitError(getSemanticLocation(access))
-            << "the return variable of a static function can't be named "
+            << "the return variable of a static function cannot be named "
                "through a virtual interface";
         invalid = true;
         return;
@@ -3139,7 +3139,7 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
         return;
       InFlightDiagnostic diagnostic =
           emitError(getSemanticLocation(access))
-          << "a covergroup sample can't name the variable '"
+          << "a covergroup sample cannot name the variable '"
           << getInstanceMemberPath(variable)
           << "' of a static subroutine or a named block through a virtual "
              "interface";
@@ -3193,7 +3193,7 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       if (refusedFormals.insert(use.formal).second) {
         InFlightDiagnostic diagnostic =
             emitError(getSemanticLocation(use.use))
-            << "a covergroup sample can't name the argument '"
+            << "a covergroup sample cannot name the argument '"
             << getDebugName(use.formal) << "' of the static subroutine '"
             << getDisplayHierarchyName(subroutine) << "'";
         if (!inCovergroup)
@@ -3226,7 +3226,7 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       if (refusedFormals.insert(use.formal).second) {
         InFlightDiagnostic diagnostic =
             emitError(getSemanticLocation(call->second))
-            << "a covergroup sample can't call the static function '"
+            << "a covergroup sample cannot call the static function '"
             << getDisplayHierarchyName(subroutine)
             << "', because other code names its argument '"
             << getDebugName(use.formal) << "'";
@@ -3339,7 +3339,7 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       if (retained && (descriptor == descriptors.end() ||
                        !isContextResolvableStorage(descriptor->second))) {
         emitError(getSemanticLocation(formal))
-            << "a static function can't keep the value of its argument '"
+            << "a static function cannot keep the value of its argument '"
             << getDebugName(formal) << "' between calls";
         return failure();
       }

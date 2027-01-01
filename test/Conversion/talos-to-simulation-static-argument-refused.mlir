@@ -88,7 +88,7 @@ module {
         }
         talos.sv.symbol.subroutine @s42.k <{default_lifetime = 1 : i32, hierarchical_name = "top.k", name = "k", node_id = 77 : i64, return_variable_path = "top.k.k", return_variable_symbol = @s1.$root::@s3.top::@s4.top::@s42.k::@s43.k, semantic_type = !talos.subroutine<() -> !talos.integral<32, true, false, 31 : 0, int>, false>, subroutine_kind = 0 : i32}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
           talos.sv.statement.return <{node_id = 78 : i64}> {
-            // expected-error@+1 {{a covergroup sample can't name the argument 'd' of the static subroutine 'top.g'}}
+            // expected-error@+1 {{a covergroup sample cannot name the argument 'd' of the static subroutine 'top.g'}}
             talos.sv.expression.hierarchical_value <{node_id = 79 : i64, referenced_path = "top.g.d", referenced_symbol = @s1.$root::@s3.top::@s4.top::@s39.g::@s40.d, semantic_type = !talos.integral<32, true, false, 31 : 0, int>}> attributes {is_signed = true} {}
           }
           talos.sv.symbol.variable @s43.k <{hierarchical_name = "top.k.k", is_compiler_generated, lifetime = 1 : i32, name = "k", node_id = 81 : i64, semantic_type = !talos.integral<32, true, false, 31 : 0, int>}> {}
@@ -97,7 +97,7 @@ module {
           talos.sv.timing.signal_event <{edge_kind = 1 : i32, has_iff = true, node_id = 14 : i64}> {
             talos.sv.expression.named_value <{node_id = 15 : i64, referenced_path = "top.x", referenced_symbol = @s1.$root::@s3.top::@s4.top::@s6.x, semantic_type = !talos.integral<32, true, false, 31 : 0, int>}> attributes {is_signed = true} {}
             talos.sv.expression.binary_op <{node_id = 16 : i64, operator_kind = 10 : i32, semantic_type = !talos.integral<1, false, false, 0 : 0, bit>}> {
-              // expected-error@+1 {{a covergroup sample can't call the static function 'top.f', because other code names its argument 'b'}}
+              // expected-error@+1 {{a covergroup sample cannot call the static function 'top.f', because other code names its argument 'b'}}
               talos.sv.expression.call <{argument_count = 1 : i64, callee_name = "f", constraint_restrictions = [], defaulted_arguments = array<i64: 0>, has_inline_constraints = false, has_iterator_expression = false, has_output_arguments = false, has_this_class = false, is_super_class = false, is_system_call = false, node_id = 17 : i64, referenced_path = "top.f", referenced_symbol = @s1.$root::@s3.top::@s4.top::@s8.f, semantic_type = !talos.integral<32, true, false, 31 : 0, int>, subroutine_kind = 0 : i32}> attributes {is_signed = true} {
                 talos.sv.expression.named_value <{node_id = 18 : i64, referenced_path = "top.a", referenced_symbol = @s1.$root::@s3.top::@s4.top::@s5.a, semantic_type = !talos.integral<32, true, false, 31 : 0, int>}> attributes {is_signed = true} {}
               }
@@ -232,7 +232,7 @@ module {
             talos.sv.symbol.coverpoint @s41 <{expression_roles = [0 : i32], has_iff = false, hierarchical_name = "top.cg", node_id = 65 : i64, option_count = 0 : i64, semantic_type = !talos.ranged_packed_array<31 : 0 x !talos.integral<1, true, true, 0 : 0, logic>>}> {
               talos.sv.expression.conversion <{node_id = 66 : i64, semantic_type = !talos.ranged_packed_array<31 : 0 x !talos.integral<1, true, true, 0 : 0, logic>>}> attributes {is_implicit = true, is_signed = true} {
                 talos.sv.expression.call <{argument_count = 1 : i64, callee_name = "g", constraint_restrictions = [], defaulted_arguments = array<i64: 0>, has_inline_constraints = false, has_iterator_expression = false, has_output_arguments = false, has_this_class = false, is_super_class = false, is_system_call = false, node_id = 67 : i64, referenced_path = "top.g", referenced_symbol = @s1.$root::@s3.top::@s4.top::@s23.g, semantic_type = !talos.integral<32, true, false, 31 : 0, int>, subroutine_kind = 0 : i32}> attributes {is_signed = true} {
-                  // expected-error@+1 {{a covergroup sample can't call the static function 'top.f', because other code names its argument 'a'}}
+                  // expected-error@+1 {{a covergroup sample cannot call the static function 'top.f', because other code names its argument 'a'}}
                   talos.sv.expression.new_class <{is_super_class = false, node_id = 68 : i64, semantic_type = !talos.class_handle<@s1.$root::@s4.top::@s9.C>}> {}
                 }
               }

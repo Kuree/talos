@@ -1052,7 +1052,7 @@ class TalosSimPrivateArgumentCopiesPass final
                     ? "task '"
                     : "function '")
             << (writer ? getFunctionName(writer) : getFunctionName(root))
-            << "' can't be called where nothing may be written, because ";
+            << "' cannot be called where nothing may be written, because ";
         if (overrideOp) {
           diagnostic << "a force or a procedural continuous assignment "
                      << (overrideOp == unknownOverride ? "may hold its argument"

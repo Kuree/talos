@@ -1705,7 +1705,7 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
       });
       if (sources.size() > 1) {
         emitError(getSemanticLocation(operand))
-            << "IEEE 1800-2017 31.7 timing-check condition must use at most "
+            << "IEEE 1800-2023 31.7 timing-check condition must use at most "
                "one packed signal; combine multiple conditioning signals "
                "outside the specify block";
         invalid = true;

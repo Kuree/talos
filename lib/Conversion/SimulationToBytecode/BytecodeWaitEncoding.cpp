@@ -64,7 +64,7 @@ LogicalResult Encoder::encodeObserverWait(FunctionPlan &plan,
     bindings.push_back(binding);
   }
   if (bindings.size() != observerCount)
-    return operation.emitOpError("observer inventory is truncated");
+    return operation.emitOpError("observer list is truncated");
   uint32_t captureCount = 0;
   uint32_t dependencyCount = 0;
   uint32_t previousLimbs = 0;
@@ -159,7 +159,7 @@ LogicalResult Encoder::encodeObserverWait(FunctionPlan &plan,
             simulationWidth(reference.getElementType());
         if (absolute > UINT32_MAX || !width)
           return binding.emitOpError(
-              "argument-ref dependency exceeds the computed-wait v1 ABI");
+              "argument-ref dependency exceeds the computed-wait ABI limit");
         write64(bytes, entryOffset, absolute);
         write32(bytes, entryOffset + 8,
                 TALOS_RT_OBSERVER_DEPENDENCY_ARGUMENT_REF);

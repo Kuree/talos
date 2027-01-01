@@ -44,9 +44,9 @@ private:
     // nested pass runs. As for MLIR's module-scope IR printing, printing the
     // module is only safe without threading.
     if (top != op && op->getContext()->isMultithreadingEnabled()) {
-      llvm::errs() << "error: --dump-ir-" << when << '=' << pass->getArgument()
-                   << " names a pass nested on '" << op->getName()
-                   << "'; add --compile-threads=1\n";
+      llvm::errs() << "talos: error: --dump-ir-" << when << '='
+                   << pass->getArgument() << " names a pass nested on '"
+                   << op->getName() << "'; add --compile-threads=1\n";
       std::_Exit(1);
     }
     std::error_code error;
@@ -61,7 +61,7 @@ private:
         error = os.error();
     }
     if (error) {
-      llvm::errs() << "error: cannot write '" << options.path
+      llvm::errs() << "talos: error: cannot write '" << options.path
                    << "': " << error.message() << '\n';
       std::_Exit(1);
     }

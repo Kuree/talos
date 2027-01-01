@@ -2526,8 +2526,8 @@ struct Lowering {
             break;
           auto port = portSupplies.portForActor(*fn.getCodeUnitId());
           if (!port)
-            return fn.emitError(
-                "isolation requires an immutable reflected port/actor binding");
+            return fn.emitError("isolation requires a port binding for this "
+                                "actor");
           if (isolatedPorts.contains(port.getId()) ||
               repeatedPorts.contains(port.getId()))
             outputs.push_back(fn);

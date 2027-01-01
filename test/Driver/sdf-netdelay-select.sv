@@ -11,7 +11,7 @@
 // NONE: nets.sdf:9:9: warning: SDF NETDELAY cannot apply port select 'n12[3]'
 // CHECK: 1110 1001 1110 0011 1101 1110 1110 1110 0111 1100 0000 0001 0001 000111 000111
 // CHECK-NEXT: 1111 1111 1111 1111 1111 1111 1111 1111 1111 1111 0001 0011 0011 111111 001111
-// SPLIT: split.sdf:4:17: error: SDF NETDELAY can't delay only the bits 'n3[0]' of port 'a'
+// SPLIT: split.sdf:4:17: error: SDF NETDELAY cannot delay only the bits 'n3[0]' of port 'a'
 // SPLIT-NOT: 1111
 
 //--- design.sv

@@ -40,7 +40,7 @@ expect_error {create_power_domain Bad -elements} {*missing value*}
 create_power_domain PD -elements dut
 expect_error {create_power_domain PD -elements dut} {*duplicate power domain*}
 expect_error {create_supply_net X -domain missing} {*unknown power domain*}
-expect_error {create_supply_net X -resolve parallel} {*supports unresolved*}
+expect_error {create_supply_net X -resolve parallel} {*only unresolved supply nets*}
 expect_error {create_supply_port X -direction invalid} {*direction must be*}
 foreach net {VDD VSS VDD_SW} {create_supply_net $net}
 expect_error {create_supply_net VDD} {*duplicate supply object*}

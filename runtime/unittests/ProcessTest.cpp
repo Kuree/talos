@@ -18235,10 +18235,10 @@ TEST(Scheduler, WakeupCheckReportsADesignWaitThatCompiledCodeDoesNotServe) {
   EXPECT_TRUE(has(slotEnd(), "count of waits"));
   // The bit of the task and the count can be wrong together.
   task.unprovenWait = true;
-  EXPECT_TRUE(has(slotEnd(), "doesn't count as such"));
+  EXPECT_TRUE(has(slotEnd(), "does not count as such"));
   // A process that has suspended itself (9.7) keeps the class of its last wait.
   const auto kind = std::exchange(task.suspendKind, TALOS_RT_SUSPEND_NONE);
-  EXPECT_TRUE(has(slotEnd(), "doesn't count as such"));
+  EXPECT_TRUE(has(slotEnd(), "does not count as such"));
   task.explicitlySuspended = true;
   EXPECT_EQ(slotEnd(), "");
   task.explicitlySuspended = false;
@@ -27241,7 +27241,7 @@ TEST(Scheduler, AGiveUpThatNeverFindsTheEndOfTheBodyIsReported) {
 TEST(Scheduler, WakeupCheckComparesReadyBitsWithTheProcesses) {
   constexpr const char *messages[] = {
       nullptr, "has a second record of its wake",
-      "at an event control where it doesn't wait",
+      "at an event control where it does not wait",
       "the scheduler does not know it"};
   for (int fault = 0; fault != 4; ++fault) {
     SCOPED_TRACE(fault);

@@ -757,7 +757,7 @@ TEST(SDFAnnotatorTest, FixedSpecparamOnlyDuringSimulation) {
   Result late = design.run(file, true);
   EXPECT_FALSE(late.good);
   ASSERT_EQ(late.messages.size(), 1u);
-  EXPECT_NE(late.messages[0].find("error: SDF LABEL can't change specparam "
+  EXPECT_NE(late.messages[0].find("error: SDF LABEL cannot change specparam "
                                   "'CAP' during simulation"),
             std::string::npos);
 }
@@ -907,7 +907,7 @@ TEST(SDFAnnotatorTest, TimingChecksOnlyAtTheStart) {
   EXPECT_TRUE(late.good);
   EXPECT_EQ(late.messages,
             std::vector<std::string>{
-                "3: warning: SDF SETUPHOLD can't change a timing check during "
+                "3: warning: SDF SETUPHOLD cannot change a timing check during "
                 "simulation"});
 }
 

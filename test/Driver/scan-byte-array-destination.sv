@@ -102,8 +102,8 @@ endmodule
 // WARN-COUNT-4: WARNING: {{.*}}scan-byte-array-destination.sv:{{[0-9]+}}: bounded queue assignment discarded elements
 // WARN-NOT: WARNING
 
-// DYNAMIC: talos: dynamic $sscanf %c is incompatible with its destination
+// DYNAMIC: error: dynamic $sscanf %c is incompatible with its destination
 // DYNAMIC: error: simulation ended: invalid argument (status 2)
 
-// DYNAMIC-D: talos: dynamic $sscanf %d is incompatible with its destination
+// DYNAMIC-D: error: dynamic $sscanf %d is incompatible with its destination
 // DYNAMIC-D: error: simulation ended: invalid argument (status 2)

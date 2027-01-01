@@ -43,4 +43,4 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
   }
 }
 
-// CHECK: error: bounded AOT sequence compilation failed
+// CHECK: error: unsupported sequence property:

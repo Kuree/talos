@@ -484,7 +484,7 @@ simulation.design @forced {
   }
   simulation.func @strobe(%c: !c {simulation.capture_kind = 0 : i32}) <{code_unit_id = 3 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
     %k = arith.constant 1 : i8
-    // expected-error @below {{the static function 'f' can't be called where nothing may be written, because a force or a procedural continuous assignment holds its argument 'f.b'}}
+    // expected-error @below {{the static function 'f' cannot be called where nothing may be written, because a force or a procedural continuous assignment holds its argument 'f.b'}}
     %r = simulation.call @f(%c, %k) : (!c, i8) -> i8
     simulation.return
   }

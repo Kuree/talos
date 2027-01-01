@@ -1588,12 +1588,12 @@ extern "C" TALOS_RT_FEATURE_TEXT talos_rt_status talos_rt_v1_file_scan_dynamic(
   if (status != TALOS_RT_OK)
     return status;
   if (!plan->error.empty()) {
-    std::fprintf(stderr, "talos: malformed dynamic $fscanf conversion '%s'\n",
+    std::fprintf(stderr, "error: malformed dynamic $fscanf conversion '%s'\n",
                  plan->error.c_str());
     return TALOS_RT_INVALID_ARGUMENT;
   }
   if (planCursor > plan->conversions.size()) {
-    std::fprintf(stderr, "talos: invalid dynamic $fscanf format cursor\n");
+    std::fprintf(stderr, "error: invalid dynamic $fscanf format cursor\n");
     return TALOS_RT_INVALID_ARGUMENT;
   }
 
@@ -1660,13 +1660,13 @@ extern "C" TALOS_RT_FEATURE_TEXT talos_rt_status talos_rt_v1_file_scan_dynamic(
         char normalized = letter(conversion.specifier);
         if (!conversion.suppressed) {
           if (finalize) {
-            std::fprintf(stderr, "talos: dynamic $fscanf format has more "
+            std::fprintf(stderr, "error: dynamic $fscanf format has more "
                                  "conversions than destinations\n");
             return TALOS_RT_INVALID_ARGUMENT;
           }
           if (!allowed(conversion.specifier)) {
             std::fprintf(stderr,
-                         "talos: dynamic $fscanf %%%c is incompatible with "
+                         "error: dynamic $fscanf %%%c is incompatible with "
                          "destination %u\n",
                          static_cast<char>(conversion.specifier),
                          planCursor + 1);
@@ -1684,7 +1684,7 @@ extern "C" TALOS_RT_FEATURE_TEXT talos_rt_status talos_rt_v1_file_scan_dynamic(
           if (rawSize == 0) {
             std::fprintf(
                 stderr,
-                "talos: dynamic $fscanf assignment suppression for raw "
+                "error: dynamic $fscanf assignment suppression for raw "
                 "%%%c requires an explicit byte count\n",
                 static_cast<char>(conversion.specifier));
             return TALOS_RT_INVALID_ARGUMENT;
@@ -1722,7 +1722,7 @@ extern "C" TALOS_RT_FEATURE_TEXT talos_rt_status talos_rt_v1_file_scan_dynamic(
 
       if (!finalize) {
         std::fprintf(stderr,
-                     "talos: dynamic $fscanf format has fewer conversions "
+                     "error: dynamic $fscanf format has fewer conversions "
                      "than destinations\n");
         return TALOS_RT_INVALID_ARGUMENT;
       }

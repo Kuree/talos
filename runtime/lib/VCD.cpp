@@ -1293,7 +1293,7 @@ struct PlanBuilder {
       // that silently presents several independent signals as one value, with
       // nothing in the file to say so.
       std::fprintf(stderr,
-                   "talos: not dumping %s: the unpacked array exceeds the "
+                   "warning: not dumping %s: the unpacked array exceeds the "
                    "waveform array limit of %llu "
                    "(raise TALOS_RT_DUMP_MAX_ARRAY to include it)\n",
                    leaf.c_str(),
@@ -2575,7 +2575,7 @@ talos_rt_status buildPlan(talos_rt_context *context, VCDTraceState &state) {
     uint32_t kind = TALOS_RT_DESIGN_RECORD_INVALID;
     if (!resolveSelection(database, selection.scope, offset, kind)) {
       std::fprintf(stderr,
-                   "talos: $dumpvars selection '%s' does not name a design "
+                   "warning: $dumpvars selection '%s' does not name a design "
                    "scope or variable; no waveform will be written\n",
                    selection.scope.c_str());
       return TALOS_RT_INVALID_HANDLE;
@@ -3672,7 +3672,7 @@ void talos_rt_dump_destroy(talos_rt_context *context) noexcept {
     }
     closeFile(*state);
     if (wasOpen && state->outputStatus == TALOS_RT_IO_ERROR)
-      std::fprintf(stderr, "talos: failed to finish VCD file '%s'\n",
+      std::fprintf(stderr, "error: failed to finish VCD file '%s'\n",
                    state->path.c_str());
     delete state;
     context->vcdState = nullptr;

@@ -60,7 +60,7 @@
 // NEG-DAG: error: coverage bin with range endpoints must not contain X or Z bits
 // NEG-DAG: error: coverage bin with range endpoint is not representable by the effective coverpoint type{{[[:space:]]+}}talos.sv.expression.conversion <{{.*}}> attributes {{[{]}}folded_constant = "4'b0"
 // NEG-DAG: error: coverage bin with range endpoint is not representable by the effective coverpoint type{{[[:space:]]+}}talos.sv.expression.conversion <{{.*}}> attributes {{[{]}}folded_constant = "-4'sd1"
-// NEG-DAG: error: coverage bin with candidate count exceeds the v1 limit of 4096
+// NEG-DAG: error: coverage bin 'with' candidate count exceeds the limit of 4096
 
 //--- pos.sv
 module constant_with;

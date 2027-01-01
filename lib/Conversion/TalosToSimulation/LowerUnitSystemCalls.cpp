@@ -975,7 +975,7 @@ UnitLowering::prepareAlternateClockSample(
       return failure();
     sourceBinding = observer->getDefiningOp<sim::SimObserverBindOp>();
     if (!sourceBinding)
-      return emitError(location) << "can't sample this expression",
+      return emitError(location) << "cannot sample this expression",
              failure();
   }
   // Only the sampler needs the evaluator.
@@ -1006,7 +1006,7 @@ UnitLowering::prepareAlternateClockSample(
   if (readsSignal && !externalDescriptor && !subelement &&
       !isAddressableExpression(expression)) {
     emitError(location)
-        << "can't sample this expression; use a static variable or a net";
+        << "cannot sample this expression; use a static variable or a net";
     return failure();
   }
 
@@ -2468,7 +2468,7 @@ UnitLowering::lowerSystemCallBody(semantic::SVCallExpressionOp op) {
       if (failed(emitRuntimeFatal(
               location,
               "assertion-control mask contains a value outside the assertion "
-              "or directive types defined by IEEE 1800-2017 20.12")))
+              "or directive types defined by IEEE 1800-2023 20.11")))
         return failure();
       setCurrent(valid);
     }

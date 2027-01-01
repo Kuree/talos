@@ -3927,7 +3927,7 @@ LogicalResult materializeProceduralExpressionRelations(
               << "argument " << withCall - arguments.begin() + 1
               << " of user-defined system task '" << call.getCalleeName()
               << "' contains a function call, which VPI cannot evaluate when "
-                 "the application reads the argument (known limitation)";
+                 "the application reads the argument";
           invalid = true;
         } else if ((supported || userTask) &&
                    callsWithArguments.insert(declaration).second) {

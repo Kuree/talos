@@ -92,10 +92,10 @@ endmodule
 // reported. Bins hit by one sample report in bin-ID order, which derives from
 // the source path, so each line accepts either bin; the JSON records below
 // pin one diagnostic per bin and time.
-// ERROR: ERROR: functional coverage illegal bin 'top.cg.cp.{{illegal|illegal_overlap}}' sampled at simulation time 0
-// ERROR-NEXT: ERROR: functional coverage illegal bin 'top.cg.cp.{{illegal|illegal_overlap}}' sampled at simulation time 0
-// ERROR-NEXT: ERROR: functional coverage illegal bin 'top.cg.cp.{{illegal|illegal_overlap}}' sampled at simulation time 10
-// ERROR-NEXT: ERROR: functional coverage illegal bin 'top.cg.cp.{{illegal|illegal_overlap}}' sampled at simulation time 10
+// ERROR: error: functional coverage illegal bin 'top.cg.cp.{{illegal|illegal_overlap}}' sampled at simulation time 0
+// ERROR-NEXT: error: functional coverage illegal bin 'top.cg.cp.{{illegal|illegal_overlap}}' sampled at simulation time 0
+// ERROR-NEXT: error: functional coverage illegal bin 'top.cg.cp.{{illegal|illegal_overlap}}' sampled at simulation time 10
+// ERROR-NEXT: error: functional coverage illegal bin 'top.cg.cp.{{illegal|illegal_overlap}}' sampled at simulation time 10
 
 // Loading the first run and running again persists a distinct diagnostic per
 // run, test name and time: eight records, each with count 1.
