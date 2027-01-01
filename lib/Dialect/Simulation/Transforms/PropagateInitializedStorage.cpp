@@ -240,10 +240,10 @@ private:
          design.getBody().front().getOps<sim::SimFuncOp>()) {
       analysis::HandleFacts provenance = provenanceAnalysis.derive(function);
       function.walk([&](Operation *operation) {
-        // Some effects can reach storage without carrying a sim.ref operand
-        // (for example, a class dispatch or an erased argument reference).
-        // Only calls into inspected code and writes through ordinary refs
-        // can participate in this whole-storage proof.
+        // Some effects can reach storage without carrying a `simulation.ref`
+        // operand (for example, a class dispatch or an erased argument
+        // reference). Only calls into inspected code and writes through
+        // ordinary refs can participate in this whole-storage proof.
         if (auto effects = dyn_cast<MemoryEffectOpInterface>(operation)) {
           SmallVector<MemoryEffects::EffectInstance> instances;
           effects.getEffects(instances);

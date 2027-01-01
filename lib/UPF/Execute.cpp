@@ -243,10 +243,10 @@ struct Session {
             inactive && inactive.getValue())
           return;
       auto path = op->getAttrOfType<StringAttr>("hierarchical_name");
-      // IEEE 1801-2018 6.24.4 (upf.txt:8149-8153) places implemented
+      // IEEE 1801-2018 6.24.4 places implemented
       // supply declarations in the HDL instance scope. Slang can give a
       // procedural local an instance-like path. Use declaration ownership
-      // so name uniqueness applies within each scope (5.3.3.2, 3657-3658).
+      // so name uniqueness applies within each scope (5.3.3.2).
       if (isa<slangir::VariableSymbolOp>(op) &&
           isProceduralHDLDeclaration(op))
         return;
@@ -283,7 +283,7 @@ struct Session {
         tops.insert(path.str());
       }
     });
-    // IEEE 1801-2018 6.24.4 (upf.txt:8149-8153): each HDL declaration
+    // IEEE 1801-2018 6.24.4: each HDL declaration
     // contributes one supply. The port and its internal HDL signal are
     // two views of the same declared object.
     for (auto it = hdlPorts.begin(); it != hdlPorts.end();) {
@@ -663,7 +663,7 @@ struct Session {
     auto id = [&](const SupplyObject &object) {
       return aliases->at({object.kind, object.path});
     };
-    // IEEE 1801-2018 6.54 (upf.txt:12120-12124) shares a range across
+    // IEEE 1801-2018 6.54 shares a range across
     // electrically equivalent supplies and diagnoses contradictory ranges.
     std::map<unsigned, std::pair<double, double>> ranges;
     for (const auto &declaration : supplyVariations) {
@@ -908,7 +908,7 @@ struct Session {
   int evaluateLoadedFile(ArrayRef<LoadParameter> parameters) {
     if (parameters.empty())
       return Tcl_EvalFile(interp, file.c_str());
-    // IEEE 1801-2018 6.33 (upf.txt:8915-8925,8939-8941): a caller
+    // IEEE 1801-2018 6.33: a caller
     // variable supplies the actual argument in the same Tcl namespace.
     // Only defaults created for this invocation need cleanup.
     SmallVector<LoadParameter> defaults;
@@ -955,7 +955,7 @@ struct Session {
       ticks = builder.getI64IntegerAttr(count);
       return success();
     }
-    // IEEE 1801-2018 6.22 (upf.txt:7533-7542): an integer uses simulation
+    // IEEE 1801-2018 6.22: an integer uses simulation
     // ticks. A duration with units is rounded only at design precision.
     constexpr std::pair<llvm::StringLiteral, double> units[] = {
         {"fs", 1}, {"ps", 1e3}, {"ns", 1e6},
@@ -1262,7 +1262,7 @@ struct Session {
     }
     if (!edit.update)
       return error("isolation strategy already exists: " + edit.name);
-    // IEEE 1801-2018 6.45 (upf.txt:10033-10045): accumulate selections
+    // IEEE 1801-2018 6.45: accumulate selections
     // independently of the base strategy's control and clamp.
     if (edit.elements) {
       if (!prior->second.elements)
@@ -1458,7 +1458,7 @@ struct Session {
   int assertionControl(Tcl_Size objc, Tcl_Obj *const objv[]) {
     if (top.empty())
       return error("UPF requires a unique elaborated design top");
-    // IEEE 1801-2018 6.55 (upf.txt:12146–12175,12236–12237) allows
+    // IEEE 1801-2018 6.55 allows
     // an optional Boolean value for -transitive and one activation source.
     Options opts;
     bool transitive = true;
@@ -1495,9 +1495,9 @@ struct Session {
 
     SmallVector<std::string> scopes;
     if (opts.count("-model")) {
-      // IEEE 1801-2018 5.8 (upf.txt:4514–4523) applies model-relative
+      // IEEE 1801-2018 5.8 applies model-relative
       // rules across occurrences. Searches from outside the model stop at
-      // leaf cells, including instances without descendants (upf.txt:1024).
+      // leaf cells, including instances without descendants (IEEE 1801-2018 3.1).
       StringRef name = value(opts, "-model");
       bool atModelTop = model(scope) == name;
       llvm::StringSet<> parents;
@@ -1850,7 +1850,7 @@ struct Session {
       } else
         return error("unsupported state-transition option: " + option);
     }
-    // IEEE 1801-2018 6.7 (upf.txt:5573-5578,5610-5611): a row
+    // IEEE 1801-2018 6.7: a row
     // has both endpoint lists, one or more explicit pairs, or both forms.
     if (transition.from.has_value() != transition.to.has_value() ||
         (!transition.from && transition.paired.empty()))
@@ -1870,7 +1870,7 @@ struct Session {
       return error("duplicate state transition: " + name);
     return TCL_OK;
   }
-  // IEEE 1801-2018 6.5.6(e-g) (upf.txt:5365-5371): group predicates may
+  // IEEE 1801-2018 6.5.6(e-g): group predicates may
   // read other objects' active states and HDL signals. Groups have no simstate.
   FailureOr<upf::StateLogicAttr> parseGroupCondition(StringRef expression,
                                                      const StateGroup &group,
@@ -1883,7 +1883,7 @@ struct Session {
     };
     auto powerObject = [&](StringRef name) -> FailureOr<FlatSymbolRefAttr> {
       std::string id = supplySetKey(name);
-      // IEEE 1801-2018 6.5.2 (upf.txt:5186-5188) permits supply-set handle
+      // IEEE 1801-2018 6.5.2 permits supply-set handle
       // names relative to the domain whose state is being defined.
       if (!group.domain.empty() && !name.contains('/') && !name.contains('.')) {
         StringRef prefix = domains.at(group.domain).primary;
@@ -1912,7 +1912,7 @@ struct Session {
         }
         return FlatSymbolRefAttr{};
       }
-      // IEEE 1801-2018 6.21 (upf.txt:7265-7268): referenced states belong
+      // IEEE 1801-2018 6.21: referenced states belong
       // to objects in this group's scope or its descendant subtree.
       if (!upf::isWithinPath(referencedScope, group.scope)) {
         error("power-state group reference is outside its scope: " + name);
@@ -1926,7 +1926,7 @@ struct Session {
   }
 
   // A hierarchical name contributes an implicit equality with its parent
-  // (IEEE 1801-2018 6.5.1, upf.txt:5086-5098).
+  // (IEEE 1801-2018 6.5.1).
   FailureOr<StringAttr> hierarchicalParent(StringRef name) {
     if (!name.contains('.')) {
       if (!identifier(name))
@@ -1944,8 +1944,7 @@ struct Session {
   }
 
   // A single positive equality with another state of the same object in
-  // a definite conjunction establishes a refinement (upf.txt:2684-2702,
-  // 2716-2729). Store it as the typed parent and remove the duplicated term
+  // a definite conjunction establishes a refinement (IEEE 1801-2018 4.7.3). Store it as the typed parent and remove the duplicated term
   // from the condition. Other group state references remain ordinary reads.
   FailureOr<std::pair<upf::StateLogicAttr, StringAttr>>
   extractRefinement(upf::StateLogicAttr expression, StringRef object,
@@ -2283,8 +2282,7 @@ struct Session {
         if (!type)
           continue;
         for (StringRef role : upf::getSupplyFunctionNames()) {
-          // IEEE 1801-2018 4.5.4.6.2 and 6.15 (upf.txt:1989-1994,
-          // 6428-6432,6447-6448): explicit role lists add connections; other
+          // IEEE 1801-2018 4.5.4.6.2 and 6.15: explicit role lists add connections; other
           // functions retain their default PG type.
           StringRef defaultType = role == "power"    ? "primary_power"
                                   : role == "ground" ? "primary_ground"
@@ -2379,7 +2377,7 @@ struct Session {
       return failure();
     }
     StringRef identity = definitions.begin()->getKey();
-    // IEEE 1801-2018 5.8 (upf.txt:4514-4523): a command within the model
+    // IEEE 1801-2018 5.8: a command within the model
     // applies to its instances. Outside the model, restrict it to the
     // design context above leaf boundaries.
     bool inside = model(scope) == identity;
@@ -2447,7 +2445,7 @@ struct Session {
     });
     SmallVector<ReplayDeclaration> pending;
     for (auto &instance : instances) {
-      // IEEE 1801-2018 6.57 (upf.txt:12506-12512): model-specific
+      // IEEE 1801-2018 6.57: model-specific
       // arguments resolve from the model instance's topmost scope.
       if (modelName)
         scope = top = instance;
@@ -2840,7 +2838,7 @@ struct Session {
       return commit();
     }
     if (command == "create_power_state_group") {
-      // IEEE 1801-2018 6.21 (upf.txt:7253-7272): a group is a separate
+      // IEEE 1801-2018 6.21: a group is a separate
       // catalog owned by the current scope, with no physical supply or domain.
       if (objc != 2)
         return error("usage: create_power_state_group group_name");
@@ -3067,8 +3065,7 @@ struct Session {
           } else if (option == "-logic_expr") {
             if (++i == fields.size())
               return error("missing value for -logic_expr");
-            // IEEE 1801-2018 6.5.2 and 6.5.6(b)
-            // (upf.txt:5150-5154,5351-5355) permit HDL signal references.
+            // IEEE 1801-2018 6.5.2 and 6.5.6(b) permit HDL signal references.
             auto resolve = [&](StringRef name)
                 -> FailureOr<upf::ExpressionTokenAttr> {
               auto signal = reference(name);
@@ -3276,7 +3273,7 @@ struct Session {
             std::string key = supplySetKey(name);
             if (!supplySets.count(key))
               return error("unknown correlation supply set or handle: " + name);
-            // IEEE 1801-2018 6.40 (upf.txt:9506-9515) correlates like
+            // IEEE 1801-2018 6.40 correlates like
             // functions independently, so power and ground stay separate.
             first.supplies.push_back(function(key, "power"));
             ground.supplies.push_back(function(key, "ground"));
@@ -3481,7 +3478,7 @@ struct Session {
       auto &confirmed = declaresNet ? confirmedHDLNets : confirmedHDLPorts;
       if (hasNamedSet(Tcl_GetString(objv[1])))
         return error("supply object name conflicts with a supply set");
-      // IEEE 1801-2018 8.3.4 (upf.txt:13961-13970): confirm the same
+      // IEEE 1801-2018 8.3.4: confirm the same
       // object when a compatible HDL supply already implements this name.
       if (implemented.count(name)) {
         if (!declaresNet) {
@@ -3811,7 +3808,7 @@ struct Session {
         if (!supplySets.count(switchSupply))
           return error("unknown switch supply set or handle: " + name);
       }
-      // IEEE 1801-2018 6.22 (upf.txt:7530-7553) defaults the Boolean
+      // IEEE 1801-2018 6.22 defaults the Boolean
       // value to 1. An explicit supply set powers all acknowledgments.
       if (!repeated["-ack_port"].empty() && switchSupply.empty())
         return error("switch acknowledgment ports require -supply_set");
@@ -3867,8 +3864,7 @@ struct Session {
           return TCL_ERROR;
       }
       // IEEE 1801-2018 6.24.3: unresolved supplies cannot have multiple
-      // drivers. An output may supply a later switch (9.2.2-9.2.3,
-      // upf.txt:14149-14154,14204-14214).
+      // drivers. An output may supply a later switch (9.2.2-9.2.3).
       for (auto &[name, other] : domains) {
         if (&other == dom || other.switchOutput.empty())
           continue;
@@ -3941,7 +3937,7 @@ struct Session {
         return TCL_ERROR;
       StringRef direction = value(opts, "-applies_to");
       bool hasDirection = opts.count("-applies_to");
-      // IEEE 1801-2018 6.49 (upf.txt:11288-11290) makes the filter
+      // IEEE 1801-2018 6.49 makes the filter
       // optional. Omission and other directions are parked for 0.4.0.
       if ((!update || hasDirection) && direction != "outputs") {
         StringRef form = direction;
@@ -4025,7 +4021,7 @@ struct Session {
         if (!opts.emplace(option.str(), objv[i]).second)
           return error("duplicate UPF option " + option);
       }
-      // IEEE 1801-2018 6.45 (upf.txt:10303-10305) requires this
+      // IEEE 1801-2018 6.45 requires this
       // diagnostic for combinations even if the other option is unavailable.
       if (noIsolation) {
         if (booleans.count("-force_isolation"))
@@ -4068,7 +4064,7 @@ struct Session {
       if (!sense.empty() && sense != "high" && sense != "low")
         return error("isolation sense must be high or low");
       StringRef clamp = value(opts, "-clamp_value");
-      // IEEE 1801-2018 6.45 (upf.txt:10190-10201) allows a latch clamp
+      // IEEE 1801-2018 6.45 allows a latch clamp
       // independently of the supported constant-valued clamps.
       if (!noIsolation && !update && clamp != "0" && clamp != "1" &&
           clamp != "latch")
@@ -4091,7 +4087,7 @@ struct Session {
       edit.high = sense != "low";
       edit.clamp = clamp == "1";
       edit.latchClamp = clamp == "latch";
-      // IEEE 1801-2018 6.45 (upf.txt:10181-10188,10225-10243):
+      // IEEE 1801-2018 6.45:
       // preserve the supply order and distinguish an explicitly empty list
       // from the omitted option.
       if (auto supplies = opts.find("-isolation_supply"); supplies != opts.end()) {
@@ -4752,7 +4748,7 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
     unsigned ground = supplies.functions.at(domain.primary + ".ground");
     std::optional<unsigned> input;
     if (!domain.switchOutput.empty()) {
-      // IEEE 1801-2018 6.22 (upf.txt:7471-7477) selects each contribution
+      // IEEE 1801-2018 6.22 selects each contribution
       // by its state and port. Preserve declaration order for the original
       // scalar input operand. The named input map drives multi-input lookup.
       input = rootFor(domain.switchInputs.front().second);
@@ -4896,7 +4892,7 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
       if (found == roots->end())
         return emitError(module.getLoc())
                << "HDL supply has no resolved root: " << name;
-      // IEEE 1801-2018 4.5.4.3/6.15 (upf.txt:6428-6432) supplies
+      // IEEE 1801-2018 4.5.4.3/6.15 supplies
       // a descendant input from its HighConn root. It is a load even
       // when another compatible HDL variable implements the root.
       if (names == &session.hdlPorts &&

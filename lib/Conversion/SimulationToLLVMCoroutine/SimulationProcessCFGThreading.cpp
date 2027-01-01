@@ -296,7 +296,7 @@ LogicalResult threadProcessStateThroughCFG(sim::SimFuncOp function,
   function.walk(
       [&](sim::SimPowerNBAViewOp update) { rematerializePowerGuard(update); });
 
-  // IEEE 1800-2017 31.7 condition observers are static descriptors consumed
+  // IEEE 1800-2023 31.7 condition observers are static descriptors consumed
   // by their clock suspension. Native/AOT fragment extraction can hoist a
   // descriptor back to an entry block after front-end suspension threading;
   // rematerialize it at each clock_set so CFG threading never gives it a

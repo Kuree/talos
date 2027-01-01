@@ -565,7 +565,7 @@ RandomProgramAnalysis analyzeRandomProgram(
     // Select the lexicographically best satisfiable set by retaining each
     // preference when it is compatible with every already-selected higher
     // priority. Discarded preferences add no negated constraint: they remain
-    // irrelevant exactly as required by IEEE 1800-2017 18.5.14.1.
+    // irrelevant exactly as required by IEEE 1800-2023 18.5.13.1.
     std::vector<std::optional<z3::expr>> softExpressions(
         smt->softConstraints.size());
     std::vector<bool> selectedSoft(softExpressions.size());

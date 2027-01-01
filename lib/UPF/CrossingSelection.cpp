@@ -21,7 +21,7 @@ std::optional<unsigned> rank(upf::IsolationStrategyAttr rule,
       crossingGranularity(rule.getElements(), rule.getExcluded(), instance, port);
   if (!granularity)
     return std::nullopt;
-  // IEEE 1801-2018 5.7.4 (upf.txt:4379-4400): compare granularity
+  // IEEE 1801-2018 5.7.4: compare granularity
   // before command options. At the same level -no_isolation wins.
   return *granularity * 2 + rule.getNoIsolation();
 }
@@ -96,7 +96,7 @@ FailureOr<upf::IsolationStrategyAttr> selectIsolation(
     tied = {};
     highest = *level;
   }
-  // IEEE 1801-2018 6.45 (upf.txt:10107-10120) requires a unique
+  // IEEE 1801-2018 6.45 requires a unique
   // winner even if competing strategies both specify -no_isolation.
   // If the winner excludes isolation, leave the crossing intact.
   if (tied)
@@ -127,7 +127,7 @@ FailureOr<upf::RepeaterStrategyAttr> selectRepeater(
     selected = rule;
     tied = {};
   }
-  // IEEE 1801-2018 6.49 (upf.txt:11402-11413) requires unique repeater intent.
+  // IEEE 1801-2018 6.49 requires unique repeater intent.
   if (tied)
     return domain.emitError("repeater precedence is ambiguous for ")
            << port << ": " << selected.getName().getValue() << " and "

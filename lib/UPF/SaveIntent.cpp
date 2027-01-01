@@ -65,7 +65,7 @@ std::string SavedIntent::script(const Request &request,
 
   std::vector<std::string> bodies;
   // Preserve original statement order and each enclosing scoped load
-  // (IEEE 1801-2018 6.33, upf.txt:8910-8915). A descendant load can start
+  // (IEEE 1801-2018 6.33). A descendant load can start
   // at a macro boundary that is only visible from its own parent context.
   auto emit = [&](auto &&self, llvm::ArrayRef<ScopedCommand> entries,
                   StringRef top, unsigned depth) -> std::string {
@@ -151,7 +151,7 @@ void SavedIntent::request(std::string path, std::string scope,
 }
 
 mlir::LogicalResult SavedIntent::write(const DesignQuery &queries) const {
-  // IEEE 1801-2018 6.39 (upf.txt:9433-9453,9465-9476) writes separate
+  // IEEE 1801-2018 6.39 writes separate
   // outputs after the model has been verified. Stage them all before
   // publishing any, so a failed open or write leaves no partial output.
   llvm::SmallVector<std::optional<llvm::sys::fs::TempFile>, 2> outputs;

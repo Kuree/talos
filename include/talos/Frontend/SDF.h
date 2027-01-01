@@ -1,6 +1,6 @@
 //===- SDF.h - Transient SDF importer -------------------------*- C++ -*-===//
 //
-// Public frontend entry points for IEEE 1800-2017 Clause 32 data.  Imported
+// Public frontend entry points for IEEE 1800-2023 Clause 32 data. Imported
 // operations are a normalized, transient exchange format: a production
 // SystemVerilog import must consume them before Simulation IR is formed.
 //
@@ -20,7 +20,7 @@ class MLIRContext;
 
 namespace talos::frontend {
 
-/// Deterministic bounds on IEEE 1800-2017 Clause 32 annotation work. Static
+/// Deterministic bounds on IEEE 1800-2023 Clause 32 annotation work. Static
 /// compilation admits a bounded cache of annotation files rather than
 /// unbounded attacker-chosen file, byte, entry, or application state.
 struct SDFResourceLimits {

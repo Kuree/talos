@@ -297,7 +297,7 @@ LogicalResult validateCrossSetExpressionType(
 }
 
 /// Verify the array-valued set_covergroup_expression contract from IEEE
-/// 1800-2017 19.5.1.2. The frontend has already checked assignment
+/// 1800-2023 19.5.1.2. The frontend has already checked assignment
 /// compatibility; this pass still validates the normalized shape so malformed
 /// semantic IR cannot reach the managed-container ABI.
 LogicalResult
@@ -922,7 +922,7 @@ validateSemanticDesign(ModuleOp module, bool pruneUnusedCoverage) {
       return;
     }
     if (isa<semantic::SVPulseStyleSymbolOp>(op)) {
-      // IEEE 1800-2017 30.7.4 pulse-style declarations are consumed while
+      // IEEE 1800-2023 30.7.4 pulse-style declarations are consumed while
       // preparing the owning path rules. They deliberately produce no
       // standalone runtime actor or lookup table.
       return;

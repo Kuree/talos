@@ -105,7 +105,7 @@ static FailureOr<ToggleTypePlan> buildToggleLayout(Type type,
   if (std::optional<unsigned> width = sim::getPackedWidth(type)) {
     if (!*width || !appendBinding(result.bindings, 0, 0, *width))
       return failure();
-    // IEEE 1800-2017 7.2.1 and 7.3.1 define a packed struct or union
+    // IEEE 1800-2023 7.2.1 and 7.3.1 define a packed struct or union
     // containing any four-state member as one four-state vector. This also
     // makes the tag and any bits viewed through two-state members four-state.
     result.fourState.resize(*width,
@@ -523,7 +523,7 @@ void CoveragePreparation::prepareToggleCoverage() {
         return;
       uint32_t scopeKind = scopeInventory.kinds.lookup(scope->second);
       using VPIKind = reflection::VPIObjectKind;
-      // IEEE 1800-2017 6.21 and Clause 23 make variables and nets declared in
+      // IEEE 1800-2023 6.21 and Clause 23 make variables and nets declared in
       // module, interface, and program scopes static design objects. Class,
       // package, and subroutine storage is outside toggle instrumentation.
       if (scopeKind != static_cast<uint16_t>(VPIKind::Module) &&

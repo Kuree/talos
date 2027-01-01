@@ -62,7 +62,7 @@ static bool isProceduralProcess(sim::EntryKind kind) {
 }
 
 // A dynamic selector can reach any bit of its last static parent. The
-// handle analysis retains that interval (LRM 5228-5230, 19217-19225).
+// handle analysis retains that interval (IEEE 1800-2023 6.5, 11.5.3).
 static bool writesOverlap(schedule::ComputeEffectAttr lhs,
                           schedule::ComputeEffectAttr rhs) {
   constexpr uint64_t maximum = std::numeric_limits<uint64_t>::max();

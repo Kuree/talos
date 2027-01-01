@@ -2782,7 +2782,7 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       for (auto [actual, formal] : llvm::zip_equal(actuals, formals)) {
         if (formal.getDirection() != semantic::SVArgumentDirection::Ref)
           continue;
-        // IEEE 1800-2017 6.22.2(c) makes differently shaped packed types
+        // IEEE 1800-2023 6.22.2(c) makes differently shaped packed types
         // equivalent when width, state domain, and source signedness match.
         // A direct task's typed-pointer fast path cannot express that view,
         // so use the general opaque argument-reference ABI only for tasks

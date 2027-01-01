@@ -597,10 +597,10 @@ void DesignPreparation::freezeRandomization(
       freezeVirtualInterfaceReceiverMembers(call, getFirstChild(call),
                                             call.getReferencedSymbolAttr(),
                                             semanticSymbols, builder);
-  // An unqualified class builtin uses the enclosing method's this (8.11,
-  // lrm-2023.txt:11705–11709). Materialize it before planning mode changes
-  // (18.8–18.9, lines 36301–36313 and 36405–36417) and object RNG calls
-  // (18.13.3–18.13.5, lines 36752–36782).
+  // An unqualified class builtin uses the enclosing method's this (8.11).
+  // Materialize it before planning mode changes (18.8–18.9) and object RNG
+  // calls
+  // (18.13.3–18.13.5).
   for (semantic::SVCallExpressionOp call : semanticCalls) {
     if (call.getHasThisClass() || call.getIsSystemCall() ||
         !llvm::StringSwitch<bool>(call.getCalleeName())
@@ -744,7 +744,7 @@ auto DesignPreparation::getCompatibleConcreteClasses(
 }
 
 // A constraint may call a side-effect-free function through a state object
-// (18.5.11, lrm-2023.txt:35533–35546). Keep that receiver and inventory
+// (18.5.11). Keep that receiver and inventory
 // every implementation a virtual call could dispatch to.
 FailureOr<RandomConstraintCallTarget>
 DesignPreparation::resolveConstraintHelperReceiver(
@@ -1055,7 +1055,7 @@ Operation *DesignPreparation::createEnclosingThis(Operation *user) {
   auto symbol = reference ? semanticSymbols.find(reference->getLeafReference())
                           : semanticSymbols.end();
   if (symbol == semanticSymbols.end()) {
-    // A static method has no implicit this (8.10, lrm-2023.txt:11661–11681).
+    // A static method has no implicit this (8.10).
     auto diagnostic = emitError(getSemanticLocation(user));
     if (auto call = dyn_cast<semantic::SVCallExpressionOp>(user))
       diagnostic << call.getCalleeName() << "() ";
@@ -1616,7 +1616,7 @@ bool DesignPreparation::freezeConstraintModeContract(
     return true;
   }
 
-  // IEEE 1800-2017 18.9: the receiver names a constraint block, which a
+  // IEEE 1800-2023 18.9: the receiver names a constraint block, which a
   // method of the owning class may name on its own. The frontend spells the
   // qualified form as a member access and the implicit-`this` form as a
   // direct reference to the block symbol; both identify the same block.

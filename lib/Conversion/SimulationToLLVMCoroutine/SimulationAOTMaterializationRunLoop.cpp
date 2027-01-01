@@ -786,9 +786,9 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
         });
     bool postponedHooks = ::talos::schedule::has<
         ::talos::schedule::Field::EvalPostponedObservers>(module);
-    // Another writer can change the level without a runtime checkpoint.
-    // We cannot assume the next edge is a fall or even that the bit stays
-    // known. The clock inference proof covers each physical bit separately.
+    // Another writer can change the level without a runtime checkpoint, so the
+    // next edge may not be a fall and the bit may not stay known. The clock
+    // inference proof covers each physical bit separately.
     SmallVector<analysis::ClockBit> mutableClocks;
     for (const auto &clock : periodicClocks) {
       analysis::ClockBit bit{clock.getStaticState(), clock.getBitOffset()};
@@ -1208,7 +1208,7 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
 
     builder.setInsertionPointToStart(loop);
     // Hand back the entire calendar before changing time or any clock.
-    // Bitwise negation maps both X and Z to X (lrm-2023.txt:18186-18196).
+    // Bitwise negation maps both X and Z to X (IEEE 1800-2023 11.4.8).
     for (auto [state, bit] : mutableClocks) {
       if (!stateLayout.findBound(state)->fourState)
         continue;

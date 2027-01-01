@@ -107,7 +107,7 @@ materializeProceduralLocals(sim::SimDesignOp design, const PreparedUnits &units,
                        nextChildOrdinal[routineAnchor]++, "", type);
       // A declaration query has no live activation for a ref formal.
       // Retain the formal identity and the task/function relation
-      // regardless of whether a caller is active (LRM 66745–66753, 66863–66875).
+      // regardless of whether a caller is active (IEEE 1800-2023 37.13, 37.15).
       if (direction == sim::VPIIODirection::Ref) {
         auto ref = create(Kind::RefObj, FlatSymbolRefAttr::get(io), 0,
                           getHierarchyName(source), {});

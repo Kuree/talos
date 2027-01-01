@@ -1101,9 +1101,8 @@ public:
     const NativeStateLayout *storeLayout = directState ? &layout : nullptr;
     if constexpr (std::is_same_v<DriveOp, sim::SimDriverDriveDelayedNetOp>)
       storeLayout = nullptr;
-    // A string's value is its characters (IEEE 1800-2023 6.16,
-    // lrm-2023.txt:6680-6683), and an implicit event needs a change of value
-    // (9.4.2, 14782-14784). A drive of the characters the driver already
+    // A string's value is its characters (IEEE 1800-2023 6.16), and an implicit event needs a change of value
+    // (9.4.2). A drive of the characters the driver already
     // holds keeps its word, so a new handle with equal contents leaves the net
     // unchanged, as a store of one leaves a string variable. The slot is never
     // a mirror's (ContributionMirrorAnalysis); while it is undriven (Z) it
@@ -1575,8 +1574,8 @@ public:
           return failure();
 
     // Pre-collect word-resolvable runs and inspect whether any bit falls back
-    // to scalar strength resolution so we can guard unchanged multi-driver
-    // updates before emitting resolution IR.
+    // to scalar strength resolution to guard unchanged multi-driver updates
+    // before emitting resolution IR.
     SmallVector<BitRun, 4> collectedRuns;
     bool hasScalarBits = false;
     bool hasSupplyInTwoState = false;
@@ -2051,7 +2050,7 @@ public:
         Value resolvedValue =
             arith::OrIOp::create(rewriter, op.getLoc(), resolvedZ, knownOne);
 
-        // IEEE 1800-2017 28.16.2: when every active driver is high
+        // IEEE 1800-2023 28.16.2: when every active driver is high
         // impedance, a connected trireg component resolves its retained
         // charges at their declared small, medium, or large charge strengths.
         // Compute that component value once so publication remains atomic.

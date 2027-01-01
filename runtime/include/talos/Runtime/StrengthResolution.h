@@ -1,7 +1,7 @@
 //===- StrengthResolution.h - Shared net strength algebra --------*- C++
 //-*-===//
 //
-// IEEE 1800-2017 28.12 strength combination, shared by the runtime resolver
+// IEEE 1800-2023 28.12 strength combination, shared by the runtime resolver
 // and the compiler, which evaluates the same rules to build bitwise
 // resolution logic. A strength set is a mask over the signed scale -7..7:
 // bit 7 is high impedance, bits below are 0 strengths and bits above are 1
@@ -70,7 +70,7 @@ inline uint16_t combineStrengthRanges(uint16_t lhs, uint16_t rhs,
         result |= strengthBit(std::abs(left) > std::abs(right) ? left : right);
         continue;
       }
-      // IEEE 1800-2017 28.12.4 applies wired logic to equal-strength
+      // IEEE 1800-2023 28.12.4 applies wired logic to equal-strength
       // conflicts. wand/triand select 0; wor/trior select 1.
       if (resolution == 3 || resolution == 4) {
         int magnitude = std::abs(left);

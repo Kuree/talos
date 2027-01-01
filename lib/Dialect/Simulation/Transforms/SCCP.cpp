@@ -657,7 +657,7 @@ void TalosSimSCCPPass::runOnOperation() {
 
   // Root-called functions may read before a drive in the root. Exclude that
   // closure from lifetime net facts; spawned processes start after the prefix
-  // whose initialization we prove below.
+  // whose initialization is proved below.
   SmallVector<unsigned> initializerClosure;
   for (unsigned index = 0; index < functions.size(); ++index)
     if (functions[index].function.getEntryKind() ==

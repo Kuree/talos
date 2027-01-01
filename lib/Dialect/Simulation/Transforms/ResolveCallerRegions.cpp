@@ -61,7 +61,7 @@ class TalosSimResolveCallerRegionsPass final
     : public impl::TalosSimResolveCallerRegionsPassBase<
           TalosSimResolveCallerRegionsPass> {
   void runOnOperation() override {
-    // IEEE 1800-2023 24.3.1 (lines 51173-51179). Subroutine activations
+    // IEEE 1800-2023 24.3.1. Subroutine activations
     // and children implementing procedural statements inherit their thread's
     // region. An assertion action or postponed display has its own home.
     SmallVector<sim::SimFuncOp> relative;

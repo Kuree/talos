@@ -101,7 +101,7 @@ struct StateGroupPlan {
   }
 
   LogicalResult order() {
-    // IEEE 1801-2018 6.5.6(q) (upf.txt:5410-5411): reject direct or
+    // IEEE 1801-2018 6.5.6(q): reject direct or
     // indirect self references. Track individual state identities so distinct
     // rows in two groups can refer to each other without a false group cycle.
     enum class Visit { Unseen, Visiting, Done };
@@ -137,7 +137,7 @@ struct StateGroupPlan {
 
   bool illegal(unsigned state) {
     const auto &node = nodes[state];
-    // IEEE 1801-2018 4.7.3 (upf.txt:2738-2744): a refinement of an
+    // IEEE 1801-2018 4.7.3: a refinement of an
     // illegal state is illegal even when its own row has no -illegal flag.
     if (node.row.getIllegal())
       return true;
@@ -263,7 +263,7 @@ struct GroupMonitor {
     };
     Value enabled = selected(node.selection);
     // A request for a refinement also activates its deferred abstraction
-    // (upf.txt:2728-2729,14282-14285). The selector retains the most refined
+    // (IEEE 1801-2018 4.7.3, 9.3.1). The selector retains the most refined
     // related request while each deferred ancestor still sees membership.
     for (unsigned state : plan.groupRows[node.group]) {
       const auto &candidate = plan.nodes[state];
@@ -336,7 +336,7 @@ struct GroupMonitor {
       Value enabled = evaluate(plan.nodes[state]);
       active.try_emplace(state, enabled);
     }
-    // IEEE 1801-2018 6.21 (upf.txt:7288-7292) checks a complete group
+    // IEEE 1801-2018 6.21 checks a complete group
     // for a legal active state, independently of its overlap diagnostic.
     auto states = activities(group);
     auto [conflict, undefined] = checkCurrent(states);

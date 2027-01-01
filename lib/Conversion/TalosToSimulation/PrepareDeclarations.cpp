@@ -1206,7 +1206,7 @@ FailureOr<PreparedClassDeclarations> materializeClassDeclarations(
     SmallVector<Operation *> children = getChildren(conversion);
     if (children.size() != 1)
       return WalkResult::advance();
-    // IEEE 1800-2017 13.4.1 permits an explicit cast to void to discard a
+    // IEEE 1800-2023 13.4.1 permits an explicit cast to void to discard a
     // function result. This inventory walk only detects class bit-stream
     // casts, so a void target is unrelated and must not be normalized as a
     // simulation value type.

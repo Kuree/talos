@@ -856,7 +856,7 @@ void SemanticInventory::run() {
     bool staleFold = staleFoldExpressions.erase(operation);
     bool callFold = callFoldExpressions.erase(operation);
 
-    // IEEE 1800-2017 5.7.1: "Unsized unsigned literal constants where the
+    // IEEE 1800-2023 5.7.1: "Unsized unsigned literal constants where the
     // high-order bit is unknown (X or x) or three-state (Z or z) shall be
     // extended to the size of the expression containing the literal
     // constant." Slang widens such a literal with the zero padding of an
@@ -887,7 +887,7 @@ void SemanticInventory::run() {
 
     callFold |= call && !call.getIsSystemCall();
 
-    // IEEE 1800-2017 20.7 expands intermediate typedefs before numbering
+    // IEEE 1800-2023 20.7 expands intermediate typedefs before numbering
     // dimensions. Slang's cached value currently uses the flattened storage
     // order, and enclosing expressions can therefore carry stale folds too.
     // Keep all unaffected frontend folds, but recompute this short expression
@@ -1080,7 +1080,7 @@ void SemanticInventory::run() {
     if (!firstEndpointUse)
       continue;
 
-    // IEEE 1800-2017 16.13.6 applies sampled-function clock inference to a
+    // IEEE 1800-2023 16.13.6 applies sampled-function clock inference to a
     // sequence instantiated in an event expression. Materialize the available
     // default clock only for a sequence that actually needs an endpoint
     // monitor; ordinary sequence declarations retain their compact AST.
@@ -1193,10 +1193,10 @@ void SemanticInventory::run() {
     }
   });
 
-  // IEEE 1800-2017 23.2.2.4 allows a default value only on an input port, so an
+  // IEEE 1800-2023 23.2.2.4 allows a default value only on an input port, so an
   // initializer on an output port is not a port default: 23.2.2.3 makes an
   // explicitly typed output port a variable, and the initializer is that
-  // variable's declaration assignment. IEEE 1800-2017 10.5 requires it to be
+  // variable's declaration assignment. IEEE 1800-2023 10.5 requires it to be
   // applied before any initial or always procedure starts.
   //
   // The frontend mirrors slang, which parents the expression under the port
@@ -1450,7 +1450,7 @@ void SemanticInventory::run() {
       if (!call.getCalleeName().starts_with("$sformat") &&
           call.getCalleeName() != "$psprintf")
         warnAboutParameterFormats(call);
-      // IEEE 1800-2017 21.2.1.7: %p renders a valid enumeration value by
+      // IEEE 1800-2023 21.2.1.6: %p renders a valid enumeration value by
       // its declared mnemonic. Preserve both the packed value and a compact
       // name selection; ordinary numeric conversions continue to use the
       // packed half of the resulting runtime argument.
@@ -1469,7 +1469,7 @@ void SemanticInventory::run() {
             continue;
           }
           // Numeric and default output formats need only the packed enum
-          // value (IEEE 1800-2017 21.2.1.2). Leave an enum without an
+          // value (IEEE 1800-2023 21.2.1.1). Leave an enum without an
           // inventory unnamed; lowering diagnoses it only if the format
           // actually selects 21.2.1.6 assignment-pattern rendering.
           if (!*inventory)
@@ -1544,7 +1544,7 @@ void SemanticInventory::run() {
       invalid = true;
       return;
     }
-    // IEEE 1800-2017 6.24.2: the task form of $cast reports a failed cast as
+    // IEEE 1800-2023 6.24.2: the task form of $cast reports a failed cast as
     // a run-time error, while the function form reports it through its 0
     // result. A `void'($cast(...))` statement is still the function form --
     // 13.4.1 casts a call to void to use it as a statement -- so it must not
@@ -1689,15 +1689,15 @@ void SemanticInventory::run() {
   assignPathIDs(controlPaths, sim::metadata::ControlTargetId::getNameStr());
   assignPathIDs(staticPaths, sim::metadata::StaticSiteId::getNameStr());
 
-  // IEEE 1800-2017 19.3 (and IEEE 1800-2023 19.3) permits @@ sampling at
-  // the begin or end of a named block, task, function, or class method.  The
+  // IEEE 1800-2023 19.3 permits @@ sampling at
+  // the begin or end of a named block, task, function, or class method. The
   // event registration and the instrumented definition are lowered in
   // separate units, so freeze their common identity while the complete
   // semantic symbol namespace is still available.
   //
   // Keep this namespace distinct from the compact control-target indices
-  // above.  Bit 62 is reserved for block-event targets; the remaining bits
-  // are a stable hash of the canonical semantic target identity.  A compiler
+  // above. Bit 62 is reserved for block-event targets; the remaining bits
+  // are a stable hash of the canonical semantic target identity. A compiler
   // diagnostic, rather than accidental aliasing, handles the vanishingly
   // unlikely hash collision.
   struct CoverageBlockEventTarget {
@@ -1945,7 +1945,7 @@ void SemanticInventory::run() {
     case semantic::SVUniquePriorityCheck::None:
       llvm_unreachable("handled above");
     }
-    // IEEE 1800-2017 20.12 says directive_type is checked only for
+    // IEEE 1800-2023 20.11 says directive_type is checked only for
     // assertions. Zero marks a violation-report target for which that mask is
     // intentionally ignored.
     assertionInventory.push_back({statement, assertionPath(statement, scope),
@@ -2071,7 +2071,7 @@ void SemanticInventory::run() {
       };
       validate(control.getElementsAttr());
       validate(control.getExcludedAttr());
-      // IEEE 1801-2018 6.55 (upf.txt:12184–12196,12211–12239)
+      // IEEE 1801-2018 6.55
       // selects assertion identities, then assigns an activation condition.
       SmallVector<Attribute> targets;
       for (const auto &entry : assertionInventory) {
@@ -2096,7 +2096,7 @@ void SemanticInventory::run() {
         FlatSymbolRefAttr controllingDomain =
             control.getControllingDomainAttr();
         if (!control.getConditionAttr() && !controllingDomain) {
-          // IEEE 1801-2018 6.55 (upf.txt:12213–12215) uses the primary
+          // IEEE 1801-2018 6.55 uses the primary
           // supply of the assertion's own domain. Assertions outside every
           // domain have no primary supply to activate the default control.
           auto owner = owningDomain(entry.scope);

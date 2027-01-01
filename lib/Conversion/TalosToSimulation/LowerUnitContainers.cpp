@@ -171,8 +171,7 @@ FailureOr<Value> UnitLowering::mergeArraySortOrder(Value keys, Value size,
   };
   Value order = createIndexArray();
   Value scratch = createIndexArray();
-  // Relational comparisons involving X/Z yield X (IEEE 1800-2023 11.4.4,
-  // LRM lines 17885–17888). The previous adjacent comparisons also kept
+  // Relational comparisons involving X/Z yield X (IEEE 1800-2023 11.4.4). The previous adjacent comparisons also kept
   // unordered real keys in place. Assign each such key its own run so the
   // merge retains it and sorts the comparable runs on either side.
   Value segments;
@@ -1034,7 +1033,7 @@ FailureOr<Value> UnitLowering::lowerArrayMethod(semantic::SVCallExpressionOp op,
     if (failed(resultType) || failed(path))
       return failure();
     SavedIterator saved = saveIterator(*path);
-    // IEEE 1800-2017 7.12.3: the result has the array's element type, or the
+    // IEEE 1800-2023 7.12.3: the result has the array's element type, or the
     // type of the with expression when one is given. Either can be a packed
     // array rather than a scalar, so the reduction runs in that type's scalar
     // spelling and hands the caller back a value of the declared type.
@@ -1381,7 +1380,7 @@ FailureOr<Value> UnitLowering::lowerArrayMethod(semantic::SVCallExpressionOp op,
   };
 
   if (method == ArrayMethod::Sort || method == ArrayMethod::RSort) {
-    // IEEE 1800-2023 7.12.2 (LRM lines 10969–10976): order by the
+    // IEEE 1800-2023 7.12.2: order by the
     // evaluated key and retain the source order across equal keys.
     FailureOr<StringRef> path = iteratorPath();
     FailureOr<Type> keyType = clause ? getNormalizedSemanticType(clause)
@@ -1750,9 +1749,9 @@ FailureOr<Value> UnitLowering::lowerArrayMethod(semantic::SVCallExpressionOp op,
         builder.getDenseI64ArrayAttr(resultDescriptor->traceOffsets),
         builder.getDenseI32ArrayAttr(resultDescriptor->traceKinds),
         sim::ContainerKind::Queue, resultBound);
-    // Each expression value contributes one representative (7.12.1, LRM
-    // lines 10903–10909). X and Z are values in their own right (6.3.1, lines
-    // 5092–5099), so both membership paths compare their full bit patterns.
+    // Each expression value contributes one representative (7.12.1). X and Z
+    // are values in their own right (6.3.1), so both membership paths compare
+    // their full bit patterns.
     Type scalarKey = sim::getPackedScalarType(*keyType);
     auto logicKey = dyn_cast_or_null<sim::LogicType>(scalarKey);
     bool canonicalizeKey = sim::getArrayUniqueKeyPlan(*keyType).has_value();
@@ -1874,7 +1873,7 @@ FailureOr<Value> UnitLowering::lowerArrayMethod(semantic::SVCallExpressionOp op,
       setCurrent(hashLookup);
       Value key = *convertedKey;
       if (canonicalizeKey) {
-        // IEEE 1800-2023 7.12.1 (lrm-2023.txt:10903-10909). Aggregate
+        // IEEE 1800-2023 7.12.1. Aggregate
         // equality compares fields, so the key omits padding and preserves
         // both logic planes. Numeric real equality merges signed zeros and
         // never merges an expression containing an unordered real value.

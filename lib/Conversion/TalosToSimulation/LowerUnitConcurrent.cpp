@@ -930,7 +930,7 @@ static FailureOr<FixedSequence> compileFixedSequence(Operation *operation) {
 
   if (auto simple = dyn_cast<semantic::SVSimpleAssertionExprOp>(operation)) {
     SmallVector<Operation *> children = getChildren(simple);
-    // IEEE 1800-2017 16.7: a single Boolean expression matches at a clock tick
+    // IEEE 1800-2023 16.7: a single Boolean expression matches at a clock tick
     // provided the expression evaluates to true there. A constant-false
     // expression is therefore an ordinary sequence that never matches, not an
     // unsupported form, so compile its predicate like any other Boolean.
@@ -1640,7 +1640,7 @@ compilePersistentRepetition(Operation *operation) {
     return failure();
 
   // A zero-minimum repetition by itself admits an empty match and therefore
-  // cannot be used as a sequential property (IEEE 1800-2017 16.12.2 and
+  // cannot be used as a sequential property (IEEE 1800-2023 16.12.2 and
   // 16.12.22). A ##1 Boolean continuation eliminates that empty property
   // endpoint; its zero-occurrence case is evaluated from the saturated
   // terminal-eligible state on the repetition entry clock.
@@ -1708,7 +1708,7 @@ compileFixedSequenceAlternatives(Operation *operation,
 
   if (auto simple = dyn_cast<semantic::SVSimpleAssertionExprOp>(operation)) {
     SmallVector<Operation *> children = getChildren(simple);
-    // See the IEEE 1800-2017 16.7 note above: a known-false Boolean is a
+    // See the IEEE 1800-2023 16.7 note above: a known-false Boolean is a
     // regular never-matching sequence here too.
     if (children.size() != 1)
       return failure();
@@ -2107,7 +2107,7 @@ compileFixedSequenceAlternatives(Operation *operation,
     });
   };
   // Each alternative of sequence or keeps its own assignments. The
-  // implication monitor preserves that branch-local flow (LRM 28466–28472).
+  // implication monitor preserves that branch-local flow (IEEE 1800-2023 16.10).
   if (binary.getOperatorKind() != semantic::SVAssertionBinaryOperator::Or &&
       (llvm::any_of(*lhs, hasMatchItems) || llvm::any_of(*rhs, hasMatchItems)))
     return failure();
@@ -3810,8 +3810,7 @@ LogicalResult ConcurrentAssertionLowering::prepareAttemptControl() {
         else
           nestedLocalInstances.push_back(instance);
       });
-  // Match calls run once per matching attempt (IEEE 1800-2023 16.11,
-  // LRM 28568–28571). The one-shot expect monitor owns its only attempt.
+  // Match calls run once per matching attempt (IEEE 1800-2023 16.11). The one-shot expect monitor owns its only attempt.
   // A concurrent property uses the per-attempt monitor even without locals.
   bool matchItems = false;
   children[leadingChildCount]->walk(
@@ -3833,7 +3832,7 @@ LogicalResult ConcurrentAssertionLowering::prepareAttemptControl() {
     clock = clocked.front();
     property = unwrapAssertionInstance(clocked.back());
   }
-  // IEEE 1800-2017 16.12: `disable iff` attaches to a property_expr, and that
+  // IEEE 1800-2023 16.12: `disable iff` attaches to a property_expr, and that
   // property_expr may itself carry the clocking event -- the 16.14.1 example
   // writes `disable iff (a==2) @(posedge clk) not (b ##1 c)`. Evaluation of
   // the disabled property_spec is otherwise that of the property_expr, so take
@@ -4075,7 +4074,7 @@ LogicalResult ConcurrentAssertionLowering::lowerGlobalFutureCalls() {
   }
   Block *newAttempt = nullptr;
   if (pending) {
-    // IEEE 1800-2023 16.9.3 (LRM 27223–27252) ends a matched
+    // IEEE 1800-2023 16.9.3 ends a matched
     // attempt at the nonoverlapped consequent clock, even though its
     // result is reported at the following global clock.
     newAttempt = unit.addBlock();
@@ -4252,7 +4251,7 @@ LogicalResult ConcurrentAssertionLowering::scheduleMatchCalls(
     return success();
   }
 
-  // IEEE 1800-2023 16.11 (LRM 28568–28571) requires endpoint calls to run
+  // IEEE 1800-2023 16.11 requires endpoint calls to run
   // in source order, while assertion evaluation itself does not wait for
   // them. A detached coordinator serializes the outlined Reactive calls.
   Value context = calls.front().captures.front();
@@ -5273,7 +5272,7 @@ LogicalResult ConcurrentAssertionLowering::analyzeProperty() {
            failure();
   if (actionControlled &&
       (expectMonitor || abort || temporalNegation ||
-       // IEEE 1800-2023 20.12: a local-variable monitor applies the action
+       // IEEE 1800-2023 20.11: a local-variable monitor applies the action
        // state only to an attempt that finishes on the tick it starts.
        (localMonitor &&
         (consequentHorizon != 1 || branchingSequence || branchingAntecedent ||

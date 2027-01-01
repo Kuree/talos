@@ -437,7 +437,7 @@ void DesignDescriptorMaterializer::planScopeOwnedStatements() {
       FlatSymbolRefAttr handle;
     };
     DenseMap<Operation *, UdpDefinition> udpDefinitions;
-    // UDPs are top-level definitions (LRM 56761–56764).
+    // UDPs are top-level definitions (IEEE 1800-2023 29.3).
     for (auto source : module.getOps<semantic::SVPrimitiveSymbolOp>()) {
       auto rows = sim::get<sim::metadata::VpiUdpRows>(source);
       auto udp = source->getAttrOfType<DictionaryAttr>("udp_metadata");
@@ -470,7 +470,7 @@ void DesignDescriptorMaterializer::planScopeOwnedStatements() {
       udpDefinitions.try_emplace(source, UdpDefinition{inventory, handle});
       sim::SimVPIDefinitionBindingOp::create(builder, location, handle,
                                              inventory);
-      // UDP ports are scalar and the first is the output (LRM 56862–56865).
+      // UDP ports are scalar and the first is the output (IEEE 1800-2023 29.3.1).
       auto logic =
           semantic::IntegralType::get(builder.getContext(), 1, false, true, 0,
                                       0, semantic::SVIntegralFlavor::Logic);

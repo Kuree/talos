@@ -1845,9 +1845,9 @@ applyCovergroupSample(talos_rt_context *context, talos_rt_covergroup_v1 handle,
         if (!exactMatch &&
             (!bin.valueSet || !matchesSet(metadata.binValueSets[binIndex])))
           continue;
-        // The iff is a sampling guard, not part of the bin's value set.  A
+        // The iff is a sampling guard, not part of the bin's value set. A
         // matching defined bin therefore prevents fallback to default even when
-        // its iff is false; only the counter update is disabled (IEEE 1800-2017
+        // its iff is false; only the counter update is disabled (IEEE 1800-2023
         // 19.5).
         matchedNonDefault = true;
         if (bin.flags & talos::coverage::FunctionalBinIllegal) {
@@ -1859,7 +1859,7 @@ applyCovergroupSample(talos_rt_context *context, talos_rt_covergroup_v1 handle,
         else if (binEnabled)
           ordinary.push_back(binIndex);
       }
-      // IEEE 1800-2017 19.5: default catches exactly the values associated with
+      // IEEE 1800-2023 19.5: default catches exactly the values associated with
       // none of the defined value bins. It is sampled only after all nondefault
       // bins, including ignore/illegal bins, have failed to match.
       if (!matchedNonDefault) {

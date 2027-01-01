@@ -89,7 +89,7 @@ typedef int32_t talos_rt_status;
 // No design may cause this: it is always an error of the compiler.
 #define TALOS_RT_INVALID_ROUTE INT32_C(26)
 
-// Combine two IEEE 1800-2017 Figure 28-2 strength ranges. Bit positions 0..14
+// Combine two IEEE 1800-2023 Figure 28-2 strength ranges. Bit positions 0..14
 // represent supply0..highz..supply1. Generated native code and bytecode use
 // this shared primitive so their ambiguous-strength resolution is identical.
 uint16_t talos_rt_v1_strength_resolve(uint16_t lhs, uint16_t rhs);
@@ -1305,7 +1305,7 @@ enum {
   TALOS_RT_DB_CMP_CASEXZ_EQ = 15
 };
 
-// IEEE 1800-2017 20.16 stochastic queue manager. The first seven status
+// IEEE 1800-2023 20.15 stochastic queue manager. The first seven status
 // values are the standard Table 20-11 values. The final two make otherwise
 // unspecified invalid-statistic and not-yet-available-statistic results
 // deterministic while preserving the standard values verbatim.
@@ -2190,7 +2190,7 @@ typedef struct talos_rt_fragment_action_v1 {
 // bits encode the two special positions below.
 #define TALOS_RT_ACTION_RESUME_POST_OBSERVED (UINT32_C(1) << 5)
 // Resume after the other Observed work, before post-Observed resumptions.
-// IEEE 1800-2023 14.10 and 14.13 (lrm-2023.txt:23310-23312, 23484-23499).
+// IEEE 1800-2023 14.10 and 14.13.
 #define TALOS_RT_ACTION_RESUME_OBSERVED_END                                     \
   (TALOS_RT_ACTION_RESUME_POST_OBSERVED | TALOS_RT_ACTION_RESUME_REGION_VALID)
 
@@ -2503,7 +2503,7 @@ enum {
   TALOS_RT_WAIT_EDGE_BOTH = 3,
   // A change of the known one bits in the whole range (6.11.2, 7.3.1).
   TALOS_RT_WAIT_CHANGE_TO_BITS = 4,
-  // Clock-occurrence waits alone may encode an IEEE 1800-2017 31.5
+  // Clock-occurrence waits alone may encode an IEEE 1800-2023 31.5
   // transition-descriptor mask in the otherwise ordinary edge word. Bits
   // 0--5 are 01, 0x, 10, 1x, x0, and x1 respectively. The marker keeps every
   // existing wait record and ordinary direct-wait edge value unchanged.
@@ -3000,7 +3000,7 @@ talos_rt_status
 talos_rt_v1_class_register(talos_rt_context *context,
                            const talos_rt_class_descriptor_v1 *descriptor);
 
-// Discover the active recursive rand-object set required by IEEE 1800-2017
+// Discover the active recursive rand-object set required by IEEE 1800-2023
 // 18.5.9. Each object identity occurs once in deterministic breadth-first
 // order. Null and rand_mode-disabled edges are omitted. The graph pins its
 // objects until destroy and therefore must not outlive its context.
@@ -3180,7 +3180,7 @@ talos_rt_status talos_rt_v1_object_field_load(talos_rt_object_v1 *object,
 talos_rt_status talos_rt_v1_object_field_store(talos_rt_object_v1 *object,
                                                uint64_t offset,
                                                talos_rt_object_v1 *value);
-// IEEE 1800-2017 10.6 whole class-property force / procedural assign. The
+// IEEE 1800-2023 10.6 whole class-property force / procedural assign. The
 // object identity and field offset form the persistent target; ordinary field
 // stores are masked until the corresponding release operation.
 talos_rt_status
@@ -4244,7 +4244,7 @@ typedef struct talos_rt_generated_nba_accumulator_256 {
   uint32_t exec_region;
   // Bits rewritten with a different value since the last barrier. Merging
   // keeps only the final value, so a change watcher must still wake on a
-  // round trip such as 0 -> 1 -> 0 (IEEE 1800-2017 4.6(b), 9.4.2). Set only
+  // round trip such as 0 -> 1 -> 0 (IEEE 1800-2023 4.6(b), 9.4.2). Set only
   // for roots whose watchers are all change-only; cleared at commit.
   uint64_t transient[4];
 } talos_rt_generated_nba_accumulator_256;
@@ -5829,7 +5829,7 @@ talos_rt_status talos_rt_v1_native_release_override(
     uint32_t descriptor_kind, uint32_t assign);
 uint64_t talos_rt_v1_native_state_static_handle(uint32_t id);
 uint64_t talos_rt_v1_native_handle_offset(uint64_t handle, int64_t offset);
-// IEEE 1800-2017 Annex D.2 scalar-net driver query. Z contributions are
+// IEEE 1800-2023 Annex D.2 scalar-net driver query. Z contributions are
 // excluded; paired conditional-primitive strength banks count as one driver.
 talos_rt_status
 talos_rt_v1_net_count_drivers(talos_rt_context *context, uint64_t net_handle,
@@ -6890,7 +6890,7 @@ talos_rt_v1_covergroup_type_query(talos_rt_context *context, uint64_t type_id,
                                   int32_t *out_covered, int32_t *out_total);
 talos_rt_status talos_rt_v1_random_next(talos_rt_context *context,
                                         uint64_t *out_value);
-// IEEE 1800-2017 20.15.1 and normative Annex N `$random`. This context-global
+// IEEE 1800-2023 20.14.1 and normative Annex N `$random`. This context-global
 // legacy stream is deliberately independent of the process-local `$urandom`
 // stream exposed by random_next.
 talos_rt_status talos_rt_v1_random_legacy(talos_rt_context *context,
@@ -6907,7 +6907,7 @@ talos_rt_status talos_rt_v1_random_distribution(
     talos_rt_context *context, talos_rt_distribution distribution, int32_t seed,
     int32_t first, int32_t second, int32_t *out_value, int32_t *out_next_seed);
 
-// IEEE 1800-2017 20.16 queue manager. `id`, `first`, and `second` use the
+// IEEE 1800-2023 20.15 queue manager. `id`, `first`, and `second` use the
 // standard two-plane 32-bit representation so job and information identifiers
 // retain X/Z exactly. Results are 64-bit logic values: REMOVE uses their low
 // 32 bits, FULL returns 0/1, and EXAM can return a full simulation-time value.
@@ -7195,7 +7195,7 @@ talos_rt_status talos_rt_v1_time_format(talos_rt_context *context,
                                         int32_t units, uint32_t fraction_digits,
                                         const char *suffix,
                                         uint64_t suffix_size, uint32_t width);
-// IEEE 1800-2017 21.3.4.3 `%t` input conversion. `time_multiplier` is the
+// IEEE 1800-2023 21.3.4.3 `%t` input conversion. `time_multiplier` is the
 // caller's time unit in design-precision ticks and `time_precision` is the
 // decimal exponent in seconds of one such tick. The current `$timeformat`
 // supplies the input units and decimal rounding; the inactive default is zero

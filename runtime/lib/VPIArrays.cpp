@@ -154,7 +154,7 @@ struct VPIArraySection {
 };
 
 // Both array routines use the declared left-to-right order, advancing the
-// rightmost unpacked index first (lrm-2023.txt:73853–73863).
+// rightmost unpacked index first (IEEE 1800-2023 38.35).
 static bool resolveVPIArraySection(__vpiHandle *source,
                                    const PLI_INT32 *indices, PLI_UINT32 num,
                                    VPIArraySection &section,
@@ -557,7 +557,7 @@ vpi_get_value_array(vpiHandle opaque, p_vpi_arrayvalue destination,
 
 static bool acceptsArrayPutFormat(PLI_UINT32 format, PLI_INT32 type) {
   // The two specialized integer input layouts have different accepted
-  // element types from array reads (lrm-2023.txt:73806–73811).
+  // element types from array reads (IEEE 1800-2023 38.35).
   switch (format) {
   case vpiShortIntVal:
     return type == vpiShortIntVar || type == vpiIntVar || type == vpiLongIntVar;
@@ -614,7 +614,7 @@ static bool decodeArrayPutElement(VPIArraySection &section,
     const PLI_BYTE8 *bval =
         rawFour && fourState ? aval + bytesPerPlane : nullptr;
     // Raw A and B groups are little-endian. Ignore the B group on a
-    // two-state target (lrm-2023.txt:73783–73805,73845–73851).
+    // two-state target (IEEE 1800-2023 38.35).
     for (size_t byte = 0; byte < bytesPerPlane; ++byte) {
       const uint64_t a = static_cast<uint8_t>(aval[byte]);
       const uint64_t b = bval ? static_cast<uint8_t>(bval[byte]) : 0;
@@ -671,7 +671,7 @@ extern "C" TALOS_VPI_EXPORT void vpi_put_value_array(vpiHandle opaque,
     return;
   }
   // The flags select only immediate puts, optional notification suppression,
-  // and reuse of a single element (lrm-2023.txt:73865–73878).
+  // and reuse of a single element (IEEE 1800-2023 38.35).
   constexpr PLI_UINT32 validFlags = vpiNoDelay | vpiOneValue | vpiPropagateOff;
   if ((input->flags & ~validFlags) != 0) {
     setError(state, "VPI array put has invalid flags");

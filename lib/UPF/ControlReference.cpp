@@ -159,7 +159,7 @@ ControlReference::select(StringRef selectors,
     width = (distance(left, right) + 1) * stride;
     ++stage;
     // The frontend retained nominal element types before canonicalization
-    // (IEEE 1801-2018 5.4 / IEEE 1800-2017 7.4 and 11.8).
+    // (IEEE 1801-2018 5.4 / IEEE 1800-2023 7.4 and 11.8).
     isSigned = colon == StringRef::npos && signs[stage];
   }
   return success();

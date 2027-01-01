@@ -283,9 +283,9 @@ LogicalResult RandomizeLowering::emitConstraintProgram() {
   };
   // Only references inside the soft expression count. An enclosing
   // implication/if guard does not make its variables targets of disable soft
-  // (18.5.13.2, lrm-2023.txt:35930–35933,35952). Record the selected bits
+  // (18.5.13.2). Record the selected bits
   // rather than the whole variable, including when a state index selects
-  // an element (lrm-2023.txt:34399–34400).
+  // an element (IEEE 1800-2023 18.4).
   struct SoftReference {
     uint64_t offset;
     uint64_t width;
@@ -985,8 +985,7 @@ LogicalResult RandomizeLowering::emitConstraintProgram() {
     // soft size constraint is true. If an applicable soft constraint was
     // discarded for inconsistency, no legal candidate can make it true: the
     // solver retains every feasible preference in priority order. The otherwise
-    // free size remains the live size (18.4 and 18.5.13,
-    // lrm-2023.txt:34421–34426,35919–35933).
+    // free size remains the live size (18.4 and 18.5.13).
     uint32_t currentSizeCapture = programCaptures.size();
     Value currentSize =
         arith::ExtUIOp::create(builder, location, i64, property.currentValue);
@@ -1501,8 +1500,7 @@ LogicalResult RandomizeLowering::emitConstraintProgram() {
       predecessors &= ~target;
       // A guard or weight may depend on an unweighted companion variable
       // in the same layer. Its marginal and the conditional distribution
-      // are sampled separately (lrm-2023.txt:34794–34809,35075–35082,
-      // 35304–35310).
+      // are sampled separately (IEEE 1800-2023 18.5.3, 18.5.6, 18.5.9).
       APInt conditioning = predecessors;
       if (!target.intersects(rankedBits))
         conditioning |= unweightedCompanions;

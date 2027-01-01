@@ -2191,7 +2191,7 @@ static talos_rt_status stringFromPacked(talos_rt_gc_lane_v1 *lane,
     bytes.reserve(static_cast<size_t>(byteCount));
     // Packed planes are little-endian. Start at the most-significant byte.
     // Ordinary string conversion drops NUL bytes. $sscanf treats them as
-    // whitespace (IEEE 1800-2023 21.3.4.3, lrm-2023.txt:44144-44146).
+    // whitespace (IEEE 1800-2023 21.3.4.3).
     for (uint64_t index = 0; index != byteCount; ++index) {
       uint64_t source = byteCount - index - 1;
       uint8_t byte = valueBytes[source];
@@ -2503,7 +2503,7 @@ uint64_t scanFieldExtent(const StringView &view, uint64_t &index,
 
 // Keep the first unconsumed byte on a failed match. At end of input the
 // cursor therefore reaches the length even if the directive assigned nothing
-// (IEEE 1800-2023 21.3.4.3, lrm-2023.txt:44292-44296 and 44311-44318).
+// (IEEE 1800-2023 21.3.4.3).
 talos_rt_status recordStringScanCursor(uint64_t index, uint32_t *outCursor) {
   if (index > UINT32_MAX)
     return TALOS_RT_OUT_OF_RESOURCES;
@@ -2539,7 +2539,7 @@ extern "C" talos_rt_status talos_rt_v1_string_scan_field(
       return recordStringScanCursor(index, outCursor);
     ++index;
   }
-  // IEEE 1800-2017 21.3.4.3: %m returns the current hierarchical path but
+  // IEEE 1800-2023 21.3.4.3: %m returns the current hierarchical path but
   // consumes no field bytes. The compiler supplies the path; this primitive
   // only matches the preceding format text and advances past that prefix.
   char letter =
@@ -3120,7 +3120,7 @@ talos_rt_v1_string_format_integer(talos_rt_gc_lane_v1 *lane, uint64_t value,
   *outString = 0;
   char buffer[66];
   std::to_chars_result formatted;
-  // IEEE 1800-2017 6.16.11 through 6.16.14 take the same signed `integer` and
+  // IEEE 1800-2023 6.16.11 through 6.16.14 take the same signed `integer` and
   // differ only in base, so a negative value keeps its sign in every radix:
   // hextoa(-11) is "-b", not the unsigned reading of the two's-complement
   // pattern. std::to_chars spells that for any base it accepts.
@@ -3268,7 +3268,7 @@ talos_rt_status normalizeWildcardAssocObject(talos_rt_context *context,
 
   TALOS_RT_TRY { normalized.wideIntegral.resize(24 + canonicalSize); }
   TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
-  // IEEE 1800-2017 7.8.1 treats every wildcard index as unsigned and removes
+  // IEEE 1800-2023 7.8.1 treats every wildcard index as unsigned and removes
   // its leading zeroes. The original boxed type is deliberately absent from
   // this descriptor so equal numerical values of different widths and types
   // hash and compare identically.
@@ -10425,7 +10425,7 @@ static talos_rt_status loadAssocEndpointKey(const ContainerHeader &header,
   return TALOS_RT_OK;
 }
 
-// IEEE 1800-2023 7.9.4–7.9.5 (LRM lines 10380–10381 and 10396–10397)
+// IEEE 1800-2023 7.9.4–7.9.5
 // require only the smallest or largest index. Scan the table when an
 // endpoint is queried for the first time or after its slot was deleted.
 static talos_rt_status readAssocEndpoint(talos_rt_object_v1 *array,
@@ -10561,8 +10561,7 @@ static talos_rt_status assocTraverse(talos_rt_gc_lane_v1 *lane,
                                                     uint64_t size) {
               if (size < header->capacity * stride)
                 return TALOS_RT_INVALID_HANDLE;
-              // IEEE 1800-2023 7.9.6–7.9.7 (LRM lines 10412–10415,
-              // 10445–10447) permit a starting index absent from the
+              // IEEE 1800-2023 7.9.6–7.9.7 permit a starting index absent from the
               // array. Search for the strict successor or predecessor in
               // the same key order used to build the cache.
               uint64_t low = 0;

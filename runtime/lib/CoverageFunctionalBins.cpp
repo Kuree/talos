@@ -811,7 +811,7 @@ FunctionalTypeResolver::resolveBin(const talos::coverage::FunctionalBin *bin) {
               }
               originalHigh = originalLow;
             } else {
-              // IEEE 1800-2017 11.4.13: an integral value range with a left
+              // IEEE 1800-2023 11.4.13: an integral value range with a left
               // bound greater than its right bound is empty.
               if (compareFunctionalInteger(originalLow, originalHigh) > 0) {
                 std::fputs("warning: functional bin range has reversed "
@@ -1475,7 +1475,7 @@ FunctionalTypeResolver::resolveBin(const talos::coverage::FunctionalBin *bin) {
         uint32_t remainder = 0;
         FunctionalMagnitude quotient =
             divideFunctionalMagnitude(total, arrayCardinality, remainder);
-        // IEEE 1800-2017/2023 19.5.1 defines B as the integer quotient,
+        // IEEE 1800-2023 19.5.1 defines B as the integer quotient,
         // but never less than one. When bins outnumber values, assign the
         // source occurrences to the leading bins and retain the remaining
         // bins as empty.
@@ -1622,7 +1622,7 @@ FunctionalTypeResolver::resolveBin(const talos::coverage::FunctionalBin *bin) {
       }
 
       if (!withExpressions.empty()) {
-        // IEEE 1800-2017/2023 19.5.1.1 applies the predicate to each
+        // IEEE 1800-2023 19.5.1.1 applies the predicate to each
         // source occurrence, preserving duplicates and range-list order.
         // The compiler transports one Boolean result per occurrence; the
         // runtime independently reconstructs that stream and requires an

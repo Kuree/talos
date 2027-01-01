@@ -278,10 +278,10 @@ UnitLowering::lowerDumpSystemCall(semantic::SVCallExpressionOp op) {
       }
       scopePaths.push_back(current.getValue());
     } else {
-      // IEEE 1800-2023 21.7.3.1 (lrm-2023.txt:45765): each scope in the
+      // IEEE 1800-2023 21.7.3.1: each scope in the
       // scope_list shall be unique; Talos reads the rule as an error. The
       // elaborated path names the instance. The runtime checks the scopes
-      // against the earlier calls (lrm-2023.txt:45765-45766).
+      // against the earlier calls (IEEE 1800-2023 21.7.3.1).
       llvm::StringSet<> seen;
       for (Operation *scope : scopes) {
         StringRef scopePath =

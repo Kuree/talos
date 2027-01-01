@@ -678,7 +678,7 @@ bool SlangASTImporter::addStaticPropagationDelay(
       unitFs % precisionFs != 0)
     return false;
 
-  // IEEE 1800-2017 6.20.5 permits specparams in timing and delay
+  // IEEE 1800-2023 6.20.5 permits specparams in timing and delay
   // expressions. Slang deliberately excludes specparams from an ordinary
   // constant-evaluation context, so opt into them for the static
   // propagation-delay snapshot taken at elaboration.
@@ -1086,7 +1086,7 @@ void SlangASTImporter::addTimingPathAttributes(
       else
         shapeSupported = !inputs.empty();
     }
-    // IEEE 1800-2017 30.4.7 makes path polarity a declaration of the
+    // IEEE 1800-2023 30.4.7 makes path polarity a declaration of the
     // expected relationship between source and destination transitions; it
     // does not invert data or alter which destination transition-delay bank
     // is selected. All three legal simple-path polarities can therefore use
@@ -1202,7 +1202,7 @@ void SlangASTImporter::addSystemTimingCheckAttributes(
     const slang::ast::Expression *expression =
         unwrapImplicitConversions(condition);
     if (const auto *unary = expression->as_if<slang::ast::UnaryExpression>()) {
-      // IEEE 1800-2017 31.7 applies this outer operator after reducing
+      // IEEE 1800-2023 31.7 applies this outer operator after reducing
       // the conditioning expression to its LSB. Freeze the operator even
       // when its operand needs a compiled observer later.
       if (unary->op == slang::ast::UnaryOperator::BitwiseNot)
@@ -1271,7 +1271,7 @@ void SlangASTImporter::addSystemTimingCheckAttributes(
     descriptors.push_back(builder.getArrayAttr(encoded));
     int32_t effectiveEdge = static_cast<int32_t>(convertEnum(argument.edge));
     if (!argument.edgeDescriptors.empty()) {
-      // IEEE 1800-2017 31.5 treats Z as X in transition descriptors.
+      // IEEE 1800-2023 31.5 treats Z as X in transition descriptors.
       // Canonical sets keep their standard-edge spelling; proper subsets
       // freeze their six classes into the existing clock-entry edge word.
       effectiveEdge = descriptorMask == 0x23
@@ -1400,7 +1400,7 @@ void SlangASTImporter::addSystemTimingCheckAttributes(
       conditionPredicates[event] = classifyCondition(arguments[slot].expr);
     }
   }
-  // IEEE 1800-2017 31.2 gives every check an ordered formal argument
+  // IEEE 1800-2023 31.2 gives every check an ordered formal argument
   // ABI, including explicit optional holes, event-local conditions, and
   // transition descriptors. Preserve dense aligned metadata so later
   // lowering never reparses source text or builds a runtime check table.
@@ -1417,7 +1417,7 @@ void SlangASTImporter::addSystemTimingCheckAttributes(
             builder.getArrayAttr(descriptors));
   attrs.set("timing_check_arg_effective_edges",
             builder.getDenseI32ArrayAttr(effectiveEdges));
-  // IEEE 1800-2017 31.7 samples the conditioned expression at the timing
+  // IEEE 1800-2023 31.7 samples the conditioned expression at the timing
   // event. Freeze only its small deterministic/nondeterministic predicate;
   // the existing direct handle remains the publication-time operand.
   if (llvm::any_of(conditionPredicates,
@@ -1448,7 +1448,7 @@ void SlangASTImporter::addSystemTimingCheckAttributes(
                                                               : 3;
   bool unsupportedCombinedOption = false;
   if (combined) {
-    // IEEE 1800-2017 31.3.3/.6 assign slots 5--8 to negative-check
+    // IEEE 1800-2023 31.3.3/.6 assign slots 5--8 to negative-check
     // conditions and delayed signals. Keep the positive, unconditioned
     // actor pay-for-play: retain those forms semantically for the later
     // Clause 31.9 tranche instead of silently ignoring them here.
@@ -1530,14 +1530,14 @@ void SlangASTImporter::addSystemTimingCheckAttributes(
     eventBased = freezeFlag(fullSkew ? 5 : 4);
     remainActive = freezeFlag(fullSkew ? 6 : 5);
   }
-  // IEEE 1800-2017 31.4.1, 31.4.4, and 31.4.5 make these
+  // IEEE 1800-2023 31.4.1, 31.4.4, and 31.4.5 make these
   // clock/control checks static event-distance comparisons. Canonical
   // $skew events reuse every existing standard-edge subscription;
   // $period requires a controlled edge, while $width additionally needs
   // a unique posedge/negedge inverse for its implicit timecheck event.
   bool noChangeReference =
       !noChange || (arguments[0].edgeDescriptors.empty() && controlledEdge);
-  // IEEE 1800-2017 31.4.6 uniquely permits signed start/end offsets and
+  // IEEE 1800-2023 31.4.6 uniquely permits signed start/end offsets and
   // requires the reference to name only posedge or negedge, without an
   // edge-control descriptor. Its data event retains the ordinary direct
   // canonical edge/change forms and Clause 31.7 condition sampling.
@@ -1555,7 +1555,7 @@ void SlangASTImporter::addSystemTimingCheckAttributes(
     attrs.set(sim::metadata::BasicTimingCheck::getNameStr(),
               builder.getUnitAttr());
     if (timeSkew || fullSkew) {
-      // IEEE 1800-2017 31.4.2/.3 default to timer mode when the optional
+      // IEEE 1800-2023 31.4.2/.3 default to timer mode when the optional
       // event_based_flag is absent or zero. Freeze both mode flags here:
       // lowering must never select timer/event behavior at run time.
       attrs.set("timing_check_event_based", builder.getBoolAttr(*eventBased));

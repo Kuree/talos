@@ -468,7 +468,7 @@ LogicalResult materializeEvalTwoStateVariants(
 
     // Delayed-net drives own calendar and charge-storage behavior in the
     // runtime. Pass-connected nets likewise require component-wide resolution
-    // after every publication (IEEE 1800-2017 28.8 and 28.13). Neither can
+    // after every publication (IEEE 1800-2023 28.8 and 28.13). Neither can
     // execute inside the closed Tier-1 evaluator, whose calls must be
     // scheduler-free. Reject the complete owner transitively while the
     // Simulation call graph is still available so Auto can retain the
@@ -641,7 +641,7 @@ LogicalResult materializeEvalTwoStateVariants(
           return;
         }
         // Pass-connected nets require component-wide resolution after every
-        // driver publication (IEEE 1800-2017 28.8 and 28.13). The native
+        // driver publication (IEEE 1800-2023 28.8 and 28.13). The native
         // lowering performs that resolution through the scheduler runtime,
         // so this operation cannot enter a runtime-free eval closure.
         if (stateLayout.hasPassSwitch &&

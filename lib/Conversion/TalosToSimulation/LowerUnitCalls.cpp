@@ -1717,7 +1717,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
       return failure();
     }
     Operation *receiverNode = children.front();
-    // IEEE 1800-2017 18.9: a method of the owning class may name a constraint
+    // IEEE 1800-2023 18.9: a method of the owning class may name a constraint
     // block on its own, which the frontend spells as a direct reference to the
     // block symbol rather than as a member access. That form's object is the
     // enclosing method's `this`.
@@ -2256,7 +2256,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
                          : name == "octtoa" ? 8
                          : name == "hextoa" ? 16
                                             : 10;
-        // IEEE 1800-2017 6.16.11 through 6.16.14 word the four methods alike,
+        // IEEE 1800-2023 6.16.11 through 6.16.14 word the four methods alike,
         // differing only in base: each stores "the ASCII <base> representation
         // of i" for the same signed `integer` formal. The sign therefore
         // survives the radix, so -11 spells "-b" in hex rather than the

@@ -186,7 +186,7 @@ bool isValidDesignAttributeValue(llvm::StringRef name, mlir::Attribute value) {
   return true;
 }
 bool isSupplyPGType(llvm::StringRef name) {
-  // IEEE 1801-2018 5.6 and 6.48 (upf.txt:4243-4259,11101-11113):
+  // IEEE 1801-2018 5.6 and 6.48:
   // standard primary, backup and bias types identify supply ports.
   return llvm::is_contained(
       llvm::ArrayRef<llvm::StringRef>{"primary_power", "primary_ground",

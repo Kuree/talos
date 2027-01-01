@@ -211,8 +211,9 @@ struct PowerCondition {
             policy, b, loc, context, descriptors,
             [&](FlatSymbolRefAttr ref) -> Value {
               auto source = supplies.lookup(ref.getValue());
-              // Evaluate our output inline, preserving clock/NBA ordering when
-              // source voltage or controls changed in this same activation.
+              // Evaluate the switch output inline, preserving clock/NBA
+              // ordering when source voltage or controls changed in this same
+              // activation.
               if (inlineOutput && input && source.id == power.id)
                 return drivenSupply(b, loc, context);
               return readSupplyStorage(b, loc, context, source);
@@ -268,7 +269,7 @@ struct PowerCondition {
     if (switchInputs.empty() && !upstream)
       return switchOutput(b, loc, context,
                           readSupplyStorage(b, loc, context, *input));
-    // IEEE 1801-2018 9.2.2/9.2.3 (upf.txt:14149-14154,14204-14214):
+    // IEEE 1801-2018 9.2.2/9.2.3:
     // evaluate each dependency before its consumer so inline reads agree
     // with propagation through the network before monitor dispatch.
     SmallVector<std::pair<const PowerCondition *, unsigned>> pending{{this, 0}};
@@ -344,7 +345,7 @@ struct PowerCondition {
   SwitchContribution inputContribution(OpBuilder &b, Location loc,
                                        Value context, const SwitchInput &route,
                                        Value value) const {
-    // IEEE 1801-2018 6.22 (upf.txt:7491-7499) calculates each input's
+    // IEEE 1801-2018 6.22 calculates each input's
     // contribution independently, including unknown controls and current
     // limiting.
     constexpr int64_t stateMask = 3, voltageMask = 0x3fffffffcULL;
@@ -391,7 +392,7 @@ struct PowerCondition {
           arith::OrIOp::create(b, loc, invalid, conflict(b, loc, context));
     Value sawFull = bit(false), sawPartial = bit(false), volts = integer(0);
     for (auto [index, route] : llvm::enumerate(switchInputs)) {
-      // IEEE 1801-2018 6.22 (upf.txt:7501-7512) merges the powered
+      // IEEE 1801-2018 6.22 merges the powered
       // contributions. OFF has no defined voltage to compare.
       auto source = inputContribution(b, loc, context, route, read(index));
       Value powered =
@@ -597,9 +598,9 @@ struct Lowering {
     };
     for (auto net : design.getOps<sim::SimNetDeclOp>())
       nets.try_emplace(net.getId(), net);
-    // We assume the HDL pull and supply defaults count as structural drivers
-    // under 4.6.4 (upf.txt:2380-2386), which leaves implicit HDL sources open
-    // to interpretation. This preserves their built-in values.
+    // Assume HDL pull and supply defaults count as structural drivers under
+    // IEEE 1801-2018 4.6.4, which leaves implicit HDL sources open to
+    // interpretation. This preserves their built-in values.
     for (auto net : design.getOps<sim::SimNetDeclOp>()) {
       switch (net.getResolutionKind()) {
       case sim::NetResolutionKind::Tri0:
@@ -658,7 +659,7 @@ struct Lowering {
     auto isDriven = [&](analysis::NetBit bit) {
       return hasDriver(bit) || drivenConnections.contains(canonicalKey(bit));
     };
-    // IEEE 1801-2018 4.6.4 (upf.txt:2380-2386) models each undriven
+    // IEEE 1801-2018 4.6.4 models each undriven
     // internal logic port with an anonymous driver that always drives a
     // corrupted value. Use the collapsed HDL net to avoid adding two drivers
     // when several logical ports name the same bit.
@@ -900,7 +901,7 @@ struct Lowering {
     if (!history)
       return desired;
 
-    // IEEE 1801-2018 9.2.2 (upf.txt:14156-14186): entering PARTIAL
+    // IEEE 1801-2018 9.2.2: entering PARTIAL
     // depends on whether the preceding logical state was ON or OFF.
     auto invert = [&](Value input) -> Value {
       return arith::XOrIOp::create(
@@ -1193,7 +1194,7 @@ struct Lowering {
         builder.setInsertionPointToEnd(loop);
         Value active;
         if (primary) {
-          // IEEE 1801-2018 6.55 (upf.txt:12213–12222): use the published
+          // IEEE 1801-2018 6.55: use the published
           // primary supply's simstate, even for another controlled domain.
           Value selected = readPowerStateSelection(
               builder, loc, context, stateControls, primary);
@@ -1337,7 +1338,7 @@ struct Lowering {
         auto allocate = [&](Location loc, StringRef name, Type type) {
           return storage(loc, name, type);
         };
-        // 9.3.2 (14374): the OFF fallback precludes UNDEFINED for supply sets.
+        // 9.3.2: the OFF fallback precludes UNDEFINED for supply sets.
         monitorPowerStateTransitions(builder, catalog, context, activeStates,
                                      false, allocate, report);
       }
@@ -1448,8 +1449,8 @@ struct Lowering {
       builder.setInsertionPointToEnd(cancel);
       // IEEE 1801-2018 6.57 does not define the lifetime of a replay still
       // active at the next power loss. Talos applies the scheduled-event
-      // cancellation rule in 9.5.3 (upf.txt:14505-14509) to replay children.
-      // Original HDL initialization is exempt under 9.2.1 (14131-14136)
+      // cancellation rule in 9.5.3 to replay children.
+      // Original HDL initialization is exempt under 9.2.1
       // and runs under the design root, outside this process tree.
       sim::SimDisableChildrenOp::create(builder, loc);
       cf::BranchOp::create(builder, loc, wait);
@@ -1459,8 +1460,7 @@ struct Lowering {
       if (ownerHistory)
         recovery = arith::AndIOp::create(builder, loc, recovery, ownerNormal);
     }
-    // IEEE 1801-2018 6.57 and 9.6.7 (upf.txt:12471-12478,12514-12518,
-    // 14647-14650): after the NORMAL publication releases corruption, the
+    // IEEE 1801-2018 6.57 and 9.6.7: after the NORMAL publication releases corruption, the
     // monitor queues the fresh activation in Active. Ordinary storage still
     // contains its corrupt value until a process writes it. Isolation
     // remains in effect until its own control releases the port.
@@ -1597,7 +1597,7 @@ struct Lowering {
           function(loc, (Twine("__upf_pg_input.") + symbol.getValue()).str(),
                    {contextType}, sim::EntryKind::Always);
       sim::mark<sim::metadata::PowerMonitor>(monitor);
-      // IEEE 1801-2018 6.15/9.2.2 (upf.txt:6428-6432,14204-14214): the
+      // IEEE 1801-2018 6.15/9.2.2: the
       // resolved root is observed once per publication and supplies all
       // compatible HDL input loads in the same simulation step.
       auto &entry = monitor.getBody().front();
@@ -1672,7 +1672,7 @@ struct Lowering {
       }
       return result;
     }
-    // IEEE 1801-2018 6.45 and 9.8 (upf.txt:10236-10240,14972-14974):
+    // IEEE 1801-2018 6.45 and 9.8:
     // an explicitly empty list uses the location's primary rail. For parent
     // isolation with a binary clamp, ground supplies 0 and power supplies 1.
     if (rule.getLatchClamp())
@@ -1758,18 +1758,17 @@ struct Lowering {
     Value ctx = fn.getArgument(0);
     Value data = flatten(builder, loc, value);
     Value input = load(builder, loc, handle(builder, loc, ctx, control));
-    // IEEE 1801-2018 9.8 (upf.txt:14954-14970) uses the previous
+    // IEEE 1801-2018 9.8 uses the previous
     // transparent value while latched. Unknown control corrupts both the
     // output and the saved value. An omitted isolation supply does not
-    // introduce a power condition (6.45, upf.txt:10229-10235).
+    // introduce a power condition (6.45).
     // With data and control events in the same time slot, the saved value
-    // comes from the last transparent evaluation before assertion (6.45,
-    // upf.txt:10199). Unordered Active events can race as in an HDL latch
-    // (IEEE 1800-2023 4.7, lrm-2023.txt:3851-3859).
+    // comes from the last transparent evaluation before assertion (6.45). Unordered Active events can race as in an HDL latch
+    // (IEEE 1800-2023 4.7).
     Value active = equalsLevel(builder, loc, input, rule.getHigh());
     Value inactive =
         equalsLevel(builder, loc, input, !rule.getHigh());
-    // IEEE 1801-2018 9.8 (upf.txt:14930-14947,14967-14986): each supplied
+    // IEEE 1801-2018 9.8: each supplied
     // stage qualifies its own output and latch before feeding the next stage.
     for (auto [index, stage] : llvm::enumerate(stages)) {
       Value powered;
@@ -1904,7 +1903,7 @@ struct Lowering {
     if (failed(watchIsolation(fn, std::nullopt, stages)))
       return failure();
 
-    // IEEE 1801-2018 9.10 (upf.txt:15016-15028): publish the original
+    // IEEE 1801-2018 9.10: publish the original
     // value while the repeater supply is NORMAL and the corrupt value
     // otherwise. Changes to that supply wake the same publication actor.
     auto marker = *output;
@@ -3280,7 +3279,7 @@ struct ElaborateUPFPass
       set.erase();
     for (auto equivalence : equivalences)
       equivalence.erase();
-    // IEEE 1801-2018 4.5.8 (upf.txt:2276-2293) uses these annotations
+    // IEEE 1801-2018 4.5.8 uses these annotations
     // for voltage compatibility analysis. They have no simulation effects.
     for (auto variation : llvm::make_early_inc_range(
              getOperation().getOps<upf::UPFSupplyVariationOp>()))

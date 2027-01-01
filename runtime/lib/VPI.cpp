@@ -30,7 +30,7 @@ using namespace talos::runtime::vpi;
 // which, unlike a thread_local with a destructor, needs no initialization check.
 thread_local std::shared_ptr<VPIActiveSlot> vpi::activeSlotOwner;
 thread_local VPIActiveSlot *vpi::activeSlot = nullptr;
-// Compatibility extension (docs/vpi.md): cocotb's bridge runs Python on
+// Cross-thread VPI compatibility extension: cocotb's bridge runs Python on
 // another thread while the simulation thread waits inside a VPI callback, and
 // that thread calls VPI. A thread with no simulation of its own acts, for the
 // length of one VPI call (ActingThread), for the one simulation inside an

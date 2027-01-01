@@ -104,14 +104,14 @@ inline bool isModportAccess(mlir::Operation *op) {
 inline constexpr ::mlir::StringLiteral modportPortNameAttrName =
     "modport_port_name";
 /// Source array-query order when typedef expansion differs from storage
-/// nesting (IEEE 1800-2017 20.7).
+/// nesting (IEEE 1800-2023 20.7).
 inline constexpr ::mlir::StringLiteral arrayQueryDimensionsAttrName =
     "talos.array_query_dimensions";
 /// Within one comparison or case, matching operands or labels share
 /// the left operand's or selector's number (6.22.1, 6.23).
 inline constexpr ::mlir::StringLiteral typeReferenceIdentityAttrName =
     "type_reference_identity";
-/// Ordered post-validation user-defined primitive declaration data.  The
+/// Ordered post-validation user-defined primitive declaration data. The
 /// frontend stores this dictionary under the unqualified semantic spelling;
 /// preparation carries it on the isolated executable unit under the Simulation
 /// spelling until unit lowering consumes it.
@@ -550,7 +550,7 @@ getTwoStatePattern(::mlir::Operation *operation, unsigned width);
     ::llvm::function_ref<::mlir::FailureOr<::mlir::Value>()> lowerPattern);
 
 /// Self-determined width of an unsized based literal whose most significant
-/// four-state bit is unknown, or nothing for any other node. IEEE 1800-2017
+/// four-state bit is unknown, or nothing for any other node. IEEE 1800-2023
 /// 5.7.1 fills that bit through every wider containing expression instead of
 /// padding the literal with zeros, so a widening of such a literal -- and any
 /// fold computed from one -- has to follow that rule rather than an ordinary
@@ -1059,7 +1059,7 @@ captureMetadata(::mlir::OpBuilder &builder, sim::CaptureKind kind,
 
 /// The bit-stream width of a fixed bit-stream type: a packed value's own
 /// width, or, for a fixed unpacked array or structure, the sum of its
-/// elements' widths as IEEE 1800-2017 11.4.14 concatenates them. Empty for
+/// elements' widths as IEEE 1800-2023 11.4.14 concatenates them. Empty for
 /// anything whose width the compiler cannot know.
 ::std::optional<uint64_t> fixedBitStreamWidth(::mlir::Type type);
 

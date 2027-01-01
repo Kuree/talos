@@ -16,8 +16,8 @@ namespace talos::analysis {
 /// and operand or result segment sizes). For an operation that stores
 /// inherent attributes as properties, `getAttrs()` builds and uniques a new
 /// dictionary on every call; this reads each property without one. As with
-/// `getAttrs()`, properties that are not attributes are left out; no operation
-/// of the dialects we walk keeps a symbol reference or a type in one.
+/// `getAttrs()`, properties that are not attributes are left out; no walked
+/// dialect stores a symbol reference or type in one.
 inline llvm::SmallVector<mlir::NamedAttribute, 8>
 collectAttributes(mlir::Operation *op) {
   mlir::DictionaryAttr discardable = op->getRawDictionaryAttrs();

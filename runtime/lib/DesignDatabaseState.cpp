@@ -561,7 +561,7 @@ talos_rt_status talos_rt_write_design_value(
     const uint64_t *value, const uint64_t *unknown, uint64_t bitWidth,
     DesignWritePropagation propagation) {
   // A bulk VPI put may suppress fanout while still updating authoritative
-  // state and its native mirrors (lrm-2023.txt:73865–73871).
+  // state and its native mirrors (IEEE 1800-2023 38.35).
   return accessState(context, cursor, const_cast<uint64_t *>(value),
                      const_cast<uint64_t *>(unknown), bitWidth, /*write=*/true,
                      propagation);
@@ -849,8 +849,7 @@ releaseDesignState(talos_rt_context *context, talos_rt_design_cursor_v1 cursor,
     if (signalBase == UINT64_MAX)
       return TALOS_RT_INVALID_HANDLE;
     // Release retains the current procedural value and compares any
-    // reinstated assignment against it (IEEE 1800-2023 10.6.2, 38.34,
-    // lrm-2023.txt:16488-16493,73569-73573). Even an unchanged slice
+    // reinstated assignment against it (IEEE 1800-2023 10.6.2, 38.34). Even an unchanged slice
     // can hand entire roots back to generated code below.
     refreshCleanRootsFromGeneratedPlanesUnlocked(
         context, stateOffset, bitWidth, directStateReadPlanUnlocked(context));

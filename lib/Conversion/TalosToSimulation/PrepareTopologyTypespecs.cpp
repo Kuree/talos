@@ -1014,8 +1014,7 @@ void DesignDescriptorMaterializer::emitInterfaceTypespecs() {
                                      InterfaceTypespecView{name, parent});
   }
   // Interface typespec aliases retain their own names while exposing the
-  // definition and modport parent of the resolved specialization
-  // (LRM 68414–68423). An array's element uses its canonical typespec.
+  // definition and modport parent of the resolved specialization (IEEE 1800-2023 37.30). An array's element uses its canonical typespec.
   SmallVector<sim::SimVPITypespecDeclOp> typespecInventory;
   if (preserveVPIMethodBindings)
     llvm::append_range(typespecInventory, design.getOps<sim::SimVPITypespecDeclOp>());

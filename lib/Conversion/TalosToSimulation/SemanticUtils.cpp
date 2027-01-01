@@ -570,7 +570,7 @@ Operation *getRuntimeNetDelay(Operation *op) {
   Operation *delay = getRuntimePropagationDelay(net);
   if (!delay || getNetInitializerExpressions(net).empty())
     return delay;
-  // IEEE 1800-2023 28.16.2 (lrm-2023.txt:56614–56620,56645–56651):
+  // IEEE 1800-2023 28.16.2:
   // a trireg's third value is net charge decay even with an initializer.
   return net.getNetKind() == semantic::SVNetKind::TriReg &&
                  getChildren(delay).size() == 3
@@ -623,7 +623,7 @@ bool writesHandleStorage(Operation *target) {
 }
 
 bool storageDecidesTruth(Operation *expression) {
-  // IEEE 1800-2017 12.4 reads a condition as a comparison against zero, and
+  // IEEE 1800-2023 12.4 reads a condition as a comparison against zero, and
   // only a packed integral value answers that from its stored bits. A handle
   // compares against null, whose representation need not be all-zero, and a
   // real compares as a float, which -0.0 and NaN both get wrong when read as
@@ -2232,7 +2232,7 @@ Operation *getTimingConditionOperand(Operation *operation, int32_t predicate) {
   SmallVector<Operation *> children = getChildren(operation);
   if (children.empty())
     return operation;
-  // IEEE 1800-2017 31.7 restricts the frozen outer forms to `~` and a
+  // IEEE 1800-2023 31.7 restricts the frozen outer forms to `~` and a
   // comparison with scalar 0/1. Their first child is the expression whose
   // LSB is sampled; the outer operator is represented by `predicate`.
   return peelImplicitConversions(children.front());
@@ -3650,7 +3650,7 @@ static FailureOr<Type> normalizeTypeUncached(Type type, Location location,
     return IntegerType::get(context, static_cast<unsigned>(*width));
   }
   // `time` is a four-state 64-bit unsigned integer, not a two-state one
-  // (IEEE 1800-2017 Table 6-8), so an uninitialized one reads as x and its
+  // (IEEE 1800-2023 Table 6-8), so an uninitialized one reads as x and its
   // arithmetic propagates unknown bits like any other four-state value.
   if (isa<semantic::TimeType>(type))
     return sim::LogicType::get(context, 64);
@@ -4521,7 +4521,7 @@ FailureOr<ParsedConstant> parseSVInteger(StringRef spelling, unsigned width,
       digits.contains('x') || digits.contains('z') || digits.contains('?');
 
   // Validate the digit string before using it to derive an unsized literal's
-  // width. IEEE 1800-2017 5.7.1 permits exactly one x, z, or ? digit in a
+  // width. IEEE 1800-2023 5.7.1 permits exactly one x, z, or ? digit in a
   // decimal based literal; nondecimal based literals admit those digits in
   // any position.
   if (radix == 10 && hasUnknown) {
@@ -4644,7 +4644,7 @@ FailureOr<ParsedConstant> parseSVInteger(StringRef spelling, unsigned width,
     // APInt's string constructor requires a width that can hold the literal,
     // and wraps silently in a no-assert build otherwise. Parse at the width
     // the digits need, then apply the explicitly declared size. IEEE
-    // 1800-2017 5.7.1 requires excess high bits of a sized literal to be
+    // 1800-2023 5.7.1 requires excess high bits of a sized literal to be
     // discarded; only an unsized spelling that contradicts its semantic width
     // remains malformed IR.
     unsigned needed = APInt::getSufficientBitsNeeded(digits, radix);
@@ -4818,7 +4818,7 @@ freezeConstantSpelling(Type normalized, Type source, StringRef spelling,
       }
       payload = builder.getUnitAttr();
     } else if (isa<sim::StringType>(normalizedType)) {
-      // IEEE 1800-2017 5.9 makes a string literal's value exactly the
+      // IEEE 1800-2023 5.9 makes a string literal's value exactly the
       // characters it encloses, so its spelling is taken as written -- padding
       // is part of the value, not layout around it.
       payload = builder.getStringAttr(text);

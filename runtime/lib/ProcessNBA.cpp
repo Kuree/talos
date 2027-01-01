@@ -5296,7 +5296,7 @@ talos_rt_status commitStaticNBARootUnlocked(talos_rt_context *context,
   auto *workingValue = accumulator.valuePlane;
   // A known right-hand side stages no unknown plane, also into a four-state
   // root. The old X/Z bits still decide the edges and the bits outside the
-  // write mask (IEEE 1800-2023 9.4.2, lrm-2023.txt:14752-14760). A two-state
+  // write mask (IEEE 1800-2023 9.4.2). A two-state
   // design may have no unknown plane at all.
   auto *workingUnknown = accumulator.unknownPlane
                              ? accumulator.unknownPlane

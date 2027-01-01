@@ -14,9 +14,7 @@
 // coordinator included, has an open footprint and is copied whole. A plane
 // byte generated code stores outside its declared footprint would stay stale
 // in the copy that VPI and the runtime read, yet vpi_get_value "shall
-// retrieve the simulation value" of an object (IEEE 1800-2023 38.15,
-// lrm-2023.txt:71845).
-//
+// retrieve the simulation value" of an object (IEEE 1800-2023 38.15).
 // The check runs while every plane write is still a typed state operation,
 // over the tables the runtime reads: the static root registrations, the
 // actor-root table, the spawn plans that bind actor slots to their entries
@@ -24,7 +22,6 @@
 // function addresses and closed indirect call sets, may store only into the
 // containers of the roots it declares. Bytes no root owns are padding no
 // reader observes.
-//
 //===----------------------------------------------------------------------===//
 
 #include "NativeStateAccess.h"

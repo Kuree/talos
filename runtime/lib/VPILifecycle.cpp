@@ -1023,7 +1023,7 @@ talos_rt_status applyCompiletfTermination(VPIState &state, uint32_t slot,
                                          VPIState::CompiletfTermination request) {
   bool finish = request.operation == vpiFinish;
   // Match the HDL termination diagnostic at time zero (IEEE 1800-2023
-  // 20.2, Table 20-1, lines 40758–40768). Use the SV call site's provenance.
+  // 20.2, Table 20-1). Use the SV call site's provenance.
   if (request.diagnostic != 0) {
     const uint8_t *file = nullptr;
     uint64_t fileSize = 0;
@@ -1157,9 +1157,9 @@ talos_rt_status compileUserSystemTasks(VPIState &state) {
           matches[count++] = &found->second;
       return matches;
     };
-    // 36.3.2: a registration under a built-in name shall override the
-    // built-in. Slang keeps the built-in bound (tmp/slang-upstream/ISSUES.md
-    // row 2), so say so for each one this design calls.
+    // IEEE 1800-2023 36.3.2: a registration under a built-in name shall
+    // override the built-in. Slang binds built-in names before VPI startup
+    // runs, so warn for each overridden built-in this design calls.
     std::vector<std::string_view> overridden;
     size_t userTaskCount = 0;
     for (size_t index = 0; index != sites.size(); ++index) {
@@ -2016,9 +2016,9 @@ extern "C" TALOS_VPI_EXPORT PLI_INT32 vpi_control(PLI_INT32 operation, ...) {
   case vpiStop:
   case vpiFinish: {
     uint32_t diagnostic = static_cast<uint32_t>(va_arg(arguments, PLI_INT32));
-    // IEEE 1800-2023 36.10.2 (lines 65189–65209) restricts startup and
+    // IEEE 1800-2023 36.10.2 restricts startup and
     // sizetf. During compiletf, defer $stop or $finish until the application
-    // routine returns (38.4, lines 71257–71266), before time-zero processes.
+    // routine returns (38.4), before time-zero processes.
     if (state->phase == VPIPhase::CompilingSystemTasks &&
         state->activeUserTask != UINT32_MAX) {
       state->compiletfTermination = VPIState::CompiletfTermination{

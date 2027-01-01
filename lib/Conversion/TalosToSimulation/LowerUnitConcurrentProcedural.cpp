@@ -69,7 +69,7 @@ LogicalResult ConcurrentAssertionLowering::lowerProceduralStatement() {
   std::string epochValuePath =
       (function.getSymName() + ".$procedural_assertion_epoch.value").str();
 
-  // IEEE 1800-2017 16.14.6.1 freezes const expressions and automatic
+  // IEEE 1800-2023 16.14.6.1 freezes const expressions and automatic
   // variables when a procedural assertion is queued. Preserve those values
   // explicitly; ordinary static design values remain references so the
   // outlined attempt samples their Preponed snapshots below.
@@ -354,9 +354,8 @@ LogicalResult ConcurrentAssertionLowering::lowerExpect() {
         builder, location, sim::ProcessControlKind::Kill, watcher, ValueRange{},
         schedule::ContinuationSiteAttr{}, checkCancelled);
     unit.setCurrent(checkCancelled);
-    // Expect unblocks only on success or failure (IEEE 1800-2023 16.17,
-    // LRM 32694–32697). A disabled attempt produces neither result
-    // (16.12, LRM 28825–28829), so the caller remains blocked.
+    // Expect unblocks only on success or failure (IEEE 1800-2023 16.17). A disabled attempt produces neither result
+    // (16.12), so the caller remains blocked.
     Value suppressed = sim::SimRefLoadOp::create(
         builder, location, builder.getI1Type(), cancelled);
     Block *report = unit.addBlock();
@@ -724,8 +723,7 @@ LogicalResult ConcurrentAssertionLowering::lowerExpectMonitor() {
     if (!cancelled)
       return success();
     // A disabled evaluation is neither a success nor a failure. The
-    // blocked caller has no result to consume (LRM 28825–28829,
-    // 32694–32705).
+    // blocked caller has no result to consume (IEEE 1800-2023 16.12, 16.17).
     llvm::SaveAndRestore<bool> unsampled(sampleAssertionValues, false);
     Location at = getSemanticLocation(disable);
     FailureOr<Value> current = unit.lowerExpression(disable);

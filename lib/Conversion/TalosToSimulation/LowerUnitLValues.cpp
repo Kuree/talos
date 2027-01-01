@@ -148,7 +148,7 @@ bool UnitLowering::drivesDelayedNet(Value driver) {
 namespace {
 
 /// Whether a dynamic container's element sits under this designator. IEEE
-/// 1800-2017 7.5, 7.8, and 7.10 give queues, associative arrays, and dynamic
+/// 1800-2023 7.5, 7.8, and 7.10 give queues, associative arrays, and dynamic
 /// arrays storage the container itself owns, which it hands out only by value,
 /// so naming a part of one needs a write that rebuilds the whole element.
 bool isContainerElementSubvalue(Operation *expression) {
@@ -168,7 +168,7 @@ bool isContainerElementSubvalue(Operation *expression) {
   return false;
 }
 
-/// Whether a class property sits under this designator. IEEE 1800-2017 8.3
+/// Whether a class property sits under this designator. IEEE 1800-2023 8.3
 /// makes a property a variable of the object, so a part of one is as
 /// assignable as a part of any other variable (7.2 for a structure member,
 /// 7.4.6 for an array element). The object's storage is managed and exposes no
@@ -765,7 +765,7 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
         }
       }
 
-      // IEEE 1800-2017 7.4.6 makes one element of an unpacked array an
+      // IEEE 1800-2023 7.4.6 makes one element of an unpacked array an
       // assignment target whether or not the index is constant, and 8.3 makes
       // a class property a variable of the object. Managed storage exposes no
       // stable interior reference, so a variable index reads the whole array,
@@ -3433,8 +3433,7 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
         }
         return success();
       }
-      // The complete converted sample determines the deadline (LRM
-      // 15988-15993).
+      // The complete converted sample determines the deadline (IEEE 1800-2023 10.3.3).
       if (!target || type != published.getType())
         continuousProjection->ignored.push_back(published);
       if (!target)
@@ -4079,7 +4078,7 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
     cf::CondBranchOp::create(builder, location, sameSize, matched, ValueRange{},
                              mismatch, ValueRange{});
     setCurrent(mismatch);
-    // IEEE 1800-2017 7.6 requires a queue source assigned to a slice to have
+    // IEEE 1800-2023 7.6 requires a queue source assigned to a slice to have
     // exactly the slice's run-time element count. A mismatch reports an error
     // and performs no operation.
     sim::SimErrorOp::create(builder, location,
@@ -4351,7 +4350,7 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
          isa<sim::StringType>(destination.type))) {
       // A fixed aggregate member backed by ordinary storage is itself a
       // writable variable. Preserve that subelement identity instead of
-      // rebuilding and storing the whole aggregate: IEEE 1800-2017 10.3.2
+      // rebuilding and storing the whole aggregate: IEEE 1800-2023 10.3.2
       // permits separate continuous assignments to disjoint members, and a
       // direct store is also the compact path for procedural member writes.
       CapturedLValue selected;
@@ -5756,7 +5755,7 @@ LogicalResult UnitLowering::emitClockingOutputDrive(
         scaled =
             static_cast<long double>(parsed->value.getZExtValue()) * unitFS;
     }
-    // IEEE 1800-2017 14.4 counts a bare skew in the clocking scope's own time
+    // IEEE 1800-2023 14.4 counts a bare skew in the clocking scope's own time
     // units, which `scaled` has resolved to femtoseconds. Simulation delays are
     // counted in design-precision ticks.
     FailureOr<uint64_t> designPrecisionFS =
@@ -6208,7 +6207,7 @@ FailureOr<Value> UnitLowering::readBitStreamValue(Value stream, Value start,
       .getResult();
 }
 
-// IEEE 1800-2017 11.4.14 makes the bit-stream of an unpacked array or
+// IEEE 1800-2023 11.4.14 makes the bit-stream of an unpacked array or
 // structure the concatenation of its elements' bit-streams in left-to-right
 // order, so a fixed aggregate of packed leaves has a width the compiler knows
 // and a target position for every leaf.
@@ -6300,9 +6299,8 @@ static Value extractBitStreamWindow(OpBuilder &builder, Location location,
                                  builder.getIntegerType(width), packed);
 }
 
-// IEEE 1800-2023 11.4.14.2–11.4.14.3 (LRM lines 18807–18810 and
-// 18823–18829): the input's trailing short block becomes the result's leading
-// block. Each full block keeps its internal bit order.
+// IEEE 1800-2023 11.4.14.2–11.4.14.3: the input's trailing short block becomes
+// the result's leading block. Each full block keeps its internal bit order.
 static Value unpackPackedStream(OpBuilder &builder, Location location,
                                 Value packed, unsigned width, unsigned slice) {
   constexpr unsigned groupLimit = 128;
@@ -6571,8 +6569,7 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
   SmallVector<std::function<LogicalResult(UnitLowering &, ValueRange)>>
       deferredWrites;
   auto snapshotAcrossControl = [&](Value snapshot) -> FailureOr<Value> {
-    // IEEE 1800-2023 9.4.5 and 10.4 (LRM lines 15107–15124,
-    // 16100–16105, 16149–16154): capture the source before waiting and
+    // IEEE 1800-2023 9.4.5 and 10.4: capture the source before waiting and
     // resolve a blocking destination at resumption. NBA destinations are
     // captured while the statement executes.
     if (!control)
@@ -6739,7 +6736,7 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
       spanWidth = fixedBitStreamWidth(*type);
     }
 
-    // IEEE 1800-2023 10.4.2 (LRM lines 16139–16140) excludes
+    // IEEE 1800-2023 10.4.2 excludes
     // nonblocking assignments to elements of dynamically sized arrays.
     if (nonblocking && withRange &&
         isa<sim::DynamicArrayType, sim::QueueType>(*type))
@@ -6846,7 +6843,7 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
     setCurrent(accepted);
     return success();
   };
-  // IEEE 1800-2023 11.4.14.3 (LRM lines 18823–18828): reorder the
+  // IEEE 1800-2023 11.4.14.3: reorder the
   // consumed source prefix, and report a source that cannot fill the targets.
   std::optional<uint64_t> prefixWidth;
   if (everyTargetFixed)
@@ -6897,8 +6894,7 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
   SmallVector<Value> trialValues;
   SmallVector<std::function<LogicalResult()>> publishTrial;
   if (dependentRange) {
-    // IEEE 1800-2023 11.4.14.2–11.4.14.4 (lrm-2023.txt:18797–18810,
-    // 18823–18828, 18886–18891): reverse the consumed left prefix and
+    // IEEE 1800-2023 11.4.14.2–11.4.14.4: reverse the consumed left prefix and
     // evaluate each with range at its array using the earlier decoded values.
     // The LRM leaves the prefix choice open when those values depend on the
     // reversal. The user chose the smallest self-consistent consumed width.
@@ -6942,7 +6938,7 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
   };
   // A leading range can determine the runtime extent when the remaining
   // targets have fixed widths. Evaluating it at the first unpack preserves
-  // the sequencing required by 11.4.14.4 (LRM lines 18885–18891).
+  // the sequencing required by 11.4.14.4.
   bool useLeadingRange =
       !trial && destination.getSliceSize() != 0 && !prefixWidth &&
       infos.front().withRange &&
@@ -7001,7 +6997,7 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
     }
 
     if (auto fixedArray = dyn_cast<sim::UnpackedArrayType>(info.type)) {
-      // IEEE 1800-2023 11.4.14.4 (lines 18885–18896 and 18911–18912):
+      // IEEE 1800-2023 11.4.14.4:
       // evaluate the range at this point in the unpack, update only the
       // selected elements, and report any portion outside the array.
       Location targetLocation = getSemanticLocation(info.withRange);
@@ -7172,7 +7168,7 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
       if (continuousProjection ||
           (dependsOnReads && destination.getIsFixedSize())) {
         // The select is already an lvalue. Rebuilding its parent would
-        // schedule stale writes to the unselected elements (LRM 18911-18912),
+        // schedule stale writes to the unselected elements (IEEE 1800-2023 11.4.14.4),
         // and a net has no storage to read them back from.
         auto type = getNormalizedSemanticType(info.withRange);
         if (failed(type) || failed(checkBounds()))
@@ -7277,7 +7273,7 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
         Value index = arith::SelectOp::create(builder, targetLocation, ascends,
                                               ascendingIndex, descendingIndex);
         // Array insertion preserves the array at invalid indices
-        // (7.4.5, LRM lines 9652–9656).
+        // (7.4.5).
         updatedArray = sim::SimArrayDynInsertOp::create(
             builder, targetLocation, fixedArray, header->getArgument(1),
             *element, index);
@@ -7950,7 +7946,7 @@ LogicalResult UnitLowering::emitDetachedAction(
     return failure();
   }
 
-  // IEEE 1800-2017 10.4.2 evaluates the assignment operands when the
+  // IEEE 1800-2023 10.4.2 evaluates the assignment operands when the
   // statement is encountered. In particular, the repeat count must not be
   // reread by the later scheduler-owned action.
   Value repeatCount;
@@ -8958,7 +8954,7 @@ UnitLowering::lowerPortConnection(semantic::SVPortConnectionOp op) {
         upf::UPFPortValueOp::create(builder, location, converted->getType(),
                                     *converted, *function.getCodeUnitId())
             .getResult();
-  // IEEE 1800-2017 10.8 and 23.3.3 make this output-port connection an
+  // IEEE 1800-2023 10.8 and 23.3.3 make this output-port connection an
   // assignment-like continuous assignment. Preserve the ordinary assignment
   // dispatch for a Clause 11.4.14.3 streaming target: its semantic type is
   // intentionally void because the individual stream elements are the

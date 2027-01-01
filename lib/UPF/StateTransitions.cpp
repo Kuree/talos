@@ -128,7 +128,7 @@ struct TransitionMonitor {
     store(builder, location, currentRef, newCurrent);
 
     // Supply sets always have OFF as a fallback, while a group without a
-    // matching state has UNDEFINED (upf.txt:14374-14383). Zero is strictly
+    // matching state has UNDEFINED (IEEE 1801-2018 9.3.2). Zero is strictly
     // the history sentinel before the first stable observation.
     Value zero = constant(stateMask());
     Value initialized = different(oldCurrent, zero);
@@ -159,7 +159,7 @@ struct TransitionMonitor {
     Value before = contains(oldActive, from);
     Value after = contains(newActive, to);
     Value changedMembership;
-    // IEEE 1801-2018 9.4 (upf.txt:14428-14441): climbing to an
+    // IEEE 1801-2018 9.4: climbing to an
     // abstraction is departure from the refinement. For the other
     // directions the destination must become active.
     if (ancestors[from][to]) {
@@ -197,10 +197,9 @@ struct TransitionMonitor {
     auto allowed = stateMask();
     bool refining = ancestors[to][from];
     bool related = refining || ancestors[from][to];
-    // Project reading of IEEE 1801-2018 6.7 and 9.4: 6.7 (upf.txt:
-    // 5612-5632) explicitly allows strictly intermediate refinements in
-    // either direction, although 9.4's related-state sequences omit them
-    // (14428-14436). 9.4's general rule (14405-14409) qualifies UNDEFINED
+    // Project reading of IEEE 1801-2018 6.7 and 9.4: 6.7 explicitly allows
+    // strictly intermediate refinements in either direction, although 9.4's
+    // related-state sequences omit them. 9.4's general rule qualifies UNDEFINED
     // with an incomplete power-state catalog. Apply both provisions.
     if (related) {
       unsigned refined = refining ? to : from;
@@ -238,7 +237,7 @@ struct TransitionMonitor {
     if (!ancestors[from][to]) {
       // A path towards a refinement cannot start when that refinement
       // was already active. This distinguishes descending from returning
-      // through the same intermediate state (upf.txt:14428-14441).
+      // through the same intermediate state (IEEE 1801-2018 9.4).
       Value alreadyThere = contains(oldActive, to);
       Value notYetThere = negate(alreadyThere);
       before = both(before, notYetThere);
@@ -292,7 +291,7 @@ struct TransitionMonitor {
       covered = either(covered, occurred);
     }
     for (auto path : paths) {
-      // IEEE 1801-2018 4.7.10 (upf.txt:3064-3067): when a transition
+      // IEEE 1801-2018 4.7.10: when a transition
       // completes, ignore other still-pending paths with the same start.
       Value unfinished = negate(progress[path.source].finished);
       Value keep = both(path.continuation, unfinished);
@@ -300,8 +299,8 @@ struct TransitionMonitor {
     }
 
     if (catalog.getComplete()) {
-      // IEEE 1801-2018 6.7 (upf.txt:5557) closes the transition catalog.
-      // Follow informative Annex H.3.2 (31796-31797): every actual edge
+      // IEEE 1801-2018 6.7 closes the transition catalog.
+      // Follow informative Annex H.3.2: every actual edge
       // outside the declared catalog and its admissible paths is illegal.
       Value abandoned = none;
       for (auto source : progress) {

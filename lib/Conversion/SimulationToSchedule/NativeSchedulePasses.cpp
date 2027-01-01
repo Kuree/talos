@@ -297,10 +297,10 @@ struct LateInputWrite {
 
 // Whether the predicates of all disable iff can read the state itself. The
 // runtime evaluates them whenever an input is published (IEEE 1800-2023 9.4.2,
-// 16.12; lrm-2023.txt:14750,28807), so every writer of an input must publish
+// 16.12), so every writer of an input must publish
 // each write before the next one: see findLateInputWrite. A net must also have
 // one contribution that covers it, so that a drive is a write of the resolved
-// value (6.6.1; lrm-2023.txt:5342): see collectDrivers. Otherwise the runtime
+// value (6.6.1): see collectDrivers. Otherwise the runtime
 // keeps an image of its own, which each publication brings up to date in
 // source order.
 // `late` is set where a known process prevents it.
@@ -1611,7 +1611,7 @@ LogicalResult NativePipelineAnalysis::planActors() {
       return module.emitError(
                  "runtime-observed source writer has no process analysis"),
              failure();
-    // IEEE 1800-2017 Clauses 31.7 and 31.9.1 require runtime-owned timing
+    // IEEE 1800-2023 Clauses 31.7 and 31.9.1 require runtime-owned timing
     // observers to see their primary/source publication in the same scheduler
     // cohort. Keep every activation of an overlapping writer behind an exact
     // cold checkpoint so the generic scheduler performs the publication and
@@ -1674,7 +1674,7 @@ LogicalResult NativePipelineAnalysis::planActors() {
       useAOT = false;
     }
   }
-  // IEEE 1800-2017 16.14 and Clause 31 coordinators deliberately retain cohort
+  // IEEE 1800-2023 16.14 and Clause 31 coordinators deliberately retain cohort
   // ordering in a runtime-owned actor. Forced-hybrid eligibility alone also
   // covers other cold assertion shapes, so only matching static-superstep
   // metadata certifies a closed native eval island.
@@ -1780,11 +1780,10 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
   bool checkDirectWork = false;
   SmallVector<sim::SimFuncOp> directCandidates;
   SymbolTableCollection planningSymbols;
-  // capability.  The specialization analysis has already proved each root's
-  // fixed descriptor, width, and native-plane offset.  Make those facts
-  // available to generic and hybrid lowering as well; dynamic handles still
-  // use the validating runtime helpers and writable VPI roots retain their
-  // generated guards.
+  // Static specialization has already proved each root's fixed descriptor,
+  // width, and native-plane offset. Make those facts available to generic and
+  // hybrid lowering as well; dynamic handles still use the validating runtime
+  // helpers and writable VPI roots retain their generated guards.
   // Read-only VPI is a reflection capability, not an always-live observer.
   // Explicit VPI/DPI calls are safe points and design reads consult the
   // generated plan's canonical plane directly. Full VPI uses guarded
@@ -1963,8 +1962,7 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
           !monitors.isArgument(function)) {
         hasObserver = true;
         // A disable iff predicate reads the current publication image on
-        // every transition of its inputs (IEEE 1800-2023 16.12,
-        // lrm-2023.txt:28807-28829). Only admit
+        // every transition of its inputs (IEEE 1800-2023 16.12). Only admit
         // predicates whose complete read set uses the runtime publication
         // bridge. The planes remain separate for these readers.
         ArrayAttr effects = function.getEffectSummaryAttr();
@@ -2914,8 +2912,8 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
           module, UnitAttr::get(module.getContext()));
     if (runtimeCalendar && hasObserver) {
       // The certificate describes HDL writers. The runtime separates the
-      // publication image before a VPI mutation (38.34, lrm-2023.txt:73552)
-      // or when a live read lease is acquired (38.36, lrm-2023.txt:73967).
+      // publication image before a VPI mutation (38.34)
+      // or when a live read lease is acquired (38.36).
       bool hasSAIF = saif::has<saif::Output>(module);
       LateInputWrite late;
       bool shared = !hasSAIF && publishesAssertionInputsInOrder(

@@ -59,7 +59,7 @@ constexpr llvm::StringLiteral zeroExtendsAttrName = "zero_extends";
 constexpr llvm::StringLiteral declaredTimePrecisionAttrName =
     "declared_time_precision_fs";
 
-// IEEE 1800-2017 20.7 query order cannot be reconstructed from a canonical
+// IEEE 1800-2023 20.7 query order cannot be reconstructed from a canonical
 // storage type after unpacked-array typedef boundaries have been erased.
 constexpr llvm::StringLiteral arrayQueryDimensionsAttrName =
     "talos.array_query_dimensions";
@@ -1325,7 +1325,7 @@ void SlangASTImporter::addCallAttributes(const slang::ast::CallExpression &node,
       SET_OP_ATTR(DynamicCastEnumValues, builder.getArrayAttr(values));
     }
   }
-  // IEEE 1800-2017 13.4.1: `void'(some_function())` uses a call as a
+  // IEEE 1800-2023 13.4.1: `void'(some_function())` uses a call as a
   // statement and discards its return value, so the call keeps its
   // function semantics. slang drops the void conversion, leaving the
   // syntax as the only record of the spelling, and 6.24.2 makes the
@@ -2465,8 +2465,8 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
       attrs.set("real_literal_spelling", builder.getStringAttr(spelling));
   } else if constexpr (std::same_as<T, slang::ast::TimeLiteral>) {
     // A time literal is a realtime value scaled to the current time unit.
-    // IEEE 1800-2017 5.8 also rounds it to the current time precision;
-    // IEEE 1800-2023 5.8 does not, leaving rounding to delays (3.14.1).
+    // IEEE 1800-2017 5.8 rounds it to the current time precision; IEEE 1800-2023
+    // 5.8 does not, leaving rounding to delays (3.14.1).
     double value = node.getValue();
     if (compilation.languageVersion() < slang::LanguageVersion::v1800_2023) {
       slang::TimeScale scale = node.getScale();

@@ -15,7 +15,7 @@ inline std::string talos_rt_strength_name(unsigned magnitude) {
   return magnitude < std::size(names) ? std::string(names[magnitude]) : "";
 }
 
-// Canonical IEEE 1800-2017 21.2.1.5 rendering shared by output formatting and
+// Canonical IEEE 1800-2023 21.2.1.4 rendering shared by output formatting and
 // the exhaustive scanner round-trip test.
 inline std::string talos_rt_format_strength_range(uint16_t strengths) {
   strengths &= (uint16_t{1} << 15) - 1;

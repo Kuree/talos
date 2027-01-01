@@ -631,7 +631,7 @@ buildNativeStaticActorRootPlan(
     if (!function || actor == actorSlots.end())
       continue;
     IntegerAttr codeUnit = function.getCodeUnitIdAttr();
-    // IEEE 1800-2017 Clauses 31.7 and 31.9.1 require these exact source
+    // IEEE 1800-2023 Clauses 31.7 and 31.9.1 require these exact source
     // publications to pass through a runtime checkpoint. Do not attribute a
     // checkpoint-owned write to the runtime-free direct actor when certifying
     // generated primary reads.
@@ -690,7 +690,7 @@ buildNativeStaticActorRootPlan(
       if (addedWrite)
         work.push_back({function, true});
     };
-    // IEEE 1800-2023 6.6.1 and 28.12 (lrm-2023.txt:5342, 55675): the
+    // IEEE 1800-2023 6.6.1 and 28.12: the
     // drivers of a net combine into its value. A continuous assignment or
     // gate drives its net through a contribution of its own, which native
     // code stores beside the net in both planes before resolving. The net
@@ -1323,7 +1323,7 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
     else if (auto suspend = dyn_cast<sim::SimSuspendAnyOp>(terminator))
       site = suspend.getSiteAttr();
     else if (auto suspend = dyn_cast<sim::SimSuspendClockSetOp>(terminator)) {
-      // IEEE 1800-2017 31.7 samples `&&&` only after a primary timing event.
+      // IEEE 1800-2023 31.7 samples `&&&` only after a primary timing event.
       // The compute graph therefore exposes only primary Watch effects here;
       // a compiled condition read must not become a fanout dependency.
       site = suspend.getSiteAttr();

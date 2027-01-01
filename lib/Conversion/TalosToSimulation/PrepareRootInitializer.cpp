@@ -377,12 +377,12 @@ void DesignPreparation::fillRootInitializer() {
       return nullptr;
     return leadingStatement(children.front());
   };
-  // IEEE 1800-2017 9.2.2.1: "If an always procedure has no control for
+  // IEEE 1800-2023 9.2.2.1: "If an always procedure has no control for
   // simulation time to advance, it will create a simulation deadlock
   // condition." Such a procedure does not start by waiting -- it runs its body
   // the moment it is spawned -- so putting it ahead of the continuous drivers
   // would let it read a net before any driver had propagated, where 6.5 makes
-  // "the resultant value of multiple drivers ... determined by the resolution
+  // "the resultant value of multiple drivers... determined by the resolution
   // function of the net type". A clocking-event or sequence-endpoint monitor
   // carries no procedural block of its own and always begins at its event
   // control.
@@ -403,7 +403,7 @@ void DesignPreparation::fillRootInitializer() {
     return unit.entryKind == sim::EntryKind::AlwaysComb ||
            unit.entryKind == sim::EntryKind::AlwaysLatch;
   };
-  // IEEE 1800-2017 4.9.1: a continuous assignment process "is also evaluated at
+  // IEEE 1800-2023 4.9.1: a continuous assignment process "is also evaluated at
   // time zero in order to propagate constant values. This includes implicit
   // continuous assignments inferred from port connections." A driver whose
   // source is constant never transitions afterwards, so this time-zero
@@ -973,7 +973,7 @@ void DesignPreparation::fillRootInitializer() {
     if (eventWaits.contains(&unit) && failed(spawnRootUnit(unit)))
       return abort();
 
-  // IEEE 1800-2017 9.2.2.2 requires the automatic time-zero activation of an
+  // IEEE 1800-2023 9.2.2.2 requires the automatic time-zero activation of an
   // always_comb procedure to occur after all initial and always procedures
   // have started. Section 9.2.2.3 applies the same rule to always_latch.
   for (PreparedUnit &unit : units) {

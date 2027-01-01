@@ -986,7 +986,7 @@ LogicalResult SimObserverBindOp::verify() {
       return emitOpError(
           "captures must use storage, net, driver, named-event, covergroup, "
           "or managed handles, or two-state values");
-    // IEEE 1800-2017 9.4.2 allows an event expression to select a member of an
+    // IEEE 1800-2023 9.4.2 allows an event expression to select a member of an
     // aggregate as long as the expression itself reduces to a singular value,
     // so a capture may name the whole aggregate the evaluator indexes into.
     // Only the observer's result has to be singular, and its type carries that.

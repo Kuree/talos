@@ -92,7 +92,7 @@ void changeFile(talos_rt_context *context, FileEntry &entry) {
   entry.changedAt = ++context->fileEpoch;
 }
 
-// IEEE 1800-2023 21.3.7 (lrm-2023.txt:44483-44489) describes the latest
+// IEEE 1800-2023 21.3.7 describes the latest
 // I/O operation. Talos interprets that as the latest operation on the file
 // descriptor supplied to $ferror.
 void beginFileIO(FileEntry &entry) {
@@ -110,7 +110,7 @@ void recordIOError(talos_rt_context *context, FileEntry &entry,
                                     hostErrorMessage(entry.lastError));
 }
 
-// IEEE 1800-2023 21.3.6 (lrm-2023.txt:44454-44468) flushes buffered
+// IEEE 1800-2023 21.3.6 flushes buffered
 // output. C17 7.21.5.2 only permits fflush on an output stream or an update
 // stream whose most recent operation was not input.
 bool flushOutput(talos_rt_context *context, FileEntry &entry) {
@@ -183,7 +183,7 @@ bool checkNegativeEndSeek(FileEntry &entry, int64_t offset) {
 
 bool seekFile(FileEntry &entry, int64_t offset, int origin) {
   errno = 0;
-  // IEEE 1800-2023 21.3.5 (lrm-2023.txt:44406-44428, 44451-44452)
+  // IEEE 1800-2023 21.3.5
   // changes position and cancels pushed bytes on repositioning. Reject
   // impossible seeks before stdio can discard buffered input on failure.
   if (origin == SEEK_CUR &&
@@ -430,7 +430,7 @@ ScanResult scanFileField(FileEntry &entry, const char *prefix,
 
   char letter =
       static_cast<char>(std::tolower(static_cast<unsigned char>(specifier)));
-  // IEEE 1800-2017 21.3.4.3: %m consumes no input field. The lexical scope is
+  // IEEE 1800-2023 21.3.4.3: %m consumes no input field. The lexical scope is
   // materialized by lowering, while the runtime still owns prefix matching
   // and the descriptor position.
   if (letter == 'm')
@@ -585,8 +585,7 @@ ScanResult scanFileRaw(FileEntry &entry, const char *prefix,
       if (reader.error())
         return ScanResult::Error;
       // A partial raw field cannot be assigned, but it already consumed
-      // matching input (IEEE 1800-2023 21.3.4.3, lrm-2023.txt:44292-44296,
-      // 44315-44318). Only exhaustion before the field is EOF here.
+      // matching input (IEEE 1800-2023 21.3.4.3). Only exhaustion before the field is EOF here.
       return raw.empty() ? ScanResult::EndOfFile : ScanResult::Mismatch;
     }
     raw.push_back(static_cast<char>(character));
@@ -623,9 +622,9 @@ talos_rt_status writeUnlocked(talos_rt_context *context, uint32_t descriptor,
               (entry->direction == FileEntry::Direction::Input &&
                !std::feof(entry->stream)))) {
       // Reconcile a seekable update stream's input position before writing.
-      // Repositioning cancels pushback (21.3.5, lrm-2023.txt:44410, 44428).
+      // Repositioning cancels pushback (21.3.5).
       // Without repositioning, a write leaves pending input available, as on
-      // a write-only descriptor (21.3.4.1, lrm-2023.txt:44099-44104).
+      // a write-only descriptor (21.3.4.1).
       if (!seekFile(*entry, 0, SEEK_CUR) && errno != ESPIPE)
         error = errno ? errno : EIO;
     }
@@ -1375,7 +1374,7 @@ extern "C" talos_rt_status talos_rt_v1_file_getc(talos_rt_context *context,
     }
     if (!entry->readable) {
       // Reading a write-only descriptor is a read error (21.3.1,
-      // 21.3.4.1, lrm-2023.txt:43853-43865, 44064-44079).
+      // 21.3.4.1).
       recordIOError(context, *entry, "fgetc failed", EBADF);
       return TALOS_RT_EOF;
     }
@@ -1408,7 +1407,7 @@ extern "C" talos_rt_status talos_rt_v1_file_ungetc(talos_rt_context *context,
     if (status != TALOS_RT_OK)
       return status;
     beginFileIO(*entry);
-    // 21.3.4.1 (lrm-2023.txt:44099-44104) pushes a byte into the
+    // 21.3.4.1 pushes a byte into the
     // descriptor. Host ungetc can reject an update stream before its first
     // read or after repositioning.
     if (!entry->readable && !entry->pendingInput.empty()) {
@@ -1511,7 +1510,7 @@ extern "C" talos_rt_status talos_rt_v1_file_scan_field(
     std::unique_lock<TalosContextMutex> lock;
     talos_rt_status status =
         checkFileArguments(context, descriptor, entry, lock);
-    // IEEE 1800-2017 21.3.4.3 ends $fscanf with EOF when the input ends before
+    // IEEE 1800-2023 21.3.4.3 ends $fscanf with EOF when the input ends before
     // the first conversion, and a descriptor that was never opened has no
     // input to begin with -- $fopen hands back 0 for a file it could not open.
     // That is a failed conversion, not a failed simulation, so it reads as end
@@ -1831,8 +1830,7 @@ extern "C" talos_rt_status talos_rt_v1_file_eof(talos_rt_context *context,
         checkFileArguments(context, descriptor, entry, lock);
     if (status != TALOS_RT_OK)
       return status;
-    // $feof only queries the stream's EOF state (21.3.8,
-    // lrm-2023.txt:44490-44497), so it leaves the last I/O result alone.
+    // $feof only queries the stream's EOF state (21.3.8), so it leaves the last I/O result alone.
     *outIsEOF = entry->pendingInput.empty() &&
                 (!entry->readable || std::feof(entry->stream));
     return TALOS_RT_OK;

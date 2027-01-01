@@ -1,14 +1,12 @@
 //===- VPIGateDelays.cpp - Delays VPI gives gates without delays ---------===//
 //
 // IEEE 1800-2023 38.32 lets vpi_put_delays set the delays of a primitive. A
-// gate without a delay specification has zero delays (28.16, lrm-2023.txt:
-// 56479), and its generated code drives plainly: it has no delay cells, so a
+// gate without a delay specification has zero delays (28.16), and its generated code drives plainly: it has no delay cells, so a
 // design VPI may write runs exactly as one it may not. (A gate whose
 // terminals call subroutines keeps cells: VPI may give it delays during its
 // own evaluation.) Its bytecode marks
 // each output drive (TALOS_RT_DB_STORE_STATE_VPI_GATE_SITE), and the drive
 // goes through the gate's inertial site once the gate has delays.
-//
 // The first vpi_put_delays to such a gate stores its delays here and moves
 // the processes whose bodies drive it to bytecode through their bytecode
 // continuations, all of their continuations. The runtime executes every
@@ -21,8 +19,7 @@
 // which executes the actor on bytecode. Any other such plan cannot route a
 // single actor, so it deoptimizes to the runtime scheduler at its next
 // boundary.
-//
-// A value change callback runs after the change (38.36.1, lrm-2023.txt:74046);
+// A value change callback runs after the change (38.36.1);
 // the runtime calls it at the publication, while the publishing code still
 // runs. If generated code publishes a change and then reaches a site drive in
 // the same activation, a callback on that change may give the site's gate
@@ -30,7 +27,6 @@
 // bodies that publish it that way (their exposure records) move to bytecode
 // as well, before they next run. Plan code needs no records: the watch hands
 // the owners that write the watched state to their source processes.
-//
 //===----------------------------------------------------------------------===//
 
 #include "VPIGateDelays.h"

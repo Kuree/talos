@@ -120,7 +120,7 @@ static int reduceThroughPass(int level, bool resistive) {
   return resistive ? resistiveReduction[level] : std::min(level, 6);
 }
 
-// IEEE 1800-2017 28.13 and 28.14: a nonresistive bidirectional pass switch
+// IEEE 1800-2023 28.13 and 28.14: a nonresistive bidirectional pass switch
 // limits supply to strong, while a resistive switch applies Table 28-8. Apply
 // the transfer pointwise because an ambiguous value is represented as a range
 // on the signed strength scale.
@@ -5944,7 +5944,7 @@ static bool resolveNetRootsFromDrivers(
         continue;
       }
     }
-    // IEEE 1800-2017 28.12 defines an ambiguous signal as a range on the
+    // IEEE 1800-2023 28.12 defines an ambiguous signal as a range on the
     // signed Figure 28-2 strength scale. Resolve the small, fixed 15-point
     // domain exactly, then collapse the final range to a four-state value.
     // Keeping L/H ranges until every driver participates is essential: a
@@ -8733,7 +8733,7 @@ extern "C" talos_rt_status talos_rt_v1_net_attach_delay_evaluator(
         continue;
       if (net->propagationDelays.empty() || !net->propagationDelays[bit])
         return TALOS_RT_INVALID_DESIGN;
-      // IEEE 1800-2023 23.3.3.7 (lrm-2023.txt:49295): each collapsed
+      // IEEE 1800-2023 23.3.3.7: each collapsed
       // component takes the dominant declaration's delay. Bind by electrical
       // root so every view gets that evaluator, including a vector with a
       // different owner for each slice.
@@ -9090,8 +9090,7 @@ talos_rt_status talos_rt_deposit_design_nets(
       if (!publishNetBits(context, *cache, publications, changed))
         return context->schedulerStatus;
     } else {
-      // vpiPropagateOff changes every alias without notifying the fanout
-      // (lrm-2023.txt:73865–73871).
+      // vpiPropagateOff changes every alias without notifying the fanout (IEEE 1800-2023 38.35).
       if (!storeNetBits(context, publications, changed))
         return TALOS_RT_INVALID_DESIGN;
       for (const NetPublication &publication : publications) {

@@ -2899,7 +2899,7 @@ LogicalResult SimNetDeclOp::verify() {
                     (*delays)[index + 2] == -1;
       if (absent)
         continue;
-      // IEEE 1800-2017 28.16.2 assigns -1 in the third slot to omitted
+      // IEEE 1800-2023 28.16.2 assigns -1 in the third slot to omitted
       // trireg charge decay. A collapsed alias can carry this normalized
       // triple while retaining its declared non-trireg resolution kind, so
       // the design verifier checks its effective scalar component kind.

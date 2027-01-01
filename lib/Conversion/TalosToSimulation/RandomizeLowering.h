@@ -805,7 +805,7 @@ private:
   bool emittedSoft = false;
   llvm::DenseMap<mlir::Operation *, uint64_t> softPriorities;
   // Visit constraints in their declared priority order (IEEE 1800-2023
-  // 18.5.13.1–2, lrm-2023.txt:35827–35830,35930–35933) so capture slots
+  // 18.5.13.1–2) so capture slots
   // are independent of operation addresses.
   mlir::SmallVector<std::pair<mlir::Operation *, uint64_t>>
       softDeclarationOrder;

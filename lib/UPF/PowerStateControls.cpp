@@ -60,7 +60,7 @@ void planExpression(PowerStateCommandPlan &plan,
     if (opcode == Opcode::And || opcode == Opcode::Or ||
         opcode == Opcode::BitAnd || opcode == Opcode::BitOr) {
       bool disjunction = opcode == Opcode::Or || opcode == Opcode::BitOr;
-      // IEEE 1801-2018 4.7.3 and 9.3.1 (upf.txt:2684-2702,14286-14287):
+      // IEEE 1801-2018 4.7.3 and 9.3.1:
       // a disjunction is indefinite, including a negated conjunction.
       if (disjunction != negated) {
         plan.error = "cannot activate an indefinite power state";
@@ -90,7 +90,7 @@ void planExpression(PowerStateCommandPlan &plan,
     if (left.getOpcode() != Opcode::State || !left.getFunction() ||
         right.getOpcode() != Opcode::StateValue)
       continue;
-    // IEEE 1801-2018 9.3.1 (upf.txt:14258-14263): equality writes the
+    // IEEE 1801-2018 9.3.1: equality writes the
     // state field and inequality writes UNDETERMINED. Account for the
     // parser lowering aggregate comparisons to equality plus negation.
     bool unequal = negated != (opcode == Opcode::NotEqual);
@@ -105,7 +105,7 @@ PowerStateCommandPlan planState(upf::UPFSupplySetOp set,
                                 SymbolTableCollection &symbols) {
   PowerStateCommandPlan plan{
       name, getSupplyStateSelectionID(set, name.getValue()), {}, {}, {}};
-  // IEEE 1801-2018 4.7.3 and 9.3.1 (upf.txt:2684-2702,14286-14287):
+  // IEEE 1801-2018 4.7.3 and 9.3.1:
   // a disjunction of control terms is indefinite and cannot be requested.
   if (row && row.getLogicCondition() &&
       llvm::any_of(row.getLogicCondition()
@@ -131,7 +131,7 @@ PowerStateCommandPlan planState(upf::UPFSupplySetOp set,
       plan.error = "deferred power state has no supported simstate";
       return plan;
     }
-    // IEEE 1801-2018 9.3.1 (upf.txt:14264-14268): absent a supply
+    // IEEE 1801-2018 9.3.1: absent a supply
     // expression, drive each actual supply function according to its simstate.
     int32_t state = simstate == upf::Simstate::Corrupt ? off : fullOn;
     for (auto function : set.getPopulatedFunctions().getAsRange<StringAttr>()) {
@@ -187,7 +187,7 @@ requestedStates(upf::StateLogicAttr condition) {
   using Opcode = upf::ExpressionOpcode;
   // A definite defining expression contains positive state terms at the
   // top level of a conjunction. HDL terms can be evaluated separately
-  // and are never driven by set_power_state (upf.txt:2684-2702,14282-14292).
+  // and are never driven by set_power_state (IEEE 1801-2018 4.7.3, 9.3.1).
   SmallVector<unsigned> terms{unsigned(expression.nodes.size() - 1)};
   llvm::SmallDenseSet<unsigned, 8> topLevelReferences;
   while (!terms.empty()) {
@@ -229,10 +229,10 @@ struct ActivationPlanner {
     llvm::MapVector<Operation *, StringAttr> selected;
     llvm::MapVector<uint64_t, PowerStateSupplyWrite> supplies;
     llvm::DenseSet<State> visited;
-    // 9.3.1 (upf.txt:14272-14294) explicitly describes recursion for
-    // domains, composite domains and groups. The function's error list
-    // (21403-21409) confirms the broader object kinds. The narrower prose
-    // list (21389-21391) does not describe these simulation semantics.
+    // IEEE 1801-2018 9.3.1 explicitly describes recursion for domains,
+    // composite domains, and groups. The function's error list (11.2.3.3.9)
+    // confirms the broader object kinds; the narrower prose list does not
+    // describe these simulation semantics.
     while (!pending.empty()) {
       auto state = pending.pop_back_val();
       if (!visited.insert(state).second)
@@ -386,7 +386,7 @@ PowerStateControls planPowerStateControls(
   }
 
   // Models and instances are recognized through the existing simulation
-  // scope inventory (upf.txt:21403-21409). An already installed UPF
+  // scope inventory (IEEE 1801-2018 11.2.3.3.9). An already installed UPF
   // catalog retains precedence if it has the same string name.
   auto unsupported = [&](StringAttr name, StringRef explanation) {
     controls.try_emplace(name.getValue(),

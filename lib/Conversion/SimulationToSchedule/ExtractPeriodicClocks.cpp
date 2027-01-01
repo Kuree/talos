@@ -52,7 +52,7 @@ private:
 };
 
 // Preserve everything up to the first assignment of the regime, including its
-// delay and any X-to-known edge (lrm-2023.txt:14756-14760, 18186-18196). From
+// delay and any X-to-known edge (IEEE 1800-2023 9.4.2, 11.4.8). From
 // there on, an exclusive variable alternates by inversion. A write from
 // outside would break the equivalence, so the caller rules them out.
 void normalizeClock(sim::SimFuncOp function, const analysis::ClockWave &wave) {

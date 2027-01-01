@@ -154,7 +154,7 @@ void DesignPreparation::buildDesignShell() {
   portAliases = std::move(*analyzedPortAliases);
   auto &portConnections = portAliases.connections;
 
-  // IEEE 1800-2017 6.6.8: an untyped interconnect acquires its executable
+  // IEEE 1800-2023 6.6.8: an untyped interconnect acquires its executable
   // data/net type exclusively from the net ports it connects, and distinct
   // elements of an unpacked interconnect array may acquire distinct types.
   // Solve those structural type constraints before descriptor allocation.

@@ -49,7 +49,7 @@ SmallVector<int32_t> suspensionWaitWidths(Operation *operation) {
               (encoded & ~TALOS_RT_WAIT_EDGE_TRANSITION_CLASSES) ==
                   TALOS_RT_WAIT_EDGE_TRANSITION_MASK &&
               (encoded & TALOS_RT_WAIT_EDGE_TRANSITION_CLASSES) != 0;
-          // IEEE 1800-2017 31.8 applies an edge-control descriptor to every
+          // IEEE 1800-2023 31.8 applies an edge-control descriptor to every
           // bit of a timing-check vector and coalesces one packed publication.
           // Canonical pos/negedge remains the historical scalar-LSB wait.
           scalarEdge.push_back(

@@ -1234,7 +1234,7 @@ talos_rt_vpi_bind_static_change_target(talos_rt_context *context, void *object,
   bool isNet = source.info.kind == TALOS_RT_DESIGN_RECORD_NET;
   if (staticSelect) {
     // A constant packed selection observes the backing value's span while
-    // retaining its own callback handle and format (38.36.1, lines 74042–74048).
+    // retaining its own callback handle and format (38.36.1).
     VPISelectedSpan span{};
     if (selectedObjectSpan(handle, source, source.info.bit_width, false,
                            span) != TALOS_RT_OK)
@@ -1362,7 +1362,7 @@ bool snapshotValueChangeSpan(VPIState *state, VPIValueChangeRoot &root,
   // Later partial publications capture the span from the runtime image.
   // Seed it before handing the writers over. An unscoped watch also marks
   // every overlapping static root dirty, taking ownership of the entire
-  // root (IEEE 1800-2023 38.36.1, lrm-2023.txt:74040-74048).
+  // root (IEEE 1800-2023 38.36.1).
   auto *context = state->context;
   const uint64_t offset = root.offset + start;
   if (const auto *plan = directStateReadPlanUnlocked(context)) {
@@ -1538,7 +1538,7 @@ vpiHandle registerValueChangeCallback(VPIState *state, p_cb_data data) {
   // The native writer index describes resolved net writes, including
   // collapsed aliases. The same root subscription consumes publications
   // from those retained source writers and the runtime net resolver
-  // (IEEE 1800-2023 38.36.1, lines 74040–74048).
+  // (IEEE 1800-2023 38.36.1).
   if (!sourceRun && !observedRun) {
     if (execution && (execution->flags & TALOS_RT_EXECUTION_DPI_EXPORTS)) {
       std::string taskName;
@@ -2233,9 +2233,8 @@ talos_rt_v1_vpi_capture_nba_commit(talos_rt_context *context, uint32_t last,
     return TALOS_RT_INVALID_ARGUMENT;
   ContextMutexLock lock(context);
   // Each NBA update is its own update event, performed in execution order
-  // (IEEE 1800-2023 4.6(b), lrm-2023.txt:3833), and a value-change callback
-  // is executed immediately when its change occurs (4.10,
-  // lrm-2023.txt:4002-4005; 38.36.1 cbValueChange, lrm-2023.txt:74046). So
+  // (IEEE 1800-2023 4.6(b)), and a value-change callback
+  // is executed immediately when its change occurs (4.10; 38.36.1 cbValueChange). So
   // the change reaches a read-only client after the complete assignment
   // and before generated code starts the next one. As in the generic
   // drain's observer fence (runScheduler), a live read in the
@@ -2244,13 +2243,11 @@ talos_rt_v1_vpi_capture_nba_commit(talos_rt_context *context, uint32_t last,
   // callback can register a first watch on a root with records still
   // pending: that root joins the handoff set with its registration snapshot,
   // and the next capture call reports those records.
-  //
-  // FIXME: Full mode still queues delivery until after the barrier. Live
-  // reads can see later updates and vpiFinish can arrive too late (38.15,
-  // lrm-2023.txt:71845-71849 and 38.4, lrm-2023.txt:71263-71266). Immediate
-  // delivery needs exact replay of the remaining assignments after client
-  // writes. Generated stores ignore override masks and could overwrite a
-  // callback's force before release (10.6.2, lrm-2023.txt:16472-16473).
+  // FIXME: Full mode still queues delivery until after the barrier. Live reads
+  // can see later updates and vpiFinish can arrive too late (38.15 and 38.4).
+  // Immediate delivery needs exact replay of the remaining assignments after
+  // client writes. Generated stores ignore override masks and could overwrite
+  // a callback's force before release (10.6.2).
   const auto *execution = context->execution;
   // The publication to the waits can already run callbacks.
   const bool terminating = talos_rt_v1_scheduler_termination_requested(context);
@@ -2262,7 +2259,7 @@ talos_rt_v1_vpi_capture_nba_commit(talos_rt_context *context, uint32_t last,
       context, last != 0,
       execution && !(execution->flags & TALOS_RT_EXECUTION_VPI_WRITE));
   // A callback that ended the simulation (vpi_control(vpiFinish) or
-  // vpiStop, 38.4, lrm-2023.txt:71259-71266) ends it before a later update is
+  // vpiStop, 38.4) ends it before a later update is
   // committed, as the generic drain stops between records: the barrier
   // returns where it stands with the coordinator's stopped status.
   if (status == TALOS_RT_OK && !terminating &&
@@ -2374,8 +2371,7 @@ talos_rt_vpi_sync_quiet_change_unlocked(talos_rt_context *context,
   auto *state = static_cast<VPIState *>(context->vpiState);
   if (!state)
     return TALOS_RT_OK;
-  // The next notifying write compares against the quiet put's new value
-  // (lrm-2023.txt:73865–73871,74040–74048). Update only snapshot bits the put
+  // The next notifying write compares against the quiet put's new value (IEEE 1800-2023 38.35, 38.36.1). Update only snapshot bits the put
   // covered and leave the delivery queue alone.
   for (const auto &[alias, entry] : state->valueChangeRoots) {
     if (!entry || !entry->registrations)

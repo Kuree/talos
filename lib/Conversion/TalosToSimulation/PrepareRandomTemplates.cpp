@@ -419,7 +419,7 @@ private:
               ? std::max(cast<IntegerType>((*left).getType()).getWidth(),
                          cast<IntegerType>((*right).getType()).getWidth())
               : *resultWidth;
-      // IEEE 1800-2017 11.8.1 and 11.8.2: these operands affect one
+      // IEEE 1800-2023 11.8.1 and 11.8.2: these operands affect one
       // another's common type; any unsigned operand makes both operands
       // unsigned before extension and evaluation.
       bool signedOperation = isSigned(children[0]) && isSigned(children[1]);
@@ -729,8 +729,8 @@ LogicalResult materializeRandomConstraintTemplates(
 
     // Block identities above follow first declaration so constraint_mode bits
     // remain stable. Body order is independently reconstructed from source
-    // declaration order, as required for soft priority by IEEE 1800-2017
-    // 18.5.14.1.
+    // declaration order, as required for soft priority by IEEE 1800-2023
+    // 18.5.13.1.
     SmallVector<semantic::SVConstraintBlockSymbolOp> ordered;
     for (semantic::SVClassTypeOp classType : hierarchy)
       for (Operation *member : getChildren(classType))

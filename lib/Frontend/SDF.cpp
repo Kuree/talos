@@ -187,7 +187,7 @@ struct DesignInventory
         const auto &call = expression.as<slang::ast::CallExpression>();
         if (call.isSystemCall()) {
           StringRef name = call.getSubroutineName();
-          // IEEE 1800-2017 21.2.3 makes these calls immediate monitor-state
+          // IEEE 1800-2023 21.2.3 makes these calls immediate monitor-state
           // updates. They neither suspend nor terminate the initial process,
           // so a following static annotation still executes once at time
           // zero. Keep the whitelist narrow: an arbitrary system task could
@@ -413,7 +413,7 @@ static const slang::ast::InstanceSymbol *
 annotationScope(const slang::ast::CallExpression &call,
                 const DesignInventory &inventory,
                 const slang::ast::InstanceSymbol *owner) {
-  // IEEE 1800-2017 32.9: an explicit module_instance is the annotation root;
+  // IEEE 1800-2023 32.9: an explicit module_instance is the annotation root;
   // an omitted (or empty) argument uses the module containing this call.
   const auto &info =
       std::get<slang::ast::CallExpression::SystemCallInfo>(call.subroutine);
@@ -786,7 +786,7 @@ findSDFCalls(slang::ast::Compilation &compilation,
   // elaborated-AST walk or allocate instance/path maps for SDF.
   if (!hasSDFAnnotationToken(compilation))
     return result;
-  // IEEE 1800-2017 32.9 assigns annotation to an elaborated module scope.
+  // IEEE 1800-2023 32.9 assigns annotation to an elaborated module scope.
   // Inspect the elaborated calls rather than source-buffer spelling: token
   // pasting can create `$sdf_annotate` without that text appearing in any
   // user buffer. The timing-path inventory remains lazy after this gate.

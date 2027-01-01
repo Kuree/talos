@@ -798,9 +798,9 @@ LogicalResult ConcurrentAssertionLowering::lowerPersistentRepetition() {
   sim::set<sim::metadata::SvaTransitionNormalForm>(
       function, builder.getStringAttr("canonical-minimal"));
   // An implication must evaluate its consequent for every successful
-  // antecedent match (IEEE 1800-2017 16.12.7).  In particular, a
+  // antecedent match (IEEE 1800-2023 16.12.7). In particular, a
   // nonconsecutive repetition can keep producing endpoints on later false
-  // samples after its final occurrence.  Retain that live source just as a
+  // samples after its final occurrence. Retain that live source just as a
   // plain cover sequence retains all of its observable matches.
   bool retainEveryRepetitionEndpoint =
       (coverSequence && !firstMatch) || persistentAntecedentImplication;

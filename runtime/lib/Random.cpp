@@ -287,7 +287,7 @@ extern "C" talos_rt_status talos_rt_v1_random_initialization_enter(
   TALOS_RT_CATCH_ALL { return TALOS_RT_OUT_OF_MEMORY; }
 }
 
-// IEEE 1800-2023 18.14.1 (lrm-2023.txt:36826-36840): every original static
+// IEEE 1800-2023 18.14.1: every original static
 // process draws a seed. If its spawn survives, let the scheduler replay the
 // same split from a copy of the parent without advancing the lexical RNG again.
 // If the process starts at another place than its draw, a second reservation
@@ -554,7 +554,7 @@ extern "C" void talos_rt_v1_random_actor_leave(talos_rt_context *context,
 
 namespace {
 
-// IEEE 1800-2017 Annex N defines a separate 32-bit generator for the
+// IEEE 1800-2023 Annex N defines a separate 32-bit generator for the
 // probabilistic distribution functions. Keep its float-bit construction and
 // arithmetic order intact so both the returned variate and inout seed match
 // the normative algorithm.

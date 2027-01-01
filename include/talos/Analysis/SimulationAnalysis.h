@@ -25,7 +25,7 @@ class SimFuncOp;
 namespace talos::analysis {
 
 /// Which NBA commit roots may merge several updates between two NBA barriers
-/// into one old-to-final transition. IEEE 1800-2017 4.6(b) performs each NBA
+/// into one old-to-final transition. IEEE 1800-2023 4.6(b) performs each NBA
 /// in execution order and 9.4.2 detects an event on each resulting update, so
 /// a merge is sound only for a root whose intermediate values nothing can
 /// observe. The design's schedule::metadata::nbaTransientObservable records the

@@ -488,7 +488,7 @@ schedule::ComputeTriggerKind getTriggerKind(sim::EdgeKind edge) {
 }
 
 schedule::ComputeTriggerKind getClockTriggerKind(int32_t edge) {
-  // IEEE 1800-2017 31.5 custom descriptors name exact four-state transition
+  // IEEE 1800-2023 31.5 custom descriptors name exact four-state transition
   // classes. The AOT graph must conservatively publish every value change;
   // the feature-local clock subscription classifies old/new values exactly.
   if ((edge & ~0x3f) == 0x100 && (edge & 0x3f) != 0)
@@ -1271,8 +1271,7 @@ collectDirectEffects(const FunctionInfo &info, const DesignBindings &bindings,
         .Case<sim::SimOverrideOp, sim::SimDynamicOverrideOp,
               sim::SimReleaseOverrideOp>([&](auto op) {
           // Only installing a procedural assign counts as a writer.
-          // Force, release and deassign still publish (LRM 5272-5275,
-          // 16423-16426).
+          // Force, release and deassign still publish (IEEE 1800-2023 6.5, 10.6.1).
           if (!includeForces &&
               (!op.getIsAssign() || isa<sim::SimReleaseOverrideOp>(op)))
             return;
@@ -3117,7 +3116,7 @@ private:
 
 /// Order the time-zero propagation spawns by what they carry.
 ///
-/// IEEE 1800-2017 4.9.1 evaluates every continuous assignment at time zero "in
+/// IEEE 1800-2023 4.9.1 evaluates every continuous assignment at time zero "in
 /// order to propagate constant values", and says the same of "implicit
 /// continuous assignments inferred from port connections". The root
 /// initializer already spawns those before any initial procedure, but it

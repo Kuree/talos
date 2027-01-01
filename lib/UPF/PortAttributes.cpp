@@ -134,7 +134,7 @@ PortAttributes::add(Delta &delta, const Key &key, StringRef name, Source source,
   }
   if (name == "UPF_pg_type") {
     const Port &port = ports.at(key);
-    // IEEE 1801-2018 6.48 (upf.txt:11101-11105) defines PG type for a
+    // IEEE 1801-2018 6.48 defines PG type for a
     // whole supply port. Unlike logic attributes it has no bitwise role.
     if (!port.supply || source.low != 0 ||
         source.width != (port.width ? port.width : 1)) {

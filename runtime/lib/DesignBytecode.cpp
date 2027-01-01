@@ -8075,7 +8075,7 @@ static talos_rt_status controlDisable(talos_rt_context *context,
 
       // Only outermost scopes with pending-assertion bookkeeping bind an
       // epoch. Advancing it revokes outstanding pending instances, while a
-      // matured attempt no longer consults it (LRM 31824–31835).
+      // matured attempt no longer consults it (IEEE 1800-2023 16.14.6.4).
       if (outermostScope)
         for (const auto &[activationID, scope] : targetControls) {
           (void)activationID;

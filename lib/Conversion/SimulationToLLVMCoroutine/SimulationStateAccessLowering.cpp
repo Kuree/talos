@@ -917,7 +917,7 @@ public:
     // VPI too: every watch, lease or runtime write clears the global flag
     // before the next store (refreshNativeStaticSpecializationFastUnlocked),
     // so the slow clone below publishes each change a callback can observe
-    // (IEEE 1800-2023 38.36.1, lrm-2023.txt:74046). Full VPI lowers the same
+    // (IEEE 1800-2023 38.36.1). Full VPI lowers the same
     // stores this way.
     bool unwatchedPrivate =
         unwatchedPrivateStores && unwatchedPrivateStores->contains(op);

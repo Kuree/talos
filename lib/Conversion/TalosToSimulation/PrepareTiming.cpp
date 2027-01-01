@@ -234,7 +234,7 @@ void DesignPreparation::prepareNetTopologyAndTiming() {
         builder.getI64IntegerAttr(low->drivenLow));
   }
 
-  // IEEE 1800-2017 Clause 30 module paths delay changes produced by a path's
+  // IEEE 1800-2023 Clause 30 module paths delay changes produced by a path's
   // source before publishing them at its destination. Unconditional paths
   // with one effective tuple are exactly an inertial delay on the already
   // isolated continuous driver. Conditional and overlapping paths instead
@@ -275,7 +275,7 @@ void DesignPreparation::prepareNetTopologyAndTiming() {
     }
   });
 
-  // IEEE 1800-2017 30.7.1: a path-specific PATHPULSE$ overrides the
+  // IEEE 1800-2023 30.7.1: a path-specific PATHPULSE$ overrides the
   // module-wide value; either overrides the default limits inherited from the
   // path delay. SDF gets the final precedence later under 30.7.3 and 32.5.
   struct PathPulseLimit {
@@ -769,7 +769,7 @@ void DesignPreparation::prepareNetTopologyAndTiming() {
         else
           pulseShowCancelled = false;
       }
-      // IEEE 1800-2017 30.7.4.1-.2 gives invocation controls precedence over
+      // IEEE 1800-2023 30.7.4.1-.2 gives invocation controls precedence over
       // specify-block declarations. Preserve that precedence after range
       // splitting so it cannot vary accidentally across packed output bits.
       if (auto global = sim::get<sim::metadata::PulseOnDetect>(module))
@@ -780,9 +780,9 @@ void DesignPreparation::prepareNetTopologyAndTiming() {
       segment.low = segmentLow;
       segment.width = segmentEnd - segmentLow;
       SmallVector<TimingTerminal, 2> segmentInputs = inputPaths;
-      // IEEE 1800-2017 30.7.4 attaches style to each declared path output.
+      // IEEE 1800-2023 30.7.4 attaches style to each declared path output.
       // Split only at static style boundaries so packed execution remains a
-      // few ordinary rules.  For a parallel path, Clause 30.3 maps source and
+      // few ordinary rules. For a parallel path, Clause 30.3 maps source and
       // destination bits positionally; a full or edge-sensitive path retains
       // its complete source terminal for every destination segment.
       if (!full && !edgeSensitive) {
@@ -978,8 +978,8 @@ void DesignPreparation::prepareNetTopologyAndTiming() {
     llvm::DenseSet<Operation *> negativeDeclarations;
     for (const NegativeTimingCheckPlan &check : negativeChecks)
       negativeDeclarations.insert(check.check);
-    // IEEE 1800-2017 31.9.1 requires every non-skew timing check sharing a
-    // delayed terminal to be rebound and adjusted.  This first tranche rejects
+    // IEEE 1800-2023 31.9.1 requires every non-skew timing check sharing a
+    // delayed terminal to be rebound and adjusted. This first tranche rejects
     // such a component rather than running the existing actor on an undelayed
     // approximation.
     semanticRoot->walk([&](semantic::SVSystemTimingCheckSymbolOp check) {
@@ -1046,11 +1046,11 @@ void DesignPreparation::prepareNetTopologyAndTiming() {
       for (const NegativeTimingCheckPlan &check : checks) {
         if (check.limit0 >= 0 && check.limit1 >= 0)
           continue;
-        // IEEE 1800-2017 31.9.1 makes both original window endpoints open.
+        // IEEE 1800-2023 31.9.1 makes both original window endpoints open.
         // On the integer precision lattice the delayed copies therefore need
         // a strict one-tick interior:
         // setuphold: -setup+1 <= dR-dD <= hold-1;
-        // recrem:     1-removal <= dR-dD <= recovery-1.
+        // recrem: 1-removal <= dR-dD <= recovery-1.
         // This is the 0.01 margin that produces the exact 31.9.2 example
         // delays 10.01, 20.02, and 2.02.
         __int128 lower = check.kind == 3
@@ -1446,7 +1446,7 @@ void DesignPreparation::prepareNetTopologyAndTiming() {
 
   if (!negativeChecks.empty() && !invalid) {
     for (auto &terminal : negativeTimingTerminals) {
-      // IEEE 1800-2017 31.9.1 introduces a delayed terminal only when the
+      // IEEE 1800-2023 31.9.1 introduces a delayed terminal only when the
       // solved delay is positive. A zero solution is the original terminal;
       // mirroring it through another Active publication would create a false
       // scheduler dependency and an extra delta-cycle occurrence.

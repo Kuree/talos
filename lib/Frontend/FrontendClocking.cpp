@@ -107,7 +107,7 @@ private:
       return false;
     invocations.emplace_back(&instance.symbol, incoming);
     const auto *scope = instance.symbol.getParentScope();
-    // 16.16(b)(1) gives a clocking-block declaration an explicit clock
+    // 16.16(b) gives a clocking-block declaration an explicit clock
     // even if that same event happens to be the ambient default.
     bool inferred = isInferred(
         instance.body, incoming && (!scope || scope->asSymbol().kind !=
@@ -145,8 +145,8 @@ private:
 const slang::ast::Expression *SlangASTImporter::getAssertionDefaultDisable(
     const slang::ast::ConcurrentAssertionStatement &assertion) const {
   // Default disable iff applies to concurrent assertions (IEEE 1800-2023
-  // 16.15, LRM 32213–32215). Expect is a procedural blocking statement
-  // (16.17, LRM 32685–32687) and takes disable iff from its property_spec.
+  // 16.15). Expect is a procedural blocking statement
+  // (16.17) and takes disable iff from its property_spec.
   if (assertion.assertionKind == slang::ast::AssertionKind::Expect)
     return nullptr;
   if (const slang::ast::Scope *scope = getCurrentScope())

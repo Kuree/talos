@@ -265,20 +265,20 @@ void TalosSimFuseObservedProcessesPass::runOnOperation() {
   schedule::ComputeGraphAttr graph = design.getComputeGraphAttr();
   bool writable = graph && graph.getVpi() == schedule::ComputeVPIMode::Full;
   // A VPI callback nested in a context import can still call a DPI export
-  // under VPI read (IEEE 1800-2023 35.5.3, lines 64228-64232). The clock
+  // under VPI read (IEEE 1800-2023 35.5.3). The clock
   // and phase proofs include reachable export writers from this route.
   bool readable = graph && graph.getVpi() == schedule::ComputeVPIMode::Read;
 
-  // PLI callbacks cannot run in Observed (IEEE 1800-2023 4.4.2.5, lines
-  // 3553-3557). Members with process-dependent or opaque operations are
+  // PLI callbacks cannot run in Observed (IEEE 1800-2023 4.4.2.5). Members
+  // with process-dependent or opaque operations are
   // rejected below. Live VPI threads come from frames or other threads,
   // and vpi_handle(vpiThread, NULL) is unimplemented. Static initialization
   // calls finish before the startup root spawns the members. Their Reactive
   // actions are detached, with parent zero in both tiers, so an action's
   // thread cannot lead back to a member.
-  // Revisit reachability if thread callbacks (38.36.1, lines 74069-74076)
-  // expose member lifetimes. Clause 39 assertion callbacks and controls
-  // (lines 75094-75112 and 75304-75309) are unimplemented. Once supported,
+  // Revisit reachability if thread callbacks (IEEE 1800-2023 38.36.1)
+  // expose member lifetimes. Assertion callbacks and controls (39.4.2, 39.5)
+  // are unimplemented. Once supported,
   // a fused kernel must deliver each member's events and honor its controls.
 
   sim::SimFuncOp root;
@@ -520,7 +520,7 @@ void TalosSimFuseObservedProcessesPass::runOnOperation() {
 
   // A full VPI put or force can change one copy after the origin has
   // published and before Active propagation settles. Keep each actual wait
-  // root under full VPI (IEEE 1800-2023 38.34, lines 73564-73570).
+  // root under full VPI (IEEE 1800-2023 38.34).
   if (!writable && risingClocks.size() > 1 && graph && module &&
       !sim::has<sim::metadata::SnapshotPublications>(module)) {
     auto startsOnce = [&](StringAttr name) {

@@ -143,7 +143,7 @@ FailureOr<Value> UnitLowering::currentTimeInUnits(Location location) {
   Type i64 = builder.getI64Type();
   Value context = function.getBody().front().getArgument(0);
   Value now = sim::SimTimeNowOp::create(builder, location, i64, context);
-  // IEEE 1800-2017 20.3.1: $time returns the precision-tick count scaled to the
+  // IEEE 1800-2023 20.3.1: $time returns the precision-tick count scaled to the
   // enclosing scope's time unit and rounded, rather than truncated, to an
   // integer.
   Value scaleValue = arith::ConstantOp::create(builder, location, i64, scale);
@@ -162,7 +162,7 @@ FailureOr<Value> UnitLowering::currentTimeInUnits(Location location) {
 LogicalResult UnitLowering::emitTerminationDiagnostic(StringRef name,
                                                       Value verbosity,
                                                       Location location) {
-  // IEEE 1800-2017 20.2, Table 20-1: verbosity 0 prints nothing, and 1 and 2
+  // IEEE 1800-2023 20.2, Table 20-1: verbosity 0 prints nothing, and 1 and 2
   // print the simulation time and the location of the call. The extra memory
   // and CPU statistics 2 asks for have no defined content and no source in the
   // runtime, so 2 prints what 1 does.
@@ -679,7 +679,7 @@ UnitLowering::formatUnpackedAggregateRaw(Value value, Location location,
   Type stringType = sim::StringType::get(function.getContext());
   SmallVector<Value> leaves;
 
-  // IEEE 1800-2017 21.2.1.5 recursively formats unpacked structures in
+  // IEEE 1800-2023 21.2.1.6 recursively formats unpacked structures in
   // declaration order. Each singular integral leaf owns its own
   // ceil(width/32) record; an untagged union contributes its first member.
   std::function<LogicalResult(Value)> traverse =
@@ -1183,14 +1183,14 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
                ? TALOS_RT_OUTPUT_ITEM_PATTERN
                : 0));
     } else if (isa<sim::ClassHandleType>((*value).getType())) {
-      // IEEE 1800-2017 21.2.1.7 gives class handles singular assignment-
+      // IEEE 1800-2023 21.2.1.6 gives class handles singular assignment-
       // pattern formatting: null is spelled "null" and non-null rendering is
       // implementation dependent. Preserve the typed handle for the runtime
       // instead of pretending it is a packed integer.
       output.items.push_back(*value);
       output.flags.push_back(TALOS_RT_OUTPUT_ITEM_CLASS);
     } else if (isa<sim::ProcessType>((*value).getType())) {
-      // IEEE 1800-2017 21.2.1.7 gives a process handle the same singular
+      // IEEE 1800-2023 21.2.1.6 gives a process handle the same singular
       // treatment as any other handle: null spells "null" and a live handle
       // renders implementation dependently.
       output.items.push_back(*value);
@@ -1507,7 +1507,7 @@ FailureOr<Value> UnitLowering::lowerFormattedResult(Value text,
 
   // A dynamic array or queue takes the size of the text, except that a
   // bounded queue keeps only its first bound + 1 characters and warns when it
-  // discards the rest (7.10.5, lrm-2023.txt:10789-10791).
+  // discards the rest (7.10.5).
   auto queue = dyn_cast<sim::QueueType>(destinationType);
   Type element =
       queue ? queue.getElementType()

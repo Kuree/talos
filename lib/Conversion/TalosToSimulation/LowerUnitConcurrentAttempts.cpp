@@ -648,7 +648,7 @@ LogicalResult ConcurrentAssertionLowering::prepareMonitorState() {
         builder, location, sim::RefType::get(function.getContext(), stateType),
         zero);
   // An action-control change leaves an executing attempt unaffected (IEEE
-  // 1800-2023 20.11, LRM 42105–42127). Save one bitset per action class
+  // 1800-2023 20.11). Save one bitset per action class
   // across the nonoverlapped handoff and multicycle consequents. Linear
   // monitors have one attempt per age, and uncontrolled paths need no bits.
   if (actionControlled && !proceduralAttempt && !branchingSequence &&
@@ -1380,7 +1380,7 @@ ConcurrentAssertionLowering::preparePersistentAbort(
   if (abort.getIsSynchronous())
     return std::optional<PersistentAbortPlan>{std::move(plan)};
 
-  // IEEE 1800-2017 16.12.14 evaluates an asynchronous abort condition from
+  // IEEE 1800-2023 16.12.14 evaluates an asynchronous abort condition from
   // sampled values at every simulation time step. The private runtime event
   // is published immediately after the Preponed plane is captured. Static
   // signal dependencies are deliberately omitted: their raw changes cannot
@@ -1850,7 +1850,7 @@ LogicalResult ConcurrentAssertionLowering::outlineEndOfSimulationReports(
     };
     if (countCaptureIndex) {
       // The automaton classifies every pending attempt using the strong
-      // and weak rules of IEEE 1800-2023 16.12.2 (LRM 28847–28852).
+      // and weak rules of IEEE 1800-2023 16.12.2.
       Location at = getSemanticLocation(endStrengthSource);
       Value count =
           sim::SimRefLoadOp::create(coordinatorBuilder, at, stateType,

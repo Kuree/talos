@@ -817,7 +817,7 @@ LogicalResult materializeProceduralStatements(
         reference && module ? symbols.lookupSymbolIn(module, reference) : nullptr;
     if (!target)
       continue;
-    // IEEE 1800-2023 37.77 (LRM 70648–70658) refers to the authored
+    // IEEE 1800-2023 37.77 refers to the authored
     // target declaration. Several elaborated blocks can share a name.
     sim::VPIObjectRefAttr endpoint;
     if (auto block = namedBlocks.lookup(target)) {

@@ -547,15 +547,13 @@ void DesignPreparation::computeCaptureSets() {
       // keeps them and moves the code holding the gate to its bytecode, which
       // schedules each output change with them (VPIDelaySiteAttr).
       // A call in a terminal that can run foreign code runs it inside the
-      // gate's own evaluation, before its drive: a context import (35.5.3,
-      // lrm-2023.txt:64300) or a user-defined system task's calltf (36.8.3,
-      // lrm-2023.txt:65055), directly or through the subroutines it calls.
-      // Only a call can (11.3.6, lrm-2023.txt:17634 forbids assignments in a
+      // gate's own evaluation, before its drive: a context import (35.5.3) or a user-defined system task's calltf (36.8.3), directly or through the subroutines it calls.
+      // Only a call can (11.3.6 forbids assignments in a
       // gate's expressions). VPI may give the gate delays there, after the
       // runtime has chosen the code that runs the evaluation, so that gate
       // reads its delays from cells at each drive, as a delayed gate does.
       // Any other call can reach VPI only through a value change callback
-      // (38.36.1, lrm-2023.txt:74040) on design state it writes: the runtime
+      // (38.36.1) on design state it writes: the runtime
       // moves the gate's code to bytecode when such a callback is registered
       // (VPIGateExposureAnalysis).
       if (source.getDelayFs() ||

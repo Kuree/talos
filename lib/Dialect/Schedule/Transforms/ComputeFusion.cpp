@@ -1636,9 +1636,8 @@ bool CombinationalFusionAnalysis::canInterleave(
     if (index.toggleRoots.contains(range.root))
       return reject({Reason::ToggleCoverage, {}, range.root});
   // A fused kernel can rerun an always_comb or @* writer on a change
-  // outside its sensitivity list (IEEE 1800-2023 4.5, 9.2.2.2.1 and 9.4.2.2,
-  // lrm-2023.txt:3797-3799,14101-14106,14877-14890). Repeated stores can
-  // then cause spurious cbValueChange calls (38.36.1, lines 74042-74048).
+  // outside its sensitivity list (IEEE 1800-2023 4.5, 9.2.2.2.1 and 9.4.2.2). Repeated stores can
+  // then cause spurious cbValueChange calls (38.36.1).
   // Native link inputs can supply a VPI reader even without DPI imports.
   // Keep these writers separate in read mode until bytecode standby (P15)
   // can take over when a watch is registered.
@@ -2941,7 +2940,7 @@ computeNBATransientObservers(sim::SimDesignOp design, bool guardedVPI) {
         calledOutsideRoot.insert(callee);
     }
   });
-  // Declaration initializers run from the root initializer. IEEE 1800-2017
+  // Declaration initializers run from the root initializer. IEEE 1800-2023
   // 6.8 sets these values before any initial or always procedure starts, so
   // no wait exists yet to observe them.
   auto initializesOnly = [&](sim::SimFuncOp function) {

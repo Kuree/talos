@@ -1234,8 +1234,7 @@ LogicalResult DesignDatabaseSerializer::addLexicalAndTypeRelations() {
         return failure();
     }
     // The alias retains its declaration identity. Its enumerators are the
-    // same objects as those of the aliased type (LRM lines 67945–67950 and
-    // 67998–68009).
+    // same objects as those of the aliased type (IEEE 1800-2023 37.25).
     for (auto owner : typespecs) {
       auto target = enumAliasTargets.lookup(owner);
       if (!target)

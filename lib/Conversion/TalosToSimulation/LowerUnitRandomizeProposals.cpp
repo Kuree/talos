@@ -894,7 +894,7 @@ RandomizeLowering::materializeProposal(Value rawAssignment,
                                                 constantLike(bitValue, bit));
             bitValue = arith::AndIOp::create(builder, location, bitValue,
                                              constantLike(bitValue, 1));
-            // IEEE 1800-2017 11.4.9: each step applies the operator between
+            // IEEE 1800-2023 11.4.9: each step applies the operator between
             // the one-bit result of the prior step and the next bit of the
             // operand. The accumulator is a value of this program, which
             // holds every value in an i64 below 65 bits, so the folded bit

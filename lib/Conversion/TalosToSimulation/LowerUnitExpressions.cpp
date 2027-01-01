@@ -100,7 +100,7 @@ FailureOr<uint64_t> parseClockingInputSkew(Operation *op, StringRef delayName,
              failure();
     scaled = static_cast<long double>(parsed->value.getZExtValue()) * unitFS;
   }
-  // IEEE 1800-2017 14.4 counts a bare skew in the clocking scope's own time
+  // IEEE 1800-2023 14.4 counts a bare skew in the clocking scope's own time
   // units, which `scaled` has resolved to femtoseconds. Simulation delays are
   // counted in design-precision ticks.
   scaled /= static_cast<long double>(designPrecisionFS);
@@ -540,7 +540,7 @@ UnitLowering::lowerNamedValue(semantic::SVNamedValueExpressionOp op,
           << "instance property reference has no this object";
       return failure();
     }
-    // IEEE 1800-2017 18.7: inside an inline constraint, `this` is the
+    // IEEE 1800-2023 18.7: inside an inline constraint, `this` is the
     // randomize() with object, but a name that class does not declare
     // resolves in the scope containing the call. Address whichever of the two
     // objects in scope actually owns the property.
@@ -826,7 +826,7 @@ FailureOr<Value> lowerStringLiteralValue(OpBuilder &builder, Operation *op,
     return emitError(location) << "string literal has no byte payload",
            failure();
   if (isa<sim::StringType>(type)) {
-    // IEEE 1800-2017 6.16: "A string variable shall not contain the special
+    // IEEE 1800-2023 6.16: "A string variable shall not contain the special
     // character "\0"." The same literal keeps its zero bytes when it is used as
     // a packed value (5.9, below), so they are dropped only here, on the
     // conversion to the string type. This matches the packed-to-string runtime
@@ -844,7 +844,7 @@ FailureOr<Value> lowerStringLiteralValue(OpBuilder &builder, Operation *op,
         .getResult();
   }
 
-  // IEEE 1800-2017 5.9: a string literal can be assigned to an unpacked array
+  // IEEE 1800-2023 5.9: a string literal can be assigned to an unpacked array
   // of bytes, and if the size differs it is left justified. The array's first
   // element in left-to-right order therefore takes the literal's first
   // character, and any elements the literal does not reach stay zero.
@@ -908,7 +908,7 @@ FailureOr<Value> lowerStringLiteralValue(OpBuilder &builder, Operation *op,
   return value;
 }
 
-/// Whether `op` is a replication whose count folded to zero. IEEE 1800-2017
+/// Whether `op` is a replication whose count folded to zero. IEEE 1800-2023
 /// 11.4.12.1 gives such a replication a size of zero, which the frontend
 /// spells as a void-typed item of the enclosing concatenation.
 static bool isZeroSizeReplication(Operation *op) {
@@ -924,7 +924,7 @@ FailureOr<Value> UnitLowering::lowerConcatenation(Operation *op) {
   FailureOr<Type> resultType = getNormalizedSemanticType(op);
   if (failed(resultType))
     return failure();
-  // IEEE 1800-2017 11.4.12.1: a replication with a zero replication constant
+  // IEEE 1800-2023 11.4.12.1: a replication with a zero replication constant
   // has a size of zero and is ignored, and such a replication may appear only
   // inside a concatenation. Its operand is still evaluated exactly once, so
   // the item is lowered for its effects -- ahead of the items that do
@@ -1108,7 +1108,7 @@ FailureOr<Value> UnitLowering::lowerConcatenation(Operation *op) {
     return result;
   }
   if (auto arrayResult = dyn_cast<sim::UnpackedArrayType>(*resultType)) {
-    // IEEE 1800-2017 10.10: each item contributes either one element or, when
+    // IEEE 1800-2023 10.10: each item contributes either one element or, when
     // it is itself an unpacked array of the element type, all of its elements
     // in the order they appear in the item. The clause also makes it an error
     // for the total to differ from a fixed-size target, so every count here is
@@ -1557,7 +1557,7 @@ FailureOr<Value> UnitLowering::reorderBitStream(Value stream, uint64_t slice,
       arith::DivUIOp::create(builder, location, totalWidth, sliceValue);
   Value fullBits =
       arith::MulIOp::create(builder, location, fullBlocks, sliceValue);
-  // IEEE 1800-2023 11.4.14.2–11.4.14.3 (lines 18807–18810 and 18823–18827):
+  // IEEE 1800-2023 11.4.14.2–11.4.14.3:
   // packing writes the short block last. Unpacking puts it first and reverses
   // the remaining full blocks, preserving the bit order within each block.
   bool unpack = operation == StreamOperation::Unpack;
@@ -2437,7 +2437,7 @@ UnitLowering::lowerStreaming(semantic::SVStreamingConcatenationExpressionOp op,
     return reordered;
   Type targetScalar = sim::getPackedScalarType(assignmentType);
   std::optional<unsigned> targetWidth = sim::getPackedWidth(assignmentType);
-  // IEEE 1800-2017 11.4.14 counts a fixed unpacked array or structure of
+  // IEEE 1800-2023 11.4.14 counts a fixed unpacked array or structure of
   // bit-stream types as a bit-stream type itself, so one may receive a stream.
   // It has no packed scalar of its own, so the stream is widened against its
   // bit-stream width and then laid into its leaves.
@@ -6057,7 +6057,7 @@ UnitLowering::lowerTaggedUnion(semantic::SVTaggedUnionExpressionOp op) {
 
 namespace {
 
-// IEEE 1800-2017 6.11.1's simple bit vector type: one packed dimension of plain
+// IEEE 1800-2023 6.11.1's simple bit vector type: one packed dimension of plain
 // bits, which the integer atom types are equivalent to. A packed structure or a
 // second packed dimension is not one.
 bool isSimpleBitVectorType(Type type) {
@@ -6402,7 +6402,7 @@ FailureOr<Value> UnitLowering::lowerAssignmentPattern(Operation *op,
       if (queue.getBound()) {
         uint64_t capacity = static_cast<uint64_t>(queue.getBound()) + 1;
         if (resultElementCount > capacity) {
-          // IEEE 1800-2017 7.10.5 requires both truncation and a warning. Cap
+          // IEEE 1800-2023 7.10.5 requires both truncation and a warning. Cap
           // construction itself as well, so a small bounded destination does
           // not pay for every discarded source element.
           emitRuntimeWarning(location,
@@ -6596,7 +6596,7 @@ FailureOr<Value> UnitLowering::lowerAssignmentPattern(Operation *op,
     return constructAggregate(*resultType, elements);
   };
   if (structured) {
-    // IEEE 1800-2017 10.9.1 and 10.9.2 match a pattern's setters in a fixed
+    // IEEE 1800-2023 10.9.1 and 10.9.2 match a pattern's setters in a fixed
     // order: a member or index key claims its own element, a type key claims
     // what those left, and `default` covers the rest. Slang hands the setters
     // over in that order, spelling each index setter as its index expression
@@ -6696,7 +6696,7 @@ FailureOr<Value> UnitLowering::lowerAssignmentPattern(Operation *op,
     if (defaultNode && !nullDefault && failed(defaultValue))
       return failure();
 
-    // IEEE 1800-2017 10.9.1 and 10.9.2: the last matching type key wins.
+    // IEEE 1800-2023 10.9.1 and 10.9.2: the last matching type key wins.
     // If neither a type key nor a directly applicable default matches, descend
     // through fixed arrays and structures and repeat the same selection. All
     // of this is resolved while lowering, so simulation sees only ordinary
@@ -7167,7 +7167,7 @@ UnitLowering::lowerPackedSelectionAddress(Operation *op, Type sourceValueType,
       knownLow = getPackedSelectionLow(*index, selectionKind, sourceRight,
                                        descending, elementWidth, *resultWidth);
     // Preserve the intersection before an out-of-range literal becomes a
-    // dynamic index. IEEE 1800-2023 11.5.1, lines 19057-19061.
+    // dynamic index. IEEE 1800-2023 11.5.1.
     if (clipWrite) {
       address.constant = true;
       if (knownLow && knownLow->slt(*sourceWidth) &&
@@ -7373,7 +7373,7 @@ FailureOr<SmallVector<Value>> UnitLowering::unpackedSliceIndices(
     ascends = arith::CmpIOp::create(builder, location,
                                     arith::CmpIPredicate::slt, *base, *second);
   }
-  // IEEE 1800-2017 11.5.1: an indexed part-select grows up (`+:`) or down
+  // IEEE 1800-2023 11.5.1: an indexed part-select grows up (`+:`) or down
   // (`-:`) from its base, and "the msb/lsb ordering of the part-select is the
   // same as the ordering of the vector being indexed" -- which 7.4.6 carries
   // over to slicing an unpacked array. So the result keeps the source array's
@@ -8217,7 +8217,7 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue,
     return convert(byte, *resultType, false, location);
   }
 
-  // A built-in net is represented by one flat descriptor. IEEE 1800-2017
+  // A built-in net is represented by one flat descriptor. IEEE 1800-2023
   // 11.5.1 makes a bit-select of a packed net one window of that descriptor;
   // the exact fixed unpacked-array element case below can likewise name its
   // flattened window. A select that only needs a value instead reads the whole
@@ -8232,7 +8232,7 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue,
     netAggregateSelect = false;
   }
 
-  // IEEE 1800-2017 10.6.2 permits force/release of a built-in net, and an
+  // IEEE 1800-2023 10.6.2 permits force/release of a built-in net, and an
   // in-range constant selection of a fixed unpacked net array names one such
   // net element. Keep that identity as a direct view into the flattened net
   // descriptor. The executable handle must be static: an unknown,
@@ -8299,7 +8299,7 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue,
       ordinal = arrayOrdinal(sourceValueType, *index);
       // A delayed update requires a real storage window. Represent an
       // invalid index as an empty lvalue through enclosing selections
-      // (IEEE 1800-2023 7.4.5, lines 9652-9657).
+      // (IEEE 1800-2023 7.4.5).
       if (delayedArray && !ordinal)
         return Value{};
     }
@@ -8337,8 +8337,8 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue,
     FailureOr<Value> widened = evaluateArrayIndex(children[1], location);
     if (failed(widened))
       return failure();
-    // IEEE 1800-2017 16.5.1 recursively evaluates a sampled expression from
-    // the sampled values of its arguments.  A dynamic packed subreference has
+    // IEEE 1800-2023 16.5.1 recursively evaluates a sampled expression from
+    // the sampled values of its arguments. A dynamic packed subreference has
     // no static state range to snapshot, so sample the whole packed aggregate
     // first and apply the already-sampled index to that value.
     if (!lvalue && sampleAssertionValues &&

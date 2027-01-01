@@ -1460,9 +1460,9 @@ materializeStandaloneEvalBody(sim::SimDesignOp design, SymbolTable &symbols,
   Block *activation = wait->getSuccessor(0);
   for (sim::SimSpawnOp spawn : activation->getOps<sim::SimSpawnOp>()) {
     sim::SimFuncOp target = symbols.lookup<sim::SimFuncOp>(spawn.getCallee());
-    // IEEE 1800-2017 31.9.1 transport monitors must hand this activation to
+    // IEEE 1800-2023 31.9.1 transport monitors must hand this activation to
     // the generic scheduler so the one-shot commit registers its calendar
-    // delay before AOT may advance time.  Cloning the activation as an eval
+    // delay before AOT may advance time. Cloning the activation as an eval
     // body would both bypass that boundary and duplicate the certified spawn.
     if (analysis::isNegativeTimingDelayMonitorSpawn(spawn, target))
       return success();
@@ -1654,16 +1654,16 @@ getDirectSensitivity(schedule::ComputeFragmentAttr fragment) {
 
 /// Fold
 ///
-///   enqueue %first to %destination
-///   cond_br %condition, ^overwrite, ^continue
+///  enqueue %first to %destination
+///  cond_br %condition, ^overwrite, ^continue
 /// ^overwrite:
-///   %second = <speculatable computation>
-///   enqueue %second to %destination
-///   br ^continue
+///  %second = <speculatable computation>
+///  enqueue %second to %destination
+///  br ^continue
 ///
 /// to one unconditional enqueue of `select %condition, %second, %first`.
 ///
-/// Both writes are separate update events (IEEE 1800-2017 4.6(b), 10.4.2):
+/// Both writes are separate update events (IEEE 1800-2023 4.6(b), 10.4.2):
 /// when the condition holds, an event control can see the first value before
 /// the second replaces it. Fold only a root whose intermediate NBA values are
 /// unobservable (analysis::NBAMergeSafety). Restrict this to adjacent
@@ -4034,11 +4034,10 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
     // path and never writes the frame, while the node loop, a runtime handoff,
     // a revoked owner's source route and bytecode resume the actor itself;
     // all of them run the same activation. Evaluating a member whose inputs
-    // did not change is no event: only a changed value is (4.9.1,
-    // lrm-2023.txt:3898; 4.9.6, lrm-2023.txt:3990). A delayed member whose
+    // did not change is no event: only a changed value is (4.9.1; 4.9.6). A delayed member whose
     // value equals its scheduled one keeps that propagation and schedules
-    // nothing new (10.3.3, lrm-2023.txt:15988, whose steps gate delays follow
-    // too; 28.16, lrm-2023.txt:56470).
+    // nothing new (10.3.3, whose steps gate delays follow
+    // too; 28.16).
     SmallVector<Value> watched;
     SmallVector<int32_t> edges;
     for (auto [candidate, mapping] : llvm::zip_equal(candidates, mappings)) {
@@ -6282,9 +6281,10 @@ static bool insertExchangeFilter(sim::SimDesignOp design,
   cf::CondBranchOp::create(builder, loc, repeatedPulse, check, ValueRange{},
                            body, arguments);
 
-  // We may postpone rearming only while the previous activation could
-  // still be pending (4.7). Every Active process has finished at an Inactive
-  // or NBA boundary, even if time and all inputs are unchanged (4.4.2.2-4).
+  // Rearming may be postponed only while the previous activation could
+  // still be pending (IEEE 1800-2023 4.7). Every Active process has finished
+  // at an Inactive or NBA boundary, even if time and all inputs are unchanged
+  // (4.4.2.2-4.4.2.4).
   builder.setInsertionPointToEnd(check);
   auto now = sim::SimSchedulerCohortOp::create(builder, loc, i64, execution);
   schedule::set<schedule::Field::ExchangeState>(now, builder.getUnitAttr());

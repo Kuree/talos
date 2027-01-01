@@ -42,7 +42,7 @@ static sim::Strength lowerDriveStrength(semantic::SVDriveStrength strength) {
 
 static std::pair<sim::Strength, sim::Strength>
 getDriverStrengths(Operation *unit) {
-  // IEEE 1800-2017 10.3.4 and 28.3.2 specify strong as the default for
+  // IEEE 1800-2023 10.3.4 and 28.3.2 specify strong as the default for
   // continuous assignments and ordinary gates. Pull sources instead default
   // to pull strength (28.10).
   sim::Strength defaultStrength = sim::Strength::Strong;
@@ -84,7 +84,7 @@ getDriverStrengths(Operation *unit) {
     strength0 = lowerDriveStrength(*semanticStrength0);
   if (semanticStrength1)
     strength1 = lowerDriveStrength(*semanticStrength1);
-  // IEEE 1800-2017 28.10: only the strength1 of a pullup and strength0 of a
+  // IEEE 1800-2023 28.10: only the strength1 of a pullup and strength0 of a
   // pulldown has meaning. Canonicalize the ignored polarity instead of
   // retaining source metadata that must never become observable.
   if (pullup)
@@ -824,7 +824,7 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
   std::map<StaticEdgeKey, StaticEdgeMetadata> staticEdges;
   auto portDominance = [&](sim::NetResolutionKind internal,
                            sim::NetResolutionKind external) {
-    // IEEE 1800-2017 Table 23-1. `tri`, `triand`, and `trior` have already
+    // IEEE 1800-2023 Table 23-1. `tri`, `triand`, and `trior` have already
     // been canonicalized to their functionally identical resolution kinds.
     bool internalDominates = false;
     bool warn = false;
@@ -921,7 +921,7 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
                            leftOffset + bit, rightOffset + bit};
         StaticEdgeKey reverse{right.descriptor.id, left.descriptor.id,
                               rightOffset + bit, leftOffset + bit};
-        // IEEE 1800-2017 Table 23-1. `left` is the internal endpoint and
+        // IEEE 1800-2023 Table 23-1. `left` is the internal endpoint and
         // `right` is the external actual here.
         auto [rhsDominates, warn] =
             portDominance(left.descriptor.netKind, right.descriptor.netKind);
@@ -1122,7 +1122,7 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
     // from the net that drives it, so the connection drives the port's net and
     // does not collapse with it (23.3.3.7).
     // A selected isolation connection retains an executable output actor
-    // even if both endpoints are nets (IEEE 1801-2018 9.8, upf.txt:14929-14951).
+    // even if both endpoints are nets (IEEE 1801-2018 9.8).
     bool isolated = ports.isolationConnections.contains(connection);
     const bool interconnect = connection->hasAttr("sdf_interconnect");
     // Two nets that are connected can be one net (23.3.3.7), and then their
@@ -1276,7 +1276,7 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
     }
   }
 
-  // IEEE 1800-2017 28.8 and 28.12: a tran-family channel is
+  // IEEE 1800-2023 28.8 and 28.12: a tran-family channel is
   // electrical topology, not two continuously evaluated feedback processes.
   // Preserve the terminal nets as distinct nodes so terminal-local strength
   // and driver introspection remain observable.
@@ -1419,9 +1419,9 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
     if (invalidTerminal)
       continue;
 
-    // IEEE 1800-2017 28.2 primitive arrays arrive from Slang as one elaborated
+    // IEEE 1800-2023 28.2 primitive arrays arrive from Slang as one elaborated
     // child per element, with a vector control already reduced to the bit of
-    // the element.  Preserve every child edge (a scalar terminal may
+    // the element. Preserve every child edge (a scalar terminal may
     // intentionally make parallel devices), but publish a control that all
     // elements share as one frozen runtime group and one executable process.
     ArrayRef<Operation *> arrayMembers;

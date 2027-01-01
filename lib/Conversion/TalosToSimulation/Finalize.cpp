@@ -565,8 +565,7 @@ struct PruneUnusedInitializationBindingsPass
     if (usesSourceStreams && observable) {
       // Unit bodies have been lowered and dead symbols removed. Reserve
       // seeds at the original creation points before scheduling and fusion
-      // change which root actors are spawned (IEEE 1800-2023 18.14.1,
-      // lrm-2023.txt:36820-36832, 88240-88245).
+      // change which root actors are spawned (IEEE 1800-2023 18.14.1).
       SymbolTable symbols(getOperation());
       for (auto enter : entries) {
         auto root = enter->getParentOfType<sim::SimFuncOp>();

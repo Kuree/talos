@@ -52,7 +52,7 @@ namespace talos::driver {
 /// Neoverse processors, integers of more than 128 bits and long vectors such as
 /// <8 x i64>, but not on a generic AArch64 processor.
 ///
-/// This option turns these branches off, for our own code generation and in
+/// This option turns these branches off, for Talos code generation and in
 /// every link, as LLD compiles bitcode: with -flto the design and the runtime,
 /// and always bitcode that the user names. To protect single loads is not
 /// enough: a select that is an operand itself moves first and its load after

@@ -1966,8 +1966,7 @@ public:
         if (needed) {
           // Sample the marginal of the unweighted companion variables from
           // the current layer's legal assignments. Then normalize each
-          // item's mass given the sampled context
-          // (lrm-2023.txt:34794–34809,35304–35310).
+          // item's mass given the sampled context (IEEE 1800-2023 18.5.3, 18.5.9).
           counter.project(keep);
           ModelCount count = counter.count();
           if (count.zero())
@@ -2487,7 +2486,7 @@ public:
 };
 
 // An inside comparison uses wildcard equality on integral members
-// (11.4.13, lrm-2023.txt:18616–18625). The captured sequence is state for
+// (11.4.13). The captured sequence is state for
 // this solve, so its patterns specialize the exact candidate relation.
 std::optional<ID> bindSequenceQuery(BooleanCircuit &circuit,
                                     const random::SequenceQuery &query,

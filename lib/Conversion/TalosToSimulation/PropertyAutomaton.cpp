@@ -1158,7 +1158,7 @@ private:
   }
 
   /// Apply every active asynchronous condition to one Preponed sample
-  /// (IEEE 1800-2023 16.12.14, LRM 29696–29710 and 29746–29764).
+  /// (IEEE 1800-2023 16.12.14).
   /// Check the enclosing abort before deciding its operand. A trigger's
   /// consequent and a nexttime operand have not started yet.
   int fire(int formula, const Valuation &letter) {
@@ -1715,7 +1715,7 @@ FailureOr<int> Compiler::buildProperty(Operation *operation) {
     FailureOr<int> sequence = buildSequence(sequenceExpr);
     if (failed(sequence))
       return failure();
-    // IEEE 1800-2023 16.12.2 (LRM 28848–28851) forbids empty matches for
+    // IEEE 1800-2023 16.12.2 forbids empty matches for
     // sequences used as properties, independently of their other matches.
     if (nullable(*sequence))
       return reject(sequenceExpr,

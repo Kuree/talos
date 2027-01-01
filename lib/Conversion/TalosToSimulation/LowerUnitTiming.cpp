@@ -137,7 +137,7 @@ FailureOr<Value> UnitLowering::lowerDelayExpression(Operation *expression,
                                                      Location location,
                                                      bool propagation) {
   // Only net and gate propagation clamps negatives. Variable assignments
-  // use delay_control (LRM 15834-15836, 14730-14737).
+  // use delay_control (IEEE 1800-2023 10.3, 9.4.1).
   auto scaleAttr = sim::get<sim::metadata::DelayScale>(function);
   if (!scaleAttr || scaleAttr.getValue().isZero()) {
     function.emitError("code unit has no frozen delay scale");
@@ -218,7 +218,7 @@ FailureOr<Value> UnitLowering::lowerDelayExpression(Operation *expression,
     if (!*parsed)
       return constantTime(0);
     const APInt &value = **parsed;
-    // Only negative controls use the low time-sized bits (LRM 14730-14737).
+    // Only negative controls use the low time-sized bits (IEEE 1800-2023 9.4.1).
     uint64_t amount = value.isNegative()
                           ? (propagation ? 0 : value.trunc(64).getZExtValue())
                           : value.getLimitedValue();
@@ -313,8 +313,7 @@ UnitLowering::lowerRuntimePropagationDelays(unsigned limit, bool netDelay) {
   SmallVector<Operation *> expressions = getChildren(runtimePropagationControl);
   if (expressions.empty() || expressions.size() > limit)
     return emitError(location) << "invalid runtime propagation-delay tuple";
-  // IEEE 1800-2023 10.3.3 and 28.16 (lrm-2023.txt:15960–15982,
-  // 56470–56491): delay expressions are read when a drive is evaluated.
+  // IEEE 1800-2023 10.3.3 and 28.16: delay expressions are read when a drive is evaluated.
   // A change to the delay itself does not activate the continuous driver.
   using Dependencies = decltype(observedDependencies);
   llvm::SaveAndRestore<Dependencies> dependencies(observedDependencies,
@@ -1184,10 +1183,9 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
           schedule::ContinuationSiteAttr{}, region, successor);
     };
     // IEEE 1800-2023 9.4.2.3: the event occurs when the event expression
-    // occurs with the iff condition true (lrm-2023.txt:14964-14967). Evaluate
-    // the qualifier at the end of Observed after the block samples its inputs
-    // and before its waiters run (14.10, 14.13, lines 23310-23329 and
-    // 23484-23499). A successful wait runs its body in the following region
+    // occurs with the iff condition true. Evaluate the qualifier at the end of
+    // Observed after the block samples its inputs and before its waiters run
+    // (14.10, 14.13). A successful wait runs its body in the following region
     // iteration, just like @(cb). `dispatch` branches to what its first
     // argument emits where the block event of this time step is still to come,
     // and else to what its second one does. `dispatchAgain` does so for a
@@ -1351,7 +1349,7 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
             : getNormalizedSemanticType(children.front());
     if (failed(watchedType))
       return failure();
-    // IEEE 1800-2017 9.4.2 lets an event expression select an aggregate
+    // IEEE 1800-2023 9.4.2 lets an event expression select an aggregate
     // element as long as the expression reduces to a singular value. One that
     // has no watchable handle is re-evaluated by an observer instead, which
     // reports a change in exactly that value.
@@ -1550,7 +1548,7 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
       return success();
     }
     if (!event.getHasIff() && isa<sim::ManagedRefType>((*handle).getType())) {
-      // IEEE 1800-2017 9.4.2 permits event controls on object members. A
+      // IEEE 1800-2023 9.4.2 permits event controls on object members. A
       // managed reference cannot survive a suspension as an interior pointer,
       // so bind the already outlined value observer to the field's stable
       // mutation token. The observer compares the post-write value with this
@@ -1613,7 +1611,7 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
       if (clockingBlockEvent)
         recordClockingOccurrence(*handle, edge);
       else
-        // IEEE 1800-2017 14.16 makes coincidence with the clocking event, not
+        // IEEE 1800-2023 14.16 makes coincidence with the clocking event, not
         // the syntax used to wait for it, what decides when a synchronous
         // drive matures. Record the edge so a clocking block on this very
         // signal and edge recognizes its own occurrence here.

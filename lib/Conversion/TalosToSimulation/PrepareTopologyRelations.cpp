@@ -95,7 +95,7 @@ LogicalResult DesignDescriptorMaterializer::recordCastTypesAndProviders() {
   expressions.emplace(design, descriptors, builder);
   if (preserveVPIMethodBindings) {
     // Slang supplies exact provider symbols after elaborating all modport
-    // exports. A synthetic dispatch stub is never a provider (LRM 66408–66421).
+    // exports. A synthetic dispatch stub is never a provider (IEEE 1800-2023 37.8).
     llvm::DenseMap<StringAttr, Operation *> providerSymbols;
     llvm::DenseMap<Operation *, SmallVector<sim::SimVPIObjectAnchorOp>>
         prototypesByProvider;
@@ -233,8 +233,7 @@ DesignDescriptorMaterializer::emitClockingDefparamsAndPortConnections() {
     emitAnchorExpression(delay, anchor, selector);
   for (auto [expression, anchor] : modportExpressions)
     emitAnchorExpression(expression, anchor, reflection::VPIRelationKind::ExprRel);
-  // Lexical anchors supply module and generate-scope iteration (LRM 66344,
-  // 70948). Bind each side separately (68226–68231).
+  // Lexical anchors supply module and generate-scope iteration (IEEE 1800-2023 37.5, 37.85). Bind each side separately (37.28).
   SymbolTableCollection defparamSymbols;
   for (auto [assignment, anchor] : defparams) {
     auto occurrence = sim::VPIObjectRefAttr::get(
@@ -322,7 +321,7 @@ DesignDescriptorMaterializer::emitClockingDefparamsAndPortConnections() {
   }
 
   // The initializer is a source relation of the variable, regardless of
-  // whether lowering uses an executable helper (LRM lines 67437–67438).
+  // whether lowering uses an executable helper (IEEE 1800-2023 37.17).
   if (preserveVPIMethodBindings)
     for (Operation *source : designObjects) {
       if (!isa<semantic::SVVariableSymbolOp>(source))

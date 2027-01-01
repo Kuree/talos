@@ -253,8 +253,8 @@ specializeNativeAOTCaptures(ModuleOp module,
         }))
       continue;
 
-    // Rewriting the private function ABI is valid only when this exact call
-    // is its sole symbol use.  Counting sim.call operations is insufficient:
+    // Rewriting the private function ABI is valid only when this call is its
+    // sole symbol use. Counting `simulation.call` operations is insufficient:
     // spawn/callback/eval metadata may reference the same symbol while still
     // requiring its original signature.
     auto &symbolUses = designUses.try_emplace(design, design).first->second;

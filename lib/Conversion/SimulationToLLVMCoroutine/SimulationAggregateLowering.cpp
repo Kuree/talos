@@ -44,7 +44,7 @@ std::optional<uint64_t> unionPayloadSpan(Type type) {
 
 } // namespace
 
-// A real is a legal element of every unpacked aggregate: IEEE 1800-2017 7.2
+// A real is a legal element of every unpacked aggregate: IEEE 1800-2023 7.2
 // says "unpacked structures can contain any data type", 7.4.2 says the same of
 // unpacked arrays, and 7.3 spells its union example `union { int i; shortreal
 // f; }`. Their native representation here is a single integer storage plane,

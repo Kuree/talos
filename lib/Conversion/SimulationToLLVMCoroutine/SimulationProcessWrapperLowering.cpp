@@ -814,7 +814,7 @@ LogicalResult makeRuntimeCheckpointWrapper(
       LLVM::LLVMFuncOp::create(builder, location, wrapperName, functionType);
   copyNativePartition(actor, wrapper);
   wrapper.setPrivate();
-  // IEEE 1800-2017 Clauses 31.7 and 31.9.1 require the generic coordinator to
+  // IEEE 1800-2023 Clauses 31.7 and 31.9.1 require the generic coordinator to
   // observe a primary publication and a transport monitor to register its
   // delayed commit before generated periodic execution can advance time.
   // Publish an exact cold checkpoint without placing process creation or

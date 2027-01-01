@@ -94,7 +94,7 @@ struct NativeStaticNBAPlan {
   // an event expression spanning both slices can see that value (9.4.2).
   // Event and #0 suspensions can also reenter a single source site before
   // the NBA barrier. Merge only when the plan proves one update per root.
-  // IEEE 1800-2017 4.6 requires every NBA to be performed in execution order
+  // IEEE 1800-2023 4.6 requires every NBA to be performed in execution order
   // and 10.4.2 makes each one its own update event, so a root that fails this
   // proof must keep the ordered runtime path.
   llvm::SmallVector<bool> mergeSafeRoots;

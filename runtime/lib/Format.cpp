@@ -528,7 +528,7 @@ talos_rt_status formatFloat(std::string &output, double value, char specifier,
 }
 
 double logicToDouble(const LogicView &view) {
-  // IEEE 1800-2017 6.12.2: an x or z bit converts to zero, per bit rather
+  // IEEE 1800-2023 6.12.1: an x or z bit converts to zero, per bit rather
   // than poisoning the whole value.
   std::vector<uint64_t> known;
   LogicView defined = view;
@@ -575,7 +575,7 @@ talos_rt_status appendRaw(std::string &output, const LogicView &view,
 
 } // namespace
 
-// IEEE 1800-2017 21.2.1.7: a singular value that is neither a packed
+// IEEE 1800-2023 21.2.1.6: a singular value that is neither a packed
 // structure, an enumeration, nor a string prints "as they would unformatted",
 // and 21.2.1 makes that the default decimal format of $display -- unpadded
 // here, matching the compact spelling the clause's own examples use for
@@ -670,11 +670,11 @@ TimeOverride snapshotTimeFormat(talos_rt_context *context) {
 void appendOverriddenTime(std::string &output, std::string rendered,
                           const TimeOverride &timeFormat, uint32_t width) {
   rendered += timeFormat.suffix;
-  // IEEE 1800-2023 20.4.3 (LRM 41101–41104): width includes the suffix.
+  // IEEE 1800-2023 20.4.3: width includes the suffix.
   applyPadding(output, rendered, width, false, ' ');
 }
 
-// IEEE 1800-2023 20.4.3 and 21.2.1.1 (LRM 41101–41104, 43301–43303):
+// IEEE 1800-2023 20.4.3 and 21.2.1.1:
 // report an integral time in the requested decimal unit and precision.
 // Keep the scaled ticks exact until rounding at the last displayed digit.
 talos_rt_status formatIntegralTime(std::string &output, const LogicView &view,
@@ -838,8 +838,8 @@ talos_rt_status formatArgument(talos_rt_context *context, std::string &output,
         return TALOS_RT_ARGUMENT_MISMATCH;
       uint64_t integer = static_cast<uint64_t>(static_cast<int64_t>(rounded));
       view = LogicView{64, true, &integer, nullptr};
-      // IEEE 1800-2017 21.2.1.3 takes the default field width from the size
-      // of the operand, and Table 21-3 covers a real only under %e, %f, and
+      // IEEE 1800-2023 21.2.1.2 takes the default field width from the size
+      // of the operand, and Table 21-2 covers a real only under %e, %f, and
       // %g, so an integer format of a real has no standard width. Render it at
       // its own length rather than at the width of the staging integer.
       FormatOptions realOptions = options;
@@ -1071,7 +1071,7 @@ talos_rt_status formatArgument(talos_rt_context *context, std::string &output,
       uint64_t identity = talos_rt_v1_object_id(object);
       if (identity == 0)
         return TALOS_RT_INVALID_HANDLE;
-      // IEEE 1800-2017 leaves non-null handle rendering implementation
+      // IEEE 1800-2023 leaves non-null handle rendering implementation
       // dependent. Use the stable object identity, not a host address, so
       // output remains deterministic across native and bytecode execution.
       std::string value = "class@" + std::to_string(identity);

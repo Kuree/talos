@@ -158,7 +158,7 @@ class Parser {
         context, Opcode::Constant, {}, IntegerAttr::get(type, value),
         IntegerAttr::get(type, unknown), isSigned, fill, 1, 1, 0));
   }
-  // IEEE 1801-2018 6.5.2(d/e) (upf.txt:5171-5179): these comparisons
+  // IEEE 1801-2018 6.5.2(d/e): these comparisons
   // read a named state's active membership and produce a Boolean operand.
   bool stateComparison(StringRef name, bool &matched) {
     if (!resolveStateObject)

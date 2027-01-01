@@ -1671,7 +1671,7 @@ makeSchedulerMain(ModuleOp module, const NativeStateLayout &stateLayout,
                            ValueRange{runtimeContext, address, size});
     }
     // A write-capable eval plan binds its owner revocation table before any
-    // VPI routine runs (IEEE 1800-2023 36.10.2, lrm-2023.txt:65187-65210), so
+    // VPI routine runs (IEEE 1800-2023 36.10.2), so
     // the first intervention already transfers exactly its owners.
     if (module.lookupSymbol<LLVM::GlobalOp>(evalOwnerRevocationName)) {
       Value table = LLVM::AddressOfOp::create(builder, location, pointer,

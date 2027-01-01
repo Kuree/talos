@@ -30,7 +30,7 @@ getRetentionSupplyPolicies(mlir::Operation *from, mlir::FlatSymbolRefAttr root,
                            llvm::function_ref<bool()> charge = {});
 // The transition monitor samples this set at stable supply publication
 // boundaries, so a same-step HI -> LO -> HI excursion contributes no edge.
-// IEEE 1801-2018 9.4 (upf.txt:14398-14416) defines transitions using active
+// IEEE 1801-2018 9.4 defines transitions using active
 // states. Sampling only the stable publication is Talos's scheduling choice.
 struct PowerStateActivity {
   llvm::StringRef name;

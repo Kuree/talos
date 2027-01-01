@@ -983,7 +983,7 @@ prepareFunctionalSampleMetadata(const talos::coverage::Database &schema,
   }
   // Separate immutable state value membership from the per-sample guards.
   // A matching state bin still excludes default sampling even when its iff
-  // is false (IEEE 1800-2023 19.5, LRM 38311–38321, 38626–38627).
+  // is false (IEEE 1800-2023 19.5).
   auto exactKeys = [&](const ResolvedFunctionalValueSet &set,
                        std::vector<FunctionalExactValueKey> &keys) {
     if (set.kind != FunctionalValueSetKind::Integral || !set.atomCount)

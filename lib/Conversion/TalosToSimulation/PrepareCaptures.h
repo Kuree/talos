@@ -104,10 +104,8 @@ struct PreparedCaptures {
   // bits whose storage holds X or Z bits (IEEE 1800-2023 6.11.2, 7.3).
   mlir::SmallVector<std::string> unknownBitReferences;
   // Transitive code-unit summary of the units whose execution may run foreign
-  // code that can call VPI: a context import (IEEE 1800-2023 35.5.3,
-  // lrm-2023.txt:64300) or the calltf of a user-defined system task (36.8.3,
-  // lrm-2023.txt:65055). A noncontext import touches only its actual
-  // arguments (lrm-2023.txt:64297) and is not such code. A call this
+  // code that can call VPI: a context import (IEEE 1800-2023 35.5.3) or the calltf of a user-defined system task (36.8.3). A noncontext import touches only its actual
+  // arguments (IEEE 1800-2023 35.5.3) and is not such code. A call this
   // analysis cannot resolve counts as foreign code.
   llvm::DenseSet<mlir::Operation *> mayRunForeignCode;
 };

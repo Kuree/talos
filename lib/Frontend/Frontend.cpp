@@ -332,11 +332,11 @@ public:
 };
 
 // Slang resolves a system name only against subroutines registered before
-// elaboration (tmp/slang-upstream/ISSUES.md row 3). Collect each unknown name
-// written where a user-defined system task may be called: wherever a void
-// function call may appear (IEEE 1800-2023 36.5, 13.4), that is, a statement,
-// a for-loop step (12.7.1), or a sequence match item (16.11). Timing checks
-// are not system tasks (36.3.2, 31.2).
+// elaboration. Collect each unknown name written where a user-defined system
+// task may be called: wherever a void function call may appear (IEEE
+// 1800-2023 36.5, 13.4), that is, a statement, a for-loop step (12.7.1), or a
+// sequence match item (16.11). Timing checks are not system tasks (36.3.2,
+// 31.2).
 class UserSystemTaskScan
     : public slang::syntax::SyntaxVisitor<UserSystemTaskScan> {
 public:
@@ -631,8 +631,7 @@ void SlangASTImporter::collectScopeImports(const slang::ast::Scope &scope,
   // actually referenced through the import", so an explicit import that no
   // reference resolves through has no vpiImport object. Slang keys explicit
   // uses by source syntax and records every name a wildcard import binds in
-  // the scope; both can include uses that elaboration does not keep
-  // (tmp/slang-upstream/ISSUES.md row 4).
+  // the scope, so both can include uses that elaboration does not keep.
   llvm::SmallPtrSet<const Symbol *, 8> imported;
   for (const ExplicitImportSymbol &item :
        scope.membersOfType<ExplicitImportSymbol>()) {
@@ -1360,13 +1359,13 @@ importSystemVerilog(ArrayRef<std::string> inputFilenames, MLIRContext &context,
     return 1'b0;
   endfunction
 
-  // IEEE 1801-2018 11.2.3.3.7 (upf.txt:21243-21259).
+  // IEEE 1801-2018 11.2.3.3.7.
   function automatic upfBooleanT set_supply_state(upfStringT object_name,
                                                  upfSupplyStateE supply_state);
     return $talos_upf_supply_set_state(object_name, int'(supply_state));
   endfunction
 
-  // IEEE 1801-2018 11.2.3.3.9 (upf.txt:21375-21391).
+  // IEEE 1801-2018 11.2.3.3.9.
   function automatic upfBooleanT set_power_state(upfStringT object_name,
                                                 upfStringT power_state);
     return $talos_upf_set_power_state(object_name, power_state);

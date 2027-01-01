@@ -615,7 +615,7 @@ LogicalResult DesignVerifier::verifyScopeReferences() {
 }
 
 LogicalResult DesignVerifier::verifyOmittedDecay() {
-  // IEEE 1800-2017 28.16.2 gives -1 in a normalized triple the special
+  // IEEE 1800-2023 28.16.2 gives -1 in a normalized triple the special
   // meaning "no charge decay". Port collapsing copies the dominating net's
   // delay to every logical alias, so legality is a property of each scalar
   // connectivity component's effective resolution rather than of the alias's

@@ -75,7 +75,7 @@ bool isRegionLocalAccumulator(sim::SimNBAEnqueueOp enqueue) {
 
 /// Replace repeated immediate assignments to one fixed NBA root in an
 /// acyclic activation with SSA next state and one stage at the wait boundary.
-/// Each replaced assignment is its own update event (IEEE 1800-2017 4.6(b)),
+/// Each replaced assignment is its own update event (IEEE 1800-2023 4.6(b)),
 /// so only roots whose intermediate NBA values are unobservable qualify.
 /// The bytecode image has already been frozen when this helper runs, so the
 /// original sites remain the fallback implementation.

@@ -73,7 +73,7 @@ static bool isExactDecimal(StringRef value) {
 LogicalResult
 DecimalAttr::verify(llvm::function_ref<InFlightDiagnostic()> emitError,
                     StringAttr spelling) {
-  // IEEE 1800-2017 32.2.4: keep the decimal token exact here.  Unit and
+  // Keep the SDF decimal token verbatim here. Unit scaling and
   // destination-timescale rounding belong to the annotation consumer.
   if (!spelling || !isExactDecimal(spelling.getValue()))
     return emitError() << "expected a bounded exact decimal spelling";
@@ -86,8 +86,8 @@ TimeScaleAttr::verify(llvm::function_ref<InFlightDiagnostic()> emitError,
   if (!amount)
     return emitError() << "TIMESCALE requires an exact amount";
   StringRef value = amount.getSpelling().getValue();
-  // IEEE 1800-2017 32.2.4 constrains the TIMESCALE numeric value.  An
-  // exponent is scale, not significand: `0e99` is still exactly zero.
+  // IEEE 1497-2001 5.2.11 constrains the TIMESCALE numeric value. An
+  // exponent is scale, not significand: `0e99` is still zero.
   StringRef significand = value.take_front(value.find_first_of("eE"));
   bool nonzero = llvm::any_of(significand, [](char character) {
     return character >= '1' && character <= '9';
@@ -133,7 +133,7 @@ LogicalResult
 DelayValueAttr::verify(llvm::function_ref<InFlightDiagnostic()> emitError,
                        DelayValueForm form, DecimalAttr min, DecimalAttr typ,
                        DecimalAttr max) {
-  // IEEE 1800-2017 32.3 permits empty fields in min:typ:max tuples.  Absence
+  // IEEE 1800-2023 32.3 permits empty fields in min:typ:max tuples. Absence
   // is therefore semantic data, not malformed input.
   if (form == DelayValueForm::Empty)
     return !min && !typ && !max
@@ -144,7 +144,7 @@ DelayValueAttr::verify(llvm::function_ref<InFlightDiagnostic()> emitError,
                ? success()
                : emitError() << "scalar delay value requires only typ";
   // `(::)` is a sparse min:typ:max tuple and is distinct from the empty
-  // scalar delay `()`.  Clause 32.3 assigns both retention semantics, but the
+  // scalar delay `()`. Clause 32.3 assigns both retention semantics, but the
   // transient IR must preserve their source forms for normalization tools.
   return success();
 }

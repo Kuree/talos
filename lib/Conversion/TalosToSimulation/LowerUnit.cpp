@@ -374,7 +374,7 @@ UnitLowering::UnitLowering(sim::SimFuncOp function,
         Value local = values.lookup(path);
         if (local && local != value && isa<sim::RefType>(local.getType()) &&
             local.getType() == value.getType()) {
-          // An output formal is never copied in (IEEE 1800-2017 13.5.2), so
+          // An output formal is never copied in (IEEE 1800-2023 13.5.2), so
           // the shared location keeps the value the previous call left in it
           // instead of taking whatever the caller passed for it.
           if (argument.getCopyIn()) {
@@ -715,7 +715,7 @@ void UnitLowering::ensureVirtualInterfaceInventory() {
 }
 
 // One design-precision tick, in femtoseconds. Simulation time is counted in
-// these ticks, so a duration that IEEE 1800-2017 states in a scope's own time
+// these ticks, so a duration that IEEE 1800-2023 states in a scope's own time
 // units -- a clocking skew, per 14.4 -- has to be divided by this to become a
 // delay the scheduler can use.
 FailureOr<uint64_t>
@@ -4748,7 +4748,7 @@ FailureOr<Value> UnitLowering::convert(Value value, Type targetType,
                                                value, sourceSigned)
           .getResult();
     if (auto sourceLogic = dyn_cast<sim::LogicType>(value.getType())) {
-      // IEEE 1800-2017 6.12.2 applies the same per-bit X/Z-to-zero rule to
+      // IEEE 1800-2023 6.12.1 applies the same per-bit X/Z-to-zero rule to
       // shortreal as to real. Keep the conversion in Simulation IR so native
       // and bytecode tiers share the rounding semantics.
       Type bitsType =
@@ -4768,7 +4768,7 @@ FailureOr<Value> UnitLowering::convert(Value value, Type targetType,
                  builder.getBoolAttr(sourceSigned))
           .getResult();
     if (auto sourceLogic = dyn_cast<sim::LogicType>(value.getType())) {
-      // IEEE 1800-2017 6.12.2: "Individual bits that are x or z in the net or
+      // IEEE 1800-2023 6.12.1: "Individual bits that are x or z in the net or
       // the variable shall be treated as zero upon conversion." That is
       // per-bit, not all-or-nothing, and it is exactly what logic.to_bits
       // already performs, so no separate normalization is needed.
@@ -4826,7 +4826,7 @@ FailureOr<Value> UnitLowering::convert(Value value, Type targetType,
     return convert(wide, targetType, sourceSigned, location, targetSigned);
   }
   if (auto sourceArray = dyn_cast<sim::UnpackedArrayType>(value.getType())) {
-    // IEEE 1800-2017 7.6: a fixed-size unpacked array is assignment compatible
+    // IEEE 1800-2023 7.6: a fixed-size unpacked array is assignment compatible
     // with a dynamic array or queue of an equivalent element type, and 7.5.1
     // takes the same array as the initializer of a `new[]`. The elements move
     // in order, so the container is built at the source's own size.
@@ -5577,7 +5577,7 @@ FailureOr<Value> UnitLowering::formatTaggedUnionPattern(Value value,
 }
 
 FailureOr<Value> UnitLowering::truthValue(Value value, Location location) {
-  // IEEE 1800-2017 12.4 reads a condition as `expression != 0`. A handle has
+  // IEEE 1800-2023 12.4 reads a condition as `expression != 0`. A handle has
   // no zero to compare against, so the null handle 8.4 gives it stands in and
   // the surviving handles are the true ones.
   Type type = value.getType();
@@ -6356,7 +6356,7 @@ FailureOr<Value> UnitLowering::lowerExpression(Operation *op, bool lvalue) {
     }
     // The importer already scaled a time literal to the lexical time unit,
     // and rounded it to the lexical precision where the language revision
-    // requires that (IEEE 1800-2017 5.8).
+    // requires that (IEEE 1800-2023 5.8).
     return arith::ConstantOp::create(builder, location, *type,
                                      builder.getFloatAttr(*type, value))
         .getResult();
@@ -6380,7 +6380,7 @@ FailureOr<Value> UnitLowering::lowerExpression(Operation *op, bool lvalue) {
       unsupported(op) << " (conversion arity)";
       return failure();
     }
-    // IEEE 1800-2017 13.4.1 uses an explicit cast to void to discard a
+    // IEEE 1800-2023 13.4.1 uses an explicit cast to void to discard a
     // function result. Preserve evaluation (and therefore all side effects),
     // but no value conversion is needed for the enclosing statement.
     auto semanticTarget = op->getAttrOfType<TypeAttr>("semantic_type");
@@ -6395,7 +6395,7 @@ FailureOr<Value> UnitLowering::lowerExpression(Operation *op, bool lvalue) {
     // represents the empty literal as an 8-bit zero value; converting that
     // packed value would create a one-byte NUL string instead of an empty
     // string.
-    // IEEE 1800-2017 5.9 gives the same literal a left-justified byte layout
+    // IEEE 1800-2023 5.9 gives the same literal a left-justified byte layout
     // when its target is an unpacked array of bytes, which its packed
     // representation cannot express either.
     bool unpackedByteArray = false;
@@ -6413,7 +6413,7 @@ FailureOr<Value> UnitLowering::lowerExpression(Operation *op, bool lvalue) {
       if (Value null =
               createNullValue(builder, getSemanticLocation(op), *target))
         return null;
-    // IEEE 1800-2017 11.4.11 leaves a null/null conditional typed as the
+    // IEEE 1800-2023 11.4.11 leaves a null/null conditional typed as the
     // literal null. The surrounding conversion is what supplies a concrete
     // handle representation for both arms and the merge block.
     if (auto conditional =
@@ -6883,7 +6883,7 @@ UnitLowering::lowerPrimitive(StringRef name, ArrayRef<Operation *> operations,
     return toLogic(*scalar, getSemanticLocation(input));
   };
 
-  // The truth tables of IEEE 1800-2017 28.4 and 28.5 give a gate the same
+  // The truth tables of IEEE 1800-2023 28.4 and 28.5 give a gate the same
   // output for a z input as for an x one. Gates that compute a result observe
   // that through their own tables, but a gate that passes its data input has to
   // normalize it, and conjunction with all ones is exactly that table.
@@ -6946,7 +6946,7 @@ UnitLowering::lowerPrimitive(StringRef name, ArrayRef<Operation *> operations,
           builder.getIntegerAttr(packedPlaneType, unknown));
     };
     Value allOnes = packedConstant(allBits, noBits);
-    // IEEE 1800-2017 29.4 and 29.6: Z on a UDP input is observed as X.
+    // IEEE 1800-2023 29.4 and 29.6: Z on a UDP input is observed as X.
     Value normalized = sim::SimLogicBinaryOp::create(
         builder, location, packedType, sim::BinaryKind::And, packed, allOnes);
     if (nextUdpInputs)
@@ -7337,7 +7337,7 @@ UnitLowering::lowerPrimitive(StringRef name, ArrayRef<Operation *> operations,
       return function.emitError("malformed UDP declaration edge metadata");
     // Rows were compiled from last to first. Apply edge rows in that order so
     // earlier source rows win within the edge class, then apply all level rows
-    // the same way. IEEE 1800-2017 29.9 gives an applicable level-sensitive
+    // the same way. IEEE 1800-2023 29.9 gives an applicable level-sensitive
     // row priority over every edge-sensitive row regardless of source order.
     for (bool edge : {true, false})
       for (const CompiledUdpRow &row : compiledRows)
@@ -7365,7 +7365,7 @@ UnitLowering::lowerPrimitive(StringRef name, ArrayRef<Operation *> operations,
     if (!inputs.empty())
       return emitError(location)
              << "primitive '" << name << "' requires no inputs";
-    // IEEE 1800-2017 28.10: pull sources continuously drive their sole
+    // IEEE 1800-2023 28.10: pull sources continuously drive their sole
     // terminal with 1 or 0. Their default pull strength, and any explicit
     // strength for the driven polarity, are properties of the driver
     // declaration prepared by PrepareNetTopology rather than of logic<N>.
@@ -7542,7 +7542,7 @@ UnitLowering::lowerPrimitive(StringRef name, ArrayRef<Operation *> operations,
         builder, location, logicType, builder.getIntegerAttr(planeType, 0),
         builder.getIntegerAttr(planeType,
                                APInt::getAllOnes(logicType.getWidth())));
-    // IEEE 1800-2017 28.12.2 represents an uncertain conditional-gate output
+    // IEEE 1800-2023 28.12.2 represents an uncertain conditional-gate output
     // as L or H, not ordinary x. Split the output into polarity-specific
     // drivers: the low bank has (strength0, highz1), and the high bank has
     // (highz0, strength1). Their ordinary four-state values therefore encode
@@ -7571,7 +7571,7 @@ UnitLowering::lowerPrimitive(StringRef name, ArrayRef<Operation *> operations,
     Value highResult = sim::SimLogicMuxOp::create(builder, location, logicType,
                                                   highEnable, one, disabled);
     // Keep the ordinary four-state gate result alongside its two exact
-    // strength ranges. IEEE 1800-2017 28.6 and 28.16 select propagation delay
+    // strength ranges. IEEE 1800-2023 28.6 and 28.16 select propagation delay
     // from this logical transition: L and H use the x delay, not the delay of
     // either implementation bank.
     auto controlPlaneType = IntegerType::get(function.getContext(), 1);
@@ -8076,7 +8076,7 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
                                        point);
   }
 
-  // IEEE 1800-2017 8.7 places derived property initialization after an
+  // IEEE 1800-2023 8.7 places derived property initialization after an
   // explicit super.new and before the remaining constructor statements.
   // Prepare therefore leaves default property initialization at that exact
   // point in the semantic statement sequence. Clone this deliberately mixed
@@ -8221,7 +8221,7 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
     FailureOr<Value> value = lowerExpression(op);
     if (failed(value))
       return failure();
-    // IEEE 1800-2017 8.8: the declaration initializer is assigned to the
+    // IEEE 1800-2023 8.8: the declaration initializer is assigned to the
     // property on construction, so the property's own type governs. The
     // initializer's type need not already be it -- `bit x = 1'b0` initializes
     // a scalar property from a self-determined `bit [0:0]` literal.
@@ -8260,7 +8260,7 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
     }
     if (auto call = dyn_cast<semantic::SVCallExpressionOp>(children.front())) {
       auto resultType = call->getAttrOfType<TypeAttr>("semantic_type");
-      // IEEE 1800-2017 13.4.1 makes this legal but requires a warning. An
+      // IEEE 1800-2023 13.4.1 makes this legal but requires a warning. An
       // explicit void cast is the standard spelling that deliberately
       // discards the result without one.
       if (resultType && !isa<semantic::VoidType>(resultType.getValue()) &&
@@ -8573,8 +8573,8 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
                                        SymbolTable::Visibility::Private);
       // The assignment owns its evaluator while any bit remains in effect
       // (4.9.2, 10.6). It is independent of the process that issued it,
-      // even when that process is another evaluator. Where 9.6.2 leaves
-      // the effect of disable open, we keep the assignment active.
+      // even when that process is another evaluator. Where IEEE 1800-2023
+      // 9.6.2 leaves the effect of disable open, keep the assignment active.
       schedule::set<schedule::Field::DetachedControls>(evaluator,
                                                        builder.getUnitAttr());
       // Arm before the next statement can produce a pulse.
@@ -9453,7 +9453,7 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
           Value isZero = sim::SimLogicCompareOp::create(
               builder, function.getLoc(), builder.getI1Type(),
               sim::CompareKind::CaseEq, bit, zero);
-          // IEEE 1800-2017 30.4.4.1 represents a multi-bit module-path
+          // IEEE 1800-2023 30.4.4.1 represents a multi-bit module-path
           // condition by its LSB and treats X/Z as true. Therefore only a
           // known zero disables the path; generic SV conditional truth is
           // intentionally not used here.
@@ -9656,10 +9656,10 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
       body = getChildren(body.front());
 
     // A subroutine activation initializes its leading block-item
-    // declarations before executing its first statement. IEEE 1800-2017 and
-    // IEEE 1800-2023 19.3 place a block-event `begin` sample immediately
-    // before that first statement, so declaration initializers (including
-    // calls with visible side effects) must complete before the sample.
+    // declarations before executing its first statement. IEEE 1800-2023 19.3
+    // places a block-event `begin` sample immediately before that first
+    // statement, so declaration initializers (including calls with visible
+    // side effects) must complete before the sample.
     while (!body.empty() &&
            isa<semantic::SVVariableDeclStatementOp>(body.front())) {
       if (failed(lowerStatement(body.front()))) {
@@ -9731,7 +9731,7 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
       entryKind != sim::EntryKind::Continuous &&
       entryKind != sim::EntryKind::PortInput &&
       entryKind != sim::EntryKind::PortOutput) {
-    // IEEE 1800-2017 9.2.2.1: an always procedure whose body has no timing
+    // IEEE 1800-2023 9.2.2.1: an always procedure whose body has no timing
     // control cannot advance simulation time, which deadlocks the run. What
     // the rest of the time slot does is not settled by the standard: 4.7 says
     // a simulator *may* suspend a process that reached no time control and

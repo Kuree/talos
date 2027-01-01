@@ -788,8 +788,7 @@ talos_rt_next_queued_region(uint32_t homeRegion, uint32_t suspendKind,
               suspendKind == TALOS_RT_SUSPEND_EDGE);
     }
     // Post-Observed returns to the home iteration. An Observed-end check
-    // runs after sampling while still in Observed (IEEE 1800-2023 14.13,
-    // lrm-2023.txt:23484-23499).
+    // runs after sampling while still in Observed (IEEE 1800-2023 14.13).
     if (!talos_rt_is_mutable_home_region(homeRegion))
       return false;
     observedResumption = actionFlags & TALOS_RT_ACTION_RESUME_REGION_VALID
@@ -1297,7 +1296,7 @@ struct InertialDriverSiteHash {
 
 enum class InertialDecision { Keep, Replace, Reject, Schedule };
 
-// IEEE 1800-2023 10.3.3, lines 15988-15993, 16007-16010.
+// IEEE 1800-2023 10.3.3.
 inline InertialDecision decideInertial(bool pending, bool same, bool changed) {
   if (same)
     return InertialDecision::Keep;
@@ -1999,7 +1998,7 @@ struct StaticNBAAccumulator {
   Words writeMask;
   // Staged bits rewritten with a different value since the last barrier.
   // The merge keeps only the final value; the commit reports these bits as
-  // changed so change waiters still see a round trip (IEEE 1800-2017 4.6(b)).
+  // changed so change waiters still see a round trip (IEEE 1800-2023 4.6(b)).
   Words transient;
   Words changed;
   Words posedge;
@@ -4607,7 +4606,7 @@ struct talos_rt_context {
   // there (IEEE 1800-2023 9.2.3); the scheduler still sees a nonzero latch.
   std::atomic<uint32_t> schedulerFinishRequested{0};
   // An explicit termination request made while a final procedure is active
-  // suppresses every remaining final procedure (IEEE 1800-2017 9.2.3).
+  // suppresses every remaining final procedure (IEEE 1800-2023 9.2.3).
   bool schedulerFinalsAborted = false;
   // Program completion is event-driven: each owned logical process is
   // registered once and removed once, so ordinary scheduler selection never
@@ -5061,7 +5060,7 @@ struct talos_rt_context {
   // evaluation. Keeping the publication view on the context allows the two
   // independent lazy features to share exact post-transition loads.
   const ClockConditionPublicationView *conditionPublication = nullptr;
-  // IEEE 1800-2017 31.4.6 alone needs retroactive/deferred occurrence
+  // IEEE 1800-2023 31.4.6 alone needs retroactive/deferred occurrence
   // storage. Keep the entire map pointer-lazy and outside the ordinary clock
   // feature so every other assertion/timing wait retains its exact layout.
   std::unique_ptr<NoChangeFeatureState> noChangeChecks;
@@ -5973,7 +5972,7 @@ inline void talos_rt_record_active_handoff(talos_rt_context *context,
 // not hold back an earlier one: a postponed $monitor actor that preempted the
 // active region would observe the values from before that region ran, and the
 // Postponed region would then be reached twice in one time slot
-// (IEEE 1800-2017 4.4.2.9).
+// (IEEE 1800-2023 4.4.2.9).
 inline uint32_t talos_rt_unstarted_actor_region(talos_rt_context *context,
                                                 uint32_t phase) {
   auto &actors = talos_rt_unstarted_actors(context, phase);
@@ -6860,8 +6859,8 @@ private:
 // registered a callback or a system task or function. The generated writers
 // are counted from now (nativeRangeSync), or, while the generated schedule
 // runs, from its next step: a context import, the only import that may reach
-// the model through VPI (IEEE 1800-2023 35.5.3, lrm-2023.txt:64303-64308;
-// H.9.5, lrm-2023.txt:82890-82895), registers from beneath the generated
+// the model through VPI (IEEE 1800-2023 35.5.3;
+// H.9.5), registers from beneath the generated
 // writer that calls it, which no bracket counts. Call it before the
 // registered routine can run; only the first call has an effect.
 void talos_rt_vpi_applications_may_run_unlocked(
@@ -7101,7 +7100,7 @@ TALOS_RT_FEATURE_HELPER talos_rt_status talos_rt_feature_guarded(
   }
 }
 
-// The IEEE 1800-2017 21.2.1.7 rendering of one singular integral value inside
+// The IEEE 1800-2023 21.2.1.6 rendering of one singular integral value inside
 // an assignment pattern: the default decimal format of $display (21.2.1),
 // unpadded. Shared so a container element reads the same as a struct member.
 std::string talos_rt_pattern_integer_text(uint64_t width, bool isSigned,
@@ -7520,7 +7519,7 @@ talos_rt_status talos_rt_force_design_nets(talos_rt_context *context,
 bool talos_rt_net_deposit_holds_unlocked(talos_rt_context *context,
                                          uint64_t bit, uint64_t storeBegin,
                                          uint64_t storeEnd) noexcept;
-// IEEE 1800-2023 38.34 (lrm-2023.txt:73592-73595): put a value on every
+// IEEE 1800-2023 38.34: put a value on every
 // alias of the selected bits and hold it until any driver of the declaration
 // changes value. Returns
 // TALOS_RT_PERMISSION_DENIED for a net in a switch network, with a delay or

@@ -64,9 +64,8 @@ private:
 // Whether a VPI client can see a runtime publication or replay point. A
 // write-capable client can mutate state between any two updates. A read-only
 // client sees an update only through a cbValueChange delivery (IEEE 1800-2023
-// 38.36.1, lrm-2023.txt:74046) or a lease that runs the slot region by region
-// (cbNBASynch and the other observesRunningState reasons, 38.36.2,
-// lrm-2023.txt:74356-74357). With neither, and no slot capture holding NBA
+// 38.36.1) or a lease that runs the slot region by region
+// (cbNBASynch and the other observesRunningState reasons, 38.36.2). With neither, and no slot capture holding NBA
 // events behind generated staging, no callback runs between the updates of a
 // replay, so a shortcut that publishes the same final values to the same
 // design waiters is exact. Without attached VPI runtime state this tests one

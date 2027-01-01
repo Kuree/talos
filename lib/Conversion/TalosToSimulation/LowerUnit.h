@@ -316,7 +316,7 @@ private:
                        ::mlir::Location location);
   /// Resolve and clamp the two bounds of a queue slice. Unknown bounds and an
   /// empty or reversed interval produce a zero count, as required by IEEE
-  /// 1800-2017 7.10.1.
+  /// 1800-2023 7.10.1.
   ::mlir::FailureOr<QueueSliceAddress>
   lowerQueueSliceAddress(semantic::SVRangeSelectExpressionOp range,
                          ::mlir::ArrayRef<::mlir::Operation *> bounds,
@@ -1861,7 +1861,7 @@ private:
   ::mlir::FailureOr<::mlir::Value> toPackedScalar(::mlir::Value value,
                                                   ::mlir::Location location);
   /// Compare a floating-point selector against one `case` label or `inside`
-  /// set member. IEEE 1800-2017 11.3.1 makes the comparison real whenever
+  /// set member. IEEE 1800-2023 11.3.1 makes the comparison real whenever
   /// either operand is, so both sides widen to the larger float type first.
   /// `integerPredicate` names the ordering the caller wants; anything other
   /// than an upper or lower bound compares for equality.
@@ -1899,15 +1899,15 @@ private:
   ::mlir::FailureOr<uint64_t>
   designTimePrecisionFemtoseconds(::mlir::Location location);
   // Map an assignment-pattern index key onto the element ordinal the aggregate
-  // stores it at. IEEE 1800-2017 10.9.1 writes the key in the array's own
+  // stores it at. IEEE 1800-2023 10.9.1 writes the key in the array's own
   // declared index range, which may descend and may start below zero.
   ::mlir::FailureOr<int64_t> declaredIndexOrdinal(::mlir::Type aggregate,
                                                   ::mlir::Operation *key);
   // The current simulation time expressed in the code unit's time units, the
-  // scale IEEE 1800-2017 20.3.1 gives $time and 21.2.1.5 gives %t.
+  // scale IEEE 1800-2023 20.3.1 gives $time and 21.2.1.1 / 20.4.3 give %t.
   ::mlir::FailureOr<::mlir::Value>
   currentTimeInUnits(::mlir::Location location);
-  // Emit the IEEE 1800-2017 20.2 Table 20-1 diagnostic for a $finish or $stop
+  // Emit the IEEE 1800-2023 20.2 Table 20-1 diagnostic for a $finish or $stop
   // whose verbosity is not the constant 0.
   ::mlir::LogicalResult emitTerminationDiagnostic(::mlir::StringRef name,
                                                   ::mlir::Value verbosity,
@@ -2100,7 +2100,7 @@ private:
   // Whether `block` runs inside an occurrence of the clocking event given by
   // `clock` and `edge`: nullopt when it does not, a null Value when every path
   // into it does, and a predicate when only some do. A plain event control on
-  // the same signal and edge counts as the occurrence, per IEEE 1800-2017
+  // the same signal and edge counts as the occurrence, per IEEE 1800-2023
   // 14.16, unless `clockingBlockOnly` demands the clocking block itself --
   // which an event qualified by an iff does, because the plain control proves
   // nothing about the condition.
@@ -2418,7 +2418,7 @@ private:
       covergroupOptionBodies;
   ::mlir::Value thisObject;
   // The object of the scope containing a randomize() with call, live
-  // only while its inline constraints are lowered. IEEE 1800-2017 18.7
+  // only while its inline constraints are lowered. IEEE 1800-2023 18.7
   // resolves a name that the randomize() with object class does not
   // declare in that scope instead, so both objects are addressable.
   ::mlir::Value enclosingThisObject;

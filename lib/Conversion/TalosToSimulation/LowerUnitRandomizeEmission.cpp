@@ -209,7 +209,7 @@ FailureOr<Value> RandomizeLowering::emitStagesAndWriteback() {
   // permutation directly. Count semantic values (rather than raw encoded
   // positions) so enum holes do not consume the exhaustion budget.
   //
-  // IEEE 1800-2017 18.4.2 requires a new permutation when none of the
+  // IEEE 1800-2023 18.4.2 requires a new permutation when none of the
   // remaining values can satisfy the constraints. Trying one complete
   // semantic domain also proves that a fixed active constraint set is
   // unsatisfiable without looping forever.
@@ -704,7 +704,7 @@ FailureOr<Value> RandomizeLowering::emitStagesAndWriteback() {
       materializeCandidates(commitCounter);
   if (failed(committed))
     return failure();
-  // 18.5.7.1 (lrm-2023.txt:35213–35220): the size solver settles the
+  // 18.5.7.1: the size solver settles the
   // shape before creating the iterative constraints. Use a tentative resize
   // so a failed element solve leaves the old container and scalar fields.
   for (auto [plan, index] : resizedPlans) {
@@ -1106,8 +1106,7 @@ FailureOr<Value> RandomizeLowering::emitStagesAndWriteback() {
         [&, &property = property](Value &randomState) -> FailureOr<Value> {
       Type scalarType =
           IntegerType::get(function.getContext(), property.elementWidth);
-      // Draw every bit of the integral element (18.4,
-      // lrm-2023.txt:34395–34405). Keep the original first draw in the low bits
+      // Draw every bit of the integral element (18.4). Keep the original first draw in the low bits
       // to preserve the stream for all elements that fit in a single word.
       constexpr unsigned wordWidth = std::numeric_limits<uint64_t>::digits;
       Value bits;

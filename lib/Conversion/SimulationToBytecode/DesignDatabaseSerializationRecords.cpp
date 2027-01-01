@@ -302,7 +302,7 @@ LogicalResult DesignDatabaseSerializer::collectRecords() {
   // delays, not a variable of the design, so neither VPI (37.17) nor a
   // waveform dump (21.7.1.2) names, reads or writes them.
   llvm::DenseSet<uint64_t> delayCells = sim::collectVPIDelayCellStorages(design);
-  // IEEE 1800-2023 21.7.2.1 (lrm-2023.txt:45337, 45465-45467): a waveform
+  // IEEE 1800-2023 21.7.2.1: a waveform
   // dump declares each named event of a dumped scope as a VCD event and marks
   // each time step that triggers it. Without VPI, a waveform database still
   // lists every bound named event of a scope, with its event binding.
@@ -370,8 +370,8 @@ LogicalResult DesignDatabaseSerializer::collectRecords() {
       // A net identity names a net of its own scope that port collapsing
       // backed with another scope's net, such as an output port connected
       // straight to the parent. A waveform dump lists it too: $dumpvars dumps
-      // every variable of a scope (21.7.1.2, lrm-2023.txt:45099-45100) and
-      // $dumpports every port (21.7.3.1, lrm-2023.txt:45758-45759). Without
+      // every variable of a scope (21.7.1.2) and
+      // $dumpports every port (21.7.3.1). Without
       // VPI only designs with a waveform database pay for these records.
       if (identity.getId() > UINT64_MAX - netCount) {
         identity.emitOpError("stable VPI net identity ID cannot be encoded");

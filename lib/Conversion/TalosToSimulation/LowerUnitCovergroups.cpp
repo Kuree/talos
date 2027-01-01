@@ -2463,10 +2463,10 @@ FailureOr<Value> UnitLowering::lowerCovergroupSample(
     savedFormals.push_back({path, values.lookup(path), lvalues.lookup(path),
                             coverageInputs.lookup(path)});
 
-    // IEEE 1800-2017 13.5.3 evaluates an omitted default in the scope that
-    // contains the declaration.  For a covergroup embedded in a class that
+    // IEEE 1800-2023 13.5.3 evaluates an omitted default in the scope that
+    // contains the declaration. For a covergroup embedded in a class that
     // means the object owning the selected covergroup, not the caller's
-    // current `this`.  Explicit actuals continue to use the caller context.
+    // current `this`. Explicit actuals continue to use the caller context.
     Value savedThisObject = thisObject;
     if (defaulted && (*defaulted)[index] && classOwner)
       thisObject = classOwner;
@@ -2738,7 +2738,7 @@ UnitLowering::emitCovergroupSample(semantic::SVCovergroupTypeOp covergroup,
       }
   }
 
-  // IEEE 1800-2017 19.5 requires the coverpoint expression and its iff
+  // IEEE 1800-2023 19.5 requires the coverpoint expression and its iff
   // condition to be evaluated when the group is sampled. Keep those results
   // typed and evaluate each semantic expression once. The runtime uses the
   // stable FunctionalExpression identities to perform all bin, transition,

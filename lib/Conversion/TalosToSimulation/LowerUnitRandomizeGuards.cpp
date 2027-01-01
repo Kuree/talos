@@ -2832,7 +2832,7 @@ FailureOr<Value> RandomizeLowering::liveArgumentInputs(Operation *source) {
 }
 
 LogicalResult RandomizeLowering::prepareGuards() {
-  // IEEE 1800-2017 18.7: a name an inline constraint does not resolve in the
+  // IEEE 1800-2023 18.7: a name an inline constraint does not resolve in the
   // randomize() with object class resolves in the scope containing the call,
   // so that scope's object stays reachable alongside the receiver.
   if (!scopeRandomize) {

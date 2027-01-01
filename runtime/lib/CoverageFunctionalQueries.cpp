@@ -895,7 +895,7 @@ talos_rt_status queryAllTypeConfigurations(CoverageState &coverage,
   if (result.total && std::fabs(rawPercentage - result.percentage) > 1.0e-9) {
     // Constructor-resolved configurations can have unequal bin counts, so
     // their raw sum is not a numerator/denominator for the equally weighted
-    // instance average required by IEEE 1800-2017 19.11.3. Return a bounded
+    // instance average required by IEEE 1800-2023 19.11.3. Return a bounded
     // reduced rational for that weighted type result.
     constexpr uint64_t denominator = 1000000000;
     result.covered = static_cast<uint64_t>(std::llround(
@@ -1255,7 +1255,7 @@ extern "C" talos_rt_status talos_rt_v1_covergroup_instance_query(
       if (position == positions.end())
         return TALOS_RT_INVALID_DESIGN;
       size_t index = position->second;
-      // IEEE 1800-2023 19.11 (LRM 40366–40376) computes this instance's
+      // IEEE 1800-2023 19.11 computes this instance's
       // coverage. Use the existing profile directly, avoiding a copy of all
       // its bins, and recompute the result after the instance changes.
       auto result = instance.itemCoverageQueries.find(index);
@@ -1265,7 +1265,7 @@ extern "C" talos_rt_status talos_rt_v1_covergroup_instance_query(
       }
       return writeResult(result->second, outPercentage, outCovered, outTotal);
     }
-    // IEEE 1800-2017 Table 19-1: get_inst_coverage only changes behavior when
+    // IEEE 1800-2023 Table 19-1: get_inst_coverage only changes behavior when
     // merge_instances is enabled. Without per-instance tracking, the instance
     // method returns the same cumulative union as get_coverage().
     if (merged) {
@@ -1350,7 +1350,7 @@ talos_rt_v1_functional_coverage_get(talos_rt_context *context,
       weighted += result.percentage * static_cast<double>(typeWeight);
       totalWeight = saturatingAdd(totalWeight, typeWeight);
     }
-    // IEEE 1800-2017 Tables 19-3 and 19-11: each covergroup type contributes
+    // IEEE 1800-2023 Tables 19-3 and 19-11: each covergroup type contributes
     // with type_option.weight. The global query is 100 when there are no
     // contributing nonzero-weight types.
     *outPercentage =

@@ -815,9 +815,9 @@ void DesignDescriptorMaterializer::emitAnchorDeclarations() {
         isa<semantic::SVConcurrentAssertionStatementOp>(source);
     const bool unnamedClocking =
         sourceKind == VPIKind::ClockingBlock && debugName.empty();
-    // IO views carry a local source name (LRM 66727–66732). Interface
+    // IO views carry a local source name (IEEE 1800-2023 37.13). Interface
     // task/function declarations expose only access and implementation
-    // relations (LRM 66408–66421).
+    // relations (IEEE 1800-2023 37.8).
     bool interfacePrototype = sourceKind == VPIKind::InterfaceTfDecl;
     if (interfacePrototype)
       debugName = {};
@@ -926,8 +926,7 @@ void DesignDescriptorMaterializer::emitAnchorDeclarations() {
     if (auto assignment = dyn_cast<semantic::SVDefParamSymbolOp>(source))
       defparams.emplace_back(assignment, anchor);
     if (modportPort) {
-      // The modport view owns its own IO name and direction (LRM 66400–66404,
-      // 66727–66732 and 66745–66753).
+      // The modport view owns its own IO name and direction (IEEE 1800-2023 37.7, 37.13).
       auto direction =
           modportPort->getAttrOfType<semantic::SVArgumentDirectionAttr>(
               "direction");

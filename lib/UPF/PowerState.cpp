@@ -199,7 +199,7 @@ void findCurrentPowerStates(
     byName.try_emplace(state.name, index);
     state.current = state.active;
   }
-  // IEEE 1801-2018 9.3.2 (upf.txt:14385-14394): active refinements imply
+  // IEEE 1801-2018 9.3.2: active refinements imply
   // active abstractions. Only maximal active states can be current.
   for (auto &state : states) {
     if (state.abstractState.empty())
@@ -238,7 +238,7 @@ evaluateSupplySet(upf::UPFSupplySetOp set, OpBuilder &b, Location loc,
     if (!state || (!state.getLogicCondition() && !abstract)) {
       if (supply)
         return supply;
-      // IEEE 1801-2018 9.3.2 (upf.txt:14368-14374): a deferred state
+      // IEEE 1801-2018 9.3.2: a deferred state
       // without a supply expression can be made active by set_power_state.
       if (state && selection)
         return explicitlyActive(state.getName().getValue());
@@ -251,7 +251,7 @@ evaluateSupplySet(upf::UPFSupplySetOp set, OpBuilder &b, Location loc,
       active = abstract ? arith::AndIOp::create(b, loc, abstract, predicate)
                         : predicate;
     }
-    // IEEE 1801-2018 9.3.2 (upf.txt:14368-14374): the defining logic
+    // IEEE 1801-2018 9.3.2: the defining logic
     // expression activates the state. Its supply expression is checked
     // separately while that state is active.
     if (supply) {
@@ -287,7 +287,7 @@ evaluateSupplySet(upf::UPFSupplySetOp set, OpBuilder &b, Location loc,
                                          state, integer(b, loc, 1, 32));
       on = arith::AndIOp::create(b, loc, on, full);
     }
-    // IEEE 1801-2018 4.7.4 (upf.txt:2801-2804): predefined ON can be
+    // IEEE 1801-2018 4.7.4: predefined ON can be
     // active either from the all-functions policy or explicit selection.
     if (selection) {
       Value requested = explicitlyActive("ON");
@@ -375,7 +375,7 @@ evaluateSupplySet(upf::UPFSupplySetOp set, OpBuilder &b, Location loc,
     auto policy = policies.lookup(state.name);
     auto parent = state.abstractState;
     // A child can participate in detection without specifying a simstate.
-    // 6.5.6(l-m) (upf.txt:5397-5399) uses the active states that have one.
+    // 6.5.6(l-m) uses the active states that have one.
     while (policy == upf::Simstate::Unspecified && !parent.empty()) {
       policy = policies.lookup(parent);
       auto row = definitions.lookup(parent);

@@ -431,7 +431,7 @@ LogicalResult PortSupplyAnalysis::initialize() {
     }
     // The isolated wire boundary uses a separate resolved net. Prove its
     // read from the immutable port binding just as for a variable port
-    // (IEEE 1801-2018 9.8, upf.txt:14929-14951).
+    // (IEEE 1801-2018 9.8).
     bool net = port.getSourceIsNet();
     Value reference;
     if (net) {
@@ -487,7 +487,7 @@ LogicalResult PortSupplyAnalysis::initialize() {
     auto found = paths.find(annotation.getPort());
     if (annotation.getUpfProperties().size() == 1 &&
         annotation.getUpfProperties().get("UPF_pg_type")) {
-      // IEEE 1801-2018 6.48 (upf.txt:11101-11105) assigns one PG role
+      // IEEE 1801-2018 6.48 assigns one PG role
       // to the supply port. It has no bit-window geometry. The source
       // connection planner consumes the resolved role before lowering.
       if (found == paths.end() ||

@@ -535,8 +535,7 @@ ClockInferenceAnalysis::ClockInferenceAnalysis(
         // inertial stores, net writes), which have no clock transfer rule, so
         // that they cannot establish cadence. A reference that leaves the
         // values with a known range, as the argument of a subroutine does, is
-        // a write if anything may be written through it there
-        // (lrm-2023.txt:22566-22567).
+        // a write if anything may be written through it there (IEEE 1800-2023 13.5.2).
         for (OpOperand &use : op->getOpOperands()) {
           Value reference = use.get();
           if (reference == destination || !isReferenceType(reference.getType()))
@@ -556,8 +555,7 @@ ClockInferenceAnalysis::ClockInferenceAnalysis(
       });
       if (initializer || function.getEntryKind() == sim::EntryKind::Function)
         continue;
-      // A copy evaluates once on its own at time zero (lrm-2023.txt:
-      // 3895-3901). If the oscillator also writes in its first activation,
+      // A copy evaluates once on its own at time zero (IEEE 1800-2023 4.9.1). If the oscillator also writes in its first activation,
       // the copy can change twice. Keep its original startup owner and
       // withhold the tick bound, even for an otherwise exclusive source.
       if (destinations.size() > 1)
@@ -627,9 +625,9 @@ ClockInferenceAnalysis::ClockInferenceAnalysis(
                                       bit.second - range.first < range.second;
                              }));
   };
-  // A nonsuspending initial procedure runs once (lrm-2023.txt:14011-14013).
+  // A nonsuspending initial procedure runs once (IEEE 1800-2023 9.2.1).
   // Its stores and same-slot NBAs settle in the initial drain. A delayed
-  // update can outlive the procedure (3534-3538).
+  // update can outlive the procedure (IEEE 1800-2023 4.4.2.4).
   auto startupStore = [](const Writer &writer) {
     auto actor = dyn_cast<sim::SimFuncOp>(writer.owner);
     return isa_and_nonnull<sim::SimRefStoreOp, sim::SimNBAEnqueueOp>(

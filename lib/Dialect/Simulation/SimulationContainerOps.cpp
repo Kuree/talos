@@ -159,7 +159,7 @@ std::optional<unsigned> getArrayElementOrdinal(Type type, int64_t sourceIndex) {
 }
 
 // The bits one element occupies inside the aggregate that holds it. IEEE
-// 1800-2017 7.3.2 gives a tagged union a tag alongside its member value, and
+// 1800-2023 7.3.2 gives a tagged union a tag alongside its member value, and
 // the native layout stores that tag above the member payload, so a nested
 // tagged union brings both into its parent. getProvenanceSpan reports only the
 // payload -- that is what locates the tag within the union itself -- so laying

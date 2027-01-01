@@ -1,7 +1,7 @@
 //===- PrepareNetsAndTimers.cpp - User nets, timers and event objects -----===//
 //
 // The design-level processes and helpers that no source statement owns: one
-// resolution process per user-defined net (IEEE 1800-2017 6.6.7), the
+// resolution process per user-defined net (IEEE 1800-2023 6.6.7), the
 // timer-skew helper of each timing-check coordinator, the monitor that
 // publishes each delayed terminal of a negative timing check (31.9.1), a fresh
 // synchronization object for each event slot in an unpacked array or
@@ -97,7 +97,7 @@ static unsigned getInitializedMemberCount(Type type) {
 }
 
 /// Whether a fixed aggregate holds an event anywhere in its element
-/// inventory. IEEE 1800-2017 6.17 gives every such element its own
+/// inventory. IEEE 1800-2023 6.17 gives every such element its own
 /// synchronization object, which the root initializer materializes.
 static bool typeContainsEvent(Type type) {
   if (isa<sim::EventType>(type))
@@ -119,7 +119,7 @@ static bool typeContainsEvent(Type type) {
 } // namespace
 
 void DesignPreparation::materializeNetsAndTimers() {
-  // IEEE 1800-2017 6.6.7: a user-defined net is atomic, and a change to any
+  // IEEE 1800-2023 6.6.7: a user-defined net is atomic, and a change to any
   // raw driver schedules evaluation of its optional resolution function in
   // Active (or Reactive for program-originated updates). Materialize one
   // compact continuous process per net. Ordinary packed nets never enter this
@@ -853,7 +853,7 @@ void DesignPreparation::materializeNetsAndTimers() {
                                             publishBuilder.getBoolAttr(true));
       Value nextSignal =
           arith::XOrIOp::create(publishBuilder, location, oldSignal, one);
-      // IEEE 1800-2017 31.4.2/.3: the delayed event matures in Re-NBA; this
+      // IEEE 1800-2023 31.4.2/.3: the delayed event matures in Re-NBA; this
       // once-spawned Reactive helper publishes only a private scalar, leaving
       // the exact coordinator to decide expiry after all producer regions.
       sim::SimRefStoreOp::create(publishBuilder, location, nextSignal,
@@ -1013,8 +1013,8 @@ void DesignPreparation::materializeNetsAndTimers() {
         sim::mark<sim::metadata::NegativeTimingTransportActivation>(
             transportSpawn);
       } else {
-        // IEEE 1800-2017 31.9.1: a zero transport delay is part of the same
-        // Active-region fixpoint.  Publishing directly avoids an artificial
+        // IEEE 1800-2023 31.9.1: a zero transport delay is part of the same
+        // Active-region fixpoint. Publishing directly avoids an artificial
         // zero-delay child and preserves same-slot event cohort ordering.
         Value delayed = sim::SimContextStorageOp::create(
             changedBuilder, location, sim::RefType::get(context, valueType),
@@ -1032,7 +1032,7 @@ void DesignPreparation::materializeNetsAndTimers() {
   rootBuilder = OpBuilder::atBlockEnd(&rootInitializer.getBody().front());
   simContext = rootInitializer.getBody().front().getArgument(0);
 
-  // IEEE 1800-2017 6.17: an event variable declared without an initial value
+  // IEEE 1800-2023 6.17: an event variable declared without an initial value
   // "is initialized to a new synchronization object". A scalar event variable
   // owns an event descriptor, but the events inside an unpacked array or
   // struct live in ordinary storage, whose slots start as the same null

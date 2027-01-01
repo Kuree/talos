@@ -100,8 +100,8 @@ UnitLowering::lowerSystemTimingCheck(ArrayRef<Operation *> roots) {
       runtime = *truth;
       return success();
     };
-    // IEEE 1800-2017 31.4.2/.3 define these flags as invariant timing-check
-    // arguments.  Keep frozen attributes as compile-time specializations;
+    // IEEE 1800-2023 31.4.2/.3 define these flags as invariant timing-check
+    // arguments. Keep frozen attributes as compile-time specializations;
     // otherwise evaluate each existing semantic argument child exactly once
     // before the coordinator's first suspension.
     if (failed(lowerInvariantFlag(eventBased, eventBasedIndex, eventMode,
@@ -164,7 +164,7 @@ UnitLowering::lowerSystemTimingCheck(ArrayRef<Operation *> roots) {
       if (!width || *width != 1)
         return fail(
             "computed timing-check condition must return one packed bit");
-      // IEEE 1800-2017 31.7 samples the condition only after its primary
+      // IEEE 1800-2023 31.7 samples the condition only after its primary
       // event matches. The observer token carries compiled code and frozen
       // handles into that existing clock wait; its dependencies never become
       // independent wakeups.
@@ -213,7 +213,7 @@ UnitLowering::lowerSystemTimingCheck(ArrayRef<Operation *> roots) {
                 .getResult();
       }
     }
-    // IEEE 1800-2017 31.7 samples the operand's LSB before applying the
+    // IEEE 1800-2023 31.7 samples the operand's LSB before applying the
     // frozen predicate. Direct equality forms retain the packed handle; the
     // runtime reads precisely bit zero rather than constructing an SSA compare.
     return std::make_pair(*condition, predicate);
@@ -251,7 +251,7 @@ UnitLowering::lowerSystemTimingCheck(ArrayRef<Operation *> roots) {
     bool customEdge = (edge & ~0x3f) == 0x100 && (edge & 0x3f) != 0;
     if (!standardEdge && !customEdge)
       return function.emitError("basic timing-check event has an invalid edge");
-    // IEEE 1800-2017 31.8 defines one timing check when one or more bits of
+    // IEEE 1800-2023 31.8 defines one timing check when one or more bits of
     // a vector transition change. Preserve the whole direct handle: the
     // existing subscription scan reduces matching bits to one publication
     // occurrence.
@@ -300,7 +300,7 @@ UnitLowering::lowerSystemTimingCheck(ArrayRef<Operation *> roots) {
     for (size_t index = 0; index != sourceEventCount; ++index) {
       if (conditionChildren[index] < 0)
         continue;
-      // IEEE 1800-2017 31.4.2/.3 give a false conditioned timestamp event
+      // IEEE 1800-2023 31.4.2/.3 give a false conditioned timestamp event
       // state-machine meaning distinct from no transition. Subscribe to an
       // unconditioned shadow of only that direct event; the ordinary primary
       // remains condition-qualified and no runtime timing-check state exists.
@@ -568,7 +568,7 @@ UnitLowering::lowerSystemTimingCheck(ArrayRef<Operation *> roots) {
   Value event1Count =
       arith::SelectOp::create(builder, location, event1Occurred, one64, zero64);
   if (noChange) {
-    // IEEE 1800-2017 31.4.6 derives the trailing reference occurrence from
+    // IEEE 1800-2023 31.4.6 derives the trailing reference occurrence from
     // the opposite standard edge and judges both open endpoints only after
     // the complete numeric slot is known. The specialized state is the sole
     // storage needed for retroactive positive-start data and deferred
@@ -579,8 +579,8 @@ UnitLowering::lowerSystemTimingCheck(ArrayRef<Operation *> roots) {
     cf::BranchOp::create(builder, location, drain, ValueRange{});
   } else {
     if (dynamicMode) {
-      // IEEE 1800-2017 31.4.2/.3 make event_based_flag an invariant mode
-      // selection.  Branch on its one entry evaluation; the selected existing
+      // IEEE 1800-2023 31.4.2/.3 make event_based_flag an invariant mode
+      // selection. Branch on its one entry evaluation; the selected existing
       // state machine alone mutates timing-check state for every cohort.
       cf::CondBranchOp::create(builder, location, eventModeValue, eventProcess,
                                ValueRange{}, timerProcess, ValueRange{});
@@ -633,7 +633,7 @@ UnitLowering::lowerSystemTimingCheck(ArrayRef<Operation *> roots) {
             builder, location, event0Occurred, processNow, processPrevious);
         Value nextValid = processValid;
         if (!remainActive || !*remainActive) {
-          // IEEE 1800-2017 31.4.2 makes each false conditioned reference and
+          // IEEE 1800-2023 31.4.2 makes each false conditioned reference and
           // first violation take effect in occurrence order. Folding here, as
           // ordered cohorts are consumed, distinguishes true-then-false from
           // false-then-true references at one numeric simulation time.
@@ -737,7 +737,7 @@ UnitLowering::lowerSystemTimingCheck(ArrayRef<Operation *> roots) {
                                             trueValue, nextValid);
         nextValid = arith::SelectOp::create(builder, location, both, falseValue,
                                             nextValid);
-        // IEEE 1800-2017 31.4.3 assigns each accepted event its timestamp or
+        // IEEE 1800-2023 31.4.3 assigns each accepted event its timestamp or
         // timecheck role from the preceding ordered state. Retain direction in
         // actor-local SSA storage so a later false event in the same slot acts
         // on the actual last timestamp direction, not an aggregate XOR.
@@ -828,7 +828,7 @@ UnitLowering::lowerSystemTimingCheck(ArrayRef<Operation *> roots) {
           }
           cancel = arith::OrIOp::create(builder, location, cancel, dormant);
         }
-        // IEEE 1800-2017 31.4.2 starts or replaces the timer on every true
+        // IEEE 1800-2023 31.4.2 starts or replaces the timer on every true
         // reference, cancels on an in-limit data event, and makes a false
         // conditioned reference dormant unless remain_active says to ignore it.
         // Ordered cohort folding preserves the last same-slot qualification.
@@ -921,7 +921,7 @@ UnitLowering::lowerSystemTimingCheck(ArrayRef<Operation *> roots) {
         cancel = arith::OrIOp::create(builder, location, completedWithin, both);
         cancel =
             arith::OrIOp::create(builder, location, cancel, falseTimestamp);
-        // IEEE 1800-2017 31.4.3 assigns each occurrence its directional role
+        // IEEE 1800-2023 31.4.3 assigns each occurrence its directional role
         // before the timer is armed at slot finalization. Same-direction events
         // restart, an in-limit opposite event cancels, and false timestamp
         // conditions obey remain_active without allocating a runtime table.
@@ -1047,9 +1047,9 @@ UnitLowering::lowerSystemTimingCheck(ArrayRef<Operation *> roots) {
       Value inWindow = arith::CmpIOp::create(
           builder, location, arith::CmpIPredicate::ult, delta, limit);
       if (negativeAdjusted && !sharedTimestampIsInterior) {
-        // IEEE 1800-2017 31.9.1 excludes both original window endpoints.
+        // IEEE 1800-2023 31.9.1 excludes both original window endpoints.
         // Strict delay solving makes a same-tick delayed pair an interior
-        // point only while both adjusted sides remain positive.  A repaired
+        // point only while both adjusted sides remain positive. A repaired
         // or clamped zero side instead places delta zero on the endpoint.
         Value nonzeroDelta = arith::CmpIOp::create(
             builder, location, arith::CmpIPredicate::ne, delta, zero64);
@@ -1061,7 +1061,7 @@ UnitLowering::lowerSystemTimingCheck(ArrayRef<Operation *> roots) {
       result = arith::AndIOp::create(builder, location, result, positiveLimit);
       return Value(arith::AndIOp::create(builder, location, result, inWindow));
     };
-    // IEEE 1800-2017 31.3.3/.6 make whichever event occurs second the
+    // IEEE 1800-2023 31.3.3/.6 make whichever event occurs second the
     // timecheck event. For $setuphold, reference event 0 checks setup slot 2
     // and data event 1 checks hold slot 3. For $recrem, data event 1 checks
     // recovery slot 2 and reference event 0 checks removal slot 3. Both
@@ -1083,7 +1083,7 @@ UnitLowering::lowerSystemTimingCheck(ArrayRef<Operation *> roots) {
     Value event1HasMore =
         arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ugt,
                               event1Reports, event0Reports);
-    // IEEE 1800-2017 31.3.3/.6 define one combined check whose timecheck
+    // IEEE 1800-2023 31.3.3/.6 define one combined check whose timecheck
     // direction depends on which event occurs first. Pair same-slot opposite
     // occurrences by ordinal and report only the larger qualifying count;
     // one simultaneous pair therefore toggles the notifier exactly once.
@@ -1155,7 +1155,7 @@ UnitLowering::lowerSystemTimingCheck(ArrayRef<Operation *> roots) {
       Value timerDelay = sim::SimTimeScaleOp::create(
           builder, location, sim::TimeType::get(function.getContext()),
           delayTicks, builder.getI64IntegerAttr(1), builder.getBoolAttr(false));
-      // IEEE 1800-2017 31.4.2/.3 replace one logical timer on every restart.
+      // IEEE 1800-2023 31.4.2/.3 replace one logical timer on every restart.
       // The cold indexed calendar owns at most one delayed Re-NBA event per
       // private identity; saturation matches the scheduler, so overflow becomes
       // a permanent UINT64_MAX deadline rather than an early wrapped report.
@@ -1233,7 +1233,7 @@ UnitLowering::lowerSystemTimingCheck(ArrayRef<Operation *> roots) {
                                   baseReportCount, zero64);
         qualified =
             arith::AndIOp::create(builder, location, qualified, notBoth);
-        // IEEE 1800-2017 31.4.3 defines opposite events at one numeric time as
+        // IEEE 1800-2023 31.4.3 defines opposite events at one numeric time as
         // simultaneous even when scheduler producer regions publish distinct
         // ordered cohorts. They report nothing and leave the check dormant.
         Value finalizedValid =
@@ -1253,7 +1253,7 @@ UnitLowering::lowerSystemTimingCheck(ArrayRef<Operation *> roots) {
       baseReportCount = modeFinalizeJoin->getArgument(1);
     }
   } else if (!skew && !period && !width) {
-    // IEEE 1800-2017 31.3.1/.4 use an open setup/removal window, while
+    // IEEE 1800-2023 31.3.1/.4 use an open setup/removal window, while
     // 31.3.2/.5 include the hold/recovery timestamp endpoint. Keep the two
     // lattices explicit: simultaneous events do not violate setup/removal but
     // do violate a positive hold/recovery check.
@@ -1315,7 +1315,7 @@ UnitLowering::lowerSystemTimingCheck(ArrayRef<Operation *> roots) {
     qualified =
         arith::AndIOp::create(builder, location, qualified, noReference);
     baseReportCount = event1Count;
-    // IEEE 1800-2017 31.4.1 excludes every data transition at a numeric time
+    // IEEE 1800-2023 31.4.1 excludes every data transition at a numeric time
     // containing a reference transition, including Reactive, Re-Inactive, or
     // Re-NBA producers. The slot-final wait supplies complete counts before
     // this strict comparison; every genuinely later data occurrence remains
@@ -1333,7 +1333,7 @@ UnitLowering::lowerSystemTimingCheck(ArrayRef<Operation *> roots) {
         builder, location, arith::CmpIPredicate::ult, delta, limit);
     qualified = arith::AndIOp::create(builder, location, event0Occurred, valid);
     qualified = arith::AndIOp::create(builder, location, qualified, tooShort);
-    // IEEE 1800-2017 31.4.5 derives the timecheck event from the same edge as
+    // IEEE 1800-2023 31.4.5 derives the timecheck event from the same edge as
     // the timestamp event. Every occurrence checks the previous timestamp
     // and then becomes the next one; the strict endpoint makes limit zero
     // nonviolating without a special runtime path.
@@ -1357,7 +1357,7 @@ UnitLowering::lowerSystemTimingCheck(ArrayRef<Operation *> roots) {
     qualified =
         arith::AndIOp::create(builder, location, qualified, aboveThreshold);
     qualified = arith::AndIOp::create(builder, location, qualified, belowLimit);
-    // IEEE 1800-2017 31.4.4 derives the timecheck from the opposite standard
+    // IEEE 1800-2023 31.4.4 derives the timecheck from the opposite standard
     // edge and reports only for threshold < width < limit. The omitted
     // threshold is frozen as zero above; both endpoints remain nonviolating.
     Value nextTimestamp = arith::SelectOp::create(
@@ -1426,7 +1426,7 @@ UnitLowering::lowerSystemTimingCheck(ArrayRef<Operation *> roots) {
         builder, location, i1, sim::CompareKind::CaseEq, *logic, zero);
     Value isHighImpedance = sim::SimLogicCompareOp::create(
         builder, location, i1, sim::CompareKind::CaseEq, *logic, highImpedance);
-    // IEEE 1800-2017 31.6 toggles 0/1, preserves Z, and permits either
+    // IEEE 1800-2023 31.6 toggles 0/1, preserves Z, and permits either
     // known result for X. Choose X->0 deterministically across all tiers.
     Value toggled =
         arith::SelectOp::create(builder, location, isZero, one, zero);
@@ -1435,7 +1435,7 @@ UnitLowering::lowerSystemTimingCheck(ArrayRef<Operation *> roots) {
     if (failed(writeCapturedLValue(*notifier, next, false, false, location)))
       return failure();
   } else {
-    // IEEE 1800-2017 31.6 permits the notifier to be omitted; violation
+    // IEEE 1800-2023 31.6 permits the notifier to be omitted; violation
     // reporting still occurs. Keep this cold path nonfatal.
     Value descriptor = arith::ConstantOp::create(
         builder, location, builder.getI32Type(),

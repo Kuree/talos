@@ -351,7 +351,7 @@ UnitLowering::lowerForeach(semantic::SVForeachLoopStatementOp op) {
     }
     if (dimensions.empty())
       return success();
-    // IEEE 1800-2017 12.7.3: an omitted loop variable suppresses iteration
+    // IEEE 1800-2023 12.7.3: an omitted loop variable suppresses iteration
     // over that dimension. If every variable is omitted the body is never
     // executed, including for runtime-sized collections.
     if (llvm::none_of(dimensions, [](const RuntimeDimension &dimension) {
@@ -974,7 +974,7 @@ UnitLowering::lowerVariableDeclaration(semantic::SVVariableDeclStatementOp op) {
     return success();
   }
   // A named event of static lifetime is a design object whose cell already
-  // exists (IEEE 1800-2017 6.21 and 15.5). Its declaration statement only
+  // exists (IEEE 1800-2023 6.21 and 15.5). Its declaration statement only
   // brings the name into scope; there is nothing to allocate or initialize,
   // and the event handle is bound rather than referenced.
   Value bound = values.lookup(path);

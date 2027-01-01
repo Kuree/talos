@@ -1457,7 +1457,7 @@ LogicalResult NativeEvalPlanBuilder::rewriteClockKernelTransitions() {
           // membership decides every sparse lane before this group changes
           // it. Reserve enough space before writing its first record, then
           // publish the new tail and dirty bit once (IEEE 1800-2023 4.6(b),
-          // 4.9.4, 10.4.2, lrm-2023.txt:3833,3924-3929,16255-16258).
+          // 4.9.4, 10.4.2).
           // Only the first group on a root can be sparse. Later groups
           // start at lane zero to restore any lanes an earlier assignment
           // overwrote. The publishing drain relies on that restart to

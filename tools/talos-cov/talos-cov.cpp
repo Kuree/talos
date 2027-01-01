@@ -509,10 +509,7 @@ double unsignedRatio(const llvm::APInt &numerator,
                              static_cast<int>(denominatorShift));
 }
 
-// Keep symbolic automatic-cross arithmetic bounded independently of the
-// physical input size. The deliberately deep cross regression has a unit
-// denominator, so it tests traversal depth independently of this one-Kibit
-// arithmetic limit.
+// Keep symbolic automatic-cross arithmetic bounded independently of input size.
 constexpr unsigned maxReporterAPIntBits = 1024;
 static_assert(maxReporterAPIntBits <= ParseLimits{}.maxRecords);
 

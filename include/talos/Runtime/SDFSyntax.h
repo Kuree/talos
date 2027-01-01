@@ -15,7 +15,7 @@
 
 namespace talos::sdf::syntax {
 
-// IEEE 1800-2023 32.9 (LRM lines 61498–61503) reads the named file
+// IEEE 1800-2023 32.9 reads the named file
 // into the design. Keep file syntax independent of elaboration and delay
 // matching so a file chosen during simulation uses the same grammar.
 struct SDFNode {

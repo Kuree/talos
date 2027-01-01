@@ -70,7 +70,7 @@ DesignDatabaseSerializer::sourceSignature(Type type,
   case sim::VPITypeKind::Time:
     return flag(TALOS_RT_DESIGN_TYPE_SOURCE_TIME);
   case sim::VPITypeKind::Enum:
-    // The enum dumps as its base type (lrm-2023.txt:46338).
+    // The enum dumps as its base type (IEEE 1800-2023 21.7.5).
     if (!isScalarType(type) || children.size() != 1)
       return {};
     return sourceSignature(type,
@@ -247,7 +247,7 @@ bool DesignDatabaseSerializer::classedStorage(sim::SimStorageDeclOp storage) {
 }
 
 LogicalResult DesignDatabaseSerializer::internPhysicalTypes() {
-  // IEEE 1800-2023 Table 21-11 (lrm-2023.txt:46303, 46338) dumps int, integer
+  // IEEE 1800-2023 Table 21-11 dumps int, integer
   // and an enum based on one as a VCD integer and time as time, though they
   // lower to the physical type of a same-width vector. A scalar record keeps
   // that source class as a flag. A signature mirrors the physical recursion

@@ -1177,7 +1177,7 @@ LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
           APInt::getLowBitsSet(*comparisonWidth, property.width));
     };
     // An inverted range has no members and contributes no mass (11.4.13
-    // and 18.5.3, lrm-2023.txt:18630–18635,34757–34761).
+    // and 18.5.3).
     llvm::erase_if(rawItems, [&](const RawDistItem &item) {
       if (!isa<semantic::SVValueRangeExpressionOp>(item.value))
         return false;
@@ -1289,8 +1289,7 @@ LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
             })) {
           // Export candidate-dependent bounds with the other distribution
           // inputs. Their clipped values become captures after the
-          // companion variables are sampled (18.5.3,
-          // lrm-2023.txt:34794–34809).
+          // companion variables are sampled (18.5.3).
           DistIntervalExpression interval{endpoints.front(), endpoints.back(),
                                           *comparisonWidth, property.width,
                                           distTarget.isSigned};
@@ -2660,7 +2659,7 @@ LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
         bool associative = isa<sim::AssocArrayType>(*itemType);
         if (element) {
           // This sequence supplies state to a direct scalar membership
-          // test (11.4.13, lrm-2023.txt:18602–18625).
+          // test (11.4.13).
           Operation *target = nested.front();
           while (isa<semantic::SVConversionExpressionOp>(target)) {
             auto operands = getChildren(target);

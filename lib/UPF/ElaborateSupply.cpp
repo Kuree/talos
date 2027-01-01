@@ -67,7 +67,7 @@ struct SupplyWrites {
     Value encoded = arith::AddIOp::create(b, loc, state, one);
     Value conflict =
         conflictingStateWrite(b, loc, previousTime, previous, now, encoded);
-    // IEEE 1801-2018 9.3.1 (upf.txt:14226-14230) preserves voltage.
+    // IEEE 1801-2018 9.3.1 preserves voltage.
     constexpr int64_t stateMask = 3;
     Value voltageMask = integer(b, loc, ~stateMask, 64);
     Value old = upf_detail::loadSupplyStorage(b, loc, supply, cell);
@@ -78,8 +78,8 @@ struct SupplyWrites {
   }
 
   // IEEE 1801-2018 uses one simulation cycle for set_supply_state and
-  // set_power_state (upf.txt:21259,21409,22803,22822,22842). IEEE 1800-2023
-  // calls the timestamp-zero slot a simulation cycle (lrm-2023.txt:74426),
+  // set_power_state (IEEE 1801-2018 11.2.3.3.7, 11.2.3.3.9, 11.2.4). IEEE 1800-2023
+  // calls the timestamp-zero slot a simulation cycle (38.36.3),
   // so compare writes across all regions at the same timestamp. Ordinary
   // supply_on and supply_off follow their own rules and are untracked here.
   static Value conflictingStateWrite(OpBuilder &b, Location loc,
@@ -149,7 +149,7 @@ PreparedSelection prepareSelection(
     }
     return any;
   };
-  // IEEE 1801-2018 9.3.1/11.2.3.3.9 (upf.txt:14292-14294,21408-21409)
+  // IEEE 1801-2018 9.3.1/11.2.3.3.9
   // allows related same-cycle selections. Preserve the finer state if
   // the later request only restates its abstraction.
   if (!request.related.empty()) {
@@ -201,7 +201,7 @@ void applyPowerState(OpBuilder &b, Location loc, Value context, Value object,
       b, loc, context, object, state,
       "conflicting state or supply writes in one simulation time slot",
       complete);
-  // IEEE 1801-2018 9.3.1 (upf.txt:14269-14270): validate the whole
+  // IEEE 1801-2018 9.3.1: validate the whole
   // recursive operation before publishing any of its supply or state writes.
   b.setInsertionPointToEnd(apply);
   for (const auto &write : prepared)

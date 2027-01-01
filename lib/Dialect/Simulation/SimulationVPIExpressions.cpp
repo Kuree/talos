@@ -1015,7 +1015,7 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
       updateProofs(anchor, [&](ArityProof &proof) {
         ++proof.members;
         if (kind == uint32_t(Kind::Udp))
-          // UDP delay2 is independent of the definition's kind (LRM 57296–57306).
+          // UDP delay2 is independent of the definition's kind (IEEE 1800-2023 29.8).
           retainArity(proof, reflection::vpiPrimitiveDelayMaxArity(kind));
         else if (auto subtype = inlineSubtype(anchor))
           retainBuiltinSubtype(proof, kind, *subtype);

@@ -285,7 +285,7 @@ inline std::optional<int64_t> roundDelay(const ExactDecimal &delay,
   std::optional<uint64_t> steps = roundDecimalToLimit(delay, order, stepLimit);
   if (!steps)
     return std::nullopt;
-  // IEEE 1800-2023 3.14.1 (lrm-2023.txt:3209–3212) rounds a time value to the
+  // IEEE 1800-2023 3.14.1 rounds a time value to the
   // destination scope's precision. Keep this calculation rational so decimal
   // SDF text cannot pick up binary floating-point error at a half quantum.
   uint64_t femtoseconds = *steps * targetPrecisionFs;

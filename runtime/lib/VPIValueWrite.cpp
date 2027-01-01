@@ -26,7 +26,7 @@ using namespace talos::runtime::vpi;
 
 namespace {
 
-// IEEE 1800-2023 38.15 Table 38-3 (lrm-2023.txt:71949-71963)
+// IEEE 1800-2023 38.15 Table 38-3
 // distinguishes mixed groups with uppercase X/Z on reads. Either case on
 // input supplies an X or Z for the whole group, since the individual bits
 // of a mixed group cannot be recovered.
@@ -70,7 +70,7 @@ bool decodeRadixValue(__vpiHandle *handle, std::string_view text,
   return true;
 }
 
-// Table 38-3 specifies decimal digits (lrm-2023.txt:71957). Keep the
+// Table 38-3 specifies decimal digits (IEEE 1800-2023 38.15). Keep the
 // low limbs of the unsigned magnitude as each digit is accumulated.
 bool decodeDecimalValue(__vpiHandle *handle, std::string_view text,
                         std::vector<uint64_t> &value) {
@@ -116,8 +116,8 @@ bool vpi::decodeValue(__vpiHandle *handle, const s_vpi_value *source,
     unknown.assign(limbs, 0);
     const bool realTarget = isShortRealVPIType(exactType) ||
                             exactType == vpiRealVar || exactType == vpiRealNet;
-    // IEEE 1800-2023 38.34 (lrm-2023.txt:73552-73554) uses the input
-    // encodings in 38.15 Table 38-3 (lrm-2023.txt:71945-71982).
+    // IEEE 1800-2023 38.34 uses the input
+    // encodings in 38.15 Table 38-3.
     switch (source->format) {
     case vpiVectorVal:
       if (!source->value.vector)
@@ -206,7 +206,7 @@ bool vpi::decodeValue(__vpiHandle *handle, const s_vpi_value *source,
       break;
     }
     case vpiStringVal:
-      // 38.34 (lrm-2023.txt:73597-73598) forbids this format for real
+      // 38.34 forbids this format for real
       // variables and real system function returns.
       if (realTarget) {
         setError(handle->owner,
@@ -220,8 +220,8 @@ bool vpi::decodeValue(__vpiHandle *handle, const s_vpi_value *source,
       packStringBits(source->value.str, width, value);
       break;
     case vpiTimeVal: {
-      // Table 38-3 defines a two-word integer (lrm-2023.txt:71975).
-      // Figure 38-14 assigns those words to vpiSimTime (73661-73668).
+      // Table 38-3 defines a two-word integer (IEEE 1800-2023 38.15).
+      // Figure 38-14 assigns those words to vpiSimTime (38.34).
       const s_vpi_time *time = source->value.time;
       if (!time || time->type != vpiSimTime) {
         setError(handle->owner, "vpiTimeVal write requires vpiSimTime");
@@ -447,7 +447,7 @@ bool vpi::writeSelection(VPIState *state, talos_rt_design_cursor_v1 storage,
     if (status == TALOS_RT_OK)
       status = talos_rt_design_net_is_connected(
           context, stateOffset, stateOffset + root.bit_width, &connected);
-    // IEEE 1800-2023 38.34 (lrm-2023.txt:73592-73595): a net put holds
+    // IEEE 1800-2023 38.34: a net put holds
     // against its drivers. Rewriting sibling bits would replace their
     // existing holds and could give them a different release condition.
     if (status == TALOS_RT_OK && connected) {
@@ -582,8 +582,7 @@ bool canShareDepositTransitionUnlocked(const talos_rt_context *context,
     return false;
 
   // The deposit compares and publishes the old and the new value itself, so a
-  // callback on this storage needs no second image (IEEE 1800-2023 38.36.1,
-  // lrm-2023.txt:74042-74048), if the writers of a watched root publish
+  // callback on this storage needs no second image (IEEE 1800-2023 38.36.1), if the writers of a watched root publish
   // instead of marking it dirty (scoped plan) and none of them has an update
   // staged that would land after the deposit.
   const bool watched = observed && observed->rootUsers.count(id);
@@ -603,8 +602,7 @@ bool canShareDepositTransitionUnlocked(const talos_rt_context *context,
   // Only the runtime calendar or a watch of this root guarantees the
   // subscription walk after static fanout. Direct waits match the saved
   // change/edge masks and set readiness for later evaluation. They never
-  // sample the publication image (IEEE 1800-2023 4.5, 9.4.2,
-  // lrm-2023.txt:3797-3802,14752-14784). A value change callback captures the
+  // sample the publication image (IEEE 1800-2023 4.5, 9.4.2). A value change callback captures the
   // image as the deposit publishes it.
   if (!watched && !(context->nativeSchedulePlan->flags &
                     TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL))
@@ -641,7 +639,7 @@ bool plainDepositStorage(talos_rt_context *context,
   if (info.kind != TALOS_RT_DESIGN_RECORD_NET)
     return true;
   // Even an equal deposit on a connected net can establish a hold
-  // (IEEE 1800-2023 38.34, lrm-2023.txt:73592-73595).
+  // (IEEE 1800-2023 38.34).
   bool connected = false;
   return talos_rt_design_net_is_connected(context, offset,
                                           offset + info.bit_width,
@@ -703,15 +701,15 @@ bool canDepositApartUnlocked(const VPIState *state,
 
 // Whether a deposit from a cbStartOfSimulation callback can go to the shared
 // image. The callback runs at the "beginning of time zero simulation cycle"
-// (IEEE 1800-2023 38.36.3, lrm-2023.txt:74426), after the initial net
+// (IEEE 1800-2023 38.36.3), after the initial net
 // resolution and before the root process is spawned. Until then
 // - no process exists: none can be running, waiting, or hold an update or a
-//   captured value that the deposit would have to order itself against;
+//  captured value that the deposit would have to order itself against;
 // - so the deposit wakes nothing. Both publishers look for a started process
-//   behind a fanout entry (publishStaticFanoutRange), and no subscription but
-//   that of a value change callback is there;
+//  behind a fanout entry (publishStaticFanoutRange), and no subscription but
+//  that of a value change callback is there;
 // - generated code has not run. It proves a clock's edges, a 2-state copy or a
-//   quiet region from the image later, in time slot zero or after it.
+//  quiet region from the image later, in time slot zero or after it.
 // Every process of time zero, one that stores a declaration's initial value
 // included, comes after the deposit: it reads the deposited value or
 // overwrites it in the one image.
@@ -787,7 +785,7 @@ bool canShareDepositUnlocked(const VPIState *state,
     return true;
   // Equal planes produce no transition even for a watched object. Still
   // enqueue the event and check again at delivery (IEEE 1800-2023 9.4.2,
-  // 38.34, lrm-2023.txt:14752-14760,73558-73565).
+  // 38.34).
   for (uint64_t bit = 0; bit < info.bit_width; bit += 64) {
     const uint64_t width = std::min<uint64_t>(64, info.bit_width - bit);
     if (loadPackedBits(context->stateValue, offset + bit, width) !=
@@ -1458,9 +1456,9 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_put_value(vpiHandle opaque,
     return nullptr;
   }
   // VPI force and release use the procedural target rules (IEEE 1800-2023
-  // 38.34, lrm-2023.txt:73601-73603,73617-73618). A selected target must
+  // 38.34). A selected target must
   // be a constant bit or part select of a vector net or a word of a net
-  // array (10.6.2, lrm-2023.txt:16466-16468).
+  // array (10.6.2).
   const bool forceOrRelease = flags == vpiForceFlag || flags == vpiReleaseFlag;
   constexpr const char *forceSelectionNotice =
       "VPI force and release of selections require a constant net select "
@@ -1532,7 +1530,7 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_put_value(vpiHandle opaque,
       reportWriteFailure(handle->owner, span.info, TALOS_RT_PERMISSION_DENIED);
       return nullptr;
     }
-    // IEEE 1800-2023 38.34 (lrm-2023.txt:73554-73556).
+    // IEEE 1800-2023 38.34.
     VPIFixedPropertyValue netType{};
     if (span.info.kind == TALOS_RT_DESIGN_RECORD_NET &&
         talos_rt_cached_vpi_fixed_property(context, storage, vpiNetType,
@@ -1679,7 +1677,7 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_put_value(vpiHandle opaque,
     const uint64_t bytes = info.bit_width / 8 + (info.bit_width % 8 != 0);
     const bool fourState = (type.flags & TALOS_RT_DESIGN_TYPE_FOUR_STATE) != 0;
     // The public write entry points acquire the object lock and notify field
-    // observers. Release our validation lease before entering them; the active
+    // observers. Release the validation lease before entering them; the active
     // GC lane continues to protect the receiver.
     talos_rt_managed_object_release(&lease);
     {

@@ -486,7 +486,7 @@ private:
   static bool canMakeDefaultAssertionInstance(const Node &node);
 
   /// A constraint prototype declares no body of its own: a `pure` constraint
-  /// never has one (IEEE 1800-2017 18.5.2) and an extern prototype's body is
+  /// never has one (IEEE 1800-2023 18.5.2) and an extern prototype's body is
   /// defined out of block. slang represents that absence with the
   /// InvalidConstraint placeholder and separately diagnoses the prototypes
   /// whose required body is genuinely missing, so the placeholder alone does

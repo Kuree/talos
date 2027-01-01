@@ -87,7 +87,7 @@ bool vpiIteratorHasSharedDeclarationSlots(uint32_t sourceKind,
   using Kind = reflection::VPIObjectKind;
   using Relation = reflection::VPIRelationKind;
   // An operation can read a parameter twice. An ordered wait likewise owns
-  // one condition per source position (LRM 24610–24612, 70426–70428).
+  // one condition per source position (IEEE 1800-2023 15.5.4, 37.67).
   return (sourceKind == uint32_t(Kind::Operation) &&
           selector == uint32_t(Relation::OperandRel) &&
           targetKind == uint32_t(Kind::Parameter)) ||

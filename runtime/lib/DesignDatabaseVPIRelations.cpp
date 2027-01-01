@@ -2336,7 +2336,7 @@ talos_rt_status talos_rt_cached_vpi_net_connection_candidates(
         selector = uint32_t(Rel::HighConnRel);
         if (drivers) {
           // A port driven by a non-net low connection is itself a driver
-          // of the externally connected net (LRM lines 67132–67133).
+          // of the externally connected net (IEEE 1800-2023 37.16).
           uint32_t lowKind = 0;
           talos_rt_design_cursor_v1 low{};
           auto status = relation(candidate.owner, uint32_t(Rel::LowConnRel),
@@ -2360,8 +2360,7 @@ talos_rt_status talos_rt_cached_vpi_net_connection_candidates(
       if (status != TALOS_RT_OK)
         return status;
       if (kind == uint32_t(Kind::Port) && !drivers) {
-        // A complex input is a load of its read operands (LRM lines
-        // 69387–69395). Directly connected nets already have a structural
+        // A complex input is a load of its read operands (IEEE 1800-2023 37.46). Directly connected nets already have a structural
         // connection and the ordinary collapse rules apply to them.
         uint32_t rootIndex = 0, ordinal = 0;
         const uint8_t *root = nullptr, *recipe = nullptr, *node = nullptr;

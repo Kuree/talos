@@ -414,7 +414,7 @@ DPIEffectAnalysis::getReachableExports(sim::SimDesignOp design) {
           design, [](sim::SimDPICallOp call) { return call.getIsContext(); }))
     return {};
   // C can select any instantiated export scope with svGetScopeFromName and
-  // svSetScope (IEEE 1800-2023 35.5.3, lines 64220-64226).
+  // svSetScope (IEEE 1800-2023 35.5.3).
   return exports;
 }
 

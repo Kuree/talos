@@ -990,7 +990,7 @@ UnitLowering::lowerConditional(semantic::SVConditionalStatementOp op) {
 
   // Elaboration can prove a parameter-controlled branch dead even when its
   // body contains a selection that has no legal runtime representation at
-  // this parameter value. IEEE 1800-2017 12.4 treats an integral condition as
+  // this parameter value. IEEE 1800-2023 12.4 treats an integral condition as
   // true exactly when it contains a known one bit. Select the sole unpatterned
   // arm here so unreachable source contributes neither lowering work nor IR.
   if (op.getConditionCount() == 1 && patternFlags.front() == 0) {
@@ -1702,7 +1702,7 @@ LogicalResult UnitLowering::lowerCase(semantic::SVCaseStatementOp op) {
   Operation *selectorNode = layout->selector();
   // The item bodies followed by the default body.
   ArrayRef<Operation *> statements = layout->statements();
-  // IEEE 1800-2017 6.23: a type reference shall only be compared with another
+  // IEEE 1800-2023 6.23: a type reference shall only be compared with another
   // type reference, and such comparisons are constant expressions. A case over
   // one is therefore settled here: 12.5 runs the first item a label of which
   // names a matching type (6.22.1), and the default otherwise.
@@ -1729,7 +1729,7 @@ LogicalResult UnitLowering::lowerCase(semantic::SVCaseStatementOp op) {
   FailureOr<Value> selector = lowerContextDeterminedExpression(selectorNode);
   if (failed(selector))
     return failure();
-  // IEEE 1800-2017 12.5 compares the case expression against each item with
+  // IEEE 1800-2023 12.5 compares the case expression against each item with
   // an exact match. Table 11-1 leaves `===` undefined for real and shortreal
   // while `==` accepts any type, so a floating-point selector matches with
   // ordinary equality -- a real value has no x or z bits for `===` to add.
@@ -2360,7 +2360,7 @@ LogicalResult UnitLowering::lowerRandSequenceProduction(
   SmallVector<Actual, 0> explicitValues;
   SmallVector<RandSequenceProductionReturn::CopyOut, 0> copyOuts;
   // Each recursive call stores value parameters in slots and stacks the
-  // aliases of ref parameters (18.17, lrm-2023.txt:37162–37169,37441–37447).
+  // aliases of ref parameters (18.17).
   if (body)
     for (auto [index, attribute] : llvm::enumerate(formals)) {
       auto formal = cast<DictionaryAttr>(attribute);

@@ -325,8 +325,7 @@ extern "C" talos_rt_status talos_rt_v1_import_call(
   if (!site)
     return TALOS_RT_INVALID_ARGUMENT;
   const bool exposeContext = (site->flags & TALOS_RT_IMPORT_CONTEXT) != 0;
-  // Only a context import may call VPI (IEEE 1800-2023 35.5.1.3,
-  // lrm-2023.txt:64136-64137); it and the callbacks its calls cause run above
+  // Only a context import may call VPI (IEEE 1800-2023 35.5.1.3); it and the callbacks its calls cause run above
   // its caller's activation.
   std::optional<UnheldApplicationCall> caller;
   if (exposeContext)

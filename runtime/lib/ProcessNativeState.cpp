@@ -899,7 +899,7 @@ bool importNativeRootInitializerPlanesUnlocked(talos_rt_context *context) {
   if (!context->execution ||
       context->nativeStateBitCount < context->execution->state_bit_count)
     return false;
-  // IEEE 1800-2017 Clause 31.7 conditions are sampled when the monitored
+  // IEEE 1800-2023 Clause 31.7 conditions are sampled when the monitored
   // event is published. Native root initialization deliberately stores
   // directly into the generated planes without publishing transitions, so
   // mirror that one-time initialized state into the canonical runtime plane
@@ -1103,8 +1103,7 @@ void refreshCleanStateRangeUnlocked(talos_rt_context *context,
 
 // Timers in both scheduler loops can precede the next import, even after a
 // silent generated clock edge. Reads and initial watch snapshots need the
-// current simulation value (IEEE 1800-2023 38.15, 38.36.1, lrm-2023.txt:
-// 71845-71849, 74040-74048). A lease takes over publication, but splitting
+// current simulation value (IEEE 1800-2023 38.15, 38.36.1). A lease takes over publication, but splitting
 // an already private image copies nothing. Materialize its requested range
 // here, under the mutex, even if the lease began inside this callback.
 const talos_rt_native_schedule_plan *
@@ -1132,7 +1131,7 @@ selectCanonicalReadPlanesUnlocked(talos_rt_context *context, uint64_t offset,
 // generated planes. A write that marks a root dirty leaves its current value
 // in the runtime copy. A watch alone does not change that authority: the
 // publishing barrier must read any earlier staged generated NBA from the
-// generated planes (10.4.2, 38.36.1, lrm-2023.txt:16255-16258, 74042-74048).
+// generated planes (10.4.2, 38.36.1).
 void refreshCleanRootsFromGeneratedPlanesUnlocked(
     talos_rt_context *context, uint64_t bitOffset, uint64_t bitWidth,
     const talos_rt_native_schedule_plan *plan) {
@@ -1417,8 +1416,7 @@ bool talos_rt_publish_native_signal_transition_unlocked(
   // and returns before the ordinary native publisher. Take it only when that
   // table is the object's sole consumer. A runtime-owned process of a
   // runtime-calendar plan keeps an ordinary subscription, and must be
-  // scheduled by the same update (IEEE 1800-2023 4.5, 9.4.2;
-  // lrm-2023.txt:3797-3799, 14752-14753). So must coverage, SAIF, clocking,
+  // scheduled by the same update (IEEE 1800-2023 4.5, 9.4.2). So must coverage, SAIF, clocking,
   // conditional and observer consumers, which the ordinary publisher records
   // at the same commit point.
   if (indexedExternalDeposit &&
@@ -1710,7 +1708,7 @@ static void applyClockConditionPublicationView(talos_rt_context *context,
                                                uint64_t bitWidth,
                                                bool unknownPlane,
                                                uint8_t *outValue) {
-  // IEEE 1800-2017 31.7 samples a computed condition in the controlled
+  // IEEE 1800-2023 31.7 samples a computed condition in the controlled
   // event. Merge only the bits that its captured load actually requests from
   // this publication's post-transition plane. This is constant-storage and
   // O(capture width), rather than copying a potentially huge primary vector

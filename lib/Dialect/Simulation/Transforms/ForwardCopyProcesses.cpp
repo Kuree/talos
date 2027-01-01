@@ -1772,7 +1772,7 @@ private:
         return false;
       }
     }
-    // No other process may observe the private queue epoch we disarm.
+    // No other process may observe the disarmed private queue epoch.
     for (Summary *summary : summaries) {
       if (summary->function == function ||
           summary->function ==

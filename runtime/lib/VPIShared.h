@@ -641,7 +641,7 @@ private:
   std::vector<Map::node_type> callbackNodes;
 };
 
-// Cross-thread VPI (docs/vpi.md): each simulation with VPI in this process,
+// Cross-thread VPI tracking: each simulation with VPI in this process,
 // for a thread with none of its own (claimWaitingState). A VPIState joins when
 // it is made and, as its last field, leaves before any other field is
 // destroyed.
@@ -827,11 +827,11 @@ struct VPIState {
   // objects then links no managed-object routines
   // (test/Build/dynamic-scan-link-*.test).
   talos_rt_status (*landScheduledPuts)(VPIState *, uint64_t) = nullptr;
-  // Cross-thread VPI (docs/vpi.md): the application callbacks (38.36) running
-  // (ApplicationCallback), read by other threads (claimWaitingState); whether
-  // another thread acts for the simulation (ActingThread); and the context
-  // lock tag of the simulation thread, the only holder an acting thread takes
-  // the context's locks over from.
+  // Cross-thread VPI state: the application callbacks (IEEE 1800-2023 38.36)
+  // currently running (ApplicationCallback), read by other threads
+  // (claimWaitingState); whether another thread acts for the simulation
+  // (ActingThread); and the context lock tag of the simulation thread, the
+  // only holder an acting thread takes the context's locks over from.
   std::atomic<uint32_t> applicationCallbacks{0};
   std::atomic<bool> acting{false};
   const void *simulationThread = nullptr;
@@ -860,7 +860,7 @@ bool deliverValueChanges(VPIState *state, bool applicationReturned);
 /// for ReadWrite and Pre-Postponed for end-of-time. A Pre-Active timer
 /// can still have a generated periodic edge reserved beneath it. Region
 /// membership alone says nothing about observation leases (IEEE 1800-2023
-/// Table 4-1, 38.36.2, lrm-2023.txt:4026-4038,74354-74363,74377-74380).
+/// Table 4-1, 38.36.2).
 enum class CallbackBoundary { None, PreActive, Settled };
 CallbackBoundary callbackBoundary(const VPIState *state);
 
@@ -1046,7 +1046,7 @@ private:
 VPIState *requireState();
 
 // The simulation data structure is still being built during compiletf
-// (IEEE 1800-2023 38.37.1, lines 74603–74609). Reject writes to that structure.
+// (IEEE 1800-2023 38.37.1). Reject writes to that structure.
 inline bool rejectCompiletfMutation(VPIState *state, const char *message) {
   if (!state || state->phase != VPIPhase::CompilingSystemTasks)
     return false;
@@ -1217,7 +1217,7 @@ inline bool observesRunningState(const VPIState *state, PLI_INT32 reason) {
     return true;
   case cbNextSimTime:
     // It "shall occur before execution of events in the next event queue"
-    // (38.36.2, lrm-2023.txt:74377), so it observes nothing of the slot it is
+    // (38.36.2), so it observes nothing of the slot it is
     // registered in and nothing holds up that slot. Entering the next slot
     // makes it a callback due now (talos_rt_vpi_enter_time_slot_unlocked),
     // which runs in Pre-Active (Table 4-1) like one of cbAfterDelay. Every
@@ -1999,8 +1999,7 @@ bool writeSelection(
 // (applyScheduledPuts), and the restore a lease would force (every
 // fanned-out wait, talos_rt_aot_observation_demand_changed_unlocked) would
 // serve nothing. A worker thread acting for the simulation inside such a
-// callback (docs/vpi.md) makes its put from the same point, which
-// activeTimeReason records.
+// callback makes its put from the same point, which activeTimeReason records.
 inline CallbackBoundary callbackBoundary(const VPIState *state) {
   switch (state->activeTimeReason) {
   case cbAfterDelay:

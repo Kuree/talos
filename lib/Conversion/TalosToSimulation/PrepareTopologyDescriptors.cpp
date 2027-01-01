@@ -575,7 +575,7 @@ void DesignDescriptorMaterializer::emitDescriptors() {
           !getChildren(op).empty())
         sim::mark<sim::metadata::EventExplicitInitializer>(declaration);
       // Storage a subroutine owns is written by its callers, which the driver
-      // rules of IEEE 1800-2017 6.5 do not count as competing drivers.
+      // rules of IEEE 1800-2023 6.5 do not count as competing drivers.
       if (op->getParentOfType<semantic::SVSubroutineSymbolOp>())
         sim::mark<sim::metadata::SubroutineStorage>(declaration);
       if (getInterfaceMemberOwner(op) ||
@@ -672,8 +672,8 @@ void DesignDescriptorMaterializer::emitDescriptors() {
       }
       auto [rise, fall, turnoff] =
           timing::expandGateDelays(ticks.data(), ticks.size());
-      // IEEE 1800-2017 28.16.2: a trireg's third delay is charge
-      // decay, not turn-off.  One- and two-value declarations therefore
+      // IEEE 1800-2023 28.16.2: a trireg's third delay is charge
+      // decay, not turn-off. One- and two-value declarations therefore
       // retain charge indefinitely; -1 is the internal no-decay sentinel.
       int64_t turnoffOrDecay = turnoff;
       if (resolution == sim::NetResolutionKind::TriReg)
@@ -959,7 +959,7 @@ void DesignDescriptorMaterializer::emitClassPropertyBindings() {
   }
 
   // A static constraint block has one mode bit shared by every instance of
-  // its declaring class (IEEE 1800-2017 18.5.11). Keep that bit in flattened
+  // its declaring class (IEEE 1800-2023 18.5.10). Keep that bit in flattened
   // design storage rather than in any class object. Zero is the required
   // initial enabled state; the stored value is the disabled bit used by the
   // executable constraint mask.
@@ -993,7 +993,7 @@ void DesignDescriptorMaterializer::emitClassPropertyBindings() {
 
 void DesignDescriptorMaterializer::emitRandModesAndAliasDescriptors() {
   // A static random property has one rand_mode bit shared by all instances of
-  // its declaring class (IEEE 1800-2017 18.8). Keep the disabled bit beside
+  // its declaring class (IEEE 1800-2023 18.8). Keep the disabled bit beside
   // the class-wide value rather than in any object's ordinary mode mask.
   semanticRoot.walk([&](semantic::SVClassPropertySymbolOp property) {
     if (property.getLifetime() != semantic::SVVariableLifetime::Static ||

@@ -85,7 +85,7 @@ LogicalResult ConcurrentAssertionLowering::lowerWindowSequence() {
   Value live = either(shifted(load(windowLive)), now);
   Value possibleLater = zero;
   Value prefix = now;
-  // IEEE 1800-2023 16.9.2 (LRM 26022–26027) allows any endpoint in a
+  // IEEE 1800-2023 16.9.2 allows any endpoint in a
   // delay window. Each cell tracks which source ages reached a prefix.
   // A bit is retained while any path could still reach another term.
   for (auto [index, term] : llvm::enumerate(windowSequence->terms)) {
@@ -118,7 +118,7 @@ LogicalResult ConcurrentAssertionLowering::lowerWindowSequence() {
   Value incomplete = both(live, complement(successes));
   Value failures = both(incomplete, complement(possibleLater));
   store(both(incomplete, possibleLater), windowLive);
-  // Cover property records one success for each attempt (LRM 31246–31252),
+  // Cover property records one success for each attempt (IEEE 1800-2023 16.14.3),
   // even when many choices of delays reach the last term.
   auto report = [&](Value ages, bool passed) {
     if (!shouldScheduleResult(passed))
@@ -256,7 +256,7 @@ LogicalResult ConcurrentAssertionLowering::lowerAutomaton() {
                                  combined, empty);
   };
   // Evaluate all asynchronous conditions against the same Preponed sample
-  // before changing any live attempt (LRM 29708–29710, 29746–29764).
+  // before changing any live attempt (IEEE 1800-2023 16.12.14).
   if (!automaton->asyncAtoms.empty()) {
     Location at =
         getSemanticLocation(automaton->atoms[automaton->asyncAtoms.front()]);
@@ -413,7 +413,7 @@ LogicalResult ConcurrentAssertionLowering::lowerAutomaton() {
                                                   sim::EventRegion::Reactive);
     if (activationIndex) {
       // Idle monitors wait for a clock to start an attempt. Only a live
-      // monitor subscribes to the shared Preponed snapshot (LRM 29708–29710).
+      // monitor subscribes to the shared Preponed snapshot (IEEE 1800-2023 16.12.14).
       Block *waitStart = newBlock();
       Block *waitSnapshot = newBlock();
       Value live = actorHasLiveAttempts();
@@ -1134,7 +1134,7 @@ ConcurrentAssertionLowering::applyMatchItems(ArrayRef<Operation *> items,
                    << "assertion increment or decrement requires a local "
                       "variable",
                failure();
-      // IEEE 1800-2023 16.10 and 16.11 (LRM 28189–28200, 28532–28539)
+      // IEEE 1800-2023 16.10 and 16.11
       // permit increment/decrement match items. The operand's new value
       // belongs to this attempt, including for the postfix form.
       unsigned index = found->second;
@@ -1497,7 +1497,7 @@ LogicalResult ConcurrentAssertionLowering::lowerMultiClock() {
                            wait, ValueRange{});
 
   unit.setCurrent(process);
-  // IEEE 1800-2023 20.11 (LRM 42096–42104) kills all live attempts.
+  // IEEE 1800-2023 20.11 kills all live attempts.
   // Clear every clock destination's pending tokens before this cohort
   // consumes them, even if $asserton ran after the kill.
   SmallVector<Value> liveStorages(tokenStorages.begin(), tokenStorages.end());
@@ -1566,7 +1566,7 @@ LogicalResult ConcurrentAssertionLowering::lowerMultiClock() {
   }
 
   if (localMonitor) {
-    // IEEE 1800-2023 16.13.7 (LRM 30969–30982) initializes locals
+    // IEEE 1800-2023 16.13.7 initializes locals
     // at the leading clock. Keep each attempt's values through its handoff.
     // Process old destination queues in reverse route order, so payloads
     // added by this cohort cannot consume its strictly-later clock.
@@ -1771,7 +1771,7 @@ LogicalResult ConcurrentAssertionLowering::lowerMultiClock() {
                                                     : failureCount,
         amount);
   };
-  // IEEE 1800-2023 16.13.2 (LRM 30441–30469) starts both
+  // IEEE 1800-2023 16.13.2 starts both
   // conjuncts at the first later tick of their respective clocks. An
   // attempt retains only those branches that have yet to see their tick.
   SmallVector<Value, bothConjuncts> nextConjunctionCounts(
@@ -2595,7 +2595,7 @@ LogicalResult ConcurrentAssertionLowering::lowerSingleClockMonitor() {
                                               firstMask, zero);
       nextState = arith::OrIOp::create(builder, location, nextState, started);
       // Action-control tasks do not affect an already executing attempt
-      // (IEEE 1800-2023 20.11, LRM 42105–42127). Carry the permissions
+      // (IEEE 1800-2023 20.11). Carry the permissions
       // through the clock separating the antecedent from the consequent.
       startCapturedAction(triggered, 0);
       return success();

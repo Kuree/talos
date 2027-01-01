@@ -215,8 +215,8 @@ void UnitLoweringInputs::saveOutlines(sim::SimFuncOp function,
   const auto &callables = design.callables;
   unsigned ordinal = callables.find(function.getSymNameAttr())->second.ordinal;
   // The nested pass adaptor verifies the design before the next design
-  // pass runs. Leave a valid declaration until we can publish the body
-  // and every symbol it references together.
+  // pass runs. Leave a valid declaration until the body and every symbol it
+  // references can be published together.
   auto result = std::make_unique<Design::Result>();
   result->outlines = std::move(outlines);
   if (!result->outlines.hasOperations()) {
@@ -495,7 +495,7 @@ public:
   void runOnOperation() override {
     auto &inputs = getAnalysis<simlowering::UnitLoweringInputs>();
     // The VPI binding verifier can follow lexical owners through design
-    // declarations. Check these while we still own the whole module.
+    // declarations. Check these while the pass still owns the whole module.
     for (auto design : getOperation().getOps<sim::SimDesignOp>())
       for (auto function : inputs.getDesign(design).functions)
         if (!sim::has<sim::metadata::Lowered>(function) &&

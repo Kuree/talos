@@ -142,7 +142,7 @@ LogicalResult ConcurrentAssertionLowering::lowerBranchingAntecedent() {
               sim::RefType::get(function.getContext(), stateType), zero);
     }
 
-  // IEEE 1800-2023 16.10 (LRM 28466–28472) lets the matched branch's
+  // IEEE 1800-2023 16.10 lets the matched branch's
   // local values flow out of an or. Keep one payload per branch and age
   // so simultaneous antecedent matches test independent consequents.
   using BranchLocalCells = SmallVector<SmallVector<Value>>;

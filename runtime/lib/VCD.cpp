@@ -856,7 +856,7 @@ bool unpackedArrayElements(const DesignDatabaseCache &database,
          elements.width <= width / elements.extent;
 }
 
-// IEEE 1800-2023 21.7.5 (lrm-2023.txt:46340-46341): an unpacked structure
+// IEEE 1800-2023 21.7.5: an unpacked structure
 // appears as a named fork-join block whose members appear as variables of
 // their own types. A packed structure stays one vector. The clause names only
 // structures, so an unpacked union stays one vector as well.
@@ -905,8 +905,8 @@ bool unpackedStructMembers(const DesignDatabaseCache &database,
 // A string, class handle, queue, dynamic or associative array, chandle,
 // mailbox, semaphore, process or virtual interface occupies a 64-bit handle
 // word in the canonical state plane, but that word is not a waveform value.
-// Table 21-11 (lrm-2023.txt:46290-46332) maps only basic types, and 21.7
-// defines no VCD form for these; unpacked arrays are not dumped (46345). The
+// Table 21-11 maps only basic types, and 21.7
+// defines no VCD form for these; unpacked arrays are not dumped (IEEE 1800-2023 21.7.5). The
 // project reads that unspecified case as: such a variable, member or element
 // is left out, its handle bits never exposed. The physical type name is an
 // image-level classification (as it already is for real/shortreal). Follow
@@ -990,7 +990,7 @@ bool traceableObject(const DesignDatabaseCache &database, uint32_t kind,
                       objectBitWidth(record), 0);
 }
 
-// IEEE 1800-2023 21.7.2.1 (lrm-2023.txt:45337, 45465-45467): a named event is
+// IEEE 1800-2023 21.7.2.1: a named event is
 // dumped as a VCD event, a marker for each time step that triggers it. Its
 // object has no state; its event binding names the runtime event.
 bool namedEventID(const DesignDatabaseCache &database, uint64_t offset,
@@ -1243,7 +1243,7 @@ struct PlanBuilder {
     }
   }
 
-  // IEEE 1800-2023 21.7.2.1 (lrm-2023.txt:45337): an event is declared with
+  // IEEE 1800-2023 21.7.2.1: an event is declared with
   // var_type event and size 1, whether it is a named event or an event
   // variable whose handle (at `handleBit`) can be assigned another event. Its
   // markers come from its runtime event, never from the handle's bits.
@@ -1306,7 +1306,7 @@ struct PlanBuilder {
                 objectBitWidth(record), leaf, net, 0);
   }
 
-  // IEEE 1800-2023 Table 21-11 (lrm-2023.txt:46303, 46338) masquerades int and
+  // IEEE 1800-2023 Table 21-11 masquerades int and
   // an enum as integer, an enum with a declared base as that base, and every
   // other integral variable as reg. integer and time keep their IEEE
   // 1364-2005 VCD types. The physical scalar keeps that source class.
@@ -2129,7 +2129,7 @@ bool replaceSnapshot(const VCDTraceState &state, TemporaryTraceFile &temporary,
     return false;
 
   // Acquiring DELETE access fails if a viewer omitted FILE_SHARE_DELETE.
-  // Verify the file at the destination is still the one we wrote.
+  // Verify the file at the destination is still the file written here.
   auto destination = ownWindowsHandle(CreateFileW(
       state.snapshotPath.c_str(), FILE_READ_ATTRIBUTES | DELETE, kFileSharing,
       nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
@@ -2596,7 +2596,7 @@ talos_rt_status buildPlan(talos_rt_context *context, VCDTraceState &state) {
 
   buildRanges(state, context->execution->state_bit_count, context->twoState());
   buildTraceWords(state);
-  // IEEE 1800-2023 21.7.1.3 (lrm-2023.txt:45141-45142): value change dumping
+  // IEEE 1800-2023 21.7.1.3: value change dumping
   // starts at the end of the time unit of $dumpvars. The project reads that
   // for events as: a trigger in that time unit is not marked, only later ones.
   const uint8_t *valuePlane = nullptr;
@@ -2682,16 +2682,17 @@ talos_rt_status emitSlot(talos_rt_context *context, VCDTraceState &state,
   };
   if (kind == FrameKind::Changes && state.pendingInitial)
     kind = FrameKind::Initial;
-  // Mark each event triggered since the last sample (lrm-2023.txt:
-  // 45465-45467). A trigger while dumping is off is dropped, as a value change
-  // is (45153-45154); $dumpoff clears `enabled` before its checkpoint. An event
-  // variable assigned another event is not triggered by the assignment; it is
-  // marked if the event it now refers to was triggered in this time step. The
-  // project reads a variable's event, like a value, at the end of the time
-  // step: a trigger before the assignment stays with the old event, which
-  // marks the variables that still refer to it but not the reassigned one (no
-  // marker at all if no dumped variable does). Merging affects only later
-  // triggers and waits (24705-24706), and the end-of-step state cannot tell
+  // Mark each event triggered since the last sample (IEEE 1800-2023 21.7.2.2).
+  // A trigger while dumping is off is dropped, as a value change is
+  // (IEEE 1800-2023 21.7.1.3); $dumpoff clears `enabled` before its
+  // checkpoint. An event variable assigned another event is not triggered by
+  // the assignment; it is marked if the event it now refers to was triggered
+  // in this time step. The project reads a variable's event, like a value, at
+  // the end of the time step: a trigger before the assignment stays with the
+  // old event, which marks the variables that still refer to it but not the
+  // reassigned one (no marker at all if no dumped variable does). Merging
+  // affects only later
+  // triggers and waits (IEEE 1800-2023 15.5.5.1), and the end-of-step state cannot tell
   // that order from a trigger through another alias after the assignment,
   // which must not mark the reassigned variable.
   for (VCDTraceState::TraceEvent &event : state.events) {
@@ -2713,9 +2714,8 @@ talos_rt_status emitSlot(talos_rt_context *context, VCDTraceState &state,
   }
   // A checkpoint ($dumpvars, $dumpoff, $dumpon, $dumpall) lists no event. The
   // LRM dumps every selected variable as x at $dumpoff and with its value at
-  // $dumpon and $dumpall (lrm-2023.txt:45152-45153, 45190), but an event's
-  // dumped line is a marker that it was triggered in the time step
-  // (45465-45467). The project reads the checkpoint rules as covering values
+  // $dumpon and $dumpall (IEEE 1800-2023 21.7.1.3, 21.7.1.4), but an event's
+  // dumped line is a marker that it was triggered in the time step (IEEE 1800-2023 21.7.2.2). The project reads the checkpoint rules as covering values
   // only, since an x or value line for an event would report a trigger.
   if (kind == FrameKind::Off) {
     for (uint32_t i = 0; i < state.variables.size(); ++i)
@@ -3867,9 +3867,9 @@ extern "C" talos_rt_status talos_rt_v1_dump_control(talos_rt_context *context,
     if (status != TALOS_RT_OK)
       return status;
     bool wanted = enabled != 0;
-    // IEEE 1800-2023 21.7.1.3 (lrm-2023.txt:45153-45155): every executed
+    // IEEE 1800-2023 21.7.1.3: every executed
     // $dumpoff writes an x checkpoint and every $dumpon the current values.
-    // Unlike $dumpportsoff/$dumpportson (21.7.3.2, lrm-2023.txt:45812-45814),
+    // Unlike $dumpportsoff/$dumpportson (21.7.3.2),
     // a repeated request is not ignored. Settle the slot under the previous
     // mode before switching.
     status = emitSlot(context, *state);
@@ -3958,8 +3958,7 @@ extern "C" talos_rt_status talos_rt_v1_dump_flush(talos_rt_context *context) {
     if (!(state->finalSnapshot && state->limitSet))
       state->finalSnapshot.reset();
 #endif
-    // Keep dumping after the current output is flushed (21.7.1.6,
-    // lrm-2023.txt:45219-45221).
+    // Keep dumping after the current output is flushed (21.7.1.6).
     flushBuffer(*state);
     return state->outputStatus;
   }
@@ -4025,7 +4024,7 @@ talos_rt_v1_dump_ports(talos_rt_context *context, talos_rt_string_v1 pathValue,
         return TALOS_RT_OUT_OF_MEMORY;
     }
     EVCDTraceState &state = *context->evcdState;
-    // IEEE 1800-2023 21.7.3.1 (lrm-2023.txt:45765-45772): the scopes of all
+    // IEEE 1800-2023 21.7.3.1: the scopes of all
     // $dumpports calls shall be unique, all calls shall execute at the same
     // simulation time, and specifying the same filename multiple times is
     // not allowed. The LRM names no consequence; Talos reads each rule as an

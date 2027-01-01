@@ -1586,7 +1586,7 @@ long double vpi::logicToReal(const std::vector<uint64_t> &value,
 }
 
 // The rightmost character supplies the low eight bits (IEEE 1800-2023
-// 6.16, lrm-2023.txt:6721-6727). The destination has been zero-initialized.
+// 6.16). The destination has been zero-initialized.
 void vpi::packStringBits(std::string_view bytes, uint64_t width,
                          std::vector<uint64_t> &value) {
   constexpr unsigned characterBits = 8;
@@ -2609,7 +2609,7 @@ static void readUdpTableEntry(__vpiHandle *handle, p_vpi_value destination) {
     if (destination->format == vpiStringVal) {
       auto &text = handle->owner->valueStringScratch;
       text.clear();
-      // LRM 56916–56922 and 72223–72237 describe the fields and show
+      // IEEE 1800-2023 29.3.4 and 38.15 describe the fields and show
       // decompiled rows without whitespace or a terminating semicolon.
       bool sequential = row.kindAndFlags & udpTableSequential;
       size_t inputs = symbols - (sequential ? 2 : 1);
@@ -2628,7 +2628,7 @@ static void readUdpTableEntry(__vpiHandle *handle, p_vpi_value destination) {
       }
       destination->value.str = text.data();
     } else {
-      // LRM 72081–72087 and 72232–72237. Four two-byte symbols fit
+      // IEEE 1800-2023 38.15. Four two-byte symbols fit
       // in each vector word pair, most-significant pair first.
       constexpr size_t symbolsPerVector = 4;
       auto &vector = handle->owner->vectorScratch;

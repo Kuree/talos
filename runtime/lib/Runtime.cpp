@@ -292,7 +292,7 @@ talos_rt_context::talos_rt_context() {
   mcd[0].stream = stdout;
   mcd[0].writable = true;
   mcd[0].name = "stdout";
-  // IEEE 1800-2023 21.3.1 (lrm-2023.txt:43880-43883) pre-opens
+  // IEEE 1800-2023 21.3.1 pre-opens
   // stdin for reading and stdout and stderr for append.
   files.resize(3);
   files[0] = {stdin, 0, /*writable=*/false, /*readable=*/true};
@@ -957,11 +957,11 @@ static talos_rt_status applyAssertionControl(talos_rt_context *context,
     uint64_t state =
         found == context->assertionControlStates.end() ? 0 : found->second;
     bool killApplied = false;
-    // Talos reads IEEE 1801-2018 6.55 (upf.txt:12224–12232) as holding
+    // Talos reads IEEE 1801-2018 6.55 as holding
     // suspend/reset independently and applying kill once. The UPF control's
     // release leaves a killed assertion disabled. A later HDL On can enable
-    // it under IEEE 1800-2023 20.11 (lrm-2023.txt:42065–42075,42096–42100).
-    // The HDL Lock rule in lrm-2023.txt:42058–42062 governs HDL controls.
+    // it under IEEE 1800-2023 20.11.
+    // The HDL Lock rule in 20.11 governs HDL controls.
     if (action == TALOS_RT_UPF_ASSERTION_RESUME) {
       if (state >= kAssertionUPFHold)
         state -= kAssertionUPFHold;

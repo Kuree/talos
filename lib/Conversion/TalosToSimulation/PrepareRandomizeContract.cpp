@@ -126,7 +126,7 @@ static bool isSupportedRandomConstraintExpression(Operation *op) {
   }
   // A string literal is a packed integral value or is converted to a string
   // in a string context, including as an associative key
-  // (6.16 and 7.8.2, lrm-2023.txt:6690–6695,10189–10194).
+  // (6.16 and 7.8.2).
   return isa<
       semantic::SVNamedValueExpressionOp,
       semantic::SVArbitrarySymbolExpressionOp,
@@ -237,7 +237,7 @@ bool DesignPreparation::freezeScopeRandomizeContract(
       return true;
     }
     // A class instance property is a variable in the method's scope
-    // (8.11 and 18.12, lrm-2023.txt:11705–11709,36569–36582).
+    // (8.11 and 18.12).
     FlatSymbolRefAttr field;
     if (auto property =
             dyn_cast<semantic::SVClassPropertySymbolOp>(symbol->second);
@@ -254,7 +254,7 @@ bool DesignPreparation::freezeScopeRandomizeContract(
     FailureOr<Type> type = queryNormalizedSemanticType(variable);
     if (succeeded(type) && isa<sim::DynamicArrayType, sim::QueueType>(*type)) {
       // Scope variables follow the class rules for sizing and writing their
-      // elements (18.4 and 18.12, lrm-2023.txt:34401–34405,36575–36582).
+      // elements (18.4 and 18.12).
       auto isSizeCall = [&](Operation *expression) {
         auto method =
             dyn_cast_or_null<semantic::SVCallExpressionOp>(expression);
@@ -1585,7 +1585,7 @@ bool DesignPreparation::freezeRandomizeContract(
           std::optional<unsigned> elementWidth =
               sim::getPackedWidth(elementType);
           // Integral widths are not limited to one RNG word
-          // (18.4, lrm-2023.txt:34395–34405).
+          // (18.4).
           if (!elementWidth || *elementWidth == 0) {
             emitError(getSemanticLocation(property))
                 << "random dynamic container elements must be packed "
@@ -1838,7 +1838,7 @@ bool DesignPreparation::freezeRandomizeContract(
                 FlatSymbolRefAttr::get(
                     context, classSymbols.lookup(concreteClass).getValue()));
             if (!ancestors.insert(concreteClass).second) {
-              // IEEE 1800-2017 18.5.9 defines the active random objects as
+              // IEEE 1800-2023 18.5.8 defines the active random objects as
               // a set. A recursive edge that is null contributes nothing;
               // one that closes onto an already planned ancestor must not
               // duplicate that object's variables, constraints, or hooks.
@@ -2208,7 +2208,7 @@ bool DesignPreparation::freezeRandomizeContract(
                 continue;
               }
               // Fixed arrays remain rand inside a rand object handle
-              // (18.4, lrm-2023.txt:34395–34400,34427–34430).
+              // (18.4).
               std::optional<unsigned> nestedWidth =
                   succeeded(nestedType) ? getRandomPropertyWidth(*nestedType)
                                         : std::nullopt;
@@ -2959,7 +2959,7 @@ bool DesignPreparation::freezeRandomizeContract(
     // A dynamic array without a size constraint and an associative array
     // both keep their current indices. When each body reads only its own
     // candidate, the per-element solution sets are independent.
-    // 18.4 and 18.5.8 (lrm-2023.txt:34423–34426,35141–35157).
+    // 18.4 and 18.5.8.
     if (container->inertClassHandles || container->nestedObjectSlot ||
         !container->field)
       return false;
@@ -3109,8 +3109,7 @@ bool DesignPreparation::freezeRandomizeContract(
       }
       constraints.push_back(std::move(constraint));
     }
-    // Repeated handles are one random object (18.4 and 18.5.8,
-    // lrm-2023.txt:34411–34429,35257–35261). If the parent's foreach
+    // Repeated handles are one random object (18.4 and 18.5.8). If the parent's foreach
     // mentions such a field, its value must have one unconditional
     // definition per index. Conflicting definitions can then be rejected
     // before any alias is published, without selecting a candidate that

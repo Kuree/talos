@@ -334,11 +334,11 @@ FailureOr<EncodedSimulationDesign> Encoder::encode() {
     return failure();
   if (failed(planTwoStateRegisters()))
     return failure();
-  // IEEE 1800-2023 38.36.1 (build/lrm-2023.txt:74040) requires a callback
+  // IEEE 1800-2023 38.36.1 requires a callback
   // after each change. A subscriber selects the retained source writer,
-  // including ordered NBA publications (4.6, build/lrm-2023.txt:3826).
+  // including ordered NBA publications (4.6).
   // Full VPI already retains guarded state and source dependencies for writes
-  // (38.34, build/lrm-2023.txt:73564). ReadableEvalState supplies that proof
+  // (38.34). ReadableEvalState supplies that proof
   // for read-only images. A closed link without a VPI application has no
   // callback to fence at each source publication.
   // A DPI export that only reads adds no writer. One whose writes are bounded

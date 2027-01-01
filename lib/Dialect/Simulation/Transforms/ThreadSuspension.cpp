@@ -496,7 +496,7 @@ public:
     bool timingCheckCoordinator =
         sim::has<sim::metadata::TimingCheckCoordinator>(function);
     if (timingCheckCoordinator) {
-      // IEEE 1800-2017 31.7 samples a computed condition only after its
+      // IEEE 1800-2023 31.7 samples a computed condition only after its
       // controlled event matches. Keep the compiled descriptor next to the
       // existing clock suspension on every loop iteration; it is
       // planning-only state and must not become a continuation value or a
@@ -739,7 +739,7 @@ public:
         if (isa<sim::SimControlBoundaryOp>(suspension) &&
             !liveness->getLiveIn(continuation).contains(value))
           continue;
-        // IEEE 1800-2017 31.7 condition evaluators are sampled only as part
+        // IEEE 1800-2023 31.7 condition evaluators are sampled only as part
         // of the matching clock occurrence. Their observer token is a static
         // planning descriptor, never resumed process state; its captures are
         // serialized by the clock suspension itself.

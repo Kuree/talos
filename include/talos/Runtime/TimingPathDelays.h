@@ -17,7 +17,7 @@ inline uint64_t scaledDelayTicks(uint64_t amount, uint64_t scale) {
 }
 
 // Round at lexical precision in binary64, as in simulation.time.from_real
-// lowering, before converting to design ticks (LRM 3209-3219).
+// lowering, before converting to design ticks (IEEE 1800-2023 3.14.1).
 inline uint64_t realDelayTicks(double value, uint64_t scale, uint64_t quantum) {
   double steps = (value >= 0 ? value : 0) * (double(scale) / double(quantum));
   double rounded = std::round(steps);

@@ -17,7 +17,7 @@ inline bool isHDLSupplyType(Type type) {
          voltage.getType().isInteger(32) && voltage.getPackedOffset() == 0;
 }
 
-// IEEE 1801-2018 11.2.2.2 and 11.2.4 (upf.txt:19661-19668,21915-21932)
+// IEEE 1801-2018 11.2.2.2 and 11.2.4
 // expose the enumerated state and signed microvolt fields. Translate the
 // actual HDL cell at the UPF access boundary to the internal layout
 // (state in bits 1:0 and microvolts in bits 33:2). Neither view owns a copy.

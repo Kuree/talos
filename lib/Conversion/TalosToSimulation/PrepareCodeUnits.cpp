@@ -837,7 +837,7 @@ void DesignPreparation::materializeCodeUnits() {
           // the local does not escape. Only `ref` preserves caller aliasing.
           bool copyOut = direction == semantic::SVArgumentDirection::Out ||
                          direction == semantic::SVArgumentDirection::InOut;
-          // IEEE 1800-2017 13.5.1 copies an input or inout formal in at the
+          // IEEE 1800-2023 13.5.1 copies an input or inout formal in at the
           // call; 13.5.2 only copies an output formal out at the return. The
           // difference shows in a static subroutine, whose formal is a static
           // variable (13.3.1) holding what the last call left in it.
@@ -1229,8 +1229,8 @@ void DesignPreparation::materializeCodeUnits() {
       if (timingKind &&
           (timingKind.getInt() == 8 || timingKind.getInt() == 9) &&
           (!eventBased || !eventBased.getValue())) {
-        // IEEE 1800-2017 31.4.2/.3 require the timer state machine whenever
-        // event_based_flag can select zero.  An absent frozen attribute may
+        // IEEE 1800-2023 31.4.2/.3 require the timer state machine whenever
+        // event_based_flag can select zero. An absent frozen attribute may
         // be backed by the semantic argument child and is therefore timer-
         // capable; inventory its one cold helper before actor lowering.
         if (nextStorageId == UINT64_MAX) {
@@ -1495,7 +1495,7 @@ void DesignPreparation::materializeCodeUnits() {
         invariantAssertionMonitor = true;
         return WalkResult::interrupt();
       });
-    // IEEE 1800-2017 24.3.1 gives concurrent assertions invariant scheduling
+    // IEEE 1800-2023 24.3.1 gives concurrent assertions invariant scheduling
     // in program and design code: their monitor samples in Preponed and
     // evaluates in Observed. The frontend represents a static assertion item
     // as a synthetic always code unit; it is not a program process and must
@@ -1535,7 +1535,7 @@ void DesignPreparation::materializeCodeUnits() {
     if (checkerProcess)
       functionAttrs.push_back(
           sim::named<sim::metadata::CheckerProcedure>(builder.getUnitAttr()));
-    // IEEE 1800-2017 31.4.1 defines simultaneous timing-check transitions by
+    // IEEE 1800-2023 31.4.1 defines simultaneous timing-check transitions by
     // simulation time, not by an individual scheduler producer wave. Observed
     // remains the coordinator's ABI home and legal notifier-publication region;
     // numeric-lookahead checks carry a slot_final wait marker that the

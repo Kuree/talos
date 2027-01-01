@@ -44,7 +44,7 @@ inline bool isHDLSupplyObject(mlir::ModuleOp module, mlir::Operation *op,
   auto layers = op->getAttrOfType<ArrayAttr>("vpi_typedef_layers");
   if (!layers || !supplyType)
     return false;
-  // IEEE 1801-2018 4.5.3.1 and 6.24.4 (upf.txt:1850-1851,8149-8153)
+  // IEEE 1801-2018 4.5.3.1 and 6.24.4
   // identify the UPF package typedef by declaration. A structurally
   // identical variable can hold a query result or use another typedef.
   for (auto layer : layers.getAsRange<DictionaryAttr>()) {

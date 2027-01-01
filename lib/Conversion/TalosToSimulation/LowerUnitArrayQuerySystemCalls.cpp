@@ -310,7 +310,7 @@ UnitLowering::lowerArrayQuerySystemCall(semantic::SVCallExpressionOp op) {
           return failure();
         }
         auto associative = cast<sim::AssocArrayType>((*container).getType());
-        // IEEE 1800-2023 20.7 (lrm-2023.txt:41455-41457, 41517-41526):
+        // IEEE 1800-2023 20.7:
         // the associative dimension participates in the same dimension
         // selection as fixed and sequential dimensions.
         if (query == ArrayQueryKind::Size) {

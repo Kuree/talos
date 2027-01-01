@@ -3,7 +3,7 @@
 // A VPI-writable gate without delays drives its outputs plainly through its
 // delay site drives (VPIDelaySiteAttr) until VPI gives it delays (IEEE
 // 1800-2023 38.32); its bytecode checks the gate at each such drive. A value
-// change callback runs after the change (38.36.1, lrm-2023.txt:74046); the
+// change callback runs after the change (38.36.1); the
 // runtime calls it at the publication, while the publishing code still runs.
 // If it gives a gate delays, the
 // site drives that the same activation runs after that publication must use

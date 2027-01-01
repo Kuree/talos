@@ -1479,7 +1479,7 @@ LogicalResult DesignDatabaseSerializer::collectFixedProperties() {
           ArrayRef<analysis::NetBit> dominators =
               connectivity.getDominatingBits(*bit);
           // A generic interconnect contributes connectivity but cannot
-          // supply the post-elaboration type (LRM lines 49364–49373). The
+          // supply the post-elaboration type (IEEE 1800-2023 23.3.3.7.1). The
           // execution graph can terminate at its wire-shaped descriptor.
           // If all sinks are generic, use the component's common typed
           // declaration. A component without a unique family has no run.

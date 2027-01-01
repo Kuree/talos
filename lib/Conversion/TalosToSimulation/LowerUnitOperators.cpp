@@ -75,7 +75,7 @@ FailureOr<Value> UnitLowering::lowerUnary(semantic::SVUnaryExpressionOp op) {
   bool decrement = kind == semantic::SVUnaryOperator::Predecrement ||
                    kind == semantic::SVUnaryOperator::Postdecrement;
   if (increment || decrement) {
-    // IEEE 1800-2017 11.4.2 defines increment and decrement as a read of the
+    // IEEE 1800-2023 11.4.2 defines increment and decrement as a read of the
     // variable followed by a blocking assignment back to it, so the operand is
     // reached the way a compound assignment (11.4.1) reaches its destination.
     // A capture also covers the destinations that have no interior reference
@@ -131,7 +131,7 @@ FailureOr<Value> UnitLowering::lowerUnary(semantic::SVUnaryExpressionOp op) {
       isa<sim::ChandleType, sim::ProcessType, sim::ClassHandleType,
           sim::CovergroupHandleType, sim::EventType, sim::VirtualInterfaceType,
           sim::SemaphoreType, sim::MailboxType>((*input).getType())) {
-    // A handle has no packed value to reduce; IEEE 1800-2017 12.4's reading of
+    // A handle has no packed value to reduce; IEEE 1800-2023 12.4's reading of
     // a condition against zero becomes a comparison with null.
     FailureOr<Value> truth = truthValue(*input, location);
     if (failed(truth))
@@ -324,7 +324,7 @@ FailureOr<Value> UnitLowering::lowerBinary(semantic::SVBinaryExpressionOp op) {
   if (failed(resultType))
     return failure();
 
-  // IEEE 1800-2017 6.23: a type reference shall only be compared with another
+  // IEEE 1800-2023 6.23: a type reference shall only be compared with another
   // type reference, and two of them are equal exactly when the types they
   // refer to match (6.22.1). The reference carries no run-time value, so the
   // comparison of the identities the importer assigned is the whole result.
@@ -402,7 +402,7 @@ FailureOr<Value> UnitLowering::lowerBinary(semantic::SVBinaryExpressionOp op) {
     }
   }
 
-  // IEEE 1800-2017 11.4.7: `a <-> b` is `(a -> b) && (b -> a)`, and each of
+  // IEEE 1800-2023 11.4.7: `a <-> b` is `(a -> b) && (b -> a)`, and each of
   // its two operands is evaluated exactly once, so neither side is skipped.
   if (kind == Binary::LogicalEquivalence) {
     Type predicateType = sim::LogicType::get(function.getContext(), 1);
@@ -439,10 +439,10 @@ FailureOr<Value> UnitLowering::lowerBinary(semantic::SVBinaryExpressionOp op) {
   }
 
   // Logical conjunction, disjunction, and implication only evaluate their
-  // right operand when the left operand does not determine the result.  Keep
+  // right operand when the left operand does not determine the result. Keep
   // the four-state predicate for the eventual logical operation, but branch on
   // an ordinary i1 that recognizes only the controlling known value.
-  // IEEE 1800-2017 11.4.7: `a -> b` is logically equivalent to `!a || b`, so
+  // IEEE 1800-2023 11.4.7: `a -> b` is logically equivalent to `!a || b`, so
   // it is the disjunction of a negated left operand, short-circuited by 11.3.5
   // exactly as `||` is.
   if (kind == Binary::LogicalAnd || kind == Binary::LogicalOr ||
@@ -624,7 +624,7 @@ FailureOr<Value> UnitLowering::lowerBinary(semantic::SVBinaryExpressionOp op) {
           (*lhs).getType()) ||
       isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType>(
           (*rhs).getType())) {
-    // IEEE 1800-2017 11.4.5 compares operands bit for bit, and 6.22.2(c) makes
+    // IEEE 1800-2023 11.4.5 compares operands bit for bit, and 6.22.2(c) makes
     // packed arrays and built-in integral types equivalent when they hold the
     // same number of bits in the same domain with the same signedness. `int`
     // and `bit signed [31:0]` are equivalent by that rule, so two queues over
@@ -1011,7 +1011,7 @@ FailureOr<Value> UnitLowering::lowerBinary(semantic::SVBinaryExpressionOp op) {
     }
     if (compare) {
       // The comparison plane follows the operator, not the expression type.
-      // IEEE 1800-2017 11.4.6 lets `==?` and `!=?` yield x when the left
+      // IEEE 1800-2023 11.4.6 lets `==?` and `!=?` yield x when the left
       // operand carries an x or z outside a wildcard position, and 11.4.5
       // says the same of `==` and `!=`; only the case comparisons are
       // guaranteed known. A two-state left operand rules the unknown out, so
@@ -1140,7 +1140,7 @@ FailureOr<Value> UnitLowering::lowerBinary(semantic::SVBinaryExpressionOp op) {
           rhsKnown);
       Value allUnknown = logicConstant(APInt(logicType.getWidth(), 0),
                                        APInt::getAllOnes(logicType.getWidth()));
-      // IEEE 1800-2017 11.4.4, Table 11-4: a negative exponent leaves the
+      // IEEE 1800-2023 11.4.3, Table 11-4: a negative exponent leaves the
       // result decided by the base alone. The unsigned power above read the
       // exponent's bit pattern as a magnitude, so its value is meaningless
       // here and is replaced rather than corrected. Only an exponent whose own
@@ -1285,7 +1285,7 @@ FailureOr<Value> UnitLowering::lowerBinary(semantic::SVBinaryExpressionOp op) {
     // Two-state operands have no unknown result to fall back on, so the host
     // instruction must never be handed a case that traps on it: a zero divisor
     // divides to zero, and the signed most-negative dividend over -1 wraps to
-    // itself instead of overflowing (IEEE 1800-2017 11.4.4).
+    // itself instead of overflowing (IEEE 1800-2023 11.4.3).
     auto type = cast<IntegerType>((*lhs).getType());
     auto constant = [&](const APInt &bits) {
       return arith::ConstantOp::create(builder, location, type,
@@ -2176,7 +2176,7 @@ FailureOr<Value> UnitLowering::mergeConditionalValues(Value condition,
                                                       Value falseValue,
                                                       Type type,
                                                       Location location) {
-  // IEEE 1800-2017 11.4.11 defines the ambiguous result of an event-valued
+  // IEEE 1800-2023 11.4.11 defines the ambiguous result of an event-valued
   // conditional as the default null event. This applies even when both
   // already-evaluated arms happen to name the same event object.
   if (isa<sim::EventType>(type))
@@ -2475,7 +2475,7 @@ UnitLowering::lowerConditionalExpression(semantic::SVConditionalExpressionOp op,
     }
     // Both arms are context-determined operands of the conditional, so a
     // widening conversion follows the signedness of the result rather than of
-    // the arm itself (IEEE 1800-2017 11.8.2).
+    // the arm itself (IEEE 1800-2023 11.8.2).
     FailureOr<Value> value = lowerContextDeterminedExpression(expression);
     if (failed(value))
       return failure();
@@ -2526,7 +2526,7 @@ FailureOr<Value> UnitLowering::compareFloatMember(
     emitError(location) << "float member comparison has no float selector";
     return failure();
   }
-  // IEEE 1800-2017 11.3.1: an expression is real when either operand is, so a
+  // IEEE 1800-2023 11.3.1: an expression is real when either operand is, so a
   // shortreal selector still compares a real bound in double precision.
   Type comparisonType = selectorType;
   if (auto candidateType = dyn_cast<FloatType>(candidate.getType());
@@ -2986,7 +2986,7 @@ FailureOr<Value> UnitLowering::lowerInside(semantic::SVInsideExpressionOp op) {
   if (failed(loweredSelector))
     return failure();
   bool stringSelector = isa<sim::StringType>((*loweredSelector).getType());
-  // IEEE 1800-2017 11.4.13: `inside` compares nonintegral expressions with the
+  // IEEE 1800-2023 11.4.13: `inside` compares nonintegral expressions with the
   // equality operator, and 11.3.1 gives the operator real operands. A
   // floating-point selector therefore keeps its own type instead of being
   // forced through a packed scalar.

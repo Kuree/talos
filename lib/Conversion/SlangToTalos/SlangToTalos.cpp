@@ -584,7 +584,7 @@ private:
           inactive && inactive.getValue()) {
         // Slang retains inactive generate arms and invalid instances for
         // semantic checking. Neither is part of the elaborated design. In
-        // particular, IEEE 1800-2017 6.20 forbids implicitly instantiating a
+        // particular, IEEE 1800-2023 6.20 forbids implicitly instantiating a
         // design element whose parameter has no default, so its synthetic
         // instance can contain intentionally unset values and error types.
         op->erase();

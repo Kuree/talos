@@ -544,8 +544,7 @@ LogicalResult NativeEvalPlanBuilder::emitDynamicNBASlotCommits() {
       auto valid =
           LLVM::LoadOp::create(builder, location, i32, validAddress, 4);
       // The latches of a wide site are consecutive and share one valid
-      // condition. Only its first latch starts an assignment (4.9.4,
-      // lrm-2023.txt:3924-3929).
+      // condition. Only its first latch starts an assignment (4.9.4).
       if (publishes && !(entry.site & evalNBAChunkMask))
         ::talos::schedule::set<::talos::schedule::Field::EvalNbaRecordBoundary>(
             valid, builder.getUnitAttr());
@@ -2067,8 +2066,8 @@ void NativeEvalPlanBuilder::emitStaticPublicationAndScalarLoop() {
                             scalarRootsByWord, fanoutEntries, activatedNodes,
                             activatedDirect, directActivationWordCount);
     // The destination-known variant uses the same chosen representation.
-    // Keeping an unrolled clone here would duplicate the footprint we just
-    // bounded. Its domain specialization still happens after construction.
+    // Keeping an unrolled clone here would duplicate the bounded footprint.
+    // Its domain specialization still happens after construction.
     defineNBABarrierVariant(module, nbaCommit, staticNBACommitFastName);
   }
 }

@@ -488,8 +488,8 @@ makeActivationReadLayout(const NativeStateLayout &layout) {
 // The resumed blocks then run only as the kernel's own activation, which the
 // scheduler starts, never inside an observer evaluation, whose scoped
 // publication view the checked loads apply. An observer evaluator is an
-// expression: it can enable no task (13.4 b, lrm-2023.txt:21962-21963), nor
-// call an exported task through an import (35.8, lrm-2023.txt:64743-64744),
+// expression: it can enable no task (13.4 b), nor
+// call an exported task through an import (35.8),
 // the only ways back into the scheduler beneath it, and the runtime defers
 // value-change callbacks at nonzero observer depth.
 static unsigned

@@ -225,7 +225,7 @@ LogicalResult RandomizeLowering::planProperties() {
       }
     } else if (field) {
       // Scope randomization keeps the process stream even when one of the
-      // variables is a field of the enclosing this (lrm-2023.txt:36569–36582).
+      // variables is a field of the enclosing this (IEEE 1800-2023 18.12).
       Value owner = scopeRandomize ? thisObject : receiver;
       auto ownerType = owner ? dyn_cast<sim::ClassHandleType>(owner.getType())
                              : sim::ClassHandleType{};
@@ -550,7 +550,7 @@ LogicalResult RandomizeLowering::planProperties() {
          std::move(nestedObjectPath), inertClassHandles, nestedObjectSlot});
   }
   // An unconstrained container member randomizes the elements of its
-  // existing value (18.4, lrm-2023.txt:34401–34405). Its size property is
+  // existing value (18.4). Its size property is
   // state when the plan carries no size constraint or element shadow.
   for (auto [index, property] : llvm::enumerate(planned)) {
     if (!property.storagePath || !property.isContainerSize ||
@@ -638,7 +638,7 @@ LogicalResult RandomizeLowering::planProperties() {
     mode = elementBindings->propertyMode;
     constraintMode = elementBindings->constraintMode;
   } else if (scopeRandomize) {
-    // IEEE 1800-2017 18.12 and 18.14: scope randomization belongs to the
+    // IEEE 1800-2023 18.12 and 18.14: scope randomization belongs to the
     // calling process's random stream, the same stream used by $urandom and
     // process random-state methods. Keep the opaque increment unchanged while
     // the generated solver advances and commits the state word.
@@ -1336,7 +1336,7 @@ LogicalResult RandomizeLowering::forEachRuntimeElement(
   if (!associative)
     return forEachRuntimeIndex(count, visit);
   // Associative arrays keep the exact keys installed before the solve
-  // (18.4, lrm-2023.txt:34426). Neither traversal inserts missing entries.
+  // (18.4). Neither traversal inserts missing entries.
   Type keyType = associative.getKeyType();
   Value noKey = createDefaultValue(builder, location, keyType);
   if (!noKey)

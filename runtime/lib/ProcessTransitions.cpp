@@ -207,7 +207,7 @@ bool finalizeNoChangeOpenWindow(talos_rt_context *context,
                                 NoChangeCheckState &state) {
   if (!state.open || state.endOffset < 0)
     return true;
-  // IEEE 1800-2017 31.4.6 makes data after the open beginning certain as soon
+  // IEEE 1800-2023 31.4.6 makes data after the open beginning certain as soon
   // as a complete numeric slot has no trailing edge: a future trailing edge
   // plus a nonnegative end offset must lie later. Clause 31.6 therefore
   // publishes these reports now, including positive-start history discovered
@@ -291,17 +291,17 @@ bool readClockOccurrenceCondition(talos_rt_context *context,
   uint32_t predicate = condition.predicate;
   uint64_t value = 0;
   uint64_t unknown = 0;
-  // IEEE 1800-2017 31.7 uses only the LSB when the conditioning net or
+  // IEEE 1800-2023 31.7 uses only the LSB when the conditioning net or
   // expression is multibit. Sampling one bit also keeps this event hot path
   // independent of the declared vector width.
-  // IEEE 1800-2017 31.7 samples the condition in the controlled event. A
+  // IEEE 1800-2023 31.7 samples the condition in the controlled event. A
   // generated AOT plane may already contain later source stores, while its
   // canonical mirror can still precede this publication. Use only this
   // publication's transient post-transition plane when the condition aliases
   // it; otherwise retain the ordinary live read. This state is pay-for-play
   // and never enters an ABI record or a persistent lookup table.
   if (condition.isObserver()) {
-    // IEEE 1800-2017 31.7 samples the complete expression in the controlled
+    // IEEE 1800-2023 31.7 samples the complete expression in the controlled
     // event. Native publication intentionally trails generated stores, so the
     // compiled observer gets a scoped post-transition canonical overlay. It
     // exists only on this computed-condition path and is restored by RAII even
@@ -337,7 +337,7 @@ bool readClockOccurrenceCondition(talos_rt_context *context,
     value = bitValue;
     unknown = bitUnknown;
   }
-  // IEEE 1800-2017 31.7 explicitly distinguishes nondeterministic ==/!=
+  // IEEE 1800-2023 31.7 explicitly distinguishes nondeterministic ==/!=
   // from deterministic forms: any X enables the former and disables the
   // latter. The direct packed handle is sampled in this publication, never
   // reconstructed later from an Observed-region live value.
@@ -2084,7 +2084,7 @@ bool customClockTransitionMatches(
     matched |= (transition & (subscription.edge &
                               TALOS_RT_WAIT_EDGE_TRANSITION_CLASSES)) != 0;
   }
-  // IEEE 1800-2017 31.8 makes all matching bits in one packed publication one
+  // IEEE 1800-2023 31.8 makes all matching bits in one packed publication one
   // vector occurrence. The existing occurrence-bucket visit already coalesces
   // multi-page overlap and repeated publications remain separate cohorts.
   return matched;
@@ -3623,7 +3623,7 @@ bool publishNativeSignalTransitionUnlocked(
            absolute < context->stateUnknown.size() * uint64_t{64};
   };
 
-  // IEEE 1800-2017 10.6.2: a force overrides every driver of its target until
+  // IEEE 1800-2023 10.6.2: a force overrides every driver of its target until
   // the target is released, so a driver that changes behind an active override
   // is not a value change. Generated code computes this transition from its own
   // plane, which does not model the override, so drop the overridden bits here.
@@ -3631,7 +3631,7 @@ bool publishNativeSignalTransitionUnlocked(
   // canonical plane: release resolves the target from its drivers and compares
   // the result against that plane to decide whether the net changed.
   // The publication that installs an override is exempt: it carries the very
-  // value the mask was just set to describe, and IEEE 1800-2017 9.4.2 makes
+  // value the mask was just set to describe, and IEEE 1800-2023 9.4.2 makes
   // that a value change like any other, so it has to reach waiters.
   std::vector<uint8_t> overriddenChanged;
   std::vector<uint8_t> overriddenPosedge;
@@ -4238,7 +4238,7 @@ extern "C" void talos_rt_v1_scheduler_signal_transition(
                             newValue, newUnknown, false);
 }
 
-// IEEE 1800-2017 10.6.2: installing a force/assign and releasing a force back
+// IEEE 1800-2023 10.6.2: installing a force/assign and releasing a force back
 // to an active assign are value changes of the overridden target, not driver
 // changes behind an override. Their masks already describe the post-transition
 // ownership, so publish them exempt from ordinary override suppression.
@@ -5520,7 +5520,7 @@ extern "C" void talos_rt_v1_scheduler_event_after(talos_rt_context *context,
       talos_rt_v1_scheduler_fail(context, TALOS_RT_INVALID_ARGUMENT);
     return;
   }
-  // IEEE 1800-2017 15.5.5.2: triggering a null event has no effect. The
+  // IEEE 1800-2023 15.5.5.2: triggering a null event has no effect. The
   // all-ones stable ID is the canonical null event in native execution; do
   // not create its queue or enqueue a delayed/nonblocking occurrence.
   if (stableID == UINT64_MAX)
@@ -5606,7 +5606,7 @@ talos_rt_v1_scheduler_event_replace_after(talos_rt_context *context,
     return;
   }
   // A null named event is inert for cancellation as well as triggering
-  // (IEEE 1800-2017 15.5.5.2).
+  // (IEEE 1800-2023 15.5.5.2).
   if (stableID == UINT64_MAX)
     return;
   ContextTransaction transaction(context);
@@ -5829,7 +5829,7 @@ extern "C" uint64_t talos_rt_v1_nochange_update(talos_rt_context *context,
                        }),
         state.windows.end());
 
-    // IEEE 1800-2017 31.4.6 defines strict numeric-time endpoints. Ordered
+    // IEEE 1800-2023 31.4.6 defines strict numeric-time endpoints. Ordered
     // clock cohorts are retained for repeated derived edges, but data at the
     // same time is independent of within-cohort processing order: history
     // makes a later leading/trailing occurrence see it retroactively.

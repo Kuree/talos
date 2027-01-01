@@ -2271,7 +2271,7 @@ UnitLowering::lowerSystemCallBody(semantic::SVCallExpressionOp op) {
 
   if (name == "$sdf_annotate" &&
       op->hasAttr("talos.sdf_compile_time_applied")) {
-    // IEEE 1800-2017 32.9 makes this task load timing data. The frontend has
+    // IEEE 1800-2023 32.9 makes this task load timing data. The frontend has
     // already resolved this statically named file into the exact Clause 30
     // attributes. The log belongs to execution of the task (1800-2023 32.9).
     if (auto log = op.getSdfLogAttr()) {
@@ -2445,7 +2445,7 @@ UnitLowering::lowerSystemCallBody(semantic::SVCallExpressionOp op) {
     // A dynamic mask receives the same validity check as a literal mask, but
     // at the point where the task executes and after its argument expressions
     // have been evaluated. All eight assertion-type bits are defined by IEEE
-    // 1800-2017 20.12, including unique/unique0/priority violation reports.
+    // 1800-2023 20.11, including unique/unique0/priority violation reports.
     Value invalidMask;
     auto addInvalidMask = [&](Value mask, uint64_t supported) {
       Value unsupported = arith::AndIOp::create(builder, location, mask,
@@ -4284,7 +4284,7 @@ UnitLowering::lowerSystemCallBody(semantic::SVCallExpressionOp op) {
     return convertResult(result);
   }
 
-  // The whole of IEEE 1800-2017 Table 20-4.
+  // The whole of IEEE 1800-2023 Table 20-4.
   if (isRealMath(name))
     return lowerRealMathSystemCall(op);
 
@@ -4768,7 +4768,7 @@ UnitLowering::lowerSystemCallBody(semantic::SVCallExpressionOp op) {
                  true)
           .Default(false);
   if (coverageCall) {
-    // IEEE 1800-2017 40.3.2 distinguishes string module-definition targets
+    // IEEE 1800-2023 40.3.2 distinguishes string module-definition targets
     // from elaborated instance-path targets. Keep that distinction explicit
     // in Simulation IR so neither the backends nor the runtime have to infer
     // it from sentinel values.

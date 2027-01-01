@@ -6,14 +6,11 @@
 // index. Each ingress that marks a root dirty or watched, or that disturbs an
 // unknown footprint, transfers exactly the owners whose rows it affects to
 // their source route before the change is published, so the source route
-// schedules every process the change sensitizes (IEEE 1800-2023 4.5,
-// lrm-2023.txt:3797-3799; 9.4.2, lrm-2023.txt:14752-14753) for a put, force
-// or release (38.34, lrm-2023.txt:73564-73570; 10.6.2, lrm-2023.txt:16462)
-// and publishes each change of a watched writer (38.36.1,
-// lrm-2023.txt:74046). Unrelated owners stay native. The generated coordinator
-// reads only the two bitsets this file writes: a dispatch unit whose mixed bit
-// is clear runs with no VPI test at all.
-//
+// schedules every process the change sensitizes (IEEE 1800-2023 4.5; 9.4.2) for a put, force
+// or release (38.34; 10.6.2) and publishes each change of a watched writer
+// (38.36.1). Unrelated owners stay native. The generated coordinator reads
+// only the two bitsets this file writes: a dispatch unit whose mixed bit is
+// clear runs with no VPI test at all.
 //===----------------------------------------------------------------------===//
 
 #include "OwnerRevocation.h"
@@ -100,7 +97,7 @@ bool rootDirty(const std::vector<uint64_t> &mask,
 
 // The disturbances that invalidate a root's owners: a pending runtime write
 // the generated planes have not taken (dirty), a watched writer that must
-// publish each change (IEEE 1800-2023 38.36.1, lrm-2023.txt:74046), or a
+// publish each change (IEEE 1800-2023 38.36.1), or a
 // writer moved to bytecode to drive a gate VPI gave delays (38.32,
 // VPIGateDelays.cpp).
 bool rootDisturbed(const talos_rt_context *context, uint32_t root) {
@@ -199,8 +196,7 @@ void buildNBAOwnerGroups(const talos_rt_context *context,
   state.groupWritesNBA.assign(table.owner_count, false);
   // An exclusive coordinator and the runtime drain separate queues. Keep
   // the writers of a shared NBA root on the same route so their updates
-  // retain execution order (IEEE 1800-2023 4.6(b), 10.4.2,
-  // lrm-2023.txt:3833 and 16255-16258).
+  // retain execution order (IEEE 1800-2023 4.6(b), 10.4.2).
   if (!context->nativeSchedulePlan->runtime_yield ||
       context->nativeScheduleNBARootCount == 0)
     return;

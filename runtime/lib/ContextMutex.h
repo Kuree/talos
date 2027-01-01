@@ -60,12 +60,13 @@ public:
       release();
   }
 
-  // Cross-thread VPI (docs/vpi.md): while `waiting` holds the lock and waits
-  // for another thread inside a VPI callback, that thread acts as the holder.
-  // It takes over the owner tag, re-entering as the holder would, and hands
-  // the tag back with the depth as it found it; the mutex itself stays locked
-  // throughout. Returns `waiting` if the lock was lent, or null if the lock is
-  // free or another thread holds it, which the caller then waits for as usual.
+  // Cross-thread VPI compatibility extension: while `waiting` holds the lock
+  // and waits for another thread inside a VPI callback, that thread acts as
+  // the holder. It takes over the owner tag, re-entering as the holder would,
+  // and hands the tag back with the depth as it found it; the mutex itself
+  // stays locked throughout. Returns `waiting` if the lock was lent, or null
+  // if the lock is free or another thread holds it, which the caller then
+  // waits for as usual.
   const void *lendToCurrentThread(const void *waiting) {
     if (!waiting || owner.load(std::memory_order_relaxed) != waiting)
       return nullptr;

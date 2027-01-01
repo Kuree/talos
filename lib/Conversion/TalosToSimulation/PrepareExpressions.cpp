@@ -541,7 +541,7 @@ temporalOperands(Operation *source, unsigned sequenceCount) {
       result.strength = op == Operator::SAlways || op == Operator::SEventually;
       // IEEE 1800-2023 37.52 detail 2: the range operands follow the
       // property. It gives no rule for an operator written without a range;
-      // our reading is that such an operator has none. The op verifier
+      // Talos treats such an operator as having none. The op verifier
       // requires a lower bound on every range.
       if (!result.lexicalBounds && unary.getHasRange()) {
         result.bounds.push_back(*unary.getRangeMin());
@@ -979,7 +979,7 @@ VPIExpressionMaterializer::resolveImpl(
   } else if ((systemCallArgument || interfaceInitializer) &&
              isa<semantic::SVNullLiteralOp>(authored)) {
     // Explicit null is a constant; an absent virtual-interface initializer
-    // has no expression (LRM 68293–68296).
+    // has no expression (IEEE 1800-2023 37.29).
     plan.front().source = authored;
     plan.front().kind = uint32_t(Kind::Constant);
     plan.front().sourceOnly = true;
@@ -2126,8 +2126,7 @@ VPIExpressionMaterializer::resolveImpl(
               ? sim::getVPIVarSelectElement(parent->semantic, indices.size())
               : sim::VPITypeSemanticsAttr{};
       if (element) {
-        // Keep the array and exact source index on the selection occurrence
-        // (LRM lines 67715–67740). Its typespec is the declaration's element,
+        // Keep the array and exact source index on the selection occurrence (IEEE 1800-2023 37.19). Its typespec is the declaration's element,
         // including any typedef identity and representation projection.
         kind = uint32_t(Kind::VarSelect);
         plan[index].semantic = element;
@@ -3147,7 +3146,7 @@ static LogicalResult materializeAssertionExpressions(
     Operation *property = children[index];
     auto spec = createAnchor(property, Kind::PropertySpec,
                              statement.getScopeId(), {}, 0, {});
-    // IEEE 1800-2023 37.73, lines 70554–70560. The statement owns a
+    // IEEE 1800-2023 37.73. The statement owns a
     // specification even when its body is a bare property instance.
     sim::set<sim::metadata::VpiStatementOwner>(spec, statement.getIdAttr());
     auto parts = splitPropertySpec(property);
@@ -4106,7 +4105,7 @@ LogicalResult materializeProceduralExpressionRelations(
         size_t prefix = assignment.getHasTimingControl() ? 1 : 0;
         if (children.size() == prefix + 2) {
           emit(Relation::LhsRel, children[prefix]);
-          // IEEE 1800-2023 37.64 (LRM 70352–70369) exposes the source RHS
+          // IEEE 1800-2023 37.64 exposes the source RHS
           // independently of the combined operator.
           Operation *rhs = children[prefix + 1];
           if (auto binary = assignment.getOperatorKind())
@@ -4134,9 +4133,9 @@ LogicalResult materializeProceduralExpressionRelations(
           emit(static_cast<Relation>(reflection::VPIObjectKind::NamedEvent),
                children.front());
       } else if (auto wait = dyn_cast<semantic::SVWaitOrderStatementOp>(source)) {
-        // IEEE 1800-2023 37.67 (LRM 70422–70431) exposes the conditions
+        // IEEE 1800-2023 37.67 exposes the conditions
         // separately from the actions. Keep the sequence order used for
-        // execution (LRM 24601–24605), including repeated events.
+        // execution (IEEE 1800-2023 15.5.4), including repeated events.
         auto events = ArrayRef(children).take_front(wait.getEventCount());
         uint32_t selector = uint32_t(Relation::ConditionRel);
         auto group = materializer.resolveGroup(
@@ -4617,10 +4616,10 @@ LogicalResult synthesizeCheckerOutputs(semantic::SVRootSymbolOp root,
         return formal.emitError(
             "checker output has no resolved type or identity");
 
-      // IEEE 1800-2023 17.3 and 17.7.3 (LRM 33137–33139, 33924–33929)
+      // IEEE 1800-2023 17.3 and 17.7.3
       // connect distinct output storage through a Reactive continuous driver.
       // Non-assertion contents of both static and procedural checkers exist
-      // in every time step (LRM 33180–33186).
+      // in every time step (IEEE 1800-2023 17.3).
       // Preserve the elaborated formal's name and identity for references in
       // the body and leave its incoming actual as an independent lvalue.
       NamedAttrList storageAttrs(formal->getAttrs());

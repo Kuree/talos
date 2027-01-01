@@ -741,7 +741,7 @@ bool talos_rt_initialize_event_order_wait_unlocked(
            found->second.lastTriggeredTime == context->schedulerTime;
   };
 
-  // IEEE 1800-2017 15.5.4 permits only the first event to consume the
+  // IEEE 1800-2023 15.5.4 permits only the first event to consume the
   // persistent triggered state. Any later event already triggered in this
   // slot therefore determines an immediate out-of-order failure.
   for (uint32_t later = 1; later != wait->count; ++later) {
@@ -3043,9 +3043,8 @@ static bool vpiPreNBASyncDueUnlocked(talos_rt_context *context) {
 /// the step has committed its NBA updates (a put, a cbNBASynch, a
 /// cbReadWriteSynch or a cbReadOnlySynch made by a callback of those updates,
 /// such as a cbValueChange) belongs to this slot: a Pre-NBA point keeps it
-/// going, "while (any region in [Active ... Pre-Postponed] is nonempty)" (4.5,
-/// lrm-2023.txt:3774), and the Post-NBA and Postponed points run after the NBA
-/// events (4.4.3.4, lrm-2023.txt:3634-3635; 4.4.3.10, lrm-2023.txt:3666-3668).
+/// going, "while (any region in [Active... Pre-Postponed] is nonempty)" (4.5), and the Post-NBA and Postponed points run after the NBA
+/// events (4.4.3.4; 4.4.3.10).
 /// The runtime runs them before time advances.
 [[gnu::cold]] static uint32_t
 vpiHandoffPendingUnlocked(talos_rt_context *context) {
@@ -4008,8 +4007,8 @@ talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
                     [](const talos_rt_native_merged_fragment &fragment) {
                       return fragment.execute != nullptr;
                     });
-    // Metadata-only clock tables historically route every unmarked row to
-    // ingress. An explicitly ranked wait always wakes its frame.
+    // Metadata-only clock tables route every unmarked row to ingress. An
+    // explicitly ranked wait always wakes its frame.
     bool metadataOnly = plan->merged_fragment_count != 0 &&
                         !context->nativeScheduleExecutableFragments;
     context->nativeScheduleIngressMask =
@@ -4080,10 +4079,8 @@ talos_rt_v1_scheduler_run_clock_coordinator(talos_rt_context *context) {
       // scheduler must settle it after that code returns; recursively
       // entering run_until here can replay that actor or spin on its
       // still-active handoff. A value-change callback uses the same path:
-      // vpiNoDelay makes the new value visible immediately (38.34,
-      // build/lrm-2023.txt:73564), and the enclosing scheduler consumes the
-      // published ingress after the callback returns (4.5, 4.10, 38.36.1,
-      // build/lrm-2023.txt:3759,4002,74040).
+      // vpiNoDelay makes the new value visible immediately (38.34), and the enclosing scheduler consumes the
+      // published ingress after the callback returns (4.5, 4.10, 38.36.1).
       if (context->nativeScheduleRunning || context->activeNativeProcess ||
           context->vpiTimeCallbackActive ||
           activeNativeAOTContext == context)
@@ -8247,7 +8244,7 @@ talos_rt_status runScheduler(talos_rt_context *context,
             activeWaitsForStartup = true;
             // Mark every member, including polled waits, on this same walk.
             // A publication must never queue an existing member twice. A
-            // ticket for a batch we discard cannot match a later batch.
+            // ticket for a discarded batch cannot match a later batch.
             if (++context->nextReadyBatchTicket == 0) {
               for (auto &process : context->scheduledProcesses)
                 process.readyBatchTicket = 0;

@@ -4565,7 +4565,7 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     if (kind != TALOS_RT_DESCRIPTOR_EVENT)
       return TALOS_RT_INVALID_HANDLE;
     // The canonical event-null bytecode handle carries an all-ones start.
-    // IEEE 1800-2017 15.5.5.2 makes every trigger of it a no-op, including
+    // IEEE 1800-2023 15.5.5.2 makes every trigger of it a no-op, including
     // delayed and nonblocking triggers.
     if (start == -1)
       return TALOS_RT_OK;
@@ -4636,7 +4636,7 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     std::memcpy(&start, address + 16, 8);
     if (kind != TALOS_RT_DESCRIPTOR_EVENT)
       return TALOS_RT_INVALID_HANDLE;
-    // IEEE 1800-2017 15.5.5.2 makes a null named event inert for both
+    // IEEE 1800-2023 15.5.5.2 makes a null named event inert for both
     // scheduling and cancellation.
     if (start == -1)
       return TALOS_RT_OK;

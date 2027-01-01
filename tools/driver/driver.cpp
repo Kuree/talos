@@ -1328,7 +1328,7 @@ static int executeCompilation(const InputArgList &args,
   uint32_t effectivePulseReject = pulseRejectPercent.value_or(100);
   uint32_t effectivePulseError = pulseErrorPercent.value_or(100);
   if (effectivePulseError < effectivePulseReject) {
-    // IEEE 1800-2017 30.7.2 requires a diagnostic and defines recovery by
+    // IEEE 1800-2023 30.7.2 requires a diagnostic and defines recovery by
     // raising the error percentage to the reject percentage. Command-line
     // compilation treats that required error as fatal, consistently with
     // source semantic errors, rather than silently changing pulse behavior.

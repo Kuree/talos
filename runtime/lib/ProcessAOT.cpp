@@ -260,7 +260,7 @@ bool canUseStaticAOTFanout(const talos_rt_context *context) {
                      (guarded && specialized);
   if (!fanoutOwned && !guarded)
     return false;
-  // IEEE 1800-2017 Clause 31.7 requires a timing condition to be sampled only
+  // IEEE 1800-2023 Clause 31.7 requires a timing condition to be sampled only
   // after its primary publication. Before periodic preparation proves that no
   // generated write can reach a runtime-owned primary, an eval island must use
   // the publishing fallback. A compile-certified runtime-calendar closure
@@ -1153,15 +1153,15 @@ handBackNativeStatePlanesUnlocked(talos_rt_context *context,
 // what a watch adds is that its writers publish. So nothing may be on its way
 // that was captured, staged or held apart from the planes:
 // - the plan is scoped: a watched writer publishes each change instead of
-//   marking its root dirty, and no write of unknown footprint is pending;
+//  marking its root dirty, and no write of unknown footprint is pending;
 // - no write, dirty root, force, assign, held net or observation lease is
-//   left (nativeAOTUpdatesReconciled);
+//  left (nativeAOTUpdatesReconciled);
 // - no NBA update is staged: no coordinator runs or has yielded, no owner
-//   group finishes one on its source route, no commit is being captured;
+//  group finishes one on its source route, no commit is being captured;
 // - no other consumer keeps values of its own;
 // - the planes hold the last published value of every watched object, so that
-//   its next change is compared with what the callbacks have seen (IEEE
-//   1800-2023 38.36.1, lrm-2023.txt:74046).
+//  its next change is compared with what the callbacks have seen (IEEE
+//  1800-2023 38.36.1).
 static void rejoinWatchedPlanesUnlocked(talos_rt_context *context) {
   const auto &observed = *context->observedWriters;
   const auto *scope = context->nativeScopedWrite.get();
@@ -2737,7 +2737,7 @@ static talos_rt_status preparePeriodicClock(
         initializeNativeAOTNodesUnlocked(context, nodes, nodeCount);
     if (status != TALOS_RT_OK)
       return status;
-    // IEEE 1800-2017 31.9.1 delayed-terminal monitors are runtime-owned until
+    // IEEE 1800-2023 31.9.1 delayed-terminal monitors are runtime-owned until
     // the finite bootstrap prefix reaches the exact periodic handoff. Let a
     // hybrid island arbitrate its certified checkpoint continuations here so
     // their runtime subscriptions remain live during that prefix. Every plan
@@ -2769,7 +2769,7 @@ static talos_rt_status preparePeriodicClock(
     };
     // A clock may still be suspended in its one-time prefix. Let the
     // ordinary scheduler reach the recurring delay, retaining all intervening
-    // events (lrm-2023.txt:14732-14736), before inspecting the clock levels.
+    // events (IEEE 1800-2023 9.4.1), before inspecting the clock levels.
     for (uint32_t i = 0; i < clockCount; ++i) {
       const auto &clock = clocks[i];
       if (clock.actor_slot >= context->nativeScheduleActors.size())
@@ -2789,7 +2789,7 @@ static talos_rt_status preparePeriodicClock(
     }
     // The loop and its bootstrap both implement inversion by toggling a
     // known bit. Check every source before projecting aliases or taking any
-    // edges. X and Z need the original process (lrm-2023.txt:18186-18196).
+    // edges. X and Z need the original process (IEEE 1800-2023 11.4.8).
     const auto *plan = context->nativeSchedulePlan;
     auto clocksKnown = [&] {
       for (uint32_t i = 0; i < clockCount; ++i)
@@ -3495,7 +3495,7 @@ static talos_rt_status preparePeriodicClock(
     // drained. Initialization and transient deposits legitimately enter with
     // dirty roots and reconcile above; persistent force/assign state must keep
     // the model on the mask-aware scheduler until release.
-    // IEEE 1800-2017 Clause 31.7 samples `&&&` only after its primary event.
+    // IEEE 1800-2023 Clause 31.7 samples `&&&` only after its primary event.
     // A generated write to that primary must retain runtime ownership so the
     // coordinator observes the publication. Condition handles and compiled
     // observer captures are deliberately absent from this primary-only index:
@@ -3525,7 +3525,7 @@ static talos_rt_status preparePeriodicClock(
     // transferred; a transfer happens outside the loop, which prepares again
     // before it runs. A shared loop completes each NBA barrier with the
     // runtime (talos_rt_v1_scheduler_complete_eval_nba), which commits those
-    // updates in the same batch (IEEE 1800-2023 4.5, lrm-2023.txt:3774).
+    // updates in the same batch (IEEE 1800-2023 4.5).
     if (!(context->nativeSchedulePlan->flags &
           TALOS_RT_NATIVE_SCHEDULE_SHARED_PERIODIC) &&
         talos_rt_owner_revocation_any_transferred(context)) {
@@ -3724,7 +3724,7 @@ static talos_rt_status preparePeriodicClock(
     if (context->schedulerStatus != TALOS_RT_OK)
       return context->schedulerStatus;
     // A cbNextSimTime callback runs as the next time slot begins, whatever
-    // makes that slot (IEEE 1800-2023 38.36.2, lrm-2023.txt:74377). The
+    // makes that slot (IEEE 1800-2023 38.36.2). The
     // exclusive loop enters no slot of its own edges with the runtime, so its
     // next edge is a checkpoint like a runtime deadline. No other time is one:
     // the callback never creates a slot. A shared loop enters each edge's
@@ -4906,7 +4906,7 @@ retryNativeSchedule:;
     bool reachedBoundary = false;
     status = runTransientHandoff(reachedBoundary);
     // Priority work and generated continuations both retain the current
-    // slot (IEEE 1800-2023 4.5, build/lrm-2023.txt:3759). A checkpoint from
+    // slot (IEEE 1800-2023 4.5). A checkpoint from
     // the fine scheduler needs the same dispatch as one from the plan.
     if (status == TALOS_RT_AOT_CHECKPOINT ||
         status == TALOS_RT_AOT_GENERATED_CHECKPOINT)
@@ -5130,7 +5130,7 @@ nativeCheckpoint:
             ContextMutexLock lock(context);
             context->nativeScheduleClockIngressPending = true;
           }
-          // IEEE 1800-2017 Clauses 31.7 and 31.9.1 require work exposed by a
+          // IEEE 1800-2023 Clauses 31.7 and 31.9.1 require work exposed by a
           // primary publication, and a delayed transport child created by a
           // source monitor, to enter the same time-slot ordering cohort. The
           // checkpoint callback is intentionally only one actor activation;
@@ -5656,7 +5656,7 @@ talos_rt_status talos_rt_bind_observed_net_writer_unlocked(
   if (!(owner.descriptor->available_tiers & TALOS_RT_TIER_MASK_BYTECODE))
     return TALOS_RT_OK;
   // The bytecode resolver commits a drive's complete resolved value before
-  // notifying any subscriber (IEEE 1800-2023 38.36.1, lines 74040–74048).
+  // notifying any subscriber (IEEE 1800-2023 38.36.1).
   // Set the existing continuation route before the actor can execute.
   const auto &layout = *owner.descriptor->frame_layout;
   std::vector<uint32_t> publishing(
@@ -5672,7 +5672,7 @@ talos_rt_status talos_rt_bind_observed_net_writer_unlocked(
 // publish future updates, but the pending accumulator already belongs to
 // the barrier. Include this subscriber in the existing transition decision
 // (staticNBARootNeedsTransitions) so it receives the change at commit
-// (IEEE 1800-2023 4.4.2.4, lrm-2023.txt:3534-3538 and 38.36.1, 74042-74048).
+// (IEEE 1800-2023 4.4.2.4 and 38.36.1).
 static void setNBARootFanout(talos_rt_context *context, uint32_t root,
                              uint8_t reason) {
   context->staticNBARootHasFanout[root] |= reason;
@@ -5815,8 +5815,7 @@ talos_rt_observe_writers_unlocked(talos_rt_context *context, uint64_t offset,
       ++acquired;
       if (!context->nativeScopedWrite)
         markNativeDirtyRootUnlocked(context, root, true);
-      // A watched writer must publish each change (IEEE 1800-2023 38.36.1,
-      // lrm-2023.txt:74046).
+      // A watched writer must publish each change (IEEE 1800-2023 38.36.1).
       talos_rt_owner_revocation_root_changed_unlocked(context, root, "watch");
       refreshStateSlowRootUnlocked(context, root);
     }
@@ -6069,8 +6068,7 @@ bool talos_rt_aot_external_deposit_unlocked(talos_rt_context *context,
     return true;
   };
   // A watched root's current value is the runtime's copy, which its writers
-  // keep current: each publishes every change (IEEE 1800-2023 38.36.1,
-  // lrm-2023.txt:74046; talos_rt_observe_writers_unlocked). On a scoped plan a
+  // keep current: each publishes every change (IEEE 1800-2023 38.36.1; talos_rt_observe_writers_unlocked). On a scoped plan a
   // watch leaves the root unmarked, so the deposit hands that copy to the
   // planes as it does a clean root's, and the caller publishes the change as
   // for any deposit. Without a scoped plan a watch marks the root dirty.

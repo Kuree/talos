@@ -98,7 +98,7 @@ FailureOr<ReplayPlans> planReplays(sim::SimDesignOp design, sim::SimFuncOp root,
     }
 
     for (auto initial : initials) {
-      // IEEE 1801-2018 6.57 (upf.txt:12484-12494,12506-12509): a domain
+      // IEEE 1801-2018 6.57: a domain
       // constrains the selected instances, and exclusions are applied last.
       if ((domain && !domain.containsPath(initial.scope)) ||
           (elements && !matches(elements, initial, rule.getTransitive())) ||
@@ -127,7 +127,7 @@ FailureOr<ReplayPlans> planReplays(sim::SimDesignOp design, sim::SimFuncOp root,
       auto [previous, inserted] = assigned.try_emplace(
           initial.startup, Selection{controller, model, explicitInstance});
       if (!inserted) {
-        // IEEE 1801-2018 6.57 (upf.txt:12522-12523) disallows explicit
+        // IEEE 1801-2018 6.57 disallows explicit
         // instance selection of a block covered by a model declaration.
         if ((previous->second.model && explicitInstance) ||
             (previous->second.explicitInstance && model))

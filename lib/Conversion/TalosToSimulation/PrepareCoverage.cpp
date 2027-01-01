@@ -619,7 +619,7 @@ bool isExecutableStatement(Operation *operation) {
   StringRef name = operation->getName().getStringRef();
   if (!name.starts_with("talos.sv.statement."))
     return false;
-  // IEEE 1800-2017 16.14.4 defines restrict as a formal constraint that is
+  // IEEE 1800-2023 16.14.4 defines restrict as a formal constraint that is
   // not verified in simulation, so it has no simulator execution obligation.
   if (auto assertion =
           dyn_cast<ir::SVConcurrentAssertionStatementOp>(operation);

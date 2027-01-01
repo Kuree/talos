@@ -228,7 +228,7 @@ UnitLowering::lowerFileSystemCall(semantic::SVCallExpressionOp op) {
 
     Value sliceLow, sliceHigh, sliceInMemory;
     if (!selection.empty()) {
-      // IEEE 1800-2023 21.4–21.5 (LRM 44535–44545, 44755–44763):
+      // IEEE 1800-2023 21.4–21.5:
       // explicit addresses refer to the selected slice's source indices.
       // Evaluate the slice once and index its backing memory in the same
       // loop that writes an unsliced array.
@@ -277,7 +277,7 @@ UnitLowering::lowerFileSystemCall(semantic::SVCallExpressionOp op) {
       Value maxAddress =
           extendAddress(std::max(source.getLeft(), source.getRight()));
       // The selected memory slice supplies the addresses for the file
-      // (IEEE 1800-2023 21.4, LRM 44535–44545). Validate its bounds before
+      // (IEEE 1800-2023 21.4). Validate its bounds before
       // opening the file or deriving any element references.
       Value lowInSource = arith::CmpIOp::create(
           builder, location, arith::CmpIPredicate::sge, low, minAddress);
@@ -1058,7 +1058,7 @@ UnitLowering::lowerFileSystemCall(semantic::SVCallExpressionOp op) {
           arith::CmpIOp::create(builder, location, lessEqual, value, high);
       return arith::AndIOp::create(builder, location, withinLow, withinHigh);
     };
-    // IEEE 1800-2017 21.4 does not say what a failed open does. A zero
+    // IEEE 1800-2023 21.4 does not say what a failed open does. A zero
     // descriptor is what the open reports it with, and reading from one would
     // otherwise reach the runtime as a bare invalid-descriptor status that
     // names neither the file nor the task.
@@ -1591,7 +1591,7 @@ UnitLowering::lowerFileSystemCall(semantic::SVCallExpressionOp op) {
     FailureOr<Value> destination = lowerWriteTarget(actual);
     if (failed(destination))
       return failure();
-    // IEEE 1800-2017 21.3.7: the description is written into `str`, which
+    // IEEE 1800-2023 21.3.7: the description is written into `str`, which
     // should be a packed array of at least 640 bits or a string type. A packed
     // destination takes the same bytes the string type would, through the
     // string-to-packed conversion of 5.9.

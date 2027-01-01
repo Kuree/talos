@@ -4051,9 +4051,9 @@ LogicalResult materializeEvalFunctionRoutes(ModuleOp module) {
               "checkpoint callback body must have type i32 (ptr)");
 
         // Context imports may access the design through VPI (IEEE
-        // 1800-2023 35.5.1.3, lrm-2023.txt:64138-64141). Talos runs the
+        // 1800-2023 35.5.1.3). Talos runs the
         // source actor through the scheduler so stores after registration
-        // publish to the new watch (38.36.1, lines 74042-74048). The
+        // publish to the new watch (38.36.1). The
         // side-effect-free path probe reaches this checkpoint before the
         // activation executes; other paths can keep their generated bodies.
         bool runsActor =
@@ -5365,7 +5365,7 @@ LogicalResult materializeEvalNBACommitVariants(
 }
 
 /// A single indexed part-select is one update event (IEEE 1800-2023
-/// 11.5.1, lrm-2023.txt:19012-19013,19022-19035 and 4.9.4, 3924-3929).
+/// 11.5.1 and 4.9.4).
 /// Enter `capture` from `from` unless the record at the queue loop's cursor
 /// continues the assignment of the record before it; enter `resume` then.
 /// Sparse staging can omit even the first or last lane. Within a group the
@@ -5411,7 +5411,7 @@ static void guardNBAChunkBoundary(OpBuilder &builder, LLVM::LoadOp size,
 }
 
 /// Define the publishing barrier, which captures the changes between
-/// assignments (38.36.1, lrm-2023.txt:74042-74048; 4.6(b), 9.4.2). It is the
+/// assignments (38.36.1; 4.6(b), 9.4.2). It is the
 /// four-state barrier with a flag set: the barrier and its queue drain test
 /// the flag at each boundary of an assignment, so that no second copy of
 /// their commits exists for the few slots that begin with a new watch.

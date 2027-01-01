@@ -33,7 +33,7 @@ LogicalResult normalizeVoltageAnnotations(ModuleOp module) {
     return indices.find(ref.getValue())->second;
   };
 
-  // IEEE 1801-2018 6.54 (upf.txt:12110-12124): one variation range is
+  // IEEE 1801-2018 6.54: one variation range is
   // shared by electrically equivalent supplies.
   SymbolTableCollection symbols;
   llvm::DenseMap<unsigned, upf::UPFSupplyVariationOp> ranges;
@@ -57,7 +57,7 @@ LogicalResult normalizeVoltageAnnotations(ModuleOp module) {
     duplicates.push_back(variation);
   }
 
-  // IEEE 1801-2018 4.5.8 and 6.40 (upf.txt:2276-2293,9506-9515):
+  // IEEE 1801-2018 4.5.8 and 6.40:
   // correlation is transitive and includes already equivalent supplies.
   llvm::IntEqClasses related(roots.size());
   for (unsigned index = 0; index < roots.size(); ++index)

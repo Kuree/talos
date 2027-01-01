@@ -37,7 +37,7 @@ using namespace mlir;
 namespace talos::simlowering {
 
 void DesignPreparation::synthesizeCodeUnits() {
-  // IEEE 1800-2017 25.7.4 defines an extern fork/join interface task as one
+  // IEEE 1800-2023 25.7.4 defines an extern fork/join interface task as one
   // concurrent call to every elaborated provider. Materialize that contract
   // only for designs that contain such a task: the ordinary direct-call and
   // virtual-interface machinery continues to call the interface stub, while

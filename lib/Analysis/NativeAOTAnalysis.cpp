@@ -248,8 +248,7 @@ bool isCovergroupClockingSamplerActorImpl(sim::SimFuncOp function) {
 
 namespace {
 
-/// A design process of the Active region. Program delays resume in Reactive
-/// (lrm-2023.txt:51159-51161), which the generated calendar does not cover.
+/// A design process of the Active region. Program delays resume in Reactive (IEEE 1800-2023 24.3.1), which the generated calendar does not cover.
 bool isRootDesignProcess(sim::SimFuncOp function) {
   return !function.isExternal() && !function.getBody().empty() &&
          (function.getEntryKind() == sim::EntryKind::Initial ||
@@ -1434,7 +1433,7 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
     auto function = findContainingFunction(operation);
     if (!function)
       return false;
-    // IEEE 1800-2017 16.14 multiclock assertions and Clause 31 timing checks
+    // IEEE 1800-2023 16.14 multiclock assertions and Clause 31 timing checks
     // both require exact event-cohort ordering. Keep only their coordinator
     // actors as feature-local bytecode islands; surrounding ordinary actors
     // retain the generated AOT plan.
@@ -1455,7 +1454,7 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
         delayedTriggers += trigger.getDelay() && trigger.getNonblocking();
       });
       function.walk([&](sim::SimSpawnOp) { ++spawns; });
-      // IEEE 1800-2017 31.4.2/.3 timer checks use one compiler-owned,
+      // IEEE 1800-2023 31.4.2/.3 timer checks use one compiler-owned,
       // once-spawned Reactive actor. Keep precisely that bounded helper as a
       // feature-local bytecode island; arbitrary user event loops cannot gain
       // forced-hybrid admission from the marker alone.
@@ -1787,7 +1786,7 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
       continue;
     result.runtimeOwnedFanoutActors.insert(function.getOperation());
     result.negativeTimingFanoutActors.insert(function.getOperation());
-    // IEEE 1800-2017 31.9.1 makes the implicit delayed terminal a transport
+    // IEEE 1800-2023 31.9.1 makes the implicit delayed terminal a transport
     // copy of the original terminal. Keep this exact generated monitor in the
     // generic scheduler so its source wait is a real runtime subscription and
     // every source occurrence can register the positive-delay commit before
@@ -1909,7 +1908,7 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
     Block *block = graphBlocks.lookup(function, fragment.getBlock());
     if (!block)
       continue;
-    // IEEE 1800-2017 Clause 31.7 primary occurrences and Clause 31.9.1
+    // IEEE 1800-2023 Clause 31.7 primary occurrences and Clause 31.9.1
     // delayed-terminal source occurrences must reach their runtime-owned
     // observers in the publication cohort. Keep every non-root overlapping
     // writer activation behind a generic checkpoint; otherwise a generated
@@ -1998,7 +1997,7 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
     }
     if (visited != nonColdMembers.size())
       return false;
-    // IEEE 1800-2017 Clause 31 coordinators can close scheduling SCCs around
+    // IEEE 1800-2023 Clause 31 coordinators can close scheduling SCCs around
     // ordinary actors. Recompute the induced SCCs with every scheduling edge
     // (all except resume/spawn, matching ComputeGraph.cpp), then apply the same
     // ProcessOrder-cycle test used to distinguish a generic control loop from
@@ -2291,7 +2290,7 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
         return;
       }
       if (isNegativeTimingDelayMonitorSpawn(spawn, target)) {
-        // IEEE 1800-2017 31.9.1 transport commits must execute their first
+        // IEEE 1800-2023 31.9.1 transport commits must execute their first
         // calendar suspension before generated run-until may advance time.
         // Keep the descriptor-bound monitor actor native, but hand this exact
         // source-activation block to bytecode so the generic scheduler

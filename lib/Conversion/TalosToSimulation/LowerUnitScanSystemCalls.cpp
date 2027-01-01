@@ -226,11 +226,10 @@ UnitLowering::lowerScanSystemCall(semantic::SVCallExpressionOp op) {
       return failure();
     return convert(value, *type, true, location);
   };
-  // IEEE 1800-2023 21.3.4.3 (lrm-2023.txt:44284-44285) lets %s read into an
+  // IEEE 1800-2023 21.3.4.3 lets %s read into an
   // unpacked array of byte. Like an $swrite destination, it takes the text by
-  // the string literal assignment rules (5.9, lrm-2023.txt:4679). %c is an
-  // integer specifier, which an unpacked aggregate cannot take
-  // (lrm-2023.txt:44174-44178), so only %s and %m reach that rule.
+  // the string literal assignment rules (5.9). %c is an
+  // integer specifier, which an unpacked aggregate cannot take (IEEE 1800-2023 21.3.4.3), so only %s and %m reach that rule.
   auto convertScanned = [&](Value parsed, Type destinationType, bool text,
                             bool numeric, Location where) -> FailureOr<Value> {
     if (parsed.getType() == destinationType)
@@ -248,14 +247,13 @@ UnitLowering::lowerScanSystemCall(semantic::SVCallExpressionOp op) {
   // $sscanf walks one managed string with an explicit cursor. $fscanf instead
   // consumes fields directly from the descriptor's current stream position;
   // reading a whole line here would incorrectly discard unconverted text
-  // between separate calls (IEEE 1800-2017 21.3.4.3).
+  // between separate calls (IEEE 1800-2023 21.3.4.3).
   Value text;
   Value textUnknown;
   Value fileDescriptor;
   auto inputLiteral = dyn_cast<semantic::SVStringLiteralOp>(children[0]);
   if (name == "$sscanf" && inputLiteral) {
-    // Read the literal's characters directly (IEEE 1800-2023 5.9,
-    // lrm-2023.txt:4539-4543). Its packed representation would supply a
+    // Read the literal's characters directly (IEEE 1800-2023 5.9). Its packed representation would supply a
     // synthetic NUL byte even when the literal contains no characters.
     StringAttr bytes = builder.getStringAttr(inputLiteral.getConstantValue());
     text =
@@ -265,7 +263,7 @@ UnitLowering::lowerScanSystemCall(semantic::SVCallExpressionOp op) {
     if (failed(source))
       return failure();
     textUnknown = hasUnknownBits(*source);
-    // IEEE 1800-2023 21.3.4.3 (lrm-2023.txt:44131-44132, 44144-44146):
+    // IEEE 1800-2023 21.3.4.3:
     // integral and unpacked byte-array inputs retain NUL bytes for scanning.
     if (isa<sim::StringType>(source->getType())) {
       text = *source;
@@ -339,8 +337,7 @@ UnitLowering::lowerScanSystemCall(semantic::SVCallExpressionOp op) {
     Value scanFormat;
     if (literal) {
       // No conversion visits the format. Run the literal matcher even when
-      // the format only contains literal characters (21.3.4.3,
-      // lrm-2023.txt:44292-44296, 44315-44318). Ignore excess arguments.
+      // the format only contains literal characters (21.3.4.3). Ignore excess arguments.
       exitOnUnknown({textUnknown});
       StringAttr formatText = builder.getStringAttr(literal.getConstantValue());
       scanFormat = sim::SimStringLiteralOp::create(
@@ -423,7 +420,7 @@ UnitLowering::lowerScanSystemCall(semantic::SVCallExpressionOp op) {
         allowed = maskFor("scm");
       else if (byteArray)
         // The integer specifiers, %c included, exclude unpacked aggregates
-        // (21.3.4.3, lrm-2023.txt:44174-44178).
+        // (21.3.4.3).
         allowed = maskFor("sm");
       else if (real)
         allowed = maskFor("efgt");
@@ -727,7 +724,7 @@ UnitLowering::lowerScanSystemCall(semantic::SVCallExpressionOp op) {
       llvm::count_if(*conversions, [](const ScanConversion &conversion) {
         return !conversion.suppressed;
       });
-  // IEEE 1800-2017 21.3.4.3 leaves too few destinations undefined, but
+  // IEEE 1800-2023 21.3.4.3 leaves too few destinations undefined, but
   // explicitly ignores destinations left over when the format is exhausted.
   // Diagnose only the former; the conversion loop naturally leaves excess
   // lvalues untouched.
@@ -780,7 +777,7 @@ UnitLowering::lowerScanSystemCall(semantic::SVCallExpressionOp op) {
       }
       destination = std::move(*captured);
     }
-    // IEEE 1800-2023 21.3.4.3 (lrm-2023.txt:44174-44178): the integer
+    // IEEE 1800-2023 21.3.4.3: the integer
     // specifiers shall not read into an unpacked aggregate. A real or string
     // destination keeps the diagnostics below. %u and %z still read raw bits
     // into an unpacked struct or union, a Talos extension that predates this
@@ -1006,7 +1003,7 @@ UnitLowering::lowerScanSystemCall(semantic::SVCallExpressionOp op) {
                                    : didStringScanEnd(scanOk, nextCursor);
     firstConversion = false;
     live = arith::AndIOp::create(builder, location, live, matched);
-    // IEEE 1800-2017 21.3.4 updates only successfully matched conversion
+    // IEEE 1800-2023 21.3.4 updates only successfully matched conversion
     // destinations. Captured lvalues cover container elements, aggregate
     // slices, class properties, and string characters without manufacturing
     // an unstable interior pointer.
@@ -1081,7 +1078,7 @@ UnitLowering::lowerScanSystemCall(semantic::SVCallExpressionOp op) {
     }
   }
   // The first conversion or matching failure precedes any later EOF
-  // (IEEE 1800-2023 21.3.4.3, lrm-2023.txt:44315-44318).
+  // (IEEE 1800-2023 21.3.4.3).
   Value noneAssigned = arith::CmpIOp::create(
       builder, location, arith::CmpIPredicate::eq, assigned, constant(0));
   Value inputFailure =

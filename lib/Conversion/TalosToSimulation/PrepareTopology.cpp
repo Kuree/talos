@@ -655,7 +655,7 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
   PreparedPortAliases result;
   bool invalid = false;
 
-  // IEEE 1800-2017 6.17 and 15.5.5 make event variables assignable handles.
+  // IEEE 1800-2023 6.17 and 15.5.5 make event variables assignable handles.
   // Inventory the events that require cells during the existing topology
   // walk. Stable direct event input ports can then share their actual's
   // descriptor without a time-zero propagation process. Mutable actuals or
@@ -1189,7 +1189,7 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
   // wire/tri/uwire port nets can use one simulated net. Variable ports and
   // conversions retain their continuous assignments under 23.3.3.2.
   netGroups.build(result.connections, result.aliases, nets);
-  // IEEE 1801-2018 6.45 and 9.8 (upf.txt:10021-10029,14929-14951):
+  // IEEE 1801-2018 6.45 and 9.8:
   // a selected output needs an HDL-side source and a separate parent
   // publication for the isolation cell. Retain the existing directed port
   // assignment instead of unifying the two wire descriptors.
@@ -1446,7 +1446,7 @@ bool isStaticReturnVariable(Operation *op) {
   auto variable = dyn_cast<semantic::SVVariableSymbolOp>(op);
   if (!variable || !variable.getIsCompilerGenerated())
     return false;
-  // IEEE 1800-2017 13.4.2 makes every declaration of a static subroutine
+  // IEEE 1800-2023 13.4.2 makes every declaration of a static subroutine
   // static, and 13.4.1 gives the return value a variable of its own. Slang
   // always models that compiler-generated variable as automatic, so the
   // subroutine's own lifetime decides here.
@@ -1463,7 +1463,7 @@ bool isStaticFormal(Operation *op) {
   if (!formal || formal.getDirection() == semantic::SVArgumentDirection::Ref)
     return false;
   // A randsequence creates an automatic scope irrespective of the lifetime
-  // of the function or task that contains it (IEEE 1800-2017 18.17). Its
+  // of the function or task that contains it (IEEE 1800-2023 18.17). Its
   // production formals are activation-owned locals, never static subroutine
   // formals.
   if (op->getParentOfType<semantic::SVRandSeqProductionSymbolOp>())
@@ -1681,7 +1681,7 @@ sim::VPIPropertySetAttr DesignDescriptorMaterializer::identityProperties(
         builder.getI32IntegerAttr(value)));
     addBoolean(645, isMethod);
   };
-  // IEEE 1800-2023 37.31 (LRM lines 68468–68478): vpiVirtual belongs to
+  // IEEE 1800-2023 37.31: vpiVirtual belongs to
   // the lexical definition, including an unspecialized generic class.
   if (sourceKind == VPIKind::ClassDefn) {
     BoolAttr virtuality;
