@@ -22,6 +22,7 @@
 #include "talos/Dialect/Simulation/SimulationOps.h"
 
 #include "mlir/Analysis/DataFlow/DeadCodeAnalysis.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 
@@ -489,11 +490,16 @@ void ClockedKernelFusion::planKernel(
           }
           if (*root != classRoot)
             continue;
-          auto level = value ? value.getDefiningOp<sim::SimLogicConstantOp>()
-                             : sim::SimLogicConstantOp();
-          if (!level || level.getValue().getBitWidth() != 1 ||
-              !level.getUnknown().isZero() ||
-              level.getValue().isOne() == rising) {
+          // A two-state clock takes a plain integer constant.
+          APInt level;
+          bool known = value && matchPattern(value, m_ConstantInt(&level));
+          if (!known && value)
+            if (auto constant =
+                    value.getDefiningOp<sim::SimLogicConstantOp>()) {
+              known = constant.getUnknown().isZero();
+              level = constant.getValue();
+            }
+          if (!known || level.getBitWidth() != 1 || level.isOne() == rising) {
             quiet = false;
             break;
           }
