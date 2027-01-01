@@ -115,11 +115,15 @@ using MayKnownLattice = dataflow::Lattice<MayKnownBits>;
 // Roots and slots
 //===----------------------------------------------------------------------===//
 
-class RootAnchor final : public GenericLatticeAnchorBase<RootAnchor, uint64_t> {
+class RootAnchor final
+    : public GenericLatticeAnchorBase<RootAnchor,
+                                      std::pair<uint64_t, Operation *>> {
 public:
   using Base::Base;
-  Location getLoc() const override { return UnknownLoc::get(nullptr); }
-  void print(raw_ostream &os) const override { os << "root " << getValue(); }
+  Location getLoc() const override { return getValue().second->getLoc(); }
+  void print(raw_ostream &os) const override {
+    os << "root " << getValue().first;
+  }
 };
 class SlotAnchor final
     : public GenericLatticeAnchorBase<SlotAnchor, Operation *> {
@@ -518,8 +522,9 @@ struct Footprint {
 };
 
 struct Inputs {
-  explicit Inputs(sim::SimDesignOp design) : handles(design) {}
+  explicit Inputs(sim::SimDesignOp design) : design(design), handles(design) {}
 
+  sim::SimDesignOp design;
   DataFlowSolver *solver = nullptr;
   HandleDataflowAnalysis handles;
   /// Reference facts and certificates of every function, and the private
@@ -586,6 +591,11 @@ struct Inputs {
 
   StorageBits *stateOf(LatticeAnchor anchor) {
     return solver->getOrCreateState<StorageBits>(anchor);
+  }
+
+  LatticeAnchor rootAnchor(uint64_t descriptor) {
+    return solver->getLatticeAnchor<RootAnchor>(
+        std::pair{descriptor, design.getOperation()});
   }
 
   /// The footprints an access of `reference` may reach, following block
@@ -663,7 +673,7 @@ struct Inputs {
         footprints.push_back({LatticeAnchor(), Placement()});
         return true;
       }
-      return place(solver->getLatticeAnchor<RootAnchor>(*target.descriptor));
+      return place(rootAnchor(*target.descriptor));
     }
     if (!target.formal)
       return false;
@@ -1335,10 +1345,9 @@ SteadyUnknownAnalysis::compute(sim::SimDesignOp design) {
        design.getBody().front().getOps<sim::SimStorageDeclOp>()) {
     if (!sim::containsFourStateLeaf(storage.getType()))
       continue;
-    if (std::optional<APInt> known = shapeState(
-            inputs.stateOf(LatticeAnchor(
-                solver.getLatticeAnchor<RootAnchor>(storage.getId()))),
-            storage.getType()))
+    if (std::optional<APInt> known =
+            shapeState(inputs.stateOf(inputs.rootAnchor(storage.getId())),
+                       storage.getType()))
       inputs.roots[storage.getId()] = std::move(*known);
   }
 
@@ -1431,8 +1440,7 @@ SteadyUnknownAnalysis::compute(sim::SimDesignOp design) {
     }
   });
   for (auto &[descriptor, initial] : inputs.roots) {
-    StorageBits *state = inputs.stateOf(
-        LatticeAnchor(solver.getLatticeAnchor<RootAnchor>(descriptor)));
+    StorageBits *state = inputs.stateOf(inputs.rootAnchor(descriptor));
     state->finishCover();
     state->start(initial);
   }
@@ -1446,8 +1454,8 @@ SteadyUnknownAnalysis::compute(sim::SimDesignOp design) {
     return result;
   }
   for (auto &[descriptor, initial] : inputs.roots) {
-    const auto *state = solver.lookupState<StorageBits>(
-        LatticeAnchor(solver.getLatticeAnchor<RootAnchor>(descriptor)));
+    const auto *state =
+        solver.lookupState<StorageBits>(inputs.rootAnchor(descriptor));
     Ranges ranges = state->unknown();
     if (!ranges.empty())
       result.roots[descriptor] = std::move(ranges);
