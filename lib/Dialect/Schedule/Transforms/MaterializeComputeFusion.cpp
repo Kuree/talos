@@ -7302,7 +7302,7 @@ void materializeRearmInterleavings(sim::SimDesignOp design, bool allowBodyCuts,
     for (Operation *site : preemptions)
       if (!sim::isSuspensionOp(site))
         interruptedBodies.insert(site->getParentOfType<sim::SimFuncOp>());
-    DenseMap<Operation *, Operation *> conditionalRearms;
+    llvm::MapVector<Operation *, Operation *> conditionalRearms;
     DenseSet<Operation *> bodyCuts;
     bool supported = true;
     for (Operation *wait : preemptions) {

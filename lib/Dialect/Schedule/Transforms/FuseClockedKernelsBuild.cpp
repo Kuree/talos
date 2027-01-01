@@ -771,7 +771,7 @@ void ClockedKernelFusion::buildKernel(Plan &plan) {
     Value base;
     SmallVector<std::pair<Operation *, SmallVector<Operation *>>> reads;
   };
-  DenseMap<unsigned, Snapshot> snapshots;
+  llvm::MapVector<unsigned, Snapshot> snapshots;
   for (unsigned index = 0; index != rootList.size(); ++index) {
     if (unsupported.test(index) || lateReads[index].empty() ||
         opaqueLate.test(index))

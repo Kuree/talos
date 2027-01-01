@@ -12,6 +12,7 @@
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/SymbolTable.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/StringMap.h"
 
@@ -131,7 +132,7 @@ LogicalResult prepareTasks(sim::SimDesignOp design) {
     scopes[unit.getId()] = unit.getScopeId();
   }
   SymbolTable symbols(design);
-  DenseMap<Operation *, sim::SimFuncOp> bodies;
+  llvm::MapVector<Operation *, sim::SimFuncOp> bodies;
   OpBuilder builder(design.getContext());
   for (Operation *operation : selected) {
     auto original = cast<sim::SimFuncOp>(operation);

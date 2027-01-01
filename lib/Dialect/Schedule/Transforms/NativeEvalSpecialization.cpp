@@ -217,7 +217,7 @@ void recordGuardedCovers(ArrayRef<sim::SimFuncOp> variants,
 
 void limitOptionalPromotions(ModuleOp module,
                              SmallVectorImpl<OptionalPromotion> &candidates,
-                             llvm::SmallPtrSetImpl<Operation *> &eligible,
+                             llvm::SetVector<Operation *> &eligible,
                              unsigned inductiveOwners) {
   uint64_t budget = schedule::getMaxInlineOperations(module);
   uint64_t total = 0;
@@ -233,18 +233,22 @@ void limitOptionalPromotions(ModuleOp module,
     return double(lhs.benefit) / lhs.cost > double(rhs.benefit) / rhs.cost;
   });
   unsigned local = 0;
+  SmallPtrSet<Operation *, 16> dropped;
   for (auto candidate : candidates) {
     if (candidate.benefit && candidate.cost <= budget) {
       budget -= candidate.cost;
       continue;
     }
-    eligible.erase(candidate.source);
+    dropped.insert(candidate.source);
     schedule::remove<schedule::Field::EvalConditionallyTwoState>(
         candidate.source);
     schedule::remove<schedule::Field::EvalLocalPromotionRanges>(
         candidate.source);
     ++local;
   }
+  if (!dropped.empty())
+    eligible.remove_if(
+        [&](Operation *operation) { return dropped.contains(operation); });
   if (native::has<native::DebugTiming>(module))
     llvm::errs() << "talos four-state promotion: local=" << local
                  << " candidates=" << candidates.size() << " cost=" << total
@@ -531,7 +535,7 @@ LogicalResult materializeEvalTwoStateVariants(
     DenseMap<Operation *, bool> locallyKnownPreserving;
     DenseMap<Operation *, bool> locallyRuntimeFree;
     DenseMap<Operation *, bool> locallyCheckpointSafe;
-    llvm::SmallPtrSet<Operation *, 16> routeEligibleSources;
+    llvm::SetVector<Operation *> routeEligibleSources;
     bool invalidRange = false;
     auto selectRange =
         [&](Operation *access, Value handle,
@@ -1078,25 +1082,30 @@ LogicalResult materializeEvalTwoStateVariants(
     // commit.  Reject these closures transitively instead of relying on a
     // top-level fallback bit that cannot see the indirect route.
     SmallVector<Operation *> rejected;
+    SmallPtrSet<Operation *, 16> rejectedSet;
     for (Operation *operation : routeEligibleSources)
       for (Operation *callee : sourceCallees.lookup(operation))
         if (::talos::schedule::has<::talos::schedule::Field::EvalRawCaptures>(
                 callee) &&
             needsVariant.contains(callee) &&
             !routeEligibleSources.contains(callee)) {
-          rejected.push_back(operation);
+          if (rejectedSet.insert(operation).second)
+            rejected.push_back(operation);
           break;
         }
     while (!rejected.empty()) {
       Operation *operation = rejected.pop_back_val();
-      if (!routeEligibleSources.erase(operation))
-        continue;
       ::talos::schedule::remove<
           ::talos::schedule::Field::EvalConditionallyTwoState>(operation);
       for (Operation *caller : sourceCallers.lookup(operation))
-        if (routeEligibleSources.contains(caller))
+        if (routeEligibleSources.contains(caller) &&
+            rejectedSet.insert(caller).second)
           rejected.push_back(caller);
     }
+    if (!rejectedSet.empty())
+      routeEligibleSources.remove_if([&](Operation *operation) {
+        return rejectedSet.contains(operation);
+      });
 
     // A generated owner may call another raw-capture owner (for example, a
     // parent module instance calling an outlined child instance).  Its entry

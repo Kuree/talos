@@ -3168,6 +3168,10 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
         }))
       checkpointActors.push_back(function);
   }
+  llvm::sort(checkpointActors, [&](sim::SimFuncOp lhs, sim::SimFuncOp rhs) {
+    return result.actorSlots.lookup(lhs.getOperation()) <
+           result.actorSlots.lookup(rhs.getOperation());
+  });
   for (sim::SimFuncOp function : checkpointActors) {
     result.runtimeCheckpointActors.insert(function.getOperation());
     // Name the first uncertified block's reasons and the operation that
@@ -3190,6 +3194,10 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
       requireBytecodeFragment(owned.getTerminator(),
                               "bytecode fragment in a slotted actor",
                               /*certifiedCold=*/true);
+  }
+  if (!result.reasons.empty()) {
+    llvm::sort(result.reasons);
+    result.reasons.erase(llvm::unique(result.reasons), result.reasons.end());
   }
   result.eligible = !result.actorSlots.empty();
   result.fullyEligible = result.eligible && result.reasons.empty();

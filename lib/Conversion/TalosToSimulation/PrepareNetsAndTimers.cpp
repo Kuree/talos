@@ -210,7 +210,13 @@ void DesignPreparation::materializeNetsAndTimers() {
 
     uint64_t generatedOrdinal = 0;
     SmallVector<PreparedUnit> generatedUnits;
-    for (auto &[componentRoot, members] : componentMembers) {
+    SmallVector<uint64_t> componentRoots;
+    componentRoots.reserve(componentMembers.size());
+    for (const auto &entry : componentMembers)
+      componentRoots.push_back(entry.first);
+    llvm::sort(componentRoots);
+    for (uint64_t componentRoot : componentRoots) {
+      SmallVector<uint64_t> &members = componentMembers[componentRoot];
       sim::SimNetDeclOp net;
       for (uint64_t member : members) {
         sim::SimNetDeclOp candidate = netDeclarations.lookup(member);

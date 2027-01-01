@@ -1668,9 +1668,13 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
   });
   DenseMap<uint64_t, SmallVector<std::optional<DelayTriple>>> effectiveDelays;
   llvm::DenseSet<uint64_t> runtimeDelays;
-  for (auto entry : netDeclarations) {
-    uint64_t netId = entry.first;
-    sim::SimNetDeclOp declaration = entry.second;
+  SmallVector<uint64_t> orderedNetIds;
+  orderedNetIds.reserve(netDeclarations.size());
+  for (const auto &entry : netDeclarations)
+    orderedNetIds.push_back(entry.first);
+  llvm::sort(orderedNetIds);
+  for (uint64_t netId : orderedNetIds) {
+    sim::SimNetDeclOp declaration = netDeclarations.lookup(netId);
     std::optional<unsigned> width = sim::getPackedWidth(declaration.getType());
     if (!width && delayedNets &&
         isa<sim::UnpackedArrayType, sim::UnpackedStructType>(
@@ -1716,9 +1720,8 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
         runtimeDelays.insert(netId);
     }
   }
-  for (auto entry : netDeclarations) {
-    uint64_t netId = entry.first;
-    sim::SimNetDeclOp declaration = entry.second;
+  for (uint64_t netId : orderedNetIds) {
+    sim::SimNetDeclOp declaration = netDeclarations.lookup(netId);
     sim::remove<sim::metadata::RuntimePropagationUnitDelay>(declaration);
     auto foundDelays = effectiveDelays.find(netId);
     if (foundDelays == effectiveDelays.end())
