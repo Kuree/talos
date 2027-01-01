@@ -22,7 +22,7 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Matchers.h"
 
-#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SetVector.h"
 
 using namespace mlir;
@@ -88,15 +88,17 @@ class ThinNativeGCCollectionsPass final
     : public impl::ThinNativeGCCollectionsPassBase<
           ThinNativeGCCollectionsPass> {
   void runOnOperation() override {
-    // Group the points of each function: a generated loop collects within
-    // one function, so its own periodic points govern its slot points.
-    llvm::DenseMap<Operation *, SmallVector<schedule::NativeGCCollectOp>>
+    // Group the points of each function in walk order: a generated loop
+    // collects within one function, so its own periodic points govern its slot
+    // points.
+    llvm::MapVector<Operation *, SmallVector<schedule::NativeGCCollectOp>>
         byFunction;
     getOperation().walk([&](schedule::NativeGCCollectOp collection) {
       Operation *function =
           collection->getParentWithTrait<OpTrait::IsIsolatedFromAbove>();
       byFunction[function].push_back(collection);
     });
+    bool changed = false;
     for (auto &[function, collections] : byFunction) {
       (void)function;
       // The rising edge of the fastest clock: the most frequent cycle bounds
@@ -114,12 +116,13 @@ class ThinNativeGCCollectionsPass final
       if (!kept)
         continue;
       for (schedule::NativeGCCollectOp collection : collections)
-        if (collection != kept)
+        if (collection != kept) {
           removeCollection(collection);
+          changed = true;
+        }
     }
-    // Only single operations change; the native pipeline's cached plan,
-    // symbols and CFGs stay valid.
-    markAllAnalysesPreserved();
+    if (!changed)
+      markAllAnalysesPreserved();
   }
 };
 
@@ -131,6 +134,10 @@ class LowerNativeGCCollectionsPass final
     getOperation().walk([&](schedule::NativeGCCollectOp collection) {
       collections.push_back(collection);
     });
+    if (collections.empty()) {
+      markAllAnalysesPreserved();
+      return;
+    }
     MLIRContext *context = &getContext();
     for (schedule::NativeGCCollectOp collection : collections) {
       Location location = collection.getLoc();
@@ -142,8 +149,7 @@ class LowerNativeGCCollectionsPass final
         join = head->splitBlock(std::next(collection->getIterator()));
         Value status = join->addArgument(builder.getI32Type(), location);
         collection.getStatus().replaceAllUsesWith(status);
-        Block *collect = new Block;
-        head->getParent()->getBlocks().insert(Region::iterator(join), collect);
+        Block *collect = builder.createBlock(join);
         builder.setInsertionPoint(collection);
         Value ok = arith::ConstantOp::create(
             builder, location, builder.getI32IntegerAttr(TALOS_RT_OK));
@@ -166,7 +172,6 @@ class LowerNativeGCCollectionsPass final
         collection.getStatus().replaceAllUsesWith(bits);
       collection.erase();
     }
-    markAllAnalysesPreserved();
   }
 };
 

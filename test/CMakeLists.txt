@@ -461,6 +461,7 @@ set_target_properties(TalosNativePartitionTests PROPERTIES
 # programs and checks every proof against direct execution.
 add_llvm_executable(TalosAnalysisOracleTests EXCLUDE_FROM_ALL
   Support/NativeEvalRankAnalysisTest.cpp
+  Support/NativeGCCollectionsTest.cpp
   Support/ActivationOracleTest.cpp
   Support/BoundedLoopOracleTest.cpp
   Support/ContextCacheTest.cpp
@@ -482,10 +483,14 @@ target_link_libraries(TalosAnalysisOracleTests PRIVATE
   TalosSimulationAnalysis
   TalosSimulationIR
   TalosScheduleIR
+  TalosScheduleNativeTransforms
+  TalosRuntimeIR
   MLIRArithDialect
   MLIRControlFlowDialect
   MLIRFuncDialect
+  MLIRLLVMDialect
   MLIRParser
+  MLIRPass
   MLIRSCFDialect
   MLIRUBDialect
   GTest::gtest_main
