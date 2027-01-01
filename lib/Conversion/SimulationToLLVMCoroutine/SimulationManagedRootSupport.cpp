@@ -9,8 +9,6 @@
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "talos/Runtime/Runtime.h"
 
-#include <cstddef>
-
 using namespace mlir;
 
 namespace talos::detail {
@@ -41,13 +39,16 @@ namespace {
 /// range always carries a nonzero cookie, and an unregistered one zero.
 Value isManagedRootRangeRegistered(OpBuilder &builder, Location location,
                                    Value record) {
+  MLIRContext *context = builder.getContext();
+  Type pointer = LLVM::LLVMPointerType::get(context);
   Type i64 = builder.getI64Type();
+  // Layout of talos_rt_gc_managed_root_range_v1:
+  //   { slots (ptr), count (i64), previous (ptr), cookie (i64) }.
+  Type rootType =
+      LLVM::LLVMStructType::getLiteral(context, {pointer, i64, pointer, i64});
   Value cookieAddress = LLVM::GEPOp::create(
-      builder, location, LLVM::LLVMPointerType::get(builder.getContext()),
-      builder.getI8Type(), record,
-      ArrayRef<LLVM::GEPArg>{static_cast<int32_t>(
-          offsetof(talos_rt_gc_managed_root_range_v1, cookie))},
-      LLVM::GEPNoWrapFlags::inbounds);
+      builder, location, pointer, rootType, record,
+      ArrayRef<LLVM::GEPArg>{0, 3}, LLVM::GEPNoWrapFlags::inbounds);
   Value cookie = LLVM::LoadOp::create(builder, location, i64, cookieAddress, 8);
   Value zero = LLVM::ConstantOp::create(builder, location, i64,
                                         builder.getI64IntegerAttr(0));
@@ -102,8 +103,7 @@ void emitManagedRootRangePop(OpBuilder &builder, Location location,
   }
   Block *block = builder.getInsertionBlock();
   Block *rest = block->splitBlock(builder.getInsertionPoint());
-  Block *registered = new Block;
-  block->getParent()->getBlocks().insert(rest->getIterator(), registered);
+  Block *registered = builder.createBlock(rest);
   builder.setInsertionPointToEnd(block);
   emitGuardedManagedRootRangePop(builder, location, Value{}, record, registered,
                                  rest);

@@ -72,7 +72,7 @@ module attributes {
 // CHECK-LABEL: llvm.func @root.__talos_coro_ramp(
 // CHECK: llvm.store %{{.*}}, %[[RECORD:[0-9]+]] {{{.*}}native.managed_root_activation_prologue}
 // CHECK-NOT: llvm.call @talos_rt_v1_gc_managed_root_range_push
-// CHECK: %[[COOKIE_ADDRESS:.*]] = llvm.getelementptr inbounds %[[RECORD]][24]
+// CHECK: %[[COOKIE_ADDRESS:.*]] = llvm.getelementptr inbounds %[[RECORD]][0, 3] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(ptr, i64, ptr, i64)>
 // CHECK-NEXT: %[[COOKIE:.*]] = llvm.load %[[COOKIE_ADDRESS]] {{.*}} -> i64
 // CHECK: llvm.icmp "ne" %[[COOKIE]]
 // CHECK-NEXT: llvm.cond_br %{{.*}}, ^[[JOIN:bb[0-9]+]](%{{.*}} : i32), ^[[PUSH:bb[0-9]+]]
@@ -81,7 +81,7 @@ module attributes {
 // CHECK-NEXT: llvm.br ^[[JOIN]](
 // CHECK: llvm.call @talos_rt_v1_gc_safepoint
 // The pop before the delay runs only for a registered record.
-// CHECK: llvm.getelementptr inbounds %[[RECORD]][24]
+// CHECK: llvm.getelementptr inbounds %[[RECORD]][0, 3] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(ptr, i64, ptr, i64)>
 // CHECK: llvm.cond_br %{{.*}}, ^[[POP:bb[0-9]+]], ^[[SUSPEND:bb[0-9]+]]
 // CHECK-NEXT: ^[[POP]]:
 // CHECK: llvm.call @talos_rt_v1_gc_managed_root_range_pop(%{{.*}}, %[[RECORD]])
